@@ -11,6 +11,7 @@ from ...core.constants import DTYPE, STEFAN_BOLTZMANN
 from ...core.fv_diffusion import BCSide, host_copies, write_host_copies
 from ...core.iteration_log import active_log
 from ...fem.diffusion import EdgeCondition, FEMDiffusionPhysicsBase, coefficient_tensor, element_means
+from ...fem.diffusion_device import FieldGather
 from ...fem.indicators import diffusion_indicator
 from ...fem.renderer import FEMFieldRenderer
 from ..em.index_reference import record_reference_index
@@ -26,9 +27,9 @@ from .solver import (ANCHOR_TEXT, CAPACITY_MATERIALS, PHASE_MAX_ITERATIONS, PHAS
 
 class FEMHeatMixin:
     """Heat physics over a FEMDiffusionPhysicsBase[3D] (FEMHeatPhysics, FEMHeatPhysics3D): T0 handling, steps, state,
-    sources, radiation and per-element fields; a subclass gives _operator_materials, _coefficient_tensor(materials) and
-    the boundary-entity hooks of radiation (_entity_count, _add_entity_condition, _set_entity_condition,
-    _entity_rise)."""
+    sources, radiation and per-element fields; a subclass gives _operator_materials, _coefficient_tensor(materials),
+    _probe_weights and the boundary-entity hooks of radiation (_entity_count, _add_entity_condition,
+    _set_entity_condition, _entity_rise)."""
 
     name = 'heat'
     material_schema = THERMAL_SCHEMA
@@ -65,6 +66,7 @@ class FEMHeatMixin:
         self._phase = None
         self._phase_capacity = None   # full-numbering latent diagonal L m d alpha / dT / dt of the last iterate
         self.phase_iterations = 0     # enthalpy Newton solves beyond the first of each step (work counter)
+        self._probe_sampling = None   # (probe count, dofs, weights, FieldGather, device samples) of _record_probes
 
     # --- PhysicsSolver contract ---------------------------------------------
     def prepare(self, domain) -> None:
@@ -80,6 +82,8 @@ class FEMHeatMixin:
         self.Q_ext = xp.zeros(count, dtype=DTYPE)
         self._heat_flux = xp.zeros(count, dtype=DTYPE)
         self._T0_device = xp.asarray(self.T0, dtype=DTYPE)
+        # a gpu transient steps on the device where FEMDiffusionSystemCommon._device_step_ready allows
+        self.system.device_steps = self.time_mode == 'transient' and domain.backend.name == 'gpu'
 
     def finalize(self) -> None:
         """Re-record the thermo-optic reference indices, build and linearise a surface-to-surface enclosure and
@@ -127,7 +131,8 @@ class FEMHeatMixin:
                 if (self.system.operator_dirty or time_step != self._assembled_time_step
                         or (transient and self._capacity_stale)):
                     self._assemble(time_step)
-                self.system.solve(self._source())
+                if not self.system.step_on_device(self.Q_ext, self.Q):
+                    self.system.solve(self._source())
         else:
             if iterations > 1:
                 self.runtime_warnings.append(radiation_unconverged(self.name, iterations, 'boundaries'))
@@ -221,7 +226,7 @@ class FEMHeatMixin:
         if phase is not None:
             elements = phase['elements']
             dofs = self.system.full.element_dofs[elements]
-            fraction, _ = phase_fraction(self.T0 + self.system.values[dofs], phase['centre'][dofs],
+            fraction, _ = phase_fraction(self.T0 + self.system.host_values[dofs], phase['centre'][dofs],
                                          phase['width'][dofs], np)
             indicator[elements] = fraction.mean(axis=1)
         return self.xp.asarray(indicator, dtype=DTYPE)
@@ -259,7 +264,7 @@ class FEMHeatMixin:
 
     def warm_start_fields(self) -> dict:
         """Host copies of the unknown and the coupled Q, to seed a build on the same mesh (sweep warm start)."""
-        return {'values': self.system.values.copy(), 'Q': np.array(to_host(self.Q))}
+        return {'values': self.system.host_values.copy(), 'Q': np.array(to_host(self.Q))}
 
     def seed_warm_start(self, fields) -> tuple:
         self.system.values[...] = fields['values']
@@ -271,7 +276,7 @@ class FEMHeatMixin:
     def solution_state(self, materials=False) -> dict:
         """Host copies of what the renderer reads: the unknown (T / T_rise nodal, heat_flux_abs on read), T, Q, Q_ext
         per element and time; materials: the k tensor of that solve (replaced, never written, per assembly)."""
-        state = {'values': self.system.values.copy(), 'arrays': host_copies(self._solution_arrays()),
+        state = {'values': self.system.host_values.copy(), 'arrays': host_copies(self._solution_arrays()),
                  'time': self.time}
         if materials:
             state['flux_tensor'] = self._flux_tensor
@@ -519,7 +524,37 @@ class FEMHeatMixin:
             self._heat_flux[...] = self.xp.asarray(np.linalg.norm(flux, axis=1), dtype=DTYPE)
 
     def _values_changed(self):
-        self.T[...] = self.xp.asarray(self.T0 + self.system.centroid_values(), dtype=DTYPE)
+        if self.system.device_values_current:
+            self.system.centroid_values_on_device(self.T0, self.T)
+        else:
+            self.T[...] = self.xp.asarray(self.T0 + self.system.centroid_values(), dtype=DTYPE)
+
+    def _record_probes(self, time, replace_same_time=False) -> None:
+        """Probe samples at `time`. A probe's buffer lives on the backend of its first sample, so a run that may take
+        device steps records device samples from its first (host) solve on; no host read."""
+        if not self.system.device_steps or not self.probes:
+            super()._record_probes(time, replace_same_time)
+            return
+        if self._probe_sampling is None or self._probe_sampling[0] != len(self.probes):
+            dofs, weights = self._probe_weights()
+            self._probe_sampling = (len(self.probes), dofs, weights, FieldGather(dofs, weights),
+                                    self.xp.empty(len(self.probes), dtype=DTYPE))
+        _, dofs, weights, gather, samples = self._probe_sampling
+        if self.system.device_values_current:
+            self.system.sample_on_device(gather, self.T0, samples)
+        else:
+            host = self.T0 + np.einsum('pn,pn->p', self.system.host_values[dofs], weights)
+            samples.set(host.astype(DTYPE))
+        for index, (probe, *_) in enumerate(self.probes):
+            probe.record_value(samples[index], time, replace_same_time)
+
+    def work_counters(self) -> dict:
+        """Steps on the device and whole-field transfers they caused (summary.json); {} on the host route."""
+        system = self.system
+        if not system.n_device_steps:
+            return {}
+        return {'device_steps': system.n_device_steps, 'field_downloads': system.n_value_downloads,
+                'field_uploads': system.n_value_uploads}
 
     def _time_label(self):
         return f't = {self.time:.6g} s' if self.time_mode == 'transient' else f'solve {self.n_solves}'
@@ -580,10 +615,14 @@ class FEMHeatPhysics(FEMHeatMixin, FEMDiffusionPhysicsBase):
 
     def _entity_rise(self, edges) -> np.ndarray:
         """Rise at the edge midpoints (P2: the midside dof; P1: the mean of the end nodes)."""
-        mesh, values = self.domain.mesh, self.system.values
+        mesh, values = self.domain.mesh, self.system.host_values
         if self.system.order == 2:
             return values[mesh.n_points + edges]
         return values[mesh.edges[edges]].mean(axis=1)
+
+    def _probe_weights(self) -> tuple:
+        """(full-mesh dofs (p, 1), weights (p, 1)) of the node probes."""
+        return np.array([[node] for _, node in self.probes], dtype=np.int64), np.ones((len(self.probes), 1))
 
     def add_point_heat_source_node(self, node: int, line_power: float) -> None:
         """Point heat source at a mesh node: P [W/m] planar, the ring's total power [W] axisymmetric."""

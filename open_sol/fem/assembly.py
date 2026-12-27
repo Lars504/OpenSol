@@ -382,6 +382,12 @@ def element_basis_integrals(dofs, degree, axisymmetric=False) -> tuple:
     return _cached(dofs, ('basis', int(degree), bool(axisymmetric)), build)
 
 
+def element_load_integrals(dofs, axisymmetric=False) -> np.ndarray:
+    """int phi_n (m, n) per element of a Lagrange map (x r when axisymmetric) at assemble_load's default rule: its load
+    of a per-element f is their sum weighted by f."""
+    return element_basis_integrals(dofs, _degree(dofs, int(axisymmetric) + 2), axisymmetric)[1]
+
+
 def element_gradient_integrals(dofs, degree, axisymmetric=False) -> np.ndarray:
     """int grad phi_n (m, n, 2) per element of a Lagrange map (x r when axisymmetric), rule as element_basis_integrals;
     cached read-only on the map (the element-mean gradient of a field is then one small einsum)."""

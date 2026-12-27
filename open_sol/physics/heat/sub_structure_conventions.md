@@ -12,6 +12,13 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
   (a change to steps, state, sources, radiation or T0 handling goes there, for both). Rules all three follow (time
   settings, radiation check / linearisation / warning, anchor texts) are module functions and constants of
   `solver.py`. Apply callbacks branch on `ctx.domain.grid_kind`.
+- Transient steps on element meshes, gpu backend: `FEMHeatMixin.prepare` sets `system.device_steps`, and `step` asks
+  `system.step_on_device(Q_ext, Q)` first (fem sub file, "Device step"); `False` = the host `solve`. Read the unknown
+  through `system.host_values`, write it through `system.values`: a read through `values` costs an upload in the next
+  step. `_record_probes` keeps every sample of such a run on the device, the host steps' too (a FieldProbe buffer lives
+  where its first sample was), so `device_steps` may not change after the first step. The estimates switch on
+  `definition._fem_steps_on_device`, the spec-level twin of the system's predicate: a combination leaving or joining the
+  device step changes both.
 - Moving mesh (moving_mesh_deformation): the FEM solvers re-assemble on the deformed view; transient heat has no
   mesh-velocity term, so `FEMHeatMixin._before_mesh_motion` refuses a displacement change after the first step.
   FEM phase change on a mesh moved before the first step takes its lumped masses on the deformed view
@@ -142,4 +149,4 @@ on tetrahedra"). What each feature, setting and validation rule does: their help
   linear T into `system.unknown2d` after the solve, or check that a uniform box stays uniform.
 - The phase-change front on triangles is covered by `examples/heat/stefan_melting_front_triangles`, not a self-test
   (heat_phase_change_fem_stefan runs tetrahedra, heat_phase_change_fem_box both meshes).
-- Not covered by self-tests: illumination weightings, particle_noise, values of t on triangles.
+- Not covered by self-tests: illumination weightings, particle_noise.

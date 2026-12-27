@@ -709,6 +709,21 @@ def assemble_lagrange_load_3d(dofs, source=1.0, elements=None, degree=None) -> n
     return result
 
 
+def element_load_integrals_3d(dofs, elements=None) -> tuple:
+    """(element ids (m,), int phi_n (m, n_local)) over `elements` at the default rule of assemble_lagrange_load_3d:
+    its load of a per-element f is their sum weighted by f."""
+    _require_lagrange(dofs, 'element_load_integrals_3d', (0, 1, 2))
+    elements = _element_list(dofs.mesh, elements)
+    rule = tetrahedron_rule(_rule_degree(dofs.order + 2, None))
+    values, _ = lagrange_basis_3d(dofs.order, rule.points)
+    integrals = np.empty((len(elements), values.shape[-1]))
+    done = 0
+    for chunk, geometry in element_chunks_3d(dofs.mesh, elements):
+        integrals[done:done + len(chunk)] = _volume_weights(geometry, rule) @ values
+        done += len(chunk)
+    return elements, integrals
+
+
 def assemble_point_load_3d(dofs, elements, reference, values) -> np.ndarray:
     """(n_dofs,) sum_p values_p phi_i(x_p) of point sources at located points (elements (p,) >= 0, reference (p, 3)
     from PointLocator3D.locate): the exact load of a point source."""

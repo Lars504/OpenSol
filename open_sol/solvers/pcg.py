@@ -902,6 +902,11 @@ class PCGSolver:
         'geometric_multigrid' builds everything from the operator and binds no Jacobi."""
         return self.preconditioner == 'geometric_multigrid'
 
+    @property
+    def solves_on_device(self) -> bool:
+        """Whether solve keeps the vectors on the device (gpu backend)."""
+        return self.backend == 'gpu'
+
     def release_block_graphs(self) -> None:
         """Drop the captured CG blocks (they hold the pointers of the arrays the callbacks read at capture)."""
         if self._block_graphs is not None:

@@ -16,8 +16,9 @@ from ...core.time_estimate import (DIFFUSION_RHS_ITEM, DIVISION_FLOPS, HeldValue
                                    diffusion_time_estimate, elementwise)
 from ...fem.diffusion import (DiffusionWords, active_dofs, coupled_repeat_teaching, cudss_back_end,
                               cudss_diffusion_estimate, diffusion_item_groups, diffusion_solve_method,
-                              diffusion_teaching, fem_diffusion_estimate, fem_solve_host_ops, fem_time_system,
-                              painted_fraction, pcg_linear_solver)
+                              diffusion_teaching, fem_device_step_estimate, fem_device_step_ops,
+                              fem_diffusion_estimate, fem_solve_host_ops, fem_time_system, painted_fraction,
+                              pcg_linear_solver)
 from ...fem.diffusion3d import fem_diffusion_estimate_3d
 from ...model.definition_helpers import (
     AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_ORDER_PARAM, CG_DIFFUSION_LINEAR_ROLE, DISCRETIZATION_PARAM,
@@ -1208,6 +1209,14 @@ def _operator_follows_state(context, transient) -> bool:
     return material_follows_state(context, _CONDUCTIVITY_PROPERTIES + (('rho', 'cp') if transient else ()))
 
 
+def _fem_steps_on_device(context, transient) -> bool:
+    """Whether an element-mesh run takes device steps (memory and run-time estimates; the runtime rule is
+    FEMDiffusionSystemCommon._device_step_ready): a gpu transient on pcg or cuDSS whose operator is assembled once."""
+    from ...model.schema import solver_backend
+    return (transient and solver_backend(context.spec) == 'gpu' and not linear_solver_direct(context)
+            and not _has_phase_change(context.physics_spec) and not _operator_follows_state(context, transient))
+
+
 _CONDUCTIVITY_PROPERTIES = ('k', 'k_xx', 'k_yy', 'k_zz', 'k_xy')   # material properties of the heat operator
 
 
@@ -1242,10 +1251,14 @@ def _memory_estimate(settings_values, mesh, context):
                              multigrid=linear_solver_multigrid(context), cudss=cudss, refactorizes=refactorizes,
                              active_fraction=fraction,
                              precision=linear_solver_precision(context), mixed=linear_solver_mixed(context))
+        on_device = _fem_steps_on_device(context, transient)
+        if on_device:
+            estimate = combine((estimate, fem_device_step_estimate(mesh, order, fraction)))
         n_dofs, entries = fem_time_system(mesh, order)
         return _with_heat_method(estimate, settings_values, mesh, context, transient, follows_state,
                                  active_dofs(n_dofs, fraction), FEM_UNKNOWNS_TEXTS[order], entries,
-                                 sources_work=(FEM_HOST_WORK_ITEM,), fem_order=order, swept=swept, phase=phase)
+                                 sources_work=(FEM_DEVICE_WORK_ITEM if on_device else FEM_HOST_WORK_ITEM,),
+                                 fem_order=order, swept=swept, phase=phase)
     fields = MemoryEstimate.from_items((('T, Q, Q_ext (3 x float32)', 3 * FLOAT32_BYTES * int(mesh.n_cells)),))
     precision = linear_solver_precision(context)
     # flux: heat_flux_magnitude (renderer reads, snapshots, error_indicator) after a solve; backend: where a multigrid
@@ -1290,8 +1303,9 @@ def _memory_estimate(settings_values, mesh, context):
 # what the temperature is on the mesh (completes 'The temperature is ...'), per FEM element order
 _CELL_UNKNOWNS_TEXT = 'one value per cell of the window'
 FEM_UNKNOWNS_TEXTS = {1: 'one value per mesh node', 2: 'one value per mesh node and per edge midpoint'}
-# run-time item label of the FEM host work per solve (_time_estimate)
+# run-time item labels of the FEM work per solve beside the linear solve (_time_estimate): on the host, or a device step
 FEM_HOST_WORK_ITEM = 'FEM host work per solve (loads, T, transfers)'
+FEM_DEVICE_WORK_ITEM = 'FEM work per time step on the device (loads, T)'
 # ... of the enthalpy Newton beside its assembly and solve on a tensor window (_phase_newton_item)
 PHASE_NEWTON_ITEM = 'phase change: enthalpy Newton iterate (per-cell inversion, line search)'
 # the governing equations (SolveMethod.equation): steady conduction, or with the stored heat (transient); the boundary
@@ -1597,7 +1611,8 @@ _HELD_TEMPERATURE = HeldValues(feature_types=frozenset({'temperature', 'fixed_te
 def _time_estimate(settings_values, mesh, context):
     """The DiffusionSystem recipe on the window (transient: time_step per step); triangles / tetrahedra: the 2D / 3D
     recipe at the active elements' Lagrange unknowns with their CSR entries per row (fem.diffusion.fem_time_system) plus
-    the host work per solve (fem_solve_host_ops); a thermal_noise study: _noise_time_estimate."""
+    the work per solve beside it (fem_solve_host_ops, fem_device_step_ops on a gpu transient with one operator); a
+    thermal_noise study: _noise_time_estimate."""
     if context.study.type == THERMAL_NOISE_STUDY:
         return _noise_time_estimate(mesh, context)
     transient = context.time_dependent and settings_values['time_mode'] == 'transient'
@@ -1621,12 +1636,14 @@ def _time_estimate(settings_values, mesh, context):
                                            transient=transient, time_step=settings_values['time_step'], held=held,
                                            operator_changes=operator_changes, entries_per_row=entries,
                                            iterations=iterations)
-        # the FEM system's host work per solve (loads, T at the centroids, transfers), counted like its rhs
+        # the FEM system's work per solve beside the linear one (loads, T at the centroids, transfers), counted like its
+        # rhs
         rhs = next(item for item in estimate.items if item.label == DIFFUSION_RHS_ITEM)
-        host = TimeItem(FEM_HOST_WORK_ITEM, 'solve', rhs.count, rhs.count_kind,
-                        fem_solve_host_ops(mesh, order, transient), limit=rhs.limit, per_step=rhs.per_step,
-                        counter=rhs.counter)
-        return combine_time((estimate, TimeEstimate((host,))))
+        on_device = _fem_steps_on_device(context, transient)
+        work = TimeItem(FEM_DEVICE_WORK_ITEM if on_device else FEM_HOST_WORK_ITEM, 'solve', rhs.count, rhs.count_kind,
+                        fem_device_step_ops(mesh, order) if on_device else fem_solve_host_ops(mesh, order, transient),
+                        limit=rhs.limit, per_step=rhs.per_step, counter=rhs.counter)
+        return combine_time((estimate, TimeEstimate((work,))))
     optimization = diffusion_optimization_iterations(context)   # forward + adjoint solve per design evaluation
     if optimization is not None:   # refuses radiation and transient runs
         iterations = optimization
