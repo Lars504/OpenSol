@@ -16,38 +16,38 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/laser/: lines 459-466
 - open_sol/materials/: lines 468-536
 - open_sol/mesh_study/: lines 538-548
-- open_sol/model/: lines 550-692
-- open_sol/photonic_circuit/: lines 694-713
-- open_sol/photonic_link/: lines 715-729
-- open_sol/physics/: lines 731-735
-- open_sol/physics/acoustics/: lines 737-790
-- open_sol/physics/ale/: lines 792-798
-- open_sol/physics/em/: lines 800-949
-- open_sol/physics/em/solvers/: lines 951-975
-- open_sol/physics/em3d/: lines 977-1073
-- open_sol/physics/eme/: lines 1075-1096
-- open_sol/physics/fluid/: lines 1098-1129
-- open_sol/physics/heat/: lines 1131-1174
-- open_sol/physics/magnetic/: lines 1176-1341
-- open_sol/physics/mechanics/: lines 1343-1617
-- open_sol/physics/membrane/: lines 1619-1645
-- open_sol/physics/migration/: lines 1647-1655
-- open_sol/physics/moisture/: lines 1657-1665
-- open_sol/physics/nlfd/: lines 1667-1700
-- open_sol/physics/particles/: lines 1702-1710
-- open_sol/physics/pde/: lines 1712-1724
-- open_sol/physics/potential/: lines 1726-1818
-- open_sol/physics/semiconductor/: lines 1820-1892
-- open_sol/physics/species/: lines 1894-1903
-- open_sol/physics/superfluid/: lines 1905-2001
-- open_sol/plane_wave/: lines 2003-2009
-- open_sol/quantum/: lines 2011-2025
-- open_sol/quantum_well/: lines 2027-2034
-- open_sol/rcwa/: lines 2036-2045
-- open_sol/solvers/: lines 2047-2071
-- open_sol/thin_film/: lines 2073-2079
-- open_sol/viz/: lines 2081-2099
-- open_sol/web/: lines 2101-2138
+- open_sol/model/: lines 550-694
+- open_sol/photonic_circuit/: lines 696-715
+- open_sol/photonic_link/: lines 717-731
+- open_sol/physics/: lines 733-737
+- open_sol/physics/acoustics/: lines 739-792
+- open_sol/physics/ale/: lines 794-800
+- open_sol/physics/em/: lines 802-951
+- open_sol/physics/em/solvers/: lines 953-977
+- open_sol/physics/em3d/: lines 979-1075
+- open_sol/physics/eme/: lines 1077-1098
+- open_sol/physics/fluid/: lines 1100-1131
+- open_sol/physics/heat/: lines 1133-1176
+- open_sol/physics/magnetic/: lines 1178-1344
+- open_sol/physics/mechanics/: lines 1346-1621
+- open_sol/physics/membrane/: lines 1623-1649
+- open_sol/physics/migration/: lines 1651-1659
+- open_sol/physics/moisture/: lines 1661-1669
+- open_sol/physics/nlfd/: lines 1671-1704
+- open_sol/physics/particles/: lines 1706-1714
+- open_sol/physics/pde/: lines 1716-1728
+- open_sol/physics/potential/: lines 1730-1823
+- open_sol/physics/semiconductor/: lines 1825-1897
+- open_sol/physics/species/: lines 1899-1908
+- open_sol/physics/superfluid/: lines 1910-2006
+- open_sol/plane_wave/: lines 2008-2014
+- open_sol/quantum/: lines 2016-2030
+- open_sol/quantum_well/: lines 2032-2039
+- open_sol/rcwa/: lines 2041-2050
+- open_sol/solvers/: lines 2052-2076
+- open_sol/thin_film/: lines 2078-2084
+- open_sol/viz/: lines 2086-2104
+- open_sol/web/: lines 2106-2143
 
 ## open_sol/
 
@@ -653,6 +653,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_sweep.py`: Sweep self-tests: the absorbing strip of coupling/selftests as a coupled frequency_domain run against its stationary twin, a two-power sweep of it (derived series, kept fields), the warm-started load sweep of a nonlinear tetrahedral string ...
 - `selftests_symmetry_check.py`: Self-test of the symmetry check (symmetry 2.7): validate warns exactly for geometry drawn asymmetrically beyond a mirror plane or the (r, z) axis (2D lo / hi faces, axisymmetric heat, a 3D z mirror)
 - `selftests_time.py`: CPU self-tests of the run-time estimate: the quick cpu machine profile (curves, interpolation, round trip; never saved) and the recipes on a synthetic profile (pricing, count spans, study steps, sweeps, the post-run time_check warnings, ...
+- `selftests_unset_values.py`: Self-test of the messages about unset material values (model.unset_values): validate names exactly the materials that leave a value unset which counts, and stays silent for an explicit 0 and for neutral properties
 - `session.py`: A built model on the GPU (worker thread only): field sampling, feature results and derived-value evaluation, each on the mesh of the physics concerned (S7.2); close() releases its GPU data.
 - `solve_flow.py`: Solve flow of a model (GUI Solvers > Show solve flow): its build and study steps in run order, the solver every physics role resolves to and the memory / run-time estimate items each step books
 - `solver_hooks.py`: Solver hooks the studies call, as runtime-checkable Protocols; StudyType.solver_protocols names those a solver of a physics listing the study satisfies (one of them), checked by the builder right after create (check_study_hooks).
@@ -687,6 +688,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `tetrahedral_meshing.py`: Tetrahedron meshes of 'tetrahedra' MeshSpecs: the model's 3D primitives, sheets and CAD imports as gmsh inputs (the only reader of shape internals for the 3D mesher), the gmsh mesher or the builtin Kuhn split, element regions tagged by the ...
 - `time_estimate.py`: Run-time estimate of a model: per used mesh every physics' time recipe on a TimeContext (its solver roles through their SolverType recipes, its array bytes from the memory estimate), multiplied by the study counts (time steps, wavelengths, ...
 - `triangle_meshing.py`: Triangle meshes of 'triangles' MeshSpecs: PSLG and size field from the resolved geometry (the only reader of shape internals for the mesher), the fem mesher (built-in or gmsh), the PML layer ring, and element regions / boundary edges / ...
+- `unset_values.py`: Materials that leave a property unset which a physics reads (schema.UnsetValue): one Issue per physics and property, naming the materials, what the run computes with instead and how to set it or to say that it is meant (CPU, GUI-thread ...
 - `validate.py`: CPU-only model validation: every problem of a ModelSpec becomes an Issue at its GUI node path. validate() never raises for model errors; physics / feature / coupling rules come from the types' validate callbacks.
 - `volume_limit.py`: The volume limit of an optimization study (parameter volume_limit): the fill fraction of every density design region as a constraint of the method of moving asymptotes, and the constrained ascent it shares with the minimum width / gap ...
 - `worker.py`: Backend worker: one daemon thread owns the Session and every GPU call (budget, DeviceInfo, MemoryStatus slot); the GUI talks to it through queues only, and constructing it or calling its public methods makes no GPU call.
@@ -1214,6 +1216,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_transient3d.py`: Model-layer definition of the 'magnetic_fields_transient_3d' physics type (3D time-domain magnetics with eddy currents by the vector potential on Nedelec edge elements, tetrahedra only: settings, faces with waveforms, stranded coils driven ...
 - `definition_transient_homogenization.py`: Model-layer pieces of the magnetic_fields_transient and magnetic_fields_transient_3d laminated cores and litz coils (transient_homogenization.py in the solvers): the laminated_core feature type (the AC type's params plus n_modes), the litz ...
 - `definition_transient_surfaces.py`: Model-layer pieces of the magnetic_fields_transient thin layers, thin gaps and impedance boundaries (transient_surfaces.py in the solver): the thin_layer and impedance_boundary feature types (the AC types' params, the impedance fit band ...
+- `definition_unset.py`: Material values the magnetic field types read and the user should hear of when they are unset (schema.UnsetValue)
 - `definition_vibration.py`: Model-layer definition of the 'magnetostrictive_vibration' physics type (solver_vibration
 - `definition_vibration3d.py`: Model-layer definition of the 'magnetostrictive_vibration_3d' physics type (solver_vibration3d
 - `definition_waveforms.py`: Waveform Params of the time-domain magnetic types (magnetic_fields_transient, _3d): waveform_params (the shared vocabulary of every coil, conductor and face drive), waveform_issues (validation) and waveform_from_values (-> the solver-side ...
@@ -1417,6 +1420,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_shell_structure.py`: Model-layer features of a shell built from several pieces (shell_patches.py, shell_ribs.py): patch (a drawn domain placed in space), joint (lines on which pieces meet), rib (a beam along lines of the shell); their parameters, validation ...
 - `definition_solid_design.py`: Feature types design_region and adjoint_objective of the FEM solids (solid_mechanics on triangles, solid_mechanics_3d on tetrahedra) for the optimization study: params, apply, the allow-list validation, memory estimates and solve counts ...
 - `definition_structural_dynamics.py`: Model-layer pieces the plate and shell definitions share for their time_dependent study (plate_shell_dynamics
+- `definition_unset.py`: Material values a solid or structure type reads and the user should hear of when they are unset (schema.UnsetValue): stiffness, Poisson ratio, thermal expansion and the losses
 - `definition_viscoelastic.py`: Model-layer rules and estimate counts of the solids' viscoelastic moduli and formulation setting (FEM meshes, frequency_response): the validation of the relaxed shear / bulk moduli, the frequency-dependent properties (viscosity, relaxation ...
 - `driven_terms3d.py`: Boundary-term contract of the 3D elastic frequency response (solid_mechanics_3d on tetrahedra): ElasticBoundaryTerm3D (waveguide ports: excitation loads and incident / outgoing wave amplitudes on the full vector numbering), ...
 - `duffing.py`: Reduced-order Duffing models of the vibration modes of the geometrically nonlinear FEM solids (implicit condensation): the pinned fits of modal force against modal amplitude, the backbone coefficient, the critical amplitude, the driven ...
@@ -1746,6 +1750,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_shells.py`: The 'current_shell' feature of electric_currents, electrostatics, electric_currents_ac and electric_currents_transient on triangles and tetrahedra: a thin conducting / dielectric shell (or a stack of layers) on the selected boundaries ...
 - `definition_terminals.py`: Terminal features of electric_currents / electrostatics (model layer, no cupy; definition.py wires them in): the drive choice of the voltage / terminal features (voltage | floating | charge in electrostatics, voltage | floating | current ...
 - `definition_transient.py`: Model-layer definition of the 'electric_currents_transient' physics type (electric currents in the time domain: conduction sigma_dc plus displacement eps0 eps_dc d/dt, the potential on triangles (planar / axisymmetric) or tetrahedra; ...
+- `definition_unset.py`: Material values the electrical types read and the user should hear of when they are unset (schema.UnsetValue).
 - `dispersion_fit.py`: Positive sums of Debye relaxations standing for the dielectric responses without a finite time-domain form over a frequency band (host numpy; the Havriliak-Negami fit imports scipy lazily): a frequency-independent loss (eps_dc_loss) and ...
 - `dispersion_transient.py`: Time-domain dielectric dispersion of electric_currents_transient (PotentialTransientFEMPhysics, solver_transient_fem.py): the materials' Debye relaxations (relaxation_* with alpha 0 and beta 1, and debye_poles), Lorentz resonances ...
 - `electrode_field.py`: ElectrodeField: the electrostatic field of one voltage electrode on a moving mesh (FEMPotentialPhysics[3D]), split into the part per volt on that electrode and the part of every other drive, with its charge and capacitance, and the ...
