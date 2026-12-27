@@ -181,7 +181,8 @@ _HELIUM_TABLES = (   # (function of helium_data, factor to the unit of the row, 
 # T = sum A_i ((ln p - 5.6) / 2.9)^i, the definition of the scale (A_0 first)
 _ITS90 = (1.392408, 0.527153, 0.166756, 0.050988, 0.026514, 0.001975, -0.017976, 0.005409, 0.013259)
 _HELIUM_FUNCTIONS = ('density', 'superfluid_fraction', 'excitation_normal_fraction', 'entropy', 'phonon_entropy',
-                     'specific_heat', 'latent_heat', 'vapour_pressure', 'surface_tension', 'first_sound_speed')
+                     'specific_heat', 'latent_heat', 'vapour_pressure', 'surface_tension', 'surface_heat_capacity',
+                     'first_sound_speed')
 
 
 def _refused(function, *arguments):
@@ -222,15 +223,21 @@ def check_film_data(add):
         add(f'phonon_entropy_{temperature:g}_K', abs(ratio - 1.0) <= tolerance, value=ratio)
 
     zero = [float(getattr(helium_data, name)(0.0)) for name in
-            ('entropy', 'specific_heat', 'vapour_pressure', 'excitation_normal_fraction')]
-    add('zero_temperature', zero == [0.0] * 4 and float(helium_data.superfluid_fraction(0.0)) == 1.0, value=zero)
+            ('entropy', 'specific_heat', 'vapour_pressure', 'excitation_normal_fraction', 'surface_heat_capacity')]
+    add('zero_temperature', zero == [0.0] * 5 and float(helium_data.superfluid_fraction(0.0)) == 1.0, value=zero)
     grid = np.linspace(0.0, helium_data.T_MAX, 2171)
     add('superfluid_fraction_falls', bool(np.all(np.diff(helium_data.superfluid_fraction(grid)) <= 0.0)))
     for name, limits in (('density', (1.344,)), ('superfluid_fraction', (1.2,)), ('vapour_pressure', (0.65, 0.85)),
-                         ('specific_heat', (0.01,)), ('entropy', (0.01,)), ('latent_heat', (0.5, 0.7))):
+                         ('specific_heat', (0.01,)), ('entropy', (0.01,)), ('latent_heat', (0.5, 0.7)),
+                         ('surface_heat_capacity', (0.3, 0.5))):
         function = getattr(helium_data, name)
         jump = max(abs(float(function(limit + 1e-9) / function(limit - 1e-9)) - 1.0) for limit in limits)
         add(f'{name}_continuous', jump <= 2e-6, value=jump)
+    # surface: sigma(0) - sigma(T) = int (T - t) C_s(t) / t dt, across the passage from ripples to the table
+    warm = grid[1:1001]
+    fall = float(np.trapezoid((1.0 - warm) * helium_data.surface_heat_capacity(warm) / warm, warm))
+    ratio = fall / float(helium_data.surface_tension(0.0) - helium_data.surface_tension(1.0))
+    add('surface_heat_capacity_tension', abs(ratio - 1.0) <= 0.04, value=ratio)
     for name in _HELIUM_FUNCTIONS:
         function = getattr(helium_data, name)
         add(f'{name}_range', all(_refused(function, value) for value in (-0.1, 2.2, math.nan, [1.0, 3.0]))

@@ -2,16 +2,21 @@
 behind by the superflow, evaporation, heat into the substrate), its losses channel by channel, and the thermomechanical
 potential of a film at rest on a surface that is not equally warm. Host numpy, scipy inside functions."""
 # State. eta = h - d, phi (v_s = grad phi) and theta = T - T0 about a film at rest at one temperature T0 in equilibrium with
-# its vapour. Per area the film has the mass rho h and the entropy S = rho h s(T); the superflow carries mass at the
-# chemical potential mu (per mass) and no entropy, the normal fluid stands still. d mu = F eta - s theta, F eta = f eta -
-# (sigma / rho) lap eta. J = mass that evaporates per area and time, Q = J_E - mu J what it carries beyond mu J.
+# its vapour. Per area the film has the mass rho h and the entropy S = rho h s(T) + S_s(T); the superflow carries mass at
+# the chemical potential mu (per mass) and no entropy, the normal fluid stands still. d mu = F eta - s theta, F eta = f eta
+# - (sigma / rho) lap eta. J = mass that evaporates per area and time, Q = J_E - mu J what it carries beyond mu J.
 #   mass      rho eta_t = -div(j) - J,   j = rho_s d grad phi
 #   superflow phi_t = -d mu = -F eta + s theta                                          (fountain term)
-#   heat      dE = T dS + mu dm, with S_t = rho d c theta_t / T0 + s rho eta_t:
-#             rho d c theta_t = T0 s div(j) - L* J - (G + 2 nu R) theta + div(kappa d grad theta) + q
+#   heat      dE = T dS + mu dm, with S_t = C theta_t / T0 + s rho eta_t:
+#             C theta_t = T0 s div(j) - L* J - (G + 2 nu R) theta + div(kappa d grad theta) + q
 #             superfluid that leaves takes no entropy along: what stays behind gets warmer.
-# c = heat capacity per mass, G [W/(m^2 K)] conductance to a substrate held at T0 (Kapitza), kappa conductivity along the
-# film, q heat brought in [W/m^2]. No heat goes with the superflow, no viscosity of the clamped normal fluid.
+# C = rho d c + C_s heat capacity per area: c per mass of the liquid, C_s = T0 dS_s/dT of its surface (thermal ripples,
+# helium_data.surface_heat_capacity; 5 x the liquid at 0.3 K in 10 nm). S_s does not depend on h, so it enters nothing
+# else as long as the wave leaves the area of the surface alone. Left out is T0 S_s x (growth of the area): on a surface
+# of radius R it is S_s / (rho s) x 2 / R of the entropy term (S_s / (rho s) about 50 nm at 0.5 K, 120 nm at 0.3 K), on a
+# wall that stretches alike. A specific heat typed by the user is all of C: C_s = 0.
+# G [W/(m^2 K)] conductance to a substrate held at T0 (Kapitza), kappa conductivity along the film, q heat brought in
+# [W/m^2]. No heat goes with the superflow, no viscosity of the clamped normal fluid.
 #
 # Evaporation (kinetic theory of an ideal, monatomic gas; Hertz-Knudsen). The gas far away stays a Maxwell gas at p0, T0;
 # the film emits what it would absorb from a gas in equilibrium with it, p_eq(T, h) (beta: accommodation coefficient, the
@@ -30,7 +35,7 @@ potential of a film at rest on a surface that is not equally warm. Host numpy, s
 # X2, X1 = F eta - s theta, X2 = theta / T0: a11 = K, a12 = a21 = K q*, a22 = K q*^2 + 2 nu R T0, q* = L* + T0 s:
 # symmetric, determinant K 2 nu R T0 > 0.
 #
-# Second law. E2 = (1/2) int rho_s d v^2 + rho eta F eta + rho d c theta^2 / T0 dA (>= 0) changes by
+# Second law. E2 = (1/2) int rho_s d v^2 + rho eta F eta + C theta^2 / T0 dA (>= 0) changes by
 #   dE2/dt = -int J^2 / K + (G + 2 nu R) theta^2 / T0 + kappa d |grad theta|^2 / T0 dA = -T0 x (entropy produced) <= 0
 # (the cross terms s theta div(j) and J L* theta / T0 cancel in pairs, by the symmetry above). exp(+j omega t): every mode
 # has Im omega >= 0, and > 0 as soon as one of these terms acts on it. The weak form below keeps this exactly, because one
@@ -40,7 +45,7 @@ potential of a film at rest on a surface that is not equally warm. Host numpy, s
 #   eta:    eta: -K A / rho          theta: -K L* / T0 M
 #   phi:    theta: +rho s M
 #   theta:  phi: -T0 s L             eta: -L* K A / rho        theta: -L*^2 K / T0 M - mass(G + 2 nu R) - stiffness(kappa d)
-#   capacity mass(rho d c). A must hold every other restoring term: this contributor runs last.
+#   capacity mass(C). A must hold every other restoring term: this contributor runs last.
 # Moving wall (linear.py "Moving wall": amplitudes a and rates v of the modes of the solid, B = B_f + B_s, C). The normal
 # fluid and its entropy go with the wall, so only the superflow relative to it leaves heat behind, and the thickness changes
 # by stretching without a change of s: S_t + S div u_t = ..
@@ -52,13 +57,14 @@ potential of a film at rest on a surface that is not equally warm. Host numpy, s
 # (L phi -> L phi + N^H eta in the entropy term). The change of rho_s with theta, which needs v0 != 0, is left out.
 # The system is unsymmetric (T is not scaled to its conjugate), real without any loss, complex with one.
 #
-# Plane wave exp(j omega t - j k x), F = f + sigma k^2 / rho, r = rho_s / rho, C = rho d c:
+# Plane wave exp(j omega t - j k x), F = f + sigma k^2 / rho, r = rho_s / rho:
 #   j omega phi = -F eta + s theta
 #   j omega rho eta = rho_s d k^2 phi - J
 #   j omega C theta = -T0 s rho_s d k^2 phi - L* J - (G + 2 nu R + kappa d k^2) theta
-# Limits: substrate or gas fast (theta -> 0): omega^2 = r d k^2 F, third sound. No exchange at all: omega^2 = r k^2 (d F +
-# T0 s^2 / c); the second part is the speed (squared) of fifth sound. Evaporation so fast that J / K -> 0, heat capacity and
-# gas conduction small beside the latent heat: omega^2 = r d k^2 F (1 + T0 s / L*)^2. The gas conducts in proportion to K:
+# Limits: substrate or gas fast (theta -> 0): omega^2 = r d k^2 F, third sound. No exchange at all: omega^2 = r d k^2 (F +
+# T0 s^2 rho / C); the second part is the speed (squared) of fifth sound. Evaporation so fast that J / K -> 0, heat
+# capacity and gas conduction small beside the latent heat: omega^2 = r d k^2 F (1 + T0 s / L*)^2. The gas conducts in
+# proportion to K:
 # its share g = 2 (R T0 / L*)^2 of L*^2 K / T0 (a few %) stays however large K is, with L* (1 + g) for L* in that formula.
 # Literature: K. R. Atkins, Phys. Rev. 113, 962 (1959) introduced third sound with temperature changes and evaporation;
 # D. J. Bergman, Phys. Rev. 188, 370 (1969) and Phys. Rev. A 3, 2053 (1971) added the heat flow into substrate and gas,
@@ -83,8 +89,9 @@ potential of a film at rest on a surface that is not equally warm. Host numpy, s
 # temperature varies over the longer scale of that vibration, its Y is then smaller (|k| delta >> 1) than the one used.
 #
 # Helium in inner corners (corners.py) leaves its heat T0 s rho a_t per length on the corner line, from where the film
-# takes it: theta = that heat / Y, Y = j omega rho c A + (per face) sqrt(kappa d X), X = G + 2 nu R + K q*^2 / T0 + j
-# omega rho (c d + T0 s^2 / f): exchange and heat capacity at even mu, which levels out at once over such short ways.
+# takes it (the surface has the area of the faces, the arc is a little shorter): theta = that heat / Y,
+# Y = j omega rho c A + (per face) sqrt(kappa d X), X = G + 2 nu R + K q*^2 / T0 + j
+# omega (C + rho T0 s^2 / f): exchange and heat capacity at even mu, which levels out at once over such short ways.
 # The width sqrt(kappa d / |X|) is often below an element, 0 for kappa = 0: the elements then take the heat instead,
 # with Y_h, that of an endless row of them (condensed to its ends a, b: Y_h^2 = a^2 - b^2). Beside the spring rho /
 # (dA/dm) of a the heat is a spring rho x, x = j omega T0 s^2 rho / Y, so the mesh moves the wave by
@@ -174,21 +181,23 @@ class SolidImpedance:
 class FilmHeat:
     """Adds the temperature change theta to a LinearFilm (module header) and splits the losses of its solutions. All
     other restoring terms and the background flow must be on the film already. temperature T0 [K] > 0, entropy s [J/(kg K)]
-    and specific_heat c [J/(kg K)] of the liquid; conductivity kappa [W/(m K)] along the film; conductance G [W/(m^2 K)] to
-    the substrate (coefficient of the space, complex for SolidImpedance.in_series); exchange: VapourExchange or None (no
-    evaporation)."""
+    and specific_heat c [J/(kg K)] of the liquid, surface_capacity C_s [J/(m^2 K)] of its surface; conductivity kappa
+    [W/(m K)] along the film; conductance G [W/(m^2 K)] to the substrate (coefficient of the space, complex for
+    SolidImpedance.in_series); exchange: VapourExchange or None (no evaporation)."""
 
-    def __init__(self, film, temperature, *, entropy, specific_heat, conductivity=0.0, conductance=0.0, exchange=None):
+    def __init__(self, film, temperature, *, entropy, specific_heat, surface_capacity=0.0, conductivity=0.0,
+                 conductance=0.0, exchange=None):
         space = film.space
         self.film, self.temperature, self.entropy = film, float(temperature), float(entropy)
         self.specific_heat, self.conductivity = float(specific_heat), float(conductivity)
+        self.surface_capacity = float(surface_capacity)
         self.conductance = conductance = space.at_quadrature(conductance)
         if not (self.temperature > 0.0 and self.entropy >= 0.0 and specific_heat > 0.0 and conductivity >= 0.0
-                and (np.real(conductance) >= 0.0).all()):
+                and surface_capacity >= 0.0 and (np.real(conductance) >= 0.0).all()):
             raise ValueError(f'{film.name}: a film temperature needs a temperature and a specific heat > 0, and an entropy, '
-                             'conductivity and conductance >= 0')
+                             'conductivity, conductance and heat capacity of the surface >= 0')
         self._mass = space.mass(1.0)
-        self.capacity = space.mass(film.density * specific_heat * film.thickness)
+        self.capacity = space.mass(film.density * specific_heat * film.thickness + surface_capacity)
         if film.corners is not None:                         # corners.py: as warm as the film beside them
             self.capacity = (self.capacity + film.density * specific_heat * film.corners.contents).tocsr()
         self._mobility = self._heat = np.zeros(space.n_dofs)                                   # K, L* per dof
@@ -204,6 +213,13 @@ class FilmHeat:
         if conductivity:
             self._conducting['film_conduction'] = space.stiffness(conductivity * film.thickness)
         self._add_terms()
+
+    @property
+    def surface_share(self) -> float:
+        """Part of the heat capacity of the film at rest that is in its surface."""
+        space, surface = self.film.space, self.surface_capacity
+        liquid = float(space.integral(self.film.density * self.specific_heat * self.film.thickness))
+        return surface * space.area / (liquid + surface * space.area)
 
     def _rows(self, matrix, factors):
         """matrix with row i x factors[i], on the space's pattern (equal factors over a film part: symmetry stays)."""
@@ -265,7 +281,7 @@ class FilmHeat:
 
     def energy(self, eta, phi_amplitude, temperature, solid=None, corner=None) -> tuple:
         """(film, thermal): time means of the two parts of E2 [J], flow and surface (with the energy of a vibrating
-        solid and of the helium in corners), rho d c theta^2 / T0."""
+        solid and of the helium in corners), C theta^2 / T0."""
         if (corner is None) != (self.film.corners is None):
             raise ValueError(f'{self.film.name}: the energy of a wave needs its helium in the corners')
         potential = 1j * np.asarray(phi_amplitude)
@@ -333,7 +349,8 @@ def corner_mesh_shift(heat, held, restoring, omega, change, energy) -> tuple:
                                  for value in (heat.exchange.mobility, heat.exchange.heat,
                                                heat.exchange.gas_conductance))
         gone = gone + gas + mobility * (latent + start * entropy) ** 2 / start
-    taken = gone + 1j * omega * density * (heat.specific_heat * thickness + start * entropy ** 2 / force)
+    taken = gone + 1j * omega * (density * (heat.specific_heat * thickness + start * entropy ** 2 / force)
+                                 + heat.surface_capacity)
     conduction = heat.conductivity * thickness
     if space.kind == 'outline':
         ends = space.dof_points[space.element_dofs[faces][..., :2]]
@@ -414,6 +431,7 @@ class FilmHeatModel:
         self.temperature = float(temperature)
         self.name = None                       # the film_temperature feature, None: waves at constant temperature
         self.entropy = self.specific_heat = None                 # of the liquid at T0, for the waves
+        self.surface_capacity = 0.0            # [J/(m^2 K)] of its surface, 0 beside a typed specific heat
         self.typed_entropy = None              # an entropy typed in the feature; None: the table, for the film at rest too
         self.conductivity = 0.0
         self.vapour = None                     # (latent heat, saturated pressure, accommodation) of an evaporation feature
@@ -482,7 +500,8 @@ class FilmHeatModel:
             conductance = conductance + (value * solver.elements_in(mask) if solid is None else
                                          self._with_solid(solver, mask, value, solid))
         self.heat = FilmHeat(film, self.temperature, entropy=self.entropy, specific_heat=self.specific_heat,
-                             conductivity=self.conductivity, conductance=conductance, exchange=exchange)
+                             surface_capacity=self.surface_capacity, conductivity=self.conductivity,
+                             conductance=conductance, exchange=exchange)
     add_terms.runs_last = True                 # J holds the restoring terms and the flow of all other contributors
 
     # ---- a solid that warms with the wave ----
@@ -604,9 +623,11 @@ class LossRecord:
 
     def __init__(self):
         self.modes, self.driven = [], []       # [(resonance number, frequency, mode_losses)], [(frequency, W, W, powers)]
+        self.surface_share = 0.0               # FilmHeat.surface_share of the film
 
     def observe(self, solver, eigen_solve) -> None:
         model = solver.film_heat
+        self.surface_share = model.heat.surface_share
         self.modes = [(resonance.number, resonance.frequency,
                        mode_losses(model.heat_of(resonance.mode), resonance.mode))
                       for resonance in eigen_solve.resonances]
@@ -616,6 +637,7 @@ class LossRecord:
 
     def sample(self, solver, response) -> None:
         heat, fields = solver.film_heat.heat, (response.eta, response.phi_amplitude, response.extra[TEMPERATURE])
+        self.surface_share = heat.surface_share
         self.driven.append((response.omega / (2.0 * math.pi),
                             *heat.energy(*fields, corner=response.extra.get('corner')),
                             heat.losses(*fields)))

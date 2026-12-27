@@ -81,8 +81,6 @@ objects and every registration point are in the header of `solver.py`. Here is o
   temperature and the entropy of a step belong together (header), never replace one of them by -int s dT.
 - The superfluid share rho_s(T) / rho_s(T0) is constant within a step; the kinetic energy it frees between two steps is
   `converted` (energy balance) and heats the film. Friction, release and pair speeds of vortices do not follow T.
-- Heat capacity in time counts the surface (`helium_data.surface_heat_capacity`), `thermal` (one frequency) does not:
-  compare the two with `SolvedHeat(surface=False)` only.
 - Evaporation in time (`evaporation.GasExchange`) needs a `heat_signal`; the gas is a
   reservoir at the pressure of the film at rest. mu' of the film counts everything but pressure signals and damping. Work,
   loss and what the gas took are each booked with J: change one and the energy balance (kept to 1e-9) breaks.
@@ -90,6 +88,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
   small waves came out 20 times too low.
 
 ## Temperature and evaporation (`thermal`, `evaporation`; couplings: `coupling/definitions_superfluid.py`)
+- The heat capacity per area is rho d c + `helium_data.surface_heat_capacity`, in `thermal` as in `heating`: change both.
+  A specific heat the user types is all of it (surface 0).
 - The thermal energy rho d c theta^2 / T0 is not in `total_energy` or m_eff. With the losses of `FilmHeat.losses`, 2
   Im omega x (film + thermal energy) = their sum.
 - Read the heat terms of a mode through `heat_of(mode)`, not `film.heat`: with a `SolidImpedance` each mode has its
@@ -301,8 +301,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
   its effective mass is that of the drawn half; parity sectors of a study do not know the film.
 - Film temperature: gas in a small closed cell (its pressure couples all points: a dense row), waves in the gas and
   its drift, a solid thinner than the depth its heat reaches or with ballistic phonons, helium properties that vary
-  along the film, viscous flow of the normal fluid, the heat capacity of the surface (ripplons, most of it below 0.7 K in
-  10 nm; runs in time have it). In time: conduction along the film, a solid that warms, a gas other than a reservoir,
+  along the film, viscous flow of the normal fluid, entropy that a growing surface draws in (curved or stretching
+  walls). In time: conduction along the film, a solid that warms, a gas other than a reservoir,
   heat from `linear_damping`, vortex friction and speeds that follow T.
 - Steady evaporation: flow resistance and conduction of the gas, a dry spot above the critical velocity, use in a
   study of waves (stationary only).

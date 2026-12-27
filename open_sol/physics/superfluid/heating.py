@@ -4,7 +4,7 @@ inside functions."""
 # Solved temperature. Third unknown of nonlinear.py: theta = T - T0 at every quadrature point, because heat does not flow
 # along the film (about 1 um in 1 us, estimate) and the superflow carries no entropy. Per area
 #   S = rho h s(T) + S_s(T),   T S_t = q - q_s(T) - q_e(T, mu')
-# S_s: entropy of the surface (helium_data.surface_entropy, ripplons: most of the heat capacity below 0.7 K in 10 nm, does
+# S_s: entropy of the surface (T dS_s/dT = helium_data.surface_heat_capacity, most of the total below 0.7 K in 10 nm, does
 # not depend on h), q absorbed power, q_e, J: evaporation.GasExchange, q_s = G (T^4 - T0^4) / (4 T0^3) into a solid that
 # stays at T0 (phonon radiation; G: its slope at T0).
 #
@@ -39,19 +39,16 @@ _ROUNDS = 60
 
 
 class Entropies:
-    """Per T0 = start [K]: s - s(T0), A, s' of the liquid (per kg) and of the surface (per m^2, 0 without `surface`)
-    against theta. Exact integrals of capacities that are linear between grid points counted from T0, so small theta
-    keep their digits."""
+    """Per T0 = start [K]: s - s(T0), A, s' of the liquid (per kg) and of the surface (per m^2) against theta. Exact
+    integrals of capacities that are linear between grid points counted from T0, so small theta keep their digits."""
 
-    def __init__(self, start, surface=True):
+    def __init__(self, start):
         self.start, self.entropy = float(start), float(helium_data.entropy(start))
-        self.surface_entropy = float(helium_data.surface_entropy(start)) if surface else 0.0
         self.below = math.ceil(start / _GRID)
         count = self.below + math.ceil((helium_data.T_MAX + _SPARE - start) / _GRID) + 1
         nodes = _GRID * (np.arange(count) - self.below)
         warm = np.clip(start + nodes, 1e-4, helium_data.T_MAX)
-        slopes = [helium_data.specific_heat(warm) / warm,
-                  helium_data.surface_heat_capacity(warm) / warm * (1.0 if surface else 0.0)]
+        slopes = helium_data.specific_heat(warm) / warm, helium_data.surface_heat_capacity(warm) / warm
         self._tables = []                                              # (s', its slope in the cell above, s, A)
         for slope in slopes:
             rise = np.diff(slope) / _GRID
@@ -147,14 +144,13 @@ class TypedHeat:
 
 class SolvedHeat:
     """The film temperature solved from absorbed power (header). power: warming.FilmPower; gas: evaporation.GasExchange
-    or None; conductance (m, 1) or 0: G [W/(m^2 K)]; surface: count the entropy of the surface (off: to compare with
-    thermal, which does not have it)."""
+    or None; conductance (m, 1) or 0: G [W/(m^2 K)]."""
     fountain = 0.0                                        # none of the drives is its V_T
 
-    def __init__(self, solver, space, power, gas, conductance, surface=True):
+    def __init__(self, solver, space, power, gas, conductance):
         self.solver, self.space, self.power, self.gas, self.conductance = solver, space, power, gas, conductance
         self.start, self.density = power.temperature, solver.helium.density
-        self._entropies, self._share = Entropies(self.start, surface), SuperfluidShare(self.start)
+        self._entropies, self._share = Entropies(self.start), SuperfluidShare(self.start)
         self._least = -(1.0 - _COLDEST) * self.start
         self._most = helium_data.T_MAX + 0.5 * _SPARE - self.start
         self.absorbed = self.to_solid = self.stored = 0.0                                       # [J] since the start

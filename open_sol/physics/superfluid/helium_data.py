@@ -77,6 +77,8 @@ _PHONON_LIMIT = 1e-2               # [K] start of the specific heat spline; belo
 _LANDAU_LIMIT = 1.2                # [K] below: normal fraction from the excitations, above: from the spline
 _VAPOUR_BLEND = (0.65, 0.85)       # [K] ideal-vapour law below, spline above (they agree to about 1e-3 between)
 _LATENT_BLEND = (0.5, 0.7)         # [K] ideal-vapour formula below, spline above (they agree to 3.3e-4 between)
+_RIPPLE_BLEND = (0.3, 0.5)         # [K] surface: ripples below, spline above (they agree to 3 % at 0.3 K, 1 % at 0.5 K)
+_RIPPLE = 0.417                    # (7 / 9 pi) Gamma(7/3) zeta(7/3): heat capacity of the ripples of a surface
 _CALORIC_POINTS = 4001             # of the logarithmic temperature grid of the entropy integral (error ~ 1e-5)
 
 
@@ -255,26 +257,19 @@ def surface_tension(temperature):
     return _spline(_SURFACE_TENSION)(_checked(temperature, 'surface tension'))[()]
 
 
-def surface_entropy(temperature):
-    """Entropy of the free surface [J/(m^2 K)], -d(surface tension)/dT of the [DB98] spline: 6.5e-6 at 0.5 K, 1.9e-5 at 1 K,
-    4.3e-5 at 1.5 K. Thermal ripples (ripplons, omega^2 = sigma k^3 / rho) alone give 0.134 (rho / sigma)^(2/3) (7 / 3)
-    k_B^(7/3) T^(4/3) / hbar^(4/3): within 5 % of this from 0.2 to 0.65 K, 16 % less at 1 K. No film thickness in it: k h
-    is about 12 at 0.5 K in 10 nm."""
-    return -_surface_slopes()[0](_checked(temperature, 'surface entropy'))[()]
-
-
 def surface_heat_capacity(temperature):
-    """T d(surface_entropy)/dT [J/(m^2 K)]: 8.4e-6 at 0.5 K, 3.6e-5 at 1 K. In a 10 nm film more than that of the liquid
-    itself below about 0.7 K."""
+    """Heat capacity of the free surface [J/(m^2 K)], -T d^2(surface tension)/dT^2: 1.0e-6 at 0.1 K, 8.4e-6 at 0.5 K,
+    3.6e-5 at 1 K. In a 10 nm film more than that of the liquid itself below about 0.7 K.
+
+    Above 0.5 K the [DB98] spline. Below 0.3 K its second derivative follows the choice of its end (25 % too high at 0.1 K);
+    there thermal ripples of the surface (ripplons, omega^2 = sigma k^3 / rho), _RIPPLE (rho / sigma)^(2/3) k_B^(7/3)
+    T^(4/3) / hbar^(4/3); both agree to 1 % at 0.4 and 0.5 K. No film thickness in it: k h of the ripples is about 12 at
+    0.5 K and 4 at 0.1 K in 10 nm."""
     values = _checked(temperature, 'surface heat capacity')
-    return (-values * _surface_slopes()[1](values))[()]
-
-
-@functools.lru_cache(maxsize=None)
-def _surface_slopes() -> tuple:
-    """First and second derivative of the surface tension spline."""
-    spline = _spline(_SURFACE_TENSION)
-    return spline.derivative(1), spline.derivative(2)
+    ripples = (_RIPPLE * (float(density(0.0)) / float(surface_tension(0.0))) ** (2.0 / 3.0)
+               * K_B ** (7.0 / 3.0) * (values / HBAR) ** (4.0 / 3.0))
+    share = _spline_share(values, _RIPPLE_BLEND)
+    return ((1.0 - share) * ripples - share * values * _spline(_SURFACE_TENSION).derivative(2)(values))[()]
 
 
 def first_sound_speed(temperature):

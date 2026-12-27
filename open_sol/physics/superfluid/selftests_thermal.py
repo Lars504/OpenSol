@@ -29,6 +29,11 @@ class _Liquid(NamedTuple):
     temperature: float
     entropy: float
     specific_heat: float
+    surface: float = 0.0                          # heat capacity per area of the surface
+
+    @property
+    def capacity(self) -> float:
+        return _RHO * _THICKNESS * self.specific_heat + self.surface
 
 
 _WARM = _Liquid(_TEMPERATURE, _ENTROPY, _SPECIFIC_HEAT)
@@ -58,7 +63,7 @@ def _force(k) -> float:
 
 def _matrix(k, coefficients, liquid=_WARM) -> np.ndarray:
     """d/dt (phi, eta, theta) of the plane wave."""
-    temperature, entropy, capacity = liquid.temperature, liquid.entropy, _RHO * _THICKNESS * liquid.specific_heat
+    temperature, entropy, capacity = liquid.temperature, liquid.entropy, liquid.capacity
     force, flow = _force(k), _FLOW * k ** 2
     mobility, heat = coefficients['mobility'], coefficients['heat']
     leak = coefficients['gas'] + coefficients['conductance'] + coefficients['conductivity'] * _THICKNESS * k ** 2
@@ -75,18 +80,18 @@ def _wave(k, coefficients, liquid=_WARM) -> tuple:
     return complex(omega[wave]), vectors[:, wave]
 
 
-def _budget(k, coefficients) -> dict:
+def _budget(k, coefficients, liquid=_WARM) -> dict:
     """Quality factors of thermal.mode_losses from the plane wave."""
-    omega, (phi, eta, theta) = _wave(k, coefficients)
+    omega, (phi, eta, theta) = _wave(k, coefficients, liquid)
     evaporated = _force(k) * eta + coefficients['heat'] * theta / _TEMPERATURE                # J / K
     warm = abs(theta) ** 2 / _TEMPERATURE
     powers = {'evaporation': coefficients['mobility'] * abs(evaporated) ** 2, 'gas_conduction': coefficients['gas'] * warm,
               'substrate': np.real(coefficients['conductance']) * warm,
               'film_conduction': coefficients['conductivity'] * _THICKNESS * k ** 2 * warm}
-    stored = _FLOW * k ** 2 * abs(phi) ** 2 + _RHO * _force(k) * abs(eta) ** 2 + _CAPACITY * warm
+    stored = _FLOW * k ** 2 * abs(phi) ** 2 + _RHO * _force(k) * abs(eta) ** 2 + liquid.capacity * warm
     return {'q_total': omega.real / (2.0 * omega.imag),
             **{f'q_{name}': omega.real * stored / (2.0 * power) for name, power in powers.items()},
-            'thermal_share': _CAPACITY * warm / stored, 'temperature_per_thickness': abs(theta / eta)}
+            'thermal_share': liquid.capacity * warm / stored, 'temperature_per_thickness': abs(theta / eta)}
 
 
 # ---- superfluid_film_temperature_waves (no runs) ----
@@ -247,12 +252,18 @@ def _wave_on_solid(k) -> complex:
     return omega
 
 
-def _model_spec(title, features, study, target=0.0, gas=1.0, **solid):
+def _tabled() -> _Liquid:
+    """The typed entropy with the heat capacities of an empty specific_heat, 1/10 of it that of the surface."""
+    from .helium_data import specific_heat, surface_heat_capacity
+    return _Liquid(_TEMPERATURE, _ENTROPY, float(specific_heat(_TEMPERATURE)), float(surface_heat_capacity(_TEMPERATURE)))
+
+
+def _model_spec(title, features, study, target=0.0, gas=1.0, film_heat=_SPECIFIC_HEAT, **solid):
     settings = {'helium_properties': 'typed', 'helium_density': _RHO, 'helium_surface_tension': _SIGMA,
                 'superfluid_fraction': _FRACTION, 'temperature': _TEMPERATURE, 'gravity': 0.0,
                 'mean_thickness': _THICKNESS, 'target_frequency': target}
     common = [FeatureSpec('coating', 'film', ['all'], {'alpha_vdw': _ALPHA}),
-              FeatureSpec('warmth', 'film_temperature', [], {'entropy': _ENTROPY, 'specific_heat': _SPECIFIC_HEAT,
+              FeatureSpec('warmth', 'film_temperature', [], {'entropy': _ENTROPY, 'specific_heat': film_heat,
                                                              'thermal_conductivity': _CONDUCTIVITY}),
               FeatureSpec('gas', 'evaporation', [], {'latent_heat': _LATENT, 'vapour_pressure': gas * _PRESSURE,
                                                      'accommodation_coefficient': _ACCOMMODATION}),
@@ -267,14 +278,15 @@ def _model_spec(title, features, study, target=0.0, gas=1.0, **solid):
 
 def _model_specs():
     k = _wavenumber(1)
-    frequency = _wave(k, _coefficients(**_LOSSES['all']))[0].real / (2.0 * math.pi)
+    frequency, tabled = (_wave(k, _coefficients(**_LOSSES['all']), liquid)[0].real / (2.0 * math.pi)
+                         for liquid in (_WARM, _tabled()))
     heated = [FeatureSpec('light', 'heat_drive', ['all'], {'heat_flux': f'{_FLUX!r} * cos({k!r} * x)',
                                                            'absorbed_fraction': _ABSORBED}),
               FeatureSpec('warm', 'film_temperature_probe', ['quarter']),
               FeatureSpec('moved', 'film_probe', ['quarter'])]
     modes = StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1})
     sweep = StudySpec(type=FREQUENCY_RESPONSE_STUDY, settings={'frequencies': [frequency * shift for shift in _SHIFTS]})
-    return {'modes': _model_spec('film temperature: damped wave', [], modes, frequency),
+    return {'modes': _model_spec('film temperature: damped wave', [], modes, tabled, film_heat=None),
             'driven': _model_spec('film temperature: heated strip', heated, sweep),
             'modes_on_solid': _model_spec('film temperature: wave that warms the solid', [], modes,
                                           _OFF_TARGET * _wave_on_solid(k).real / (2.0 * math.pi), _LITTLE_GAS,
@@ -285,14 +297,15 @@ def _model_specs():
 
 def _check_model(results_by_name):
     checks, k = SubChecks(), _wavenumber(1)
-    held, on_solid = _coefficients(**_LOSSES['all']), _wave_on_solid(k)
-    for suffix, omega, coefficients_at in (('', _wave(k, held)[0], lambda omega: held),
-                                           ('_on_solid', on_solid, _on_solid)):
+    held, on_solid, tabled = _coefficients(**_LOSSES['all']), _wave_on_solid(k), _tabled()
+    for suffix, omega, coefficients_at, liquid in (('', _wave(k, held, tabled)[0], lambda omega: held, tabled),
+                                                   ('_on_solid', on_solid, _on_solid, _WARM)):
         table = results_by_name[f'modes{suffix}'].result(_PHYSICS, 'losses')
         row = dict(zip(table['columns'], table['rows'][0]))
         checks.add_relative(f'frequency{suffix}', row['frequency'], omega.real / (2.0 * math.pi), _TOLERANCE)
-        for name, value in _budget(k, coefficients_at(omega)).items():
+        for name, value in _budget(k, coefficients_at(omega), liquid).items():
             checks.add_relative(f'{name}{suffix}', row[name], value, 1e-4)
+        checks.add_error(f'surface_share{suffix}', abs(row['surface_heat_share'] - liquid.surface / liquid.capacity), 1e-6)
         checks.add(f'no_other_loss{suffix}', math.isinf(row['q_other']), row['q_other'])
         _check_driven(checks, results_by_name[f'driven{suffix}'], suffix, k, coefficients_at)
     stiff = _wave(k, _coefficients(evaporation=_LITTLE_GAS, conductance=_CONDUCTANCE, conductivity=_CONDUCTIVITY))[0]
@@ -336,7 +349,8 @@ THERMAL_FILM_CASES = (
         'superfluid_film_temperature_model', 'Superfluid film: features of the film temperature (1D)',
         'The model path with film_temperature, evaporation, substrate_conductance and heat_drive: quality factor by channel '
         'in the loss table, temperature and thickness at a point under an oscillating heat flux, and its power, against the '
-        'plane wave. The same on a solid that warms with the wave: the boundary in series with a half space at the '
-        'complex frequency of the wave, found from a target 30 % off.',
+        'plane wave; the damped wave with the heat capacities of the tables (liquid and surface). The same on a solid that '
+        'warms with the wave: the boundary in series with a half space at the complex frequency of the wave, found from a '
+        'target 30 % off.',
         _model_specs, _check_model),
 )
