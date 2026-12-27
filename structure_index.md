@@ -29,25 +29,25 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/fluid/: lines 1094-1125
 - open_sol/physics/heat/: lines 1127-1170
 - open_sol/physics/magnetic/: lines 1172-1337
-- open_sol/physics/mechanics/: lines 1339-1612
-- open_sol/physics/membrane/: lines 1614-1640
-- open_sol/physics/migration/: lines 1642-1650
-- open_sol/physics/moisture/: lines 1652-1660
-- open_sol/physics/nlfd/: lines 1662-1695
-- open_sol/physics/particles/: lines 1697-1705
-- open_sol/physics/pde/: lines 1707-1719
-- open_sol/physics/potential/: lines 1721-1813
-- open_sol/physics/semiconductor/: lines 1815-1887
-- open_sol/physics/species/: lines 1889-1898
-- open_sol/physics/superfluid/: lines 1900-1996
-- open_sol/plane_wave/: lines 1998-2004
-- open_sol/quantum/: lines 2006-2020
-- open_sol/quantum_well/: lines 2022-2029
-- open_sol/rcwa/: lines 2031-2040
-- open_sol/solvers/: lines 2042-2066
-- open_sol/thin_film/: lines 2068-2074
-- open_sol/viz/: lines 2076-2094
-- open_sol/web/: lines 2096-2133
+- open_sol/physics/mechanics/: lines 1339-1613
+- open_sol/physics/membrane/: lines 1615-1641
+- open_sol/physics/migration/: lines 1643-1651
+- open_sol/physics/moisture/: lines 1653-1661
+- open_sol/physics/nlfd/: lines 1663-1696
+- open_sol/physics/particles/: lines 1698-1706
+- open_sol/physics/pde/: lines 1708-1720
+- open_sol/physics/potential/: lines 1722-1814
+- open_sol/physics/semiconductor/: lines 1816-1888
+- open_sol/physics/species/: lines 1890-1899
+- open_sol/physics/superfluid/: lines 1901-1997
+- open_sol/plane_wave/: lines 1999-2005
+- open_sol/quantum/: lines 2007-2021
+- open_sol/quantum_well/: lines 2023-2030
+- open_sol/rcwa/: lines 2032-2041
+- open_sol/solvers/: lines 2043-2067
+- open_sol/thin_film/: lines 2069-2075
+- open_sol/viz/: lines 2077-2095
+- open_sol/web/: lines 2097-2134
 
 ## open_sol/
 
@@ -1608,6 +1608,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `tangent_update.py`: Tangent refresh rule and Newton proposal of the total-Lagrangian solids (2D triangles, 3D tetrahedra): full Newton or modified Newton that keeps the factorised tangent while the residual falls fast; full steps (no line search: on a thin ...
 - `thermoelastic.py`: Thermoelastic damping (TED) of the vibration modes of solid_mechanics (2D tensor and triangle meshes) and solid_mechanics_3d (tetrahedra): per mode the harmonic heat equation of its strain-rate heat source on the solid, Q_TED from the ...
 - `traction_jumps.py`: Kelly error indicator of the element-mesh solids: eta^2 per element from the traction jumps over element edges and faces (triangles and tetrahedra alike), and KnownTractions, what acts on the solid's surface: dead tractions, pressures, ...
+- `turning_loss.py`: Energy that the stiffness-proportional damping beta K0 of a nonlinear solid takes out of the turning of its material (nonlinear_solid.py, nonlinear_solid3d.py; dynamics with rayleigh_beta > 0): summed over the steps, reported where it ...
 - `viscoelastic.py`: Frequency-dependent isotropic moduli of the FEM solids (frequency_response): the generalized Maxwell / Kelvin-Voigt law G*(omega), K*(omega) per element, the member mask of each formulation and the parameter groups the harmonic system ...
 - `viscoelastic_laws.py`: The material law `viscoelastic` of constitutive.LAWS (nonlinear solids, time_dependent): small-strain generalised Maxwell solid (Prony series in shear and bulk) with a time-temperature shift, a glass transition in the thermal expansion ...
 
