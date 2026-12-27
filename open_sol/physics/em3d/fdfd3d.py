@@ -30,6 +30,7 @@ from ...core.solver_base import PhysicsSolver
 from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, LDLT_FACTORIZATIONS, ArpackShiftInvertSolver,
                                             pattern_combination)
 from ...solvers.direct_estimates import vector_3d_size_issue
+from ..em.bloch_bands import BlochPencil, yee_axis_positions
 from ..em.eigenfrequency import solve_resonances
 from ..em.undamped_poles import undamped_chi_grid
 from ..em.yee_grid import face_partner, face_shares
@@ -220,24 +221,53 @@ class FDFDPhysics3D(StaticEM3DContract, PhysicsSolver):
         direct_estimates.vector_3d_size_issue, or cuDSS under its own device check) -> EigenSolve."""
         self.eigen_solve = None
         system = self._refresh_system()
+        self.eigen_solve = solve_resonances(system.operator, system.mass, system.omega, system.energy_weights,
+                                            system.in_window, n_resonances, symmetrizer=system.symmetrizer,
+                                            **self._search_options(system))
+        self.host_factor_bytes = self.eigen_solve.info['factor_host_bytes']
+        return self.eigen_solve
+
+    def _search_options(self, system):
+        """Keywords of solve_resonances that hold at every Bloch vector (all but the symmetrizer); ValueError beyond the
+        size rule of a host factor."""
         issue = (None if self.eigen_solver.factorization in CUDSS_FACTORIZATIONS
                  else vector_3d_size_issue(system.live.n_unknowns))
         if issue is not None and issue[0] == 'error':
             raise ValueError(f'eigenfrequency solve: {issue[1]}')
+        options = {'spectral_map': 'squared_cayley', 'warnings': () if issue is None else (issue[1],),
+                   'eigen_solver': self.eigen_solver, 'ordering': system.elimination_order,
+                   'tolerance_floor': ARPACK_TOLERANCE_FLOOR if self.boundary_config.needs_cpml else 0.0,
+                   'basis_per_wanted': ARNOLDI_BASIS_PER_WANTED}
         region = self.resonance_region
-        region_options = {} if region is None else {   # each cell owns its +x / +y / +z E faces (as in_window)
-            'in_region': np.tile(region.cells.ravel(), 3)[system.live.full_index],
-            'min_region_fraction': region.min_fraction}
-        self.eigen_solve = solve_resonances(system.operator, system.mass, system.omega, system.energy_weights,
-                                            system.in_window, n_resonances, spectral_map='squared_cayley',
-                                            warnings=() if issue is None else (issue[1],),
-                                            eigen_solver=self.eigen_solver, ordering=system.elimination_order,
-                                            tolerance_floor=(ARPACK_TOLERANCE_FLOOR if self.boundary_config.needs_cpml
-                                                             else 0.0),
-                                            basis_per_wanted=ARNOLDI_BASIS_PER_WANTED, symmetrizer=system.symmetrizer,
-                                            **region_options)
-        self.host_factor_bytes = self.eigen_solve.info['factor_host_bytes']
-        return self.eigen_solve
+        if region is not None:   # each cell owns its +x / +y / +z E faces (as in_window)
+            options.update(in_region=np.tile(region.cells.ravel(), 3)[system.live.full_index],
+                           min_region_fraction=region.min_fraction)
+        return options
+
+    def bloch_pencil(self):
+        """em.bloch_bands.BlochPencil (the band sweep) of the live unknowns of the system assembled at the wavelength
+        setting; the system stays as it is. Fields of its bands are vectors of the live unknowns, as Resonance.field."""
+        system = self._refresh_system()
+        live, config = system.live, self.boundary_config
+        components, flat_cells = np.divmod(live.full_index, math.prod(self.shape))
+        cells = np.stack(np.unravel_index(flat_cells, self.shape), axis=1)
+        positions = np.empty(cells.shape)
+        for axis, (centres, hi_faces) in enumerate(yee_axis_positions(self.widths)):   # E_c on the +c face
+            index = cells[:, axis]
+            positions[:, axis] = np.where(components == axis, hi_faces[index], centres[index])
+        periods = tuple(float(np.sum(widths)) for widths in self.widths)
+        return BlochPencil(system.operator, system.mass, self._live_volumes(live), system.omega, cells=cells,
+                           positions=positions, grid_shape=self.shape, periodic=self.periodic, periods=periods,
+                           phases=config.bloch_phase_angles(periods), energy_weights=system.energy_weights,
+                           in_window=system.in_window, has_pml=config.needs_cpml,
+                           search=self._search_options(system))
+
+    def _live_volumes(self, live):
+        """(n,) dual volumes [m^3] of the live E faces, half on an antisymmetric plane (the image weighting: also the
+        plane rows' share of the symmetrizer)."""
+        volumes = face_dual_volumes(self.widths, self.periodic)[live.full_index]
+        volumes[live.plane_faces] *= 0.5
+        return volumes
 
     def select_resonance(self, number):
         """Show resonance `number` (1-based) of the last solve: E from its unknowns, H from the curl at its complex
@@ -296,8 +326,7 @@ class FDFDPhysics3D(StaticEM3DContract, PhysicsSolver):
         target_squared = (omega / C0) ** 2
         operator = pattern_combination(   # value-free pattern: cuDSS plan reuse across sweep values
             (scipy.sparse.diags(target_squared * mass), curl_curl_operator(ops, live, inverse_mu)), (1.0, -1.0))
-        dual_volumes = face_dual_volumes(self.widths, self.periodic)[live.full_index]
-        dual_volumes[live.plane_faces] *= 0.5   # the image weighting: also the plane rows' share of the symmetrizer
+        dual_volumes = self._live_volumes(live)
         symmetrizer = None if config.has_bloch_phase else (
             dual_volumes * face_stretches(self.shape, config, self._pml_cell_sizes, omega)[live.full_index])
         in_window_cells = np.zeros(self.shape, dtype=bool)

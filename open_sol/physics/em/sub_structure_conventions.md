@@ -403,6 +403,14 @@ Maps, filters, widenings and polish: its header.
 - `select_resonance` leaves `_solution_dirty` True, so the next step solves the driven problem again.
 - A resonance region is `ctx.domain_mask`: an object that touches the window edge also counts the PML cells beyond it.
 
+### Band sweep (`bloch_bands`, em_fdfd_ez / _hz / em_fdfd_3d on tensor meshes)
+- A solver joins by `bloch_pencil()`. The Bloch vector is an argument of the pencil: never change the boundary settings
+  of a solver per k. The pencil rewrites the phases of the entries that cross a periodic end, so an operator term that
+  reaches further than one cell, or that depends on k elsewhere, breaks it (the reach raises, the rest does not).
+- The pencil's matrix is one buffer: `at(k)` is valid until the next Bloch vector.
+- omega = 0 at the zone centre is a band in 2D and left out in 3D (the static gradients hide it).
+- Reduced Bloch vectors keep bands that the PML / region filter of a full solve would drop; the sweep warns.
+
 ### Adjoint, design regions (`adjoint`, `core/design_density`)
 - `eps_sensitivity()` is cached until the next `_solve` starts and is zero while a resonance is shown. `solve_adjoint`
   refuses a system reassembled since the last driven solve.

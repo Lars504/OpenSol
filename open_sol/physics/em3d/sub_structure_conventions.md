@@ -238,7 +238,8 @@ Beam sources (gaussian_beam3d, definition_beam3d):
 - Direct factor time grows as n^2: host SuperLU takes over 10 min at 1e5 unknowns, cudss_mixed about 1 s at 2.2e5. So
   self-tests and examples run on the gpu, and convergence is studied downward (thinner PML, coarser cells), never by
   larger grids.
-- Band diagram: a sweep over bloch_k<axis>. Bands above the light line are leaky.
+- Band diagram: a sweep over bloch_k<axis>, or `em.bloch_bands.bloch_band_sweep` (few full solves; em sub file). Bands
+  above the light line are leaky.
 - Mirror sectors of a sphere (centre on the window corner): m_z is antisymmetric about x = 0 and y = 0 and symmetric
   about z = 0; p_z is symmetric about x and y, antisymmetric about z.
 - Open: conformal PEC; periodic gmsh meshes (Nedelec pairs need the same node order on both faces); a self-test of
