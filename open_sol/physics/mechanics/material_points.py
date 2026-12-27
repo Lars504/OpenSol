@@ -145,11 +145,11 @@ class MaterialGroup:
 class MaterialStep:
     """One increment for every group: entries (Parameters at the end temperature, LawStep, free strain (N, 3)
     alpha dT + swelling or None) in group order; rise_end: the temperature rise [K] per mesh element at its end (None:
-    no temperature input); expands: a free strain acts; thermal_force: int G^T C e dV over the elastic-constant
-    groups [N], set by the owner when it expands."""
+    no temperature input), swelling: likewise [1]; expands: a free strain acts; thermal_force: int G^T C e dV over the
+    elastic-constant groups [N], set by the owner when it expands."""
 
-    def __init__(self, entries, rise_end, expands):
-        self.entries, self.rise_end, self.expands = entries, rise_end, expands
+    def __init__(self, entries, rise_end, expands, swelling=None):
+        self.entries, self.rise_end, self.expands, self.swelling = entries, rise_end, expands, swelling
         self.thermal_force = None
 
 
@@ -191,7 +191,7 @@ class MaterialPoints:
                 swollen = swelling[group.elements][:, None]
                 local = np.repeat(swollen, 3, axis=1) if local is None else local + swollen
             entries.append((group.parameters_at(end), LawStep(time_step, start, end, relaxed), local))
-        return MaterialStep(entries, rise_end, expands)
+        return MaterialStep(entries, rise_end, expands, swelling)
 
     def initial_history(self) -> tuple:
         return tuple(constitutive.initial_history(group.model, group.count, group.constants) for group in self.groups)

@@ -30,6 +30,7 @@ from ...core.renderer import FieldInfo
 from ...fem.dofs3d import lagrange_dofs_3d
 from ...fem.elasticity3d import COMPONENTS, assemble_body_load_3d, assemble_face_traction_3d
 from ...fem.finite_strain3d import FiniteStrainAssembler3D
+from ...fem.outline_fields import beside_walls
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_lagrange_3d
 from . import constitutive
@@ -133,6 +134,7 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
 
     tensor_arrays = STIFFNESS_TENSOR_ARRAYS_3D
     element_outputs = ELEMENT_OUTPUTS_3D
+    nodal_outputs = NODAL_OUTPUTS_3D
 
     def __init__(self, domain, material_model='linear_elastic', material_parameters=None, discretization='quadratic',
                  stepping=False, time_integration='quasi_static', time_step=1e-3, rho_infinity=0.8, rayleigh_alpha=0.0,
@@ -418,7 +420,15 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
             self._record_averages(t, replace_same_time)
         if not self.probes or self._assembler is None:
             return
-        for probe, element, reference in self.probes:
+        for number, (probe, element, reference) in enumerate(self.probes):
             dofs, values = self.lagrange_field(probe.field_component)
-            value = evaluate_lagrange_3d(dofs, values, np.array([element]), reference[None, :], gradients=False)[0][0]
+            value = None
+            if dofs.order == 0:   # on an outline between bodies: one of its sides
+                value = self.probe_side_value(probe.field_component, number, element, reference,
+                                              lambda elements: values[elements].mean())
+            if value is None:
+                located, void = (np.array([element]), reference[None, :]), self.outline_void(probe.field_component)
+                if void is not None:
+                    located = beside_walls(self.domain.mesh, *located, void)
+                value = evaluate_lagrange_3d(dofs, values, *located, gradients=False)[0][0]
             probe.record_value(np.float32(value), t, replace_same_time)

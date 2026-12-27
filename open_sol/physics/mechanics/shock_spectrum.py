@@ -215,9 +215,10 @@ class ShockResponse(ModalResult):
         fields = self.nodal(physics, basis, state)
         positions, units = position_columns(basis.dimensions)
         rows = []
-        for place, dof in self.places(basis, fields):
+        for place, dof, entries in self.places(physics, basis, fields):
             where = [float(value) for value in basis.layout.points[dof]]
-            rows += [[place, *where, name, 'm' if name.startswith('u_') else 'Pa', float(values[dof])]
+            rows += [[place, *where, name, 'm' if name.startswith('u_') else 'Pa',
+                      float(values[entries].mean())]
                      for name, values in fields.items()]
         return {'kind': 'table', 'columns': ['location', *positions, 'quantity', 'unit', 'peak'],
                 'units': ['', *units, '', '', ''], 'rows': rows,

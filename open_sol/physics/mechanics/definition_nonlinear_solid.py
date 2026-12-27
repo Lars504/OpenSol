@@ -336,7 +336,8 @@ _FEATURES = (
     FeatureType('solid_probe', 'Solid probe', 'probe', 'point',
                 params=(Param('component', 'choice', 'u_abs', label='Quantity', choices=tuple(FIELD_INFOS),
                               choice_labels=tuple((name, info.label) for name, info in FIELD_INFOS.items()),
-                              help='Sampled field (element fields: the mean over the solid elements at the node).',
+                              help='Sampled field (element fields: the mean over the solid elements at the node, on a '
+                                   'material outline those of the side of larger magnitude, with a warning).',
                               tip='Quantity recorded at the point.'),),
                 object_kinds=('point',), max_entities=1, result_kind='timeseries',
                 summary='Records a displacement, velocity, stress or strain at a point.',

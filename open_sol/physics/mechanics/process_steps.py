@@ -343,6 +343,15 @@ class ProcessSteps:
         rows[deposited] = np.arange(int(deposited.sum()))
         self._deposited = rows
 
+    def birth_steps(self) -> np.ndarray:
+        """(n_elements,) number of the last step that deposited an element, 0 of the starting parts: the strain since
+        the deposit jumps between them."""
+        born = np.zeros(self._final.size)
+        for step, part in zip(self.steps, self._parts):
+            if step.action == DEPOSIT:
+                born[part] = step.number
+        return born
+
     @contextmanager
     def _named(self, step):
         """Name the step in a refusal of its state."""

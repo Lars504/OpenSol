@@ -49,7 +49,7 @@ from .definition_buckling import (BUCKLING_STUDIES, buckling_issues, buckling_ta
 from .definition_dynamics import (DYNAMICS_PARAMS, SCALARS_HELP, dynamics_issues, dynamics_settings,
                                  follow_time_held, follow_time_loads, initial_values_feature, scalar_outputs,
                                  steps_in_time, time_values, timed, with_dynamics_memory, with_dynamics_time)
-from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY,
+from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, OUTLINE_SHARE,
                                 FORMULATION_PARAM, GEOMETRIC_NONLINEARITY_PARAMS, INITIAL_STRESS_PROPERTIES,
                                 LOSS_PROPERTIES, MATERIAL_PROPERTIES, MODAL_STUDIES, PHOTOELASTIC_P44_PARAM,
                                 PIEZO_MATERIAL_PROPERTIES, PML_FACE_CONSEQUENCE, PYROELECTRIC_PROPERTIES,
@@ -197,8 +197,8 @@ _DISCRETIZATION_PARAM = Param(
     help='Triangle meshes only (a tensor mesh ignores it: bilinear cells). quadratic: P2, isoparametric on curved '
          'boundaries, linear strain per element; linear: P1, constant strain (stiff in bending, locks toward '
          'poisson_ratio 0.5). ~2 (quadratic) or ~0.5 (linear) unknowns per element and component. Displayed strain / '
-         'stress are node averages over the solid elements (an interface smears over one element; displacements and '
-         'state() element values do not).',
+         'stress are drawn as node averages over the solid elements (an interface smears over one element); numbers '
+         '(derived values, line cuts, probes) keep the two sides of a material outline apart.',
     tip='How the displacement varies inside each triangle: quadratic is far more accurate per element, linear is '
         'cheaper.\n\nOnly used on a triangle mesh.')
 
@@ -1319,7 +1319,7 @@ def _fem_output_items(components, complex_shown, scalar_dofs, local, elements):
     imaginary = components if complex_shown else 0
     nodal = _FEM_DERIVED_OUTPUTS + components + 1 + imaginary
     return (f'nodal outputs ({nodal} x float64), their element point values and centroid fields',
-            FLOAT64_BYTES * (nodal * scalar_dofs + 2 * _FEM_DERIVED_OUTPUTS * local * elements
+            FLOAT64_BYTES * (nodal * scalar_dofs + (2 + OUTLINE_SHARE) * _FEM_DERIVED_OUTPUTS * local * elements
                              + (_FEM_CENTROID_OUTPUTS + imaginary) * elements))
 
 
@@ -2663,7 +2663,8 @@ _FEATURES = (
                 summary='Records a displacement, strain or stress at a point after every solve.',
                 description='Samples one output field at the point per re-solve, stationary iteration or end-of-run '
                             'flush (t = 0 in a stationary study): the containing cell on a tensor mesh, the node there '
-                            'on triangles (strain / stress node-averaged).',
+                            'on triangles (strain / stress node-averaged; on a material outline the side of larger '
+                            'magnitude, with a warning).',
                 apply=_apply_probe, result=_probe_result, validate=validate_points_inside, grids=_BOTH_GRIDS),
     _FREQUENCY_PROBE_2D,
     replace(resonance_table_feature('nearest target_frequency first'), grids=_BOTH_GRIDS),
@@ -2747,7 +2748,8 @@ SOLID_MECHANICS = PhysicsType(
                 'bilinear elements on the window cells, nodal displacement, outputs at the cell centres (u = mean of '
                 'the 4 corners), edge-extended into an EM PML ring. Triangle mesh: Lagrange elements (setting '
                 'discretization) on the elements with stiffness, sparse_direct; state() and coupled slots one value '
-                'per element (centroid), displayed fields nodal (strain / stress node-averaged), the PML ring void '
+                'per element (centroid), displayed fields nodal (strain / stress drawn node-averaged, numbers keep the '
+                'two sides of a material outline apart), the PML ring void '
                 'unless an elastic PML. Only there: initial_stress_*, stress_stiffening, geometric_nonlinearity, '
                 'Prescribed displacement (domain), damped modes (mechanical_loss_factor), free bodies at '
                 'target_frequency > 0 and in frequency responses, frequency_probe, complex support reactions, '

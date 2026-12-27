@@ -390,8 +390,9 @@ _FEATURES = tuple(
                               choice_labels=tuple((name, info.label) for name, info in _ALL_FIELDS.items()),
                               help='Displacements, rotations and velocities: the nodal value (u_normal, v_normal '
                                    'along the exact surface normal); forces, moments and layer stresses (these need '
-                                   'layer features): the mean over the elements at the node (facet frame e1 along the '
-                                   'mesh x direction, e2 along mesh y, e3 the normal).',
+                                   'layer features): the mean over the elements at the node, where the section changes '
+                                   'there those of the side of larger magnitude, with a warning (facet frame e1 along '
+                                   'the mesh x direction, e2 along mesh y, e3 the normal).',
                               tip='Which quantity to record.'),),
                 result_kind='timeseries', summary='Records a shell quantity at a point.',
                 description="Result 'timeseries': one sample per stationary solve or time step at the point's mesh "

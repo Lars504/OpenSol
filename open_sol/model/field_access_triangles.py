@@ -7,16 +7,13 @@ import numpy as np
 
 from ..core.backend import to_host
 from ..core.constants import DTYPE, FACES_3D, TRIANGLE_MESH
-from ..core.model_check import model_check_of
 from ..viz.display_reduce import default_reduction, pixel_reduction, point_bins, reduce_points_into
 from .definition_helpers import TRIANGLE_FIELD_PIXELS
-from .field_access import ElementAccess, evaluated_points as _evaluated, mode_volume_ratio
+from .field_access import ElementAccess, evaluated_points as _evaluated, mode_volume_ratio, outline_void
 from .field_data import FieldData
 from .interface_sampling import interface_selection
 
 KEPT_RASTERS = 4   # raster / window point sets kept per access (oldest dropped)
-ON_WALL = 1e-9          # least barycentric coordinate of a point that lies on an edge of its element
-SIDE_TOLERANCE = 1e-3   # relative difference of the sides of an outline that is reported for a point on it
 
 
 def _read_only_points(x_centres, y_centres) -> np.ndarray:
@@ -27,12 +24,6 @@ def _read_only_points(x_centres, y_centres) -> np.ndarray:
     points = points.reshape(-1, 2)
     points.flags.writeable = False
     return points
-
-
-def _outline_void(renderer, component):
-    """Bool (n_elements,) elements that hold none of this field (the renderer's outline_void), None without them."""
-    read = getattr(renderer, 'outline_void', None)
-    return None if read is None else read(component)
 
 
 class TriangleAccess(ElementAccess):
@@ -238,44 +229,11 @@ class TriangleAccess(ElementAccess):
         xy = self._point_xy(point)
         value = float(self._values(compiled, np.array([xy]), earlier)[0])
         holding = self.domain.point_locator().holding(xy)
-        sides = self._point_sides(compiled.names, holding.element)
+        sides = self._point_sides(compiled.names, holding.element, self.domain.mesh.element_edges)
         if len(sides) < 2:
             return value
         values = self._values(compiled, np.repeat([xy], len(holding.element), axis=0), earlier, LocatedPoints(holding))
-        means = [mean for mean in (float(values[side].mean()) for side in sides) if math.isfinite(mean)]
-        if not means or max(means) - min(means) <= SIDE_TOLERANCE * max(map(abs, means)):
-            return value
-        largest = max(means, key=abs)
-        model_check_of(self.domain).warn(
-            f"{operation}: point '{point}' lies on an outline where the expression jumps ("
-            f"{' | '.join(f'{mean:.4g}' for mean in means)}); {largest:.4g} is used. Move the point a little to the "
-            'side you mean', key=('outline side', operation, point))
-        return largest
-
-    def _point_sides(self, names, elements) -> list:
-        """The elements around one point (as positions, int64 arrays) per side of the outlines at which a field of
-        `names` jumps, without a side that is empty for all of these fields; one entry off every outline."""
-        view, mesh = self.view, self.domain.mesh
-        edges = mesh.element_edges[elements]
-        cut = np.zeros(edges.shape, dtype=bool)
-        empty = np.ones(len(elements), dtype=bool)
-        for physics, field_name in {view._field_names[name] for name in names if name in view._field_names}:
-            if view._physics_view(physics) is view:
-                renderer = view.renderer(physics)
-                outline = getattr(renderer, 'outline_cut', lambda component: None)(field_name)
-                if outline is not None:
-                    cut |= outline[edges]
-                    void = _outline_void(renderer, field_name)
-                    empty &= False if void is None else void[elements]
-        side = np.arange(len(elements))
-        if not cut.any():
-            side[:] = 0
-        for first in range(len(elements)):   # a side: elements joined across uncut edges
-            for second in range(first + 1, len(elements)):
-                if np.isin(edges[first][~cut[first]], edges[second]).any():
-                    side[side == side[second]] = side[first]
-        sides = [np.flatnonzero(side == label) for label in np.unique(side)]
-        return [members for members in sides if not empty[members].all()] or sides
+        return self._side_value(values, sides, operation, point, value)
 
     def _values(self, compiled, points, earlier, location=None):
         """float64 (n,) values of the compiled expression at (n, 2) points [m] of this triangle mesh (location: their
@@ -338,26 +296,20 @@ class TriangleAccess(ElementAccess):
         return self.domain.located(points, dofs.geometry_order) if dofs.mesh is self.domain.mesh else None
 
     def _located_outside(self, renderer, component, dofs, points):
-        """_located, but a point on the wall of the elements without this field (_outline_void) in the element beside
+        """_located, but a point on the wall of the elements without this field (outline_void) in the element beside
         them: on a wall either one may be found, and the empty one reads 0."""
         located = self._located(dofs, points)
-        void = _outline_void(renderer, component) if dofs.order > 0 and located is not None else None
+        void = outline_void(renderer, component) if located is not None else None
         if void is None:
             return located
         for held in self._wall_points:
             if held[0] is located and held[1] is void:
                 return held[2]
+        from ..fem.outline_fields import beside_walls
         from ..fem.sampling import LocatedPoints, Location
-        element, reference = located.location.element, located.location.reference
-        least = np.minimum(reference.min(axis=1), 1.0 - reference.sum(axis=1))
-        moved = None
-        for row in np.flatnonzero((element >= 0) & void[element] & (least <= ON_WALL)):
-            holding = self.domain.point_locator(dofs.geometry_order).holding(points[row])
-            beside = np.flatnonzero(~void[holding.element])
-            if beside.size:
-                moved = moved or Location(element.copy(), reference.copy())
-                moved.element[row], moved.reference[row] = holding.element[beside[0]], holding.reference[beside[0]]
-        result = located if moved is None else LocatedPoints(moved)
+        location = located.location
+        moved = Location(*beside_walls(dofs.mesh, location.element, location.reference, void))
+        result = located if moved.element is location.element else LocatedPoints(moved)
         self._wall_points = [*self._wall_points[1 - KEPT_RASTERS:], (located, void, result)]
         return result
 

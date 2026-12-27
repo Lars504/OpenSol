@@ -663,8 +663,8 @@ class Session:
         instead (with their images, normal / tangent reflected). Several meshes
         (D3): on the mesh of the first physics (model order) whose fields the expression names, the other fields
         interpolated onto it; a triangle mesh reduces degree-4 quadrature samples, a tetrahedron mesh renderer samples
-        at quadrature points (FieldAccess.evaluate of the mesh's kind). On triangles fields that
-        jump at a material outline keep their two sides where the physics tells them apart (one_sided_field)."""
+        at quadrature points (FieldAccess.evaluate of the mesh's kind). On triangles and tetrahedra fields that
+        jump at a material outline keep their two sides where the physics tells them apart (fem.outline_fields)."""
         self._require_open()
         if operation not in FIELD_DERIVED_OPERATIONS:
             raise ValueError(f"unknown operation {operation!r} for fields; valid: "

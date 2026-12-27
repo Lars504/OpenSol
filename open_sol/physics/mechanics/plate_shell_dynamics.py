@@ -17,6 +17,8 @@ import numpy as np
 from ...core.backend import to_host
 from ...core.model_check import ERROR, STRICT, model_check_of, reported_elsewhere
 from ...fem.assembly import scatter_local
+from ...fem.outline_fields import section_sides, side_value
+from .laminate import LAYER_FIELD_INFOS
 
 TIME_INTEGRATIONS = ('quasi_static', 'newmark', 'generalized_alpha')
 DYNAMIC_INTEGRATIONS = ('newmark', 'generalized_alpha')
@@ -298,6 +300,20 @@ def record_energy_monitors(monitors, values, t, replace_same_time) -> None:
     """One sample per monitor of `values` (energies()) at t."""
     for monitor in monitors:
         monitor.record_value(np.float32(values[monitor.field_component]), t, replace_same_time)
+
+
+def section_side_value(solver, component, node, corners, values, touching):
+    """A moment, force or layer stress of a plate or shell at a node on a line where the section or its initial stress
+    changes: the mean of `values` (k,) over the elements of one side, the one of larger magnitude, with one warning;
+    None elsewhere. corners (k, 3): the nodes of the elements at the node, touching: their rows in solver.elements."""
+    if not (component.startswith(('moment_', 'shear_', 'membrane_')) or component in LAYER_FIELD_INFOS):
+        return None
+    sides = section_sides(corners, *([np.reshape(array[touching], (len(touching), -1)) for array in arrays]
+                                     for arrays in solver.section_columns()))
+    if len(sides) < 2:
+        return None
+    return side_value(model_check_of(solver.domain), [values[side].mean() for side in sides],
+                      f"{solver._label()}: the probe of '{component}' at node {node}", ('probe', component, node))
 
 
 def checked_nodes(nodes, n_points, label) -> np.ndarray:

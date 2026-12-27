@@ -610,9 +610,7 @@ _SPEC_FIELD_HELP = {
                                   'cell area), mode_volume = integral / (maximum over the selection, or the value at '
                                   'point) [m^3; 2D: m^2], at = the value in the cell containing point. On triangles '
                                   'a field that jumps at a material outline (E in the plane, B and H of magnetics) '
-                                  'keeps its two sides apart. The stress and strain of a solid are '
-                                  'averages over both sides there: near an outline their integral, max and min are '
-                                  'off. Every '
+                                  'keeps its two sides apart. Every '
                                   'operation but at covers the unfolded structure: a selection reaching mirror faces '
                                   'adds its images, each field with its mirror sign and x, y, z reflected (an odd '
                                   'field integrates to 0; mean = unfolded integral / unfolded measure). '
@@ -1577,7 +1575,7 @@ _RESULTS_NOTES = (
         'field/<physics>.<component>/node_values (float32 (n,)) at triangulation/<table>/nodes (float64 (n, 2) m) with '
         'triangulation/<table>/triangles (int32 (k, 3)), <table> = metadata fields[key].triangulation (null: a field '
         'constant per element). Shorter: Results.field(key).triangulation. At a material outline a node value is the '
-        'mean of both sides where the field jumps; values keeps the sides apart (EM fields).',
+        'mean of both sides where the field jumps; values keeps the sides apart.',
         'result/<physics>.<feature>/<key> for every numeric array value of >= 1 dimension, and '
         'result/<physics>.<feature>/<key>/<name> for every such array inside a dict value (one level, e.g. the xy '
         'series/<name>; loading rebuilds the dict, whose other entries stay in the metadata); a dft_fields result '

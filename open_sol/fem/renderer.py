@@ -29,7 +29,7 @@ class FEMFieldRenderer(PhysicsRenderer):
         return dofs, np.asarray(coefficients, dtype=np.float64)
 
     def outline_cut(self, component):
-        """Bool (n_edges,) mesh edges at which the component jumps (OutlineFieldsMixin); None: none known."""
+        """Bool (n_facets,) mesh edges / faces at which the component jumps (OutlineFieldsMixin); None: none known."""
         self.field_info(component)
         read = getattr(self.physics, 'outline_cut', None)
         return None if read is None else read(component)

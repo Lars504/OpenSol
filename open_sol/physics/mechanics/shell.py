@@ -75,8 +75,8 @@ from .load_path import LoadPathFollowing
 from .plate import mitc3_blocks
 from .plate_shell_dynamics import (TIME_INTEGRATIONS, CoupledLoads, LinearDynamics, check_rigid_motions,
                                    base_acceleration_load, check_structure_poisson, checked_nodes, energy_monitor,
-                                   host_solve, host_superlu, record_energy_monitors, restrict, shift_invert_modes,
-                                   time_callable)
+                                   host_solve, host_superlu, record_energy_monitors, restrict, section_side_value,
+                                   shift_invert_modes, time_callable)
 from .plate_shell_dynamics import energies as state_energies
 from .plate_shell_response import FrequencyResponse, ShownResponse, element_loss_factors, response_field
 from .shell_large_deflection import LargeDeflection, ShellElements
@@ -1670,9 +1670,17 @@ class ShellPhysics(FrequencyResponse, LoadPathFollowing, FinalTemperature, Physi
             self._element_map = lagrange_dofs(self.domain.mesh, 0)
         return self._element_map, self._element_output(component)
 
+    def section_columns(self) -> tuple:
+        """(stiffnesses, initial resultants): the arrays per shell element in which two sections differ."""
+        stiffnesses, section = [self._membrane_modulus, self._blocks.modulus, self._shear], self._section
+        if section is None:
+            return stiffnesses, []
+        return ([*stiffnesses, section.membrane, section.coupling, section.height],
+                [] if self._shown_conditions is None else section.initial_resultants(self._shown_conditions))
+
     def value_at_node(self, node, component) -> float:
         """Displacements and rotations: the nodal value; forces, moments and layer stresses: the mean over the shell
-        elements at the node."""
+        elements at the node, on a line where the section changes those of one side (section_side_value)."""
         if component in _NODAL or component in ('displacement', 'u_normal'):
             return float(self._nodal(self._shown, component)[node])
         if component in _VELOCITY:
@@ -1682,7 +1690,9 @@ class ShellPhysics(FrequencyResponse, LoadPathFollowing, FinalTemperature, Physi
         touching = np.flatnonzero(np.any(self._corners == node, axis=1))
         if not touching.size:
             raise ValueError(f'{self._label()}: probe node {node} touches no shell element')
-        return float(self._element_output(component)[self.elements[touching]].mean())
+        values = self._element_output(component)[self.elements[touching]]
+        sided = section_side_value(self, component, node, self._corners[touching], values, touching)
+        return float(values.mean()) if sided is None else sided
 
     def _record_probes(self, t, replace_same_time):
         for probe, node in self.probes:

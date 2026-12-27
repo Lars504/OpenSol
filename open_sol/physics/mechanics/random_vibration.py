@@ -143,18 +143,18 @@ class RandomVibration(ModalResult):
         return state.fields
 
     def _stress_rate(self, physics, basis, state) -> np.ndarray:
-        """Nodal mean frequency sqrt(E[rate^2] / E[stress^2]) / (2 pi) of the von Mises form [Hz]."""
+        """Mean frequency sqrt(E[rate^2] / E[stress^2]) / (2 pi) of the von Mises form [Hz] (combined_fields)."""
         if state.rate is None:
             moving = combined_fields(physics, basis, covariance_columns(state.rates, basis.omega))['von_mises']
             stress = self.nodal(physics, basis, state)['von_mises']
             state.rate = np.divide(moving, 2.0 * math.pi * stress, out=np.zeros_like(stress), where=stress > 0.0)
         return state.rate
 
-    def field(self, physics, name) -> np.ndarray:
+    def extended(self, physics, name) -> tuple:
         if name != f'{self.prefix}_rate':
-            return super().field(physics, name)
+            return super().extended(physics, name)
         basis, state = self.current(physics)
-        return basis.layout.to_full(self._stress_rate(physics, basis, state))
+        return basis, self._stress_rate(physics, basis, state)
 
     def _acceleration(self, basis, state, dof, component) -> float:
         """RMS absolute acceleration [m/s^2] of a displacement component."""
@@ -174,7 +174,7 @@ class RandomVibration(ModalResult):
         stress_rate = self._stress_rate(physics, basis, state)
         positions, units = position_columns(basis.dimensions)
         rows = []
-        for place, dof in self.places(basis, fields):
+        for place, dof, entries in self.places(physics, basis, fields):
             where = [place, *(float(value) for value in basis.layout.points[dof])]
             for component, axis in enumerate(AXES[:basis.dimensions]):
                 shape = np.array([mode[dof * basis.dimensions + component] for mode in basis.modes])
@@ -183,8 +183,8 @@ class RandomVibration(ModalResult):
                 rows.append(where + self._row(f'u_{axis}', 'm', math.sqrt(max(square, 0.0)), rate))
                 rows.append(where + self._row(f'absolute_acceleration_{axis}', 'm/s^2',
                                               self._acceleration(basis, state, dof, component), math.nan))
-            rows.append(where + self._row('von_mises', 'Pa', float(fields['von_mises'][dof]),
-                                          float(stress_rate[dof])))
+            rows.append(where + self._row('von_mises', 'Pa', float(fields['von_mises'][entries].mean()),
+                                          float(stress_rate[entries].mean())))
         warnings, extras = self._warnings(basis)
         return {'kind': 'table',
                 'columns': ['location', *positions, 'quantity', 'unit', 'rms', 'three_sigma', 'zero_crossing_rate',

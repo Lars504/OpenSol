@@ -143,6 +143,12 @@ Reading fields:
   a field-dependent property enters with its zero-field value, else every element is cut and the map is rebuilt.
 - A continuous field that ends at the edge of its body (pressure, displacement, carriers) takes the mixin too, with `()`
   in `outline_jumps` and the empty elements as void: else its node values spill into the empty element beside the body.
+- `outline_materials` gives what separates bodies. An input that is only known per element (a temperature, a painted
+  modulus) steps everywhere: name it in `outline_smooth`, or its smooth part cuts the whole body.
+- Tetrahedra have no copied nodes: `own_values` goes as `own=` into `evaluate_lagrange_3d` / `centroid_values_3d`. A
+  new reader of a jumping 3D field passes it (or samples through the renderer), else it mixes the sides.
+- Node means that leave out the empty elements already (the solids): `outline_own_walls = False`, so that a uniform body
+  in a part-filled window reads as before.
 - `dofs.with_own_nodes` copies have no mesh entity: continuous values reach them through `copy_origin`.
 - Node values come from `sampling.node_values` (global ids), never from located nodes.
 - The module-level caches `raster_sampler` / `locator` are for scripts and self-tests, not for Session code.

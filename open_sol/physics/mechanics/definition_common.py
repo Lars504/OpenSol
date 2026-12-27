@@ -42,6 +42,9 @@ SUPPORT_FEATURES = frozenset({'fixed', 'roller', SYMMETRY_FEATURE, 'displacement
 RIGID_CONNECTOR_FEATURE = 'rigid_connector'   # its prescribed components hold the solid too (support_holders)
 LOAD_FEATURES = frozenset({'boundary_load', 'body_force', 'temperature_change', 'acceleration_load',
                            'centrifugal_load'})
+# own node values of the elements at the outlines between bodies (solid_outlines, kept beside the nodal arrays), as a
+# share of the point values: a thin layer in 5e4 triangles took 0.16
+OUTLINE_SHARE = 0.25
 BACKGROUND_STUDY = STATIONARY_STUDY       # the background study of the modal / response studies
 PRESTRESS_STUDIES = (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, *OPTOMECHANICAL_STUDIES)   # read stress_stiffening
 MODAL_STUDIES = (EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES)   # studies running solve_eigenfrequencies

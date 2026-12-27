@@ -25,6 +25,7 @@ from .materials import (EXPANSION_ARRAYS, LOSS_ARRAYS, MECHANICAL_SCHEMA, PHOTOE
 from .nonlinear_start import LAST_START, MAX_STEP_CUTS, solve_from_start
 from .safety import UTILISATION, element_utilisation, require_solution
 from .solid_design import SolidDesign
+from .solid_outlines import SolidOutlines
 from .stress_measures import STRESS_COMPONENTS_2D, STRESS_MEASURES_2D, plane_measure
 from .tangent_update import newton_proposer
 from .thermoelastic import gas_inverses
@@ -181,7 +182,7 @@ def _copy_or_none(array):
     return None if array is None else np.array(array)
 
 
-class FEMSolidCommon(SplitLoads, LinearSurfaceTerms, GasFilmSolver, SolidDesign, HostInputCache):
+class FEMSolidCommon(SplitLoads, LinearSurfaceTerms, GasFilmSolver, SolidDesign, SolidOutlines, HostInputCache):
     """The FEM solids' shared layer (SolidMechanicsFEMPhysics on triangles, SolidMechanicsFEMPhysics3D on tetrahedra):
     records and Newton reporting, element masks / values, the temperature change, density and loss reads, the loads
     flag, and the template methods of both kinds (relaxed Lame pair, viscoelastic moduli and group terms, harmonic
@@ -444,6 +445,7 @@ class FEMSolidCommon(SplitLoads, LinearSurfaceTerms, GasFilmSolver, SolidDesign,
         state['outputs'] = {name: host_copy(getattr(self.fields, name)) for name in self.output_arrays}
         state['nodal'] = {name: np.array(values) for name, values in self._nodal.items()}
         state['computed'] = self._computed_outputs()
+        state['outlines'] = self.outline_state()   # the sides at the outlines between bodies
         state['materials'] = {name: host_copy(getattr(self.domain.materials, name)) for name in MATERIAL_STATE_ARRAYS}
         return state
 
@@ -466,6 +468,7 @@ class FEMSolidCommon(SplitLoads, LinearSurfaceTerms, GasFilmSolver, SolidDesign,
             self._nodal = {name: values.copy() for name, values in state['nodal'].items()}
             self._restore_computed_outputs(state['computed'])
             self._pending_outputs = set()
+            self.restore_outline_state(state['outlines'])
             return
         if state['assembly'] is not self._stiffness:
             raise RuntimeError(f'{self._label()}: the solid was re-assembled since this solution state was taken (its '

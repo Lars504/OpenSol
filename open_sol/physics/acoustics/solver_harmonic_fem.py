@@ -285,7 +285,7 @@ class _BackgroundTerms:
 
 
 # ---- dimension-free physics ----
-class AcousticHarmonicBase(PhysicsSolver):
+class AcousticHarmonicBase(OutlineFieldsMixin, PhysicsSolver):
     """Frequency-domain pressure acoustics on an element mesh (module header): boundaries, obstacles, point sources,
     background, probes and surface monitors are recorded by the definition callbacks; the system is built at finalize
     (and after a material change) and solved once per frequency_response frequency. Subclasses supply the mesh-kind
@@ -298,6 +298,8 @@ class AcousticHarmonicBase(PhysicsSolver):
     conformal_locator = None
     grid_kind = TRIANGLE_MESH
     dimensions = 2
+    outline_jumps = dict.fromkeys(NODAL_FIELDS, ())   # p ends at a rigid obstacle or an uncoupled solid
+    outline_void_values = {'spl': SPL_FLOOR}
     faces = FACES_2D
 
     def __init__(self, domain, order=2, linear_solver=None, *, axisymmetric=False, pml_faces=(),
@@ -1104,6 +1106,12 @@ class AcousticHarmonicBase(PhysicsSolver):
                 self._velocity = self._velocity * losses[:, None]
         return self._velocity
 
+    def outline_materials(self) -> tuple:
+        return {}, ~self._active
+
+    def outline_shown(self):
+        return self._host_total()
+
     def _component_field(self, component) -> tuple:
         """(DofMap, host float64 coefficients) of a display component: pressures nodal, velocities and materials per
         element (zeros before a solve)."""
@@ -1293,25 +1301,17 @@ def oriented_normals(normals, midpoints, pairs, member, centroids) -> np.ndarray
 
 
 # ---- triangles ----
-class PressureAcousticsFEMPhysics(OutlineFieldsMixin, AcousticHarmonicBase):
+class PressureAcousticsFEMPhysics(AcousticHarmonicBase):
     """pressure_acoustics on a fem.domain.TriangleDomain (module header): planar or axisymmetric (x = r), the PML on
     the mesh's layer ring (fem.pml.pml_ring), outer faces on their window edges (fem.diffusion.window_face_edges)."""
 
     grid_kind = TRIANGLE_MESH
     dimensions = 2
     faces = FACES_2D
-    outline_jumps = dict.fromkeys(NODAL_FIELDS, ())   # p ends at a rigid obstacle or an uncoupled solid
-    outline_void_values = {'spl': SPL_FLOOR}
 
     @property
     def geometry_order(self) -> int:
         return 1 if self.order == 1 else 2
-
-    def outline_materials(self) -> tuple:
-        return {}, ~self._active
-
-    def outline_shown(self):
-        return self._host_total()
 
     def renderer(self):
         return FEMFieldRenderer(self, self.name, self._field_infos(), self._time_label)
