@@ -133,7 +133,7 @@ def selftest(out_dir=None, names=None, progress=None, heavy=False, reset=False) 
                            + [('cases', case.name, case.name) for case in cases if case.name not in reusable],
                            len(reusable))
     examples_plan = _plan_examples(None, cache, cache is not None and not reset, plan) if subset == 'all' else None
-    skipped_backend = []   # cases whose every run needs a backend this machine lacks (no usable GPU)
+    skipped_backend = []   # cases that cannot be judged here: every run, or one their check reads, needs a GPU
     interrupt = None   # the KeyboardInterrupt in flight: gets the partial report as .partial_report (CLI counts)
     plan.begin(phase)
     try:
@@ -576,10 +576,27 @@ def _selftest_run_backend(spec):
     return 'cpu' if spec.solver_defaults.backend == 'cpu' else 'gpu'
 
 
+class _SkippedRunRead(KeyError):
+    """A check read the result of a run that was skipped: the case cannot be judged on this machine."""
+
+
+class _RunResults(dict):
+    """{run name: Results} for check(): results_by_name[name] of a skipped run raises _SkippedRunRead (`in`, get and
+    iteration see the run as absent: a check that copes with missing runs is judged); any other name a KeyError."""
+
+    def __init__(self):
+        super().__init__()
+        self.skipped = set()
+
+    def __missing__(self, run_name):
+        raise (_SkippedRunRead if run_name in self.skipped else KeyError)(run_name)
+
+
 def _registered_case(case, out_dir, available_backends=('cpu', 'gpu'), registry=None):
     """Run every spec of a registered SelfTestCase through run(), then its check(), then its variants. Runs on a
-    backend not in available_backends are skipped (check gets the rest); a case whose own runs all are skipped is
-    judged by its variants that ran (record 'variants_only'); None when nothing of it can run here."""
+    backend not in available_backends are skipped (check gets the rest); a case whose own runs all are skipped, or
+    whose check reads a skipped one, is judged by its variants that ran (record 'variants_only'); None when nothing of
+    it can be judged here."""
     start = time.perf_counter()
     record = case_record(case.name, case.label, case.description)
     own_runs_skipped = False
@@ -592,6 +609,8 @@ def _registered_case(case, out_dir, available_backends=('cpu', 'gpu'), registry=
             record['runs'] = {run_name: _skipped_gpu_run() for run_name in specs}
         else:
             _run_and_check(case, specs, None if out_dir is None else out_dir / case.name, available_backends, record)
+    except _SkippedRunRead:
+        own_runs_skipped = True
     except Exception as exc:   # a broken case is reported as 'error'; the other cases still run
         set_error(record, exc)
     if own_runs_skipped and not case.variants:
@@ -635,11 +654,13 @@ def _judge_by_variants(record, statuses):
 
 def _run_and_check(case, specs, case_dir, available_backends, record, tolerance=None):
     """Run specs (skipping runs off available_backends), then case.check() into record (tolerance None = the
-    check's own); the Results are closed afterwards, also on a raise."""
-    results_by_name = {}
+    check's own); the Results are closed afterwards, also on a raise (_SkippedRunRead: the check reads a skipped
+    run)."""
+    results_by_name = _RunResults()
     try:
         for run_name, spec in specs.items():
             if _selftest_run_backend(spec) not in available_backends:
+                results_by_name.skipped.add(run_name)
                 record['runs'][run_name] = _skipped_gpu_run()
                 continue
             run_dir = None if case_dir is None else case_dir / run_name
@@ -677,6 +698,8 @@ def _variant_record(case, variant, out_dir, available_backends, registry):
         else:
             case_dir = None if out_dir is None else out_dir / case.name / f'variant_{variant.name}'
             _run_and_check(case, specs, case_dir, available_backends, record, variant.tolerance)
+    except _SkippedRunRead:
+        record.update(status='skipped', message='gpu variant skipped: no usable GPU (cupy and a CUDA device)')
     except Exception as exc:   # reported as an 'error' variant; the case's other variants still run
         set_error(record, exc)
     record['wall_time'] = time.perf_counter() - start
