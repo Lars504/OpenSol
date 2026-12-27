@@ -39,7 +39,7 @@ open_sol/
 │                    # electrostatics), mechanics, membrane, semiconductor, acoustics, fluid, magnetic,
 │                    # pde (coefficient_form_pde: equations written as coefficient expressions), ale (moving_mesh)
 ├── solvers/         # solver roles, SolverTypes (definition.py) and the role runtimes (pcg + multigrid + geometric_multigrid, line_block,
-│                    # sparse_direct + diffusion_direct, banded, arpack_shift_invert, block_eigen, cudss_factor,
+│                    # sparse_direct + diffusion_direct, banded, dense_lu, arpack_shift_invert, block_eigen, cudss_factor,
 │                    # host_direct, explicit_kernels, reduced_basis of wavelength sweeps, nedelec_krylov: p-multigrid
 │                    # GMRES of the 3D Nedelec driven solves; device_matrices: device copies of host matrices for
 │                    # products); direct_estimates: the direct solvers' size / memory / time rules
@@ -399,7 +399,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   threadpoolctl, a required package), so neither users nor self-test timings need thread variables; a new direct
   `splu` call goes through `_host_superlu` or holds the same limit, a new solve on a SuperLU object through
   `sparse_direct.superlu_solve` (large factors held per call), never a bare `.solve` (solvers sub file
-  "sparse_direct"). The limit is scoped, never process-wide: PARDISO, MUMPS and dense BLAS-3 need the threads.
+  "sparse_direct"). The limit is process-wide while it is held, so it is always scoped to a block: PARDISO, MUMPS and
+  dense BLAS-3 need the threads (`rcwa.workers` alone holds it around dense BLAS-3: one thread per worker thread).
 - A sparse_direct 'auto' on the cpu backend with pydiso installed runs PARDISO (at most 8 threads) for an operator of
   1e5+ unknowns, SuperLU below, decided at the runtime's first sized call (`hint_unknowns`): code that branches on
   `runtime.back_end` before factorising calls `hint_unknowns(n)` first (solvers sub file "'auto' -> PARDISO").
@@ -523,7 +524,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   values of capture time: every array a block reads is rewritten in place, or its id is in the graph key and the
   entry keeps it alive; every scalar is fixed for the engine's life or in the key. Inside a block: no host sync, no
   allocation (also not cupy's copy of an input that overlaps the output, e.g. `a[:, 0] = a[:, 1]`), no kernel with
-  per-step scalars (sources, poles, walls, monitors stay outside, unless a device counter replaces the scalar: probe
+  per-step scalars (sources, walls, monitors, poles with per-step scalars stay outside; em_fdtd_3d's pole launches have
+  fixed arguments and run inside; unless a device counter replaces the scalar: probe
   rows `core.monitors.FieldProbeRows`, pulse tables: `core.step_tables.StepTable`), no timed profiler part. A new kernel argument of a captured
   launch follows these rules.
 - A per-frequency (or per-iteration) refactorisation of a fixed-pattern pencil goes through
@@ -536,6 +538,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   identity, and on triangles the sampling operator per dof map; read-only results), never a fresh locator or points
   array per component or plane. A selftest whose time split shows a large 'other' is paying for its check's reads
   (model sub file "CLI time split").
+- The unknown of an FEM DiffusionSystem may live on the device: read `system.host_values`, write `system.values`, and never
+  keep a `values` array across a step (fem sub file "Device step").
 - Allocate where needed (mandatory for new engines): pole arrays on their bounding box, optional accumulators once
   enabled, build temporaries only in BuildContext caches (`release_caches()`); status of the EM engines: physics/em
   sub file "Registered EM types".
@@ -573,6 +577,7 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
 - `open_sol/solvers/`: layout and imports, the model path (spec -> resolution -> build -> summary), iteration log
   streams (recorded / not recorded runtimes), pcg, multigrid, geometric multigrid (opt-in, tensor DiffusionSystem),
   line_block, sparse_direct (entry points, cuDSS opt-in and 'auto', defer_check, ordering reuse), banded,
+  dense_lu (the one dense matrix of a boundary-element physics),
   arpack_shift_invert, block_eigen, nedelec_krylov, tried and dropped, host_direct, explicit_kernels.
 - `open_sol/coupling/`: runner and couplings (cadence, hand-off, flush, protocol, change check, slots, EM loss
   protocol, not a coupling: study-time drives, extension modules), registered coupling types, couplings across meshes,
@@ -615,20 +620,21 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   deformed-geometry consumers), electrostatic force, one factor, constraint owners, inverted-element error.
 - `open_sol/physics/acoustics/`: elastic_waves (step graphs, kernel / numpy mirrors, parked material arrays, adjoint
   pairs), pressure_acoustics thermoviscous losses, pressure_acoustics_transient, structure_coupling (two-way
-  acoustic-structure interaction: the solid's only hooks are `harmonic_coupling` / `transient_coupling`; in time one
+  acoustic-structure interaction: the solid's only hooks are `harmonic_coupling` / `transient_coupling`; one coupled
+  pencil per sweep on cuDSS / MUMPS / PARDISO; in time one
   monolithic Newmark system), pressure_acoustics_bem (2D exterior
-  boundary elements) and pressure_acoustics_bem_3d (triangle panels, dense Burton-Miller), ray_acoustics (2D energy
+  boundary elements) and pressure_acoustics_bem_3d (triangle panels, dense Burton-Miller, float32 element field), ray_acoustics (2D energy
   ray tracing) and ray_acoustics_3d (grid-accelerated triangles), thermoviscous_acoustics (full linearised
   Navier-Stokes: Taylor-Hood v, p, T per frequency on triangles), couplings, not built / open.
 - `open_sol/physics/fluid/`: FluidPhysics (Bouzidi walls, steady march, float32 bias), laminar_flow two fluids
   (phase-field subclass, own step kernel on the shared face helpers, refusals), laminar_flow models (turbulence /
   non-Newtonian / porous subclass: k-epsilon on a one-cell 3D box, wall distance, refusals), fluid_flow_3d (D3Q19, face
-  ranks, local relaxation: turbulence incl. k-epsilon wall functions / non-Newtonian, two-fluid phase field with a
+  ranks, store modes and half_storage, local relaxation: turbulence incl. k-epsilon wall functions / non-Newtonian, two-fluid phase field with a
   density ratio (fused phase kernels), porous media, what is not built), compressible_flow (finite volume, Mach range, fused kernels),
   convection, self-tests, triangles / cuDSS (decision).
 - `open_sol/physics/magnetic/`: layout and registration, shared rules (snapshots, saturation loops, memory),
   MagneticPhysics (2D tensor), magnetostatics_3d (tensor, tetrahedra), triangle meshes, magnetic_fields_ac(_3d),
-  magnetic_fields_transient (Jiles-Atherton, moving band, device Newton loop), self-tests.
+  magnetic_fields_transient(_3d) (Jiles-Atherton, moving band, device Newton loops), self-tests.
 - `open_sol/physics/semiconductor/`: numerics (faces, chord steps, Newton stall, contact currents, the tetrahedron box method), self-tests.
 - `open_sol/materials/`: descriptions, library optical data, merged per-physics data, crystal entries.
 - `open_sol/model/`: model layer (expressions, names, analytic / derived curves and values, curve errors, selftest
@@ -648,7 +654,8 @@ run at input values -> app_result.json, or an HTML page over an input grid); the
   (bounded recursion), incoherent layers, library materials, self-tests.
 - `open_sol/rcwa/`: scope (scripting only, no cupy, rectangular isotropic), conventions (exp(+j omega t) at the API,
   one conjugation point, s / p basis, reference planes), numerics (exact staircase coefficients, truncation ties, Wood
-  anomalies, stable amplitudes), self-tests.
+  anomalies, stable amplitudes), worker threads (one BLAS thread each, media evaluated before the loop, error order),
+  self-tests.
 - `open_sol/io/`: atomic writes, writer / reader pairs, result file exports, non-finite floats, fab files, fab imports.
 - `open_sol/app_state/`: headless, signals (synchronous, strong references), one thread / no re-entrant edits,
   spec and caches, signal order, node paths, node tables, shared front-end logic, worker jobs and the Iterations

@@ -145,6 +145,7 @@ COMMANDS = (
     'pressure_acoustics', 'pressure_acoustics_tetrahedra',
     'em_fdfd_triangles', 'em_modes_triangles',
     'em_fdfd_3d', 'em_fdfd_3d_double_factor', 'em_fdfd_3d_tetrahedra', 'em_fdfd_3d_tetrahedra_double_factor',
+    'em_fdfd_3d_assembly --warmup',
     'em_eme_3d',
     'heat_fem --kind triangles', 'heat_fem --kind tetrahedra', 'heat_fem --kind steady',
     'magnetostatics_3d --kind tensor', 'magnetostatics_3d --kind tetrahedra', 'magnetostatics_3d --kind sphere',
@@ -157,6 +158,9 @@ COMMANDS = (
     'semiconductor --kind junction', 'semiconductor --kind fermi', 'semiconductor --kind transient',
     'semiconductor --kind small',
     'nonlinear_solid --warmup', 'magnetic_transient --warmup',
+    'magnetic_transient_3d --warmup', 'em_fdtd_3d_poles --warmup', 'em_fdfd_eigen --warmup', 'pde --warmup',
+    'heat_fem_step --warmup', 'fluid_flow_3d --warmup', 'acoustic_structure --warmup',
+    'acoustic_transient --warmup', 'acoustic_bem_3d --warmup',
 )
 PLOT_TITLE = 'case profilers per command'
 

@@ -164,7 +164,8 @@ Whole selftest runs per solver engine (gpu by default), to find host work (numpy
 round trips) around the solves. They cover the engines and mesh kinds that no analytic example covers (pressure
 acoustics, em_eme_3d, magnetostatics_3d, 3D tensor / tetrahedra / nonlinear solid mechanics, the triangle and
 tetrahedra FEM engines, the membrane plate, the opt-in block_eigen eigensolver, em_fdtd_bor, compressible_flow,
-drift_diffusion, magnetic_fields_transient, heat phase change, the tensor multigrids), plus the example-based em_fdfd_3d and sin_square scripts; the per-module
+drift_diffusion, magnetic_fields_transient(_3d), heat phase change, the tensor multigrids, coefficient_form_pde,
+fluid_flow_3d, transient acoustics, 3D acoustic boundary elements), plus the example-based em_fdfd_3d and sin_square scripts; the per-module
 performance set is `example_profilers/` below. Run from any folder:
 
 ```
@@ -219,7 +220,7 @@ time of open_sol functions, callers of the largest outside functions and of ever
   `--repeat 2 --warmup` this is the double / mixed phase comparison that found the cuDSS speed-ups.
 
 **Kernel comparisons.** The profilers of the engines with fused kernels take `--kernels`: the kernels against the form
-they replace on identical input (time ratio and largest difference, no harness run, needs a GPU). Without it they
+they replace on identical input (time ratio and largest difference, no harness run, needs a GPU except rcwa). Without it they
 profile whole models like every other script; run_all runs only that.
 - `profiler_solver_heat_phase_change.py`: the enthalpy Newton of heat phase_change on tensor grids (2D 64², 512², 3D
   40³; `--size N`); against the array form.
@@ -236,6 +237,33 @@ profile whole models like every other script; run_all runs only that.
 - `profiler_solver_diffusion_multigrid.py`: 3D heat with pcg preconditioner multigrid, geometric_multigrid and jacobi on
   uniform, graded and 100x contrast windows (`--large`: 200³); `--kernels`: the solver alone (setup, time per
   iteration, iterations, total; `--tolerance T`, `--repeat N`).
+- `profiler_solver_em_fdtd_3d_poles.py`: dispersive poles of em_fdtd_3d (metal box of 5, 25, 60 % of the grid;
+  `--large`: 8e6 cells, `--separate`: whole runs with one launch per pole and stage); fused launch per region against
+  separate launches.
+- `profiler_solver_pde.py`: Newton of coefficient_form_pde (2D, 3D, transient; `--kernels --large`); values refreshed in
+  the kept pattern against a host factorisation per iteration, on SuperLU and cuDSS.
+- `profiler_solver_em_fdfd_eigen.py`: resonances of em_fdfd_ez / _hz / _bor (`--large`); `--kernels`: superlu, cudss and
+  cudss_mixed on one model.
+- `profiler_solver_fluid_flow_3d.py`: transient fluid_flow_3d (duct, sphere with interpolated walls, pressure faces;
+  `--scale F`, `--previous`: whole models on the previous path); store mode and fp16 populations against writing every
+  field each step.
+- `profiler_solver_acoustic_structure.py`: the structure_coupling frequency sweep of pressure_acoustics (triangles and
+  tetrahedra, two sizes each; `--kernels --large`); coupled pencil against the host matrix stacked per frequency.
+- `profiler_solver_acoustic_transient.py`: pressure_acoustics_transient (explicit and Newmark, triangles and tetrahedra,
+  1e4 and 3e5 dofs; `--large`, `--host-steps`: whole runs on the host steps); device steps against the host steps from
+  one state.
+- `profiler_solver_acoustic_bem_3d.py`: pressure_acoustics_bem_3d, rigid sphere at about 2,000 and 6,000 panels (needs
+  gmsh; `--large`: 12,000; `--precision mixed`, `--double-field`: whole runs on the other routes); `--kernels` (no gmsh):
+  double against mixed dense solve, float64 against float32 element field.
+- `profiler_solver_heat_fem_step.py`: the transient step of heat on triangles / tetrahedra at a fixed operator (P1, P2;
+  cuDSS, pcg; `--large`: ~5e5 unknowns; `--previous`: whole runs on the host-vector step); against the host-vector step.
+- `profiler_solver_em_fdfd_3d_assembly.py`: driven em_fdfd_3d wavelength sweep on tetrahedra (two sizes; `--large`;
+  `--host`: the whole run on the host assembly); device against host assembly per frequency.
+- `profiler_solver_magnetic_transient_3d.py`: magnetic_fields_transient_3d (saturating block in a coil, edge elements of
+  degree 1 and 2, with a solid conductor; `--kernels --large`); device Newton loop against the host evaluation.
+- `profiler_solver_rcwa.py`: the RCWA wavelength loop on the cpu (1D nh 11 / 41, 2D nh 121, `--large`: 225; no GPU, not
+  run by run_all); `--kernels`: worker threads against the serial loop (`--workers N ...`, `--cases`, `--wavelengths`,
+  `--repeat`).
 
 `run_all_profilers.py` logs to `out/run_all.log` and keeps each report and its `runs.json` in
 `out/history/<timestamp>/`, together with `profile_points_before.json` (the points file as it was when that run

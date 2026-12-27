@@ -373,7 +373,6 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   new sequence and wins shared dofs), exact point deltas (dropped in inactive elements). `extra_terms` (name ->
   constant full-numbering CSR) are added to every assembled operator after the kept terms (owner surface terms such
   as magnetic thin sheets: no anchor checks, no slot map; changing one needs `operator_dirty`).
-  new sequence and wins shared dofs), exact point deltas (dropped in inactive elements).
 - `add_periodic_pairs` (3D; 2D through the owner's system): the fixed values propagate through the periodic classes
   (`_fixed_values`), the assembly reduces the free block (P^T K P) and anchors reduced rows with `any_rows`;
   `_check_anchors` skips the region test while a reduction exists (ties may anchor a region): the owner anchors
