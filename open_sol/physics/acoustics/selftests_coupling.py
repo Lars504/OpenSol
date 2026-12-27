@@ -8,7 +8,7 @@ import math
 import numpy as np
 
 from ...core.constants import TRIANGLE_MESH
-from ...model.schema import FREQUENCY_RESPONSE_STUDY, SelfTestCase
+from ...model.schema import FREQUENCY_RESPONSE_STUDY, SelfTestCase, SelfTestVariant
 from ...model.selftest_helpers import max_relative_error
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
@@ -26,6 +26,9 @@ _FREQUENCIES = (12.0e3, 20.0e3)   # Hz
 _U0 = 1e-9               # m, piston amplitude
 _PROBE_OFFSETS = (0.01, 0.04, 0.07, 0.10)   # m past the interface
 _TOLERANCE = 3e-3        # of max |p| of the closed form, per frequency
+# the same runs on the gpu: the 'linear' role's back_end auto is cudss_mixed there (with nvmath), so every frequency
+# after the first refactorises the coupled pencil on the device; the cpu runs factor the stacked host matrix
+GPU_VARIANTS = (SelfTestVariant('gpu', tolerance=1.0, backend='gpu'),)
 
 
 def _constrained_modulus():
@@ -117,11 +120,12 @@ _DESCRIPTION = (
     f'radius {_WIDTH:g} m). Reference: u = U0 cos(k_s x) + B sin(k_s x) with the constrained modulus M = E (1 - nu) / '
     '((1 + nu) (1 - 2 nu)) and the radiation traction M u\'(L) = -j omega rho c u(L), p = j omega rho c u(L) exp(-j '
     f"k (x - L)) at {', '.join(f'{d:g}' for d in _PROBE_OFFSETS)} m past the interface within {_TOLERANCE:g} of max "
-    '|p|. measured = error = the worst item in tolerance units, tolerance 1.')
+    '|p|; the gpu variant repeats both on the coupled pencil. measured = error = the worst item in tolerance units, '
+    'tolerance 1.')
 
 COUPLING_SELFTEST_CASES = (
     SelfTestCase(
         name='pressure_acoustics_structure_coupling',
         label='Pressure acoustics: piston-driven fluid-loaded elastic layer (two-way structure coupling)',
-        description=_DESCRIPTION, specs=_specs, check=_check),
+        description=_DESCRIPTION, specs=_specs, check=_check, variants=GPU_VARIANTS),
 )
