@@ -88,7 +88,8 @@ def modal_own_rows(physics, name) -> tuple:
     MODAL_FIELDS name."""
     basis, values = _result_of(physics, name).extended(physics, name)
     sides, elements, nodes = basis.outlines(physics)
-    return sides, elements, values[len(basis.layout.points):].reshape(len(elements), -1)
+    own = values[len(basis.layout.points):]
+    return sides, elements, own.reshape(len(elements), -1) if elements.size else np.zeros((0, 1))
 
 
 # ---- the solid's side ----

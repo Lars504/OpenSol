@@ -9,8 +9,8 @@ import numpy as np
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...model.schema import EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, cpu_defaults, float32_value, no_runs
-from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
-                           StudySpec)
+from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
+                           PhysicsSpec, StudySpec)
 from .selftests_laminate import bimetal_curvature
 
 _PHYSICS = 'structure'
@@ -53,6 +53,9 @@ _STRIP_LAYERS = {'under': (0.0, _UM), 'base': (_UM, 5.0 * _UM), 'over': (5.0 * _
 _STRIP_DATA = {'base': (150e9, 3e-6, 0.0), 'over': (200e9, 6e-6, 300e6), 'under': (100e9, 1e-6, 200e6)}   # E, alpha, s
 _FIT_SHARE = 0.4                    # ends 2.7 strip heights away: their stress decays as about exp(-4 x / h)
 _BEAM_TOLERANCE = 5e-4              # that decay on this mesh (estimate, uncalibrated)
+_FORCE_TOLERANCE = 1e-3             # net force / force of the film left: 0 (u = x is a test function) but for the node
+                                    # means inside a layer near its ends (measured 4e-4); a stress that mixes the two
+                                    # sides of the outlines gives 0.07
 _ORDERS = {'over first': ('over', 'under'), 'under first': ('under', 'over')}
 
 
@@ -74,6 +77,9 @@ def _strip_specs():
             FeatureSpec('root', 'fixed', ['x_lo']), *steps,
             FeatureSpec('shape', 'process_history', ['base'],
                         {'normal': 'y', 'side': 'upper', 'fit_share': _FIT_SHARE})], 'quadratic', materials=materials)
+        specs[name].derived_values = [
+            DerivedValueSpec('net_force', f'{_PHYSICS}_stress_xx', operation='integral'),
+            DerivedValueSpec('film_force', f'{_PHYSICS}_stress_xx', [order[1]], 'integral')]
     return specs
 
 
@@ -122,6 +128,9 @@ def _check_strip(results_by_name):
             checks.add_error(f'{name}: bow after {row[1]}', abs(row[bow] + value * _STRIP ** 2 / 8.0)
                              / (scale * _STRIP ** 2 / 8.0), _BEAM_TOLERANCE)
         last[name] = expected[3]
+        forces = results_by_name[name].summary()['derived']
+        checks.add_error(f'{name}: no net force', abs(float(forces['net_force']) / float(forces['film_force'])),
+                         _FORCE_TOLERANCE)
     first, second = last.values()   # what a model without births would not see
     checks.add_bound('the order changes the curvature', abs(first - second) / abs(first), 0.02, at_least=True)
     return checks.result()
@@ -318,7 +327,8 @@ PROCESS_STEP_CASES_2D = (
         description=('A strip (nu = 0, P2 triangles) gets a stressed film on either side at two temperatures, cools '
                      'and loses the first film: curvature and bow after every step against beam theory with the strain '
                      f'at the deposit kept per film ({_BEAM_TOLERANCE:g} of the largest: ends 2.7 heights from the '
-                     'fit), for both orders of the deposits, whose curvatures differ.'),
+                     'fit), for both orders of the deposits, whose curvatures differ; the integral of stress_xx over '
+                     f'the window is 0 ({_FORCE_TOLERANCE:g} of the force of the film left).'),
         specs=_strip_specs, check=_check_strip, max_wall_time=60.0),
     SelfTestCase(
         name='process_steps_release', label='Process steps: film released from a deformed layer',
