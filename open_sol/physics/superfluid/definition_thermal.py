@@ -231,7 +231,7 @@ def validate(vctx, physics_spec, values) -> list:
     if not found:
         return issues + [Issue('error', feature_path(physics_spec, feature),
                                f"needs the temperature of the film as an unknown: add a '{FILM_TEMPERATURE_FEATURE}' "
-                               'feature')
+                               'feature, or disable this feature')
                          for feature in enabled(physics_spec, *_NEED_TEMPERATURE)]
     path = feature_path(physics_spec, found[0])
     if not values['temperature'] > 0.0:
