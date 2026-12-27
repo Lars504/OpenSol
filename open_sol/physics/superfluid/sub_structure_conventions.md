@@ -76,6 +76,9 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - A source in time gives `add_drive` a `SignalPattern` (field x signal, still or moving), not its own closure.
 - Typed temperatures of several `heat_signal`s make ONE drive (`warming.FilmWarming`): they add up before the entropy
   is integrated. What such a run leaves out is told by `warming.verdict`, used by `check` and by the first step.
+- Evaporation in time (`evaporation.GasExchange`, `FilmTimeStepper.set_exchange`) needs a `heat_signal`; the gas is a
+  reservoir at the pressure of the film at rest. mu' of the film counts everything but pressure signals and damping. Work,
+  loss and what the gas took are each booked with J: change one and the energy balance (kept to 1e-9) breaks.
 - Splitting the heat exchange off a time step is wrong while the step is longer than the exchange (ns above 0.6 K): Q of
   small waves came out 20 times too low. A solved temperature belongs into the same implicit step.
 
@@ -87,7 +90,7 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - A second film with contributors overwrites what `film_heat` keeps for the loss table: build it inside
   `film_heat.aside()` and pass its modes through `own_frequencies` (as `FilmVortices.reversed_modes`).
   `solver.new_film(terms=False)` is the film without contributors.
-- Steady evaporation and the waves share one law: `evaporation.py` must keep the small-signal limit of
+- Steady evaporation, runs in time and the waves share one law: `evaporation.gas_law` must keep the small-signal limit of
   `thermal.vapour_exchange` (same K and L*). Change both.
 - Only the thickness at rest follows a coupled temperature; the waves use helium at the setting `temperature`.
 
@@ -286,7 +289,7 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Film temperature: gas in a small closed cell (its pressure couples all points: a dense row), waves in the gas and
   its drift, a solid thinner than the depth its heat reaches or with ballistic phonons, helium properties that vary
   along the film, viscous flow of the normal fluid, the heat capacity of the surface (ripplons, most of it below 0.8 K in
-  10 nm). In time: a temperature solved from absorbed power, evaporation, rho_s(T) (typed temperatures: `heat_signal`).
+  10 nm). In time: a temperature solved from absorbed power, rho_s(T) (typed temperatures: `heat_signal`).
 - Steady evaporation: flow resistance and conduction of the gas, a dry spot above the critical velocity, use in a
   study of waves (stationary only).
 - Light: one solve kept for a sweep of the helium, the film as a layer, light solved again on the deformed film, a

@@ -13,9 +13,9 @@ from ...model.expressions import ExpressionError
 from ...model.geometry import preview_pixel_centers
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path
 from ..acoustics.signals import SIGNAL_KINDS, Signal
-from .definition_common import (_LOAD_PARAMS, _PART_PARAM, DAMPING_FEATURE, EIGEN_STUDIES, FILM_FEATURE, FILM_GRIDS,
-                                FILM_TEMPERATURE_FEATURE, FILM_TYPE_NAME, HELD_EDGE_FEATURE, _expected_film, at_points,
-                                enabled, helium_state, point_row, study_values)
+from .definition_common import (_LOAD_PARAMS, _PART_PARAM, DAMPING_FEATURE, EIGEN_STUDIES, EVAPORATION_FEATURE,
+                                FILM_FEATURE, FILM_GRIDS, FILM_TEMPERATURE_FEATURE, FILM_TYPE_NAME, HELD_EDGE_FEATURE,
+                                _expected_film, at_points, enabled, helium_state, point_row, study_values)
 from .definition_vortices import FLOW_FEATURES, MOTION_FEATURE
 
 SIGNAL_FEATURE, WARMING_FEATURE = 'pressure_signal', 'heat_signal'
@@ -34,7 +34,11 @@ SCALARS = {
     'largest_rise': _IN_TIME + 'largest thickness change now [m]',
     'largest_dip': _IN_TIME + 'smallest (most negative) thickness change now [m]',
     'drive_work': _IN_TIME + 'work done on the film since the start [J]',
-    'damping_loss': _IN_TIME + 'energy lost to linear_damping since the start [J]'}
+    'damping_loss': _IN_TIME + 'energy lost to linear_damping since the start [J]',
+    'evaporated_mass': _IN_TIME + 'helium that evaporated less what condensed since the start [kg]; 0 without evaporation',
+    'evaporation_energy': _IN_TIME + 'wave energy that left with it [J]; negative: the waves gained',
+    'evaporation_heat': _IN_TIME + 'heat that evaporation and the gas took from the film since the start [J]; whatever '
+                                   'warms the film must bring it'}
 
 SETTINGS = (
     Param('time_step', 'float', None, label='Time step', unit='s', min=0.0, min_exclusive=True, optional=True,
@@ -281,8 +285,10 @@ def _validate_heat_signal(vctx, physics_spec, feature_spec, values):
     if changes is None:
         return issues
     from .warming import expected_verdict
+    expected = (None if enabled(physics_spec, EVAPORATION_FEATURE)                          # computed, not estimated
+                else _expected_film(vctx, physics_spec, settings))
     refused, notes = expected_verdict(float(settings['temperature']), changes, _signal(values), float(duration),
-                                      _expected_film(vctx, physics_spec, settings), helium_state(settings).density)
+                                      expected, helium_state(settings).density)
     return issues + ([Issue('error', path, refused)] if refused else
                      [Issue('warning', path, text) for _, text in notes])
 
@@ -403,11 +409,13 @@ def _signal_features(axes) -> tuple:
                         'dT makes the film thicker by about s dT / f, f = 3 alpha_vdw / h^4; a uniform one over a whole '
                         'closed film moves nothing. The temperatures of several such features add up. The work is '
                         'booked as that of a pressure. With another entropy: type potential = -(int s dT) in a '
-                        'pressure_signal. Left out are evaporation, which takes helium away at the warm place (50 mK '
-                        'above 0.65 K a 10 nm film within 1 ms, above 1 K within 20 us), and the lower superfluid '
-                        'fraction there: the run estimates both and warns from 3 % on. The temperature is typed, not '
-                        'solved: how much heat it takes and how the wave itself warms the film are not in it. Used by the '
-                        'time_dependent study.',
+                        'pressure_signal. Evaporation takes helium away at the warm place (50 mK above 0.65 K a 10 nm '
+                        'film within 1 ms, above 1 K within 20 us): add an evaporation feature to compute it. The gas is '
+                        'then a reservoir that stays at the pressure and temperature of the film at rest, and the film no '
+                        'longer keeps its volume. The lower superfluid fraction at the warm place is left out. The run '
+                        'estimates what is left out and warns from 3 % on. The temperature is typed, not solved: how much '
+                        'heat it takes and how the wave itself warms the film are not in it. Used by the time_dependent '
+                        'study.',
             apply=_apply_heat_signal(axes), validate=_validate_heat_signal, grids=FILM_GRIDS))
 
 
@@ -468,8 +476,10 @@ FEATURES = (
         summary='Energy of the waves after every time step, where it is stored, and how well energy and volume are kept.',
         description='values: energy above the film at rest [J] (a 1D model: J/m); kinetic, attraction (van der Waals) and '
                     'tension (surface) add up to it; work of the pressures, loss to linear_damping: total - start = work - '
-                    'loss up to the solver tolerance; volume_change [m^3] since the start (0 up to roundoff). A 3D model with '
-                    'mirror planes: of the drawn part.',
+                    'loss up to the solver tolerance; volume_change [m^3] since the start (0 up to roundoff). With '
+                    'evaporation: evaporated_mass [kg] = - density x volume_change, evaporation_energy [J] that left with '
+                    'it (total - start = work - loss - evaporation_energy) and evaporation_heat [J] taken from the film. A 3D '
+                    'model with mirror planes: of the drawn part.',
         apply=_apply_energy_history, result=_history_result, validate=_validate_history, grids=FILM_GRIDS),
     FeatureType(
         SHIFT_FEATURE, 'Frequency shift with height', 'monitor', None, result_kind='table',

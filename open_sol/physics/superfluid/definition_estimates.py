@@ -21,8 +21,8 @@ from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, arnoldi_basis_s
 from ...solvers.solve_steps import PencilNotation, direct_solve_steps, frequency_sweep_steps, shift_invert_steps
 from ...solvers.direct_estimates import time_item_labels
 from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, DAMPING_FEATURES, EIGEN_STUDIES,
-                                MOTION_COUPLING, SURFACE_TYPE_NAME, TENSOR_FEATURE, _expected_film, coated_area,
-                                enabled, film_fields, helium_state, study_values, wanted_resonances)
+                                EVAPORATION_FEATURE, MOTION_COUPLING, SURFACE_TYPE_NAME, TENSOR_FEATURE, _expected_film,
+                                coated_area, enabled, film_fields, helium_state, study_values, wanted_resonances)
 from .laws import dispersion_omega
 from .definition_filling import AUTOMATIC, filled_size
 from .definition_vortices import (COUNT_FEATURE, FEATURES as VORTEX_RESULTS, FLOW_FEATURES, MOTION_FEATURE,
@@ -599,6 +599,7 @@ def _time_method(settings_values, context, size, names) -> SolveMethod:
         'advance', 'Set up a time step of the full film (Newton iteration)',
         'Thickness and potential at the end of a step follow from the flow and the pressure halfway, for waves of any '
         'height. The means are chosen so that energy and volume are kept, whatever the step length.'
+        + (' What evaporates in a step is booked in both.' if enabled(context.physics_spec, EVAPORATION_FEATURE) else '')
         + (' On a line the matrix has a few diagonals only and is solved at once.' if size.on_curve else ''),
         terms=('newton', 'galerkin_elements'), creates=(_MATRICES, _VECTORS, _STEP_BLOCKS)
         + ((names['factor'],) if size.on_curve else ()), work=(STEP_ITEM,),

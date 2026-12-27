@@ -33,7 +33,7 @@ FILM_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)       # tensor: 1D models only (valida
 FILM_FEATURE, HELD_EDGE_FEATURE, DAMPING_FEATURE = 'film', 'held_edge', 'linear_damping'
 UNCOATED_FEATURE = 'uncoated_solid'
 COUPLING_FEATURE = 'optomechanical_coupling'    # definition_optomechanics; the optomechanical studies solve films with one
-FILM_TEMPERATURE_FEATURE, HEAT_DRIVE_FEATURE = 'film_temperature', 'heat_drive'
+FILM_TEMPERATURE_FEATURE, HEAT_DRIVE_FEATURE, EVAPORATION_FEATURE = 'film_temperature', 'heat_drive', 'evaporation'
 # features with which the waves decay or relax: modes need target_frequency > 0, their matrices are complex or unsymmetric
 DAMPING_FEATURES = (DAMPING_FEATURE, FILM_TEMPERATURE_FEATURE)
 DRIVE_FEATURES = ('pressure_drive', HEAT_DRIVE_FEATURE)      # features that drive the film in a frequency response study
