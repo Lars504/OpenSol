@@ -38,8 +38,8 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
   - `moisture`, `migration` (electromigration), `species` (dissolved substances), `pde` (equations typed by the user),
     `ale` (moving meshes)
 - On plain numbers, without a mesh: `open_sol/quantum/`, `circuit/` (coupled modes, combs, S-parameter networks),
-  `thin_film/`, `rcwa/`, `quantum_well/`, `laser/`, `photonic_link/` (optical data links), `photonic_circuit/` (saved
-  circuits on the last two and `circuit/`).
+  `thin_film/`, `rcwa/`, `plane_wave/` (bands of photonic crystals on a grid of cells), `quantum_well/`, `laser/`,
+  `photonic_link/` (optical data links), `photonic_circuit/` (saved circuits on the last two and `circuit/`).
 - `open_sol/io/`: model files, run directories, fab files. `open_sol/viz/`: figures and HTML pages, no Qt.
 - `open_sol/app_state/`: the state and logic both GUIs share. `open_sol/web/`: the browser GUI. `open_sol/gui/`: the
   Qt GUI, being retired (`open_sol/web/port_plan.md`).
