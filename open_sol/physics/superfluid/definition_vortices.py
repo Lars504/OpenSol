@@ -339,6 +339,9 @@ def _motion_result(session, solver, motion, feature_spec, options):
         feature=feature_spec.name, study=study))
     if vortices.has_pins or vortices.motion.makes_vortices:
         from .vortex_pinning import FREE
+        series['net_quanta'], units['net_quanta'] = np.array(
+            [history.quanta_at(time)[there].sum() for time, there in zip(history.times, np.isfinite(places[:, :, 0]))],
+            dtype=np.float64), '1'
         series['pinned'], units['pinned'] = (np.array(history.held) != FREE).sum(axis=1).astype(np.float64), '1'
         energies = {'pin_energy': np.array(history.pin_energies),
                     'total_energy': np.array(history.energies) + np.array(history.pin_energies),
@@ -853,7 +856,8 @@ FLAT_FEATURES = (
                     'hole: lost there), vortex (its number), quantum_number, x, y [m] just before the change (new '
                     'ones: where they appear), for the second one of a pair partner, partner_quantum_number, '
                     'partner_x, partner_y, further site or hole. With pin_site or surface_pinning features, a '
-                    'release_velocity or a pair_velocity also the series pinned (number held) and [J] pin_energy, '
+                    'release_velocity or a pair_velocity also the series net_quanta (sum of the quantum numbers of the '
+                    'vortices in the film, what a vortex_count tells), pinned (number held) and [J] pin_energy, '
                     'total_energy (flow and pins: constant without friction, waves and events), the energies booked so '
                     'far: friction_loss, capture_loss (to a pin), removal_loss (vortices that vanish), release_work '
                     '(energy of the flow of vortices that appear; the waves of a run in time do not lose it), '

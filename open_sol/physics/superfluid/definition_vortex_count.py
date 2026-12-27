@@ -8,8 +8,8 @@ from ...core.solver_base import ResultNotSolved
 from ...model.schema import FeatureType, Issue, Param, feature_path
 from .definition_common import (CREST_COLUMNS, EIGEN_STUDIES, FILM_TYPE_NAME, at_points, enabled, study_values,
                                 wanted_resonances)
-from .definition_vortices import (COUNT_FEATURE, CURRENT_FEATURE, _apply_splitting, _table, _validate_positions,
-                                  _validate_splitting)
+from .definition_vortices import (COUNT_FEATURE, _apply_splitting, _table, _validate_positions, _validate_splitting,
+                                  flow_sources)
 
 _EXTRA_MODES = 2               # = vortices.EXTRA_MODES
 COLUMNS = (('resonance_at_rest', '1'), ('frequency_at_rest', 'Hz'), ('hole', '1'), ('signal', 'Hz'),
@@ -129,10 +129,11 @@ def _validate_count(vctx, physics_spec, feature_spec, values):
                                                'number of resonances'))
     if values['hole_quanta'] and not values['measured_splittings']:
         issues.append(Issue('info', path, 'hole_quanta is only taken off measured_splittings: not used without them'))
-    if values['measured_splittings'] and not values['hole_quanta'] and enabled(physics_spec, CURRENT_FEATURE):
-        issues.append(Issue('info', path, f'the {CURRENT_FEATURE} of the model is not taken off the measured '
-                                          'splittings: type hole_quanta if the film had that current '
-                                          'when they were measured'))
+    if values['measured_splittings'] and flow_sources(physics_spec, vctx.spec.source_folder):
+        issues.append(Issue('info', path, 'the vortices and currents of the model are not taken off the measured '
+                                          'splittings: type hole_quanta if the film had known currents around holes '
+                                          'when they were measured. Counting needs no vortex in the model: disable '
+                                          'them, their dips in the film shift the number a little'))
     return issues
 
 

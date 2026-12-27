@@ -1,0 +1,60 @@
+{
+  "title": "Vortices left by a heat pulse (superfluid_film)",
+  "description": "A short heat pulse near the rim of a small disk drives the superfluid film so fast that vortices appear. Some vanish or leave over the edge, the rough surface holds the rest. How many are left, and what would a measurement say?\n\n### Model\n- A film of 10 nm at 0.65 K on a silica disk of radius `R_disk` = 6 um, seen from above. The film ends at the edge of the disk.\n- `pulse`: a spot 5 um from the middle gets warmer by `T_pulse` = 0.44 K for about `t_pulse` = 1.5 us (peak at 4 us). Helium streams to the warm place and lifts the film there; `gas` lets part of it evaporate.\n- `path`: where the flow inside the film is faster than `v_pair`, a pair of vortices of opposite sense appears. Along the edge single vortices enter above `v_edge`. `rough` holds a vortex where the flow is slower than `v_hold`.\n- **`v_pair`, `v_edge`, `v_hold`, the friction and the damping are assumed**, not measured. The damping is far stronger than in most films: it lets the waves fade within the run.\n\n### Result (Curves & tables tab, 20 s on the cpu)\n- One pair appears at 4.0 us, 46 nm wide. The flow carries the two apart to 0.6 um, then the surface holds both.\n- A counter-clockwise vortex enters at the edge at 3.9 us and leaves again at 5.4 us. A clockwise one enters then and stays. From 6.5 us on nothing moves.\n- `left` lists the three vortices, `net_quanta` in `path` is their sum: -1. A pair adds 0. **Only vortices that pass an edge change the net number**, and that is all the waves tell later.\n- A finer mesh and half the time step give the same.\n\n### Try\n- `v_edge` = 0.45: no vortex passes the edge, the pair is left, the net number is 0.\n- `T_pulse` = 0.45: ten pairs instead of one, nearly all of them close again. Each new pair makes the flow at its ends faster, so the number rises steeply above `v_pair`.\n- **Count them as in an experiment:**\n  1. Run this model with `python -m open_sol run`, which keeps the folder `superfluid_heat_pulse_vortices_out`.\n  2. Save a copy of the model beside it. Disable `pulse`, `gas`, `damping`, `rough` and `path`, delete the two derived values. Add `earlier_vortices` with `start_from` = superfluid_heat_pulse_vortices_out and `vortex_splitting`. Run an eigenfrequency study with 16 resonances. In the rows with source total, the size of `solved_splitting` is the distance of the two lines: 56.7, 125.2, 196.1, 265.0, 17.1, 333.2 and 33.4 Hz for `resonance_at_rest` 1, 3, 6, 8, 10, 12 and 14.\n  3. Disable `earlier_vortices`, add `vortex_count` and type these numbers, without sign and each with an error of 1 Hz, into `measured_splittings`. Type 3 for `total_number`. Net number: 0.5 +- 0.8; the true size is 1.\n- Without `total_number` the count takes all vortices for one sense and says 0.4 +- 0.3: too sure, as it cannot know of the pair. It comes out low because the third vortex sits close to the edge, where a vortex splits the waves far less than elsewhere.",
+  "version": 2,
+  "parameters": [
+    {"name": "R_disk", "expression": "6*um", "description": "radius of the disk [m]"},
+    {"name": "x_spot", "expression": "5*um", "description": "distance of the warm spot from the middle of the disk [m]"},
+    {"name": "w_long", "expression": "2.5*um", "description": "half length of the spot, where the temperature change has fallen to 1/e [m]"},
+    {"name": "w_short", "expression": "1.2*um", "description": "half width of the spot [m]"},
+    {"name": "turn_spot", "expression": "pi/6", "description": "angle between the spot and the line from the middle of the disk [rad]"},
+    {"name": "T_pulse", "expression": 0.44, "description": "temperature change at the middle of the spot [K]"},
+    {"name": "t_pulse", "expression": "1.5e-6", "description": "half width of the pulse in time [s]"},
+    {"name": "t_peak", "expression": "4e-6", "description": "time of its peak [s]"},
+    {"name": "t_run", "expression": "8e-6", "description": "length of the run [s]"},
+    {"name": "v_pair", "expression": 0.5, "description": "speed that makes pairs inside the film [m/s]; assumed"},
+    {"name": "v_edge", "expression": 0.35, "description": "speed that makes vortices at the edge [m/s]; assumed"},
+    {"name": "v_hold", "expression": 0.1, "description": "speed up to which the rough surface holds a vortex [m/s]; assumed"},
+    {"name": "alpha_f", "expression": 1.0, "description": "mutual friction; assumed"},
+    {"name": "gamma_film", "expression": 4e5, "description": "damping of the waves [1/s]; assumed, far stronger than in most films"},
+    {"name": "W_box", "expression": "2.2*R_disk", "description": "side of the drawing [m]"}
+  ],
+  "domain": {"size_x": "W_box", "size_y": "W_box"},
+  "geometry": [
+    {"name": "disk", "kind": "circle", "params": {"cx": "W_box/2", "cy": "W_box/2", "r": "R_disk"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "silica", "library": "silica", "properties": {}, "dispersion": null, "selection": ["disk"]}
+  ],
+  "physics": [
+    {
+      "name": "film",
+      "type": "superfluid_film",
+      "settings": {"temperature": 0.65, "gravity": 0.0, "mean_thickness": "10*nm", "film_ends_at_edge": true},
+      "features": [
+        {"name": "coating", "type": "film", "selection": ["disk"], "params": {"alpha_vdw": 2.6e-24}, "enabled": true},
+        {"name": "pulse", "type": "heat_signal", "selection": ["disk"], "params": {
+          "temperature_change": "T_pulse*exp(-((cos(turn_spot)*(x - W_box/2 - x_spot) + sin(turn_spot)*(y - W_box/2))/w_long)**2 - ((cos(turn_spot)*(y - W_box/2) - sin(turn_spot)*(x - W_box/2 - x_spot))/w_short)**2)",
+          "signal": "gaussian_pulse", "width": "t_pulse", "delay": "t_peak"}, "enabled": true},
+        {"name": "gas", "type": "evaporation", "selection": [], "params": {}, "enabled": true},
+        {"name": "damping", "type": "linear_damping", "selection": [], "params": {"rate": "gamma_film"}, "enabled": true},
+        {"name": "rough", "type": "surface_pinning", "selection": [], "params": {"critical_velocity": "v_hold"}, "enabled": true},
+        {"name": "path", "type": "vortex_motion", "selection": [], "params": {
+          "friction": "alpha_f", "pair_velocity": "v_pair", "release_velocity": "v_edge", "edge_nucleation": true}, "enabled": true},
+        {"name": "left", "type": "vortex_table", "selection": [], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [{"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "R_disk/12"}],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "time_dependent", "settings": {"duration": "t_run", "n_snapshots": 32},
+            "stored_fields": ["film.film_thickness", "film.film_velocity_abs"]},
+  "derived_values": [
+    {"name": "vortices_left", "expression": "vortices", "selection": [], "operation": "last", "source": "film.path"},
+    {"name": "net_number", "expression": "net_quanta", "selection": [], "operation": "last", "source": "film.path"}
+  ],
+  "analytic_curves": []
+}

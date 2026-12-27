@@ -142,7 +142,8 @@ canvas cell edges).
 - Flow of moving vortices goes through `movingFlow` (the 1/r flow is taken out and added back): plain interpolation
   would show two half vortices. State and place of a vortex come from `holdText` / `vortexPlace`, never from `pinned`.
 - What moves (`state.move`) and what is coloured (`state.show`) are independent. The colouring by flow speed is that of
-  the steady flow.
+  the steady flow, in a run in time that of waves and steady flow together: colour range and largest value come from
+  `speedTop()`, never from `SPEED_TOP` alone. Temperature (runs with a `heat_signal`) moves the page to the run.
 - Wave heights reach 1e-18 m: divide colour values by the upper limit before the shader (`uValue`, `uEtaUnit`), and take
   the unit of the bar from `barUnits`, not from `barScale` alone.
 - Colour range and drawn height of a wave follow `waveReach` (99 % of the nodes), because a wave is often highest on few

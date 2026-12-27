@@ -13,7 +13,8 @@ import numpy as np
 from ..core.constants import K_B
 from .film_figure import BRIGHT, SHORT_WAY, TRAP_RANGE
 from .film_scene import (BULK_COLOR, ENERGY_BELOW, ENERGY_COLORS, LIGHT_COLOR, MASS_NOTE, SPEED_COLORS,
-                         THICKNESS_COLORS, VORTEX_COLORS, VORTEX_SHAPES, VORTEX_TURNS, WAVE_COLORS, FilmScene)
+                         THICKNESS_COLORS, VORTEX_COLORS, VORTEX_SHAPES, VORTEX_TURNS, WARMTH_COLORS, WAVE_COLORS,
+                         FilmScene)
 from .mode_player import length_scale
 from .page_common import figure_rules, figure_settings, render_page, write_page
 
@@ -26,7 +27,8 @@ FILM_VIEW_KIND = 'film_view'
 FILM_FIGURE_KEYS = ('font_size', 'title_size', 'title', 'color_min', 'color_max', 'colorbar', 'colorbar_length',
                     'background', 'export_scale')
 VIEW_KEY = 'view'                      # figure['view']: what the page opens on (its Copy settings writes it)
-VIEW_CHOICES = {'show': ('thickness', 'wave', 'speed', 'energy'), 'print': (8, 17)}   # print: PNG width [cm]
+VIEW_CHOICES = {'show': ('thickness', 'wave', 'speed', 'energy', 'temperature'),
+                'print': (8, 17)}      # PNG width [cm]
 VIEW_RANGES = {'wave': (1, 1e6), 'azimuth': (-360.0, 360.0), 'elevation': (-89.0, 89.0), 'zoom': (0.05, 50.0),
                'film_height': (1.0, 1e12), 'wave_height': (0.0, 1.0), 'cut': (0.0, 270.0), 'time': (0.0, 1e6),
                'phase': (0.0, 360.0), 'trap': (0, 1e6)}     # trap: its row in FilmScene.traps from 1; 0: the whole film
@@ -144,6 +146,8 @@ def _view_fits(view, scene):
         scene.snapshots is not None and scene.snapshots.velocity is not None)
     if view.get('show') == 'speed' and not flows:
         raise ValueError("view setting show = 'speed': the film has no flow")
+    if view.get('show') == 'temperature' and (scene.snapshots is None or scene.snapshots.temperature is None):
+        raise ValueError("view setting show = 'temperature': the film has no run in time with a heat_signal")
     if view.get('show') == 'energy' and not scene.traps:
         raise ValueError("view setting show = 'energy': the film has no traps for vortices")
     if view.get('trap', 0) > len(scene.traps) or view.get('trap', 0) != int(view.get('trap', 0)):
@@ -176,7 +180,8 @@ def film_page_data(scene, title=None, subtitle='', figure=None) -> dict:
         'length_scale': scale,
         'critical_speed': _finite(scene.critical_speed), 'notes': notes, 'mass_note': MASS_NOTE,
         'middle': None if scene.middle is None else _vector(scene.middle, scale),
-        'colors': {'thickness': THICKNESS_COLORS, 'wave': WAVE_COLORS, 'speed': SPEED_COLORS, 'bulk': BULK_COLOR,
+        'colors': {'thickness': THICKNESS_COLORS, 'wave': WAVE_COLORS, 'speed': SPEED_COLORS,
+                   'temperature': WARMTH_COLORS, 'bulk': BULK_COLOR,
                    'vortex': [VORTEX_COLORS[1], VORTEX_COLORS[-1]], 'shape': [VORTEX_SHAPES[1], VORTEX_SHAPES[-1]],
                    'turn': [VORTEX_TURNS[1], VORTEX_TURNS[-1]], 'energy': ENERGY_COLORS,
                    'energy_below': ENERGY_BELOW, 'light': LIGHT_COLOR},
@@ -331,14 +336,16 @@ def _snapshots(scene, nodes, room, notes):
     snapshots = scene.snapshots
     if snapshots is None or not len(snapshots.times):
         return None, 0
-    moving = snapshots.velocity is not None
-    each = len(nodes) * (8 if moving else 2)
+    moving, warm = snapshots.velocity is not None, snapshots.temperature is not None
+    each = len(nodes) * (2 + 6 * moving + 2 * warm)
     kept = _spread(len(snapshots.times), room, each, notes, 'the film')
     change = np.asarray(snapshots.thickness, dtype=np.float64)[kept][:, nodes] - np.asarray(scene.thickness)[nodes]
     entry = {'times': [float(time) for time in np.asarray(snapshots.times)[kept]], 'change': _scaled(change),
-             'velocity': None}
+             'velocity': None, 'temperature': None}
     if moving:
         entry['velocity'] = _scaled(np.asarray(snapshots.velocity, dtype=np.float64)[kept][:, nodes])
+    if warm:
+        entry['temperature'] = _scaled(np.asarray(snapshots.temperature, dtype=np.float64)[kept][:, nodes])
     return entry, each * len(kept)
 
 

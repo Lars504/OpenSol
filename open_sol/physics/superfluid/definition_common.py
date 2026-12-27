@@ -332,6 +332,7 @@ def solver_settings(ctx, physics_spec, values) -> dict:
             'gravity': values['gravity'], 'order': element_order(values),
             'retardation_length': values['retardation_length'], 'target_frequency': values['target_frequency'],
             'wave_study': ctx.study_type in EIGEN_STUDIES + (FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY),
+            'in_time': ctx.study_type == TIME_DEPENDENT_STUDY,
             'linear_solver': runtimes.get('linear'), 'eigen_solver': runtimes.get('eigen')}
 
 

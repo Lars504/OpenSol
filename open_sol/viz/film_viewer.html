@@ -230,6 +230,7 @@ Drag to turn · Right- or Shift-drag to pan · Scroll to zoom · Point at the fi
         <button id="show_thickness" title="Thickness of the film in nm (1)">Thickness</button>
         <button id="show_wave" title="Height of the wave, or the change of height in a run in time (2)">Wave</button>
         <button id="show_speed" title="Speed of the superfluid flow (3)">Flow speed</button>
+        <button id="show_temperature" title="Change of the temperature in a run in time with a heat pulse (5)">Temperature</button>
         <button id="show_energy" title="Energy of one vortex over the place where it sits: traps are dark (4)">Vortex energy</button></div>
       <h2 id="moveshead">What moves</h2>
       <div class="moves" id="moves"></div>
@@ -379,12 +380,13 @@ function crestPhase(w) {                     // the phase at which the wave stan
   return top < 0 ? theta + Math.PI : theta;                  // a crest rather than a trough
 }
 // a run in time: change[k] = thickness at stored time k minus the film at rest [m]
-const RUN = { times: null, change: null, largest: 0, velocity: null };
+const RUN = { times: null, change: null, largest: 0, velocity: null, warmth: null, warmest: null };   // warmth: change of the temperature [K]
 if (DATA.snapshots) {
   const S = DATA.snapshots, all = scaled(S.change), v = S.velocity ? scaled(S.velocity) : null;
   RUN.times = S.times;
-  RUN.change = S.times.map((_, k) => { const out = new Float32Array(NODES);
-    for (let i = 0; i < NODES; i++) out[i] = all[k * NODES + i]; return widened(out); });
+  const states = (values) => S.times.map((_, k) => widened(values.slice(k * NODES, (k + 1) * NODES)));
+  RUN.change = states(all);
+  if (S.temperature) { RUN.warmth = states(scaled(S.temperature)); RUN.warmest = RUN.warmth.reduce(([lo, hi], row) => { const [a, b] = minmax(row); return [Math.min(lo, a), Math.max(hi, b)]; }, [0, 0]); }
   for (const row of RUN.change) for (let i = 0; i < N; i++) if (inFilm[i]) RUN.largest = Math.max(RUN.largest, Math.abs(row[i]));
   if (v) RUN.velocity = S.times.map((_, k) => wide3(v.subarray(3 * k * NODES, 3 * (k + 1) * NODES)));
 }
@@ -516,7 +518,7 @@ function boundaryEdges(C, pick) {
 const VIEW = (DATA.figure && DATA.figure.view) || {};
 const STILL = 1.2;                           // seconds a wave stands at its largest height when it is first shown
 const CAN = { wave: WAVES.length > 0 || RUN.largest > 0, speed: !!FLOW || !!RUN.velocity || !!MOVING,
-              energy: ENERGIES.length > 0, whirls: VORTICES.length > 0 || CURRENTS.length > 0, mirror: DATA.mirrors.length > 0 };
+              energy: ENERGIES.length > 0, temperature: !!RUN.warmth, whirls: VORTICES.length > 0 || CURRENTS.length > 0, mirror: DATA.mirrors.length > 0 };
 const NICE_LIFT = (() => {
   // a share of the picture's size, and never more than half the thinnest solid
   let thin = SIZE;
@@ -544,11 +546,12 @@ function runTime() { return state.move === 'run' ? state.time : null; }
 function flowKnown() { return CAN.speed && (state.move === 'run' ? !!RUN.velocity || !!MOVING || (!DRIFT && !!FLOW) : !!FLOW); }   // at the moment shown
 const waveHere = () => movesWave() || (state.move === 'run' && RUN.largest > 0);
 let lastWave = 0;                            // the wave that 'Wave' goes back to
-function showable(what) { return what === 'thickness' || (what === 'energy' ? CAN.energy : what === 'speed' ? flowKnown() : waveHere() || WAVES.length > 0); }
+function showable(what) { return what === 'thickness' || (what === 'energy' ? CAN.energy : what === 'speed' ? flowKnown() : what === 'temperature' ? CAN.temperature : waveHere() || WAVES.length > 0); }
 state.show = VIEW.show && showable(VIEW.show) ? VIEW.show : waveHere() ? 'wave' : CAN.energy ? 'energy' : 'thickness';
 if (VIEW.trap) state.energy = TRAPS[VIEW.trap - 1].map;
 else if (CAN.energy) { const v = VORTICES.find((q) => q.moves) || VORTICES[0]; state.energy = Math.max(v ? ENERGIES.findIndex((e) => !e.sense || e.sense === v.sign) : 0, 0); }
 if ((state.show === 'speed' || state.show === 'energy') && movesWave()) { lastWave = state.move; state.move = 'rest'; }   // the steady flow has no wave
+if (state.show === 'temperature') state.move = 'run';
 if (movesWave() && VIEW.phase === undefined) state.theta = crestPhase(WAVES[state.move]);   // opens on the largest height, held for state.still seconds
 const savedTheme = store('theme');
 if (savedTheme === 'light' || savedTheme === 'dark') document.documentElement.dataset.theme = savedTheme;
@@ -593,21 +596,25 @@ function waveScale() {
 }
 function waveUnit() {                                         // metres of the value 1 of the wave arrays, null: only its shape is known
   return state.move === 'run' ? RUN.largest : movesWave() ? WAVES[state.move].amplitude : null; }
-const SPEED_TOP = (() => { const all = [], at = [], take = (v, k) => { for (let i = 0; i < N; i++) if (inFilm[i]) { all.push(Math.hypot(v[3 * i], v[3 * i + 1], v[3 * i + 2])); at.push(i); at.push(k); } };
-  if (FLOW) take(FLOW, -1); else if (RUN.velocity) RUN.velocity.forEach(take); else if (MOVING) MOVING.whole.forEach(take);
-  const top = (list) => { let best = 0; for (let k = 1; k < list.length; k++) if (list[k] > list[best]) best = k; return best; };
+const SPEED_TOP = (() => {                                    // of the steady flow; .run: of what a run in time shows
+  const measured = (flows) => { const all = []; let best = -1, i = 0, t = 0;
+    flows.forEach((v, k) => { for (let n = 0; n < N; n++) if (inFilm[n]) { const s = Math.hypot(v[3 * n], v[3 * n + 1], v[3 * n + 2]); all.push(s); if (s > best) { best = s; i = n; t = k; } } });
+    return { p98: quantile(all, 0.98), mid: quantile(all, 0.7), max: Math.max(best, 0), where: '', i, t }; };
   const place = (i, time) => {                               // what the largest speed is next to
     let near = Infinity, name = ''; const p = point(film.P, i);
     for (const v of VORTICES) { const q = vortexPlace(v, time), d = q ? Math.hypot(...sub(p, q)) : Infinity; if (d < near) { near = d; name = 'near ' + (VORTICES.length > 1 ? 'a' : 'the') + ' vortex'; } }
     for (const f of CURRENTS) if (finitePoint(f.center)) { const d = Math.abs(Math.hypot(p[0] - f.center[0], p[1] - f.center[1]) - f.radius); if (d < near) { near = d; name = 'round ' + (f.text.replace(/^.* around /, '') || 'the hole'); } }
     return name; };
-  const k = top(all), out = { p98: quantile(all, 0.98), max: all.length ? all[k] : 0, mid: quantile(all, 0.7) };
-  out.where = all.length ? place(at[2 * k], FLOW || RUN.velocity ? null : MOVING.times[at[2 * k + 1]]) : ''; out.run = { max: out.max, where: out.where };
-  if (MOVING && FLOW) { let best = 0; MOVING.whole.forEach((v, t) => { for (let i = 0; i < N; i++) if (inFilm[i]) { const s = Math.hypot(v[3 * i], v[3 * i + 1], v[3 * i + 2]); if (s > best) { best = s; out.run = { max: s, i, t }; } } }); out.run.where = place(out.run.i, MOVING.times[out.run.t]); }
-  return out; })();
+  const still = FLOW ? measured([FLOW]) : null, run = RUN.velocity ? measured(RUN.velocity) : MOVING ? measured(MOVING.whole) : null;
+  if (still) still.where = place(still.i, null);
+  if (run && !RUN.velocity) run.where = place(run.i, MOVING.times[run.t]);   // with waves the fastest place is no vortex' own
+  const out = still || run || measured([]);
+  return { ...out, run: RUN.velocity ? run : run && still ? { ...still, max: run.max, where: run.where } : out }; })();
+function speedTop() { return state.move === 'run' ? SPEED_TOP.run : SPEED_TOP; }
 function autoLimits() {
   if (state.show === 'energy') return ENERGIES[state.energy].limits;
-  if (state.show === 'speed') return [0, SPEED_TOP.p98 || 1];
+  if (state.show === 'speed') return [0, speedTop().p98 || 1];
+  if (state.show === 'temperature') return RUN.warmest;
   if (state.show === 'wave') { const a = (waveUnit() || 1) * (movesWave() ? waveReach(WAVES[state.move]) : 1); return [-a, a]; }
   let [lo, hi] = [H_MIN, H_MAX];
   if (state.move === 'run' && RUN.change) for (const row of RUN.change) for (let i = 0; i < N; i++) if (inFilm[i]) {
@@ -1036,7 +1043,7 @@ function bendWave(reach) {                   // waves that stand far over `reach
 }
 function setWave() {
   // the wave arrays of what moves: a wave's two parts, or the change of height at the time of the run
-  const energy = state.show === 'energy' ? ENERGIES[state.energy].kelvin : null, key = (state.move === 'run' ? 'run' + state.time : String(state.move)) + (energy ? '|energy' + state.energy : '');
+  const energy = state.show === 'energy' ? ENERGIES[state.energy].kelvin : null, key = (state.move === 'run' ? 'run' + state.time : String(state.move)) + (energy ? '|energy' + state.energy : state.show === 'temperature' ? '|temperature' : '');
   if (key === waveKept) return; waveKept = key;
   const part = new Float32Array(N), slopes = () => { for (const [v, out] of [[now.re, now.gRe], [now.im, now.gIm]]) { for (let i = 0; i < N; i++) part[i] = v[i] * now.bend[i]; gradient(part, out); } };
   if (movesWave()) { const w = waveParts(WAVES[state.move]); now.re.set(w.re); now.im.set(w.im); bendWave(waveReach(w)); slopes(); }
@@ -1049,9 +1056,10 @@ function setWave() {
     bendWave(1); slopes();
     if (RUN.velocity) { const va = RUN.velocity[k - 1], vb = RUN.velocity[k]; now.moving = now.moving || new Float32Array(3 * N);
       for (let i = 0; i < 3 * N; i++) now.moving[i] = va[i] + w * (vb[i] - va[i]); now.flow = now.moving; }
+    if (state.show === 'temperature') { const ta = RUN.warmth[k - 1], tb = RUN.warmth[k]; for (let i = 0; i < N; i++) now.speed[i] = ta[i] + w * (tb[i] - ta[i]); }   // in the colour's place in the shader, as the energy
   }
   if (energy) now.speed.set(energy);                          // the colour's place in the shader; the flow is not shown then
-  else if (now.flow) for (let i = 0; i < N; i++) now.speed[i] = Math.hypot(now.flow[3 * i], now.flow[3 * i + 1], now.flow[3 * i + 2]);
+  else if (now.flow && state.show !== 'temperature') for (let i = 0; i < N; i++) now.speed[i] = Math.hypot(now.flow[3 * i], now.flow[3 * i + 1], now.flow[3 * i + 2]);
   for (const m of [...filmMeshes, ...capMeshes, ...fillets, ...lines]) m.fillWaves();
 }
 
@@ -1083,7 +1091,7 @@ function mixed(values, p, width) {           // a node quantity where a particle
   for (let k = 0; k < film.K; k++) { const o = width * film.C[film.K * p.cell + k]; for (let c = 0; c < width; c++) out[c] += p.b[k] * values[o + c]; }
   return out;
 }
-function drawnSpeed(v) { const u = v / (SPEED_TOP.mid || 1); return 0.085 * (flowPart ? Math.min(SIZE, 3 * flowPart.half) : SIZE) * u / (1 + 0.3 * u); }   // length units per second: slowed near cores
+function drawnSpeed(v) { const u = v / (speedTop().mid || 1); return 0.085 * (flowPart ? Math.min(SIZE, 3 * flowPart.half) : SIZE) * u / (1 + 0.3 * u); }   // length units per second: slowed near cores
 function moved(p, dt) {
   const v = mixed(now.flow, p, 3), speed = Math.hypot(v[0], v[1], v[2]); p.speed = speed; if (!(speed > 0)) return true;
   const k = drawnSpeed(speed) / speed;
@@ -1127,7 +1135,7 @@ function fillTrails() {
   const drawn = state.show === 'wave' ? Math.round(0.4 * PARTICLES) : PARTICLES;   // fewer over a wave: they shall not hide it
   for (const p of particles.slice(0, drawn)) {
     if (TURN && cut > 0) { const phi = ((p.phi - a0) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI); if (phi < cut) continue; }
-    const seen = Math.min(1, 5 * p.speed / (SPEED_TOP.mid || 1)) * Math.min(1, 3 * p.age, 2 * (p.life - p.age));
+    const seen = Math.min(1, 5 * p.speed / (speedTop().mid || 1)) * Math.min(1, 3 * p.age, 2 * (p.life - p.age));
     let last = onSurface(p, W, standing); for (let k = 0; k < p.trail.length; k++) { const q = onSurface(p.trail[k], W, standing), o = 8 * trailCount;
       trailData.set(last, o); trailData[o + 3] = seen * (1 - k / TRAIL); trailData.set(q, o + 4); trailData[o + 7] = seen * (1 - (k + 1) / TRAIL); trailCount++; last = q; }
   }
@@ -1262,7 +1270,7 @@ function barUnits() {
   const [s, p] = SMALL.find(([f]) => top >= f) || SMALL[SMALL.length - 1]; return { by: s, unit: p + unit };
 }
 function tickStep(lo, hi) { const S = barScale(lo, hi, valueUnit()); const t = niceTicks(lo / S.factor, hi / S.factor, 6).ticks; return t.length > 1 ? (t[1] - t[0]) * S.factor : (hi - lo) / 6; }
-function valueUnit() { return state.show === 'energy' ? 'K' : state.show === 'speed' ? 'm/s' : state.show === 'thickness' ? 'm' : waveUnit() ? 'm' : ''; }
+function valueUnit() { return state.show === 'energy' || state.show === 'temperature' ? 'K' : state.show === 'speed' ? 'm/s' : state.show === 'thickness' ? 'm' : waveUnit() ? 'm' : ''; }
 function setUniforms(view, proj) {
   const u = P1.u, [lo, hi] = limits(), W = waveScale(), unit = waveUnit();
   gl.useProgram(P1.p);
@@ -1270,7 +1278,7 @@ function setUniforms(view, proj) {
   gl.uniform1i(u.uTurn, TURN ? 1 : 0); gl.uniform1f(u.uPhi0, 0); gl.uniform1f(u.uDPhi, 0);
   gl.uniform1i(u.uOrder, movesWave() ? ORDER : 0); gl.uniform1i(u.uStanding, movesWave() && WAVES[state.move].pattern === 'standing' ? 1 : 0);
   gl.uniform1f(u.uLift, liftUnits()); gl.uniform1f(u.uAmp, W.amp); gl.uniform1f(u.uTheta, movesWave() ? state.theta : 0);
-  gl.uniform1i(u.uShow, { thickness: 0, wave: 1, speed: 2, energy: 3 }[state.show]); gl.uniform3fv(u.uBelow, hexRgb(DATA.colors.energy_below)); gl.uniform3fv(u.uStops, nineStops(stops()));
+  gl.uniform1i(u.uShow, { thickness: 0, wave: 1, speed: 2, energy: 3, temperature: 2 }[state.show]); gl.uniform3fv(u.uBelow, hexRgb(DATA.colors.energy_below)); gl.uniform3fv(u.uStops, nineStops(stops()));
   // colours in units of the upper limit: heights of 1e-15 m are below what the shader's numbers resolve
   const top = Math.max(Math.abs(lo), Math.abs(hi)) || 1;
   gl.uniform1f(u.uLo, lo / top); gl.uniform1f(u.uHi, hi / top); gl.uniform1f(u.uValue, 1 / top); gl.uniform1f(u.uEtaUnit, (unit || 1) / top); gl.uniform1f(u.uEtaHeight, state.move === 'run' ? RUN.largest : 0);
@@ -1674,7 +1682,7 @@ function drawInset(c, view, proj, right) {
 }
 function beyondBar() {                      // { value, where } of what goes beyond the bar, or null
   const hi = limits()[1]; let value = 0, where = '';
-  if (state.show === 'speed') ({ max: value, where } = state.move === 'run' ? SPEED_TOP.run : SPEED_TOP);
+  if (state.show === 'speed') ({ max: value, where } = speedTop());
   else if (state.show === 'thickness') { if (CORNER_DEEP > H_MAX) { value = CORNER_DEEP; where = 'in corners'; } else { value = H_MAX; where = 'in places'; } }
   else if (movesWave()) { const w = WAVES[state.move], rise = cornerRise(state.move), unit = waveUnit() || 1; value = Math.max(rise, 1) * unit; where = rise > 1 ? 'in the corner' : peakInMouth(w) ? 'in the holes' : 'in a few places'; }
   return value > 1.02 * hi ? { value, where } : null;
@@ -1682,10 +1690,10 @@ function beyondBar() {                      // { value, where } of what goes bey
 function barLabel(U) {                        // [name, unit] at the colour bar, with what goes beyond it
   const more = beyondBar(); if (!more) return [quantityLabel(), U.unit];
   const S = barScale(limits()[0] / U.by, limits()[1] / U.by, U.unit), name = quantityLabel(), unit = valueUnit();
-  return [name + (S.unit ? ' (' + S.unit + ')' : '') + ', up to ' + (state.show === 'wave' ? '±' : '') + (unit ? si(more.value, unit, 3) : fmt(more.value, 3)) + ' ' + more.where, U.unit, true];
+  return [name + (S.unit ? ' (' + S.unit + ')' : '') + ', up to ' + (state.show === 'wave' ? '±' : '') + (unit ? si(more.value, unit, 3) : fmt(more.value, 3)) + (more.where ? ' ' + more.where : ''), U.unit, true];
 }
 function peakInMouth(w) { waveParts(w); let best = 0, at = 0; for (let i = 0; i < N; i++) { const a = w.re[i] ** 2 + w.im[i] ** 2; if (a > best * 1.0001) { best = a; at = i; } } return inMouth[at] && !inFilm[at]; }
-function quantityLabel() { return state.show === 'energy' ? 'Energy of a ' + (ENERGIES[state.energy].sense ? DATA.colors.turn[ENERGIES[state.energy].sense > 0 ? 0 : 1] + ' ' : '') + 'vortex above the deepest trap' : state.show === 'speed' ? 'Flow speed' : state.show === 'thickness' ? 'Film thickness' : state.move === 'run' ? 'Change of height' : waveUnit() ? 'Wave height' : 'Wave height (largest = 1)'; }
+function quantityLabel() { return state.show === 'energy' ? 'Energy of a ' + (ENERGIES[state.energy].sense ? DATA.colors.turn[ENERGIES[state.energy].sense > 0 ? 0 : 1] + ' ' : '') + 'vortex above the deepest trap' : state.show === 'speed' ? 'Flow speed' : state.show === 'temperature' ? 'Change of temperature' : state.show === 'thickness' ? 'Film thickness' : state.move === 'run' ? 'Change of height' : waveUnit() ? 'Wave height' : 'Wave height (largest = 1)'; }
 function waveMeta(w) { const out = [];
   if (w.q_factor !== null) out.push('Q = ' + fmt(w.q_factor, 3));
   if (w.effective_mass !== null) out.push('effective mass ' + si(w.effective_mass * 1e3, 'g', 3));
@@ -1792,7 +1800,7 @@ function press(id, on) { $(id).setAttribute('aria-pressed', String(!!on)); }
 function syncTime() { $('time').value = (state.time - RUN_SPAN[0]) / ((RUN_SPAN[1] - RUN_SPAN[0]) || 1); $('timev').textContent = si(state.time, 's', 3); syncKey(); }
 function sync() {
   dirty = true; $('play').textContent = state.playing ? 'Pause' : 'Play'; $('play').disabled = $('speed').disabled = !canMove();
-  for (const what of ['thickness', 'wave', 'speed', 'energy']) { press('show_' + what, state.show === what); $('show_' + what).disabled = !showable(what);
+  for (const what of ['thickness', 'wave', 'speed', 'temperature', 'energy']) { press('show_' + what, state.show === what); $('show_' + what).disabled = !showable(what);
     $('show_' + what).hidden = what !== 'thickness' && !CAN[what]; }
   $('show_wave').textContent = state.move === 'run' ? 'Change' : 'Wave';
   for (const b of moveButtons) press2(b, b.dataset.move === String(state.move));
@@ -1819,12 +1827,13 @@ function show(what) {
   if (!showable(what)) return;
   if ((what === 'speed' || what === 'energy') && movesWave()) { lastWave = state.move; state.move = 'rest'; }   // the steady flow belongs to no wave
   if (what === 'wave' && !waveHere()) { select(lastWave); return; }
+  if (what === 'temperature' && state.move !== 'run') { state.move = 'run'; state.hold = 0; }
   if (state.show !== what) fig.color_min = fig.color_max = null; state.show = what; saveFigure(); sync(); }
 function neighbour(step) { const at = moveButtons.findIndex((b) => b.dataset.move === String(state.move)), b = moveButtons[clamp(at + step, 0, moveButtons.length - 1)]; b.click(); b.scrollIntoView({ block: 'nearest' }); }
 function setLift(x) { state.lift = clamp(x, 1, LIFT_TOP); if (bendLifts()) { buildFilm(); setHeights(); waveKept = null; } buildFillets(); waveKept = null; if (look && !flight) Object.assign(cam, aimAt(look)); else if (!cam.moved) fitDistance(); sync(); }
 $('lift').ondblclick = () => setLift(NICE_LIFT); $('lifttick').value = liftToSlider(NICE_LIFT);
 const toggle = (id, key, after) => { $(id).onclick = () => { state[key] = !state[key]; if (after) after(); sync(); }; };
-for (const what of ['thickness', 'wave', 'speed', 'energy']) $('show_' + what).onclick = () => show(what);
+for (const what of ['thickness', 'wave', 'speed', 'temperature', 'energy']) $('show_' + what).onclick = () => show(what);
 for (const key of ['vortices', 'flow', 'solid', 'contours', 'spin', 'traps']) toggle(key, key);
 if (ENERGIES.length > 1) $('show_energy').onclick = () => {     // a current tells the senses apart: a second click shows the other one
   if (state.show === 'energy') { state.energy = (state.energy + 1) % ENERGIES.length; if (look && look.trap !== null) fly(null); }
@@ -1948,7 +1957,7 @@ function recordRealtime() {
 }
 
 // ---------- keys and pointer ----------
-const KEYS = { 1: 'show_thickness', 2: 'show_wave', 3: 'show_speed', 4: 'show_energy', t: 'traps', h: 'whole', p: 'present', v: 'vortices', w: 'flow', m: 'mirror', g: 'solid', c: 'contours', a: 'axesbtn', s: 'spin', o: 'corner' };
+const KEYS = { 1: 'show_thickness', 2: 'show_wave', 3: 'show_speed', 4: 'show_energy', 5: 'show_temperature', t: 'traps', h: 'whole', p: 'present', v: 'vortices', w: 'flow', m: 'mirror', g: 'solid', c: 'contours', a: 'axesbtn', s: 'spin', o: 'corner' };
 window.addEventListener('keydown', (e) => {
   if (e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA' || (e.target.tagName === 'INPUT' && e.target.type !== 'range')) return;
   if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -1994,6 +2003,7 @@ function readPointed() {
   else { const n = numbersAt(x, y); if (n) { out.push(item('b', { textContent: si(n[0], 'm', 4) }), n[3] > 1.5 ? ' over the faces around\nmouth of a hole full of helium' : n[3] < 0.75 ? ' of helium\ngathered in the corner' : ' of helium');
     if (movesWave()) out.push((n[3] < 0.75 ? '\nits surface now: ' : '\nwave now: ') + (waveUnit() ? si(n[1] * waveUnit(), 'm', 3) : fmt(n[1], 2) + ' of its largest height')); else if (state.move === 'run' && RUN.largest > 0) out.push('\nchange: ' + si(n[1] * RUN.largest, 'm', 3));
     if (state.show === 'energy') out.push(n[2] < -1e8 ? '\nenergy of a vortex here: not known' : '\na vortex here: ' + fmt(Math.abs(n[2]), 3) + ' K ' + (n[2] < 0 ? 'below' : 'above') + ' the deepest trap');
+    else if (state.show === 'temperature') out.push('\nwarmer by ' + si(n[2], 'K', 3));
     else if (now.flow) out.push('\nflow: ' + si(n[2], 'm/s', 3)); } }
   tip.hidden = !out.length; if (!out.length) return;
   tip.replaceChildren(...out); const cx = e.clientX - r.left, cy = e.clientY - r.top;
@@ -2036,7 +2046,7 @@ canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); $('empt
 readTheme();
 try { setupGL(); } catch (err) { $('empty').hidden = false; $('empty').textContent = 'WebGL error: ' + err.message; throw err; }
 buildSide(); buildTraps(); resize(); resetCamera();
-if (CAN.wave && CAN.speed && CAN.energy) document.querySelector('.segments').classList.add('four');
+if (['wave', 'speed', 'energy', 'temperature'].filter((what) => CAN[what]).length > 2) document.querySelector('.segments').classList.add('four');
 if (VIEW.azimuth !== undefined) cam.az = VIEW.azimuth * Math.PI / 180;
 if (VIEW.elevation !== undefined) cam.el = VIEW.elevation * Math.PI / 180;
 if (VIEW.azimuth !== undefined || VIEW.elevation !== undefined) fitDistance();

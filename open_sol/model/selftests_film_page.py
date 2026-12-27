@@ -16,7 +16,7 @@ from .selftest_helpers import SubChecks
 def _check_page(_results):
     from ..core.constants import K_B
     from ..viz import film_viewer
-    from ..viz.film_scene import (FilmCorner, FilmMovingFlow, FilmTrap, FilmVortexEnergy, synthetic_disk,
+    from ..viz.film_scene import (FilmCorner, FilmMovingFlow, FilmScene, FilmTrap, FilmVortexEnergy, synthetic_disk,
                                   synthetic_sphere)
     checks = SubChecks()
 
@@ -65,6 +65,14 @@ def _check_page(_results):
     checks.add_error('flow of moving vortices', np.abs(speeds - flow.velocity).max() / np.abs(scene.flow).max(), 1e-4)
     checks.add('places of its vortices', moving['positions'][1][1] == [None] * 3
                 and np.allclose(np.array(moving['positions'][1][0]) * scale, path[1]), str(moving['positions']))
+
+    refused('temperature without heat', 'heat_signal', view={'show': 'temperature'})
+    warmth = np.stack([k * scene.positions[:, 0] for k in range(len(scene.snapshots.times))])
+    warm = FilmScene.from_arrays(dataclasses.replace(
+        scene, snapshots=dataclasses.replace(scene.snapshots, temperature=warmth)).to_arrays())
+    stored = film_viewer.film_page_data(warm, figure={'view': {'show': 'temperature'}})['snapshots']['temperature']
+    checks.add_error('temperature', np.abs(decoded(stored['data'], '<i2').reshape(-1, n) * stored['scale'] / 32767
+                                           - warmth).max() / np.abs(warmth).max(), 1e-4)
 
     refused('energy without traps', 'no traps', view={'show': 'energy'})
     radius = 0.5 * scene.size()                # per sense a bowl in its half of the film, 4 K at the pass
