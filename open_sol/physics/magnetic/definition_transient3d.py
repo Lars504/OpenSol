@@ -6,15 +6,17 @@ the harmonic analysis, material vocabulary, validation, estimates, scalars) and 
 through
 definition.py. The create builds MagneticTransientFEMPhysics3D (solver_transient_fem3d.py). Imports no cupy at module
 level."""
+import math
 from dataclasses import replace
 
 from ...core import time_estimate as te
 from ...core.constants import FACES_3D, TETRAHEDRON_MESH
-from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES,
+from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, INT64_BYTES,
                                      MemoryEstimate, host_lu_bytes)
 from ...core.mirror import mirror_faces
 from ...core.solve_method import MethodStep, SolveMethod
 from ...fem.diffusion import painted_fraction
+from ...fem.fixed_pattern import device_pattern_bytes
 from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS, conducts,
                                          element_order, evaluates_to, face_conflicts, linear_solver_cudss,
                                          numpy_calls, possible_material_names, reports_model_checks,
@@ -564,12 +566,64 @@ _TANGENT_BYTES_PER_POINT = 2300  # the full tensors and the congruence P^T D P (
 _TANGENT_BYTES_PER_ENTRY = 40    # per block entry: the block and its sum into the pattern data
 _OPERATOR_PASSES = 4             # the constant data's copy, the free block's take and CSR, the factor's copy
 _TANGENT_NUMPY_CALLS = 120
+# Device Newton loop (transient_device3d.Transient3DDeviceNewton)
+_DEVICE_TERMS_ITEM = 'device B, H, internal force and residual'
+_DEVICE_TANGENT_ITEM = 'device tangent and operator values'
+_DEVICE_UPDATE_ITEM = 'device right-hand side, update and line-search terms'
+_DEVICE_STEP_ITEM = 'device Newton start and accepted potential'
+_DEVICE_CSR_DATA = 4             # host data arrays beside it: curl, gauge, sigma, the bookkeeping's full gauge matrix
+_DEVICE_ELEMENT_VALUES = 12      # float64 per saturating element: the Piola map (9), |det J|, nu, J_s (+ int32 code)
+_DEVICE_DOF_VECTORS = 18         # float64 / int64 per unknown: two iterates (5 each), rhs, loads, direction and its
+                                 # full vector, work, two product outputs, the free dofs
+_DEVICE_OPERATOR_VALUES = 6      # float64 per stored entry: linear, sigma, constant, tangent data, two factor patterns
+_DEVICE_CURVE_FLOPS = 170        # curve terms of a point (the J_s curve; a bh_curve table takes less), a division,
+                                 # square root or log1p counted 10 - 30
+_DEVICE_POINT_FLOPS = 45         # element_terms beside the curve and the 12 flops per local dof: B, |B|, energy, P^T H
+_DEVICE_PEAK_FLOPS = 20          # flux_peak beside its 6 flops per local dof
+_DEVICE_TANGENT_FLOPS = 75       # tangent_blocks per point: B, e pulled back, the six entries of T
 
 
 def _nonlinear_material(properties) -> bool:
     """Whether merged material properties give a saturating or hysteretic H(B)."""
     return _sets_ja(properties) or any(properties.get(name) not in (None, 0, 0.0)
                                        for name in (SATURATION_ARRAY, BH_CURVE_PROPERTY))
+
+
+def _saturating_elements(context, mesh) -> float:
+    """Upper bound on the elements with a nonlinear H(B)."""
+    return float(mesh.n_elements) * painted_fraction(mesh, possible_material_names(context.spec, _nonlinear_material))
+
+
+def _device_newton(context) -> bool:
+    """Whether the Newton loop runs on the device (solver_transient_fem3d._uses_device_newton): a cuDSS 'linear' solver
+    and saturating materials without Jiles-Atherton elements, nonlinear magnets and moving conductors."""
+    return bool((context.material_sets(SATURATION_ARRAY) or context.material_sets(BH_CURVE_PROPERTY))
+                and not _hysteretic(context) and not _magnets(context)
+                and not _enabled(context.physics_spec, 'moving_conductor') and linear_solver_cudss(context.solvers))
+
+
+def _port_count(physics_spec) -> int:
+    """Port responses per operator: circuit-driven coils and conductors, voltage-driven coils."""
+    return circuit_port_count(physics_spec, _DEVICE_FEATURES) + sum(
+        1 for feature in _enabled(physics_spec, 'coil')
+        if isinstance(feature.params, dict) and feature.params.get('drive') == 'voltage')
+
+
+def _device_newton_items(order, elements, unknowns, entries, ports) -> tuple:
+    """Run items of the device pool of transient_device3d over `elements` saturating elements: their dofs, maps, laws,
+    the operator pattern and its values, the tangent blocks of one group, the vectors (ports: their columns and
+    responses)."""
+    from .solver_transient_fem3d import NONLINEAR_CHUNK   # lazy: the solver imports cupy
+    local = _LOCAL_DOFS[order]
+    return (('device Newton: element dofs, maps and laws',
+             int((INT32_BYTES * (local + 1) + FLOAT64_BYTES * _DEVICE_ELEMENT_VALUES) * elements)),
+            ('device Newton: operator pattern and values',
+             device_pattern_bytes(local, elements, unknowns, entries, reduced_entries=entries)
+             + (_DEVICE_OPERATOR_VALUES * FLOAT64_BYTES + INT32_BYTES) * entries + INT32_BYTES * unknowns),
+            ('device Newton: tangent blocks of one element group',
+             int(FLOAT64_BYTES * local * local * min(elements, NONLINEAR_CHUNK))),
+            ('device Newton: states and work vectors',
+             (_DEVICE_DOF_VECTORS + (2 * ports + 1 if ports else 0)) * FLOAT64_BYTES * unknowns))
 
 
 def _transient_method(settings_values, context, dofs, rows, labels, moving, saturating, conductors) -> SolveMethod:
@@ -614,6 +668,10 @@ def _transient_method(settings_values, context, dofs, rows, labels, moving, satu
     steps = [assemble]
     if conductors:
         steps.append(conductor_potential_step(conductors, back_end, labels['conductors']))
+    newton_work = (() if not saturating else
+                   (_DEVICE_STEP_ITEM, _DEVICE_TERMS_ITEM, _DEVICE_TANGENT_ITEM, _DEVICE_UPDATE_ITEM)
+                   if _device_newton(context) else
+                   (_NEWTON_ITEM, _TANGENT_ITEM) + ((_JA_ITEM,) if _hysteretic(context) else ()))
     nonlinear_text = (' Saturating or hysteretic materials make each step a Newton iteration: every round '
                       'linearises H(B) at the latest field, factorises the new matrix and solves for a correction, '
                       'with a line search, until the change of B is small.' if saturating else
@@ -625,7 +683,7 @@ def _transient_method(settings_values, context, dofs, rows, labels, moving, satu
                                        if bdf2 else '.') + nonlinear_text,
         terms=(('bdf2',) if bdf2 else ('implicit_euler',)) + (('newton',) if saturating else ()),
         creates=tuple(labels['nonlinear']),
-        work=(((_NEWTON_ITEM, _TANGENT_ITEM) + ((_JA_ITEM,) if _hysteretic(context) else ())) if saturating else ()),
+        work=newton_work,
         equation=(r'\mathbf{K}\left( \mathbf{a}_{n+1} \right) + \frac{c_{0}}{\Delta t} \mathbf{M} \mathbf{a}_{n+1}'
                   + (r' - \mathbf{C} \mathbf{a}_{n+1}' if moving else '')
                   + r' = \mathbf{f}_{n+1} + \frac{1}{\Delta t} \mathbf{M} \left( c_{1} \mathbf{a}_{n} + c_{2} '
@@ -691,7 +749,8 @@ def _memory_estimate(settings_values, mesh, context):
     heuristic, an LU anyway; MUMPS / PARDISO scaled, LDL^T or with moving conductors LU; cuDSS: harmonic_direct items
     at 8 B on the 3D fill law, LU with moving conductors), one assembly chunk of element blocks, A and its history,
     the element results, materials and loss window, the motion term, the saturating elements' rule-point tangents and
-    the Jiles-Atherton state when a material saturates / is hysteretic, the conductors' vectors; device: the float32
+    the Jiles-Atherton state when a material saturates / is hysteretic, the conductors' vectors; device: the device
+    Newton loop's arrays (_device_newton: in place of the host tangents; cuDSS refreshed from device values), float32
     element state (uncalibrated). The unknowns include the bordered conductor rows. Its solve method:
     _transient_method."""
     from .solver_transient_fem3d import ASSEMBLY_CHUNK   # lazy: the solver imports cupy
@@ -703,12 +762,14 @@ def _memory_estimate(settings_values, mesh, context):
     entries = int(round(_ROW_ENTRIES[order] * unknowns))
     local = _LOCAL_DOFS[order]
     moving = bool(_enabled(context.physics_spec, 'moving_conductor'))
+    device_newton = _device_newton(context)
     factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (float64, 3D curl-curl heuristic, '
                                           'uncalibrated)',
                                           int(host_lu_bytes(unknowns, dimensions=3) * _REAL_FACTOR_SHARE),
                                           unknowns, entries, value_bytes=FLOAT64_BYTES, symmetric=not moving)
     built_items = (('operator pattern and its float64 data arrays (host)',
-                    FLOAT64_CSR_ENTRY_BYTES * entries + _CSR_DATA * FLOAT64_BYTES * entries),
+                    FLOAT64_CSR_ENTRY_BYTES * entries
+                    + (_DEVICE_CSR_DATA if device_newton else _CSR_DATA) * FLOAT64_BYTES * entries),
                    ('element blocks of one assembly chunk (float64 curl and mass stacks)',
                     2 * FLOAT64_BYTES * local * local * min(elements, ASSEMBLY_CHUNK)),
                    ('Nedelec dof maps, A, its history, rate and loads (host)',
@@ -732,8 +793,11 @@ def _memory_estimate(settings_values, mesh, context):
     if moving:   # the motion term's pattern data and full copy
         built_items += (('motion term data and its full matrix (host float64)',
                          2 * FLOAT64_BYTES * entries + FLOAT64_CSR_ENTRY_BYTES * entries),)
-    nonlinear_items = ()
-    if _saturates(context):   # all elements counted (an upper figure)
+    nonlinear_items, newton_items = (), ()
+    if device_newton:   # the rule-point data lives on the device
+        newton_items = _device_newton_items(order, math.ceil(_saturating_elements(context, mesh)), unknowns, entries,
+                                            _port_count(context.physics_spec))
+    elif _saturates(context):   # all elements counted (an upper figure)
         nonlinear_items += (('rule-point tangents of the saturating elements (host float64)',
                              _TANGENT_POINT_VALUES * _RULE_POINTS[order] * FLOAT64_BYTES * elements),)
     if _magnets(context):   # law rows per rule point and the evaluation temporaries, all elements counted
@@ -751,11 +815,13 @@ def _memory_estimate(settings_values, mesh, context):
         conductor_items = (('solid-conductor potentials, couplings and the bordered matrix (host)',
                             3 * conductors * FLOAT64_BYTES * dofs + 2 * FLOAT64_CSR_ENTRY_BYTES * entries),)
     cudss = cudss_ldlt_items(context, unknowns, entries, _OPERATOR_PROPERTY_NAMES, value_bytes=FLOAT64_BYTES,
-                             dimensions=3, symmetric=not moving)
+                             dimensions=3, symmetric=not moving, device_values=device_newton)
+    cudss['run_items'] = [*cudss['run_items'], *newton_items]
     fields = ((f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements),)
     method = _transient_method(
         settings_values, context, dofs, rows,
-        {'assembled': [label for label, _ in built_items], 'nonlinear': [label for label, _ in nonlinear_items],
+        {'assembled': [label for label, _ in built_items],
+         'nonlinear': [label for label, _ in (*nonlinear_items, *newton_items)],
          'conductors': [label for label, _ in conductor_items],
          'factor': [label for label, _ in factor_items] + cudss.pop('factor'), 'solve': cudss.pop('solve'),
          'fields': [label for label, _ in fields]},
@@ -764,19 +830,68 @@ def _memory_estimate(settings_values, mesh, context):
                                      methods=(method,), **cudss)
 
 
+def _device_newton_time(order, elements, unknowns, entries, ports, iterations, newton) -> list:
+    """TimeItems of transient_device3d per step over `elements` saturating elements (newton: the shared TimeItem
+    keywords): one full evaluation per Newton iteration and one of the start, the tangent blocks summed on the device
+    pattern, the vector updates with one host read per iteration. Line-search halvings are not priced."""
+    from .solver_transient_fem3d import NONLINEAR_CHUNK   # lazy: the solver imports cupy
+    points, local = _RULE_POINTS[order], _LOCAL_DOFS[order]
+    groups = max(math.ceil(elements / NONLINEAR_CHUNK), 1)
+    product = te.Spmv(unknowns, entries, FLOAT64_BYTES)
+    # per element: the local dofs and their values, the Piola map; with the law also |det J|, nu, J_s and the code
+    gather = (INT32_BYTES + FLOAT64_BYTES) * local
+    law = gather + FLOAT64_BYTES * _DEVICE_ELEMENT_VALUES + INT32_BYTES
+    evaluations = 1.0 + 1.0 / iterations
+    block_values = float(local * local)
+    # tangent_blocks: 6 flops per local dof and point for B, 15 per point and column, 6 per point and upper entry
+    block_flops = points * ((6.0 * local + _DEVICE_CURVE_FLOPS + _DEVICE_TANGENT_FLOPS) + 15.0 * local
+                            + 3.0 * local * (local + 1))
+    return [
+        te.TimeItem(_DEVICE_TERMS_ITEM, 'iteration', iterations, 'guess',
+                    ((evaluations, te.Elementwise(
+                        (law + FLOAT64_BYTES * local) * elements, FLOAT64_BYTES * local * elements, launches=2,
+                        flops=(12.0 * local + _DEVICE_CURVE_FLOPS + _DEVICE_POINT_FLOPS) * points * elements,
+                        flop_bytes=FLOAT64_BYTES)),
+                     (evaluations, product),
+                     # the force cleared; residual_terms: force, free dofs, C x, loads -> its free rows
+                     (evaluations, te.Elementwise(4 * FLOAT64_BYTES * unknowns, 2 * FLOAT64_BYTES * unknowns,
+                                                  launches=3))), **newton),
+        te.TimeItem(_DEVICE_TANGENT_ITEM, 'iteration', iterations, 'guess',
+                    (te.Elementwise(law * elements, FLOAT64_BYTES * block_values * elements, launches=groups,
+                                    flops=block_flops * elements, flop_bytes=FLOAT64_BYTES),
+                     # DevicePatternCsr.add: the block, the slot data, uint16 ranks and int32 dofs
+                     te.Elementwise((2 * FLOAT64_BYTES + 2) * block_values * elements + INT32_BYTES * local * elements,
+                                    FLOAT64_BYTES * block_values * elements, launches=groups),
+                     # the constant data's copy, the factor pattern's take
+                     te.Elementwise((2 * FLOAT64_BYTES + INT32_BYTES) * entries, 2 * FLOAT64_BYTES * entries,
+                                    launches=2)), **newton),
+        te.TimeItem(_DEVICE_UPDATE_ITEM, 'iteration', iterations, 'guess',
+                    (te.Elementwise((gather + 9 * FLOAT64_BYTES) * elements, 0.0, launches=2,
+                                    flops=(6.0 * local + _DEVICE_PEAK_FLOPS) * points * elements,
+                                    flop_bytes=FLOAT64_BYTES),
+                     (2.0, product),   # tangent @ x, constant operator @ d
+                     # right side (4 vectors in), d = x_new - x (2), its and the trial's full vectors (2 each with the
+                     # free dofs), the trial (2), search_terms (6)
+                     te.Elementwise((18 + 2 * ports) * FLOAT64_BYTES * unknowns, 5 * FLOAT64_BYTES * unknowns,
+                                    launches=7 + 2 * bool(ports)),
+                     te.Sync(1 + bool(ports))), **newton),
+        te.TimeItem(_DEVICE_STEP_ITEM, 'step', 1.0, 'exact',
+                    (te.Transfer(3 * FLOAT64_BYTES * unknowns), te.Sync(), numpy_calls(10)), per_step=True)]
+
+
 def _time_estimate(settings_values, mesh, context):
     """Per time step (dt_limit = time_step): the 'linear' solves (saturating or hysteretic: a guess of
     NEWTON_ITERATIONS_GUESS, each a new operator, plus one per circuit port; linear: one solve on the kept factor,
     factorised once per c0 / dt: twice per run with BDF2), the Newton passes over the nonlinear elements, their
-    Jiles-Atherton rows and the post-processing of the accepted step (the constants above)."""
+    Jiles-Atherton rows and the post-processing of the accepted step (the constants above); with the device Newton loop
+    (_device_newton) its own items in place of the host passes and a factor refreshed from device values."""
     order = element_order(settings_values)
     elements, points, local = float(mesh.n_elements), _RULE_POINTS[order], _LOCAL_DOFS[order]
     unknowns = float(free_unknowns(mesh, settings_values, context) + bordered_conductor_rows(context.physics_spec))
     saturating = _saturates(context)
     moving = bool(_enabled(context.physics_spec, 'moving_conductor'))
-    ports = circuit_port_count(context.physics_spec, _DEVICE_FEATURES) + sum(
-        1 for feature in _enabled(context.physics_spec, 'coil')
-        if isinstance(feature.params, dict) and feature.params.get('drive') == 'voltage')
+    device_newton = _device_newton(context)
+    ports = _port_count(context.physics_spec)
     iterations = float(NEWTON_ITERATIONS_GUESS) if saturating else 1.0
     bdf2 = settings_values.get('time_scheme') == 'bdf2'
     on_cudss = linear_solver_cudss(context.solvers)
@@ -786,7 +901,7 @@ def _time_estimate(settings_values, mesh, context):
                                  solves_kind='guess' if saturating else 'exact', per_step=True,
                                  factorizations=iterations if saturating else (2.0 if bdf2 else 1.0),
                                  factorizations_kind='guess' if saturating else 'exact',
-                                 factorizations_per_step=saturating, **host)
+                                 factorizations_per_step=saturating, device_values=device_newton, **host)
     time_step = float(settings_values['time_step'])
     matrix_bytes = FLOAT64_CSR_ENTRY_BYTES * _ROW_ENTRIES[order] * unknowns
     element_points = elements * points
@@ -796,9 +911,12 @@ def _time_estimate(settings_values, mesh, context):
          te.HostStream(_STEP_BYTES_PER_POINT * element_points + _STEP_BYTES_PER_ELEMENT * elements
                        + _STEP_MATRIX_PRODUCTS * matrix_bytes + _STEP_BYTES_PER_DOF * unknowns),
          numpy_calls(_STEP_NUMPY_CALLS), te.Transfer(_N_FIELDS * FLOAT32_BYTES * elements)), per_step=True)]
-    if saturating:
-        newton = dict(per_step=True, counter=('solvers', context.name, 'counters', 'newton_iterations'))
-        nonlinear = elements * painted_fraction(mesh, possible_material_names(context.spec, _nonlinear_material))
+    newton = dict(per_step=True, counter=('solvers', context.name, 'counters', 'newton_iterations'))
+    if device_newton:
+        items += _device_newton_time(order, _saturating_elements(context, mesh), unknowns,
+                                     _ROW_ENTRIES[order] * unknowns, ports, iterations, newton)
+    elif saturating:
+        nonlinear = _saturating_elements(context, mesh)
         # per iteration the tangent pass and the accepted line-search trial, per step one more pass at convergence
         passes = 2.0 + 1.0 / iterations
         field_bytes = (_PRODUCT_BYTES * 6 * local + _FIELD_BYTES_PER_POINT) * points + _FIELD_BYTES_PER_ELEMENT
@@ -1206,12 +1324,14 @@ def _selftest_cases():
     """The magnetic_fields_transient_3d SelfTestCases (imported on the first registry.selftests())."""
     from .selftests_mirror3d import MIRROR_TRANSIENT_3D_CASES
     from .selftests_transient3d import TRANSIENT_3D_SELFTEST_CASES
+    from .selftests_transient3d_device import TRANSIENT_3D_DEVICE_CASES
     from .selftests_transient3d_fields import TRANSIENT_3D_FIELD_CASES
     from .selftests_transient3d_hysteresis import TRANSIENT_3D_HYSTERESIS_CASES
     from .selftests_magnet_materials import TRANSIENT_3D_MAGNET_CASES
     from .selftests_transient3d_motion import TRANSIENT_3D_MOTION_CASES
     return (*TRANSIENT_3D_SELFTEST_CASES, *MIRROR_TRANSIENT_3D_CASES, *TRANSIENT_3D_HYSTERESIS_CASES,
-            *TRANSIENT_3D_MOTION_CASES, *TRANSIENT_3D_FIELD_CASES, *TRANSIENT_3D_MAGNET_CASES)
+            *TRANSIENT_3D_MOTION_CASES, *TRANSIENT_3D_FIELD_CASES, *TRANSIENT_3D_MAGNET_CASES,
+            *TRANSIENT_3D_DEVICE_CASES)
 
 
 def register(registry):
