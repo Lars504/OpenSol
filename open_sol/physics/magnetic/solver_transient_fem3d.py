@@ -9,6 +9,7 @@ w(B) + x^T Q x / 2 - b . x, Q = (c0 / dt) M_sigma (+ conductor border) + M_alpha
 the saturating elements (single-valued curves: J_s or bh_curve, isotropic; tangent nu I + (nu_d - nu) e e^T per rule
 point, nedelec_curl_tangent_blocks_3d) with an Armijo line search on Phi; a linear model factorises once per c0 / dt.
 One real symmetric LDL^T per operator through the 'linear' sparse_direct role (circuit.RecycledFactor(real=True)).
+On the gpu backend with cuDSS transient_device3d runs that Newton loop on the device (_uses_device_newton).
 Stranded coils driven by a current waveform, a voltage waveform (internal Schur complement on the cached port
 responses) or an external circuit (core.circuit transient ports, backward Euler only); solid conductors with two
 terminal faces (E = -dA/dt - V grad phi0, phi0 the DC potential: 1 on the plus face, 0 on the minus face) driven by a
@@ -349,6 +350,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._owns_host_solver = host_solver is None
         self.host_solver = SparseDirectSolver(backend=domain.backend.name) if host_solver is None else host_solver
         self._factor = RecycledFactor(self.host_solver, real=True)
+        self._newton_device = None   # transient_device3d.Transient3DDeviceNewton while it runs the Newton loop
+        self._device_newton_allowed = True   # False: always the host evaluation (self-test and profiler reference run)
         self.circuit = None
         self.finalize_warnings = []
         self.prepare(domain)
@@ -357,6 +360,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
     def prepare(self, domain) -> None:
         """Dof maps, outer faces (all insulation) and the rest state; clears faces, coils, conductors, curves and
         probes; assembly is deferred to finalize."""
+        self._drop_device_newton()
         self._prepare_space(domain, self._order_setting)
         n_elements = self.window.size
         self._face_group = np.full(self.outer_faces.size, -1, dtype=np.int64)   # FieldFaces3D index per outer face
@@ -382,6 +386,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self.time = 0.0
         self.n_steps = 0
         self._newton_iterations = 0
+        self._device_newton_iterations = 0   # those of transient_device3d among them
         self._energies = dict.fromkeys(ENERGY_NAMES, 0.0)
         self._loss_energy = np.zeros(n_elements)
         self._loss_time = 0.0
@@ -574,6 +579,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
 
     @property
     def host_factor_bytes(self):
+        if self._newton_device is not None:
+            return self._newton_device.host_factor_bytes
         return self._factor.factor_bytes
 
     def scalars(self) -> dict:
@@ -663,18 +670,19 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         return touched
 
     def work_counters(self) -> dict:
-        counters = {'solves': self.n_steps, 'newton_iterations': self._newton_iterations}
+        counters = {'solves': self.n_steps, 'newton_iterations': self._newton_iterations,
+                    'device_newton_iterations': self._device_newton_iterations}
         if self._owns_host_solver:
             counters.update(self.host_solver.work_counters())
         return counters
 
     def solve_summary(self):
-        if self._matrix is None:
+        if self._matrix is None and self._newton_device is None:
             return None
         solver = self.host_solver
         return (f'{solver.back_end} Nedelec degree {self.order} tetrahedra ({self.time_scheme}), '
-                f'{self._matrix.shape[0]:,} unknowns, {self.n_steps} steps, {self._newton_iterations} Newton '
-                f'iterations, {solver.n_factorizations} factorisations')
+                f'{self._free.size + len(self._bordered):,} unknowns, {self.n_steps} steps, '
+                f'{self._newton_iterations} Newton iterations, {solver.n_factorizations} factorisations')
 
     # --- magnetics API (the definition callbacks) --------------------------------
     def set_boundary(self, faces, kind, field=(0.0, 0.0, 0.0), waveform='constant', frequency=0.0, phase=0.0,
@@ -922,6 +930,8 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
 
     def circuit_solve(self, rhs) -> np.ndarray:
         """Solution of the current (bordered) step operator for a rhs over the free dofs and border rows."""
+        if self._newton_device is not None:   # its Newton loop is solving the step
+            return self._newton_device.solve_host(rhs)
         return self._factor.solve(self._matrix, rhs, self._operator_revision)
 
     # --- build ----------------------------------------------------------------------
@@ -1201,6 +1211,11 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         self._bind_external()
         self._operator_key = None
         self._voltage_responses = None
+        if self._newton_device is not None:   # an unchanged structure keeps its device patterns and factor plan
+            if self._uses_device_newton() and self._newton_device.matches():
+                self._newton_device.load_materials()
+            else:
+                self._drop_device_newton()
         self._host_dirty = False
         self._built = True
 
@@ -1637,12 +1652,17 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                            - (0.0 if lift is None else scale * float(conductor.coupling @ lift))
                            for conductor in self._bordered])
         rhs = np.concatenate((load[free], border))
-        constant_data, constant = self._constant_operator(scale)
         state = np.concatenate((self.values[free], [conductor.voltage / scale for conductor in self._bordered]))
         if self._nonlinear.size == 0:
+            self._constant_operator(scale)
             state = self._solve_system(rhs, time, dt)
             iterations = 1
+        elif self._uses_device_newton():
+            state, iterations = self._device_newton().solve_step(state, rhs, scale, time, dt)
+            self._device_newton_iterations += iterations
         else:
+            self._drop_device_newton()
+            constant_data, constant = self._constant_operator(scale)
             state, iterations = self._newton(state, rhs, constant_data, constant, scale, time, dt)
         if self.circuit is not None:
             self.circuit.commit()
@@ -1672,13 +1692,12 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
         |curl W_i| over the JA and magnet elements) and the relative flux change max |curl s d| / max |B| (rule points
         of the saturating elements) are both <= tolerance; RuntimeError otherwise. Never a change of A itself: its gradient part is fixed only by the
         tiny gauge mass, so every solve moves it by ~ cond x eps |A| (1e-3 at gauge 1e-9) without changing B; the
-        nonlinearity sees only B on the saturating elements, the rest is linear (the residual)."""
+        nonlinearity sees only B on the saturating elements, the rest is linear (the residual). transient_device3d runs
+        this loop where _uses_device_newton holds."""
         free = self._free
         n_border = len(self._bordered)
         log = active_log()
-        stream = IterationStream(f'{self.name}/newton', self.name, 'solving one time step of the nonlinear B-H '
-                                 'laws', 'Newton with a line search on the step energy (hysteresis: on the residual)',
-                                 'largest residual / largest load', tolerance=self.tolerance, solve_label='time step')
+        stream = self._newton_stream()
         port_load = np.zeros_like(rhs)
         change = step_flux = math.inf
         iterations = 0
@@ -1702,13 +1721,7 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                 self._last_force = force   # the boundary work's nonlinear rows
                 return state, iterations
             if iterations >= self.max_iterations:
-                rounding = EPSILON * self._gauge_conditioning[0]
-                hint = ('' if rounding < GAUGE_ROUNDING_HINT else
-                        f'; or raise gauge_regularization: each solve has a relative round-off of ~{rounding:.2g} '
-                        f'(eps x the condition ~{self._gauge_conditioning[0]:.2g} the gauge leaves)')
-                raise RuntimeError(f'{self._label()}: the Newton loop of the step to t = {time:.6g} s did not converge '
-                                   f'in {self.max_iterations} iterations (relative residual {relative:.3g}, flux change '
-                                   f'{change:.3g}); use a smaller time_step or raise nonlinear_max_iterations{hint}')
+                raise RuntimeError(self._not_converged_text(time, relative, change))
             self._set_matrix(self._tangent_operator(constant_data, tangents, scale))
             solution = self._solve_system(self._matrix @ state - residual - port_load, time, dt)
             port_load = self._port_load()
@@ -1737,11 +1750,58 @@ class MagneticTransientFEMPhysics3D(NedelecMagnetics3D):
                         break
                     step *= 0.5
                 if trial_phi > start + slack:
-                    raise RuntimeError(f'{self._label()}: the line search of Newton step {iterations + 1} (t = '
-                                       f'{time:.6g} s) found no energy decrease down to step {MIN_STEP:g}')
+                    raise RuntimeError(self._no_decrease_text(time, iterations))
             state = state + step * direction
             step_flux = step * self._flux_peak(self._full(direction, lift=False))
             iterations += 1
+
+    def _newton_stream(self) -> IterationStream:
+        """The iteration-log stream of _newton (both routes)."""
+        return IterationStream(f'{self.name}/newton', self.name, 'solving one time step of the nonlinear B-H laws',
+                               'Newton with a line search on the step energy (hysteresis: on the residual)',
+                               'largest residual / largest load', tolerance=self.tolerance, solve_label='time step')
+
+    def _not_converged_text(self, time, relative, change) -> str:
+        """Message of a Newton loop at its iteration limit (both routes): the relative residual, the flux change and the
+        gauge where its round-off can be the cause."""
+        rounding = EPSILON * self._gauge_conditioning[0]
+        hint = ('' if rounding < GAUGE_ROUNDING_HINT else
+                f'; or raise gauge_regularization: each solve has a relative round-off of ~{rounding:.2g} (eps x the '
+                f'condition ~{self._gauge_conditioning[0]:.2g} the gauge leaves)')
+        return (f'{self._label()}: the Newton loop of the step to t = {time:.6g} s did not converge in '
+                f'{self.max_iterations} iterations (relative residual {relative:.3g}, flux change {change:.3g}); use a '
+                f'smaller time_step or raise nonlinear_max_iterations{hint}')
+
+    def _no_decrease_text(self, time, iterations) -> str:
+        """Message of an energy line search that found no decrease in Newton step iterations + 1 (both routes)."""
+        return (f'{self._label()}: the line search of Newton step {iterations + 1} (t = {time:.6g} s) found no energy '
+                f'decrease down to step {MIN_STEP:g}')
+
+    def _uses_device_newton(self) -> bool:
+        """The one predicate of the device Newton loop (transient_device3d.Transient3DDeviceNewton): saturating elements
+        with single-valued curves alone (saturation_polarization, bh_curve; Jiles-Atherton elements, nonlinear magnets:
+        a host state) and no moving conductor (a nonsymmetric operator without a step energy) on the gpu backend
+        whose 'linear' factor is cuDSS. Curved elements never get here (_prepare_space refuses them). Read per step: an
+        'auto' back end that fell back to SuperLU takes the host route from then on."""
+        return (self._device_newton_allowed and self._nonlinear.size > 0 and self._hysteresis is None
+                and self._magnet is None and self._velocity_data is None and self.domain.backend.name == 'gpu'
+                and self.host_solver.backend == 'gpu' and self.host_solver.back_end in CUDSS_BACK_ENDS)
+
+    def _drop_device_newton(self) -> None:
+        """Free the device Newton data and its factor (another route or structure takes over)."""
+        if self._newton_device is not None:
+            self._newton_device.release()
+            self._newton_device = None
+
+    def _device_newton(self):
+        """The device Newton data of the present build, made at its first use (the host factor is freed: the device loop
+        keeps its own)."""
+        if self._newton_device is None:
+            from .transient_device3d import Transient3DDeviceNewton   # lazy: it imports this module
+            self._factor.drop()
+            self._matrix = self._operator_key = self._constant = None
+            self._newton_device = Transient3DDeviceNewton(self)
+        return self._newton_device
 
     def _residual_step(self, state, direction, constant, loads, residual, floor, iteration, time) -> float:
         """Step length of a hysteretic Newton update: halve from 1 until ||R(x + t d)|| <= (1 - RESIDUAL_DECREASE t)

@@ -109,6 +109,11 @@ A new accepted sync joins this list.
   per line-search halving, the operator norm of the refreshed cuDSS factor's deferred check; with Jiles-Atherton
   elements or nonlinear magnets A down / forces up per evaluation and blocks up per assembly; with an external circuit
   the right-hand side and solution of its solves; per accepted step the element fields, force and A.
+- magnetic_fields_transient_3d (`transient_device3d`): per Newton iteration one read of 17 values (both evaluations'
+  terms, the search terms, the direction's peak |B|), one per line-search halving plus one for the shorter accepted
+  step, the refreshed cuDSS factor's deferred check; with voltage-driven coils one (coils, coils + 1) read, with an
+  external circuit the right-hand side and solution of its solves; per step the start A and right-hand side up, the
+  accepted A down (with external fields its force too). The step's post-processing is host work.
 
 ## Kernel twins (`kernels`)
 - A cupy kernel that a cpu-capable path launches is a `twin` / `raw_twin` / `real_raw_twin` (dispatch on the first

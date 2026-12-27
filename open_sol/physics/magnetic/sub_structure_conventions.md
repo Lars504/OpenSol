@@ -552,6 +552,17 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   frozen in the line search. Non-convergence raises. The step measure is the change of B at the saturating elements'
   rule points, never of A: A's gradient part is fixed only by the gauge mass, so each solve of the full state moves
   it by ~ cond x eps |A| (measured 4e-3 relative at gauge 1e-9, steady across iterations) while B is unchanged.
+- Device Newton loop (`transient_device3d.Transient3DDeviceNewton`): `_uses_device_newton` is the only predicate
+  (saturating elements with single-valued laws, no Jiles-Atherton element, nonlinear magnet or moving conductor, gpu
+  backend, cuDSS 'linear'); `_device_newton` of the definition mirrors it. It is `_newton` term by term: a change of
+  `_nonlinear_terms`, `_tangent_operator`, `_bordered_matrix`, `_solve_system`, the stopping rules or the line search
+  goes into it too (magnetic_transient_3d_device_evaluation compares both). The point law is the 2D loop's kernel source
+  (`transient_device.curve_law_source`): one place for a change of the curve terms of `saturation.py`. A full step's
+  trial evaluation is the next iterate's, so an iteration reads the host once; a halving reads the energy alone.
+- The device data hold the arrays of one build: `_build` reloads the values when the structure is unchanged
+  (`matches`: patterns and the cuDSS plan stay), else drops them; the conductor border is the structural support of its
+  coupling, never its nonzeros (round-off changes those). While `_newton_device` is set `_matrix` / `_factor` are empty:
+  solve through `circuit_solve`. `_last_force` is downloaded only with external fields (its one reader).
 - Solid conductors: terminals are window sides (`plus_face` / `minus_face`, which must be insulation sides of the
   conductor). The terminal potential phi0 is solved once on G^T M_sigma G (a real Cholesky factor, released after).
   Voltage drive is a load; current / circuit drive borders the system with q = V / s (`_bordered_matrix`). Circuit
@@ -559,6 +570,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   scale, R_dc and offset x mirror_factor).
 - The external circuit is backward Euler only: bdf2 with a circuit drive is a validation error and a finalize raise.
   A voltage-driven coil beside a circuit is refused for the same reason.
+- Estimates (`definition_transient3d`): the host constants _STEP_*, _FIELD_*, _LAW_*, _NEWTON_*, _TANGENT_* count
+  `_newton` and the step's post-processing; with `_device_newton` the _DEVICE_* ones (arrays, launches and float64
+  operations of `transient_device3d`) replace the Newton ones: change them with that code.
 - Heat: magnetic_transient_3d_heat_loss (`coupling/definitions_acdc.py`) reads `take_loss_power` (window-averaged
   q_eddy plus the hysteretic work rate) like the planar type.
 - Self-tests (`selftests_transient3d.py`) set gauge_regularization 1e-9 where an identity is checked to 1e-5 or
@@ -858,6 +872,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   hand-built polar mesh twice (`_condense_bands` True / False).
 - `selftests_transient_device.py` (definition_transient): `_device_newton_allowed` False is the host-evaluation
   reference on the gpu backend; `evaluation_differences` is shared with the profiler's `--kernels` mode.
+- `selftests_transient3d_device.py` (definition_transient3d): the 3D twin of `selftests_transient_device.py`; its
+  `_box_physics`, `_assign` and `evaluation_differences` are shared with the profiler's `--kernels` mode.
 - `selftests_mirror3d.py` (registered by definition_ac3d and definition_transient3d) compares half against full
   models of the 3D A types: tolerance 2e-3, because builtin Kuhn-cube tetrahedra are not mirror-symmetric (the half
   mesh is not the full mesh cut in two). It reuses the busbar / coil builders of `selftests_ac_fem3d.py` and

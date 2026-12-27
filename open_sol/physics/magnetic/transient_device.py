@@ -30,22 +30,18 @@ from .solver_transient_fem import (FIELD_ROUNDING, HYSTERETIC, LINEAR, MAGNET, M
 
 LAW_VALUES = 5       # float64 per element of the law array: nu_xx, nu_yy [m/H], B_r x, y [T], J_s [T]
 TABLE_VALUES = 5     # float64 per bh_curve node: B [T], H [A/m], dH / dB of the segment above it, energy, node slope
-_BLOCK_THREADS = 256
+BLOCK_THREADS = 256
 _KERNEL_NAMES = ('curl_force', 'curl_fields', 'curve_blocks')
 
-# Element kernels of the P1 curl elements, one thread per element: operator (e, q, 2, 3), weights (e, q), dofs (e, 3),
-# code (e,) the curve index of solver_transient_fem, law (e, LAW_VALUES), table (nodes, TABLE_VALUES) of all bh_curves
-# with the first node of each in table_start (count + 1,). The point laws are saturation_curve_terms and
-# tabulated_curve_terms (the node band of KINK_BAND included), term by term.
-_SOURCE = r"""
-#define NQ __NQ__
+# The single-valued B-H curves at a point, shared with transient_device3d (curve_law_source): saturation_curve_terms and
+# tabulated_curve_terms (the node band of KINK_BAND included), term by term. code: the curve index of the solvers
+# (SATURATION_CURVE, or k >= 0 the bh_curve k), nu the initial reluctivity [m/H] and js J_s [T] of the element, table
+# (nodes, TABLE_VALUES) of all bh_curves with the first node of each in table_start (count + 1,).
+_CURVE_LAW_SOURCE = r"""
 #define MU0 __MU0__
 #define KINK_BAND __KINK_BAND__
 #define LOG_SERIES_LIMIT __LOG_SERIES_LIMIT__
-#define LINEAR (__LINEAR__)
 #define SATURATION_CURVE (__SATURATION_CURVE__)
-#define HOST_LAW(code) ((code) == (__HYSTERETIC__) || (code) == (__MAGNET__))
-#define LAW __LAW__
 #define TABLE __TABLE__
 
 // (secant H / B, differential dH / dB [m/H], int_0^B H dB [J/m^3]) at |B| = b
@@ -107,11 +103,20 @@ __device__ inline CurveTerms table_terms(double b, const double* nodes, int n) {
     return out;
 }
 
-__device__ inline CurveTerms curve_terms(double b, int code, const double* law, const double* table,
+__device__ inline CurveTerms curve_terms(double b, int code, double nu, double js, const double* table,
                                          const int* table_start) {
-    if (code == SATURATION_CURVE) return saturation_terms(b, law[0], law[4]);
+    if (code == SATURATION_CURVE) return saturation_terms(b, nu, js);
     return table_terms(b, table + (long long)table_start[code] * TABLE, table_start[code + 1] - table_start[code]);
 }
+"""
+
+# Element kernels of the P1 curl elements, one thread per element: operator (e, q, 2, 3), weights (e, q), dofs (e, 3),
+# code (e,) the curve index of solver_transient_fem, law (e, LAW_VALUES), the curve tables of _CURVE_LAW_SOURCE.
+_SOURCE = r"""
+#define NQ __NQ__
+#define LINEAR (__LINEAR__)
+#define HOST_LAW(code) ((code) == (__HYSTERETIC__) || (code) == (__MAGNET__))
+#define LAW __LAW__
 
 // H (hx, hy) [A/m] and the energy density [J/m^3] of a device-law element at one rule point
 __device__ inline double point_field(double bx, double by, int code, const double* law, const double* table,
@@ -122,7 +127,7 @@ __device__ inline double point_field(double bx, double by, int code, const doubl
         *hy = law[1] * sy;
         return 0.5 * (sx * *hx + sy * *hy);
     }
-    const CurveTerms terms = curve_terms(sqrt(bx * bx + by * by), code, law, table, table_start);
+    const CurveTerms terms = curve_terms(sqrt(bx * bx + by * by), code, law[0], law[4], table, table_start);
     *hx = terms.secant * bx;
     *hy = terms.secant * by;
     return terms.energy;
@@ -204,7 +209,7 @@ extern "C" __global__ void curve_blocks(long long n_curves, const int* positions
         const double* Q = curl + (e * NQ + q) * 6;
         const double bx = Q[0] * a0 + Q[1] * a1 + Q[2] * a2, by = Q[3] * a0 + Q[4] * a1 + Q[5] * a2;
         const double b = sqrt(bx * bx + by * by);
-        const CurveTerms terms = curve_terms(b, code[e], law + e * LAW, table, table_start);
+        const CurveTerms terms = curve_terms(b, code[e], law[e * LAW], law[e * LAW + 4], table, table_start);
         const double scale = b > 0.0 ? 1.0 / b : 1.0;
         const double ex = bx * scale, ey = by * scale;
         const double w = weights[e * NQ + q];
@@ -227,17 +232,27 @@ extern "C" __global__ void curve_blocks(long long n_curves, const int* positions
 """
 
 
+def filled_source(source, **constants) -> str:
+    """Kernel source with every __NAME__ replaced by its constant: a str as it is, a Python number by its repr (floats
+    round-trip exactly)."""
+    for name, value in constants.items():
+        source = source.replace(f'__{name}__', value if isinstance(value, str) else repr(value))
+    return source
+
+
+def curve_law_source() -> str:
+    """The filled _CURVE_LAW_SOURCE: put it before the element kernels that call curve_terms."""
+    return filled_source(_CURVE_LAW_SOURCE, MU0=float(MU0), KINK_BAND=float(KINK_BAND),
+                         LOG_SERIES_LIMIT=float(_LOG_SERIES_LIMIT), SATURATION_CURVE=SATURATION_CURVE,
+                         TABLE=TABLE_VALUES)
+
+
 @functools.cache
 def _kernels(points) -> dict:
     """{name: gpu function} of _SOURCE for `points` rule points per element, compiled at the first use."""
     from ...core.backend import cp
-    source = _SOURCE
-    for name, value in (('NQ', int(points)), ('MU0', float(MU0)), ('KINK_BAND', float(KINK_BAND)),
-                        ('LOG_SERIES_LIMIT', float(_LOG_SERIES_LIMIT)), ('LINEAR', LINEAR),
-                        ('SATURATION_CURVE', SATURATION_CURVE), ('HYSTERETIC', HYSTERETIC), ('MAGNET', MAGNET),
-                        ('LAW', LAW_VALUES), ('TABLE', TABLE_VALUES)):
-        source = source.replace(f'__{name}__', repr(value))
-    module = cp.RawModule(code=source)
+    module = cp.RawModule(code=curve_law_source() + filled_source(
+        _SOURCE, NQ=int(points), LINEAR=LINEAR, HYSTERETIC=HYSTERETIC, MAGNET=MAGNET, LAW=LAW_VALUES))
     return {name: module.get_function(name) for name in _KERNEL_NAMES}
 
 
@@ -261,9 +276,9 @@ def _residual_kernel():
         ' free_mass = is_free ? mass : 0.0;', 'transient_magnetic_residual')
 
 
-def _launch(kernel, count, args) -> None:
+def launch_items(kernel, count, args) -> None:
     """One thread per item over `count` items."""
-    kernel((max(1, -(-int(count) // _BLOCK_THREADS)),), (_BLOCK_THREADS,), args)
+    kernel((max(1, -(-int(count) // BLOCK_THREADS)),), (BLOCK_THREADS,), args)
 
 
 def curve_table(curves) -> tuple:
@@ -309,10 +324,10 @@ class DeviceState:
         return self.newton.publish(self)
 
 
-class TransientDeviceNewton:
-    """Device data of one MagneticTransientFEMPhysics build (geometry, laws, constant operator parts, the fixed factor
-    pattern) and its cuDSS factor; solve_field is the device form of the physics' _solve_field. Kept across rebuilds
-    of the same structure (matches, then load_materials: the factor keeps its plan)."""
+class DeviceTangentFactor:
+    """The cuDSS factor of a device Newton loop, refreshed from device values on a fixed host CSR pattern, and its solve
+    methods (shared with transient_device3d). A subclass sets indptr, indices, size and _factor_values, then calls
+    _factorize_values."""
 
     def __init__(self, physics):
         from ...core.backend import cp
@@ -321,6 +336,64 @@ class TransientDeviceNewton:
         self.host_solver = physics.host_solver
         self.factor = None
         self._factor_values = None      # device values (factor nnz,) of the operator the factor belongs to
+        self.indptr = self.indices = None
+        self.size = 0
+
+    @property
+    def physics(self):
+        return self._physics()
+
+    def _factorize_values(self) -> None:
+        self.factor = self.host_solver.factorize_values(self._factor_values, self.indptr, self.indices, real=True,
+                                                        symmetric=True, previous=self.factor, defer_check=True)
+
+    def _checked(self, solve):
+        """solve(factor); a deferred cuDSS refusal of an 'auto' back end refactorises the operator by host SuperLU
+        first (SparseDirectSolver.fall_back), any other raises."""
+        try:
+            return solve(self.factor)
+        except CUDSS_REFUSALS as error:
+            if not self.host_solver.fall_back(error, self.size):
+                raise
+        self._factorize_values()
+        return solve(self.factor)
+
+    def solve_host(self, rhs) -> np.ndarray:
+        """Host solution of the factorised operator (the circuit's right-hand sides and port columns, all real)."""
+        return self._checked(lambda factor: factor.solve_host(rhs))
+
+    def _device_solve(self, rhs):
+        """Device solution of the factorised operator for a device right-hand side."""
+        cp = self.cp
+        return self._checked(lambda factor: factor.solve(rhs) if is_cudss_factor(factor)
+                             else cp.asarray(factor.solve_host(cp.asnumpy(rhs))))
+
+    def _solve(self, rhs, time, dt):
+        """Device solution of a device right-hand side, the external circuit's coil currents included."""
+        cp, physics = self.cp, self.physics
+        if physics.circuit is not None:
+            solution = physics.circuit.solve_transient(physics, None, cp.asnumpy(rhs), time, dt)
+            return cp.asarray(np.ascontiguousarray(np.real(solution)))
+        return self._device_solve(rhs)
+
+    @property
+    def host_factor_bytes(self):
+        return None if self.factor is None else self.factor.host_bytes or 0
+
+    def release(self) -> None:
+        """Free the factor (device memory outside the pool); the object factorises anew when used again."""
+        release_factor(self.factor)
+        self.factor = self._factor_values = None
+
+
+class TransientDeviceNewton(DeviceTangentFactor):
+    """Device data of one MagneticTransientFEMPhysics build (geometry, laws, constant operator parts, the fixed factor
+    pattern) and its cuDSS factor; solve_field is the device form of the physics' _solve_field. Kept across rebuilds
+    of the same structure (matches, then load_materials: the factor keeps its plan)."""
+
+    def __init__(self, physics):
+        super().__init__(physics)
+        cp = self.cp
         self.structure = self._structure_of(physics)
         self.n_dofs = int(physics.dofs.n_dofs)
         self.n_elements, self.points = physics._weights.shape
@@ -344,10 +417,6 @@ class TransientDeviceNewton:
         self._theta = None
         self._band_block = self._band_values = None
         self.load_materials()
-
-    @property
-    def physics(self):
-        return self._physics()
 
     @staticmethod
     def _structure_of(physics) -> tuple:
@@ -499,7 +568,7 @@ class TransientDeviceNewton:
         """B, H and the internal force at nodal A `values`: no tangent (the line search needs none)."""
         cp = self.cp
         force = cp.zeros(self.n_dofs)
-        _launch(self._kernels['curl_force'], self.n_elements, (*self._element_args(values), force))
+        launch_items(self._kernels['curl_force'], self.n_elements, (*self._element_args(values), force))
         host_law = None
         if self._host_positions.size:
             host_law = self._host_law_terms(cp.asnumpy(values[self._host_nodes])[self._host_local])
@@ -536,7 +605,7 @@ class TransientDeviceNewton:
         transfer)."""
         cp, physics, points = self.cp, self.physics, self.points
         packed = cp.empty((self.n_elements, 4 * points + 5))
-        _launch(self._kernels['curl_fields'], self.n_elements, (*self._element_args(state.values), packed))
+        launch_items(self._kernels['curl_fields'], self.n_elements, (*self._element_args(state.values), packed))
         host = cp.asnumpy(packed)
         shape = (self.n_elements, points, 2)
         flux, field = (np.ascontiguousarray(part).reshape(shape)
@@ -564,9 +633,9 @@ class TransientDeviceNewton:
         data = self._linear_data + scale * self._mass_data
         if self._curve_group is not None:
             count = self._curve_blocks.shape[0]
-            _launch(self._kernels['curve_blocks'], count,
-                    (np.int64(count), self._curve_positions, *self._element_args(state.values)[1:],
-                     self._curve_blocks))
+            launch_items(self._kernels['curve_blocks'], count,
+                         (np.int64(count), self._curve_positions, *self._element_args(state.values)[1:],
+                          self._curve_blocks))
             self.pattern.add(data, self._curve_group, self._curve_blocks)
         if self._host_group is not None:
             self.pattern.add(data, self._host_group, self.cp.asarray(self._host_law_blocks(state.host_law)))
@@ -600,43 +669,6 @@ class TransientDeviceNewton:
             values = total
         self._factor_values = values
         self._factorize_values()
-
-    def _factorize_values(self) -> None:
-        self.factor = self.host_solver.factorize_values(self._factor_values, self.indptr, self.indices, real=True,
-                                                        symmetric=True, previous=self.factor, defer_check=True)
-
-    def _checked(self, solve):
-        """solve(factor); a deferred cuDSS refusal of an 'auto' back end refactorises the operator by host SuperLU
-        first (SparseDirectSolver.fall_back), any other raises."""
-        try:
-            return solve(self.factor)
-        except CUDSS_REFUSALS as error:
-            if not self.host_solver.fall_back(error, self.size):
-                raise
-        self._factorize_values()
-        return solve(self.factor)
-
-    def solve_host(self, rhs) -> np.ndarray:
-        """Host solution of the factorised operator (the circuit's right-hand sides and port columns, all real)."""
-        return self._checked(lambda factor: factor.solve_host(rhs))
-
-    def _solve(self, rhs, time, dt):
-        """Device solution of a device right-hand side, the external circuit's coil currents included."""
-        cp, physics = self.cp, self.physics
-        if physics.circuit is not None:
-            solution = physics.circuit.solve_transient(physics, None, cp.asnumpy(rhs), time, dt)
-            return cp.asarray(np.ascontiguousarray(np.real(solution)))
-        return self._checked(lambda factor: factor.solve(rhs) if is_cudss_factor(factor)
-                             else cp.asarray(factor.solve_host(cp.asnumpy(rhs))))
-
-    @property
-    def host_factor_bytes(self):
-        return None if self.factor is None else self.factor.host_bytes or 0
-
-    def release(self) -> None:
-        """Free the factor (device memory outside the pool); the object factorises anew when used again."""
-        release_factor(self.factor)
-        self.factor = self._factor_values = None
 
     # --- vectors --------------------------------------------------------------------
     def _restrict(self, vector):
