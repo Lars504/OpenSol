@@ -29,13 +29,15 @@ def _value_label(value_bytes) -> str:
 
 
 def cudss_ldlt_items(context, n_unknowns, entries, operator_properties, value_bytes=COMPLEX128_BYTES, dimensions=2,
-                     symmetric=True) -> dict:
+                     symmetric=True, device_values=False) -> dict:
     """from_items groups of the 'linear' cuDSS LDL^T of the complex symmetric host system (value_bytes 8: a real one;
     dimensions 3: the 3D fill law of direct_estimates.factor_device_bytes, tetrahedra; symmetric False: a general LU,
     RecycledFactor(symmetric=False), the whole pattern copied and CUDSS_LU_OVER_LDLT of the factor;
     RecycledFactor: factorize_host at the first solve, so run items; refactorised on its plan when a material of operator_properties
-    follows a state: index maps kept, refresh peak transient), its solve vectors (transient) and the factor outside
-    the pool, with the labels of its solve-method steps ('factor', 'solve'); empty groups on another back end."""
+    follows a state: index maps kept, refresh peak transient; device_values True: refreshed from device values at every
+    solve instead, without the symmetry check: factorize_values(symmetric=True)), its solve vectors (transient) and the
+    factor outside the pool, with the labels of its solve-method steps ('factor', 'solve'); empty groups on another back
+    end."""
     from ..solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, factor_device_bytes,
                                             index_map_bytes, operator_copy_bytes, refresh_peak_bytes,
                                             solve_buffer_bytes, solve_peak_bytes)
@@ -51,11 +53,11 @@ def cudss_ldlt_items(context, n_unknowns, entries, operator_properties, value_by
     solve_items = [(CUDSS_SOLVE_PHASE, f'cuDSS solve vectors ({kind}; mixed: the GMRES basis)',
                     solve_peak_bytes(n_unknowns, value_bytes, mixed))]
     refactor_items = []
-    if material_follows_state(context, tuple(operator_properties)):   # refactorize on the plan: the device route
+    if device_values or material_follows_state(context, tuple(operator_properties)):   # refactorised on the plan
         run_items.append(('cuDSS index maps of the refactorisations',
                           index_map_bytes(n_unknowns, entries, symmetric=symmetric)))
         refactor_items.append((CUDSS_REFACTOR_PHASE, 'cuDSS refactorisation (uploaded values, refresh or probe peak)',
-                               refresh_peak_bytes(entries, value_bytes, symmetry_check=True,
+                               refresh_peak_bytes(entries, value_bytes, symmetry_check=not device_values,
                                                   n_unknowns=n_unknowns, mixed=mixed)))
     permanent, extra = factor_device_bytes(n_unknowns, entries, value_bytes, dimensions, mixed, symmetric=symmetric)
     run_items, solve_items, refactor_items = (solver_items('linear', group)
@@ -71,9 +73,10 @@ def cudss_ldlt_items(context, n_unknowns, entries, operator_properties, value_by
 
 
 def cudss_ldlt_estimate_items(context, n_unknowns, entries, operator_properties, value_bytes=COMPLEX128_BYTES,
-                              dimensions=2, symmetric=True) -> dict:
+                              dimensions=2, symmetric=True, device_values=False) -> dict:
     """cudss_ldlt_items without the solve-method labels: the keyword groups of MemoryEstimate.from_items."""
-    items = cudss_ldlt_items(context, n_unknowns, entries, operator_properties, value_bytes, dimensions, symmetric)
+    items = cudss_ldlt_items(context, n_unknowns, entries, operator_properties, value_bytes, dimensions, symmetric,
+                             device_values)
     items.pop('factor')
     items.pop('solve')
     return items

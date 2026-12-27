@@ -10,9 +10,10 @@ from dataclasses import replace
 from ...core import time_estimate as te
 from ...core.constants import AXISYMMETRIC, GEOMETRY_SETTING, TRIANGLE_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
-                                     INT64_BYTES, MemoryEstimate, host_lu_bytes)
+                                     INT32_BYTES, INT64_BYTES, MemoryEstimate, host_lu_bytes)
 from ...core.mirror import mirror_faces
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof, painted_fraction
+from ...fem.fixed_pattern import device_pattern_bytes
 from ...fem.quadrature import triangle_rule
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, MAGNETIC_AC_DIRECT_BACK_ENDS,
                                          axisymmetric_issues, enabled_feature_entities, evaluates_to, face_conflicts,
@@ -22,7 +23,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, MAGNETIC_A
 from ...model.expressions import ExpressionError, compile_expression, error_message
 from ...model.schema import (PERIODIC_STEADY_STATE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path, resolve_values)
-from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
+from ...solvers.direct_estimates import CUDSS_REFACTOR_PHASE, SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS, expected_back_end, scipy_available
 from ..circuit_feature import EXTERNAL_CIRCUIT_FEATURE, external_circuit_feature, validate_circuit_drive
@@ -51,7 +52,8 @@ _NATURAL_FACE_FEATURES = frozenset({'perfect_magnetic_conductor', 'magnetic_fiel
 _DRIVE_FEATURES = ('coil', 'solid_conductor', 'magnetic_field', 'external_field')   # features with a waveform
 # The 'linear' job: one symmetric factor per Newton operator (circuit.RecycledFactor: LDL^T, a changed operator first
 # recycled by GMRES on the old factor; a linear model's turning rotor: one real factor, moving_band.CondensedBand);
-# Automatic on the gpu backend with nvmath-python a double cuDSS factor.
+# Automatic on the gpu backend with nvmath-python a double cuDSS factor (a nonlinear model there: a real one of the
+# device Newton loop, transient_device).
 MAGNETIC_TRANSIENT_LINEAR_ROLE = SolverRole('general', 'sparse_direct', precisions=('double',),
                                             setting_choices={'back_end': MAGNETIC_AC_DIRECT_BACK_ENDS},
                                             auto_back_ends={TRIANGLE_MESH: 'cudss'})
@@ -448,6 +450,10 @@ def _unknowns(mesh) -> int:
     return int(mesh.n_nodes)
 
 
+def _sets_magnet(properties) -> bool:
+    return properties.get(MAGNET_PARAMS[0].name) not in (None, 0, 0.0)
+
+
 def _sets_ja(properties) -> bool:
     return properties.get('ja_ms') not in (None, 0, 0.0)
 
@@ -585,6 +591,7 @@ def _create(ctx, physics_spec, values):
 
 
 _N_FIELDS = 9          # solver_transient_fem.TRANSIENT_FIELD_NAMES
+_DEVICE_NEWTON_CSR_COPIES = 3   # with the device Newton loop: mass, the pattern and its free restriction
 _CSR_COPIES = 6        # host CSR copies: tangent, mass, their sum, the free rows, the free block, the complex cast
 # float64 values per rule point kept by the solver (_set_active): weights, the curl operator (2 x 3), the points (2), g,
 # w g^2, the last step's B and H (2 + 2)
@@ -595,6 +602,14 @@ _ELEMENT_VALUES = 45
 _EVALUATION_POINT_VALUES = 8     # one _constitutive: B, H (2 + 2), the curve tangent (2 x 2; an upper bound)
 _EVALUATION_ELEMENT_VALUES = 5   # mean B, mean H, energy
 _EVALUATIONS_ALIVE = 3           # the accepted, the candidate and a line-search trial evaluation
+_DEVICE_NEWTON_EVALUATIONS_ALIVE = 2   # device Newton loop: the last step's and the accepted one's
+# Device float64 of transient_device.TransientDeviceNewton. Per element: the law (5), per rule point weights and curl
+# operator (1 + 6), beside the int32 dofs and code (4); per dof: the states (A, force, mass term: 3 alive with a search
+# trial), constant, right-hand side, residual vectors (3) and update temporaries (4)
+_DEVICE_LAW_VALUES = 5
+_DEVICE_POINT_VALUES = 7
+_DEVICE_DOF_VECTORS = 18
+_DEVICE_BLOCK_VALUES = 9
 _DOF_VECTORS = 14      # float64 per dof: A, guess, proposal, history, loads, force, residual, rhs, held values (+ the
                        # previous A of BDF2 and its history term)
 _CURVE_POINT_VALUES = 12   # float64 per saturating rule point of the curve terms: |B|, secant, slope, density,
@@ -644,25 +659,60 @@ _MAGNET_EVALUATION_VALUES = 14    # evaluate per point: along, across, H_par, J,
 _SUPERCONDUCTOR_VALUES = 6 * 8 + 3 * 3 + 8   # per element: 6 points x (weights, E, J, dJ/dE, temporaries), dofs, tangent
 
 
+def _device_newton(context, nonlinear) -> bool:
+    """Whether the Newton loop runs on the device (solver_transient_fem._uses_device_newton)."""
+    return bool(nonlinear and linear_solver_cudss(context.solvers) and not _enabled(context, 'superconductor')
+                and not is_periodic_study(context.spec))
+
+
+def _device_newton_items(context, mesh, dofs, elements, points, entries, block_elements, band_dofs) -> tuple:
+    """(run items, transient items) of the device pool of transient_device: element and law arrays, pattern and operator
+    data, the re-assembled tangent blocks, dof vectors, coupling and load columns, the band's dense block; while an
+    operator is factorised its full data and factor values, while a step is published its element fields."""
+    columns = len(_enabled(context, 'solid_conductor')) + sum(
+        1 for coil in _enabled(context, 'coil') if coil.params.get('drive') == 'circuit')
+    points_per_element = points // max(elements, 1)
+    run_items = (
+        ('device Newton: element geometry and laws',
+         (4 * INT32_BYTES + _DEVICE_LAW_VALUES * FLOAT64_BYTES) * elements
+         + _DEVICE_POINT_VALUES * FLOAT64_BYTES * points),
+        ('device Newton: operator pattern, linear and mass values',
+         device_pattern_bytes(3, block_elements, dofs, entries, reduced_entries=entries) + 2 * FLOAT64_BYTES * entries),
+        ('device Newton: tangent blocks', _DEVICE_BLOCK_VALUES * FLOAT64_BYTES * block_elements),
+        ('device Newton: states and work vectors', (_DEVICE_DOF_VECTORS + columns) * FLOAT64_BYTES * dofs),
+        ('device Newton: moving-band dense block', (FLOAT64_BYTES + INT64_BYTES) * band_dofs ** 2))
+    transient_items = (
+        (CUDSS_REFACTOR_PHASE, 'device Newton: operator values', 3 * FLOAT64_BYTES * entries),
+        ('publish', 'device Newton: element fields of the accepted step',
+         (4 * points_per_element + 5) * FLOAT64_BYTES * elements))
+    return run_items, transient_items
+
+
 def _memory_estimate(settings_values, mesh, context):
-    """Host: the CSR copies of one Newton operator, the factor (complex SuperLU on the FEM heuristic; MUMPS / PARDISO
-    scaled; cuDSS: harmonic_direct.cudss_ldlt_items), the rule-point and element arrays (1 point per element planar,
-    6 axisymmetric), the live constitutive evaluations, A and its history, loads and Newton vectors, the element
-    results, the saturating points' curve terms, the Jiles-Atherton state where a material sets ja_ms (all elements
-    counted), the harmonic windows; device: the float32 element state (uncalibrated)."""
+    """Host: the CSR copies of one Newton operator (device Newton loop: of the constant ones), the factor (complex
+    SuperLU on the FEM heuristic; MUMPS / PARDISO scaled; cuDSS: harmonic_direct.cudss_ldlt_items), the rule-point
+    and element arrays (1 point per element planar, 6 axisymmetric), the live constitutive evaluations, A and its
+    history, loads and Newton vectors, the element results, the saturating points' curve terms, the Jiles-Atherton state
+    where a material sets ja_ms (all elements counted), the harmonic windows; device: the float32 element state, the
+    device Newton loop's arrays (_device_newton) (uncalibrated)."""
     dofs = _unknowns(mesh)
     elements = int(mesh.n_elements)
     points = elements * _rule_points()[is_axisymmetric(settings_values)]
     entries = int(round(lagrange_entries_per_dof(mesh, 1) * dofs))
     factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, FEM heuristic, uncalibrated)',
                                           FEM_FILL_FACTOR * host_lu_bytes(dofs), dofs, entries)
-    built_items = (('host matrices (CSR copies)', _CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
+    saturating = _saturating_fraction(context, mesh)
+    host_laws = context.material_sets('ja_ms') or context.material_sets(MAGNET_PARAMS[0].name)
+    device_newton = _device_newton(context, saturating > 0.0 or host_laws)
+    csr_copies = _DEVICE_NEWTON_CSR_COPIES if device_newton else _CSR_COPIES
+    evaluations_alive = _DEVICE_NEWTON_EVALUATIONS_ALIVE if device_newton else _EVALUATIONS_ALIVE
+    built_items = (('host matrices (CSR copies)', csr_copies * COMPLEX128_CSR_ENTRY_BYTES * entries),
                    ('rule-point arrays (host float64)', _POINT_VALUES * FLOAT64_BYTES * points),
                    ('element blocks, integrals and dof maps (host)', _ELEMENT_VALUES * FLOAT64_BYTES * elements
                     + 3 * INT64_BYTES * elements),
                    ('constitutive evaluations (host float64)',
-                    _EVALUATIONS_ALIVE * FLOAT64_BYTES * (_EVALUATION_POINT_VALUES * points
-                                                          + _EVALUATION_ELEMENT_VALUES * elements)),
+                    evaluations_alive * FLOAT64_BYTES * (_EVALUATION_POINT_VALUES * points
+                                                         + _EVALUATION_ELEMENT_VALUES * elements)),
                    ('A, history, loads and Newton vectors (host)',
                     _DOF_VECTORS * FLOAT64_BYTES * dofs + 2 * COMPLEX128_BYTES * dofs),
                    ('element results and materials (host float64)', (_N_FIELDS + 10) * FLOAT64_BYTES * elements),
@@ -674,8 +724,7 @@ def _memory_estimate(settings_values, mesh, context):
                                                                                            * dofs)),)
     if any(context.material_sets(name) for name in REMANENCE_ARRAYS):
         built_items += (('remanent flux density B_r (host float64)', 2 * FLOAT64_BYTES * elements),)
-    saturating = _saturating_fraction(context, mesh)
-    if saturating:
+    if saturating and not device_newton:
         built_items += (('saturating curve terms (host float64)',
                          int(_EVALUATIONS_ALIVE * _CURVE_POINT_VALUES * FLOAT64_BYTES * saturating * points)),)
     if context.material_sets('ja_ms'):
@@ -697,8 +746,10 @@ def _memory_estimate(settings_values, mesh, context):
         built_items += (('harmonic analysis windows (host complex128)',
                          int(_HARMONIC_COMPLEX_COPIES * COMPLEX128_BYTES * orders * elements
                              + 3 * FLOAT64_BYTES * elements)),)
+    band_dofs = 0
     for band in _moving_bands(context):   # the dense block's pattern and value copies, the field basis matrices
         inner, outer, annulus_elements, harmonics = _band_counts(band, mesh, context)
+        band_dofs += int(inner + outer)
         built_items += (('moving-band dense block (host, uncalibrated)',
                          int(_BAND_COPIES * COMPLEX128_CSR_ENTRY_BYTES * (inner + outer) ** 2)),
                         ('moving-band field basis (2 x complex128 per band element and harmonic, host)',
@@ -711,7 +762,16 @@ def _memory_estimate(settings_values, mesh, context):
                                                   + min(_CONDENSED_BLOCK_VALUES, 2 * amplitudes) * dofs))),)
     if is_periodic_study(context.spec):   # harmonic balance: one factor per kept order (periodic_fem.py)
         built_items += periodic_memory_items(context, dofs, int(saturating * points), factor_items)
-    cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES)
+    # the device Newton loop's factor is real and refreshed from device values, the host route's complex
+    cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES,
+                                      **({'value_bytes': FLOAT64_BYTES, 'device_values': True} if device_newton
+                                         else {}))
+    if device_newton:
+        block_elements = elements if host_laws else int(math.ceil(saturating * elements))
+        run_items, transient_items = _device_newton_items(context, mesh, dofs, elements, points, entries,
+                                                          block_elements, band_dofs)
+        cudss['run_items'] = [*cudss['run_items'], *run_items]
+        cudss['transient_items'] = [*cudss['transient_items'], *transient_items]
     fields = ((f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements),)
     return MemoryEstimate.from_items(fields, host_items=factor_items + built_items, **cudss)
 
@@ -750,6 +810,64 @@ _BAND_BLOCK_BYTES_PER_ENTRY = 40    # per entry of the dense block: the turning 
 _BAND_FIELD_BYTES = 32              # MovingBand.flux per element and harmonic: the two complex basis matrices
 _CONDENSED_BYTES_PER_ENTRY = 120    # CondensedBand.turn per entry of the dense system: apply_turning, the LU's copy
 _CONDENSED_NUMPY_CALLS = 110        # turn and torque (apply_turning twice, lu_factor, lu_solve), the speed equation
+
+
+# Device Newton loop (transient_device): float64 operations of its kernels per element and rule point, a division,
+# square root or log1p counted 10 - 30
+_DEVICE_LINEAR_FLOPS = 34       # curl_force / curl_fields on a linear point: B, H, int Q^T H w
+_DEVICE_CURVE_FLOPS = 170       # curve terms of a saturating point (the J_s curve; a bh_curve table takes less)
+_DEVICE_BLOCK_FLOPS = 110       # curve_blocks beside the curve terms: B, e, the six block entries
+_DEVICE_RESIDUAL_BYTES = 180    # per dof of one residual norm: _affine, _residual_kernel (4 in, 3 out), the restriction
+_DEVICE_UPDATE_BYTES = 260      # per dof of one solve: A x free mask, the right-hand side, the new states' vectors
+_HOST_LAW_BYTES = 400           # per host-law element and evaluation: mean B, force, block (numpy)
+_HOST_LAW_NUMPY_CALLS = 14
+
+
+def _device_newton_time(unknowns, elements, points, entries, factor_entries, saturating, host_elements, columns,
+                        iterations, evaluations, field_solves) -> list:
+    """TimeItems of transient_device per step: the element kernels (one residual-only evaluation per proposal and start,
+    the curve blocks per operator), the operator's sums on the device pattern, vectors, the norms with their one read
+    per iteration, the published element fields of the accepted step."""
+    element_bytes = (4 * INT32_BYTES + (_DEVICE_LAW_VALUES + 3) * FLOAT64_BYTES) * elements
+    point_bytes = _DEVICE_POINT_VALUES * FLOAT64_BYTES * points
+    law_flops = (_DEVICE_LINEAR_FLOPS + _DEVICE_CURVE_FLOPS * saturating) * points
+    product = te.Spmv(unknowns, entries, FLOAT64_BYTES)
+    block_bytes = _DEVICE_BLOCK_VALUES * FLOAT64_BYTES
+    solve = dict(count_kind='guess', per_step=True, counter=field_solves)
+    evaluation_ops = (te.Elementwise(element_bytes + point_bytes, 6 * FLOAT64_BYTES * elements, launches=2,
+                                     flops=law_flops, flop_bytes=FLOAT64_BYTES), product)
+    tangent_ops = (
+        te.Elementwise((element_bytes + point_bytes) * saturating, block_bytes * saturating * elements, launches=1,
+                       flops=(_DEVICE_CURVE_FLOPS + _DEVICE_BLOCK_FLOPS) * saturating * points,
+                       flop_bytes=FLOAT64_BYTES),
+        # DevicePatternCsr.add: block, slot data, ranks and dofs
+        te.Elementwise((2 * block_bytes + 30) * (saturating * elements + host_elements),
+                       block_bytes * (saturating * elements + host_elements), launches=1),
+        te.Elementwise(3 * FLOAT64_BYTES * entries, 2 * FLOAT64_BYTES * entries, launches=2),
+        te.Elementwise((FLOAT64_BYTES + INT32_BYTES) * entries + 3 * FLOAT64_BYTES * (factor_entries - entries),
+                       FLOAT64_BYTES * factor_entries, launches=1 if factor_entries == entries else 5))
+    if host_elements:
+        evaluation_ops += (te.Transfer(6 * FLOAT64_BYTES * host_elements), te.Sync(),
+                           te.HostStream(_HOST_LAW_BYTES * host_elements), numpy_calls(_HOST_LAW_NUMPY_CALLS))
+        tangent_ops += (te.Transfer(block_bytes * host_elements), te.HostStream(_HOST_LAW_BYTES * host_elements),
+                        numpy_calls(5))
+    norm = (te.Elementwise((_DEVICE_RESIDUAL_BYTES + 2 * FLOAT64_BYTES * columns) * unknowns,
+                           6 * FLOAT64_BYTES * unknowns, launches=6 + 2 * columns),
+            (3.0 + columns, te.Reduction(unknowns, FLOAT64_BYTES)))
+    return [
+        te.TimeItem('device B, H and internal force', 'evaluation', evaluations, 'guess', evaluation_ops,
+                    per_step=True),
+        te.TimeItem('device tangent and operator values', 'operator', iterations, ops=tangent_ops, **solve),
+        te.TimeItem('device right-hand side, update and residual norms', 'solve', iterations,
+                    ops=(product, te.Elementwise(_DEVICE_UPDATE_BYTES * unknowns, 8 * FLOAT64_BYTES * unknowns,
+                                                 launches=12),
+                         *norm, (3.0, te.Reduction(unknowns, FLOAT64_BYTES)), te.Sync()), **solve),
+        te.TimeItem('device element fields of the accepted step', 'step', 1.0, 'exact',
+                    (te.Elementwise(element_bytes + point_bytes, 4 * FLOAT64_BYTES * points
+                                    + 5 * FLOAT64_BYTES * elements, flops=law_flops, flop_bytes=FLOAT64_BYTES),
+                     te.Transfer(FLOAT64_BYTES * (4 * points + 5 * elements + 4 * unknowns)), te.Sync(3),
+                     te.HostStream(2 * FLOAT64_BYTES * (4 * points + 5 * elements)), numpy_calls(20)),
+                    per_step=True)]
 
 
 def _moving_bands(context) -> list:
@@ -843,7 +961,9 @@ def _time_estimate(settings_values, mesh, context):
     residual norms (nonlinear), band block, curve and Jiles-Atherton work, the 'linear' role (a changed operator: GMRES
     on the old host factor, else refactorised; a linear model factorises once, twice with bdf2, its turning rotor the
     first angles and then once more: the condensed band's small dense system per angle), the energies, fields and
-    harmonic windows of the accepted step. Line-search halvings (counter line_search_steps) are not priced."""
+    harmonic windows of the accepted step. The device Newton loop (_device_newton): its own items in place of the host
+    evaluation, assembly and norms, a real factor refreshed from device values. Line-search halvings (counter
+    line_search_steps) are not priced."""
     unknowns = float(_unknowns(mesh))
     elements = float(mesh.n_elements)
     axisymmetric = is_axisymmetric(settings_values)
@@ -853,12 +973,14 @@ def _time_estimate(settings_values, mesh, context):
     features = [feature for feature in context.physics_spec.features if feature.enabled]
     hysteretic = context.material_sets('ja_ms')
     saturating = _saturating_fraction(context, mesh)
-    nonlinear = (hysteretic or saturating > 0.0 or context.material_sets(MAGNET_PARAMS[0].name)
+    magnets = context.material_sets(MAGNET_PARAMS[0].name)
+    nonlinear = (hysteretic or saturating > 0.0 or magnets
                  or any(feature.type == 'superconductor' for feature in features))   # Newton per step
     bands = _moving_bands(context)
     dynamic = any(band.params.get('motion') == 'dynamic' for band in bands)
     turning = dynamic or any(band.params.get('speed', 0.0) != 0.0 for band in bands)
     changing = nonlinear or turning
+    device_newton = _device_newton(context, nonlinear)
     angles = float(MOTION_ITERATIONS_GUESS) if dynamic else 1.0   # rotor angles per step
     iterations = angles * (NEWTON_ITERATIONS_GUESS if nonlinear else 1.0)   # field solves per step
     iterations_kind = 'guess' if nonlinear or dynamic else 'exact'
@@ -915,26 +1037,35 @@ def _time_estimate(settings_values, mesh, context):
 
     tangent_bytes = (_TANGENT_BYTES_PER_ELEMENT * fem_elements + _CURVE_BLOCK_BYTES_PER_POINT * curve_points
                      + _JA_BLOCK_BYTES_PER_ELEMENT * hysteretic_elements)
-    items += [te.TimeItem('element tangent blocks and assembly', 'assembly', **per_operator,
-                          ops=(te.HostStream(tangent_bytes + 2.0 * csr_entry_bytes * entries), numpy_calls(30))),
-              te.TimeItem('operator free block', 'operator', **per_operator,
-                          ops=(te.HostStream(_OPERATOR_PASSES * csr_entry_bytes * operator_entries),
-                               numpy_calls(_OPERATOR_NUMPY_CALLS))),
-              te.TimeItem('element B, H and internal force', 'evaluation', evaluations, evaluations_kind,
-                          (te.HostStream(_EVALUATION_BYTES_PER_POINT * fem_points
-                                         + _EVALUATION_BYTES_PER_ELEMENT * fem_elements
-                                         + _CURVE_BYTES_PER_POINT * curve_points),
-                           numpy_calls(_EVALUATION_NUMPY_CALLS + (_CURVE_NUMPY_CALLS if saturating else 0))),
-                          per_step=True),
-              te.TimeItem('right-hand side and update', 'solve', iterations if nonlinear else 1.0, evaluations_kind,
-                          (te.HostStream(_SOLVE_BYTES_PER_DOF * unknowns + 2.0 * csr_entry_bytes * entries),
-                           numpy_calls(_SOLVE_NUMPY_CALLS)), per_step=True, counter=field_solves if nonlinear else ()),
-              te.TimeItem('energies and element fields', 'step', 1.0, 'exact',
-                          (te.HostStream(_STEP_BYTES_PER_ELEMENT * elements + _STEP_BYTES_PER_POINT * fem_points
-                                         + csr_entry_bytes * entries),
-                           numpy_calls(_STEP_NUMPY_CALLS), te.Transfer(_N_FIELDS * FLOAT32_BYTES * elements)),
-                          per_step=True)]
-    if nonlinear:   # the residual norms of each Newton iteration (the current and the full step's)
+    if device_newton:
+        host_elements = hysteretic_elements + (elements * painted_fraction(
+            mesh, possible_material_names(context.spec, _sets_magnet)) if magnets else 0.0)
+        columns = circuit_coils + sum(1 for feature in features if feature.type == 'solid_conductor')
+        items += _device_newton_time(unknowns, fem_elements, fem_points, entries, operator_entries, saturating,
+                                     host_elements, columns, iterations, evaluations, field_solves)
+    else:
+        items += [te.TimeItem('element tangent blocks and assembly', 'assembly', **per_operator,
+                              ops=(te.HostStream(tangent_bytes + 2.0 * csr_entry_bytes * entries), numpy_calls(30))),
+                  te.TimeItem('operator free block', 'operator', **per_operator,
+                              ops=(te.HostStream(_OPERATOR_PASSES * csr_entry_bytes * operator_entries),
+                                   numpy_calls(_OPERATOR_NUMPY_CALLS))),
+                  te.TimeItem('element B, H and internal force', 'evaluation', evaluations, evaluations_kind,
+                              (te.HostStream(_EVALUATION_BYTES_PER_POINT * fem_points
+                                             + _EVALUATION_BYTES_PER_ELEMENT * fem_elements
+                                             + _CURVE_BYTES_PER_POINT * curve_points),
+                               numpy_calls(_EVALUATION_NUMPY_CALLS + (_CURVE_NUMPY_CALLS if saturating else 0))),
+                              per_step=True),
+                  te.TimeItem('right-hand side and update', 'solve', iterations if nonlinear else 1.0,
+                              evaluations_kind,
+                              (te.HostStream(_SOLVE_BYTES_PER_DOF * unknowns + 2.0 * csr_entry_bytes * entries),
+                               numpy_calls(_SOLVE_NUMPY_CALLS)), per_step=True,
+                              counter=field_solves if nonlinear else ())]
+    items.append(te.TimeItem('energies and element fields', 'step', 1.0, 'exact',
+                             (te.HostStream(_STEP_BYTES_PER_ELEMENT * elements + _STEP_BYTES_PER_POINT * fem_points
+                                            + csr_entry_bytes * entries),
+                              numpy_calls(_STEP_NUMPY_CALLS), te.Transfer(_N_FIELDS * FLOAT32_BYTES * elements)),
+                             per_step=True))
+    if nonlinear and not device_newton:   # each Newton iteration's residual norms (the current and the full step's)
         items.append(te.TimeItem('residual norms of the line search', 'solve', 2.0 * iterations, 'guess',
                                  (te.HostStream(_RESIDUAL_BYTES_PER_DOF * unknowns + csr_entry_bytes
                                                 * (entries + band_entries)),
@@ -982,7 +1113,8 @@ def _time_estimate(settings_values, mesh, context):
     # complex factors set the value size: an upper bound for its one real factor and solves)
     solves = ((2.0 * angles * (1.0 + circuit_coils) if circuit_coils else 2.0) if condensed
               else iterations * (1.0 + circuit_coils) if changing else 1.0)
-    linear = context.solver_work('linear', unknowns=unknowns, nnz=operator_entries, value_bytes=16, dimensions=2,
+    linear = context.solver_work('linear', unknowns=unknowns, nnz=operator_entries,
+                                 value_bytes=8 if device_newton else 16, device_values=device_newton, dimensions=2,
                                  solves=solves, solves_kind=iterations_kind, per_step=True,
                                  factorizations=(changed_operators * (REFACTORED_SHARE_GUESS if recycled else 1.0)
                                                  + (1.0 if condensed else 0.0)
@@ -1419,10 +1551,11 @@ def _selftest_cases():
     """The magnetic_fields_transient SelfTestCases (imported on the first registry.selftests())."""
     from .selftests_transient import TRANSIENT_SELFTEST_CASES
     from .selftests_magnet_materials import TRANSIENT_MAGNET_CASES
+    from .selftests_transient_device import TRANSIENT_DEVICE_SELFTEST_CASES
     from .selftests_transient_motion import TRANSIENT_MOTION_SELFTEST_CASES
     from .selftests_periodic import PERIODIC_SELFTEST_CASES
     return (TRANSIENT_SELFTEST_CASES + TRANSIENT_MOTION_SELFTEST_CASES + PERIODIC_SELFTEST_CASES
-            + TRANSIENT_MAGNET_CASES)
+            + TRANSIENT_MAGNET_CASES + TRANSIENT_DEVICE_SELFTEST_CASES)
 
 
 def register(registry):

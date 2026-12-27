@@ -95,6 +95,10 @@ A new accepted sync joins this list.
   sums are cupyx.scatter_add, never cupy.bincount, which syncs on max(x) per call); per assembly with the
   solid_mechanics_3d multigrid preconditioner (`multigrid3d.BrickMultigrid.build`) the power-iteration dots of every
   level and the coarsest probe reads (never inside a V-cycle).
+- magnetic_fields_transient (`transient_device`): per Newton iteration one read of the change and residual norms, one
+  per line-search halving, the operator norm of the refreshed cuDSS factor's deferred check; with Jiles-Atherton
+  elements or nonlinear magnets A down / forces up per evaluation and blocks up per assembly; with an external circuit
+  the right-hand side and solution of its solves; per accepted step the element fields, force and A.
 
 ## Kernel twins (`kernels`)
 - A cupy kernel that a cpu-capable path launches is a `twin` / `raw_twin` / `real_raw_twin` (dispatch on the first

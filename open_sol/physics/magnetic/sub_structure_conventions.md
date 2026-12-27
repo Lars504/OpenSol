@@ -402,8 +402,21 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   operator that stays gets its own factor after a few recycled solves).
 - Circuit ports: column = coil load (turns dir / S int phi) on the free dofs, zero on the conductor border rows;
   voltage_scale m depth / dt, series m R_dc, offset m depth / dt load . (A_held - A_start) (m = coil.mirror_factor);
-  the circuit's solve is pending until `circuit.commit()` after convergence. The factor is complex though the system
-  is real: real parts are kept.
+  the circuit's solve is pending until `circuit.commit()` after convergence. The host route's `_factor` is complex
+  though the system is real (its recycled GMRES works in complex128): real parts are kept. The device Newton loop
+  factorises the real matrix.
+- Device Newton loop (`transient_device.TransientDeviceNewton`): `_uses_device_newton` is the only predicate (nonlinear,
+  no superconductor, gpu backend, cuDSS 'linear'); `_device_newton` of the definition mirrors it. It is `_solve_field`
+  term by term: a change of `_constitutive`, `_tangent_matrix`, `_residual_norm`, the stopping rules or the curve terms
+  of `saturation.py` goes into its kernels too (magnetic_transient_device_evaluation compares both). A new nonlinear
+  law is either a curve index in the kernels, or a host law of `_host_law_terms` (Jiles-Atherton, magnets: A at their
+  nodes down, forces and blocks up), or switched off in the predicate. The loop returns a DeviceState: `_advance`
+  publishes only the accepted one as an `_Evaluation` without tangents. Linear models, the periodic steady state,
+  the cpu backend and host factors use the host evaluation.
+- The device data hold the arrays of one build: `_build_linear` reloads the values when the structure is unchanged
+  (`matches`: the cuDSS plan and index maps stay), else drops them. What `_structure_of` does not list must be reloaded
+  by `load_materials`. While `_newton_device` is set, `_matrix_free` / `_factor` are stale: solve through
+  `circuit_solve`.
 - Eddy currents outside solid conductors carry no electric potential; windings carry none. Solid conductors
   (`SolidConductor`): J = sigma (-dA/dt + g v), g = 1 planar / 1 / r axisymmetric, v = V / depth. Voltage drive:
   load coupling v(t) (coupling = int sigma g phi); current drive borders the free block with one symmetric row per
@@ -477,8 +490,9 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   Run time: the constants _EVALUATION_*, _CURVE_*, _TANGENT_*, _CURVE_BLOCK_*, _JA_BLOCK_*, _SOLVE_*, _RESIDUAL_*,
   _OPERATOR_*, _TURNED_*, _GMRES_*, _STEP_*, _JA_*, _VECTOR_JA_FLOPS, _HARMONIC_*, _BAND_*, _CONDENSED_* count the
   passes and numpy calls of `_constitutive`, `_tangent_matrix`, `_solve_field` / `_residual_norm`, `_operator`, `_turned_operator`, `_finish_step`, the JA `evaluate`, the harmonic
-  `add`, `MovingBand.cross_block` / `matrix` / `flux` and `CondensedBand`: change them with that code
-  (_TURNED_ANGLE_SOLVES = the solver's TURNED_ANGLE_SOLVES). JA sub-increments follow the fastest drive frequency
+  `add`, `MovingBand.cross_block` / `matrix` / `flux` and `CondensedBand`, _DEVICE_* the arrays, launches and float64
+  operations of `transient_device` (its items replace the host evaluation, assembly and norms): change them with that
+  code (_TURNED_ANGLE_SOLVES = the solver's TURNED_ANGLE_SOLVES). JA sub-increments follow the fastest drive frequency
   (sum_of_sines: f x highest order). newton_iterations counts field solves; line-search
   steps add evaluations and residual norms. Circle nodes come from `_band_counts`.
 - Core loss (`core_loss.py` numpy model, `definition_core_loss.py` feature for all three types, field q_core, scalar
@@ -840,6 +854,8 @@ cells, anchors) and the damped iteration are in the core sub file, FEM assembly 
   0.25 T) so the magnet's image torque stays ~1e-3 of the field torque, and compare against the measured stiffness
   where the P1 band traces (~1e-2) would dominate. `magnetic_transient_condensed_band` steps one physics on a
   hand-built polar mesh twice (`_condense_bands` True / False).
+- `selftests_transient_device.py` (definition_transient): `_device_newton_allowed` False is the host-evaluation
+  reference on the gpu backend; `evaluation_differences` is shared with the profiler's `--kernels` mode.
 - `selftests_mirror3d.py` (registered by definition_ac3d and definition_transient3d) compares half against full
   models of the 3D A types: tolerance 2e-3, because builtin Kuhn-cube tetrahedra are not mirror-symmetric (the half
   mesh is not the full mesh cut in two). It reuses the busbar / coil builders of `selftests_ac_fem3d.py` and
