@@ -82,7 +82,8 @@ def _deviations(results, reference):
 def _check_cudss(results_by_name):
     """Per model and cuDSS back end (and the Automatic run): field / current deviations from SuperLU in tolerance units;
     the linear record must show that back end (Automatic: a cuDSS one of an 'auto' runtime, auto_fallbacks 0) with more
-    factorisations than plans and 2 plans (+ one per double fallback of cudss_mixed)."""
+    factorisations than plans and 2 plans (+ one per double fallback of cudss_mixed), every Newton iteration assembled on
+    the device."""
     from ...solvers.sparse_direct import CUDSS_BACK_ENDS
     if not results_by_name:
         return skip_result('nvmath-python (cuDSS) is not installed')
@@ -103,6 +104,10 @@ def _check_cudss(results_by_name):
             record_ok = (back_end_ok and counters.get('cudss_plans') == plans
                          and int(counters.get('factorizations') or 0) > plans)
             normalized_errors[f'{model} {back_end} record'] = 0.0 if record_ok else math.inf
+            newton = ((results.summary().get('solvers') or {}).get(semiconductor_selftests._PHYSICS) or {}).get(
+                'counters') or {}
+            on_device = 0 < newton.get('newton_iterations', 0) == newton.get('device_newton_iterations')
+            normalized_errors[f'{model} {back_end} device assembly'] = 0.0 if on_device else math.inf
             details[f'{model}_{back_end}'] = {'deviations': deviations, 'counters': dict(counters),
                                               'superlu_factor_seconds': _linear_counters(reference).get(
                                                   'factor_seconds')}
@@ -188,7 +193,9 @@ CUDSS_SELFTEST_CASES = (
                      '/ max |SuperLU| of V, N, P and the relative contact-current deviations must stay below '
                      f'{_TOLERANCE:g}, and the linear record must show that back end with 2 cuDSS '
                      'plans (equilibrium Poisson + coupled; + 1 per cudss_mixed double fallback) and more '
-                     'factorisations than plans. measured = error = the worst item in tolerance units, tolerance 1; '
-                     'passes as skipped without nvmath-python. Passed on an RTX 3050.'),
+                     'factorisations than plans, and every coupled Newton iteration must have been assembled by the '
+                     'device kernels (device_newton_iterations). '
+                     'measured = error = the worst item in tolerance units, tolerance 1; '
+                     'passes as skipped without nvmath-python.'),
         specs=_cudss_specs, check=_check_cudss),
 )

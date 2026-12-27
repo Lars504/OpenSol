@@ -1,4 +1,4 @@
-"""DriftDiffusionPhysics: the PhysicsSolver wrapper of the host drift-diffusion core (materials, doping, ohmic contacts,
+"""DriftDiffusionPhysics: the PhysicsSolver wrapper of the drift-diffusion core (materials, doping, ohmic contacts,
 gates, generation); device float32 output fields, edge-extended into the PML ring."""
 import math
 import time
@@ -194,7 +194,7 @@ class DriftDiffusionPhysics(PhysicsSolver):
         """Register the material arrays, allocate the full-grid fields and the window system (features come later)."""
         self._check_first_prepare()
         self.domain = domain
-        self.xp = domain.xp   # numpy (cpu backend) or cupy: the output fields; the system is host float64 anyway
+        self.xp = domain.xp   # numpy (cpu backend) or cupy: the output fields; the system's state is host float64
         self.dimensions = int(getattr(domain, 'dimensions', 2))
         if self.dimensions == 3 and self.axisymmetric:
             raise ValueError(f"drift_diffusion '{self.name}': a 3D domain is Cartesian (geometry 'planar'), not "
@@ -840,7 +840,9 @@ class DriftDiffusionPhysics(PhysicsSolver):
         system = self.system
         counters = {'newton_iterations': system.newton_iterations, 'continuation_steps': system.continuation_steps,
                     'cold_starts': system.cold_starts, 'rejected_predictions': system.rejected_predictions,
-                    'chord_steps': system.chord_steps, 'solve_seconds': self._solve_seconds}
+                    'chord_steps': system.chord_steps,
+                    'device_newton_iterations': system.device_newton_iterations,
+                    'solve_seconds': self._solve_seconds}
         if self.integrator is not None:   # a transient run
             counters.update(self.integrator.counters())
         if self.small_signal_points or self._small_signal_seconds:   # a frequency_response study

@@ -3,22 +3,24 @@ p / C_s), Scharfetter-Gummel face fluxes with band / degeneracy offsets, Boltzma
 incomplete ionisation (carrier_models.CarrierStatistics), Newton with bias / generation continuation on a graph of
 control volumes and faces (DriftDiffusionCore); DriftDiffusionSystem = the window cells of a 2D tensor mesh (3D:
 drift_diffusion_3d.py, triangles: drift_diffusion_fem.py); linear solves through the sparse direct back ends
-(solvers.sparse_direct)."""
+(solvers.sparse_direct). On the gpu backend with cuDSS the coupled Newton iterates on the device (device_newton.py)."""
 import math
 
 import numpy as np
 
+from ...core.backend import to_host
 from ...core.constants import ELEMENTARY_CHARGE, EPS0, K_B
 from ...core.damped_iteration import AndersonHistory
 from ...core.iteration_log import IterationStream, active_log
 from ...core.metric import CARTESIAN, window_metric
-from ...solvers.cudss_factor import CUDSS_REFUSALS, CudssAccuracyError
+from ...solvers.cudss_factor import CUDSS_REFUSALS, CudssAccuracyError, is_cudss_factor
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS, HOST_DIRECT_REFUSALS, HostDirectAccuracyError
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from .carrier_models import (BAND_EDGES, CHYNOWETH, DOPING_MOBILITY_MODELS, IMPACT_MODELS, VAN_OVERSTRAETEN,
                              CarrierModels, CarrierStatistics, band_parameters, doping_mobility, impact_coefficients,
                              ionization_rate, saturation_factor, trap_tunneling_factor, trap_tunneling_field,
                              tunneling_field_factor)
+from .device_newton import DeviceNewtonWork, NewtonUpdate, device_newton_refusal
 from .nonlocal_tunneling import NonlocalBandToBand, SchottkyBarriers
 
 # back ends whose factor is kept per unknown count and refactorised through previous= (cuDSS plan / MUMPS / PARDISO
@@ -148,6 +150,8 @@ class DriftDiffusionCore:
     held sites (ohmic contacts, gates), per-solve inputs and the last converged state; solve() continues from that
     state. Subclasses give the geometry (n_cells, face_lo / face_hi, cell_area) and set_inputs (see _finish_inputs)."""
 
+    host_newton = False   # True: host assembly even where the device kernels apply (profilers' host twin run)
+
     def __init__(self, label, tolerance=1e-8, max_newton_iterations=50, max_bias_step=0.1, linear_solver=None):
         self.label = label                                   # () -> message prefix, e.g. "drift_diffusion 'semi'"
         # solvers.sparse_direct.SparseDirectSolver of every Newton step (None: a private default one)
@@ -164,6 +168,8 @@ class DriftDiffusionCore:
         self.cold_starts = 0
         self.rejected_predictions = 0   # continuation steps whose secant prediction did not converge
         self.chord_steps = 0            # coupled Newton iterations solved on the last factorised Jacobian
+        self.device_newton_iterations = 0   # coupled Newton iterations assembled by the kernels of device_newton
+        self._device_assembly = None    # device_newton.DeviceAssembly, made by the first Newton solve on the device
         self.host_factor_bytes = None
         # KEPT_FACTOR_BACK_ENDS (cuDSS, MUMPS, PARDISO): the last factor per unknown count (Poisson n, coupled 3 n),
         # refactorised with previous= so its plan / analysis is reused while the pattern (the pinned set) holds; memory
@@ -572,46 +578,38 @@ class DriftDiffusionCore:
         """(converged, state) of Newton on the coupled system from `state`: log-damped potential updates, carrier
         updates n exp(dn / n) when negative (floored); converged when max |du| and max |dn| / (n + n_i) (p likewise)
         over the free unknowns are <= tolerance (n_i: carrier_error_floor, below it for a minority carrier); a non-finite
-        system or update is not converged. Chord steps (the last factor, no Jacobian) once an update is <= _CHORD_START.
-        max_iterations: None = max_newton_iterations."""
-        pinned = self.pinned
-        error_floor = self.carrier_error_floor
-        state = state.copy()
-        state[pinned] = targets[pinned]
+        system or update is not converged (state None). Chord steps (the last factor, no Jacobian) once an update is <=
+        _CHORD_START. The systems are assembled and the state iterated on the device where device_newton_refusal allows
+        it, else on the host; the returned state is a host array. max_iterations: None = max_newton_iterations."""
+        on_device = not device_newton_refusal(self)
+        work = (DeviceNewtonWork if on_device else _HostNewtonWork)(self, state, targets, generation)
         chord, last_error = None, math.inf   # (factor, row norms) of the last factorised Jacobian; its update size
         log = active_log()
         stream = self._iteration_stream('newton') if log is not None else None
         for iteration in range(1, (self.max_newton_iterations if max_iterations is None else max_iterations) + 1):
-            delta, chord_step = None, chord is not None and last_error <= _CHORD_START
+            solution, chord_step = None, chord is not None and last_error <= _CHORD_START
             if chord_step:
-                residual, _ = self._coupled_system(state, generation, jacobian=False)
-                if not np.all(np.isfinite(residual)):
-                    return False, state
-                residual[pinned] = 0.0
-                delta = self._chord_solve(chord, -residual.ravel())
-                chord_step = delta is not None
-            if delta is None:
+                if not work.assemble(jacobian=False):
+                    return False, None
+                solution = work.chord_solve(chord)
+                chord_step = solution is not None
+            if solution is None:
                 chord = None   # dropped before the next factorisation: one SuperLU factor alive at a time
-                residual, values = self._coupled_system(state, generation)
-                if not (np.all(np.isfinite(residual)) and np.all(np.isfinite(values))):
-                    return False, state   # never factorise NaN / inf (SuperLU reports it as singular)
-                residual[pinned] = 0.0
-                delta, chord = self._linear_solve(values, self.newton_layout, pinned.ravel(), -residual.ravel(),
-                                                  COMPONENTS)
+                if not work.assemble(jacobian=True):
+                    return False, None   # never factorise NaN / inf (SuperLU reports it as singular)
+                solution, chord = work.solve()
+            update = work.update(solution)
+            if update is None:   # a chord step on a non-finite residual (the device reads it with the update)
+                return False, None
             self.newton_iterations += 1
             self.chord_steps += int(chord_step)
-            delta = delta.reshape(self.n_cells, COMPONENTS)
-            if not np.all(np.isfinite(delta)):
+            self.device_newton_iterations += int(on_device)
+            if not update.delta_finite:
                 if chord_step:
                     chord = None
                     continue
-                return False, state
-            delta[pinned] = 0.0
-            carriers = state[:, 1:]
-            relative = delta[:, 1:] / np.where(carriers > 0.0, carriers, 1.0)
-            reference = carriers + error_floor
-            error = max(float(np.max(np.abs(delta[:, 0]))),
-                        float(np.max(np.abs(delta[:, 1:]) / np.where(reference > 0.0, reference, 1.0))))
+                return False, None
+            error = update.error
             if log is not None:
                 log.add(stream, iteration, error)
             if chord_step:
@@ -620,21 +618,16 @@ class DriftDiffusionCore:
                     continue
                 if error > _CHORD_CONTRACTION * last_error:
                     chord = None
-            # np.where evaluates both branches: exp only sees the (selected) non-positive arguments
-            carriers_updated = np.maximum(np.where(relative >= 0.0, carriers * (1.0 + relative),
-                                                   carriers * np.exp(np.minimum(relative, 0.0))), _CARRIER_FLOOR)
-            if not np.all(np.isfinite(carriers_updated)):
+            if not update.carriers_finite:
                 if chord_step:
                     chord = None
                     continue
-                return False, state
-            state[:, 0] += _log_damped(delta[:, 0])
-            state[:, 1:] = carriers_updated
-            state[pinned] = targets[pinned]
+                return False, None
+            work.accept()
             last_error = error
             if error <= self.tolerance:
-                return True, state
-        return False, state
+                return True, work.result()
+        return False, None
 
     def _coupled_system(self, state, generation, jacobian=True):
         """(residual (N, 3), COO values in _COUPLED_LAYOUT order) of the scaled coupled system: Poisson rows (charge per
@@ -1616,17 +1609,23 @@ class DriftDiffusionCore:
         MUMPS / PARDISO LU on KEPT_FACTOR_BACK_ENDS, else a real SuperLU (or cusolver_qr) solve; a cuDSS refusal of an
         'auto' runtime switches it to SuperLU (B1b) and the system is solved again there (a MUMPS / PARDISO refusal
         raises: no fallback). chord = (factor, row norms) for _chord_solve, None on cusolver_qr (QR keeps no factor)."""
-        size = rhs.size
         pattern = self._pattern(layout, components, pinned_rows)
         data = pattern.csr_values(values)
         row_norm = np.add.reduceat(np.abs(data), pattern.indptr[:-1])   # every row holds an entry
         row_norm = np.where(row_norm > 0.0, row_norm, 1.0)
         data /= row_norm[pattern.slot_rows]   # a take: np.repeat by per-row counts was ~2x slower
-        rhs = rhs / row_norm
+        solution, factor = self._equilibrated_solve(pattern, data, rhs / row_norm, components)
+        return solution, (None if self.linear_solver.back_end == 'cusolver_qr' else (factor, row_norm))
+
+    def _equilibrated_solve(self, pattern, data, rhs, components):
+        """(solution, factor) of the row-equilibrated CSR `data` on `pattern` with the refusal rules of _linear_solve
+        (ValueError of a singular or inaccurate factor); data and rhs both numpy or both cupy (cuDSS back ends), the
+        solution in the same library."""
+        size = rhs.size
         try:
             try:
                 solution, factor = self._factor_solve(pattern, data, rhs, components)
-            except CUDSS_REFUSALS as exc:   # a deferred cuDSS check at solve_host (cudss_mixed on a reused plan)
+            except CUDSS_REFUSALS as exc:   # a deferred cuDSS check at the solve (cudss_mixed on a reused plan)
                 if not self.linear_solver.fall_back(exc, size):   # B1b: an 'auto' runtime -> SuperLU for good
                     raise
                 self.release_kept_factors()
@@ -1638,19 +1637,34 @@ class DriftDiffusionCore:
                              f'({type(exc).__name__}: {exc})') from exc
         back_end = self.linear_solver.back_end
         self.host_factor_bytes = None if back_end in CUDSS_BACK_ENDS else factor.host_bytes
-        return solution, (None if back_end == 'cusolver_qr' else (factor, row_norm))
+        return solution, factor
 
-    @staticmethod
-    def _chord_solve(chord, rhs):
+    def _chord_solve(self, chord, rhs):
         """Solution of the last factorised (equilibrated) Jacobian for a new right-hand side (a chord step: one solve,
         no assembly or factorisation); None when its factor is gone or refuses the solve (the caller factorises)."""
         factor, row_norm = chord
+        return self._kept_factor_solve(factor, rhs / row_norm)
+
+    def _kept_factor_solve(self, factor, rhs):
+        """_chord_solve for an equilibrated right-hand side (numpy or cupy)."""
         if not getattr(factor, 'valid', True):
             return None
         try:
-            return factor.solve_host(rhs / row_norm)
+            return self._factor_solution(factor, rhs)
         except CUDSS_REFUSALS + HOST_DIRECT_REFUSALS:
             return None
+
+    @staticmethod
+    def _factor_solution(factor, rhs):
+        """Solution of a factor in the array library of rhs: numpy by solve_host; cupy on the device for a cuDSS factor,
+        through the host for the SuperLU factor an 'auto' runtime fell back to within a device Newton solve (B1b; the
+        next one starts on the host)."""
+        if isinstance(rhs, np.ndarray):
+            return factor.solve_host(rhs)
+        if is_cudss_factor(factor):
+            return factor.solve(rhs)
+        import cupy as cp
+        return cp.asarray(factor.solve_host(to_host(rhs)))
 
     def _factor_solve(self, pattern, data, rhs, components):
         """(solution, factor) of the equilibrated system (CSR data on `pattern`) on the runtime's current back end: a
@@ -1662,7 +1676,7 @@ class DriftDiffusionCore:
             previous = self._kept_factors.pop(size, None)
             # values on the canonical pattern (identity-matched): no host CSR canonicalising / asymmetry check per step;
             # defer_check: a refactorisation on the kept plan / analysis skips its probe solve, the Newton solve below is
-            # the check (an accuracy refusal then comes from solve_host: _linear_solve handles it as at the factorisation)
+            # the check (an accuracy refusal then comes from it: _equilibrated_solve handles it as at the factorisation)
             factor = self.linear_solver.factorize_values(data, pattern.indptr, pattern.indices, real=True,
                                                          previous=previous, defer_check=True)
             if self.linear_solver.back_end in KEPT_FACTOR_BACK_ENDS:
@@ -1671,10 +1685,10 @@ class DriftDiffusionCore:
                 if previous is not None:
                     previous.release()
                 self.release_kept_factors()
-            return factor.solve_host(rhs), factor
+            return self._factor_solution(factor, rhs), factor
         if back_end == 'scipy_splu':
-            factor = self.linear_solver.factorize_host(pattern.host_csr(data), real=True)
-            return factor.solve_host(rhs), factor
+            factor = self.linear_solver.factorize_host(pattern.host_csr(to_host(data)), real=True)
+            return self._factor_solution(factor, rhs), factor
         if back_end != 'cusolver_qr':   # a new back end with a kept factor joins KEPT_FACTOR_BACK_ENDS
             raise ValueError(f"{self.label()}: no Newton solve path for the 'linear' back end {back_end!r}")
         import cupy as cp
@@ -2017,6 +2031,63 @@ def _face_sum(lo, hi, face_values, n_cells):
 def _log_damped(delta):
     """sign(d) log(1 + |d|): Newton potential update limited to logarithmic growth (in V_T units)."""
     return np.sign(delta) * np.log1p(np.abs(delta))
+
+
+class _HostNewtonWork:
+    """Host evaluator of one DriftDiffusionCore._newton call: the state, its systems (_coupled_system, _linear_solve) and
+    the damped update. device_newton.DeviceNewtonWork is the same interface on the device (a change goes into both)."""
+
+    def __init__(self, core, state, targets, generation):
+        self._core, self._targets, self._generation = core, targets, generation
+        self._state = state.copy()
+        self._state[core.pinned] = targets[core.pinned]
+        self._residual = self._values = self._candidate = None
+
+    def assemble(self, jacobian) -> bool:
+        """The system of the current state (without jacobian: the residual only); False when it is not finite."""
+        self._residual, self._values = self._core._coupled_system(self._state, self._generation, jacobian=jacobian)
+        finite = np.all(np.isfinite(self._residual)) and (not jacobian or np.all(np.isfinite(self._values)))
+        self._residual[self._core.pinned] = 0.0
+        return bool(finite)
+
+    def solve(self):
+        """(solution, chord) of the assembled system on a new factorisation."""
+        core = self._core
+        return core._linear_solve(self._values, core.newton_layout, core.pinned.ravel(), -self._residual.ravel(),
+                                  COMPONENTS)
+
+    def chord_solve(self, chord):
+        """Solution on the last factor, None when it is gone."""
+        return self._core._chord_solve(chord, -self._residual.ravel())
+
+    def update(self, solution):
+        """device_newton.NewtonUpdate of the solution on a candidate state (accept takes it)."""
+        core = self._core
+        delta = solution.reshape(core.n_cells, COMPONENTS)
+        if not np.all(np.isfinite(delta)):
+            return NewtonUpdate(False, math.inf, False)
+        delta[core.pinned] = 0.0
+        carriers = self._state[:, 1:]
+        relative = delta[:, 1:] / np.where(carriers > 0.0, carriers, 1.0)
+        reference = carriers + core.carrier_error_floor
+        error = max(float(np.max(np.abs(delta[:, 0]))),
+                    float(np.max(np.abs(delta[:, 1:]) / np.where(reference > 0.0, reference, 1.0))))
+        # np.where evaluates both branches: exp only sees the (selected) non-positive arguments
+        carriers_updated = np.maximum(np.where(relative >= 0.0, carriers * (1.0 + relative),
+                                               carriers * np.exp(np.minimum(relative, 0.0))), _CARRIER_FLOOR)
+        self._candidate = (delta[:, 0], carriers_updated)
+        return NewtonUpdate(True, error, bool(np.all(np.isfinite(carriers_updated))))
+
+    def accept(self) -> None:
+        """Take the last candidate state."""
+        delta_u, carriers = self._candidate
+        self._state[:, 0] += _log_damped(delta_u)
+        self._state[:, 1:] = carriers
+        self._state[self._core.pinned] = self._targets[self._core.pinned]
+
+    def result(self):
+        """(N, 3) state."""
+        return self._state
 
 
 class _SiteGraph:

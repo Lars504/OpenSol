@@ -38,7 +38,7 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   Anisotropic eps: t . diag(eps) . t per edge, refused when an element with unequal components has a weighted
   off-axis edge. Not on tetrahedra: trap-assisted tunnelling, thermionic emission, schottky_contact and
   nonlocal_band_to_band_tunneling (tensor face / grid-line geometry; feature grids), transient_probe (no point node on
-  tetrahedra: `definition_transient._PROBE_GRIDS`), EM couplings (`_three_d_issues`); no GPU twin, host float64 only. The transient (time_term, carrier_storage, `site_generation`,
+  tetrahedra: `definition_transient._PROBE_GRIDS`), EM couplings (`_three_d_issues`). The transient (time_term, carrier_storage, `site_generation`,
   `_set_system_inputs` / `_write_outputs` of FEMDriftDiffusionPhysics) is mesh-generic and runs there, with
   transient_current; only its Jacobian term is self-tested on tetrahedra (no model transient run).
 - Face coefficients: a flux reads `_face_coefficients(u)` (carrier_n / _p times the field_dependent_mobility factor
@@ -94,6 +94,18 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   tensor system, no model run) with a case enabling it; it is the only check of the Jacobian blocks. Its error is on
   the column-scaled Jacobian (carrier columns times the carrier value): unscaled, round-off of the O(1) Poisson /
   majority terms resolves a minority-carrier column (scaled p ~1e-7) only to ~1e-3, which reads as a Jacobian bug.
+- The coupled Newton has two assemblies of the same formulas: host `_coupled_system` (every back end, all terms) and
+  the kernels of `device_newton.py` (gpu backend + cuDSS). `device_newton_refusal` alone picks the route; the kernels
+  cover both statistics, incomplete ionisation, band offsets, SRH / radiative / Auger, every mobility model, generation
+  and the transient term on every mesh kind. A new or changed term of `_coupled_system`, `_recombination`,
+  `carrier_storage`, `CarrierStatistics.terms` or fermi_dirac goes into the kernels in the same edit, or into
+  `unsupported_terms` (and its spec-level twin `definition._HOST_NEWTON_FEATURES`): a term in neither is silently
+  missing on the gpu. `_check_jacobian` compares both routes in every covered case (gpu only).
+- `DeviceAssembly` re-uploads a core input only when the core's array is another object: `set_inputs` and the lagged
+  updates rebind their arrays; writing one in place after a Newton solve leaves the device on the old values.
+- `_newton` runs on an evaluator (`_HostNewtonWork` / `DeviceNewtonWork`, one interface: change both); its state is a
+  host array, returned only when converged (None otherwise). Contact currents, gate charges, small-signal, transient
+  history and outputs read that host state and never the device one. The equilibrium Poisson Newton is host only.
 - Small-signal AC (`small_signal.py`, frequency_response study): J is `_coupled_system` of the converged state in
   `newton_layout` (a new Newton term reaches AC for free; extend `_check_jacobian`, the AC is only as right as J), M is
   the carrier storage area * charge_fraction * (1 - dN_D+ / dn) on free carrier rows (Poisson quasi-static). Terminal
@@ -169,9 +181,10 @@ docstrings; back ends, fallbacks and estimates: `_linear_solve` / `_factor_solve
   factors: a new factor on the `linear` role changes `_planned_systems` and may not claim the role's count alone.
 
 ## Memory and precision
-- The Newton state, Jacobian and SG / Bernoulli terms stay float64 on the host (scaled carriers span the 1e-150
-  floor to ~1, contact currents are differences of SG terms); the device holds only the float32 output fields (read by
-  couplings and state-dependent materials) and a cuDSS factor. The kept coupled factor lives across solves (plan reuse); a cold
+- The Newton state, Jacobian and SG / Bernoulli terms are float64 on both routes (scaled carriers span the 1e-150
+  floor to ~1, contact currents are differences of SG terms); the device holds the float32 output fields (read by
+  couplings and state-dependent materials), a cuDSS factor and, on the device route, the `DeviceAssembly` arrays (kept
+  between solves, `device_newton.assembly_bytes`). The kept coupled factor lives across solves (plan reuse); a cold
   start frees it before the equilibrium Poisson LU, so the estimate's Poisson phase before the coupled one holds.
   Parking the output fields would save ~70 B per full-grid cell beside a factor of a few kB per window cell: kept.
 
