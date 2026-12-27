@@ -11,6 +11,7 @@ from ...core.model_check import model_check_of
 from ...fem.diffusion import ring_dof_locations
 from ...fem.dofs import lagrange_dofs
 from ...fem.mesher import MERGE_TOLERANCE
+from ...fem.outline_fields import OutlineFieldsMixin
 from ...fem.renderer import FEMFieldRenderer
 from ...fem.sampling import evaluate
 from ...solvers.host_direct import factor_label
@@ -51,7 +52,7 @@ def fem_linear_size_issue(back_end, n_nodes):
     return None
 
 
-class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
+class FEMDriftDiffusionPhysics(OutlineFieldsMixin, DriftDiffusionPhysics):
     """2D stationary drift-diffusion on a fem.domain.TriangleDomain (box method on the P1 nodes), planar or
     axisymmetric (r, z); the feature API, results and counters of DriftDiffusionPhysics. The mesh-specific parts are
     class data and hooks (solver_tet.TetDriftDiffusionPhysics: tetrahedra)."""
@@ -83,6 +84,7 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
         self.full, self.element_map = self._dof_maps(mesh)   # nodal (P1) fields; per-element fields and slots
         self.nodal = {name: np.zeros(mesh.n_points) for name in NODAL_FIELDS}
         self._ring = None
+        self._semiconductor_elements = None   # bool per element of the last solve
         self._stress_effects = {}   # slot of STRESS_SLOT_ROWS -> its last accepted host float64 values
         # runtime_warnings (DriftDiffusionPhysics property: the system's list) gets one entry per new count of negative
         # edge coefficients
@@ -193,6 +195,21 @@ class FEMDriftDiffusionPhysics(DriftDiffusionPhysics):
         if component in self.fields:
             return self.element_map, np.asarray(to_host(self.fields[component]), dtype=np.float64)
         raise KeyError(f"drift_diffusion '{self.name}' has no field '{component}'")
+
+    @property
+    def mesh(self):
+        return self.domain.mesh
+
+    @property
+    def outline_jumps(self) -> dict:
+        """The carrier fields end at an insulator (the trigger fields exist with geiger_mode only)."""
+        return {name: () for name in _CARRIER_FIELDS if name in self.nodal}
+
+    def outline_materials(self) -> tuple:
+        return {}, ~self._semiconductor_elements
+
+    def outline_shown(self):
+        return None if self._semiconductor_elements is None else self.nodal['N']   # a new array per solve and restore
 
     def set_conformal_boundaries(self, locator) -> None:
         """Nothing to do: the mesh follows the drawn outlines."""

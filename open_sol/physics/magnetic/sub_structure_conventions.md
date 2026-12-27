@@ -39,8 +39,10 @@ magnetic_fields_h_transient(_3d), magnetic_fields_h_ac(_3d); magnetostatics_3d s
 - w_mag of saturating material is int_0^B H dB in the static and transient A types, but the time average
   Re(nu) |B|^2 / 4 in magnetic_fields_ac: do not compare them cell by cell. The energy SCALAR of a static tensor or
   tetrahedra model stays the secant W = I Lambda / 2, on triangles it is the curve energy.
-- Element fields of the triangle and tetrahedra types are smeared at material outlines when read through the nodal
-  display fields (a mean H over an iron slab read ~2x): self-tests read interior points ('at'), never region means.
+- magnetostatics and magnetic_fields_ac on triangles read B and H one-sided at outlines (`fem.outline_fields`); only
+  the drawing uses their node means. A new material input that B or H jumps with goes into `outline_materials`
+  (magnetostatics: `_bodies`), field-dependent ones with their zero-field value; a sheet that carries a current or a
+  flux without a material step goes into `outline_edges`. Linear elements still average their constant B inside a body.
 
 ## Solve methods and estimates (definition*.py)
 Rules of the machinery: model sub file "Solve methods", "Memory estimate". A change of a solver's step order, lifetime
@@ -155,7 +157,8 @@ Triangles run no such loop: Newton in `system_fem`, with the curve refusals in `
 - B-H kinks (every Newton solver, 2D and 3D): `saturation.KINK_BAND` gives points next to a node the stiffer slope,
   else round-off splits one uniform field across the kink and Newton finds no descent. Open: from just below a node
   whose slope ratio exceeds ~128 the line search still runs out of halvings.
-- Held elements have B = H = w_mag = 0 (`active_elements`), but the nodal display averages include them.
+- Held elements have B = H = w_mag = 0 (`active_elements`), but the nodal display averages include them (triangles:
+  the drawing only).
 - The Session refuses max / min over mirror images on triangles: self-tests read scalars with operation 'expression'
   (`selftests._scalar_value`) and fields 'at' points.
 - cuDSS: one factor and ONE solve per Newton step on a fixed pattern per constraint set (`_to_csr` keeps explicit
