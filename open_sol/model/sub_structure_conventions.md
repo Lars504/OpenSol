@@ -529,7 +529,7 @@ Masks and paint order:
   later: extra solves go through `solve_moved_beam`. A new drive feature joins
   `definition_helpers.PHYSICS_DRIVE_FEATURES` (solve flow).
 - `ModalNonlinearitySolver` (eigenfrequency) must leave the shown resonance and solution as they are; a new feature
-  joins `MODAL_NONLINEARITY_FEATURES`.
+  joins `MODAL_NONLINEARITY_FEATURES`. The same holds for `DispersionSweepSolver` (`DISPERSION_SWEEP_FEATURES`).
 
 ### Studies along a path or a period (`study_buckling`, `study_pull_in`, `study_load_path`, ...)
 - Buckling and load path solve their static state inside the hook: no `_solve_static_states` call.

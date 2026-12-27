@@ -1730,6 +1730,9 @@ ORDER_SPLIT_READERS = {PHYSICS_DRIVE_FEATURES[0]: 'optical_physics'}
 # features solved through solver_hooks.ModalNonlinearitySolver by the eigenfrequency study after its resonance
 # snapshots (the solve flow lists their step: solve_flow._has_modal_nonlinearity); a new such feature joins it
 MODAL_NONLINEARITY_FEATURES = ('duffing_coefficients',)
+# features solved through solver_hooks.DispersionSweepSolver by the eigenfrequency study, likewise
+# (solve_flow._has_dispersion_sweeps)
+DISPERSION_SWEEP_FEATURES = ('bloch_bands',)
 
 
 def azimuthal_order_of(settings_values):

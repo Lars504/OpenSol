@@ -40,7 +40,8 @@ _FDFD_BLOCH_HELP = (   # axis-free, as _BLOCH_HELP
     'bloch_ky (see that feature), a +x wave repeated per period image with bloch_kx. Mode sources, mode monitors and '
     'mode-power objectives on a line spanning a whole Bloch period are refused. Every result (absorbed power, probes, '
     'flux, far field, adjoint gradients) is that of the Bloch wave at +k. Band diagrams: an eigenfrequency study swept '
-    'over k (template fdfd_band_diagram). Typical: k = 2*pi/lambda0*sin(theta) of the vacuum incidence angle.')
+    'over k (template fdfd_band_diagram), or in one run from few solves by the feature bloch_bands. Typical: '
+    'k = 2*pi/lambda0*sin(theta) of the vacuum incidence angle.')
 _FDFD_BLOCH_TIP = ('Phase step of the wave from one period to the next along {axis}, in radians per metre, for '
                    'periodic edges.\n\n'
                    '0 means no phase step, as for light at normal incidence. For light arriving at an angle theta in '

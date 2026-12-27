@@ -19,7 +19,7 @@ from ..adjoint import (OBJECTIVE_QUANTITIES, EpsSensitivity, FluxObjective, Mode
                        is_objective)
 from ....core.cut_cells import union_test
 from ....core.metric import window_metric
-from ..bloch_bands import BlochPencil, live_block, yee_axis_positions
+from ..bloch_bands import BlochPencil, live_block, solve_band_diagrams, yee_axis_positions
 from ..boundaries import MIRROR_TYPES, WALL_SIGNS, BCType, solver_boundary_config
 from ..conformal_pec import build_conformal_fdfd
 from ....core.design_density import DesignRegion, paint_regions
@@ -241,6 +241,7 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         self.mode_fields = {}
         self.mode_window = None
         self.nonlinear_couplings = []
+        self.dispersion_sweeps = []   # bloch_bands.BandDiagram of the bloch_bands features (solve_dispersion_sweeps)
         self._factorization = None
         self._factorization_current = False   # factor of system.operator itself (else of an earlier one at omega)
         self._factored_omega = None
@@ -474,6 +475,10 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
                            phases=bloch_wrap_phases(cell_widths, config), energy_weights=volumes,
                            in_window=in_window.ravel()[live], has_pml=config.needs_cpml, search=search,
                            field_of=field_of)
+
+    def solve_dispersion_sweeps(self, progress=None):
+        """solver_hooks.DispersionSweepSolver hook of the eigenfrequency study: bloch_bands.solve_band_diagrams."""
+        return solve_band_diagrams(self, progress)
 
     def request_loss_budget(self, ports=None, mode_monitor_count=0, region_labels=None, region_names=()):
         """Compute the loss budget (resonance_budget) of every resonance of the next eigen solves (loss_budget,

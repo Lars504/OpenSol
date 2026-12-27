@@ -8,7 +8,8 @@ import time
 from ..core.memory_estimate import EIGEN_SOLVE_PHASE, SELECT_RESONANCE_PHASE
 from .definition_quantum import NONLINEAR_COUPLING_FEATURE, feature_records
 from .schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, Issue, Param, StudyType
-from .solver_hooks import EigenfrequencySolver, ModalNonlinearitySolver, ModeCouplingSolver, MultiShiftEigenSolver
+from .solver_hooks import (DispersionSweepSolver, EigenfrequencySolver, ModalNonlinearitySolver, ModeCouplingSolver,
+                           MultiShiftEigenSolver)
 from .study import (_PARITY_SECTORS_PARAM, Cancelled, LogEvent, _background_fixed_point_params, _background_stage,
                     _count_progress, _log_eigen_solve, _numbered_snapshots, _physics_text, _reselect_first_resonance,
                     _scipy_issues, _selected_physics, _solve_static_states, _solver_roles, _study_solved_types,
@@ -19,6 +20,9 @@ _RESONANCE_STAGE = 'Resonance solve'
 # solve_duffing_coefficients of the solved ModalNonlinearitySolvers with features (only when one has any)
 _NONLINEAR_MODES_STAGE = 'Nonlinear mode coefficients'
 _NONLINEAR_TICK_UNIT = 'static solve'
+# solve_dispersion_sweeps of the solved DispersionSweepSolvers with features (only when one has any)
+_DISPERSION_STAGE = 'Band diagram'
+_DISPERSION_TICK_UNIT = 'full eigen solve'
 # the eigen-solved types (missing-physics remedy and texts)
 _SOLVED_TYPES_TEXT = ('em_fdfd_ez, em_fdfd_hz, em_fdfd_bor, em_fdfd_conical, em_fdfd_sphere, em_fdfd_3d, '
                       'solid_mechanics, solid_mechanics_3d, membrane, superfluid_film, '
@@ -47,20 +51,23 @@ def _run_eigenfrequency(session, values, emit, control, service):
     """Background physics to a stationary fixed point, background -> eigen-solved couplings once, the static states of
     the prestressed solvers, the resonances of every eigen-solved physics, then one labelled snapshot per resonance
     number, then the Duffing models of the modes (stage 'Nonlinear mode coefficients', only when a solved physics has
-    duffing_coefficients features); resonance 1 stays shown."""
+    duffing_coefficients features) and the band diagrams (stage 'Band diagram', only with bloch_bands features);
+    resonance 1 stays shown."""
     runner = session.runner
     solved, background = _solver_roles(runner.physics, EigenfrequencySolver, 'eigenfrequency',
                                        f'add an {_SOLVED_TYPES_TEXT} physics', selected=_selected_physics(session))
     solved = joint_order(runner.couplings, solved)
     nonlinear = [name for name in solved if isinstance(runner.physics[name], ModalNonlinearitySolver)
                  and runner.physics[name].duffing_features]
+    dispersive = [name for name in solved if isinstance(runner.physics[name], DispersionSweepSolver)
+                  and runner.physics[name].dispersion_sweeps]
     stage = _background_stage(
         session, background, solved, values, emit, control, service,
         ('eigenfrequency', 'an eigenfrequency study feeds no resonance field back into other physics (use a '
                            'stationary study with a source for that)'),
         f"Eigenfrequency study: {_search_text(values)} of {', '.join(solved)}; background physics "
         f"{', '.join(background) or 'none'}",
-        [_RESONANCE_STAGE] + [_NONLINEAR_MODES_STAGE] * bool(nonlinear))
+        [_RESONANCE_STAGE] + [_NONLINEAR_MODES_STAGE] * bool(nonlinear) + [_DISPERSION_STAGE] * bool(dispersive))
     status, n_found = stage.status, 0
     if status == 'completed':
         _solve_static_states(runner, solved, True, emit)
@@ -71,6 +78,9 @@ def _run_eigenfrequency(session, values, emit, control, service):
     if status == 'completed' and nonlinear:   # after the snapshots: the hook leaves the shown resonance as it is
         status = _solve_modal_nonlinearity(session, nonlinear, stage.stages.stage_emit(_NONLINEAR_MODES_STAGE), emit,
                                            control, service)
+    if status == 'completed' and dispersive:
+        status = _solve_dispersion_sweeps(session, dispersive, stage.stages.stage_emit(_DISPERSION_STAGE), emit,
+                                          control, service)
     stage.live.update(final=True)
     return {'status': status, 'ticks': n_found, 'tick_unit': 'resonance', 't_end': runner.t,
             'fixed_point': stage.fixed_point, 'n_resonances': n_found}
@@ -118,6 +128,36 @@ def _solve_modal_nonlinearity(session, names, emit_stage, emit, control, service
             emit(LogEvent(level, f'{name}: {line}'))
     emit_stage(_count_progress(runner, 1.0, done[0], wall_start, f'{done[0]} Duffing static solves',
                                _NONLINEAR_TICK_UNIT))
+    return 'completed'
+
+
+def _solve_dispersion_sweeps(session, names, emit_stage, emit, control, service) -> str:
+    """solve_dispersion_sweeps of every named DispersionSweepSolver (an equal share of the stage each), its log lines
+    emitted; cancel checks between physics and inside progress -> 'completed' / 'cancelled'."""
+    runner = session.runner
+    wall_start = time.perf_counter()
+    solved = 0   # full eigen solves of the physics that are finished
+    for index, name in enumerate(names):
+        if control.checkpoint_cancelled(service):
+            return 'cancelled'
+        text = _physics_text(session, name)
+        latest = [0]
+
+        def progress(done, total, index=index, text=text, solved=solved, latest=latest):
+            latest[0] = done
+            emit_stage(_count_progress(runner, min((index + done / max(total, 1)) / len(names), 1.0), solved + done,
+                                       wall_start, f'{text}: band diagram, {done} of about {total} full eigen solves',
+                                       _DISPERSION_TICK_UNIT))
+            control.checkpoint(service)   # raises Cancelled
+        try:
+            lines = runner.physics[name].solve_dispersion_sweeps(progress)
+        except Cancelled:
+            return 'cancelled'
+        solved += latest[0]
+        for level, line in lines:
+            emit(LogEvent(level, f'{name}: {line}'))
+    emit_stage(_count_progress(runner, 1.0, solved, wall_start, f'band diagram: {solved} full eigen solves',
+                               _DISPERSION_TICK_UNIT))
     return 'completed'
 
 
@@ -243,8 +283,10 @@ _DESCRIPTION = (
     'feature, one snapshot per resonance k (several physics: names and values joined; mirror faces add the parity), '
     'nearest the target first; afterwards each physics shows resonance 1; ticks = the resonance snapshots. Sources '
     'and monitors play no part (their results stay empty). Q or the wavelength versus a parameter: a sweep with a '
-    'derived value of resonance_table. em_fdfd_ez / _hz: near omega_t = 2 pi C0 / lambda_t of the wavelength '
-    'setting, L u = -(omega / C0)^2 M u (M = eps cells for E_z, mu cells for H_z) by host shift-invert Arnoldi '
+    'derived value of resonance_table; a band diagram along a path of Bloch vectors from few solves: the feature '
+    'bloch_bands of em_fdfd_ez / _hz / _3d (solved after the snapshots). '
+    'em_fdfd_ez / _hz: near omega_t = 2 pi C0 / lambda_t of the wavelength setting, L u = -(omega / C0)^2 M u '
+    '(M = eps cells for E_z, mu cells for H_z) by host shift-invert Arnoldi '
     '(scipy eigs on SuperLU, the eigen role arpack_shift_invert whatever the linear back end: ~1e6 unknowns at most; '
     'the shift sits 1e-4 above the target). Accuracy: dispersion (sigma_e, poles) and the PML stretch are frozen at '
     'omega_t, so a resonance far from the target errs to first order in |omega / omega_t - 1| (exact only without '

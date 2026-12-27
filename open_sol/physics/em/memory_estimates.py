@@ -20,6 +20,7 @@ from ...solvers.arpack_shift_invert import (APPLICATIONS_ITEM, CUDSS_FACTORIZATI
                                             FACTORISATIONS_ITEM, LDLT_FACTORIZATIONS, MIXED_EIGEN_MIN_UNKNOWNS,
                                             MIXED_FACTORIZATIONS, arnoldi_basis_bytes, arnoldi_basis_size,
                                             device_arnoldi_fits)
+from ...solvers.bloch_basis import bloch_basis_bytes
 from ...solvers.device_matrices import device_matrix_bytes
 from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, FactorFill, factor_device_bytes,
                                          fused_index_map_bytes, fused_refresh_peak_bytes, index_map_bytes,
@@ -30,6 +31,7 @@ from ...solvers.line_block import MAX_CHUNK_SHIFTS, MEMORY_FRACTION as LINE_BLOC
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, HOST_FACTOR_BACK_ENDS
 from .bor_focused_beam import CHUNK_VALUES as _DEBYE_CHUNK_VALUES, QUADRATURE_BYTES_PER_VALUE
 from .definition_bloch import bloch_active_axes
+from .definition_bloch_bands import planned_band_sweeps
 from .definition_common import (FREQUENCY_DOMAIN_STUDY, _q_accum_referenced, _study_wavelengths, brillouin_reads,
                                 brillouin_scan_solves, eigen_solved, fdtd_parked_material_arrays)
 from .solvers.fdtd_2d_base import PARKED_BLOCK_CELLS
@@ -88,6 +90,8 @@ EIGEN_PHASE = EIGEN_SOLVE_PHASE             # solve_resonances / a mode solve: o
 # factor's copies; the Krylov basis waits on the host (eigenfrequency._parked_decomposition). It runs inside the eigen
 # solve hook call, so the study's measured EIGEN_SOLVE_PHASE covers both phases (no measurement of its own)
 FILTER_PHASE = 'resonance filter'
+# the band sweep (bloch_bands feature) after the resonance snapshots: its full solves and their resonance filter
+BAND_SWEEP_PHASES = {EIGEN_PHASE: 'band sweep', FILTER_PHASE: 'resonance filter of the band sweep'}
 REFACTOR_PHASE = CUDSS_REFACTOR_PHASE        # refactorize on the planned pattern (a later frequency / order / iteration)
 # fdtd_memory_estimate item names (the label before ' (') the cpu numba Yee twins stream (definition_fdtd prices only
 # these as numba): fields, update coefficients, the CPML psi (fused into the Yee twins) and the Bloch imaginary set
@@ -117,6 +121,9 @@ _DFT_SPECTRA = {'ez': 1, 'hz': 3}   # complex64 (n_wavelengths, mx, my) spectra 
 # FieldProbe users (core.monitors: growable float32 device trace + float64 host times); counted by the FDTD physics
 # estimator because a FeatureType estimator does not see the study duration
 _POINT_TRACE_FEATURES = ('field_probe', 'resonance_monitor')
+# bloch_bands.BlochPencil per unknown: complex128 mass, shifted mass, band mass and one Bloch phase; float64 volumes,
+# energy weights and up to 3 coordinates
+_BAND_PENCIL_VECTOR_BYTES = 4 * COMPLEX128_BYTES + 5 * FLOAT64_BYTES
 _EIGEN_HOST_VECTORS = 6   # solve_resonances: mass, b_diagonal, start vector (+ rng parts), energy weights / window
 # coupling types that write the em_fdfd_hz eps_xy_update slot (coupling/definitions_acoustics, definitions_pockels)
 # -> material properties without which they inject nothing (None: always data)
@@ -1006,6 +1013,18 @@ def fdfd_memory_estimate(polarization):
         else:
             run_items += system_items + off_diagonal_run
             system_labels = [label for label, _ in system_items + off_diagonal_run]
+        external_transient_items = []
+        if eigen:   # fdfd_2d.bloch_pencil: the eigen role's own LU, also with a line_block solver
+            def full_solve(modes):
+                nonlocal external_extra
+                host, transient, external, extra, _ = _eigen_items(context, n_cells, sparse_row, ldlt=False,
+                                                                   n_resonances=modes, general=True)
+                external_extra = max(external_extra, extra)
+                return host, transient, external
+            band_host, band_transient, external_transient_items = band_sweep_items(
+                context, n_cells, entries, full_solve, (host_items, external_items), system_items if parked else ())
+            host_items += band_host
+            transient_items += band_transient
         host_items += off_diagonal_host if superlu_host else []
         host_label = 'cell eps, cell mu' if polarization == 'ez' else 'cell eps_xx / eps_yy, cell mu, E-face eps'
         host_system_item = (f'system arrays on the host ({n_host_arrays} x complex128: {host_label})',
@@ -1053,7 +1072,8 @@ def fdfd_memory_estimate(polarization):
             methods = () if method is None else (method,)
         return MemoryEstimate.from_items(items, host_items=host_items, run_items=run_items,
                                          transient_items=transient_items, external_items=external_items,
-                                         external_extra=external_extra, methods=methods, room_sized=line_block_room)
+                                         external_extra=external_extra, methods=methods, room_sized=line_block_room,
+                                         external_transient_items=external_transient_items)
     return estimate
 
 
@@ -1293,20 +1313,23 @@ def _line_block_run_items(settings_values, mesh, context, polarization):
     return items, room_sized
 
 
-def _eigen_items(context, n_cells, sparse_row, superlu=True, ldlt=True, polished_double=False):
+def _eigen_items(context, n_cells, sparse_row, superlu=True, ldlt=True, polished_double=False, n_resonances=None,
+                 general=False):
     """(host items, transient items, external items, external extra, parts) of eigenfrequency.solve_resonances: its
     own factor (superlu: no line_block solver; SuperLU on the host, a cudss eigen factorization outside the pool with
     its pool copies; ldlt: the LDL^T of D A, so a polished mixed one keeps a complex64 basis, as any search when
     polished_double), the operator copy, the Arnoldi work (resonance_search_items), the resonance fields and vectors;
-    parts: what resonance_search_method takes (sizes, factorization, resonance_search_parts and the item labels)."""
-    values = _study_values(context)
-    n_resonances = int(values.get('n_resonances', values.get('n_optical_resonances')) or 1)
+    parts: what resonance_search_method takes (sizes, factorization, resonance_search_parts and the item labels).
+    n_resonances (None: the study's) and general (the own factor booked as an LU): a full solve of a band sweep."""
+    if n_resonances is None:
+        values = _study_values(context)
+        n_resonances = int(values.get('n_resonances', values.get('n_optical_resonances')) or 1)
     vector_bytes = COMPLEX128_BYTES * n_cells
     factorization = eigen_factorization(context.solvers)
     own_cudss = superlu and factorization in CUDSS_FACTORIZATIONS   # a symmetrized LDL^T of D A, freed after the solve
     # MUMPS / PARDISO: the symmetrized LDL^T of D A on the host (an LU with a Bloch phase or eps_xy: booked as LDL^T)
     factor = (host_factor_items(factorization, 'SuperLU L + U factors (heuristic)', host_lu_bytes(n_cells), n_cells,
-                                5 * n_cells, symmetric=True, eigen=True, role=EIGEN_ROLE)
+                                5 * n_cells, symmetric=not general, eigen=True, role=EIGEN_ROLE)
               if superlu and not own_cudss else [])
     # any factor may be Rayleigh-polished (E2: a complex A with a measured symmetrizer): the D v block booked always
     search_host, transient_items, search = _resonance_search(context, n_resonances, n_cells, own_cudss, 5 * n_cells,
@@ -1317,10 +1340,10 @@ def _eigen_items(context, n_cells, sparse_row, superlu=True, ldlt=True, polished
     own_items = []
     if own_cudss:
         mixed = eigen_mixed(factorization, n_cells)
-        own_items = own_cudss_search_items('the shifted operator', n_cells, 5 * n_cells, mixed)
+        own_items = own_cudss_search_items('the shifted operator', n_cells, 5 * n_cells, mixed, symmetric=not general)
         transient_items += own_items
         external_items, external_extra = cudss_factor_items('the shifted operator', n_cells, 5 * n_cells, mixed=mixed,
-                                                            role=EIGEN_ROLE)
+                                                            general=general, role=EIGEN_ROLE)
     operator_item = ('eigen host operator copy', (5 * COMPLEX128_CSR_ENTRY_BYTES + sparse_row) * n_cells)
     vectors_item = (f'resonance fields ({n_resonances} x complex128)', n_resonances * vector_bytes)
     work_item = ('eigen solve vectors', _EIGEN_HOST_VECTORS * vector_bytes)
@@ -1332,6 +1355,40 @@ def _eigen_items(context, n_cells, sparse_row, superlu=True, ldlt=True, polished
              + list(dict.fromkeys(label for _, label, _ in own_items)) + [label for label, _ in external_items],
              'applied': [work_item[0]], 'kept': vectors_item[0]}
     return host_items, transient_items, external_items, external_extra, parts
+
+
+def band_sweep_items(context, unknowns, entries, full_solve, resonance_items, device_system=()):
+    """(host items, transient items, external transient items) of the planned bloch_bands sweeps (nothing without one),
+    which run one after the other when the resonance solve is over. full_solve(modes) -> (host, transient, external)
+    items of one full solve for `modes` resonances on an LU factor; resonance_items = the (host, external) items booked
+    for the resonance solve, whose memory is free again: only what a full solve needs beyond them is added;
+    device_system: (label, bytes) of the assembled system, alive on the device beside the full solves. Host besides: the
+    pencil (BlochPencil: one matrix and its vectors) and the modes of every full solve (their number is a guess)."""
+    sweeps = planned_band_sweeps(context)
+    if not sweeps:
+        return [], [], []
+
+    def total(items):
+        return sum(int(size) for _, size in items)
+    solve_host, solve_transient, solve_external = full_solve(max(sweep.modes for sweep in sweeps))
+    host_booked, external_booked = resonance_items
+    basis, sweep = max(((sum(bloch_basis_bytes(unknowns, sweep.modes, sweep.full_solves).values()), sweep)
+                        for sweep in sweeps), key=lambda entry: entry[0])
+    pencil_bytes = COMPLEX128_CSR_ENTRY_BYTES * entries + INT32_BYTES * unknowns + _BAND_PENCIL_VECTOR_BYTES * unknowns
+    host_items = [
+        ('band sweep: a full solve beyond the resonance solve (LU factor, vectors)',
+         max(total(solve_host) - total(host_booked), 0)),
+        ('band sweep: operator at any Bloch vector (one sparse matrix, positions, weights)', pencil_bytes),
+        (f'band sweep: modes of about {sweep.full_solves} full solves ({sweep.modes} each, complex128; the number of '
+         'solves is a guess)', basis)]
+    transient_items = [(BAND_SWEEP_PHASES[phase], f'{label} (band sweep)', size)
+                       for phase, label, size in solve_transient]
+    transient_items += [(phase, f'{label} (beside the band sweep)', size)
+                        for phase in BAND_SWEEP_PHASES.values() for label, size in device_system]
+    factor = max(total(solve_external) - total(external_booked), 0)
+    return host_items, transient_items, [
+        (phase, solver_item(EIGEN_ROLE, 'cuDSS factor (LU) of a Bloch vector, beyond that of the resonance solve (band '
+                                        'sweep)'), factor) for phase in BAND_SWEEP_PHASES.values()]
 
 
 def modes_memory_estimate(settings_values, mesh, context):

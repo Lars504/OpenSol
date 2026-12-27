@@ -1,8 +1,8 @@
 """Bloch-phase self-tests: oblique Fresnel transmission of both polarisations (the H_z one through the Brewster angle)
 in the complex-field FDTD (A6) and the phased-wrap FDFD (symmetry 2.2), the FDFD oblique TFSF plane wave and empty-
 lattice eigenfrequencies, and the 'bloch_band_diagram' (FDTD resonance_monitor) / 'fdfd_band_diagram' (eigenfrequency)
-templates (k sweep), and the band sweep of bloch_bands against a full solve per k (script physics, no model run). CPU
-only, every spec is built fresh on each call."""
+templates (k sweep), and the band sweep of bloch_bands against a full solve per k (script physics, no model run) and as
+the features bloch_bands / bloch_band_curves of a model. CPU only, every spec is built fresh on each call."""
 import math
 
 import numpy as np
@@ -67,7 +67,8 @@ FDFD_BAND_DIAGRAM_LABEL = 'Photonic crystal band diagram (frequency domain)'
 FDFD_BAND_DIAGRAM_DESCRIPTION = ('EM (FDFD, E_z): the rod unit cell of bloch_band_diagram (eps_r 8.9, r = 0.2 a, a = '
                                  '0.5 um), Bloch-periodic with bloch_kx = k_fraction 2 pi / a swept over 0-0.5 '
                                  '(Gamma-X); an eigenfrequency study per k lists the 6 band frequencies nearest 1.2 um '
-                                 '(resonance_table), without time stepping or a resonance fit.')
+                                 '(resonance_table), without time stepping or a resonance fit. The feature bloch_bands '
+                                 'gives such a diagram in one run, from full solves at a few k only.')
 _FDFD_BAND_TARGET_WAVELENGTH = 1.2e-6   # m
 _FDFD_BAND_RESONANCES = 6
 
@@ -396,6 +397,57 @@ def _sweep_physics(polarization, wave_vector):
     return physics
 
 
+# em_fdfd_bloch_bands_feature: the template cell at one k of its sweep with a bloch_bands feature over the same path.
+# The feature lists fewer bands than the resonance table (4 nearest in omega^2 against 6 in omega), so each has its
+# resonance.
+# Lossless: omega is of second order in the residual (1e-4), ~1e-8 over the relative distance of the bands outside the
+# basis; 1e-6 as em_fdfd_bloch_band_sweep
+_FEATURE_BANDS = 4
+_FEATURE_POINT = 3                # of _K_FRACTIONS: k_fraction 0.3, inside the path
+_FEATURE_TOLERANCE = 1e-6
+
+
+def _bands_feature_spec():
+    """fdfd_band_diagram without its sweep, at _K_FRACTIONS[_FEATURE_POINT], with bloch_bands and its plot."""
+    spec = fdfd_band_diagram_spec()
+    spec.study.sweep = None
+    spec.parameters = [ParameterSpec('a', _LATTICE), ParameterSpec('k_fraction', _K_FRACTIONS[_FEATURE_POINT])]
+    path = [[_K_FRACTIONS[0], 0.0], [_K_FRACTIONS[-1], 0.0]]
+    spec.physics[0].features += [
+        FeatureSpec('diagram', 'bloch_bands', params={'path': path, 'points_per_segment': len(_K_FRACTIONS) - 1,
+                                                      'n_bands': _FEATURE_BANDS}),
+        FeatureSpec('curves', 'bloch_band_curves')]
+    return spec
+
+
+def _check_bands_feature(results_by_name):
+    """The bands of the feature at the model's own Bloch vector vs the resonances there; the path; plot = table."""
+    results = results_by_name['cell']
+    checks = SubChecks()
+    resonances = results.result(_PHYSICS_NAME, _BANDS_TABLE)
+    frequencies = np.array([row[resonances['columns'].index('frequency')] for row in resonances['rows']])
+    table = results.result(_PHYSICS_NAME, 'diagram')
+    column = {name: np.array([row[index] for row in table['rows']], dtype=np.float64)
+              for index, name in enumerate(table['columns'])}
+    here = column['point'] == _FEATURE_POINT
+    bands = column['frequency'][here]
+    checks.add_error('bands_at_model_k', max(float(np.min(np.abs(frequencies / band - 1.0))) for band in bands),
+                     _FEATURE_TOLERANCE)
+    # sorted and distinct: no resonance stands in for two bands (this k has no degenerate ones)
+    checks.add('bands_distinct', bool(bands.size == _FEATURE_BANDS and np.all(np.diff(bands) > 1e-3 * bands[:-1])))
+    expected_kx = np.repeat(np.array(_K_FRACTIONS) * 2.0 * math.pi / _LATTICE, _FEATURE_BANDS)
+    # the float32 cell widths: 1e-6 of 2 pi / a
+    checks.add_error('kx_of_path', float(np.max(np.abs(column['kx'] - expected_kx))) * _LATTICE / (2.0 * math.pi), 1e-6)
+    curves = results.result(_PHYSICS_NAME, 'curves')
+    drawn = np.stack([curves['series'][f'band_{number}'] for number in range(1, _FEATURE_BANDS + 1)], axis=1)
+    checks.add('curves_are_the_table', bool(np.array_equal(drawn.ravel(), column['frequency'])
+                                            and np.array_equal(np.repeat(curves['x'], _FEATURE_BANDS),
+                                                               column['path_length'])))
+    checks.add('no_warnings', not table['warnings'])
+    return checks.result(n_full_solves=table['n_full_solves'], bands=float_list(bands),
+                         resonances=float_list(frequencies))
+
+
 def _check_band_sweep(_results):
     """bloch_band_sweep vs solve_eigenfrequencies of a physics assembled at every k; the zone centre by a full solve."""
     from .bloch_bands import bloch_band_sweep
@@ -476,4 +528,16 @@ BLOCH_SELFTEST_CASES = (
                     'zone centre with its omega = 0 band.',
         specs=dict,
         check=_check_band_sweep),
+    SelfTestCase(
+        name='em_fdfd_bloch_bands_feature',
+        label='EM FDFD band diagram in one run (bloch_bands feature)',
+        description='The unit cell of the template fdfd_band_diagram (em_fdfd_ez, 25 x 25 cells) as one '
+                    f'eigenfrequency run at k_fraction = {_K_FRACTIONS[_FEATURE_POINT]:g}, with the features '
+                    f'bloch_bands ({_FEATURE_BANDS} bands at the {len(_K_FRACTIONS)} Bloch vectors of the template '
+                    'sweep) and bloch_band_curves. Every band listed at that Bloch vector must be a resonance of the '
+                    f"study's own resonance_table: relative frequency difference within {_FEATURE_TOLERANCE:g} "
+                    '(lossless, residual 1e-4: the frequency error is of second order in it). Also the Bloch vectors '
+                    'of the path, the curves equal to the table, no warnings.',
+        specs=lambda: {'cell': _bands_feature_spec()},
+        check=_check_bands_feature),
 )

@@ -30,7 +30,7 @@ from ...core.solver_base import PhysicsSolver
 from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, LDLT_FACTORIZATIONS, ArpackShiftInvertSolver,
                                             pattern_combination)
 from ...solvers.direct_estimates import vector_3d_size_issue
-from ..em.bloch_bands import BlochPencil, yee_axis_positions
+from ..em.bloch_bands import BlochPencil, solve_band_diagrams, yee_axis_positions
 from ..em.eigenfrequency import solve_resonances
 from ..em.undamped_poles import undamped_chi_grid
 from ..em.yee_grid import face_partner, face_shares
@@ -158,6 +158,7 @@ class FDFDPhysics3D(StaticEM3DContract, PhysicsSolver):
         self.eigen_solve = None        # eigenfrequency.EigenSolve of the last solve_eigenfrequencies
         self.selected_resonance = None   # 1-based resonance shown in the fields
         self.resonance_region = None   # eigenfrequency.ResonanceRegion of a resonance_table selection, None = none
+        self.dispersion_sweeps = []    # em.bloch_bands.BandDiagram of the bloch_bands features
         self.host_factor_bytes = None  # L + U of the last shift-invert factor (Simulation.memory_report)
         self._system_dirty = True
         self._counters = {'assemblies': 0, 'assembly_seconds': 0.0}
@@ -261,6 +262,10 @@ class FDFDPhysics3D(StaticEM3DContract, PhysicsSolver):
                            phases=config.bloch_phase_angles(periods), energy_weights=system.energy_weights,
                            in_window=system.in_window, has_pml=config.needs_cpml,
                            search=self._search_options(system))
+
+    def solve_dispersion_sweeps(self, progress=None):
+        """solver_hooks.DispersionSweepSolver hook of the eigenfrequency study: em.bloch_bands.solve_band_diagrams."""
+        return solve_band_diagrams(self, progress)
 
     def _live_volumes(self, live):
         """(n,) dual volumes [m^3] of the live E faces, half on an antisymmetric plane (the image weighting: also the

@@ -42,15 +42,16 @@ from ..em.definition_common import (DEFAULT_WAVELENGTH, EIGENFREQUENCY_STUDY, EM
                                     make_validate_physics, object_result, physics_counter, HOST_DIRECT_NAMES,
                                     resonance_eigenpairs, shortest_solved_wavelength, single_object,
                                     source_slot_docs, state_arrays_read)
+from ..em.definition_bloch_bands import bloch_band_features, with_band_sweeps
 from ..em.definition_fdfd import (_PHASE_PARAM, MIN_REGION_FRACTION_PARAM, resonance_region_memory_estimate,
                                   validate_resonance_table)
 from ..em.eigenfrequency import (REGION_COLUMN, ResonanceRegion, ResonanceTable, resonance_filter_time_item,
                                  resonance_table_result, single_basis_search)
-from ..em.memory_estimates import (EIGEN_PHASE, EIGEN_ROLE, _reduced_sweep_bytes, _study_values, cudss_factor_items,
-                                   eigen_mixed, host_factor_items, kept_cudss_items, later_factorisations,
-                                   own_cudss_search_items, real_cross_section_operator, resonance_search_items,
-                                   resonance_search_method, resonance_search_parts)
-from ..em.mode_methods import study_wavelengths
+from ..em.memory_estimates import (EIGEN_PHASE, EIGEN_ROLE, _reduced_sweep_bytes, _study_values, band_sweep_items,
+                                   cudss_factor_items, eigen_mixed, host_factor_items, kept_cudss_items,
+                                   later_factorisations, own_cudss_search_items, real_cross_section_operator,
+                                   resonance_search_items, resonance_search_method, resonance_search_parts)
+from ..em.mode_methods import resonance_search_sizes, study_wavelengths
 from ..em.solve_methods_fdfd import DUAL_VOLUMES, curl_curl_formulation, driven_direct_method, factorised_when
 from .boundaries3d import AXES, FACE_TYPES_3D, MIRROR_TYPES_3D
 from .definition import (_BC_CHOICE_LABELS, _BC_TIP, _DIPOLE_PARAMS, _MATERIAL_PROPERTIES, _MATERIAL_SCHEMA,
@@ -142,8 +143,9 @@ _BC_HELP = ('The em_fdtd_3d faces on the same Yee grid: cpml = complex stretch s
 
 _BLOCH_HELP = ('Bloch wave vector k along this axis, used only when both its faces are periodic: fields repeat with '
                'exp(-j k L) per period L (the meshed period; exp(+j omega t)); k and k + 2 pi / L are the same state; '
-               '0 = plain periodic. The resonances at fixed k are the lattice bands at that k (sweep a parameter for a '
-               'band diagram); the operator becomes complex (no extra unknowns). Typical pi / L at the zone edge.')
+               '0 = plain periodic. The resonances at fixed k are the lattice bands at that k (a band diagram: sweep a '
+               'parameter, or on a tensor mesh the feature bloch_bands from few solves); the operator becomes complex '
+               '(no extra unknowns). Typical pi / L at the zone edge.')
 
 
 def _bloch_params():
@@ -623,7 +625,7 @@ _FEATURES = (
                         'share inside the selected region and can drop the resonances that live elsewhere.',
                 apply=_apply_resonance_table, result=object_result(resonance_table_result, with_solver=True),
                 validate=validate_resonance_table, memory_estimate=resonance_region_memory_estimate, grids=_GRIDS),
-) + _DRIVEN_FEATURES
+) + bloch_band_features(3) + _DRIVEN_FEATURES
 
 
 # ---- validation ----
@@ -941,9 +943,28 @@ def _memory_estimate(settings_values, mesh, context):
                                single_basis=_single_basis(polished),
                                real_values=_real_values(settings_values, context, config)),
         assembled_items, factor_items, cudss_items, external_items, vectors_item, shown=(fields_item[0],))
-    return MemoryEstimate.from_items((), build_extra=parked_bytes, host_items=host_items,
-                                     transient_items=cudss_items + tuple(search_transient),
-                                     external_items=external_items, external_extra=external_extra, methods=(method,))
+
+    def full_solve(modes):   # of a band sweep: an LU at every Bloch vector, never polished
+        nonlocal external_extra
+        wanted, basis = resonance_search_sizes(context, modes, unknowns, ARNOLDI_BASIS_PER_WANTED)
+        pool, external, extra = _cudss_eigen_items(factorization, unknowns, _ROW_ENTRIES * unknowns, True,
+                                                   'the curl-curl operator', fill=FactorFill(cudss_counted))
+        external_extra = max(external_extra, extra)
+        host, transient = resonance_search_items(solver_backend(context.spec), unknowns, wanted, basis,
+                                                 own_cudss=factorization in CUDSS_FACTORIZATIONS,
+                                                 filter_entries=_ROW_ENTRIES * unknowns, scaled_block=False,
+                                                 single_basis=_single_basis(False))
+        if factorization not in CUDSS_FACTORIZATIONS:
+            host = host + host_factor_items(factorization, 'SuperLU L + U factors', host_counted_lu_bytes(
+                counted, unknowns), unknowns, _ROW_ENTRIES * unknowns, symmetric=False, eigen=True, role=EIGEN_ROLE)
+        return host + [('resonance vectors', modes * vector_bytes)], pool + tuple(transient), external
+    band_host, band_transient, band_external = band_sweep_items(
+        context, unknowns, _ROW_ENTRIES * unknowns, full_solve,
+        (factor_items + (*search_host, vectors_item), external_items))
+    return MemoryEstimate.from_items((), build_extra=parked_bytes, host_items=host_items + tuple(band_host),
+                                     transient_items=cudss_items + tuple(search_transient) + tuple(band_transient),
+                                     external_items=external_items, external_extra=external_extra, methods=(method,),
+                                     external_transient_items=band_external)
 
 
 def _resonance_method(settings_values, context, unknowns, discretisation, sizes, factorization, general, open_model,
@@ -1454,12 +1475,10 @@ def _time_estimate(settings_values, mesh, context):
     # factor in double, S5c) or, with cpml (a complex A, floored), any LDL^T of D A (solve_resonances polishes a double
     # one there too); the mixed-size rule (MIXED_EIGEN_MIN_UNKNOWNS) reads operator_rows
     polished = _polished_search(factorization, operator_rows, not general, config)
-    if polished:
-        search_count = {'restarts': POLISHED_RESTARTS_GUESS}
-    else:
-        search_count = {'applications_per_basis': (APPLICATIONS_PER_BASIS_PER_AXIS_CELL
-                                                   * float(mesh.n_cells) ** (1.0 / 3.0)
-                                                   if config.needs_cpml else 0.0)}
+    unpolished_applications = (APPLICATIONS_PER_BASIS_PER_AXIS_CELL * float(mesh.n_cells) ** (1.0 / 3.0)
+                               if config.needs_cpml else 0.0)
+    search_count = ({'restarts': POLISHED_RESTARTS_GUESS} if polished
+                    else {'applications_per_basis': unpolished_applications})
     assembly = te.TimeItem(_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact',
                            (te.HostStream(ASSEMBLY_BYTES_PER_ENTRY * nnz), te.PythonCalls(200)),
                            counter=physics_counter(context, 'assemblies'))
@@ -1469,13 +1488,20 @@ def _time_estimate(settings_values, mesh, context):
         context.backend, float(operator_rows) if mesh.kind == TETRAHEDRON_MESH else unknowns,
         3.0 * size['nnz'] if mesh.kind == TETRAHEDRON_MESH else nnz, eigenpairs,
         symmetric=mesh.kind == TETRAHEDRON_MESH and not general, single_basis=_single_basis(polished))
-    return te.combine((te.TimeEstimate((assembly, candidate_filter)),
-                       context.solver_work('eigen', value_bytes=COMPLEX128_BYTES,
-                                           dimensions=3, solves=1.0, factorizations=1.0, eigenpairs=eigenpairs,
-                                           rhs=2.0, default_basis=ARNOLDI_BASIS_PER_WANTED * eigenpairs,
-                                           operator_rows=float(operator_rows),
-                                           device_arnoldi=factorization in CUDSS_FACTORIZATIONS,
-                                           single_basis=_single_basis(polished), **size, **search_count)))
+    # SolverWork fields that a band sweep's full solves share (an LU: the general factor of cuDSS is not priced apart)
+    shared = dict(dimensions=3, rhs=2.0, operator_rows=float(operator_rows),
+                  device_arnoldi=factorization in CUDSS_FACTORIZATIONS)
+    resonance_solve = te.combine((te.TimeEstimate((assembly, candidate_filter)),
+                                  context.solver_work('eigen', value_bytes=COMPLEX128_BYTES, solves=1.0,
+                                                      factorizations=1.0, eigenpairs=eigenpairs,
+                                                      default_basis=ARNOLDI_BASIS_PER_WANTED * eigenpairs,
+                                                      single_basis=_single_basis(polished), **shared, **size,
+                                                      **search_count)))
+    if mesh.kind == TETRAHEDRON_MESH:   # no band sweep there
+        return resonance_solve
+    return with_band_sweeps(context, resonance_solve, unknowns=unknowns, nnz=nnz,
+                            basis_per_wanted=ARNOLDI_BASIS_PER_WANTED, factor_scale=size['factor_scale'],
+                            applications_per_basis=unpolished_applications, **shared)
 
 
 def _driven_time_estimate(settings_values, mesh, context):

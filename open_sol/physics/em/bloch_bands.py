@@ -1,6 +1,7 @@
 """Bands of a frequency-domain Maxwell solver on a tensor mesh at many Bloch vectors from full eigen solves at a few of
-them (`bloch_band_sweep`; solvers.bloch_basis), and the eigenproblem at any Bloch vector from one assembled operator
-(`BlochPencil`). Host numpy / scipy; the full solves run on the solver's eigen solver (SuperLU, cuDSS, ...)."""
+them (`bloch_band_sweep`; solvers.bloch_basis), the eigenproblem at any Bloch vector from one assembled operator
+(`BlochPencil`), and the runtimes of the features bloch_bands / bloch_band_curves (`BandDiagram`, `BandCurves`). Host
+numpy / scipy; the full solves run on the solver's eigen solver (SuperLU, cuDSS, ...)."""
 # Pencil. The solver assembles A = k_t^2 M - L once, at its wavelength setting omega_t (k_t = omega_t / c0; dispersion
 # and PML stretch frozen there, as solve_eigenfrequencies does). A band is L(k) u = lambda M u, lambda = (omega / c0)^2,
 # omega = c0 sqrt(lambda) on the principal branch. Only live unknowns take part: an identity row has M = 0.
@@ -45,14 +46,15 @@ them (`bloch_band_sweep`; solvers.bloch_basis), and the eigenproblem at any Bloc
 #    passes 0.5), their shares are reported and a warning counts them.
 import math
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Protocol, runtime_checkable
 
 import numpy as np
 
 from ...core.constants import C0
 from ...solvers.bloch_basis import BlochBands, solve_bands
-from .eigenfrequency import PML_RESONANCE_FRACTION, STATIC_RELATIVE_K2, _PencilMass, solve_resonances
+from .eigenfrequency import (PML_RESONANCE_FRACTION, REGION_COLUMN, STATIC_RELATIVE_K2, _PencilMass, q_factor_of,
+                             solve_resonances)
 
 # relative residual ||L u - lambda M u|| / (|lambda| ||M u||). Hermitian: the error of lambda is residual^2 / (relative
 # distance to the bands outside the basis), 1e-8 .. 1e-6 at 1e-4, half of it in omega. With loss or PML it is of first
@@ -65,6 +67,11 @@ MIN_WRAP_CELLS = 3          # cells along a periodic axis from which an entry ha
 PHASE_SNAP = 1e-6           # rad: phases k L this near to a multiple of 2 pi are set to it
 ASYMMETRY = 1e-12           # row sums of |diag(V) A - (diag(V) A)^H| over those of |diag(V) A| of a Hermitian pencil
 STATIC_RESIDUAL = 1e-8      # ||L 1|| over k_t^2 ||M 1|| of a static uniform field
+STATIC_OMEGA = 1e-6         # Re omega / omega_t below which a band is the omega = 0 end (round-off: ~1e-8): it has no
+                            # wavelength and no Q
+# full solves of a path before it is solved (progress, estimates): a guess. The corners, and about two more inside each
+# segment, where the modes of the corners do not reach far enough; at most half of the Bloch vectors
+SOLVES_PER_SEGMENT_GUESS = 3
 
 
 @runtime_checkable
@@ -272,8 +279,8 @@ class BlochBandSweep:
     decays), the bands nearest the target in omega^2, ascending by Re omega^2 (nan: not found); `residuals` of the same
     shape, relative, of the eigenvalue omega^2; `exact` (nk,) solved by the full solver; `converged` (nk,) residuals
     within `tolerance`; `warnings` texts; `pml_shares` and `region_shares` (nk, n_bands) of the energy, None without a
-    PML / a resonance region; seconds of the full solves and of the rest. `vectors(index)` needs the basis and the
-    pencil, which the object keeps alive."""
+    PML / a resonance region; seconds of the full solves and of the rest; `target_omega` [rad/s]. `vectors(index)` needs
+    the basis and the pencil, which the object keeps alive (`without_vectors()` does not)."""
     wave_vectors: np.ndarray
     omega: np.ndarray
     residuals: np.ndarray
@@ -287,6 +294,7 @@ class BlochBandSweep:
     reduced_seconds: float
     pml_shares: np.ndarray | None
     region_shares: np.ndarray | None
+    target_omega: float
     _fields: object = field(repr=False)
 
     @property
@@ -297,9 +305,15 @@ class BlochBandSweep:
     def vectors(self, index):
         """(n_bands, ...) complex128 fields of the bands at wave_vectors[index], each in the form of Resonance.field
         (em_fdfd_ez / _hz: (nx, ny); em_fdfd_3d: its live unknowns); ValueError where a band was not found."""
+        if self._fields is None:
+            raise ValueError('Bloch band sweep: its modes were not kept (without_vectors)')
         if not 0 <= index < len(self.exact):
             raise IndexError(f'Bloch vector {index} of {len(self.exact)}')
         return self._fields(int(index))
+
+    def without_vectors(self):
+        """Copy that holds the numbers only, so that the basis and the pencil can go."""
+        return replace(self, _fields=None)
 
 
 class _FullSolves:
@@ -309,14 +323,15 @@ class _FullSolves:
         self.pencil, self.wave_vectors, self.n_bands = pencil, wave_vectors, n_bands
         self.requested = n_bands + extra_modes
         self.seconds = 0.0
+        self.count = 0       # solved Bloch vectors
         self.warnings = {}   # text -> Bloch vector indices
 
     def __call__(self, index):
         started = time.perf_counter()
-        try:
-            return self._modes(index)
-        finally:
-            self.seconds += time.perf_counter() - started
+        found = self._modes(index)
+        self.seconds += time.perf_counter() - started
+        self.count += 1
+        return found
 
     def _modes(self, index):
         """(lambda (m,), modes (n, m)), nearest the target first."""
@@ -367,17 +382,30 @@ class _FullSolves:
                 for text, indices in self.warnings.items()]
 
 
-def bloch_band_sweep(solver, wave_vectors, n_bands, *, tolerance=None, extra_modes=None, max_exact=None,
-                     checkpoint=None) -> BlochBandSweep:
+def default_extra_modes(n_bands) -> int:
+    """Modes per full solve beyond n_bands: half of n_bands, at least MIN_EXTRA_MODES."""
+    return max(MIN_EXTRA_MODES, (int(n_bands) + 1) // 2)
+
+
+def full_solves_guess(n_vectors, n_segments, max_exact=None) -> int:
+    """Full solves expected on a path of n_vectors Bloch vectors with n_segments straight parts (see
+    SOLVES_PER_SEGMENT_GUESS)."""
+    guess = min(max(2, (n_vectors + 1) // 2), 1 + SOLVES_PER_SEGMENT_GUESS * n_segments)
+    return max(1, min(guess, n_vectors, n_vectors if max_exact is None else max_exact))
+
+
+def bloch_band_sweep(solver, wave_vectors, n_bands, *, per_period=False, tolerance=None, extra_modes=None,
+                     max_exact=None, checkpoint=None) -> BlochBandSweep:
     """The n_bands bands nearest the wavelength setting of `solver` (a BlochPencilSolver: em_fdfd_ez, em_fdfd_hz and
-    em_fdfd_3d on tensor meshes) at every Bloch vector of wave_vectors (nk, d) [rad/m], best in the order of a path:
-    full solves at a few of them, Rayleigh-Ritz in their span at the others (solvers.bloch_basis).
+    em_fdfd_3d on tensor meshes) at every Bloch vector of wave_vectors (nk, d) [rad/m] (per_period: in units of 2 pi /
+    meshed period of each axis), best in the order of a path: full solves at a few of them, Rayleigh-Ritz in their span
+    at the others (solvers.bloch_basis).
 
     tolerance: relative residual of the eigenvalue omega^2 that every band meets (None: HERMITIAN_TOLERANCE without loss
     and PML, else GENERAL_TOLERANCE); extra_modes: modes per full solve beyond n_bands (None: half of n_bands, at least
     MIN_EXTRA_MODES): a band known to no neighbouring full solve is missed without a sign, and more modes make the basis
-    better; max_exact: limit of the full solves (None: none), above it a warning and `converged` False; checkpoint():
-    called between the steps, cancels by raising.
+    better; max_exact: limit of the full solves (None: none), above it a warning and `converged` False;
+    checkpoint(full solves done): called between the steps, cancels by raising.
 
     The Bloch vector of the solver does not matter and the sweep changes nothing in it: system, factors and fields stay
     (a system that was out of date is assembled, as the next solve would). ValueError when a full solve finds fewer than
@@ -386,29 +414,31 @@ def bloch_band_sweep(solver, wave_vectors, n_bands, *, tolerance=None, extra_mod
         raise NotImplementedError(f'Bloch band sweep: {type(solver).__name__} has no Bloch pencil; em_fdfd_ez, '
                                   'em_fdfd_hz and em_fdfd_3d have one on tensor meshes')
     n_bands = _count(n_bands, 'n_bands', 1)
-    extra_modes = (max(MIN_EXTRA_MODES, (n_bands + 1) // 2) if extra_modes is None
-                   else _count(extra_modes, 'extra_modes', 0))
+    extra_modes = default_extra_modes(n_bands) if extra_modes is None else _count(extra_modes, 'extra_modes', 0)
     started = time.perf_counter()
     pencil = solver.bloch_pencil()
+    if per_period:
+        wave_vectors = 2.0 * math.pi * np.asarray(wave_vectors) / pencil.periods
     wave_vectors = pencil.checked_wave_vectors(wave_vectors)
     if tolerance is None:
         tolerance = HERMITIAN_TOLERANCE if pencil.hermitian else GENERAL_TOLERANCE
     full_solves = _FullSolves(pencil, wave_vectors, n_bands, extra_modes)
+    step = None if checkpoint is None else lambda: checkpoint(full_solves.count)
     bands = solve_bands(wave_vectors, lambda index, vectors: pencil.apply(wave_vectors[index], vectors),
                         pencil.band_mass(), full_solves,
                         lambda index, reference: pencil.phase_factors(wave_vectors[index] - wave_vectors[reference]),
                         n_bands, pencil.target, tolerance=tolerance, hermitian=pencil.hermitian, max_exact=max_exact,
-                        checkpoint=checkpoint)
-    bands = _replace_statics(pencil, wave_vectors, full_solves, bands, tolerance, max_exact, checkpoint)
+                        checkpoint=step)
+    bands = _replace_statics(pencil, wave_vectors, full_solves, bands, tolerance, max_exact, step)
     warnings = full_solves.warning_texts() + list(bands.warnings)
     warnings += _static_warnings(pencil, wave_vectors, bands.eigenvalues)
-    pml_shares, region_shares, share_warnings = _band_shares(pencil, bands, checkpoint)
+    pml_shares, region_shares, share_warnings = _band_shares(pencil, bands, step)
     return BlochBandSweep(
         wave_vectors=wave_vectors, omega=C0 * np.sqrt(bands.eigenvalues.astype(np.complex128)),
         residuals=bands.residuals, exact=bands.exact, converged=bands.converged, warnings=warnings + share_warnings,
         hermitian=pencil.hermitian, tolerance=float(tolerance), basis_size=bands.basis_size,
         exact_seconds=full_solves.seconds, reduced_seconds=time.perf_counter() - started - full_solves.seconds,
-        pml_shares=pml_shares, region_shares=region_shares,
+        pml_shares=pml_shares, region_shares=region_shares, target_omega=pencil.omega,
         _fields=lambda index: pencil.fields(bands.vectors(index)))
 
 
@@ -501,3 +531,160 @@ def _band_shares(pencil, bands, checkpoint):
             warnings.append(f'{outside} bands have less than {smallest:g} of their energy in the resonance region; a '
                             'full solve at their Bloch vector would drop them')
     return (pml_shares if pencil.has_pml else None), (None if in_region is None else region_shares), warnings
+
+
+# ---- features bloch_bands and bloch_band_curves (definition_bloch_bands) ----
+class BandDiagram:
+    """Runtime of one bloch_bands feature: the path (corners (c, d) in units of 2 pi / meshed period of each axis,
+    points_per_segment Bloch vectors on each straight part, its end included), the options of bloch_band_sweep (None:
+    its defaults) and the sweep of the last eigenfrequency solve, without its modes."""
+
+    def __init__(self, name, corners, points_per_segment, n_bands, tolerance=None, extra_modes=None,
+                 max_full_solves=None):
+        self.name = name
+        self.corners = np.asarray(corners, dtype=np.float64)
+        self.points_per_segment = _count(points_per_segment, 'points_per_segment', 1)
+        if self.corners.ndim != 2 or self.corners.shape[0] == 0:
+            raise ValueError(f"bloch_bands '{name}': the path needs corner points (n, d), got shape "
+                             f'{self.corners.shape}')
+        if np.any(np.all(self.corners[1:] == self.corners[:-1], axis=1)):
+            raise ValueError(f"bloch_bands '{name}': two corners of the path that follow each other are equal")
+        self.n_bands = int(n_bands)
+        self.tolerance, self.extra_modes, self.max_full_solves = tolerance, extra_modes, max_full_solves
+        self._solve = None   # the EigenSolve of the study run that the sweep belongs to
+        self._sweep = None
+
+    @property
+    def n_segments(self) -> int:
+        return len(self.corners) - 1
+
+    @property
+    def n_points(self) -> int:
+        return 1 + self.n_segments * self.points_per_segment
+
+    @property
+    def guessed_solves(self) -> int:
+        return full_solves_guess(self.n_points, self.n_segments, self.max_full_solves)
+
+    def path(self):
+        """(n_points, d) Bloch vectors in units of 2 pi / period; a corner is exactly the number given (a closed path
+        ends on its first Bloch vector, which is then solved once)."""
+        parts = [self.corners[:1]] + [np.linspace(start, stop, self.points_per_segment + 1, axis=0)[1:]
+                                      for start, stop in zip(self.corners[:-1], self.corners[1:])]
+        return np.concatenate(parts)
+
+    def solve(self, solver, checkpoint=None):
+        """Sweep the path; the result belongs to the present eigen solve of `solver`."""
+        self._solve = self._sweep = None
+        try:
+            sweep = bloch_band_sweep(solver, self.path(), self.n_bands, per_period=True, tolerance=self.tolerance,
+                                     extra_modes=self.extra_modes, max_exact=self.max_full_solves,
+                                     checkpoint=checkpoint)
+        except ValueError as exc:
+            raise ValueError(f"bloch_bands '{self.name}': {exc}") from exc
+        self._solve, self._sweep = solver.eigen_solve, sweep.without_vectors()
+
+    def sweep(self, solver) -> BlochBandSweep:
+        """The sweep of the solver's present eigen solve; ValueError when there is none."""
+        if self._sweep is None or solver.eigen_solve is not self._solve:
+            raise ValueError(f"bloch_bands '{self.name}': no bands of the current eigenfrequency solve (they are "
+                             'solved by an eigenfrequency study only, after its resonances)')
+        return self._sweep
+
+    def summary(self) -> str:
+        """Log text of the sweep."""
+        sweep = self._sweep
+        return (f"bloch_bands '{self.name}': {self.n_bands} bands at {self.n_points} Bloch vectors from "
+                f'{sweep.n_exact} full solves ({sweep.exact_seconds:.3g} s; the others {sweep.reduced_seconds:.3g} s), '
+                f'worst relative residual {np.max(sweep.residuals):.2g} (tolerance {sweep.tolerance:g})')
+
+    def path_lengths(self, solver):
+        """(n_points,) length of the path up to each Bloch vector [rad/m]."""
+        steps = np.linalg.norm(np.diff(self.sweep(solver).wave_vectors, axis=0), axis=1)
+        return np.concatenate([[0.0], np.cumsum(steps)])
+
+    def corner_points(self) -> list:
+        """Numbers of the Bloch vectors (from 0) at the corners."""
+        return [segment * self.points_per_segment for segment in range(self.n_segments + 1)]
+
+    def table(self, solver) -> dict:
+        """'table' result: one row per Bloch vector and band (definition_bloch_bands lists the columns)."""
+        sweep = self.sweep(solver)
+        n_points, n_bands = sweep.omega.shape
+        axes = 'xyz'[:sweep.wave_vectors.shape[1]]
+        omega = sweep.omega.ravel()
+        moving = omega.real > STATIC_OMEGA * sweep.target_omega   # False for a band not found (nan) too
+        wavelength = np.full(omega.size, np.nan)
+        wavelength[moving] = 2.0 * math.pi * C0 / omega.real[moving]
+        quality = [q_factor_of(value) if moves else math.nan for value, moves in zip(omega, moving)]
+        pml = np.zeros(omega.size) if sweep.pml_shares is None else sweep.pml_shares.ravel()
+
+        def per_point(values):
+            return np.repeat(values, n_bands).tolist()
+        columns = [('point', '1', per_point(np.arange(n_points))),
+                   ('path_length', 'rad/m', per_point(self.path_lengths(solver)))]
+        columns += [(f'k{axis}', 'rad/m', per_point(sweep.wave_vectors[:, index])) for index, axis in enumerate(axes)]
+        columns += [('band', '1', np.tile(np.arange(1, n_bands + 1), n_points).tolist()),
+                    ('frequency', 'Hz', (omega.real / (2.0 * math.pi)).tolist()),
+                    ('frequency_imag', 'Hz', (omega.imag / (2.0 * math.pi)).tolist()),
+                    ('wavelength', 'm', wavelength.tolist()), ('q_factor', '1', quality),
+                    ('pml_fraction', '1', pml.tolist()), ('residual', '1', sweep.residuals.ravel().tolist()),
+                    ('full_solve', '1', per_point(sweep.exact.astype(np.int64)))]
+        if sweep.region_shares is not None:
+            columns.append((*REGION_COLUMN, sweep.region_shares.ravel().tolist()))
+        return {'kind': 'table', 'columns': [name for name, _, _ in columns], 'units': [unit for _, unit, _ in columns],
+                'rows': [list(row) for row in zip(*(values for _, _, values in columns))], **self._extras(sweep)}
+
+    def curves(self, solver) -> dict:
+        """'xy' result: the frequency of every band against the path length."""
+        sweep = self.sweep(solver)
+        lengths = self.path_lengths(solver)
+        names = [f'band_{number}' for number in range(1, self.n_bands + 1)]
+        return {'kind': 'xy', 'x': lengths, 'x_label': 'Path length of the Bloch vector', 'x_unit': 'rad/m',
+                'y_label': 'Frequency',
+                'series': {name: sweep.omega.real[:, index] / (2.0 * math.pi) for index, name in enumerate(names)},
+                'series_units': {name: 'Hz' for name in names},
+                'corner_lengths': lengths[self.corner_points()].tolist(), **self._extras(sweep)}
+
+    def _extras(self, sweep) -> dict:
+        return {'n_points': self.n_points, 'n_full_solves': sweep.n_exact,
+                'n_unconverged': int(np.count_nonzero(~sweep.converged)), 'full_solve_seconds': sweep.exact_seconds,
+                'reduced_seconds': sweep.reduced_seconds, 'basis_size': int(sweep.basis_size),
+                'tolerance': sweep.tolerance, 'corner_points': self.corner_points(),
+                'target_wavelength': 2.0 * math.pi * C0 / sweep.target_omega, 'warnings': list(sweep.warnings)}
+
+
+class BandCurves:
+    """Runtime of one bloch_band_curves feature: the bloch_bands feature it draws (by name; '' = the only one)."""
+
+    def __init__(self, name, source=''):
+        self.name, self.source = name, str(source or '')
+
+    def curves(self, solver) -> dict:
+        diagrams = [diagram for diagram in solver.dispersion_sweeps if self.source in ('', diagram.name)]
+        if len(diagrams) != 1:
+            wanted = f" named '{self.source}'" if self.source else ''
+            raise ValueError(f"bloch_band_curves '{self.name}': the physics has {len(diagrams)} enabled bloch_bands "
+                             f'features{wanted}, needs one')
+        return diagrams[0].curves(solver)
+
+
+def solve_band_diagrams(solver, progress=None) -> list:
+    """solver_hooks.DispersionSweepSolver.solve_dispersion_sweeps of the em_fdfd types: the sweep of every BandDiagram
+    in solver.dispersion_sweeps -> [(log level, text)]. The resonances, the fields and the system stay as they are."""
+    lines, solved = [], 0
+    diagrams = list(solver.dispersion_sweeps)
+    for index, diagram in enumerate(diagrams):
+        later = sum(other.guessed_solves for other in diagrams[index + 1:])
+
+        def checkpoint(count, solved=solved, later=later, guess=diagram.guessed_solves):
+            # one more than done while it runs, so that done / total grows with every solve and stays below 1
+            progress(solved + count, solved + max(guess, count + 1) + later)
+        diagram.solve(solver, None if progress is None else checkpoint)
+        sweep = diagram.sweep(solver)
+        solved += sweep.n_exact
+        if progress is not None:
+            progress(solved, solved + later)
+        lines.append(('info', diagram.summary()))
+        lines += [('warning', f"bloch_bands '{diagram.name}': {text}") for text in sweep.warnings]
+    return lines

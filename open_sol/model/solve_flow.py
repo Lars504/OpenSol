@@ -55,7 +55,8 @@ from ..core.constants import TENSOR_MESH
 from ..core.memory_estimate import EIGEN_SOLVE_PHASE, SELECT_RESONANCE_PHASE, SOLVER_ITEM_PREFIX, solver_item
 from ..solvers.roles import BACKENDS, GRID_KINDS, PRECISIONS, SOLVER_ROLES, resolved_precision
 from .builder import CHECK_MESHING_STAGE
-from .definition_helpers import MODAL_NONLINEARITY_FEATURES, PHYSICS_DRIVE_FEATURES, around_resonance
+from .definition_helpers import (DISPERSION_SWEEP_FEATURES, MODAL_NONLINEARITY_FEATURES, PHYSICS_DRIVE_FEATURES,
+                                 around_resonance)
 from .schema import (EIGENFREQUENCY_STUDY, ELECTROSTATIC_PULL_IN_STUDY, FREQUENCY_DOMAIN_STUDY,
                      FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY, LOAD_PATH_STUDY,
                      MESH_PARAMS, MODE_ANALYSIS_STUDY, NONLINEAR_STUDY, OPTIMIZATION_STUDY, OPTOMECHANICS_STUDY,
@@ -1871,6 +1872,14 @@ _MODAL_NONLINEARITY = ('Nonlinear mode coefficients', 'static solves along each 
                        'resonance and the snapshots stay as they are.', [], ())
 
 
+_DISPERSION_SWEEP = ('Band diagram', 'bands along a path of wave vectors',
+                     'After the resonance snapshots, a periodic cell with a band diagram feature is solved along its '
+                     'path of wave vectors: full eigen solves at a few of them, and at all the others a small problem '
+                     'built from the modes of those, with a check of every band; where the check fails, one more full '
+                     'solve follows. The shown resonance and the snapshots stay as they are. The memory and run-time '
+                     'items named after the band sweep are listed at the physics and its eigen solver.', [], ())
+
+
 def _study_steps(spec, study_type, counts, run_time, registry):
     """[(title, subtitle, explanation, facts, job classes run there)] of the study run (the study module's own
     order)."""
@@ -1929,7 +1938,8 @@ def _study_steps(spec, study_type, counts, run_time, registry):
         pairs = values.get('resonances') or values.get('eigenpairs')
         settings = spec.study.settings if isinstance(spec.study.settings, dict) else {}
         search = settings.get('search', 'nearest')
-        nonlinear = [_MODAL_NONLINEARITY] if _has_modal_nonlinearity(spec) else []
+        later = ([_MODAL_NONLINEARITY] if _has_modal_nonlinearity(spec) else []) + (
+            [_DISPERSION_SWEEP] if _has_dispersion_sweeps(spec) else [])
         how = ('the eigenvalue solver prepares the system once around the target frequency, then iterates until the '
                'resonances converge' if search == 'nearest' else
                'the eigenvalue solver prepares the system once per shift (each target, or shifts spread over the '
@@ -1940,7 +1950,7 @@ def _study_steps(spec, study_type, counts, run_time, registry):
              'An optional prestress solve, then the search for the requested resonances (a number of them, near a '
              f'target or in a band): {how}.', [], _SOLVED_JOBS),
             ('Resonance snapshots', '', "One snapshot per resonance ('resonance k: lambda = ..., Q = ...'); "
-                                        'resonance 1 stays loaded.', [], ())] + nonlinear
+                                        'resonance 1 stays loaded.', [], ())] + later
     if name == LINEAR_BUCKLING_STUDY:
         modes = values.get('buckling_modes')
         return background + [
@@ -2053,6 +2063,15 @@ def _has_modal_nonlinearity(spec):
     solves after its resonance snapshots (solver_hooks.ModalNonlinearitySolver:
     definition_helpers.MODAL_NONLINEARITY_FEATURES; a background solid's features are not run)."""
     return any(feature.enabled and feature.type in MODAL_NONLINEARITY_FEATURES
+               for physics_spec in spec.physics if spec.study.solves(physics_spec.name)
+               for feature in physics_spec.features)
+
+
+def _has_dispersion_sweeps(spec):
+    """True when a physics the study solves has an enabled feature that the eigenfrequency study solves along a path of
+    wave vectors after its resonance snapshots (solver_hooks.DispersionSweepSolver:
+    definition_helpers.DISPERSION_SWEEP_FEATURES)."""
+    return any(feature.enabled and feature.type in DISPERSION_SWEEP_FEATURES
                for physics_spec in spec.physics if spec.study.solves(physics_spec.name)
                for feature in physics_spec.features)
 

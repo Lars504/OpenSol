@@ -182,6 +182,17 @@ class ModalNonlinearitySolver(Protocol):
 
 
 @runtime_checkable
+class DispersionSweepSolver(Protocol):
+    """Optional on an EigenfrequencySolver that solves a periodic cell along a path of wave vectors by itself
+    (em_fdfd_ez / _hz, em_fdfd_3d on tensor meshes: feature bloch_bands): dispersion_sweeps (list; empty = none); with
+    any, the eigenfrequency study calls solve_dispersion_sweeps(progress) -> [(log level, text)] after the resonance
+    snapshots (progress(done, total) in full eigen solves, total a guess, done / total never decreasing; called between
+    the steps, it may raise Cancelled). The hook leaves the shown resonance, the modes and the solution as they were."""
+    dispersion_sweeps: list
+    def solve_dispersion_sweeps(self, progress=None): ...
+
+
+@runtime_checkable
 class NonlinearSolver(Protocol):
     """nonlinear_frequency_domain: the cascaded solve of every channel, then channels selected by name. power_sweep:
     None, or the sweep whose points one solve_nonlinear runs (nlfd continuation.PowerSweep), after_point(point) each."""
