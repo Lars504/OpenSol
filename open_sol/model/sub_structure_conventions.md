@@ -218,6 +218,9 @@ Masks and paint order:
 - Masks test the mapped centres over the whole window (`rasterize_mapped`), never `rasterize_window` on logical centres.
 - `material_preview` is index 0 outside the sector: shares and statistics count only pixels in `DomainMap.contains`.
 - `BuildContext.point` maps; `line` and `rect` raise there.
+- An `angle_wrap` joins the angle faces for outlines too: a neighbour stencil over a mask looks across the seam
+  (`wrap_y` of `geometry.perimeter_mask` / `perimeter_weights`, the halo in `outline_pieces_of`). Test it by
+  turning the object.
 - `_mapped_plan` rounds widths to float32: compare edges to the float32 widths, not to the size (1e-8 off).
 
 ### Cylindrical (r, phi, z) sectors ('polar' with size_z, heat only)

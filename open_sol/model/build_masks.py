@@ -31,6 +31,7 @@ class MeshMasks:
         self.domain = ctx.domain
         self.xp = ctx.xp
         self._object_masks = {}   # name -> (window slices, cropped mask)
+        self.wrap_y = bool(ctx.domain_map.wrapped_faces())   # the angle faces are joined: a perimeter looks across
 
     def release(self):
         """Drop the cached masks and coordinate grids."""
@@ -129,7 +130,8 @@ class CartesianMasks(MeshMasks):
 
     def perimeter_mask(self, objects):
         """Cached cupy bool full-grid mask of the union's perimeter cells, window cells only (computed on the union's
-        occupied box plus a 2-cell halo: exact, the stencils reach 2 cells)."""
+        occupied box plus a 2-cell halo: exact, the stencils reach 2 cells; the crop's own ends stand for an
+        angle_wrap: both reach the seam or one is empty)."""
         key = tuple(objects)
         mask = self._perimeter_masks.get(key)
         if mask is None:
@@ -137,7 +139,7 @@ class CartesianMasks(MeshMasks):
             crop = self._perimeter_crop(objects)
             if crop is not None:
                 in_window = mask[self.domain.physical_window()]   # view
-                in_window[crop] = geometry_perimeter_mask(self._window_union(objects)[crop], self.xp)
+                in_window[crop] = geometry_perimeter_mask(self._window_union(objects)[crop], self.xp, self.wrap_y)
             self._perimeter_masks[key] = mask
         return mask
 
@@ -266,7 +268,7 @@ class BoxMasks(MeshMasks):
             if part is not None:
                 box, union = part
                 exposed = self.xp.zeros_like(union)
-                for low, high in _exposed_sides_3d(union, self.xp):
+                for low, high in _exposed_sides_3d(union, self.xp, self.wrap_y):
                     exposed |= low | high
                 mask[box] = exposed
             self._perimeter_masks[key] = mask
@@ -481,13 +483,15 @@ def _axis_slice(array, axis, start, stop):
     return array[tuple(index)]
 
 
-def _exposed_sides_3d(union, xp):
+def _exposed_sides_3d(union, xp, wrap_y=False):
     """[(exposed lo, exposed hi) per axis] bool arrays of union cells whose face neighbour on that side lies outside
-    the union (the array edge counts as inside)."""
+    the union (the array edge counts as inside; wrap_y: the y edges are joined, as by an angle_wrap)."""
     sides = []
     for axis in range(3):
         padding = [(1, 1) if other == axis else (0, 0) for other in range(3)]
         padded = xp.pad(union, padding, mode='constant', constant_values=True)
+        if wrap_y and axis == 1:
+            padded[:, 0], padded[:, -1] = union[:, -1], union[:, 0]
         lower = _axis_slice(padded, axis, 0, -2)
         upper = _axis_slice(padded, axis, 2, None)
         sides.append((union & ~lower, union & ~upper))

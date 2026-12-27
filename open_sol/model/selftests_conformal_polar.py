@@ -30,6 +30,12 @@ _ARC_RADIUS = 1.2337e-6                # an arc about the origin: exact (a coord
 _ARC_TOLERANCE = 1e-8
 _CIRCLE_LENGTH_TOLERANCE = 1e-3        # 2 pi a of the off-origin circle from the local-frame chords
 _STAIRCASE_LENGTH_TOLERANCE = 3e-2     # staircased metric perimeter weights (~2 % like the Cartesian ones)
+# ---- full ring (angle_wrap), 10 x 220 cells: two equal discs opposite each other, one of them on the seam ----
+_SEAM_START = 0.3                      # rad, angle_min
+_SEAM_DEPTH = 0.4e-6
+_SEAM_CELL = 40e-9
+_SEAM_DISC = 80e-9
+_SEAM_TOLERANCE = 1e-5                 # T against itself turned by pi, relative to its range
 # ---- spherical window: r from 0.5 to 1.5 um, theta from 0 to 0.6 rad; spheres about the axis point (0, 1 um) ----
 _SPHERE_RADIUS_MIN = 0.5e-6
 _SPHERE_DEPTH = 1.0e-6
@@ -51,7 +57,7 @@ def _check_polar_outline_geometry(results_by_name):
     off-origin circle (2 pi a); the staircased metric perimeter weights of that circle (2 pi a to ~2 %)."""
     from ..core.cut_cells import outline_pieces
     from ..core.metric import Coordinates, window_metric
-    from .geometry import perimeter_weights
+    from .geometry import DomainMap, perimeter_weights
     dr, dphi = _RADIAL_DEPTH / _N_RADIAL, _ANGLE_SPAN / _N_ANGLE
     x_edges, y_edges = np.arange(_N_RADIAL + 1) * dr, np.arange(_N_ANGLE + 1) * dphi
     x_centres, y_centres = 0.5 * (x_edges[:-1] + x_edges[1:]), 0.5 * (y_edges[:-1] + y_edges[1:])
@@ -78,13 +84,16 @@ def _check_polar_outline_geometry(results_by_name):
                                 y_face_scales=metric.y_face_volume_ratios(np.full(_N_ANGLE, dphi)),
                                 y_width_scales=metric.y_length.along_x)
     staircase_length = float(np.sum(np.asarray(weights, dtype=np.float64) * metric.volume.full()))
+    # a sphere on the lower axis (theta = pi) lies across the cut of the angles: the whole range, not its far corners
+    axis_bounds = DomainMap('spherical', 1.0, math.pi).logical_bounds((-0.1, -0.7, 0.1, -0.5))
     return failed_count_result({
         'arc_length': (abs(float(arc_pieces.length.sum()) / (_ARC_RADIUS * _ANGLE_SPAN) - 1.0), _ARC_TOLERANCE),
         'arc_normals': (max(float(np.max(np.abs(arc_pieces.normal_x - 1.0))),
                             float(np.max(np.abs(arc_pieces.normal_y)))), _ARC_TOLERANCE),
         'arc_offsets': (float(np.max(np.abs(arc_pieces.offset - arc_offsets))) / dr, _ARC_TOLERANCE),
         'circle_length': (abs(float(circle_pieces.length.sum()) / exact_length - 1.0), _CIRCLE_LENGTH_TOLERANCE),
-        'staircase_length': (abs(staircase_length / exact_length - 1.0), _STAIRCASE_LENGTH_TOLERANCE)},
+        'staircase_length': (abs(staircase_length / exact_length - 1.0), _STAIRCASE_LENGTH_TOLERANCE),
+        'lower_axis_angle': (math.pi - axis_bounds[3], 0.0)},
         details={'arc_pieces': int(arc_pieces.length.size), 'circle_pieces': int(circle_pieces.length.size),
                  'staircase_length_ratio': staircase_length / exact_length})
 
@@ -127,8 +136,43 @@ def _polar_heat_spec(kind):
         study=StudySpec(type=STATIONARY_STUDY)))
 
 
+def _seam_spec(conformal):
+    """Steady heat (k = 1, cpu, exact CG) on a full ring between arcs at T_b, each disc with its twin on the other side
+    of the ring. Stepped: a heat_flux on the perimeter of a disc across the seam and T_a held on that of one ending at
+    it; conformal: a heat_flux on the drawn outline of a disc ending at it."""
+    d_angle = 2.0 * math.pi / math.ceil(2.0 * math.pi * (_RADIUS_MIN + _SEAM_DEPTH) / _SEAM_CELL)
+    geometry = []
+    for name, radius, cells in (('source', 1.1e-6, 2.3 if conformal else 0.8), ('sink', 1.3e-6, -2.1)):
+        for twin in (0, 1):
+            angle = _SEAM_START + cells * d_angle + twin * math.pi
+            geometry.append(GeometrySpec(f'{name}_{twin}', 'circle', {
+                'cx': radius * math.cos(angle), 'cy': radius * math.sin(angle), 'r': _SEAM_DISC}))
+    features = [FeatureSpec('arcs', 'temperature', ['x_lo', 'x_hi'], {'temperature': _T_OUTER}),
+                FeatureSpec('flux', 'heat_flux', ['source_0', 'source_1'], {'flux': _FLUX})]
+    if not conformal:   # a held drawn outline stays stepped on the links across the seam, so its twins differ
+        features.append(FeatureSpec('held', 'temperature', ['sink_0', 'sink_1'], {'temperature': _T_INNER}))
+    return with_exact_cg(ModelSpec(
+        title='Self-test: polar heat, discs on the seam of a full ring',
+        domain=DomainSpec(size_x=_SEAM_DEPTH, size_y=2.0 * math.pi, coordinates='polar', radius_min=_RADIUS_MIN,
+                          angle_min=_SEAM_START, angle_wrap='periodic'),
+        geometry=geometry,
+        materials=[MaterialSpec('conductor', properties={'k': 1.0}, selection=['all'])],
+        physics=[PhysicsSpec('heat', 'heat', features=features)],
+        mesh=MeshSpec(mode='uniform', dx=_SEAM_CELL),
+        solver_defaults=SolverDefaultsSpec(backend='cpu', conformal_boundaries=conformal),
+        study=StudySpec(type=STATIONARY_STUDY)))
+
+
+def _seam_error(results):
+    """max |T - T turned by pi| / range of T."""
+    temperature = np.asarray(results.field('heat.T', native=True).values, dtype=np.float64)
+    turned = np.roll(temperature, temperature.shape[1] // 2, axis=1)
+    return float(np.max(np.abs(temperature - turned)) / np.ptp(temperature))
+
+
 def _polar_heat_specs():
-    return {f'{kind}_on': _polar_heat_spec(kind) for kind in ('held', 'flux')}
+    return {**{f'{kind}_on': _polar_heat_spec(kind) for kind in ('held', 'flux')},
+            'seam': _seam_spec(False), 'seam_outline': _seam_spec(True)}
 
 
 def _native_distance(field, mapping, centre):
@@ -161,9 +205,11 @@ def _polar_heat_errors(results, kind):
 
 def _check_polar_heat(results_by_name):
     """Held circle: all cells at second order; perimeter flux: the far band against the exact total, the wall ring
-    within 1.5 cells of the wall gradient (first order); near band in the details."""
+    within 1.5 cells of the wall gradient (first order); near band in the details. Full ring: discs on the seam act as
+    their twins opposite."""
     ring_tolerance = _RING_TOLERANCE_CELLS * _CELL / (_INNER_RADIUS * math.log(_OUTER_RADIUS / _INNER_RADIUS))
-    checks, details = {}, {}
+    checks = {name: (_seam_error(results_by_name[name]), _SEAM_TOLERANCE) for name in ('seam', 'seam_outline')}
+    details = {}
     for kind in ('held', 'flux'):
         conformal = _polar_heat_errors(results_by_name[f'{kind}_on'], kind)
         if kind == 'held':
@@ -227,7 +273,8 @@ CONFORMAL_POLAR_SELFTEST_CASES = (
                     f'um) gives its length r x span, radial normals and offsets r - r_c exactly ({_ARC_TOLERANCE:g}); '
                     'the inner circle gives 2 pi a from the local (dr, r dphi) chords '
                     f'({_CIRCLE_LENGTH_TOLERANCE:g}) and from the staircased metric perimeter weights summed over '
-                    f'the cell volumes ({_STAIRCASE_LENGTH_TOLERANCE:g}; symmetry 2.16 item 3). error = number of '
+                    f'the cell volumes ({_STAIRCASE_LENGTH_TOLERANCE:g}; symmetry 2.16 item 3). The angle range of '
+                    'a box about the lower axis of a spherical window reaches theta = pi. error = number of '
                     'failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_polar_outline_geometry),
@@ -244,8 +291,12 @@ CONFORMAL_POLAR_SELFTEST_CASES = (
                     f'{_FAR_CELLS:g} cells reported (measured 0.021), the far band within {_FLUX_TOLERANCE:g} (the '
                     'exact total flux sets it; fitted flux ratio in the details). conformal_boundaries on (held edges at '
                     'their drawn position, outline chords in the local frame; the locator maps the logical cells to '
-                    'the drawing plane; the staircase gave held 3.9e-2, flux far band 1.8e-2). error = number of '
-                    'failed sub-checks, tolerance 0.',
+                    'the drawing plane; the staircase gave held 3.9e-2, flux far band 1.8e-2). seam / seam_outline: '
+                    'a full ring (angle_wrap periodic, 10 x 220 cells) with heat_flux on the perimeter of a disc '
+                    'across the seam and a held perimeter that ends at it (seam), or heat_flux on a drawn outline '
+                    f'that ends at it (seam_outline), each disc with a twin opposite: T equals '
+                    f'T turned by pi ({_SEAM_TOLERANCE:g} of its range). error = number of failed '
+                    'sub-checks, tolerance 0.',
         specs=_polar_heat_specs,
         check=_check_polar_heat),
     SelfTestCase(
