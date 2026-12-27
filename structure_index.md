@@ -22,32 +22,32 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/: lines 731-735
 - open_sol/physics/acoustics/: lines 737-790
 - open_sol/physics/ale/: lines 792-798
-- open_sol/physics/em/: lines 800-946
-- open_sol/physics/em/solvers/: lines 948-972
-- open_sol/physics/em3d/: lines 974-1070
-- open_sol/physics/eme/: lines 1072-1093
-- open_sol/physics/fluid/: lines 1095-1126
-- open_sol/physics/heat/: lines 1128-1171
-- open_sol/physics/magnetic/: lines 1173-1338
-- open_sol/physics/mechanics/: lines 1340-1614
-- open_sol/physics/membrane/: lines 1616-1642
-- open_sol/physics/migration/: lines 1644-1652
-- open_sol/physics/moisture/: lines 1654-1662
-- open_sol/physics/nlfd/: lines 1664-1697
-- open_sol/physics/particles/: lines 1699-1707
-- open_sol/physics/pde/: lines 1709-1721
-- open_sol/physics/potential/: lines 1723-1815
-- open_sol/physics/semiconductor/: lines 1817-1889
-- open_sol/physics/species/: lines 1891-1900
-- open_sol/physics/superfluid/: lines 1902-1998
-- open_sol/plane_wave/: lines 2000-2006
-- open_sol/quantum/: lines 2008-2022
-- open_sol/quantum_well/: lines 2024-2031
-- open_sol/rcwa/: lines 2033-2042
-- open_sol/solvers/: lines 2044-2068
-- open_sol/thin_film/: lines 2070-2076
-- open_sol/viz/: lines 2078-2096
-- open_sol/web/: lines 2098-2135
+- open_sol/physics/em/: lines 800-948
+- open_sol/physics/em/solvers/: lines 950-974
+- open_sol/physics/em3d/: lines 976-1072
+- open_sol/physics/eme/: lines 1074-1095
+- open_sol/physics/fluid/: lines 1097-1128
+- open_sol/physics/heat/: lines 1130-1173
+- open_sol/physics/magnetic/: lines 1175-1340
+- open_sol/physics/mechanics/: lines 1342-1616
+- open_sol/physics/membrane/: lines 1618-1644
+- open_sol/physics/migration/: lines 1646-1654
+- open_sol/physics/moisture/: lines 1656-1664
+- open_sol/physics/nlfd/: lines 1666-1699
+- open_sol/physics/particles/: lines 1701-1709
+- open_sol/physics/pde/: lines 1711-1723
+- open_sol/physics/potential/: lines 1725-1817
+- open_sol/physics/semiconductor/: lines 1819-1891
+- open_sol/physics/species/: lines 1893-1902
+- open_sol/physics/superfluid/: lines 1904-2000
+- open_sol/plane_wave/: lines 2002-2008
+- open_sol/quantum/: lines 2010-2024
+- open_sol/quantum_well/: lines 2026-2033
+- open_sol/rcwa/: lines 2035-2044
+- open_sol/solvers/: lines 2046-2070
+- open_sol/thin_film/: lines 2072-2078
+- open_sol/viz/: lines 2080-2098
+- open_sol/web/: lines 2100-2137
 
 ## open_sol/
 
@@ -849,6 +849,8 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `fem_bor.py`: Body-of-revolution resonances on triangle meshes (em_fdfd_bor on a 'triangles' mesh): mixed Nedelec (E_r, E_z) / Lagrange (w = r u) elements of degree 1 or 2 per azimuthal order, a cylindrical PML ring, squared-Cayley shift-invert through ...
 - `fem_conical.py`: Conical (fixed out-of-plane k_z) resonances on triangle meshes (em_fdfd_conical on a 'triangles' mesh): fem_modes' Nedelec (E_x, E_y) / Lagrange (w) spaces, walls and PML ring, squared-Cayley shift-invert through ...
 - `fem_fdfd.py`: 2D FDFD (em_fdfd_ez / em_fdfd_hz) on triangle meshes: the scalar Helmholtz equation of E_z or H_z on Lagrange elements of degree 1 or 2, the PML ring as a complex coordinate stretch at the quadrature points, driven point loads and the ...
+- `fem_fdfd_budget.py`: Loss budget of the resonances and power balance of the driven solves of em_fdfd_ez / em_fdfd_hz on triangles, from element integrals of the assembled forms (fem_fdfd)
+- `fem_fdfd_ports.py`: Slab-mode ports of em_fdfd_ez / em_fdfd_hz on triangles: the port line cut from the mesh, FEMModeSource and FEMModeMonitor (the feature classes of fdfd_ports with finite-element loads and readings)
 - `fem_modes.py`: Cross-section eigenmodes on triangle meshes (em_modes on a 'triangles' mesh): Lee-Sun-Cendes mixed Nedelec (E_t) / Lagrange (E_z) elements of degree 1 or 2 for beta^2, the PML ring as a complex coordinate stretch at the quadrature points, ...
 - `fibre_coupling.py`: Fibre-to-chip butt coupling of cross-section modes (em_modes feature 'fibre_coupling'): Gaussian and step-index LP01 fibre modes (LP01 from its Bessel dispersion relation), the power coupling of a solved mode with a fibre mode at a lateral ...
 - `fields.py`: Fields2D_Ez (E_z, H_x, H_y) and Fields2D_Hz (H_z, E_x, E_y) field sets of 2D FDTD, plus collocate_to_centres.
@@ -949,7 +951,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 - `__init__.py`: EM solver modules; re-exports the 2D FDTD engines FDTDEngine2D_Ez and FDTDEngine2D_Hz (fdfd_2d, modes_2d and the others are imported by module path).
 - `fdfd_2d.py`: 2D FDFD electromagnetics: one sparse Helmholtz solve per angular frequency for E_z ('ez') or H_z ('hz') on the A1 Yee operators (Bloch k != 0 on the wrap entries), with phasor sources, harmonic monitors, conducting sheets and the EM loss ...
-- `fdfd_2d_fem.py`: 2D FDFD on a TriangleDomain (em_fdfd_ez / em_fdfd_hz on a 'triangles' mesh): FEMFDFDPhysics solves physics/em/fem_fdfd on the host, driven (point sources, probes; stationary / frequency_domain) or eigen (eigenfrequency), and exposes the ...
+- `fdfd_2d_fem.py`: 2D FDFD on a TriangleDomain (em_fdfd_ez / em_fdfd_hz on a 'triangles' mesh): FEMFDFDPhysics solves physics/em/fem_fdfd on the host, driven (point and mode sources, probes, mode monitors; stationary / frequency_domain) or eigen ...
 - `fdfd_bor.py`: Body-of-revolution FDFD on a Domain (x = r from the x_lo window edge = the axis, y = z; fields ~ exp(-j m phi)): BORPhysics assembles and solves on the host (body_of_revolution) and keeps float32 centre fields for the renderer (the state() ...
 - `fdfd_bor_fem.py`: Body-of-revolution resonances on a TriangleDomain (em_fdfd_bor on a 'triangles' mesh, eigenfrequency study only): FEMBORPhysics solves physics/em/fem_bor per azimuthal order on the host and exposes the selected resonance per element ...
 - `fdfd_conical.py`: Conical FDFD on a Domain (symmetry 2.9: a z-invariant structure at a fixed out-of-plane wave number k_z, all six components): ConicalPhysics assembles and solves on the host (physics/em/conical) and keeps float32 centre fields for the ...
@@ -965,7 +967,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `fdtd_hz_2d_kernels.py`: Fused kernels of the 2D H_z-polarisation Yee engine (H_z at cell centres, E_x on hi-y faces, E_y on hi-x faces); the thread mapping, launch config, H-coefficient and pole E-correction kernels are shared with the E_z engine, the ...
 - `fdtd_nonlinear.py`: C5 nonlinear media of the 2D FDTD engines (time domain only): instantaneous chi(2) (optionally poled), Kerr, two-photon absorption (TPA) and the free-carrier density N it generates (free-carrier absorption FCA and dispersion FCD), as one ...
 - `fem_em_base.py`: Shared contract of the EM physics on a TriangleDomain (em_modes, em_fdfd_ez / _hz, em_fdfd_bor and em_fdfd_conical on a 'triangles' mesh): TriangleEMPhysics holds the per-element state, slots, host materials, the PEC-keyed layout, poles / ...
-- `harmonic_shell.py`: Contract members shared by the 2D FDFD physics on Yee grids (FDFDPhysics) and on triangles (FEMFDFDPhysics): HarmonicEMShell holds omega, the float32 state arrays, the permittivity slots (with hz eps_xy_update), the loss protocol and the ...
+- `harmonic_shell.py`: Contract members shared by the 2D FDFD physics on Yee grids (FDFDPhysics) and on triangles (FEMFDFDPhysics): HarmonicEMShell holds omega, the float32 state arrays, the permittivity slots (with hz eps_xy_update), the loss protocol, the ...
 - `host_fdfd.py`: Shared members of the host-solved Yee harmonic physics (em_fdfd_bor's BORPhysics, em_fdfd_conical's ConicalPhysics): HostFDFDBase holds omega, the float32 display fields and state, the permittivity slots, the loss protocol, the stationary ...
 - `kept_factor.py`: KeptFactor (a direct factor no longer solved with, kept only so the next factorisation of the same pattern refactorises it in place: its cuDSS plan / host direct analysis), shared by the FDFD physics.
 - `modes_2d.py`: Cross-section eigenmodes on a Domain (xy = waveguide cross-section, propagation along z): ModePhysics solves the full-vector modes on the host (cross_section_modes) and exposes one of them; table / dispersion monitors record every solve.
