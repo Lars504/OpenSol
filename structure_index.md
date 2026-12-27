@@ -4,49 +4,50 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 ## Contents
 
-- open_sol/: lines 51-55
-- open_sol/api/: lines 57-70
-- open_sol/app_state/: lines 72-122
-- open_sol/circuit/: lines 124-137
-- open_sol/core/: lines 139-214
-- open_sol/coupling/: lines 216-292
-- open_sol/fem/: lines 294-406
-- open_sol/gui/: lines 408-444
-- open_sol/io/: lines 446-454
-- open_sol/laser/: lines 456-463
-- open_sol/materials/: lines 465-533
-- open_sol/mesh_study/: lines 535-545
-- open_sol/model/: lines 547-688
-- open_sol/photonic_circuit/: lines 690-709
-- open_sol/photonic_link/: lines 711-725
-- open_sol/physics/: lines 727-731
-- open_sol/physics/acoustics/: lines 733-786
-- open_sol/physics/ale/: lines 788-794
-- open_sol/physics/em/: lines 796-939
-- open_sol/physics/em/solvers/: lines 941-965
-- open_sol/physics/em3d/: lines 967-1061
-- open_sol/physics/eme/: lines 1063-1084
-- open_sol/physics/fluid/: lines 1086-1117
-- open_sol/physics/heat/: lines 1119-1162
-- open_sol/physics/magnetic/: lines 1164-1329
-- open_sol/physics/mechanics/: lines 1331-1604
-- open_sol/physics/membrane/: lines 1606-1632
-- open_sol/physics/migration/: lines 1634-1642
-- open_sol/physics/moisture/: lines 1644-1652
-- open_sol/physics/nlfd/: lines 1654-1687
-- open_sol/physics/particles/: lines 1689-1697
-- open_sol/physics/pde/: lines 1699-1711
-- open_sol/physics/potential/: lines 1713-1805
-- open_sol/physics/semiconductor/: lines 1807-1879
-- open_sol/physics/species/: lines 1881-1890
-- open_sol/physics/superfluid/: lines 1892-1984
-- open_sol/quantum/: lines 1986-2000
-- open_sol/quantum_well/: lines 2002-2009
-- open_sol/rcwa/: lines 2011-2020
-- open_sol/solvers/: lines 2022-2044
-- open_sol/thin_film/: lines 2046-2052
-- open_sol/viz/: lines 2054-2072
-- open_sol/web/: lines 2074-2111
+- open_sol/: lines 52-56
+- open_sol/api/: lines 58-71
+- open_sol/app_state/: lines 73-123
+- open_sol/circuit/: lines 125-138
+- open_sol/core/: lines 140-217
+- open_sol/coupling/: lines 219-295
+- open_sol/fem/: lines 297-409
+- open_sol/gui/: lines 411-447
+- open_sol/io/: lines 449-457
+- open_sol/laser/: lines 459-466
+- open_sol/materials/: lines 468-536
+- open_sol/mesh_study/: lines 538-548
+- open_sol/model/: lines 550-692
+- open_sol/photonic_circuit/: lines 694-713
+- open_sol/photonic_link/: lines 715-729
+- open_sol/physics/: lines 731-735
+- open_sol/physics/acoustics/: lines 737-790
+- open_sol/physics/ale/: lines 792-798
+- open_sol/physics/em/: lines 800-945
+- open_sol/physics/em/solvers/: lines 947-971
+- open_sol/physics/em3d/: lines 973-1069
+- open_sol/physics/eme/: lines 1071-1092
+- open_sol/physics/fluid/: lines 1094-1125
+- open_sol/physics/heat/: lines 1127-1170
+- open_sol/physics/magnetic/: lines 1172-1337
+- open_sol/physics/mechanics/: lines 1339-1612
+- open_sol/physics/membrane/: lines 1614-1640
+- open_sol/physics/migration/: lines 1642-1650
+- open_sol/physics/moisture/: lines 1652-1660
+- open_sol/physics/nlfd/: lines 1662-1695
+- open_sol/physics/particles/: lines 1697-1705
+- open_sol/physics/pde/: lines 1707-1719
+- open_sol/physics/potential/: lines 1721-1813
+- open_sol/physics/semiconductor/: lines 1815-1887
+- open_sol/physics/species/: lines 1889-1898
+- open_sol/physics/superfluid/: lines 1900-1992
+- open_sol/plane_wave/: lines 1994-2000
+- open_sol/quantum/: lines 2002-2016
+- open_sol/quantum_well/: lines 2018-2025
+- open_sol/rcwa/: lines 2027-2036
+- open_sol/solvers/: lines 2038-2062
+- open_sol/thin_film/: lines 2064-2070
+- open_sol/viz/: lines 2072-2090
+- open_sol/web/: lines 2092-2129
 
 ## open_sol/
 
@@ -174,7 +175,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `half_storage.py`: CUDA source snippets of the stepper precisions: fp16 field storage with float32 arithmetic by the PTX cvt instructions (no cuda_fp16.h needed by NVRTC); arrays are cupy float16, kernels see unsigned short
 - `harmonic_probe.py`: Shared harmonic probe record: complex phasors per solved frequency [Hz] of named components (a repeated frequency replaces by default) and its 'xy' result with series <component>_re / _im / _abs / _phase versus frequency.
 - `host_memory.py`: Host RAM status shared by every backend (no cupy, GUI-thread safe): the available physical memory that bounds CPU factorisations, from psutil when installed, else the Windows / Linux system query, else None (unknown).
-- `interface_geometry.py`: Interface geometry of subpixel smoothing: per averaging location whose volume two materials share, the fill fraction, normal and two representative cells (2D: InterfaceGeometry, 3D: InterfaceGeometry3D); built once by ...
+- `interface_geometry.py`: Interface geometry of subpixel smoothing: per averaging location whose volume two materials share, the fill fraction, normal and two representative cells (2D: InterfaceGeometry, 3D: InterfaceGeometry3D, on request with the full normal per ...
 - `iteration_log.py`: Active iteration log: per-iteration convergence values of the iterative solvers (residuals, update sizes, fixed-point changes, objectives) recorded while a run computes, for the GUIs' live Iterations plots and summary.json ...
 - `kernels.py`: Kernel twins: each fused cupy kernel paired with a numpy twin of the same call signature (and an optional numba twin, built lazily when numba imports), so engine code is one path on both backends: a twin call runs the cupy kernel for cupy ...
 - `length_scale.py`: Minimum solid width and minimum gap of a planar density design (core.design_layout.DesignLayout): the differentiable length-scale constraints an optimizer uses, the optimizer-independent measurement of a finished design and its ...
@@ -194,6 +195,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_circuit.py`: Self-test checks of the electrical circuit engine (CPU, no model run; dense circuits of <= 10 unknowns): device Jacobians against central differences and the limiting round trip (circuit_devices), .subckt / .param / .model parsing ...
 - `selftests_harmonic_probe.py`: Self-test check of core.harmonic_probe (CPU, no model run): record / replace / keep-both / series round trip; the SelfTestCase that runs it lives in model.selftests_analytic, which passes its SubChecks.add (core imports no model).
 - `selftests_monitors.py`: Self-test check of the core.monitors ProbeRows host parking (CPU, no model run): rows recorded around parks, device growth and a column added later read back exactly; the SelfTestCase lives in model.selftests_analytic, which passes its ...
+- `selftests_spectral_gap.py`: Self-test check of core.spectral_gap (CPU, no model run): a two-band family with a closed-form gap and optimum, the soft gradient at a degeneracy, corrections and the projection on the feasible set; the SelfTestCase that runs it lives in ...
 - `selftests_superconducting_film.py`: Self-test checks of the superconducting film formulas (CPU, no model run): the Mattis-Bardeen integrals against their low-frequency and low-temperature closed forms, the film impedance against its thin, thick and two-face forms and an ...
 - `sensor_noise.py`: Sensor noise figures on plain numbers (host numpy): noise-equivalent input of a responsivity and a sum of noise terms, its integral over a band, and the variance of averaged readings and the Allan variance by their exact transfer functions.
 - `shape_map.py`: Shape design regions of the optimization study: a polygon outline whose vertices follow a few parameters -> the exact area share of every design cell inside it -> value = v_min + share (v_max - v_min), and the closed-form chain rule of a ...
@@ -201,6 +203,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `solver_base.py`: PhysicsSolver ABC: the solver contract (prepare, step, dt_limit, state, inject_source) every physics implements. quasi_static_step: the step() skeleton of the quasi-static solvers (dt_limit inf)
 - `sources.py`: Temporal envelopes (GaussianPulse, ContinuousWave, RickerWavelet), their sampled DFT spectra and the soft PointSource / LineSource field injections of the FDTD steppers.
 - `sparameters.py`: Shared S-parameter format of every port-based solver: SParameters (complex S[f, i, j] with port names, mode numbers, reference planes, normalisation and measured columns stated), its feature-result entries and their reader, the Touchstone ...
+- `spectral_gap.py`: Matrix model of the gap between two bands over many Bloch vectors: the bands around the gap with all first derivatives of their projected Hermitian matrix by the design variables, and the step that opens the gap most inside a trust region
 - `step_graphs.py`: StepGraphCache: the CUDA graph cache of the launch-bound steppers (fixed-argument launch blocks replayed as graphs after one eager run per key; a failed capture warns and stays eager).
 - `step_tables.py`: StepTable: per-step values of an explicit stepper (source waveforms, DFT sample times) tabulated ahead in fixed device rows read at a device step index, so every per-step launch keeps fixed arguments (CUDA step graphs).
 - `sub_steps.py`: Sub-step loop of the implicit transient field solvers with an optional external circuit (core.circuit FieldCircuit): SubStepLoop (a mixin: `_run_sub_steps(controller, t_end)` over the solver's hooks), start_controller (the StepController ...
@@ -633,6 +636,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_lithography.py`: Self-test of printed shapes (CPU, specs() empty, check({}) directly): the blurred image of polygons and its outline against products of normal distributions, the `printed` geometry kind in 2D and 3D models up to a triangle mesh, and the ...
 - `selftests_mesh.py`: CPU self-tests of the mesh spec: the S7.1 tensor-grid options (anisotropic refinements, coordinate bands, per-axis max_ratio, custom edges / segment profiles (2D and z), outer grading) and the S7.2 / S7.5 / S7.7 spec (named meshes per ...
 - `selftests_per_mesh.py`: Per-physics mesh Session / results self-test (S7.2): the currents strip of coupling/selftests with heat on its own coarse mesh (cpu run): fields and snapshots on their own meshes, derived values per mesh (D3) and across meshes, the D3 ...
+- `selftests_plane_wave.py`: Self-test cases of the plane-wave band solver (plane_wave_*, CPU, no model run): each runs the matching plane_wave.selftests check with its SubChecks.add (the checks live in plane_wave, which imports no model outside its selftests module).
 - `selftests_process_stack.py`: Self-test of process stacks (CPU, specs() empty, check({}) directly): a stack written and read back equal, an in-memory layout (a waveguide, an etch layer, a frame with a hole) with films built into a 3D model without files, and the ...
 - `selftests_progress.py`: CPU self-tests of run progress across a pause: study.run_clock leaves out the time a thread waits paused in RunControl.checkpoint (also when cancelled while paused), a paused transient run's Progress wall times and rates count running time ...
 - `selftests_quantum_noise.py`: Self-tests of the quantum_noise study (model.study_quantum_noise): without quantum features it reproduces an optomechanics run (same g0 table, same snapshots) and adds the analysis frequencies and the 'quantum' summary; validation refuses ...
@@ -644,7 +648,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_shape_design.py`: Self-tests of the shape_region designs of the optimization study (cpu): area shares of a polygon on a grid and their derivatives, the outline with its parameters and edge shifts, the adjoint gradient of a small em_fdfd_ez / em_fdfd_hz ...
 - `selftests_snapshot_solutions.py`: Snapshot solutions self-test (GUI runs: RunControl.keep_solutions): the em_fdtd_3d dipole template with snapshots every 10 fs keeps a solution per snapshot, a restored snapshot renders its stored field bit for bit, an unstored field on a ...
 - `selftests_solve_flow_teaching.py`: Self-test of the solve flow's teaching content (no model run, no GPU): the gate the content of core.solve_method TERMS, the physics' SolveMethod / MethodStep teaching fields (equation, symbols, diagram) and app_state.flow_diagrams pass
-- `selftests_subpixel.py`: Self-tests of subpixel smoothing: interface geometry, the averaged eps of the FDTD / FDFD / em_modes / em_fdtd_3d engines and of the mode ports (builds only, on the cpu backend and the gpu, cpu vs gpu), and the translation invariance of a ...
+- `selftests_subpixel.py`: Self-tests of subpixel smoothing: interface geometry (with the full normals of the 3D interface cells), the averaged eps of the FDTD / FDFD / em_modes / em_fdtd_3d engines and of the mode ports (builds only, on the cpu backend and the gpu, ...
 - `selftests_surrogate.py`: Self-tests of the surrogate models of parameter studies (model.surrogate, surrogate_study, surrogate_search): CPU checks against closed forms, explicit refits and known functions; one case runs a tiny model through api.
 - `selftests_sweep.py`: Sweep self-tests: the absorbing strip of coupling/selftests as a coupled frequency_domain run against its stationary twin, a two-power sweep of it (derived series, kept fields), the warm-started load sweep of a nonlinear tetrahedral string ...
 - `selftests_symmetry_check.py`: Self-test of the symmetry check (symmetry 2.7): validate warns exactly for geometry drawn asymmetrically beyond a mirror plane or the (r, z) axis (2D lo / hi faces, axisymmetric heat, a 3D z mirror)
@@ -797,6 +801,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 - `__init__.py`: EMPhysics: 2D FDTD in 'ez' (E_z, H_x, H_y) or 'hz' (H_z, E_x, E_y) polarisation with calibrated sources, monitors, mode ports and material helpers; re-exports FDFDPhysics, ModePhysics and the EM building blocks.
 - `adjoint.py`: FDFD adjoint sensitivity: objective terms (weighted flux / mode-power monitors) and dJ/d eps per cell from one transposed solve A^T lam = dJ/du on the forward factorisation (FDFDPhysics.solve_adjoint / eps_sensitivity).
+- `bloch_bands.py`: Bands of a frequency-domain Maxwell solver on a tensor mesh at many Bloch vectors from full eigen solves at a few of them (`bloch_band_sweep`; solvers.bloch_basis), the eigenproblem at any Bloch vector from one assembled operator ...
 - `body_of_revolution.py`: Body-of-revolution (BOR) FDFD of the (r, z) half plane, fields ~ exp(j omega t - j m phi): full-vector finite-integration Yee operator, driven solve and shift-invert resonances; host numpy / scipy only.
 - `bor_focused_beam.py`: Focused-beam incident field of em_fdfd_bor: the Debye (Richards-Wolf) field of an aplanatic lens focusing an x-polarised Gaussian pupil to a point on the axis, as the azimuthal order 1 standing wave (E_r, u, E_z) on the BOR Yee points of ...
 - `bor_line_block.py`: Line-block factors (solvers/line_block) of the body-of-revolution operator family A(m) = base + m K1 + m^2 K2 of one BORAssembly (symmetry 2.3): line layout of the (E_r, u, E_z) unknowns, batched order factors for shift-invert ...
@@ -809,6 +814,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition.py`: Model definitions of the EM physics types (registry-discovered): FDTD em_fdtd_ez / _hz (definition_fdtd), FDFD em_fdfd_ez / _hz (definition_fdfd), cross-section em_modes (definition_modes), body-of-revolution em_fdfd_bor (definition_bor) ...
 - `definition_adjoint.py`: Model definition of the FDFD 'adjoint_objective' feature (em_fdfd_ez / em_fdfd_hz): one weighted flux or mode-power term of the objective J whose gradient the output field eps_sensitivity shows (adjoint.py).
 - `definition_bloch.py`: Bloch phase of the FDTD types em_fdtd_ez / _hz (A6; the engines step a second, imaginary field set) and of the FDFD types em_fdfd_ez / _hz (symmetry 2.2; phased wrap entries of the operator): the bloch_kx / bloch_ky settings, the ...
+- `definition_bloch_bands.py`: Model definitions of the features bloch_bands (bands along a path of Bloch vectors from a few full eigen solves, bloch_bands.BandDiagram, solved by the eigenfrequency study: solver_hooks.DispersionSweepSolver) and bloch_band_curves (their ...
 - `definition_bor.py`: Model definition of 'em_fdfd_bor' (body-of-revolution FDFD: (r, z) half plane, azimuthal order m) on definition_common, with its template and self-tests; definition.register calls register.
 - `definition_common.py`: Shared pieces of the EM type definitions (em_fdtd_ez / _hz, em_fdfd_ez / _hz, em_modes): pole vocabulary, settings, feature params and texts, build callbacks, permittivity rules, physics validation (features: definition_feature_validation).
 - `definition_conducting_sheet.py`: Model feature 'conducting_sheet' of em_fdfd_ez / em_fdfd_hz: a zero-thickness 2D material (graphene, a metal film thinner than a cell) of sheet conductivity sigma_s(omega) on an axis-aligned line.
@@ -1008,6 +1014,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `gain3d.py`: Four-level gain media of em_fdtd_3d (time domain): a Lorentz polarisation on the E faces driven by the population difference of the cells (Chang and Taflove, Opt
 - `gaussian_beam3d.py`: Gaussian and focused beam sources of em_fdtd_3d: the beam frame (tilt, azimuth, polarisation), the paraxial Gaussian and the Debye (Richards-Wolf) focused fields at arbitrary points (host numpy; scipy inside the Debye integrals), the ...
 - `harmonic3d.py`: Harmonic FDTD (A4a) of em_fdtd_3d: running DFT of E_x, E_y, E_z over the physical window at the frequency_domain study wavelengths (complex64, 24 B per window cell and wavelength), normalised by the shared source spectrum
+- `interface_tensor3d.py`: Averaged permittivity tensor of the interface cells of em_fdtd_3d: cells that two materials share at an angle to the grid get the full Kottke tensor of their fill and normal as a sparse correction to the diagonal E update, with its ...
 - `kernels3d.py`: Fused kernels of the 3D Yee engine (layout and conventions: engine3d header): H and E updates with the material-index coefficient lookup and the CPML psi updates of the layer cells, the ohmic J.E loss and the sparse conformal-PEC H ...
 - `layered_far_field3d.py`: Far field of equivalent surface currents in a planar layer stack (interfaces normal to z), shared by em_fdtd_3d and em_fdfd_3d on tetrahedra: LayerStack, the stack fields of a plane wave from an observation direction (StackWaves), the far ...
 - `layered_fem_far_field3d.py`: Layered exterior of the far field on tetrahedra (fem_far_field3d.FarField3D): the radiating window faces of a closed or open surface, the background stack read from or checked against the elements that touch them, and the far field and ...
@@ -1045,6 +1052,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_fem_ports3d.py`: Self-tests of the tetrahedral wave ports (fem_ports3d.WavePort3D in FEMPhysics3D.solve_driven; CPU, specs() empty, check({}) on structured Kuhn meshes of a PEC rectangular waveguide): TE10 / TE20 n_eff, two-port transmission with power ...
 - `selftests_fem_surface3d.py`: Self-tests of the RF surface terms of the tetrahedral Nedelec path (fem_surface_terms3d; CPU, specs() empty, check({}) on structured Kuhn meshes): lumped ports on a TEM parallel-plate line against the transmission-line S matrix (a ...
 - `selftests_fem_tensor3d.py`: Self-tests of the full permittivity tensors of the tetrahedral Nedelec solve (fem_tensor3d, CPU): element blocks against direct quadrature, plane waves through turned-crystal and gyrotropic media against the closed form (rotation sense, ...
+- `selftests_interface_tensor3d.py`: Self-tests of the averaged permittivity tensor of interface cells in em_fdtd_3d (interface_tensor3d, CPU): the assembled operator against the formulas of the module header (periodic wrap, Bloch phase, face overrides), uniform fields across ...
 - `selftests_layered_far_field3d.py`: Self-tests of the far field in a layer stack (layered_far_field3d, layered_near_to_far3d, layered_fem_far_field3d): analytic dipole currents against closed forms (Fresnel / Airy coefficients of open_sol.thin_film.analytic, the emitted ...
 - `selftests_materials.py`: Material self-tests of em_fdtd_3d (B2 materials): dipole power in a uniaxial crystal (eps_xx / eps_yy / eps_zz), the 3D EM + heat chain (em_heat_joule absorbed power of a weak absorber against the exact dipole near field, ...
 - `selftests_mirror3d.py`: Self-tests of the em_fdtd_3d mirror faces (symmetry 2.5): a dipole pair in a full vacuum cube against one dipole in its x_lo-mirrored half (flux box, unfolded z-cut fields, unfolded far field), and a TFSF plane-wave box opening onto an ...
@@ -1983,6 +1991,14 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `wall_flow.py`: wall_flow: what a steady flow of the film (vortices, persistent currents) adds to the joint waves of film and vibrating wall: matrices for linear.LinearFilm.add_background_flow, on outlines and surfaces
 - `wall_motion.py`: WallMotion: the vibrations of the solid that carries a superfluid film, as terms of the film's linear system (the moving wall of linear.LinearFilm.add_wall_motion), from the modes a mechanics solver found
 
+## open_sol/plane_wave/
+
+- `__init__.py`: Plane-wave package: band structure of lossless photonic crystals (periodic in 1, 2 or 3 directions, any lattice, anisotropic inverse permittivity) on a uniform grid, matrix-free on numpy or cupy; imports only core.constants, ...
+- `crystal.py`: PhotonicCrystal: bands of a lossless, fully periodic dielectric crystal (1D, 2D or 3D, any lattice) by plane waves on an FFT grid and a block eigensolver, and the inverse-permittivity tensor averaged over the grid cells
+- `gap_design.py`: Design of a photonic crystal with a large band gap: `design_gap` changes the material density of the grid cells by trust-region steps on core.spectral_gap, which keeps the bands around the gap with their couplings and so stays right where ...
+- `operator.py`: Matrix-free Hermitian operator of the plane-wave band solver: curl (1/eps) curl on the transverse plane waves of one Bloch vector (batched FFTs on numpy or cupy), its diagonal preconditioner, start vectors and memory
+- `selftests.py`: Self-test checks of the plane-wave band solver (CPU, no model run): plane waves of a homogeneous fcc cell, a layered crystal against its closed-form dispersion (normal and oblique, interfaces on cell faces and inside cells), the operator, ...
+
 ## open_sol/quantum/
 
 - `__init__.py`: Quantum package: Gaussian quantum-noise numerics on host numpy (linear open systems, covariances, spectra, conditional states, feedback) and assemblers from plain numbers for cavity optomechanics, light scattered backwards by running sound ...
@@ -2011,7 +2027,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 ## open_sol/rcwa/
 
 - `__init__.py`: RCWA package: rigorous coupled-wave analysis (Fourier modal method) of layered periodic structures (1D gratings, 2D crossed gratings, metasurfaces, photonic-crystal slabs on a rectangular lattice) on host numpy: diffraction efficiencies, ...
-- `fourier.py`: Fourier side of the RCWA: the harmonic set (truncation by count, circular or rectangular, or by maximum orders) and the convolution matrices of a permittivity raster with Laurent's rule or Li's factorisation rules.
+- `fourier.py`: Fourier side of the RCWA: the harmonic set (truncation by count, circular or rectangular, or by maximum orders) and the convolution matrices of a permittivity raster with Laurent's rule, Li's factorisation rules or the normal-vector rule.
 - `media.py`: Permittivity of the RCWA media per vacuum wavelength: Medium (a constant, a library entry of open_sol.materials or a callable) in the package exp(+j omega t) convention (lossy: Im eps < 0), and the conversion to the solver's internal ...
 - `results.py`: RCWAResult: diffraction efficiencies, complex order amplitudes, Jones matrices and order directions of an RCWA solve over wavelengths x incidence angles (package convention exp(+j omega t)).
 - `selftests.py`: Self-test checks of the RCWA package (CPU, no model run): thin-film stacks against the Airy recursion (both polarisations, oblique incidence, 1D and 2D lattices, a lossy film; library media and refusals), gratings (energy balance of ...
@@ -2024,7 +2040,8 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `__init__.py`: Solvers: roles, SolverRole / SolverType and the role runtimes (pcg, line_block, sparse_direct)
 - `arpack_shift_invert.py`: 'arpack_shift_invert' solver type runtime (role 'eigen'): SuperLU (host) or cuDSS (device) LU of the shifted operator and scipy ARPACK (eigs, 'LM') on its inverse, symmetric shift-invert Lanczos of a host pencil (solid_mechanics), or ...
 - `banded.py`: Banded direct solver of 1D models (SolverType 'banded', role 'linear'): the PCGSolver protocol of core.fv_diffusion.DiffusionSystem on a window one cell across (unknowns in line order, so the operator is banded), one host banded Cholesky ...
-- `block_eigen.py`: 'block_eigen' solver type runtime (role 'eigen'): the factor-free preconditioned block eigensolver (LOBPCG with soft locking, row-block storage and chunked in-place updates) of the lowest eigenpairs of a symmetric pencil K x = lambda M x ...
+- `bloch_basis.py`: Reduced Bloch mode expansion: the bands of a periodic structure at many Bloch vectors from full eigen solves at a few of them, L(k) u = lambda M u with a diagonal M, every accepted band checked by its true residual (`solve_bands`)
+- `block_eigen.py`: 'block_eigen' solver type runtime (role 'eigen'): the factor-free preconditioned block eigensolver (LOBPCG with soft locking, row-block storage and chunked in-place updates) of the lowest eigenpairs of a real symmetric or complex Hermitian ...
 - `cudss_factor.py`: cuDSS sparse LU / LDL^T / Cholesky on the device (nvmath-python DirectSolver): the 'cudss' / 'cudss_mixed' factorizations of arpack_shift_invert and back ends of sparse_direct, a sparse_direct.Factorization stand-in. numpy only at module ...
 - `definition.py`: SolverType definitions ('pcg', 'line_block', 'sparse_direct', 'banded', 'arpack_shift_invert', 'block_eigen', 'explicit_kernels', 'nedelec_krylov') and register(registry)
 - `device_matrices.py`: Device copies of host sparse matrices for GPU products (DeviceMatrix: real values kept float64, a symmetric matrix as its strict lower triangle + diagonal, a diagonal one as its vector) and their pool bytes for the memory estimators. numpy ...
@@ -2040,6 +2057,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `reduced_basis.py`: Residual-checked reduced basis of a parameter sweep of sparse systems A(p) x = b(p) (the FDFD wavelength sweeps of a frequency_domain study, sweep_method 'reduced'): each point first tries the minimal-residual solution in the span of ...
 - `roles.py`: Solver roles, SolverRole (what a physics hands out), SolverType (what a solver fills), ResolvedSolver, plus the one fit rule `solver_misfit`
 - `selftests.py`: CPU vs GPU parity self-tests of the solver runtimes: pcg, sparse_direct and line_block on small synthetic 2D grid operators, each backend against a scipy reference, the cuDSS eigen factorization against SuperLU and the cuDSS sparse_direct ...
+- `selftests_bloch_basis.py`: Self-test of solvers.bloch_basis: bands from a few full solves against dense eigenvalues at every Bloch vector, on a 1D chain (lossless and lossy) and on a 2D curl-curl operator with its static gradients
 - `solve_steps.py`: Solve-method steps of the solver jobs (core.solve_method.MethodStep), worded once for every physics: a memory estimator puts them between its own steps (assembly before, fields after), so the same solver reads the same in every solve flow
 - `sparse_direct.py`: 'sparse_direct' solver type: sparse direct solves on the host (SuperLU 'scipy_splu', one factorisation reused for every right-hand side) or the device (cuSOLVER QR 'cusolver_qr', one factorisation per solve; cuDSS 'cudss' / 'cudss_mixed', ...
 

@@ -2596,7 +2596,7 @@ EM (E_z): one unit cell of a square lattice of dielectric rods (eps_r 8.9, r = 0
 
 ### `fdfd_band_diagram` - Photonic crystal band diagram (frequency domain)
 
-EM (FDFD, E_z): the rod unit cell of bloch_band_diagram (eps_r 8.9, r = 0.2 a, a = 0.5 um), Bloch-periodic with bloch_kx = k_fraction 2 pi / a swept over 0-0.5 (Gamma-X); an eigenfrequency study per k lists the 6 band frequencies nearest 1.2 um (resonance_table), without time stepping or a resonance fit.
+EM (FDFD, E_z): the rod unit cell of bloch_band_diagram (eps_r 8.9, r = 0.2 a, a = 0.5 um), Bloch-periodic with bloch_kx = k_fraction 2 pi / a swept over 0-0.5 (Gamma-X); an eigenfrequency study per k lists the 6 band frequencies nearest 1.2 um (resonance_table), without time stepping or a resonance fit. The feature bloch_bands gives such a diagram in one run, from full solves at a few k only.
 
 ```json
 {
