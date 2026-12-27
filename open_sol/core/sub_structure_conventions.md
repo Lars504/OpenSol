@@ -90,7 +90,9 @@ A new accepted sync joins this list.
 - Probe tables: `monitors.park_probe_rows` right after the time loops' per-chunk sync (study `_run_time_dependent`,
   `_run_harmonic_pulse`; `Simulation.run` per chunk), one transfer per table holding >= PROBE_PARK_ROWS rows; a HarmonicProbeRecord's stacked
   transfer every HARMONIC_PARK_VALUES device values (between frequency solves).
-- Mechanics: per Newton iteration of a device tangent (fem.elasticity3d.TangentAssembler3D(device=True)) the
+- Mechanics: per Newton iteration of a device tangent (fem.elasticity3d.TangentAssembler3D(device=True); nonlinear
+  solids: per residual evaluation of `finite_strain_kernels.FiniteStrainKernels.force`, whose download carries the
+  material failure flags; its point states one download per committed state that is read) the
   displacement up / force down and the operator norm of `CudssFactorization.refactorize_device_values` (its scatter
   sums are cupyx.scatter_add, never cupy.bincount, which syncs on max(x) per call); per assembly with the
   solid_mechanics_3d multigrid preconditioner (`multigrid3d.BrickMultigrid.build`) the power-iteration dots of every

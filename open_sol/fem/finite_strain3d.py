@@ -3,7 +3,8 @@ fem.finite_strain analogue): quadrature-point deformation gradients in the full 
 force int G^T P dV and tangent int G^T A G dV of first Piola-Kirchhoff stresses P (n_points, 9) and moduli A = dP / dF
 (n_points, 9, 9) of any material model, the consistent mass and point-to-element means, all on one fixed block pattern
 (fixed_pattern.kept_pattern, block 3) reused by every Newton iteration. Affine (straight) Lagrange P1 / P2 elements on
-the full-mesh scalar map; host numpy, vector dofs interleaved 3 d + component as fem.elasticity3d."""
+the full-mesh scalar map; host numpy, vector dofs interleaved 3 d + component as fem.elasticity3d (device kernels on the
+same point data: kernel_parts, mechanics finite_strain_kernels.py)."""
 # Rules: P1 the one-point rule, P2 the 4-point degree-2 rule (exact for G^T C G of a constant C; the material models
 # see 4 points per element), the mass its own exact degree 2 x order (affine reference mass x rho |det J|). Kept per
 # element chunk (CHUNK_ELEMENTS): J^-1 (m, 3, 3) and w |det J| (m, q) only; the reference gradients (q, n, 3) are
@@ -16,6 +17,7 @@ import numpy as np
 from .assembly3d import CHUNK_ELEMENTS, _element_list, _reference_products
 from .elasticity3d import COMPONENTS, _symmetric_operator_blocks, vector_dofs_3d
 from .elements3d import lagrange_basis_3d, tetrahedron_geometry
+from .finite_strain import KernelPart
 from .fixed_pattern import kept_pattern, scatter_add
 from .quadrature3d import tetrahedron_rule
 
@@ -69,6 +71,14 @@ class FiniteStrainAssembler3D:
     def point_elements(self) -> np.ndarray:
         """(n_points,) mesh element of every point."""
         return np.repeat(self.elements, self.n_rule)
+
+    def kernel_parts(self) -> list:
+        """[KernelPart] of every solid element as one part, a pattern group per chunk."""
+        ends = np.cumsum([len(chunk) for chunk in self.chunks]).tolist()
+        chunks = [(end - len(chunk), end, index) for index, (chunk, end) in enumerate(zip(self.chunks, ends))]
+        return [KernelPart(np.ascontiguousarray(np.concatenate(self._scalar_dofs), dtype=np.int32), self.elements,
+                           self._reference, np.concatenate([inverse for inverse, _ in self._geometry]),
+                           np.concatenate([weights for _, weights in self._geometry]), None, 0, chunks)]
 
     def _rows(self, index) -> slice:
         return slice(int(self._offsets[index]), int(self._offsets[index + 1]))

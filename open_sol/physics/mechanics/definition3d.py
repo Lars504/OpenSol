@@ -1699,7 +1699,7 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
         parts['factor'] += [pencil, factors[-1][:1] + (0,)]
         parts['solve'] += [buffers, kept_solution]
     coupled_csr = (FLOAT64_CSR_ENTRY_BYTES * factored_entries + INT32_BYTES * factored)
-    # Newton tangents on the GPU: system_fem3d.device_tangent = gpu backend and a cuDSS 'linear' back end
+    # Newton tangents on the GPU: DirectElasticSystem.device_tangent = gpu backend and a cuDSS 'linear' back end
     device_tangent = (_newton_static(settings_values) and static_solve
                       and on_gpu and linear_back_end in CUDSS_BACK_ENDS)
     if device_tangent:

@@ -3,12 +3,15 @@ quadrature-point deformation gradients in the reduced form F = (F_xx, F_xy, F_yx
 axisymmetric (r, z) whole rings: F_zz = 1 + u_r / R), the internal force int G^T P dV and tangent int G^T A G dV of
 first Piola-Kirchhoff stresses P and moduli A = dP / dF at the points (any material model: the caller's), the
 consistent mass and the point-to-element means, all on one fixed CSR pattern (fixed_pattern.FixedPatternCsr) reused by
-every Newton iteration. Host numpy; vector dofs interleaved 2 d + component as fem.elasticity."""
+every Newton iteration. Host numpy; vector dofs interleaved 2 d + component as fem.elasticity. kernel_parts() hands the
+same point data to the device kernels (mechanics finite_strain_kernels.py)."""
 # G (m, q, 5, 2 n) maps element dofs to the five F components: rows (xx, xy) act on u_x with dN/dX, dN/dY, rows (yx,
 # yy) on u_y, row zz on u_r with N / R (axisymmetric). G is rebuilt per call from the cached gradients (never stored:
 # 60 doubles per point for P2). Points are numbered group by group (offsets), so history arrays of the material
 # models are (n_points, ...) in that order. Rule degree: 2 (P1) / 4 (P2) planar, AXISYMMETRIC_DEGREE axisymmetric;
 # curved P2 elements take fem.assembly's curved rule.
+from collections import namedtuple
+
 import numpy as np
 
 from .assembly import _element_groups
@@ -17,6 +20,12 @@ from .elements import element_geometry, lagrange_basis, physical_gradients
 from .fixed_pattern import FixedPatternCsr, scatter_add
 
 REDUCED = 5
+
+# one element kind of a device element kernel (host arrays, C-contiguous): dofs (m, n) int32 scalar dofs, elements
+# (m,) mesh elements, table = basis gradients at the q rule points: the reference ones (q, n, 3) with inverse J^-1 (m,
+# 3, 3), or physical ones (m, q, n, 2) with inverse None; weights (m, q); hoop (m, q, n) N_a / R or None; offset of its
+# first point (points e q + p in element order); chunks [(first, last + 1 element, pattern group index), ...]
+KernelPart = namedtuple('KernelPart', 'dofs elements table inverse weights hoop offset chunks')
 
 
 class FiniteStrainAssembler:
@@ -55,6 +64,16 @@ class FiniteStrainAssembler:
     def point_elements(self) -> np.ndarray:
         """(n_points,) mesh element of every point."""
         return np.concatenate([np.repeat(self.dofs.elements[group[0]], group[2].shape[1]) for group in self.groups])
+
+    def kernel_parts(self) -> list:
+        """[KernelPart] of the groups, one pattern group each (point numbering of this assembler)."""
+        parts = []
+        for index, (positions, basis, gradients, weights, radius, _, offset) in enumerate(self.groups):
+            hoop = np.ascontiguousarray(basis[None, :, :] / radius[..., None]) if self.axisymmetric else None
+            parts.append(KernelPart(np.ascontiguousarray(self.dofs.element_dofs[positions], dtype=np.int32),
+                                    self.dofs.elements[positions], gradients, None, weights, hoop, offset,
+                                    [(0, len(weights), index)]))
+        return parts
 
     def _operator(self, group) -> np.ndarray:
         """G (m, q, 5, 2 n) of a group."""

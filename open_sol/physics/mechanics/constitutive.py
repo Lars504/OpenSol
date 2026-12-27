@@ -11,7 +11,8 @@ strain, von Mises with linear isotropic and kinematic hardening: radial return, 
 garofalo_creep (small strain, deviatoric creep rate A q^n / A sinh(q / sigma_ref)^n: backward Euler, consistent
 tangent). Small-strain models are geometrically linear (eps = sym grad u, P := sigma); the hyperelastic ones are total
 Lagrangian at any strain, their tangent by complex-step differentiation of the analytic P(F) (one complex evaluation
-per component: exact to round-off)."""
+per component: exact to round-off). The device twins of every model but linear_elastic (analytic tangents) are the CUDA
+source of finite_strain_kernels.py: a formula, branch rule or tolerance changes in both."""
 # Small-strain kinematics: eps = sym(F - I) with eps_zz = F_zz - 1 (0 in plane strain, u_r / R hoop), eps_xz = eps_yz
 # = 0, so sigma is the 3D state (plane strain sigma_zz from the model). Tangents C_iJkL at the five index pairs (C has
 # minor symmetry, so dP / dH = C). J2 (Simo-Hughes box 3.1): xi = s_trial - beta, f = |xi| - sqrt(2/3) (sigma_y + H_i
@@ -135,28 +136,55 @@ def initial_history(model, count) -> dict:
     return {}
 
 
-def evaluate(model, deformation, parameters, history, time_step) -> tuple:
+def inverted_message(model) -> str:
+    """Text of the FloatingPointError at det F <= 0 (host and device evaluation)."""
+    return f'{model}: J <= 0 (an element inverted); use more load steps or a finer mesh'
+
+
+def creep_message(model) -> str:
+    """Text of the FloatingPointError of an unconverged creep return (host and device evaluation)."""
+    return (f'{model}: the backward-Euler creep increment did not converge in {CREEP_MAX_ITERATIONS} iterations (time '
+            'step too large for the creep rate)')
+
+
+def evaluate(model, deformation, parameters, history, time_step, want_tangent=True) -> tuple:
     """(P (N, k), A (N, k, k), trial history, Cauchy stress (N, 3, 3)) of `model` at F rows (N, k), k = 5 (reduced
-    2D) or 9 (full 3D), from the committed history; time_step [s] (creep: 0 = no creep, the elastic response)."""
+    2D) or 9 (full 3D), from the committed history; time_step [s] (creep: 0 = no creep, the elastic response).
+    want_tangent False: the second entry is a function () -> A on the state just evaluated, so a pass that only needs
+    the residual builds no moduli and one that factorises runs no second return map."""
     if model not in MODELS:
         raise ValueError(f"material model must be one of {', '.join(MODELS)}, got {model!r}")
     layout = _layout(deformation)
-    if model in HYPERELASTIC and layout.size == FULL:
-        stress_function = _neo_hookean_3d if model == 'neo_hookean' else _mooney_rivlin_3d
-        first, tangent = _complex_step_3d(stress_function, deformation, parameters)
-        return first, tangent, {}, _cauchy_3d(deformation, first)
     if model in HYPERELASTIC:
-        stress_function = _neo_hookean if model == 'neo_hookean' else _mooney_rivlin
-        first, tangent = _complex_step(stress_function, deformation, parameters)
-        return first, tangent, {}, _cauchy(deformation, first)
-    bulk, shear = _small_strain_moduli(model, parameters)
-    if model == 'linear_elastic':
+        first, tangent, trial, stress = _hyperelastic(model, deformation, parameters, layout)
+    elif model == 'linear_elastic':
+        bulk, shear = _small_strain_moduli(model, parameters)
         stress = linear_elastic_stress(deformation, parameters)
-        return _pairs(stress, layout), _elastic_tangent(bulk, shear, len(stress), layout), {}, stress
-    strain = small_strain(deformation)
-    if model == 'j2_plasticity':
-        return _j2_return(strain, bulk, shear, parameters, history, layout)
-    return _creep_return(model, strain, bulk, shear, parameters, history, time_step, layout)
+        first, trial = _pairs(stress, layout), {}
+
+        def tangent():
+            return _elastic_tangent(bulk, shear, len(stress), layout)
+    else:
+        bulk, shear = _small_strain_moduli(model, parameters)
+        strain = small_strain(deformation)
+        if model == 'j2_plasticity':
+            first, tangent, trial, stress = _j2_return(strain, bulk, shear, parameters, history, layout)
+        else:
+            first, tangent, trial, stress = _creep_return(model, strain, bulk, shear, parameters, history, time_step,
+                                                          layout)
+    return first, tangent() if want_tangent else tangent, trial, stress
+
+
+def _hyperelastic(model, deformation, parameters, layout) -> tuple:
+    """(P, () -> A by the complex step, {}, Cauchy stress) of a hyperelastic model in either layout."""
+    if layout.size == FULL:
+        stress_function = _neo_hookean_3d if model == 'neo_hookean' else _mooney_rivlin_3d
+        first = _sliced_stress_3d(stress_function, deformation, parameters)
+        return (first, lambda: _complex_step_3d(stress_function, deformation, parameters), {},
+                _cauchy_3d(deformation, first))
+    stress_function = _neo_hookean if model == 'neo_hookean' else _mooney_rivlin
+    first = stress_function(deformation, parameters)
+    return (first, lambda: _complex_step(stress_function, deformation, parameters), {}, _cauchy(deformation, first))
 
 
 def linear_elastic_stress(deformation, parameters) -> np.ndarray:
@@ -195,7 +223,7 @@ def _neo_hookean(deformation, parameters):
     planar, zz, determinant, inverse = _blocks(deformation)
     volume = determinant * zz
     if np.any(np.real(volume) <= 0.0):
-        raise FloatingPointError('neo_hookean: J <= 0 (an element inverted); use more load steps or a finer mesh')
+        raise FloatingPointError(inverted_message('neo_hookean'))
     log_volume = np.log(volume)
     inverse_t = np.swapaxes(inverse, 1, 2)
     shear, lam = np.asarray(shear), np.asarray(lam)
@@ -212,7 +240,7 @@ def _mooney_rivlin(deformation, parameters):
     planar, zz, determinant, _ = _blocks(deformation)
     volume = determinant * zz
     if np.any(np.real(volume) <= 0.0):
-        raise FloatingPointError('mooney_rivlin: J <= 0 (an element inverted); use more load steps or a finer mesh')
+        raise FloatingPointError(inverted_message('mooney_rivlin'))
     right = np.swapaxes(planar, 1, 2) @ planar   # C2 = F2^T F2
     right_zz = zz * zz
     c_det = right[:, 0, 0] * right[:, 1, 1] - right[:, 0, 1] * right[:, 1, 0]
@@ -241,15 +269,14 @@ def _mooney_rivlin(deformation, parameters):
     return _reduced(planar @ planar_s, zz * zz_s)
 
 
-def _complex_step(stress_function, deformation, parameters) -> tuple:
-    """(P (N, 5), A (N, 5, 5)) with A[:, a, b] = Im P(F + i h e_b)_a / h."""
-    first = np.real(stress_function(deformation, parameters))
+def _complex_step(stress_function, deformation, parameters) -> np.ndarray:
+    """A (N, 5, 5) with A[:, a, b] = Im P(F + i h e_b)_a / h."""
     tangent = np.empty((len(deformation), REDUCED, REDUCED))
     for column in range(REDUCED):
         perturbed = deformation.astype(np.complex128)
         perturbed[:, column] += 1j * COMPLEX_STEP
         tangent[:, :, column] = np.imag(stress_function(perturbed, parameters)) / COMPLEX_STEP
-    return first, tangent
+    return tangent
 
 
 def _cauchy(deformation, first) -> np.ndarray:
@@ -279,7 +306,7 @@ def _neo_hookean_3d(deformation, parameters):
     lam = bulk - 2.0 * shear / 3.0
     cofactor, volume = _cofactor_3d(deformation)
     if np.any(np.real(volume) <= 0.0):
-        raise FloatingPointError('neo_hookean: J <= 0 (an element inverted); use more load steps or a finer mesh')
+        raise FloatingPointError(inverted_message('neo_hookean'))
     inverse_t = np.stack(cofactor, axis=1) / volume[:, None]
     return (np.asarray(shear)[..., None] * (deformation - inverse_t)
             + (np.asarray(lam)[..., None] * np.log(volume)[:, None]) * inverse_t)
@@ -292,7 +319,7 @@ def _mooney_rivlin_3d(deformation, parameters):
     f = deformation
     _, volume = _cofactor_3d(f)
     if np.any(np.real(volume) <= 0.0):
-        raise FloatingPointError('mooney_rivlin: J <= 0 (an element inverted); use more load steps or a finer mesh')
+        raise FloatingPointError(inverted_message('mooney_rivlin'))
 
     def right(row, column):   # C_IJ = sum_k F_kI F_kJ
         return sum(f[:, 3 * k + row] * f[:, 3 * k + column] for k in range(3))
@@ -327,22 +354,30 @@ def _sliced(parameters, rows, count):
                          for name, value in vars(parameters).items()})
 
 
-def _complex_step_3d(stress_function, deformation, parameters) -> tuple:
-    """(P (N, 9), A (N, 9, 9)) with A[:, a, b] = Im P(F + i h e_b)_a / h, over point slices of COMPLEX_STEP_POINTS."""
+def _sliced_stress_3d(stress_function, deformation, parameters) -> np.ndarray:
+    """P (N, 9) over point slices of COMPLEX_STEP_POINTS."""
     count = len(deformation)
     first = np.empty((count, FULL))
+    for start in range(0, count, COMPLEX_STEP_POINTS):
+        rows = slice(start, min(start + COMPLEX_STEP_POINTS, count))
+        first[rows] = stress_function(deformation[rows], _sliced(parameters, rows, count))
+    return first
+
+
+def _complex_step_3d(stress_function, deformation, parameters) -> np.ndarray:
+    """A (N, 9, 9) with A[:, a, b] = Im P(F + i h e_b)_a / h, over point slices of COMPLEX_STEP_POINTS."""
+    count = len(deformation)
     tangent = np.empty((count, FULL, FULL))
     for start in range(0, count, COMPLEX_STEP_POINTS):
         rows = slice(start, min(start + COMPLEX_STEP_POINTS, count))
         local = _sliced(parameters, rows, count)
         values = deformation[rows]
-        first[rows] = np.real(stress_function(values, local))
         perturbed = values.astype(np.complex128)
         for column in range(FULL):
             perturbed[:, column] += 1j * COMPLEX_STEP
             tangent[rows, :, column] = np.imag(stress_function(perturbed, local)) / COMPLEX_STEP
             perturbed[:, column] = values[:, column]
-    return first, tangent
+    return tangent
 
 
 def _cauchy_3d(deformation, first) -> np.ndarray:
@@ -397,11 +432,14 @@ def _j2_return(strain, bulk, shear, parameters, history, layout) -> tuple:
     trial = {'plastic_strain': plastic + increment[:, None, None] * direction,
              'equivalent_plastic_strain': alpha + math.sqrt(2.0 / 3.0) * increment,
              'back_stress': back + (2.0 / 3.0 * kinematic * increment)[:, None, None] * direction}
-    theta = np.where(yielding, 1.0 - 2.0 * shear * increment / safe_norm, 1.0)
-    theta_bar = np.where(yielding, 1.0 / (1.0 + hardening / (3.0 * shear)) - (1.0 - theta), 0.0)
-    direction_pairs = _pairs(direction, layout)
-    tangent = (bulk[:, None, None] * layout.one_one + (2.0 * shear * theta)[:, None, None] * layout.deviatoric
-               - (2.0 * shear * theta_bar)[:, None, None] * direction_pairs[:, :, None] * direction_pairs[:, None, :])
+
+    def tangent():
+        theta = np.where(yielding, 1.0 - 2.0 * shear * increment / safe_norm, 1.0)
+        theta_bar = np.where(yielding, 1.0 / (1.0 + hardening / (3.0 * shear)) - (1.0 - theta), 0.0)
+        direction_pairs = _pairs(direction, layout)
+        return (bulk[:, None, None] * layout.one_one + (2.0 * shear * theta)[:, None, None] * layout.deviatoric
+                - (2.0 * shear * theta_bar)[:, None, None] * direction_pairs[:, :, None]
+                * direction_pairs[:, None, :])
     return _pairs(stress, layout), tangent, trial, stress
 
 
@@ -454,8 +492,7 @@ def _creep_return(model, strain, bulk, shear, parameters, history, time_step, la
                 converged = True
                 break
         if not converged:
-            raise FloatingPointError(f'{model}: the backward-Euler creep increment did not converge in '
-                                     f'{CREEP_MAX_ITERATIONS} iterations (time step too large for the creep rate)')
+            raise FloatingPointError(creep_message(model))
         _, slope = creep_rate(model, q_trial - 3.0 * g * step, params)
         increment[active] = step
         slope_term[active] = time_step * slope / (1.0 + 3.0 * g * time_step * slope)
@@ -468,10 +505,12 @@ def _creep_return(model, strain, bulk, shear, parameters, history, time_step, la
     flow = 1.5 * trial_deviator / safe_stress[:, None, None]   # 3/2 s / q
     trial = {'creep_strain': creep + increment[:, None, None] * flow,
              'equivalent_creep_strain': equivalent + increment}
-    extra = np.where(active, 3.0 * shear * (increment / safe_stress - slope_term), 0.0)
-    direction_pairs = _pairs(direction, layout)
-    tangent = (bulk[:, None, None] * layout.one_one + (2.0 * shear * theta)[:, None, None] * layout.deviatoric
-               + (2.0 * shear * extra)[:, None, None] * direction_pairs[:, :, None] * direction_pairs[:, None, :])
+
+    def tangent():
+        extra = np.where(active, 3.0 * shear * (increment / safe_stress - slope_term), 0.0)
+        direction_pairs = _pairs(direction, layout)
+        return (bulk[:, None, None] * layout.one_one + (2.0 * shear * theta)[:, None, None] * layout.deviatoric
+                + (2.0 * shear * extra)[:, None, None] * direction_pairs[:, :, None] * direction_pairs[:, None, :])
     return _pairs(stress, layout), tangent, trial, stress
 
 

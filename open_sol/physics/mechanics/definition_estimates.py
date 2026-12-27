@@ -1,10 +1,14 @@
 """Memory / run-time estimate pieces both FEM solid estimators share (definition.py triangles, definition3d.py
 tetrahedra): the 'linear' K_ff / tangent factor items and their fill, the ModalPencil basis counts and cuDSS phases, the
 kept HarmonicSystem's cuDSS pencil items, the MUMPS / PARDISO host factor items, the host assembly prices and the
-pattern_sum stream; imported by both definitions at module level (mechanics sub file "Memory estimates")."""
+pattern_sum stream, the device element kernels of the nonlinear solids (finite_strain_kernels.py); imported by the
+definitions at module level (mechanics sub file "Memory estimates")."""
+import math
+
 from ...core import time_estimate as te
 from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, EIGEN_SOLVE_PHASE, FLOAT64_BYTES,
                                      FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, host_counted_lu_bytes)
+from ...fem.fixed_pattern import device_pattern_bytes
 from ...model.definition_helpers import eigen_factorization, eigen_subspace_size, host_direct_back_end
 from ...model.schema import solver_backend
 from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, DEVICE_PENCIL_MIN_ENTRIES, MIXED_EIGEN_MIN_UNKNOWNS,
@@ -12,6 +16,7 @@ from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, DEVICE_PENCIL_
 from ...solvers.host_direct import (HOST_DIRECT_BACK_ENDS, double_of, factor_label, host_direct_precision,
                                     solver_host_bytes, superlu_bytes_scale)
 from .definition_common import modal_resonance_count
+from .finite_strain_kernels import element_flops, geometry_values, state_size
 from .modal import EXTRA_EIGENVALUES
 
 # FEM host assembly price of the run-time recipes (solver_fem / solver_fem3d, host float64; uncalibrated: compare with
@@ -22,6 +27,10 @@ FEM_ASSEMBLY_CALLS = 200
 # host CSR passes of fem.assembly.pattern_sum / pattern_combination (read + write of the entry bytes each), counted from
 # the code: tocoo of each part, the concatenation, the COO -> CSR counting sort, its index sort and the duplicate sum
 CSR_REBUILD_PASSES = 5
+# device element kernels of the nonlinear solids: (dimension, order) -> (nodes, elements per tangent launch:
+# fem.assembly / assembly3d CHUNK_ELEMENTS); host passes over the flat vectors per iteration (sums, norms; guess)
+_FINITE_STRAIN_SIZES = {(2, 1): (3, 16384), (2, 2): (6, 16384), (3, 1): (4, 1000), (3, 2): (10, 1000)}
+_FINITE_STRAIN_VECTOR_PASSES = 30
 
 
 LINEAR_STATIC_STATE_PHASE = 'static state'   # the 'linear' factor solve_static_state releases before the pencils
@@ -93,6 +102,49 @@ def linear_factor_items(dofs, entries, back_end, on_gpu, dimensions, kept=True, 
     group = [values, solving, solution] + ([maps, refresh] if refreshed else [])
     return [], [(phase, label, size) for label, size in group], factors
 
+
+
+def finite_strain_device_items(dimension, order, hoop, model, unknowns, entries, elements, points, dynamic) -> list:
+    """Pool run items of the nonlinear solids' device element kernels (finite_strain_kernels.FiniteStrainKernels, taken
+    array by array on the solid's dofs): point geometry and moduli, two state copies, the scatter pattern, tangent
+    values, one chunk of element blocks and the flat vectors; dynamic: mass, damping and an increment's base values."""
+    n_local, chunk_elements = _FINITE_STRAIN_SIZES[dimension, order]
+    rule = max(points // max(elements, 1), 1)
+    block = 3 if dimension == 3 else 1   # the 2D pattern is built on scalar components (fem.finite_strain)
+    items = [('nonlinear solid kernels: point geometry, dofs and moduli (float64)',
+              elements * (FLOAT64_BYTES * geometry_values(dimension, n_local, rule, hoop) + INT32_BYTES * n_local)),
+             ('nonlinear solid kernels: committed and trial point states (history, Cauchy stress)',
+              2 * FLOAT64_BYTES * state_size(model) * points),
+             ('nonlinear solid kernels: tangent scatter pattern (dofs, ranks, free take)',
+              device_pattern_bytes(dimension * n_local // block, elements, unknowns, entries, block=block,
+                                   reduced_entries=entries)),
+             ('nonlinear solid kernels: tangent values, element blocks of one chunk and vectors (float64)',
+              FLOAT64_BYTES * (entries + min(elements, chunk_elements) * (dimension * n_local) ** 2 + 2 * unknowns))]
+    if dynamic:
+        items.append(('nonlinear solid kernels: mass, damping and increment values (float64)',
+                      3 * FLOAT64_BYTES * entries))
+    return items
+
+
+def finite_strain_iteration_ops(dimension, order, hoop, model, unknowns, entries, elements, points) -> tuple:
+    """Ops of one Newton iteration on the device element kernels: a force call (displacement up, force down with its one
+    sync) and a tangent call per chunk with its scatter; the vectors and norms of the loop on the host."""
+    n_local, chunk_elements = _FINITE_STRAIN_SIZES[dimension, order]
+    rule = max(points // max(elements, 1), 1)
+    launches = 2 * max(math.ceil(elements / chunk_elements), 1)
+    width = dimension * n_local
+    force_flops, tangent_flops = element_flops(dimension, n_local, rule, hoop, model)
+    geometry = FLOAT64_BYTES * geometry_values(dimension, n_local, rule, hoop) + INT32_BYTES * n_local
+    gathered = geometry + FLOAT64_BYTES * (width + rule * state_size(model))
+    blocks = FLOAT64_BYTES * width * width
+    ranks = 2 * n_local * n_local * (1 if dimension == 3 else 4)   # uint16 per scalar dof pair (2D: per entry)
+    return (te.Elementwise(elements * (gathered + FLOAT64_BYTES * width),
+                           elements * FLOAT64_BYTES * (width + rule * state_size(model)),
+                           flops=elements * force_flops, flop_bytes=FLOAT64_BYTES),
+            te.Elementwise(elements * (gathered + 2 * blocks + ranks), elements * 2 * blocks, launches=launches,
+                           flops=elements * tangent_flops, flop_bytes=FLOAT64_BYTES),
+            te.Transfer(2 * FLOAT64_BYTES * unknowns), te.Sync(1),
+            te.HostStream(_FINITE_STRAIN_VECTOR_PASSES * FLOAT64_BYTES * unknowns), te.PythonCalls(40 + launches))
 
 
 def eigen_basis_counts(context, dofs, rigid_motions=0, pml=False) -> tuple:

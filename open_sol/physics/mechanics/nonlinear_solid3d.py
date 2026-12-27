@@ -4,7 +4,8 @@ generalised-alpha marching and commit) on vector Lagrange P1 / P2 tetrahedra wit
 linear elastic, neo-Hookean, Mooney-Rivlin, J2 plasticity, Norton / Garofalo creep; frictionless rigid-plane contact on
 mesh faces (contact3d.py); total-Lagrangian kernels in fem.finite_strain3d on one fixed block pattern. Holds, free set,
 rigid-motion check, tangent factors and reactions by system_fem3d.ElasticFEMSystem3D on the full-mesh map (state,
-outputs and probes on that map; dofs of no solid element are neither free nor loaded). Host numpy."""
+outputs and probes on that map; dofs of no solid element are neither free nor loaded). Host numpy or the device element
+kernels, as in 2D (`_uses_device_kernels`)."""
 # Differences from 2D beyond the dimension: loads are consistent face / body vectors of fem.elasticity3d on the faces /
 # elements beside the solid; a singular or failed tangent factorisation (ArithmeticError / RuntimeError of the
 # factor) becomes a Newton failure (step cut) by _SingularTangent, not an abort; the free-dof solve of a zero right-hand
@@ -86,7 +87,8 @@ class _NonlinearSystem3D(ElasticFEMSystem3D):
         return (key is not None and held is not None and math.isclose(key, held, rel_tol=REUSE_RTOL, abs_tol=0.0)
                 and self._tangent_held and self._solution is not None)
 
-    def solve_tangent_reduced(self, reduced, rhs) -> np.ndarray:
+    def _guarded_solve(self, solve, rhs) -> np.ndarray:
+        """solve(rhs) (a factorisation and its solve) by the rules of the class docstring."""
         rhs = np.asarray(rhs, dtype=np.float64)
         if not np.any(rhs):
             return np.zeros(rhs.size)
@@ -96,11 +98,19 @@ class _NonlinearSystem3D(ElasticFEMSystem3D):
         self._require_assembled()
         self._factor_key = None
         try:
-            solution = super().solve_tangent_reduced(reduced, rhs)
+            solution = solve(rhs)
         except (ArithmeticError, RuntimeError) as exc:
             raise _SingularTangent(f'tangent factorisation failed: {exc}') from None
         self._factor_key = self.reuse_key
         return solution
+
+    def solve_tangent_reduced(self, reduced, rhs) -> np.ndarray:
+        solve = super().solve_tangent_reduced
+        return self._guarded_solve(lambda vector: solve(reduced, vector), rhs)
+
+    def solve_tangent_device(self, values, indptr, indices, rhs) -> np.ndarray:
+        solve = super().solve_tangent_device
+        return self._guarded_solve(lambda vector: solve(values, indptr, indices, vector), rhs)
 
 
 class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
@@ -145,6 +155,7 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
         self.contacts = []
         self.probes = []          # (FieldProbe, element, reference coordinates (3,))
         self._assembler = None
+        self._kernels = None      # finite_strain_kernels.FiniteStrainKernels (_uses_device_kernels), else None: host
         self._dirty = True
         self._solved = False
         self.time = 0.0
@@ -265,6 +276,7 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
         self._deformation = assembler.deformation(self._u)
         self._cauchy = np.zeros((assembler.n_points, 3, 3))
         self._elastic_stiffness()
+        self._kernels = self._device_kernels()
         self._loads = []   # (unit load vector, its factor t -> float): _external
         units = np.eye(COMPONENTS)
         adjacent = self.domain.mesh.face_elements
@@ -326,6 +338,7 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
         solid)."""
         if self._outputs is not None:
             return self._outputs
+        self._point_state()
         assembler = self._assembler
         outputs = {}
         for prefix, vector in (('u', self._u), ('v', self._v)):

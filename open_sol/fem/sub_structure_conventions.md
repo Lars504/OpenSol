@@ -478,6 +478,9 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   group per CHUNK_ELEMENTS chunk, extra groups (contact faces) after them: a face group must touch a solid element.
   Rules: P1 one point, P2 the 4-point degree-2 rule (not TangentAssembler3D's 14), mass from the exact reference
   products; the tangent multiplies only the lower column groups (A must be symmetric). Affine elements only.
+- `kernel_parts()` (both assemblers) hands the point geometry to the device kernels (mechanics
+  finite_strain_kernels.py) in this point numbering and pattern group order: a change of either edits it too. The 3D
+  part keeps reference gradients and J^-1 per element, 2D (curved elements, hoop row) physical gradients per point.
 
 ## Coefficient-form spaces (`coefficient_pde.py`; runtime: physics/pde)
 - `CoefficientSpace` blocks are (m, N r, N r) with local row N p + k (field k of dof p), matching
