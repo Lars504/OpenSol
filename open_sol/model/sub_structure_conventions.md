@@ -350,6 +350,8 @@ Masks and paint order:
 - Conformal self-tests set tolerances below the staircase error, so that a silent fallback fails: keep it so.
 - Subpixel smoothing: `subpixel_geometry` is backend neutral, so an array operation there must exist in numpy and cupy;
   `subpixel_memory_estimate` is rough and passes only because the arrays are small.
+- 3D faces treat interfaces as vertical within a layer (n_z only 0 or 1). Slanted walls have a true n_z only in the
+  interface cells (`cells=True`), whose normal has an arbitrary sign per cell: use n_i n_j only.
 
 ### Build memory (ledger, `estimate_verdict`)
 - The peak is read right only if `build_session` emptied the pool first and nothing calls `free_all_blocks` during the

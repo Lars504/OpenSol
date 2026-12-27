@@ -1,7 +1,7 @@
-"""Self-tests of subpixel smoothing: interface geometry, the averaged eps of the FDTD / FDFD / em_modes /
-em_fdtd_3d engines and of the mode ports (builds only, on the cpu backend and the gpu, cpu vs gpu), and the
-translation invariance of a dielectric-disk resonance (model runs; em_modes slab modes: example
-analytic_modes_subpixel_slab_thickness)."""
+"""Self-tests of subpixel smoothing: interface geometry (with the full normals of the 3D interface cells), the averaged
+eps of the FDTD / FDFD / em_modes / em_fdtd_3d engines and of the mode ports (builds only, on the cpu backend and the
+gpu, cpu vs gpu), and the translation invariance of a dielectric-disk resonance (model runs; em_modes slab modes:
+example analytic_modes_subpixel_slab_thickness)."""
 import math
 
 import numpy as np
@@ -392,6 +392,78 @@ def _em3d_checks(registry, add, backend='auto', geometry_sets=None):
         session.close()
 
 
+# ---- 3D interface cells: a square frustum turned about z, so its four sides are slanted in all three planes, and its
+# ends are horizontal, on a graded grid (geometry only: no physics, no engine) ----
+_FRUSTUM = {'cx': 0.5071e-6, 'cy': 0.4936e-6, 'side': 0.62e-6, 'z0': 0.3137e-6, 'z1': 0.6581e-6}   # side at z0
+_FRUSTUM_TURN, _FRUSTUM_SIDEWALL = math.radians(20.0), math.radians(25.0)
+# 1 um along each axis in 20 cells of 40 .. 60 nm (x), 50 nm (y), 60 .. 40 nm (z)
+_FRUSTUM_WIDTHS = ((40e-9, 60e-9), (50e-9, 50e-9), (60e-9, 40e-9))
+# n_i n_j of plane faces is exact but for the lattice: lines 1 / 4 cell apart that locate the face to 1 / 128 cell turn
+# it by a few 1e-3, by more only where the face grazes a corner of the cell (hence the maximum)
+_CELL_NORMAL_MEAN, _CELL_NORMAL_MAX = 0.015, 0.05
+_CELL_AXIS_TOLERANCE = 1e-4             # horizontal ends and |n| = 1: exact by the symmetry of the lattice, but for the
+                                        # float32 round-off of its 8192-term sums
+_CELL_VOLUME_TOLERANCE = 3e-3           # lines 1 / 4 cell apart round the edges of the body by ~5e-4 of its volume
+
+
+def _interface_cells_checks(add, backend):
+    """InterfaceCells3D of a frustum of known faces: |n| = 1, n_i n_j against the face normals at the cells whose normal
+    sees one face only, and the volume of the body from the fills and the cells it fills."""
+    from ..core.domain3d import Domain3D
+    from .geometry import resolve_geometry
+    from .subpixel_geometry import build_interface_geometry_3d
+    turn, sidewall, side = _FRUSTUM_TURN, _FRUSTUM_SIDEWALL, _FRUSTUM['side']
+    corners = [(_FRUSTUM['cx'] + side * math.sqrt(0.5) * math.cos(turn + (0.25 + 0.5 * quarter) * math.pi),
+                _FRUSTUM['cy'] + side * math.sqrt(0.5) * math.sin(turn + (0.25 + 0.5 * quarter) * math.pi))
+               for quarter in range(4)]
+    spec = ModelSpec(
+        title='interface cells of a turned frustum',
+        domain=DomainSpec(size_x=_SIZE_3D, size_y=_SIZE_3D, size_z=_SIZE_3D),
+        geometry=[GeometrySpec('frustum', 'polygon', {'points': corners, 'z0': _FRUSTUM['z0'], 'z1': _FRUSTUM['z1'],
+                                                      'sidewall_angle': math.degrees(sidewall)})])
+    domain = Domain3D.from_widths(*(np.linspace(*ends, 20) for ends in _FRUSTUM_WIDTHS), {}, _SIZE_3D, _SIZE_3D,
+                                  _SIZE_3D, backend=backend)
+    cells = build_interface_geometry_3d(domain, resolve_geometry(spec, {}), [['frustum']], cells=True).kind('cells')
+    location, cell_a, fill, normal = (np.array(_host(getattr(cells, name)))
+                                      for name in ('location', 'cell_a', 'fill', 'normal'))
+    add('cells3d_unsorted_locations', float(np.count_nonzero(np.diff(location) <= 0)), 0.0)
+    add('cells3d_unit_normal', float(np.max(np.abs((normal.astype(np.float64) ** 2).sum(axis=1) - 1.0),
+                                            initial=0.0)), _CELL_AXIS_TOLERANCE)
+
+    # the body: normals . r <= limits. Inward offset of the sides (z - z0) tan(sidewall) -> outward normal
+    # (cos s cos t, cos s sin t, sin s)
+    angles = turn + 0.5 * math.pi * np.arange(4)
+    normals = np.array([(math.cos(sidewall) * math.cos(angle), math.cos(sidewall) * math.sin(angle),
+                         math.sin(sidewall)) for angle in angles] + [(0.0, 0.0, 1.0), (0.0, 0.0, -1.0)])
+    base_centre = np.array([_FRUSTUM['cx'], _FRUSTUM['cy'], _FRUSTUM['z0']])
+    limits = np.append(normals[:4] @ base_centre + math.cos(sidewall) * 0.5 * side, [_FRUSTUM['z1'], -_FRUSTUM['z0']])
+    points = np.stack(np.meshgrid(*domain.cell_centers(), indexing='ij'), axis=-1).reshape(-1, 3)
+    widths = np.stack(np.meshgrid(*domain.cell_widths(), indexing='ij'), axis=-1).reshape(-1, 3)
+    depth = limits - points @ normals.T                               # (cells, faces), > 0 inside
+    # the normal reads the ellipsoid of semi-axes = the cell widths: its half extent along each face normal
+    clear = depth[location] > np.sqrt(widths[location] ** 2 @ (normals ** 2).T)
+    side_errors, end_errors, seen = [], [], []
+    for face, exact in enumerate(normals):
+        rows = np.delete(clear, face, axis=1).all(axis=1)
+        products = normal[rows, :, None].astype(np.float64) * normal[rows, None, :]
+        errors = np.abs(products - np.outer(exact, exact)).max(axis=(1, 2), initial=0.0)
+        (side_errors if face < 4 else end_errors).append(errors)
+        seen.append(int(errors.size))
+    add('cells3d_faces_without_cells', float(seen.count(0)), 0.0)
+    side_errors, end_errors = np.concatenate(side_errors), np.concatenate(end_errors)
+    add('cells3d_side_normal_mean', float(np.mean(side_errors)) if side_errors.size else math.inf, _CELL_NORMAL_MEAN)
+    add('cells3d_side_normal_max', float(np.max(side_errors, initial=0.0)), _CELL_NORMAL_MAX)
+    add('cells3d_end_normal_max', float(np.max(end_errors, initial=0.0)), _CELL_AXIS_TOLERANCE)
+
+    inside = (depth > 0.0).all(axis=1)
+    share = inside.astype(np.float64)
+    share[location] = np.where(inside[cell_a], fill, 1.0 - fill)
+    height = _FRUSTUM['z1'] - _FRUSTUM['z0']
+    top_side = side - 2.0 * height * math.tan(sidewall)
+    volume = height / 3.0 * (side ** 2 + side * top_side + top_side ** 2)
+    add('cells3d_volume', abs(float((share * widths.prod(axis=1)).sum()) / volume - 1.0), _CELL_VOLUME_TOLERANCE)
+
+
 def _consistency_2d(registry, add, backend='auto', geometry_sets=None):
     """The 2D consistency builds (E_z / H_z FDTD, FDFD, em_modes) on `backend`; returns their window values."""
     window_values = {}
@@ -428,9 +500,9 @@ def _geometry_differences(add, label, cpu_sets, gpu_sets, names):
 
 
 def _check_cpu_gpu(results_by_name):
-    """The consistency sub-checks (2D and em_fdtd_3d) on the cpu backend, and with a usable GPU on the gpu too, plus
-    the cpu vs gpu interface geometry and the 2D averaged window eps; error = number of failed sub-checks, tolerance
-    0."""
+    """The consistency sub-checks (2D, em_fdtd_3d, 3D interface cells) on the cpu backend, and with a usable GPU on the
+    gpu too, plus the cpu vs gpu interface geometry and the 2D averaged window eps; error = number of failed sub-checks,
+    tolerance 0."""
     from ..core.backend import gpu_available
     from .schema import get_registry
     registry = get_registry()
@@ -442,6 +514,7 @@ def _check_cpu_gpu(results_by_name):
         sets_2d[backend], sets_3d[backend] = {}, {}
         window_values[backend] = _consistency_2d(registry, add, backend, sets_2d[backend])
         _em3d_checks(registry, add, backend, sets_3d[backend])
+        _interface_cells_checks(add, backend)
     if 'gpu' not in backends:
         return checks.result(gpu_builds='skipped (no usable GPU)')
     add = _check_adder(checks)
@@ -574,7 +647,11 @@ SUBPIXEL_SELFTEST_CASES = (
                     'error (also after an eps_r slot write and rebuild), pillar sidewall n^2 radial, the slab '
                     'thickness from the E_x (arithmetic) and E_z (harmonic) faces of one column within '
                     f'{_Z_THICKNESS_TOLERANCE:g}, a pillar layer equals the em_modes smoothed cross-section and a z '
-                    'mode port\'s point materials. With both backends: the interface geometry (2D and 3D) has the '
+                    'mode port\'s point materials. The 3D interface cells of a turned frustum on a graded grid '
+                    '(geometry only) have unit normals, n_i n_j of the faces (sides mean '
+                    f'{_CELL_NORMAL_MEAN:g} / max {_CELL_NORMAL_MAX:g}, horizontal ends {_CELL_AXIS_TOLERANCE:g}) and '
+                    f'fills that add up to the volume ({_CELL_VOLUME_TOLERANCE:g}). With both backends: the '
+                    'interface geometry (2D and 3D) has the '
                     'same locations and representative / face-mean cells, fill, n_d^2 and '
                     f'face shares within {_GEOMETRY_TOLERANCE:g}, and the 2D averaged window eps (E_z cells, H_z '
                     f'faces) agree within {_RELATIVE_TOLERANCE:g} relative. Without a usable GPU only the cpu '
