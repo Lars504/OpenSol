@@ -84,9 +84,10 @@ Root rules: structure_conventions.md "Solver roles".
 - Run-time recipes: every SolverType sets `time_estimate(values, SolverWork)` (explicit_kernels none: the physics counts
   its steps); its items' `counter` / `seconds_counter` name its own work_counters, timers only at existing syncs; a new
   counter or timer joins work_counters and the recipe in the same edit (iteration counts: pcg.py header).
-- Solve-method steps of a job (`solve_steps.py`: direct, shift-invert, pcg, banded, line_block, sweeps,
+- Solve-method steps of a job (`solve_steps.py`: direct, shift-invert, pcg, banded, dense LU, line_block, sweeps,
   nedelec_krylov) name the recipe's items by the runtime's label constants (`pcg.ITERATIONS_ITEM` / `SETUP_ITEM`,
-  `nedelec_krylov.ITERATIONS_ITEM`, `banded.*_ITEM`, `line_block.*_ITEM`, `block_eigen.ITERATIONS_ITEMS`,
+  `nedelec_krylov.ITERATIONS_ITEM`, `banded.*_ITEM`, `dense_lu.*_ITEM`, `line_block.*_ITEM`,
+  `block_eigen.ITERATIONS_ITEMS`,
   `arpack_shift_invert.*_ITEM`, `direct_estimates.time_item_labels`; a reduced sweep's `REDUCED_*_ITEM` live in
   `solve_steps.py` itself, the model's recipe imports them): a recipe item is never a bare literal, and a renamed or
   new item changes its builder in the same edit (else the solve flow notes a missing item).
@@ -355,6 +356,16 @@ PARDISO: section "host_direct". Rules across files:
 - The runtime is the PCGSolver protocol: `factorize` copies the CSR to the host and raises ValueError above
   `max_bandwidth` (8, before allocating bands), for an unsymmetric operator (`SYMMETRY_TOLERANCE`) or a non-SPD one.
   Double only; host O(n) memory, not estimated. Not yet: per-order (m / l / q) batching, complex operators.
+
+## dense_lu (`DenseLUSolver`; role 'linear' with operator class 'dense': pressure_acoustics_bem_3d)
+- One solve per matrix, no kept factor: `solve(matrix, rhs)` of a C-contiguous complex128 matrix on the backend; the
+  matrix content is undefined afterwards (double factors it in place). Route rules, GMRES stop and gate, and what was read
+  in the cupy source: dense_lu.py header.
+- The operator class 'dense' keeps the sparse solver types out of the role and dense_lu out of every sparse role
+  (`solver_misfit`), so neither side lists the other. A new boundary-element physics takes the class, not a new type.
+- Mixed is opt-in (node precision mixed or solver_defaults.precision mixed); its failure or missing room is a
+  RuntimeWarning, a counter (double_fallbacks, no_room_double_solves) and the double route, never a wrong answer. The
+  matrix bytes are the physics' (it books a `RoomSized` item with the same `SINGLE_ROOM_FACTOR`).
 
 ## arpack_shift_invert (`ArpackShiftInvertSolver`; role 'eigen')
 Algorithms, constants and their measurements (several shifts and ShiftPencil, inertia counts, device / host

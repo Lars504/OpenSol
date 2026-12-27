@@ -73,6 +73,8 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
 - The pressure_acoustics assembly runs at finalize, yet its time items sit in the study box: the 'assemble' step names
   them (text: done once, when the model is built). The 'linear' job's factor, solver copies and pencil terms carry
   `solver_item('linear', ...)`.
+- pressure_acoustics_bem_3d `_solve_method` (assemble, `solve_steps.dense_lu_solve_steps`, fields) is built inside its
+  memory estimator from the same labels; one frequency's steps.
 
 ## pressure_acoustics mirror planes (`symmetry` sound hard, `antisymmetry` sound soft)
 - `_create` passes `mirror_faces(spec, name)` to `set_mirror_faces` before the features apply. The solver drops object
@@ -224,9 +226,11 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
 - pair_sums_kernel (CUDA, numba, numpy: change together) returns the combined blocks (s D - alpha H, S + alpha K') of
   (target, panel) pairs, not the four kernels, with no point-sized temporaries; influence_rows adds the near pairs. Its
   arrays must be C-contiguous (numpy `nonzero` returns strided views). `_kernel_sums` is only the numpy twin's body.
-- The dense matrix is assembled row-chunked straight into one n x n array (CHUNK_VALUES pairs per block) and factored in
-  place as its transpose (lu_factor(matrix.T, overwrite_a) + lu_solve(trans=1)): the peak is ~1 matrix (16 n^2 bytes),
-  not 2-3. On gpu cupyx.scipy.linalg; whether it honours overwrite_a there was not measured.
+- The dense matrix is assembled row-chunked straight into one n x n array (CHUNK_VALUES pairs per block) and handed to
+  the 'linear' role (SolverRole operator 'dense', solver type dense_lu, solvers sub file "dense_lu"): double factors it
+  in place (peak 16 n^2 bytes), mixed (opt-in) keeps it beside a complex64 factor (24 n^2), so the caller may not read
+  the matrix after `solve`. The assembly and the dense solve are two memory phases of the estimate, and
+  assembly_seconds excludes the solve (the role's factor_seconds / solve_seconds).
 - The far field is about the area-weighted panel centroid (result extra reference_point): its phase changes with the
   reference, magnitudes do not. FarFieldRecord.result takes option frequency_index (default the last).
 - The hypersingular self term is the Hadamard finite part of the flat panel (bem3d._laplace_parts); the panel diameter
@@ -315,7 +319,7 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
   estimate (the solid's own factor items are still booked); in time also the explicit scheme, solid damping (Rayleigh
   or loss), a solid initial state, a staggered (partitioned) variant, restoring the coupled state from a snapshot.
 - pressure_acoustics_bem (2D) / pressure_acoustics_bem_3d: higher-order panels, a fast multipole or H-matrix (dense
-  only: 3D memory 16 n^2 bytes), interior or half-space problems (a ground plane by image kernels), coupling to
+  only: 3D memory 16-24 n^2 bytes), interior or half-space problems (a ground plane by image kernels), coupling to
   pressure_acoustics FEM or to a solid, reduced sweeps; a 2D far-field output. Axisymmetric (r, z) BEM: refused (ring
   kernels need elliptic integrals per azimuthal order and their own singular treatment, not cheap next to the full 3D
   body); open surfaces (zero-thickness screens) in 3D.

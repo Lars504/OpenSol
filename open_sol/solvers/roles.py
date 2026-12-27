@@ -8,7 +8,7 @@ SOLVER_ROLES = {'stepper': 'Time stepping', 'linear': 'Linear systems', 'shifted
                 'eigen': 'Eigenvalues'}
 # operator class -> text used in misfit reasons
 OPERATOR_CLASSES = {'spd': 'symmetric positive definite', 'complex_symmetric': 'complex symmetric',
-                    'general': 'general (non-symmetric)'}
+                    'general': 'general (non-symmetric)', 'dense': 'dense (boundary element)'}
 BACKENDS = {'gpu': 'GPU', 'cpu': 'CPU'}
 # precision -> GUI text; storage / compute dtypes per role are the runtime's business
 PRECISIONS = {'single': 'single precision', 'double': 'double precision', 'mixed': 'mixed precision',

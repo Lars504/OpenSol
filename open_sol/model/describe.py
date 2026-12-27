@@ -100,8 +100,8 @@ _SPEC_FIELD_HELP = {
                          'each role). A node no physics uses is a warning.',
     'ModelSpec.solver_defaults': 'Model-wide solver choices (SolverDefaultsSpec).',
     'SolverSpec.name': 'Identifier, unique among solvers; PhysicsSpec.solvers refers to it.',
-    'SolverSpec.type': 'Registered solver type: pcg, line_block, sparse_direct, arpack_shift_invert, block_eigen, '
-                       'explicit_kernels (see solvers: roles, settings and which physics use them).',
+    'SolverSpec.type': 'Registered solver type: pcg, line_block, sparse_direct, dense_lu, arpack_shift_invert, '
+                       'block_eigen, explicit_kernels (see solvers: roles, settings and which physics use them).',
     'SolverSpec.settings': 'Values of the solver type settings by name (see solvers); missing keys take the defaults.',
     'SolverDefaultsSpec.backend': (
         'auto (default) | gpu | cpu: where the run computes (api check / run backend=, CLI --backend override it); '
@@ -114,7 +114,8 @@ _SPEC_FIELD_HELP = {
         'offer it takes it, unless its solver node sets its own precision; the others keep their default (a '
         'validation info names them), e.g. double makes pcg and the time steppers double (sparse_direct / '
         'arpack_shift_invert / banded are double anyway); mixed reaches only pcg nodes, Automatic pcg of heat, '
-        'electric_currents, electrostatics and magnetostatics, and line_block / block_eigen nodes. A pcg node with '
+        'electric_currents, electrostatics and magnetostatics, the dense_lu of pressure_acoustics_bem_3d, and '
+        'line_block / block_eigen nodes. A pcg node with '
         'preconditioner multigrid and no own precision fails with mixed. check.json / summary.json solvers record '
         'the precision each role resolved to.'),
     'SolverDefaultsSpec.memory_check': (
@@ -1060,7 +1061,10 @@ _RESULTS_NOTES = (
         'cg_iterations, unconverged_solves} (linear: heat, electric_currents, electrostatics, magnetostatics, '
         'solid_mechanics, solid_mechanics_3d), sparse_direct {back_end, factorizations, factor_seconds, '
         'recycled_solves, gmres_iterations} (linear: em_fdfd_*, em_fdfd_nonlinear, drift_diffusion, '
-        'magnetic_fields_ac; shifted: heat in a thermal_noise study), line_block {batches, shifts, refinement_sweeps, '
+        'magnetic_fields_ac; shifted: heat in a thermal_noise study), dense_lu {factorizations, solves, '
+        'factor_seconds, solve_seconds, mixed also refinement_iterations, double_fallbacks, no_room_double_solves, '
+        'worst_backward_error, worst_unrefined_residual} (linear: pressure_acoustics_bem_3d), line_block {batches, '
+        'shifts, refinement_sweeps, '
         'rejected_shifts (re-solved by SuperLU), kept_factors, factor_solves, rejected_factor_solves, '
         'batched_operators, worst_accepted_residual} (shifted: heat thermal noise, em_fdfd_bor, em_modes; linear: '
         'em_fdfd_ez / _hz), arpack_shift_invert '

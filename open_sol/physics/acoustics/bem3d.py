@@ -1,8 +1,8 @@
 """3D exterior Helmholtz boundary elements (pressure_acoustics_bem_3d): flat triangular panels with constant pressure p
 and flux q = dp/dn, centroid collocation, the Burton-Miller combination of the conventional and the hypersingular
 boundary integral equations with analytic Laplace parts for the singular and near-singular integrals, the field at
-points and the far-field amplitude; array-module generic (numpy or cupy; the dense LU by scipy.linalg or
-cupyx.scipy.linalg, overwriting the one assembled matrix)."""
+points and the far-field amplitude; array-module generic (numpy or cupy; the one assembled dense matrix solved by
+solvers.dense_lu)."""
 # Convention exp(+j omega t): G(r) = exp(-j k r) / (4 pi r), (lap + k^2) G = -delta. n is the unit normal out of the
 # bodies (into the fluid), R = x - y, r = |R|, E = exp(-j k r). For x in the fluid p(x) = p_inc(x) + int (p dG/dn_y -
 # G q) ds_y; at a smooth boundary point (panel centroids) the 2D bem2d equations hold unchanged:
@@ -446,21 +446,10 @@ def influence_rows(xp, k, x, normal_x, geometry, rules, alpha, double_sign, *, f
     return double_part.reshape(near.shape), single_part.reshape(near.shape)
 
 
-def dense_solve(xp, matrix, rhs):
-    """Solution of matrix x = rhs (C-ordered square) by LU, overwriting matrix (scipy.linalg / cupyx.scipy.linalg):
-    the factor of matrix.T (a Fortran-ordered view, so LAPACK needs no copy) solved with trans=1."""
-    if xp is np:
-        from scipy.linalg import lu_factor, lu_solve
-    else:
-        from cupyx.scipy.linalg import lu_factor, lu_solve
-    factor = lu_factor(matrix.T, overwrite_a=True, check_finite=False)
-    return lu_solve(factor, rhs, trans=1, overwrite_b=False, check_finite=False)
-
-
-def solve_boundary(xp, panels, k, omega, density, incident, incident_flux, alpha):
-    """(p, q) complex (n,) on xp at the panel centroids: the Burton-Miller system (A_p diag a + A_q diag c) u = p_inc +
-    alpha q_inc - A_p b - A_q d (bem2d.boundary_coefficients), A_p = 1/2 I - D - alpha H, A_q = S + alpha (1/2 I + K'),
-    assembled per row chunk straight into the one dense matrix and solved by dense_solve."""
+def boundary_system(xp, panels, k, omega, density, incident, incident_flux, alpha) -> tuple:
+    """(matrix (n, n), rhs (n,), (a, b, c, d)) complex128 on xp at the panel centroids: the Burton-Miller system
+    (A_p diag a + A_q diag c) u = p_inc + alpha q_inc - A_p b - A_q d (bem2d.boundary_coefficients), A_p = 1/2 I - D -
+    alpha H, A_q = S + alpha (1/2 I + K'), assembled per row chunk straight into the one C-contiguous dense matrix."""
     n = panels.count
     rules = _rules(xp)
     geometry = panel_arrays(xp, panels)
@@ -479,8 +468,12 @@ def solve_boundary(xp, panels, k, omega, density, incident, incident_flux, alpha
         rhs[low:high] -= block_p @ b + block_q @ d
         matrix[low:high] = block_p * a[None, :] + block_q * c[None, :]
         del block_p, block_q
-    unknown = dense_solve(xp, matrix, rhs)
-    del matrix
+    return matrix, rhs, (a, b, c, d)
+
+
+def boundary_solution(coefficients, unknown) -> tuple:
+    """(p, q) (n,) at the panel centroids from the solution of boundary_system."""
+    a, b, c, d = coefficients
     return a * unknown + b, c * unknown + d
 
 

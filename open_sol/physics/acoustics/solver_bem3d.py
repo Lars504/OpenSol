@@ -9,7 +9,7 @@ import time
 
 import numpy as np
 
-from ...core.backend import host_copy, to_host, write_host_into
+from ...core.backend import backend_of, host_copy, synchronize, to_host, write_host_into
 from ...core.constants import DTYPE, TETRAHEDRON_MESH
 from ...core.harmonic_probe import HarmonicProbeRecord
 from ...core.solver_base import PhysicsSolver
@@ -17,7 +17,8 @@ from ...fem.dofs3d import lagrange_dofs_3d
 from ...fem.mesh import one_sided
 from ...fem.reduced_outputs import field_policy, wants_fields
 from ...fem.renderer3d import LagrangeSampleRenderer
-from .bem3d import KINDS, far_field, field_values, panels_from_surface, solve_boundary
+from ...solvers.dense_lu import DenseLUSolver
+from .bem3d import KINDS, boundary_solution, boundary_system, far_field, field_values, panels_from_surface
 from .solver_bem import FIELD_INFOS, STATE_NAMES
 from .surface3d import surface_triangles
 
@@ -85,7 +86,9 @@ class PressureAcousticsBEMPhysics3D(PhysicsSolver):
     coordinate_grids = ('cartesian',)
     grid_kind = TETRAHEDRON_MESH
 
-    def __init__(self, domain, *, density, sound_speed, panel_refinement=1, burton_miller=True, field_output=True):
+    def __init__(self, domain, *, density, sound_speed, panel_refinement=1, burton_miller=True, field_output=True,
+                 linear_solver=None):
+        """linear_solver: the 'linear' role's solvers.dense_lu.DenseLUSolver (None: a private double-precision one)."""
         if not (density > 0.0 and sound_speed > 0.0):
             raise ValueError(f'{self.type_label}: density and sound_speed must be > 0, got {density!r}, '
                              f'{sound_speed!r}')
@@ -96,6 +99,9 @@ class PressureAcousticsBEMPhysics3D(PhysicsSolver):
         self.panel_refinement = int(panel_refinement)
         self.burton_miller = bool(burton_miller)
         self.field_output = bool(field_output)
+        self.linear_solver = linear_solver if linear_solver is not None else DenseLUSolver(
+            'double', backend='cpu' if domain.xp is np else 'gpu', label=self._label)
+        self._private_solver = linear_solver is None   # its counters are this physics' own
         self.finalize_notes = []
         self.prepare(domain)
 
@@ -127,7 +133,7 @@ class PressureAcousticsBEMPhysics3D(PhysicsSolver):
         self.n_frequency_solves = 0
         self.n_field_evaluations = 0   # element fields shown (_show)
         self.min_panels_per_wavelength = math.inf
-        self.solve_seconds = 0.0     # assembly + dense solve wall time
+        self.assembly_seconds = 0.0  # boundary matrices, wall time (the dense solves: linear_solver.work_counters)
         self.field_seconds = 0.0     # field evaluation wall time (probes, far fields and elements)
 
     def finalize(self) -> None:
@@ -168,10 +174,13 @@ class PressureAcousticsBEMPhysics3D(PhysicsSolver):
         return dict(self.fields)
 
     def work_counters(self) -> dict:
-        return {'frequency_solves': self.n_frequency_solves, 'field_evaluations': self.n_field_evaluations,
-                'panels': 0 if self.panels is None else self.panels.count,
-                'min_panels_per_wavelength': self.min_panels_per_wavelength,
-                'solve_seconds': self.solve_seconds, 'field_seconds': self.field_seconds}
+        counters = {'frequency_solves': self.n_frequency_solves, 'field_evaluations': self.n_field_evaluations,
+                    'panels': 0 if self.panels is None else self.panels.count,
+                    'min_panels_per_wavelength': self.min_panels_per_wavelength,
+                    'assembly_seconds': self.assembly_seconds, 'field_seconds': self.field_seconds}
+        if self._private_solver:
+            counters.update(self.linear_solver.work_counters())
+        return counters
 
     # --- definition API -----------------------------------------------------
     def add_body(self, mask, kind, value=0.0) -> None:
@@ -257,8 +266,8 @@ class PressureAcousticsBEMPhysics3D(PhysicsSolver):
         return None
 
     def solve_frequency_response(self, frequency):
-        """The boundary solution at frequency [Hz] > 0 (one dense Burton-Miller solve), probe and far-field records,
-        and the element field where the field policy asks (field_output)."""
+        """The boundary solution at frequency [Hz] > 0 (one dense Burton-Miller solve by linear_solver), probe and
+        far-field records, and the element field where the field policy asks (field_output)."""
         frequency = float(frequency)
         if not (math.isfinite(frequency) and frequency > 0.0):
             raise ValueError(f'{self._label()}: a frequency response needs a frequency > 0 Hz, got {frequency!r}')
@@ -276,8 +285,12 @@ class PressureAcousticsBEMPhysics3D(PhysicsSolver):
                                              2.0 * math.pi / (k * float(panels.diameter.max())))
         started = time.perf_counter()
         incident, incident_flux = self._incident(panels.centroid, panels.normal, omega)
-        pressure, flux = solve_boundary(self.xp, panels, k, omega, self.density, incident, incident_flux, alpha)
-        self.solve_seconds += time.perf_counter() - started
+        matrix, rhs, coefficients = boundary_system(self.xp, panels, k, omega, self.density, incident, incident_flux,
+                                                    alpha)
+        synchronize(backend_of(matrix))   # the LU below waits for the assembly anyway: its seconds stay apart
+        self.assembly_seconds += time.perf_counter() - started
+        pressure, flux = boundary_solution(coefficients, self.linear_solver.solve(matrix, rhs))
+        del matrix, rhs
         self.n_frequency_solves += 1
         self._record(frequency, omega, pressure, flux)
         if self.field_output and wants_fields(self._field_policy, frequency):

@@ -26,6 +26,7 @@ _PROBE_POLAR = (0.0, 60.0, 120.0, 180.0)   # deg from +z (azimuth _PROBE_AZIMUTH
 _PROBE_AZIMUTH = 30.0         # deg
 _FAR_ANGLES = 12              # far-field directions in the xz plane (polar angle from +z)
 _TOLERANCE = 3e-2             # of max |p| (|F|) of the closed form
+_MIXED_TOLERANCE = 1e-9       # of the peak: mixed- against double-precision boundary solution (residual 1e-12)
 
 # ---- kernels on the curved ball (no gmsh) ----
 _BALL_CELLS = 6               # octant-split Kuhn cells per cube side (432 surface faces)
@@ -117,8 +118,10 @@ def _ball_panels(ball, kind):
 
 
 def _kernel_solve(ball, kind, ka):
-    """(probe pressures, far field, panel count) of one Burton-Miller bem3d solve on the ball."""
-    from .bem3d import far_field, field_values, solve_boundary
+    """(probe pressures, far field, panel count, largest relative difference of the mixed-precision boundary solution
+    from the double one, its counters) of one Burton-Miller bem3d solve on the ball."""
+    from ...solvers.dense_lu import DenseLUSolver
+    from .bem3d import boundary_solution, boundary_system, far_field, field_values
     panels = _ball_panels(ball, kind)
     k = ka / _RADIUS
     omega = k * _C
@@ -128,13 +131,18 @@ def _kernel_solve(ball, kind, ka):
     else:
         incident = np.exp(-1j * k * panels.centroid[:, 2])
         flux = -1j * k * panels.normal[:, 2] * incident
-    pressure, boundary_flux = solve_boundary(np, panels, k, omega, _RHO, incident, flux, -1j / k)
+    matrix, rhs, coefficients = boundary_system(np, panels, k, omega, _RHO, incident, flux, -1j / k)
+    mixed_solver = DenseLUSolver('mixed', backend='cpu')
+    mixed = mixed_solver.solve(matrix, rhs)   # leaves the matrix, which the double route overwrites
+    unknown = DenseLUSolver('double', backend='cpu').solve(matrix, rhs)
+    pressure, boundary_flux = boundary_solution(coefficients, unknown)
     offsets, _ = _probe_offsets()
     values = field_values(np, panels, k, offsets, pressure, boundary_flux)
     if kind != 'velocity':
         values = values + np.exp(-1j * k * offsets[:, 2])
     _, directions = _far_directions()
-    return values, far_field(np, panels, k, directions, pressure, boundary_flux), panels.count
+    return (values, far_field(np, panels, k, directions, pressure, boundary_flux), panels.count,
+            max_relative_error(mixed, unknown), mixed_solver.work_counters())
 
 
 def _check_kernels(_):
@@ -147,12 +155,17 @@ def _check_kernels(_):
     ball = _ball_surface()
     for name, (kind, ka) in _KERNEL_RUNS.items():
         k = ka / _RADIUS
-        values, far, count = _kernel_solve(ball, kind, ka)
+        values, far, count, mixed_difference, counters = _kernel_solve(ball, kind, ka)
         checks.add_error(f'{name} probes', max_relative_error(values, expected_pressure(kind, k, radii, polar)),
                          _TOLERANCE)
         if ka == 1.0:
             checks.add_error(f'{name} far field', max_relative_error(far, expected_far_field(kind, k, far_polar)),
                              _TOLERANCE)
+        checks.add_error(f'{name} mixed against double', mixed_difference, _MIXED_TOLERANCE)
+        checks.add(f'{name} mixed without fallback',
+                   counters['double_fallbacks'] == counters['no_room_double_solves'] == 0,
+                   {'iterations': counters['refinement_iterations'],
+                    'backward_error': counters['worst_backward_error']})
         details['panels'] = count
     return checks.result(**details)
 
@@ -167,7 +180,8 @@ _MODEL_FREQUENCIES = {'pulsating': (_C / (2.0 * math.pi * _RADIUS),),
                       'hard': (_C / (2.0 * math.pi * _RADIUS), _C / (2.0 * _RADIUS))}   # k a = 1, pi
 _MODEL_POLAR = (0.0, 60.0, 90.0, 180.0)   # deg in the xz plane, r = 2 a
 _FAR_PLANE_ANGLES = 36
-_GPU_VARIANTS = (SelfTestVariant('gpu', tolerance=1.0, backend='gpu', runs=('hard',)),)
+_GPU_VARIANTS = (SelfTestVariant('gpu', tolerance=1.0, backend='gpu', runs=('hard',)),
+                 SelfTestVariant('gpu_mixed', tolerance=1.0, backend='gpu', precision='mixed', runs=('hard',)))
 
 
 def _model_points():
@@ -305,7 +319,9 @@ BEM3D_SELFTEST_CASES = (
                      'exp(-j k z) on a sound-hard sphere at k a = 1 (probes and far field) and at k a = pi (the first '
                      'interior Dirichlet eigenvalue, Burton-Miller), a sound-soft sphere at k a = pi, against the Mie '
                      f'series ({_SERIES_TERMS} terms); probes at r = 2 a, 3 a, theta = 0, 60, 120, 180 deg, far field '
-                     f'at {_FAR_ANGLES} xz directions; each within {_TOLERANCE:g} of max |p| (|F|). error = number of '
+                     f'at {_FAR_ANGLES} xz directions; each within {_TOLERANCE:g} of max |p| (|F|). The '
+                     f'mixed-precision dense solve of every run lies within {_MIXED_TOLERANCE:g} of the double one, '
+                     'without a fallback. error = number of '
                      'failed sub-checks, tolerance 0.'),
         specs=lambda: {}, check=_check_kernels, max_wall_time=600.0),
     SelfTestCase(

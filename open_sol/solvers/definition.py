@@ -1,10 +1,10 @@
 """SolverType definitions ('pcg', 'line_block', 'sparse_direct', 'banded', 'arpack_shift_invert', 'block_eigen',
-'explicit_kernels', 'nedelec_krylov') and register(registry). Imports no cupy at module level; get_registry() imports it
-after model.study, before the physics definitions."""
+'explicit_kernels', 'nedelec_krylov', 'dense_lu') and register(registry). Imports no cupy at module level;
+get_registry() imports it after model.study, before the physics definitions."""
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..model.schema import Issue, Param, solver_backend
-from . import (arpack_shift_invert, banded, block_eigen, direct_estimates, explicit_kernels, host_direct, line_block,
-               multigrid, nedelec_krylov, pcg, sparse_direct)
+from . import (arpack_shift_invert, banded, block_eigen, cudss_factor, dense_lu, direct_estimates, explicit_kernels,
+               host_direct, line_block, multigrid, nedelec_krylov, pcg, sparse_direct)
 from .roles import SolverType
 
 _TOLERANCE_FLOOR = pcg.FLOAT32_TOLERANCE_FLOOR
@@ -756,8 +756,49 @@ NEDELEC_KRYLOV = SolverType(
     backend_misfit=_nedelec_krylov_misfit, unavailable_choices=_nedelec_krylov_unavailable)
 
 
+DENSE_LU_PARAMS = (
+    Param('precision', 'choice', 'double', label='Solver precision', choices=dense_lu.PRECISIONS,
+          choice_labels=(('double', 'Double precision'), ('mixed', 'Mixed precision')),
+          help='double: complex128 LU in place of the matrix (16 n^2 bytes for n panels). mixed: complex64 LU beside '
+               'the kept complex128 matrix (24 n^2 bytes), each solution refined by GMRES on the complex128 residual '
+               f'to a relative residual of {cudss_factor.MIXED_SOLVE_TOLERANCE:g} or a backward error of '
+               f'{cudss_factor.MIXED_SOLVE_BACKWARD_ERROR:g}; a solve that misses '
+               f'{cudss_factor.BACKWARD_ERROR_TOLERANCE:g} or finds no room for the factor runs in double with a '
+               'RuntimeWarning (counters double_fallbacks, no_room_double_solves).',
+          tip='Number precision of the dense factorisation.\n\n'
+              '- Double precision: the least memory; slow on most graphics cards for many panels.\n'
+              '- Mixed precision: factorises in single precision and corrects the result in double precision; needs '
+              'half as much memory again.'),
+)
+
+
+def _create_dense_lu(ctx, request):
+    return dense_lu.DenseLUSolver(precision=request.values['precision'], backend=request.backend,
+                                  label=lambda: f"{request.physics_name} {request.role} solver")
+
+
+def _validate_dense_lu(vctx, values, path):
+    if sparse_direct.scipy_available():
+        return []
+    return [Issue('error', path, 'the dense solver factorises with scipy (cupyx.scipy on the GPU needs it too), which '
+                                 'is not installed: pip install scipy', missing_package='scipy')]
+
+
+DENSE_LU = SolverType(
+    'dense_lu', 'Dense direct solver', roles=('linear',), params=DENSE_LU_PARAMS,
+    description='LU factorisation of the one dense complex matrix a boundary element model assembles per frequency '
+                '(the linear role of pressure_acoustics_bem_3d, Automatic there in double precision), on the backend '
+                'of the run (cuSOLVER through cupyx.scipy.linalg, or scipy.linalg). To solve in mixed precision add a '
+                'dense_lu node with precision mixed and assign it (physics solvers {"linear": "<node name>"}), or set '
+                'solver_defaults.precision mixed. No sparse system takes it.',
+    summary='Direct solver for the full matrix of a boundary element model.',
+    operators=('dense',), backends=('gpu', 'cpu'), precisions=dense_lu.PRECISIONS, grids=(TETRAHEDRON_MESH,),
+    create=_create_dense_lu, validate=_validate_dense_lu, memory_estimate=_empty_memory_estimate,
+    time_estimate=dense_lu.time_estimate)
+
+
 SOLVER_TYPES = (PCG, LINE_BLOCK, SPARSE_DIRECT, BANDED, ARPACK_SHIFT_INVERT, BLOCK_EIGEN, EXPLICIT_KERNELS,
-                NEDELEC_KRYLOV)
+                NEDELEC_KRYLOV, DENSE_LU)
 
 
 def _selftest_cases():
