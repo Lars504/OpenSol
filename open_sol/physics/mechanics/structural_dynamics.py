@@ -32,13 +32,12 @@ from ...core.renderer import FieldInfo
 from ...core.solver_base import ONE_LONG_STEP
 from ...model.schema import TIME_DEPENDENT_STUDY
 from .materials import DENSITY_SCHEMA, LOSS_ARRAYS, STIFFNESS_ARRAYS, VISCOELASTIC_ARRAYS
-from .plate_shell_dynamics import checked_rayleigh
+from .plate_shell_dynamics import STEP_RTOL, checked_rayleigh   # STEP_RTOL: also a step's start against the state's t
 from .viscoelastic import DISPLACEMENT, group_indices, parameter_groups
 
 QUASI_STATIC = 'quasi_static'
 DYNAMIC_SCHEMES = ('newmark', 'generalized_alpha')   # = nonlinear_solid.DYNAMIC_INTEGRATIONS (not imported: light)
 INITIAL_STATES = ('initial_values', 'static_equilibrium')
-STEP_RTOL = 1e-9   # relative step-size match of the kept J_FF factor and of a step's start against the state's time
 DYNAMIC_SCALARS = ('kinetic_energy', 'strain_energy', 'mechanical_energy', 'dissipated_energy')
 _STUDY = 'a dynamic time integration'
 

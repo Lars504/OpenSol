@@ -203,6 +203,8 @@ def _check_relaxed_bar(_):
               'K_sigma complex in the shell': bool(np.iscomplexobj(geometric.data)
                                                     and float(abs(geometric.imag).max()) > 1e-6 * peak),
               'K_sigma real on the window': float(abs(geometric[inner][:, inner].imag).max()) <= 1e-12 * peak}
+    physics.add_temperature_change(np.ones(mesh.n_elements, dtype=bool), 1.0)
+    checks['a temperature change drops the static state'] = physics._prestress is None
     for name, passed in checks.items():
         errors[name], tolerances[name] = (0.0 if passed else math.inf), 1.0
     return scaled_worst_result(errors, tolerances, text=text, peak_u_x=scale)
@@ -226,7 +228,8 @@ PML_3D_CASES = (
                      "shell as an unstretched clamped continuation, u_x against the 1D closed form (-E u'' = f on the "
                      'window, 0 in the shell, u = 0 at both clamps) and u_y = u_z = 0 within '
                      f'{_RELAX_TOLERANCE:g} of the peak; K_sigma is complex (stretched) in the shell and real on the '
-                     'window block. measured = error in tolerance units, tolerance 1.'),
+                     'window block; a temperature change added afterwards drops the kept state. measured = error in '
+                     'tolerance units, tolerance 1.'),
         specs=dict, check=_check_relaxed_bar),
     SelfTestCase(
         name='solid_fem3d_pml_bar_radiation', label='Solid mechanics 3D on tetrahedra: PML radiation Q of a leaky bar',

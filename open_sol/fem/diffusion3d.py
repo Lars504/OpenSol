@@ -118,6 +118,8 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         """Replace the dofs / values of an add_fixed_dofs handle (empty ids: none); it takes a new sequence, so it wins
         dofs shared with every earlier condition."""
         ids = np.asarray(dof_ids, dtype=np.int64).reshape(-1)
+        if ids.size and (ids.min() < 0 or ids.max() >= self.full.n_dofs):
+            raise ValueError(f'{self.label()}: a fixed dof lies outside 0 .. {self.full.n_dofs - 1}')
         values = np.broadcast_to(np.asarray(values, dtype=np.float64), ids.shape).copy()
         self.fixed_dofs[handle] = [ids, values, self._next_sequence()]
         self.values[ids] = values
@@ -130,7 +132,7 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
     def add_point_source(self, element, reference, power) -> None:
         """Add a point source of total `power` at a located point (element >= 0, reference coordinates (3,)); dropped
         when that element is not active."""
-        if int(element) < 0:
+        if not 0 <= int(element) < self.mesh.n_elements:
             raise ValueError(f'{self.label()}: the point source lies outside the mesh')
         self.point_sources.append((int(element), np.asarray(reference, dtype=np.float64).reshape(3), float(power)))
 

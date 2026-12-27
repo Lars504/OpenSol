@@ -90,10 +90,7 @@ class InertialLoads:
         physics = self.physics
         physics._loads_dirty = True
         if physics.prestressed:
-            if hasattr(physics, '_drop_prestress'):   # tetrahedra: the kept factor of the static state too
-                physics._drop_prestress()
-            else:
-                physics._prestress = None
+            physics._drop_prestress()
 
     def forget_mass(self) -> None:
         """The density changed."""

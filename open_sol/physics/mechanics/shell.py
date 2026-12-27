@@ -74,8 +74,9 @@ from .laminate import LAYER_FIELD_INFOS, TEMPERATURE_SLOT, Conditions, LaminateS
 from .load_path import LoadPathFollowing
 from .plate import mitc3_blocks
 from .plate_shell_dynamics import (TIME_INTEGRATIONS, CoupledLoads, LinearDynamics, check_rigid_motions,
-                                   base_acceleration_load, check_structure_poisson, energy_monitor, host_solve,
-                                   host_superlu, record_energy_monitors, restrict, shift_invert_modes, time_callable)
+                                   base_acceleration_load, check_structure_poisson, checked_nodes, energy_monitor,
+                                   host_solve, host_superlu, record_energy_monitors, restrict, shift_invert_modes,
+                                   time_callable)
 from .plate_shell_dynamics import energies as state_energies
 from .plate_shell_response import FrequencyResponse, ShownResponse, element_loss_factors, response_field
 from .shell_large_deflection import LargeDeflection, ShellElements
@@ -708,7 +709,8 @@ class ShellPhysics(FrequencyResponse, LoadPathFollowing, FinalTemperature, Physi
 
     def add_point_force(self, node, force, constant=False) -> None:
         """Global force [N] (three numbers or callables of t) at a mesh node."""
-        self._point_forces.append((int(node), self._force_functions(force, 'point force'), bool(constant)))
+        node = int(checked_nodes(node, self.n_points, self._label())[0])
+        self._point_forces.append((node, self._force_functions(force, 'point force'), bool(constant)))
         self._dirty = True
 
     def add_rib(self, rib):
@@ -730,7 +732,7 @@ class ShellPhysics(FrequencyResponse, LoadPathFollowing, FinalTemperature, Physi
     def set_initial_values(self, nodes, displacement, velocity) -> None:
         """Initial global (u, theta) and their rates (k, 6) at mesh nodes (k,) for the dynamic time integrations (held
         dofs start at 0; closed seam: written to the x_lo partner); before the first step."""
-        nodes = self._node_map[np.asarray(nodes, dtype=np.int64).reshape(-1)]
+        nodes = self._node_map[checked_nodes(nodes, self.n_points, self._label())]
         if self.n_time_steps:
             raise ValueError(f'{self._label()}: initial values must be set before the first time step')
         for name, values in (('displacement', displacement), ('velocity', velocity)):
@@ -753,8 +755,9 @@ class ShellPhysics(FrequencyResponse, LoadPathFollowing, FinalTemperature, Physi
         if component not in FIELD_INFOS and component not in LAYER_FIELD_INFOS:   # the latter refused without layers
             raise ValueError(f"shell probe component {component!r} is not one of "
                              f"{', '.join((*FIELD_INFOS, *LAYER_FIELD_INFOS))}")
-        probe = FieldProbe(int(node), 0, component)
-        self.probes.append((probe, int(node)))
+        node = int(checked_nodes(node, self.n_points, self._label())[0])
+        probe = FieldProbe(node, 0, component)
+        self.probes.append((probe, node))
         self._probe_names.append(name or f'probe_{len(self.probes)}')
         return probe
 

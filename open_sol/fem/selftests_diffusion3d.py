@@ -44,6 +44,7 @@ def _check_diffusion3d(_):
     window_faces_all = ('x_lo', 'x_hi', 'y_lo', 'y_hi', 'z_lo', 'z_hi')
     for order in (1, 2):
         system = FEMDiffusionSystem3D(mesh, order)
+        checks.add_raises(f'fixed_dof_outside_p{order}', lambda: system.add_fixed_dofs([-1], 0.0))
         points = system.full.dof_points()
         in_shell = np.zeros(system.full.n_dofs, dtype=bool)
         in_shell[shell_dof_locations(system.full)[0]] = True

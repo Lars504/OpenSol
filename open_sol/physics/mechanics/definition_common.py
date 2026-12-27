@@ -1599,6 +1599,16 @@ def support_result(solver, region, axes, unit):
             'rows': [[region.name, *forces]], **dict(zip(names, forces))}
 
 
+def static_background(context, stress_arrays, thermal_coupling) -> bool:
+    """A prestress without the loads (frequency_response) has something to relax: an initial stress of a material
+    (stress_arrays) or a thermal strain (a temperature_change feature, the coupling type thermal_coupling)."""
+    physics_spec = context.physics_spec
+    return (any(context.material_sets(name) for name in stress_arrays)
+            or any(feature.enabled and feature.type == 'temperature_change' for feature in physics_spec.features)
+            or any(coupling.enabled and coupling.type == thermal_coupling and coupling.target == physics_spec.name
+                   for coupling in context.spec.couplings))
+
+
 def stiffness_follows_state(context):
     """True when a spec material's stiffness (youngs_modulus, poisson_ratio, c_ij) references a physics state field or
     time t (the operator is re-assembled during the run)."""

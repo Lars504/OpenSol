@@ -333,6 +333,7 @@ class PiezoSolidFEMPhysics(SolidMechanicsFEMPhysics):
         if self._piezo_system is not None:
             self._piezo_system.set_electrode_drive(name, voltage, charge)
         self._loads_dirty = True
+        self._drop_prestress()   # the voltages are loads of the static state
 
     def electrode_values(self, electrode) -> tuple:
         """(V [V], Q) of an electrode in the last static solve, time step or shown real vibration mode (per its 1 m peak
