@@ -63,6 +63,23 @@ RCWA_SELFTEST_CASES = (
         check=_rcwa_check('check_rcwa_factorization'),
         max_wall_time=60.0),
     SelfTestCase(
+        name='rcwa_normal_vector',
+        label='RCWA: normal-vector factorisation of circles and oblique walls',
+        description="CPU checks of open_sol.rcwa (no model run) of factorization 'normal': a 1D metal grating equals "
+                    "'li' exactly (difference 0); a uniform raster gives eps I without coupling (1e-12); refusals "
+                    'without periods and of a single-cell checkerboard; diagonal stripes on a square lattice (eps 4 in '
+                    'air, period 0.5 um, 0.3 um deep, 1 um, orders up to 5) against the 1D grating of period 0.5 um / '
+                    'sqrt(2) turned by 45 deg (Li at -40..40): the error of the zero-order r and t across the stripes '
+                    "is below 0.5 x Laurent's, along them the rules agree (1e-9); lossless circular pillars (r = 0.25 "
+                    'um, period 0.9 um, eps 6.25, 37 harmonics, 1.3 um, theta 15 deg, phi 40 deg) with R + T = 1 '
+                    '(1e-9), their lossy twin at normal incidence with r_p = -r_s, t_p = t_s, no cross-polarisation '
+                    'and p on order (m, n) equal to s on (n, m) (1e-9); pillars of a mild contrast (eps 2.25 in 1.44, '
+                    "121 harmonics) with the amplitudes of 'li' within 3e-3 (common limit). error = number of failed "
+                    'sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_rcwa_check('check_rcwa_normal_vector'),
+        max_wall_time=60.0),
+    SelfTestCase(
         name='rcwa_fields',
         label='RCWA: reconstructed fields, interface continuity and plane waves',
         description='CPU checks of open_sol.rcwa (no model run): a three-layer stack (two lossy / dielectric '

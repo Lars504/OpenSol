@@ -3,8 +3,10 @@ polarisations, oblique incidence, 1D and 2D lattices, a lossy film; library medi
 balance of lossless 1D conical and 2D gratings, grating-equation order directions, the +-1 symmetry at normal
 incidence, the R_0(theta) = R_0(-theta) reciprocity of an asymmetric lossy grating, the x <-> y mirror of a square
 lattice), factorisation (Li vs Laurent convergence on a metallic lamellar grating, a y-uniform 2D grating equal to the
-1D one, the quasi-static effective-medium limit) and fields (tangential continuity at every interface, plane waves of
-a film). The SelfTestCases that run them live in model.selftests_rcwa, which passes its SubChecks.add."""
+1D one, the quasi-static effective-medium limit), the normal-vector rule (its 1D form is Li's, no walls, diagonal
+stripes against the 1D grating turned by 45 degrees, energy balance and symmetry of circular pillars, the common limit
+with Li's rule) and fields (tangential continuity at every interface, plane waves of a film). The SelfTestCases that
+run them live in model.selftests_rcwa, which passes its SubChecks.add."""
 import math
 import warnings
 
@@ -23,6 +25,14 @@ _EMT = 5e-4             # period / wavelength = 0.01: second-order effective-med
 _CONTINUITY = 1e-9      # tangential harmonics across interfaces (relative to their largest): the S-matrix solves
 _LI_GAIN = 0.2          # Li's error at M = 20 below this fraction of Laurent's (metallic TM: Laurent stalls ~1e-2)
 _LI_CONVERGED = 2e-3    # |R_0(M = 40) - R_0(M = 100)| of Li's rule on that grating
+# diagonal stripes, 'normal' against Laurent: on paper (first order in the error of the product rule, quasi-static
+# layer, eps 4 : 1, orders up to 5) its error in the effective permittivity is below 0.2 of Laurent's; a wrong sign of
+# eps_xy gives Laurent's error or more, a wrong sign of Delta twice as much
+_NORMAL_GAIN = 0.5
+# 'li' against 'normal' at 121 orders, eps 2.25 in 1.44: the rules differ by the share of (d eps / eps)^2 = 0.24 in the
+# orders cut off, ~1.5 %: up to 3e-3 in the effective permittivity of the layer, 2e-3 in the phase of t
+_RULES_AGREE = 3e-3
+_NO_WALLS = 1e-12       # convolution matrices of a uniform raster against eps I: round-off of the inverses
 _GOLD = 5e-3            # library gold at 1550 nm vs the description's -116 - 10.6j (rounded to 3 digits)
 
 _FILM_WAVELENGTH = 633e-9
@@ -93,6 +103,12 @@ def _compare_film(add, label, result, reference):
         _within(add, f'{label}_other_orders_{polarization}',
                 max(np.max(np.abs(result.R[0, 0, k, others])), np.max(np.abs(result.T[0, 0, k, others]))),
                 _ZERO_POWER)
+
+
+def _zero_order(result):
+    """(2 (r, t), 2 in, 2 out) s / p amplitudes of the zero order at the first wavelength and angle."""
+    zero = result.index(0, 0)
+    return np.stack((result.amplitudes_r[0, 0, :, :, zero], result.amplitudes_t[0, 0, :, :, zero]))
 
 
 # ---- cases ----
@@ -266,6 +282,78 @@ def check_rcwa_factorization(add):
             _within(add, f'effective_medium_{label}_{polarization}',
                     max(abs(result.R[0, 0, k, zero] - reflectance), abs(result.T[0, 0, k, zero] - transmittance)),
                     _EMT)
+
+
+def check_rcwa_normal_vector(add):
+    """The normal-vector rule: 1D, no walls, oblique walls, energy balance, symmetry, common limit with Li's rule."""
+    from . import fourier
+    from .shapes import Bar, Circle
+    from .stack import Stack
+    # 1D: x is the normal, the same code path as 'li': identical to the last bit (lossy metal, conical incidence)
+    metal = complex(np.conj((0.22 + 6.71j) ** 2))
+    grating = _lamellar(1e-6, metal, 0.5e-6, 0.2e-6, 2.25, resolution=256)
+    first, second = (grating.solve(0.9e-6, 20.0, 30.0, harmonics=(8,), factorization=rule) for rule in ('li', 'normal'))
+    _within(add, 'normal_1d_is_li', max(np.max(np.abs(first.amplitudes_r - second.amplitudes_r)),
+                                        np.max(np.abs(first.amplitudes_t - second.amplitudes_t))), 0.0)
+    # no walls: eps I and no coupling (Stack would take the uniform modes, so the matrices are compared)
+    harmonics = fourier.make_harmonics(2, (1.0, 1.0), 13)
+    eps = 3.0 + 0.4j
+    uniform = fourier.convolution(np.full((8, 8), eps), harmonics, 'normal', (1.0, 1.0))
+    eye = np.eye(harmonics.count)
+    _within(add, 'normal_uniform_raster', max(
+        np.max(np.abs(matrix - expected)) for matrix, expected in
+        ((uniform.eps_xx, eps * eye), (uniform.eps_yy, eps * eye), (uniform.eps_zz_inverse, eye / eps),
+         (uniform.eps_xy, 0.0), (uniform.eps_yx, 0.0))), _NO_WALLS)
+    # refusals: no periods; a checkerboard of single cells, too fine for the blur of the normal field
+    checkerboard = 1.0 + np.indices((64, 64)).sum(axis=0) % 2
+    add('normal_refuses_no_periods', raises(lambda: fourier.convolution(checkerboard, harmonics, 'normal')))
+    add('normal_refuses_fine_pattern',
+        raises(lambda: fourier.convolution(checkerboard, harmonics, 'normal', (1.0, 1.0))))
+    # Oblique walls: stripes along x + y = const on a square lattice P are the 1D grating of period P / sqrt(2) turned
+    # by 45 deg. The binary raster f((i + j) mod N) has only the coefficients m = n (up to N), those of the 1D bar x
+    # sinc(m / N) x a shift of the origin. phi = 45 deg: p across the stripes, s along them.
+    period, wavelength, depth, cells = 0.5e-6, 1e-6, 0.3e-6, 128
+    stripes = Stack((period, period), 1.0, 2.25)
+    index = np.add.outer(np.arange(cells), np.arange(cells)) % cells
+    stripes.add_raster(depth, (index < cells // 2).astype(np.int64), materials=(1.0, 4.0))
+    turned_period = period / math.sqrt(2.0)
+    turned = Stack(turned_period, 1.0, 2.25)
+    turned.add_pattern(depth, 1.0, [Bar(0.0, 0.5 * turned_period, 4.0)], resolution=1024)
+    reference = _zero_order(turned.solve(wavelength, 0.0, 0.0, harmonics=(40,)))
+    normal, laurent = (_zero_order(stripes.solve(wavelength, 0.0, 45.0, harmonics=(5, 5), factorization=rule))
+                       for rule in ('normal', 'laurent'))
+    error_normal, error_laurent = (np.max(np.abs(values[:, 1, 1] - reference[:, 1, 1])) for values in (normal, laurent))
+    add('normal_diagonal_stripes_p', error_normal <= _NORMAL_GAIN * error_laurent, value=float(error_normal),
+        expected=float(error_laurent), tolerance=_NORMAL_GAIN)
+    _within(add, 'normal_diagonal_stripes_s_is_laurent', np.max(np.abs(normal[:, 0, 0] - laurent[:, 0, 0])), _SYMMETRY)
+    _within(add, 'normal_diagonal_stripes_cross', max(np.max(np.abs(normal[:, 0, 1])), np.max(np.abs(normal[:, 1, 0]))),
+            _SYMMETRY)
+
+    def pillars(eps, period=0.9e-6, radius=0.25e-6, depth=0.22e-6, background=1.0):
+        stack = Stack((period, period), 1.0, 1.45 ** 2)
+        stack.add_pattern(depth, background, [Circle((0.0, 0.0), radius, eps)], resolution=(48, 48))
+        return stack
+    # lossless circular pillars, conical incidence
+    result = pillars(6.25).solve(1.3e-6, 15.0, 40.0, harmonics=37, factorization='normal')
+    for k, polarization in enumerate(('s', 'p')):
+        _within(add, f'normal_energy_{polarization}', abs(result.R_total[0, 0, k] + result.T_total[0, 0, k] - 1.0),
+                _ENERGY)
+    # lossy pillars at normal incidence: s and p reflect alike (r_p = -r_s: H-continuity sign), nothing crosses over,
+    # and the x <-> y mirror maps p on order (m, n) to s on (n, m)
+    result = pillars(6.25 - 0.3j).solve(1.1e-6, 0.0, 0.0, harmonics=37, factorization='normal')
+    r, t = _zero_order(result)
+    _within(add, 'normal_symmetry_r', abs(r[0, 0] + r[1, 1]), _SYMMETRY)
+    _within(add, 'normal_symmetry_t', abs(t[0, 0] - t[1, 1]), _SYMMETRY)
+    _within(add, 'normal_symmetry_cross', max(abs(r[0, 1]), abs(r[1, 0]), abs(t[0, 1]), abs(t[1, 0])), _SYMMETRY)
+    swapped = np.array([result.index(n, m) for m, n in result.orders])
+    for name, efficiency in (('R', result.R), ('T', result.T)):
+        _within(add, f'normal_mirror_{name}', np.max(np.abs(efficiency[0, 0, 1] - efficiency[0, 0, 0, swapped])),
+                _SYMMETRY)
+    # mild contrast, only the zero order propagates and no order can be guided: the limit that both rules share
+    mild = pillars(2.25, period=0.5e-6, radius=0.15e-6, depth=0.3e-6, background=1.44)
+    li, normal = (_zero_order(mild.solve(1e-6, 0.0, 0.0, harmonics=121, factorization=rule))
+                  for rule in ('li', 'normal'))
+    _within(add, 'normal_and_li_agree', np.max(np.abs(normal - li)), _RULES_AGREE)
 
 
 def check_rcwa_fields(add):
