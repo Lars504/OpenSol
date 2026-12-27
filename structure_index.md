@@ -467,8 +467,8 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 ## open_sol/materials/
 
-- `__init__.py`: Material library: REGISTRY of the library Materials, get, effective_material_data (library merge incl. tables and their opt-outs, 'crystal' entry, 'nk_fit' pole expansion), library_properties, fitted_library_poles, INDEX_FORMULAS (the ...
-- `_base.py`: Material (library dataclass: EM poles, optical, thermal, mechanical, electrical, magnetic, fluid, film property dicts, tables, nonlinear optical data, strengths), NkTable (n + j k per wavelength for nk_fit), MaterialTable (a y(x) curve, ...
+- `__init__.py`: Material library: REGISTRY of the library Materials, get, effective_material_data (library merge incl. tables and their opt-outs, 'crystal' entry, 'nk_fit' pole expansion), library_properties, fitted_library_poles, the families of variants ...
+- `_base.py`: Material (library dataclass: EM poles, optical, thermal, mechanical, electrical, magnetic, fluid, film property dicts, tables, nonlinear optical data, strengths), variant (an entry that differs from its parent in a few values), ...
 - `air.py`: Library material AIR: room-temperature air with vacuum optics (eps_r = 1), heat conduction without convection and no DC conductivity.
 - `algaas.py`: Library material AL30_GA70_AS: the alloy Al(0.3)Ga(0.7)As at 1.55 um from the Afromowitz 1974 model (index_formulas.afromowitz_algaas, any direct-gap composition), with its static permittivity.
 - `aluminum.py`: Library material ALUMINUM: a near-IR Drude pole (fit at 1.55 um), thermal, elastic and DC-conductivity data, and its Rakic 1995 n, k table.
@@ -503,7 +503,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `indium_tin_oxide.py`: Library material INDIUM_TIN_OXIDE: a representative sputtered ITO film as one Drude pole (free carriers, epsilon- near-zero near 1.24 um) with its DC conductivity; film properties are process-dependent.
 - `ingaasp.py`: Library materials INGAASP_GAP_1100NM / INGAASP_GAP_1300NM: InGaAsP lattice-matched to InP with its gap at 1.1 / 1.3 um (guiding / confinement layers), transparent at 1.55 um (index_formulas.broberg_ingaasp, any composition), and the band ...
 - `kdp.py`: Library material KDP_Z_CUT_1064NM: potassium dihydrogen phosphate (KDP, class -42m), optic axis along z, at 1.064 um from the Zernike 1964 formulas (n_o, n_e), with its second-order coefficients; optical data only.
-- `lithium_niobate.py`: Library materials LITHIUM_NIOBATE_Z_CUT / _X_CUT: uniaxial lithium niobate films at 1.55 um (n_o / n_e along the optic axis), thermal, elastic and DC data, clamped Pockels coefficients (z cut: for a field along z, 3D models).
+- `lithium_niobate.py`: Library materials LITHIUM_NIOBATE_Z_CUT / _X_CUT: uniaxial lithium niobate films at 1.55 um (n_o / n_e along the optic axis), thermal, elastic and DC data, clamped Pockels coefficients (z cut: for a field along z, 3D models); ...
 - `magnesium_fluoride.py`: Library material MAGNESIUM_FLUORIDE_Z_CUT: MgF2 crystal (uniaxial, optic axis along z) at 1.55 um from the Dodge 1984 Sellmeier formulas (n_o, n_e); optical data only.
 - `mnzn_ferrite.py`: Library material MNZN_FERRITE: a MnZn power ferrite (initial permeability ~2200) with a representative B-H table at 25 C, its low conductivity and thermal data.
 - `n_bk7.py`: Library material N_BK7: SCHOTT N-BK7 borosilicate crown glass at 1.55 um from the SCHOTT Sellmeier formula (0.3-2.5 um table for nk_fit), with thermal, elastic data.
@@ -511,18 +511,18 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `nizn_ferrite.py`: Library material NIZN_FERRITE: a NiZn ferrite (initial permeability ~800) with a representative B-H table, its very low conductivity and thermal data.
 - `nk_data.py`: Tabulated n, k of the library materials (room temperature), transcribed from the refractiveindex.info copies of the cited data sets; rows are (vacuum wavelength [um], n, k).
 - `package_polymers.py`: Library materials of electronic packages and thick polymer films: UNDERFILL_CAPILLARY, MOLD_COMPOUND, POLYIMIDE, BCB and SU8 (elastic data below the glass transition, thermal data where a source gives them, strengths).
-- `pmma.py`: Library material PMMA: poly(methyl methacrylate) at 1.55 um from the Szczurowski 2013 Sellmeier formula (0.4-1.62 um table for nk_fit), with typical thermal and elastic data.
+- `pmma.py`: Library material PMMA: poly(methyl methacrylate) at 1.55 um from the Szczurowski 2013 Sellmeier formula (0.4-1.62 um table for nk_fit), with typical thermal and elastic data; its variant PMMA_MITSUBISHI with absorption.
 - `polysilicon.py`: Library material POLYSILICON: LPCVD polycrystalline silicon of surface-micromachined parts, elastic and strength data.
 - `pure_iron.py`: Library material PURE_IRON: annealed commercially pure iron (soft magnetic iron) with a representative B-H table, conductivity, initial permeability, thermal and elastic data.
 - `pzt_ferroelectric.py`: Library material PZT_FERROELECTRIC: a PZT-like (lead zirconate titanate) ferroelectric ceramic for the hysteresis model of electric_currents_transient (ferro_* electric Jiles-Atherton parameters beside the background permittivity); typical ...
 - `rutile.py`: Library material RUTILE_Z_CUT: rutile titanium dioxide (TiO2 crystal, uniaxial, optic axis along z) at 1.55 um from the DeVore 1951 dispersion formulas (n_o, n_e), with DC data.
 - `sapphire.py`: Library material SAPPHIRE_Z_CUT: c-plane sapphire (alpha-Al2O3, uniaxial, optic axis along z) at 1.55 um from the Malitson and Dodge 1972 Sellmeier formulas (n_o, n_e), with thermal and DC data.
-- `selftests.py`: Self-test checks of the library entries (CPU, no model run): the poles of the dispersive ones against the published index formulas and independent reference numbers, the elastic, thermal and strength data of the crystals and entries, and ...
-- `silica.py`: Library material SILICA: fused silica at 1.55 um (n = 1.444, lossless, non-dispersive) with thermal, elastic, photoelastic, DC and helium film data and its Malitson 1965 formula table.
+- `selftests.py`: Self-test checks of the library entries (CPU, no model run): the poles of the dispersive ones against the published index formulas and independent reference numbers, the variants with absorption, the elastic, thermal and strength data of ...
+- `silica.py`: Library material SILICA: fused silica at 1.55 um (n = 1.444, lossless, non-dispersive) with thermal, elastic, photoelastic, DC and helium film data and its Malitson 1965 formula table; its variant SILICA_THERMAL_OXIDE.
 - `silicon.py`: Library material SILICON: crystalline silicon at 1.55 um (n = 3.476) with thermal, elastic, photoelastic, drift-diffusion and helium film data and its Green 2008 n, k table.
 - `silicon_carbide.py`: Library material SILICON_CARBIDE_4H: single-crystal 4H-SiC with its c axis along z, thermal data per axis and the isotropic average of its elastic constants (the crystal itself: crystal entry 'silicon_carbide_4h').
 - `silicon_doped.py`: Library materials SILICON_P_DOPED / SILICON_N_DOPED: lightly doped single-crystal silicon with its DC conductivity and Smith's piezoresistive coefficients (electric currents with the solid_currents_piezoresistive coupling, solid mechanics, ...
-- `silicon_nitride.py`: Library material SILICON_NITRIDE: stoichiometric LPCVD silicon nitride (Si3N4) film at 1.55 um (n = 1.996, lossless, non-dispersive) with thermal, elastic and DC data.
+- `silicon_nitride.py`: Library material SILICON_NITRIDE: stoichiometric LPCVD silicon nitride (Si3N4) film at 1.55 um (n = 1.996, lossless, non-dispersive) with thermal, elastic and DC data; its variants _ANNEALED and _PARTIALLY_ANNEALED with absorption.
 - `silver.py`: Library material SILVER: a free-electron Drude pole, thermal, elastic and DC-conductivity data and its Johnson & Christy n, k table.
 - `smco_2_17.py`: Library material SMCO_2_17: sintered Sm2Co17 permanent magnet of a high-coercivity 28-30 MGOe grade (recoil permeability, intrinsic coercivity of the nonlinear magnet law, conductivity, Curie law data, thermal data); the remanence ...
 - `soft_magnetic_composite.py`: Library material SOFT_MAGNETIC_COMPOSITE: pressed insulated iron powder (soft magnetic composite, ~7.45 g/cm^3) with a representative B-H table, its low conductivity, initial permeability and thermal data.
