@@ -190,13 +190,23 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   waves of the sources column, `term.result` extras) feed feature results sorted by wavelength;
   `scattering_results()` gives ScatteringResult3D ascending in frequency (Touchstone order).
 - Factor: one per frequency through the 'linear' role (`DRIVEN_LINEAR_ROLE`, frequency_domain only, Automatic
-  cudss_mixed on the gpu), `factorize_host(symmetric_known=)` on the canonical operator; a cuDSS / MUMPS / PARDISO
+  cudss_mixed on the gpu), `factorize_host(symmetric_known=)` on the canonical host operator; a cuDSS / MUMPS / PARDISO
   factor is kept in `FEMPhysics3D._kept_factors` and refactorised in place at the next frequency (`release()` frees
   it); all columns go through one `solve_host_block` (solvers sub file "sparse_direct"). The driven system is
   assembled per omega without the eigen extras (`driven_system`); `omega` stays the eigen target. symmetric_known
   makes every cuDSS refresh the fused one: the estimate passes `kept_cudss_items(symmetric_known=)` with the same
   flag. Open: `nedelec_unknowns` counts the dofs before PEC / surface_impedance conductor elements leave (the mesh
   estimate counts elements per material, not per object): fem_lossy_waveguide_walls_3d books ~2.9x its unknowns.
+- Device assembly (`fem_device3d` header: kernel, pattern, why no affine split): on the gpu backend with a cuDSS
+  'linear' back end `solve_driven` sums K - k0^2 M in one element kernel into a kept lower-stored DevicePencil and
+  refactorises it; `FEMPhysics3D._device_driven` is the one predicate. The host assembly stays the route of curved
+  elements, the beam envelope, nonlinear mixing and adjoint solves (kept channels), design regions, reduced sweeps,
+  generated harmonics, nedelec_krylov, SuperLU / MUMPS / PARDISO. A change of the operator goes into both: a new
+  coefficient or term of the element blocks into `_assemble` and the kernel (basis order, `_NEDELEC_PAIRS`, rule degrees
+  and PML grading are shared through `nedelec_reference_products` and `PMLShell3D`, the formulas are not), and a new
+  reader of the driven host matrices joins the predicate and its estimate twin (`definition_fdfd3d._device_driven`).
+  Terms and borders stay host matrices, added per frequency by slot. Work counters: `assemblies` counts both routes,
+  `device_assemblies` the device ones. Self-test `selftests_fem_device3d` (every variant against the host matrix).
 - Reduced sweep (frequency_domain sweep_method 'reduced'; `FEMPhysics3D.start_reduced` / `finish_reduced`): S(omega)
   is assembled exactly at every wavelength (ports prepared and `matrix(omega)` called per frequency: their modes
   change), then all columns are tried on the residual-checked basis (solvers sub file "reduced_basis"); a miss
@@ -222,16 +232,15 @@ frequency_domain solve on tetrahedra only); 2D EM rules:
   `fem.elements3d` local order: a change of that order changes `_local_triples` too. `order` (the Nedelec degree)
   sizes the next level; `scattering_results` feeds the delta_s stop (solver_hooks.ScatteringSolver).
 - The Yee em_fdfd_3d stays eigen-only: validation refuses frequency_domain on a tensor mesh, so FDFDPhysics3D needs no
-  HarmonicSolver hook. Not built: an affine / pencil split of S(omega) (window K and M are affine in eps(omega) but the
-  PML shell and port blocks are not; the reduced sweep reassembles instead), field probes / flux of the driven field,
-  conformal PEC.
+  HarmonicSolver hook. Not built: field probes / flux of the driven field, conformal PEC.
 - Absorbed power (fem_absorption3d header): every driven solve integrates the losses of all its columns
   (`FEMResonancePhysics3D._note_absorption`: electric -Im eps_r, magnetic Im(1 / mu_r), and the losses boundary terms
   book through `DrivenBoundaryTerm3D.element_losses`, today SurfaceImpedance3D) with the assembly's own
   `nedelec_blocks_3d` blocks at its rule degree, over window non-PEC elements only (PML shell loss = out-flow). Keep
   them the same blocks: the em_power_balance record checks the element sum against Im(x^H (K - k0^2 M) x) / (2
   omega mu0) (DrivenChannel3D.sources_balance), exact to round-off only while both integrate alike (a new volume
-  coefficient or envelope term in `_assemble` must reach `element_losses` too). Density = power / affine volume (the
+  coefficient or envelope term in `_assemble` and the device kernel must reach `element_losses` too). Density = power /
+  affine volume (the
   tetrahedral heat FEM integrates per-element Q over affine elements). take_absorbed_power / the absorbed_power
   output read the shown driven column (a shown harmonic or mixing channel keeps the pump column's; a resonance:
   None); snapshots carry it (`solution_state['absorbed']`). Under a beam envelope the magnetic loss raises (it needs

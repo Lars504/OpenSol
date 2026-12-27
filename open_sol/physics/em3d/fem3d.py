@@ -27,6 +27,8 @@ terms (fem_driven3d, one factor per frequency). Scripts use it directly; em_fdfd
 # keep that system per omega beside the eigen one; omega (the wavelength setting) stays the eigen target (every
 # assembly streams its blocks into the dof map's kept pattern: fem.assembly3d.assemble_nedelec_parts_3d; a frequency
 # sweep sums by kept slot maps from its NEDELEC_REUSE_CALLS-th assembly on, while the PEC / PML element sets stay).
+# On the gpu with a cuDSS linear solver solve_driven sums the operator on the device instead (fem_device3d header; the
+# one predicate: _device_driven); the host assembly stays the route of every other solve and its reference.
 # The shown field (renderers, fields_at) is the selected resonance or one column of the last driven solve, H taken at
 # its own omega (complex for a resonance) with the 1 / mu of the materials it was solved with.
 # Beam envelope (set_envelope, fem_envelope3d header; driven solves only): the driven assembly adds the envelope blocks
@@ -63,6 +65,7 @@ from ..em.boundaries import _grading_values, cpml_sigma_max
 from ..em.eigenfrequency import solve_resonances
 from ..em.solvers.kept_factor import KeptFactor
 from .fdfd3d import ARNOLDI_BASIS_PER_WANTED, ARPACK_TOLERANCE_FLOOR
+from .fem_device3d import DeviceDrivenAssembly3D, DeviceDrivenOperator3D
 from .fem_driven3d import DrivenSource3D, prepare_driven_3d, solve_driven_3d, solve_driven_channel_3d
 from .fem_driven_terms3d import DrivenBoundaryTerm3D
 from .fem_envelope3d import BeamEnvelope3D, envelope_points_phase
@@ -219,6 +222,10 @@ class FEMPhysics3D:
     (linear_solver: a SparseDirectSolver, None = a private host SuperLU one); fields_at samples the shown resonance or
     driven column; invalidate() after a material change; release() frees a kept cuDSS / host direct factor."""
 
+    # False (an instance or, for a whole profiled run, the class): every solve on the host assembly, never on the device
+    # one of _device_driven; profiler and parity tests only
+    _device_assembly_allowed = True
+
     def __init__(self, mesh, boundary_config, materials=None, background=None, element_order=2, wavelength=1.55e-6,
                  eigen_solver=None, linear_solver=None):
         if element_order not in ELEMENT_ORDERS:
@@ -276,8 +283,9 @@ class FEMPhysics3D:
         self._locator = None
         self._field_cache = {}          # (id(elements), id(reference)) -> (elements, reference, read-only fields)
         self._field_cache_points = 0
-        self._counters = {'assemblies': 0, 'assembly_seconds': 0.0, 'driven_solves': 0, 'generated_solves': 0,
-                          'mixing_factorizations': 0}
+        self._counters = {'assemblies': 0, 'device_assemblies': 0, 'assembly_seconds': 0.0, 'driven_solves': 0,
+                          'generated_solves': 0, 'mixing_factorizations': 0}
+        self._device_assembly = None    # fem_device3d.DeviceDrivenAssembly3D of the pump solves (_device_driven)
         self.envelope = None            # fem_envelope3d.BeamEnvelope3D of the driven solves (set_envelope), None
         self._field_wave_vector = None  # beam-envelope k of the shown field (fields_at applies e^{-j k . x}), None
         # inverse design: fem_design3d.DesignSystems3D, whose kept driven assemblies are refreshed on the design
@@ -612,6 +620,31 @@ class FEMPhysics3D:
             return None
         return vector_3d_size_issue(int(n_unknowns * YEE_EQUIVALENT_UNKNOWNS[self.element_order]))
 
+    def _device_driven(self, keep_channel=False):
+        """The kept DeviceDrivenAssembly3D when solve_driven sums its operator on the device, else None (the host
+        assembly): the gpu backend's sparse_direct on a cuDSS back end (not after a fall back to SuperLU), full field,
+        straight elements, and nothing that reads the host matrices: a kept channel (nonlinear mixing, adjoint), a
+        design region's kept assemblies, a reduced sweep. Generated harmonics and mixing channels never ask."""
+        solver = self.linear_solver
+        if not (self._device_assembly_allowed and isinstance(solver, SparseDirectSolver) and solver.backend == 'gpu'
+                and solver.back_end in CUDSS_BACK_ENDS):
+            self._device_assembly = None   # e.g. fallen back: the arrays go
+            return None
+        if (keep_channel or self.design_systems is not None or self.envelope is not None
+                or self._reduced_settings is not None
+                or (self.mesh.edge_midpoints is not None and bool(self.mesh.curved_elements().any()))):
+            return None
+        if self._device_assembly is None:
+            self._device_assembly = DeviceDrivenAssembly3D()
+        self._driven_system = None   # a host system of an earlier solve (a generated harmonic's)
+        return self._device_assembly
+
+    def count_device_assembly(self, seconds) -> None:
+        """Count one operator sum of the device route (fem_driven3d): seconds of host wall time, its kernels ended."""
+        self._counters['assemblies'] += 1
+        self._counters['device_assemblies'] += 1
+        self._counters['assembly_seconds'] += float(seconds)
+
     def solve_driven(self, omega, keep_channel=False):
         """Driven solve at omega [rad/s] (fem_driven3d.solve_driven_3d): one factorisation by the linear solver (a
         cuDSS / MUMPS / PARDISO factor is kept and refactorised in place by the next frequency's), every column solved
@@ -633,8 +666,10 @@ class FEMPhysics3D:
                 self._reduced = ResidualReducedBasis(len(self.driven_system(omega).free), np, tolerance, max_basis,
                                                      label='em_fdfd_3d reduced sweep')
             reduced = self._reduced
-        solve, channel = solve_driven_channel_3d(self, omega, factorize, reduced)
-        solve.info.update(warnings=tuple(warnings), back_end=self.linear_solver.back_end)
+        device = self._device_driven(keep_channel)
+        solve, channel = solve_driven_channel_3d(self, omega, factorize, reduced, device=device)
+        solve.info.update(warnings=tuple(warnings), back_end=self.linear_solver.back_end,
+                          device_assembly=device is not None)
         if isinstance(self.linear_solver, NedelecKrylovSolver) and not solve.info.get('reduced'):
             solve.info['iterations'] = tuple(self.linear_solver.last_iterations)   # GMRES per column
         self.driven = solve
@@ -663,6 +698,11 @@ class FEMPhysics3D:
         if previous is not None and self.linear_solver.back_end not in SYMMETRIC_OPTION_BACK_ENDS:
             previous.release()   # an 'auto' runtime fell back to SuperLU (B1b)
             previous = None
+        if isinstance(operator, DeviceDrivenOperator3D):
+            factor = operator.factorize(self.linear_solver, row_scale, previous)
+            if is_cudss_factor(factor):
+                kept.keep(factor)
+            return factor
         # symmetric_known: the canonical operator is complex symmetric by construction (no Bloch phase, symmetric
         # terms, no envelope): no canonicalising copy or asymmetry check; SuperLU ignores it. scale_superlu: SuperLU
         # factors R A R (solvers sub file): the port border rows carry other units than the field rows, and unscaled
@@ -789,8 +829,9 @@ class FEMPhysics3D:
         self.shown_column = state['shown_column']
 
     def release(self) -> None:
-        """Free every kept driven factor (outside the cupy pool / numpy: root "GPU memory and session lifetime") and the
-        kept pump channel."""
+        """Free every kept driven factor (outside the cupy pool / numpy: root "GPU memory and session lifetime"), the
+        device assembly's arrays and the kept pump channel."""
+        self._device_assembly = None
         self.driven_channel = None
         for kept in self._kept_factors.values():
             kept.release()
@@ -893,7 +934,8 @@ class FEMPhysics3D:
         return points
 
     def work_counters(self) -> dict:
-        """Assemblies and their host seconds, driven solves (+ the eigen / linear solver's counters when private)."""
+        """Assemblies (device_assemblies of them on the device) and their wall seconds, driven solves (+ the eigen /
+        linear solver's counters when private)."""
         counters = dict(self._counters)
         if self._owns_eigen_solver:
             counters.update(self.eigen_solver.work_counters())
