@@ -66,9 +66,9 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY,
                                 pyroelectric_solid_issues,
                                 pml_crossing_issues, pml_sweep_issues, prestress_issues, register_support,
                                 resonance_table_feature, shown_state_count, solid_linear_solver, solid_outline_edges,
-                                solid_scalar_dofs, solid_share, solid_study, stiffness_follows_state,
-                                support_holders, support_result, symmetry_issues, thermoelastic_damping_feature,
-                                union_masks)
+                                solid_scalar_dofs, solid_share, solid_study, static_background,
+                                stiffness_follows_state, support_holders, support_result, symmetry_issues,
+                                thermoelastic_damping_feature, union_masks)
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, LINEAR_STATIC_STATE_PHASE,
                                    eigen_basis_counts, eigen_device_items, eigen_host_direct, factor_fill,
                                    harmonic_pencil_items, host_factor_items, linear_factor_items, pattern_sum_stream,
@@ -1486,6 +1486,11 @@ def _fem_memory_estimate(settings_values, mesh, context, shown=()):
             host_items.append(('frequency response stretched PML stiffness (complex CSR)',
                                (16 + INT32_BYTES) * entries))
             parts['assembled'].append(host_items[-1])
+        if settings_values.get('stress_stiffening') and static_background(context, PRESTRESS_ARRAYS,
+                                                                          THERMAL_STRAIN_COUPLING):
+            host_items.append(('geometric stiffness K_sigma and K + K_sigma ' + values_kind,
+                               2 * pencil_csr_bytes * entries))
+            parts['stiffened'].append(host_items[-1])
         if context.material_sets(LOSS_ARRAYS[0]) or viscoelastic.active:   # _harmonic_moduli of the shown response
             host_items.append(_output_moduli_item(elements))
             parts['outputs'].append(host_items[-1])
@@ -2370,12 +2375,12 @@ def _static_refusal(settings_values, context) -> str:
 
 
 def _static_state_solved(settings_values, context, with_loads) -> bool:
-    """stress_stiffening: solve_static_state factorises K by the 'linear' role (loads, or an initial stress to relax),
-    unless _static_refusal refuses it."""
+    """stress_stiffening: solve_static_state factorises K by the 'linear' role (loads, or a static_background to
+    relax), unless _static_refusal refuses it."""
     if not settings_values.get('stress_stiffening'):
         return False
-    initial = any(context.material_sets(name) for name in PRESTRESS_ARRAYS)
-    return (with_loads or initial) and not _static_refusal(settings_values, context)
+    return ((with_loads or static_background(context, PRESTRESS_ARRAYS, THERMAL_STRAIN_COUPLING))
+            and not _static_refusal(settings_values, context))
 
 
 def _fem_prestress_time(settings_values, context, unknowns, entries, assembly_ops, io_ops, with_loads) -> tuple:

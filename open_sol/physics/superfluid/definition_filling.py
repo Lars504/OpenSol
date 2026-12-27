@@ -191,10 +191,11 @@ def set_up(ctx, solver, physics_spec, values) -> None:
     """The settings, and where the model holds liquid helium (a warning where no filled_volume selects it)."""
     if physics_spec.type == FILM_TYPE_NAME:
         return
+    from ...materials import base_entry   # inside the function: the library imports physics.em
     solver.wall_curvature = bool(values['wall_curvature'])
     libraries = {material.name: material.library for material in ctx.spec.materials}
     solver.helium_regions = [(region.name, region.mask) for region in ctx.material_regions
-                             if (libraries.get(region.name) or region.name.lower()) == HELIUM_MATERIAL]
+                             if (base_entry(libraries.get(region.name)) or region.name.lower()) == HELIUM_MATERIAL]
     if values['hole_filling'] == AUTOMATIC:
         refused = [f"'{feature.name}' ({feature.type}) does not work with filled holes: {_REFUSED[feature.type]}"
                    for feature in enabled(physics_spec, *_REFUSED)]

@@ -38,9 +38,10 @@ from ..core import host_memory
 from .session import (LIVE_SOLUTION, ScalarNotReported, SelectedSolution, Snapshot, StoredSolution, blank_field,
                       earlier_derived_names, live_snapshot_index, snapshot_solution_names, solution_bytes)
 from .result_views import count_text
-from .solver_hooks import (BiasedSolver, EigenProgressSolver, HarmonicFrequencyPlanner, HarmonicSolver, JointModeSolver,
-                           ModeSolver, PrestressSolver, PulsedHarmonicSolver, ReducedWavelengthSolver,
-                           SolutionStateSolver, SourceReadingSolver, SteadyStateStopSolver, WarmStartSolver, hook_names)
+from .solver_hooks import (AbsorptionReporter, BiasedSolver, EigenProgressSolver, HarmonicFrequencyPlanner,
+                           HarmonicSolver, JointModeSolver, ModeSolver, PrestressSolver, PulsedHarmonicSolver,
+                           ReducedWavelengthSolver, SolutionStateSolver, SourceReadingSolver, SteadyStateStopSolver,
+                           WarmStartSolver, hook_names)
 from ..solvers.reduced_basis import SWEEP_METHODS as WAVELENGTH_SWEEP_METHODS
 
 __all__ = [
@@ -2335,6 +2336,23 @@ def _log_eigen_solve(name, eigen_solve, emit):
     emit(LogEvent('info', f'{name}: {eigen_solve.summary()}'))
     for warning in eigen_solve.info['warnings']:
         emit(LogEvent('warning', f"physics '{name}': {warning}"))
+
+
+def tell_unabsorbing_materials(session, name, resonances, emit) -> None:
+    """Info line, once per run, where a resonance of the optical physics `name` has Q = inf or a lower bound (q_factor =
+    q_limit): the materials without absorption in this model (solver.unabsorbing_materials)."""
+    solver = session.physics[name]
+    if (not isinstance(solver, AbsorptionReporter) or not solver.unabsorbing_materials
+            or not any(math.isinf(resonance.q_factor) or resonance.q_factor == resonance.q_limit
+                       for resonance in resonances)):
+        return
+    text = (f"Q is infinite or beyond the accuracy of the solve, and no absorption is given in this model for "
+            f"{', '.join(solver.unabsorbing_materials)}: it would limit Q (sigma_e or a damped dispersion pole of the "
+            'material adds it)')
+    if session.warning_log is None:
+        emit(LogEvent('info', f'{name}: {text}'))
+    else:
+        session.warning_log.tell('info', name, text)
 
 
 def _reselect_first_resonance(solver, count):

@@ -50,8 +50,8 @@ from .line_settlement import settled_displacement, static_only
 from .line_thermal import EXPANSION_ARRAYS, TEMPERATURE_SLOT, LineTemperature, end_vectors, material_cells
 from .load_path import LoadPathFollowing
 from .materials import LOSS_ARRAYS
-from .plate_shell_dynamics import (check_structure_poisson, checked_rayleigh, equilibrated_superlu, pivot_ratio,
-                                   validated_check)
+from .plate_shell_dynamics import (KEPT_STEP_FACTORS, check_structure_poisson, checked_rayleigh, equilibrated_superlu,
+                                   kept_step_size, pivot_ratio, validated_check)
 
 MEMBER_KINDS = ('beam', 'truss')
 RELEASES = ('rigid', 'pinned')
@@ -1259,7 +1259,8 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPath
     def _dynamic_step(self, start, end):
         """One generalised-alpha (Newmark: alpha_m = alpha_f = 0) step [start, end]; linear: one solve on the cached
         factor of the effective matrix."""
-        dt = end - start
+        kept = [key[1] for key in self._factors if key[0] == 'effective']
+        dt = kept_step_size(end - start, kept)
         mass, damping, stiffness = self.mass, self.damping, self.stiffness
         alpha_m, alpha_f, gamma, beta = self._alpha_m, self._alpha_f, self._gamma, self._beta
         if self._a is None:   # rest start: M_ff a0 = (f0 - K u0 - C v0)_f
@@ -1281,6 +1282,8 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPath
             residual += damping @ ((1.0 - alpha_f) * v_zero + alpha_f * v0)
         key = ('effective', dt)
         if key not in self._factors:
+            if len(kept) >= KEPT_STEP_FACTORS:
+                self._factors.pop(('effective', kept[0]))
             effective = ((1.0 - alpha_m) / (beta * dt * dt)) * mass + (1.0 - alpha_f) * stiffness
             if damping is not None:
                 effective = effective + ((1.0 - alpha_f) * gamma / (beta * dt)) * damping

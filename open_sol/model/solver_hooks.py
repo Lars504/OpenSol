@@ -51,6 +51,12 @@ class EigenfrequencySolver(Protocol):
 
 
 @runtime_checkable
+class AbsorptionReporter(Protocol):
+    """Optional on an EigenfrequencySolver: the names of the materials of the model without any absorption."""
+    unabsorbing_materials: tuple
+
+
+@runtime_checkable
 class ModeShapeSolver(Protocol):
     """Optional on an EigenfrequencySolver: mode_shape(resonance) -> (points (n, d) [m], values (n, c), weights
     (n,) >= 0) of a resonance of its last eigen solve; the weights (diagonal of the mass) make different modes

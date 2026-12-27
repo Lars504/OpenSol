@@ -21,7 +21,8 @@ from ...fem.assembly import scatter_local
 TIME_INTEGRATIONS = ('quasi_static', 'newmark', 'generalized_alpha')
 DYNAMIC_INTEGRATIONS = ('newmark', 'generalized_alpha')
 ENERGY_QUANTITIES = ('kinetic_energy', 'strain_energy', 'total_energy')
-_KEPT_FACTORS = 2   # step sizes whose effective-matrix factor is kept (a runner's steps share one size)
+KEPT_STEP_FACTORS = 2   # step sizes whose effective-matrix factor is kept (a runner's steps share one size)
+STEP_RTOL = 1e-9        # two step sizes closer than this (relative) are the same one (kept_step_size)
 # smallest / largest |U_ii| of an equilibrated (unit-diagonal) plate / shell factor below this: singular. Measured:
 # one free rigid motion of a closed tube 7e-11 (round-off, so it grows with the mesh: check_rigid_motions is the
 # primary test), several 1e-15 .. 7e-13; supported shells and plates >= 1e-3 at dx ~ 3 h, 9e-8 at dx = 300 h (the
@@ -299,6 +300,21 @@ def record_energy_monitors(monitors, values, t, replace_same_time) -> None:
         monitor.record_value(np.float32(values[monitor.field_component]), t, replace_same_time)
 
 
+def checked_nodes(nodes, n_points, label) -> np.ndarray:
+    """int64 (k,) mesh nodes of a load, probe or initial value; ValueError for one outside the mesh (a negative number
+    would count from the end)."""
+    nodes = np.asarray(nodes, dtype=np.int64).reshape(-1)
+    if nodes.size and (nodes.min() < 0 or nodes.max() >= n_points):
+        raise ValueError(f'{label}: a node lies outside 0 .. {n_points - 1}')
+    return nodes
+
+
+def kept_step_size(dt, kept) -> float:
+    """The step size of `kept` that dt equals to round-off (an end - start of accumulated times), else dt: a step then
+    runs wholly on the size its kept factor was made for."""
+    return next((size for size in kept if abs(dt - size) <= STEP_RTOL * size), float(dt))
+
+
 class CoupledLoads:
     """Force-per-area source slots of a plate / shell solver, written by couplings: slots {slot: (node dof, global
     axis)}, each one host float64 value [Pa] per mesh element (per area of the drawn mesh), allocated by its first
@@ -420,16 +436,15 @@ class LinearDynamics:
         return acceleration
 
     def _effective_factor(self, dt):
-        key = float(dt)
-        factor = self._factors.get(key)
+        factor = self._factors.get(dt)
         if factor is None:
             matrix = ((1.0 - self.alpha_m) / (self.beta * dt * dt)) * self._m + (1.0 - self.alpha_f) * self._k
             if self._c is not None:
                 matrix = matrix + ((1.0 - self.alpha_f) * self.gamma / (self.beta * dt)) * self._c
-            if len(self._factors) >= _KEPT_FACTORS:
+            if len(self._factors) >= KEPT_STEP_FACTORS:
                 self._factors.pop(next(iter(self._factors)))
             factor = host_superlu(matrix, self.label, 'effective dynamic matrix', self._model_check)
-            self._factors[key] = factor
+            self._factors[dt] = factor
             self.n_factorizations += 1
         return factor
 
@@ -438,6 +453,7 @@ class LinearDynamics:
         at the end (module header)."""
         if not dt > 0.0:
             raise ValueError(f'{self.label}: a time step needs dt > 0, got {dt}')
+        dt = kept_step_size(dt, self._factors)
         free = self.free
         alpha_m, alpha_f, gamma, beta = self.alpha_m, self.alpha_f, self.gamma, self.beta
         u0, v0, a0 = displacement[free], velocity[free], acceleration[free]

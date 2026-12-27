@@ -23,8 +23,9 @@ from .definition_common import (BOTH_GRIDS, CPML_BC_HELP, DEFAULT_WAVELENGTH, EI
                                 mode_line, object_result, physics_counter, raw_settings, resonance_eigenpairs,
                                 resonance_table_study_issues, scipy_issues, shortest_solved_wavelength,
                                 source_slot_docs, unused_wavelength_issues, validate_driven_point,
-                                with_low_search, write_dispersive_materials)
+                                with_low_search, write_dispersive_materials, MODE_VOLUME_PARAM, Q_LIMIT_HELP)
 from .definition_feature_validation import _line_cells, _selected_shapes, validate_line_feature
+from .resonance_extras import resonance_table_callback
 from .eigenfrequency import resonance_filter_time_item, resonance_table_result
 from .materials import EM_MATERIAL_SCHEMAS
 from .memory_estimates import (conical_memory_estimate, conical_search_flags, host_factorization, pec_memory_estimate,
@@ -176,7 +177,8 @@ _RESONANCE_TABLE_DESCRIPTION = (
     '(2 Im(omega)) (inf when lossless and closed), pml_fraction (share of |E|^2 dA in PML cells; > 0.5 dropped); '
     'extras target_wavelength [m], selected_resonance. At k_z = beta the resonances are the guided modes of '
     'propagation constant beta: a k_z sweep with a derived value of the frequency column gives the dispersion. Q '
-    "versus a parameter: derived value source '<physics>.<this feature>', expression q_factor, operation at, at = 0.")
+    "versus a parameter: derived value source '<physics>.<this feature>', expression q_factor, operation at, at = 0."
+    + Q_LIMIT_HELP)
 
 
 def _apply_line_source(ctx, solver, feature_spec, values, selection):
@@ -251,11 +253,12 @@ _FEATURES = (
                             'such cells (staircased as em_modes; no conformal option).',
                 summary='Turns the selected domains into a perfect metal, following the mesh cells.',
                 apply=apply_pec, memory_estimate=pec_memory_estimate(0), grids=BOTH_GRIDS),
-    FeatureType('resonance_table', 'Resonance table', 'monitor', None, result_kind='table',
+    FeatureType('resonance_table', 'Resonance table', 'monitor', None, params=(MODE_VOLUME_PARAM,), result_kind='table',
                 description=_RESONANCE_TABLE_DESCRIPTION,
                 summary="Lists the resonances found by an 'Eigenfrequency' study at the out-of-plane wave number: "
                         'wavelength, frequency, quality factor and how much of each lies in the absorbing layers.',
-                apply=apply_resonance_table, result=object_result(resonance_table_result, with_solver=True),
+                apply=apply_resonance_table,
+                result=resonance_table_callback(resonance_table_result, (MODE_VOLUME_PARAM,)),
                 validate=_validate_resonance_table, grids=BOTH_GRIDS),
 )
 

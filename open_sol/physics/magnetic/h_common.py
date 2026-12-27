@@ -592,8 +592,10 @@ class HTransientBase(SubStepLoop, PhysicsSolver):
                 matrix = (0.5 * (matrix + matrix.T)).tocsr()   # the product is symmetric up to round-off only
                 matrix.sort_indices()
                 factor = RecycledFactor(self.host_solver, real=True)   # of this iteration (its pattern may change)
-                update = basis @ np.real(to_host(factor.solve(matrix, -(basis.T @ residual), iteration)))
-                factor.drop()
+                try:
+                    update = basis @ np.real(to_host(factor.solve(matrix, -(basis.T @ residual), iteration)))
+                finally:
+                    factor.drop()
                 size = float(np.abs(update).max(initial=0.0))
                 if not math.isfinite(size):
                     raise FieldNotConverged('a non-finite solution')

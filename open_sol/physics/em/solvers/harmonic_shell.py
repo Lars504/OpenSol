@@ -10,6 +10,7 @@ from ....core.backend import host_copy, write_host_into
 from ....core.constants import C0, DTYPE
 from ..index_reference import OFF_DIAGONAL_ARRAY, OFF_DIAGONAL_SLOT
 from ..placement import PERMITTIVITY_ARRAYS, PERMITTIVITY_SLOTS
+from ..resonance_budget import mark_bound
 
 COMPONENT_UNITS = {'ez': 'V/m', 'hx': 'A/m', 'hy': 'A/m', 'hz': 'A/m', 'ex': 'V/m', 'ey': 'V/m'}
 # MaterialGrid arrays the assembled system and the sheet-source currents read (a change reassembles)
@@ -196,8 +197,9 @@ class HarmonicEMShell:
         return {name: monitors[index] for name, index in request['ports'].items()}
 
     def _keep_loss_budgets(self, budgets):
-        """loss_budgets = the finished budgets of an eigen solve, their notes as run warnings."""
-        for budget in budgets:
+        """loss_budgets = the finished budgets of the last eigen solve, their notes as run warnings."""
+        for budget, resonance in zip(budgets, self.eigen_solve.resonances):
+            mark_bound(budget, resonance)
             self.runtime_warnings.extend(budget['notes'])
         self.loss_budgets = budgets
 

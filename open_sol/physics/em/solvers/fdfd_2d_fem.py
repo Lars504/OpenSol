@@ -14,7 +14,7 @@ from ....solvers.host_direct import HOST_DIRECT_BACK_ENDS, is_host_direct_factor
 from ....solvers.sparse_direct import CUDSS_BACK_ENDS, SYMMETRIC_OPTION_BACK_ENDS, SparseDirectSolver
 from ..fdfd_monitors import _ascending_wavelength
 from ..fdfd_sources import phase_factor
-from ..fem_fdfd_budget import driven_power_balance, form_budget
+from ..fem_fdfd_budget import driven_power_balance, element_forms, form_budget
 from ..fem_fdfd_ports import FEMModeMonitor, FEMModeSource, port_overlap
 from ..fem_fdfd import (FEMFDFDMaterials, assemble_fem_fdfd, dipole_load, element_state, fem_fdfd_error_indicator,
                         fem_fdfd_layout, fem_fdfd_size_issue, nodal_fields, point_fields, point_load,
@@ -111,6 +111,7 @@ class FEMFDFDPhysics(HarmonicEMShell, TriangleEMPhysics):
         self.system = None            # fem_fdfd.FEMFDFDSystem of the last assembly
         self.eigen_solve = None
         self.resonance_region = None  # eigenfrequency.ResonanceRegion (bool per element) of a resonance_table, or None
+        self.min_q_factor = 0.0       # set_min_q_factor
         self.selected_resonance = None
         self.quantum_features = []    # model.definition_quantum records (loss_budget)
         self.last_factor_seconds = None
@@ -191,6 +192,10 @@ class FEMFDFDPhysics(HarmonicEMShell, TriangleEMPhysics):
             raise ValueError(f'resonance region cells {region.cells.shape} do not match the {expected[0]} elements')
         self.resonance_region = region
 
+    def set_min_q_factor(self, value):
+        """The eigen solve leaves out decaying resonances of a lower quality factor and searches on (0: none)."""
+        self.min_q_factor = float(value)
+
     def solve_eigenfrequencies(self, n_resonances):
         """eigenfrequency study hook: up to n_resonances resonances nearest the wavelength setting (fem_fdfd on the
         current materials, one assembly), kept as eigen_solve; with a loss budget requested also loss_budgets."""
@@ -208,7 +213,8 @@ class FEMFDFDPhysics(HarmonicEMShell, TriangleEMPhysics):
         self.eigen_solve = solve_fem_fdfd_resonances(system, int(n_resonances), eigen_solver=self.eigen_solver,
                                                      warnings=() if issue is None else (issue[1],),
                                                      in_region=in_region,
-                                                     min_region_fraction=0.0 if region is None else region.min_fraction)
+                                                     min_region_fraction=0.0 if region is None else region.min_fraction,
+                                                     min_q_factor=self.min_q_factor)
         self.eigen_solve.info.update(n_elements=int(self.mesh.n_elements), order=self.order,
                                      assembly_seconds=system.assembly_seconds)
         if self.loss_budget_request is not None:
@@ -360,6 +366,13 @@ class FEMFDFDPhysics(HarmonicEMShell, TriangleEMPhysics):
 
     def _shown_nodal_fields(self, nodal_dofs) -> dict:
         return _shown_parts(nodal_fields(self.system, self.solution, nodal_dofs), self.polarization)
+
+    def element_energy(self):
+        """TriangleEMPhysics.element_energy: hz from the stiffness form, int grad H^* . eps^-1 . grad H; ez None."""
+        if self.polarization == 'ez':
+            return None
+        stiffness, _ = element_forms(self.system, self.solution)
+        return stiffness.real / self.domain.element_areas(self.order)
 
     def fem_field(self, component) -> tuple:
         """(Lagrange DofMap, host float64 coefficients) of a renderer field (fem.renderer contract): materials, eps_xy

@@ -24,7 +24,8 @@ from .definition_common import (EIGENFREQUENCY_STUDY, EM_FAMILY, FREQUENCY_DOMAI
                                 other_em_physics_labels, physics_counter, resonance_eigenpairs,
                                 resonance_table_study_issues, scipy_issues, shortest_solved_wavelength, single_object,
                                 source_slot_docs, unused_wavelength_issues, validate_driven_point,
-                                write_dispersive_materials)
+                                write_dispersive_materials, Q_LIMIT_HELP)
+from .resonance_extras import resonance_table_callback
 from .materials import EM_MATERIAL_SCHEMAS
 from .memory_estimates import pec_memory_estimate
 from .mode_methods import study_wavelengths
@@ -307,7 +308,7 @@ _RESONANCE_TABLE_DESCRIPTION = (
     'wavelength = 2 pi C0 / Re(omega) in m, frequency / frequency_imag = Re / Im(omega) / (2 pi) in Hz (> 0 decays), '
     'q_factor = Re(omega) / (2 Im(omega)) (radiation through the exact outgoing condition and material loss; inf when '
     'lossless and closed), pml_fraction (always 0: no PML), multipole_order, family; extras target_wavelength (m), '
-    'selected_resonance, multipole_orders and families.')
+    'selected_resonance, multipole_orders and families.' + Q_LIMIT_HELP)
 
 
 def _validate_resonance_table(vctx, physics_spec, feature_spec, values):
@@ -472,7 +473,7 @@ _FEATURES = (
                 description=_RESONANCE_TABLE_DESCRIPTION,
                 summary="Lists the resonances found by an 'Eigenfrequency' study: wavelength, frequency, quality "
                         'factor, multipole order and family.',
-                apply=apply_resonance_table, result=object_result(sphere_resonance_table_result, with_solver=True),
+                apply=apply_resonance_table, result=resonance_table_callback(sphere_resonance_table_result),
                 validate=_validate_resonance_table),
     FeatureType('optical_trap', 'Optical trap', 'monitor', None, params=_TRAP_PARAMS, result_kind='table',
                 description=_TRAP_DESCRIPTION,

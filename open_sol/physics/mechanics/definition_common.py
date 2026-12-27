@@ -887,9 +887,8 @@ def materials_setting(vctx, names) -> list:
 def material_issues(vctx, physics_spec, path, type_name, element_name, tensor=False, fluid=False):
     """Stiffness checks over the spec materials, reported by the first physics of type_name: no youngs_modulus (tensor:
     or c11, shear_modulus / bulk_modulus, CIJ_ONLY: or c11; fluid, the mixed formulation: or a viscosity) anywhere
-    (error), poisson_ratio above the locking limit (warning naming element_name,
-    e.g. 'bilinear') or above the solids' range
-    (error)."""
+    (error), poisson_ratio above the locking limit (warning naming element_name, e.g. 'bilinear') or above the solids'
+    range (error)."""
     if not reports_model_checks(vctx, physics_spec, type_name):
         return []
     parameters = vctx.parameters
@@ -1594,6 +1593,16 @@ def support_result(solver, region, axes, unit):
     names = [f'F_{axis}' for axis in axes]
     return {'kind': 'table', 'columns': ['feature', *names], 'units': ['', *(unit for _ in names)],
             'rows': [[region.name, *forces]], **dict(zip(names, forces))}
+
+
+def static_background(context, stress_arrays, thermal_coupling) -> bool:
+    """A prestress without the loads (frequency_response) has something to relax: an initial stress of a material
+    (stress_arrays) or a thermal strain (a temperature_change feature, the coupling type thermal_coupling)."""
+    physics_spec = context.physics_spec
+    return (any(context.material_sets(name) for name in stress_arrays)
+            or any(feature.enabled and feature.type == 'temperature_change' for feature in physics_spec.features)
+            or any(coupling.enabled and coupling.type == thermal_coupling and coupling.target == physics_spec.name
+                   for coupling in context.spec.couplings))
 
 
 def stiffness_follows_state(context):

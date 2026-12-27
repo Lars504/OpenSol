@@ -45,6 +45,7 @@
    OS.canvasElement() -> the <canvas> (it holds the whole figure: title, colour bar, axes / scale bar);
    OS.canvasAnimationSlot() -> the player's <div data-role="animation-bar"> under the scene bar (shown in the field
    view only); OS.canvasFieldName() -> 'physics.component' of the drawn field ('' without one).
+   OS.canvasColorLimits() -> the Figure box's colour limits as typed: {low?, high?, log?: '1'} (texts).
    OS events emitted: 'profile_line' {p0, p1 [m], field, plane, axes, z?, final}, 'field_cut_requested' {axis,
    position [m] | null} (field view View / cut boxes: the Results panel reads that cut), 'canvas_tool' {tool},
    'canvas_mode' {mode} (the shown view changed),
@@ -2840,6 +2841,7 @@
       canvasElement: () => canvas,
       canvasAnimationSlot: () => (ui.animationSlot || null),
       canvasFieldName: () => (field && field.data.field) || '',
+      canvasColorLimits: colorQuery,
     });
     loadTools();
     // the Results panel's shown field (results.js dispatches it): the canvas field view shows the same one

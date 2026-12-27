@@ -56,6 +56,7 @@ from ...core.constants import C0, EPS0, HBAR
 from ...core.model_check import model_check_of
 from ...model.definition_quantum import (NONLINEAR_COUPLING_COLUMNS, NONLINEAR_COUPLING_UNITS, OPTICAL_MODE_PARAM,
                                          PARTNER_MODE_PARAM, PARTNER_PHYSICS_PARAM, hz_to_rad, rad_to_hz)
+from .eigenfrequency import q_is_bound
 
 CHI2_DEGENERATE, CHI2_NONDEGENERATE, KERR = 'chi2_degenerate', 'chi2_nondegenerate', 'kerr'
 PROCESSES = (CHI2_DEGENERATE, CHI2_NONDEGENERATE, KERR)
@@ -218,6 +219,12 @@ def _stored(solver, number, role, label):
     return field
 
 
+def _decay_unresolved(solver, number) -> bool:
+    """Whether the Q of resonance `number` of the solver's last eigen solve is only a lower bound."""
+    solve = getattr(solver, 'eigen_solve', None)
+    return solve is not None and number <= len(solve.resonances) and q_is_bound(solve.resonances[number - 1])
+
+
 def _decay_rates(solver, number, field, linewidth, external_linewidth, who, notes):
     """(kappa or None, kappa_external or None, sources dict) [rad/s] of a stored resonance: kappa = the linewidth
     override (Hz) else 2 Im omega (None with a note when <= 0); kappa_external = the override else the loss budget's
@@ -227,7 +234,11 @@ def _decay_rates(solver, number, field, linewidth, external_linewidth, who, note
         kappa, sources['kappa'] = hz_to_rad(linewidth), 'override'
     else:
         kappa, sources['kappa'] = 2.0 * field.omega.imag, 'solve'
-        if not kappa > 0.0:
+        if _decay_unresolved(solver, number):
+            notes.append(f'{who}: its decay rate is smaller than the error of the solve: set its linewidth for the '
+                         'threshold / efficiency columns')
+            kappa = None
+        elif not kappa > 0.0:
             notes.append(f'{who}: the solve gives no decay (2 Im omega = {kappa:.6g} rad/s, a closed lossless '
                          'cavity): set its linewidth for the threshold / efficiency columns')
             kappa = None
@@ -369,7 +380,7 @@ class NonlinearModeCoupling:
         if idler is not None:
             if values['idler_linewidth'] > 0.0:
                 idler_kappa, rates['idler_kappa_source'] = hz_to_rad(values['idler_linewidth']), 'override'
-            elif 2.0 * idler.omega.imag > 0.0:
+            elif 2.0 * idler.omega.imag > 0.0 and not _decay_unresolved(solver, self.idler_mode):
                 idler_kappa, rates['idler_kappa_source'] = 2.0 * idler.omega.imag, 'solve'
             else:
                 notes.append(f'idler mode {self.idler_mode}: the solve gives no decay: set idler_linewidth for the '

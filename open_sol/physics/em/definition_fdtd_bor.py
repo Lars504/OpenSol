@@ -427,7 +427,7 @@ EM_FDTD_BOR = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
-    unset_values=em_unset_values(_MATERIAL_PROPERTIES, BOR_PERMITTIVITY_SLOTS),
+    unset_values=em_unset_values(_MATERIAL_PROPERTIES, BOR_PERMITTIVITY_SLOTS, time_domain=True),
     material_schema=EM_MATERIAL_SCHEMAS[BOR_MATERIAL_SCHEMA_KEY],
     uses_dispersion=True,
     state_fields=tuple(BORFDTDRenderer.field_infos[name] for name in ('e_intensity', 'eps_r', 'eps_xx', 'eps_yy',

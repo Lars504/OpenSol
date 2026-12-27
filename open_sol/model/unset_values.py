@@ -19,6 +19,7 @@ def unset_value_issues(vctx, physics_spec, physics_type, settings_values, painte
             continue
         arrays = entry.arrays + (entry.arrays_3d if vctx.spec.is_3d else ())
         covered = _covered_entities(vctx, physics_spec, entry.covered_by)
+        params = [param for param in physics_type.material_properties if set(param.expands_to) & set(arrays)]
         gaps = []   # (MaterialSpec, missing arrays; () = all of them)
         for material, properties, poles in merged_materials(vctx):
             if properties is None or material.name not in painted or _is_covered(vctx, material, covered):
@@ -32,7 +33,7 @@ def unset_value_issues(vctx, physics_spec, physics_type, settings_values, painte
         if gaps:
             issues.append(Issue(level, ('physics', physics_spec.name),
                                 f'no {entry.what} set for {_names_text(gaps)}: {entry.assumed}. {entry.remedy}'
-                                f'{_library_hint(gaps, arrays)}'))
+                                f'{_library_hint(gaps, params)}'))
     return issues
 
 
@@ -72,8 +73,15 @@ def _names_text(gaps) -> str:
     return ', '.join(shown) + (f' and {more} more' if more else '')
 
 
-def _library_hint(gaps, arrays) -> str:
-    """Text naming library entries that hold the missing data. The place for variants of a library material: where one
-    of `gaps` takes a library entry with a variant that sets `arrays`, name that variant here (' ...', with the
-    leading blank); '' = nothing to offer."""
-    return ''
+def _library_hint(gaps, params) -> str:
+    """Text (with a leading blank) naming the variants in the materials' library families that hold a missing value, a
+    property of `params` (the Params writing its arrays); '' without one."""
+    from ..materials import variants_with   # lazy: open_sol.materials imports physics.em
+
+    found = dict.fromkeys(
+        entry for material, missing in gaps if material.library for param in params
+        if not missing or set(param.expands_to) & set(missing)
+        for entry in variants_with(material.library, param.name))
+    if not found:
+        return ''
+    return f" The library has it for {', '.join(map(repr, found))}."

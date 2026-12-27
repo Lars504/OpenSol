@@ -468,7 +468,7 @@ def _fdtd_physics_type(polarization):
         features=features,
         material_properties=material_properties,
         unset_values=em_unset_values(material_properties, slot_arrays,
-                                     ('pec_domain', 'effective_index', 'phase_change_medium')),
+                                     ('pec_domain', 'effective_index', 'phase_change_medium'), time_domain=True),
         material_schema=EM_MATERIAL_SCHEMAS[polarization],
         state_fields=tuple(renderer_class.field_infos[name] for name in state_field_names) + extra_state_fields,
         output_fields=tuple(renderer_class.field_infos.values()),

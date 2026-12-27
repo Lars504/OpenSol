@@ -219,6 +219,18 @@ def table_cell_text(value):
     return str(value)
 
 
+def table_row_texts(result, n_rows=None):
+    """[[cell text]] of the first n_rows (None: all) rows of a 'table' result; '> ' before a cell its 'lower_bounds'
+    {column: rows} names."""
+    texts = [[table_cell_text(value) for value in row] for row in result['rows'][:n_rows]]
+    columns = list(result['columns'])
+    for name, rows in (result.get('lower_bounds') or {}).items():
+        for row in rows:
+            if row < len(texts):
+                texts[row][columns.index(name)] = '> ' + texts[row][columns.index(name)]
+    return texts
+
+
 # ---- result panels (timeseries, flux and map panels: visualization's shared _draw_* helpers) ----
 def far_field_wavelengths(result):
     """The wavelengths [m] a far-field figure draws (at most 6, evenly chosen), in drawing order."""
@@ -334,7 +346,7 @@ def _draw_table(ax, result, title):
     if not columns or not rows:
         _blank(ax, f"no rows (columns: {', '.join(columns) or 'none'})")
         return
-    table = ax.table(cellText=[[table_cell_text(value) for value in row] for row in rows[:_MAX_TABLE_FIGURE_ROWS]],
+    table = ax.table(cellText=table_row_texts(result, _MAX_TABLE_FIGURE_ROWS),
                      colLabels=[_with_unit(column, unit) for column, unit in zip(columns, units)],
                      loc='upper center', cellLoc='center')
     table.auto_set_font_size(False)

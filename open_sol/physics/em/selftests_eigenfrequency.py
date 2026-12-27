@@ -223,6 +223,46 @@ def _check_line_block_cavity(results_by_name):
     return tolerance_units_result(errors, tolerances, details)
 
 
+# ---- em_q_floor: the lossy ez cavity on _LINE_BLOCK_CELL cells, whose Q = |eps_t| omega_t eps0 / sigma_e has a closed
+# form at any height (eps_t: _expected_resonances); an azimuthal mixture on synthetic circles
+_FLOOR_CELLS = (26, 16)
+_FLOOR_SIGMAS = {'lossless': 0.0, 'resolved': 1e-6, 'unresolved': 1e-13}   # S/m: Q inf, ~1e10, ~1e17
+_MIXTURE = {5: 1.0, -5: 1.0, 3: 1.0}   # amplitude of exp(1j m phi): m = 5 (standing) holds 2/3 of |f|^2
+
+
+def _floor_specs():
+    return cpu_specs({run: _cavity_spec('ez', _FLOOR_CELLS, sigma_e, _LINE_BLOCK_CELL)
+                      for run, sigma_e in _FLOOR_SIGMAS.items()})
+
+
+def _check_floor(results_by_name):
+    """error = number of failed sub-checks."""
+    from .resonance_extras import azimuthal_content
+    checks = SubChecks()
+    for run, sigma_e in _FLOOR_SIGMAS.items():
+        table = results_by_name[run].result(_PHYSICS, _TABLE)
+        found = [row[_Q_COLUMN] for row in table['rows']]
+        expected = [omega.real / (2.0 * omega.imag) if sigma_e else math.inf for omega, _ in
+                    _expected_resonances('ez', _FLOOR_CELLS, sigma_e, _LINE_BLOCK_CELL)]
+        bounds = table.get('lower_bounds', {}).get('q_factor', [])
+        checks.add(f'{run} bounds', bounds == (list(range(_N_RESONANCES)) if run == 'unresolved' else []), bounds)
+        checks.add(f'{run} q_limit column', (table['columns'][-1] == 'q_limit') == (run == 'unresolved'),
+                   table['columns'][-1])
+        if run == 'lossless':
+            passed = found == expected
+        elif run == 'resolved':   # the error of Q is below the floor, which stays under 1e-3 of the decay
+            passed = np.allclose(found, expected, rtol=1e-3, atol=0.0)
+        else:                     # true bounds, and no pointless ones
+            passed = all(1e12 < value < true for value, true in zip(found, expected))
+        checks.add(f'{run} q_factor', len(found) == _N_RESONANCES and passed, float_list(found))
+    radii, angles = (np.arange(64) + 0.5) / 64, 2.0 * math.pi * np.arange(64) / 64
+    around = sum(amplitude * np.exp(1j * m * angles) for m, amplitude in _MIXTURE.items())
+    order, share, radial = azimuthal_content(np.outer(np.sin(2.0 * math.pi * radii), around), radii)
+    checks.add('azimuthal content', order == 5 and abs(share - 2.0 / 3.0) < 1e-12 and radial == 2.0,
+               [order, share, radial])
+    return checks.result()
+
+
 # ---- em_resonance_filter_device_storage: eigenfrequency._ResonanceFilter / _PencilMass device storage against the host
 # (solvers.device_matrices: float64 real values, symmetric lower triangles); a random FEM-like pattern of _STORAGE_N
 # unknowns, _STORAGE_COLUMNS Ritz columns (not a multiple of the device column blocks), round-off tolerance
@@ -343,6 +383,17 @@ EIGENFREQUENCY_SELFTEST_CASES = (
                     'tolerance 1.',
         specs=_line_block_cavity_specs,
         check=_check_line_block_cavity),
+    SelfTestCase(
+        name='em_q_floor',
+        label='EM FDFD: quality factor beyond the accuracy of the solve',
+        description='The ez cavity of em_fdfd_eigenfrequency_pec_cavity on 26 x 16 cells (3 runs) without loss, with '
+                    'sigma_e 1e-6 S/m (Q ~ 1e10) and 1e-13 S/m (Q ~ 1e17). Without loss every q_factor is inf; the '
+                    'first loss gives the closed-form Q to 1e-3 and no bound; the second lies beyond float64: every '
+                    'row is a lower bound (lower_bounds, last column q_limit) between 1e12 and the closed-form Q. '
+                    'resonance_extras.azimuthal_content of sin(2 pi r) (2 cos 5 phi + exp(3j phi)) gives m = 5, share '
+                    '2/3, 2 radial maxima. error = number of failed sub-checks, tolerance 0.',
+        specs=_floor_specs,
+        check=_check_floor),
     SelfTestCase(
         name='em_resonance_filter_device_storage',
         label='Eigen layer: device storage of the resonance filter and the sparse mass',

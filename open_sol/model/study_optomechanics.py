@@ -8,7 +8,8 @@ from .schema import OPTOMECHANICS_STUDY, STATIONARY_STUDY, Issue, Param, StudyTy
 from .solver_hooks import EigenfrequencySolver, ModeSolver, OpticalLoadSolver, OptomechanicalSolver
 from .study import (LogEvent, _background_fixed_point_params, _background_stage, _count_progress,
                     _log_eigen_solve, _numbered_snapshots, _refuse_stepping_background, _reselect_first_resonance,
-                    _scipy_issues, _selected_physics, _solve_static_states, join_modes, joint_order, run_clock)
+                    _scipy_issues, _selected_physics, _solve_static_states, join_modes, joint_order, run_clock,
+                    tell_unabsorbing_materials)
 
 STUDY_NAME = OPTOMECHANICS_STUDY
 # progress stage names; the stage helpers below (optomechanical_roles, coupled_optical_modes, solve_optical_stage,
@@ -116,6 +117,7 @@ def solve_optical_stage(session, optical, modes, values, emit, control, service)
         else:
             eigen_solve = solver.solve_eigenfrequencies(values['n_optical_resonances'])
             _log_eigen_solve(name, eigen_solve, emit)
+            tell_unabsorbing_materials(session, name, eigen_solve.resonances, emit)
             if number <= len(eigen_solve.resonances):
                 solver.select_resonance(number)
             else:

@@ -91,8 +91,9 @@ def _visible(name, spec, shapes, points, selections, featured) -> bool:
 
 def _is_blank(material) -> bool:
     """True for a material that is as good as none: air or vacuum without other properties."""
+    from ..materials import base_entry   # inside the function: the library imports physics.em
     values = [value for value in (material.properties or {}).values() if value is not None]
-    return material.library in (None, '', 'air') and all(str(value) in ('1', '1.0') for value in values)
+    return base_entry(material.library) in (None, '', 'air') and all(str(value) in ('1', '1.0') for value in values)
 
 
 def misfits(spec, shapes, window, meshed, features=()) -> list:

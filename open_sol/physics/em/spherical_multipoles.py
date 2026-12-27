@@ -51,6 +51,7 @@ import numpy as np
 
 from ...core.constants import C0, EPS0, ETA0, MU0
 from ...core.model_check import STRICT
+from .eigenfrequency import FLOOR_SAFETY
 from .materials import outer_medium_value
 
 SPHERE_FAMILIES = ('er', 'hr')
@@ -176,6 +177,11 @@ class SphereSystem:
     @property
     def n_unknowns(self) -> int:
         return int(self.free.size)
+
+    @property
+    def lossless(self) -> bool:
+        """A closed term of real materials: its k^2 are real, Q = inf."""
+        return not (self.radiation or np.any(self.stiffness.data.imag) or np.any(self.mass.data.imag))
 
     @property
     def operator(self):
@@ -542,6 +548,7 @@ class SphereCandidate:
     node_values: np.ndarray
     residual: float
     iterations: int
+    decay_floor: float   # |Im omega| [rad/s] that the solve can tell from 0 (decay_floor)
 
 
 def refine_resonance(system, k, vector, factorize):
@@ -596,6 +603,25 @@ def relative_residual(system, k, vector) -> float:
     return float(np.linalg.norm(operator @ vector)) / scale if scale > 0.0 else math.inf
 
 
+def decay_floor(system, k, vector) -> float:
+    """Floor of |Im omega| [rad/s] of a resonance (k, vector scaled to a real largest value) of the complex symmetric
+    T(k): the imaginary part of the first order x^T T x / (x^T T' x), and of the round-off of the entries of T. The
+    refinement works on real matrices but for the radiation term and lossy cells, so that their round-off moves Re k
+    alone, and a vector that is almost real keeps Im k accurate at any Q (unlike eigenfrequency._decay_floors)."""
+    operator = system.operator_at(k)
+    slope = -2.0 * k * complex(vector @ (system.mass @ vector))
+    if system.radiation:
+        slope += complex(system.radiation_term(k)[1] * vector[system.boundary_row] ** 2)
+    if not slope:
+        return math.inf
+    squares = vector ** 2 / slope
+    diagonal = 2.0 * np.abs(operator.diagonal()) + abs(k) ** 2 * np.abs(system.mass.diagonal())
+    size = diagonal * np.abs(squares.imag) + 2.0 * np.abs(operator.diagonal().imag) * np.abs(squares)
+    error = (abs((complex(vector @ (operator @ vector)) / slope).imag)
+             + float(np.finfo(np.float64).eps) * float(np.linalg.norm(size)))
+    return FLOOR_SAFETY * error * C0
+
+
 def solve_term_resonances(system, n_resonances, eigen_solver):
     """(candidates nearest the target omega = system.omega, nearest first, at most n_resonances; info dict) of one
     term: shift-invert about k_t^2 of (stiffness at k_t, mass) by eigen_solver.eigs_shifted (2 n + 10 eigenpairs), then
@@ -637,7 +663,7 @@ def solve_term_resonances(system, n_resonances, eigen_solver):
         if any(abs(k - other.omega / C0) <= DUPLICATE_RELATIVE * abs(k) for other in candidates):
             continue
         candidates.append(SphereCandidate(omega=k * C0, node_values=system.full(vector), residual=residual,
-                                          iterations=iterations))
+                                          iterations=iterations, decay_floor=decay_floor(system, k, vector)))
     candidates.sort(key=lambda candidate: abs(candidate.omega - system.omega))
     info = {'n_unknowns': n_free, 'eigenvalues_requested': n_wanted, 'eigenvalues_converged': int(len(eigenvalues)),
             'arpack_converged': bool(converged), 'operator_applications': int(applications),

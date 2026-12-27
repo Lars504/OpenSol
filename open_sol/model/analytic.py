@@ -221,8 +221,10 @@ def result_value(result, derived, parameters, warn=_warn):
         values = np.broadcast_to(np.asarray(compile_expression(derived.expression).evaluate(
             {**parameters, **samples}), dtype=np.float64), abscissa.shape)
     if derived.operation == 'last':
+        _warn_of_bounds(result, derived, parameters, abscissa, warn)
         return float(values[-1])
     period = FAR_FIELD_PERIOD if result.get('kind') == 'far_field' else None
+    _warn_of_bounds(result, derived, parameters, abscissa, warn)
     order = np.argsort(abscissa, kind='stable')
     x, y = abscissa[order], values[order]
     if derived.operation == 'at':
@@ -243,6 +245,25 @@ def result_value(result, derived, parameters, warn=_warn):
     if period is not None and window is None and derived.operation == 'argmax':
         value %= period   # reported in [0, 2 pi) like the result's angles
     return value
+
+
+def _warn_of_bounds(result, derived, parameters, abscissa, warn) -> None:
+    """warn(text) when a derived value of a 'table' reads a sample that is only a lower bound (its 'lower_bounds')."""
+    bounds = result.get('lower_bounds')
+    if not bounds:
+        return
+    used = compile_expression(derived.expression).names
+    for name in used.intersection(bounds):
+        read = np.zeros(abscissa.size, dtype=bool)
+        read[list(bounds[name])] = True
+        if derived.operation == 'last':
+            read[:-1] = False
+        elif derived.operation == 'at':   # the rows it interpolates between
+            read &= np.abs(abscissa - evaluate_scalar(derived.at, parameters)) < 1.0
+        if np.any(read):
+            warn(f"{name} of table row {', '.join(str(row) for row in np.flatnonzero(read))} (counted from 0) is a "
+                 'lower bound (see the notes of the table): the value follows from the accuracy of the solve, not from '
+                 'a computed loss')
 
 
 def complex_fit_series(expression, operation='two_wave_fit'):

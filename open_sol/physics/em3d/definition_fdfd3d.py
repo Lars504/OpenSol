@@ -39,15 +39,16 @@ from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver, expect
 from ...solvers.nedelec_krylov import memory_items as krylov_memory_items
 from ..em.definition_common import (DEFAULT_WAVELENGTH, EIGENFREQUENCY_STUDY, EM_FAMILY, POINT_SOURCE_SIGN,
                                     _refractive_index, all_solved_wavelengths, boundary_settings_params, eigen_solved,
-                                    em_unset_values, make_validate_physics, object_result, physics_counter,
-                                    HOST_DIRECT_NAMES,
+                                    em_unset_values, make_validate_physics, physics_counter, HOST_DIRECT_NAMES,
                                     resonance_eigenpairs, shortest_solved_wavelength, single_object,
-                                    source_slot_docs, state_arrays_read, window_lengths, with_low_search)
+                                    source_slot_docs, state_arrays_read, window_lengths, with_low_search,
+                                    MIN_Q_FACTOR_PARAM, MODE_VOLUME_PARAM, Q_LIMIT_HELP, apply_min_q_factor)
 from ..em.definition_bloch_bands import bloch_band_features, with_band_sweeps
 from ..em.definition_fdfd import (_PHASE_PARAM, MIN_REGION_FRACTION_PARAM, resonance_region_memory_estimate,
                                   validate_resonance_table)
 from ..em.eigenfrequency import (REGION_COLUMN, ResonanceRegion, ResonanceTable, resonance_filter_time_item,
                                  resonance_table_result, single_basis_search)
+from ..em.resonance_extras import resonance_table_callback
 from ..em.memory_estimates import (EIGEN_PHASE, EIGEN_ROLE, _reduced_sweep_bytes, _study_values, band_sweep_items,
                                    cudss_factor_items, eigen_mixed, host_factor_items, kept_cudss_items,
                                    later_factorisations, own_cudss_search_items, real_cross_section_operator,
@@ -374,20 +375,25 @@ _RESONANCE_TABLE_DESCRIPTION = (
     "Resonances of the last eigenfrequency solve, nearest the target first. Result 'table', one row per resonance: "
     'resonance_number (1-based rank by |omega - omega_target|), wavelength = 2 pi C0 / Re(omega) [m], frequency = '
     'Re(omega) / (2 pi) and frequency_imag = Im(omega) / (2 pi) [Hz] (exp(+j omega t): > 0 decays), q_factor = '
-    'Re(omega) / (2 Im(omega)) (inf when |Im omega| < 1e-12 Re omega: lossless and closed; negative = growing, '
-    'non-physical, usually a PML artefact), pml_fraction (share of the electric energy sum |Re eps| |E|^2 dV on E '
+    'Re(omega) / (2 Im(omega)) (negative = growing, non-physical, '
+    'usually a PML artefact), pml_fraction (share of the electric energy sum |Re eps| |E|^2 dV on E '
     'faces in PML and padding cells: > 0.5 dropped; above ~1e-2 the PML shapes the resonance: widen the cladding); '
     'extras target_wavelength [m], selected_resonance. With parity_sectors each sector has its own table '
     '(Results.sector_result). Optional domain selection = a region (e.g. a box around the cavity core): the table '
     f'then ends with {REGION_COLUMN[0]} (the same energy share on the E faces of the selected cells, each owning its '
     '+x / +y / +z faces; a mirror-plane face counts with the ghost cell, so a region on a mirror face reads a little '
     'low; on tetrahedra the dofs of the selected elements), and resonances below min_region_fraction are dropped like '
-    "PML modes (rows, snapshots and resonance numbers skip them). One region per physics; 'all' is refused.")
+    "PML modes (rows, snapshots and resonance numbers skip them). One region per physics; 'all' is refused."
+    + Q_LIMIT_HELP)
+
+
+_RESONANCE_TABLE_PARAMS = (MIN_REGION_FRACTION_PARAM, MIN_Q_FACTOR_PARAM, MODE_VOLUME_PARAM)
 
 
 def _apply_resonance_table(ctx, solver, feature_spec, values, selection):
     """ResonanceTable marker; with a selection its ResonanceRegion (host bool per full-grid cell, or per element on
-    tetrahedra) goes to the solver."""
+    tetrahedra) goes to the solver, and the min_q_factor."""
+    apply_min_q_factor(solver, values)
     if not selection.entities:
         return ResonanceTable()
     if selection.is_all:
@@ -621,12 +627,13 @@ _FEATURES = (
                             'option).',
                 summary='Makes the selected objects perfect metal.',
                 apply=_apply_pec, validate=_validate_pec, memory_estimate=_pec_memory, grids=_GRIDS),
-    FeatureType('resonance_table', 'Resonance table', 'monitor', 'domain', params=(MIN_REGION_FRACTION_PARAM,),
+    FeatureType('resonance_table', 'Resonance table', 'monitor', 'domain', params=_RESONANCE_TABLE_PARAMS,
                 min_entities=0, result_kind='table', description=_RESONANCE_TABLE_DESCRIPTION,
                 summary="Lists the resonances found by the 'Eigenfrequency' study: wavelength, frequency, quality "
                         'factor and how much of each lies in the absorbing layers. With a selection it also lists the '
                         'share inside the selected region and can drop the resonances that live elsewhere.',
-                apply=_apply_resonance_table, result=object_result(resonance_table_result, with_solver=True),
+                apply=_apply_resonance_table,
+                result=resonance_table_callback(resonance_table_result, _RESONANCE_TABLE_PARAMS),
                 validate=validate_resonance_table, memory_estimate=resonance_region_memory_estimate, grids=_GRIDS),
 ) + bloch_band_features(3) + _DRIVEN_FEATURES
 

@@ -225,6 +225,7 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         self.n_extra_solves = 0       # solve_moved_beam solves (scan positions; solution / monitors untouched)
         self.eigen_solve = None       # eigenfrequency.EigenSolve of the last solve_eigenfrequencies
         self.resonance_region = None  # eigenfrequency.ResonanceRegion of a resonance_table selection, None = none
+        self.min_q_factor = 0.0       # set_min_q_factor
         self.selected_resonance = None   # 1-based resonance shown in solution / state, None = the driven solve
         # Quantum features (model.definition_quantum records, solver_hooks.QuantumFeatureSolver); the loss budget of the
         # eigen solves they request: HarmonicEMShell.request_loss_budget
@@ -351,6 +352,10 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
             raise ValueError(f'resonance region cells {region.cells.shape} do not match the grid {self._field_re.shape}')
         self.resonance_region = region
 
+    def set_min_q_factor(self, value):
+        """The eigen solve leaves out decaying resonances of a lower quality factor and searches on (0: none)."""
+        self.min_q_factor = float(value)
+
     def solve_eigenfrequencies(self, n_resonances):
         """eigenfrequency study hook: up to n_resonances resonances nearest the wavelength setting (shift-invert on the
         system assembled there, eigenfrequency.solve_resonances; a line_block linear solver's factor of that system,
@@ -383,8 +388,9 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         # Kept mode fields likewise: the nonlinear rates are products of 3-4 of them.
         budgeted = self.loss_budget_request is not None or bool(self.mode_field_request)
         options = {'field_of': lambda vector: vector.reshape(shape), 'eigen_solver': self.eigen_solver,
+                   'min_q_factor': self.min_q_factor,
                    'symmetrizer': self._eigen_symmetrizer(system.omega),
-                   'rayleigh_symmetrizer': None if budgeted else self._adjoint_symmetrizer(host_operator)}
+                   'left_symmetrizer' if budgeted else 'rayleigh_symmetrizer': self._adjoint_symmetrizer(host_operator)}
         energy_constant = 0.5 * (EPS0 if system.polarization == 'ez' else MU0)   # U = this x Re(E_M) (M = eps | mu)
         if self.resonance_region is not None:
             options.update(in_region=self.resonance_region.cells.ravel(),
@@ -398,14 +404,16 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         # gpu, the eigen role's own factor: the search runs on host copies, so the device system waits freed
         parked = factorization is None and self._park_device_system()
         del system
+        rejection = None
         try:
             self.eigen_solve = solve_resonances(*arguments, factorization=factorization, **options,
                                                 warnings=size_warnings)
         except RejectedLineBlockSolve as exc:
+            rejection = str(exc)
+        if rejection is not None:   # after the except: the search's basis is freed first
             self.n_line_block_fallbacks += 1
-            self.runtime_warnings.append(f'{exc}; shift-invert by host SuperLU instead')
-            self._drop_line_factor()
-            self._line_factor = _REJECTED
+            self.runtime_warnings.append(f'{rejection}; shift-invert by host SuperLU instead')
+            self._reject_line_factor()
             self.eigen_solve = solve_resonances(*arguments, **options, warnings=self._eigen_size_warnings())
         budgets = None
         request = self.loss_budget_request   # None with kept mode fields alone: no budget (only the polish skip)
@@ -990,6 +998,14 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
             self._line_factor.release()
         self._line_factor = None
 
+    def _reject_line_factor(self):
+        """The line-block factor missed its tolerance: drop it and, without a kept batch, the bound operator's caches
+        (as large as the factor) before the reference factor; the next system binds anew."""
+        self._drop_line_factor()
+        self._line_factor = _REJECTED
+        if self._batch_factor is None and self._line_block.owner is self:
+            self._line_block.release()
+
     def _release_batch(self):
         """Drop the kept wavelength batch (its device inverses and operator caches)."""
         if self._batch_factor is not None:
@@ -1062,8 +1078,7 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
             f'{self._line_block.label()}: line-block relative residual {relative:.3g} above the accept tolerance '
             f'{self._line_block.accept_tolerance:g} at lambda = {2.0 * math.pi * C0 / self.system.omega * 1e9:.6g} nm; '
             'solved by a host sparse direct factor instead (precision double rarely rejects)')
-        self._drop_line_factor()
-        self._line_factor = _REJECTED
+        self._reject_line_factor()
         return None
 
     def _adjoint_symmetrizer(self, host_operator=None):

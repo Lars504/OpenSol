@@ -1026,7 +1026,8 @@ def order_eigen_solve(solve, order, eigen_solver, factorization=None):
 def _order_resonance(resonance, order):
     """BORResonance of an eigenfrequency.Resonance at azimuthal order `order`."""
     return BORResonance(omega=resonance.omega, wavelength=resonance.wavelength, q_factor=resonance.q_factor,
-                        pml_fraction=resonance.pml_fraction, field=resonance.field, azimuthal_order=int(order))
+                        pml_fraction=resonance.pml_fraction, field=resonance.field, q_limit=resonance.q_limit,
+                        azimuthal_order=int(order))
 
 
 def _factor_text(kinds, seconds, host_bytes):

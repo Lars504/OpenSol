@@ -100,6 +100,7 @@ _SUMMARY_END = ('Use it for group index, ring resonances and spectra. The plain 
 
 SILICON_DISPERSIVE = Material(
     name='silicon_dispersive',
+    variant_of='silicon', variant='index changes with wavelength (1.2 to 14 um)',
     em=sellmeier_pole(*single_oscillator_term(_SILICON_CONSTANT, _SILICON_SLOPE, REFERENCE_WAVELENGTH * 1e6)),
     optical=dict(eps_r=1.0),   # eps_inf of the oscillator
     thermal=dict(SILICON.thermal),
@@ -122,6 +123,7 @@ SILICON_DISPERSIVE = Material(
 
 SILICA_DISPERSIVE = Material(
     name='silica_dispersive',
+    variant_of='silica', variant='index changes with wavelength (0.4 to 3.7 um)',
     em=(sellmeier_pole(_SILICA_STRENGTH, _SILICA_RESONANCE), sellmeier_pole(*SILICA_INFRARED_TERM)),
     optical=dict(eps_r=1.0 + _SILICA_CONSTANT),
     thermal=dict(SILICA.thermal),
@@ -142,6 +144,7 @@ SILICA_DISPERSIVE = Material(
 
 SILICON_NITRIDE_DISPERSIVE = Material(
     name='silicon_nitride_dispersive',
+    variant_of='silicon_nitride', variant='index changes with wavelength (0.31 to 5.5 um)',
     # no optical dict: the background is the eps_inf = 1 of the Drude pole
     em=(far_infrared_pole(*_NITRIDE_INFRARED_TERM, eps_inf=1.0), sellmeier_pole(*_NITRIDE_ULTRAVIOLET_TERM)),
     thermal=dict(SILICON_NITRIDE.thermal),

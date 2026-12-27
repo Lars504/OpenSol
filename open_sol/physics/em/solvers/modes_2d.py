@@ -589,10 +589,14 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
         try:
             return solve_prepared_modes(problem, n_modes, factorization=factorization, **options)
         except RejectedLineBlockSolve as exc:
-            self.n_line_block_fallbacks += 1
-            self.runtime_warnings.append(f'{wavelength_label(2.0 * math.pi * C0 / omega)}: {exc}; shift-invert by the '
-                                         f'eigen solver\'s {self.eigen_solver.factorization} factor instead')
-            return solve_prepared_modes(problem, n_modes, **options)
+            rejection = str(exc)
+        # after the except: the search's basis is freed first, with the last problem of the batch its inverses too
+        self.n_line_block_fallbacks += 1
+        self.runtime_warnings.append(f'{wavelength_label(2.0 * math.pi * C0 / omega)}: {rejection}; shift-invert by '
+                                     f'the eigen solver\'s {self.eigen_solver.factorization} factor instead')
+        if not self._batch_problems:
+            self._release_batch()
+        return solve_prepared_modes(problem, n_modes, **options)
 
     def _problem_omegas(self, omega):
         """Omegas of the shift-invert operators one solve at omega needs: omega, then the dispersion stencil omega (1 +

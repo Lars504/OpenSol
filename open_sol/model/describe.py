@@ -10,6 +10,7 @@ from dataclasses import MISSING, asdict, fields, is_dataclass
 from ..core.constants import FACE_LABELS, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.renderer import primary_field_info
 from ..materials import REGISTRY as MATERIAL_LIBRARY
+from ..materials import library_order
 from ..materials.crystal_tensors import CRYSTALS
 from ..viz.mode_player import MODE_FIGURE_KEYS
 from ..viz.page_common import FIGURE_CHOICES, FIGURE_COLORS, FIGURE_RANGES
@@ -913,6 +914,10 @@ _GEOMETRY_NOTES = (
     'cross-section is sampled in 256 steps.',
 )
 _MATERIAL_NOTES = (
+    'Variants of a library material (another process, product, wavelength range or doping) are entries of their own '
+    'and stand below it in the list, named after it (silicon_nitride_annealed). They hold what the plain entry leaves '
+    'out: most plain optical entries are lossless, and a variant with absorption gives it as sigma_e from a stated '
+    'measurement (absorption only: scattering at rough walls is not in it).',
     'Nonlinear data of a library entry (chi2: crystal class and d_il in m/V in crystal axes; chi3: n2 in m^2/W, '
     'tpa_beta in m/W; each at one stated wavelength, with uncertainty and source) act only where a medium asks for '
     "them: crystal_class 'material' (chi2_medium), strength 'material' and raman 'material' (chi3_medium), kerr_data "
@@ -2640,8 +2645,10 @@ def _materials_section(registry):
                                       for kind, table in (MATERIAL_LIBRARY[name].tables or {}).items()},
                            'nonlinear': _nonlinear_entry(MATERIAL_LIBRARY[name].nonlinear),
                            'strength': _strength_entry(MATERIAL_LIBRARY[name].strength),
-                           'dispersion': _plain(MATERIAL_LIBRARY[name].dispersion_models())}
-                    for name in sorted(MATERIAL_LIBRARY)},
+                           'dispersion': _plain(MATERIAL_LIBRARY[name].dispersion_models()),
+                           'variant_of': MATERIAL_LIBRARY[name].variant_of,   # '' and '' for no variant
+                           'variant': MATERIAL_LIBRARY[name].variant}
+                    for name in library_order()},
         'property_vocabulary': vocabulary,
         'dispersion_models': {model: [_param_entry(param) for param in params]
                               for model, params in DISPERSION_POLE_PARAMS.items()},
@@ -3166,6 +3173,7 @@ def _materials_blocks(section):
     for entry in section['library'].values():
         dispersion = _value_text(entry['dispersion']) if entry['dispersion'] else 'none'
         blocks += [[f"#### Library material `{entry['name']}`"], _paragraph(entry['description']),
+                   *([[f"- Variant of `{entry['variant_of']}`: {entry['variant']}"]] if entry['variant_of'] else []),
                    [f"- Properties: {_value_text(entry['properties'])}; dispersion poles: {dispersion}"]]
         blocks += [[f"- Table {kind}: {table['y'][0]} [{table['y'][1]}] of {table['x'][0]} [{table['x'][1]}], "
                     f"{table['rows']} rows, {table['interpolation']} interpolation, {table['extrapolation']} "

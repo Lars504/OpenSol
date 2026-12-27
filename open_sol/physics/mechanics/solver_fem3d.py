@@ -406,7 +406,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             self._drop_harmonic()
             if self.formulation == MIXED:   # membership follows the viscosity (liquids)
                 self.system.operator_dirty = True
-        if names & _PRESTRESS_INPUTS or (self.piezoelectric and ELECTROMECHANICAL_ARRAYS_3D & names):
+        electric = ELECTROMECHANICAL_ARRAYS_3D.union(PYROELECTRIC_ARRAYS) if self.piezoelectric else set()
+        if names & (_PRESTRESS_INPUTS | electric):
             self._drop_prestress()   # the static state and K_sigma (optics or other arrays leave them)
         self._dynamics_materials_changed(names)
 
@@ -671,7 +672,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
                                             stretch=system.pml.stretches)])
 
     def _drop_prestress(self):
-        self._prestress = None
+        super()._drop_prestress()
         self._drop_harmonic()
 
     def _drop_harmonic(self):

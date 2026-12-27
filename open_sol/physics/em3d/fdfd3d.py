@@ -158,6 +158,7 @@ class FDFDPhysics3D(StaticEM3DContract, PhysicsSolver):
         self.eigen_solve = None        # eigenfrequency.EigenSolve of the last solve_eigenfrequencies
         self.selected_resonance = None   # 1-based resonance shown in the fields
         self.resonance_region = None   # eigenfrequency.ResonanceRegion of a resonance_table selection, None = none
+        self.min_q_factor = 0.0        # set_min_q_factor
         self.dispersion_sweeps = []    # em.bloch_bands.BandDiagram of the bloch_bands features
         self.host_factor_bytes = None  # L + U of the last shift-invert factor (Simulation.memory_report)
         self._system_dirty = True
@@ -209,6 +210,10 @@ class FDFDPhysics3D(StaticEM3DContract, PhysicsSolver):
             raise ValueError(f'resonance region cells {region.cells.shape} do not match the grid {self.shape}')
         self.resonance_region = region
 
+    def set_min_q_factor(self, value):
+        """The eigen solve leaves out decaying resonances of a lower quality factor and searches on (0: none)."""
+        self.min_q_factor = float(value)
+
     def add_dispersive(self, pole, window, mask):
         """Drude / Lorentz pole on the cropped bool mask of window (the permittivity arrays are its background)."""
         check_pole(pole)
@@ -238,7 +243,7 @@ class FDFDPhysics3D(StaticEM3DContract, PhysicsSolver):
         options = {'spectral_map': 'squared_cayley', 'warnings': () if issue is None else (issue[1],),
                    'eigen_solver': self.eigen_solver, 'ordering': system.elimination_order,
                    'tolerance_floor': ARPACK_TOLERANCE_FLOOR if self.boundary_config.needs_cpml else 0.0,
-                   'basis_per_wanted': ARNOLDI_BASIS_PER_WANTED}
+                   'basis_per_wanted': ARNOLDI_BASIS_PER_WANTED, 'min_q_factor': self.min_q_factor}
         region = self.resonance_region
         if region is not None:   # each cell owns its +x / +y / +z E faces (as in_window)
             options.update(in_region=np.tile(region.cells.ravel(), 3)[system.live.full_index],

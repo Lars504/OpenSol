@@ -121,8 +121,8 @@ def solid_unset_values(features, linear=True) -> tuple:
 
 
 PLATE_UNSET_VALUES = (   # plate, shell; the layers bring their own constants
-    _stiffness_unset('the plate or shell has a hole there', covered_by=('layer',)), _poisson_unset(covered_by=('layer',)),
-    _loss_unset(_response_loss_level, covered_by=('layer',)))
+    _stiffness_unset('the plate or shell has a hole there', covered_by=('layer',)),
+    _poisson_unset(covered_by=('layer',)), _loss_unset(_response_loss_level, covered_by=('layer',)))
 FRAME_UNSET_VALUES = (_poisson_unset(), _loss_unset(_response_loss_level), _expansion_unset(('alpha',)))
 BEAM_UNSET_VALUES = (   # the Euler-Bernoulli theory reads no Poisson ratio
     _poisson_unset(level=lambda vctx, physics_spec, settings_values:

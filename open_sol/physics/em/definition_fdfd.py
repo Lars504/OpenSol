@@ -38,7 +38,8 @@ from .definition_common import (BOTH_GRIDS, BOX_CELLS, CPML_BC_HELP, DEFAULT_WAV
                                 make_validate_physics, mesh_kind, mode_end_text, mode_number_param, object_result,
                                 resonance_eigenpairs, resonance_table_study_issues, role_counter, sheet_amplitude_param,
                                 shortest_solved_wavelength, source_slot_docs, unused_wavelength_issues,
-                                write_dispersive_materials)
+                                write_dispersive_materials,
+                                Q_LIMIT_HELP, RESONANCE_TABLE_PARAMS, apply_min_q_factor, resonance_option_issues)
 from .definition_feature_validation import (bloch_period_line_issues, electric_dipole_issues,
                                             harmonic_probe_interface_issues, make_validate_focused_beam,
                                             make_validate_mode_monitor, make_validate_mode_source,
@@ -55,6 +56,7 @@ from .definition_design import design_region_feature, shape_region_feature
 from .definition_sparameters import HARMONIC_SWEEP, n_swept_ports, sparameters_feature
 from .eigenfrequency import (REGION_COLUMN, ResonanceRegion, ResonanceTable, resonance_filter_time_item,
                              resonance_table_result)
+from .resonance_extras import resonance_table_callback
 from .fdfd_line_block import BOTH_PERIODIC_TEXT, fdfd_block_axis
 from .fem_fdfd import FEM_FDFD_ENTRIES_PER_ROW, FEM_FDFD_LU_FILL, fem_fdfd_size_issue, scalar_unknowns
 from .fem_modes import DISCRETIZATION_ORDERS
@@ -615,13 +617,13 @@ _RESONANCE_TABLE_DESCRIPTION = (
     "Resonances of the last eigenfrequency solve, nearest the target (the wavelength setting) first. Result 'table', "
     'one row per resonance: resonance_number (rank by |omega - omega_target|), wavelength = 2 pi C0 / Re(omega) (m), '
     'frequency = Re(omega) / (2 pi), frequency_imag = Im(omega) / (2 pi) (Hz; > 0 decays), q_factor = Re(omega) / (2 '
-    'Im(omega)) (inf when |Im omega| < 1e-12 Re omega; negative = growing, usually a PML artefact), pml_fraction '
+    'Im(omega)) (negative = growing, usually a PML artefact), pml_fraction '
     '(share of the out-of-plane |field|^2 dA in PML cells: above 0.5 dropped; above ~1e-2 widen the cladding); extras '
     'target_wavelength (m), selected_resonance. Accurate only near the target. Q versus a parameter: a derived value '
     "with source '<physics>.<this feature>', expression q_factor, operation at, at = 0. An optional domain selection "
     f'adds {REGION_COLUMN[0]} (share of the same weights in the selected cells; triangles: dofs of the selected '
     'elements, outline dofs counting fully) and drops resonances below min_region_fraction like PML modes. One '
-    'resonance_table with a selection per physics.')
+    'resonance_table with a selection per physics.' + Q_LIMIT_HELP)
 MIN_REGION_FRACTION_PARAM = Param(   # shared with em_fdfd_3d's resonance_table
     'min_region_fraction', 'float', 0.0, label='Minimum region fraction', unit='1', min=0.0, max=1.0,
     help=f'Resonances with {REGION_COLUMN[0]} below this are dropped (counted in the study log; the search widens as '
@@ -632,8 +634,13 @@ MIN_REGION_FRACTION_PARAM = Param(   # shared with em_fdfd_3d's resonance_table
         'Needs a selection; 0 keeps every resonance and only lists the share.')
 
 
+_RESONANCE_TABLE_PARAMS = (MIN_REGION_FRACTION_PARAM, *RESONANCE_TABLE_PARAMS)
+
+
 def _apply_resonance_table(ctx, solver, feature_spec, values, selection):
-    """ResonanceTable marker; with a selection its ResonanceRegion (host cell / element mask) goes to the solver."""
+    """ResonanceTable marker; with a selection its ResonanceRegion (host cell / element mask) goes to the solver, and
+    the min_q_factor."""
+    apply_min_q_factor(solver, values)
     if not selection.entities:
         return ResonanceTable()
     region = ResonanceRegion(cells=np.asarray(to_host(ctx.domain_mask(selection.entities)), dtype=bool),
@@ -660,7 +667,8 @@ def validate_resonance_table(vctx, physics_spec, feature_spec, values):
             issues.append(Issue('error', path, f"resonance_table '{earlier}' of '{physics_spec.name}' has a region "
                                                'too: the eigen-solve takes one region per physics (keep the selection '
                                                'on one table)'))
-    return issues + resonance_table_study_issues(vctx, physics_spec, feature_spec)
+    return (issues + resonance_option_issues(vctx, physics_spec, feature_spec, values)
+            + resonance_table_study_issues(vctx, physics_spec, feature_spec))
 
 
 def resonance_region_memory_estimate(values, n_selected_cells, mesh):
@@ -972,13 +980,14 @@ def _fdfd_physics_type(polarization):
         adjoint_objective_feature(polarization),
         design_region_feature(),
         shape_region_feature(),
-        FeatureType('resonance_table', 'Resonance table', 'monitor', 'domain', params=(MIN_REGION_FRACTION_PARAM,),
+        FeatureType('resonance_table', 'Resonance table', 'monitor', 'domain', params=_RESONANCE_TABLE_PARAMS,
                     min_entities=0, result_kind='table', description=_RESONANCE_TABLE_DESCRIPTION,
                     summary="Lists the resonances found by an 'Eigenfrequency' study: wavelength, frequency, quality "
                             'factor and how much of each lies in the absorbing layers. With a selection it also '
                             'lists the share inside the selected region and can drop the resonances that live '
                             'elsewhere.',
-                    apply=_apply_resonance_table, result=object_result(resonance_table_result, with_solver=True),
+                    apply=_apply_resonance_table,
+                    result=resonance_table_callback(resonance_table_result, _RESONANCE_TABLE_PARAMS),
                     validate=validate_resonance_table, memory_estimate=resonance_region_memory_estimate,
                     grids=BOTH_GRIDS),
         *bloch_band_features(2),

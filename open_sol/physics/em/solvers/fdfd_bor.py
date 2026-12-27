@@ -35,7 +35,7 @@ from ..harmonic import cell_permeability, cell_permittivity, shown_phasor_fields
 from ..materials import register_em_arrays
 from ..placement import box_cells, flux_line_cells, port_cells, window_cell
 from ..renderer_bor import BORRenderer
-from ..resonance_budget import pencil_budget
+from ..resonance_budget import mark_bound, pencil_budget
 from ..resonance_shape import SHAPE_COLUMNS, cell_shape
 from ..yee_grid import cpml_grading_cell_size
 from .host_fdfd import SYSTEM_MATERIALS, HostFDFDBase, direct_text
@@ -259,11 +259,17 @@ class BORPhysics(FocusedBeamDrive, HostFDFDBase, PhysicsSolver):
         solves, warnings, budgets = {}, [], {}
         for order, factorization in factorizations:
             order_system = system if order == system.azimuthal_order else assembly.system(order)
+            rejection = None
             try:
                 solves[order] = solve_bor_resonances(order_system, n_resonances, eigen_solver=self.eigen_solver,
                                                      factorization=factorization)
             except RejectedLineBlockSolve as exc:
-                warnings.append(f'm = {order}: {exc}; shift-invert by host SuperLU instead')
+                rejection = str(exc)
+            if rejection is not None:   # after the except: the search's basis is freed first
+                warnings.append(f'm = {order}: {rejection}; shift-invert by host SuperLU instead')
+                if len(orders) == 1:   # no other order needs the batch and the operator family
+                    factorization.release()
+                    self._line_block.release()
                 solves[order] = solve_bor_resonances(order_system, n_resonances, eigen_solver=self.eigen_solver)
             if self.loss_budget_request is not None:
                 # pencil mass -V eps (energy sign -1), D = 1 (the mass holds the ring volumes); U per ring_angle(m)
@@ -277,6 +283,7 @@ class BORPhysics(FocusedBeamDrive, HostFDFDBase, PhysicsSolver):
             for number, budget in enumerate(merged, start=1):
                 budget['resonance_number'] = number
                 budget['azimuthal_order'] = int(self.eigen_solve.resonances[number - 1].azimuthal_order)
+                mark_bound(budget, self.eigen_solve.resonances[number - 1])
                 self.runtime_warnings.extend(budget['notes'])
             self.loss_budgets = merged
         return self.eigen_solve
@@ -498,6 +505,8 @@ class BORPhysics(FocusedBeamDrive, HostFDFDBase, PhysicsSolver):
             self.runtime_warnings.append(f'{exc}; solved by host SuperLU instead')
             self._drop_line_factor()
             self._line_factor = _REJECTED
+            if not self._batch and self._line_block.owner is self:   # the bound operator's caches (as large as the
+                self._line_block.release()                           # factor); the next system binds anew
             return None
 
     def _solve_linear(self, system, rhs):

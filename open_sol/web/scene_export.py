@@ -31,7 +31,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from ..app_state.canvas_field import colorbar_ticks, colormap_lut, shown_colormap
+from ..app_state.canvas_field import shown_colormap
 from ..app_state.canvas_model import PREVIEW_SCENE_ERRORS, preview_cut_planes, preview_z_stretch
 from ..app_state.canvas_scene import CATEGORY_COLORS, HIGHLIGHT_COLOR, MATERIAL_COLORS, highlight_request
 from ..app_state.canvas_texts import (CUT_PLANES_BUSY_TEXT, CUT_PLANES_NO_FIELD_TEXT, PREVIEW_2D_TEXT,
@@ -39,11 +39,11 @@ from ..app_state.canvas_texts import (CUT_PLANES_BUSY_TEXT, CUT_PLANES_NO_FIELD_
                                       cut_planes_failed_text, cut_planes_title, preview_note)
 from ..model.expressions import error_message
 from ..model.scene_3d import build_scene
-from ..viz.curve_figure import (AxesData, AxisTicks, ColorbarData, CurveData, ImageLayer, SceneData, ScaleBarData,
+from ..viz.curve_figure import (AxesData, CurveData, ImageLayer, SceneData, ScaleBarData,
                                 TextLabel, save_curve_figure)
 from ..viz.scene_figure import DEFAULT_VIEW, PLANE_CELLS, draw_scene_3d, new_scene_axes
 from . import scene_api
-from .plot_export import CSS_PX_PER_INCH, PX_PER_PT, drawn_axis_ticks, export_path
+from .plot_export import CSS_PX_PER_INCH, PX_PER_PT, drawn_axis_ticks, export_path, field_colorbar
 
 _RENDER_LOCK = threading.Lock()   # matplotlib figures rendered one at a time
 _PREVIEW_FORMATS = tuple(suffix[1:] for _, suffix in PREVIEW_EXPORT_TYPES)
@@ -161,13 +161,7 @@ def _colorbar(app, req):
     if field is None:
         raise ValueError('colorbar: no field is shown')
     scale = scene_api._color_query(req, field, cells, style)
-    lut = colormap_lut(shown_colormap(field, style.colormap)).astype(np.float64) / 255.0
-    lut = np.column_stack((lut, np.ones(len(lut))))
-    ticks = colorbar_ticks(scale.low, scale.high, scale.log)
-    positions = [10.0 ** position if scale.log else position for position, _ in ticks]
-    low, high = (10.0 ** scale.low, 10.0 ** scale.high) if scale.log else (scale.low, scale.high)
-    return ColorbarData(lut=lut, low=low, high=high, log=scale.log,
-                        ticks=AxisTicks(major=tuple(positions), major_labels=tuple(text for _, text in ticks)))
+    return field_colorbar(shown_colormap(field, style.colormap), scale)
 
 
 def _post_export(app, req):

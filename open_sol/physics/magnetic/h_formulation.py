@@ -176,6 +176,7 @@ from .h_hysteresis import HYSTERESIS_MODELS
 from .h_saturation import SaturableMass, saturating_elements
 from .materials import MAGNETIC_AC_SCHEMA, REMANENCE_ARRAYS, SATURATION_ARRAY, check_vacuum_layer
 from .mirror_fields import check_external_field
+from .operator_cache import scale_key
 from .renderer import MAGNETIC_H_FIELD_INFOS
 from .superconductor import SuperconductorRegion, cycle_energy
 from .waveforms import as_waveform, common_period, waveform_value
@@ -411,7 +412,7 @@ class MagneticHTransientFEMPhysics(HTransientBase):
         self._saturable = None
         self._hysteresis = None
         self._built = False
-        self._linear_key = None       # (c0 / dt, operator, revision) of the kept factor of a linear model
+        self._linear_key = None       # (scale_key(c0 / dt), operator, revision) of the kept factor of a linear model
         self._response_cache = None   # (revision, Z rows, S) of the conductor responses
         self._controller = None
         self._history = []            # [(t, h, lift factor, b, s L)] newest first since the last restart (up to 4)
@@ -1701,16 +1702,16 @@ class MagneticHTransientFEMPhysics(HTransientBase):
 
     def _operator(self, scale, slope, magnetic=None) -> tuple:
         """(tangent, revision), its held coupling in _held_coupling: a linear model keeps its operator while c0 / dt
-        holds."""
+        holds (operator_cache.scale_key: to round-off)."""
         if not np.all(np.isfinite(slope)):
             raise FieldNotConverged(f'{self._label()}: non-finite dE/dJ (the power law overflowed): a shorter step')
         if not self._nonlinear:
-            if self._linear_key is not None and self._linear_key[0] == scale:
+            if self._linear_key is not None and self._linear_key[0] == scale_key(scale):
                 self._held_coupling = self._linear_key[3]
                 return self._linear_key[1], self._linear_key[2]
             self._revision += 1
             matrix, self._held_coupling = self._tangent(scale, slope)
-            self._linear_key = (scale, matrix, self._revision, self._held_coupling)
+            self._linear_key = (scale_key(scale), matrix, self._revision, self._held_coupling)
             return matrix, self._revision
         self._revision += 1
         matrix, self._held_coupling = self._tangent(scale, slope, magnetic)
