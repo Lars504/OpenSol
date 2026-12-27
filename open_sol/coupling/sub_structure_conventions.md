@@ -17,7 +17,9 @@ rules".
 - Runner hand-off: without couplings and with every stride 1, a solver with `advance_ticks(n_ticks, t, dt_sync,
   stop_time) -> (ticks run, t)` takes whole chunks. It must run exactly the tick loop (t += dt_sync per tick, while t <
   stop_time), else outputs and stop times land on other ticks. Time updates and dynamic materials are couplings here.
-  `study._run_harmonic_pulse` hands off too.
+  `study._run_harmonic_pulse` hands off too. A feature that links two physics (structure_coupling,
+  electrostatic_transducer) is no coupling: solvers without `advance_ticks` therefore share one tick loop, and a solver
+  with it must have no such link.
 - Initial transfer (`CouplingTerm(initial_transfer=True)`): a staggered coupling first transfers after the steps of tick
   0, so the target's start state and first step miss the source. Set the flag only when both hold:
   - the target takes the slot before it starts;

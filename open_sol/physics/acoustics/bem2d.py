@@ -221,16 +221,12 @@ def field_values(xp, panels, k, points, pressure, flux):
         values[low:high] = double @ pressure - single @ flux
         row, column = xp.nonzero(near)
         if row.size:
-            target = row + low
             near_points = _panel_points(xp, start[column], end[column], t_near)
             near_weights = length[column][:, None] * w_near[None, :]
-            single, double = _kernels(xp, k, points[target], None, near_points, normal[column], near_weights, 0.0)
+            single, double = _kernels(xp, k, points[row + low], None, near_points, normal[column], near_weights, 0.0)
             contribution = double * pressure[column] - single * flux[column]
-            if xp is np:
-                np.add.at(values, target, contribution)
-            else:
-                import cupyx
-                cupyx.scatter_add(values, target, contribution)
+            for part, unit in ((contribution.real, 1.0), (contribution.imag, 1j)):   # bincount sums real weights only
+                values[low:high] += unit * xp.bincount(row, weights=part, minlength=high - low)
     return values
 
 

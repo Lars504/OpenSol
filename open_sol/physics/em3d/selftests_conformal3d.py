@@ -8,8 +8,8 @@ import numpy as np
 from ...core.constants import C0
 from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import failed_count_result
-from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, ModelSpec, PhysicsSpec, SolverDefaultsSpec,
-                           StudySpec)
+from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
+                           SolverDefaultsSpec, StudySpec)
 
 _PHYSICS_NAME = 'em'
 _PHYSICS_TYPE = 'em_fdtd_3d'          # literal (selftests never import the definition)
@@ -145,10 +145,25 @@ def _leapfrog_frequency(eigenvalue, dt):
 
 
 _RUNS = {'on': 'gpu', 'cpu_on': 'cpu'}   # run -> backend
+_DRUDE_RUN = 'cpu_drude'                 # a few steps, no reference: the stability floor beside pole cells
+
+
+def _drude_spec():
+    """The cavity filled with a Drude metal above its centre, up to the cut faces of the wall, for ~10 steps."""
+    spec = _cavity_spec('cpu')
+    spec.geometry.append(GeometrySpec('filling', 'box', {'x0': 0.0, 'y0': 0.0, 'z0': _CENTRE[2] + 0.5 * _RADIUS,
+                                                         'x1': _SIZE, 'y1': _SIZE, 'z1': _SIZE}))
+    spec.materials.append(MaterialSpec('drude', selection=['filling'], dispersion=[
+        {'model': 'drude', 'omega_p': 4e15, 'gamma': 1e14, 'eps_inf': 4.0}]))
+    physics = spec.physics[0]
+    physics.features = [feature for feature in physics.features if feature.name != _RESONANCE_FEATURE]
+    physics.settings['courant_factor'] = 0.9   # room for the pole term beside the metal
+    spec.study.settings['duration'] = 1e-15
+    return spec
 
 
 def _cavity_specs():
-    return {name: _cavity_spec(backend) for name, backend in _RUNS.items()}
+    return {**{name: _cavity_spec(backend) for name, backend in _RUNS.items()}, _DRUDE_RUN: _drude_spec()}
 
 
 def _check_cavity(results_by_name):
@@ -178,6 +193,9 @@ def _check_cavity(results_by_name):
                         'closed_form_error': abs(measured / exact_frequency - 1.0)}
     if not ring_down_checked:
         checks['runs'] = (math.inf, 0.0)
+    peak = (float(np.max(np.abs(results_by_name[_DRUDE_RUN].field(f'{_PHYSICS_NAME}.ez').values)))
+            if _DRUDE_RUN in results_by_name else 0.0)
+    checks[_DRUDE_RUN] = (0.0 if 0.0 < peak < math.inf else math.inf, 0.0)
     return failed_count_result(checks, details)
 
 
@@ -201,8 +219,9 @@ CONFORMAL_3D_CASES = (
                     'leap-frog frequency asin(dt sqrt(lambda) / 2) / (pi dt) of the nearest TM101 eigenvalue of the '
                     f'same operator within {_RING_DOWN_TOLERANCE:g} (an engine check of the sparse correction kernel '
                     'and its numpy twin; without a GPU only the cpu run is checked). Errors against the closed form '
-                    'in the details. error = number of failed sub-checks and runs, tolerance 0. The grid splits the '
-                    'triplet; a split above ~2e-3 blended by the fit would show here.',
+                    'in the details. A run of a few steps with a Drude metal against the wall (cpu) must build and '
+                    'give finite fields. error = number of failed sub-checks and runs, tolerance 0. The grid splits '
+                    'the triplet; a split above ~2e-3 blended by the fit would show here.',
         specs=_cavity_specs,
         check=_check_cavity),
 )

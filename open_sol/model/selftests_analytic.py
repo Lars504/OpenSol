@@ -322,7 +322,7 @@ def _check_quantum_counter_propagating(results_by_name):
 
 
 def _check_soft_limits(results_by_name):
-    """Param soft range (validation text, builder range check at both levels) and the runner's long steps."""
+    """Param soft range (validation text, builder range check at both levels), the runner's long steps and hand-off."""
     from ..core.model_check import ERROR, WARNING, ModelCheck
     from ..core.solver_base import ONE_LONG_STEP, SUB_STEPS
     from ..coupling.runner import MultiphysicsRunner
@@ -362,6 +362,22 @@ def _check_soft_limits(results_by_name):
     checks.add_raises('explicit_long_step', lambda: prepared(None, 3))
     checks.add('implicit_long_step', [len(prepared(step, every)) for step, every in (
         (ONE_LONG_STEP, 3), (ONE_LONG_STEP, 2), (SUB_STEPS, 3), (None, 2))] == [1, 0, 0, 0])
+
+    class Stepped(Solver):   # a feature may link two of these, so they alternate beside a solver that takes chunks
+        def step(self, t, dt):
+            calls.append((self.name, t))
+
+    class Chunked(Solver):
+        def advance_ticks(self, n_ticks, t, dt, stop_time):
+            calls.append((self.name, n_ticks))
+            return n_ticks, t + n_ticks * dt
+
+    calls, runner = [], MultiphysicsRunner()
+    for name, solver in (('fluid', Stepped(1.0)), ('wave', Chunked(1.0)), ('solid', Stepped(1.0))):
+        runner.add(name, solver)
+    runner.advance(2)
+    checks.add('hand_off_order', (runner.tick, runner.t) == (2, 2.0) and calls == [
+        ('fluid', 0.0), ('solid', 0.0), ('fluid', 1.0), ('solid', 1.0), ('wave', 2)], value=calls)
     return checks.result()
 
 
@@ -1010,12 +1026,13 @@ ANALYTIC_SELFTEST_CASES = (
         max_wall_time=30.0),
     SelfTestCase(
         name='soft_limits',
-        label='Soft parameter limits and steps longer than a time step',
+        label='Soft parameter limits, steps longer than a time step, order of uncoupled physics',
         description='CPU checks (no model run) of a parameter with the soft range 1..10 above the limit 0: values '
                     'inside it pass, 0.5 is valid but refused by default and, overridden, reported once with its '
                     'consequence, -1 stays refused; a parameter without a soft range is unchanged. The runner with a '
                     'step of 3 above a limit of 2 refuses an explicit solver, warns for an implicit one and accepts a '
-                    'sub-stepping one. error = number of failed sub-checks, tolerance 0.',
+                    'sub-stepping one. Of three uncoupled solvers, the one that takes whole chunks runs alone and the '
+                    'other two alternate tick by tick. error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_soft_limits,
         max_wall_time=10.0),
