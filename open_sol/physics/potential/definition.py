@@ -82,6 +82,7 @@ from .definition_terminals import (DRIVE_PARAM, MATRIX_FEATURES, anchors, apply_
                                    drive_features, drive_of, drive_param, drive_solve_text, held_voltage,
                                    matrix_feature_type, target_param, terminal_memory_estimate,
                                    terminal_time_estimate, with_drive_validation)
+from .definition_unset import CURRENTS_UNSET_VALUES, ELECTROSTATICS_UNSET_VALUES
 from .breakdown import (BREAKDOWN_FEATURE_TYPE, BREAKDOWN_SCALARS_HELP, with_breakdown_scalars,
                         with_breakdown_time)
 
@@ -2120,6 +2121,7 @@ def _potential_physics_type(kind):
         mesh_method=_make_mesh_method(kind),
         mesh_periodic_axes=periodic_mesh_axes,   # periodic_condition: matched opposite window sides
         material_properties=_MATERIAL_PROPERTIES[kind],
+        unset_values=CURRENTS_UNSET_VALUES if kind == 'currents' else ELECTROSTATICS_UNSET_VALUES,
         material_schema=spec.schema,
         # electrostatics: the Pockels tensor and pyroelectric_x / _y / _z (a material setting one); currents: S,
         # allocated by heat_currents_seebeck, and pi_11 / pi_12 / pi_44 / gauge_factor, by solid_currents_piezoresistive

@@ -18,7 +18,7 @@ from .definition_common import (BOX_CELLS, CPML_BC_HELP, EM_FAMILY, EZ_CURRENT_T
                                 apply_gaussian_beam, apply_hz_point_source, apply_line_source, apply_mode_monitor,
                                 apply_mode_source, apply_pec, apply_tfsf, beam_params, create_em_physics,
                                 fdtd_parked_material_arrays,
-                                dft_result_callback, em_material_params, far_field_params,
+                                dft_result_callback, em_material_params, em_unset_values, far_field_params,
                                 flux_result_callback, hz_point_source_params, make_far_field_result_callback,
                                 make_source_shortest_wavelength, make_validate_physics, mode_end_text,
                                 mode_monitor_result_callback, mode_source_result_callback, probe_result_callback,
@@ -454,6 +454,7 @@ def _fdtd_physics_type(polarization):
                     result=make_far_field_result_callback(nf2ff_params), validate=validate_far_field,
                     memory_estimate=far_field_memory_estimate),
     )
+    material_properties = em_material_params(polarization, _MATERIAL_HELPS[polarization])
     return PhysicsType(
         name=f'em_fdtd_{polarization}',
         label=_PHYSICS_LABELS[polarization],
@@ -465,7 +466,9 @@ def _fdtd_physics_type(polarization):
         summary=_PHYSICS_SUMMARIES[polarization],
         settings=_settings(polarization),
         features=features,
-        material_properties=em_material_params(polarization, _MATERIAL_HELPS[polarization]),
+        material_properties=material_properties,
+        unset_values=em_unset_values(material_properties, slot_arrays,
+                                     ('pec_domain', 'effective_index', 'phase_change_medium')),
         material_schema=EM_MATERIAL_SCHEMAS[polarization],
         state_fields=tuple(renderer_class.field_infos[name] for name in state_field_names) + extra_state_fields,
         output_fields=tuple(renderer_class.field_infos.values()),

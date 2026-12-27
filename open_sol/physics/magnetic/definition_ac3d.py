@@ -49,6 +49,7 @@ from .definition_magnets import IGNORED_MAGNET_LAW_NO_REMANENCE
 from .definition_magnetostatics import external_field_mirror_issues, mirror_plane_issues, validate_whole_window
 from .fields import AC_3D_FIELD_NAMES, AC_3D_PROBE_COMPONENTS
 from .definition_curie import CURIE_PARAMS, curie_issues
+from .definition_unset import AC_UNSET_VALUES
 from .definition_winding_capacitance import (WINDING_CAPACITANCE, WINDING_CAPACITANCE_FEATURE,
                                              WINDING_CAPACITANCE_MATRIX, WINDING_CAPACITANCE_MATRIX_FEATURE,
                                              WINDING_CAPACITANCE_SCALARS_HELP, winding_capacitance_scalar_names)
@@ -1370,6 +1371,7 @@ MAGNETIC_FIELDS_AC_3D = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
+    unset_values=AC_UNSET_VALUES,
     ignored_material_properties=dict(IGNORED_MAGNET_LAW_NO_REMANENCE),
     material_schema=dict(MAGNETIC_AC_3D_SCHEMA),
     optional_material_schema={**{name: (0.0, (name,)) for name in ('mu_dc_loss', LONDON_ARRAY)},

@@ -52,6 +52,7 @@ from .definition_shells import (SCALARS_HELP as SHELL_SCALARS_HELP, current_shel
 from .definition_line_parameters import LINE_PARAMETERS_FEATURE, LINE_PARAMETERS_FEATURE_TYPE, line_memory, line_time
 from .definition_matrices import (ADMITTANCE_MATRIX_FEATURE, admittance_matrix_feature, admittance_memory_items,
                                   matrix_column_count)
+from .definition_unset import CURRENTS_AC_UNSET_VALUES
 from .open_boundaries import antiperiodic_cut, infinite_elements_feature, open_boundary_solve_text, periodic_feature
 from .piezoresistive import (OPTIONAL_PIEZORESISTIVE_SCHEMA, PIEZORESISTIVE_ARRAYS, RESISTIVITY_CHANGE_SLOT,
                              piezoresistive_coupled)
@@ -897,6 +898,7 @@ ELECTRIC_CURRENTS_AC = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
+    unset_values=CURRENTS_AC_UNSET_VALUES,
     material_schema=dict(CURRENTS_AC_SCHEMA),
     # dispersion arrays, when a material sets one; the piezoresistive coefficients, allocated by
     # solid_currents_piezoresistive (target_material_arrays)

@@ -34,6 +34,7 @@ from .definition_shell import _SETTINGS as _SHELL_SETTINGS
 from .frame import (DISPLACEMENT_NAMES, DISPLACEMENT_UNITS, FIELD_INFOS, FORCE_NAMES, FORCE_UNITS, MEMBER_KINDS,
                     NEGATIVE_SPRING_CONSEQUENCE, PROBE_COMPONENTS, RELEASES, ROLLER_NORMALS, SECTION_FORCE_NAMES,
                     SECTION_FORCE_UNITS, THEORIES, FrameMarker, FramePhysics, frame_section)
+from .definition_unset import FRAME_UNSET_VALUES
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 
 FRAME_TYPE_NAME = 'frame'
@@ -731,6 +732,7 @@ FRAME = PhysicsType(
     features=_FEATURES,
     material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, EXPANSION_PARAM, _RHO_PARAM,
                          LOSS_FACTOR_PARAM),
+    unset_values=FRAME_UNSET_VALUES,
     material_schema={'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0},
     optional_material_schema=LINE_OPTIONAL_SCHEMA,
     source_slots=TEMPERATURE_SLOT_DOC,

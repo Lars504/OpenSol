@@ -19,8 +19,9 @@ from ...solvers.sparse_direct import scipy_available
 from ..em.cross_section_modes import mode_eigen_count, size_issue_for
 from ..em.definition_common import (CPML_BC_HELP, DEFAULT_WAVELENGTH, EM_FAMILY, FREQUENCY_DOMAIN_STUDY,
                                     PERIODIC_BC_HELP, all_solved_wavelengths, background_permittivity,
-                                    boundary_settings_params, em_material_params, first_solved_wavelength, make_pole,
-                                    make_validate_physics, object_result, shortest_solved_wavelength,
+                                    boundary_settings_params, em_material_params, em_unset_values,
+                                    first_solved_wavelength, make_pole, make_validate_physics, object_result,
+                                    shortest_solved_wavelength,
                                     source_slot_docs, unused_wavelength_issues)
 from ..em.materials import EM_MATERIAL_SCHEMAS
 from ..em.memory_estimates import cross_section_row_entries, host_factor_items
@@ -490,6 +491,8 @@ EM_EME_3D = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES_3D,
     material_properties=_MATERIAL_PROPERTIES,
+    unset_values=em_unset_values(_MATERIAL_PROPERTIES, EME_PERMITTIVITY_SLOTS,
+                                 ('pec_domain', 'design_region', 'shape_region')),
     material_schema=EM_MATERIAL_SCHEMAS['modes'],
     state_fields=tuple(EME_3D_FIELD_INFOS[name] for name in EME_PERMITTIVITY_ARRAYS),
     output_fields=tuple(EME_3D_FIELD_INFOS.values()),

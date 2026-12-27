@@ -16,7 +16,8 @@ from .definition_bor import (_COMPONENT_NAMES, _MODE_MONITOR_PARAMS, _PORT_POWER
 from .definition_common import (BOX_CELLS, EM_FAMILY, FLUX_PARAMS, FREQUENCY_DOMAIN_STUDY, PER_CW_TEXT,
                                 POINT_SOURCE_SIGN, SPAN_CELLS, _monitor_wavelength_kwargs, _window_axes,
                                 apply_component_point_source, apply_far_field, apply_field_probe, apply_flux_monitor,
-                                apply_pec, domain_requirements, far_field_params, make_far_field_result_callback,
+                                apply_pec, domain_requirements, em_unset_values, far_field_params,
+                                make_far_field_result_callback,
                                 make_source_shortest_wavelength, make_validate_physics, object_result,
                                 other_em_physics_labels, probe_result_callback, source_slot_docs, steps_in_time,
                                 state_arrays_read, waveform_params, write_dispersive_materials)
@@ -426,6 +427,7 @@ EM_FDTD_BOR = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
+    unset_values=em_unset_values(_MATERIAL_PROPERTIES, BOR_PERMITTIVITY_SLOTS),
     material_schema=EM_MATERIAL_SCHEMAS[BOR_MATERIAL_SCHEMA_KEY],
     uses_dispersion=True,
     state_fields=tuple(BORFDTDRenderer.field_infos[name] for name in ('e_intensity', 'eps_r', 'eps_xx', 'eps_yy',

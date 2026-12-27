@@ -26,7 +26,7 @@ from ...model.schema import (NONLINEAR_STUDY, OPTIMIZATION_STUDY, FeatureType, I
 from ...solvers.direct_estimates import CUDSS_REFACTOR_PHASE
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS, expected_back_end
-from ..em.definition_common import (EM_FAMILY, em_material_params, make_validate_physics,
+from ..em.definition_common import (EM_FAMILY, em_material_params, em_unset_values, make_validate_physics,
                                     quasi_static_domain_requirements, source_slot_docs, write_dispersive_materials)
 from ..em.definition_bloch import is_fdfd_port_feature
 from ..em.definition_conducting_sheet import sheet_conductivity_from_values
@@ -1783,6 +1783,7 @@ EM_FDFD_NONLINEAR = PhysicsType(
               _CONDUCTING_SHEET, _DESIGN_REGION, POLING_DESIGN,
               *(_channel_feature_type(name) for name in _CHANNEL_FEATURE_NAMES)),
     material_properties=_MATERIAL_PROPERTIES,
+    unset_values=em_unset_values(_MATERIAL_PROPERTIES, _SLOT_ARRAYS, ('pec_domain', 'design_region')),
     material_schema=EM_MATERIAL_SCHEMAS['modes'],
     state_fields=tuple(_Q_ABS_INFO if name == 'q_abs' else replace(NONLINEAR_FIELD_INFOS[name], primary=False)
                        for name in _STATE_FIELD_NAMES),

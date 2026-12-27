@@ -56,6 +56,7 @@ from .schema import (ADAPTATION_METHODS, BACKENDS, DERIVED_OPERATIONS, FIELD_DER
 from .spec import (OUTER_FACES, OUTER_FACES_3D, PART_SEPARATOR, REFINEMENT_PLACES, RESERVED_ENTITY_NAMES, SWEEP_SPACINGS,
                    outer_faces)
 from .symmetry_check import symmetry_issues
+from .unset_values import unset_value_issues
 from .triangle_meshing import mirror_mismatch
 
 MEMORY_WARN_FRACTION = 0.8      # warn when the estimated GPU peak / host memory exceeds this share of its budget
@@ -175,6 +176,7 @@ class _Validator:
         self.physics_entries = []   # (PhysicsSpec, PhysicsType, settings values or None) of registered physics
         self.scalar_names = set()   # '<physics>_<scalar>' of scalar outputs (check_physics, target_scalar_outputs)
         self.mesh_inputs_ok = True  # False when physics settings / boundary providers (mesh estimate inputs) fail
+        self.painted_materials = set()   # names of the materials that fill cells (_check_material_overrides)
         self.empty_object_messages = {}   # (mesh name, domain object) -> warning when it selects no cell, else None
 
     def run(self):
@@ -777,7 +779,8 @@ class _Validator:
                                f"{', '.join(read_names) or 'no material property'}")
 
     def _check_material_overrides(self, expanded_selections):
-        """Warn for materials whose cells are all taken by winning materials (geometry.material_paint_order)."""
+        """Warn for materials whose cells are all taken by winning materials (geometry.material_paint_order); the others
+        that select a cell are kept in painted_materials."""
         materials = self.spec.materials
         for index, (material, entities) in enumerate(zip(materials, expanded_selections)):
             if not entities:
@@ -794,6 +797,7 @@ class _Validator:
                     continue
             preview = self.vctx.material_map()
             if preview is not None and np.any(preview[0] == index + 1):
+                self.painted_materials.add(material.name)
                 continue   # wins a preview pixel
             overridden, ok = self._call(path, 'the material override check', self._overridden_on_mesh, index,
                                         expanded_selections)
@@ -805,12 +809,18 @@ class _Validator:
             if overridden is not None:
                 if overridden:
                     self.warning(path, f'{reason}; it has no effect')
+                    continue
+                objects = self._domain_objects(entities)   # none: a frame's material on its member lines
+                if is_background or not objects or not all(map(self._selects_no_cell, objects)):
+                    self.painted_materials.add(material.name)
                 continue
+            self.painted_materials.add(material.name)
             if preview is None or self.spec.dimensions == 3:   # the preview is an xy footprint: no z ends
                 continue
             index_image, _, extent = preview   # too many mesh cells to test: judge on the coarse preview
             if self._preview_coverage(entities, index_image.shape, extent).any():
                 pixel_width = (extent[1] - extent[0]) / index_image.shape[0]
+                self.painted_materials.discard(material.name)
                 self.warning(path, f'{reason} on the validation preview (pixels ~{pixel_width:.2g} m, coarser than '
                                    f'the mesh); it probably has no effect')
 
@@ -894,6 +904,11 @@ class _Validator:
         x_centres, y_centres = preview_pixel_centers(extent, shape)
         object_mask = domain_object_rasterizer(self.vctx.shapes, x_centres, y_centres, np)
         return paint_material_index([entities], object_mask, shape, np) > 0
+
+    def _selects_no_cell(self, name) -> bool:
+        """True when domain object name lies outside the window or between its cell centres (_check_object_cells)."""
+        return (self._coverage_mesh() is not None and self._outside_window(name)
+                or self.empty_object_messages.get((self.vctx.mesh_name, name)) is not None)
 
     # ---- objects that select no mesh cell ----
     def _coverage_mesh(self):
@@ -1023,6 +1038,9 @@ class _Validator:
                 with self.vctx.on_mesh(self._physics_mesh(physics, physics_type)):
                     self._delegate_issues(path, f"physics type '{physics_type.name}' validate",
                                           physics_type.validate, self.vctx, physics, values)
+            if physics_type.unset_values:
+                self._delegate_issues(path, 'the check for unset material values', unset_value_issues, self.vctx,
+                                      physics, physics_type, values, self.painted_materials)
             if boundary_problem is not None:
                 self.mesh_inputs_ok = False   # the mesh estimate fails on the same problem: report it here only
                 if not any(issue.level == 'error' and issue.path == path

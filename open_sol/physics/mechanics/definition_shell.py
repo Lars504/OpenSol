@@ -42,6 +42,7 @@ from .definition_structural_dynamics import (DYNAMIC_INTEGRATIONS, ENERGY_SCALAR
                                              initial_values_feature, mass_issues, node_values, selected_nodes,
                                              steps_in_time, time_function, time_param, time_settings, time_step_items)
 from .laminate import LAYER_FIELD_INFOS, TEMPERATURE_SLOT
+from .definition_unset import PLATE_UNSET_VALUES
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .plate_shell_response import SWEEP_METHODS
 from .shell import CLOSABLE_SURFACES, DOF_NAMES, FIELD_INFOS, RESPONSE_FIELD_INFOS, SURFACES, ShellPhysics
@@ -614,6 +615,7 @@ SHELL = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, _RHO_PARAM, LOSS_FACTOR_PARAM),
+    unset_values=PLATE_UNSET_VALUES,
     material_schema={'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0},
     optional_material_schema=LOSS_SCHEMA,
     # the layer stresses only with layer features (renderer)

@@ -31,6 +31,7 @@ from .definition_structural_dynamics import (ENERGY_SCALARS_HELP, TIME_FACTOR_PA
                                              mass_issues, node_values, selected_nodes, steps_in_time, time_function,
                                              time_param, time_settings, time_step_items)
 from .laminate import LAYER_FIELD_INFOS, TEMPERATURE_SLOT
+from .definition_unset import PLATE_UNSET_VALUES
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .plate import FIELD_INFOS, RESPONSE_FIELD_INFOS, SUPPORT_KINDS, MindlinPlatePhysics
 from .plate_film import FILM_FIELD_INFOS
@@ -339,6 +340,7 @@ PLATE = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, _RHO_PARAM, LOSS_FACTOR_PARAM),
+    unset_values=PLATE_UNSET_VALUES,
     material_schema={'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0},
     optional_material_schema=LOSS_SCHEMA,
     # layer stresses, film fields: only with their features (renderer)

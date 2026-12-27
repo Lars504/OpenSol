@@ -99,6 +99,7 @@ from .definition_rotating_frame import ACCELERATION_LOAD, CENTRIFUGAL_LOAD, fram
 from .definition_safety import derived_field_issues, safety_factor_feature
 from .definition_solid_design import design_issues, design_solve_counts, solid_design_features
 from .definition_quantum_mech import feedback_cooling_feature, mechanical_bath_feature
+from .definition_unset import solid_unset_values
 from .definition_viscoelastic import (VISCOELASTIC_WORK, scaled_fill, split_viscoelastic_items, viscoelastic_counts,
                                       viscoelastic_issues, viscoelastic_memory_items, viscoelastic_time_items)
 from .fields import DESIGN_FIELD_INFO, SWELLING_SLOT
@@ -2704,6 +2705,7 @@ SOLID_MECHANICS_3D = PhysicsType(
     material_properties=(MATERIAL_PROPERTIES + (DENSITY_PARAM, PHOTOELASTIC_P44_PARAM) + STIFFNESS_TENSOR_PROPERTIES_3D
                          + PIEZO_MATERIAL_PROPERTIES_3D + LOSS_PROPERTIES + VISCOELASTIC_PROPERTIES
                          + INITIAL_STRESS_PROPERTIES_3D + TED_MATERIAL_PROPERTIES + PYROELECTRIC_PROPERTIES),
+    unset_values=solid_unset_values(_FEATURES),
     material_schema={**MECHANICAL_SCHEMA, **DENSITY_SCHEMA},
     optional_material_schema={**OPTIONAL_STIFFNESS_SCHEMA_3D, **OPTIONAL_PIEZO_SCHEMA_3D, **OPTIONAL_LOSS_SCHEMA,
                               **OPTIONAL_VISCOELASTIC_SCHEMA, **OPTIONAL_PRESTRESS_SCHEMA_3D, **OPTIONAL_TED_SCHEMA,

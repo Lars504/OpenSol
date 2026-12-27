@@ -39,7 +39,8 @@ from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver, expect
 from ...solvers.nedelec_krylov import memory_items as krylov_memory_items
 from ..em.definition_common import (DEFAULT_WAVELENGTH, EIGENFREQUENCY_STUDY, EM_FAMILY, POINT_SOURCE_SIGN,
                                     _refractive_index, all_solved_wavelengths, boundary_settings_params, eigen_solved,
-                                    make_validate_physics, object_result, physics_counter, HOST_DIRECT_NAMES,
+                                    em_unset_values, make_validate_physics, object_result, physics_counter,
+                                    HOST_DIRECT_NAMES,
                                     resonance_eigenpairs, shortest_solved_wavelength, single_object,
                                     source_slot_docs, state_arrays_read, window_lengths, with_low_search)
 from ..em.definition_bloch_bands import bloch_band_features, with_band_sweeps
@@ -1633,6 +1634,7 @@ EM_FDFD_3D = PhysicsType(
     features=(_FEATURES + WAVE_PORT_FEATURES + FAR_FIELD_FEATURES + SURFACE_FEATURES + ENVELOPE_FEATURES
               + NONLINEAR_FEATURES + PERIODIC_PORT_FEATURES + DESIGN_FEATURES),
     material_properties=_FEM_MATERIAL_PROPERTIES,
+    unset_values=em_unset_values(_FEM_MATERIAL_PROPERTIES, _SLOT_ARRAYS, ('pec_domain', 'design_region')),
     material_schema=_MATERIAL_SCHEMA,
     optional_material_schema=_FEM_OPTIONAL_MATERIAL_SCHEMA,
     state_fields=(FDFDRenderer3D.field_infos['eps_r'],),

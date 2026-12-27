@@ -25,6 +25,7 @@ from ...solvers.direct_estimates import SPLU_VECTOR_3D_WARN_UNKNOWNS
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from ..mechanics.definition_beam import resonance_table_feature
 from ..mechanics.definition_common import modal_resonance_count
+from ..mechanics.definition_unset import VIBRATION_UNSET_VALUES
 from .coils_general3d import coil_path, coil_path_params
 from .definition3d import MAGNETOSTATICS_3D_MATERIAL_PROPERTIES
 from .definition_ac3d import (MAGNETIC_AC_3D_CONDUCTIVITY_PROPERTIES, MAGNETIC_AC_3D_LINEAR_ROLE, NEDELEC_FACE_FEATURES,
@@ -594,6 +595,7 @@ MAGNETOSTRICTIVE_VIBRATION_3D = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
+    unset_values=VIBRATION_UNSET_VALUES,
     ignored_material_properties={**IGNORED_MAGNET_LAW_NO_REMANENCE, **IGNORED_CURIE},
     material_schema=dict(MATERIAL_SCHEMA),
     optional_material_schema={name: (0.0, (name,)) for name in (SATURATION_ARRAY, *MAGNETOSTRICTION_ARRAYS)},

@@ -306,6 +306,29 @@ class DomainRequirements:
 
 
 @dataclass(frozen=True)
+class UnsetValue:
+    """What a physics type computes with where a material leaves a property it reads unset, when that is an assumption
+    the user should hear of (vacuum optics, no loss, a void): model.unset_values gives one Issue per physics and
+    entry, naming the materials. A set value counts, 0 included. A property whose unset value is right for nearly every
+    material (mu_r = 1, eps_xx = eps_r) or switches a law off gets no entry and stays silent."""
+    what: str                          # noun phrase of the message: 'no <what> set for <materials>: ...'
+    arrays: tuple                      # MaterialGrid arrays the type reads: each needs a set property that writes it
+    assumed: str                       # what the run computes with instead and what that does to the result
+    remedy: str                        # how to set it, and which explicit value says that it is meant
+    arrays_3d: tuple = ()              # further arrays read in 3D models
+    instead: tuple = ()                # properties any one of which does as well (c11 for the Young's modulus)
+    # feature types of the physics that supply the value on their domain selection or take its cells out of the solve
+    covered_by: tuple = ()
+    slots: tuple = ()                  # source slots of the physics: a coupling overwriting one supplies the value
+    # level(vctx, physics_spec, settings_values) -> 'warning' | 'info' | '' (not read, or supplied by a setting, with
+    # this study); None = always 'warning'
+    level: Callable | None = None
+    # concerns(vctx, material_spec, merged properties, poles) -> bool: whether the gap means anything for this material
+    # (no loss for vacuum, no stiffness for air); None = every material
+    concerns: Callable | None = None
+
+
+@dataclass(frozen=True)
 class PhysicsType:
     """Self-describing physics: settings, features, material vocabulary, fields and factory callbacks."""
     name: str
@@ -389,6 +412,9 @@ class PhysicsType:
     # present, user-set or merged from the material's library entry (naming the entry and the opt-out: set it 0 on
     # the material); register_physics checks the names (magnetic types without the magnet law)
     ignored_material_properties: dict = field(default_factory=dict)
+    # UnsetValue of the properties whose quiet default the user should hear of (validation, model.unset_values); the
+    # type's own validate says nothing about them
+    unset_values: tuple = ()
     group: str = ''                    # PHYSICS_GROUPS key (GUI Add physics submenu); '' = 'Other'
     # SPACES_2D the type runs in (used when 2 in dimensions), and space -> {setting: value} putting an instance into
     # that space (heat 'axisymmetric'); GUI only: Add physics offers the types sharing a space with the physics present
@@ -507,6 +533,7 @@ class PhysicsType:
             if (prop.kind in ('table', 'bool')) == bool(prop.expands_to):
                 raise ValueError(f"{owner}: material property '{prop.name}' needs expands_to, except a 'table' "
                                  "property or a 'bool' merge directive, which have none")
+        self._check_unset_values(owner)
         if not (isinstance(self.state_fields, tuple) and isinstance(self.output_fields, tuple)):
             raise TypeError(f'{owner}: state_fields and output_fields must be tuples (consumers concatenate them)')
         for info in (*self.state_fields, *self.output_fields):
@@ -517,6 +544,19 @@ class PhysicsType:
         for slot, entry in self.source_slots.items():
             if not (isinstance(entry, tuple) and len(entry) == 2 and all(isinstance(text, str) for text in entry)):
                 raise TypeError(f"{owner}: source slot '{slot}' needs a (unit, meaning) tuple of text, got {entry!r}")
+
+    def _check_unset_values(self, owner):
+        """ValueError for an UnsetValue naming an array, property, feature type or slot the type does not have."""
+        written = {array for prop in self.material_properties for array in prop.expands_to}
+        names = {prop.name for prop in self.material_properties}
+        features = {feature.name for feature in self.features}
+        for entry in self.unset_values:
+            for what, given, known in (('array', entry.arrays + entry.arrays_3d, written),
+                                       ('property', entry.instead, names), ('feature type', entry.covered_by, features),
+                                       ('source slot', entry.slots, set(self.source_slots))):
+                unknown = [name for name in given if name not in known]
+                if unknown:
+                    raise ValueError(f"{owner}: unset_values '{entry.what}' names unknown {what} {unknown}")
 
     def feature_type(self, name):
         """FeatureType called `name`; KeyError listing the valid names."""

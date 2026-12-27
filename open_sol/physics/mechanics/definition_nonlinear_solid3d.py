@@ -35,6 +35,7 @@ from .definition_safety import derived_field_issues, safety_factor_feature
 from .definition_nonlinear_solid import (_CONTACT_ROUNDS_GUESS, _ELASTIC_ENTRY_PASSES, _RHO_PARAM, _SETTINGS,
                                          SOURCE_SLOT_DOCS, _contact_features, _contact_rounds, _time_function,
                                          group_point_items, mirror_rules, symmetry_feature)
+from .definition_unset import solid_unset_values
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .materials import OPTIONAL_STIFFNESS_SCHEMA_3D
 from .nonlinear_solid import DYNAMIC_INTEGRATIONS
@@ -477,6 +478,7 @@ NONLINEAR_SOLID_3D = PhysicsType(
     features=_FEATURES,
     material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, _RHO_PARAM, *EXPANSION_PROPERTIES,
                          *STIFFNESS_TENSOR_PROPERTIES_3D),
+    unset_values=solid_unset_values(_FEATURES, linear=False),
     material_schema={'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0, **EXPANSION_SCHEMA},
     optional_material_schema=dict(OPTIONAL_STIFFNESS_SCHEMA_3D),
     source_slots=SOURCE_SLOT_DOCS,

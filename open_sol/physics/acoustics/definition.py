@@ -13,15 +13,16 @@ from ...core.time_estimate import explicit_step_estimate, explicit_step_label
 from ...core.mirror import MIRROR_SIGNS, mirror_faces
 from ...core.monitors import probe_result
 from ...model.definition_helpers import (AXISYMMETRIC, AXISYMMETRIC_SPACE_SETTINGS, HALF_STORAGE_STEPPER_ROLE,
-                                         axisymmetric_issues, geometry_param, is_axisymmetric, optional_material_param,
+                                         axisymmetric_issues, geometry_param, is_axisymmetric, is_gas_or_vacuum,
+                                         optional_material_param,
                                          parkable_material_arrays, plain_number, point_cells, reports_model_checks,
                                          resolved_stepper_precision, selected_material_data, study_duration,
                                          validate_points_inside)
 from ...model.definition_resonance import ResonanceProbe, point_trace_items, resonance_monitor_feature
 from ...model.expressions import Expression, ExpressionError
 from ...model.geometry import line_orientation
-from ...model.schema import (TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, known_physics,
-                             resolve_values)
+from ...model.schema import (TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, UnsetValue, feature_path,
+                             known_physics, resolve_values)
 from ..em.fdtd_solve_methods import RESONANCE_EQUATION, RESONANCE_SYMBOLS
 from ..mechanics.material_params import (PHOTOELASTIC_P11_PARAM, PHOTOELASTIC_P12_PARAM, POISSON_RATIO_PARAM,
                                          YOUNGS_MODULUS_PARAM)
@@ -1480,6 +1481,13 @@ _PULSED_FEATURES = _WAVEFORM_FEATURES | {'heat_pulse_source'}
 _POINT_TRACE_FEATURES = ('field_probe', 'resonance_monitor')   # growable AcousticProbe traces
 _RENDER_INFOS = AcousticRenderer.field_infos
 
+_UNSET_VALUES = (UnsetValue(
+    'sound speed or stiffness', ('sound_speed',),
+    'the waves see empty space there (its faces move freely)',
+    'Set sound_speed (and shear_speed), youngs_modulus or c_ij; sound_speed = 0 says that empty space is meant.',
+    instead=('c11', 'c22', 'youngs_modulus'), covered_by=('rigid_domain',),
+    concerns=lambda vctx, material, properties, poles: not is_gas_or_vacuum(vctx, properties)),)
+
 ELASTIC_WAVES = PhysicsType(
     name=PHYSICS_TYPE_NAME,
     label='Elastic and Acoustic Waves, time domain (2D, in-plane)',
@@ -1518,6 +1526,7 @@ ELASTIC_WAVES = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
+    unset_values=_UNSET_VALUES,
     material_schema=ACOUSTIC_SCHEMA,
     optional_material_schema=dict(OPTIONAL_ACOUSTIC_SCHEMA),
     state_fields=tuple(_RENDER_INFOS[name] for name in ('pressure', 'sxx', 'syy', 'sxy', 'vx', 'vy')),

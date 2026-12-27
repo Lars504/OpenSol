@@ -220,7 +220,8 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
 - Polarisations are named by the out-of-plane field (`ez`, `hz`), never TE / TM. Same-named material properties of
   several types are one property: kind, unit, bounds and flags must agree.
 - A type that runs without a property that changes the physics and that another type reads lists it in
-  `PhysicsType.ignored_material_properties`, so validation warns.
+  `PhysicsType.ignored_material_properties`, so validation warns. A property whose unset default is an assumption (no
+  loss, vacuum, a hole) gets an `UnsetValue` in `PhysicsType.unset_values`.
 - Build order is not solve order: a feature never reads another physics' solution in its apply. It reads by a study
   hook after that physics is solved (`PhysicsDriveSolver`, `BiasedSolver`); charged_particle_tracing reads lazily
   and checks a digest of its sources. Such a read is no coupling.

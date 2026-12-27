@@ -14,7 +14,8 @@ from ...model.schema import (OPTIMIZATION_STUDY, STATIONARY_STUDY, FeatureType, 
 from ...solvers.arpack_shift_invert import APPLICATIONS_PER_BASIS_GUESS, arnoldi_basis_size
 from ..em.definition_common import (CPML_BC_HELP, DEFAULT_WAVELENGTH, EM_FAMILY, FREQUENCY_DOMAIN_STUDY,
                                     PERIODIC_BC_HELP, all_solved_wavelengths, apply_pec, boundary_settings_params,
-                                    em_material_params, first_solved_wavelength, make_validate_physics, object_result,
+                                    em_material_params, em_unset_values, first_solved_wavelength,
+                                    make_validate_physics, object_result,
                                     quasi_static_domain_requirements, shortest_solved_wavelength, source_slot_docs,
                                     unused_wavelength_issues, write_dispersive_materials)
 from ..em.definition_design import design_region_feature
@@ -926,6 +927,7 @@ EM_EME = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
+    unset_values=em_unset_values(_MATERIAL_PROPERTIES, EME_PERMITTIVITY_SLOTS, ('pec_domain', 'design_region')),
     material_schema=EM_MATERIAL_SCHEMAS['modes'],
     state_fields=tuple(EME_FIELD_INFOS[name] for name in ('ez_re', 'ez_im', 'hz_re', 'hz_im', 'e_intensity',
                                                            *EME_PERMITTIVITY_ARRAYS, 'sigma_e')),

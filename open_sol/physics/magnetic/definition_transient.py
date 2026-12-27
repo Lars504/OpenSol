@@ -61,6 +61,7 @@ from .definition_transient_surfaces import (SURFACE_SCALARS_HELP, TRANSIENT_SURF
 from .definition_magnetostatics import (USE_LIBRARY_CURVE, _BH_CURVE, MAGNETOSTATICS_MATERIAL_PROPERTIES,
                                         _curve_material_issues,
                                         external_field_mirror_issues, mirror_plane_issues, validate_whole_window)
+from .definition_unset import TRANSIENT_UNSET_VALUES
 from .definition_waveforms import parse_harmonics, waveform_from_values, waveform_issues, waveform_params
 from .displacement import DISPLACEMENT_SETTING
 from .hysteresis import MAX_SUBSTEP_FRACTION
@@ -2001,6 +2002,7 @@ MAGNETIC_FIELDS_TRANSIENT = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
+    unset_values=TRANSIENT_UNSET_VALUES,
     material_schema=dict(MAGNETIC_TRANSIENT_SCHEMA),
     optional_material_schema=dict(OPTIONAL_MAGNETIC_TRANSIENT_SCHEMA),
     # A_z (nodal) and the harmonic maps (window results, recomputed by fem_field) are output fields only

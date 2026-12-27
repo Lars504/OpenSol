@@ -40,6 +40,7 @@ from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_t
 from .definition_object_surfaces import CUT_TEXT, roller_cut_issues
 from .definition_pressure_load import PRESSURE_FEATURE, pressure_load_feature
 from .definition_safety import derived_field_issues, safety_factor_feature
+from .definition_unset import solid_unset_values
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .materials import OPTIONAL_STIFFNESS_SCHEMA, OPTIONAL_STIFFNESS_SCHEMA_3D
 from .nonlinear_solid import (DYNAMIC_INTEGRATIONS, ELEMENT_OUTPUTS, FIELD_INFOS, SOURCE_SLOTS, TIME_INTEGRATIONS,
@@ -578,6 +579,7 @@ NONLINEAR_SOLID = PhysicsType(
     features=_FEATURES,
     material_properties=(YOUNGS_MODULUS_PARAM, POISSON_RATIO_PARAM, _RHO_PARAM, *EXPANSION_PROPERTIES,
                          *STIFFNESS_TENSOR_PROPERTIES),
+    unset_values=solid_unset_values(_FEATURES, linear=False),
     material_schema={'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0, **EXPANSION_SCHEMA},
     optional_material_schema=dict(OPTIONAL_STIFFNESS_SCHEMA),
     source_slots=SOURCE_SLOT_DOCS,

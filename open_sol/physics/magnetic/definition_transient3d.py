@@ -63,6 +63,7 @@ from .definition_transient_homogenization import (LITZ_COIL_DESCRIPTION_3D,
 from .definition_transient_surfaces import (_FIT_PARAMS, IMPEDANCE_FEATURE, SURFACE_LOSS_FEATURES, THIN_LAYER_FEATURE,
                                             _layer_result, _number, surface_scalar_names, surface_warnings)
 from .surface_impedance_fit import DEFAULT_POLES
+from .definition_unset import TRANSIENT_UNSET_VALUES
 from .definition_waveforms import parse_harmonics, waveform_from_values, waveform_issues, waveform_params
 from .fields import TRANSIENT_3D_FIELD_NAMES, TRANSIENT_3D_PROBE_COMPONENTS
 from .hysteresis import JA_PARAMETERS
@@ -2032,6 +2033,7 @@ MAGNETIC_FIELDS_TRANSIENT_3D = PhysicsType(
     settings=_SETTINGS,
     features=_FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
+    unset_values=TRANSIENT_UNSET_VALUES,
     material_schema=dict(MAGNETIC_TRANSIENT_3D_SCHEMA),
     optional_material_schema=dict(OPTIONAL_MAGNETIC_TRANSIENT_3D_SCHEMA),
     state_fields=_FIELD_INFOS,
