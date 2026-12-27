@@ -137,11 +137,11 @@ def _check_runs(results_by_name):
     checks = SubChecks()
     k = selftests_thermal._wavenumber(1)
     coefficients = selftests_thermal._coefficients(**selftests_thermal._LOSSES['all'])
-    warm = results_by_name['warm']
-    omega, _ = selftests_thermal._wave(k, coefficients)
+    warm, liquid = results_by_name['warm'], selftests_thermal._tabled()      # of its 'modes': no typed specific heat
+    omega, _ = selftests_thermal._wave(k, coefficients, liquid)
     checks.add_relative('warm_frequency', _column(warm, 'frequency', 'losses')[0], omega.real / (2.0 * math.pi),
                         selftests_thermal._TOLERANCE)
-    for name, value in selftests_thermal._budget(k, coefficients).items():
+    for name, value in selftests_thermal._budget(k, coefficients, liquid).items():
         checks.add_relative(f'warm_{name}', _column(warm, name, 'losses')[0], value, 1e-4)
     for name, check in (('in_time', selftests_nonlinear._check_small), ('vortex', selftests_vortices._check_disk)):
         check(checks, results_by_name[name])
