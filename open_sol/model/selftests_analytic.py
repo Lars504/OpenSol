@@ -507,6 +507,14 @@ def _check_superconducting_film(results_by_name):
     return checks.result()
 
 
+def _check_spectral_gap(results_by_name):
+    """core.spectral_gap, the matrix model of a band gap (the check lives in core, which imports no model)."""
+    from ..core.selftests_spectral_gap import check_spectral_gap
+    checks = SubChecks()
+    check_spectral_gap(checks.add)
+    return checks.result()
+
+
 def _core_circuit_check(name):
     """Case check running core.selftests_circuit.<name> (the electrical circuit engine; core imports no model)."""
     def check(results_by_name):
@@ -1621,6 +1629,18 @@ ANALYTIC_SELFTEST_CASES = (
                     'differences. error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_superconducting_film,
+        max_wall_time=10.0),
+    SelfTestCase(
+        name='spectral_gap_model',
+        label='Band gap model: gap, soft gradient at crossings, best step',
+        description='CPU checks of core.spectral_gap (no model run): two bands c -+ |v_k + z| at two Bloch vectors '
+                    'against the closed-form gap (1e-6) and its optimum in a ball, with a bound, a fixed mean and both '
+                    '(3e-5, single precision derivatives); the soft gradient of random Hermitian and real matrices at '
+                    'two equal bands against central differences (2e-5), also after a correction and a moved origin; '
+                    'packed input; the projection on ball, box and plane by its variational inequality; the trust '
+                    'region rule. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_check_spectral_gap,
         max_wall_time=10.0),
     SelfTestCase(
         name='mna_device_jacobians',

@@ -30,6 +30,7 @@ A new accepted sync joins this list.
   the host. One wait and one transfer per result read.
 - elastic_waves with parked materials: the host coefficient rebuild.
 - nedelec_krylov: one per GMRES iteration, one per restart; a host coarse factor adds its round trip per V-cycle.
+- spectral_gap: one read of the edges and one of the gradient per soft gap (the optimiser runs on the host).
 - laminar_flow, fluid_flow_3d: the velocity check per lattice check interval (>= 100 steps); reads per lattice, force
   and porous-face refresh.
 - Probe tables: `monitors.park_probe_rows` right after the per-chunk sync of the time loops; a HarmonicProbeRecord every
@@ -235,6 +236,11 @@ A new accepted sync joins this list.
   (accuracy depends on the gap at the threshold).
 - Memory of the probe traces: the physics estimator calls `point_trace_items`; a feature estimator does not see the
   study duration.
+
+## Band gap model (`spectral_gap`)
+- Temperatures are relative to `scale` (middle of the gap at build); bounds and z are changes from the origin.
+- Its prediction holds only for the bands and Bloch vectors kept: judge each step by true bands (`accept`), and rebuild
+  or `correct` the model there.
 
 ## Run-time estimate (`time_estimate` pure Python, `time_profile`)
 Ops:
