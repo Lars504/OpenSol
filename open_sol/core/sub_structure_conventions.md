@@ -95,6 +95,9 @@ A new accepted sync joins this list.
   face refresh with a porous medium (cells near pressure faces).
 - compressible_flow: one per runner step (the per-block partials of the step limit, which are the health check too) and
   one per gas / face refresh (one-gas check).
+- pressure_acoustics_transient on the device route (`transient_device`): none per step (newmark: what the cuDSS solve
+  itself waits for); one download per stale state vector when it is read (live view, stored fields, energy balance), all
+  of them at a new step size, a material rebuild or a solution_state, and the uploads after it.
 - em_fdtd_3d spectrum_precision mixed (`em3d.monitors3d.SpectrumStore`): per fold (every SPECTRUM_BLOCK_SAMPLES
   samples of a store) one event wait on the async block copy queued a fold earlier (complete unless the host ran a
   whole block of samples ahead: it throttles the host, the device keeps its queue); per result read one event wait
@@ -381,7 +384,8 @@ A new accepted sync joins this list.
 
 ## Step graphs (`step_graphs`; capture rules: root "Performance")
 - The CUDA graph cache of every launch-bound stepper (em_fdtd_ez / _hz `_fixed_block`, em_fdtd_3d, em_fdtd_bor
-  `_advance_block`, laminar_flow, elastic_waves `_run_fixed`): a new stepper builds a `StepGraphCache`, never its own
+  `_advance_block`, laminar_flow, elastic_waves `_run_fixed`, pressure_acoustics_transient explicit steps
+  `transient_device.ExplicitDeviceStepper._advance_block`): a new stepper builds a `StepGraphCache`, never its own
   capture loop. The engine owns
   the keys and what `kept` holds; the cache owns the eager first run per key, the capture at the second use, the
   clear at max_entries and the failed-capture rule (warn once, `enabled` False for good: engines expose it as

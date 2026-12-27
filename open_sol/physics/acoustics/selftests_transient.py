@@ -1,7 +1,8 @@
 """Self-tests of pressure_acoustics_transient: a 1D duct with rho c absorbing ends (an initial Gaussian splitting into
 d'Alembert halves, Newmark P2 and explicit P1; a piston pulse p = rho c v(t - x / c)) and an axisymmetric monopole
 against the free field rho Q'(t - r / c) / (4 pi r) before any wall echo; every run also judges its
-acoustic_energy_balance record. CPU backend, one duct run repeated on the gpu (the 'linear' role's auto back end)."""
+acoustic_energy_balance record. CPU backend, two duct runs repeated on the gpu (the 'linear' role's auto back end:
+host steps; the explicit run: device steps through the runner hand-off)."""
 import math
 
 import numpy as np
@@ -15,7 +16,7 @@ from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, 
 TYPE_NAME = 'pressure_acoustics_transient'   # = definition_transient.TYPE_NAME (selftests never import definitions)
 PHYSICS = 'pressure_acoustics_transient'
 _RHO, _C = 1.2, 343.0
-_GPU_VARIANTS = (SelfTestVariant('gpu', tolerance=1.0, backend='gpu', runs=('pulse_newmark',)),)
+_GPU_VARIANTS = (SelfTestVariant('gpu', tolerance=1.0, backend='gpu', runs=('pulse_newmark', 'pulse_explicit')),)
 _BALANCE_TOLERANCE = 1e-6    # acoustic_energy_balance residual (the discrete identity holds to round-off)
 
 # ---- 1. duct: x in [0, _DUCT_LENGTH], sound-hard side walls, rho c impedance on x_lo / x_hi ----
@@ -195,7 +196,7 @@ _DUCT_DESCRIPTION = (
     f"{', '.join(f'{x:g}' for x in _PISTON_PROBES)} m over {_PISTON_DURATION:g} s. Max |p - p_exact| over every "
     f"sample within {_DUCT_TOLERANCE['pulse_newmark']:g} (Newmark) / {_DUCT_TOLERANCE['pulse_explicit']:g} "
     '(explicit) of the peak, and each run\'s acoustic_energy_balance residual (discrete energy change = load + held '
-    f'work - impedance loss) within {_BALANCE_TOLERANCE:g}. A gpu variant repeats pulse_newmark. measured = error = '
+    f'work - impedance loss) within {_BALANCE_TOLERANCE:g}. A gpu variant repeats both pulse runs. measured = error = '
     'the worst item in tolerance units, tolerance 1.')
 _MONOPOLE_DESCRIPTION = (
     f'time_dependent axisymmetric pressure_acoustics_transient in air, (r, z) in [0, {_MONOPOLE_RADIUS:g}] x [0, '

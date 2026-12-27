@@ -129,9 +129,35 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
   Newmark kinematics from the signal's exact first / second derivatives (`Signal.evaluate`), which is what keeps the
   `acoustic_energy_balance` identity exact (their reaction work is tallied). Replacing that by exact signal values for
   v / a breaks the identity.
-- The state field 'p' (element centroids) is published on read (`state()`), not per step; probes and the energy
-  tallies read the host vectors directly. v_* integrate p in time (`_integral`), so they assume the fluid at rest at
-  t = 0.
+- The state field 'p' (element centroids) is published on read (`state()`), not per step. v_* integrate p in time
+  (`_integral`), so they assume the fluid at rest at t = 0.
+- Device steps (`transient_device.py`, gpu backend): `_device_stepper` is the only predicate. Explicit: always;
+  newmark: only while the factor of the step matrix is a cuDSS one, so Automatic (host SuperLU: `TRANSIENT_LINEAR_ROLE`
+  has no `auto_back_ends`) steps on the host and `back_end` cudss on the device. A structure coupling steps on the
+  host. `_newmark_step` / `_explicit_step` stay as that route, the cpu backend's and the reference: a term added to
+  one route goes into the other's kernels too (selftest pressure_acoustics_transient_cpu_gpu compares both). The
+  estimates' twin of the predicate is `definition_transient._device_steps`. `_device_steps_allowed` False is the
+  private switch back to the host steps (self-tests, `profiler_solver_acoustic_transient.py`); it is read at the build
+  too (who samples the probes).
+- State ownership: after a device step the host vectors named in `_stale` are out of date. Every reader of `_p`, `_v`,
+  `_a`, `_p_prev`, `_integral`, the tallies ('tallies') or `_load_now` / `_reaction` ('sources') calls
+  `_host_state(names)` first; whatever assigns them calls `_adopt_host_state()` before; `_build` drops the stepper, so
+  a caller that keeps the state reads it before the build (`_rebuild_keeping_state`).
+- A stepper is built for one build and one step size: a new dt (sub-steps against whole steps too) uploads the operator
+  again, and newmark factorises again. Alternating step sizes are therefore slow, not wrong. The explicit pressure
+  arrays swap roles per step (`_current`, in the graph key).
+- Rows needing more than the bulk formula are the stepper's special dofs (compact arrays): held, loaded, damped,
+  newmark also the free rows coupled to a driven held dof. The held-value lift A_fc p_c is one signal entry per driven
+  group and row, which holds only while the dofs of a held group share one value (a spatially varying signal amplitude
+  would need its own values there).
+- Probes on the gpu backend are columns of one `PressureProbeRows` table from the build on, for host steps too
+  (`append_host` parks the device rows first, so a run may change route); `_initialize` restarts the table, all probes
+  together.
+- Runner hand-off `advance_ticks`: ticks without sub-steps go to the scheme in one call. `add_structure_coupling` sets
+  the instance's `advance_ticks` to None: the solid shows and records its state per tick after the fluid's step, so the
+  fluid may not run a chunk ahead.
+- The structure coupling reads the acoustics' host arrays and `_load` directly: safe only because a coupled fluid never
+  has a stepper.
 - reset_records restarts from the initial condition at t = 0 (a reused sweep build must not continue the previous
   wave). A material change mid-run rebuilds and carries the state on the full numbering; the balance is then skipped.
 - Explicit: P1 only (row-sum lumping of P2 gives non-positive vertex masses); the Gershgorin dt is conservative (an
@@ -319,7 +345,8 @@ pressure_acoustics_transient in the solver_transient_fem.py header.
 - pressure_acoustics_transient: a time-domain PML or sponge (only rho c impedance absorbs; refused on both meshes),
   explicit P2 on tetrahedra (needs mass-lumped P2 + bubble), symmetry /
   antisymmetry features (core.mirror MIRROR_FEATURES), thermoviscous losses (frequency-dependent: need auxiliary
-  fields), spatially varying signal amplitudes, an initial pressure rate, couplings (no slots), device stepping.
+  fields), spatially varying signal amplitudes, an initial pressure rate, couplings (no slots), a cuDSS Automatic back
+  end (newmark steps on the device only with an explicit one), device steps of a structure-coupled system.
 - structure_coupling: a piezoelectric solid_mechanics_3d, several solids or couplings per physics, m >= 1, the mixed u-p
   solid, reduced sweeps of the monolithic pencil, a coupled power- / energy-balance conservation record, a calibrated
   estimate (the solid's own factor items are still booked); in time also the explicit scheme, solid damping (Rayleigh

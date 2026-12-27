@@ -2,10 +2,10 @@
 equation of a fluid by real Lagrange P1 / P2 (planar or axisymmetric (r, z)), stepped by the implicit Newmark
 average-acceleration scheme (unconditionally stable, no numerical damping) or the explicit central difference on the
 lumped P1 mass (CFL-limited); time-signal sources (signals.Signal), impedance walls as a damping matrix, rigid
-obstacles, held pressures, an initial pressure field, point pressure probes and an exact discrete energy balance. Host
-numpy / scipy compute; the per-element state on the Domain's xp, published on read. The mesh-kind specifics (dof maps,
-assembly, boundary entities, point location, centroid reads) are methods that solver_transient_fem3d overrides for
-tetrahedra."""
+obstacles, held pressures, an initial pressure field, point pressure probes and an exact discrete energy balance.
+Assembly in host numpy / scipy; steps there too or on the device (transient_device); the per-element state on the
+Domain's xp, published on read. The mesh-kind specifics (dof maps, assembly, boundary entities, point location,
+centroid reads) are methods that solver_transient_fem3d overrides for tetrahedra."""
 # Equation: (1 / (rho c^2)) p_tt - div(grad p / rho) = q_t (q volume source rate per volume; a point source Q(t)
 # delta: the load dQ/dt phi_i(x0); axisymmetric / 2 pi: the per-radian weak form of fem.harmonic.RING_ANGLE).
 # Semi-discrete M p'' + C p' + K p = f: M = int phi phi / (rho c^2), K = int grad phi . grad phi / rho (x r
@@ -27,6 +27,11 @@ tetrahedra."""
 # w.C_L w / dt. Tallied per step on boundary-sized terms; E itself is formed only when read.
 # Velocity v = -(1 / rho) grad int_0^t p dt' (the fluid at rest at t = 0): the running trapezoid integral of p,
 # differentiated at the element centroids on read.
+# Device steps (_device_stepper decides, transient_device runs them): the gpu backend's explicit scheme, and its Newmark
+# scheme while the 'linear' role's factor is a cuDSS one; a structure coupling and every other factor step on the host
+# (_newmark_step, _explicit_step: also the reference the device steps reproduce to round-off). While a stepper holds the
+# state the host vectors named in _stale are out of date: a reader calls _host_state(names) first, a writer
+# _adopt_host_state (the next device step then uploads them).
 import math
 import time
 from dataclasses import dataclass
@@ -45,6 +50,7 @@ from ...fem.elements import lagrange_basis, lagrange_values
 from ...fem.harmonic import FACES_2D, RING_ANGLE
 from ...fem.renderer import FEMFieldRenderer
 from ...fem.sampling import Location, evaluate, locator
+from ...solvers.cudss_factor import is_cudss_factor
 from .solver_harmonic_fem import ACOUSTIC_HARMONIC_SCHEMA
 
 SCHEMES = ('newmark', 'explicit')
@@ -54,6 +60,7 @@ NEWMARK_BETA, NEWMARK_GAMMA = 0.25, 0.5   # average acceleration: unconditionall
 STEP_RTOL = 1e-12          # relative difference of two step sizes that still counts as the factorised one
 SUBSTEP_RTOL = 1e-9        # a step up to this much over the scheme's own runs as one step
 STATE_NAMES = ('p',)       # per-element centroid pressure (D12)
+STATE_VECTORS = ('_p', '_v', '_a', '_p_prev', '_integral')   # host float64 per active dof (_p_prev: explicit only)
 THREE_D_ONLY_FIELDS = ('v_z',)
 
 
@@ -80,6 +87,14 @@ def _host(array) -> np.ndarray:
 def _copied(value):
     """A copy of a numpy array, other values as they are (solution_state scalars)."""
     return value.copy() if isinstance(value, np.ndarray) else value
+
+
+def newmark_constants(dt) -> tuple:
+    """(c0, ..., c5) of step dt: a+ = c0 (p+ - p) - c1 v - c2 a, C-side predictor c3 p + c4 v + c5 a (module header)."""
+    beta, gamma = NEWMARK_BETA, NEWMARK_GAMMA
+    c0, c1, c2 = 1.0 / (beta * dt * dt), 1.0 / (beta * dt), 0.5 / beta - 1.0
+    c3, c4, c5 = gamma / (beta * dt), gamma / beta - 1.0, dt * (0.5 * gamma / beta - 1.0)
+    return c0, c1, c2, c3, c4, c5
 
 
 @dataclass(frozen=True, eq=False)
@@ -128,6 +143,7 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
     grid_kind = TRIANGLE_MESH
     dimensions = 2
     faces = FACES_2D
+    _device_steps_allowed = True   # False (self-tests, profilers; set before the build): the host route on the gpu too
 
     def __init__(self, domain, order=1, linear_solver=None, *, axisymmetric=False, scheme='newmark',
                  time_step=1e-5, courant=0.9):
@@ -164,6 +180,7 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
         are built at finalize."""
         if domain.grid_kind != self.grid_kind:
             raise ValueError(f'{self._label()}: needs a {self.grid_kind} mesh, got {domain.grid_kind}')
+        self._drop_stepper()
         self._release_factors()
         self.domain = domain
         self.xp = domain.xp
@@ -177,11 +194,15 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
         self.initial_pressures = []      # (element mask, number or f(points (n, dimensions)) -> (n,))
         self.probes = []                 # (FieldProbe, point, element)
         self.structure_coupling = None   # structure_coupling_transient.TransientStructureCoupling (steps both)
+        self.__dict__.pop('advance_ticks', None)   # add_structure_coupling's None
+        self._probe_rows = None          # transient_device.PressureProbeRows (device steps allowed at the build)
         self._built = False
         self._dirty = True
         self.time = 0.0
         self.n_steps = 0
         self.n_substeps = 0
+        self.n_device_substeps = 0
+        self._n_dropped_step_graphs = 0  # graphs of the steppers dropped so far
         self.n_rebuilds = 0
         self.n_assemblies = 0
         self.assembly_seconds = 0.0
@@ -226,9 +247,8 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Advance from t by dt (finite) in equal sub-steps of at most dt_limit(); probes record every sub-step."""
-        if dt is None or not (math.isfinite(dt) and dt > 0.0):
-            raise ValueError(f'{self._label()} steps in time only (a time_dependent study): got dt = {dt!r}')
         if self.structure_coupling is not None:   # both physics in one monolithic system (sub-steps and probes there)
+            self._check_step(dt)
             if self._dirty and self.structure_coupling._state is not None:
                 raise ValueError(f'{self._label()}: a material changed during a structure-coupled run: not supported '
                                  '(the coupled operators are built once)')
@@ -237,22 +257,123 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
             self._state_revision += 1
             self._velocity_cache = None
             return
+        t = self.time if t is None else float(t)
+        count = self._substep_count(dt)
+        sub_dt = dt / count
+        self._advance_scheme(t, sub_dt, [t + (index + 1) * sub_dt for index in range(count)])
+        self._steps_done(1)
+
+    def advance_ticks(self, n_ticks, t, dt, stop_time=math.inf) -> tuple:
+        """The runner hand-off (coupling sub file): step(t, dt) per tick while fewer than n_ticks ran and t < stop_time;
+        returns (ticks run, t after them). Ticks without sub-steps go to the scheme in one call (the device's multi-step
+        graphs)."""
+        ends = []
+        end = t
+        while len(ends) < n_ticks and end < stop_time:
+            end = end + dt
+            ends.append(end)
+        if not ends:
+            return 0, t
+        if self._substep_count(dt) == 1:
+            self._advance_scheme(float(t), dt, ends)
+            self._steps_done(len(ends))
+        else:
+            for start in (t, *ends[:-1]):
+                self.step(start, dt)
+        return len(ends), end
+
+    def _check_step(self, dt) -> None:
+        if dt is None or not (math.isfinite(dt) and dt > 0.0):
+            raise ValueError(f'{self._label()} steps in time only (a time_dependent study): got dt = {dt!r}')
+
+    def _substep_count(self, dt) -> int:
+        """Equal sub-steps of at most dt_limit() in a step of dt (operators of changed materials rebuilt first)."""
+        self._check_step(dt)
         if self._dirty:
             self._rebuild_keeping_state()
-        t = self.time if t is None else float(t)
-        limit = self.dt_limit()
-        count = max(1, int(math.ceil(dt / limit - SUBSTEP_RTOL)))
-        sub_dt = dt / count
+        return max(1, int(math.ceil(dt / self.dt_limit() - SUBSTEP_RTOL)))
+
+    def _advance_scheme(self, t, dt, end_times) -> None:
+        """Scheme steps of dt from t ending at end_times, a probe sample after each: on the device or, one by one, on
+        the host."""
         self.time = t
+        stepper = self._device_stepper(dt)
+        if stepper is not None:
+            self._stale = set(stepper.names)
+            stepper.advance(t, end_times)
+            self.time = end_times[-1]
+            self.n_substeps += len(end_times)
+            self.n_device_substeps += len(end_times)
+            return
         advance = self._newmark_step if self.scheme == 'newmark' else self._explicit_step
-        for index in range(count):
-            advance(self.time, sub_dt)
-            self.time = t + (index + 1) * sub_dt
+        for end_time in end_times:
+            advance(self.time, dt)
+            self.time = end_time
             self.n_substeps += 1
             self._record_probes()
-        self.n_steps += 1
+
+    def _steps_done(self, count) -> None:
+        self.n_steps += count
         self._state_revision += 1
         self._velocity_cache = None
+
+    # --- device steps (transient_device; module header) ------------------------
+    def _device_steps_possible(self) -> bool:
+        """Whether steps of this physics may run on the device at all: the gpu backend, not switched off and no
+        structure coupling (its monolithic system steps on the host)."""
+        return self.xp is not np and self._device_steps_allowed and self.structure_coupling is None
+
+    def _device_stepper(self, dt):
+        """The transient_device stepper of step dt holding the state, or None: the host route. The one place that
+        decides: _device_steps_possible, the probes sampled by a device table (bound at the build), and for the newmark
+        scheme a cuDSS factor of the step matrix (any other factor solves on the host)."""
+        if not self._device_steps_possible() or (self.probes and self._probe_rows is None):
+            self._leave_device()
+            return None
+        from .transient_device import ExplicitDeviceStepper, NewmarkDeviceStepper
+        if self._stepper is not None and abs(dt - self._stepper.dt) > STEP_RTOL * self._stepper.dt:
+            self._leave_device()
+            self._drop_stepper()
+        if self.scheme == 'newmark':
+            self._factor_newmark(dt)
+            if not is_cudss_factor(self._factor):
+                self._leave_device()
+                return None
+        elif not self._device_current:
+            self._restart_leapfrog(dt)
+        if self._stepper is None:
+            self._stepper = (NewmarkDeviceStepper(self, self._factored_dt) if self.scheme == 'newmark'
+                             else ExplicitDeviceStepper(self, dt))
+        if not self._device_current:
+            self._stepper.push(self)
+            self._device_current = True
+        return self._stepper
+
+    def _host_state(self, *names) -> None:
+        """Bring the named host values (STATE_VECTORS, 'tallies', 'sources'; none named: all) up to date with the
+        device: one transfer per stale vector, nothing for a current one."""
+        wanted = self._stale.intersection(names) if names else set(self._stale)
+        if wanted:
+            self._stepper.pull(self, sorted(wanted))
+            self._stale -= wanted
+
+    def _adopt_host_state(self) -> None:
+        """The host vectors are the state from now on (set, restored or stepped there)."""
+        self._stale = set()
+        self._device_current = False
+
+    def _leave_device(self) -> None:
+        """The device state back to the host for a step there."""
+        self._host_state()
+        self._adopt_host_state()
+
+    def _drop_stepper(self) -> None:
+        """Forget the device stepper and its state (read what is still needed through _host_state first)."""
+        stepper = getattr(self, '_stepper', None)
+        if stepper is not None:
+            self._n_dropped_step_graphs += stepper.n_step_graphs
+        self._stepper = None
+        self._adopt_host_state()
 
     def dt_limit(self) -> float:
         """Newmark: time_step; explicit: min(time_step, the CFL step of the built mesh)."""
@@ -288,11 +409,15 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
         return RING_ANGLE if self._axisymmetric else 1.0
 
     def work_counters(self) -> dict:
-        """Steps (study calls), sub-steps (scheme steps), operator assemblies (the build and rebuilds after material
-        changes), rebuilds and assembly_seconds (the operator build wall time; factorisations and solves are the
-        'linear' role's record)."""
-        counters = {'steps': self.n_steps, 'substeps': self.n_substeps, 'assemblies': self.n_assemblies,
-                    'rebuilds': self.n_rebuilds, 'assembly_seconds': self.assembly_seconds}
+        """Steps (study calls), sub-steps (scheme steps), those run on the device and the step graphs captured for them,
+        operator assemblies (the build and rebuilds after material changes), rebuilds and assembly_seconds (the operator
+        build wall time; factorisations and solves are the 'linear' role's record)."""
+        step_graphs = self._n_dropped_step_graphs
+        if self._stepper is not None:
+            step_graphs += self._stepper.n_step_graphs
+        counters = {'steps': self.n_steps, 'substeps': self.n_substeps, 'device_substeps': self.n_device_substeps,
+                    'step_graphs': step_graphs, 'assemblies': self.n_assemblies, 'rebuilds': self.n_rebuilds,
+                    'assembly_seconds': self.assembly_seconds}
         if self.structure_coupling is not None:   # monolithic steps / factorisations / seconds (host, this physics)
             counters.update(self.structure_coupling.counters())
         return counters
@@ -323,6 +448,9 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
                              'lumped)')
         coupling.acoustics = self
         self.structure_coupling = coupling
+        # no runner hand-off: the solid shows and records its state per tick, after this step (the fluid may not run a
+        # chunk ahead)
+        self.advance_ticks = None
         self.add_obstacle(coupling.members)
 
     @property
@@ -364,8 +492,10 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
     # --- build -----------------------------------------------------------------
     def _build(self) -> None:
         """Coefficients from rho / sound_speed, K, M, C on the active dofs, held dofs, loads, probes and (explicit)
-        the lumped operators and the CFL step; timed into assembly_seconds."""
+        the lumped operators and the CFL step; timed into assembly_seconds. The stepping state is the caller's to set
+        (_initialize, _rebuild_keeping_state)."""
         started = time.perf_counter()
+        self._drop_stepper()
         self._release_factors()
         materials = self.domain.materials
         rho, speed = _host(materials.rho), _host(materials.sound_speed)
@@ -551,7 +681,8 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
         return element, np.asarray(location.reference[0], dtype=np.float64)
 
     def _probe_maps(self) -> None:
-        """Active positions (n_probes, local) and Lagrange weights of the probes (weights 0 in inactive elements)."""
+        """Active positions (n_probes, local) and Lagrange weights of the probes (weights 0 in inactive elements); where
+        steps may run on the device their samples go to one device table from the first build on."""
         count, local = len(self.probes), self.full.n_local
         positions = np.zeros((count, local), dtype=np.int64)
         weights = np.zeros((count, local))
@@ -562,6 +693,11 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
             positions[index] = self._position[self.full.element_dofs[element]]
             weights[index] = self._basis_at(reference)
         self._probe_positions, self._probe_weights = positions, weights
+        if self._probe_rows is None and count and self._device_steps_possible() and not self.n_substeps:
+            from .transient_device import PressureProbeRows
+            self._probe_rows = PressureProbeRows(self.xp)
+        if self._probe_rows is not None:
+            self._probe_rows.bind([probe for probe, _, _ in self.probes], positions, weights)
 
     def _initial_values(self, ids) -> np.ndarray:
         """p(0) on the active dofs from the initial_pressure features (later wins), 0 elsewhere."""
@@ -607,7 +743,8 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
             self._build()
             self._initialize(self.time)
             return
-        carried = {name: self._to_full(getattr(self, name)) for name in ('_p', '_v', '_a', '_p_prev', '_integral')
+        self._host_state()
+        carried = {name: self._to_full(getattr(self, name)) for name in STATE_VECTORS
                    if getattr(self, name, None) is not None}
         self._build()
         for name, values in carried.items():
@@ -656,6 +793,7 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
         if not self._built or self._dirty:
             self._build()
         n = self._n_active
+        self._adopt_host_state()
         self.time = float(t0)
         self._p = self._initial_nodal.copy()
         self._v = np.zeros(n)
@@ -691,6 +829,8 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
         self._balance_broken = ''
         self._state_revision += 1
         self._velocity_cache = None
+        if self._probe_rows is not None:
+            self._probe_rows.restart()
         for probe, _, _ in self.probes:
             probe.clear()
         self._record_probes()
@@ -705,10 +845,11 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
         return reaction
 
     def _factor_newmark(self, dt) -> None:
-        """Factorise A = c0 M_ff + c3 C_ff + K_ff for step dt (the previous factor refreshed in place where the back
-        end can) and keep A_fc for the held-value lift."""
-        beta, gamma = NEWMARK_BETA, NEWMARK_GAMMA
-        c0, c3 = 1.0 / (beta * dt * dt), gamma / (beta * dt)
+        """Factorise A = c0 M_ff + c3 C_ff + K_ff for step dt, unless the kept factor is of that step (the previous one
+        refreshed in place where the back end can), and keep A_fc for the held-value lift."""
+        if self._factored_dt is not None and abs(dt - self._factored_dt) <= STEP_RTOL * self._factored_dt:
+            return
+        c0, _, _, c3, _, _ = newmark_constants(dt)
         system = c0 * self._mass + self._stiffness
         if self._damping is not None:
             system = system + c3 * self._damping
@@ -720,11 +861,9 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
         self._factored_dt = dt
 
     def _newmark_step(self, t, dt) -> None:
-        if self._factored_dt is None or abs(dt - self._factored_dt) > STEP_RTOL * self._factored_dt:
-            self._factor_newmark(dt)
-        beta, gamma = NEWMARK_BETA, NEWMARK_GAMMA
-        c0, c1, c2 = 1.0 / (beta * dt * dt), 1.0 / (beta * dt), 0.5 / beta - 1.0
-        c3, c4, c5 = gamma / (beta * dt), gamma / beta - 1.0, dt * (0.5 * gamma / beta - 1.0)
+        self._factor_newmark(dt)
+        gamma = NEWMARK_GAMMA
+        c0, c1, c2, c3, c4, c5 = newmark_constants(dt)
         p, v, a = self._p, self._v, self._a
         free, held = self._free, self._held
         t_new = t + dt
@@ -751,12 +890,18 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
         self._p, self._v, self._a = p_new, v_new, a_new
         self._load_now, self._reaction = load, reaction
 
+    def _restart_leapfrog(self, dt) -> None:
+        """Explicit: continue the host state with step dt (its rate kept, the energy jump booked as step_change);
+        nothing when dt is the step it has."""
+        if abs(dt - self._explicit_dt) <= STEP_RTOL * self._explicit_dt:
+            return
+        before = self._energy()
+        self._p_prev = self._p - (dt / self._explicit_dt) * (self._p - self._p_prev)
+        self._explicit_dt = dt
+        self._step_change += self._energy() - before
+
     def _explicit_step(self, t, dt) -> None:
-        if abs(dt - self._explicit_dt) > STEP_RTOL * self._explicit_dt:   # restart the leapfrog at the new step
-            before = self._energy()
-            self._p_prev = self._p - (dt / self._explicit_dt) * (self._p - self._p_prev)
-            self._explicit_dt = dt
-            self._step_change += self._energy() - before
+        self._restart_leapfrog(dt)
         p, p_prev = self._p, self._p_prev
         free, held = self._free, self._held
         load = self._load(t)
@@ -784,20 +929,27 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
         """Newmark: 1/2 v.M v + 1/2 p.K p; explicit: 1/2 v+.M_L v+ + 1/2 p-.K p (v+ = (p - p-) / dt) [J; planar per
         metre of depth, axisymmetric per radian]."""
         if self.scheme == 'newmark':
+            self._host_state('_p', '_v')
             return 0.5 * float(self._v @ (self._mass @ self._v)) + 0.5 * float(self._p @ (self._stiffness @ self._p))
+        self._host_state('_p', '_p_prev')
         rate = (self._p - self._p_prev) / self._explicit_dt
         return (0.5 * float((rate * rate) @ self._lumped_mass)
                 + 0.5 * float(self._p_prev @ (self._stiffness @ self._p)))
 
     # --- outputs ---------------------------------------------------------------
     def _record_probes(self) -> None:
+        """One sample of every probe from the host p (device steps record their own rows)."""
         if not self.probes:
             return
-        values = np.sum(self._p[self._probe_positions] * self._probe_weights, axis=1)
+        values = np.sum(self._p[self._probe_positions] * self._probe_weights, axis=1).astype(np.float32)
+        if self._probe_rows is not None:
+            self._probe_rows.append_host(self.time, values)
+            return
         for (probe, _, _), value in zip(self.probes, values):
-            probe.record_value(np.float32(value), self.time)
+            probe.record_value(value, self.time)
 
     def _pressure_full(self) -> np.ndarray:
+        self._host_state('_p')
         return self._to_full(self._p)
 
     def _publish(self) -> None:
@@ -812,6 +964,7 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
     def _element_velocity(self) -> np.ndarray:
         """(n_elements, dimensions) v = -(1 / rho) grad int p dt at the element centroids (0 off the fluid)."""
         if self._velocity_cache is None:
+            self._host_state('_integral')
             gradients = self._centroid_gradients(self._to_full(self._integral))
             scale = np.where(self._active, -1.0 / np.where(self._active, self._rho, 1.0), 0.0)
             self._velocity_cache = gradients * scale[:, None]
@@ -867,9 +1020,9 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
         """Host copies of the stepping state (p, v, a, previous p, pressure integral, time, energy tallies) and the
         centroid state field; materials: rho / sound_speed too."""
         self._publish()
-        names = ('_p', '_v', '_a', '_p_prev', '_integral')
+        self._host_state()
         state = {'arrays': {name: None if getattr(self, name, None) is None else getattr(self, name).copy()
-                            for name in names},
+                            for name in STATE_VECTORS},
                  'scalars': {name: _copied(getattr(self, name)) for name in
                              ('time', 'n_steps', '_load_now', '_reaction', '_work_loads', '_work_reactions',
                               '_dissipated', '_step_change', '_energy_start', '_balance_broken', '_explicit_dt')
@@ -881,6 +1034,7 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
 
     def restore_solution(self, state) -> None:
         """Write a solution_state back (arrays copied, state field and materials in place)."""
+        self._adopt_host_state()
         for name, values in state['arrays'].items():
             setattr(self, name, None if values is None else values.copy())
         for name, value in state['scalars'].items():
@@ -903,6 +1057,7 @@ class PressureAcousticsTransientPhysics(PhysicsSolver):
         if not self.n_substeps:
             return [{'check': 'acoustic_energy_balance', 'skipped': 'no time step was taken'}]
         energy = self._energy()
+        self._host_state('tallies')
         imbalance = (energy - self._energy_start) - (self._work_loads + self._work_reactions - self._dissipated
                                                      + self._step_change)
         gross = max(abs(energy), abs(self._energy_start), abs(self._work_loads), abs(self._work_reactions),
