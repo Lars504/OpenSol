@@ -1,6 +1,6 @@
 """FilmWarming, a typed temperature of the superfluid film in a run in time (heat_signal): the thermomechanical
-potential -int s dT that drives the film, and what the typed temperature leaves out (evaporation, the lower superfluid
-fraction). Host numpy."""
+potential -int s dT that drives the film, and what such a run leaves out (the lower superfluid fraction; evaporation
+without its feature). Host numpy."""
 # The normal fluid is clamped, the superflow feels the chemical potential mu(h, T) alone: d mu = f d h - s dT (thermal
 # header). The film gets the temperature T = T0 + sum of the typed changes theta(x, t), whatever the film does, so
 #   rho phi_t = .. - rho V,   V(x, t) = -int_T0^T s dT' = -theta s_mean(T),   s_mean = mean entropy between T0 and T.
@@ -12,7 +12,8 @@ fraction). Host numpy."""
 # Left out, estimated by `judge` before the first step:
 #   rho_s stays that at T0: m(h) belongs to the energy that the stepper keeps. The current through the warm place is too
 #     large by rho_s(T0) / rho_s(T) - 1, the speed of waves there by half of it. The fountain force itself is exact.
-#   Evaporation (Hertz-Knudsen as in thermal, accommodation 1, gas at rest at p0, T0, film of the thickness at rest):
+#   Evaporation, unless evaporation.GasExchange computes it from the same T (Hertz-Knudsen as in thermal, accommodation
+#   1, gas at rest at p0, T0, film of the thickness at rest):
 #     J = p(T) / sqrt(2 pi R T) - p(T0) / sqrt(2 pi R T0),  p(T) = p_sat(T) exp(mu_0 / (R T)),
 #     share lost = int J dt / (rho d) at the place that loses most, as if no helium flowed back. It takes (L - mu_0) J.
 import math
@@ -84,9 +85,9 @@ def evaporation_text(share, highest, heat) -> str:
         return ''
     lost = 'all of its helium' if share >= 1.0 else f'about {share:.0%} of its helium'
     return (f'at up to {highest:.4g} K the warmest place of the film would lose {lost} by evaporation during the signal '
-            'if none flowed back, but the run keeps it all, so the film comes out too thick there. A shorter or smaller '
-            f'signal or a colder film loses less. Evaporation alone takes up to {heat:.2g} W/m^2 there, which the source '
-            'must bring')
+            'if none flowed back, but the run keeps it all, so the film comes out too thick there. Add an evaporation '
+            'feature: it computes this. A shorter or smaller signal or a colder film loses less. Evaporation alone takes '
+            f'up to {heat:.2g} W/m^2 there, which the source must bring')
 
 
 def losses(start, times, temperatures, chemical_potential, mass, spare=1.0) -> tuple:
@@ -123,7 +124,7 @@ def judged_times(signals, duration) -> tuple:
 
 def verdict(start, times, theta, mass, chemical_potential, spare=1.0) -> tuple:
     """(why the film cannot be computed or '', [(key, warning)]) for typed changes theta (times, places) [K]; the rest
-    as in losses, mass None: unknown."""
+    as in losses, mass None: unknown, or evaporation is computed."""
     temperatures = start + theta
     lowest, highest = min(float(temperatures.min()), start), max(float(temperatures.max()), start)
     refused = range_text(start, lowest, highest)
@@ -154,6 +155,8 @@ class FilmWarming:
     def __init__(self, temperature, duration):
         self.temperature, self.duration = float(temperature), float(duration)
         self.changes = {}                      # feature name -> nonlinear.SignalPattern of theta [K]
+        self.evaporates = False                # set by evaporation.GasExchange: the run computes what evaporates
+        self.present = self.temperature, 0.0   # (T, V) of the last call, numbers or (m, q)
         self._table = self._judged = None
 
     def add(self, name, pattern) -> None:
@@ -168,19 +171,21 @@ class FilmWarming:
             self._judged = space
         parts = [part for part in (change(solver, space, time) for change in self.changes.values()) if part is not None]
         if not parts:
+            self.present = self.temperature, 0.0
             return None
         change = sum(parts)
         temperature = self.temperature + change
         self._refuse(solver, range_text(self.temperature, float(temperature.min()), float(temperature.max())))
-        return -change * np.interp(temperature, *self._table)
+        self.present = temperature, -change * np.interp(temperature, *self._table)
+        return self.present[1]
 
     @property
-    def _names(self) -> str:
+    def names(self) -> str:
         return ' and '.join(map(repr, self.changes))
 
     def _refuse(self, solver, text) -> None:
         if text:
-            raise ValueError(f'{solver.label}: {self._names}: {text}')
+            raise ValueError(f'{solver.label}: {self.names}: {text}')
 
     def judge(self, solver, space) -> None:
         """Refuse temperatures outside of the superfluid, warn of what is left out (module header)."""
@@ -195,9 +200,10 @@ class FilmWarming:
         for change in changes:
             theta += change.at_places(solver, space, times, places)
         element = places // space.weights.shape[1]
-        mass = solver.helium.density * space.values_at_quadrature(solver.profile.thickness).ravel()[places]
+        mass = None if self.evaporates else (solver.helium.density
+                                             * space.values_at_quadrature(solver.profile.thickness).ravel()[places])
         potential = solver.profile.chemical_potential[space.component_of_element[element]]
         refused, notes = verdict(self.temperature, times, theta, mass, potential, spare)
         self._refuse(solver, refused)
         for key, text in notes:
-            solver.warn_once(key, f'{self._names}: {text}')
+            solver.warn_once(key, f'{self.names}: {text}')

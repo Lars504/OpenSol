@@ -8,11 +8,14 @@ from ...core.solver_base import ResultNotSolved
 from ...model.schema import (FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param,
                              feature_path)
 from . import helium_data
-from .definition_common import (_PHASE_PARAM, EIGEN_STUDIES, FILM_GRIDS, FILM_TEMPERATURE_FEATURE, HEAT_DRIVE_FEATURE,
-                                PointProbe, _validate_drive, _validate_probe, at_points, enabled, point_row)
+from .definition_common import (_PHASE_PARAM, EIGEN_STUDIES, EVAPORATION_FEATURE, FILM_GRIDS, FILM_TEMPERATURE_FEATURE,
+                                HEAT_DRIVE_FEATURE, PointProbe, _validate_drive, _validate_probe, at_points, enabled,
+                                point_row)
+from .definition_nonlinear import WARMING_FEATURE
+from .solver import VOLUME
 from .thermal import CHANNELS, TEMPERATURE, FilmHeatModel, LossRecord, SolidImpedance
 
-EVAPORATION_FEATURE, SUBSTRATE_FEATURE = 'evaporation', 'substrate_conductance'
+SUBSTRATE_FEATURE = 'substrate_conductance'
 LOSS_TABLE_FEATURE, TEMPERATURE_PROBE_FEATURE = 'loss_table', 'film_temperature_probe'
 _FOUNTAIN = 'temperature of the substrate'     # registration name of the static potential: no feature is called so
 _NEED_TEMPERATURE = (EVAPORATION_FEATURE, SUBSTRATE_FEATURE, HEAT_DRIVE_FEATURE, LOSS_TABLE_FEATURE,
@@ -21,6 +24,8 @@ _ONCE = (FILM_TEMPERATURE_FEATURE, EVAPORATION_FEATURE)
 _SOLID_PARAMS = ('conductivity', 'density', 'specific_heat')           # of thermal.SolidImpedance
 _SOLID_TEXT = ('the solid warms with the wave when its conductivity, density and specific heat are all given; give all '
                'three or none (then it stays at the film temperature)')
+_NO_WARMING = ('in a time-dependent run the evaporation follows the temperature that a heat_signal types: add a '
+               'heat_signal, or disable this feature')
 SOURCE_SLOTS = {TEMPERATURE: ('K', 'temperature of the solid under the film at rest, one value per mesh node, then one per '
                                    'mesh edge (NaN: none); a warm place carries a thicker film (thermomechanical effect)')}
 
@@ -55,6 +60,14 @@ def _apply_evaporation(ctx, solver, feature_spec, values, selection):
     heat.vapour = (float(helium_data.latent_heat(heat.temperature)) if latent_heat is None else float(latent_heat),
                    float(helium_data.vapour_pressure(heat.temperature)) if pressure is None else float(pressure),
                    float(values['accommodation_coefficient']))
+    if solver.time_stepper is not None:
+        from .evaporation import GasExchange
+
+        def exchange(solver, space):
+            if heat.warming is None:
+                raise ValueError(f"{solver.label}: '{feature_spec.name}': {_NO_WARMING}")
+            return GasExchange(space, solver.profile, heat.vapour, heat.warming)
+        solver.time_stepper.set_exchange(exchange)
     solver.invalidate()
     return None
 
@@ -146,6 +159,27 @@ def _validate_loss_table(vctx, physics_spec, feature_spec, values):
                   f'{vctx.study_type}): its result will be missing')]
 
 
+def _in_time_issues(physics_spec, values) -> list:
+    """A time-dependent run: evaporation at a typed temperature, nothing that needs it as an unknown."""
+    issues = [Issue('error', feature_path(physics_spec, feature),
+                    'a time-dependent run does not solve the temperature of the film: disable this feature and type a '
+                    f"temperature in a heat_signal ('{EVAPORATION_FEATURE}' works with it) and other losses as linear_damping, "
+                    'or use an eigenfrequency or frequency response study')
+              for feature in enabled(physics_spec, FILM_TEMPERATURE_FEATURE, *_NEED_TEMPERATURE)
+              if feature.type != EVAPORATION_FEATURE]
+    for feature in enabled(physics_spec, EVAPORATION_FEATURE):
+        path = feature_path(physics_spec, feature)
+        if not enabled(physics_spec, WARMING_FEATURE):
+            issues.append(Issue('error', path, _NO_WARMING))
+        if values['filling'] == VOLUME:
+            issues.append(Issue('error', path, 'a time-dependent run takes the gas as a large reservoir at constant pressure, '
+                                               f'not as that of a sealed cell (filling {VOLUME}): give the mean_thickness, or '
+                                               'disable this feature'))
+        if not values['temperature'] > 0.0:
+            issues.append(Issue('error', path, 'at 0 K there is no gas: give the film a temperature > 0'))
+    return issues
+
+
 def validate(vctx, physics_spec, values) -> list:
     """What the thermal features need from each other and from the settings."""
     issues = []
@@ -154,6 +188,8 @@ def validate(vctx, physics_spec, values) -> list:
             issues.append(Issue('error', feature_path(physics_spec, feature),
                                 f'a film has one {name} feature: remove or disable the others'))
     found = enabled(physics_spec, FILM_TEMPERATURE_FEATURE)
+    if vctx.study_type == TIME_DEPENDENT_STUDY:
+        return issues + _in_time_issues(physics_spec, values)
     if not found:
         return issues + [Issue('error', feature_path(physics_spec, feature),
                                f"needs the temperature of the film as an unknown: add a '{FILM_TEMPERATURE_FEATURE}' "
@@ -163,10 +199,6 @@ def validate(vctx, physics_spec, values) -> list:
     if not values['temperature'] > 0.0:
         issues.append(Issue('error', path, 'at 0 K the liquid has neither entropy nor heat capacity: give the film a '
                                            'temperature > 0'))
-    if vctx.study_type == TIME_DEPENDENT_STUDY:
-        issues.append(Issue('error', path, 'a time-dependent run does not solve the temperature of the film: remove this '
-                                           'feature, type a temperature in a heat_signal and the loss as linear_damping, or '
-                                           'use an eigenfrequency or frequency response study'))
     if not enabled(physics_spec, EVAPORATION_FEATURE, SUBSTRATE_FEATURE):
         issues.append(Issue('info', path, f"nothing takes heat from the film (no '{EVAPORATION_FEATURE}', no "
                                           f"'{SUBSTRATE_FEATURE}'): its waves are adiabatic and lose nothing"))
@@ -230,7 +262,10 @@ FEATURES = (
                     'large cell; the waves in the gas, its viscosity and a small closed volume are left out, so is the '
                     'drift of the gas near the surface: with it the exchange is up to 16/9 larger (accommodation 1), '
                     'so where exchange is slow the damping by evaporation can be up to 1.8 times stronger. '
-                    'Needs a film_temperature feature.',
+                    'Needs a film_temperature feature; in a time_dependent study a heat_signal instead: the helium then '
+                    'evaporates by the full law at the typed temperature and the film loses it, its volume is no longer '
+                    'kept (filling volume, a sealed cell, is refused). The run stops where less than two atomic layers are '
+                    'left. The scalars evaporated_mass, evaporation_energy and evaporation_heat tell what the gas took.',
         apply=_apply_evaporation, grids=FILM_GRIDS),
     FeatureType(
         SUBSTRATE_FEATURE, 'Heat into the solid', 'domain_condition', 'domain',

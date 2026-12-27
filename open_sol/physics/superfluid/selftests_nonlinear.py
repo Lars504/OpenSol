@@ -152,6 +152,81 @@ def _crest(x, eta) -> float:
     return float(x[top] - 0.5 * curve[1] / curve[0] * (x[top + 1] - x[top]))
 
 
+# evaporation at a typed temperature. A wave a cos k x under a lasting theta cos k x, both tiny: with m = rho_s d and thermal's
+#   K, L* of a frequency study, rho a' = m k^2 b - K ((f + sigma k^2 / rho) a + L* theta / T0),
+#   b' = -(f + sigma k^2 / rho) a + s theta for phi = b cos k x, stepped by the midpoint rule. An even film at T thins in
+#   t = int rho dh / J, J = nu_0 (tau^2 exp(b (1 - 1 / tau) + (mu(h) - mu_0 - int s dT) / (R T)) - 1)
+_GAS_START, _GAS_VAPOUR = 1.4, (2.1e4, 290.0, 0.7)               # T0 [K]; L [J/kg], p_sat [Pa], accommodation
+
+
+def _evaporating(strip, step, change, eta, damping=0.0, push=None):
+    """A stepper whose film has T0 + change(x) for good."""
+    from ..acoustics.signals import Signal
+    from .evaporation import GasExchange
+    from .nonlinear import FilmTimeStepper, SignalPattern
+    from .warming import FilmWarming
+    warming, strip.damping_rates = FilmWarming(_GAS_START, 1e-3), {'friction': damping}
+    lasting = Signal('gaussian_pulse', 1.0, delay=0.0, width=1.0)
+    warming.add('heat', SignalPattern(lasting, lambda solver, points: change(points[..., 0]), None, [0.0]))
+    stepper = FilmTimeStepper(strip, time_step=step)
+    stepper.set_exchange(lambda solver, space: GasExchange(space, solver.profile, _GAS_VAPOUR, warming))
+    stepper.add_drive('heat', warming)
+    if push is not None:
+        stepper.add_drive('push', lambda solver, space, time: push(space.points[..., 0]))
+    stepper.add_initial('start', lambda solver, space: (eta, 0.0 * eta))
+    stepper.start()
+    return stepper
+
+
+def _check_evaporation(checks):
+    from . import helium_data
+    from .helium_data import SPECIFIC_GAS_CONSTANT
+    from .thermal import vapour_exchange
+    length = 1e-6
+    strip, k, entropy = _strip(length, 20, _SIGMA, _FRACTION), math.pi / length, float(helium_data.entropy(_GAS_START))
+    x, rest = strip.space.dof_points[:, 0], float(strip.profile.chemical_potential[0])
+
+    # a tiny wave with the coefficients of the frequency studies
+    pattern, height, warmth = np.cos(k * x), 1e-13, 1e-7
+    exchange, force = vapour_exchange(_GAS_START, *_GAS_VAPOUR, rest), _FORCE + _SIGMA * k ** 2 / _RHO
+    step = _period(k) / 40.0
+    stepper = _evaporating(strip, step, lambda x: warmth * np.cos(k * x), height * pattern)
+    system = np.array([[-exchange.mobility * force / _RHO, _FRACTION * _THICKNESS * k ** 2], [-force, 0.0]])
+    source = np.array([-exchange.mobility * exchange.heat * warmth / _GAS_START / _RHO, entropy * warmth])
+    state, half = np.array([height, 0.0]), 0.5 * step * system
+    for number in range(60):
+        stepper.step(strip, number * step, step)
+        state = np.linalg.solve(np.eye(2) - half, state + half @ state + step * source)
+    checks.add_error('gas_small_wave', float(np.abs(stepper.thickness_change - state[0] * pattern).max()) / height, 1e-4,
+                     free=[state[0] / height])
+
+    # an even film: time to lose 60 % of its thickness, then dry
+    warm = _GAS_START + 0.7
+    thermal, heights = SPECIFIC_GAS_CONSTANT * warm, np.linspace(0.4, 1.0, 2001) * _THICKNESS
+    pressure = _GAS_VAPOUR[1] * math.exp(rest / (SPECIFIC_GAS_CONSTANT * _GAS_START))
+    hits = _GAS_VAPOUR[2] * pressure / math.sqrt(2.0 * math.pi * SPECIFIC_GAS_CONSTANT * _GAS_START)
+    steepness = (_GAS_VAPOUR[0] - rest + _GAS_START * entropy) / (SPECIFIC_GAS_CONSTANT * _GAS_START) - 2.5
+    lifted = (_ALPHA / _THICKNESS ** 3 - _ALPHA / heights ** 3
+              - float(helium_data.entropy_integral(warm) - helium_data.entropy_integral(_GAS_START)))
+    slowness = _RHO / hits / ((warm / _GAS_START) ** 2 * np.exp(steepness * (1.0 - _GAS_START / warm) + lifted / thermal)
+                              - 1.0)
+    span = float(np.sum(0.5 * (slowness[1:] + slowness[:-1]) * np.diff(heights)))
+    stepper = _evaporating(strip, span / 50, lambda x: np.full(np.shape(x), warm - _GAS_START), 0.0 * x)
+    stepper.step(strip, 0.0, span)
+    checks.add_relative('even_film_thins', float(stepper.thickness.min()), 0.4 * _THICKNESS, 1e-4)
+    checks.add_raises('dry', lambda: stepper.step(strip, span, 5.0 * span), RuntimeError)
+
+    # ledgers of steep waves with a pressure and damping
+    step = _period(k) / 40.0
+    stepper = _evaporating(strip, step, lambda x: 0.2 * np.exp(-(x / 2e-7) ** 2), 0.1 * _THICKNESS * pattern, 2e6,
+                           lambda x: 0.02 * _FORCE * _THICKNESS * np.sin(k * x))
+    stepper.step(strip, 0.0, 40 * step)
+    energy, volume = stepper.conservation_records()
+    checks.add_error('gas_energy', energy['residual'], 1e-9, **energy['terms'])
+    checks.add_error('gas_mass', volume['residual'], 1e-9, **volume['terms'])
+    checks.add('gas_takes', stepper.evaporated > 0.0 and stepper.evaporation_heat > 0.0 and stepper.loss > 0.0)
+
+
 # ---- superfluid_film_steep_waves (no runs). Simple wave: travel of 8 widths, the rear would break after 23; the step lags
 # by (omega a)^2 / 12 ~ 5e-5 of the 16 rad of the pulse's waves. Solitary wave: cells of one healing length, 100 of them run
 _PULSE, _PULSE_WIDTH, _PULSE_START, _PULSE_TRAVEL = 0.1, 2e-6, 8e-6, 16e-6
@@ -234,6 +309,7 @@ def _check_steep(results_by_name):
     checks.add('hot_film_told', set(warned) == {'warm film', 'evaporating film'}, warned)
     checks.add_raises('beyond_lambda', lambda: warmed(1.0, 1.2))
     checks.add_raises('below_zero', lambda: warmed(0.3, -0.4))
+    _check_evaporation(checks)
     checks.add_raises('ruptured_start', lambda: _stepper(strip, 1e-9, np.full(strip.space.n_dofs, -_THICKNESS),
                                                          np.zeros(strip.space.n_dofs)))
     strip.linear_term_names = ('something else',)
@@ -349,7 +425,9 @@ NONLINEAR_FILM_CASES = (
         'A pulse of 10 % of the thickness that runs one way without surface tension: exact shape h0(x - lambda(h) t) to 5e-3 '
         'of its height (its crest lags, speed change -c / (2 d) per height); an exact solitary wave of 20 % over 100 healing '
         'lengths: shape to 5e-3, speed to 5e-4, energy to 1e-7, volume to 1e-12; the potential of two typed '
-        'temperatures against -int s dT of their sum; a dry start, an unknown linear term and temperatures beyond the '
+        'temperatures against -int s dT of their sum. With evaporation: a tiny wave in a warm pattern against the coefficients '
+        'of the frequency studies (1e-4), an even film against its scalar equation (1e-4) until it dries, energy and mass of '
+        'a steep wave with pressure and damping to 1e-9. A dry start, an unknown linear term and temperatures beyond the '
         'superfluid are refused.',
         no_runs, _check_steep),
     SelfTestCase(
