@@ -1,7 +1,10 @@
 """Contract members shared by the 2D FDFD physics on Yee grids (FDFDPhysics) and on triangles (FEMFDFDPhysics):
 HarmonicEMShell holds omega, the float32 state arrays, the permittivity slots (with hz eps_xy_update), the loss
-protocol and the stationary / frequency_domain hooks."""
+protocol, the stationary / frequency_domain hooks, the loss budget requests and the worst power balance."""
+import copy
 import math
+
+import numpy as np
 
 from ....core.backend import host_copy, write_host_into
 from ....core.constants import C0, DTYPE
@@ -38,6 +41,10 @@ class HarmonicEMShell:
         if fields is None:
             fields = {name: self.xp.zeros(shape, dtype=DTYPE) for name in names}
         self._field_re, self._field_im, self._q_abs = (fields[name] for name in names)
+        self.loss_budget_request = None   # dict (ports {name: mode_monitor index}, mode_monitor_count, region labels)
+        self.loss_budgets = None          # resonance_budget dict per resonance of the last eigen solve, or None
+        self._power_balance = None        # worst em_power_balance record of the driven solves (fdfd_power_balance)
+        self.n_power_balances = 0         # driven solves whose balance was computed
 
     @property
     def permittivity_arrays(self) -> tuple:
@@ -149,3 +156,82 @@ class HarmonicEMShell:
         if self._coupled_eps_xy is not None:
             total += self._coupled_eps_xy
         return total
+
+    # --- loss budget and power balance (resonance_budget, fdfd_power_balance) ---
+
+    def request_loss_budget(self, ports=None, mode_monitor_count=0, region_labels=None, region_names=()):
+        """Compute the loss budget (resonance_budget) of every resonance of the next eigen solves (loss_budget,
+        cavity_drive applies; several requests merge): ports {name: index among the mode monitors of
+        `monitors` in order} of the mode_monitor features (mode_monitor_count of them in the model, checked at the
+        solve), region_labels host int per cell / element in [0, len(region_names)) for the absorption per region (the
+        first request with labels keeps them). ValueError for conflicting requests."""
+        request = self.loss_budget_request or {'ports': {}, 'mode_monitor_count': None, 'labels': None,
+                                               'region_names': ()}
+        for name, index in (ports or {}).items():
+            if request['ports'].get(name, index) != index:
+                raise ValueError(f"loss budget: port '{name}' requested as mode monitor {index} and "
+                                 f"{request['ports'][name]}")
+            request['ports'][name] = int(index)
+        if ports:
+            if request['mode_monitor_count'] not in (None, int(mode_monitor_count)):
+                raise ValueError(f"loss budget: {mode_monitor_count} mode monitors requested against "
+                                 f"{request['mode_monitor_count']} of an earlier request")
+            request['mode_monitor_count'] = int(mode_monitor_count)
+        if region_labels is not None and request['labels'] is None:
+            labels, shape = np.asarray(region_labels), self._field_re.shape
+            if labels.shape != shape:
+                raise ValueError(f'loss budget: region labels {labels.shape} do not match the grid '
+                                 f'{shape}')
+            request['labels'], request['region_names'] = labels, tuple(region_names)
+        self.loss_budget_request = request
+
+    def _budget_monitors(self, monitor_class):
+        """{port name: its mode monitor} of the requested budget among the `monitors` of exactly monitor_class."""
+        request = self.loss_budget_request
+        monitors = [monitor for monitor in self.monitors if type(monitor) is monitor_class]
+        if request['ports'] and len(monitors) != request['mode_monitor_count']:
+            raise RuntimeError(f"loss budget: {len(monitors)} mode monitors on the solver against "
+                               f"{request['mode_monitor_count']} mode_monitor features: the ports cannot be matched to "
+                               'their features')
+        return {name: monitors[index] for name, index in request['ports'].items()}
+
+    def _keep_loss_budgets(self, budgets):
+        """loss_budgets = the finished budgets of an eigen solve, their notes as run warnings."""
+        for budget in budgets:
+            self.runtime_warnings.extend(budget['notes'])
+        self.loss_budgets = budgets
+
+    def loss_budget(self, number):
+        """solver_hooks.LossBudgetSolver: the resonance_budget dict of resonance `number` (1-based) of the last eigen
+        solve (a copy); ValueError before an eigen solve, without a requested budget or for a number not found."""
+        if self.eigen_solve is None:
+            raise ValueError(f"not solved yet: em_fdfd_{self.polarization} '{self.name}' loss budget needs an eigen "
+                             'solve (eigenfrequency or quantum_noise study)')
+        if self.loss_budgets is None:
+            raise ValueError(f"em_fdfd_{self.polarization} '{self.name}': no loss budget was requested before the "
+                             'eigen solve (add a loss_budget feature)')
+        if not 1 <= int(number) <= len(self.loss_budgets):
+            raise ValueError(f'loss budget: resonance {number} not found ({len(self.loss_budgets)} resonance(s) '
+                             'solved)')
+        return copy.deepcopy(self.loss_budgets[int(number) - 1])
+
+    def _keep_power_balance(self, record):
+        """Count a judged em_power_balance record and keep the worst (a skipped one only before any other)."""
+        self.n_power_balances += 1
+        previous = self._power_balance
+        if 'skipped' in record:
+            if previous is None:
+                self._power_balance = record
+        elif previous is None or 'skipped' in previous or record['residual'] > previous['residual']:
+            self._power_balance = record
+
+    def conservation_records(self):
+        """ConservationSolver: the worst em_power_balance over the driven solves since the build (or why none was
+        judged); [] before any driven solve."""
+        record = self._power_balance
+        if record is None:
+            return []
+        record = dict(record)
+        if 'skipped' not in record:
+            record['terms'] = {**record['terms'], 'solves_checked': self.n_power_balances}
+        return [record]

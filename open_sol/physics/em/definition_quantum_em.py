@@ -10,7 +10,7 @@ import math
 import numpy as np
 
 from ...core.backend import to_host
-from ...core.constants import C0, FREE_MESH_KINDS
+from ...core.constants import C0, FREE_MESH_KINDS, TRIANGLE_MESH
 from ...core.memory_estimate import BOOL_BYTES, COMPLEX128_BYTES, FLOAT64_BYTES, INT64_BYTES, MemoryEstimate
 from ...model.definition_helpers import eigen_factorization
 from ...model.definition_quantum import (LOSS_BUDGET_COLUMNS, LOSS_BUDGET_FEATURE, LOSS_BUDGET_UNITS,
@@ -188,7 +188,7 @@ _BUDGET_TERMS_TEXT = (
     "conservation check 'resonance_loss_budget')")
 
 
-# ---- loss_budget: em_fdfd_ez / em_fdfd_hz (tensor grids) ----
+# ---- loss_budget: em_fdfd_ez / em_fdfd_hz ----
 _FDFD_LOSS_BUDGET_PARAMS = (
     Param('ports', 'names', (), label='Ports',
           help='Names of enabled mode_monitor features of this physics whose out-coupling rate is split off the '
@@ -262,6 +262,10 @@ def _fdfd_loss_budget_memory(values, n_selected_cells, mesh):
     transient: the port step's resonance field and face fields (phase LOSS_BUDGET_PORT_PHASE)."""
     cells = int(mesh.n_cells)
     labels = 2 * cells if values.get('region_breakdown', True) else 0
+    if mesh.kind == TRIANGLE_MESH:   # one complex K_e, M_e per element (and their temporaries); no device fields
+        return MemoryEstimate.from_items(
+            host_items=(('loss budget element integrals', _BUDGET_VECTORS * COMPLEX128_BYTES * cells),
+                        ('loss budget material labels', labels)), build_extra=BOOL_BYTES * cells)
     return MemoryEstimate.from_items(
         host_items=(('loss budget vectors', _BUDGET_VECTORS * COMPLEX128_BYTES * cells),
                     ('loss budget material labels', labels)),
@@ -283,7 +287,8 @@ _FDFD_LOSS_BUDGET_DESCRIPTION = (
     f'{PORT_OVERCOUNT_TOLERANCE:g} x out-flow fails the conservation check: ports over-count). The eigen solve skips '
     'the E2 Rayleigh polish while a budget is requested (ARPACK to the eigen node tolerance: more Arnoldi restarts) '
     'because the budget error is ~ vector error x 2 Q; a resonance with budget_residual above 0.1 is a run warning. '
-    'Tensor grids only (triangles: resonance_table Q only).')
+    'On a triangles mesh the terms are element integrals of the same identity (absorption inside the window, out-flow '
+    '= what the PML ring takes) and the ports read the resonance over their strip.')
 _FDFD_LOSS_BUDGET_SUMMARY = (
     'Splits the loss of each resonance into its causes: light absorbed in the materials, light leaving through each '
     'waveguide port and light radiated away. The parts add up to the linewidth of the resonance, which the table '
@@ -291,11 +296,11 @@ _FDFD_LOSS_BUDGET_SUMMARY = (
 
 
 def fdfd_loss_budget_feature():
-    """FeatureType 'loss_budget' of em_fdfd_ez / em_fdfd_hz (tensor grids)."""
+    """FeatureType 'loss_budget' of em_fdfd_ez / em_fdfd_hz (tensor and triangle meshes)."""
     return FeatureType(LOSS_BUDGET_FEATURE, 'Loss budget', 'monitor', None, params=_FDFD_LOSS_BUDGET_PARAMS,
                        result_kind='table', description=_FDFD_LOSS_BUDGET_DESCRIPTION,
                        summary=_FDFD_LOSS_BUDGET_SUMMARY, apply=_apply_fdfd_loss_budget, result=_eigen_result,
-                       validate=_validate_fdfd_loss_budget, memory_estimate=_fdfd_loss_budget_memory)
+                       validate=_validate_fdfd_loss_budget, memory_estimate=_fdfd_loss_budget_memory, grids=BOTH_GRIDS)
 
 
 # ---- loss_budget: em_fdfd_bor ----

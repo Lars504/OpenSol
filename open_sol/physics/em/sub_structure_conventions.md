@@ -464,6 +464,14 @@ Tensor meshes only. The 2D and BOR beams share `FocusedBeamSource`, their physic
   into `harmonic_shell.HarmonicEMShell`, never into a copy.
 - Walls come from `fdfd_domain_requirements(settings)`: a TriangleDomain carries no BoundaryConfig. A feature that runs
   here lists 'triangles' in its `grids` and validates per mesh kind (`definition_fdfd._per_mesh_kind`).
+- With periodic faces `layout.free` lists one dof per tied class: matrices, loads and region rows go through
+  `layout.reduced` / `reduced_load` / `region_rows`, fields through `layout.coefficients`, never through `free` alone. A
+  Bloch phase makes the pencil general (`layout.symmetric` False: LU, no polish); the estimates follow
+  `bloch_active_axes`.
+- Mode ports (`fem_fdfd_ports`) act over a strip, not on a line: a monitor reads the very vector its source loads, which
+  makes S symmetric to round-off. `TrianglePortLine` is a `PortLine` to mode_ports: a member added there is needed here.
+- `fem_fdfd_budget.element_forms` repeats the assembly's coefficients and quadrature: a new term of the operator goes
+  into both, or `em_power_balance` and `budget_residual` fail.
 - The operator is -(Yee operator) of the same problem, so loads keep the Yee source amplitudes.
 - Every system change refactorises (no GMRES recycling); cuDSS, MUMPS and PARDISO keep their analysis.
 - `_element_materials` builds eps and mu on the host, so that no complex128 array per element sits beside a kept factor.
@@ -510,7 +518,7 @@ Tensor meshes only. The 2D and BOR beams share `FocusedBeamSource`, their physic
 - 3 unknowns per cell: host SuperLU ends near 1e6 unknowns. cudss_mixed only while its single_residual stays below 1e-3.
 - On triangles (`fem_conical`): the em_modes pencil at fixed k_z, so a change of fem_modes' `_coefficients`, walls or
   layout changes both. Eigenfrequency only; driven solves would share fem_fdfd's `point_load` and `_basis_at`, and
-  grating incidence also needs periodic meshes.
+  grating incidence also the periodic classes of fem_fdfd (`_periodic_classes`).
 
 ## em_modes model layer (`solvers/modes_2d`, `definition_modes`)
 - Every solve re-reads the MaterialGrid. A new way to change the solved system bumps `_material_serial`, else a kept

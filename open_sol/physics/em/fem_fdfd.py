@@ -17,6 +17,12 @@ and the eigen pencil of eigenfrequency.solve_resonances. Host numpy (scipy insid
 #   ez: E_z = 0 on pec / antisymmetric faces, the ring's outer side and the closure of PEC elements (vertex contacts
 #       too); pmc / symmetric faces natural.
 #   hz: H_z = 0 on pmc / symmetric faces; pec / antisymmetric faces, the ring's outer side and PEC outlines natural.
+# Periodic faces (u(x + L) = u(x) e^{-j k L}, matching mesh sides): one unknown per class of tied dofs, u = P u_free
+# with the phases in P (fem.dofs.bloch_masters), conjugated test functions: P^H A P, P^H M P, loads P^H f, energy
+# P^H W P (Hermitian). Phases +-1 keep P real and the pencil complex symmetric; any other phase makes it general (an LU,
+# no Rayleigh polish), as fem3d. A class is held at 0 with any of its dofs. A conductor that touches one side only
+# leaves the dofs opposite without a partner: ez holds them at 0 (the conductor's image lies there), hz leaves them
+# natural.
 # Eigen pencil (solve_resonances' A = L + k_t^2 M with L = -K: the negated A = K - k_t^2 M and mass -M, as fem_bor):
 # 'shift_invert' (no gradient null space; an hz Neumann constant has omega 0 and is dropped there).
 import math
@@ -28,7 +34,7 @@ import numpy as np
 from ...core.constants import C0, EPS0, MU0
 from ...core.memory_estimate import host_lu_bytes
 from ...fem.assembly import CHUNK_ELEMENTS, assemble_mass, assemble_stiffness, restrict
-from ...fem.dofs import lagrange_dofs
+from ...fem.dofs import bloch_masters, lagrange_dofs
 from ...fem.elements import element_geometry, lagrange_basis, physical_gradients
 from ...fem.fixed_pattern import scatter_add
 from ...fem.indicators import CHUNK_ITEMS, add_edge_terms, edge_sides, lagrange_at
@@ -38,8 +44,8 @@ from ...fem.sampling import locator
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, ArpackShiftInvertSolver
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from .boundaries import BCType
-from .eigenfrequency import solve_resonances
-from .fem_modes import _LOCAL_NODES, PERIODIC_TEXT, host_solver_label, pml_ring
+from .eigenfrequency import element_region_rows, solve_resonances
+from .fem_modes import _LOCAL_NODES, host_solver_label, pml_ring
 
 POLARIZATIONS = ('ez', 'hz')
 # faces whose condition holds the out-of-plane unknown at 0 (a cpml face: the ring's pec outer side); others natural
@@ -91,7 +97,8 @@ def fem_fdfd_size_issue(n_unknowns, order, factorization='superlu'):
 @dataclass(frozen=True, eq=False)
 class FEMFDFDLayout:
     """Unknowns of one mesh, element degree, polarisation, wall set and PEC element set: the Lagrange map of the non-PEC
-    elements, its free dofs, the PML ring, the window flag and the unit mass of the free dofs (the PML share)."""
+    elements, its free dofs, the PML ring, the window flag and the unit mass of the free dofs (the PML share). With
+    periodic faces an unknown is a class of tied dofs: free holds one dof of each, prolongation the phases."""
     mesh: object
     order: int
     polarization: str
@@ -99,7 +106,8 @@ class FEMFDFDLayout:
     dofs: object                  # fem.dofs.DofMap (Lagrange, geometry order = order)
     free: np.ndarray              # int64 free dof indices
     in_window: np.ndarray         # bool (n_free,): dof point inside the window
-    energy: object                # real scipy CSR int u v dA on the free dofs
+    energy: object                # scipy CSR int u v dA on the free dofs (real; Hermitian with a Bloch phase)
+    prolongation: object = None   # scipy CSR (dofs.n_dofs, n_free) of the periodic phases (module header), None without
     # point (x, y) -> _basis_at result (located once per layout: sources / probes re-read it every solve; read-only)
     point_bases: dict = field(default_factory=dict, repr=False)
 
@@ -107,22 +115,76 @@ class FEMFDFDLayout:
     def n_unknowns(self) -> int:
         return int(self.free.size)
 
+    @property
+    def symmetric(self) -> bool:
+        """Whether the pencil is complex symmetric (no Bloch phase other than +-1)."""
+        return self.prolongation is None or not np.iscomplexobj(self.prolongation.data)
+
+    def reduced(self, matrix):
+        """The unknowns' CSR of a full-numbering sparse matrix: the free rows and columns, or P^H A P (periodic)."""
+        return _reduced(matrix, self.free, self.prolongation)
+
+    def reduced_load(self, values) -> np.ndarray:
+        """The unknowns' complex load vector of a full-numbering one (P^H f with periodic faces)."""
+        return values[self.free] if self.prolongation is None else self.prolongation.conj().T @ values
+
+    def region_rows(self, element_mask) -> np.ndarray:
+        """Bool per unknown: it stands for a dof of an element in element_mask (bool per mesh element)."""
+        rows = element_region_rows(self.dofs, slice(None), element_mask)
+        if self.prolongation is None:
+            return rows[self.free]
+        return abs(self.prolongation).T @ rows.astype(np.float64) > 0.0
+
     def coefficients(self, free_values) -> np.ndarray:
         """Complex128 (dofs.n_dofs,) coefficients of free-dof values, fixed dofs 0."""
+        if self.prolongation is not None:
+            return np.asarray(self.prolongation @ np.asarray(free_values), dtype=np.complex128)
         coefficients = np.zeros(self.dofs.n_dofs, dtype=np.complex128)
         coefficients[self.free] = free_values
         return coefficients
 
 
+def _reduced(matrix, free, prolongation):
+    if prolongation is None:
+        return restrict(matrix, free)
+    product = (prolongation.conj().T.tocsr() @ matrix @ prolongation).tocsr()
+    product.sort_indices()
+    return product
+
+
+def _periodic_classes(mesh, dofs, boundary_config, fixed, pin_lone) -> tuple:
+    """(free (n,) int64: one dof of each free class of periodic dofs, CSR P (n_dofs, n) with its phases; module header)
+    of the periodic axes of boundary_config; fixed (int64) dofs hold their class at 0, and so does (pin_lone) a member
+    without a dof (inside a conductor). ValueError when the mesh sides do not match."""
+    import scipy.sparse
+    every = lagrange_dofs(mesh, dofs.order, geometry_order=dofs.geometry_order)   # partners inside conductors too
+    master, phase = bloch_masters(every, {axis: getattr(boundary_config, f'bloch_k{name}')
+                                          if getattr(boundary_config, f'bloch_{name}') else 0.0
+                                          for axis, name in enumerate('xy')
+                                          if getattr(boundary_config, f'periodic_{name}')})
+    own = np.searchsorted(every.global_ids, dofs.global_ids)
+    held = np.zeros(every.n_dofs, dtype=bool)
+    held[master[own[fixed]]] = True
+    if pin_lone:
+        lone = np.ones(every.n_dofs, dtype=bool)
+        lone[own] = False
+        held[master[lone]] = True
+    rows = np.flatnonzero(~held[master[own]])
+    _, first, column = np.unique(master[own[rows]], return_index=True, return_inverse=True)
+    values = phase[own[rows]]
+    if not values.imag.any():
+        values = np.ascontiguousarray(values.real)
+    return rows[first], scipy.sparse.csr_matrix((values, (rows, column.ravel())), shape=(dofs.n_dofs, first.size))
+
+
 def fem_fdfd_layout(mesh, order, boundary_config, polarization, pec=None) -> FEMFDFDLayout:
     """FEMFDFDLayout of element degree order (1 / 2) with the walls of boundary_config (faces, CPML settings) and the bool
-    per-element PEC mask (None = none); ValueError for periodic / Bloch faces or when every element is PEC."""
+    per-element PEC mask (None = none); ValueError when every element is PEC or the sides of a periodic axis do not
+    match."""
     if order not in (1, 2):
         raise ValueError(f'fem_fdfd_layout: order must be 1 or 2, got {order!r}')
     if polarization not in POLARIZATIONS:
         raise ValueError(f"fem_fdfd_layout: polarization must be 'ez' or 'hz', got {polarization!r}")
-    if boundary_config.periodic_x or boundary_config.periodic_y:
-        raise ValueError(f'em_fdfd_{polarization} on triangles: {PERIODIC_TEXT}')
     faces = {face: getattr(boundary_config, face) for face in FACE_BITS}
     ring = pml_ring(mesh, boundary_config)
     pec = np.zeros(mesh.n_elements, dtype=bool) if pec is None else np.asarray(pec, dtype=bool)
@@ -145,17 +207,21 @@ def fem_fdfd_layout(mesh, order, boundary_config, polarization, pec=None) -> FEM
             fixed = np.union1d(fixed, dofs.node_dofs(np.unique(mesh.triangles[pec])))
     else:                      # only the essential outer faces (PEC outlines are natural)
         fixed = dofs.edge_dofs(tagged(lambda kind: kind in essential))
-    keep = np.ones(dofs.n_dofs, dtype=bool)
-    keep[fixed] = False
-    free = np.flatnonzero(keep)
+    prolongation = None
+    if boundary_config.periodic_x or boundary_config.periodic_y:
+        free, prolongation = _periodic_classes(mesh, dofs, boundary_config, fixed, pin_lone=polarization == 'ez')
+    else:
+        keep = np.ones(dofs.n_dofs, dtype=bool)
+        keep[fixed] = False
+        free = np.flatnonzero(keep)
     x0, y0, x1, y1 = (float(value) for value in mesh.window)
     tolerance = _WINDOW_TOLERANCE * max(x1 - x0, y1 - y0)
     points = dofs.dof_points()[free]
     in_window = ((points[:, 0] >= x0 - tolerance) & (points[:, 0] <= x1 + tolerance)
                  & (points[:, 1] >= y0 - tolerance) & (points[:, 1] <= y1 + tolerance))
-    energy = restrict(assemble_mass(dofs, 1.0), free)
+    energy = _reduced(assemble_mass(dofs, 1.0), free, prolongation)
     return FEMFDFDLayout(mesh=mesh, order=int(order), polarization=polarization, ring=ring, dofs=dofs, free=free,
-                         in_window=in_window, energy=energy)
+                         in_window=in_window, energy=energy, prolongation=prolongation)
 
 
 # ---- materials and assembly ----
@@ -229,7 +295,8 @@ def _coefficients(layout, materials, omega):
 
 @dataclass(frozen=True, eq=False)
 class FEMFDFDSystem:
-    """One assembled pencil at omega on the free dofs: operator A = K - k0^2 M (complex symmetric scipy CSR), mass M,
+    """One assembled pencil at omega on the free dofs: operator A = K - k0^2 M (scipy CSR, complex
+    symmetric where layout.symmetric), mass M,
     equilibration (|diag K| + k0^2 |diag M|)^-1/2 (the cuDSS row scale; diag A may nearly cancel), its materials."""
     layout: FEMFDFDLayout
     materials: FEMFDFDMaterials
@@ -252,8 +319,8 @@ def assemble_fem_fdfd(layout, materials, omega) -> FEMFDFDSystem:
         raise ValueError(f'em_fdfd_{layout.polarization} needs eps as ' +
                          ('an (n, 2, 2) in-plane tensor' if layout.polarization == 'hz' else 'an (n,) array'))
     stiffness_coefficient, mass_coefficient = _coefficients(layout, materials, omega)
-    stiffness = restrict(assemble_stiffness(layout.dofs, stiffness_coefficient, degree=FEM_FDFD_DEGREE), layout.free)
-    mass = restrict(assemble_mass(layout.dofs, mass_coefficient, degree=FEM_FDFD_DEGREE), layout.free)
+    stiffness = layout.reduced(assemble_stiffness(layout.dofs, stiffness_coefficient, degree=FEM_FDFD_DEGREE))
+    mass = layout.reduced(assemble_mass(layout.dofs, mass_coefficient, degree=FEM_FDFD_DEGREE))
     k0_squared = (omega / C0) ** 2
     scale = np.abs(stiffness.diagonal()) + k0_squared * np.abs(mass.diagonal())
     equilibration = 1.0 / np.sqrt(np.where(scale > 0.0, scale, 1.0))
@@ -266,13 +333,14 @@ def solve_fem_fdfd_resonances(system, n_resonances, eigen_solver=None, warnings=
                               min_region_fraction=0.0):
     """eigenfrequency.EigenSolve of up to n_resonances resonances nearest system.omega (shift-invert by eigen_solver,
     None = default settings: host SuperLU, or a cuDSS LDL^T of the complex symmetric pencil, cudss_mixed with the
-    float64 Rayleigh polish); Resonance.field = free-dof values (layout.coefficients maps them); in_region (n_free,)
-    bool / min_region_fraction: solve_resonances' region filter."""
+    float64 Rayleigh polish; an LU without the polish at a Bloch phase); Resonance.field = free-dof values
+    (layout.coefficients maps them); in_region (n_free,) bool / min_region_fraction: solve_resonances' region filter."""
     eigen_solver = ArpackShiftInvertSolver() if eigen_solver is None else eigen_solver
     if system.layout.n_unknowns < 4:
         raise ValueError(f'solve_fem_fdfd_resonances: only {system.layout.n_unknowns} unknowns remain inside the walls')
     return solve_resonances(system.operator, -system.mass, system.omega, system.layout.energy, system.layout.in_window,
-                            n_resonances, warnings=warnings, eigen_solver=eigen_solver, symmetric=True,
+                            n_resonances, warnings=warnings, eigen_solver=eigen_solver,
+                            symmetric=system.layout.symmetric,
                             equilibration=system.equilibration, in_region=in_region,
                             min_region_fraction=min_region_fraction)
 
@@ -305,7 +373,7 @@ def _free_load(layout, dofs, values):
     """Complex (n_free,) of local values scattered onto dofs."""
     full = np.zeros(layout.dofs.n_dofs, dtype=np.complex128)
     scatter_add(full, dofs, values)
-    return full[layout.free]
+    return layout.reduced_load(full)
 
 
 def point_load(layout, point, weight) -> np.ndarray:

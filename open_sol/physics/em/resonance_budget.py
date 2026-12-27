@@ -133,37 +133,44 @@ def pencil_budget(host_operator, mass, omega_target, resonances, weights=None, w
                              '(negative-permittivity or gain material dominating the mode): no decay-rate budget')
         k_squared = (omega / C0) ** 2
         scale = C0 ** 2 / (omega.real * energy.real)
-        kappa = 2.0 * omega.imag
-        kappa_mass = -scale * k_squared.real * energy.imag
-        kappa_operator = -scale * float(np.sum(operator_rows))
-        kappa_out = -scale * flux.imag
-        total = kappa_mass + kappa_operator + kappa_out
-        reference = max(abs(kappa), LOSSLESS_RELATIVE_RATE * omega.real)
-        residual = abs(kappa - total) / reference
-        if not math.isfinite(residual):
-            raise ValueError(f'loss budget of resonance {number} ({_resonance_text(omega)}): non-finite rates (sum '
-                             f'{total:.6g} rad/s, solved decay rate {kappa:.6g} rad/s)')
-        notes = []
-        if residual > LOSS_BUDGET_WARNING:   # named by wavelength and Q: a caller may renumber the resonances
-            notes.append(f'loss budget of the resonance at {_resonance_text(omega)}: the rates sum to {total:.6g} '
-                         f'rad/s against the solved decay rate {kappa:.6g} rad/s (budget_residual {residual:.3g} > '
-                         f'{LOSS_BUDGET_WARNING:g}): the eigenvector is not converged enough (the error grows like the '
-                         'vector error x 2 Q), so each rate of its row and what derives from it (escape efficiency, '
-                         'photons per watt) can be off by about that share of the decay rate; use a double-precision '
-                         'eigen factorization (not *_mixed) or a target nearer the resonance')
         regions = {}
         if labels is not None:
             row_rates = -scale * (k_squared.real * (weights * mass.imag * np.abs(u) ** 2) + operator_rows)
             sums = np.bincount(labels, weights=row_rates[rows], minlength=len(region_names))
             regions = {name: float(value) for name, value in zip(region_names, sums)}
-        budgets.append({'resonance_number': number, 'omega': omega, 'kappa': kappa, 'kappa_mass': kappa_mass,
-                        'kappa_operator': kappa_operator, 'kappa_absorption': kappa_mass + kappa_operator,
-                        'kappa_out': kappa_out, 'kappa_radiation': kappa_out, 'kappa_ports': {},
-                        'port_reflection': {}, 'kappa_external': 0.0, 'kappa_regions': regions,
-                        'stored_energy': float(energy_constant) * abs(energy.real), 'energy_weight': energy.real,
-                        'budget_residual': residual,
-                        'target_offset': abs(omega_target - omega.real) / omega.real, 'notes': notes})
+        budgets.append(budget_dict(omega, omega_target, number, kappa_mass=-scale * k_squared.real * energy.imag,
+                                   kappa_operator=-scale * float(np.sum(operator_rows)), kappa_out=-scale * flux.imag,
+                                   kappa_regions=regions, energy_weight=energy.real, energy_constant=energy_constant))
     return budgets
+
+
+def budget_dict(omega, omega_target, number, *, kappa_mass, kappa_operator, kappa_out, kappa_regions, energy_weight,
+                energy_constant) -> dict:
+    """Budget dict (keys of pencil_budget) of resonance `number` of complex omega [rad/s] from its independently
+    computed rates [rad/s]: their sum against kappa = 2 Im omega gives budget_residual and its note; ValueError for a
+    non-finite one."""
+    kappa = 2.0 * omega.imag
+    total = kappa_mass + kappa_operator + kappa_out
+    reference = max(abs(kappa), LOSSLESS_RELATIVE_RATE * omega.real)
+    residual = abs(kappa - total) / reference
+    if not math.isfinite(residual):
+        raise ValueError(f'loss budget of resonance {number} ({_resonance_text(omega)}): non-finite rates (sum '
+                         f'{total:.6g} rad/s, solved decay rate {kappa:.6g} rad/s)')
+    notes = []
+    if residual > LOSS_BUDGET_WARNING:   # named by wavelength and Q: a caller may renumber the resonances
+        notes.append(f'loss budget of the resonance at {_resonance_text(omega)}: the rates sum to {total:.6g} '
+                     f'rad/s against the solved decay rate {kappa:.6g} rad/s (budget_residual {residual:.3g} > '
+                     f'{LOSS_BUDGET_WARNING:g}): the eigenvector is not converged enough (the error grows like the '
+                     'vector error x 2 Q), so each rate of its row and what derives from it (escape efficiency, '
+                     'photons per watt) can be off by about that share of the decay rate; use a double-precision '
+                     'eigen factorization (not *_mixed) or a target nearer the resonance')
+    return {'resonance_number': number, 'omega': omega, 'kappa': kappa, 'kappa_mass': kappa_mass,
+            'kappa_operator': kappa_operator, 'kappa_absorption': kappa_mass + kappa_operator,
+            'kappa_out': kappa_out, 'kappa_radiation': kappa_out, 'kappa_ports': {},
+            'port_reflection': {}, 'kappa_external': 0.0, 'kappa_regions': kappa_regions,
+            'stored_energy': float(energy_constant) * abs(energy_weight), 'energy_weight': energy_weight,
+            'budget_residual': residual,
+            'target_offset': abs(float(omega_target) - omega.real) / omega.real, 'notes': notes}
 
 
 def _resonance_text(omega):
