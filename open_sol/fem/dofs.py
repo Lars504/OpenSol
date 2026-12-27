@@ -4,7 +4,7 @@ partners, Bloch masters / phases and the Bloch prolongation (the 2D twins of fem
 numpy."""
 # Bloch convention (as fem.dofs3d / em3d): each hi-side dof stands for its lo-side partner times e^{-j k L} per crossed
 # period, u(x + L) = u(x) e^{-j k L}; x = P x_r, reduced operators P^H A P (Hermitian for Hermitian A).
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -25,8 +25,9 @@ class DofMap:
     element_dofs: np.ndarray      # int64 (m, n_local)
     global_ids: np.ndarray        # int64 (n_dofs,)
     element_position: np.ndarray  # int64 (n_elements,): position in `elements`, -1 outside the subset
-    # Lagrange copies of an interface split (fem.interface_layers): global id entity_count + i is a copy of entity
-    # copy_origin[i] (ids past every mesh entity, so global ids stay sorted with the copies last); None: no copies
+    # Lagrange copies of an interface split (fem.interface_layers) or a cut (one_sided_dofs): global id
+    # entity_count + i is a copy of entity copy_origin[i] (ids past every mesh entity, so global ids stay sorted with
+    # the copies last); None: no copies
     copy_origin: np.ndarray | None = None
     edge_quadrature: dict = field(default_factory=dict, init=False, repr=False)   # assembly's edge rule cache
     element_quadrature: dict = field(default_factory=dict, init=False, repr=False)   # per-element integral cache
@@ -163,6 +164,52 @@ def lagrange_dofs(mesh, order, elements=None, geometry_order=None) -> DofMap:
             local_ids = np.concatenate([local_ids, mesh.n_points + mesh.element_edges[elements].astype(np.int64)],
                                        axis=1)
     return _compress(mesh, 'lagrange', order, geometry_order, elements, local_ids)
+
+
+def one_sided_dofs(dofs, cut) -> DofMap:
+    """The full-mesh P1 / P2 map `dofs` with a copy of every node on the mesh edges `cut` (bool (n_edges,)) for each
+    side that they part there (elements around a node belong together while uncut edges join them), so a field that
+    jumps across the cut keeps both values. Dofs of `dofs` keep their numbers, the copies follow (DofMap.copy_origin);
+    no element uses the original of a copied node. `dofs` itself when nothing is parted."""
+    if dofs.family != 'lagrange' or dofs.order not in (1, 2) or not dofs.full or dofs.copy_origin is not None:
+        raise ValueError('one_sided_dofs: a full-mesh P1 / P2 Lagrange map without copies is needed')
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    mesh = dofs.mesh
+    triangles = np.asarray(mesh.triangles, dtype=np.int64)
+    inner = mesh.edge_elements[:, 1] >= 0
+    cut = np.asarray(cut, dtype=bool) & inner
+    if not cut.any():
+        return dofs
+    touched = np.zeros(mesh.n_points, dtype=bool)
+    touched[mesh.edges[cut]] = True
+    links = []   # element corners (3 element + corner) of one node, joined across an uncut edge
+    for end in (0, 1):
+        edges = np.flatnonzero(inner & ~cut & touched[mesh.edges[:, end]])
+        nodes = mesh.edges[edges, end][:, None]
+        links.append([3 * mesh.edge_elements[edges, side].astype(np.int64)
+                      + np.argmax(triangles[mesh.edge_elements[edges, side]] == nodes, axis=1) for side in (0, 1)])
+    rows, columns = (np.concatenate(part) for part in zip(*links))
+    count = 3 * mesh.n_elements
+    label = connected_components(coo_matrix((np.ones(len(rows), dtype=np.int8), (rows, columns)),
+                                            shape=(count, count)), directed=False)[1]
+    slots = np.flatnonzero(touched[triangles.ravel()])
+    sides, first, side_of_slot = np.unique(label[slots], return_index=True, return_inverse=True)
+    node_of_side = triangles.ravel()[slots[first]]
+    parted = np.bincount(node_of_side, minlength=mesh.n_points)[node_of_side] > 1
+    copy = np.where(parted, dofs.entity_count + np.cumsum(parted) - 1, -1)
+    element_dofs = dofs.element_dofs.copy()
+    copied = copy[side_of_slot.ravel()] >= 0
+    element_dofs[slots[copied] // 3, slots[copied] % 3] = copy[side_of_slot.ravel()[copied]]
+    origin = node_of_side[parted]
+    if dofs.order == 2:   # an edge node has the two elements of its edge
+        elements, local = np.nonzero(cut[mesh.element_edges])
+        element_dofs[elements, 3 + local] = dofs.entity_count + len(origin) + np.arange(len(elements))
+        origin = np.concatenate([origin, mesh.n_points + mesh.element_edges[elements, local].astype(np.int64)])
+    if not len(origin):
+        return dofs
+    return replace(dofs, element_dofs=element_dofs, copy_origin=origin, global_ids=np.concatenate(
+        [dofs.global_ids, dofs.entity_count + np.arange(len(origin))]))
 
 
 def nedelec_dofs(mesh, degree, elements=None, geometry_order=None) -> DofMap:

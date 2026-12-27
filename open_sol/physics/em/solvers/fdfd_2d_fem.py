@@ -14,7 +14,7 @@ from ....solvers.host_direct import HOST_DIRECT_BACK_ENDS, is_host_direct_factor
 from ....solvers.sparse_direct import CUDSS_BACK_ENDS, SYMMETRIC_OPTION_BACK_ENDS, SparseDirectSolver
 from ..fdfd_monitors import _ascending_wavelength
 from ..fdfd_sources import phase_factor
-from ..fem_fdfd_budget import driven_power_balance, element_forms, form_budget
+from ..fem_fdfd_budget import driven_power_balance, form_budget
 from ..fem_fdfd_ports import FEMModeMonitor, FEMModeSource, port_overlap
 from ..fem_fdfd import (FEMFDFDMaterials, assemble_fem_fdfd, dipole_load, element_state, fem_fdfd_error_indicator,
                         fem_fdfd_layout, fem_fdfd_size_issue, nodal_fields, point_fields, point_load,
@@ -116,6 +116,7 @@ class FEMFDFDPhysics(HarmonicEMShell, TriangleEMPhysics):
         self.quantum_features = []    # model.definition_quantum records (loss_budget)
         self.last_factor_seconds = None
         self._factorization = None
+        self._assemblies = 0          # of self.system: a solution_state restored under the same one is still solved
         # cuDSS / MUMPS / PARDISO factor of an older system, refactorised in place by the next one (plan / analysis)
         self._cudss_previous = KeptFactor()
         self._system_dirty = True
@@ -324,6 +325,7 @@ class FEMFDFDPhysics(HarmonicEMShell, TriangleEMPhysics):
                 self._cudss_previous.keep(self._factorization)   # for its plan / analysis (_solve); older one released
             self._factorization = None
             self.system = assemble_fem_fdfd(self._current_layout(), self._materials(self._omega), self._omega)
+            self._assemblies += 1
             self._system_dirty = False
         return self.system
 
@@ -367,12 +369,10 @@ class FEMFDFDPhysics(HarmonicEMShell, TriangleEMPhysics):
     def _shown_nodal_fields(self, nodal_dofs) -> dict:
         return _shown_parts(nodal_fields(self.system, self.solution, nodal_dofs), self.polarization)
 
-    def element_energy(self):
-        """TriangleEMPhysics.element_energy: hz from the stiffness form, int grad H^* . eps^-1 . grad H; ez None."""
-        if self.polarization == 'ez':
-            return None
-        stiffness, _ = element_forms(self.system, self.solution)
-        return stiffness.real / self.domain.element_areas(self.order)
+    def _outline_materials(self) -> tuple:
+        """What the in-plane field jumps with (E_z / H_z itself is continuous): ez H with mu, hz E with eps."""
+        materials = self.system.materials
+        return materials.mu if self.polarization == 'ez' else materials.eps, materials.pec
 
     def fem_field(self, component) -> tuple:
         """(Lagrange DofMap, host float64 coefficients) of a renderer field (fem.renderer contract): materials, eps_xy
@@ -389,6 +389,7 @@ class FEMFDFDPhysics(HarmonicEMShell, TriangleEMPhysics):
         materials: the material arrays and the hz eps_xy change too."""
         state = self._triangle_solution_state(materials)
         state['solution'] = None if self.solution is None else self.solution.copy()
+        state['assembly'] = self._assemblies
         if materials:
             state['coupled_eps_xy'] = self._coupled_eps_xy_state()
         return state
@@ -397,6 +398,7 @@ class FEMFDFDPhysics(HarmonicEMShell, TriangleEMPhysics):
         """Write a solution_state back; the system is not reassembled (a snapshot read only renders)."""
         self._restore_triangle_solution(state)
         self.solution = None if state['solution'] is None else state['solution'].copy()
+        self._nodal_restored &= state['assembly'] != self._assemblies
         if 'materials' in state:
             self._restore_coupled_eps_xy(state['coupled_eps_xy'])
 

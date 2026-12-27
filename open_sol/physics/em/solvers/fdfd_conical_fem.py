@@ -3,6 +3,8 @@ FEMConicalPhysics solves physics/em/fem_conical at the k_z setting on the host a
 element (state) and as nodal fem_field coefficients (renderer, Session)."""
 import time
 
+import numpy as np
+
 from ..conical import COMPONENTS
 from ..fem_conical import (FEM_CONICAL_SIZE_REMEDY, absorbed_power_means, assemble_fem_conical, fem_conical_layout,
                            resonance_field, solve_fem_conical_resonances)
@@ -99,6 +101,11 @@ class FEMConicalPhysics(TriangleEMPhysics):
     def _shown_nodal_fields(self, nodal_dofs) -> dict:
         fields = nodal_fields(self._system.layout, self._field, self._system.materials.mu, nodal_dofs)
         return shown_phasor_fields(fields, _E_NAMES, _H_NAMES, sz=True)   # ConicalRenderer fields
+
+    def _outline_materials(self) -> tuple:
+        """E jumps with eps, H with mu."""
+        materials = self._system.materials
+        return (np.stack([materials.eps_xx, materials.eps_yy, materials.eps_zz], axis=1), materials.mu, materials.pec)
 
     def _last_unknowns(self):
         return None if self.eigen_solve is None else self.eigen_solve.info['n_unknowns']

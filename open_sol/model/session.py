@@ -663,7 +663,8 @@ class Session:
         instead (with their images, normal / tangent reflected). Several meshes
         (D3): on the mesh of the first physics (model order) whose fields the expression names, the other fields
         interpolated onto it; a triangle mesh reduces degree-4 quadrature samples, a tetrahedron mesh renderer samples
-        at quadrature points (FieldAccess.evaluate of the mesh's kind)."""
+        at quadrature points (FieldAccess.evaluate of the mesh's kind). On triangles 'mode_volume' alone reads EM
+        fields one-sided at material outlines, the others node means over both sides."""
         self._require_open()
         if operation not in FIELD_DERIVED_OPERATIONS:
             raise ValueError(f"unknown operation {operation!r} for fields; valid: "

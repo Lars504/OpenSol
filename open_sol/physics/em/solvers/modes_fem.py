@@ -3,6 +3,8 @@ physics/em/fem_modes on the host and exposes the selected mode per element (stat
 fem_field coefficients (renderer, Session); the ModePhysics table / dispersion monitors record every solve."""
 import math
 
+import numpy as np
+
 from ....core.constants import C0
 from ....core.gpu_memory import format_bytes
 from ....core.wavelengths import wavelength_label
@@ -131,6 +133,11 @@ class FEMModePhysics(_ModeStudyMixin, TriangleEMPhysics):
         fields = nodal_fields(self._solve_layout, self.modes[self.selected_mode - 1], self._solved_materials.mu,
                               nodal_dofs)   # ModeRenderer fields: Re of the six components, moduli, S_z
         return shown_phasor_fields(fields, ('ex', 'ey', 'ez'), ('hx', 'hy', 'hz'), abs_parts=False, sz=True)
+
+    def _outline_materials(self) -> tuple:
+        """E jumps with eps, H with mu."""
+        materials = self._solved_materials
+        return (np.stack([materials.eps_xx, materials.eps_yy, materials.eps_zz], axis=1), materials.mu, materials.pec)
 
     def _last_unknowns(self):
         return None if self.last_solve_info is None else self.last_solve_info['n_unknowns']

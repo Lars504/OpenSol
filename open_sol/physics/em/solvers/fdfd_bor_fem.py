@@ -163,6 +163,12 @@ class FEMBORPhysics(TriangleEMPhysics):
         fields = nodal_fields(self._assembly, self._coefficients, self._selected_order, nodal_dofs)
         return shown_phasor_fields(fields, ('er', 'ephi', 'ez'), ('hr', 'hphi', 'hz'))   # BORRenderer fields
 
+    def _outline_materials(self) -> tuple:
+        """E jumps with eps, H with mu."""
+        materials = self._assembly.materials
+        return (np.stack([materials.component(name) for name in ('r', 'phi', 'z')], axis=1), materials.mu,
+                materials.pec)
+
     def _last_unknowns(self):
         return None if self.eigen_solve is None else self.eigen_solve.info['n_unknowns']
 

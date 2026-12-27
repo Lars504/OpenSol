@@ -950,8 +950,8 @@ MODE_VOLUME_PARAM = Param(
     help='Adds the last column mode_volume [m^3] (2D: mode_area [m^2]) for every resonance: int eps |E|^2 / max(eps '
          '|E|^2) over the model without the absorbing layer, mirror images included (periodic faces: of the drawn '
          'period; a polar sector: of the sector). The same number as a derived value of operation \'mode_volume\' of '
-         'eps_r * e_intensity; not on triangles with E in the plane, where this column is the right one: it takes the '
-         'maximum over element means, the derived value over node means, which mix both sides of an outline. On '
+         'eps_r * e_intensity (H_z physics: of eps_xx * (ex_re**2 + ex_im**2) + eps_yy * (ey_re**2 + ey_im**2), '
+         'for a turned crystal + 2 * eps_xy * (ex_re * ey_re + ex_im * ey_im)). On '
          'rectangular cells a maximum at a curved outline converges slowly. Needs no solve.',
     tip='Lists how tightly each resonance confines the light: the space it fills, as a volume (2D: an area).')
 MODE_NUMBERS_PARAM = Param(

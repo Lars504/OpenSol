@@ -1,8 +1,8 @@
 """Optional columns of the EM resonance_table results, computed once per eigen solve from the fields of each
 resonance in turn (no solve; one resonance shown at a time, the shown one restored):
 - mode_volume (3D, axisymmetric: m^3) / mode_area (2D: m^2): int eps |E|^2 / max(eps |E|^2) over the window without the
-  absorbing layer, mirror images included: Session.evaluate's operation 'mode_volume', the same number
-  as a derived value; on triangles with E in the plane from element_energy (node means mix both sides of an outline);
+  absorbing layer, mirror images included: Session.evaluate's operation 'mode_volume', the same number as a derived
+  value;
 - mode numbers of a round device (2D): Fourier content of E_z / H_z on circles about a centre (azimuthal_content, which
   takes samples from any grid).
 Q limits (eigenfrequency.with_q_limits) are added last."""
@@ -141,7 +141,7 @@ def _mode_numbers(session, solver, name, centre_name):
 
 # ---- mode volume ----
 def _permittivity_names(session, name) -> list:
-    """Expression names of the permittivities of physics `name`: its eps_r field, else (H_z on triangles) the in-plane
+    """Expression names of the permittivities of physics `name`: its eps_r field, else (H_z) the in-plane
     ones."""
     fields = session.renderer(name).field_infos
     return [f'{name}_{field}' for field in (('eps_r',) if 'eps_r' in fields else ('eps_xx', 'eps_yy'))]
@@ -152,24 +152,15 @@ def _energy_expression(session, name) -> str:
     names = _permittivity_names(session, name)
     if len(names) == 1:
         return f'{names[0]}*{name}_e_intensity'
-    return ' + '.join(f'{eps}*({name}_{field}_re**2 + {name}_{field}_im**2)' for eps, field in zip(names, ('ex', 'ey')))
+    terms = [f'{eps}*({name}_{field}_re**2 + {name}_{field}_im**2)' for eps, field in zip(names, ('ex', 'ey'))]
+    if 'eps_xy' in session.renderer(name).field_infos:   # a crystal turned in the plane
+        terms.append(f'2*{name}_eps_xy*({name}_ex_re*{name}_ey_re + {name}_ex_im*{name}_ey_im)')
+    return ' + '.join(terms)
 
 
-def _mode_volume(session, solver, name) -> float:
-    """int eps |E|^2 / max(eps |E|^2) of the shown resonance, the maximum per cell, quadrature point or (triangles with
-    E in the plane) element mean."""
-    from .solvers.fem_em_base import TriangleEMPhysics
-    density = solver.element_energy() if isinstance(solver, TriangleEMPhysics) else None
-    if density is None:
-        return session.evaluate(_energy_expression(session, name), operation='mode_volume')
-    elements = np.flatnonzero(session.domain.window_elements())
-    samples, _ = session.domain.quadrature_located(4, session.domain.window_elements())
-    weights = samples.weight
-    if getattr(solver, 'axisymmetric', False):
-        weights = weights * samples.x * float(getattr(solver, 'ring_angle', 2.0 * math.pi))   # as Session._ring_angle
-    sizes = np.bincount(samples.element, weights=weights, minlength=density.size)[elements]
-    images = 2 ** len(mirror_faces(session.spec, name))   # of equal energy
-    return images * float(density[elements] @ sizes) / float(density[elements].max())
+def _mode_volume(session, name) -> float:
+    """int eps |E|^2 / max(eps |E|^2) of the shown resonance."""
+    return session.evaluate(_energy_expression(session, name), operation='mode_volume')
 
 
 # ---- the table ----
@@ -179,7 +170,7 @@ def _with_extras(result, session, solver, name, values) -> dict:
     if values.get('mode_volume'):
         volume = session.spec.domain.size_z is not None or getattr(solver, 'axisymmetric', False)
         columns.append(('mode_volume', 'm^3') if volume else ('mode_area', 'm^2'))
-        fetches.append(lambda resonance: (_mode_volume(session, solver, name),))
+        fetches.append(lambda resonance: (_mode_volume(session, name),))
     if values.get('mode_numbers'):
         fetch, extras = _mode_numbers(session, solver, name, values.get('mode_centre') or '')
         columns.extend(MODE_NUMBER_COLUMNS)

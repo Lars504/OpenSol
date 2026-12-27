@@ -415,6 +415,9 @@ Masks and paint order:
   `_evaluation_view`), so that it acts on the mesh of that physics; then it delegates to `session.access`. A read across
   meshes asks the view of the SOURCE (`values_on_window`, `values_at`).
 - A cache that spans meshes lives on the parent Session and is freed by `close` (as `_window_transfers`).
+- Triangles: `fem_field` holds node means that mix both sides of an outline. `one_sided_field` (renderer, else
+  `fem_field`) keeps the sides apart; operation 'mode_volume' alone reads it (`one_sided=True` through `values_at` /
+  `values_on_window`). 'integral' and 'max' of a product of jumping quantities (eps |E|^2) still carry the error.
 - `Session.values_at(physics, field, points)` is the public point read on the physics' own mesh.
 - `Session.close()` frees the GPU data without gc and leaves only snapshots, spec, registry and parameters. The
   Simulation it clears is dead.

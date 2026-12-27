@@ -9,7 +9,7 @@ import numpy as np
 from ....core.backend import check_backend_array, host_copy, to_host, write_host_into
 from ....core.constants import C0, DTYPE, TRIANGLE_MESH
 from ....core.solver_base import PhysicsSolver
-from ....fem.dofs import lagrange_dofs
+from ....fem.dofs import lagrange_dofs, one_sided_dofs
 from ....fem.renderer import FEMFieldRenderer
 from ....solvers.arpack_shift_invert import ArpackShiftInvertSolver
 from ....solvers.sparse_direct import scipy_available
@@ -19,6 +19,9 @@ from ..materials import (DrudePole, LorentzPole, material_solution_state, regist
                          restore_material_solution)
 from .fdtd_2d_base import add_pec_cells
 
+OUTLINE_JUMP = 1e-3   # relative step of eps or mu between two elements from which their edge is a material outline: a
+                      # smoothly heated or doped region (steps far below) keeps the node means of fem_field
+
 
 class TriangleEMPhysics(PhysicsSolver):
     """Contract members of an EM physics on a fem.domain.TriangleDomain: float32 per-element state (element_fields) and
@@ -26,7 +29,8 @@ class TriangleEMPhysics(PhysicsSolver):
 
     counts_undamped_poles = True   # index couplings: n0 with chi(omega) of the undamped poles (em.index_reference)
     # Subclasses set the class attributes below, call _init_triangle in __init__ and implement _build_layout(pec),
-    # _has_shown_field(), _shown_nodal_fields(nodal_dofs) and _last_unknowns(); _system_changed() is their dirty hook.
+    # _has_shown_field(), _shown_nodal_fields(nodal_dofs), _outline_materials() (per-element arrays the fields jump
+    # with, then the bool PEC mask) and _last_unknowns(); _system_changed() is their dirty hook.
     # Every solve re-reads the MaterialGrid; the layout is rebuilt only when the PEC elements change.
 
     name = 'em'
@@ -80,6 +84,9 @@ class TriangleEMPhysics(PhysicsSolver):
         self._element_dofs = None     # P0 DofMap of the state fields / slots
         self._nodal_dofs = None       # full-mesh Lagrange DofMap of the element degree (fem_field)
         self._nodal = None            # host float64 nodal renderer fields of the shown solution
+        self._nodal_restored = False  # _nodal came from a solution_state: its system is not at hand any more
+        self._one_sided = None        # (the _nodal it belongs to, one-sided DofMap, fields on it): one_sided_field
+        self._one_sided_map = None    # (cut edges, fem.dofs.one_sided_dofs map), kept while the outlines stay
         self.element_fields = {name: self.xp.zeros(self.mesh.n_elements, dtype=DTYPE) for name in self.state_fields}
 
     def _omega_of(self, wavelength) -> float:
@@ -141,11 +148,35 @@ class TriangleEMPhysics(PhysicsSolver):
             raise ValueError(f"{self.type_label} on triangles has no field '{component}'")
         return nodal_dofs, nodal[component]
 
-    def element_energy(self):
-        """Host float64 (n_elements,) element means of eps_r |E|^2 of the shown solution [up to one factor]: eps jumps
-        across outlines, where the fem_field node means mix both sides. None: E is continuous there, read fem_field."""
-        permittivity = np.asarray(to_host(self.domain.materials.eps_r), dtype=np.float64)
-        return permittivity * np.asarray(to_host(self.element_fields['e_intensity']), dtype=np.float64)
+    def one_sided_field(self, component) -> tuple:
+        """fem_field whose node means take each side of a material outline (OUTLINE_JUMP, a PEC wall) for itself:
+        (one_sided_dofs map, coefficients); the very fem_field where no outline cuts the mesh. ValueError for the kept
+        fields of a snapshot, whose solve is gone."""
+        dofs, coefficients = self.fem_field(component)
+        if dofs.order == 0 or self._shown_nodal() is None:
+            return dofs, coefficients
+        if self._nodal_restored:
+            raise ValueError(f"{self.type_label} on triangles: the restored fields of a snapshot hold node means only; "
+                             'show the solution itself for one-sided values')
+        if self._one_sided is None or self._one_sided[0] is not self._nodal:
+            cut = self._outline_edges()
+            if self._one_sided_map is None or not np.array_equal(self._one_sided_map[0], cut):
+                self._one_sided_map = cut, one_sided_dofs(dofs, cut)
+            sided = self._one_sided_map[1]
+            self._one_sided = self._nodal, sided, (self._nodal if sided is dofs else self._shown_nodal_fields(sided))
+        return self._one_sided[1], self._one_sided[2][component]
+
+    def _outline_edges(self):
+        """Bool (n_edges,): eps, mu (_outline_materials) or PEC differs between the two elements of the edge."""
+        *arrays, pec = self._outline_materials()
+        first, second = self.mesh.edge_elements.T   # second -1: an outer edge
+        cut = pec[first] != pec[second]
+        for array in arrays:   # (n_elements(, components))
+            values = np.asarray(array).reshape(pec.size, -1)
+            step = np.abs(values[first] - values[second]).max(axis=1)
+            size = np.abs(values).max(axis=1)
+            cut |= ~(pec[first] | pec[second]) & (step > OUTLINE_JUMP * np.maximum(size[first], size[second]))
+        return cut & (second >= 0)
 
     def _nodal_dof_map(self):
         """Full-mesh Lagrange DofMap of the element degree (built once)."""
@@ -159,6 +190,7 @@ class TriangleEMPhysics(PhysicsSolver):
             return None
         if self._nodal is None:
             self._nodal = self._shown_nodal_fields(self._nodal_dof_map())
+            self._nodal_restored = False
         return self._nodal
 
     def _triangle_solution_state(self, materials):
@@ -178,6 +210,7 @@ class TriangleEMPhysics(PhysicsSolver):
             write_host_into(values, state['element_fields'][name])
         nodal = state['nodal']
         self._nodal = None if nodal is None else {name: values.copy() for name, values in nodal.items()}
+        self._nodal_restored = nodal is not None
         self.solved_omega = state['solved_omega']
         self.selected_resonance = state['selected_resonance']
         if 'materials' in state:
