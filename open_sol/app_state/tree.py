@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from ..core.constants import TENSOR_MESH
 from ..materials import REGISTRY as MATERIAL_LIBRARY
+from ..materials import library_order
 from ..model.geometry import GEOMETRY_KINDS, PRINTED_KIND, consumed_objects
 from ..model.schema import (FEATURE_CATEGORIES, ISSUE_LEVELS, MESH_KINDS, PHYSICS_GROUPS, SOLVER_ROLES,
                             coupling_type_accepts, feature_precision_note, fill_defaults, physics_type_misfit,
@@ -17,6 +18,7 @@ from .document import (ANALYTIC_CURVES_NODE, COMPUTED_RESULTS_NODE, DERIVED_CURV
 from .estimation import (ESTIMATION_TIP, estimation_blocker, estimation_overview_text, estimation_toggle,
                          estimation_tree_label)
 from .form_text import SELECTION_KIND_LABELS
+from .material_form import library_label
 from .mesh_texts import (MESH_KIND_LABELS, coupling_mesh_text, mesh_color, mesh_kind_problem, mesh_kind_shown,
                          mesh_summary_text, physics_mesh_name, several_meshes)
 
@@ -504,8 +506,8 @@ def _selection_menu():
 
 
 def _material_menu():
-    library = [_action(name, 'add_material', {'library': name}, reason=MATERIAL_LIBRARY[name].summary)
-               for name in sorted(MATERIAL_LIBRARY)]
+    library = [_action(library_label(name), 'add_material', {'library': name}, reason=MATERIAL_LIBRARY[name].summary)
+               for name in library_order()]
     return _submenu('Add material', [_action('Blank material', 'add_material', {'library': None}),
                                      _submenu('From library', library)])
 

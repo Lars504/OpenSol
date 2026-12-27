@@ -34,8 +34,9 @@ def _build_materials_root(form):
             raise type(exc)(f'Add material: {error_message(exc)}') from None
         return True
     form.button(fields, 'add.blank', 'Add blank material', lambda _value: add(None))
-    entries = [(None, 'Choose a library material…')] + [(key, key) for key in sorted(material_library.REGISTRY)]
-    field = choice_field('add.library', 'Add from library', entries, None, LIBRARY_TIP, item_tips=library_tips())
+    field = choice_field('add.library', 'Add from library',
+                         [(None, 'Choose a library material…'), *library_entries()[1:]], None, LIBRARY_TIP,
+                         item_tips=library_tips())
     field['search'] = _LIBRARY_SEARCH
     field['choices'][0]['prompt'] = True
     form.add(fields, field, lambda library: add(library) if library is not None else False)

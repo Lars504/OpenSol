@@ -343,20 +343,23 @@ def is_solid(properties) -> bool:
 
 def empty_regions(ctx) -> list:
     """(name, bool per element) of every material of the model that is vacuum or gas (EMPTY_MATERIALS)."""
+    from ...materials import base_entry   # inside the function: the library imports physics.em
     libraries = {material.name: material.library for material in ctx.spec.materials}
     return [(region.name, region.mask) for region in ctx.material_regions
             if not is_solid(region.properties)
-            and (libraries.get(region.name) or region.name.lower()) in EMPTY_MATERIALS]
+            and (base_entry(libraries.get(region.name)) or region.name.lower()) in EMPTY_MATERIALS]
 
 
 def film_contacts(spec, shapes, parameters, physics_spec) -> dict:
     """{material name: contacts.touching_materials entries} of the materials that are neither a solid nor vacuum or
     gas and touch the film; {} where the drawing does not resolve."""
+    from ...materials import base_entry
     from .contacts import touching_materials
     bare, empty = [], []
     for material, properties, _ in selected_material_data(spec):
         if not is_solid(properties):
-            ((empty if (material.library or material.name.lower()) in EMPTY_MATERIALS else bare).append(material.name))
+            ((empty if (base_entry(material.library) or material.name.lower()) in EMPTY_MATERIALS
+              else bare).append(material.name))
     if not bare:
         return {}
     contacts = {}

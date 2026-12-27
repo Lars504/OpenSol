@@ -1,17 +1,33 @@
 """Material (library dataclass: EM poles, optical, thermal, mechanical, electrical, magnetic, fluid, film property
-dicts, tables, nonlinear optical data, strengths), NkTable (n + j k per wavelength for nk_fit), MaterialTable (a y(x)
-curve, its axes, units and rules), TABLE_KINDS, NonlinearData (SecondOrderData, ThirdOrderData, RamanData) and
-StrengthData.
+dicts, tables, nonlinear optical data, strengths), variant (an entry that differs from its parent in a few values),
+absorption_conductivity, NkTable (n + j k per wavelength for nk_fit), MaterialTable (a y(x) curve, its axes, units and
+rules), TABLE_KINDS, NonlinearData (SecondOrderData, ThirdOrderData, RamanData) and StrengthData.
 
 NkTable: tabulated complex index for the nk_fit dispersion fit. MaterialTable: a tabulated curve with its source;
 TABLE_KINDS: the curves a Material may carry and the model property each feeds."""
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional
 
 import numpy as np
 
 from ..core.constants import C0, EPS0
+
+
+def absorption_conductivity(alpha, permittivity):
+    """sigma_e [S/m] of a weakly absorbing medium: sigma_e = eps0 c0 n alpha (alpha [1/m] of the power, n^2 =
+    permittivity), to 6 digits. The alpha of a constant sigma_e is the same at every wavelength."""
+    return float(f'{EPS0 * C0 * math.sqrt(permittivity) * alpha:.6g}')
+
+
+def decibel_per_metre(value):
+    """Power absorption coefficient [1/m] of a loss in dB/m."""
+    return value * math.log(10.0) / 10.0
+
+
+def extinction_absorption(k, wavelength):
+    """Power absorption coefficient 4 pi k / wavelength [1/m] of an extinction coefficient k at a wavelength [m]."""
+    return 4.0 * math.pi * k / wavelength
 
 
 @dataclass(frozen=True)
@@ -313,8 +329,15 @@ class Material:
     magnetic: Optional[dict] = None      # static magnetic data (mu_dc) of the magnetic physics types
     nonlinear: Optional[NonlinearData] = None   # d / n2 / tpa_beta, read only on request (never a model property)
     strength: Optional[StrengthData] = None     # yield / tensile / compressive, read only on request (likewise)
+    # sub-material: the entry it is listed under (its name + '_' starts this name) and the few words that tell the two
+    # apart; no physics reads them. The data are the entry's own, or the parent's with changes (the function variant)
+    variant_of: str = ''
+    variant: str = ''
 
     def __post_init__(self):
+        if (self.variant_of or self.variant) and not (self.variant and self.name.startswith(f'{self.variant_of}_')):
+            raise ValueError(f"material '{self.name}': a variant is named '<variant_of>_...' and says in variant what "
+                             f'differs, got variant_of {self.variant_of!r}, variant {self.variant!r}')
         if self.tables is None:
             return
         if not isinstance(self.tables, dict) or not self.tables:
@@ -371,6 +394,36 @@ class Material:
                 raise TypeError(f"material '{self.name}': unsupported EM pole type "
                                 f"{type(pole).__name__}")
         return models
+
+
+_PROPERTY_DICTS = ('optical', 'thermal', 'mechanical', 'electrical', 'magnetic', 'fluid', 'film')
+
+
+def variant(parent, name, difference, description, summary, **data) -> Material:
+    """A sub-material of `parent`: its data at import with those of `data` in their place (a correction of the parent
+    reaches it). A property dict holds only the keys that differ; any other Material field replaces the parent's.
+    difference: the few words lists show. ValueError for a parent that is a variant itself (one level), a value equal
+    to the parent's, and other optical data without nk_table: an nk_fit puts the table in the place of the optical dict,
+    so the parent's table would drop the variant's absorption without a word (None: nk_fit is refused)."""
+    if parent.variant_of:
+        raise ValueError(f"material '{name}': '{parent.name}' is a variant of '{parent.variant_of}' itself")
+    if 'optical' in data and parent.nk_table is not None and 'nk_table' not in data:
+        raise ValueError(f"material '{name}': its optical data differ from the n, k table of '{parent.name}': give "
+                         'nk_table (None: no nk_fit)')
+    fields = {}
+    for field, value in data.items():
+        held = getattr(parent, field)
+        same = [field] if value == held else []
+        if field in _PROPERTY_DICTS:
+            held = held or {}
+            same = [key for key in value if key in held and held[key] == value[key]]
+            value = {**held, **value}
+        if same:
+            raise ValueError(f"material '{name}': {', '.join(same)} equal to that of '{parent.name}': a variant holds "
+                             'only what differs')
+        fields[field] = value
+    return replace(parent, name=name, variant_of=parent.name, variant=difference, summary=summary,
+                   description=f'{description} All other data are those of {parent.name}.', **fields)
 
 
 def _float32_value(value) -> float:

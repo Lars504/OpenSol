@@ -15,6 +15,7 @@ _DESCRIPTION = (
 
 SILICON_P_DOPED = Material(
     name='silicon_p_doped',
+    variant_of='silicon', variant='p-doped, 7.8 ohm cm, piezoresistive, no optical data',
     electrical=dict(eps_dc=11.7, sigma_dc=12.8, pi_11=6.6e-11, pi_12=-1.1e-11, pi_44=138.1e-11),
     thermal=dict(SILICON.thermal),
     mechanical=dict(SILICON.mechanical),
@@ -27,6 +28,7 @@ SILICON_P_DOPED = Material(
 
 SILICON_N_DOPED = Material(
     name='silicon_n_doped',
+    variant_of='silicon', variant='n-doped, 11.7 ohm cm, piezoresistive, no optical data',
     electrical=dict(eps_dc=11.7, sigma_dc=8.55, pi_11=-102.2e-11, pi_12=53.4e-11, pi_44=-13.6e-11),
     thermal=dict(SILICON.thermal),
     mechanical=dict(SILICON.mechanical),

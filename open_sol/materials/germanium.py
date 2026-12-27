@@ -14,6 +14,7 @@ GERMANIUM_WAVELENGTH = 4.0e-6   # [m]: the wavelength of this entry's optical di
 
 GERMANIUM_4UM = Material(
     name='germanium_4um',
+    variant_of='germanium', variant='optical data at 4 um (mid-infrared)',
     optical=dict(eps_r=GERMANIUM_INDEX.permittivity(GERMANIUM_WAVELENGTH)),   # n = 4.0250 at 4 um
     # Ioffe semiconductor database (300 K); dndT: mid-IR value
     thermal=dict(k=58.0, rho=5323.0, cp_=320.0, dndT=4.0e-4, alpha=5.9e-6),

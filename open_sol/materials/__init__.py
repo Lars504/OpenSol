@@ -1,5 +1,6 @@
 """Material library: REGISTRY of the library Materials, get, effective_material_data (library merge incl. tables and
-their opt-outs, 'crystal' entry, 'nk_fit' pole expansion), library_properties, fitted_library_poles,
+their opt-outs, 'crystal' entry, 'nk_fit' pole expansion), library_properties, fitted_library_poles, the families of
+variants (base_entry, library_order, variants_with),
 INDEX_FORMULAS (the formulas behind library optical values) and DISPERSIVE_FORMULAS (behind the dispersive entries)."""
 import functools
 
@@ -11,10 +12,11 @@ from .gold import GOLD
 from .silver import SILVER
 from .aluminum import ALUMINUM
 from .silicon import SILICON
-from .silica import SILICA
-from .silicon_nitride import SILICON_NITRIDE
+from .silica import SILICA, SILICA_THERMAL_OXIDE
+from .silicon_nitride import SILICON_NITRIDE, SILICON_NITRIDE_ANNEALED, SILICON_NITRIDE_PARTIALLY_ANNEALED
 from .dispersive import DISPERSIVE_FORMULAS, SILICA_DISPERSIVE, SILICON_DISPERSIVE, SILICON_NITRIDE_DISPERSIVE
-from .lithium_niobate import LITHIUM_NIOBATE_X_CUT, LITHIUM_NIOBATE_Z_CUT
+from .lithium_niobate import (LITHIUM_NIOBATE_X_CUT, LITHIUM_NIOBATE_X_CUT_ANNEALED, LITHIUM_NIOBATE_X_CUT_AS_SLICED,
+                              LITHIUM_NIOBATE_Z_CUT)
 from .air import AIR
 from .water import WATER
 from .heavy_water import HEAVY_WATER
@@ -45,7 +47,7 @@ from .zinc_germanium_phosphide import (ZINC_GERMANIUM_PHOSPHIDE_Z_CUT_4UM, ZINC_
                                        ZINC_GERMANIUM_PHOSPHIDE_EXTRAORDINARY_INDEX)
 from .gallium_selenide import (GALLIUM_SELENIDE_Z_CUT, GALLIUM_SELENIDE_ORDINARY_INDEX,
                                GALLIUM_SELENIDE_EXTRAORDINARY_INDEX)
-from .pmma import PMMA, PMMA_INDEX
+from .pmma import PMMA, PMMA_INDEX, PMMA_MITSUBISHI
 from .indium_tin_oxide import INDIUM_TIN_OXIDE
 from .electrical_steel_m270_35a import ELECTRICAL_STEEL_M270_35A
 from .electrical_steel_m400_50a import ELECTRICAL_STEEL_M400_50A
@@ -103,8 +105,15 @@ REGISTRY = {
                         SOLDER_SAC305, SOLDER_SN63PB37, SOLDER_AU80SN20, UNDERFILL_CAPILLARY, MOLD_COMPOUND, POLYIMIDE,
                         BCB, SU8, FR4_BOARD_Z, FR4_BOARD_Y,
                         # liquid helium (superfluid films, bulk first sound)
-                        HELIUM_4)
+                        HELIUM_4,
+                        # variants with the absorption of one process or product (function variant)
+                        SILICON_NITRIDE_ANNEALED, SILICON_NITRIDE_PARTIALLY_ANNEALED, SILICA_THERMAL_OXIDE,
+                        PMMA_MITSUBISHI, LITHIUM_NIOBATE_X_CUT_ANNEALED, LITHIUM_NIOBATE_X_CUT_AS_SLICED)
 }
+for _entry in REGISTRY.values():   # one level: a variant's parent is an entry and no variant itself
+    if _entry.variant_of and (_entry.variant_of not in REGISTRY or REGISTRY[_entry.variant_of].variant_of):
+        raise ValueError(f"library material '{_entry.name}': variant_of '{_entry.variant_of}' is "
+                         + ('a variant itself' if _entry.variant_of in REGISTRY else 'no library material'))
 
 # library material -> (wavelength [m] of its optical dict, {optical property: IndexFormula it was evaluated from});
 # silica's rounded eps_r predates its formula. The self-test em_library_index_formulas checks every entry against its
@@ -136,6 +145,26 @@ INDEX_FORMULAS = {
     'gallium_selenide_z_cut': (REFERENCE_WAVELENGTH, {'eps_r': GALLIUM_SELENIDE_ORDINARY_INDEX,
                                                       'eps_zz': GALLIUM_SELENIDE_EXTRAORDINARY_INDEX}),
 }
+
+
+def base_entry(library):
+    """The entry a library name belongs to: the parent of a variant, any other value unchanged. For code that asks
+    whether a material is 'air' or 'helium_4', so that a variant of it counts too."""
+    entry = REGISTRY.get(library) if isinstance(library, str) else None
+    return entry.variant_of or library if entry is not None else library
+
+
+def library_order() -> list:
+    """The library names in the order of every list: by name, each entry followed by its variants."""
+    return sorted(REGISTRY, key=lambda name: (base_entry(name), bool(REGISTRY[name].variant_of), name))
+
+
+def variants_with(library, name) -> list:
+    """The other entries of `library`'s family (its parent and their variants, list order) that hold the model property
+    `name` (e.g. 'sigma_e'), to name a remedy where a material leaves it unset; [] for no library name."""
+    parent = base_entry(library)
+    return [entry for entry in library_order() if entry != library and base_entry(entry) == parent
+            and name in REGISTRY[entry].model_properties()]
 
 
 def get(name: str) -> Material:
@@ -237,6 +266,11 @@ def _expand_nk_fit(library, properties, poles, dropped):
     if len(fit_entries) > 1:
         raise ValueError(f'only one nk_fit dispersion entry per material, got {len(fit_entries)}')
     material = REGISTRY.get(library) if isinstance(library, str) else None
+    if material is not None and material.nk_table is None and REGISTRY.get(material.variant_of, material).nk_table:
+        loss = (material.optical or {}).get('sigma_e')
+        remedy = '' if loss is None else f' and set sigma_e = {loss:g} S/m for the absorption of this variant'
+        raise ValueError(f"library material '{library}' has no n, k table of its own: use library "
+                         f"'{material.variant_of}'{remedy}")
     if material is None or material.nk_table is None:
         tabulated = ', '.join(sorted(name for name, entry in REGISTRY.items() if entry.nk_table is not None))
         raise ValueError(f'nk_fit needs a library material with tabulated n, k ({tabulated}), got library '
@@ -278,7 +312,8 @@ __all__ = [
     'ALUMINUM_1350', 'BRASS', 'STAINLESS_STEEL_304', 'SILICON_P_DOPED', 'SILICON_N_DOPED', 'NDFEB_N42', 'SMCO_2_17',
     'TUNGSTEN', 'MOLYBDENUM', 'TITANIUM', 'NICKEL', 'CHROMIUM', 'POLYSILICON', 'SILICON_CARBIDE_4H', 'SOLDER_SAC305',
     'SOLDER_SN63PB37', 'SOLDER_AU80SN20', 'UNDERFILL_CAPILLARY', 'MOLD_COMPOUND', 'POLYIMIDE', 'BCB', 'SU8',
-    'FR4_BOARD_Z', 'FR4_BOARD_Y',
+    'FR4_BOARD_Z', 'FR4_BOARD_Y', 'SILICON_NITRIDE_ANNEALED', 'SILICON_NITRIDE_PARTIALLY_ANNEALED',
+    'SILICA_THERMAL_OXIDE', 'PMMA_MITSUBISHI', 'LITHIUM_NIOBATE_X_CUT_ANNEALED', 'LITHIUM_NIOBATE_X_CUT_AS_SLICED',
     'REGISTRY', 'get', 'effective_material_data', 'crystal_entry', 'crystal_entries', 'TABLE_OPT_OUTS',
-    'dropped_library_tables', 'library_properties',
+    'dropped_library_tables', 'library_properties', 'base_entry', 'library_order', 'variants_with',
 ]
