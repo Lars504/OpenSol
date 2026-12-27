@@ -245,7 +245,8 @@ class _GapProblem:
                 self._order = np.argsort(self.cell_map, kind='stable')
                 self._starts = np.concatenate(([0], np.cumsum(self.counts[:-1]).astype(np.int64)))
             else:
-                self._device_map = self.xp.asarray(self.cell_map)
+                # the slots of re and im in the real view of the variables: cupy scatters real values only
+                self._device_map = self.xp.asarray((2 * self.cell_map[:, None] + np.arange(2)).ravel())
         self.n_variables = self.counts.size
         self.scale = np.sqrt(self.counts / self.n_cells)
 
@@ -414,7 +415,7 @@ class _GapProblem:
         else:
             import cupyx
             target[...] = 0
-            cupyx.scatter_add(target, (slice(None), self._device_map), products)
+            cupyx.scatter_add(target.view(np.float32), (slice(None), self._device_map), products.view(np.float32))
 
 
 def design_gap(lattice, density, eps_low, eps_high, k_points, n_below, *, n_above=6, cell_map=None, filter_radius=0.0,
