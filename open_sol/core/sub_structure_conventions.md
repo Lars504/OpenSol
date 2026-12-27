@@ -83,6 +83,8 @@ A new accepted sync joins this list.
   steady march (uniform force test). laminar_flow models (fluid.solver_models): the clamp counter rides the
   velocity-check read; one read per lattice refresh (one-fluid check), per add_porous_medium (value ranges) and per
   face refresh with a porous medium (cells near pressure faces).
+- compressible_flow: one per runner step (the per-block partials of the step limit, which are the health check too) and
+  one per gas / face refresh (one-gas check).
 - em_fdtd_3d spectrum_precision mixed (`em3d.monitors3d.SpectrumStore`): per fold (every SPECTRUM_BLOCK_SAMPLES
   samples of a store) one event wait on the async block copy queued a fold earlier (complete unless the host ran a
   whole block of samples ahead: it throttles the host, the device keeps its queue); per result read one event wait

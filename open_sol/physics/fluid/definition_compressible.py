@@ -8,14 +8,14 @@ from ...core.constants import FACES_3D, TENSOR_MESH
 from ...core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, MemoryEstimate
 from ...core.monitors import probe_result
 from ...core.solve_method import MethodStep, SolveMethod
-from ...core.time_estimate import (Elementwise, HostStream, PythonCalls, Sync, TimeEstimate, TimeItem,
+from ...core.time_estimate import (DIVISION_FLOPS, Elementwise, HostStream, PythonCalls, Sync, TimeEstimate, TimeItem,
                                    explicit_step_label)
 from ...model.definition_helpers import (evaluates_to, face_conflicts, optional_material_param, plain_number,
                                          point_cells, selected_material_data, validate_points_inside)
 from ...model.expressions import Expression, compile_expression
 from ...model.geometry import expand_entities
 from ...model.schema import (TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, SolverRole,
-                             feature_path, resolve_values)
+                             feature_path, resolve_values, solver_backend)
 from .compressible import (DEFAULT_CFL, GAS_SCHEMA, MAX_CFL, OUTPUT_FIELDS, PROBE_QUANTITIES, SUBSTEP_SLACK,
                            VISCOUS_DT_FACTOR, CompressibleFlow, GasRenderer)
 from .definition import FLUID_MATERIAL_PROPERTIES
@@ -26,8 +26,8 @@ LOW_MACH_INFO = 0.3            # below this initial / inflow Mach number validat
 _BOUNDARY_FEATURES = frozenset({'wall', 'slip_wall', 'inflow', 'outflow', 'pressure_outlet', 'periodic',
                                 'isothermal_wall'})
 _AXES = 'xyz'
-# per window cell: state, RK stage, update (3 x n_vars), padded primitives (n_vars, +4 cells per axis: booked per cell),
-# gas masks; transient per axis sweep: slopes, face states, mirrors, fluxes and viscous gradients (~10 n_vars + 20)
+# temporary floats per window cell of the numpy twins (cpu backend; the gpu kernels allocate nothing), one axis sweep:
+# slopes, face states, mirrors, fluxes and viscous gradients
 _TRANSIENT_FLOATS_PER_VAR = 10
 _TRANSIENT_FLOATS_EXTRA = 20
 
@@ -276,14 +276,19 @@ def _steps_in_time(settings_values):
 # ---- estimates ----
 COMPRESSIBLE_STEP_ITEM = explicit_step_label('finite volume')
 COMPRESSIBLE_OUTPUT_ITEM = 'step limit and output fields'
-# (device array operations, numpy calls with the views and the HLLC twin's ~130 operations) counted from compressible.py
-_AXIS_WORK = (60, 250)        # _axis_update: reconstruction, masks, HLLC flux, divergence
-_GRAVITY_WORK = (31, 50)      # per gravity axis: hydrostatic reconstruction and ghosts, the source
-_VISCOUS_WORK = (58, 100)     # _subtract_viscous of one axis
-_RESIDUAL_WORK = (34, 80)     # _residual without the sweeps: primitives, ghost layers
-_STAGE_WORK = 7               # _rk2 around the two residuals
-_OUTPUT_WORK = (66, 110)      # _stable_dt and _publish of a runner step
-_BYTES_PER_OPERATION = 16     # per window cell: 12 of a float32 binary operation, 12 n_vars on the state arrays
+# numpy calls of the host twins in compressible_kernels.py, views and the HLLC twin's ~130 operations included
+_AXIS_CALLS = 265             # fluxes and update of one axis: reconstruction, masks, HLLC flux, divergence
+_GRAVITY_CALLS = 50           # per gravity axis: hydrostatic reconstruction and ghosts, the source
+_VISCOUS_CALLS = 100          # _subtract_viscous of one axis
+_STAGE_CALLS = 85             # one stage without the sweeps: primitives, ghost layers, the Runge-Kutta combination
+_LIMIT_CALLS = 45             # the step limit of a runner step
+_PUBLISH_CALLS = 65           # the SI fields of one read
+_BYTES_PER_CALL = 16          # per window cell: 12 of a float32 binary operation, 12 n_vars on the state arrays
+# flops counted from the kernels of compressible_kernels.py (a division or square root DIVISION_FLOPS, exp / sinh ~20)
+_HLLC_FLOPS = 9 * DIVISION_FLOPS + 90          # one face: two sound speeds, two energies, S*, the star state
+_GRAVITY_FACE_FLOPS = 8 * DIVISION_FLOPS + 60  # one face: hydrostatic face states and slopes of rho and p
+_GRAVITY_CELL_FLOPS = DIVISION_FLOPS + 35      # one gravity component: the source and its work
+_STAGE_LAUNCHES = 3           # primitives with ghosts, face fluxes, update
 _STATE_SAMPLES = {2: 256, 3: 48}   # samples per axis of a position-dependent initial state
 
 
@@ -295,16 +300,23 @@ def _n_vars(mesh):
     return (5 if mesh.dz_cells is not None else 4)
 
 
+def _viscous_gas(context) -> bool:
+    """The gas has a viscosity (it may be > 0: not a plain zero): Navier-Stokes fluxes."""
+    gases = gas_materials(context)
+    return bool(gases) and all(evaluates_to(properties.get('viscosity'), context.parameters,
+                                            lambda value: value > 0.0) for _, properties in gases)
+
+
 def _memory_estimate(settings_values, mesh, context):
     cells = _window_cells(mesh)
     n_vars = _n_vars(mesh)
     padded = math.prod(count + 4 for count in mesh.window_axis_cells)
-    transient = (_TRANSIENT_FLOATS_PER_VAR * n_vars + _TRANSIENT_FLOATS_EXTRA) * FLOAT32_BYTES * cells
-    # CompressibleFlow.step / _rk2 / _residual: equal sub-steps at the current CFL limit, two stages each; viscous and
-    # conductive fluxes with a gas viscosity (may be > 0: not a plain zero), the well-balanced gravity source
-    gases = gas_materials(context)
-    viscous = bool(gases) and all(evaluates_to(properties.get('viscosity'), context.parameters,
-                                               lambda value: value > 0.0) for _, properties in gases)
+    # face-flux scratch of the swept axes (CompressibleFlow._refresh_gas: one unused slot without any)
+    faces = max(1, len(_swept_axes(context.spec, context.physics_spec, mesh.window_axis_cells))) * math.prod(
+        count + 1 for count in mesh.window_axis_cells)
+    # CompressibleFlow.step / _rk2: equal sub-steps at the current CFL limit, two stages each; viscous and conductive
+    # fluxes with a gas viscosity, the well-balanced gravity source
+    viscous = _viscous_gas(context)
     gravity = any(settings_values.get(f'gravity_{axis}', 0.0) for axis in _AXES)
     fluxes = ('the face fluxes from a Riemann solver plus the viscous and heat-conduction fluxes of the face gradients'
               if viscous else 'the face fluxes from a Riemann solver')
@@ -322,13 +334,17 @@ def _memory_estimate(settings_values, mesh, context):
                     'the next step.', work=(COMPRESSIBLE_OUTPUT_ITEM,))),
         set_up=f'The gas lives on the {cells:,} uniform cells of the window, {n_vars} conserved values per cell; no '
                'matrix is built.')
+    transient_items = ()
+    if solver_backend(context.spec) == 'cpu':
+        transient_items = (('finite-volume step', 'face states, fluxes and gradients of one axis sweep',
+                            (_TRANSIENT_FLOATS_PER_VAR * n_vars + _TRANSIENT_FLOATS_EXTRA) * FLOAT32_BYTES * cells),)
     return MemoryEstimate.from_items(
         ((f'fields ({len(OUTPUT_FIELDS)} x float32)', len(OUTPUT_FIELDS) * FLOAT32_BYTES * int(mesh.n_cells)),
-         (f'conserved state, RK stage and update (3 x {n_vars} x float32)', 3 * n_vars * FLOAT32_BYTES * cells),
+         (f'conserved state and RK stage (2 x {n_vars} x float32)', 2 * n_vars * FLOAT32_BYTES * cells),
          (f'padded primitives ({n_vars} x float32, 2 ghost layers)', n_vars * FLOAT32_BYTES * padded),
+         (f'face fluxes ({n_vars} x float32 per axis)', n_vars * FLOAT32_BYTES * faces),
          ('gas masks', BOOL_BYTES * (cells + padded))),
-        transient_items=(('finite-volume step', 'face states, fluxes and gradients of one axis sweep',
-                          transient),),
+        transient_items=transient_items,
         methods=(method,))
 
 
@@ -337,7 +353,10 @@ def _swept_axes(spec, physics_spec, axis_cells) -> list:
     periodic = set()
     for feature in physics_spec.features:
         if feature.enabled and feature.type == 'periodic':
-            faces = set(expand_entities(spec, feature.selection))
+            try:
+                faces = set(expand_entities(spec, feature.selection))
+            except (ValueError, KeyError, TypeError):   # reported by the selection checks
+                continue
             periodic.update(axis for axis in _AXES if {f'{axis}_lo', f'{axis}_hi'} <= faces)
     return [index for index, (axis, cells) in enumerate(zip(_AXES, axis_cells))
             if not (int(cells) == 1 and axis in periodic)]
@@ -403,17 +422,53 @@ def _viscous_dt(settings_values, context, gamma, lowest_density, dx, n_axes) -> 
     return settings_values['cfl'] / MAX_CFL * VISCOUS_DT_FACTOR * dx ** 2 / (2.0 * n_axes * diffusivity)
 
 
-def _array_ops(context, launches, numpy_calls, cells) -> tuple:
-    """Ops of `launches` device array operations / their `numpy_calls` host calls on the window cells."""
+def _numpy_ops(calls, cells) -> tuple:
+    """Ops of `calls` numpy calls on the window cells (cpu backend)."""
+    return ((float(calls), HostStream(_BYTES_PER_CALL * cells)),)
+
+
+def _primitive_flops(ndim) -> int:
+    """Flops of one cell's (rho, u_a, p) from its conserved state."""
+    return (DIVISION_FLOPS + 2) * ndim + 3
+
+
+def _step_ops(context, cells, ndim, n_swept, n_gravity, viscous) -> tuple:
+    """Ops of one finite-volume step (two stages)."""
     if context.backend == 'cpu':
-        return ((float(numpy_calls), HostStream(_BYTES_PER_OPERATION * cells)),)
-    traffic = float(launches) * _BYTES_PER_OPERATION * cells
-    return PythonCalls(launches), Elementwise(traffic * 2.0 / 3.0, traffic / 3.0, int(launches))
+        stage = _STAGE_CALLS + n_gravity * _GRAVITY_CALLS + n_swept * (_AXIS_CALLS + viscous * _VISCOUS_CALLS)
+        return _numpy_ops(2 * stage, cells)
+    n_vars = ndim + 2
+    state = n_vars * FLOAT32_BYTES                      # bytes of one state per cell
+    # primitives read the state, fluxes the primitives and the mask, update the fluxes, the state and the mask (gravity:
+    # the primitives), its second stage the stage too
+    read = 2 * (state + (state + BOOL_BYTES) + (n_swept * state + state + BOOL_BYTES + bool(n_gravity) * state)) + state
+    written = 2 * (state + n_swept * state + state)
+    face = 14 * n_vars + _HLLC_FLOPS                    # two limited slopes and face states, the Riemann flux
+    if viscous:   # two temperatures, ndim^2 velocity gradients, the stress of each component and its work
+        face += 2 * DIVISION_FLOPS + 10 + 10 * ndim + 6 * ndim * (ndim - 1)
+    flops = 2 * (_primitive_flops(ndim) + n_swept * (face + 3 * n_vars) + 4 * n_vars
+                 + n_gravity * (_GRAVITY_FACE_FLOPS + _GRAVITY_CELL_FLOPS))
+    launches = 2 * _STAGE_LAUNCHES
+    return PythonCalls(launches), Elementwise(read * cells, written * cells, launches, flops=float(flops) * cells)
+
+
+def _output_ops(context, cells, ndim, published) -> tuple:
+    """Ops of a runner step's step limit (one host read) and, when `published`, its SI fields."""
+    if context.backend == 'cpu':
+        return _numpy_ops(_LIMIT_CALLS + published * _PUBLISH_CALLS, cells)
+    launches = 1 + published
+    read = launches * ((ndim + 2) * FLOAT32_BYTES + BOOL_BYTES)
+    written = published * (5 + ndim) * FLOAT32_BYTES
+    # sound speed; published: also the speed, the temperature and the Mach number
+    flops = launches * (_primitive_flops(ndim) + 2 * DIVISION_FLOPS + 2 * ndim + 2) + published * 3 * DIVISION_FLOPS
+    return (PythonCalls(launches), Elementwise(read * cells, written * cells, launches, flops=float(flops) * cells),
+            Sync())
 
 
 def _time_estimate(settings_values, mesh, context):
     """Runner steps of the initial / inflow states' CFL and viscous step, each split where the jumps of the initial
-    state open faster waves (_wave_rates): two residuals per finite-volume step; then the new step limit and fields."""
+    state open faster waves (_wave_rates): two stages per finite-volume step; then the new step limit, and the SI fields
+    when a probe reads them (else they are computed at the study's own reads: a frame, a stored output)."""
     if mesh.kind != TENSOR_MESH:
         return TimeEstimate(not_estimated=('compressible_flow runs on a tensor mesh only',))
     gamma = _gas_gamma(context)
@@ -432,16 +487,15 @@ def _time_estimate(settings_values, mesh, context):
     dt = min(settings_values['cfl'] * dx / start, viscous_dt)
     peak_dt = min(settings_values['cfl'] * dx / peak, viscous_dt)
     substeps = float(max(1, math.ceil(dt / (peak_dt * (1.0 + SUBSTEP_SLACK)))))
-    parts = [_RESIDUAL_WORK] + len(swept) * [_AXIS_WORK]
-    parts += [_GRAVITY_WORK for axis in swept if settings_values[f'gravity_{_AXES[axis]}']]
-    parts += [_VISCOUS_WORK for _ in swept if math.isfinite(viscous_dt)]
-    launches, numpy_calls = (2 * sum(work) + _STAGE_WORK for work in zip(*parts))
+    ndim = len(mesh.window_axis_cells)
+    n_gravity = sum(1 for axis in swept if settings_values[f'gravity_{_AXES[axis]}'])
+    published = any(feature.enabled and feature.type == 'gas_probe' for feature in context.physics_spec.features)
     counters = ('solvers', context.name, 'counters')
     items = (TimeItem(COMPRESSIBLE_STEP_ITEM, 'step', substeps, 'guess' if substeps > 1.0 else 'exact',
-                      _array_ops(context, launches, numpy_calls, cells), per_step=True, counter=(*counters, 'fv_steps')),
+                      _step_ops(context, cells, ndim, len(swept), n_gravity, math.isfinite(viscous_dt)), per_step=True,
+                      counter=(*counters, 'fv_steps')),
              TimeItem(COMPRESSIBLE_OUTPUT_ITEM, 'step', 1.0, 'exact',
-                      (*_array_ops(context, *_OUTPUT_WORK, cells), Sync()), per_step=True,
-                      counter=(*counters, 'runner_steps')))
+                      _output_ops(context, cells, ndim, published), per_step=True, counter=(*counters, 'runner_steps')))
     return TimeEstimate(items, dt_limit=dt)
 
 
@@ -564,8 +618,7 @@ COMPRESSIBLE_FLOW = PhysicsType(
                 '(no low-Mach preconditioning here). Time-dependent studies only (no steady solver). Not built: '
                 'real-gas equations of state, multi-species / combustion, turbulence models, body forces other than '
                 'uniform gravity, isothermal interior solids, '
-                'non-uniform meshes, couplings to other physics, a fused per-axis kernel (the reconstruction is '
-                'vectorised array code; only the HLLC flux is one kernel).',
+                'non-uniform meshes, couplings to other physics.',
     settings=_SETTINGS,
     features=FEATURES,
     material_properties=_MATERIAL_PROPERTIES,
@@ -580,7 +633,7 @@ COMPRESSIBLE_FLOW = PhysicsType(
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
     solver_roles={'stepper': STEPPER_ROLE_COMPRESSIBLE},
-    backends=('gpu', 'cpu'),   # core.kernels twins (numpy on the cpu) and array code
+    backends=('gpu', 'cpu'),   # core.kernels twins (compressible_kernels.py; numpy on the cpu)
     indicator_fields=('density', 'pressure'),
 )
 
