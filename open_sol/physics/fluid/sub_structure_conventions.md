@@ -205,7 +205,7 @@ and docstrings; settings: their help texts.
   (`_march_to_steady` is the same loop); estimates: `definition3d.march_plan_3d`, `lattice_memory_3d`,
   `time_estimate_3d` (the later 3D variants reuse them with their own extra arrays).
 
-## compressible_flow (`definition_compressible.py`, `compressible.py`)
+## compressible_flow (`definition_compressible.py`, `compressible.py`, `compressible_kernels.py`)
 - A separate finite-volume solver (not lattice Boltzmann): one gas (uniform heat_capacity_ratio, gas_constant,
   viscosity: material properties; `viscosity` is the shared fluid Param), 2D or 3D, uniform square / cubic cells,
   time-dependent studies only. Mach range: shock-capturing at any Mach; below ~0.3 use laminar_flow / fluid_flow_3d
@@ -215,19 +215,35 @@ and docstrings; settings: their help texts.
   sub-cycles when that dt is more than `SUBSTEP_SLACK` over the current CFL step (without the slack any growth of the
   wave speed, even rounding, doubles the steps) and ends with `_stable_dt` (the health check: NaN / rho or p <= 0
   raises). The limit sums over the swept axes only, in `_time_estimate` too.
-- Only the HLLC flux is a kernel twin (`hllc_flux`, one call per axis sweep and stage); reconstruction, ghosts,
-  viscous fluxes and divergence are vectorised array code (many launches and temporaries: the memory estimate books
-  ~10 n_vars + 20 floats per cell as a transient). A fused per-axis RawKernel is the open speed-up. A one-cell
-  periodic axis is not swept (`_trivial_axes`: both faces see one state pair, the sweep adds exactly 0) but keeps its
-  ghosts (the other sweeps' transverse viscous gradients read them); the time estimate skips it too (`_swept_axes`).
-  Small grids (self-tests of ~100 cells) are launch-bound on the gpu: run them on the cpu backend.
+- `compressible_kernels.gas_kernels(ndim, viscous, gravity)`: raw twins, three launches per Runge-Kutta stage
+  (primitives with ghosts, face fluxes, update; nothing allocated), one for the step limit (`gas_limits`, per-block
+  partials combined on the host: the one read per runner step), one for the SI fields. Every combination of faces,
+  solids, viscosity and gravity runs on them; the host twins are the array formulation, so an edit of the scheme
+  changes both (`compressible_fused_kernels` compares them variant by variant). Their float constants and the face
+  table (`gas_parameters`, offsets `_PARAM` = the PARAM_* macros) are built in `_refresh_gas`: a new constant goes
+  there; a set_* face call after finalize marks the table stale and the next `step` rebuilds it.
+- Conservation: a face flux is computed once into the scratch `_fluxes` and read by both its cells. Never evaluate it
+  per cell (fma contraction would make the two copies differ). `hllc_flux` (the elementwise kernel) and the fused
+  flux kernel share `_HLLC_SOURCE`.
+- The SI fields are lazy: `fields` / `state()` publish when a step ran since the last read; probes read every runner
+  step. Internal code that needs only the grid shape reads `_fields` (no launch). Readers call `fields` / `state()`
+  again after each step; an array kept across a step holds the older state.
+- A one-cell periodic axis is not swept (`_trivial_axes`: both faces see one state pair, the sweep adds exactly 0) but
+  keeps its ghosts (the other sweeps' transverse viscous gradients read them); the estimates skip it too
+  (`_swept_axes`). Small grids (self-tests of ~100 cells) are launch-bound on the gpu: run them on the cpu backend.
+- The ghosts of `_gas_padded` count as gas on every face, periodic ones too: a solid cell on a periodic face is seen
+  from the other side as gas at the quiet reference state (keep solids off periodic faces).
 - Time estimate: the initial state is sampled at the cell centres (expressions of the position included); the star
-  states of its jumps (`_wave_rates`) give the sub-steps per runner step. `_AXIS_WORK`, ... hold the array operations
-  (gpu) and numpy calls (cpu) counted from `compressible.py`: an edit of a sweep changes them.
+  states of its jumps (`_wave_rates`) give the sub-steps per runner step. `_step_ops` / `_output_ops` count the bytes
+  and flops of the kernels (gpu) and the numpy calls of their twins (cpu, `_AXIS_CALLS`, ...): an edit of a kernel
+  changes them. Memory: only the cpu backend has per-sweep temporaries.
 - Ghost layers: two per side, nearest layer on both sides first (a one-cell axis, e.g. a 1D tube, mirrors through the
-  other side's ghost), axis by axis over the full extent (corners). Interior solids: first-order states (mirror of the
-  gas cell) at their faces, no-slip mirror for the viscous normal derivative, zero tangential derivatives on the face,
-  solid cells hold a quiet reference state (rho 1, u 0, p 1) masked out of the update.
+  other side's ghost), axis by axis over the full extent (corners). The kernel writes all of them in one launch: each
+  ghost walks that order backwards to its window cell and applies the face rules it crossed on the way out, so a new
+  face kind needs its source layer and its rule in both `gas_primitives` and `_fill_ghosts`. Interior solids:
+  first-order states (mirror of the gas cell) at their faces, no-slip mirror for the viscous normal derivative, zero
+  tangential derivatives on the face, solid cells hold a quiet reference state (rho 1, u 0, p 1) masked out of the
+  update.
 - 2D models keep a u_z field of zeros (the output field list is static for both dimensions).
 - Gravity (settings gravity_x / _y / _z) is well-balanced only through three pieces that must stay consistent: the
   reconstruction of rho and p about each cell's local isothermal equilibrium (face base q e^{+-b}, b = g dx rho / (2 p);
@@ -237,8 +253,8 @@ and docstrings; settings: their help texts.
   equilibria are exact (others second order); inflow / outflow / pressure faces along gravity are not balanced and
   periodic faces along it are refused (solver and validation).
 - isothermal_wall: the wall temperature enters only the conductive flux (ghost T = 2 T_w - T overridden in
-  `_subtract_viscous`); the Riemann flux and the ghost density / pressure stay the adiabatic mirror, and the ghost
-  tangential velocity is 2 U - u (moving wall). No isothermal interior solids (they stay adiabatic).
+  `gas_fluxes` / `_subtract_viscous`); the Riemann flux and the ghost density / pressure stay the adiabatic mirror, and
+  the ghost tangential velocity is 2 U - u (moving wall). No isothermal interior solids (they stay adiabatic).
 
 ## Convection (`convection.py`)
 - When the stationary Picard loop of fluid_heat_convection converges (held walls vs only the inflow face holding T,

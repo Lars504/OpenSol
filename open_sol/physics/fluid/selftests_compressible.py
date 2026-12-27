@@ -1,14 +1,15 @@
 """Analytic self-tests of compressible_flow (finite-volume ideal gas): the Sod shock tube against the exact Riemann
 solution, discrete mass / momentum / energy conservation in a periodic box, the viscous decay of a shear wave, an
 isothermal atmosphere at rest under gravity (well-balanced source), Couette flow between isothermal walls (viscous
-heating profile), and the cpu-vs-gpu parity of the shock tube; registered by definition_compressible.register."""
+heating profile), the cpu-vs-gpu parity of the shock tube, and every variant of the fused kernels against its numpy
+twin; registered by definition_compressible.register."""
 import dataclasses
 import math
 
 import numpy as np
 
 from ...model.schema import TIME_DEPENDENT_STUDY, SelfTestCase
-from ...model.selftest_helpers import cases_named
+from ...model.selftest_helpers import cases_named, worst_result
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
 from ..em.selftests_backend import PARITY_TOLERANCE, backend_parity_case
@@ -364,6 +365,101 @@ def _check_couette(results_by_name):
                                                          'peak_rise_K': _COUETTE_RISE}}
 
 
+# ---- fused kernels against their numpy twins ----
+_KERNEL_CELL = 0.125                   # m (binary: the cell counts are exact)
+_KERNEL_TOLERANCE = 1e-5               # of each component's largest value: one step is ~1e2 float32 operations per
+                                       # value (6e-8 each), a few of them amplified by p = (gamma - 1)(E - rho u^2 / 2)
+_INFLOW = ('inflow', (1.1, 0.3, 0.2, 0.0, 1.2))   # rho, u_x, u_y, u_z, p
+_OUTFLOW, _SLIP, _WALL = ('outflow', ()), ('slip', ()), ('wall', ())
+_PRESSURE_OUTLET, _PERIODIC = ('pressure_outlet', (0.9,)), ('periodic', ())
+
+
+def _isothermal(*velocity):
+    return 'isothermal_wall', (1.15, velocity)   # K (gas constant 1 J/(kg K)), m/s
+
+
+# name -> (cells, viscosity [Pa s], gravity [m/s^2], (lo, hi) faces per axis, share of solid cells): the eight compiled
+# variants (2D / 3D, viscous, gravity), every face kind, one-cell axes; the corner ghosts enter the viscous gradients
+KERNEL_FLOWS = {
+    '2d_euler': ((9, 7), 0.0, (0.0, 0.0, 0.0), ((_INFLOW, _OUTFLOW), (_SLIP, _PRESSURE_OUTLET)), 0.1),
+    '2d_viscous': ((1, 9), 0.02, (0.0, 0.0, 0.0),
+                   ((_PERIODIC, _PERIODIC), (_isothermal(0.2, 0.0, 0.0), _isothermal(0.0, 0.0, 0.0))), 0.1),
+    '2d_gravity': ((1, 9), 0.0, (0.1, -0.4, 0.0), ((_SLIP, _WALL), (_WALL, _SLIP)), 0.1),
+    '2d_viscous_gravity': ((8, 6), 0.02, (0.3, -0.4, 0.0),
+                           ((_WALL, _isothermal(0.0, 0.2, 0.0)), (_SLIP, _INFLOW)), 0.1),
+    '3d_euler': ((6, 5, 1), 0.0, (0.0, 0.0, 0.0),
+                 ((_OUTFLOW, _WALL), (_PERIODIC, _PERIODIC), (_SLIP, _SLIP)), 0.1),
+    '3d_viscous': ((5, 4, 6), 0.02, (0.0, 0.0, 0.0), (3 * ((_PERIODIC, _PERIODIC),)), 0.0),
+    '3d_gravity': ((5, 1, 6), 0.0, (0.2, 0.0, -0.4),
+                   ((_WALL, _SLIP), (_PERIODIC, _PERIODIC), (_WALL, _PRESSURE_OUTLET)), 0.1),
+    '3d_viscous_gravity': ((5, 4, 6), 0.02, (0.0, 0.1, -0.4),
+                           ((_INFLOW, _PRESSURE_OUTLET), (_WALL, _SLIP), (_isothermal(0.1, 0.2, 0.0), _WALL)), 0.1),
+}
+
+
+def random_flow(backend, cells, viscosity, gravity, faces, solid_share, seed=0):
+    """Finalized CompressibleFlow (gamma 1.4, gas constant 1) on uniform cells: random states around rho = p = 1 with
+    velocities up to 0.3, solid cells at random; the same numbers on every backend."""
+    from ...core.domain import Domain
+    from ...core.domain3d import Domain3D
+    from .compressible import CompressibleFlow
+    sizes = [count * _KERNEL_CELL for count in cells]
+    if len(cells) == 3:
+        domain = Domain3D.uniform(*sizes, _KERNEL_CELL, backend=backend)
+    else:
+        domain = Domain.uniform(*sizes, _KERNEL_CELL, npml=0, verbose=False, backend=backend)
+    flow = CompressibleFlow(domain, **{f'gravity_{axis}': value for axis, value in zip('xyz', gravity)})
+    rng = np.random.default_rng(seed)
+    gas_cells = rng.random(cells) >= solid_share
+    for name, value in (('heat_capacity_ratio', GAMMA), ('gas_constant', 1.0), ('viscosity', viscosity)):
+        domain.materials.assign(name, gas_cells, value)
+    for axis, kinds in zip('xyz', faces):
+        if kinds[0][0] == 'periodic':
+            flow.set_periodic(axis)
+            continue
+        for side, (kind, values) in zip(('lo', 'hi'), kinds):
+            getattr(flow, f'set_{kind}')(f'{axis}_{side}', *values)
+    density, pressure = (1.0 + 0.2 * rng.uniform(-1.0, 1.0, cells) for _ in range(2))
+    velocity = [0.3 * rng.uniform(-1.0, 1.0, cells) for _ in cells]
+    flow.set_initial_state(np.ones(cells, dtype=bool), density, *(velocity + [0.0])[:3], pressure)
+    flow.finalize()
+    return flow
+
+
+def component_errors(measured, reference) -> float:
+    """Largest difference of the arrays' first-axis components, each relative to its reference's largest value."""
+    measured, reference = np.asarray(measured, dtype=np.float64), np.asarray(reference, dtype=np.float64)
+    axes = tuple(range(1, reference.ndim))
+    scale = np.abs(reference).max(axis=axes)
+    return float((np.abs(measured - reference).max(axis=axes) / np.where(scale > 0.0, scale, 1.0)).max())
+
+
+def _check_kernels(_results_by_name):
+    from ...core.backend import to_host
+    errors = {}
+    for name, configuration in KERNEL_FLOWS.items():
+        flows = {backend: random_flow(backend, *configuration) for backend in ('cpu', 'gpu')}
+        dt = 0.5 * flows['cpu'].dt_limit()   # one finite-volume step on both
+        outputs = {}
+        for backend, flow in flows.items():
+            flow.step(0.0, dt)
+            fields = flow.state()
+            outputs[backend] = {'state': to_host(flow._state), 'fields': np.stack([to_host(values) for values in
+                                                                                  fields.values()]),
+                                'step_limit': np.array([[flow._next_dt]])}
+        for quantity, reference in outputs['cpu'].items():
+            errors[f'{name} {quantity}'] = component_errors(outputs['gpu'][quantity], reference)
+        # the two ends of a periodic axis: one flux, bit-equal
+        if all(kinds[0][0] == 'periodic' for kinds in configuration[3]):
+            flow = flows['gpu']
+            fluxes = to_host(flow._fluxes)
+            for axis, count in enumerate(configuration[0]):
+                cells = tuple(slice(0, other_count) for other_count in configuration[0])
+                low, high = ((slice(None),) + cells[:axis] + (face,) + cells[axis + 1:] for face in (0, count))
+                errors[f'{name} periodic faces {"xyz"[axis]}'] = float((fluxes[axis][low] != fluxes[axis][high]).any())
+    return worst_result(errors, _KERNEL_TOLERANCE)
+
+
 COMPRESSIBLE_CASES = (
     SelfTestCase(
         name='compressible_sod_shock_tube', label='Compressible flow: Sod shock tube',
@@ -419,14 +515,26 @@ def compressible_parity_case(name, label, wrapped_cases, max_wall_time):
     case = backend_parity_case(name, label, wrapped_cases, max_wall_time=max_wall_time)
     names = ', '.join(wrapped.name for wrapped in wrapped_cases)
     return dataclasses.replace(case, description=(
-        f'The compressible_flow cases {names} on solver_defaults.backend cpu (numpy twin of the HLLC kernel, array '
-        f'code) and gpu: each case\'s check grades the cpu runs and its measured value must match the gpu run within a '
+        f'The compressible_flow cases {names} on solver_defaults.backend cpu (numpy twins) and gpu (fused kernels): '
+        f'each case\'s check grades the cpu runs and its measured value must match the gpu run within a '
         f'relative {PARITY_TOLERANCE:g}. Without a usable GPU only the cpu checks count.'))
 
+
+KERNEL_CASE = SelfTestCase(
+    name='compressible_fused_kernels', label='Compressible flow: fused kernels vs their numpy twins',
+    description=('One finite-volume step of random gas states with solid cells on small 2D and 3D grids, by the fused '
+                 f'gpu kernels and by their numpy twins ({", ".join(KERNEL_FLOWS)}): every compiled variant (Euler / '
+                 'viscous, with and without gravity), every kind of outer face, one-cell axes and the corner ghosts '
+                 'of the viscous gradients. error = the largest difference of the conserved state, the SI fields or '
+                 'the next step limit, each relative to the largest value of its component; in the fully periodic '
+                 'flow the fluxes through the two ends of an axis must be bit-equal (conservation). Tolerance '
+                 f'{_KERNEL_TOLERANCE:g}: rounding of ~1e2 float32 operations per value.'),
+    specs=lambda: {}, check=_check_kernels, backends=('gpu',))
 
 _SOD_NAME = 'compressible_sod_shock_tube'   # runs only inside compressible_cpu_gpu (both backends)
 SELFTEST_CASES_COMPRESSIBLE = (
     *(case for case in COMPRESSIBLE_CASES if case.name != _SOD_NAME),
     compressible_parity_case('compressible_cpu_gpu', 'Compressible flow: CPU backend vs GPU',
                              cases_named(COMPRESSIBLE_CASES, _SOD_NAME), max_wall_time=600.0),
+    KERNEL_CASE,
 )
