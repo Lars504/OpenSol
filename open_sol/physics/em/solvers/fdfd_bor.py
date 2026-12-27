@@ -260,7 +260,8 @@ class BORPhysics(FocusedBeamDrive, HostFDFDBase, PhysicsSolver):
                 solves[order] = solve_bor_resonances(order_system, n_resonances, eigen_solver=self.eigen_solver,
                                                      factorization=factorization)
             except RejectedLineBlockSolve as exc:
-                warnings.append(f'm = {order}: {exc}; shift-invert by host SuperLU instead')
+                own = getattr(self.eigen_solver, 'factorization', 'superlu')
+                warnings.append(f"m = {order}: {exc}; shift-invert on the eigen solver's own factor ({own}) instead")
                 solves[order] = solve_bor_resonances(order_system, n_resonances, eigen_solver=self.eigen_solver)
             if self.loss_budget_request is not None:
                 # pencil mass -V eps (energy sign -1), D = 1 (the mass holds the ring volumes); U per ring_angle(m)

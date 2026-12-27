@@ -510,7 +510,7 @@ type's vocabulary and refusals are in its help texts and validation.
 - Eigenfrequency (A6, `eigenfrequency.py`, host only): `solve_resonances` is dimension-free and shared (2D FDFD, BOR,
   conical, em_fdfd_3d, FEM); spectral maps, the own-factor shift, PML / region filters, widenings, device / host
   Krylov-Schur and the mixed / E2 Rayleigh polish are in its module header. 2D factor: host SuperLU
-  (`_eigen_size_warnings`), a line_block node's kept factor (RejectedLineBlockSolve -> SuperLU), or the eigen role's
+  (`_eigen_size_warnings`), a line_block node's kept factor (RejectedLineBlockSolve -> an own one), or the eigen role's
   cuDSS / host direct LDL^T of D A (`_eigen_symmetrizer`); `rayleigh_symmetrizer` = `_adjoint_symmetrizer()`. Cost ~
   eigenpairs^2, so ask only for resonances that exist near the target; estimators book
   `memory_estimates.resonance_search_items` and `eigenfrequency.resonance_filter_time_item` (first pass only). Per-

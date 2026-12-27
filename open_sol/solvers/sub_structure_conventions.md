@@ -391,8 +391,12 @@ internals: cudss_factor.py header; MUMPS / PARDISO: section "host_direct"; nvmat
   on the DevicePencil route (factorize_pencil judges the combined values), complex on the host route.
 - 'auto' -> cuDSS only where a role sets `eigen_role(auto_factorizations=)` (grep it): a CudssFactorization has no
   transposed LU solve, no recycling and no inertia of an LU / complex factor, so only roles whose consumers all cope
-  get it; the rest stay superlu (unchecked). A runtime resolved from 'auto' falls back to SuperLU for good on
-  CUDSS_REFUSALS (`SparseDirectSolver.fall_back`), unless the caller's `fallback_refusal` hook gives a reason
+  get it; the rest stay superlu. em_fdfd_ez / em_fdfd_hz and em_fdfd_bor would cope on both grids (read, not timed:
+  profiler_solver_em_fdfd_eigen.py `--kernels`): their factor lives inside solve_resonances; loss budgets, kept mode
+  fields and optomechanics read vectors and host operators only. Set 'cudss' there, not cudss_mixed, whose search stops
+  at 1e-6: budgets and kept mode fields need converged vectors. The other roles are unchecked. A runtime resolved from
+  'auto' falls back to SuperLU for good on CUDSS_REFUSALS (`SparseDirectSolver.fall_back`), unless the caller's
+  `fallback_refusal` hook gives a reason
   (em_fdfd_3d tetrahedra: SuperLU would take minutes at that fill), which then raises with the remedy. A caller that
   can move a singular shift (count_below's first attempt) passes `singular_fallback=False`, so a zero pivot on an
   exact eigenvalue raises CudssSingularError to it instead of switching the runtime to SuperLU for good.
