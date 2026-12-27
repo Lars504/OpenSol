@@ -366,10 +366,12 @@ class VibrationStudies:
             scale = 1.0 / np.sqrt(diagonal)
             factor = self.linear_solver.factorize_host(restricted, real=True, symmetric=True, row_scale=scale,
                                                        scale_superlu=True)
-            step = -np.real(factor.solve_host(residual[free]))
-            release = getattr(factor, 'release', None)
-            if release is not None:
-                release()
+            try:
+                step = -np.real(factor.solve_host(residual[free]))
+            finally:
+                release = getattr(factor, 'release', None)
+                if release is not None:
+                    release()
             iterations += 1
             if self._linear:
                 x[free] += step

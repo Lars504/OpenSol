@@ -219,44 +219,50 @@ def solve_harmonic_resonances(stiffness, mass, target_frequency, n_resonances, *
         start_vector = random.standard_normal(n_free) + 1j * random.standard_normal(n_free)
         n_wanted = min(2 * n_resonances + EXTRA_EIGENVALUES, n_free - 2)
         widenings, previous_count = 0, -1
-        # cuDSS: the device Krylov-Schur on the device M (device_matrix: a real M stays float64, applied to Re / Im of
-        # the vectors; a complex symmetric pencil keeps M as its lower triangle, symmetry probed); the host products
-        # take a complex copy of a real M only when they run (scipy would upcast M on every product)
-        device_apply = device_factor_matvec(factorization, mass, symmetric=pencil == 'complex_symmetric')
-        host_mass = []
+        try:
+            # cuDSS: the device Krylov-Schur on the device M (device_matrix: a real M stays float64, applied to Re / Im
+            # of the vectors; a complex symmetric pencil keeps M as its lower triangle, symmetry probed); the host
+            # products take a complex copy of a real M only when they run (scipy would upcast M on every product)
+            device_apply = device_factor_matvec(factorization, mass, symmetric=pencil == 'complex_symmetric')
+            host_mass = []
 
-        def host_apply(vector):
-            if not host_mass:
-                host_mass.append(mass.astype(np.complex128, copy=False))
-            return factorization.solve_host(host_mass[0] @ vector)
-        # a loose eigen tolerance on a complex symmetric LDL^T: complex64 Krylov basis rows (half the basis bytes; H and
-        # the matvec stay complex128), then float64 Rayleigh quotients (_rayleigh_polished): the fp32 Arnoldi relation
-        # holds to ~1e-7 |H| = 1e-7 max |theta|, so a Ritz value with |theta| well below the largest (a resonance far
-        # from the shift beside one on it) misses the asked tolerance; the unconjugated quotient of a complex
-        # symmetric pencil squares the vector's error. A general pencil (Bloch phase) has no such quotient: complex128.
-        single_basis = (device_apply is not None and pencil == 'complex_symmetric'
-                        and bool(getattr(factorization, 'symmetric', False))
-                        and eigen_solver.tolerance >= SINGLE_BASIS_MIN_TOLERANCE)
-        while True:
-            theta, vectors, _, converged = eigen_solver.eigs(host_apply, n_free, n_wanted, start_vector,
-                                                             device_matvec=device_apply, single_basis=single_basis)
-            theta = np.asarray(theta, dtype=np.complex128)
-            usable = np.isfinite(theta) & (np.abs(theta) > _THETA_FLOOR * float(np.max(np.abs(theta), initial=0.0)))
-            eigenvalues = np.full(theta.shape, np.nan, dtype=np.complex128)
-            eigenvalues[usable] = sigma + 1.0 / theta[usable]
-            candidates, counts = _candidates(eigenvalues, vectors, sigma, omega_target, weights, in_window, in_region,
-                                             min_region_fraction, pml_fraction_limit)
-            if (len(candidates) >= n_resonances or len(candidates) == previous_count or widenings == MAX_WIDENINGS
-                    or n_wanted >= n_free - 2):
-                break
-            previous_count = len(candidates)
-            n_wanted = min(2 * n_wanted, n_free - 2)
-            widenings += 1
-        if single_basis:
-            candidates, rayleigh_change, unpolished = _rayleigh_polished(candidates, stiffness, mass, omega_target)
-            if unpolished:
-                warnings.append(f'{unpolished} resonance(s) kept their complex64-basis Ritz value (no usable Rayleigh '
-                                'quotient: v^T M v ~ 0); their frequency / Q may miss the eigen tolerance')
+            def host_apply(vector):
+                if not host_mass:
+                    host_mass.append(mass.astype(np.complex128, copy=False))
+                return factorization.solve_host(host_mass[0] @ vector)
+            # a loose eigen tolerance on a complex symmetric LDL^T: complex64 Krylov basis rows (half the basis bytes; H
+            # and the matvec stay complex128), then float64 Rayleigh quotients (_rayleigh_polished): the fp32 Arnoldi
+            # relation holds to ~1e-7 |H| = 1e-7 max |theta|, so a Ritz value with |theta| well below the largest (a
+            # resonance far from the shift beside one on it) misses the asked tolerance; the unconjugated quotient of a
+            # complex symmetric pencil squares the vector's error. A general pencil (Bloch phase) has no such quotient:
+            # complex128.
+            single_basis = (device_apply is not None and pencil == 'complex_symmetric'
+                            and bool(getattr(factorization, 'symmetric', False))
+                            and eigen_solver.tolerance >= SINGLE_BASIS_MIN_TOLERANCE)
+            while True:
+                theta, vectors, _, converged = eigen_solver.eigs(host_apply, n_free, n_wanted, start_vector,
+                                                                 device_matvec=device_apply, single_basis=single_basis)
+                theta = np.asarray(theta, dtype=np.complex128)
+                usable = np.isfinite(theta) & (np.abs(theta) > _THETA_FLOOR * float(np.max(np.abs(theta), initial=0.0)))
+                eigenvalues = np.full(theta.shape, np.nan, dtype=np.complex128)
+                eigenvalues[usable] = sigma + 1.0 / theta[usable]
+                candidates, counts = _candidates(eigenvalues, vectors, sigma, omega_target, weights, in_window,
+                                                 in_region, min_region_fraction, pml_fraction_limit)
+                if (len(candidates) >= n_resonances or len(candidates) == previous_count or widenings == MAX_WIDENINGS
+                        or n_wanted >= n_free - 2):
+                    break
+                previous_count = len(candidates)
+                n_wanted = min(2 * n_wanted, n_free - 2)
+                widenings += 1
+            if single_basis:
+                candidates, rayleigh_change, unpolished = _rayleigh_polished(candidates, stiffness, mass, omega_target)
+                if unpolished:
+                    warnings.append(f'{unpolished} resonance(s) kept their complex64-basis Ritz value (no usable '
+                                    'Rayleigh quotient: v^T M v ~ 0); their frequency / Q may miss the eigen '
+                                    'tolerance')
+        except BaseException:   # also a cancel: no factor outlives a failed search
+            getattr(factorization, 'release', lambda: None)()
+            raise
     eigen_seconds = eigen_solver.total_eigen_seconds - eigen_seconds_before
     eigen_done = time.perf_counter()
     if not converged:
@@ -457,22 +463,26 @@ def solve_damped_resonances(stiffness, damping, mass, target_frequency, n_resona
     # the mirror roots -conj(omega) lie ~2 omega_t from the shift: the nearest Ritz values are the wanted ones
     n_wanted = min(2 * n_resonances + EXTRA_EIGENVALUES, 2 * n_free - 2)
     widenings, previous_count, warnings = 0, -1, []
-    while True:
-        theta, vectors, _, converged = eigen_solver.eigs(apply, 2 * n_free, n_wanted, start_vector)
-        theta = np.asarray(theta, dtype=np.complex128)
-        usable = np.isfinite(theta) & (np.abs(theta) > _THETA_FLOOR * float(np.max(np.abs(theta), initial=0.0)))
-        omegas = np.full(theta.shape, np.nan, dtype=np.complex128)
-        omegas[usable] = sigma + 1.0 / theta[usable]
-        # _candidates works on lambda = omega^2 (its sqrt returns omega for Re omega > 0; Re omega <= 0 is invalid)
-        squared = np.where(np.isfinite(omegas) & (omegas.real > 0.0), omegas * omegas, np.nan)
-        candidates, counts = _candidates(squared, np.asarray(vectors)[:n_free], omega_target ** 2, omega_target,
-                                         weights, in_window, in_region, min_region_fraction, pml_fraction_limit)
-        if (len(candidates) >= n_resonances or len(candidates) == previous_count or widenings == MAX_WIDENINGS
-                or n_wanted >= 2 * n_free - 2):
-            break
-        previous_count = len(candidates)
-        n_wanted = min(2 * n_wanted, 2 * n_free - 2)
-        widenings += 1
+    try:
+        while True:
+            theta, vectors, _, converged = eigen_solver.eigs(apply, 2 * n_free, n_wanted, start_vector)
+            theta = np.asarray(theta, dtype=np.complex128)
+            usable = np.isfinite(theta) & (np.abs(theta) > _THETA_FLOOR * float(np.max(np.abs(theta), initial=0.0)))
+            omegas = np.full(theta.shape, np.nan, dtype=np.complex128)
+            omegas[usable] = sigma + 1.0 / theta[usable]
+            # _candidates works on lambda = omega^2 (its sqrt returns omega for Re omega > 0; Re omega <= 0 is invalid)
+            squared = np.where(np.isfinite(omegas) & (omegas.real > 0.0), omegas * omegas, np.nan)
+            candidates, counts = _candidates(squared, np.asarray(vectors)[:n_free], omega_target ** 2, omega_target,
+                                             weights, in_window, in_region, min_region_fraction, pml_fraction_limit)
+            if (len(candidates) >= n_resonances or len(candidates) == previous_count or widenings == MAX_WIDENINGS
+                    or n_wanted >= 2 * n_free - 2):
+                break
+            previous_count = len(candidates)
+            n_wanted = min(2 * n_wanted, 2 * n_free - 2)
+            widenings += 1
+    except BaseException:   # also a cancel: no factor outlives a failed search
+        getattr(factorization, 'release', lambda: None)()
+        raise
     eigen_seconds = eigen_solver.total_eigen_seconds - eigen_seconds_before
     eigen_done = time.perf_counter()
     if not converged:

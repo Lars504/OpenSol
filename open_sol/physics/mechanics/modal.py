@@ -35,6 +35,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, SINGLE_BASIS_MIN_TOLERANCE, ArpackShiftInvertSolver
+from ...solvers.cudss_factor import release_factor
 from ...solvers.host_direct import HostDirectAccuracyError, factor_label
 
 MODAL_TABLE_COLUMNS = ('resonance_number', 'frequency', 'angular_frequency')
@@ -261,10 +262,13 @@ class ModalPencil:
 
     def release(self) -> None:
         """Free the kept factor (a cuDSS factor lives outside the cupy pool) and drop the shift pencil."""
-        factor, self.factor = self.factor, None
+        self._drop_factor()
         self.shift_pencil = None
-        if factor is not None and hasattr(factor, 'release'):
-            factor.release()
+
+    def _drop_factor(self) -> None:
+        """Free the kept factor; the shift pencil stays for the next shift."""
+        factor, self.factor = self.factor, None
+        release_factor(factor)
 
     def _pencil(self):
         """The eigen solver's ShiftPencil of this pencil, built on first use: (K, M) real symmetric or Hermitian
@@ -317,7 +321,7 @@ class ModalPencil:
             shift_inertia, self.factor = self.eigen_solver.count_below(self.stiffness, self.mass, eigenvalue,
                                                                        previous=self.factor, pencil=self._pencil())
         except RuntimeError as exc:
-            self.factor = None
+            self._drop_factor()
             raise ValueError(f'eigenfrequency band: the inertia count factorisation of K - omega^2 M at f = '
                              f'{math.sqrt(max(eigenvalue, 0.0)) / (2.0 * math.pi):.6g} Hz failed ({exc})') from None
         return shift_inertia
@@ -368,7 +372,7 @@ class ModalPencil:
                                              previous=self.factor, pencil=pencil,
                                              stiffness_coefficients=coefficients, single_basis=single_basis)
         except RuntimeError as exc:
-            self.factor = None
+            self._drop_factor()
             raise ValueError(self._failure_text(exc, omega_target)) from None
         eigenvalues, vectors, _applications, converged, self.factor = result[:5]
         if not converged:

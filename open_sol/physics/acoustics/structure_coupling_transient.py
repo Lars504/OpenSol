@@ -197,11 +197,13 @@ class TransientStructureCoupling(StructureCoupling):
             matrix = ops['mass'][free][:, free].tocsr()
             self._mass_factor = self.acoustics.linear_solver.factorize_host(
                 matrix, real=True, symmetric=False, row_scale=_equilibration(matrix), scale_superlu=True)
-            a[free] = self._mass_factor.solve_host(residual[free])
-            release = getattr(self._mass_factor, 'release', None)
-            self._mass_factor = None
-            if release is not None:
-                release()
+            try:
+                a[free] = self._mass_factor.solve_host(residual[free])
+            finally:
+                release = getattr(self._mass_factor, 'release', None)
+                self._mass_factor = None
+                if release is not None:
+                    release()
         self._state = (x, v, a)
         self.time = t0
         self._write_fluid(x, v, a)

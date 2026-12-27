@@ -836,7 +836,7 @@ class DrivenFilm:
             self._factor = self.solver.factorize_host(matrix, real=self.system.real, symmetric=self.system.symmetric,
                                                       previous=self._factor)
         except RuntimeError as error:
-            self._factor = None
+            self.release()
             raise ValueError(f'{self._singular(omega)} ({error})') from error
         self._omega = omega
 
