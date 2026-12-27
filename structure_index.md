@@ -39,15 +39,15 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 1721-1813
 - open_sol/physics/semiconductor/: lines 1815-1887
 - open_sol/physics/species/: lines 1889-1898
-- open_sol/physics/superfluid/: lines 1900-1992
-- open_sol/plane_wave/: lines 1994-2000
-- open_sol/quantum/: lines 2002-2016
-- open_sol/quantum_well/: lines 2018-2025
-- open_sol/rcwa/: lines 2027-2036
-- open_sol/solvers/: lines 2038-2062
-- open_sol/thin_film/: lines 2064-2070
-- open_sol/viz/: lines 2072-2090
-- open_sol/web/: lines 2092-2129
+- open_sol/physics/superfluid/: lines 1900-1993
+- open_sol/plane_wave/: lines 1995-2001
+- open_sol/quantum/: lines 2003-2017
+- open_sol/quantum_well/: lines 2019-2026
+- open_sol/rcwa/: lines 2028-2037
+- open_sol/solvers/: lines 2039-2063
+- open_sol/thin_film/: lines 2065-2071
+- open_sol/viz/: lines 2073-2091
+- open_sol/web/: lines 2093-2130
 
 ## open_sol/
 
@@ -1914,7 +1914,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_filling.py`: Helium that fills holes, slots and gaps, in the film types that have a volume mesh ((r, z) outlines, 3D): the feature that says which objects are full, holes that fill and empty by themselves, the curvature energy of films on bent walls, ...
 - `definition_film_view.py`: The automatic result 'film_view' of every film type: what a picture of the solved film needs (film_view.py).
 - `definition_light.py`: Light that traps vortices on flat superfluid films: the features light_pattern (steady light as a pattern) and trap_table (where the film holds a vortex, how firmly and for how long).
-- `definition_nonlinear.py`: The superfluid film at finite wave heights: the time-dependent study of the full film (settings, pressure signals, initial states, records) and the table of how the frequency of a wave shifts with its height.
+- `definition_nonlinear.py`: The superfluid film at finite wave heights: the time-dependent study of the full film (settings, pressure and heat signals, initial states, records) and the table of how the frequency of a wave shifts with its height.
 - `definition_optomechanics.py`: Topic 'light' of the superfluid film types: the features optomechanical_coupling (shift and scattering of an optical resonance by film waves), optical_deformation (the film at rest under stored light) and mechanical_bath, their validation ...
 - `definition_thermal.py`: The temperature of the superfluid film types: features that let a wave change the temperature of the film (entropy, evaporation, heat into the substrate), a heat drive, the loss table, and the slot through which a heat physics sets the ...
 - `definition_topics.py`: The topic modules of the superfluid film types (damping, heat, optics, vortices, ..): one entry in TOPICS adds a definition_<topic>.py to every film type.
@@ -1990,6 +1990,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `vortices_surface.py`: SurfaceVortices: the vortices and persistent currents of a superfluid film on a 3D solid: where they sit, their flow (vortex_flow_surface) and what it does to the waves (vortices.FilmVortices)
 - `wall_flow.py`: wall_flow: what a steady flow of the film (vortices, persistent currents) adds to the joint waves of film and vibrating wall: matrices for linear.LinearFilm.add_background_flow, on outlines and surfaces
 - `wall_motion.py`: WallMotion: the vibrations of the solid that carries a superfluid film, as terms of the film's linear system (the moving wall of linear.LinearFilm.add_wall_motion), from the modes a mechanics solver found
+- `warming.py`: FilmWarming, a typed temperature of the superfluid film in a run in time (heat_signal): the thermomechanical potential -int s dT that drives the film, and what the typed temperature leaves out (evaporation, the lower superfluid fraction)
 
 ## open_sol/plane_wave/
 
