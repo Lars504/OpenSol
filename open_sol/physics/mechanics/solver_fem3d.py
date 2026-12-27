@@ -63,6 +63,7 @@ from .piezo import ELECTRODE_CONNECTIONS, RESISTIVE_LOAD, Electrode, PiezoSystem
 from .piezo_fem3d import (block_layout, check_permittivity_3d, coupled_mass_3d, coupled_operator_3d,
                           permittivity_tensor_3d, piezo_tensor_3d, potential_active)
 from .pml3d import DEFAULT_PML_REFLECTION, elastic_pml_shell_3d, ring_wave_speed
+from .probe_patches import probe_patch
 from .renderer3d import SolidRenderer3D
 from .solver_common import (MATERIAL_STATE_ARRAYS, FEMSolidCommon, HarmonicOperators, _copy_or_none,
                             host_array as _host, mixed_harmonic_operators)
@@ -86,6 +87,7 @@ _OUTPUT_GROUPS = {'primary': _PRIMARY_OUTPUTS,
                   + PRESSURE_FIELDS_3D,   # pressure / pressure_im: nodal only (no state() arrays)
                   'electric': _ELECTRIC_POINT_OUTPUTS,
                   'energy': ENERGY_OUTPUT_ARRAYS_3D}
+_POINT_OUTPUT_GROUPS = ('mechanical', 'electric', 'energy')   # at the element points: a probe reads its patch only
 # mode_surface_tensors columns (the mode_shapes result's stress / strain component order)
 _SURFACE_STRESS = ('stress_xx', 'stress_yy', 'stress_zz', 'stress_xy', 'stress_xz', 'stress_yz')
 _SURFACE_STRAIN = ('strain_xx', 'strain_yy', 'strain_zz', 'strain_xy', 'strain_xz', 'strain_yz')
@@ -113,6 +115,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
     consistent mass (no piezoelectric, PML, periodic axes, prestress or mixed formulation)."""
 
     _output_groups = _OUTPUT_GROUPS
+    _probe_patch_groups = _POINT_OUTPUT_GROUPS
     _dynamic_fields = DYNAMIC_FIELDS_3D
     _dynamic_shown_flags = ('_shows_mode', '_shows_harmonic', '_shows_complex')
 
@@ -672,7 +675,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         if values.size != target.size:
             raise ValueError(f"{self._label()}: source '{name}' needs one value per element ({target.size}), got "
                              f'{values.size}')
-        self._ensure_outputs()   # pending outputs belong to the inputs of their solve (the thermal stress)
+        self._keep_shown_inputs(name)
         self._drop_host_inputs()
         xp.copyto(target, values)
         self._loads_dirty = True
@@ -694,6 +697,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         if self._newton is not None and self._newton.n_runs:   # load steps run, Newton iterations, tangent factors
             counters.update(self._newton.work_counters())
             counters.update(self._tangent_policy.counters())
+        counters.update(self._output_counters())
         counters.update(self._dynamic_counters())
         return counters
 
@@ -1773,7 +1777,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         Im T = C S_i - e^T E_i. pressure_im is 0 without imaginary parts."""
         alpha = self._expansion()[elements]
         beta = self._thermal_stress()[elements]
-        temperature_change = self._temperature_change()[elements][:, None] if thermal else 0.0
+        temperature_change = self._shown_temperature()[elements][:, None] if thermal else 0.0
         normal = [strains[..., axis] for axis in range(3)]
         imaginary_voigt = None
         complex_parts = imaginary_strains is not None or imaginary_field is not None or pressure is not None
@@ -1838,6 +1842,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         self._output_omega = None if omega is None else float(omega)
         self._complex_displacement = complex_displacement
         self._pending_outputs = set(_OUTPUT_GROUPS)
+        self._kept_temperature = None
         self._point_cache = {}
 
     def _write_element_field(self, name, elements, values):
@@ -1952,17 +1957,18 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         if not readers:
             self._point_cache = {}
 
-    def _energy_values(self, elements, reference_points):
+    def _energy_values(self, elements, reference_points, point_values=None):
         """(strain, kinetic) energy densities (m, q) [J/m^3] at reference points of the solid elements (elements =
-        np.flatnonzero(_solid)): static 1/2 eps_el : C eps_el and 0 (eps_el = eps - alpha dT, Green-Lagrange after a
+        np.flatnonzero(_solid), or a probe patch with its point_values of a real solution): static 1/2 eps_el : C eps_el
+        and 0 (eps_el = eps - alpha dT, Green-Lagrange after a
         nonlinear solve); a mode / response at omega the time averages 1/4 (eps_r : C eps_r + eps_i : C eps_i) and
         1/4 rho omega^2 |u|^2 (u = u_r + j u_i); with a (C', C'') pair the storage C' (C itself without
         frequency-dependent moduli; mixed: the deviatoric C' and - 1/4 Re(p conj(tr eps)) of the pressure unknowns p,
         the volumetric storage part Re(K*) |tr eps|^2 / 4 of a compressible group)."""
         stiffness = (self._stiffness if self._output_moduli is None else self._output_moduli[0])[elements]
-        values, strains = self._point_values(reference_points)
+        values, strains = self._point_values(reference_points) if point_values is None else point_values
         if self._output_thermal:
-            change = self._temperature_change()[elements][:, None]
+            change = self._shown_temperature()[elements][:, None]
             strains = strains.copy()
             strains[..., :3] -= self._expansion()[elements][:, None, :] * change[..., None]
         omega = self._output_omega
@@ -2005,19 +2011,24 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             return None
         return -element_gradients_3d(self.system.full, self._potential, reference_points, elements=elements)[1]
 
-    def _electric_values(self, reference_points):
-        """(window elements, {electric output: (m, q)}) at reference points of the window elements: phi, E = -grad phi
-        and D = eps0 eps E + e S (S of the solid elements)."""
+    def _electric_values(self, reference_points, window=None):
+        """(window elements, {electric output: (m, q)}) at reference points of the window elements (`window`: a sorted
+        subset of them, a probe patch): phi, E = -grad phi and D = eps0 eps E + e S (S of the solid elements)."""
         system = self.system
         full = system.full
-        window = np.flatnonzero(self._window_elements)
+        whole = window is None
+        window = np.flatnonzero(self._window_elements) if whole else window
         potential, gradients = element_gradients_3d(full, self._potential, reference_points, elements=window)
         field = -gradients
         flux = EPS0 * np.einsum('mij,mqj->mqi', self._permittivity[window], field)
         solid_rows = self._solid[window]
-        if solid_rows.any():   # the solid window elements' rows of the shared _point_values (over every solid element)
-            strains = self._point_values(reference_points)[1][np.searchsorted(np.flatnonzero(self._solid),
-                                                                              window[solid_rows])]
+        if solid_rows.any():
+            if whole:   # the solid window elements' rows of the shared _point_values (over every solid element)
+                strains = self._point_values(reference_points)[1][np.searchsorted(np.flatnonzero(self._solid),
+                                                                                  window[solid_rows])]
+            else:
+                strains = element_strains_3d(full, system.unknown, reference_points, elements=window[solid_rows],
+                                             green_lagrange=self._output_green_lagrange)[1]
             flux[solid_rows] += np.einsum('miJ,mqJ->mqi', self._piezo_tensor[window[solid_rows]], strains)
         values = {'electric_potential': potential}
         for axis, letter in enumerate('xyz'):
@@ -2039,10 +2050,47 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             self._write_element_field(name, window, centre[name][:, 0])
         self._release_point_values('electric')
 
-    def _record_probes(self, t, replace_same_time):
-        self._ensure_outputs(probe.field_component for probe, _, _ in self.probes)
-        for probe, element, reference in self.probes:
-            values = self._nodal.get(probe.field_component)
-            value = 0.0 if values is None else float(evaluate_lagrange_3d(self.system.full, values, np.array([element]),
-                                                                          reference[None, :], gradients=False)[0][0])
-            probe.record_value(np.float32(value), t, replace_same_time)
+    # --- point probe hooks (FEMSolidCommon) -----------------------------------------
+    def _field_probes(self) -> list:
+        return [probe for probe, _, _ in self.probes]
+
+    def _nodal_probe_value(self, position, nodal) -> float:
+        _, element, reference = self.probes[position]
+        return float(evaluate_lagrange_3d(self.system.full, nodal, np.array([element]), reference[None, :],
+                                          gradients=False)[0][0])
+
+    def _shows_real_solution(self) -> bool:
+        return (self._output_moduli is None and self._complex_displacement is None and self._pressure is None
+                and self._potential_im is None)
+
+    def _probe_target(self, position) -> tuple:
+        """The dofs of the probed element with their basis values at the probe (0 averages where no solid element
+        touches a dof, as the nodal arrays)."""
+        _, element, reference = self.probes[position]
+        basis = lagrange_basis_3d(self.order, reference[None, :], gradients=False)[0][0]
+        return self.system.full.element_dofs[element], basis
+
+    def _build_probe_patch(self, group, targets):
+        """The elements the group averages over (E / D: the window elements, else the solid ones) around the dofs of the
+        probed elements."""
+        full = self.system.full
+        elements = np.flatnonzero(self._window_elements if group == 'electric' else self._solid)
+        return probe_patch(targets, full.element_dofs[elements], elements, full.n_dofs)
+
+    def _patch_outputs(self, group, patch, displacement) -> dict:
+        """The local dof values the group's _write_*_outputs averages, on the patch elements only."""
+        elements = patch.elements
+        if not elements.size:
+            return {}
+        local_points = local_dof_points_3d(self.order)
+        if group == 'electric':
+            if self._potential is None:
+                return {}
+            return self._electric_values(local_points, window=elements)[1]
+        values, strains = element_strains_3d(self.system.full, displacement, local_points, elements=elements,
+                                             green_lagrange=self._output_green_lagrange)
+        if group == 'energy':
+            return dict(zip(ENERGY_OUTPUT_ARRAYS_3D,
+                            self._energy_values(elements, local_points, point_values=(values, strains))))
+        return self._point_outputs(elements, strains, self._output_thermal,
+                                   self._electric_field(elements, local_points), self._output_prestress)

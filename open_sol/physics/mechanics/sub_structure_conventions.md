@@ -458,6 +458,16 @@ Sub file of the root `structure_conventions.md` (read that first). Solid mechani
 - Outputs are lazy (`_OUTPUT_GROUPS`, both FEM solids): `_write_outputs` only marks the groups pending. Code that
   changes unknown / potential / stiffness / inputs without a new `_write_outputs` calls `_ensure_outputs()` first, and
   a new reader of `_nodal` or the per-element outputs goes through it.
+  An injected input is the exception: `_keep_shown_inputs(slot)` keeps the temperature change of the pending outputs'
+  solve (`_shown_temperature`, read by `_point_outputs` / `_energy_values`; the loads read `_temperature_change`), so a
+  per-step coupling forces no output pass. A new input that an output formula reads must be kept there too.
+- Point probes of strain / stress / energy / E / D do not compute the lazy groups: `_record_probes` (solver_common)
+  evaluates them on their element patch (`probe_patches.py`) where `_probe_patch_covers` holds (group still pending, real
+  solution). Same quantity as the nodal arrays: the average over ALL solid (E / D: window) elements sharing each dof
+  of the probe, across material interfaces, equal weights. A new point output goes through `_output_values` (2D) /
+  `_point_outputs` / `_energy_values` / `_electric_values` with their element argument, so patches and the whole-mesh
+  pass share the formula; the patch route writes nothing into `_nodal` / `_pending_outputs`. Patches are rebuilt per
+  assembly (`_stiffness` identity). Counters: output_evaluations (whole-mesh passes), probe_patch_evaluations.
 - The point groups share `_point_values` (read-only: copy before subtracting alpha dT; dropped by
   `_release_point_values`): a new output at element points takes its strains from there (rows of a solid subset by
   searchsorted), never a fresh `element_strains_3d`. A new per-solve value an output group reads joins

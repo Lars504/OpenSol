@@ -1224,10 +1224,11 @@ _FEM_FILL_FACTOR = 3.0
 # elastic strains, stresses, von Mises, strain energy, pressure, pressure_im, + kinetic_energy_density), each a host
 # float64 nodal array (n_global) and, while the pass runs, an (m, q) array at the dof points plus its stacked copy; the
 # primary nodal arrays u_x, u_y (u_z at an azimuthal order), u_abs and, of a shown complex solution, u_x_im, u_y_im
-# (u_z_im); per element float64 the derived centroid fields (energy densities, pressure, pressure_im) and the Im u
+# (u_z_im); per element float64 the derived centroid fields (energy densities, pressure, pressure_im), the temperature
+# change kept for pending outputs (solver_common._keep_shown_inputs) and the Im u
 # centroids of a complex one
 _FEM_DERIVED_OUTPUTS = 15
-_FEM_CENTROID_OUTPUTS = 4
+_FEM_CENTROID_OUTPUTS = 5
 
 
 def _fem_output_items(components, complex_shown, scalar_dofs, local, elements):
@@ -2777,6 +2778,7 @@ def _selftest_cases(registry):
     from .selftests_brillouin_tensor import BRILLOUIN_TENSOR_CASES
     from .selftests_buckling import BUCKLING_CASES
     from .selftests_dynamics import DYNAMICS_CASES_2D
+    from .selftests_probe_patches import PROBE_PATCH_CASES_2D
     em_types = tuple(sorted(physics_type.name for physics_type in registry.physics_types()
                             if physics_type.family == _EM_FAMILY))
     return (SELFTEST_CASES + SEGMENT_LOAD_CASES + FORMULATION_CASES + EIGENFREQUENCY_CASES + EIGEN_SEARCH_CASES
@@ -2785,6 +2787,7 @@ def _selftest_cases(registry):
             + REDUCED_SWEEP_CASES
             + THERMOELASTIC_CASES + QUANTUM_BATH_CASES + BLOCH_2D_CASES + VISCOELASTIC_CASES + BRILLOUIN_DRIVE_CASES
             + BRILLOUIN_SPECTRUM_CASES + BRILLOUIN_TENSOR_CASES + BUCKLING_CASES + DYNAMICS_CASES_2D
+            + PROBE_PATCH_CASES_2D
             + optomechanics_cases(em_types)
             + backend_cases(em_types))
 

@@ -184,6 +184,14 @@ class FEMSolidCommon(HostInputCache):
     # the HarmonicSystem), else None
     _unpublished_solution = None
     _nonlinear_residual = (math.nan, math.nan)   # (|free residual|, |free f_ext|) [N] of the last nonlinear state
+    # point probes on their element patch (section "point probes"): the switch (False: every derived probe through the
+    # whole-mesh outputs, the profiler's comparison), the output groups a patch evaluates, the kept patches
+    _probe_patches = True
+    _probe_patch_groups = ()
+    _probe_patch_kept = None      # (stiffness of the assembly, probe count, {group: ProbePatch})
+    n_probe_patch_evaluations = 0
+    n_output_evaluations = 0      # whole-mesh passes of the point-output groups
+    _kept_temperature = None      # _keep_shown_inputs
 
     def _ensure_outputs(self, names=None):
         """Compute the pending output groups (_pending_outputs) holding any of `names` (None = every group)."""
@@ -191,7 +199,77 @@ class FEMSolidCommon(HostInputCache):
         for group, members in self._output_groups.items():
             if group in self._pending_outputs and (names is None or names.intersection(members)):
                 getattr(self, f'_write_{group}_outputs')()
+                self.n_output_evaluations += group in self._probe_patch_groups
                 self._pending_outputs.discard(group)
+
+    # --- point probes (probe_patches.py) ----------------------------------------
+    def _probe_patch_covers(self, group) -> bool:
+        """The one predicate of the patch route: probes of output group `group` are evaluated on the elements around
+        them (the nodal average a whole-mesh pass gives, round-off) while the group is a point-output one (strain,
+        stress, energy, E / D) still pending and the shown solution is a real one (_shows_real_solution). Else the group
+        is computed for the whole mesh, or was already, and the probe reads its nodal array."""
+        return (self._probe_patches and group in self._probe_patch_groups and group in self._pending_outputs
+                and self._shows_real_solution())
+
+    def _probe_patch(self, group, positions, probes):
+        """ProbePatch of the probes at `positions` of the group, built once per assembly and probe list."""
+        kept = self._probe_patch_kept
+        if kept is None or kept[0] is not self._stiffness or kept[1] != len(probes):
+            # booked with the outputs (estimate): a few elements and weights per probe
+            kept = self._probe_patch_kept = (self._stiffness, len(probes), {})
+        if group not in kept[2]:
+            targets = [(position, probes[position].field_component, *self._probe_target(position))
+                       for position in positions]
+            kept[2][group] = self._build_probe_patch(group, targets)
+        return kept[2][group]
+
+    def _patched_probe_values(self, probes, displacement=None) -> dict:
+        """{position in probes: value} of the probes a patch covers, from the nodal displacement of the solid's map (n,
+        c) (None = system.unknown; only the rows of ProbePatch.dofs are read)."""
+        found = {}
+        for group, members in self._output_groups.items():
+            positions = tuple(index for index, probe in enumerate(probes) if probe.field_component in members)
+            if not positions or not self._probe_patch_covers(group):
+                continue
+            patch = self._probe_patch(group, positions, probes)
+            shown = self.system.unknown if displacement is None else displacement
+            found.update(zip(patch.positions, patch.values(self._patch_outputs(group, patch, shown))))
+            self.n_probe_patch_evaluations += 1
+        return found
+
+    def _record_probes(self, t, replace_same_time) -> None:
+        """Record every probe at t: derived fields on their element patch where _probe_patch_covers holds, else from the
+        nodal arrays (computing their pending output groups). A patch leaves the groups pending: a display, snapshot or
+        export computes them on its read."""
+        probes = self._field_probes()
+        patched = self._patched_probe_values(probes)
+        self._ensure_outputs(probe.field_component for index, probe in enumerate(probes) if index not in patched)
+        for index, probe in enumerate(probes):
+            value = patched.get(index)
+            if value is None:
+                nodal = self._nodal.get(probe.field_component)
+                value = 0.0 if nodal is None else self._nodal_probe_value(index, nodal)
+            probe.record_value(np.float32(value), t, replace_same_time)
+
+    def _output_counters(self) -> dict:
+        """work_counters of the point outputs: whole-mesh passes and probe patch passes (absent while 0)."""
+        counters = {'output_evaluations': self.n_output_evaluations,
+                    'probe_patch_evaluations': self.n_probe_patch_evaluations}
+        return {name: count for name, count in counters.items() if count}
+
+    # --- inputs of the shown solution ---------------------------------------------
+    def _keep_shown_inputs(self, name) -> None:
+        """Call before source slot `name` changes: the pending outputs belong to the inputs of their solve. The one slot
+        they read is the temperature change, whose host array is kept for them (_shown_temperature), so a coupling that
+        writes it every step does not force a whole-mesh output pass; body forces reach no output."""
+        if name == 'temperature_rise' and self._pending_outputs and self._kept_temperature is None:
+            # booked with the outputs (estimate): one float64 value per element, host
+            self._kept_temperature = self._temperature_change()
+
+    def _shown_temperature(self) -> np.ndarray:
+        """Host dT [K] per element of the shown solution's solve (_keep_shown_inputs; _write_outputs drops the kept
+        one)."""
+        return self._temperature_change() if self._kept_temperature is None else self._kept_temperature
 
     def _nonlinear_text(self) -> str:
         """'N Newton iterations over M load step(s), <start>' of the last nonlinear solve (+ halved increments,
@@ -280,7 +358,7 @@ class FEMSolidCommon(HostInputCache):
         """Add a temperature change [K] (number or per-element array) to temperature_rise_ext under mask."""
         elements = self._element_mask(mask, 'temperature change')
         change = np.where(elements, self._element_values(delta_T, 'temperature change'), 0.0)
-        self._ensure_outputs()   # pending outputs belong to the inputs of their solve (as inject_source)
+        self._ensure_outputs()   # pending outputs belong to the inputs of their solve
         xp = self.domain.xp
         self.fields.temperature_rise_ext += xp.asarray(change, dtype=DTYPE)
         self._drop_host_inputs()
@@ -732,6 +810,10 @@ class FEMSolidCommon(HostInputCache):
     # _current_harmonic(), _plan_reduced(omegas, method, load, operators, reduced), _clear_harmonic_plans(),
     # _show_frequency_response(solution, omega), _solid_dof_points() -> (n, d) points of the solid's dofs,
     # _duffing_depth() -> (planar depth factor, per m of depth)
+    # point probes: _field_probes() the FieldProbes in recording order, _nodal_probe_value(position, nodal) one probe's
+    # value of a full-mesh nodal array, _probe_target(position) -> (dofs (k,), basis (k,)) of it on the solid's map,
+    # _build_probe_patch(group, targets) -> ProbePatch, _patch_outputs(group, patch, displacement) -> {component: (p,
+    # n_local)} on the patch elements, _shows_real_solution() False while a complex / harmonic solution is shown
     def _refuse_frequency_moduli(self) -> None:
         """Hook: ValueError where the formulation is not linear in the moduli (triangles: plane stress)."""
 
