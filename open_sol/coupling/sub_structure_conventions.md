@@ -24,8 +24,10 @@ Per-topic notes (transform physics, cadence, self-tests) live in the CouplingTyp
   a different (ticks, t) between solvers raises). It must run exactly the tick loop (step(t, dt_sync) while fewer than
   n_ticks ran and t < stop_time, t += dt_sync per tick), so outputs and stop times land on the same ticks. Solvers
   without a coupling never read each other, so the order within a chunk does not change a result.
-  `study._run_harmonic_pulse` uses `advance_uncoupled` for its stride-1 solvers too. elastic_waves, em_fdtd_ez / _hz and
-  em_fdtd_bor have it (physics/acoustics, physics/em sub files).
+  `study._run_harmonic_pulse` uses `advance_uncoupled` for its stride-1 solvers too. elastic_waves, em_fdtd_ez / _hz,
+  em_fdtd_bor and pressure_acoustics_transient have it (physics/acoustics, physics/em sub files). Physics tied by a
+  feature instead of a coupling (acoustics structure_coupling) are not seen as coupled here: such a solver keeps
+  `advance_ticks` None.
 - `prepare`'s stride-cost `prepare_warnings` are warned only by `Simulation.run` (the model path validates strides).
   The runner never calls `solver.prepare` / `finalize` (`Simulation.finalize` does: builder, first `run`).
 - `flush()` (end of every time-dependent run, also after a cancel): the other couplings, the trailing solvers' partial

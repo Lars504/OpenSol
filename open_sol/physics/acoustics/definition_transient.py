@@ -15,7 +15,8 @@ from ...model.definition_helpers import (AXISYMMETRIC, AXISYMMETRIC_SPACE_SETTIN
                                          element_term_ops, geometry_param, is_axisymmetric, numpy_calls, plain_number,
                                          reports_model_checks, resolved_back_end, selected_material_data,
                                          tetrahedron_term_ops, validate_points_inside)
-from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, SolverRole, feature_path
+from ...model.schema import (TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, SolverRole, feature_path,
+                             solver_backend)
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from .definition import ELASTIC_WAVES
 from .definition_coupling import FEATURE as COUPLING_FEATURE
@@ -51,6 +52,15 @@ _NEWMARK_STEP_BYTES_PER_DOF = 260   # rhs combination, Newmark update, energy ta
 _EXPLICIT_STEP_BYTES_PER_DOF = 200  # leapfrog update and tallies
 _CSR_ENTRY_BYTES = 12               # float64 value + int32 column per stored entry of one product
 _STEP_NUMPY_CALLS = 40
+# device steps (transient_device; boundary-sized arrays and signal tables left out): float64 vectors + int32 arrays per
+# dof kept, bytes per dof read / written, launches and Python calls per step
+_DEVICE_EXPLICIT_BYTES_PER_DOF = 4 * 8 + 2 * 4    # p, p-, integral, gain; row starts, special
+_DEVICE_EXPLICIT_READ, _DEVICE_EXPLICIT_WRITTEN = 40, 16
+_DEVICE_NEWMARK_BYTES_PER_DOF = 7 * 8 + 4 * 4     # p, v, a, q, integral, rhs, solution; row starts, 3 index maps
+_DEVICE_NEWMARK_READ, _DEVICE_NEWMARK_WRITTEN = 76, 48
+_DEVICE_EXPLICIT_LAUNCHES, _DEVICE_NEWMARK_LAUNCHES = 2, 4
+_DEVICE_EXPLICIT_CALLS, _DEVICE_NEWMARK_CALLS = 5, 25   # explicit: launches in step graphs, the host mirrors remain
+_DEVICE_EXPLICIT_FLOPS, _DEVICE_NEWMARK_FLOPS = 8, 24   # per dof besides the 2 per entry of the product
 
 # ---- settings ----
 _GEOMETRY_PARAM = geometry_param(
@@ -406,10 +416,20 @@ def _counts(settings_values, mesh) -> tuple:
     return order, dofs, int(round(lagrange_entries_per_dof(mesh, order) * dofs))
 
 
+def _device_steps(settings_values, context) -> bool:
+    """Whether the steps run on the device (the estimates' twin of solver_transient_fem `_device_stepper`): the gpu
+    backend without a structure coupling, and for the newmark scheme a cuDSS back end (one that falls back to SuperLU
+    is not foreseen)."""
+    if solver_backend(context.spec) != 'gpu' or coupled(context):
+        return False
+    return settings_values['scheme'] == 'explicit' or resolved_back_end(context.solvers) in CUDSS_BACK_ENDS
+
+
 def _memory_estimate(settings_values, mesh, context):
     """Per-element state; host K, M, (C) copies and step vectors; Newmark: the real factor of c0 M + c3 C + K (host
     SuperLU heuristic x the FEM fill (3D: FEM_FILL_FACTOR_3D), or a cuDSS factor outside the pool) and transiently the
-    M_ff factor of the initial acceleration (uncalibrated)."""
+    M_ff factor of the initial acceleration (uncalibrated); device steps: one product matrix and the step vectors on
+    the device too (the host copies stay: assembly, energy and field reads)."""
     if mesh.kind not in _GRIDS:   # refused by validation
         return MemoryEstimate()
     order, dofs, entries = _counts(settings_values, mesh)
@@ -428,8 +448,14 @@ def _memory_estimate(settings_values, mesh, context):
             host_items.append((solver_item('linear', 'real SuperLU factor of c0 M + c3 C + K (FEM heuristic, '
                                                      'uncalibrated)'),
                                int(fill * host_real_lu_bytes(dofs, dimensions=dimensions))))
+    run_items = ()   # allocated at the first step
+    if _device_steps(settings_values, context):
+        name, per_dof = (('K', _DEVICE_EXPLICIT_BYTES_PER_DOF) if settings_values['scheme'] == 'explicit'
+                         else ('M', _DEVICE_NEWMARK_BYTES_PER_DOF))
+        run_items = ((f'device steps: {name} (CSR float64) and the step vectors',
+                      _CSR_ENTRY_BYTES * entries + per_dof * dofs),)
     return MemoryEstimate.from_items(
-        (('element state (1 x float32)', FLOAT32_BYTES * elements),), host_items=tuple(host_items),
+        (('element state (1 x float32)', FLOAT32_BYTES * elements),), host_items=tuple(host_items), run_items=run_items,
         **cudss_external(factors))
 
 
@@ -447,9 +473,10 @@ def _explicit_step_estimate(mesh, context) -> float | None:
 
 
 def _time_estimate(settings_values, mesh, context):
-    """Build (K, M assembly), per step the host work (Newmark: M / C row products, the rhs and update; explicit: the K
-    product and leapfrog update) and, Newmark, the 'linear' role: one factorisation (two when the initial state is not
-    at rest: bounded) and one solve per step; the explicit step from an estimated CFL bound (uncalibrated)."""
+    """Build (K, M assembly), per step the products and updates (Newmark: M / C row products, the rhs and update;
+    explicit: the K product and leapfrog update; host streams, or the fused launches of device steps) and, Newmark, the
+    'linear' role: one factorisation (two when the initial state is not at rest: bounded) and one solve per step; the
+    explicit step from an estimated CFL bound (uncalibrated)."""
     if mesh.kind not in _GRIDS:
         return te.TimeEstimate(not_estimated=('pressure_acoustics_transient on a rectangular-cell mesh',))
     order, dofs, entries = _counts(settings_values, mesh)
@@ -471,6 +498,7 @@ def _time_estimate(settings_values, mesh, context):
                         counter=('solvers', context.name, 'counters', 'assemblies'), seconds_counter=seconds)
     substeps = ('solvers', context.name, 'counters', 'substeps')
     missing = ()
+    on_device = _device_steps(settings_values, context)
     if settings_values['scheme'] == 'newmark':
         dt = float(settings_values['time_step'])
         unknowns, nnz = float(dofs), float(entries)
@@ -478,9 +506,13 @@ def _time_estimate(settings_values, mesh, context):
         if coupled(context):   # the monolithic fluid-solid system (bounded: the whole mesh as both)
             unknowns, nnz = coupled_size(mesh, order)
             label = 'coupled fluid-solid Newmark right-hand side and update (bounded)'
-        step = te.TimeItem(label, 'step', 1.0, 'exact',
-                           (te.HostStream(2.0 * _CSR_ENTRY_BYTES * nnz + _NEWMARK_STEP_BYTES_PER_DOF * unknowns),
-                            numpy_calls(_STEP_NUMPY_CALLS)), per_step=True, counter=substeps)
+        ops = (te.HostStream(2.0 * _CSR_ENTRY_BYTES * nnz + _NEWMARK_STEP_BYTES_PER_DOF * unknowns),
+               numpy_calls(_STEP_NUMPY_CALLS))
+        if on_device:
+            ops = _device_step_ops(unknowns, nnz, _DEVICE_NEWMARK_READ, _DEVICE_NEWMARK_WRITTEN,
+                                   _DEVICE_NEWMARK_FLOPS, _DEVICE_NEWMARK_LAUNCHES, _DEVICE_NEWMARK_CALLS)
+            label += ' (device)'
+        step = te.TimeItem(label, 'step', 1.0, 'exact', ops, per_step=True, counter=substeps)
         cudss = resolved_back_end(context.solvers) in CUDSS_BACK_ENDS
         fill = FEM_FILL_FACTOR_3D[order] if dimensions == 3 else FEM_FILL_FACTOR
         linear = context.solver_work('linear', unknowns=unknowns, nnz=nnz, value_bytes=FLOAT64_BYTES,
@@ -495,10 +527,22 @@ def _time_estimate(settings_values, mesh, context):
         missing = ('explicit CFL step (no plain sound speed: the time_step bound is used)',)
     else:
         dt = min(dt, float(settings_values['courant']) * estimated)
-    step = te.TimeItem('explicit stiffness product and leapfrog update', 'step', 1.0, 'exact',
-                       (te.HostStream(_CSR_ENTRY_BYTES * entries + _EXPLICIT_STEP_BYTES_PER_DOF * dofs),
-                        numpy_calls(_STEP_NUMPY_CALLS)), per_step=True, counter=substeps)
+    label = 'explicit stiffness product and leapfrog update'
+    ops = (te.HostStream(_CSR_ENTRY_BYTES * entries + _EXPLICIT_STEP_BYTES_PER_DOF * dofs),
+           numpy_calls(_STEP_NUMPY_CALLS))
+    if on_device:
+        ops = _device_step_ops(dofs, entries, _DEVICE_EXPLICIT_READ, _DEVICE_EXPLICIT_WRITTEN, _DEVICE_EXPLICIT_FLOPS,
+                               _DEVICE_EXPLICIT_LAUNCHES, _DEVICE_EXPLICIT_CALLS)
+        label += ' (device)'
+    step = te.TimeItem(label, 'step', 1.0, 'exact', ops, per_step=True, counter=substeps)
     return te.TimeEstimate((build, step), not_estimated=missing, dt_limit=dt)
+
+
+def _device_step_ops(dofs, entries, bytes_read, bytes_written, flops, launches, python_calls) -> tuple:
+    """Ops of one transient_device step: the fused product and vector updates (bytes and flops per dof besides the 12
+    bytes and 2 flops per stored entry), its launches and the Python calls around them."""
+    return (te.Elementwise(_CSR_ENTRY_BYTES * float(entries) + bytes_read * float(dofs), bytes_written * float(dofs),
+                           launches, flops=2.0 * entries + flops * dofs, flop_bytes=8), te.PythonCalls(python_calls))
 
 
 def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
@@ -620,7 +664,7 @@ PRESSURE_ACOUSTICS_TRANSIENT = PhysicsType(
     time_estimate=_time_estimate,
     dimensions=(2, 3),
     solver_roles={'linear': TRANSIENT_LINEAR_ROLE},
-    backends=('gpu', 'cpu'),   # host assembly and stepping either way; the state array on the Domain's xp
+    backends=('gpu', 'cpu'),   # host assembly; gpu: explicit steps and Newmark ones with cuDSS on the device
     grids=_GRIDS,
     mesh_method=_mesh_method,
 )
@@ -631,9 +675,10 @@ def _selftest_cases():
     from .selftests_coupling3d import COUPLING_TRANSIENT_3D_SELFTEST_CASES
     from .selftests_coupling_transient import COUPLING_TRANSIENT_SELFTEST_CASES
     from .selftests_transient import TRANSIENT_SELFTEST_CASES
+    from .selftests_transient_device import TRANSIENT_DEVICE_SELFTEST_CASES
     from .selftests_transient3d import TRANSIENT_3D_SELFTEST_CASES
     return (TRANSIENT_SELFTEST_CASES + COUPLING_TRANSIENT_SELFTEST_CASES + TRANSIENT_3D_SELFTEST_CASES
-            + COUPLING_TRANSIENT_3D_SELFTEST_CASES)
+            + COUPLING_TRANSIENT_3D_SELFTEST_CASES + TRANSIENT_DEVICE_SELFTEST_CASES)
 
 
 def register(registry):
