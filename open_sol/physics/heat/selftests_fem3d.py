@@ -1,13 +1,15 @@
 """Heat on tetrahedron meshes (FEMHeatPhysics3D, builtin Kuhn 'tetrahedra' meshes, no gmsh): a heated slab between held
 faces (quadratic and linear) and with a convective face (quadratic) against the closed forms, a temperature held on an
-object's interface faces, the decay rate of a transient slab, and the cpu vs gpu backends; model runs read through
-feature results (probes) only. Registered by definition.register."""
+object's interface faces, the decay rate of a transient slab, the cpu vs gpu backends and a transient with loads of time
+on the cpu and with device steps on the gpu (triangles too); model runs read through feature results. Registered by
+definition.register."""
 import math
 
 import numpy as np
 
-from ...core.constants import TETRAHEDRON_MESH
+from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
+from ...model.selftest_helpers import with_exact_cg
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            SolverDefaultsSpec, StudySpec)
 from .selftests_fem import _decay_rate, _probe_rise   # same PHYSICS_NAME and REFERENCE_T
@@ -195,6 +197,88 @@ def _check_backends(results_by_name):
             'details': {'relative_differences': differences}}
 
 
+# ---- cpu vs gpu transients: the device step (fem.diffusion_device) with loads of t, on both mesh kinds ----
+STEP_COUNT = 12                    # steps of TRANSIENT_STEP: the first of a gpu run is solved with host vectors
+STEP_CELLS = {TRIANGLE_MESH: TRANSIENT_SIZE[0] / 12.0, TETRAHEDRON_MESH: TRANSIENT_CELL}
+STEP_SOURCE = 2e8                  # W/m^3: ~2 K per step, tripled over the run
+STEP_WALL_RATE = 100.0             # K/s on x_lo: 12 K over the run
+STEP_TRANSFER = 2000.0             # W/(m^2 K) on x_hi: h L / k = 2
+# relative to the largest rise: float32 samples ~3e-8 of 300 K over ~20 K, exact / 1e-12 solves
+STEP_TOLERANCE = 1e-5
+
+
+def _step_spec(kind, backend) -> ModelSpec:
+    """A slab with a source and an x_lo temperature of t and a convective x_hi face; quadratic triangles or linear
+    tetrahedra."""
+    length, width, height = TRANSIENT_SIZE
+    solid = kind == TETRAHEDRON_MESH
+    depth, z = ({'size_z': height}, {'z': 0.5 * height}) if solid else ({}, {})
+    return ModelSpec(
+        title=f'Self-test: transient slab with loads of time on {kind}',
+        domain=DomainSpec(size_x=length, size_y=width, **depth),
+        geometry=[GeometrySpec('middle', 'point', {'x': 0.5 * length, 'y': 0.5 * width, **z}),
+                  GeometrySpec('outlet', 'point', {'x': 0.9 * length, 'y': 0.3 * width, **z})],
+        materials=[MaterialSpec('solid', properties=dict(TRANSIENT_PROPERTIES), selection=['all'])],
+        physics=[PhysicsSpec(PHYSICS_NAME, HEAT_TYPE_NAME, settings={
+            'T0': REFERENCE_T, 'time_mode': 'transient', 'time_step': TRANSIENT_STEP,
+            'discretization': 'linear' if solid else 'quadratic'}, features=[
+                FeatureSpec('wall', 'temperature', ['x_lo'],
+                            {'temperature': f'{REFERENCE_T!r} + {STEP_WALL_RATE!r} * t'}),
+                FeatureSpec('air', 'convection', ['x_hi'], {'h': STEP_TRANSFER, 'T_ext': REFERENCE_T}),
+                FeatureSpec('source', 'heat_source', ['all'],
+                            {'Q': f'{STEP_SOURCE!r} * (1 + {2.0 / (STEP_COUNT * TRANSIENT_STEP)!r} * t)'}),
+                *(FeatureSpec(f'{name}_probe', 'temperature_probe', [name]) for name in ('middle', 'outlet'))])],
+        meshes=[MeshSpec(name='mesh', kind=kind, mode='uniform', dx=STEP_CELLS[kind], mesher='builtin')],
+        solver_defaults=SolverDefaultsSpec(backend=backend),
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': STEP_COUNT * TRANSIENT_STEP}))
+
+
+def _step_runs():
+    """Per mesh kind: cpu (Automatic SuperLU), gpu (Automatic: cuDSS with nvmath-python, else host SuperLU) and gpu with
+    an exact pcg node."""
+    runs = {}
+    for kind in (TRIANGLE_MESH, TETRAHEDRON_MESH):
+        runs[f'{kind}_cpu'] = _step_spec(kind, 'cpu')
+        runs[f'{kind}_gpu'] = _step_spec(kind, 'gpu')
+        runs[f'{kind}_gpu_pcg'] = with_exact_cg(_step_spec(kind, 'gpu'))
+    return runs
+
+
+def _check_steps(results_by_name):
+    """Largest difference of the gpu runs' probe series and final T field from the cpu run's over the largest rise; a
+    pcg run must have taken every step but the first on the device, a cuDSS run too."""
+    errors, steps = {}, {}
+    for kind in (TRIANGLE_MESH, TETRAHEDRON_MESH):
+        cpu = results_by_name[f'{kind}_cpu']
+        expected = _step_records(cpu)
+        rise = max(float(np.nanmax(np.abs(values - REFERENCE_T))) for values in expected.values())
+        for run in (f'{kind}_gpu', f'{kind}_gpu_pcg'):
+            if run not in results_by_name:   # no usable GPU
+                continue
+            for name, values in _step_records(results_by_name[run]).items():
+                same = values.shape == expected[name].shape and np.array_equal(np.isnan(values),
+                                                                               np.isnan(expected[name]))
+                errors[f'{run}.{name}'] = (float(np.nanmax(np.abs(values - expected[name]))) / rise if same
+                                           else math.inf)
+            record = (results_by_name[run].summary().get('solvers') or {}).get(PHYSICS_NAME) or {}
+            back_end = ((record.get('roles') or {}).get('linear') or {}).get('counters', {}).get('back_end')
+            steps[run] = int((record.get('counters') or {}).get('device_steps', 0))
+            if steps[run] != STEP_COUNT - 1 and (run.endswith('_pcg') or str(back_end).startswith('cudss')):
+                errors[f'{run}.device_steps'] = math.inf
+        errors[f'{kind}_cpu.rise'] = 0.0 if rise > 1.0 else math.inf   # the run heated at all
+    error = max(errors.values())
+    return {'measured': error, 'expected': 0.0, 'error': error, 'tolerance': STEP_TOLERANCE,
+            'details': {'relative_differences': errors, 'device_steps': steps}}
+
+
+def _step_records(results) -> dict:
+    """{name: float64 array [K]} of a run's probe series and its final T field."""
+    records = {name: np.asarray(results.result(PHYSICS_NAME, f'{name}_probe')['values'], dtype=np.float64)
+               for name in ('middle', 'outlet')}
+    records['field'] = np.asarray(results.field(f'{PHYSICS_NAME}.T').values, dtype=np.float64)
+    return records
+
+
 FEM_3D_SELFTEST_CASES = (
     SelfTestCase(
         name='heat_fem3d_slab', label='Heat on tetrahedra: heated slab',
@@ -232,4 +316,14 @@ FEM_3D_SELFTEST_CASES = (
                      f'probe-rise differences, tolerance {_BACKEND_TOLERANCE:g}. Without a usable GPU the cpu run is '
                      'checked against the closed form instead.'),
         specs=_backend_runs, check=_check_backends, backends=('cpu', 'gpu')),
+    SelfTestCase(
+        name='heat_fem_transient_cpu_gpu', label='Heat on triangles and tetrahedra: transient on the device vs CPU',
+        description=(f'{STEP_COUNT} implicit-Euler steps of {TRANSIENT_STEP:g} s of a 1 mm slab (k = 1, rho cp = 1e6): '
+                     'quadratic triangles, linear builtin tetrahedra, a heat source and an x_lo temperature of '
+                     'time, convection on x_hi, two probes. Runs on the cpu (Automatic host SuperLU), on the gpu with '
+                     'the Automatic solver (cuDSS with nvmath-python, else SuperLU: host vectors) and an exact pcg '
+                     'node. Compared: the probe series and the final T field relative to the largest rise, tolerance '
+                     f'{STEP_TOLERANCE:g} (float32 T); pcg and cuDSS runs must report {STEP_COUNT - 1} device steps '
+                     '(every one but the first of the assembly). Without a usable GPU only the cpu runs are made.'),
+        specs=_step_runs, check=_check_steps, backends=('cpu', 'gpu')),
 )

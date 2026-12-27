@@ -8,6 +8,7 @@ import numpy as np
 
 from ...core.fv_diffusion import BCSide
 from ...fem.diffusion3d import FEMDiffusionPhysicsBase3D, coefficient_tensor_3d
+from ...fem.elements3d import lagrange_basis_3d
 from ...fem.mesh3d import sliver_warnings
 from ...fem.renderer3d import LagrangeSampleRenderer
 from .renderer import FEM_FIELD_INFOS
@@ -77,10 +78,16 @@ class FEMHeatPhysics3D(FEMHeatMixin, FEMDiffusionPhysicsBase3D):
     def _entity_rise(self, faces) -> np.ndarray:
         """Rise at the face centroids (P2: -1/9 of each corner + 4/9 of each edge dof; P1: the corner mean)."""
         local = self.system.full.face_local_dofs(faces)   # corners, then (P2) the edges ab, ac, bc
-        values = self.system.values[local]
+        values = self.system.host_values[local]
         if self.system.order == 2:
             return (4.0 * values[:, 3:].sum(axis=1) - values[:, :3].sum(axis=1)) / 9.0
         return values.mean(axis=1)
+
+    def _probe_weights(self) -> tuple:
+        """(full-mesh dofs (p, n_local), Lagrange basis (p, n_local)) of the located probes."""
+        _, elements, references = zip(*self.probes)
+        weights, _ = lagrange_basis_3d(self.system.order, np.array(references), gradients=False)
+        return self.system.full.element_dofs[np.array(elements)], weights
 
     def add_point_heat_source_at(self, point, power: float) -> None:
         """Point heat source of total power P [W] at (x, y, z) [m]."""

@@ -216,6 +216,12 @@ class DiffusionDirectSolver(ExactSolveRecord):
         self._host_operator = host_operator.tocsr() if self.compute_residual else None
         self._device_operator = None
 
+    @property
+    def solves_on_device(self) -> bool:
+        """Whether solve keeps the vectors on the device: a cuDSS factor (SuperLU, MUMPS and PARDISO solve on the host,
+        one transfer each way)."""
+        return is_cudss_factor(self._factor)
+
     def release_factor(self) -> None:
         """Drop the factor (a cuDSS factor's device memory, outside the cupy pool, or a MUMPS / PARDISO factor's
         library memory, freed now); the next solve needs a factorize. Counters stay."""

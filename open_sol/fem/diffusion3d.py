@@ -16,12 +16,13 @@ from ..core.memory_estimate import MemoryEstimate, host_real_lu_bytes
 from ..core.monitors import FieldProbe
 from .assembly3d import (SplitCoefficient, assemble_face_load_3d, assemble_face_mass_3d, assemble_lagrange_load_3d,
                          assemble_lagrange_mass_3d, assemble_lagrange_stiffness_3d, assemble_point_load_3d,
-                         element_integrals_3d)
+                         element_integrals_3d, element_load_integrals_3d)
 from .diffusion import (EdgeCondition as FaceCondition,   # FaceCondition: the same kinds on faces
                         FEMDiffusionPhysicsCommon, FEMDiffusionSystemCommon, KeptTerms, active_dofs, diagonal_csr,
                         direct_factor_item, fem_system_estimate, host_direct_name, lagrange_entries_per_dof,
                         robin_anchoring, robin_assembled)
 from .dofs3d import lagrange_dofs_3d
+from .elements3d import lagrange_basis_3d
 from .mesh import side_members
 from .mesh3d import clamp_into_window_3d, plane_slack, window_faces
 from .sampling3d import PointLocator3D, centroid_values_3d, evaluate_lagrange_3d
@@ -108,7 +109,7 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
 
     def set_element_values(self, element_mask, value) -> None:
         """Write u = value on every dof of the masked elements (initial / held values)."""
-        self.values[self.full.element_dofs_of(np.asarray(element_mask, dtype=bool))] = value
+        self._write_values(self.full.element_dofs_of(np.asarray(element_mask, dtype=bool)), value)
 
     def add_point_source(self, element, reference, power) -> None:
         """Add a point source of total `power` at a located point (element >= 0, reference coordinates (3,)); dropped
@@ -171,6 +172,7 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         active &= self.window_elements
         if not active.any():
             raise ValueError(f'{self.label()}: no window element conducts, loses or stores (all coefficients 0)')
+        self._release_device_step()
         self.active = active
         kept = self._terms
         coefficient, degree = tensor, None
@@ -275,7 +277,7 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         fixed_value, self._dof_owner = self._fixed_values()
         fixed = self._fixed
         self._lift = (self._coupling @ fixed_value[fixed]) if fixed.size else np.zeros(self._free.size)
-        self.values[fixed] = fixed_value[fixed]
+        self._write_values(fixed, fixed_value[fixed])
         self._static_load = static_load
         self._constants_stale = False
 
@@ -288,21 +290,14 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
             raise RuntimeError(f'{self.label()}: assemble before solve')
         if self._constants_stale:
             self._refresh_constant_terms()
-        full = self.full
         load = self._static_load.copy()
         if extra_load is not None:
             load += np.asarray(extra_load, dtype=np.float64)
         if source_density is not None:
             density = np.asarray(source_density, dtype=np.float64)
             if density.any():
-                load += assemble_lagrange_load_3d(full, density, elements=self.active)
-        for faces, condition, _ in self._all_face_conditions():
-            if condition.kind == 'neumann' and condition.value != 0.0 and len(faces):
-                load += assemble_face_load_3d(full, self._active_faces(faces), condition.value)
-        sources = [entry for entry in self.point_sources if self.active[entry[0]]]
-        if sources:
-            elements, references, powers = zip(*sources)
-            load += assemble_point_load_3d(full, np.array(elements), np.array(references), np.array(powers))
+                load += assemble_lagrange_load_3d(self.full, density, elements=self.active)
+        self._add_set_loads(load)
         if self._capacity_matrix is not None:
             load += self._capacity_matrix @ self.values
         if self._capacity_diagonal is not None:
@@ -324,11 +319,43 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
     def _extend_padding(self) -> None:
         self._extend_into_shell()
 
+    def _padding_weights(self):
+        if self._shell is None:
+            self._shell = shell_dof_locations(self.reference_full)
+        ids, elements, reference = self._shell
+        found = np.flatnonzero(elements >= 0)   # as _extend_into_shell: the others keep their value
+        if not found.size:
+            return None
+        weights, _ = lagrange_basis_3d(self.order, reference[found], gradients=False)
+        return ids[found], self.full.element_dofs[elements[found]], weights
+
+    def _source_integrals(self) -> tuple:
+        elements, integrals = element_load_integrals_3d(self.full, self.active)
+        return elements, self.full.element_dofs[elements], integrals
+
+    def _set_loads_key(self):
+        fluxes = tuple((index, condition.value) for index, (faces, condition, _) in enumerate(
+            self._all_face_conditions()) if condition.kind == 'neumann' and condition.value != 0.0 and len(faces))
+        return fluxes, len(self.point_sources)   # an append-only list of unchanged entries
+
+    def _add_set_loads(self, load) -> None:
+        full = self.full
+        for faces, condition, _ in self._all_face_conditions():
+            if condition.kind == 'neumann' and condition.value != 0.0 and len(faces):
+                load += assemble_face_load_3d(full, self._active_faces(faces), condition.value)
+        sources = [entry for entry in self.point_sources if self.active[entry[0]]]
+        if sources:
+            elements, references, powers = zip(*sources)
+            load += assemble_point_load_3d(full, np.array(elements), np.array(references), np.array(powers))
+
+    def _centroid_weights(self) -> np.ndarray:
+        return lagrange_basis_3d(self.order, np.full((1, 3), 0.25), gradients=False)[0][0]
+
     # ---- reactions, fluxes, post-processing ----
     def reaction(self, dof_indices) -> float:
         """Sum of (A u - b) of the last solve over dofs: the flux leaving those fixed dofs into the domain [c u m];
         sources on them are subtracted."""
-        residual = self._matrix @ self.values - self._load
+        residual = self._matrix @ self.host_values - self._load
         return float(residual[np.asarray(dof_indices, dtype=np.int64)].sum())
 
     def face_flux(self, face) -> float:
@@ -352,21 +379,21 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         if condition.kind == 'neumann':
             return condition.value * float(assemble_face_load_3d(full, faces, 1.0).sum())
         drive = assemble_face_load_3d(full, faces, condition.h * condition.external).sum()
-        return float(drive - (assemble_face_mass_3d(full, faces, condition.h) @ self.values).sum())
+        return float(drive - (assemble_face_mass_3d(full, faces, condition.h) @ self.host_values).sum())
 
     def value_at(self, elements, reference) -> np.ndarray:
         """u at located points (NaN where the element is -1)."""
-        values, _ = evaluate_lagrange_3d(self.full, self.values, elements, reference, gradients=False)
+        values, _ = evaluate_lagrange_3d(self.full, self.host_values, elements, reference, gradients=False)
         return values
 
     def centroid_values(self) -> np.ndarray:
         """Float64 u at every element's reference centroid (D12: the per-element state)."""
-        return centroid_values_3d(self.full, self.values)
+        return centroid_values_3d(self.full, self.host_values)
 
     def element_integrals(self, tensor=None) -> dict:
         """fem.assembly3d.element_integrals_3d of the last solution over the active elements (0 elsewhere)."""
         elements = np.zeros(self.mesh.n_elements, dtype=bool) if self.active is None else self.active
-        return element_integrals_3d(self.full, self.values, elements=elements, tensor=tensor)
+        return element_integrals_3d(self.full, self.host_values, elements=elements, tensor=tensor)
 
 
 def shell_dof_locations(full) -> tuple:

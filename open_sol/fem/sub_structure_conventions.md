@@ -152,6 +152,15 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   regions, losses and materials re-assemble; Dirichlet / Robin-external values refresh the lift on the next solve and
   Neumann values are read every solve, so a fixed-dt transient factors once. Terms whose inputs repeat (KeptTerms,
   SlotSum, ReducedSplit) are reused, so a radiation or sigma(T) loop re-assembles only what moved, on one pattern.
+- Device step (`diffusion_device.py`, both dims): with `device_steps` set (heat only) a gpu transient without
+  re-assembly runs load, solve, field, padding and centroids on the device; `_device_step_ready` is the only predicate
+  (its docstring lists what keeps `solve`: phase change, periodic ties, host factors, the first solve of every
+  assembly). `solve` stays the reference form: a new load or matrix term goes into `_static_load`, `_add_set_loads`
+  (with `_set_loads_key`) or the operator, never into `solve` alone, else the device step drops it.
+- Ownership of the unknown: read `host_values` (read-only, downloads once per device step), write `values` (makes the
+  host the master: the next device step uploads the whole field) or `_write_values(ids, ...)` (every current copy).
+  Never keep a `values` array across a step: after a device step it reads NaN and refuses writes. `_load` downloads on
+  first read (reactions, fluxes). `assemble` calls `_release_device_step` before it touches the dof maps.
 - Lumped capacity (heat phase change, both dims): `assemble(capacity_over_dt, lumped=element mask, nodal_capacity=)`
   keeps the consistent mass off the lumped elements and adds a FULL-numbering diagonal (explicit zeros: stable
   pattern; `row_sum_masses` = assemble_load of the masked density, order 1 only: P2 row sums are <= 0).

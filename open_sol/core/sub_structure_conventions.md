@@ -69,6 +69,10 @@ A new accepted sync joins this list.
   (change and residual norms) and one or two per assembly (which phase cells are free); a pcg
   'geometric_multigrid' setup reads two (operator summary, coarsest level) per factorize, so per re-assembly or in-place
   refresh (`refresh_cells` too).
+- FEM diffusion on the device route (heat on triangles / tetrahedra, `fem.diffusion_device`): none per step beside the
+  linear solver's (pcg: as above); one field and one load download per device step whose nodal field, fluxes or
+  reactions are read (`host_values`, `_load`), one field upload after a host write. The host route: source down,
+  right-hand side up, solution down and T up, every solve.
 - EM: the FDFD solve (scipy_splu: one rhs / solution transfer each); one HarmonicModeMonitor transfer per solve; one
   grid-row transfer per FDFD port mode re-solve (per reassembly) and per FDTD mode-port recalibration after the first
   step (material drift check, re-solve above `mode_ports._RESOLVE_DRIFT`); the E_z ohmic-box refresh per

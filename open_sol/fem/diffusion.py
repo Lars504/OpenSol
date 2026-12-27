@@ -20,10 +20,10 @@ from ..core.monitors import FieldProbe
 from ..core.solver_base import PhysicsSolver
 from .assembly import (_element_groups, _lagrange_at, _weights, assemble_edge_load, assemble_edge_mass, assemble_load,
                        assemble_mass, assemble_stiffness, element_basis_integrals, element_gradient_integrals,
-                       pattern_sum)
+                       element_load_integrals, pattern_sum)
 from .coefficient_pde import DeformedMesh
 from .dofs import lagrange_dofs
-from .elements import element_geometry, lagrange_basis
+from .elements import element_geometry, lagrange_basis, lagrange_values
 from .mesh import one_sided, side_members
 from .mesher import clamp_into_window, window_inset
 from .sampling import evaluate, locator
@@ -49,7 +49,8 @@ class EdgeCondition:
 class FEMDiffusionSystemCommon:
     """Dimension-free part of FEMDiffusionSystem (triangles) and diffusion3d.FEMDiffusionSystem3D (tetrahedra): the
     linear solver, condition sequences and factor reuse, held regions, volumetric losses, the anchor check and the
-    factorisation / solve of the reduced operator. Subclasses provide `values`, `face_conditions` and _full_ids."""
+    factorisation / solve of the reduced operator, the host / device ownership of `values`. Subclasses set `values` and
+    `face_conditions` and provide _full_ids and the hooks of the device step."""
 
     def __init__(self, mesh, order, linear_solver, backend, label, unknown_name, anchor_text, remedy_text,
                  require_anchors):
@@ -91,6 +92,13 @@ class FEMDiffusionSystemCommon:
         self._free = self._fixed = self._dof_owner = None
         self._coupling = None       # reduced rows x fixed columns of the last assembly (the lift)
         self._lift = self._static_load = self._load = self._solution = None
+        # device step (gpu, step_on_device): asked for by the owner through device_steps (heat; the others never)
+        self.device_steps = False
+        self._device = None             # fem.diffusion_device.DeviceDiffusionStep of the current assembly
+        self._device_constants = None   # (_static_load, _set_loads_key()) its constant load was sent for
+        self._host_valid, self._device_valid = True, False
+        self._solves_since_assembly = 0
+        self.n_device_steps = self.n_value_downloads = self.n_value_uploads = 0   # work counters
         # periodic / sector ties (fem.periodic_constraints; FEMDiffusionSystem3D.add_periodic_pairs): the free dofs
         # solve on their class roots, P^T K P; None: the free dofs themselves
         self.periodic = None
@@ -103,6 +111,169 @@ class FEMDiffusionSystemCommon:
 
     def _full_ids(self, ids) -> np.ndarray:
         """Full-mesh ids (into `values`) of system dofs (the numbering of _free / _fixed)."""
+        raise NotImplementedError
+
+    # ---- values and load: host arrays, or the device arrays of a device step (step_on_device) ----
+    # `_values` is the one host buffer; _host_valid / _device_valid say which copies hold the current field (at least
+    # one always does). After a device step the host buffer reads NaN and is read-only until an accessor refills it, so
+    # an array kept from an earlier `values` never passes for the current field.
+    @property
+    def values(self) -> np.ndarray:
+        """Host float64 u per full-mesh dof, writable in place: the host copy is the master from here on, so the next
+        device step uploads it. Code that only reads takes host_values."""
+        self._pull_values()
+        self._device_valid = False
+        self._values.flags.writeable = True
+        return self._values
+
+    @values.setter
+    def values(self, values) -> None:
+        self._values = values
+        self._host_valid, self._device_valid = True, False
+
+    @property
+    def host_values(self) -> np.ndarray:
+        """Read-only view of the host float64 u per full-mesh dof (downloaded once per device step that is read); the
+        device copy of a device step stays current."""
+        self._pull_values()
+        view = self._values.view()
+        view.flags.writeable = False
+        return view
+
+    def _pull_values(self) -> None:
+        """Refill the host buffer from the device copy when a device step left it stale."""
+        if self._host_valid:
+            return
+        self._values.flags.writeable = True
+        self._device.read_values(self._values)
+        self._values.flags.writeable = False   # the device copy is current too: writes go through `values`
+        self._host_valid = True
+        self.n_value_downloads += 1
+
+    def _write_values(self, ids, values) -> None:
+        """u[ids] = values (a number or one per id; ids unique) in every current copy: no transfer of the whole
+        field."""
+        if self._host_valid:
+            self._values.flags.writeable = True
+            self._values[ids] = values
+            self._values.flags.writeable = not self._device_valid
+        if self._device_valid:
+            self._device.write_values(ids, values)
+
+    @property
+    def _load(self):
+        """Load vector of the last solve per system dof (reactions, residuals; None before the first): downloaded on
+        the first read after a device step."""
+        if self._load_on_device:
+            self._host_load = self._device.read_load()
+            self._load_on_device = False
+        return self._host_load
+
+    @_load.setter
+    def _load(self, load) -> None:
+        self._host_load = load
+        self._load_on_device = False
+
+    # ---- device step (fem.diffusion_device): the gpu route of a transient step without re-assembly ----
+    def _device_step_ready(self) -> bool:
+        """The one predicate of the device step: an owner that asked for it (device_steps), the gpu backend, a
+        consistent capacity (implicit Euler) and nothing of a lumped one (phase change: its Newton needs host
+        residuals), no periodic reduction, a linear solver that takes and gives device vectors (pcg, cuDSS) and a host
+        solve on this assembly already done: a run that re-assembles every step (radiation, k(T), a new dt) never
+        pays for the device arrays. Everything else keeps `solve`."""
+        return (self.device_steps and self.backend == 'gpu' and not self.operator_dirty
+                and self._solves_since_assembly > 0 and self._capacity_matrix is not None
+                and self._capacity_diagonal is None and self.reduction is None and self._free.size > 0
+                and getattr(self.linear_solver, 'solves_on_device', False))
+
+    def step_on_device(self, first_density, second_density) -> bool:
+        """solve(first_density + second_density) (float32 device arrays per mesh element) with every vector on the
+        device; False (nothing done) when _device_step_ready refuses, the caller then solves on the host. `values` and
+        the load are downloaded only when read; the start vector, stop reference and formulas are those of solve."""
+        if not self._device_step_ready():
+            return False
+        if self._constants_stale:
+            self._refresh_constant_terms()   # host, its fixed values through _write_values
+        if self._device is None:
+            self._device = self._bind_device_step()
+        device = self._device
+        if not self._device_valid:
+            device.upload_values(self._values)
+            self._device_valid = True
+            self.n_value_uploads += 1
+        key = self._set_loads_key()
+        if self._device_constants is None or (self._device_constants[0] is not self._static_load
+                                              or self._device_constants[1] != key):
+            constant = self._static_load.copy()
+            self._add_set_loads(constant)
+            device.set_constants(constant, self._lift)
+            self._device_constants = (self._static_load, key)
+        device.step(first_density, second_density, self.linear_solver, self._solution)
+        if self._host_valid:
+            self._values.flags.writeable = True
+            self._values.fill(np.nan)
+            self._host_valid = False
+        self._values.flags.writeable = False
+        self._load_on_device = True
+        self.n_solves += 1
+        self.n_device_steps += 1
+        return True
+
+    def _bind_device_step(self):
+        """fem.diffusion_device.DeviceDiffusionStep of the current assembly."""
+        from .diffusion_device import DeviceDiffusionStep, load_operator
+        elements, element_dofs, integrals = self._source_integrals()
+        n_system = self._capacity_matrix.shape[0]
+        return DeviceDiffusionStep(
+            capacity=self._capacity_matrix, system_ids=self._full_ids(np.arange(n_system)),
+            source=load_operator(n_system, self.mesh.n_elements, elements, element_dofs, integrals), free=self._free,
+            element_dofs=self.full.element_dofs, centroid_weights=self._centroid_weights(),
+            padding=self._padding_weights(), n_values=self.full.n_dofs, dtype=self._solve_dtype())
+
+    def _release_device_step(self) -> None:
+        """Before a new assembly: the values and the load come back to the host and the device arrays (bound to the
+        old operator, dof map and geometry) are dropped."""
+        self._solves_since_assembly = 0
+        if self._device is None:
+            return
+        self._pull_values()
+        self._load = self._load   # the getter downloads a device load
+        self._values.flags.writeable = True
+        self._device_valid = False
+        self._device = self._device_constants = None
+
+    @property
+    def device_values_current(self) -> bool:
+        """Whether the device holds the current field (centroid_values_on_device, sample_on_device)."""
+        return self._device_valid
+
+    def centroid_values_on_device(self, offset, out) -> None:
+        """out[...] = offset + u at the element centroids (float32 device array), summed in float64."""
+        self._device.centroids(offset, out)
+
+    def sample_on_device(self, gather, offset, out) -> None:
+        """out[...] = offset + u at the points of a diffusion_device.FieldGather (float32 device array)."""
+        gather(self._device.values, offset, out)
+
+    def _source_integrals(self) -> tuple:
+        """(mesh element ids (m,), their system dofs (m, n_local), int phi_i (m, n_local)) of the active elements, at
+        the quadrature of solve's P0 source load."""
+        raise NotImplementedError
+
+    def _set_loads_key(self):
+        """What _add_set_loads depends on, compared by == (the loads are rebuilt when it changes)."""
+        raise NotImplementedError
+
+    def _add_set_loads(self, load) -> None:
+        """load += the Neumann and point source terms at their current values."""
+        raise NotImplementedError
+
+    def _centroid_weights(self) -> np.ndarray:
+        """(n_local,) basis values at the reference centroid."""
+        raise NotImplementedError
+
+    def _padding_weights(self):
+        """(full ids (p,), dofs (p, n_local), weights (p, n_local)) of _extend_padding, None without padding dofs."""
         raise NotImplementedError
 
     # ---- conditions and sources ----
@@ -258,6 +429,7 @@ class FEMDiffusionSystemCommon:
             if self.reduction is not None:
                 solution = self.reduction.prolong(solution)
             self.values[self._full_ids(self._free)] = solution
+        self._solves_since_assembly += 1
 
 
 class FEMDiffusionSystem(FEMDiffusionSystemCommon):
@@ -322,7 +494,7 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
     def set_element_values(self, element_mask, value) -> None:
         """Write u = value on every dof of the masked elements (initial / held values)."""
         ids = np.unique(self.full.element_dofs[np.asarray(element_mask, dtype=bool)])
-        self.values[ids] = value
+        self._write_values(ids, value)
 
     def set_loss(self, element_mask, coefficient, external) -> None:
         """Replace every volumetric loss by a (u - external) on the masked elements (for a physics owning the whole
@@ -384,6 +556,7 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
         active &= self.window_elements
         if not active.any():
             raise ValueError(f'{self.label()}: no window element conducts, loses or stores (all coefficients 0)')
+        self._release_device_step()
         dofs = self._active_dof_map(active)
         axisymmetric = self.axisymmetric
         kept = self._terms
@@ -472,7 +645,7 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
         fixed_value, self._dof_owner = self._fixed_values(dofs)
         fixed = self._fixed
         self._lift = (self._coupling @ fixed_value[fixed]) if fixed.size else np.zeros(self._free.size)
-        self.values[dofs.global_ids[fixed]] = fixed_value[fixed]
+        self._write_values(dofs.global_ids[fixed], fixed_value[fixed])
         self._static_load = static_load
         self._constants_stale = False
 
@@ -486,19 +659,14 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
         if self._constants_stale:
             self._refresh_constant_terms()
         dofs = self.dofs
-        axisymmetric = self.axisymmetric
         load = self._static_load.copy()
         if extra_load is not None:
             load += np.asarray(extra_load, dtype=np.float64)[dofs.global_ids]
         if source_density is not None:
             density = np.asarray(source_density, dtype=np.float64)
             if density.any():
-                load += assemble_load(dofs, density, axisymmetric=axisymmetric)
-        for edges, condition, _ in self._all_edge_conditions():
-            if condition.kind == 'neumann' and condition.value != 0.0 and len(edges):
-                load += assemble_edge_load(dofs, edges, condition.value, axisymmetric=axisymmetric)
-        for node, power in self.point_sources.items():
-            load[dofs.node_dofs([node])] += power / (RING_ANGLE if axisymmetric else 1.0)
+                load += assemble_load(dofs, density, axisymmetric=self.axisymmetric)
+        self._add_set_loads(load)
         if self._capacity_matrix is not None:
             load += self._capacity_matrix @ self.values[dofs.global_ids]
         if self._capacity_diagonal is not None:
@@ -518,11 +686,39 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
     def _extend_padding(self) -> None:
         self._extend_into_ring()
 
+    def _padding_weights(self):
+        if self._ring is None:
+            self._ring = ring_dof_locations(self.full)
+        ids, location = self._ring
+        if not ids.size:
+            return None
+        position = np.where(location.found, self.full.element_position[np.maximum(location.element, 0)], -1)
+        weights = lagrange_values(self.order, location.reference)
+        weights = np.where((position >= 0)[:, None], weights, np.nan)   # evaluate: NaN outside the map's elements
+        return ids, self.full.element_dofs[np.maximum(position, 0)], weights
+
+    def _source_integrals(self) -> tuple:
+        dofs = self.dofs
+        return dofs.elements, dofs.element_dofs, element_load_integrals(dofs, axisymmetric=self.axisymmetric)
+
+    def _set_loads_key(self):
+        fluxes = tuple((index, condition.value) for index, (edges, condition, _) in enumerate(
+            self._all_edge_conditions()) if condition.kind == 'neumann' and condition.value != 0.0 and len(edges))
+        return fluxes, tuple(self.point_sources.items())
+
+    def _add_set_loads(self, load) -> None:
+        dofs, axisymmetric = self.dofs, self.axisymmetric
+        for edges, condition, _ in self._all_edge_conditions():
+            if condition.kind == 'neumann' and condition.value != 0.0 and len(edges):
+                load += assemble_edge_load(dofs, edges, condition.value, axisymmetric=axisymmetric)
+        for node, power in self.point_sources.items():
+            load[dofs.node_dofs([node])] += power / (RING_ANGLE if axisymmetric else 1.0)
+
     # ---- reactions, fluxes, post-processing ----
     def reaction(self, dof_indices) -> float:
         """Sum of (A u - b) of the last solve over active dofs: the flux leaving those fixed dofs into the domain [c u
         per m; axisymmetric per radian]; sources on them are subtracted."""
-        u = self.values[self.dofs.global_ids]
+        u = self.host_values[self.dofs.global_ids]
         residual = self._matrix @ u - self._load
         return float(residual[np.asarray(dof_indices, dtype=np.int64)].sum())
 
@@ -549,14 +745,16 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
             return self.reaction(dofs.edge_dofs(edges))
         if condition.kind == 'neumann':
             return condition.value * float(assemble_edge_load(dofs, edges, 1.0, axisymmetric=axisymmetric).sum())
-        u = self.values[dofs.global_ids]
+        u = self.host_values[dofs.global_ids]
         drive = assemble_edge_load(dofs, edges, condition.h * condition.external, axisymmetric=axisymmetric).sum()
         return float(drive - (assemble_edge_mass(dofs, edges, condition.h, axisymmetric=axisymmetric) @ u).sum())
 
     def centroid_values(self) -> np.ndarray:
         """Float64 u at every element's reference centroid (D12: the per-element state)."""
-        basis = lagrange_basis(self.order, np.array([[1.0 / 3.0, 1.0 / 3.0]]))[0][0]
-        return self.values[self.full.element_dofs] @ basis
+        return self.host_values[self.full.element_dofs] @ self._centroid_weights()
+
+    def _centroid_weights(self) -> np.ndarray:
+        return lagrange_basis(self.order, np.array([[1.0 / 3.0, 1.0 / 3.0]]))[0][0]
 
     def element_integrals(self, tensor=None) -> dict:
         """Per mesh element (0 off the active ones) of the last solution: 'measure' (area; x r axisymmetric), 'value'
@@ -568,7 +766,7 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
             result['dissipation'] = np.zeros(count)
         if dofs is None:
             return result
-        u = self.values[dofs.global_ids]
+        u = self.host_values[dofs.global_ids]
         base_degree = 2 * self.order + int(self.axisymmetric)
         if tensor is None:   # linear in u: cached per-element integrals (no geometry per call)
             # of the full map on the reference mesh; of the assembly map (built on the view) on a moved mesh
@@ -952,7 +1150,7 @@ class FEMDiffusionPhysicsCommon(PhysicsSolver):
 
     def nodal_field(self, offset=0.0) -> tuple:
         """(full-mesh Lagrange DofMap, host float64 coefficients + offset) of the unknown."""
-        return self.system.full, self.system.values + offset
+        return self.system.full, self.system.host_values + offset
 
     def element_field(self, array) -> tuple:
         """(P0 DofMap, host float64 per-element values) of a per-element array."""
@@ -1047,7 +1245,8 @@ class FEMDiffusionPhysicsBase(FEMDiffusionPhysicsCommon):
 
     def _record_probes(self, time, replace_same_time=False) -> None:
         for probe, node in self.probes:
-            probe.record_value(np.float32(self.reference_value + self.system.values[node]), time, replace_same_time)
+            value = np.float32(self.reference_value + self.system.host_values[node])
+            probe.record_value(value, time, replace_same_time)
 
 
 def lagrange_entries_per_dof(mesh, order) -> float:
@@ -1282,6 +1481,42 @@ def fem_solve_host_ops(mesh, order, transient) -> tuple:
     if transient:   # C/dt u_old: one host CSR product (8 B value + 4 B index per entry, vector read and written)
         stream += unknowns * (12.0 * entries + 16.0)
     return (HostStream(stream), Transfer(12.0 * elements + 16.0 * unknowns), PythonCalls(_SOLVE_NUMPY_CALLS))
+
+
+_DEVICE_STEP_CALLS = 32   # Python calls of a device step beside its solve: ~4 per launch (argument checks, dispatch)
+
+
+def fem_device_step_estimate(mesh, order, active_fraction=1.0) -> MemoryEstimate:
+    """Arrays of diffusion_device.DeviceDiffusionStep, allocated in the run at the second solve of an assembly (run
+    items), and the host copies of what it sent; the PML ring / shell maps are left out (a surface layer)."""
+    n_dofs, entries_per_dof = fem_time_system(mesh, order)
+    n_active = active_dofs(n_dofs, active_fraction)
+    elements = int(mesh.n_elements)
+    local = _LOCAL_DOFS[(mesh.kind, int(order))]
+    active_elements = int(round(elements * min(max(float(active_fraction), 0.0), 1.0)))
+    # field, constant load, load and both product outputs per dof; lift and right-hand side per unknown; density
+    vectors = FLOAT64_BYTES * (5 * n_dofs + 2 * n_active + elements)
+    capacity = FLOAT64_CSR_ENTRY_BYTES * int(round(entries_per_dof * n_active))
+    source = FLOAT64_CSR_ENTRY_BYTES * local * active_elements
+    maps = INT32_BYTES * (2 * (n_dofs + 1) + 2 * n_active + local * elements)
+    return MemoryEstimate.from_items(
+        run_items=(('FEM device step: field, loads, element density (float64)', vectors),
+                   ('FEM device step: capacity and source matrices, element dofs', capacity + source + maps)),
+        host_items=(('FEM device step: last sent load and lift', FLOAT64_BYTES * (n_dofs + n_active)),))
+
+
+def fem_device_step_ops(mesh, order) -> tuple:
+    """Ops of a device step beside its linear solve (diffusion_device header; no probes, no transfer): the
+    counterpart of fem_solve_host_ops."""
+    from ..core.time_estimate import PythonCalls, Spmv, elementwise   # lazy, as fem_solve_host_ops
+    unknowns, entries = fem_time_system(mesh, order)
+    elements = float(mesh.n_elements)
+    local = _LOCAL_DOFS[(mesh.kind, int(order))]
+    return (elementwise(elements, 1, 1, FLOAT64_BYTES),                     # density: two float32 read
+            Spmv(unknowns, local * elements, FLOAT64_BYTES), Spmv(unknowns, entries * unknowns, FLOAT64_BYTES),
+            elementwise(unknowns, 7, 3, FLOAT64_BYTES, launches=3),         # load, right-hand side, field
+            elementwise(elements, 1.5 * local, 0.5, FLOAT64_BYTES),         # centroids: values and dofs gathered
+            PythonCalls(_DEVICE_STEP_CALLS))
 
 
 # ---- solve method (core.solve_method) of the diffusion physics: DiffusionSystem (core.fv_diffusion*) and the FEM

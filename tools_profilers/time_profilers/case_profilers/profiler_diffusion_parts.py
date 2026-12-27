@@ -105,7 +105,9 @@ TENSOR_DIFFUSION_PARTS = methods(DIFFUSION_SYSTEM, (
 ), 'fv_diffusion_3d')
 
 # ---- FEM diffusion (fem.diffusion triangles, fem.diffusion3d tetrahedra) + assembly ----
-FEM_DIFFUSION_PARTS = methods('open_sol.fem.diffusion:FEMDiffusionSystem', (
+FEM_DIFFUSION_PARTS = methods('open_sol.fem.diffusion:FEMDiffusionSystemCommon', (
+    'step_on_device', '_bind_device_step', '_pull_values', 'centroid_values_on_device',
+), 'FEM diffusion') + methods('open_sol.fem.diffusion:FEMDiffusionSystem', (
     'assemble', '_fixed_values', '_refresh_constant_terms', '_check_anchors', '_factorize', 'solve',
     '_extend_into_ring', 'reaction', 'face_flux', 'inward_flux', 'centroid_values', 'element_integrals',
 ), 'FEMDiffusionSystem') + methods('open_sol.fem.diffusion:FEMDiffusionPhysicsBase', (
@@ -119,7 +121,9 @@ FEM_DIFFUSION_PARTS = methods('open_sol.fem.diffusion:FEMDiffusionSystem', (
 ), 'FEMDiffusionSystem') + methods('open_sol.fem.diffusion3d:FEMDiffusionSystem3D', (
     'assemble', '_factorize', 'solve', '_extend_into_shell', 'reaction', 'face_flux', 'inward_flux', 'value_at',
     'centroid_values', 'element_integrals',
-), 'FEMDiffusionSystem3D') + methods('open_sol.fem.diffusion3d:FEMDiffusionPhysicsBase3D', (
+), 'FEMDiffusionSystem3D') + methods('open_sol.fem.diffusion_device:DeviceDiffusionStep', (
+    'step', 'set_constants', 'upload_values', 'read_values', 'read_load',
+), 'DeviceDiffusionStep') + methods('open_sol.fem.diffusion3d:FEMDiffusionPhysicsBase3D', (
     'nodal_field', 'element_field', '_record_probes', '_locate_point',
 ), 'FEMDiffusionPhysicsBase3D') + functions('open_sol.fem.diffusion3d', (
     'shell_dof_locations', 'coefficient_tensor_3d',
