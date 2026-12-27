@@ -22,32 +22,32 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/: lines 731-735
 - open_sol/physics/acoustics/: lines 737-790
 - open_sol/physics/ale/: lines 792-798
-- open_sol/physics/em/: lines 800-948
-- open_sol/physics/em/solvers/: lines 950-974
-- open_sol/physics/em3d/: lines 976-1072
-- open_sol/physics/eme/: lines 1074-1095
-- open_sol/physics/fluid/: lines 1097-1128
-- open_sol/physics/heat/: lines 1130-1173
-- open_sol/physics/magnetic/: lines 1175-1340
-- open_sol/physics/mechanics/: lines 1342-1616
-- open_sol/physics/membrane/: lines 1618-1644
-- open_sol/physics/migration/: lines 1646-1654
-- open_sol/physics/moisture/: lines 1656-1664
-- open_sol/physics/nlfd/: lines 1666-1699
-- open_sol/physics/particles/: lines 1701-1709
-- open_sol/physics/pde/: lines 1711-1723
-- open_sol/physics/potential/: lines 1725-1817
-- open_sol/physics/semiconductor/: lines 1819-1891
-- open_sol/physics/species/: lines 1893-1902
-- open_sol/physics/superfluid/: lines 1904-2000
-- open_sol/plane_wave/: lines 2002-2008
-- open_sol/quantum/: lines 2010-2024
-- open_sol/quantum_well/: lines 2026-2033
-- open_sol/rcwa/: lines 2035-2044
-- open_sol/solvers/: lines 2046-2070
-- open_sol/thin_film/: lines 2072-2078
-- open_sol/viz/: lines 2080-2098
-- open_sol/web/: lines 2100-2137
+- open_sol/physics/em/: lines 800-949
+- open_sol/physics/em/solvers/: lines 951-975
+- open_sol/physics/em3d/: lines 977-1073
+- open_sol/physics/eme/: lines 1075-1096
+- open_sol/physics/fluid/: lines 1098-1129
+- open_sol/physics/heat/: lines 1131-1174
+- open_sol/physics/magnetic/: lines 1176-1341
+- open_sol/physics/mechanics/: lines 1343-1617
+- open_sol/physics/membrane/: lines 1619-1645
+- open_sol/physics/migration/: lines 1647-1655
+- open_sol/physics/moisture/: lines 1657-1665
+- open_sol/physics/nlfd/: lines 1667-1700
+- open_sol/physics/particles/: lines 1702-1710
+- open_sol/physics/pde/: lines 1712-1724
+- open_sol/physics/potential/: lines 1726-1818
+- open_sol/physics/semiconductor/: lines 1820-1892
+- open_sol/physics/species/: lines 1894-1903
+- open_sol/physics/superfluid/: lines 1905-2001
+- open_sol/plane_wave/: lines 2003-2009
+- open_sol/quantum/: lines 2011-2025
+- open_sol/quantum_well/: lines 2027-2034
+- open_sol/rcwa/: lines 2036-2045
+- open_sol/solvers/: lines 2047-2071
+- open_sol/thin_film/: lines 2073-2079
+- open_sol/viz/: lines 2081-2099
+- open_sol/web/: lines 2101-2138
 
 ## open_sol/
 
@@ -880,6 +880,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `renderer_fdtd_bor.py`: Renderer of the body-of-revolution FDTD (solvers/fdtd_bor.BORFDTDPhysics): window-shaped float32 instantaneous centre fields of the standing wave, their moduli, materials, and the frequency_domain phasors (Re / modulus per component, |E|) ...
 - `renderer_sphere.py`: Renderer of the spherically symmetric FDFD (solvers/fdfd_sphere.SpherePhysics): window-shaped float32 radial profiles of the shown solution (sphere-RMS amplitudes of E_r, E_t, H_r, H_t summed over every solved multipole term), |E|, |E|^2, ...
 - `resonance_budget.py`: Loss budget of a solved resonance from the eigen pencil: material and operator absorption, out-flow, ports and radiation summing to its decay rate; the photon number per watt of a port drive, the ring form of a guided mode (em_modes), the ...
+- `resonance_extras.py`: Optional columns of the EM resonance_table results, computed once per eigen solve from the fields of each resonance in turn (no solve; one resonance shown at a time, the shown one restored): - mode_volume (3D, axisymmetric: m^3) / ...
 - `resonance_shape.py`: Which mode a solved body-of-revolution resonance is, from its field (host numpy): the share of its energy in the solids, the number of field maxima along r and along z there and the share of E_z (ResonanceShape); the extra columns of the ...
 - `results.py`: Result dicts of EM monitors (numpy arrays, builtin floats / ints / str) for plots, export and the GUI.
 - `roughness_loss.py`: Interface roughness scattering loss of cross-section modes (em_modes feature 'roughness_loss'): the volume-current (Payne-Lacey / Marcuse) radiation of the polarisation a rough wall adds, from the solved mode's fields on the walls of the ...
