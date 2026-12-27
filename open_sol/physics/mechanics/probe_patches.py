@@ -1,8 +1,24 @@
 """Patch evaluation of the point probes of the FEM solids: per output group the elements whose averages the probed
 nodal values need, and one interpolation row per probe over their local dof values. The displayed strain / stress /
 energy at a dof is the mean over the elements sharing it (fem.assembly.nodal_average, nodal_average_3d), so a probe
-needs the elements of its own dofs only; FEMSolidCommon._record_probes decides when (_probe_patch_covers). Numpy."""
+needs the elements of its own dofs only; FEMSolidCommon._record_probes decides when (_probe_patch_covers).
+BufferedProbe: the FieldProbe of these solids. Numpy."""
 import numpy as np
+
+from ...core.monitors import FieldProbe
+
+
+class BufferedProbe(FieldProbe):
+    """FieldProbe of a solid that may hold its last samples as device rows: get_data calls flush() first
+    (structural_dynamics.DynamicSolid._flush_probe_rows; nothing without rows)."""
+
+    def __init__(self, flush, *cell):
+        super().__init__(*cell)
+        self._flush = flush
+
+    def get_data(self):
+        self._flush()
+        return super().get_data()
 
 
 class ProbePatch:

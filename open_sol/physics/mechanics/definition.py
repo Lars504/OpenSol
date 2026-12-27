@@ -2778,6 +2778,7 @@ def _selftest_cases(registry):
     from .selftests_brillouin_tensor import BRILLOUIN_TENSOR_CASES
     from .selftests_buckling import BUCKLING_CASES
     from .selftests_dynamics import DYNAMICS_CASES_2D
+    from .selftests_dynamics_device import DYNAMICS_DEVICE_CASES_2D
     from .selftests_probe_patches import PROBE_PATCH_CASES_2D
     em_types = tuple(sorted(physics_type.name for physics_type in registry.physics_types()
                             if physics_type.family == _EM_FAMILY))
@@ -2787,7 +2788,7 @@ def _selftest_cases(registry):
             + REDUCED_SWEEP_CASES
             + THERMOELASTIC_CASES + QUANTUM_BATH_CASES + BLOCH_2D_CASES + VISCOELASTIC_CASES + BRILLOUIN_DRIVE_CASES
             + BRILLOUIN_SPECTRUM_CASES + BRILLOUIN_TENSOR_CASES + BUCKLING_CASES + DYNAMICS_CASES_2D
-            + PROBE_PATCH_CASES_2D
+            + DYNAMICS_DEVICE_CASES_2D + PROBE_PATCH_CASES_2D
             + optomechanics_cases(em_types)
             + backend_cases(em_types))
 

@@ -15,6 +15,10 @@ the start acceleration solves M_FF a0 = (f0 - K u0 - C v0)_F (one transient fact
 Reactions: the end-of-step residual M a1 + C v1 + K u1 - f1 on the held rows. Energies: kinetic 1/2 v^T M v, strain
 1/2 u^T K u (with held displacements: of the whole field), dissipated sum dt v_mid^T C v_mid (the midpoint rule:
 newmark keeps mechanical + dissipated energy exactly when unloaded with supports at rest).
+These are the host steps (LinearDynamics); on the gpu backend with a cuDSS 'linear' factor the same steps run in device
+memory (structural_dynamics_device.DeviceLinearDynamics; DynamicSolid._steps_on_device is the one predicate) and the
+solution is published on demand: displacement, load and reactions through DirectElasticSystem.defer_solution, the rate
+fields when read, the point probes as device rows evaluated in batches (_append_probe_row, _flush_probe_rows).
 
 DynamicSolid: the mixin of both FEM solvers (first base, before FEMSolidCommon): settings, time followers of the
 feature values (time functions evaluated at the END of each dynamic step, implicit; at t in a quasi-static step),
@@ -39,6 +43,7 @@ INITIAL_STATES = ('initial_values', 'static_equilibrium')
 STEP_RTOL = 1e-9   # relative step-size match of the kept J_FF factor and of a step's start against the state's time
 DYNAMIC_SCALARS = ('kinetic_energy', 'strain_energy', 'mechanical_energy', 'dissipated_energy')
 _STUDY = 'a dynamic time integration'
+_DISPLACEMENT_FIELDS = ('u_x', 'u_y', 'u_z', 'u_abs')   # probed from the displacement of the probe's own dofs
 
 
 def _rate_infos(axes):
@@ -131,6 +136,8 @@ class LinearDynamics:
     """The integrator state (time, u, v, a, load f; flat (n,) host float64) and the kept J_FF factor of one solid
     (module header). start() sets the initial state, step() advances one step; counters n_steps / n_factorizations /
     step_seconds."""
+
+    on_device = False   # DeviceLinearDynamics: True
 
     def __init__(self, settings, label):
         from .nonlinear_solid import time_parameters   # lazy: nonlinear_solid imports the fem modules
@@ -308,6 +315,26 @@ class LinearDynamics:
                 'dissipated_energy': self.dissipated * depth}
 
 
+@dataclass(frozen=True, eq=False)
+class TimeFollower:
+    """Feature values of t: setter(*values_at(t)); unit_loads as DynamicSolid.add_time_follower takes them."""
+    values_at: object
+    setter: object
+    unit_loads: tuple | None
+
+
+@dataclass(eq=False)
+class _ProbeRows:
+    """The buffered probes of a device run on one assembly: the device table (ProbeRowTable; None: not covered), per
+    directly read probe {position: (quantity u / v / a, axis, rows in the table's dofs, basis)} and the host (n_dofs,
+    c) displacement the element patches of the others read."""
+    stiffness: object
+    probes: list
+    table: object
+    direct: dict
+    displacement: np.ndarray
+
+
 class DynamicSolid:
     """Mixin of SolidMechanicsFEMPhysics / SolidMechanicsFEMPhysics3D (module header). The solver calls
     _init_dynamics(dynamics) before its prepare, _reset_dynamics() in prepare, _dynamic_step(t, dt) first in step
@@ -315,7 +342,11 @@ class DynamicSolid:
     reset_records."""
 
     dynamics = None        # DynamicsSettings of a dynamic run, None = quasi-static
-    _integrator = None     # LinearDynamics once started
+    _integrator = None     # LinearDynamics (its device twin: _steps_on_device) once started
+    _device_dynamics = True   # False: host steps also with a cuDSS factor (the profiler's comparison)
+    _pending_rates = None  # the _nodal dict the rate fields of a device step are still missing in, None: none
+    _probe_rows = None     # _ProbeRows of a device run
+    _load_reference = None   # _follower_load_values the assembled load of a device run holds
     _dynamic_fields = DYNAMIC_FIELDS_2D
     _dynamic_shown_flags = ('_shows_mode', '_shows_harmonic')   # flags of a shown non-static solution, cleared
 
@@ -339,6 +370,7 @@ class DynamicSolid:
     def _reset_dynamics(self) -> None:
         """prepare: drop the time followers, the initial values and the integrator (a new system)."""
         self._time_followers = []
+        self._follower_values = []   # values of the time followers at the last _follow_time
         system = self.system
         n_full, components = system.held.shape
         self._initial_u = np.zeros((n_full, components))
@@ -347,10 +379,17 @@ class DynamicSolid:
         self._reset_dynamic_state()
 
     def _reset_dynamic_state(self) -> None:
-        """A fresh start at the next step (the factor released); the time followers and initial values stay."""
+        """A fresh start at the next step (the factor released); the time followers and initial values stay. Buffered
+        probe rows are dropped (their probes were cleared); the shown solution of a device run moves to the host."""
+        self._probe_rows = None
         if self._integrator is not None:
+            if self._integrator.on_device:
+                self._integrator.forget_failure()
+                self.system.settle_solution()
+                self._ensure_outputs(self._dynamic_fields)
             self._integrator.release()
         self._integrator = None
+        self._pending_rates = None
         self._dynamics_dirty = False
 
     def _dynamics_materials_changed(self, names) -> None:
@@ -367,14 +406,17 @@ class DynamicSolid:
         return self.dynamics.time_step if self.dynamics is not None else math.inf
 
     # ---- time followers and initial values (features) ----
-    def add_time_follower(self, values_at, setter) -> None:
+    def add_time_follower(self, values_at, setter, unit_loads=None) -> None:
         """setter(*values_at(t)) at the step time: the end of a dynamic step, t of a quasi-static one (setters are
-        incremental or absolute, the caller's choice; each one sets _loads_dirty through the solver's load methods)."""
-        self._time_followers.append((values_at, setter))
+        incremental or absolute, the caller's choice; each one sets _loads_dirty through the solver's load methods).
+        What the values move (the device steps): unit_loads per value a call adding the loads of its unit value (they
+        become load columns), () held values only, None anything (assembled again whenever it sets a load)."""
+        self._time_followers.append(TimeFollower(values_at, setter, None if unit_loads is None else tuple(unit_loads)))
 
     def _follow_time(self, t) -> None:
-        for values_at, setter in self._time_followers:
-            setter(*values_at(float(t)))
+        self._follower_values = [tuple(follower.values_at(float(t))) for follower in self._time_followers]
+        for follower, values in zip(self._time_followers, self._follower_values):
+            follower.setter(*values)
 
     def add_initial_values(self, mask, displacement, velocity) -> None:
         """Initial displacement / velocity components (per component a number, a callable of the (n, d) dof points or
@@ -438,13 +480,68 @@ class DynamicSolid:
             raise RuntimeError(f'{self._label()}: a dynamic step from t = {t:.9g} s, but the state is at '
                                f'{integrator.time:.9g} s')
         end = t + float(dt)
+        dirty = self._loads_dirty   # before the followers, which set it too
         self._follow_time(end)
-        self._refresh_dynamic_operators()
-        load = self._total_load() if self._loads_dirty else integrator.load
-        integrator.step(dt, load, self.system.fixed_values()[integrator.operators.held])
+        rebuilt = self._refresh_dynamic_operators()
+        if integrator.on_device:
+            integrator.step(dt, *self._device_step_inputs(dirty or rebuilt))
+        else:
+            load = self._total_load() if self._loads_dirty else integrator.load
+            integrator.step(dt, load, self.system.fixed_values()[integrator.operators.held])
         integrator.time = end   # the runner's clock (no drift of the summed steps)
         self._publish_dynamic()
         return True
+
+    def _steps_on_device(self) -> bool:
+        """The one predicate of the device route (structural_dynamics_device.DeviceLinearDynamics): the gpu backend
+        whose 'linear' runtime factors with cuDSS. Every other solver, and _device_dynamics False, steps on the host
+        (LinearDynamics)."""
+        return self._device_dynamics and self.system.device_tangent
+
+    def _new_integrator(self):
+        if not self._steps_on_device():
+            return LinearDynamics(self.dynamics, self._label)
+        from .structural_dynamics_device import DeviceLinearDynamics   # lazy: cupy
+        return DeviceLinearDynamics(self.dynamics, self._label)
+
+    def _follower_load_values(self) -> np.ndarray:
+        """Present values of the time followers that move loads, flat in follower order."""
+        return np.array([value for values, follower in zip(self._follower_values, self._time_followers)
+                         if follower.unit_loads for value in values], dtype=np.float64)
+
+    def _unit_load(self, add) -> np.ndarray:
+        """Host load vector (n,) of the feature loads add() applies, alone (the loads set so far are put back)."""
+        tractions, body_force, dirty = self._tractions, self._body_force, self._loads_dirty
+        self._tractions, self._body_force = [], np.zeros_like(body_force)
+        try:
+            add()
+            return self._external_load(with_coupled=False)
+        finally:
+            self._tractions, self._body_force, self._loads_dirty = tractions, body_force, dirty
+
+    def _device_step_inputs(self, dirty) -> tuple:
+        """(load, held values, load weights) of DeviceLinearDynamics.step, None where unchanged. dirty: something beside
+        the time followers changed the loads (an injected input, a material, a feature) and they are assembled and
+        uploaded again; otherwise time-dependent loads are their device columns (one assembly per component, once per
+        stiffness) times the change since that assembly, or assembled on the host above MAX_LOAD_COLUMNS of them."""
+        from .structural_dynamics_device import MAX_LOAD_COLUMNS   # lazy: cupy
+        integrator = self._integrator
+        followers = self._time_followers
+        dirty = dirty or (self._loads_dirty and any(follower.unit_loads is None for follower in followers))
+        unit_loads = [add for follower in followers for add in follower.unit_loads or ()]
+        held = None
+        if dirty or not all(follower.unit_loads for follower in followers):
+            held = self.system.fixed_values()[integrator.operators.held]
+        if not dirty and not unit_loads:
+            return None, held, None
+        values = self._follower_load_values()
+        if dirty or len(unit_loads) > MAX_LOAD_COLUMNS:
+            self._load_reference = values
+            return self._total_load(), held, None
+        if integrator.column_assembly is not self._stiffness:
+            integrator.set_load_columns(np.stack([self._unit_load(add) for add in unit_loads]))
+            integrator.column_assembly = self._stiffness
+        return None, held, values - self._load_reference
 
     def _start_dynamics(self, t0) -> None:
         """Assemble, refuse what dynamics does not take, the operators, the initial state at t0 (module header), its
@@ -458,10 +555,11 @@ class DynamicSolid:
             raise ValueError(f'{self._label()}: time_integration {settings.time_integration} is not available with '
                              f'{refused}')
         self._follow_time(t0)
-        integrator = LinearDynamics(settings, self._label)
+        integrator = self._new_integrator()
         integrator.set_operators(self._build_dynamic_operators(), system.runtime)
         self._dynamics_dirty = False
         load = self._total_load()
+        self._load_reference = self._follower_load_values()
         held = integrator.operators.held
         fixed = system.fixed_values()
         if settings.initial_state == 'static_equilibrium':
@@ -499,21 +597,25 @@ class DynamicSolid:
         return dynamic_operators(mass, system.operator, self._viscous_damping(), np.flatnonzero(system.free),
                                  self._dynamic_held_index(), self._stiffness)
 
-    def _refresh_dynamic_operators(self) -> None:
-        """Re-assemble a dirty stiffness and rebuild the operators after a material change (the state carries over)."""
+    def _refresh_dynamic_operators(self) -> bool:
+        """Re-assemble a dirty stiffness and rebuild the operators after a material change (the state carries over);
+        True when they were rebuilt."""
         system = self.system
         if system.operator_dirty:
             self._assemble()
             self._dynamics_dirty = True
         integrator = self._integrator
-        if self._dynamics_dirty or integrator.operators.assembly is not self._stiffness:
-            refused = self._dynamic_refusal()
-            if refused:
-                raise ValueError(f'{self._label()}: time_integration {self.dynamics.time_integration} is not available '
-                                 f'with {refused}')
-            integrator.set_operators(self._build_dynamic_operators(), system.runtime)
-            self._dynamics_dirty = False
-            self._loads_dirty = True   # a stiffness change moves the thermal load
+        if not self._dynamics_dirty and integrator.operators.assembly is self._stiffness:
+            return False
+        refused = self._dynamic_refusal()
+        if refused:
+            raise ValueError(f'{self._label()}: time_integration {self.dynamics.time_integration} is not available '
+                             f'with {refused}')
+        system.settle_solution()   # a deferred residual reads the operators of its step
+        integrator.set_operators(self._build_dynamic_operators(), system.runtime)
+        self._dynamics_dirty = False
+        self._loads_dirty = True   # a stiffness change moves the thermal load
+        return True
 
     def _viscous_damping(self):
         """Host CSR V = sum_g mu_g D_shear,g + mu_b,g D_bulk,g of the solid elements with a viscosity / bulk viscosity
@@ -546,18 +648,123 @@ class DynamicSolid:
 
     def _publish_dynamic(self) -> None:
         """Show the integrator state: system unknown / load / held-row residual (reactions), outputs pending, the rate
-        fields in _nodal, probes at its time."""
+        fields in _nodal, probes at its time. Device steps defer all of it: the system reads its parts on demand, the
+        rate fields are pending (_ensure_outputs) and the probes get a device row."""
         integrator = self._integrator
         system = self.system
-        system.accept_solution(integrator.u.reshape(-1, system.components), integrator.load,
-                               residual=integrator.reaction_residual())
+        if integrator.on_device:
+            system.defer_solution(lambda: integrator.u, lambda: integrator.load, integrator.reaction_residual)
+        else:
+            system.accept_solution(integrator.u.reshape(-1, system.components), integrator.load,
+                                   residual=integrator.reaction_residual())
         for flag in self._dynamic_shown_flags:
             setattr(self, flag, False)
         self.selected_resonance = None
         self._write_outputs()
-        self._nodal.update(self._rate_nodal())
+        if integrator.on_device:
+            self._pending_rates = self._nodal
+        else:
+            self._nodal.update(self._rate_nodal())
         self._loads_dirty = False
-        self._record_probes(integrator.time, False)
+        if not (integrator.on_device and self._append_probe_row(integrator.time)):
+            self._record_probes(integrator.time, False)
+
+    def _ensure_outputs(self, names=None) -> None:
+        """FEMSolidCommon._ensure_outputs, before it the probe rows of a device run (their patches need the groups
+        pending and the inputs of their steps) and its pending rate fields."""
+        names = None if names is None else set(names)
+        self._flush_probe_rows()
+        if (self._pending_rates is not None and self._pending_rates is self._nodal
+                and (names is None or names.intersection(self._dynamic_fields))):
+            self._pending_rates = None
+            self._nodal.update(self._rate_nodal())
+        super()._ensure_outputs(names)
+
+    # ---- point probes of a device run ----
+    def _record_probes(self, t, replace_same_time) -> None:
+        self._flush_probe_rows()   # the samples stay in time order
+        super()._record_probes(t, replace_same_time)
+
+    def _keep_shown_inputs(self, name) -> None:
+        self._flush_probe_rows()   # the thermal stress of a row is that of its step
+        super()._keep_shown_inputs(name)
+
+    def _new_probe(self, cell, component):
+        """FieldProbe of a point probe; its read records the buffered rows of a device run first."""
+        from .probe_patches import BufferedProbe   # lazy: core.monitors
+        return BufferedProbe(self._flush_probe_rows, int(cell), 0, component)
+
+    def _append_probe_row(self, t) -> bool:
+        """The probed dof values of the present device state as a device row (no host read), evaluated by
+        _flush_probe_rows; False: the probes are not covered. The one predicate of the buffered probes: every probe is
+        a displacement, a rate field or a point output its element patch gives (_probe_patch_covers); any other one,
+        and _probe_patches False, records each step from the downloaded displacement."""
+        probes = self._field_probes()
+        if not probes:
+            return True
+        kept = self._probe_rows
+        if kept is None or kept.stiffness is not self._stiffness or len(kept.probes) != len(probes):
+            self._flush_probe_rows()
+            kept = self._probe_rows = self._plan_probe_rows(list(probes))
+        if kept.table is None:
+            return False
+        first = not kept.table.times
+        kept.table.append(self._integrator, t)
+        if first:   # the cached host inputs of the patches (expansion, initial stress, dT) are those of these steps
+            self._patched_probe_values(kept.probes, displacement=kept.displacement)
+        if kept.table.full:
+            self._flush_probe_rows()
+        return True
+
+    def _plan_probe_rows(self, probes):
+        """_ProbeRows of the probe list on this assembly (table None: not covered)."""
+        from .structural_dynamics_device import ProbeRowTable   # lazy: cupy
+        shown, rates, direct, patched = [], [], {}, set()
+        for group, members in self._output_groups.items():
+            positions = tuple(index for index, probe in enumerate(probes) if probe.field_component in members)
+            if positions and self._probe_patch_covers(group):
+                shown.append(self._probe_patch(group, positions, probes).dofs)
+                patched.update(positions)
+        for position, probe in enumerate(probes):
+            if position in patched:
+                continue
+            field = probe.field_component
+            if field not in _DISPLACEMENT_FIELDS and field not in self._dynamic_fields:
+                return _ProbeRows(self._stiffness, probes, None, {}, None)
+            dofs, basis = self._probe_target(position)
+            (shown if field in _DISPLACEMENT_FIELDS else rates).append(dofs)
+            direct[position] = (field, dofs, basis)
+        shown, rates = (np.unique(np.concatenate(parts)).astype(np.int64) if parts else np.zeros(0, dtype=np.int64)
+                        for parts in (shown, rates))
+        components = self.system.components
+        direct = {position: (*field.split('_'),
+                             np.searchsorted(shown if field in _DISPLACEMENT_FIELDS else rates, dofs), basis)
+                  for position, (field, dofs, basis) in direct.items()}
+        # booked (estimate): the host displacement array the patches read, zero but for the probed rows
+        return _ProbeRows(self._stiffness, probes, ProbeRowTable(shown, rates, components), direct,
+                          np.zeros((self._integrator.operators.n // components, components)))
+
+    def _flush_probe_rows(self) -> None:
+        """Record the buffered probe rows of the device steps (one download; nothing without rows): every reader of the
+        probes, and every change of the inputs or the assembly they belong to, comes through here first."""
+        kept = self._probe_rows
+        if kept is None or kept.table is None or not kept.table.times:
+            return
+        self._integrator.check_finite()
+        self._integrator.n_host_reads += 1
+        for t, displacement, velocity, acceleration in kept.table.take():
+            kept.displacement[kept.table.shown] = displacement
+            values = self._patched_probe_values(kept.probes, displacement=kept.displacement)
+            sources = {'u': displacement, 'v': velocity, 'a': acceleration}
+            for position, (quantity, axis, rows, basis) in kept.direct.items():
+                nodal = sources[quantity][rows]   # (k, components) at the dofs of the probe
+                if axis == 'abs':
+                    values[position] = float(basis @ np.sqrt(np.sum(nodal ** 2, axis=1)))
+                else:
+                    column = 'xyz'.index(axis)    # u_z of a 2D solid: 0
+                    values[position] = float(basis @ nodal[:, column]) if column < nodal.shape[1] else 0.0
+            for position, probe in enumerate(kept.probes):
+                probe.record_value(np.float32(values[position]), t)
 
     def _rate_nodal(self) -> dict:
         """{v_* / a_*: host full-map nodal values} of the integrator state (_dynamic_nodal per dimension)."""
@@ -585,21 +792,29 @@ class DynamicSolid:
         return self._integrator.energies(self._dynamic_depth())
 
     def _dynamic_counters(self) -> dict:
+        """work_counters of the integrator; device steps: their number, the load vectors uploaded and the host reads of
+        the state (dynamic_step_seconds is then the time of the launches, not of the device)."""
         integrator = self._integrator
         if integrator is None:
             return {}
-        return {'dynamic_steps': integrator.n_steps, 'dynamic_factorizations': integrator.n_factorizations,
-                'dynamic_step_seconds': integrator.step_seconds}
+        counters = {'dynamic_steps': integrator.n_steps, 'dynamic_factorizations': integrator.n_factorizations,
+                    'dynamic_step_seconds': integrator.step_seconds}
+        if integrator.on_device:
+            counters.update(dynamic_device_steps=integrator.n_steps, dynamic_load_uploads=integrator.n_load_uploads,
+                            dynamic_host_reads=integrator.n_host_reads)
+        return counters
 
     def solution_state(self, materials=False) -> dict:
         """FEMSolidCommon.solution_state plus the shown rate fields (restored into _nodal; the integrator state is not
         part of a snapshot)."""
+        self._ensure_outputs(self._dynamic_fields)   # a device step leaves them pending
         state = super().solution_state(materials)
         state['rates'] = {name: np.array(values) for name, values in self._nodal.items()
                           if name in self._dynamic_fields}
         return state
 
     def restore_solution(self, state) -> None:
+        self._flush_probe_rows()   # the rows belong to the inputs of their steps
         super().restore_solution(state)
         self._nodal.update({name: values.copy() for name, values in state.get('rates', {}).items()})
 

@@ -826,7 +826,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         elements, reference = self.domain.locate(np.asarray(point, dtype=np.float64).reshape(1, 3))
         if elements[0] < 0:
             raise ValueError(f'solid probe at {tuple(float(value) for value in point)} m lies outside the mesh')
-        probe = FieldProbe(int(elements[0]), 0, component)
+        probe = self._new_probe(elements[0], component)
         self.probes.append((probe, int(elements[0]), reference[0]))
         return probe
 
@@ -1745,22 +1745,25 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         return self._host_input('initial_stress_force', lambda: initial_stress_force_3d(
             self.system.full, self._initial_stress(), elements=self._solid))
 
-    def _external_load(self):
+    def _external_load(self, with_coupled=True):
         """The dead-load part of _total_load (3 n_dofs): tractions on faces beside a solid element and the applied +
-        coupled body forces of the solid elements (no initial-stress or thermal term)."""
+        coupled body forces of the solid elements (no initial-stress or thermal term); with_coupled False: the feature
+        loads alone (structural_dynamics load columns)."""
         full = self.system.full
         load = np.zeros(COMPONENTS * full.n_dofs)
         pairs = self.domain.mesh.face_elements
         tractions = list(self._tractions)
-        if self._coupled_traction is not None:
+        if with_coupled and self._coupled_traction is not None:
             tractions.append(self._coupled_traction)
         for faces, traction in tractions:
             first, second = pairs[faces, 0], pairs[faces, 1]
             beside_solid = self._solid[first] | ((second >= 0) & self._solid[np.maximum(second, 0)])
             load += assemble_face_traction_3d(full, faces[beside_solid], traction)
-        coupled = np.stack([_host(getattr(self.fields, name)) for name in ('body_force_x', 'body_force_y',
-                                                                            'body_force_z')], axis=1)
-        body = np.where(self._solid[:, None], self._body_force + coupled, 0.0)
+        force = self._body_force
+        if with_coupled:
+            force = force + np.stack([_host(getattr(self.fields, name)) for name in ('body_force_x', 'body_force_y',
+                                                                                     'body_force_z')], axis=1)
+        body = np.where(self._solid[:, None], force, 0.0)
         load += assemble_body_load_3d(full, tuple(body[:, component] for component in range(COMPONENTS)),
                                       elements=self._solid)
         return load

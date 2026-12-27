@@ -2615,6 +2615,7 @@ def _selftest_cases():
     from .selftests_bloch3d import BLOCH_FEM_3D_CASES
     from .selftests_buckling import BUCKLING_3D_CASES
     from .selftests_dynamics import DYNAMICS_CASES_3D
+    from .selftests_dynamics_device import DYNAMICS_DEVICE_CASES_3D
     from .selftests_duffing import DUFFING_3D_CASES
     from .selftests_eigen_search import EIGEN_SEARCH_3D_CASES
     from .selftests_eigenfrequency import EIGENFREQUENCY_3D_CASES
@@ -2638,7 +2639,7 @@ def _selftest_cases():
             + FREE_MODES_3D_CASES + PRESTRESS_3D_CASES + NONLINEAR_3D_CASES + DUFFING_3D_CASES + SQUEEZE_FILM_CASES
             + SQUEEZE_FILM_MODEL_CASES + SWEPT_PLATE_CASES + THERMOELASTIC_3D_CASES + QUANTUM_BATH_3D_CASES
             + BUCKLING_3D_CASES + DYNAMICS_CASES_3D + PORTS_3D_CASES + BAND_KERR_3D_CASES
-            + PROBE_PATCH_CASES_3D)
+            + DYNAMICS_DEVICE_CASES_3D + PROBE_PATCH_CASES_3D)
 
 
 def register(registry):

@@ -893,7 +893,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
                              'accelerations need dynamics)')
         if not 0 <= int(node) < self.domain.mesh.n_points:
             raise ValueError(f'solid probe node {node} is not a mesh node')
-        probe = FieldProbe(int(node), 0, component)
+        probe = self._new_probe(node, component)
         self.probes.append(probe)
         return probe
 
@@ -1868,9 +1868,10 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
                                      axisymmetric=axisymmetric)
         return load
 
-    def _external_load(self):
+    def _external_load(self, with_coupled=True):
         """The dead-load part of _total_load (2 n_dofs): tractions and the applied + coupled body forces of the solid
-        window elements (no initial-stress or thermal term; no load in an elastic PML ring). An azimuthal order m >= 1
+        window elements (no initial-stress or thermal term; no load in an elastic PML ring); with_coupled False: the
+        feature loads alone (the load columns of structural_dynamics). An azimuthal order m >= 1
         (a frequency response driven by prescribed displacements): zeros (c n_dofs), ValueError when a traction or body
         force is set (cos(m phi) loads are not modelled)."""
         dofs = self.system.dofs
@@ -1887,12 +1888,14 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         load = np.zeros(COMPONENTS * dofs.n_dofs)
         for edges, t_x, t_y in self._tractions:
             load += assemble_edge_traction(dofs, edges, t_x, t_y, axisymmetric=axisymmetric)
-        if self._coupled_traction is not None:
+        if with_coupled and self._coupled_traction is not None:
             load += assemble_edge_traction(dofs, *self._coupled_traction, axisymmetric=axisymmetric)
-        coupled = np.stack([_host(self.fields.body_force_x), _host(self.fields.body_force_y)], axis=1)
+        force = self._body_force
+        if with_coupled:
+            force = force + np.stack([_host(self.fields.body_force_x), _host(self.fields.body_force_y)], axis=1)
         # window members only: an elastic PML ring takes no load (a coupled slot reaches its elements by the clamped-
         # centroid rule; without a ring every member is a window element)
-        body = np.where((self._solid & self._window_elements)[:, None], self._body_force + coupled, 0.0)
+        body = np.where((self._solid & self._window_elements)[:, None], force, 0.0)
         load += assemble_body_load(dofs, body[:, 0], body[:, 1], axisymmetric=axisymmetric)
         return load
 

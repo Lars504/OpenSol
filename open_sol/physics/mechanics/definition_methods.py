@@ -1148,11 +1148,14 @@ def dynamics_method(base, settings_values, context, *, unknowns, copies=(), fact
     name = 'Newmark, average acceleration' if newmark else 'generalized-alpha'
     behaviour = ('No numerical damping: an undamped, unloaded solid keeps its energy.' if newmark else
                  f'The highest frequencies are damped by the scheme (spectral radius {rho_infinity:g} at infinity).')
+    from ...solvers.sparse_direct import CUDSS_BACK_ENDS
+    on_device = (' All of it stays on the GPU; displacements come back to the host when something reads them.'
+                 if back_end in CUDSS_BACK_ENDS else '')
     step = MethodStep(
         'step', f'Step in time ({name})',
         f'Every step of {dt:.4g} s starts from the old displacement (held values at their new values); products of M, '
         'C and K with the old state and the loads at the end of the step give the right-hand side. After the solve '
-        f'the new velocity and acceleration follow from the displacement. {behaviour}',
+        f'the new velocity and acceleration follow from the displacement. {behaviour}' + on_device,
         work=tuple(step_work), terms=('generalized_alpha',),
         equation=(r'\mathbf{M} \left[ \left( 1 - \alpha_{m} \right) \mathbf{a}_{1} + \alpha_{m} \mathbf{a}_{0} \right] '
                   r'+ \mathbf{C} \left[ \left( 1 - \alpha_{f} \right) \mathbf{v}_{1} + \alpha_{f} \mathbf{v}_{0} '
