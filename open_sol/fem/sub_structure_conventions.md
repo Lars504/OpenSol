@@ -95,6 +95,8 @@ file ("Triangle meshes"). Error indicators: section "Error indicators" (users: g
   the whole matrix make each bincount O(nnz) (root bincount rule). The numba paths are host twins compared by
   fem_fixed_pattern_row_sum_numba / fem_elastic_assembly_numba; in a cold process the first numba user pays the import
   + cache load (~1 s: on a 3D P2 profile it sat inside the pattern build).
+- The device kernel of the driven em_fdfd_3d (em3d `fem_device3d`) sums the same reference products
+  (`nedelec_reference_products`): a change of the T_ab folding or the maps of `_mapped_blocks` changes it too.
 - Nedelec volume matrices (assembly3d header): repeated assemblies (em_fdfd_3d per driven frequency, magnetic AC 3D
   per solve) go through `assemble_nedelec_parts_3d` (blocks streamed per chunk into the dof map's kept pattern / slot
   maps), never whole-mesh `nedelec_blocks_3d` stacks into `element_blocks_csr` (degree 2, 64k elements: 13 s and > 2 GB

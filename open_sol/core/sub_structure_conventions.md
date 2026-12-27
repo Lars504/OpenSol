@@ -79,6 +79,8 @@ A new accepted sync joins this list.
   per rebuild (build, a new runner dt); the power-balance terms of every driven FDFD solve
   (`fdfd_power_balance`, four scalars).
 - Run end: the conservation checks (`model.conservation`, after the study): solver balances and result tables.
+- em_fdfd_3d device assembly (`em3d.fem_device3d`): one per frequency (the zero-diagonal check, which ends the kernels
+  so `assembly_seconds` holds them) and one per new pattern (every element entry has a slot).
 - nedelec_krylov (em_fdfd_3d driven solves): one per GMRES iteration (Hessenberg column + norm) and one per restart
   (the true residual norm); a host-direct coarse factor adds its V-cycle round trip (cuDSS solves on the device).
 - laminar_flow, fluid_flow_3d: the velocity check once per lattice check interval (>= 100 steps); fluid_flow_3d also

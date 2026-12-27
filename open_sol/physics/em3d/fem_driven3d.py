@@ -29,6 +29,10 @@ side; FEMPhysics3D.solve_driven calls it)."""
 # port faces, where the Woodbury capacitance matrix cancels to round-off; the bordered matrix is singular only where
 # the ported system is. The reduced sweep sees S + U_f D U_r as one operator (_BorderedOperator: only products), so its
 # basis stays on the free numbering and the border unknowns are never kept.
+# Device assembly (fem_device3d header; FEMPhysics3D._device_driven decides): prepare_driven_3d takes the kept
+# DeviceDrivenAssembly3D; the channel's operator is then its DeviceDrivenOperator3D (element sum on the device, the
+# terms and the border in its host part, row_scale a device array of the border rows too), the loads and outputs are
+# the same.
 import math
 import time
 from abc import ABC, abstractmethod
@@ -41,6 +45,7 @@ from ...fem.assembly import pattern_sum, scatter_local
 from ...fem.curved3d import p2_geometry, p2_reference
 from ...fem.elements3d import nedelec_basis_3d, piola_vectors_3d, tetrahedron_geometry
 from ...fem.quadrature3d import tetrahedron_rule
+from .fem_device3d import DeviceDrivenOperator3D
 from .fem_driven_terms3d import DrivenBoundaryTerm3D, ScatteringResult3D, reference_impedances
 from .fem_envelope3d import term_support_phase
 
@@ -422,7 +427,8 @@ class DrivenChannel3D:
     a term shared with another channel (harmonic_twin() is self) may be prepared at another omega since, so outputs
     and amplitudes need it prepared at this omega again (fem_mixing3d). volume_parts (K, M, k0^2) of the assembly and
     term_operators (label, restricted matrix or border (U_f, U_r, D)) per term with one: sources_balance (references
-    to matrices the fem and the operator keep anyway)."""
+    to matrices the fem and the operator keep anyway). On the device route the operator is a DeviceDrivenOperator3D
+    holding the border too, row_scale its device array of every row and volume_parts None."""
 
     def __init__(self, fem, omega, terms, sources, wave_vector, free, prolongation, operator, symmetric, row_scale,
                  border, term_phases, labels, loads, owners, source_moments, excitation_labels, volume_parts=None,
@@ -468,12 +474,12 @@ class DrivenChannel3D:
         return full
 
     def product_operator(self):
-        """The free-dof operator S (+ U_f D U_r of the border) as products only (the reduced sweep)."""
+        """The free-dof operator S (+ U_f D U_r of the border) as products only (the reduced sweep: host route)."""
         return self.operator if self.border is None else self.border.operator(self.operator)
 
     def factorize(self, factorize) -> None:
         """factor = factorize(matrix, symmetric, row_scale) of the operator (bordered with the low-rank terms)."""
-        if self.border is None:
+        if self.border is None or isinstance(self.operator, DeviceDrivenOperator3D):   # it holds the border itself
             self.factored_matrix = self.operator
             self.factor = factorize(self.operator, self.symmetric, self.row_scale)
         else:
@@ -501,16 +507,19 @@ class DrivenChannel3D:
     def sources_balance(self, free_solution) -> dict:
         """DrivenSolve3D.sources_balance of the free-numbering sources column x: Im(x^H A x) / (2 omega mu0) of K - k0^2
         M and of every term's restricted matrix or border (x^H P^H B P x = e^H B e: the full-numbering powers)."""
-        if self.volume_parts is None:
-            raise RuntimeError('driven channel: no assembly parts kept for the power balance')
-        curl, mass, k0_squared = self.volume_parts
         scale = 1.0 / (2.0 * self.omega * MU0)
         solution = np.ascontiguousarray(free_solution, dtype=np.complex128)
 
         def power(product):
             return scale * float(np.imag(np.vdot(solution, product)))
 
-        volume = power(curl @ solution) - k0_squared * power(mass @ solution)
+        if self.volume_parts is not None:
+            curl, mass, k0_squared = self.volume_parts
+            volume = power(curl @ solution) - k0_squared * power(mass @ solution)
+        elif isinstance(self.operator, DeviceDrivenOperator3D):
+            volume = power(self.operator.volume_product(solution))
+        else:
+            raise RuntimeError('driven channel: no assembly parts kept for the power balance')
         terms = {}
         for label, operator in self.term_operators:
             if isinstance(operator, tuple):   # border (U_f, U_r, D): B = U_f D U_r on the free numbering
@@ -562,13 +571,14 @@ class DrivenChannel3D:
 
 
 def prepare_driven_3d(fem, omega, terms=None, sources=None, excite=True, wave_vector=FROM_FEM,
-                      allow_undriven=False) -> DrivenChannel3D:
+                      allow_undriven=False, device=None) -> DrivenChannel3D:
     """DrivenChannel3D at omega [rad/s] (module header) of a fem3d.FEMPhysics3D: prepare every term (before the
     assembly: a port-derived envelope wave vector reads the prepared mode), assemble (fem.driven_system), restrict
     every term, the loads (the sources column, then every excitation of every term; excite=False: none). terms /
     sources None: the fem's; wave_vector: the beam-envelope k (3,) [rad/m] or None (full field), default FROM_FEM =
     fem.envelope_wave_vector(omega, terms). ValueError when nothing drives the system, unless allow_undriven (the
-    nonlinear mixing channels: fem_mixing3d adds its loads to the free right-hand side)."""
+    nonlinear mixing channels: fem_mixing3d adds its loads to the free right-hand side). device: the kept
+    fem_device3d.DeviceDrivenAssembly3D that sums the operator on the gpu (full field only), None = host assembly."""
     omega = float(omega)
     if not (math.isfinite(omega) and omega > 0.0):
         raise ValueError(f'driven solve: omega must be finite and > 0 [rad/s], got {omega!r}')
@@ -585,10 +595,18 @@ def prepare_driven_3d(fem, omega, terms=None, sources=None, excite=True, wave_ve
         wave_vector = fem.envelope_wave_vector(omega, terms)
     if wave_vector is not None:
         wave_vector = np.asarray(wave_vector, dtype=np.float64).reshape(3)
-    system = fem.driven_system(omega, wave_vector)
-    free, prolongation = system.free, system.prolongation
+    if device is None:
+        system = fem.driven_system(omega, wave_vector)
+        free, prolongation, symmetric = system.free, system.prolongation, system.symmetric
+    else:
+        if wave_vector is not None:
+            raise ValueError('driven solve: the device assembly has no beam-envelope form')
+        started = time.perf_counter()
+        free, prolongation = device.begin(fem, omega)
+        device_seconds = time.perf_counter() - started
+        symmetric = fem.bloch is None or not fem.bloch.complex_phase
     k0_squared = (omega / C0) ** 2
-    restricted, symmetric, borders = [], system.symmetric, []
+    restricted, borders = [], []
     term_operators = []   # (label, restricted matrix or border) per term with one: the sources column's term powers
     term_phases = {}   # term index -> e^{-j k . x0} of its face (beam envelope; 1 without)
     dof_points = None if wave_vector is None else fem.dofs.dof_points()
@@ -610,18 +628,28 @@ def prepare_driven_3d(fem, omega, terms=None, sources=None, excite=True, wave_ve
             restricted.append(restrict_matrix(matrix, free, prolongation))
             term_operators.append((term.label, restricted[-1]))
             symmetric = symmetric and bool(term.symmetric)
-    operator = driven_operator(system.curl, system.mass, k0_squared)
-    diagonal = np.abs(system.curl.diagonal()) + k0_squared * np.abs(system.mass.diagonal())
-    if restricted:
-        operator = pattern_sum([operator] + restricted)   # every entry kept: cuDSS plan reuse across frequencies
-        for matrix in restricted:
-            diagonal = diagonal + np.abs(matrix.diagonal())
     border = _joined_border(borders) if borders else None
+    term_diagonal = np.zeros(len(free))   # sum |diag B| of the terms, for the equilibration
+    for matrix in restricted:
+        term_diagonal += np.abs(matrix.diagonal())
     if border is not None:
-        diagonal = diagonal + border.diagonal()
-    if not np.all(diagonal > 0.0):
-        raise ValueError(f'driven solve: {int(np.sum(~(diagonal > 0.0)))} free unknowns have a zero diagonal')
-    row_scale = 1.0 / np.sqrt(diagonal)
+        term_diagonal += border.diagonal()
+    if device is None:
+        volume_parts = (system.curl, system.mass, k0_squared)
+        operator = driven_operator(*volume_parts)
+        if restricted:
+            operator = pattern_sum([operator] + restricted)   # every entry kept: cuDSS plan reuse across frequencies
+        diagonal = np.abs(system.curl.diagonal()) + k0_squared * np.abs(system.mass.diagonal()) + term_diagonal
+        if not np.all(diagonal > 0.0):
+            raise ValueError(f'driven solve: {int(np.sum(~(diagonal > 0.0)))} free unknowns have a zero diagonal')
+        row_scale = 1.0 / np.sqrt(diagonal)
+        if not operator.has_canonical_format:
+            operator.sum_duplicates()
+    else:
+        volume_parts = None
+        started = time.perf_counter()
+        operator, row_scale = device.assemble(fem, omega, symmetric, restricted, border, term_diagonal)
+        fem.count_device_assembly(device_seconds + time.perf_counter() - started)
     # right-hand sides, full numbering: the sources column, then every excitation of every term
     labels, loads, owners = [], [], []   # owners: (term index, excitation) per excitation column, None for sources
     source_moments = {}
@@ -646,15 +674,13 @@ def prepare_driven_3d(fem, omega, terms=None, sources=None, excite=True, wave_ve
             load = _term_load(term, omega, excitation, n_dofs)
             loads.append(load if index not in term_phases else load * np.conj(term_phases[index]))
             owners.append((index, excitation))
-    if not operator.has_canonical_format:
-        operator.sum_duplicates()
     return DrivenChannel3D(fem, omega, terms, sources, wave_vector, free, prolongation, operator, symmetric,
                            row_scale, border, term_phases, labels, loads, owners, source_moments, excitation_labels,
-                           volume_parts=(system.curl, system.mass, k0_squared), term_operators=term_operators)
+                           volume_parts=volume_parts, term_operators=term_operators)
 
 
 def solve_driven_channel_3d(fem, omega, factorize, reduced=None, terms=None, sources=None, excite=True,
-                            wave_vector=FROM_FEM) -> tuple:
+                            wave_vector=FROM_FEM, device=None) -> tuple:
     """(DrivenSolve3D, DrivenChannel3D) of the driven solve at omega [rad/s] (module header) of a fem3d.FEMPhysics3D
     with its boundary_terms and sources: prepare_driven_3d, one factor by factorize(operator, symmetric, row_scale) ->
     a factor with solve_host_block (the caller owns and keeps it), every column solved on it (DrivenChannel3D.solve_free).
@@ -662,9 +688,11 @@ def solve_driven_channel_3d(fem, omega, factorize, reduced=None, terms=None, sou
     loads (try_reduced_block: every column within its tolerance, then no factor: the channel's factor stays None),
     else the exact solutions join it (add_block). terms / sources (None: the fem's), excite=False (no excitation
     columns: the sources column alone) and wave_vector as prepare_driven_3d (the generated-harmonic solves,
-    fem_nonlinear3d)."""
+    fem_nonlinear3d); device as prepare_driven_3d (not with reduced: its products run on the host operator)."""
+    if device is not None and reduced is not None:
+        raise ValueError('driven solve: a reduced sweep needs the host assembly')
     started = time.perf_counter()
-    channel = prepare_driven_3d(fem, omega, terms, sources, excite, wave_vector)
+    channel = prepare_driven_3d(fem, omega, terms, sources, excite, wave_vector, device=device)
     assembled = time.perf_counter()
     rhs = channel.free_loads()
     free_solutions = None

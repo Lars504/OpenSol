@@ -26,7 +26,8 @@ from ...model.schema import (FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY, OPTOMEC
                              solver_backend)
 from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, LDLT_FACTORIZATIONS, MIXED_EIGEN_MIN_UNKNOWNS,
                                             MIXED_FACTORIZATIONS, arnoldi_basis_size)
-from ...solvers.direct_estimates import CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, vector_3d_size_issue
+from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, device_pencil_bytes,
+                                         vector_3d_size_issue)
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ...solvers.nedelec_krylov import COARSE_FACTOR_ITEM as KRYLOV_COARSE_FACTOR_ITEM
 from ...solvers.nedelec_krylov import GMRES_BASIS_ITEM, SMOOTHER_VECTORS_ITEM
@@ -58,16 +59,18 @@ from .definition import (_BC_CHOICE_LABELS, _BC_TIP, _DIPOLE_PARAMS, _MATERIAL_P
                          _validate_z_faces, write_dispersive_regions_3d)
 from .physics3d import MATERIAL_ARRAYS
 from .definition_sources3d import domain_sizes
-from .definition_fem_design3d import DESIGN_FEATURES, DRIVEN_STUDIES, design_wavelength_count
+from .definition_fem_design3d import DESIGN_FEATURES, DESIGN_REGION, DRIVEN_STUDIES, design_wavelength_count
 from .definition_fem_envelope3d import BEAM_ENVELOPE, ENVELOPE_FEATURES
 from .definition_fem_far_field3d import FAR_FIELD_FEATURES
 from .definition_fem_floquet3d import PERIODIC_PORT_FEATURES, periodic_port_count
-from .definition_fem_nonlinear3d import HARMONIC_GENERATION, NONLINEAR_FEATURES, mixing_time_counts
+from .definition_fem_nonlinear3d import (HARMONIC_GENERATION, NONLINEAR_FEATURES, NONLINEAR_MIXING,
+                                         mixing_time_counts)
 from .definition_fem_ports3d import WAVE_PORT_FEATURES
 from .definition_fem_surface3d import SURFACE_FEATURES
 from .fdfd3d import ARNOLDI_BASIS_PER_WANTED, ARPACK_TOLERANCE_FLOOR, FDFDPhysics3D
 from .fem3d import YEE_EQUIVALENT_UNKNOWNS
 from .fem_absorption3d import ABSORPTION_CHUNK_ELEMENTS
+from .fem_device3d import device_assembly_bytes, device_assembly_flops, device_element_bytes
 from .fem_solver3d import FEMResonancePhysics3D
 from .renderer_fdfd3d import FDFDRenderer3D
 from .renderer_fem3d import DESIGN_FIELD_INFOS
@@ -98,6 +101,11 @@ _CURL_ENTRIES = 4              # per row of curl_e / curl_h
 # run-time estimate: host bytes moved per stored operator entry by one assembly (scipy krons, curl products, live-map
 # slicing, the face eps; a guess to calibrate from the summary's assembly_seconds)
 ASSEMBLY_BYTES_PER_ENTRY = 600
+# run-time estimate of the device route (fem_device3d; uncalibrated): host bytes per operator entry of the one pattern
+# build (element couplings, free cut, lower take, uploads), spread over the wavelengths, and host bytes per element of
+# one frequency (materials, pinned dofs)
+DEVICE_PATTERN_BYTES_PER_ENTRY = 400
+DEVICE_ELEMENT_HOST_BYTES = 500
 # run-time estimate: SuperLU of the 3-component curl-curl (nested dissection) over the 3D 7-point complex curve at the
 # same unknowns n = 3 x cells (theory ~3: denser separators). Mie sphere example: 7.7 at 18^3 and 6.4 at 19^3 cells,
 # 8.7 at 26^3: above ~2.5e4 unknowns the factor grows ~n^0.3 faster than the curve (9.6 s -> 95 s from 19^3 to 26^3,
@@ -985,11 +993,21 @@ def _driven_columns(context) -> int:
     return max(1, int(volume > 0) + len(sources) - volume + periodic_port_count(context.physics_spec))
 
 
+def _device_driven(context, mesh, study_type, reduced) -> bool:
+    """Whether the pump solves of the estimated run sum their operator on the device (FEMPhysics3D._device_driven): a
+    cuDSS linear back end in a frequency_domain study without a reduced sweep, a beam envelope, a nonlinear mixing, a
+    design region or a curved mesh. Generated harmonics keep the host assembly beside it."""
+    return bool(linear_solver_cudss(context.solvers) and study_type == FREQUENCY_DOMAIN_STUDY and not reduced
+                and not any(_enabled_count(context, name) for name in (BEAM_ENVELOPE, NONLINEAR_MIXING, DESIGN_REGION))
+                and int(mesh.sizing.geometry_order) != 2)
+
+
 def _driven_memory_estimate(settings_values, mesh, context):
     """frequency_domain on tetrahedra (fem_driven3d): the 'linear' factor (host SuperLU counted on the built mesh or the
     3D heuristic, MUMPS / PARDISO scaled from it; cuDSS: external, its pool copies kept and refactorised per frequency),
-    K / M blocks, the operator, K, M and their free slices, the column solutions and loads (_driven_columns), vectors,
-    materials. Boundary-term matrices and their port data are the term features' own estimates."""
+    K / M blocks, the operator, K, M and their free slices (device route: fem_device3d's arrays and pencil on the device
+    instead), the column solutions and loads (_driven_columns), vectors, materials. Boundary-term matrices and their
+    port data are the term features' own estimates."""
     order = element_order(settings_values)
     unknowns = nedelec_unknowns(mesh, settings_values)
     counted = nedelec_factor_entries(mesh, order, unknowns)
@@ -1040,11 +1058,16 @@ def _driven_memory_estimate(settings_values, mesh, context):
             host_lu_bytes(int(unknowns * YEE_EQUIVALENT_UNKNOWNS[order]), dimensions=3), unknowns, entries,
             symmetric=symmetric, role='linear'))
     run_items, transient_items, external_items, external_extra = [], [], [], 0
+    device_route = _device_driven(context, mesh, context.spec.study.type,
+                                  _reduced_sweep_bytes(context, unknowns) is not None)
+    host_route = not device_route or bool(_enabled_count(context, HARMONIC_GENERATION))   # the harmonics' assemblies
     if on_device:   # one factor kept across the frequencies, refactorised in place (FEMPhysics3D._kept_factors)
         from ...solvers.direct_estimates import FactorFill
         mixed = resolved_back_end(context.solvers) == 'cudss_mixed'
         # fem3d factorises with symmetric_known=symmetric: its refreshes take the fused route
-        kept_cudss_items(run_items, transient_items, unknowns, entries, mixed, later_factorisations(context),
+        # the device route refactorises its DevicePencil: maps and refresh values are the pencil's item below
+        kept_cudss_items(run_items, transient_items, unknowns, entries, mixed,
+                         host_route and bool(later_factorisations(context) or device_route),
                          role='linear', symmetric_known=symmetric)
         if columns > 1 and not mixed:   # cudss_factor "Batched solves": the block on the device
             transient_items.append((CUDSS_SOLVE_PHASE, solver_item('linear', f'cuDSS batched solve buffers ({columns} '
@@ -1054,10 +1077,22 @@ def _driven_memory_estimate(settings_values, mesh, context):
         external_items, external_extra = cudss_factor_items(
             'the Nedelec driven operator', unknowns, entries, dimensions=3 if counted is None else FactorFill(counted),
             mixed=mixed, general=not symmetric, role='linear')
-    assembled_items = (
-        (f'streamed assembly: one chunk of K and M blocks ({n_local} x {n_local}) and the kept slot map (int32 per '
-         'block entry)', nedelec_stream_bytes(n_elements, n_local, 2)),
-        (f'driven operator, K, M and their free-dof slices (~{row_entries} entries per row)', 5 * matrix_bytes),
+    host_matrices = ()
+    if host_route:
+        host_matrices = (
+            (f'streamed assembly: one chunk of K and M blocks ({n_local} x {n_local}) and the kept slot map (int32 per '
+             'block entry)', nedelec_stream_bytes(n_elements, n_local, 2)),
+            (f'driven operator, K, M and their free-dof slices (~{row_entries} entries per row)', 5 * matrix_bytes))
+    device_items = ()
+    if device_route:
+        host_matrices += (('operator pattern of the device assembly (int64 rows and columns per entry, its build)',
+                           5 * 8 * entries),)
+        device_items = (
+            ('device assembly: stored operator values, factor index maps and refresh values',
+             device_pencil_bytes(entries, (COMPLEX128_BYTES,), symmetric=symmetric)),
+            ('device assembly: element slots, dofs, corners and materials, pattern rows, nodes, reference products',
+             device_assembly_bytes(n_elements, n_local, mesh.n_nodes, unknowns, entries, symmetric=symmetric)))
+    assembled_items = host_matrices + (
         ('system vectors (row scale, diagonals, dof indices)', 4 * vector_bytes),
         ('host element materials (complex eps x 3, 1 / mu, PEC)', n_elements * (4 * COMPLEX128_BYTES + 1)),
     ) + curved_estimates(mesh.sizing.geometry_order, mesh.n_edges)[0]
@@ -1080,10 +1115,11 @@ def _driven_memory_estimate(settings_values, mesh, context):
         transient_items = list(transient_items) + list(krylov_transient)
         external_items, external_extra = list(krylov_external), krylov_extra
     method = _driven_method(settings_values, context, mesh, unknowns, row_entries, symmetric, krylov, {
-        'assembled': [label for label, _ in assembled_items], 'factor': factor_items, 'run': run_items,
+        'assembled': [label for label, _ in assembled_items + device_items], 'factor': factor_items,
+        'run': run_items,
         'transient': transient_items, 'external': external_items, 'krylov': krylov_kinds, 'columns': columns_item[0],
         'reduced': [label for label, _ in reduced_items]})
-    run_items = list(run_items)
+    run_items = list(run_items) + list(device_items)
     if _absorbed_power_read(context):   # take_absorbed_power's float32 copy on the run backend
         run_items.append(('absorbed power density for the couplings (float32 per element)', FLOAT32_BYTES * n_elements))
     return MemoryEstimate.from_items((), host_items=host_items, run_items=run_items, transient_items=transient_items,
@@ -1341,9 +1377,31 @@ def _time_estimate(settings_values, mesh, context):
                                            single_basis=_single_basis(polished), **size, **search_count)))
 
 
+def _device_assembly_ops(settings_values, mesh, context, points) -> tuple:
+    """Ops of one frequency of the device assembly (fem_device3d): the element kernel (slots and geometry read, values
+    accumulated: a read and a write per pair), the material uploads and host element loops, and the share of the one
+    pattern build spread over `points` frequencies. Uncalibrated."""
+    order = element_order(settings_values)
+    n_local = 6 if order == 1 else 20
+    unknowns = float(nedelec_unknowns(mesh, settings_values))
+    entries = _NEDELEC_ROW_ENTRIES[order] * unknowns
+    symmetric = not (_boundary_config(settings_values).has_bloch_phase or periodic_port_count(context.physics_spec))
+    elements = float(mesh.n_elements)
+    pairs = elements * (n_local * (n_local + 1) // 2 if symmetric else n_local * n_local)
+    pair_bytes = COMPLEX128_BYTES * pairs
+    return (te.Elementwise(pair_bytes + elements * device_element_bytes(n_local, symmetric), pair_bytes, launches=2,
+                           flops=device_assembly_flops(elements, n_local, pml_shell_fraction(mesh), symmetric),
+                           flop_bytes=8),
+            te.Transfer(4 * COMPLEX128_BYTES * elements + FLOAT64_BYTES * unknowns), te.Sync(1),
+            te.HostStream(DEVICE_ELEMENT_HOST_BYTES * elements
+                          + DEVICE_PATTERN_BYTES_PER_ENTRY * entries / max(points, 1.0)),
+            te.PythonCalls(200))
+
+
 def _driven_time_estimate(settings_values, mesh, context):
-    """frequency_domain on tetrahedra: per study wavelength one host assembly and one factorisation of the 'linear'
-    role with one solve per right-hand side (_driven_columns): a direct factor by _nedelec_factor_work, else
+    """frequency_domain on tetrahedra: per study wavelength one assembly (_device_assembly_ops on the device route of
+    _device_driven, else the host blocks) and one factorisation of the 'linear' role with one solve per right-hand side
+    (_driven_columns): a direct factor by _nedelec_factor_work, else
     (nedelec_krylov, no built mesh) the Yee-equivalent unknowns with the curl-curl scale of the eigen recipe. Every
     harmonic_generation adds one assembly, factorisation and solve per wavelength (fem_nonlinear3d), every
     nonlinear_mixing one per further channel and its guessed channel solves (mixing_time_counts: the nlfd guesses,
@@ -1361,11 +1419,18 @@ def _driven_time_estimate(settings_values, mesh, context):
     columns = float(_driven_columns(context)) * (2.0 if adjoint else 1.0)
     curved_factor = curved_estimates(mesh.sizing.geometry_order, mesh.n_edges)[1]   # fem.curved3d (P2 geometry)
     envelope_factor = 1.0 + ENVELOPE_ASSEMBLY_SHARE * bool(_enabled_count(context, BEAM_ENVELOPE))
-    assembly = te.TimeItem(_DRIVEN_ASSEMBLY_ITEM, 'assembly', points * (1.0 + generations + mixing_factorizations),
-                           'exact',
-                           (te.HostStream(ASSEMBLY_BYTES_PER_ENTRY * nnz * curved_factor * envelope_factor),
-                            te.PythonCalls(200)),
-                           counter=physics_counter(context, 'assemblies'))
+    # sweep_method 'reduced': how many wavelengths the basis serves is known only at run time
+    reduced = context.study.values.get('sweep_method') == 'reduced'
+    assembly_ops = (te.HostStream(ASSEMBLY_BYTES_PER_ENTRY * nnz * curved_factor * envelope_factor),
+                    te.PythonCalls(200))
+    if _device_driven(context, mesh, context.study.type, reduced):
+        assembly = te.TimeItem(_DRIVEN_ASSEMBLY_ITEM, 'assembly', points, 'exact',
+                               _device_assembly_ops(settings_values, mesh, context, points)
+                               + (assembly_ops if generations else ()) * int(generations),   # the harmonics: host
+                               counter=physics_counter(context, 'device_assemblies'))
+    else:
+        assembly = te.TimeItem(_DRIVEN_ASSEMBLY_ITEM, 'assembly', points * (1.0 + generations + mixing_factorizations),
+                               'exact', assembly_ops, counter=physics_counter(context, 'assemblies'))
     # fem_absorption3d after every driven solve: element blocks of the lossy elements (all of them: an upper figure)
     # and one quadratic form per column; uncalibrated
     order = element_order(settings_values)
@@ -1378,8 +1443,6 @@ def _driven_time_estimate(settings_values, mesh, context):
     cudss = linear_solver_cudss(context.solvers)
     # nedelec_krylov runs its GMRES (and an 'auto' coarse cuDSS factor) on the run backend: no host-only pricing
     krylov = _linear_krylov(context.solvers, context.study.type) is not None
-    # sweep_method 'reduced': how many wavelengths the basis serves is known only at run time
-    reduced = context.study.values.get('sweep_method') == 'reduced'
     mixing = mixing_factorizations > 0.0 or mixing_solves > 0.0
     work = {'device_values': True} if cudss else {} if krylov else {'backend': 'cpu'}
     work.update(unknowns=unknowns, nnz=nnz, factor_scale=_curl_curl_factor_scale(unknowns))

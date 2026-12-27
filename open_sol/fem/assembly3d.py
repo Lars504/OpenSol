@@ -402,6 +402,14 @@ def _nedelec_pair_products(order, degree, kind) -> np.ndarray:
     return summed
 
 
+def nedelec_reference_products(order, degree, pointwise=False) -> tuple:
+    """(first (n_pairs,), second (n_pairs,), (curl, mass)) for a kernel that forms the element blocks itself (em3d
+    fem_device3d): the component pairs (a, b) of T_ab and the read-only products T is summed against, (6, n n) rule-
+    weighted (element-constant coefficients) or, pointwise, (6 q, n n) unweighted per tetrahedron_rule(degree) point."""
+    products = _nedelec_point_products if pointwise else _nedelec_pair_products
+    return _PAIR_FIRST, _PAIR_SECOND, (products(order, degree, 'curl'), products(order, degree, 'mass'))
+
+
 def element_blocks_csr(n_dofs, element_dofs, block_arrays, free=None) -> tuple:
     """Canonical CSRs (explicit zeros kept) of square element blocks (m, n, n) over element_dofs (m, n), one per entry of
     block_arrays (None stays None; a list = parts in element order, summed without a concatenated copy), all from one
