@@ -65,6 +65,7 @@ from .fdfd_ports import harmonic_mode_monitor_result, harmonic_mode_source_resul
 from .index_reference import OFF_DIAGONAL_ARRAY, OFF_DIAGONAL_SLOT
 from .definition_effective_index import effective_index_feature
 from .definition_phase_change import phase_change_medium_feature
+from .definition_polar import polar_domain_issues
 from .definition_quantum_em import (fdfd_loss_budget_feature, nonlinear_coupling_feature, request_partner_mode_fields,
                                     skips_rayleigh_polish, squeezing_transfer_feature, stored_photons_feature,
                                     stores_mode_fields)
@@ -864,6 +865,7 @@ def _make_validate_physics(slot_arrays):
         issues.extend(_line_block_solver_issues(vctx, physics_spec, settings_values, path))
         issues.extend(fdfd_bloch_issues(vctx, physics_spec, settings_values))
         issues.extend(_triangle_issues(vctx, physics_spec, settings_values, path))
+        issues.extend(polar_domain_issues(vctx, physics_spec, settings_values, path))
         bloch_axes = bloch_active_axes(settings_values)
         if bloch_axes and mesh_kind(vctx) != TRIANGLE_MESH:   # port lines spanning a Bloch period (fdfd_ports refuses)
             for feature in physics_spec.features:
@@ -1011,6 +1013,7 @@ def _fdfd_physics_type(polarization):
         time_estimate=partial(_fdfd_time_estimate, polarization=polarization),
         solver_roles={'linear': FDFD_LINEAR_ROLE,
                       'eigen': eigen_role((EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES), mixed_factorization=True)},
+        coordinate_grids=('cartesian', 'polar'),   # polar: definition_polar's rules; spherical has no planar form
         subpixel_smoothing=True,
         conformal_boundaries=True,   # pec_domain cut cells (conformal_pec FDFD weights; 2D Cartesian)
         backends=('gpu', 'cpu'),   # cpu: numpy / scipy assembly, SuperLU and the adjoint

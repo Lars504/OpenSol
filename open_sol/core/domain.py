@@ -90,12 +90,16 @@ class TensorDomainBase:
     def host_centres(self, clamp_to_physical: bool = True):
         """Per-axis 1D float32 numpy centres, PML cells clamped to the nearest window centre: the rasterisation centres
         of every build mask."""
+        return tuple(centres.astype(DTYPE) for centres in self.mask_centres(clamp_to_physical))
+
+    def mask_centres(self, clamp_to_physical=True):
+        """Per-axis float64 host centres of the masks; clamped: PML cells take the nearest window centre."""
         centres = []
         for axis_centres, window in zip(self.cell_centers(), self.physical_window()):
             if clamp_to_physical:
                 axis_centres = np.clip(axis_centres, axis_centres[window.start], axis_centres[window.stop - 1])
-            centres.append(axis_centres.astype(DTYPE))
-        return tuple(centres)
+            centres.append(axis_centres)
+        return centres
 
     def coordinate_grids(self, clamp_to_physical: bool = True):
         """Cached float32 (X, Y[, Z]) cell-centre grids (backend arrays) as zero-stride full-grid views of the 1D
@@ -225,11 +229,18 @@ class Domain(TensorDomainBase):
 
     @classmethod
     def from_widths(cls, dx_cells, dy_cells, coordinates: Coordinates = CARTESIAN, courant: float = None,
-                    backend: str = None):
-        """Padding-free Domain of explicit window cell widths (x [m]; y [m], or [rad] on a polar grid)."""
+                    backend: str = None, boundary_config=None):
+        """Domain of explicit cell widths (x [m]; y [m], or [rad] on a polar grid), the padding_sides cells of
+        boundary_config among them (None: a padding-free window)."""
+        sides = {face: 0 for face in FACES} if boundary_config is None else padding_sides(boundary_config, 0, FACES)
         grid = NonUniformGrid2D(dx_cells, dy_cells, courant=courant, verbose=False)
-        return cls(grid, MaterialGrid(grid.nx, grid.ny, backend=backend), size_x=grid.size_x, size_y=grid.size_y,
-                   non_uniform=True, npml_sides={face: 0 for face in FACES}, coordinates=coordinates)
+        size_x, size_y = grid.size_x, grid.size_y
+        if any(sides.values()):
+            size_x = float(np.sum(grid.dx_arr[sides['x_lo']:grid.nx - sides['x_hi']], dtype=np.float64))
+            size_y = float(np.sum(grid.dy_arr[sides['y_lo']:grid.ny - sides['y_hi']], dtype=np.float64))
+        return cls(grid, MaterialGrid(grid.nx, grid.ny, backend=backend), boundary_config=boundary_config,
+                   ox=sides['x_lo'], oy=sides['y_lo'], size_x=size_x, size_y=size_y,
+                   non_uniform=True, npml_sides=sides, coordinates=coordinates)
 
     def _origins(self) -> tuple:
         return self.ox, self.oy
@@ -262,19 +273,10 @@ class Domain(TensorDomainBase):
 
     # ------------------------------------------------------------- masks
 
-    def _mask_centres(self, clamp_to_physical):
-        """Per-axis float64 host centres of the masks; clamped: PML cells take the nearest window centre (model rule)."""
-        centres = []
-        for axis_centres, window in zip(self.cell_centers(), self.physical_window()):
-            if clamp_to_physical:
-                axis_centres = np.clip(axis_centres, axis_centres[window.start], axis_centres[window.stop - 1])
-            centres.append(axis_centres)
-        return centres
-
     def rect_mask(self, x0: float, y0: float, x1: float, y1: float, clamp_to_physical: bool = True):
         """Bool backend mask of cells whose float64 centre lies in [x_min, x_max) x [y_min, y_max) (corners in any
         order); clamped as the model: a rectangle reaching the window edge continues through the PML."""
-        x_centres, y_centres = self._mask_centres(clamp_to_physical)
+        x_centres, y_centres = self.mask_centres(clamp_to_physical)
         inside_x = (x_centres >= min(x0, x1)) & (x_centres < max(x0, x1))
         inside_y = (y_centres >= min(y0, y1)) & (y_centres < max(y0, y1))
         xp = self.xp
@@ -285,7 +287,7 @@ class Domain(TensorDomainBase):
         rect_mask (centre offsets taken in float64)."""
         if not radius >= 0:
             raise ValueError(f"circle radius must be >= 0, got {radius}")
-        x_centres, y_centres = self._mask_centres(clamp_to_physical)
+        x_centres, y_centres = self.mask_centres(clamp_to_physical)
         xp = self.xp
         dx_squared = xp.asarray(((x_centres - cx) ** 2).astype(DTYPE))
         dy_squared = xp.asarray(((y_centres - cy) ** 2).astype(DTYPE))

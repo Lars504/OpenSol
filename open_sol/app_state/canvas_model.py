@@ -744,10 +744,11 @@ def mapped_mesh_polylines(model):
     """Polar / spherical mesh: (polylines [m] of the arcs (r edges) and rays (angle edges) of the logical grid, r_step,
     angle_step)."""
     mesh, window_map = model.mesh, model.domain_map
-    r_step = max(1, math.ceil(mesh.x_edges.size / GRID_LINES_MAX))
-    angle_step = max(1, math.ceil(mesh.y_edges.size / GRID_LINES_MAX))
-    r_lines = np.unique(np.append(mesh.x_edges[::r_step], mesh.x_edges[-1]))
-    angle_lines = np.unique(np.append(mesh.y_edges[::angle_step], mesh.y_edges[-1]))
+    r_edges, angle_edges = mesh.window_edges('x'), mesh.window_edges('y')
+    r_step = max(1, math.ceil(r_edges.size / GRID_LINES_MAX))
+    angle_step = max(1, math.ceil(angle_edges.size / GRID_LINES_MAX))
+    r_lines = np.unique(np.append(r_edges[::r_step], r_edges[-1]))
+    angle_lines = np.unique(np.append(angle_edges[::angle_step], angle_edges[-1]))
     arc_angles = np.linspace(0.0, window_map.size_y, 2 + int(64 * window_map.size_y / math.pi))
     polylines = [np.column_stack(window_map.to_physical(np.full_like(arc_angles, radius), arc_angles))
                  for radius in r_lines]

@@ -50,6 +50,8 @@ _PERMITTIVITY = (r'\varepsilon(\omega) &= \varepsilon_{r} - \frac{j \sigma}{\ome
                  r'\chi_{p}(\omega), \qquad k_{0} = \frac{\omega}{c_{0}}')
 _STRETCH = (r'\frac{\partial}{\partial x} &\to \frac{1}{s_{x}} \frac{\partial}{\partial x}, \qquad s_{x} = \kappa + '
             r'\frac{\sigma_{x}}{\alpha + j \omega \varepsilon_{0}} \quad \text{(in the absorbing layers)}')
+_POLAR_STRETCH = (r'r &\to \int s_{r} \, dr, \qquad s_{r} = \kappa + \frac{\sigma_{r}}{\alpha + j \omega '
+                  r'\varepsilon_{0}} \quad \text{(in the absorbing ring)}')
 _PHASOR = (r'j', 'imaginary unit: every field varies in time as e^(j omega t), so d/dt becomes j omega')
 _MATERIAL = (
     (r'\varepsilon(\omega)', 'complex relative permittivity of the cell at that frequency: the material value, its '
@@ -75,10 +77,36 @@ _FIELDS_SYMBOLS = (
     (r'p_{\mathrm{mag}}', 'magnetic loss of a complex mu: not in that map (the 2D power balance counts it on its own)'))
 
 
-def helmholtz_formulation(polarization, *, eigen=False, element_order=0) -> Formulation:
+def _polar_helmholtz(formulation, polarization, k, rhs, source) -> Formulation:
+    """The tensor helmholtz_formulation on polar (r, phi) cells (operators.yee_operators, polar_radius_min)."""
+    ez = polarization == 'ez'
+    field, cell = (r'E_{z}', r'\varepsilon(\omega)') if ez else (r'H_{z}', r'\mu')
+    radial, angular = ((r'\frac{1}{\mu}',) * 2 if ez else
+                       (r'\frac{1}{\varepsilon_{yy}}', r'\frac{1}{\varepsilon_{xx}}'))
+    equation = (rf'\frac{{1}}{{r}} \frac{{\partial}}{{\partial r}} \left( r {radial} \frac{{\partial {field}}}'
+                rf'{{\partial r}} \right) + \frac{{1}}{{r^{{2}}}} \frac{{\partial}}{{\partial \varphi}} \left( '
+                rf'{angular} \frac{{\partial {field}}}{{\partial \varphi}} \right) + {k}^{{2}} {cell} {field} &= {rhs} '
+                rf'\\ {_PERMITTIVITY} \\ {_POLAR_STRETCH}')
+    stencil = (r'\frac{1}{r_{i} \Delta r} \left( r_{i+1/2} W_{i+1/2} \frac{u_{i+1,j} - u_{i,j}}{\Delta r} - r_{i-1/2} '
+               r'W_{i-1/2} \frac{u_{i,j} - u_{i-1,j}}{\Delta r} \right) + \frac{1}{r_{i}^{2}} \left( \ldots '
+               rf'\right)_{{\varphi}} + {k}^{{2}} c_{{i,j}} u_{{i,j}} &= {source}')
+    renamed = {r's_{x}': (r's_{r}', 'complex stretch of the radius in the absorbing ring (1 elsewhere): outgoing waves '
+                                    'decay there'),
+               r'\sigma_{x}, \kappa, \alpha': (r'\sigma_{r}, \kappa, \alpha', dict(_MATERIAL)[
+                   r'\sigma_{x}, \kappa, \alpha']),
+               r'\varepsilon_{xx}, \varepsilon_{yy}': (r'\varepsilon_{xx}, \varepsilon_{yy}',
+                                                      'radial and angular permittivity, felt by E_r and by E_phi')}
+    symbols = ((r'r, \varphi', 'distance from the origin and angle: the cells are rings cut by rays'),
+               *(renamed.get(entry[0], entry) for entry in formulation.symbols))
+    return replace(formulation, equation=equation, symbols=symbols, diagram='',
+                   matrix=stencil + formulation.matrix[formulation.matrix.index(r' \\ '):], matrix_diagram='')
+
+
+def helmholtz_formulation(polarization, *, eigen=False, element_order=0, polar=False) -> Formulation:
     """Formulation of em_fdfd_<polarization> ('ez' / 'hz'): the scalar Helmholtz equation of E_z or H_z on the Yee
     cells (element_order 0: harmonic.py header) or on Lagrange triangles of element_order 1 / 2 (fem_fdfd header);
-    eigen: the source-free problem of a resonance search (eigenfrequency.py sign: A = -K + k_t^2 M)."""
+    eigen: the source-free problem of a resonance search (eigenfrequency.py sign: A = -K + k_t^2 M); polar: (r, phi)
+    cells (_polar_helmholtz)."""
     if polarization not in ('ez', 'hz'):
         raise ValueError(f"helmholtz_formulation: polarization must be 'ez' or 'hz', got {polarization!r}")
     ez = polarization == 'ez'
@@ -139,9 +167,12 @@ def helmholtz_formulation(polarization, *, eigen=False, element_order=0) -> Form
             (r'\mathbf{b}' if not eigen else 'K, M', 'the sources of each cell' if not eigen
              else 'the derivative part and the material part of the matrix'))
         diagram = f'yee_cell:pol={polarization},time=no'   # one unknown per cell centre, the faces between
-    return Formulation(equation=equation, symbols=symbols, diagram=diagram, matrix=matrix,
-                       matrix_symbols=matrix_symbols, matrix_diagram=diagram, fields=_H_FROM_E if ez else _E_FROM_H,
-                       fields_symbols=_FIELDS_SYMBOLS)
+    formulation = Formulation(equation=equation, symbols=symbols, diagram=diagram, matrix=matrix,
+                              matrix_symbols=matrix_symbols, matrix_diagram=diagram,
+                              fields=_H_FROM_E if ez else _E_FROM_H, fields_symbols=_FIELDS_SYMBOLS)
+    if polar and not element_order:
+        return _polar_helmholtz(formulation, polarization, k, rhs, '0' if eigen else 'b_{i,j}')
+    return formulation
 
 
 _CURL_CURL = r'\nabla \times \left( \frac{1}{\mu} \nabla \times \mathbf{E} \right) - '

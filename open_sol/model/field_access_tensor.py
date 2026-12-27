@@ -513,7 +513,7 @@ class TensorAccess(FieldAccess):
         centres = [np.asarray(axis_centres[window], dtype=np.float64)
                    for axis_centres, window in zip(self.domain.cell_centers(), windows)]
         box = tuple(float(edges[bound]) for edges, window in zip(all_edges, windows)
-                    for bound in (window.start, window.stop))   # logical on a polar window (no padding there)
+                    for bound in (window.start, window.stop))   # logical on a polar window
         mapped = self.domain_map.mapped
         frame = window_frame(*centres, window_map=self.domain_map) if mapped else window_frame(*centres, box=box)
         stencil = interface_stencil(self.view.spec, selection, self.view.context.resolved_geometry, frame)
@@ -532,7 +532,8 @@ class TensorAccess(FieldAccess):
         kept = stencil.usable & np.isfinite(values)
         if not kept.any():
             raise ValueError(f"interface selection '{selection.name}': no usable outline sample has a finite value")
-        reaches = [1.5 * float(np.diff(axis).min()) for axis in centres]   # per logical axis on a polar window
+        reaches = [1.5 * (float(np.diff(axis).min()) if axis.size > 1 else high - low)   # per logical axis (polar)
+                   for axis, low, high in zip(centres, box[::2], box[1::2])]
         if not mapped:
             reaches = [min(reaches)] * 2
         points = frame.logical(stencil.points[kept])
@@ -744,7 +745,7 @@ class MappedAccess(TensorAccess):
         return self.domain.xp.asarray(self._window_metric().volume.full())
 
     def _centre_coordinates(self):
-        """Drawing-plane centres (no PML there); a sector: broadcast along z."""
+        """Drawing-plane window centres; a sector: broadcast along z."""
         trailing = (None,) * (self.domain.dimensions - 2)
         return tuple(self.domain.xp.asarray(values)[(Ellipsis,) + trailing] for values in self._mapped_centres())
 
@@ -762,7 +763,8 @@ class MappedAccess(TensorAccess):
     def _mapped_centres(self):
         """Host float64 (wx, wy) drawing-plane (x, y) cell centres [m] of a polar / spherical window (a cylindrical
         sector: of its (r, phi) plane)."""
-        x_centres, y_centres = self.domain.cell_centers()[:2]
+        x_centres, y_centres = (centres[window] for centres, window in
+                                zip(self.domain.cell_centers()[:2], self.domain.physical_window()))
         return self.domain_map.to_physical(x_centres[:, None], y_centres[None, :])
 
     def _window_metric(self):
@@ -796,7 +798,8 @@ class MappedAccess(TensorAccess):
             x_min, x_max, y_min, y_max = self.domain_map.extent()
             width, height = x_max - x_min, y_max - y_min
             arc_along_r, arc_along_angle = self._arc_factors()   # r_c d_angle
-            finest = float(min(self.domain.cell_widths()[0].min(), arc_along_r.min() * arc_along_angle.min()))
+            radial = self.domain.cell_widths()[0][self.domain.physical_window()[0]]
+            finest = float(min(radial.min(), arc_along_r.min() * arc_along_angle.min()))
             pixel = max(finest, math.sqrt(width * height / max_pixels))
             n_u, n_v = max(1, int(width / pixel)), max(1, int(height / pixel))
             if n_u * n_v > max_pixels:   # float rounding guard
@@ -804,7 +807,7 @@ class MappedAccess(TensorAccess):
             x_logical, y_logical = self.domain_map.to_logical(
                 (x_min + (np.arange(n_u) + 0.5) * (width / n_u))[:, None],
                 (y_min + (np.arange(n_v) + 0.5) * (height / n_v))[None, :])
-            x_edges, y_edges = self.domain.cell_edges()[:2]   # no padding: the window starts at 0
+            x_edges, y_edges = window_edges(self.domain)[:2]
             inside = ((x_logical >= x_edges[0]) & (x_logical <= x_edges[-1])
                       & (y_logical >= y_edges[0]) & (y_logical <= y_edges[-1]))
             cells_x, cells_y = (np.clip(np.searchsorted(edges, coordinate, side='right') - 1, 0, edges.size - 2)
@@ -849,8 +852,8 @@ class MappedAccess(TensorAccess):
         ('r', 'phi' | 'theta'), centres r [m] and angle [rad], extent of the cell edges, mapped_centres the
         drawing-plane centres."""
         window_map = self.domain_map
-        x_edges, y_edges = self.domain.cell_edges()[:2]   # no padding: the window starts at 0
-        x_centres, y_centres = self.domain.cell_centers()[:2]
+        x_edges, y_edges = window_edges(self.domain)[:2]
+        x_centres, y_centres = (0.5 * (edges[:-1] + edges[1:]) for edges in (x_edges, y_edges))
         extent = (window_map.radius_min + float(x_edges[0]), window_map.radius_min + float(x_edges[-1]),
                   window_map.angle_min + float(y_edges[0]), window_map.angle_min + float(y_edges[-1]))
         return FieldData(physics, component, host_float32(device_values), extent, renderer.field_info(component),

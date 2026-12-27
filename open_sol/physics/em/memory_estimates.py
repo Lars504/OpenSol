@@ -1114,6 +1114,7 @@ def _fdfd_method(settings_values, context, polarization, n_cells, row_entries, b
     field = 'electric field E_z' if polarization == 'ez' else 'magnetic field H_z'
     # no D makes D A symmetric with a Bloch phase or gyration_z (FDFDPhysics._symmetrizer): a general LU
     general = fdfd_general_lu(settings_values, context, polarization)
+    polar = context.mesh.domain_map is not None
     assembled = labels['system'] + [labels['assembly']]
     if eigen_parts is not None:
         factorization = eigen_parts['factorization']
@@ -1133,7 +1134,7 @@ def _fdfd_method(settings_values, context, polarization, n_cells, row_entries, b
             shown=(labels['solution'],), operator_term=None,
             # own mixed cuDSS LDL^T, else fdfd_eigen_search_flags' polished_double (E2, an own host mixed LDL^T)
             polished=(symmetric and mixed) or eigen_parts['polished_double'], field=field,
-            formulation=helmholtz_formulation(polarization, eigen=True), symmetrizer=CELL_AREAS)
+            formulation=helmholtz_formulation(polarization, eigen=True, polar=polar), symmetrizer=CELL_AREAS)
     if back_end not in HOST_FACTOR_BACK_ENDS + CUDSS_BACK_ENDS:
         return None
     wavelengths = study_wavelengths(settings_values, context)
@@ -1151,7 +1152,7 @@ def _fdfd_method(settings_values, context, polarization, n_cells, row_entries, b
         adjoint=adjoint, adjoint_factored=bool(labels['adjoint']),
         # fdfd_2d._transposed_solve: a general cuDSS LU without a second (eps_xy) LU is refactorised for A^T in place
         adjoint_refactored=back_end in CUDSS_BACK_ENDS and general and not labels['adjoint'],
-        scan=labels['scan'], formulation=helmholtz_formulation(polarization), symmetrizer=CELL_AREAS,
+        scan=labels['scan'], formulation=helmholtz_formulation(polarization, polar=polar), symmetrizer=CELL_AREAS,
         recycled=occasion if recycled else '',
         solve_text=(f'Each port of the S matrix in turn gives one right-hand side: one solve per port on the same '
                     f'factor gives the {field} in every cell.'

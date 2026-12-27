@@ -2,6 +2,7 @@
 types em_fdfd_ez / _hz (symmetry 2.2; phased wrap entries of the operator): the bloch_kx / bloch_ky settings, the
 BoundaryConfig with bloch faces when k != 0 and their validation."""
 from ...model.schema import Issue, Param, feature_path
+from .definition_polar import on_polar_domain
 from .definition_common import _q_accum_referenced, domain_requirements, quasi_static_domain_requirements
 from .selftests_bloch import (BAND_DIAGRAM_DESCRIPTION, BAND_DIAGRAM_LABEL, FDFD_BAND_DIAGRAM_DESCRIPTION,
                               FDFD_BAND_DIAGRAM_LABEL, bloch_band_diagram_spec, fdfd_band_diagram_spec)
@@ -41,7 +42,10 @@ _FDFD_BLOCH_HELP = (   # axis-free, as _BLOCH_HELP
     'mode-power objectives on a line spanning a whole Bloch period are refused. Every result (absorbed power, probes, '
     'flux, far field, adjoint gradients) is that of the Bloch wave at +k. Band diagrams: an eigenfrequency study swept '
     'over k (template fdfd_band_diagram), or in one run from few solves by the feature bloch_bands. Typical: '
-    'k = 2*pi/lambda0*sin(theta) of the vacuum incidence angle.')
+    'k = 2*pi/lambda0*sin(theta) of the vacuum incidence angle. On a polar (r, phi) domain bloch_ky [1/rad] is the '
+    'azimuthal order m, a whole number: with angle_wrap periodic one sector of angle a = 2 pi / N carries '
+    'F(phi + a) = F(phi) exp(-j m a), hence the waves of the orders m + N k (a whispering-gallery mode of order m '
+    'from one sector); no r axis is periodic, and 0 is right for a full ring (every order).')
 _FDFD_BLOCH_TIP = ('Phase step of the wave from one period to the next along {axis}, in radians per metre, for '
                    'periodic edges.\n\n'
                    '0 means no phase step, as for light at normal incidence. For light arriving at an angle theta in '
@@ -49,17 +53,27 @@ _FDFD_BLOCH_TIP = ('Phase step of the wave from one period to the next along {ax
                    'It costs nothing extra.')
 
 
-def bloch_params(help_text=_BLOCH_HELP, tip=_BLOCH_TIP):
-    """bloch_kx / bloch_ky settings (visible with periodic faces on that axis); defaults: the FDTD texts."""
+# (label, unit, tip) of the FDFD bloch_ky on a polar domain (schema.param_on_polar_grid)
+_POLAR_ORDER_TEXTS = ('Azimuthal order m', '1/rad',
+                      'Number of wavelengths around the full circle, for a sector whose edge rays are joined.\n\n'
+                      'One sector of 2 pi / N radians is enough for a ring that repeats N times (any N for a plain '
+                      'disk): the wave turns by m times the sector angle from one sector to the next. Whole numbers '
+                      'only. Leave 0 for a full ring, which holds every order.')
+
+
+def bloch_params(help_text=_BLOCH_HELP, tip=_BLOCH_TIP, polar_texts=()):
+    """bloch_kx / bloch_ky settings (visible with periodic faces on that axis); defaults: the FDTD texts; polar_texts:
+    bloch_ky's (label, unit, tip) on a polar domain."""
     return tuple(Param(f'bloch_k{axis}', 'float', 0.0, label=f'Bloch wave vector {axis}', unit='rad/m',
                        visible_if=((f'bc_{axis}_lo', ('periodic',)),),
-                       help=help_text.format(axis=axis), tip=tip.format(axis=axis))
+                       help=help_text.format(axis=axis), tip=tip.format(axis=axis),
+                       polar_texts=polar_texts if axis == 'y' else ())
                  for axis in ('x', 'y'))
 
 
 def fdfd_bloch_params():
     """bloch_kx / bloch_ky settings of the FDFD types."""
-    return bloch_params(_FDFD_BLOCH_HELP, _FDFD_BLOCH_TIP)
+    return bloch_params(_FDFD_BLOCH_HELP, _FDFD_BLOCH_TIP, _POLAR_ORDER_TEXTS)
 
 
 def bloch_active_axes(settings_values):
@@ -145,6 +159,8 @@ def fdfd_bloch_issues(vctx, physics_spec, settings_values):
     path = ('physics', physics_spec.name)
     issues = _ignored_k_issues(path, settings_values)
     axes = bloch_active_axes(settings_values)
+    if on_polar_domain(vctx):   # bloch_ky is the azimuthal order there: definition_polar
+        return issues
     for feature in physics_spec.features:
         if not feature.enabled:
             continue

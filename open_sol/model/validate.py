@@ -1068,7 +1068,7 @@ class _Validator:
             return
         if 'polar' not in physics_type.coordinate_grids:
             polar_types = ('heat (a 3D cylindrical (r, phi, z) sector)' if self.spec.is_3d
-                           else 'heat, electric_currents, electrostatics')
+                           else 'heat, electric_currents, electrostatics; polar only: em_fdfd_ez, em_fdfd_hz')
             self.error(path, f"physics type '{physics_type.name}' solves on Cartesian grids only; this domain has "
                              f"coordinates '{kind}': set the domain coordinates to cartesian or use a type that "
                              f'supports polar grids ({polar_types})')
@@ -1913,8 +1913,8 @@ class _Validator:
     def _check_subpixel_smoothing(self):
         self._check_model_wide_flag('subpixel_smoothing', subpixel_smoothing_physics,
                                     'smoothing of material interfaces is ignored by',
-                                    'em_fdtd_ez / _hz, em_fdfd_ez / _hz, em_modes and em_fdtd_3d outside an '
-                                    'optimization study')
+                                    'em_fdtd_ez / _hz, em_fdfd_ez / _hz, em_modes and em_fdtd_3d on Cartesian grids '
+                                    'outside an optimization study')
 
     def _check_conformal_boundaries(self):
         self._check_model_wide_flag('conformal_boundaries', conformal_boundaries_physics,
@@ -3145,8 +3145,8 @@ def _referenced_or_empty(raw):
 
 
 def _mapped_window_centres(mesh):
-    """(x, y) float64 (nx, ny) drawing-plane cell centres [m] of a polar / spherical MeshEstimate (no PML)."""
-    x_edges, y_edges = mesh.x_edges, mesh.y_edges
+    """(x, y) float64 (nx, ny) drawing-plane cell centres [m] of a polar / spherical MeshEstimate."""
+    x_edges, y_edges = mesh.window_edges('x'), mesh.window_edges('y')
     return mesh.domain_map.to_physical(0.5 * (x_edges[:-1] + x_edges[1:])[:, None],
                                        0.5 * (y_edges[:-1] + y_edges[1:])[None, :])
 

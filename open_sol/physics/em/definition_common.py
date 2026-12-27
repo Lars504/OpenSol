@@ -1694,12 +1694,7 @@ def _resolution_issues(vctx, physics_spec, wavelengths, material_property_params
     if material_map is None:
         return []
     image, names, extent = material_map
-    local_widths = []
-    for (widths, edges, first, last), pixel_centers in zip(_window_axes(vctx.mesh),
-                                                           preview_pixel_centers(extent, image.shape)):
-        cells = np.clip(np.searchsorted(edges, pixel_centers, side='right') - 1, first, last)
-        local_widths.append(widths[cells])
-    cell_size = np.maximum(local_widths[0][:, None], local_widths[1][None, :])
+    cell_size, along_arc = _preview_cell_sizes(vctx, preview_pixel_centers(extent, image.shape))
     shortest = float(wavelengths.min())
     # per material (0 = vacuum): (shortest wavelength in it, its vacuum wavelength, index) and (skin depth, vacuum
     # wavelength); NaN lengths (unevaluable materials) are never flagged
@@ -1719,10 +1714,14 @@ def _resolution_issues(vctx, physics_spec, wavelengths, material_property_params
         skin_depths.append((float(depth[k]), float(wavelengths[k])))
 
     def worst_pixel(length_by_material):
-        """(cells per length, material index, cell size) at the pixel with the fewest cells per length."""
-        cells_per_length = np.nan_to_num(np.array(length_by_material)[image] / cell_size, nan=np.inf)
+        """(cells per length, material index, cell size text) at the pixel with the fewest cells per length."""
+        with np.errstate(divide='ignore'):   # size 0: outside a polar sector
+            cells_per_length = np.nan_to_num(np.array(length_by_material)[image] / cell_size, nan=np.inf)
         worst = np.unravel_index(int(np.argmin(cells_per_length)), image.shape)
-        return float(cells_per_length[worst]), int(image[worst]), float(cell_size[worst])
+        text = f'{cell_size[worst]:.3g} m'
+        if along_arc is not None:
+            text += f' along the {"arc" if along_arc[0][worst] else "radius"} at r = {along_arc[1][worst]:.3g} m'
+        return float(cells_per_length[worst]), int(image[worst]), text
 
     def where(material_index):
         return f"material '{names[material_index - 1]}'" if material_index else 'vacuum'
@@ -1735,7 +1734,7 @@ def _resolution_issues(vctx, physics_spec, wavelengths, material_property_params
         _, vacuum_wavelength, index = medium_wavelengths[material_index]
         issues.append(Issue('warning', path,
                             f'only {cells:.1f} cells per wavelength in {where(material_index)} ({label} '
-                            f'{vacuum_wavelength:.4g} m, {index_label} = {index:.3g}, cell {cell:.3g} m); use at '
+                            f'{vacuum_wavelength:.4g} m, {index_label} = {index:.3g}, cell {cell}); use at '
                             f'least {_MIN_CELLS_PER_WAVELENGTH:.0f}, about 20 for accurate results'))
     if not time_domain:
         cells, material_index, cell = worst_pixel([entry[0] for entry in skin_depths])
@@ -1744,9 +1743,29 @@ def _resolution_issues(vctx, physics_spec, wavelengths, material_property_params
             issues.append(Issue('warning', path,
                                 f'only {cells:.1f} cells per skin depth in {where(material_index)} ({label} '
                                 f'{vacuum_wavelength:.4g} m, skin depth lambda0 / (2 pi |Im n|) = {depth:.3g} m, '
-                                f'cell {cell:.3g} m): the field decay, q_abs and reflection phases are under-resolved; '
+                                f'cell {cell}): the field decay, q_abs and reflection phases are under-resolved; '
                                 f'use at least {_MIN_CELLS_PER_SKIN_DEPTH:.0f}, about 4 for accurate results'))
     return issues
+
+
+def _preview_cell_sizes(vctx, pixel_centres):
+    """(larger side [m] of the mesh cell at each preview pixel, None) of a Cartesian window; polar / spherical: (the
+    larger of dr and r d_angle, 0 outside the sector, (bool: that is the arc, r [m]) per pixel)."""
+    window_map = vctx.domain_map
+    mapped = window_map is not None and window_map.mapped
+    positions = pixel_centres
+    if mapped:
+        x_pixels, y_pixels = pixel_centres[0][:, None], pixel_centres[1][None, :]
+        positions = window_map.to_logical(x_pixels, y_pixels)
+    local_widths = []
+    for (widths, edges, first, last), coordinates in zip(_window_axes(vctx.mesh), positions):
+        local_widths.append(widths[np.clip(np.searchsorted(edges, coordinates, side='right') - 1, first, last)])
+    if not mapped:
+        return np.maximum(local_widths[0][:, None], local_widths[1][None, :]), None
+    radius = positions[0] + window_map.radius_min
+    arc = local_widths[1] * radius
+    sizes = np.where(window_map.contains(x_pixels, y_pixels), np.maximum(local_widths[0], arc), 0.0)
+    return sizes, (arc > local_widths[0], radius)
 
 
 def _enabled_features(physics_spec, physics_type):
@@ -1777,6 +1796,9 @@ def _wavelength_unit_issues(vctx, labelled_wavelengths):
     """Warning per (path, label, wavelength [m]) below 1e-9 m or above 100 domain diagonals: nm or um typed as m."""
     size = vctx.domain_size
     diagonal = math.hypot(*size) if size is not None else None
+    if vctx.domain_map is not None and vctx.domain_map.mapped:   # the drawing-plane box (an angle is no length)
+        x_min, x_max, y_min, y_max = vctx.domain_map.extent()
+        diagonal = math.hypot(x_max - x_min, y_max - y_min)
     issues = []
     for path, label, wavelength in labelled_wavelengths:
         if wavelength < _MIN_PLAUSIBLE_WAVELENGTH:

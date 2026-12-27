@@ -136,7 +136,10 @@ def feature_mirror_faces(spec, physics_spec) -> dict:
 
 
 def physics_mirror_faces(spec, physics_spec) -> dict:
-    """{face: sign} of the faces one PhysicsSpec makes mirror planes: its bc_<face> settings and mirror features."""
+    """{face: sign} of the faces one PhysicsSpec makes mirror planes: its bc_<face> settings and mirror features. {} on
+    a polar / spherical domain: a mirror there is a boundary condition of the drawn sector, nothing unfolds."""
+    if getattr(getattr(spec, 'domain', None), 'coordinates', 'cartesian') != 'cartesian':
+        return {}
     return {**own_mirror_faces(physics_spec), **feature_mirror_faces(spec, physics_spec)}
 
 

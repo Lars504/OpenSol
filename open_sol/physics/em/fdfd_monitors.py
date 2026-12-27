@@ -12,6 +12,7 @@ from ...core.backend import array_module_of, to_host
 from ...core.constants import C0, ETA0
 from .monitors import near_to_far_geometry, near_to_far_pattern
 from .placement import line_mirror_factor
+from .renderer import polar_component_text
 from .results import FAR_FIELD_QUANTITY, far_field_angles   # FAR_FIELD_QUANTITY: 'quantity' per polarisation
 from .yee_grid import lower_face
 
@@ -37,9 +38,10 @@ def _stacked_on_host(values):
 
 class HarmonicProbe:
     """Complex phasor of one field component in cell (ix, iy) per solve: the out-of-plane field at the centre, ez H_x /
-    H_y raw on the +y / +x face (the FDTD probe position), hz E_x / E_y averaged over the cell's two faces."""
+    H_y raw on the +y / +x face (the FDTD probe position), hz E_x / E_y averaged over the cell's two faces; polar: the
+    _x / _y components are the radial / angular ones (the label says so)."""
 
-    def __init__(self, ix, iy, field_component, unit):
+    def __init__(self, ix, iy, field_component, unit, polar=False):
         if field_component not in _COMPONENT_LABELS:
             raise ValueError(f"HarmonicProbe field_component must be one of {tuple(_COMPONENT_LABELS)}, got "
                              f"{field_component!r}")
@@ -47,6 +49,9 @@ class HarmonicProbe:
         self.iy = int(iy)
         self.field_component = field_component
         self.unit = unit
+        self.label = _COMPONENT_LABELS[field_component]
+        if polar:
+            self.label = polar_component_text(self.label)
         self._values = {}   # omega [rad/s] -> 0-d complex128 of the run backend (moved to the host by the result)
 
     def record(self, physics, system):
@@ -176,8 +181,8 @@ def probe_phasor_result(probe, y_label) -> dict:
 
 
 def harmonic_probe_result(probe) -> dict:
-    """probe_phasor_result of a HarmonicProbe (y label: the component)."""
-    return probe_phasor_result(probe, _COMPONENT_LABELS[probe.field_component])
+    """probe_phasor_result of a HarmonicProbe / FEMHarmonicProbe (y label: the component)."""
+    return probe_phasor_result(probe, getattr(probe, 'label', _COMPONENT_LABELS[probe.field_component]))
 
 
 class CentrePhasorProbe:

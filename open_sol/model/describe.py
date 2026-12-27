@@ -234,13 +234,18 @@ _SPEC_FIELD_HELP = {
         'faces: x_lo / x_hi = the inner / outer arc (r = 0: no area), y_lo / y_hi = the rays at angle_min / '
         'angle_min + size_y (spherical theta = 0 / pi: the axis, no area); insulated by default (a full 2 pi disk '
         'keeps a cut unless angle_wrap joins them). Only types whose coordinate_grids include polar (heat, '
-        'electric_currents, electrostatics; 3D: heat); k_xx / k_yy (sigma_dc_*, eps_dc_*) are the radial / angular '
-        'components and *_xy is refused; object perimeter flux features (heat_flux, convection, current_density, '
-        'surface_charge) weight each exposed face by its metric area (2D; refused in 3D sectors and 1D); '
+        'electric_currents, electrostatics; polar only: em_fdfd_ez / _hz; 3D: heat); k_xx / k_yy (sigma_dc_*, '
+        'eps_dc_*) are the radial / angular components and *_xy is refused; object perimeter flux '
+        'features (heat_flux, convection, current_density, surface_charge) weight each exposed face by its metric '
+        'area (2D; refused in 3D sectors and 1D); '
         'conformal_boundaries applies on 2D grids too (heat, potential). Mesh: uniform at dx radially and along the '
         "outer arc (angle cells = ceil(size_y r_max / dx)); nonuniform: mesh axis 'x' bands / edges / segments (in r "
-        "- radius_min) grade the radius, axis 'y' edges / segments (rad) the angle; object refinements, mode 'auto' "
-        "and EM PML are refused. Fields come as a containing-cell image over the sector's box (NaN outside), _x / _y "
+        "- radius_min) grade the radius, axis 'y' edges / segments (rad) the angle; object refinements and mode 'auto' "
+        'are refused. em_fdfd_ez / _hz: bc_x_hi cpml adds the absorbing ring outside r_max, bc_x_lo pec / pmc (pmc at '
+        'radius_min 0), the rays pec / pmc / symmetric / antisymmetric, or periodic with angle_wrap periodic: then one '
+        'sector 2 pi / N with bloch_ky = the azimuthal order m carries exp(-j m 2 pi / N) per sector; point_source, '
+        "field_probe, pec_domain and resonance_table work there, every other feature is refused. Fields come as a "
+        "containing-cell image over the sector's box (NaN outside), _x / _y "
         'components radial / angular; derived values integrate over the exact sector areas / shell volumes. With '
         'size_y null: a 1D slab / cylinder / sphere (see size_y). polar with size_z set = a 3D cylindrical (r, phi, '
         'z) sector (symmetry 2.21; heat only): z along the axis (uniform at dx, or graded by a mesh axis z entry), '

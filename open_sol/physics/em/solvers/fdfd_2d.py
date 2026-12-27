@@ -115,8 +115,8 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
     _drive_source_type = FocusedBeamPhasor   # focused_beam.FocusedBeamDrive: the beams of the drive contract
     subpixel_smoothing = None   # SubpixelSmoothing of the model-wide switch (set_subpixel_smoothing); ports read it
     objective_unit = 'W/m'      # J of the adjoint objectives (optimization study labels, design_region result)
-    # Polar (r, phi) Domains (symmetry 2.16 item 5 / 2.18, scripts only: the em_fdfd_* PhysicsTypes stay Cartesian until
-    # the model path exists). x = r - radius_min, y = phi; the metric sits in the A1 ops (operators.yee_operators), so
+    # Polar (r, phi) Domains (symmetry 2.16 item 5 / 2.18; model files: definition_polar's rules). x = r - radius_min,
+    # y = phi; the metric sits in the A1 ops (operators.yee_operators), so
     # face fields are E_r / E_phi (hz) or H_r / H_phi (ez) under their _x / _y names. Faces: x_lo a pec / pmc wall at
     # radius_min > 0, or the origin (radius_min 0, set 'pmc': zero face length, no wall row); x_hi cpml (cylindrical PML,
     # complex r) / pec / pmc; y faces pec / pmc / mirrors (rays are mirror lines: C_nv) or periodic / bloch on a domain
@@ -791,7 +791,10 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
             components = [(host(self.solution), MU0),
                           (host(y_face_fields), EPS0 * np.abs(host(system.cell_eps_xx))),
                           (host(x_face_fields), EPS0 * np.abs(host(system.cell_eps_yy)))]
-        return energy_interpolation_indicator(components, widths)
+        parts = energy_interpolation_indicator(components, widths)
+        if self.metric is not None:   # the cell area is r_c dr d_phi
+            parts *= np.asarray(self.metric.y_length.along_x, dtype=np.float64)[window[0]][:, None]
+        return parts
 
     # --- solve ---
 
@@ -1918,7 +1921,8 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
     def add_field_probe(self, x, y, field_component=None):
         """Complex phasor of one component at the cell containing (x, y) per solve; None = the out-of-plane field."""
         ix, iy, field_component = probe_cell(self.domain, self.polarization, x, y, field_component)
-        return self._add_monitor(HarmonicProbe(ix, iy, field_component, COMPONENT_UNITS[field_component]))
+        return self._add_monitor(HarmonicProbe(ix, iy, field_component, COMPONENT_UNITS[field_component],
+                                               polar=self.metric is not None))
 
     def add_flux_monitor(self, axis, position, span):
         """Time-averaged Poynting power [W/m] through a line (axis 'x' = along x at y = position, as add_line_source;

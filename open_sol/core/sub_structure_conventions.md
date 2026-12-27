@@ -188,8 +188,8 @@ A new accepted sync joins this list.
   = the azimuthal order m [1/rad], F(phi + span) = F(phi) e^{-j m span}.
 - Curvature enters only through areas and volumes (`window_metric`, `window_metric_3d`). Kernels get 1D `Separable`
   factors, never a metric per cell.
-- `PhysicsSolver.coordinate_grids` agrees with `PhysicsType.coordinate_grids`, except FDFDPhysics and EMPhysics3D, which
-  run polar in scripts only.
+- `PhysicsSolver.coordinate_grids` agrees with `PhysicsType.coordinate_grids`, except EMPhysics3D, which runs polar in
+  scripts only.
 - Object perimeter fluxes on polar windows weigh their faces by `definition_helpers.perimeter_flux_weights`.
 - A renderer with vector components that runs on polar grids sets `renderer.polar_field_infos` as its field_infos.
 
