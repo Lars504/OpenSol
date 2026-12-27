@@ -7,6 +7,15 @@ ones to its bottom, so no propagation factor exceeds 1 (the stable S-matrix recu
 d/dz [E] = i P [H~], d/dz [H~] = i Q [E]: q^2 = eig(P Q) with Im q > 0 (or q > 0 when real), V = Q W / q. Uniform media
 need no eigensolve: W = I, q = k_z (both polarisations), V of 2 x 2 diagonal blocks with an analytic inverse.
 
+P and Q: curl E = i H~ and curl H~ = -i D (lengths in 1 / k0), d/dx -> i K_x, d/dy -> i K_y, D_z = [[eps]] E_z and the
+in-plane D_x = eps_xx E_x + eps_xy E_y, D_y = eps_yx E_x + eps_yy E_y of the Convolution (eps_xy = eps_yx = 0 except
+with the normal-vector rule). The z rows give H~_z = K_x E_y - K_y E_x and E_z = -[[eps]]^-1 (K_x H~_y - K_y H~_x).
+The x and y rows of curl H~ are then
+    d/dz H~_y = i (K_y H~_z + D_x) = i [(eps_xx - K_y^2) E_x + (K_y K_x + eps_xy) E_y]
+    d/dz H~_x = i (K_x H~_z - D_y) = i [(-K_x K_y - eps_yx) E_x + (K_x^2 - eps_yy) E_y],
+so Q = [[-K_x K_y - eps_yx, K_x^2 - eps_yy], [eps_xx - K_y^2, K_x K_y + eps_xy]] (rows H~_x, H~_y). Those of curl E hold
+eps only through E_z: P = [[K_x [[eps]]^-1 K_y, I - K_x [[eps]]^-1 K_x], [K_y [[eps]]^-1 K_y - I, -K_y [[eps]]^-1 K_x]].
+
 An S matrix is (S11, S12, S21, S22): outgoing (backward on the left, forward on the right) = S (forward in on the
 left, backward in on the right); `star` is the Redheffer product."""
 from dataclasses import dataclass
@@ -82,7 +91,7 @@ def uniform_modes(kx, ky, eps, where, outgoing=False) -> Modes:
 
 def patterned_modes(conv, kx, ky, planar, where) -> Modes:
     """Modes of a patterned layer from its Convolution (solver convention) for normalised kx, ky (b, nh); planar =
-    a 1D grating at ky = 0, where E_x (TM) and E_y (TE) decouple into two nh x nh eigenproblems."""
+    a 1D grating at ky = 0, where E_x (TM) and E_y (TE) decouple into two nh x nh eigenproblems (no eps_xy in 1D)."""
     batch, count = kx.shape
     eye = np.eye(count)
     kx_rows, kx_cols = kx[:, :, None], kx[:, None, :]
@@ -93,6 +102,9 @@ def patterned_modes(conv, kx, ky, planar, where) -> Modes:
     q_matrix[:, :count, count:] = (kx * kx)[:, :, None] * eye - conv.eps_yy
     q_matrix[:, count:, :count] = conv.eps_xx - (ky * ky)[:, :, None] * eye
     q_matrix[:, count:, count:] = (kx * ky)[:, :, None] * eye
+    if conv.eps_xy is not None:
+        q_matrix[:, :count, :count] -= conv.eps_yx
+        q_matrix[:, count:, count:] += conv.eps_xy
     if planar:
         # P Q = diag((I - Kx eps_zz^-1 Kx) eps_xx, eps_yy - Kx^2) on (E_x, E_y)
         tm = (eye - kx_rows * inverse * kx_cols) @ conv.eps_xx
