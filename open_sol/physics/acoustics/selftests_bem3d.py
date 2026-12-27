@@ -97,15 +97,15 @@ def expected_far_field(kind, k, polar):
     return -1j / k * total
 
 
-def _ball_surface():
-    """(mesh, outer-face elements, surface3d.SurfaceTriangles) of the curved ball (built once per check)."""
+def _ball_surface(cells=_BALL_CELLS, level=_BALL_LEVEL):
+    """(mesh, outer-face elements, surface3d.SurfaceTriangles) of the curved ball: 12 cells^2 4^level panels."""
     from ...fem.curved3d import curved_mesh
     from ...fem.selftests_curved3d import ball_mesh, sphere_surface
     from .surface3d import surface_triangles
-    mesh = curved_mesh(ball_mesh(_BALL_CELLS, _RADIUS), [sphere_surface(_RADIUS)])
+    mesh = curved_mesh(ball_mesh(cells, _RADIUS), [sphere_surface(_RADIUS)])
     faces = np.flatnonzero(mesh.face_elements[:, 1] < 0)
     element = mesh.face_elements[faces, 0].astype(np.int64)
-    return mesh, element, surface_triangles(mesh, faces, element, _BALL_LEVEL)
+    return mesh, element, surface_triangles(mesh, faces, element, level)
 
 
 def _ball_panels(ball, kind):
