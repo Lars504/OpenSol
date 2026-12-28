@@ -42,6 +42,10 @@ _UNIT_GAUSS = tuple(0.5 * (values + shift) for values, shift in zip(np.polynomia
 #                                                     points and weights on [0, 1]
 
 
+class NoFiniteFilm(ValueError):
+    """A film part has no finite equilibrium thickness: its potential is too low."""
+
+
 class WallFills(ValueError):
     """No thin film on a concave wall: the helium closes over it."""
 

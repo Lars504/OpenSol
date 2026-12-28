@@ -11,10 +11,11 @@ import numpy as np
 from ...core.constants import TRIANGLE_MESH
 from ...core.solver_base import ResultNotSolved
 from ...model.definition_helpers import EXPORT_CLASH_NOTE, validate_points_inside
+from ...model.expressions import ExpressionError
 from ...model.geometry import cad_file_path
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path, resolve_values
 from .definition_common import (AXISYMMETRIC_TYPE_NAME, CREST_COLUMNS, CREST_TEXT, EIGEN_STUDIES, SOLID_COLUMNS,
-                                SURFACE_TYPE_NAME, enabled)
+                                LIGHT_DRIVE_FEATURE, SURFACE_TYPE_NAME, enabled)
 from .laws import CIRCULATION_QUANTUM
 
 VORTEX_FEATURE, CLUSTER_FEATURE, CURRENT_FEATURE = 'vortex', 'vortex_cluster', 'persistent_current'
@@ -31,6 +32,7 @@ COUNTER_CLOCKWISE, CLOCKWISE, MIXED = 'counter_clockwise', 'clockwise', 'mixed'
 _SIGNS = {COUNTER_CLOCKWISE: 1, CLOCKWISE: -1, MIXED: 0}
 AT_RADIUS, NEVER = 'at_radius', 'never'                        # vortex_motion.capture
 MAKING_SPEEDS = ('release_velocity', 'pair_velocity')          # of vortex_motion: they make vortices
+_HEAT_SIGNAL = 'heat_signal'             # = definition_nonlinear.WARMING_FEATURE, which reads this
 STRENGTHS = ('depth', 'thickness_change', 'critical_velocity')  # pin_site: exactly one is given
 _NOTICED_SPREAD = 1e-3         # of the superfluid fraction along a warm film, from which vortex_splitting tells it
 MAX_TRACKS = 50                # vortices whose paths, and holes whose quanta, the motion result lists
@@ -220,12 +222,14 @@ class _Motion:
 def _apply_motion(ctx, solver, feature_spec, values, selection):
     from .vortex_motion import VortexMotion
     vortices = _vortices(solver)
-    vortices.set_motion(VortexMotion(values['friction'], values['transverse_friction'], values['core_radius'],
-                                     values['capture_distance'], name=solver.label,
-                                     release_velocity=values['release_velocity'],
-                                     edge_nucleation=values['edge_nucleation'],
-                                     pair_velocity=values['pair_velocity'], most_pairs=values['most_pairs']),
-                        capture=values['capture'] == AT_RADIUS, seed=values['seed'])
+    motion = VortexMotion(values['friction'], values['transverse_friction'], values['core_radius'],
+                          values['capture_distance'], name=solver.label, release_velocity=values['release_velocity'],
+                          edge_nucleation=values['edge_nucleation'], pair_velocity=values['pair_velocity'],
+                          most_pairs=values['most_pairs'])
+    law = values['friction_law']
+    if law is not None:
+        motion.friction_law = lambda temperature: law.evaluate({**ctx.parameters, 'T': temperature})
+    vortices.set_motion(motion, capture=values['capture'] == AT_RADIUS, seed=values['seed'])
     solver.add_time_participant(feature_spec.name, vortices)
     return _Motion(values['duration'], values['samples'])
 
@@ -519,6 +523,26 @@ def _validate_splitting(vctx, physics_spec, feature_spec, values):
     return []
 
 
+def _friction_law_issues(vctx, physics_spec, values, path, live) -> list:
+    if not values['friction']:
+        return [Issue('error', path, 'friction_law gives only how friction changes with temperature: set friction, its '
+                                     'value at the setting temperature')]
+    if not live or not enabled(physics_spec, LIGHT_DRIVE_FEATURE, _HEAT_SIGNAL):
+        return [Issue('info', path, f'friction_law does nothing here: only a run in time with a {LIGHT_DRIVE_FEATURE} '
+                                    f'or a {_HEAT_SIGNAL} warms the film under its vortices')]
+    settings = vctx.values(vctx.registry.physics_type(physics_spec.type).settings, physics_spec.settings)
+    if settings is None:
+        return []
+    start = float(settings['temperature'])
+    try:
+        found = float(values['friction_law'].evaluate({**vctx.parameters, 'T': start}))
+    except (ExpressionError, ArithmeticError, TypeError, ValueError) as error:
+        return [Issue('error', path, f'friction_law at {start:g} K: {error}')]
+    return [] if 0.0 < found < math.inf else [
+        Issue('error', path, f'friction_law gives {found:.3g} at the setting temperature {start:g} K: it must be > 0 '
+                             'there')]
+
+
 def _validate_motion(vctx, physics_spec, feature_spec, values):
     path, live = feature_path(physics_spec, feature_spec), vctx.study_type == TIME_DEPENDENT_STUDY
     issues, capture = [], values['capture_distance']
@@ -530,6 +554,8 @@ def _validate_motion(vctx, physics_spec, feature_spec, values):
     if not live and values['duration'] is None:
         issues.append(Issue('warning', path, f'the vortices stay where they are in a {vctx.study_type} study: give a duration '
                                              'to follow them over the film at rest, or run a time-dependent study'))
+    if values['friction_law'] is not None:
+        issues += _friction_law_issues(vctx, physics_spec, values, path, live)
     if values['edge_nucleation'] and values['release_velocity'] is None:
         issues.append(Issue('error', path, 'edge_nucleation needs release_velocity, the speed along an edge at which vortices '
                                            'appear: no value of a real edge is built in'))
@@ -796,6 +822,16 @@ FLAT_FEATURES = (
                            'vortices, only for alpha << 1, where the loss per turn is small.',
                       tip='Drag by the resting normal liquid. It lets vortices spiral to the edge or into each other. '
                           '0: they circle for ever.'),
+                Param('friction_law', 'expression', None, label='Friction with temperature', optional=True,
+                      variables=('T',),
+                      help='An expression of the film temperature T [K] to which the friction is proportional: it is '
+                           'friction x law(T) / law(T0) at each vortex, so friction stays the number at the setting '
+                           'temperature T0. For runs in time whose film gets warmer (light_drive, heat_signal). Two '
+                           'measured points (T1, a1), (T2, a2) as a power law: T**(log(a2/a1)/log(T2/T1)). No law is '
+                           'built in, a film differs from bulk helium. transverse_friction, release_velocity and '
+                           'pair_velocity stay as typed. Empty: so does friction.',
+                      tip='How the friction grows in a warmer film, for example T**5. Only its shape counts.\n\nEmpty: '
+                          'it stays the same.'),
                 Param('transverse_friction', 'float', 0.0, label='Transverse friction', unit='1', min=-1.0, max=1.0,
                       help='Coefficient alpha_t above; it changes the speed along the flow, no energy.',
                       tip='Slows the drift along the flow by this share. Usually 0.'),
@@ -863,8 +899,10 @@ FLAT_FEATURES = (
         summary='Lets the vortices drift in the flow of the others and records their paths.',
         description='Point vortices without mass: each moves with the superfluid velocity at its place without its own '
                     'circular flow, along lines of constant film thickness (Kirchhoff-Routh), slowed by mutual friction. In a '
-                    'time-dependent study they move with the film and also ride on its waves (the thickness that sets '
-                    'their flow is that at rest). Series against x = time [s]: vortices (their number), '
+                    'time-dependent study they move with the film and also ride on its waves (their flow is '
+                    'that on the film at rest; what the thickness of the moment changes in it is added, read over some '
+                    'three to five elements around each vortex), and friction warms a film whose temperature the run '
+                    'solves. Series against x = time [s]: vortices (their number), '
                     'kinetic_energy [J] (constant without friction until one is lost), angular_momentum [kg m^2/s], '
                     f'x_<k>, y_<k> [m] of the first {MAX_TRACKS} vortices (x_1, y_1, ...), hole_quanta_<k> around the '
                     f'hole k (as in the vortex_table) where it is not 0 all the time, {MAX_TRACKS} at most. Further '

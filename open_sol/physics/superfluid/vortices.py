@@ -85,10 +85,12 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.constants import K_B
+from ...model.definition_quantum import noticed_heating
 from .crests import mode_crests
-from .laws import CIRCULATION_QUANTUM, third_sound_speed
+from .laws import CIRCULATION_QUANTUM, NoFiniteFilm, third_sound_speed
 from .modes import MULTIPLET_TOLERANCE, solve_film_modes
 from .static_profile import solve_static_profile
+from .vortex_drift import FilmNow, FlowDivergence, PlaceFit
 from .vortex_flow import FilmEdges, FilmFlow, RingFlow, turned
 from .vortex_light import film_mass, film_temperature, is_warmed, local_helium
 from .vortex_motion import VortexArray, VortexHistory
@@ -195,6 +197,7 @@ class FilmVortices:
         self.initial = None
         self.motion, self.history = None, None     # VortexMotion of a vortex_motion feature
         self._capture, self._seed = True, 1        # its settings for the pins
+        self._place_fit = self._divergence = None  # (edges, PlaceFit), (flow, FlowDivergence) of runs in time
         self._pin_sites = None                     # PinSites of the film at rest now (None: no sites)
         self._resting = False                      # inside the static solve without the flow
         self._sense = 1.0                          # -1 while the waves of the reversed flow are solved
@@ -428,9 +431,15 @@ class FilmVortices:
             edges = solver.edge_force
             if solver.corner_turn is None:
                 amount = solver._held_amount(solver.static_potential(space))
-                profile = solve_static_profile(space, solver.law, helium.density, helium.surface_tension,
-                                               start=self._rest_thickness, solver=solver.linear_solver,
-                                               name=f'{self.label} (without flow)', edges=edges, **amount)
+                try:
+                    profile = solve_static_profile(space, solver.law, helium.density, helium.surface_tension,
+                                                   start=self._rest_thickness, solver=solver.linear_solver,
+                                                   name=f'{self.label} (without flow)', edges=edges, **amount)
+                except (NoFiniteFilm, RuntimeError) as error:
+                    hot = solver.heat_to_blame(error, amount)
+                    if hot:
+                        raise type(error)(f'{error}{hot}') from error
+                    raise
                 potential = amount['potential']
             else:                                              # a given volume is shared with the corners
                 profile, _, potential = solver.rest_state(start=self._rest_thickness, warn=False)
@@ -812,10 +821,39 @@ class FilmVortices:
             raise ValueError(f'{self.label}: only one vortex_motion feature per film')
         self.motion, self._capture, self._seed = motion, bool(capture), int(seed)
 
-    def _wave_drive(self, space, potential):
-        """f(elements, reference) -> grad phi [m/s] of a film field at points."""
-        slope = self.flow.nodal_slope(np.asarray(potential, dtype=np.float64))
-        return lambda elements, reference: self.flow.interpolate(slope, elements, reference)
+    def _film_now(self, stepper, state):
+        """FilmNow of a run in time after a step. stepper None: `state` holds only a potential, on the film at rest."""
+        if stepper is None:
+            slope = self.flow.nodal_slope(np.asarray(state.phi, dtype=np.float64))
+            return lambda elements, reference: self.flow.interpolate(slope, elements, reference)
+        motion, drag, warmth, present = self.motion, None, stepper.warmth(state.time), self.present
+        if warmth is not None:
+            start, theta = warmth
+            if motion.friction_law is not None:
+                drag = np.broadcast_to(motion.friction_law(start + theta) / motion.friction_law(np.float64(start)),
+                                       theta.shape)
+                if not (np.isfinite(drag).all() and (drag >= 0.0).all()):
+                    raise ValueError(f'{self.label}: friction_law of vortex_motion gives no friction >= 0 between '
+                                     f'{start + theta.min():.4g} and {start + theta.max():.4g} K: use a law that holds '
+                                     'there, or heat the film less')
+            fixed = [name for name, value in (
+                ('friction', motion.friction if motion.friction_law is None else 0.0),
+                ('transverse_friction', motion.transverse), *motion.making_speeds()) if value]
+            if fixed and len(present) and float(theta.max()) > noticed_heating(start):
+                self.solver.warn_once('vortices warm', (
+                    f'{self.label}: the film gets more than {noticed_heating(start):.2g} K warmer, first at t = '
+                    f"{state.time:.3g} s, but {', '.join(fixed)} of vortex_motion stay(s) as typed for {start:.4g} K. "
+                    'Friction can follow with a friction_law; the others only by typing them for the warm film'))
+        if self._place_fit is None or self._place_fit[0] is not self.edges:
+            self._place_fit = self.edges, PlaceFit(self.edges)
+        space, uneven = self.flow.space, None
+        if len(present):
+            if self._divergence is None or self._divergence[0] is not self.flow:
+                self._divergence = self.flow, FlowDivergence(space, self.mass_at_quadrature)
+            uneven = self._divergence[1].slope(stepper.background_velocity)
+        return FilmNow(self.flow, state.phi, stepper.mobile_change(), self._place_fit[1], self.solver.element_sizes,
+                       (present.positions.copy(), present.quanta.copy(), present.numbers.copy()),
+                       np.zeros(space.weights.shape + (2,)) if uneven is None else uneven, motion.core_radius, drag)
 
     def trajectories(self, duration, samples) -> VortexHistory:
         """History of the vortices over duration [s] on the film at rest, from their initial places."""
@@ -847,7 +885,12 @@ class FilmVortices:
             self.motion.reset()
         if not self.history.times:
             self.history.record(t, self.present, self.flow, self.motion.core_radius, motion=self.motion)
-        self.motion.advance(self.present, self.flow, t, dt, self._wave_drive(solver.static_space, state.phi))
+        stepper = solver.time_stepper
+        if stepper is not None and self.motion.friction:
+            self.motion.heat = np.zeros(self.flow.space.n_elements)
+        self.motion.advance(self.present, self.flow, t, dt, self._film_now(stepper, state))
+        if self.motion.heat is not None:
+            stepper.add_heat(self.motion.heat)
         self._solution = self._velocity = None
         if self.motion.pairs is not None:
             for key, text in self.motion.pairs.doubts.items():

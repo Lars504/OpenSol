@@ -124,6 +124,7 @@ import numpy as np
 from ...model.definition_quantum import noticed_heating
 from . import helium_data
 from .helium_data import SPECIFIC_GAS_CONSTANT
+from .laws import NoFiniteFilm
 
 TEMPERATURE = 'temperature'    # name of the field, its equation and the solver's source slot
 SOLID_TEMPERATURE = 'solid_temperature'        # of FilmHeat.add_solid
@@ -554,6 +555,31 @@ class FilmHeatModel:
         temperature = space.values_at_quadrature(self.surface_temperature[space.dof_entities])
         potential = -self._entropy_integral(temperature)
         return potential if self.lifted is None else potential + self.lifted[space.component_of_element][:, None]
+
+    def blame(self, solver, error, amount) -> str:
+        """'' or the sentence that names the heat where the film at rest was not found (error: laws.NoFiniteFilm or a
+        RuntimeError of the iteration) because heat draws in helium without end: over a film part, or at a hot spot.
+        amount: what solver._held_amount gives."""
+        level = amount.get('chemical_potential')
+        if self.surface_temperature is None or level is None:
+            return ''
+        space, wide = solver.static_space, isinstance(error, NoFiniteFilm)
+        left = amount['potential'] - np.broadcast_to(level, (space.n_components,))[space.component_of_element][:, None]
+        without = left - self.fountain_potential(solver, space)                      # both must be > 0 for a flat film
+        if wide:
+            area = space.component_sums(space.load(1.0))
+            left, without = (space.component_sums(space.load(own)) / area for own in (left, without))
+        if not ((left <= 0.0) & (without > 0.0)).any():
+            return ''
+        photons = 0.0 if solver.light_heating is None else solver.light_heating.photons_at_rest
+        warmest = float(self.surface_temperature[space.dof_entities].max())
+        heat, remedy = (f'the {photons:.4g} photons of steady_photons', (
+            'fewer photons, or a solid or substrate_conductance that carries the heat off better. A film that no way '
+            'along the solid leads to a cold place needs helium_supply gas')) if photons else (
+            'the coupled heat physics', 'less heat, or a solid that carries it off better')
+        return (f'. The cause is heat: {heat} would make the film {"" if wide else "at its hottest place "}'
+                f'{warmest:.4g} K warm, against {self.start:.4g} K where its helium comes from. A film that warm draws '
+                f'in helium without end (fountain effect), as this outweighs its height or pressure. Take {remedy}')
 
     def _entropy_integral(self, temperature):
         """int_T0^T s dT' [m^2/s^2]."""

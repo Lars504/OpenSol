@@ -41,7 +41,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .convex_edges import typical_thickness
-from .laws import WallFills, healing_length
+from .laws import NoFiniteFilm, WallFills, healing_length
 
 RELATIVE_TOLERANCE = 1e-9       # largest |delta / h| of the last full step (the next one would be ~ its square)
 MAX_ITERATIONS = 80
@@ -304,9 +304,10 @@ def _require_film(space, law, potential, mu_0, name, edges=None) -> None:
         pull = pull + space.component_sums(edges.load(edges.line))
     if not (pull > 0.0).all():
         part = int(np.argmin(pull))
-        raise ValueError(f'{name}: film part {part + 1} of {space.n_components} has no finite equilibrium thickness: its '
-                         'mean potential does not lie above the chemical potential (raise the film above the reservoir '
-                         'level, lower the pressure ratio, or hold the volume instead)')
+        raise NoFiniteFilm(
+            f'{name}: film part {part + 1} of {space.n_components} has no finite equilibrium thickness: its mean '
+            'potential does not lie above the chemical potential (raise the film above the reservoir level, lower the '
+            'pressure ratio, or hold the volume instead)')
 
 
 def _start(space, law, potential, mu_0, measure, volume, start, name) -> np.ndarray:

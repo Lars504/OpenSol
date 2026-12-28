@@ -80,7 +80,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
   theta at the quadrature points, eliminated inside every Newton iterate. It balances only as a whole: V_T, the mean
   temperature and the entropy of a step belong together (header), never replace one of them by -int s dT.
 - The superfluid share rho_s(T) / rho_s(T0) is constant within a step; the kinetic energy it frees between two steps is
-  `converted` (energy balance) and heats the film. Friction, release and pair speeds of vortices do not follow T.
+  `converted` (energy balance) and heats the film. Friction of vortices follows T by a typed `friction_law` only,
+  release and pair speeds never (`FilmVortices._film_now` warns).
 - Evaporation in time (`evaporation.GasExchange`) needs a `heat_signal` or light that heats; the gas is a
   reservoir at the pressure of the film at rest. mu' of the film counts everything but pressure signals and damping. Work,
   loss and what the gas took are each booked with J: change one and the energy balance (kept to 1e-9) breaks.
@@ -90,6 +91,13 @@ objects and every registration point are in the header of `solver.py`. Here is o
   Lorentzian along the step: photons or solid temperatures of the last step instead feed or damp waves by omega a / 2 of
   the optical spring, more than the real heat does. All parts stay midpoint rules, so compare a run with linear theory
   at (2 / a) tan(omega a / 2): the two agree to 1e-3 of the light's part, whatever the step.
+- Vortices in time: what the film of the moment adds to v0 is in grad phi already, down to the core. A flow solved anew
+  on that film (`FilmFlow` with the present thickness) would count it twice. Never read grad phi or the slope of the
+  film at a vortex itself: the error there grows on a finer mesh; `vortex_drift.FilmNow` fits over some elements.
+- To check that drift against an energy integral over the film of a run, take the smooth part of the film: the dipole
+  that the drift itself makes at the core travels with the vortex and does not pull at it.
+- The dent of moving vortices is in `resonance_shift` (`light_in_time.FlowShift`), not in the film shown nor in the wave
+  equations. Never add it to the film as a pressure without taking it out there.
 - A jump of `substrate_conductance` inside a film: run and linear film differ by O(cell), not O(cell^2) (4 % of the
   growth by light at 20 cells per wavelength). Self-tests take one conductance and a pattern in the light.
 
@@ -162,8 +170,12 @@ objects and every registration point are in the header of `solver.py`. Here is o
   around the axis of an outline at fixed order m. In a flow on a plane or in 3D it is the wave of the reversed flow
   (`thermal.left_vectors`, `_needs_left_vectors`); the wave itself then gives, almost exactly, the force for -v0. A
   new term that breaks the symmetry otherwise must be refused, or `_needs_left_vectors` must know it.
-- `LightHeating.refuse(solver, use)` says per use (`WAVES`, `IN_TIME`) what is not known, validation the same.
-  The table `NOT_IN_A_FLOW` feeds run, validation and help text: remove an entry there to open a use for flows.
+- `LightHeating.refuse(solver)` says what is not known in any study, validation the same.
+- A run in time starts from a film at rest of one temperature (`nonlinear._build` refuses another), so `solver.helium`
+  is the helium of every place there. A start from a warmed film needs `local_helium` in `_Mobile`, `FilmNow` and
+  `FlowShift`.
+- Heat can leave the film at rest without a finite thickness (fountain effect): whoever calls `solve_static_profile`
+  adds `solver.heat_to_blame(error, amount)` to its message.
 - `reversed_modes` must treat the partner waves like `solve_eigenfrequencies` does the waves (own frequency, warm
   solid), else splitting and heat of the pair differ by what was left out.
 - Factor K - omega B with a film temperature as it is and solve it transposed: its transpose fills up ten times more.
@@ -381,12 +393,13 @@ objects and every registration point are in the header of `solver.py`. Here is o
   sweeps (`ReducedSweepSolver`), expressions of coupled fields in the pressures of a feature.
 - Heat of absorbed light: in time a light model that is solved (typed light only), light that lags (linewidth below 20
   x the wave), a 3D heat physics, light from both sides, a vibrating solid, a start from the film warmed by
-  `steady_photons`; with vortices or a flow what `light_heating.NOT_IN_A_FLOW` lists, and a vibrating solid; in
-  general corners, full holes, a driven response with a vibrating solid, a solid of one temperature that vibrates,
-  ballistic phonons (only a warning), light that heats in planar films with a heat physics. At rest under steady
-  light: helium of the local instead of the mean temperature, a photon number that follows the drive, heat along the
-  film, light solved again on the warm solid (its shift is told), a pattern at rest of light from both sides, a
-  vibrating solid that expands and softens (its modes and alpha are those before the light).
+  `steady_photons`; with vortices or a flow a vibrating solid, in time also single vortices on outlines, any flow on 3D
+  films, and waves that the moving dent of a vortex makes; in general corners, full holes, a driven response with a
+  vibrating solid, a solid of one temperature that vibrates, ballistic phonons (only a warning), light that heats in
+  planar films with a heat physics. At rest under steady light: helium of the local instead of the mean temperature in
+  the waves, a photon number that follows the drive, heat along the film, light solved again on the warm solid (its
+  shift is told), a pattern at rest of light from both sides, a vibrating solid that expands and softens (its modes and
+  alpha are those before the light).
 - Typed light: field in the solid, turning around an axis, a `cavity_drive`, `optical_deformation`, dkappa / dx.
 - Periodic (Bloch) cells in 3D: the film space has no phase between opposite faces.
 - Mirror parity: odd waves in 3D. A planar half drawing works with a free (even) or `held_edge` (odd) cut line, but
@@ -397,7 +410,7 @@ objects and every registration point are in the header of `solver.py`. Here is o
   growing surface draws in (curved or stretching walls). Holes full of helium: heat in the bulk liquid (its own
   temperature field and counterflow, ballistic phonons below about 0.6 K, wall conductance, fountain pressure s T in
   the bulk potential and at the mouth). In time: conduction along the film, a solid that warms without light, a gas
-  other than a reservoir, heat from `linear_damping`, vortex friction and speeds that follow T.
+  other than a reservoir, heat from `linear_damping`, release and pair speeds of vortices that follow T.
 - Steady evaporation: flow resistance and conduction of the gas, a dry spot above the critical velocity, use in a
   study of waves (stationary only).
 - Light: one solve kept for a sweep of the helium, the film as a layer, light solved again on the deformed film, a
@@ -406,10 +419,10 @@ objects and every registration point are in the header of `solver.py`. Here is o
   (`wave_splitting` is a number that the user gives) or together with light from both sides, a noisy laser, quadratures, anything above the threshold,
   `feedback_cooling` of film waves, `quantum_noise` in 3D (em_fdfd_3d has no cavity_drive), an optical solve for
   planar films, the pull per photon against the radius as a table from the axisymmetric type.
-- Light that holds vortices: light that changes in time, heat of a `light_pattern` without a heat physics, light
-  solved again on the dented film, the superflow that feeds evaporation in the energy of a vortex (it has sources; only
-  told), traps of several vortices together, traps on 3D faces, random paths by
-  heat (the times are rates).
+- Light that holds vortices: light that changes in time in a `trap_table` (a run in time has it), heat of a
+  `light_pattern` without a heat physics, light solved again on the dented film, the superflow that feeds evaporation
+  in the energy of a vortex (it has sources; only told), traps of several vortices together, traps on 3D faces, random
+  paths by heat (the times are rates).
 - Convex edges: corners where three creases meet, walls that change the angle of an edge as they vibrate, 45 degree
   chamfers on 3D meshes of flat facets (`convex_edges`).
 - Vortices: 1D films, motion, pins and clusters on 3D faces, there also a flow with mirror planes;

@@ -84,12 +84,9 @@ from .absorbed_light import absorbed_light, index_weight, surface_pattern
 from .light_rest import NO_SOLID
 from .optics import pull_density
 from .thermal import SOLID_TEMPERATURE, TEMPERATURE, left_vectors, mode_groups
-from .warm_solid import WAVES, WarmSolid
+from .warm_solid import WarmSolid
 
 SOLID, FILM = 'solid', 'film'                  # surface_heat_to
-IN_TIME = 'time'                               # use of `refuse` besides WAVES: a run in time
-NOT_IN_A_FLOW = {                              # use -> what is not known with vortices or a steady flow
-    IN_TIME: 'a run in time with heat of light'}
 _IMAGINARY = 1e-12                             # real part / size of N up to which the wave is its own left vector
 _DARK = 1e-6                   # |w . eta| / (|w| . |eta|) up to which light does not see a wave (round-off)
 _NO_PUSH = 1e-3                # force of the heat / radiation pressure below which a typed solid does nothing
@@ -111,10 +108,8 @@ def modulation_response(omega, kappa, detuning) -> complex:
     return (half * (half + 1j * omega) + detuning ** 2) / ((half + 1j * omega) ** 2 + detuning ** 2)
 
 
-def not_with(solver, use=WAVES) -> str:
-    """Why this film cannot have a light_heating for a `use`, as a sentence; '' when it can."""
-    if use in NOT_IN_A_FLOW and solver.vortices is not None:
-        return f'{NOT_IN_A_FLOW[use]} is not known with vortices or a steady flow, so it is missing here'
+def not_with(solver) -> str:
+    """Why this film cannot have a light_heating, as a sentence; '' when it can."""
     if solver.filled is not None or solver.holes is not None:
         return 'light_heating does not work with holes full of helium, so it is missing here'
     return ''
@@ -214,6 +209,11 @@ class LightHeating(WarmSolid):
         return self.surface_heat_to == FILM
 
     @property
+    def photons_at_rest(self) -> float:
+        """steady_photons as typed, also while the film at rest under them is still sought."""
+        return 0.0 if self.rest is None else self.rest.photons
+
+    @property
     def steady_photons(self) -> float:
         """Photons whose steady heat the film at rest has."""
         return 0.0 if self.rest is None else self.rest.numbers.get('steady_photons', 0.0)
@@ -263,14 +263,10 @@ class LightHeating(WarmSolid):
             self._solids[0] = LumpedSolid(*self._typed_solid, mirror_factor=whole, name=f'solid of {self.label}')
         return self._solids[0]
 
-    def refuse(self, solver, use=WAVES) -> None:
-        """ValueError for a film in which the heat of light is not known; use: WAVES (modes, table, driven response,
-        the film at rest under light) or IN_TIME. Validation says the same earlier."""
+    def refuse(self, solver) -> None:
+        """ValueError for a film in which the heat of light is not known (validation says the same earlier)."""
         if not self.heats:
             return
-        if use in NOT_IN_A_FLOW and solver.vortices is not None:
-            raise ValueError(f'{self.label}: {NOT_IN_A_FLOW[use]} is not known with vortices or a steady flow. Remove '
-                             'one of the two')
         if solver.film_heat is None or solver.film_heat.name is None:
             raise ValueError(f'{self.label}: needs a film_temperature feature: heat acts on the film by its '
                              'temperature')

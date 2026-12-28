@@ -18,6 +18,12 @@ removed when opposite vortices meet or one reaches an edge. Host numpy."""
 #   H + friction_loss + capture_loss + removal_loss - release_work - work = const   (VortexHistory.balance: the check).
 # H does not hold the waves: release_work is what the flow of the vortices gained, whoever paid for it, and in a run in
 # time the waves lose nothing for a new vortex.
+#
+# A film that moves (vortex_drift.FilmNow, runs in time): g_i holds its waves, what light and heat push, and the drift on
+# the slope that the film has on top of the one at rest, all at the end of the film's step. Steps resolve the waves, so
+# vortices ride on the film as it is and nothing needs a mean over a wave.
+# With a friction_law a is a(T0) law(T) / law(T0) at the film temperature T beside each vortex.
+#
 # shaking_loss (vortex_pinning.Pinning.shake) is a report outside this sum. Without pins and release no energy is
 # computed at a removal (one more solve): removal_loss is NaN from the first one on.
 #
@@ -49,6 +55,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .laws import CIRCULATION_QUANTUM
+from .vortex_drift import FilmNow
 from .vortex_flow import turned
 from .vortex_pairs import (MOST_PAIRS, RELEASE_GROWTH, RELEASE_MARGIN, RELEASE_PULL, RELEASE_REACH, RELEASE_TRIES,
                            PairNucleation)
@@ -173,8 +180,8 @@ class VortexArray:
 @dataclass(eq=False)
 class _Instant:
     """What the mover knows of vortices at one place: solution (FlowSolution), carried (n, 2) superfluid velocity
-    without the pins, waves (n, 2) its part of the waves (None: none), mass (n,) D; velocity (n, 2) x_i', friction and
-    work [W] (module header)."""
+    without the pins, waves (n, 2) its part of the film in motion (None: none), mass (n,) D; velocity (n, 2) x_i',
+    friction and work [W] (module header); drag (n,) as FilmNow.at_vortices, losses (n,) [W] friction of each."""
     solution: object
     carried: np.ndarray
     waves: np.ndarray | None
@@ -182,6 +189,8 @@ class _Instant:
     velocity: np.ndarray = None
     friction: float = 0.0
     work: float = 0.0
+    drag: np.ndarray | None = None
+    losses: np.ndarray | None = None
 
 
 class VortexMotion:
@@ -207,6 +216,8 @@ class VortexMotion:
         self.pairs = None if pair_velocity is None else PairNucleation(pair_velocity, most_pairs, self.capture, name)
         self.name, self.next_step, self.steps = name, None, 0
         self.pinning, self._own_ledger = pinning, new_ledger()
+        self.friction_law = None               # f(T [K]): friction ~ f(T), friction itself is that at the setting
+        self.heat = None                       # (m,) [J] friction left in each film element, where somebody collects it
 
     @property
     def ledger(self) -> dict:
@@ -249,32 +260,40 @@ class VortexMotion:
         solution = vortices.solve(flow, positions)
         if solution is None:
             return None
-        carried, waves = solution.vortex_velocities(self.core_radius), None
-        if drive is not None:
+        carried, waves, drag = solution.vortex_velocities(self.core_radius), None, None
+        if isinstance(drive, FilmNow):
+            waves, drag = drive.at_vortices(solution.positions, vortices.quanta, vortices.numbers, solution.elements,
+                                            solution.reference)
+        elif drive is not None:
             waves = drive(solution.elements, solution.reference)
+        if waves is not None:
             carried = carried + waves
         return _Instant(solution, carried, waves,
-                        flow.interpolate(flow.mass_thickness, solution.elements, solution.reference))
+                        flow.interpolate(flow.mass_thickness, solution.elements, solution.reference), drag=drag)
 
     def _moving(self, vortices, now) -> _Instant:
         """The instant with the velocities of vortices that are `held` as they are now."""
-        total, quanta = now.carried, vortices.quanta
+        total, quanta, drag = now.carried, vortices.quanta, now.drag
+        rate = self.friction if drag is None else self.friction * drag
         if self.pinning is not None:
             total = total + self.pinning.pin_velocity(vortices, now.mass, now.solution.positions)
         if self.friction == 0.0 and self.transverse == 0.0:
             velocity = total
         else:
-            velocity = (1.0 - self.transverse) * total - self.friction * np.sign(quanta)[:, None] * turned(total)
+            velocity = (1.0 - self.transverse) * total - (rate * np.sign(quanta))[:, None] * turned(total)
         held = vortices.held != FREE
         if held.any():
             velocity = np.where(held[:, None], 0.0, velocity)
-        friction = work = 0.0
+        friction, work, losses = 0.0, 0.0, None
         if self.friction:
-            friction = (self.friction * CIRCULATION_QUANTUM
-                        * float((np.abs(quanta) * now.mass * (total ** 2).sum(axis=1))[~held].sum()))
+            losses = np.abs(quanta) * now.mass * (total ** 2).sum(axis=1)
+            if drag is not None:
+                losses = losses * drag
+            friction = self.friction * CIRCULATION_QUANTUM * float(losses[~held].sum())
+            losses = np.where(held, 0.0, self.friction * CIRCULATION_QUANTUM * losses)
         if now.waves is not None:
             work = -CIRCULATION_QUANTUM * float((quanta * now.mass * (turned(now.waves) * velocity).sum(axis=1)).sum())
-        return _Instant(now.solution, now.carried, now.waves, now.mass, velocity, friction, work)
+        return _Instant(now.solution, now.carried, now.waves, now.mass, velocity, friction, work, drag, losses)
 
     def _instant(self, vortices, flow, drive=None, positions=None) -> _Instant | None:
         now = self._read(vortices, flow, drive, positions)
@@ -293,8 +312,8 @@ class VortexMotion:
         return now
 
     def carried(self, vortices, flow, drive=None, positions=None) -> tuple | None:
-        """(superfluid velocity (n, 2) [m/s] at the vortices without that of the pins, D (n,) [kg/m^2]); drive:
-        f(elements, reference) -> (n, 2) further superfluid velocity (waves). None: a vortex off the film."""
+        """(superfluid velocity (n, 2) [m/s] at the vortices without that of the pins, D (n,) [kg/m^2]); drive: a
+        FilmNow, None: a film at rest. None: a vortex off the film."""
         now = self._read(vortices, flow, drive, positions)
         return None if now is None else (now.carried, now.mass)
 
@@ -302,6 +321,10 @@ class VortexMotion:
         """(n, 2) [m/s] of the vortices, 0 where one is held; drive as in `carried`; None: a vortex off the film."""
         now = self._instant(vortices, flow, drive, positions)
         return None if now is None else now.velocity
+
+    def at_rest(self, vortices, flow) -> _Instant:
+        """Instant of the vortices on the film at rest: without waves, friction as typed."""
+        return self._here(vortices, flow, None)
 
     def _energy(self, now) -> float:
         """H [J]."""
@@ -328,7 +351,8 @@ class VortexMotion:
         inside = None if self.pairs is None else self.pairs.waves(flow.edges, drive)
         now = self._follow(vortices, flow, start, duration, drive, (rim, inside), orbits)
         if self.pinning is not None and now is not None and len(vortices):
-            self.pinning.shake(vortices, now.carried, now.mass, duration, self.friction)
+            self.pinning.shake(vortices, now.carried, now.mass, duration,
+                               self.friction if now.drag is None else self.friction * now.drag)
 
     def _follow(self, vortices, flow, start, duration, drive, waves, orbits=None) -> _Instant | None:
         """`advance`; the instant at the end (None: not computed, only without pins). waves: velocities (or None) at the
@@ -385,6 +409,9 @@ class VortexMotion:
             ledger = self.ledger
             ledger['friction_loss'] += step * sum(weight * stage.friction for weight, stage in zip(_NODES[-1], stages))
             ledger['work'] += step * sum(weight * stage.work for weight, stage in zip(_NODES[-1], stages))
+            if self.heat is not None and stages[0].losses is not None:
+                np.add.at(self.heat, stages[-1].solution.elements,
+                          step * sum(weight * stage.losses for weight, stage in zip(_NODES[-1], stages)))
             before, paths = vortices.positions, np.linalg.norm(positions - vortices.positions, axis=1)
             vortices.positions, passed, numbers = positions, passed + step, vortices.numbers
             if orbits is not None:

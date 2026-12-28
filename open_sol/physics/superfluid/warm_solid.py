@@ -13,7 +13,6 @@ import numpy as np
 from ..heat.harmonic_heat import HarmonicHeat
 from .thermal import SOLID_TEMPERATURE, mode_groups
 
-WAVES = 'waves'                # use of `refuse`: modes, coupling table, driven response
 SAME_WAVE = 0.5                # overlap below which a wave on the warm solid is another one than that found
 
 
@@ -122,7 +121,7 @@ class WarmSolid:
                     'exchange heat too strongly for a wave of the film. Check substrate_conductance and the heat '
                     'capacity of the solid')
 
-    def refuse(self, solver, use=WAVES) -> None:
+    def refuse(self, solver) -> None:
         """ValueError for a film whose heat cannot go into this solid (validation says the same earlier)."""
         if solver.film_heat is None or solver.film_heat.name is None:
             raise ValueError(f'{self.label}: needs a film_temperature feature')

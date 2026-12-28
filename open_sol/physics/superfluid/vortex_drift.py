@@ -1,0 +1,165 @@
+"""Film in motion as its vortices feel it (runs in time): the velocity that waves, light and heat give each vortex, read
+from the thickness and the velocity potential of the moment by a fit over several elements. Host numpy."""
+# Vortex i on a film at rest: vortex_flow.py, with D_rest = rho_s d at rest and its slope. In a run in time the film has
+# D = D_rest (1 + e) and the flow v0 + grad phi, v0 that of the vortices on the film at rest. As div(D_rest v0) = 0,
+# what the film answers to v0 near a vortex (faster than any wave of that size) obeys
+#   div(D grad phi) = -D_rest v0 . grad e,  that is  lap phi + grad ln D . grad phi = -v0 . g,  g = grad ln(D / D_rest):
+# only the slope that the film has on top of the one at rest enters, nothing of grad D_rest counts twice. With
+# q = kappa n_i / (4 pi), y = x - x_i and v0 = 2 q z x y / y^2 the solution is phi = phi_s + a smooth part r,
+#   phi_s = q ln(|y| / l) (z x g) . y,   the mean of grad phi_s over a circle is q (ln(|y| / l) + 1/2) z x g.
+# The energy of the flow outside a hollow core a0 changes by dE = (1/2) int D_rest e v0^2, and x_i' = -z x grad_i E /
+# (kappa n_i D). In the middle of a disk of radius R with an even slope this is x_i' = q ln(a0 / R) z x g, while
+# grad r = -q (ln(R / l) + 1) z x g. So, for any length l,
+#   g_i = grad r(x_i) + q (ln(a0 / l) + 1) z x g.
+# A slope that stays pulls at a vortex by about -10 q z x g. In a wave of the number k this is about 10 kappa k / (4 pi
+# c3) of the velocity of the liquid: 0.3 % for k = 1e5 1/m on a 10 nm film, more in shorter waves.
+#
+# What the mesh gives is phi_h with two faults.
+# (1) The capped flow of FlowSolution.velocity has a divergence on the mesh. Where the film is thicker than at rest that
+# is a source: phi_h has (1 - D_rest / D)(x_i) chi beside the vortex,
+#   int D_rest grad chi . grad w = -int D_rest v0 . grad w for every w   (chi = 0 without a mesh),
+# a slope of about kappa e / (2 pi h) at random, h the element: it grows on a finer mesh. chi is solved once per step of
+# the film and taken out.
+# (2) The core and the elements beside it change grad phi_s by h^2 / y^2 of it, with a zero mean over circles. Therefore
+# grad r, g and D_rest / D are not read at the vortex but from a polynomial (DEGREES) fitted to their values at the
+# quadrature points within the reach b, with the weights (1 - y^2 / b^2)^2 y^2 / (y^2 + (HOLLOW h)^2),
+#   b = REACH h (l / (COARSE h))^(1/4),   l^2 = area of the film.
+# It shrinks with h, but slower: this fault, (h / b)^2, and what the polynomial misses, (k b)^5, both fall on a finer
+# mesh.
+# Points behind an edge line are left out. Beside an edge the fit is one-sided: where its weights would add up to more
+# than MOST_WEIGHT (errors grow with that) the degree is lowered.
+# Drift by a tilt, a wave and a spot 0.3 R wide against the energy integral on a disk, rms: 0.1..1.5 % at h = R / 7,
+# 0.07..0.3 % at R / 28 up to 0.8 R from the middle; at 0.95 R 1.5..13 % and 0.1..0.4 %. Read at the vortex itself it is
+# off by 2..3 % at R / 7 and 7..15 % at R / 30.
+#
+# The dipole e = -v0 . grad phi / c3^2 that the drift makes in the film travels with the vortex: its slope has a zero
+# mean over circles, it does not pull. The velocity g_i moves the vortex and is that of the work in the ledger
+# (vortex_motion).
+import math
+
+import numpy as np
+
+from .laws import CIRCULATION_QUANTUM
+from .vortex_flow import turned
+
+REACH, COARSE = 3.0, 10.0      # reach of the fit / element size at sqrt(film area) = COARSE elements
+HOLLOW = 0.5                   # x element size: the fit hardly sees what lies closer to a vortex
+DEGREES = (4, 2, 1, 0)
+MOST_WEIGHT = 6.0              # sum of |weights| of a fit
+
+
+def _powers(places, degree) -> np.ndarray:
+    """(n, terms) products of powers of places (n, 2) up to the degree, the constant first."""
+    x, y = places.T
+    return np.stack([x ** (total - own) * y ** own for total in range(degree + 1) for own in range(total + 1)], axis=1)
+
+
+class PlaceFit:
+    """Weights that turn values at the quadrature points of a film into the value of a fit at a place."""
+
+    def __init__(self, edges):
+        from scipy.spatial import cKDTree
+        self.points = edges.space.points.reshape(-1, 2)
+        self.length = math.sqrt(float(edges.space.area))
+        self._tree, self._starts, self._ends = cKDTree(self.points), edges._starts, edges._ends
+
+    def _seen(self, place, near, reach) -> np.ndarray:
+        """The points without an edge line between them and the place."""
+        first, way = self._starts - place, self._ends - self._starts
+        t = np.clip(-(first * way).sum(axis=1) / (way ** 2).sum(axis=1), 0.0, 1.0)
+        close = ((first + t[:, None] * way) ** 2).sum(axis=1) < reach ** 2
+        if not close.any():
+            return near
+        first, way, to = first[close], way[close], (self.points[near] - place)[:, None]
+        across = to[..., 0] * way[:, 1] - to[..., 1] * way[:, 0]
+        with np.errstate(divide='ignore', invalid='ignore'):
+            along = (first[:, 0] * way[:, 1] - first[:, 1] * way[:, 0]) / across                # share of the ray
+            beside = (first[:, 0] * to[..., 1] - first[:, 1] * to[..., 0]) / across               # and of the segment
+        return near[~((along > 0.0) & (along < 1.0) & (beside >= 0.0) & (beside <= 1.0)).any(axis=1)]
+
+    def weights(self, place, size, hollow) -> tuple:
+        """(points (k,), weights (k,)) for a place (2,) in an element of the size [m]; hollow (n, 2): vortices."""
+        reach = REACH * size * (self.length / (COARSE * size)) ** 0.25
+        near = self._seen(place, np.array(self._tree.query_ball_point(place, reach), dtype=np.int64), reach)
+        apart = (self.points[near] - place) / reach
+        shares = (1.0 - (apart ** 2).sum(axis=1)) ** 2
+        for squares in ((self.points[near][:, None] - hollow) ** 2).sum(axis=-1).T:
+            shares = shares * squares / (squares + (HOLLOW * size) ** 2)
+        near, apart, shares = (own[shares > 0.0] for own in (near, apart, shares))              # not on top of a vortex
+        for degree in DEGREES:
+            values = _powers(apart, degree)
+            if len(near) < 2 * values.shape[1]:
+                continue
+            values = values * np.sqrt(shares)[:, None]
+            left, sizes, right = np.linalg.svd(values, full_matrices=False)
+            if sizes[-1] < 1e-7 * sizes[0]:
+                continue
+            found = np.sqrt(shares) * (left @ (right[:, 0] / sizes))
+            if np.abs(found).sum() <= MOST_WEIGHT:
+                return near, found
+        raise RuntimeError(f'too few points of the film within {reach:.3g} m of a vortex to read its slope: refine the '
+                           'mesh there')
+
+
+class FlowDivergence:
+    """grad chi of the module header, for one film at rest: mobile (m, q) D_rest [kg/m^2]."""
+
+    def __init__(self, space, mobile):
+        from ...solvers.sparse_direct import SparseDirectSolver
+        parts, held = space.component_of_dof, space.held
+        fixed = held.copy()
+        for part in range(space.n_components):                      # chi is known up to a constant on a part without
+            own = np.flatnonzero(parts == part)                     # held points
+            if not held[own].any():
+                fixed[own[0]] = True
+        self.space, self.mobile, self._free = space, mobile, np.flatnonzero(~fixed)
+        matrix = space.stiffness(mobile)[self._free][:, self._free].tocsr()
+        self._factor = SparseDirectSolver(backend='cpu').factorize_host(matrix, real=True, symmetric=True,
+                                                                        positive_definite=True)
+
+    def slope(self, velocity) -> np.ndarray:
+        """(m, q, 2) [m/s] for v0 (m, q, 2)."""
+        load = -self.space.gradient_load(self.mobile[..., None] * velocity)
+        found = np.zeros(self.space.n_dofs)
+        found[self._free] = self._factor.solve_host(load[self._free])
+        return self.space.gradients_at_quadrature(found)
+
+
+class FilmNow:
+    """Module header, for the VortexMotion of one step. flow: the FilmFlow at rest; phi (n_dofs,) [m^2/s]; change
+    (n_dofs,): ln(D / D_rest); fit: PlaceFit; sizes (m,) [m] of the elements; sources: (positions, quanta, numbers) of
+    the vortices whose flow the film had in this step; unevenness (m, q, 2): FlowDivergence.slope of it; drag (n_dofs,):
+    friction / that at rest or None. Called with (elements, reference) it gives grad phi (n, 2) [m/s] away from
+    vortices."""
+
+    def __init__(self, flow, phi, change, fit, sizes, sources, unevenness, core_radius, drag=None):
+        space = flow.space
+        self.flow, self._fit, self._sizes, self._drag, self._core = flow, fit, sizes, drag, core_radius
+        self._phi, self._slope = np.asarray(phi, dtype=np.float64), None
+        self._moving = space.gradients_at_quadrature(self._phi).reshape(-1, 2)
+        self._steeper = space.gradients_at_quadrature(change).reshape(-1, 2)
+        self._thicker = -np.expm1(-space.values_at_quadrature(change)).ravel()                  # 1 - D_rest / D
+        self._uneven = unevenness.reshape(-1, 2)
+        self._places, self._quanta, numbers = sources
+        self._row = {int(number): row for row, number in enumerate(numbers)}
+
+    def __call__(self, elements, reference) -> np.ndarray:
+        if self._slope is None:
+            self._slope = self.flow.nodal_slope(self._phi)
+        return self.flow.interpolate(self._slope, elements, reference)
+
+    def at_vortices(self, positions, quanta, numbers, elements, reference) -> tuple:
+        """((n, 2) [m/s] velocity that the film adds to vortices, (n,) friction / that at rest or None)."""
+        velocity, length = np.empty((len(quanta), 2)), self._fit.length
+        for index, place in enumerate(positions):
+            near, weights = self._fit.weights(place, self._sizes[elements[index]], self._places)
+            slope = turned(weights @ self._steeper[near]) * CIRCULATION_QUANTUM / (4.0 * math.pi)
+            read = weights @ self._moving[near] - (weights @ self._thicker[near]) * (weights @ self._uneven[near])
+            inside, row = math.log(self._core / length), self._row.get(int(numbers[index]))
+            if row is not None:                                  # else born in this step: the film does not know it yet
+                apart = self._fit.points[near] - self._places[row]
+                squares = (apart ** 2).sum(axis=1)[:, None]
+                own = 0.5 * np.log(squares / length ** 2) * slope + apart * (apart @ slope)[:, None] / squares
+                read, inside = read - quanta[index] * (weights @ own), inside + 1.0
+            velocity[index] = read + quanta[index] * inside * slope
+        return velocity, None if self._drag is None else self.flow.interpolate(self._drag, elements, reference)
