@@ -24,6 +24,12 @@ import math
 import numpy as np
 
 from ...core.constants import EPS0, PLANCK, C0
+from ...model.definition_quantum import LIGHT_HEATING_FEATURE
+from . import helium_data
+from .light_heating import not_with
+from .optomechanics import pull_without_heat
+from .thermal import vapour_exchange
+from .warm_solid import TEMPERATURE_COUPLING
 
 PHOTON_NUMBER, STORED_ENERGY, PEAK_FIELD = 'photon_number', 'stored_energy', 'peak_field_squared'
 AMOUNTS = (PEAK_FIELD, PHOTON_NUMBER, STORED_ENERGY)
@@ -161,6 +167,52 @@ class LightPattern:
             finally:
                 self._off = False
         return profile.thickness - self._dark[1]
+
+    def equal_absorption(self) -> float:
+        """[Hz] absorption rate / 2 pi whose heat shapes the film as much as the pull does, s theta = v0 g with theta =
+        heat / (substrate_conductance + evaporation) at every place; nan where nothing says how the film gets cold or
+        frequency_pull is missing."""
+        solver, heat = self.solver, self.solver.film_heat
+        if self.frequency_pull is None or not (heat.conductances or heat.vapour):
+            return math.nan
+        entropy = float(helium_data.entropy(heat.start)) if heat.typed_entropy is None else float(heat.typed_entropy)
+        if not entropy > 0.0:
+            return math.nan
+        lost = np.zeros((solver.static_space.n_elements, 1))
+        for mask, value, _, _ in heat.conductances:
+            lost = lost + value * np.asarray(solver.elements_in(mask))[:, None]
+        if heat.vapour is not None:            # q = J (L* + T0 s), J = K (L* + T0 s) theta / T0
+            gas = vapour_exchange(heat.start, *heat.vapour,
+                                  chemical_potential=float(np.mean(solver.profile.chemical_potential)))
+            lost = lost + gas.gas_conductance + gas.mobility * (gas.heat + heat.start * entropy) ** 2 / heat.start
+        space, (shape, area) = solver.static_space, self.shape(solver.static_space)
+        cooling = float(space.integral(shape * lost)) / area
+        return self.frequency_pull * cooling * self.wavelength / (2.0 * math.pi * C0 * solver.helium.density * entropy)
+
+    def heat_messages(self) -> list:
+        """[(level, text)] whether the film at rest has the heat of this light as well as its pull."""
+        solver, heating = self.solver, self.solver.light_heating
+        in_time, steady = solver.time_stepper is not None, 0.0 if heating is None else heating.steady_photons
+        if (solver.film_heat.surface_temperature is not None and not steady or heating is not None and not heating.heats
+                or in_time and solver.light_drive is not None):
+            return []      # warmed by a heat physics; light that is not absorbed; definition_light.validate says it
+        photons, name = self.row()[0], f"the film at rest has the pull of light_pattern '{self.name}'"
+        if photons is not None:
+            name += f' ({photons:.4g} photons)'
+        if heating is not None and photons is not None and solver.wave_study:
+            return pull_without_heat(solver, name, photons)
+        if heating is not None and solver.wave_study:
+            return [('info', f'{name}. Without frequency_pull nobody knows how many photons that are: whether '
+                             f'{heating.label} gives the heat of as many cannot be checked')]
+        equal, size = self.equal_absorption(), ''
+        if math.isfinite(equal):
+            size = f': from about {equal:.2g} Hz of absorption on, heat changes the thickness more than this pull does'
+        remedy = not_with(solver) or (
+            f'In a run in time {LIGHT_HEATING_FEATURE} with a light_drive has pull and heat of a laser' if in_time else
+            f'Your absorbed power in a heat physics with the coupling {TEMPERATURE_COUPLING} adds it'
+            + (f', or {LIGHT_HEATING_FEATURE} with steady_photons' + ('' if photons is None else f' {photons:.4g}')
+               if solver.wave_study else ''))
+        return [('info', f'{name}, but not the heat this light leaves where it is absorbed{size}. {remedy}')]
 
     def row(self) -> list:
         """COLUMNS; None where frequency_pull is needed and missing."""

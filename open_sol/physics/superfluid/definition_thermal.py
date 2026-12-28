@@ -6,20 +6,21 @@ import math
 from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.harmonic_probe import HarmonicProbeRecord, harmonic_probe_result
 from ...core.solver_base import ResultNotSolved
+from ...model.definition_helpers import is_axisymmetric
 from ...model.definition_quantum import LIGHT_HEATING_FEATURE
 from ...model.schema import (FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param,
                              feature_path)
 from ..heat.harmonic_heat import cold_library_warning
 from . import helium_data
-from .definition_common import (_PHASE_PARAM, EIGEN_STUDIES, EVAPORATION_FEATURE, FILM_GRIDS, FILM_TEMPERATURE_FEATURE,
-                                FILM_TYPE_NAME, HEAT_DRIVE_FEATURE, LIGHT_DRIVE_FEATURE, PointProbe, _expected_film,
-                                _validate_drive, _validate_probe, at_points, enabled, helium_state, point_row,
-                                solves_waves)
+from .definition_common import (_PHASE_PARAM, AXISYMMETRIC_TYPE_NAME, EIGEN_STUDIES, EVAPORATION_FEATURE, FILM_GRIDS,
+                                FILM_TEMPERATURE_FEATURE, FILM_TYPE_NAME, HEAT_DRIVE_FEATURE, LIGHT_DRIVE_FEATURE,
+                                PointProbe, _expected_film, _validate_drive, _validate_probe, at_points, enabled,
+                                helium_state, point_row, solves_waves)
 from .definition_nonlinear import CHANGE, POWER, TYPED_AND_LIGHT, WARMING_FEATURE
 from .evaporation import warmer_pressure
 from .solver import VOLUME
 from .thermal import CHANNELS, CONSTANT, CUBIC, TEMPERATURE, FilmHeatModel, LossRecord, SolidImpedance
-from .warm_solid import WarmSolid
+from .warm_solid import TEMPERATURE_COUPLING, WarmSolid
 
 SUBSTRATE_FEATURE = 'substrate_conductance'
 LAW_PARAM = 'temperature_law'
@@ -45,8 +46,20 @@ def set_up(ctx, solver, physics_spec, values) -> None:
     """The thermal side of the solver: its slot and the static potential it feeds."""
     solver.film_heat = FilmHeatModel(values['temperature'])
     solver.film_heat.helium_at = lambda temperature: helium_state({**values, 'temperature': temperature})
+    solver.other_solids = _other_solids(ctx, physics_spec)
     solver.add_source_slot(TEMPERATURE, solver.film_heat.inject)
     solver.add_static_potential(_FOUNTAIN, solver.film_heat.fountain_potential)
+
+
+def _other_solids(ctx, physics_spec):
+    """f() -> the heat physics that the study solves, where no coupling gives one of them to this film."""
+    spec, physics = ctx.spec, ctx.sim.physics
+    if any(coupling.enabled and coupling.type == TEMPERATURE_COUPLING and coupling.target == physics_spec.name
+           for coupling in spec.couplings):
+        return tuple
+    names = [entry.name for entry in spec.physics if entry.type == 'heat' and spec.study.solves(entry.name)
+             and (physics_spec.type == AXISYMMETRIC_TYPE_NAME) == is_axisymmetric(entry.settings)]
+    return lambda: [physics[name] for name in names if name in physics]
 
 
 # ---- feature callbacks ----

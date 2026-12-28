@@ -863,8 +863,10 @@ def _beside_solid_issues(vctx, physics_spec, values) -> list:
         if settings is None or physics_spec.type == AXISYMMETRIC_TYPE_NAME and (
                 settings['geometry'] != 'axisymmetric' or settings['azimuthal_order'] != values['azimuthal_order']):
             continue
-        if in_time and not any(feature.enabled and (feature.params or {}).get('time_integration', 'quasi_static')
-                               != 'quasi_static' for feature in solid.features):
+        if in_time and settings['time_integration'] == 'quasi_static':
+            issues.append(Issue('info', ('physics', physics_spec.name), (
+                f"'{solid.name}' does not vibrate under this film: it has no inertia in this run (time_integration "
+                'quasi_static). Nor does it feel the helium, or move the film: a run in time cannot join them')))
             continue
         issues.append(Issue('info', ('physics', physics_spec.name), (
             f"'{solid.name}' vibrates under this film, but the two are solved apart: the helium does not load the "

@@ -495,7 +495,8 @@ Masks and paint order:
   model can exceed it, because it turns the run 'failed'.
 - NaN passes every `>`: a residual that is not finite is a failed check, never a compared one.
 - A configuration that a check cannot judge returns {check, skipped: reason}, never a guess. A check that raises is
-  skipped with a warning: it is dead, not passed.
+  skipped with a warning: it is dead, not passed. A record that cannot be judged (its name is not in CHECKS) is an
+  error line of its own, the other checks go on.
 - Result checks go by content (`s_matrix_*`, `fraction_*` series, a `q_factor` column, current / charge columns,
   `uncertainty_margin`): a new result that uses these names is checked too.
 - Open: the balances of the solvers cover the last build only, so of a sweep only its last value.

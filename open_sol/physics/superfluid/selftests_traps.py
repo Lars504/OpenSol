@@ -75,6 +75,9 @@ def _check_pattern(results_by_name):
     checks.add_relative('peak_field', _cell(photons, 'light', 'peak_field_squared'), _field(strength), 1e-4)
     checks.add_relative('optical_shift', _cell(photons, 'light', 'optical_shift'), -0.5 * _PULL * _AMPLITUDE, 2e-3)
 
+    said = [photons.result(_PHYSICS, 'light')['notes'], results_by_name['field'].result(_PHYSICS, 'light')['notes']]
+    checks.add('says_heat_left_out', all(len(notes) == 1 and 'not the heat' in notes[0] for notes in said), said)
+
     # a vortex on the bare plate a x b, a = 2 b: in the middle rho = (2 b / pi) prod tanh(pi n a / 2 b)^(-+ 2) for the
     # (R^2 - r^2) / R of a disk. The map knows one wall at a time, 0.5 e0 D off here: the correction must
     # take off half of that at least

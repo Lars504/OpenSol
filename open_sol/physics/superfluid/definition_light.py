@@ -5,8 +5,8 @@ import math
 
 from ...core.constants import TRIANGLE_MESH
 from ...core.solver_base import ResultNotSolved
-from ...model.schema import FeatureType, Issue, Param, feature_path
-from .definition_common import FILM_TYPE_NAME, at_points, enabled
+from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path
+from .definition_common import FILM_TYPE_NAME, LIGHT_DRIVE_FEATURE, at_points, enabled
 from .definition_vortices import CORE_RADIUS, _table, rim_notes
 
 PATTERN_FEATURE, TRAP_FEATURE = 'light_pattern', 'trap_table'
@@ -82,7 +82,9 @@ def _apply_pattern(ctx, solver, feature_spec, values, selection):
 def _pattern_result(session, solver, light, feature_spec, options):
     from .light_pattern import COLUMNS
     _require_solved(solver, feature_spec)
-    return _table(COLUMNS, [light.row()])
+    messages = light.heat_messages()
+    return _table(COLUMNS, [light.row()], notes=[text for level, text in messages if level == 'info'],
+                  warnings=[text for level, text in messages if level == 'warning'])
 
 
 def _apply_traps(ctx, solver, feature_spec, values, selection):
@@ -114,10 +116,17 @@ def _validate_pattern(vctx, physics_spec, feature_spec, values):
 
 
 def validate(vctx, physics_spec, values) -> list:
-    """One trap_table per film."""
+    """One trap_table per film; steady light beside the laser of a run in time."""
     if physics_spec.type != FILM_TYPE_NAME:
         return []
-    return [Issue('error', feature_path(physics_spec, feature),
+    lasers = enabled(physics_spec, LIGHT_DRIVE_FEATURE) if vctx.study_type == TIME_DEPENDENT_STUDY else ()
+    beside = [Issue('info', feature_path(physics_spec, feature),
+                    f"pulls on the film all through this run with the strength typed here, and the light of "
+                    f"'{lasers[0].name}' ({LIGHT_DRIVE_FEATURE}) pulls on it as well: right for two lights. If both "
+                    'are the same light, disable this feature. The heat of this light is not in the run, only that of '
+                    'the laser')
+              for feature in enabled(physics_spec, PATTERN_FEATURE)] if lasers else []
+    return beside + [Issue('error', feature_path(physics_spec, feature),
                   f'a film has one {TRAP_FEATURE}: remove or disable the others')
             for feature in enabled(physics_spec, TRAP_FEATURE)[1:]]
 
@@ -230,7 +239,9 @@ FLAT_FEATURES = (
                     'computed here survives only if a very small part of the lost light is absorbed. Compare '
                     'power_lost with 4e-9 W/K times the warming you can bear. A heat physics with your absorbed power '
                     'and the coupling heat_superfluid_temperature adds this to the same thickness, which the '
-                    'trap_table reads and shares out between pull and heat; without it a run leaves it out. Also '
+                    'trap_table reads and shares out between pull and heat; so does light_heating with steady_photons '
+                    'for typed light. Without them a run leaves it out, and a note says from which absorption on it '
+                    'outweighs the pull. Also '
                     'not included: the light solved again on '
                     'the changed film, its fall over the film thickness (a few %).',
         apply=_apply_pattern, result=_pattern_result, validate=_validate_pattern, grids=_GRIDS),

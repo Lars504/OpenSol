@@ -64,6 +64,7 @@ from .modes import SearchReport, solve_film_modes
 from .renderer import STATE_FIELD_NAMES
 from .static_profile import solve_static_profile
 from .thin_film import thickness_texts
+from .warm_solid import apart_solids
 
 ALPHA_ARRAY = 'alpha_vdw'                  # MaterialGrid array [m^5/s^2]
 MEAN_THICKNESS, RESERVOIR_HEIGHT = 'mean_thickness', 'reservoir_height'
@@ -265,6 +266,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         self.optical_loads = []                # optomechanics.OpticalDeformation: static potentials made by light
         self.typed_lights = {}                 # typed_light.TypedResonance by feature name
         self.light_heating = self.light_drive = None     # light_heating.LightHeating, LightDrive of these features
+        self.other_solids = tuple              # () -> heat physics of the model that the film does not follow
         self.warm_solid = None                 # warm_solid.WarmSolid (a light_heating is one) that warms with the waves
         self.static_space = self.space = None
         self._last_thickness = None            # the next static solve starts from it
@@ -272,6 +274,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         self._rest_potential = None            # (m, q) V of the last static solve
         self.helium_amounts = {}               # scalars of the fillings gas_pressure and helium_dose (_held_amount)
         self._warned = set()
+        self._calls = 0                        # of step in a run in time
         self._law = self._edge_force = self._profile = self._film = self._driven = None
         self.eigen_solve = self.response = self.shown = self.selected_resonance = None
         self.fields, self._fields_outdated = {}, False
@@ -409,6 +412,9 @@ class SuperfluidFilmBase(PhysicsSolver):
         self._require_built()
         if self.time_stepper is not None:
             self.time_stepper.step(self, 0.0 if t is None else float(t), dt)
+            self._calls += 1
+            if self._calls & (self._calls - 1) == 0:           # 1, 2, 4, ...: a heat physics solves later, or warms
+                self._warn_apart()
             return
         quasi_static_step(t, dt, self._profile is None, self._solve_static, lambda time, replace: None)
 
@@ -628,6 +634,10 @@ class SuperfluidFilmBase(PhysicsSolver):
         if self.film_heat is None or self.eigen_solve is None and self.response is None:
             return []
         return [text for level, text in self.film_heat.rest_messages(self) if level == 'info']
+
+    def _warn_apart(self) -> None:
+        for name, text in apart_solids(self):
+            self.warn_once(('solid apart', name), text)
 
     def warn_once(self, key, text) -> None:
         """A run warning (logged by the study), once per key."""
@@ -1317,6 +1327,7 @@ class SuperfluidFilmBase(PhysicsSolver):
             self.warm_solid.take_solid(self, False)
         if self.film_heat is not None:
             notes += [text for level, text in self.film_heat.rest_messages(self) if level == 'warning']
+            notes += [text for _, text in apart_solids(self)]
         film = self.film
         self.search_report = None if self._eigen_progress is None else SearchReport(self._eigen_progress,
                                                                                     self.wave_searches)
@@ -1452,6 +1463,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         for level, text in () if self.film_heat is None else self.film_heat.rest_messages(self):
             if level == 'warning':
                 self.warn_once(('film at rest', text), text)
+        self._warn_apart()
         if self.film_heat is not None and self.film_heat.at_frequency(omega):      # a term that depends on omega
             self.drop_film()
         if self.warm_solid is not None:

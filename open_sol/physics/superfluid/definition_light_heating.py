@@ -21,6 +21,7 @@ from .definition_filling import AUTOMATIC, FILLED_FEATURE
 from .definition_thermal import _SOLID_PARAMS, SUBSTRATE_FEATURE, heat_physics_texts
 from .light_heating import FILM, SOLID, LightDrive, LightHeating
 from .light_in_time import NO_HEAT, NO_LIGHT_MODEL, RESTS_COLD, TURNED_LIGHT
+from .warm_solid import TEMPERATURE_COUPLING
 from .light_rest import ALONG_FILM, FIXED_AMOUNTS, FROM_GAS, GAS_NEEDS, NO_SOLID, LightRest
 from .optomechanics import FORWARD
 from .typed_light import TYPE_LABEL as TYPED_LIGHT_FEATURE
@@ -32,7 +33,6 @@ SCALARS = {**{name: f'last driven frequency, {LIGHT_DRIVE_FEATURE}' for name in 
                                    'the start [Hz]'),
                ('absorbed_power', 'light that turns into heat now [W], whole body'),
                ('solid_heating', 'largest temperature of the solid now less the temperature setting [K]'))}}
-TEMPERATURE_COUPLING = 'heat_superfluid_temperature'            # coupling type (coupling.definitions_superfluid)
 _LUMPED = ('solid_heat_capacity', 'solid_conductance')
 _TWO_PI = 2.0 * math.pi
 
@@ -394,8 +394,9 @@ FEATURES = (
             f'In a time_dependent study the {LIGHT_DRIVE_FEATURE} heats film and solid step by step (heat_physics of '
             'an axisymmetric model, or a solid of one temperature): the steady warming builds up in the run itself, '
             'from the film at rest without light, so steady_photons is refused there. Not in time: light that runs '
-            'both ways around the axis, a solid that vibrates (with a flow or without), single vortices on a round '
-            'film (spread ones and currents are known), any vortex or flow on a 3D film.\n\nOn a solid that vibrates '
+            'both ways around the axis, a solid that vibrates (with a flow or without), vortices that move '
+            'on a round film (without vortex_motion one stays where it is and counts as its flow averaged around the '
+            'axis), any vortex or flow on a 3D film.\n\nOn a solid that vibrates '
             '(coupling solid_superfluid_motion) the heat pushes film and solid together: the film as above, '
             'the solid by the thermal expansion alpha of its materials, whose strain makes heat too (thermoelastic '
             'damping is then in Q). The push of the heat on both is then compared with that of the light on both. '

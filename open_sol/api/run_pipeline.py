@@ -677,8 +677,9 @@ def _run_summary(results, outcome, collector, stack_dft):
 def _conservation(results, outcome, collector):
     """summary.json 'conservation' (model.conservation) of a run that finished ('completed' | 'partial' | 'timeout';
     else None): each check above its threshold is a warning line, above its failure threshold an error line that
-    turns a completed / partial run 'failed' (outcome and results). Checks that raise give {status 'error', error}
-    and an error line; the run status is then unchanged."""
+    turns a completed / partial run 'failed' (outcome and results). A record that cannot be judged gives an error
+    line and status 'error', checks that raise as a whole {status 'error', error} and an error line; the run status is
+    then unchanged."""
     if outcome.status not in ('completed', 'partial', 'timeout'):
         return None
     data = results._data
@@ -690,10 +691,10 @@ def _conservation(results, outcome, collector):
         text = _error_text(exc)
         collector.add_line('error', f'conservation checks failed to run ({text})')
         return {'status': 'error', 'error': text, 'checks': [], 'skipped': []}
-    warning_texts, failure_texts = conservation_messages(record)
+    warning_texts, failure_texts, error_texts = conservation_messages(record)
     for text in warning_texts:
         collector.add_line('warning', text)
-    for text in failure_texts:
+    for text in (*failure_texts, *error_texts):
         collector.add_line('error', text)
     if failure_texts and outcome.status in ('completed', 'partial'):
         failed_text = f'{len(failure_texts)} conservation check(s) failed: {failure_texts[0]}'

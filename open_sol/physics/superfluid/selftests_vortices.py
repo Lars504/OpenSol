@@ -686,7 +686,7 @@ def _check_light(results_by_name):
     from .vortex_motion import VortexArray
     checks, results = SubChecks(), results_by_name['warm']
     film = results.session.physics[_PHYSICS]
-    records = {record['check']: record.get('residual', 0.0) for record in film.time_stepper.conservation_records()}
+    records = {record['check']: record['residual'] for record in results.summary()['conservation']['checks']}
     checks.add('balances', {'film_energy_balance', 'film_heat_balance'} <= set(records), sorted(records))
     checks.add_bound('balanced', max(records.values()), 1e-8)
     path, light = results.result(_PHYSICS, 'path'), results.result(_PHYSICS, 'laser')['series']

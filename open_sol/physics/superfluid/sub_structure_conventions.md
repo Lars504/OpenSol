@@ -207,8 +207,11 @@ objects and every registration point are in the header of `solver.py`. Here is o
   keep none elsewhere. The modes, stiffness and alpha of a vibrating solid are older than it (its stage runs before).
 - The light is not solved again on the warm solid: `steady_resonance_shift` is first order in dn/dT (`index_per_kelvin`,
   else the terms of a `heat_em_thermo_optic` coupling); no detuning contains it.
-- Pull (`optical_deformation`), heat (`steady_photons`) and drive have photon numbers of their own. Nothing equates
-  them; `_heat_messages`, `held_light_notes` and `steady_photon_notes` tell both numbers where they differ.
+- Pull (`optical_deformation`, on flat films `light_pattern`), heat (`steady_photons`) and drive have photon numbers of
+  their own. Nothing equates them; `pull_without_heat`, `held_light_notes` and `steady_photon_notes` tell both numbers
+  where they differ.
+- A heat physics warms the film only through `heat_superfluid_temperature` or `steady_photons`. Of one that does neither
+  (`solver.other_solids`) `warm_solid.apart_solids` tells every wave study when it is warmer than the setting.
 - The table of `optical_deformation` counts from the warm film without pull (`DarkFilm.keep`), so heat and pull are not
   counted twice.
 - `absorption_rate` 0.0 is the statement "no heat" and must never become a default; empty means "from the losses of the
@@ -391,15 +394,15 @@ objects and every registration point are in the header of `solver.py`. Here is o
   `helium_data.superfluid_fraction`), helium-3. Bulk helium as an acoustic medium is the job of pressure_acoustics.
 - Film fields across different meshes, mode search in a band (one target at a time), GPU assembly, reduced frequency
   sweeps (`ReducedSweepSolver`), expressions of coupled fields in the pressures of a feature.
-- Heat of absorbed light: in time a light model that is solved (typed light only), light that lags (linewidth below 20
-  x the wave), a 3D heat physics, light from both sides, a vibrating solid, a start from the film warmed by
-  `steady_photons`; with vortices or a flow a vibrating solid, in time also single vortices on outlines, any flow on 3D
-  films, and waves that the moving dent of a vortex makes; in general corners, full holes, a driven response with a
-  vibrating solid, a solid of one temperature that vibrates, ballistic phonons (only a warning), light that heats in
-  planar films with a heat physics. At rest under steady light: helium of the local instead of the mean temperature in
-  the waves, a photon number that follows the drive, heat along the film, light solved again on the warm solid (its
-  shift is told), a pattern at rest of light from both sides, a vibrating solid that expands and softens (its modes and
-  alpha are those before the light).
+- Heat of absorbed light: in time a light model that is solved (typed light only), light that lags (linewidth below 20 x
+  the wave), a 3D heat physics, light from both sides, a vibrating solid, a start from the film warmed by
+  `steady_photons`; with vortices or a flow a vibrating solid, in time also vortices that move on outlines (still ones
+  thin the film at rest), any flow on 3D films, and waves that the moving dent of a vortex makes; in general corners,
+  full holes, a driven response with a vibrating solid, a solid of one temperature that vibrates, ballistic phonons
+  (only a warning), light that heats in planar films with a heat physics. At rest under steady light: helium of the
+  local instead of the mean temperature in the waves, a photon number that follows the drive, heat along the film, light
+  solved again on the warm solid (its shift is told), a pattern at rest of light from both sides, a vibrating solid that
+  expands and softens (its modes and alpha are those before the light).
 - Typed light: field in the solid, turning around an axis, a `cavity_drive`, `optical_deformation`, dkappa / dx.
 - Periodic (Bloch) cells in 3D: the film space has no phase between opposite faces.
 - Mirror parity: odd waves in 3D. A planar half drawing works with a free (even) or `held_edge` (odd) cut line, but
@@ -420,13 +423,13 @@ objects and every registration point are in the header of `solver.py`. Here is o
   `feedback_cooling` of film waves, `quantum_noise` in 3D (em_fdfd_3d has no cavity_drive), an optical solve for
   planar films, the pull per photon against the radius as a table from the axisymmetric type.
 - Light that holds vortices: light that changes in time in a `trap_table` (a run in time has it), heat of a
-  `light_pattern` without a heat physics, light solved again on the dented film, the superflow that feeds evaporation
-  in the energy of a vortex (it has sources; only told), traps of several vortices together, traps on 3D faces, random
-  paths by heat (the times are rates).
+  `light_pattern` without a heat physics or `steady_photons` (its table says so), light solved again on the
+  dented film, the superflow that feeds evaporation in the energy of a vortex (it has sources; only told), traps of
+  several vortices together, traps on 3D faces, random paths by heat (the times are rates).
 - Convex edges: corners where three creases meet, walls that change the angle of an edge as they vibrate, 45 degree
   chamfers on 3D meshes of flat facets (`convex_edges`).
 - Vortices: 1D films, motion, pins and clusters on 3D faces, there also a flow with mirror planes;
-  on outlines single sites that hold one, `corner_helium` beside single ones, closed rings of film, runs in time;
+  on outlines single sites that hold one, `corner_helium` beside single ones, closed rings of film, motion in time;
   pairs and creep by heat, a rate of new pairs, waves that lose what a new vortex takes, vortices of an earlier run
   beside drawn ones, damping of waves by held vortices (`shaking_loss` reports it),
   sound of a moving vortex (`capture_loss` stands for it at a site), a generator of random sites, the 1 / r^2 tail of
