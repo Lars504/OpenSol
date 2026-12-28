@@ -9,7 +9,8 @@ import numpy as np
 
 GRIDS = ('cartesian', 'polar')
 # phi wrap of a planar polar window (y_lo joined to y_hi): none, periodic (u continues), antiperiodic (u changes sign:
-# the real angular Bloch phase pi of a C_N sector); complex Bloch phases need a complex operator
+# the real angular Bloch phase pi of a C_N sector); other Bloch phases need a complex operator (EM: periodic
+# joins the faces and bloch_ky, the azimuthal order m, sets the phase)
 ANGLE_WRAPS = ('none', 'periodic', 'antiperiodic')
 _WRAP_SIGNS = {'none': 0, 'periodic': 1, 'antiperiodic': -1}
 # rad: a spherical (polar + axisymmetric) angle face this close to 0 or pi lies on the axis (float32 cell widths)

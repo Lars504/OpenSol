@@ -14,13 +14,17 @@ from ..core.film_scene import FilmScene
 from ..core.renderer import FieldInfo
 from ..core.shared_file import retry_on_windows_sharing
 from ..viz.display_reduce import DisplayReduction
+from ..model.field_data import one_value
+from ..model.geometry import DomainMap
+from ..model.mapped_fields import MappedFieldData, MappedGrid, mapped_field
 from ..model.parameter_study import table_rows
 from ..model.session import PLANE_AXES, FieldData, LineProfile, Snapshot
 from ..model.spec import ModelSpec
 from .model_io import _write_npz, _write_table_csv, _write_text_atomic, load_model, save_model
 
 RESULTS_FORMAT = 'open_sol.results'     # results.npz metadata 'format'
-RESULTS_FORMAT_VERSION = 1
+RESULTS_FORMAT_VERSION = 2              # 2: polar / spherical fields as cells, fields of one value as one number
+_READABLE_VERSIONS = (1, 2)
 NONFINITE_STRINGS = {math.nan: 'nan', math.inf: 'inf', -math.inf: '-inf'}   # JSON text of non-finite floats
 _NONFINITE_FLOATS = {text: number for number, text in NONFINITE_STRINGS.items()}
 _MAX_JSON_ARRAY_ELEMENTS = 10_000
@@ -86,8 +90,8 @@ def read_json(path):
 # ---- records ----
 @dataclass(eq=False)
 class FieldRecord:
-    """One saved output field on its native window cells (polar / spherical: the image pixels over the sector's box):
-    values float32 (nx, ny), cell edges [m] float64."""
+    """One saved output field on its native window cells (polar / spherical: MappedFieldRecord; saves before it: the
+    image pixels over the sector's box): values float32 (nx, ny), cell edges [m] float64."""
     physics: str
     component: str
     values: np.ndarray          # float32 (nx, ny)
@@ -99,6 +103,7 @@ class FieldRecord:
     plane: tuple | None = None  # 3D models: ('z', cut height [m]) as FieldData.plane; None in 2D
     mesh: str = ''              # model mesh the field lives on (S7.2)
     triangulation: tuple | None = None   # triangle meshes: FieldData.triangulation (nodes, triangles, node values)
+    keeps_cells = False                  # as FieldData.keeps_cells
 
     @property
     def key(self):
@@ -114,6 +119,32 @@ class FieldRecord:
                          self.time, self.time_label, x_centers=0.5 * (x_edges[:-1] + x_edges[1:]),
                          y_centers=0.5 * (y_edges[:-1] + y_edges[1:]), plane=self.plane, axes=_plane_axes(self.plane),
                          mesh=self.mesh, triangulation=self.triangulation)
+
+    def native_cells(self) -> FieldData:
+        """The field(native=True) form."""
+        return self.field_data()
+
+
+class MappedFieldRecord(FieldRecord):
+    """The FieldRecord of a polar / spherical field that keeps its cells (stored: a MappedFieldData): values is its
+    picture over the sector's box, painted when it is read, the edges are those of the pixels."""
+    keeps_cells = True
+
+    def __init__(self, stored):
+        self.stored, extent = stored, stored.extent
+        n_u, n_v = stored.grid.picture_shape(stored.max_pixels)[0]
+        self.physics, self.component, self.info = stored.physics, stored.component, stored.info
+        self.x_edges = np.linspace(extent[0], extent[1], n_u + 1)
+        self.y_edges = np.linspace(extent[2], extent[3], n_v + 1)
+        self.time, self.time_label, self.plane, self.mesh = stored.time, stored.time_label, stored.plane, stored.mesh
+        self.triangulation = None
+
+    @property
+    def values(self):
+        return self.stored.values
+
+    def native_cells(self) -> FieldData:
+        return self.stored.native_cells()
 
 
 @dataclass
@@ -514,16 +545,19 @@ def _results_arrays(data):
     arrays, digests = {}, {}   # digests: (id(nodes), id(triangles)) -> table digest (shared display tables)
     metadata = {'format': RESULTS_FORMAT, 'version': RESULTS_FORMAT_VERSION, 'fields': {}, 'results': {},
                 'sweep_results': [], 'sector_results': [], 'sector_combined_results': {}, 'snapshots': [],
-                'sweep_snapshots': []}
+                'sweep_snapshots': [], 'mapped_grids': digests.setdefault('mapped_grids', {})}
     for key, record in data.fields.items():
-        arrays[f'field/{key}/values'] = np.asarray(record.values)
-        arrays[f'field/{key}/x_edges'] = np.asarray(record.x_edges, dtype=np.float64)
-        arrays[f'field/{key}/y_edges'] = np.asarray(record.y_edges, dtype=np.float64)
-        metadata['fields'][key] = {'physics': record.physics, 'component': record.component,
-                                   'info': asdict(record.info), 'time': record.time, 'time_label': record.time_label,
-                                   'plane': record.plane, 'mesh': record.mesh,
-                                   'triangulation': _triangulation_entry(record.triangulation, f'field/{key}/',
-                                                                         arrays, digests)}
+        prefix, entry = f'field/{key}/', {'physics': record.physics, 'component': record.component}
+        if isinstance(record, MappedFieldRecord):
+            entry.update(_mapped_entry(record.stored, prefix, arrays, digests))
+        else:
+            _put_values(entry, prefix, 'values', record.values, arrays)
+            arrays[prefix + 'x_edges'] = np.asarray(record.x_edges, dtype=np.float64)
+            arrays[prefix + 'y_edges'] = np.asarray(record.y_edges, dtype=np.float64)
+        entry.update(info=asdict(record.info), time=record.time, time_label=record.time_label, plane=record.plane,
+                     mesh=record.mesh,
+                     triangulation=_triangulation_entry(record.triangulation, prefix, arrays, digests))
+        metadata['fields'][key] = entry
     for key, result in data.results.items():
         metadata['results'][key] = _split_result(result, f'result/{_npz_name_part(key)}/', arrays)
     for index, value_results in enumerate(data.sweep_results):
@@ -568,14 +602,20 @@ def _snapshot_field_entries(fields, prefix, arrays, digests):
     prefix + key."""
     entries = {}
     for key, field_data in fields.items():
-        arrays[f'{prefix}{key}/values'] = np.asarray(field_data.values)
+        if isinstance(field_data, MappedFieldData):
+            entries[key] = {**_mapped_entry(field_data, f'{prefix}{key}/', arrays, digests),
+                            'info': asdict(field_data.info), 'time_label': field_data.time_label,
+                            'plane': field_data.plane, 'mesh': field_data.mesh}
+            continue
+        entry = {}
+        _put_values(entry, f'{prefix}{key}/', 'values', field_data.values, arrays)
         if field_data.x_centers is not None and field_data.y_centers is not None:   # native (graded) cells
             arrays[f'{prefix}{key}/x_centers'] = np.asarray(field_data.x_centers, dtype=np.float64)
             arrays[f'{prefix}{key}/y_centers'] = np.asarray(field_data.y_centers, dtype=np.float64)
         if field_data.mapped_centres is not None:   # native polar / spherical cells: drawing-plane centres
             arrays[f'{prefix}{key}/mapped_x'] = np.asarray(field_data.mapped_centres[0], dtype=np.float64)
             arrays[f'{prefix}{key}/mapped_y'] = np.asarray(field_data.mapped_centres[1], dtype=np.float64)
-        entries[key] = {'extent': field_data.extent, 'info': asdict(field_data.info),
+        entries[key] = {**entry, 'extent': field_data.extent, 'info': asdict(field_data.info),
                         'time_label': field_data.time_label, 'native_shape': field_data.native_shape,
                         'plane': field_data.plane, 'axes': list(field_data.axes), 'unfolded': field_data.unfolded,
                         'mesh': field_data.mesh,
@@ -597,8 +637,55 @@ def _display_entry(field_data, field_prefix, arrays):
             or tuple(display.extent) != tuple(field_data.extent)):
         raise ValueError(f'{field_data.physics}.{field_data.component}: a display image is saved only as uniform '
                          "pixels over the field's own extent")
-    arrays[field_prefix + 'display'] = np.asarray(display.values)
-    return {'reduction': None if display.reduction is None else display.reduction.record()}
+    entry = {'reduction': None if display.reduction is None else display.reduction.record()}
+    _put_values(entry, field_prefix, 'display', display.values, arrays)
+    return entry
+
+
+def _put_values(entry, field_prefix, name, values, arrays):
+    """values as the array field_prefix + name; where they are all equal only one of them, an array of the same number
+    of axes that broadcasts, their shape in entry['shapes'] (_read_values)."""
+    values = np.asarray(values)
+    stored = arrays[field_prefix + name] = one_value(values)
+    if stored.shape != values.shape:
+        entry.setdefault('shapes', {})[name] = values.shape
+
+
+def _read_values(entry, field_prefix, name, npz):
+    """The array _put_values saved, whole and writable."""
+    values, shape = npz[field_prefix + name], entry.get('shapes', {}).get(name)
+    return values if shape is None else np.array(np.broadcast_to(values, tuple(shape)))
+
+
+def _mapped_entry(stored, field_prefix, arrays, digests):
+    """Metadata of a MappedFieldData: its cells go to field_prefix + 'cells', their grid to 'mapped_grid/<digest>/',
+    written once per distinct grid (its DomainMap in metadata['mapped_grids'])."""
+    entry, grid = {}, stored.grid
+    if grid.digest not in digests['mapped_grids']:
+        digests['mapped_grids'][grid.digest] = asdict(grid.domain_map)
+        for name in MappedGrid.ARRAYS:
+            arrays[f'mapped_grid/{grid.digest}/{name}'] = getattr(grid, name)
+    _put_values(entry, field_prefix, 'cells', stored.cells, arrays)
+    return {**entry, 'mapped': {'grid': grid.digest, 'max_pixels': stored.max_pixels, 'display': stored.display_mode}}
+
+
+def _read_mapped(physics, component, entry, field_prefix, time, npz, grids):
+    """MappedFieldData of a _mapped_entry."""
+    return mapped_field(grids[entry['mapped']['grid']], physics, component, npz[field_prefix + 'cells'],
+                        entry['mapped']['max_pixels'], entry['mapped']['display'], FieldInfo(**entry['info']), time,
+                        entry['time_label'], _plane(entry), str(entry['mesh']))
+
+
+def _read_grids(metadata, npz):
+    """{digest: MappedGrid} of a results.npz (saves before version 2: none)."""
+    return {digest: MappedGrid(DomainMap(**entry), *(npz[f'mapped_grid/{digest}/{name}'] for name in MappedGrid.ARRAYS))
+            for digest, entry in metadata.get('mapped_grids', {}).items()}
+
+
+def _check_format(path, metadata):
+    if metadata.get('format') != RESULTS_FORMAT or metadata.get('version') not in _READABLE_VERSIONS:
+        raise ValueError(f"{path}: format {metadata.get('format')!r} version {metadata.get('version')!r} is not "
+                         f"{RESULTS_FORMAT!r} version {' or '.join(map(str, _READABLE_VERSIONS))}")
 
 
 def _triangulation_entry(triangulation, field_prefix, arrays, digests):
@@ -618,7 +705,7 @@ def _triangulation_entry(triangulation, field_prefix, arrays, digests):
         triangles = np.ascontiguousarray(triangulation[1], dtype=np.int32)
         arrays[f'triangulation/{table}/nodes'] = nodes
         arrays[f'triangulation/{table}/triangles'] = triangles
-    arrays[field_prefix + 'node_values'] = np.asarray(triangulation[2], dtype=np.float32)
+    arrays[field_prefix + 'node_values'] = one_value(np.asarray(triangulation[2], dtype=np.float32))
     return table
 
 
@@ -626,8 +713,9 @@ def _read_triangulation(table, field_prefix, npz):
     """FieldData.triangulation of a _triangulation_entry (None: none saved)."""
     if not table:
         return None
-    return (npz[f'triangulation/{table}/nodes'], npz[f'triangulation/{table}/triangles'],
-            npz[field_prefix + 'node_values'])
+    nodes, node_values = npz[f'triangulation/{table}/nodes'], npz[field_prefix + 'node_values']
+    return (nodes, npz[f'triangulation/{table}/triangles'],
+            np.repeat(node_values, len(nodes)) if len(node_values) == 1 else node_values)   # one value: all nodes
 
 
 def _is_npz_array(value):
@@ -692,11 +780,10 @@ def _read_arrays(path, data):
     sweep_snapshots from a results.npz."""
     with np.load(path, allow_pickle=False) as npz:
         metadata = json.loads(str(npz['metadata']))
-        if metadata.get('format') != RESULTS_FORMAT or metadata.get('version') != RESULTS_FORMAT_VERSION:
-            raise ValueError(f"{path}: format {metadata.get('format')!r} version {metadata.get('version')!r} is not "
-                             f"{RESULTS_FORMAT!r} version {RESULTS_FORMAT_VERSION}")
+        _check_format(path, metadata)
+        grids = _read_grids(metadata, npz)
         for key, field_entries in metadata['fields'].items():
-            data.fields[key] = _field_record(key, field_entries, npz)
+            data.fields[key] = _field_record(key, field_entries, npz, grids)
         buckets = _result_array_buckets(npz.files)
         data.results = {key: _restore_nonfinite(_join_result(entries, f'result/{key}/', buckets, npz))
                         for key, entries in metadata['results'].items()}
@@ -711,17 +798,21 @@ def _read_arrays(path, data):
             key: _restore_nonfinite(_join_result(entries, f'sector_combined/{key}/', buckets, npz))
             for key, entries in metadata['sector_combined_results'].items()}
         array_names = set(npz.files)
-        data.snapshots = [_read_snapshot(entries, f'snapshot/{index}/', npz, array_names)
+        data.snapshots = [_read_snapshot(entries, f'snapshot/{index}/', npz, array_names, grids)
                           for index, entries in enumerate(metadata['snapshots'])]
-        data.sweep_snapshots = [[_read_snapshot(entries, f'sweep_snapshot/{value}/{index}/', npz, array_names)
+        data.sweep_snapshots = [[_read_snapshot(entries, f'sweep_snapshot/{value}/{index}/', npz, array_names, grids)
                                  for index, entries in enumerate(value_entries)]
                                 for value, value_entries in enumerate(metadata['sweep_snapshots'])]
 
 
-def _field_record(key, field_entries, npz):
-    """FieldRecord of one results.npz 'fields' metadata entry and its arrays."""
+def _field_record(key, field_entries, npz, grids):
+    """FieldRecord of one results.npz 'fields' metadata entry and its arrays (grids: _read_grids)."""
     prefix = f'field/{key}/'
-    return FieldRecord(field_entries['physics'], field_entries['component'], npz[prefix + 'values'],
+    if 'mapped' in field_entries:
+        return MappedFieldRecord(_read_mapped(field_entries['physics'], field_entries['component'], field_entries,
+                                              prefix, float(field_entries['time']), npz, grids))
+    return FieldRecord(field_entries['physics'], field_entries['component'],
+                       _read_values(field_entries, prefix, 'values', npz),
                        npz[prefix + 'x_edges'], npz[prefix + 'y_edges'], FieldInfo(**field_entries['info']),
                        float(field_entries['time']), field_entries['time_label'], _plane(field_entries),
                        mesh=str(field_entries['mesh']),
@@ -738,9 +829,7 @@ class ResultsArchive:
         with np.load(self.path, allow_pickle=False) as npz:
             metadata = json.loads(str(npz['metadata']))
             self._buckets = _result_array_buckets(npz.files)
-        if metadata.get('format') != RESULTS_FORMAT or metadata.get('version') != RESULTS_FORMAT_VERSION:
-            raise ValueError(f"{path}: format {metadata.get('format')!r} version {metadata.get('version')!r} is not "
-                             f"{RESULTS_FORMAT!r} version {RESULTS_FORMAT_VERSION}")
+        _check_format(path, metadata)
         self._metadata = metadata
 
     @property
@@ -759,7 +848,7 @@ class ResultsArchive:
         if entries is None:
             raise KeyError(f"{self.path} holds no field {key!r} (it has {', '.join(self.field_keys) or 'none'})")
         with np.load(self.path, allow_pickle=False) as npz:
-            return _field_record(key, entries, npz)
+            return _field_record(key, entries, npz, _read_grids(self._metadata, npz) if 'mapped' in entries else {})
 
     def result(self, key) -> dict:
         """Result dict of feature result `key` (as load_results' ResultsData.results); KeyError when absent."""
@@ -770,11 +859,11 @@ class ResultsArchive:
             return _restore_nonfinite(_join_result(entries, f'result/{key}/', self._buckets, npz))
 
 
-def _read_snapshot(snapshot_entries, prefix, npz, array_names):
+def _read_snapshot(snapshot_entries, prefix, npz, array_names, grids):
     """Snapshot of one _snapshot_entries record and its npz arrays under prefix."""
     snapshot_time = float(snapshot_entries['time'])
-    fields = _snapshot_fields(snapshot_entries['fields'], prefix, snapshot_time, npz, array_names)
-    cuts = [_snapshot_fields(entries, f'{prefix}cut{cut}/', snapshot_time, npz, array_names)
+    fields = _snapshot_fields(snapshot_entries['fields'], prefix, snapshot_time, npz, array_names, grids)
+    cuts = [_snapshot_fields(entries, f'{prefix}cut{cut}/', snapshot_time, npz, array_names, grids)
             for cut, entries in enumerate(snapshot_entries['cuts'])]
     segments = {}
     for name, entries in snapshot_entries['segments'].items():
@@ -793,19 +882,22 @@ def _reduction(entry):
     return None if entry is None else DisplayReduction(**entry)
 
 
-def _snapshot_fields(entries, prefix, snapshot_time, npz, array_names):
+def _snapshot_fields(entries, prefix, snapshot_time, npz, array_names, grids):
     """{key: FieldData} of one snapshot cut from its metadata entries and the npz arrays under prefix + key."""
     fields = {}
     for key, field_entries in entries.items():
         physics, _, component = key.partition('.')
         field_prefix = f'{prefix}{key}/'
+        if 'mapped' in field_entries:
+            fields[key] = _read_mapped(physics, component, field_entries, field_prefix, snapshot_time, npz, grids)
+            continue
         native_shape = field_entries['native_shape']
         has_centers = field_prefix + 'x_centers' in array_names   # native-cell snapshot
         has_mapped = field_prefix + 'mapped_x' in array_names     # native polar / spherical cells
         plane = _plane(field_entries)
         axes = field_entries['axes']
         field_data = FieldData(
-            physics, component, npz[field_prefix + 'values'],
+            physics, component, _read_values(field_entries, field_prefix, 'values', npz),
             tuple(float(edge) for edge in field_entries['extent']), FieldInfo(**field_entries['info']),
             snapshot_time, field_entries['time_label'],
             x_centers=npz[field_prefix + 'x_centers'] if has_centers else None,
@@ -819,7 +911,7 @@ def _snapshot_fields(entries, prefix, snapshot_time, npz, array_names):
             reduction=_reduction(field_entries.get('reduction')))   # older saves: none recorded
         display = field_entries.get('display')   # older saves: none (values shown as they are)
         if display is not None:
-            field_data.display = replace(field_data, values=npz[field_prefix + 'display'],
+            field_data.display = replace(field_data, values=_read_values(display, field_prefix, 'display', npz),
                                          reduction=_reduction(display['reduction']))
         fields[key] = field_data
     return fields

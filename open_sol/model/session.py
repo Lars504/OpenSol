@@ -479,7 +479,8 @@ class Session:
         containing-cell image, triangles: the raster); else cell samples on a uniform grid of at most max_pixels
         pixels: on tensor cells the window cell containing each pixel centre (square pixels of at least the finest
         cell; the same samples as every earlier save), on triangles the raster at max_pixels, polar / spherical the
-        containing-cell image at max_pixels; native_shape set and reduction 'nearest' when a pixel spans several
+        containing-cell image at max_pixels, drawn when read from the cells it keeps
+        (native_cells); native_shape set and reduction 'nearest' when a pixel spans several
         cells. Never a peak / mean image (analysis_data accepts it)."""
         self._require_open()
         physics = self._owner(component, physics)

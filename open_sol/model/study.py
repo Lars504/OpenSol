@@ -870,17 +870,8 @@ def sweep_table_copy(table):
             for key, value in table.items()}
 
 
-def _field_bytes(field_data):
-    """Host bytes a stored FieldData holds of its own: values plus triangle node values (the display triangulation's
-    nodes / triangles are shared by every FieldData of a mesh view) plus its display image's values."""
-    triangulation = field_data.triangulation
-    display = field_data.display
-    return (field_data.values.nbytes + (0 if triangulation is None else np.asarray(triangulation[2]).nbytes)
-            + (0 if display is None else display.values.nbytes))
-
-
 def _snapshot_bytes(snapshots):
-    return sum(_field_bytes(field_data) for snapshot in snapshots
+    return sum(field_data.stored_bytes for snapshot in snapshots
                for fields in [snapshot.fields, *snapshot.cuts] for field_data in fields.values())
 
 
@@ -2799,7 +2790,7 @@ class _SnapshotRecorder:
         session.snapshots.append(Snapshot(time=float(session.time), fields=fields, label=label, cuts=cuts,
                                           segments=segments,
                                           solutions=self._solutions(final, blank_physics, selections or {})))
-        self._stored_bytes += sum(_field_bytes(field_data) for stored in [fields, *cuts]
+        self._stored_bytes += sum(field_data.stored_bytes for stored in [fields, *cuts]
                                   for field_data in stored.values())
         if not (final or self.full) and self._stored_bytes > SNAPSHOT_BYTE_LIMIT:
             self.full = True

@@ -44,6 +44,8 @@ _BUILD_SEQUENCE = itertools.count(1)   # build order of live Results (leak check
 _LIVE_RESULTS = weakref.WeakSet()      # Results whose GPU session is still open
 _FLUX_FIGURE_SERIES = ('', 'power')    # flux_spectrum curve series drawn on its figure's power panel (as the GUI)
 _DERIVED_SERIES_QUANTITY = 'derived_series:'   # Results.sweep_figure quantity prefix of a derived-series overlay
+_PICTURE_ONLY = ('the run was saved by an older version, a snapshot of more than 1,000,000 cells, or unfolded parity '
+                 'sectors. Run the model again, or read field(native=True) for the final state')
 _OUTCOME_TEXT_LENGTH = 400              # characters of a run's message that an error of a reader repeats
 
 
@@ -80,7 +82,14 @@ class _SnapshotRecord:
     data: object
 
     def field_data(self):
-        return self.data
+        return self.data.painted()
+
+    @property
+    def keeps_cells(self):
+        return self.data.keeps_cells
+
+    def native_cells(self):
+        return self.data.native_cells()
 
 
 @dataclass
@@ -175,8 +184,8 @@ class Results(ResultsPages):
         Tetrahedra: samples on the cut plane only. unfold: the field mirrored over the model's x / y mirror faces and
         the rotation axis of an axisymmetric field (core.mirror.unfold_faces / unfold_field; ValueError for a field
         without a parity; a parity-sector run: the last sector's signs, whose state this is). Polar / spherical domains:
-        a containing-cell image over the sector's box, or with native (live only) the (r, angle) window cells (axes
-        ('r', 'phi' | 'theta'), y_centers in rad, mapped_centres the drawing-plane x / y)."""
+        a containing-cell image over the sector's box, or with native the (r, angle) window cells (axes ('r', 'phi' |
+        'theta'), y_centers in rad, mapped_centres the drawing-plane x / y); native changes nothing on other grids."""
         matches = self._field_matches(name, physics)
         if len(matches) != 1:
             raise self._field_lookup_error(name, physics, matches)
@@ -188,10 +197,8 @@ class Results(ResultsPages):
         elif plane is not None:
             raise ValueError('plane= needs live Results (saved fields are the mid-height z cut; the study '
                              "stored_cuts planes are in the snapshots: snapshot_field(-1, name, plane=...))")
-        elif native and self.spec is not None and self.spec.domain.coordinates != 'cartesian' \
-                and self.spec.dimensions != 1:   # 1D fields are their cells either way
-            raise ValueError('native=True needs live Results: saved polar / spherical fields are images over the '
-                             "sector's box")
+        elif native:
+            field_data = self._native(self._data.fields[key], key)
         else:
             field_data = self._data.fields[key].field_data()
         if not unfold:
@@ -199,6 +206,15 @@ class Results(ResultsPages):
         if self.spec is None:
             raise ValueError('unfold=True needs the model spec of the run (missing from this run directory)')
         return unfold_field(field_data, unfold_faces(self._state_spec(), field_physics))
+
+    def _native(self, stored, key):
+        """The native=True form of a stored FieldData or FieldRecord; ValueError for a polar / spherical field of which
+        only a picture is stored."""
+        if (not stored.keeps_cells and self.spec is not None and self.spec.domain.coordinates != 'cartesian'
+                and self.spec.dimensions != 1):   # 1D fields are their cells either way
+            raise ValueError(f"field '{key}' is stored as a picture over the sector's box, without its (r, angle) "
+                             f'cells: {_PICTURE_ONLY}')
+        return stored.native_cells()
 
     def _state_spec(self):
         """The spec whose mirror signs the live / saved state has: a parity-sector run's last sector, else self.spec."""
@@ -288,24 +304,26 @@ class Results(ResultsPages):
         planes: summary()['stored_cuts']."""
         return [(snapshot.time, snapshot.label, list(snapshot.fields)) for snapshot in self._stored_snapshots()]
 
-    def snapshot_field(self, index, name, physics=None, plane=None):
+    def snapshot_field(self, index, name, physics=None, plane=None, native=False):
         """FieldData of snapshot index (as in snapshots(); negative counts from the end), name as in field(): native
         window cells with x_centers / y_centers up to 250,000 cells, else the cell under each pixel centre (x_centers
         None, reduction 'nearest'; FieldData.display: the peak-per-pixel image the GUIs show, display paths only).
         3D: plane None = the mid-height z cut, (axis, position [m]) = the study stored_cuts plane on that axis nearest
-        position (FieldData.plane says where), an int = that stored cut."""
+        position (FieldData.plane says where), an int = that stored cut. native as in field(): the (r, angle) cells of a
+        polar / spherical domain, of every stored mode and time."""
         stored = self._stored_snapshots()
         if not -len(stored) <= index < len(stored):
             raise IndexError(f'snapshot index {index} out of range for {len(stored)} snapshots{self._outcome_text()}')
-        return self._snapshot_entry_field(stored[index], name, physics, plane)
+        return self._snapshot_entry_field(stored[index], name, physics, plane, native)
 
-    def _snapshot_entry_field(self, snapshot, name, physics, plane):
-        """FieldData of name in one Snapshot (plane: as snapshot_field)."""
+    def _snapshot_entry_field(self, snapshot, name, physics, plane, native=False):
+        """FieldData of name in one Snapshot (plane, native: as snapshot_field)."""
         snapshot_fields = snapshot.fields if plane is None else snapshot.cuts[_stored_cut_index(snapshot, plane)]
         matches = self._field_matches(name, physics, list(snapshot_fields))
         if len(matches) != 1:
             raise self._field_lookup_error(name, physics, matches, list(snapshot_fields))
-        return snapshot_fields[matches[0]]
+        field_data = snapshot_fields[matches[0]]
+        return self._native(field_data, matches[0]) if native else field_data.painted()
 
     def volume(self, name, physics=None, max_bytes=VOLUME_MAX_BYTES):
         """session.VolumeData (values float32 (wx, wy, wz), x / y / z cell centres) of a 3D field on the window cells,
@@ -384,9 +402,9 @@ class Results(ResultsPages):
         ValueError when its runs do not determine a fit; a poor fit warns."""
         return surrogate_from_report(self.parameter_study(), results, **options)
 
-    def sweep_field(self, index, name, snapshot=-1, physics=None, plane=None):
+    def sweep_field(self, index, name, snapshot=-1, physics=None, plane=None, native=False):
         """FieldData of a kept snapshot (SweepSpec.keep_fields) of sweep value index (summary()['sweep']['values']
-        order); snapshot, name, physics and plane as in snapshot_field; live, closed or loaded alike."""
+        order); snapshot, name, physics, plane and native as in snapshot_field; live, closed or loaded alike."""
         kept = self._data.sweep_snapshots
         if not kept:
             raise KeyError('no kept sweep snapshots: run the sweep with keep_fields true')
@@ -396,7 +414,7 @@ class Results(ResultsPages):
         if not -len(snapshots) <= snapshot < len(snapshots):
             raise IndexError(f'snapshot {snapshot} out of range for the {len(snapshots)} kept snapshots of sweep value '
                              f'{index}{self._outcome_text()}')
-        return self._snapshot_entry_field(snapshots[snapshot], name, physics, plane)
+        return self._snapshot_entry_field(snapshots[snapshot], name, physics, plane, native)
 
     def sweep_value_results(self, index) -> 'Results':
         """CPU-only Results of sweep value index from its kept snapshots (SweepSpec.keep_fields): its stored fields and
@@ -998,12 +1016,16 @@ class Results(ResultsPages):
                                  title)
         keys = line_curve_field_keys(curve)   # projected: the y component too
         if curve.snapshot is None:
-            # polar / spherical interface curves read the (r, angle) cells themselves when live, else the image
-            native = bool(curve.interface) and self.is_live and self.spec.domain.coordinates != 'cartesian'
+            # polar / spherical interface curves read the (r, angle) cells themselves (older saves: the image)
+            native = (bool(curve.interface) and self.spec.domain.coordinates != 'cartesian'
+                      and (self.is_live or all(key in self._data.fields and self._data.fields[key].keeps_cells
+                                               for key in keys)))
             plane = line_plane(curve, parameters)
             fields = [self.field(key, plane=plane, native=native) for key in keys]
         else:
-            fields = [self.snapshot_field(index, key) for key in keys]
+            kept = stored[index].fields
+            native = bool(curve.interface) and all(key in kept and kept[key].keeps_cells for key in keys)
+            fields = [self.snapshot_field(index, key, native=native) for key in keys]
         fields = [analysis_data(field_data, f"line curve '{curve.name}'") for field_data in fields]
         field_data, info = fields[0], fields[0].info
         if curve.interface:   # one-sided samples at the line points themselves (igor 1.8)

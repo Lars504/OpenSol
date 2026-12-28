@@ -9,10 +9,11 @@ from pathlib import Path
 import numpy as np
 
 from ..core.backend import gpu_available
+from ..core.constants import TENSOR_MESH
 from ..io.fab_export import GDS_DATABASE_UNIT, SOLID_FORMATS, fab_format, write_layout
 from ..io.fab_import import read_layout
 from ..io.model_io import load_model, save_model
-from ..io.results_io import FieldRecord
+from ..io.results_io import FieldRecord, MappedFieldRecord
 from ..io.stack_io import read_stack, write_stack
 from ..model.describe import REFERENCE_FILE, TEMPLATES_FILE
 from ..model.expressions import error_message, evaluate_parameters
@@ -264,10 +265,13 @@ def _model_file(spec):
 
 def _host_field_record(session, physics, component):
     """Host FieldRecord of one output field on the native window cells of its physics' mesh, with the window cell
-    edges; polar / spherical: the containing-cell image with its uniform pixel edges over the sector's drawing-plane
-    box; a triangle mesh: its raster pixels over the window plus the triangulation (node tables in results.npz)."""
+    edges; polar / spherical: the cells, painted over the sector's drawing-plane box when values are read;
+    a triangle mesh: its raster pixels over the window plus the triangulation (node tables in results.npz)."""
+    window_map = session.domain_map
+    if window_map.mapped and not window_map.line and session.domain_of(physics).grid_kind == TENSOR_MESH:
+        return MappedFieldRecord(session.stored_field(component, physics=physics, cells=True))
     field_data = session.field(component, physics=physics)   # 3D: the mid-height z cut
-    if field_data.x_centers is None:   # mapped image / triangle raster: pixels uniform over extent
+    if field_data.x_centers is None:   # triangle raster: pixels uniform over extent
         x_min, x_max, y_min, y_max = field_data.extent
         n_u, n_v = field_data.values.shape
         x_edges, y_edges = np.linspace(x_min, x_max, n_u + 1), np.linspace(y_min, y_max, n_v + 1)

@@ -44,6 +44,35 @@ class FieldData:
                                           # polar / spherical images, triangle rasters): the display image of the
                                           # same state (default reduction) display paths show (display_data); None:
                                           # shown as they are
+    keeps_cells = False   # True: a stored polar / spherical field with its (r, angle) cells (mapped_fields)
+
+    @property
+    def stored_bytes(self) -> int:
+        """Host bytes it holds of its own: values, triangle node values (every FieldData of a mesh view shares the
+        nodes and triangles) and the display image's values."""
+        return (self.values.nbytes + (0 if self.triangulation is None else np.asarray(self.triangulation[2]).nbytes)
+                + (0 if self.display is None else self.display.values.nbytes))
+
+    # model.mapped_fields.MappedFieldData keeps its cells through these; dataclasses.replace paints its picture
+    def without_display(self):
+        return replace(self, display=None)
+
+    def relabelled(self, time_label):
+        return replace(self, time_label=time_label)
+
+    def blank(self):
+        """Copy whose values (and display image) are NaN."""
+        return replace(self, values=np.full_like(self.values, np.nan),
+                       display=None if self.display is None else self.display.blank())
+
+    def painted(self):
+        """FieldData with arrays of its own where they would be shared pictures (mapped_fields); else itself."""
+        return self
+
+    def native_cells(self):
+        """The field(native=True) form: the (r, angle) cells of a stored polar / spherical field that keeps them; else
+        itself."""
+        return self
 
 
 @dataclass
@@ -95,13 +124,25 @@ def analysis_data(field_data, what):
         raise ValueError(f"{what}: field '{field_data.physics}.{field_data.component}' holds a display image "
                          f'({reduction.mode} of up to {counts} {reduction.unit} per pixel), not cell values: read '
                          'Session.field or the stored snapshot values instead')
-    return field_data if field_data.display is None else replace(field_data, display=None)
+    return field_data.without_display()
 
 
 def blank_field(field_data):
     """Copy of a FieldData whose values (and display image) are NaN (a physics a snapshot holds no solution of)."""
-    display = None if field_data.display is None else blank_field(field_data.display)
-    return replace(field_data, values=np.full_like(field_data.values, np.nan), display=display)
+    return field_data.blank()
+
+
+def one_value(values):
+    """values, or where every item has the same bits their first item as an array of the same number of axes, which
+    broadcasts to them."""
+    values = np.asarray(values)
+    if values.size < 2 or values.dtype.itemsize not in (4, 8):
+        return values
+    bits = values.view(np.uint32 if values.dtype.itemsize == 4 else np.uint64)
+    first = bits.flat[0]
+    if bits.flat[-1] != first or bits.flat[bits.size // 2] != first or not (bits == first).all():
+        return values
+    return values.flat[:1].reshape((1,) * values.ndim)
 
 
 def host_float32(device_values):

@@ -166,7 +166,7 @@ the sections of the files you touch (`grep '^#'`). What a module offers is in it
 - A `viz.curve_figure.PlotStyle` is ONE object per settings key, shared by every plot of that kind in the process. So a
   style value must suit every plot; anything that depends on the data goes to the Axes / Curves tables.
 - `display_field` is reduced to pixels, so 'Export field data' reads `Session.field(native=True)` again while it can.
-  Snapshots and live frames export resampled, and say so.
+  Live frames and snapshots of large windows export resampled, and say so (polar snapshots: the cells they keep).
 - Field moments: every time text goes through `canvas_field.time_text` / `moment_text`, and a field the Field tab shows
   through `results_field.labelled_field`, so title and slider name the same moment. A field whose own label is no time
   ('λ = 1000 nm', 'solve 1') keeps it.

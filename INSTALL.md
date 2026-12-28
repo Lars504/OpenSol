@@ -1,6 +1,7 @@
 # Installing open_sol
 
-The steps below assume conda (Anaconda, Miniconda or Miniforge) is installed. They make a separate environment
+The steps below assume conda (Anaconda, Miniconda or Miniforge) is installed; without conda see
+[Without conda: pip](#without-conda-pip). They make a separate environment
 called `open_sol`, install the packages, install open_sol from the repository, and check that it works.
 
 Run the commands in an **Anaconda Prompt** (Windows) or a terminal with conda on the PATH (Linux / macOS).
@@ -252,7 +253,7 @@ pip install pydiso
 conda install -c conda-forge pydiso
 ```
 
-The pip wheels (Linux, Windows) pull MKL in, a large download. Check it (prints True):
+The pip wheels (Linux, Windows; Python 3.12 or newer) pull MKL in, a large download. Check it (prints True):
 
 ```bash
 python -c "from open_sol.solvers.host_direct import host_direct_available; print(host_direct_available('pardiso'))"
@@ -268,6 +269,31 @@ while PARDISO works (through threadpoolctl, installed in step 2). To cover the n
 PARDISO solves as well, set the environment
 variable `OPENBLAS_NUM_THREADS=1` before starting Python (dense numpy linear algebra then runs on one core). A numpy
 built on MKL (`conda install -c conda-forge "libblas=*=*mkl"`) shares MKL's threads and needs neither.
+
+## Without conda: pip
+
+Needs Python 3.11 or newer (3.12 or newer for the ready-made pydiso). In the repository root, on Linux / macOS:
+
+```bash
+python3 -m venv env
+source env/bin/activate
+pip install numpy scipy matplotlib threadpoolctl numba pydiso
+pip install -e . --no-deps
+python -m open_sol selftest templates_validate
+```
+
+On Windows (Command Prompt) the first two lines are `py -m venv env` and `env\Scripts\activate`; the rest is the same.
+Activate the environment again in every new prompt.
+
+- Leave out `pydiso` on ARM processors (Apple silicon, ARM Linux or Windows) and on macOS: its wheels are for Linux and
+  Windows on Intel / AMD 64-bit only. open_sol then uses SuperLU.
+- NVIDIA GPU: `pip install "cupy-cuda12x" "nvmath-python[cu12]"` (step 6: route 2 needs the CUDA Toolkit).
+- `pip install gmsh`, only for models that select it. If open_sol does not find it, set `OPEN_SOL_GMSH` to the path of
+  the gmsh program (from gmsh.info, for example). On Linux it also needs the system's OpenGL and X11 libraries.
+- `pip install psutil`, and for the Qt GUI `pip install PySide6 pyqtgraph`, as in the steps above. MUMPS is easier with
+  conda (step 7b).
+
+To remove everything delete the folder `env`.
 
 ## Updating and removing
 

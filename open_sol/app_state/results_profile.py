@@ -56,7 +56,7 @@ def line_curve_fetch(curve, spec, parameters, study, default_plane):
       'segment_snapshot' (index, moment): the 3D-segment profile a snapshot stored,
       'segment' (key, start, end, sampling): Session.segment_profile of the current state,
       'state' (keys, plane, native): Session.field of each key (a z cut; default_plane when the curve has none),
-      'snapshot' (index, keys, moment): the snapshot fields;
+      'snapshot' (index, keys, moment, native): the snapshot fields;
     and 'fetch_key' (what the read depends on: a repeated plan may reuse it). ProfileRefused when it cannot be read.
     parameters: the curve parameters; study: the study summary; spec: the document's (domain coordinates)."""
     name = curve.name
@@ -78,14 +78,14 @@ def line_curve_fetch(curve, spec, parameters, study, default_plane):
             raise ProfileRefused(f"Analytic curve '{name}': line: {error_message(exc)}", error=True) from None
         return {'kind': 'segment', 'key': curve.field, 'start': start, 'end': end, 'sampling': curve.sampling,
                 'fetch_key': common}
+    # polar / spherical interface curves read the (r, angle) cells themselves (exact one-sided planes)
+    native = bool(curve.interface) and spec.domain.coordinates != 'cartesian'
     if curve.snapshot is None:
         try:
             plane = line_plane(curve, parameters)
         except CURVE_ERRORS as exc:
             raise ProfileRefused(f"Analytic curve '{name}': plane: {error_message(exc)}", error=True) from None
         plane = default_plane if plane is None else plane   # always a z cut (or mid-height)
-        # polar / spherical interface curves read the (r, angle) cells themselves (exact one-sided planes)
-        native = bool(curve.interface) and spec.domain.coordinates != 'cartesian'
         return {'kind': 'state', 'keys': keys, 'plane': plane, 'native': native, 'fetch_key': (*common, repr(plane))}
     stored = (study or {}).get('stored_fields') or []
     try:
@@ -96,7 +96,8 @@ def line_curve_fetch(curve, spec, parameters, study, default_plane):
             raise ValueError(f"{', '.join(missing)} not stored in snapshots (stored: {', '.join(stored) or 'none'})")
     except CURVE_ERRORS as exc:
         raise ProfileRefused(f'{name}: snapshot: {error_message(exc)}') from None
-    return {'kind': 'snapshot', 'index': index, 'keys': keys, 'moment': moment, 'fetch_key': (*common, index)}
+    return {'kind': 'snapshot', 'index': index, 'keys': keys, 'moment': moment, 'native': native,
+            'fetch_key': (*common, index)}
 
 
 # ---- worker reads ----
@@ -125,7 +126,9 @@ def read_line_curve(session, plan):
     if kind == 'state':
         return [session_field(session, key, plan['plane'], plan['native']) for key in plan['keys']]
     if kind == 'snapshot':
-        return [read_snapshot_field(session, plan['index'], key) for key in plan['keys']]
+        fields = [read_snapshot_field(session, plan['index'], key) for key in plan['keys']]
+        whole = plan['native'] and all(field_data.keeps_cells for field_data in fields)
+        return [field_data.native_cells() if whole else field_data for field_data in fields]
     raise ValueError(f'unknown line profile read {kind!r}')
 
 

@@ -2,7 +2,6 @@
 cut-plane choices, which snapshot holds the chosen field and cut, kept sweep values, replay colour limits and rate,
 export messages, and the Derived values table (a stored value shown only while its definition is unchanged; the
 export table). numpy only."""
-import dataclasses
 import math
 
 import numpy as np
@@ -165,7 +164,7 @@ def labelled_field(field_data, summary, index, kept=None):
     moment = snapshot_moment(times, labels, index)
     if moment_text(field_data.time_label, field_data.time) == moment:
         return field_data
-    return dataclasses.replace(field_data, time_label=moment)
+    return field_data.relabelled(moment)
 
 
 def snapshot_start(times, live):

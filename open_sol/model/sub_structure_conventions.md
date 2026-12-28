@@ -153,7 +153,8 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 - A derived value over exactly one interface selection reduces one-sided samples of the outline; the
   INTERFACE_VARIABLES then shadow parameters, and mirror images reflect the normals and tangents too.
 - Line curves with `AnalyticCurveSpec.interface` go through `interface_line_profile` in api and GUI alike. On polar
-  windows live reads take `field(native=True)`; saved results and snapshots have only the image.
+  windows every read takes the (r, angle) cells (`native_cells`); only saves of format 1 and snapshots above
+  `STORED_MAPPED_CELLS` cells have just the image.
 - A side thinner than about 4 cells has no usable samples (an error).
 
 ## Sensor figures (`definition_sensor`, numerics `core.sensor_noise`)
@@ -440,6 +441,11 @@ Masks and paint order:
     producer or reader picks one of the two, never `.values` of whatever arrives. Live frames are display data only.
   - `Session.stored_field` is the one snapshot read: cells or cell samples, with the image in `FieldData.display`. Keep
     its sampling rule (`TensorAccess._sample_indices`) bit-identical, so that old and new saves agree.
+- Polar / spherical fields (`mapped_fields.MappedFieldData`) keep the window cells; `.values` and `.display` are
+  painted when read.
+  - The pictures are shared and read-only, and forgotten when many are painted: read `.values` once, not in a loop.
+  - Change such a field through `relabelled`, `without_display` or `blank`: `dataclasses.replace` works, but gives a
+    plain FieldData with a painted picture. Sizes come from `stored_bytes`, never `values.nbytes`.
 - Display reduction (`viz.display_reduce`, which never imports model):
   - The mode follows from the field (`default_reduction`): change the default there, never per caller.
   - cupy's `ufunc.reduceat` can only add: no `np.maximum.reduceat` on device arrays. No host read inside a reduction.

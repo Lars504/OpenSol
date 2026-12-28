@@ -4,8 +4,9 @@ nodes with an area mean), its temporaries and device purity (tracemalloc, a fake
 display split of FieldData, 3D scene planes, the canvas display grid and title (app_state.canvas_scene /
 canvas_field), the results.npz round trip of a sampled snapshot with its display image (and without, as older
 files), Session.display_field / stored_field of a CPU run (the worker and snapshot paths), a polar window's
-spike, and the classes drawn in the picture of a model; registered by study.register."""
+spike and its saved cells, and the classes drawn in the picture of a model; registered by study.register."""
 import math
+from dataclasses import replace
 
 import numpy as np
 
@@ -546,6 +547,34 @@ def _check_session_display(_results_by_name):
     return checks.result()
 
 
+def _saved_cells_checks(add, session):
+    """results.npz holds the (r, angle) cells of a polar snapshot, no picture; loading gives the same cells and draws
+    the same pictures. A field of one value takes one number."""
+    import tempfile
+    from pathlib import Path
+
+    from ..io.results_io import ResultsData, load_results, save_results
+    from .field_data import FieldData
+    snapshot = session.snapshots[-1]
+    kept = snapshot.fields['heat.T']
+    even = FieldData('heat', 'even', np.full((300, 200), 0.1, dtype=np.float32), (0.0, 1.0, 0.0, 1.0), kept.info, 0.0,
+                     None)
+    snapshots = [replace(snapshot, fields={'heat.T': kept, 'heat.even': even})]
+    with tempfile.TemporaryDirectory() as directory:
+        save_results(directory, ResultsData(summary={'status': 'completed'}, snapshots=snapshots))
+        fields = load_results(directory).snapshots[0].fields
+        with np.load(Path(directory) / 'results.npz', allow_pickle=False) as npz:
+            sizes = {name: npz[name].size for name in npz.files if name.startswith('snapshot/')}
+    loaded = fields['heat.T']
+    cells = session.field('T', 'heat', native=True).values
+    add('polar_saved_cells', np.array_equal(loaded.native_cells().values, cells)
+        and np.array_equal(loaded.values, kept.values, equal_nan=True)
+        and np.array_equal(loaded.display.values, kept.display.values, equal_nan=True)
+        and sizes['snapshot/0/heat.T/cells'] == cells.size < kept.values.size, sizes)
+    add('one_value_is_one_number', sizes['snapshot/0/heat.even/values'] == 1
+        and np.array_equal(fields['heat.even'].values, even.values), sizes)
+
+
 def _check_polar_display(_results_by_name):
     """A one-cell spike on a polar window survives the display image (the cells binned per pixel by their
     drawing-plane centres), the stored snapshot keeps the containing-cell samples with that image as display
@@ -588,6 +617,7 @@ def _check_polar_display(_results_by_name):
                    and stored.display is not None and np.array_equal(stored.display.values, shown.values,
                                                                      equal_nan=True),
                    None if shown.reduction is None else shown.reduction.record())
+        _saved_cells_checks(checks.add, session)
     finally:
         release_session(None, session)
     return checks.result()
@@ -695,8 +725,9 @@ DISPLAY_SELFTEST_CASES = (
                     'one-cell spike at 20 random cells is the maximum of the display image at 150, 600 and 2400 '
                     'pixels (cells binned per pixel by their drawing-plane centres, reduce_points_into peak) while '
                     'the stored values stay the containing-cell samples; display_field and stored_field record peak '
-                    'and nearest, the stored display image equals display_field. error = number of failed '
-                    'sub-checks, tolerance 0.',
+                    'and nearest, the stored display image equals display_field; results.npz holds the cells '
+                    'of the snapshot and gives the same pictures back, a field of one value takes one number. error = '
+                    'number of failed sub-checks, tolerance 0.',
         specs=no_runs,
         check=_check_polar_display,
         backends=('cpu',),

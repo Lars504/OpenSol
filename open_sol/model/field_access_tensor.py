@@ -10,16 +10,18 @@ from ..core.constants import DTYPE, FACES_3D, TENSOR_MESH
 from ..core.grid_transfer import GridTransfer
 from ..core.metric import window_metric, window_metric_3d
 from .analytic import segment_cells, segment_trilinear_weights
-from ..viz.display_reduce import (default_reduction, display_plans, pixel_reduction, plans_reduction, point_bins,
-                                  reduce_points_into, reduce_to_pixels)
+from ..viz.display_reduce import (default_reduction, display_plans, pixel_reduction, plans_reduction,
+                                  reduce_to_pixels)
 from .field_access import DISPLAY_MAX_PIXELS, FieldAccess, cut_plane, mode_volume_ratio
 from .field_data import COORDINATE_AXES, PLANE_AXES, FieldData, LineProfile, VolumeData, host_float32
 from .geometry import point_z, rasterize_box, rasterize_mapped, rasterize_mapped_box, rasterize_window
 from .interface_sampling import interface_selection, interface_stencil, window_frame
+from .mapped_fields import MappedGrid, mapped_field
 from .schema import INTERFACE_OPERATIONS, INTERFACE_VARIABLES
 
 # polar / spherical field(): containing-cell pixels, 4 per window cell within these bounds
 MAPPED_FIELD_PIXELS = (1_000_000, 16_000_000)
+STORED_MAPPED_CELLS = 1_000_000   # snapshots of a larger polar / spherical window keep pictures, not cells
 
 
 class TensorAccess(FieldAccess):
@@ -28,7 +30,7 @@ class TensorAccess(FieldAccess):
 
     def __init__(self, view):
         super().__init__(view)
-        self._display_indices = {}   # display-grid key -> cached display_reduce plans ('mapped': host indices)
+        self._display_indices = {}   # display-grid key -> cached display_reduce plans
 
     # ---- description ----
     def window_shape(self):
@@ -688,6 +690,10 @@ class MappedAccess(TensorAccess):
 
     canvas_field = FieldAccess.canvas_field
 
+    def __init__(self, view):
+        super().__init__(view)
+        self._grid = None
+
     def _physical_widths(self, widths):
         """dr and r_c d_angle (a sector: and dz)."""
         return (widths[0], np.outer(*self._arc_factors())) + tuple(widths[2:])
@@ -712,13 +718,18 @@ class MappedAccess(TensorAccess):
         return self._mapped_field_data(physics, component, renderer, device_values, max_pixels, plane)
 
     def stored_field(self, physics, component, plane, max_pixels, cells):
-        """The containing-cell image (cells: at field()'s pixel count, else at max_pixels) with display = its
-        reduction (_mapped_field_data, one host copy) when a pixel holds several cells."""
+        """The window cells with the pictures painted from them when they are read (MappedFieldData: the containing-cell
+        image, for cells at field()'s pixel count, else at max_pixels, and its reduction where a pixel holds several
+        cells). Above STORED_MAPPED_CELLS cells (without `cells`) the two pictures only."""
         renderer = self.view.renderer(physics)
         device_values, plane, _axes = self._plane_field(renderer, component, plane)
-        pixels = self._field_pixels(device_values) if cells else int(max_pixels)
-        return self._mapped_field_data(physics, component, renderer, device_values, pixels, plane,
-                                       default_reduction(renderer.field_info(component)), samples=True)
+        info = renderer.field_info(component)
+        if not cells and device_values.size > STORED_MAPPED_CELLS:
+            return self._mapped_field_data(physics, component, renderer, device_values, int(max_pixels), plane,
+                                           default_reduction(info), samples=True)
+        return mapped_field(self._mapped_grid(), physics, component, host_float32(device_values),
+                            self._field_pixels(device_values) if cells else max_pixels, default_reduction(info), info,
+                            self.view.time, renderer.time_label(), plane, self.domain.mesh_name)
 
     def _field_pixels(self, device_values):
         """Pixels of the field() image: 4 per window cell within MAPPED_FIELD_PIXELS."""
@@ -767,6 +778,16 @@ class MappedAccess(TensorAccess):
                                 zip(self.domain.cell_centers()[:2], self.domain.physical_window()))
         return self.domain_map.to_physical(x_centres[:, None], y_centres[None, :])
 
+    def _mapped_grid(self):
+        """mapped_fields.MappedGrid of the window cells (kept)."""
+        if self._grid is None:
+            windows = self.domain.physical_window()[:2]
+            arrays = [*window_edges(self.domain)[:2],
+                      *(centres[window] for centres, window in zip(self.domain.cell_centers(), windows)),
+                      self.domain.cell_widths()[0][windows[0]], *self._arc_factors()]
+            self._grid = MappedGrid(self.domain_map, *(np.array(array, dtype=np.float64) for array in arrays))
+        return self._grid
+
     def _window_metric(self):
         """core.metric.WindowMetric of the polar / spherical window (sector areas, whole-shell volumes); a cylindrical
         sector: its WindowMetric3D (volumes r_c dr dphi dz)."""
@@ -785,84 +806,32 @@ class MappedAccess(TensorAccess):
     def _mapped_field_data(self, physics, component, renderer, device_values, max_pixels, plane=None, mode=None,
                            samples=False):
         """FieldData of window values on a polar / spherical grid (a sector: its z cut `plane`): square pixels over the
-        sector's drawing-plane box, each the window cell containing its centre, NaN outside the sector (host indices
-        cached per max_pixels; the image is gathered on the host from the window cells, so a run allocates no
-        pixel-sized device arrays). mode: each pixel also takes the cells whose drawing-plane centres lie in it
-        (display_reduce.reduce_points_into: a one-cell peak survives; 'mean' weighted by the cells' drawing-plane
-        areas r dr d_angle); samples (with mode): the containing-cell values with that reduction as their display
-        image (FieldData.display) when a pixel holds several cell centres."""
-        key = ('mapped', max_pixels)
-        if key not in self._display_indices:
-            if max_pixels < 1:
-                raise ValueError(f'max_pixels must be >= 1, got {max_pixels}')
-            x_min, x_max, y_min, y_max = self.domain_map.extent()
-            width, height = x_max - x_min, y_max - y_min
-            arc_along_r, arc_along_angle = self._arc_factors()   # r_c d_angle
-            radial = self.domain.cell_widths()[0][self.domain.physical_window()[0]]
-            finest = float(min(radial.min(), arc_along_r.min() * arc_along_angle.min()))
-            pixel = max(finest, math.sqrt(width * height / max_pixels))
-            n_u, n_v = max(1, int(width / pixel)), max(1, int(height / pixel))
-            if n_u * n_v > max_pixels:   # float rounding guard
-                n_u = max(1, max_pixels // n_v)
-            x_logical, y_logical = self.domain_map.to_logical(
-                (x_min + (np.arange(n_u) + 0.5) * (width / n_u))[:, None],
-                (y_min + (np.arange(n_v) + 0.5) * (height / n_v))[None, :])
-            x_edges, y_edges = window_edges(self.domain)[:2]
-            inside = ((x_logical >= x_edges[0]) & (x_logical <= x_edges[-1])
-                      & (y_logical >= y_edges[0]) & (y_logical <= y_edges[-1]))
-            cells_x, cells_y = (np.clip(np.searchsorted(edges, coordinate, side='right') - 1, 0, edges.size - 2)
-                                for edges, coordinate in ((x_edges, x_logical), (y_edges, y_logical)))
-            flat = np.where(inside, cells_x * (y_edges.size - 1) + cells_y, 0).astype(np.int64)
-            # pixels coarser than the finest cell skip cells: said so (mode reduces them back in)
-            reduction = pixel_reduction('nearest', (pixel / finest, pixel / finest), exact=False)
-            self._display_indices[key] = (flat.ravel(), inside.ravel(), (n_u, n_v), reduction)
-        flat, inside, shape, reduction = self._display_indices[key]
-        cell_values = np.ravel(host_float32(device_values))
-        values = np.where(inside, cell_values[flat], np.float32(np.nan)).reshape(shape)
-        field_data = FieldData(physics, component, values, self.domain_map.extent(), renderer.field_info(component),
+        sector's drawing-plane box, each the window cell containing its centre, NaN outside the sector (painted on the
+        host from the window cells, so a run allocates no pixel-sized device arrays; mapped_fields.MappedGrid). mode:
+        each pixel also takes the cells whose drawing-plane centres lie in it (a one-cell peak survives; 'mean' weighted
+        by the cells' areas); samples (with mode): the containing-cell values with that reduction as their display image
+        (FieldData.display) when a pixel holds several cell centres."""
+        grid, info = self._mapped_grid(), renderer.field_info(component)
+        cells = host_float32(device_values)
+        (shape, reduction), values = grid.picture_shape(max_pixels), grid.picture(cells, max_pixels)
+        field_data = FieldData(physics, component, values, self.domain_map.extent(), info,
                                self.view.time, renderer.time_label(),
                                native_shape=tuple(int(count) for count in device_values.shape), plane=plane,
                                mesh=self.domain.mesh_name, reduction=reduction)
         if mode is None:
             return field_data
-        bins, areas, pixel_area = self._mapped_bins(shape)
-        shown = replace(field_data, values=reduce_points_into(values, cell_values, bins, mode,
-                                                              field_data.info.signed, areas, pixel_area),
-                        reduction=pixel_reduction(mode, (bins.most,), exact=False))
-        if not samples:
-            return shown
-        return field_data if shown.reduction is None else replace(field_data, display=shown)
-
-    def _mapped_bins(self, shape):
-        """Cached (display_reduce.PointBins of the window cells' drawing-plane centres in the (n_u, n_v) pixels over
-        the sector's box, the cells' drawing-plane areas dr r_c d_angle [m^2] (flat, C order), pixel area [m^2])."""
-        key = ('mapped bins', shape)
-        if key not in self._display_indices:
-            x_centres, y_centres = self._mapped_centres()
-            points = np.stack([np.ravel(x_centres), np.ravel(y_centres)], axis=1)
-            radial = np.asarray(self.domain.cell_widths()[0][self.domain.physical_window()[0]], dtype=np.float64)
-            areas = (radial[:, None] * np.outer(*self._arc_factors())).ravel()
-            x_min, x_max, y_min, y_max = self.domain_map.extent()
-            self._display_indices[key] = (point_bins(points, (x_min, x_max, y_min, y_max), shape), areas,
-                                          (x_max - x_min) * (y_max - y_min) / (shape[0] * shape[1]))
-        return self._display_indices[key]
+        reduction = pixel_reduction(mode, (grid.most_per_pixel(shape),), exact=False)
+        if samples and reduction is None:
+            return field_data
+        shown = replace(field_data, values=grid.reduced(values, cells, mode, info.signed), reduction=reduction)
+        return replace(field_data, display=shown) if samples else shown
 
     def _logical_field_data(self, physics, component, renderer, device_values, plane=None):
-        """FieldData of window values on the polar / spherical cells themselves (a sector: its z cut `plane`): axes
-        ('r', 'phi' | 'theta'), centres r [m] and angle [rad], extent of the cell edges, mapped_centres the
-        drawing-plane centres."""
-        window_map = self.domain_map
-        x_edges, y_edges = window_edges(self.domain)[:2]
-        x_centres, y_centres = (0.5 * (edges[:-1] + edges[1:]) for edges in (x_edges, y_edges))
-        extent = (window_map.radius_min + float(x_edges[0]), window_map.radius_min + float(x_edges[-1]),
-                  window_map.angle_min + float(y_edges[0]), window_map.angle_min + float(y_edges[-1]))
-        return FieldData(physics, component, host_float32(device_values), extent, renderer.field_info(component),
-                         self.view.time, renderer.time_label(),
-                         x_centers=window_map.radius_min + np.array(x_centres, dtype=np.float64),
-                         y_centers=window_map.angle_min + np.array(y_centres, dtype=np.float64),
-                         axes=('r', 'theta' if window_map.axisymmetric else 'phi'), plane=plane,
-                         mapped_centres=tuple(np.array(centres, dtype=np.float64)
-                                              for centres in self._mapped_centres()), mesh=self.domain.mesh_name)
+        """FieldData of window values on the polar / spherical cells themselves (MappedGrid.native_field; a sector: its
+        z cut `plane`)."""
+        return self._mapped_grid().native_field(physics, component, host_float32(device_values),
+                                                renderer.field_info(component), self.view.time, renderer.time_label(),
+                                                plane, self.domain.mesh_name)
 
 
 class LineAccess(MappedAccess):
