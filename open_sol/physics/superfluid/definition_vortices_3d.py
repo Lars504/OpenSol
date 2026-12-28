@@ -85,6 +85,7 @@ def _apply_motion(ctx, solver, feature_spec, values, selection):
 
 # ---- results ----
 def _motion_result(session, solver, motion, feature_spec, options):
+    from .vortex_crease import crease_notes
     from .vortex_motion_surface import RIM_HELD
     from .vortex_pinning import FREE
     history, vortices = motion.history(solver), solver.vortices
@@ -125,7 +126,7 @@ def _motion_result(session, solver, motion, feature_spec, options):
     return {'kind': 'xy', 'x': np.array(history.times), 'x_label': 'Time', 'x_unit': 's', 'y_label': 'vortex motion',
             'y_labels': {'1': 'number', 'J': 'energy', 'm': 'place'},
             'series': series, 'series_units': units, 'paths_left_out': max(len(names) - MAX_TRACKS, 0),
-            'notes': vortices.motion_notes(), 'warnings': vortices.motion_warnings(history),
+            'notes': vortices.motion_notes() + crease_notes(history), 'warnings': vortices.motion_warnings(history),
             'lost': [{'time': time, 'where': where, 'vortices': list(numbers)} for time, where, numbers in history.lost],
             'events': [dict(event) for event in history.events],
             'held_at_the_end': [int(index) + 1 for index in np.flatnonzero(held[-1] != FREE)]}
@@ -432,10 +433,12 @@ SURFACE_FEATURES = (
                     'optomechanics study) and the heat of a heat physics or of light_heating with steady_photons, '
                     'shape that film: they '
                     'hold or drive vortices. With friction a vortex drifts to thin film. A sharp edge of the drawing (30 '
-                    'degrees or more) can hold it: it stays part of the result, not lost, and moves along the edge only; on a '
-                    'rounded edge it comes to rest where the film is thinnest, which is not counted as held. How firmly a '
-                    'sharp edge holds is right only where the elements beside it are no longer than some film thicknesses; '
-                    'several vortices near one need this most. Where three sharp '
+                    'degrees or more) can hold it: it stays part of the result, not lost, and moves along the edge only (with '
+                    'friction from 0.02 on; with less the mesh holds it at its place there, and a warning says so); on a '
+                    'rounded edge it comes to rest where the film is thinnest, which is not counted as held. How '
+                    'firmly a sharp edge holds is right only where the '
+                    'elements beside it are no longer than some film thicknesses; several vortices near one need this most. '
+                    'Where three sharp '
                     'edges meet a run stops with an error. The waves of another study feel the vortices where they are '
                     'drawn. Series against x = time [s]: vortices, kinetic_energy [J], '
                     'angular_momentum_x, _y, _z [kg m^2/s], pinned (number held), friction_loss, removal_loss [J], '
