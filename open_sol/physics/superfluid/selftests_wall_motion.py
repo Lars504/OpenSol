@@ -828,6 +828,20 @@ def _heated_model(order):
     return spec
 
 
+def _unlit_model():
+    """_heated_model without light: the same waves, their solid named by substrate_conductance."""
+    spec = _heated_model(0)
+    spec.physics = [physics for physics in spec.physics if physics.type != 'em_fdfd_bor']
+    for physics in spec.physics:
+        physics.features = [feature for feature in physics.features
+                            if feature.type not in ('light_heating', 'optomechanical_coupling')]
+    film = next(physics for physics in spec.physics if physics.name == _WAVES)
+    next(feature for feature in film.features if feature.name == 'boundary').params['heat_physics'] = 'heat'
+    spec.study = StudySpec(type=EIGENFREQUENCY_STUDY, settings={
+        'n_resonances': spec.study.settings['n_mechanical_modes']})
+    return spec
+
+
 def _check_heated(results_by_name):
     from ...model.validate import validate
     from .selftests_optomechanics import _COUPLING
@@ -840,6 +854,9 @@ def _check_heated(results_by_name):
         _, losses = _table(results_by_name[name], _WAVES, 'loss')
         checks.add(f'{name}_losses_add_up', bool(np.isinf(losses['q_other']).all()), losses['q_other'].tolist())
     still, turned = rows['shifted'], rows['turned']
+    (_, lit), (_, unlit) = (_table(results_by_name[name], _WAVES, 'loss') for name in ('shifted', 'unlit'))
+    for column in ('frequency', 'q_total'):
+        checks.add_error(f'{column}_without_light', float(np.abs(unlit[column] / lit[column] - 1.0).max()), 1e-9)
     checks.add_relative('rate', turned['rate'] / still['rate'], math.sqrt(6.0), 5e-3)
     checks.add_relative('quality', turned['quality'], still['quality'], 1e-3)
     checks.add_error('zeta', abs(turned['zeta'] / still['zeta'] - 1.0), 1.5e-2, shifted=str(still['zeta']))
@@ -975,8 +992,10 @@ SUPERFLUID_WALL_MOTION_CASES = (
         'and evaporation and the sphere by expansion. Turned about its centre the vibration without crests around the '
         'axis becomes one with two, so forward light on the one and light that is turned around on the other must give '
         'the same quality factor (1e-3) and the same heat_in_phase and heat_delayed (1.5e-2, 6e-3 measured, 1e-3 with '
-        'elements half as large), and sqrt(6) times the rate. The losses add up; two refused models.',
-        lambda: {'shifted': _heated_model(0), 'turned': _heated_model(2)}, _check_heated, backends=('cpu',)),
+        'elements half as large), and sqrt(6) times the rate. The losses add up; without light the waves on '
+        'the warming solid (heat_physics of substrate_conductance) are the same; two refused models.',
+        lambda: {'shifted': _heated_model(0), 'turned': _heated_model(2), 'unlit': _unlit_model()}, _check_heated,
+        backends=('cpu',)),
     SelfTestCase(
         'superfluid_vibrating_sphere_3d', 'Elastic sphere vibrating under its superfluid film (3D, mirror planes)',
         'The crossing of superfluid_vibrating_sphere on an octant with symmetry planes (two waves and two modes of l = 2, '

@@ -182,12 +182,12 @@ def _warm_solid(context) -> bool:
 
 
 def _heated_solid(context, mesh) -> int:
-    """Unknowns of the solid that warms with the waves (light_heating: the nodes that conduct in its heat physics; 1 for
-    a solid of one temperature under waves of order 0), 0 without one."""
+    """Unknowns of the solid that warms with the waves (the nodes that conduct in the heat_physics of light_heating or
+    substrate_conductance; 1 for a solid of one temperature under waves of order 0), 0 without one."""
     settings = context.physics_spec.settings or {}
     turned = context.physics_spec.type == AXISYMMETRIC_TYPE_NAME and settings.get('azimuthal_order', 0) not in (
         0, '0', None)
-    for feature in enabled(context.physics_spec, LIGHT_HEATING_FEATURE):
+    for feature in enabled(context.physics_spec, LIGHT_HEATING_FEATURE, SUBSTRATE_FEATURE):
         params = feature.params or {}
         if params.get('absorption_rate') == 0.0:
             continue
@@ -476,7 +476,7 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
                 (te.HostStream(36.0 * _STREAM_PASSES * blocks + 60.0 * quadrature), numpy_calls(300),
                  te.HostLU(float(size.unknowns), 2, True, scale=scale), (4.0, solve))))
         heated = _heated_solid(context, mesh)
-        if heated:                               # light_heating.settled: about 2 factorisations a wave
+        if heated:                               # warm_solid.settled: about 2 factorisations a wave
             grid = float(size.unknowns + heated), 3 if mesh.kind == TETRAHEDRON_MESH and heated > 1 else 2, True
             items.append(te.TimeItem(
                 WARM_SOLID_ITEM, 'iteration',
@@ -636,7 +636,7 @@ def _steady_light_step(context) -> tuple:
 
 
 def _warm_step(names) -> tuple:
-    """light_heating.LightHeating.settled."""
+    """warm_solid.WarmSolid.settled."""
     if 'warm' not in names:
         return ()
     return (MethodStep(
@@ -649,7 +649,8 @@ def _warm_step(names) -> tuple:
                   r'\vartheta \right)'),
         symbols=((r'\vartheta', 'temperature change of the solid'),
                  ('C_{T}, k', 'its heat capacity per volume, conductivity'),
-                 ('q', 'heat of the absorbed light'), ('G', 'thermal conductance between film and solid'),
+                 ('q', 'heat of the absorbed light, if there is any'),
+                 ('G', 'thermal conductance between film and solid'),
                  (r'\theta', 'temperature change of the film'))),)
 
 

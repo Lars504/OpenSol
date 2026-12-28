@@ -197,8 +197,13 @@ def _wave_text(wave) -> str:
 def heat_left_out(run, optical, waves) -> tuple:
     """(texts for a warning, texts for an info) of a drive whose light also heats what vibrates while the model says
     nothing about it: no heat force and no heat_stated on any of the `waves` (MechanicalModeData or RunningWaveData) of
-    a physics. Nothing where the resonance does not absorb."""
+    a physics. Nothing where the resonance does not absorb, or where the coupling table says how much it matters
+    (tells_heat)."""
     said = {wave.physics for wave in waves if wave.heated or wave.heat_stated}
+    said |= {name for name, solver in run.session.physics.items()
+             if any(getattr(coupling, 'tells_heat', False)
+                    and (coupling.optical_physics, coupling.optical_mode) == (optical.physics, optical.mode)
+                    for coupling in getattr(solver, 'optomechanical_couplings', ()))}
     names = [name for name in dict.fromkeys(wave.physics for wave in waves) if name not in said]
     films = [name for name in names if run.session.spec.physics_by_name(name).type.startswith(_FILM_TYPES)]
     solids = [name for name in names if name not in films]

@@ -5,7 +5,7 @@ pushes the film waves) and light_drive (a laser in a frequency response or a run
 # (definition_quantum).
 import math
 
-from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH
+from ...core.constants import TETRAHEDRON_MESH
 from ...core.solver_base import ResultNotSolved
 from ...model.definition_quantum import LIGHT_HEATING_COLUMNS, LIGHT_HEATING_FEATURE, light_is_absorbed
 from ...model.definition_helpers import plain_number
@@ -18,12 +18,13 @@ from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, FILM_G
                                 on_vibrating_solid)
 from .definition_corners import CORNER_FEATURE
 from .definition_filling import AUTOMATIC, FILLED_FEATURE
-from .definition_thermal import _SOLID_PARAMS, SUBSTRATE_FEATURE
+from .definition_thermal import _SOLID_PARAMS, SUBSTRATE_FEATURE, heat_physics_texts
 from .definition_vortices import FLOW_FEATURES, MOTION_FEATURE
 from .light_heating import FILM, SOLID, LightDrive, LightHeating
 from .light_in_time import NO_HEAT, NO_LIGHT_MODEL, RESTS_COLD, TURNED_LIGHT
 from .light_rest import ALONG_FILM, FIXED_AMOUNTS, FROM_GAS, GAS_NEEDS, NO_SOLID, LightRest
 from .optomechanics import FORWARD
+from .typed_light import TYPE_LABEL as TYPED_LIGHT_FEATURE
 
 SCALARS = {**{name: f'last driven frequency, {LIGHT_DRIVE_FEATURE}' for name in ('loop_gain_re', 'loop_gain_im')},
            **{name: f'time-dependent study, {LIGHT_DRIVE_FEATURE}: {text}' for name, text in (
@@ -67,6 +68,8 @@ def _apply_heating(ctx, solver, feature_spec, values, selection):
         heat_solver=(lambda: ctx.sim.physics[values['heat_physics']]) if values['heat_physics'] else None,
         solid=None if typed[0] is None else tuple(typed), index_per_kelvin=values['index_per_kelvin'],
         rest=rest)
+    if solver.warm_solid is None or heating.heats:
+        solver.warm_solid = heating
     solver.add_linear_term(feature_spec.name, heating.add_terms)
     return heating
 
@@ -214,23 +217,28 @@ def _steady_texts(vctx, physics_spec, values, settings, in_solid, lumped) -> lis
 
 
 def _solid_texts(vctx, physics_spec, values) -> list:
-    """What is wrong with the heat_physics (same mesh, no layers of another type: validate S7.2, harmonic_heat)."""
+    """What is wrong with the heat_physics."""
     name = values['heat_physics']
-    named = next((entry for entry in vctx.spec.physics if entry.name == name), None)
-    if named is None:
-        return []
-    if named.type != 'heat':
-        return [f"heat_physics '{name}' is of type {named.type}: name a heat physics"]
-    if physics_spec.type == FILM_TYPE_NAME:
-        return ['a film drawn from above has no solid in the drawing: give solid_heat_capacity and solid_conductance '
-                'instead of heat_physics']
-    mesh = vctx.mesh
-    if mesh is not None and mesh.kind == TENSOR_MESH:
-        return ['heat_physics needs triangles or tetrahedra']
+    found, mesh = heat_physics_texts(vctx, physics_spec, name, 'solid_heat_capacity and solid_conductance'), vctx.mesh
+    if found or not any(entry.name == name for entry in vctx.spec.physics):
+        return found
     if mesh is not None and mesh.kind == TETRAHEDRON_MESH and vctx.study_type == TIME_DEPENDENT_STUDY:
         return ['a run in time does not solve the heat of a 3D solid: give solid_heat_capacity and solid_conductance '
                 'instead of heat_physics']
     return []
+
+
+def validate(vctx, physics_spec, values) -> list:
+    """Light of a driven film that nothing switches on (a light_heating in time says so itself)."""
+    light = enabled(physics_spec, LIGHT_HEATING_FEATURE, TYPED_LIGHT_FEATURE)
+    if (vctx.study_type not in (FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY) or not light
+            or not vctx.spec.study.solves(physics_spec.name) or enabled(physics_spec, LIGHT_DRIVE_FEATURE)
+            or vctx.study_type == TIME_DEPENDENT_STUDY and enabled(physics_spec, LIGHT_HEATING_FEATURE)):
+        return []
+    return [Issue('warning', feature_path(physics_spec, light[0]),
+                  f'the light does nothing in this study without a {LIGHT_DRIVE_FEATURE}, the laser: it neither pushes '
+                  f'nor heats nor damps the waves. Add a {LIGHT_DRIVE_FEATURE}, or disable '
+                  + ' and '.join(f"'{feature.name}'" for feature in light))]
 
 
 def _validate_light_drive(vctx, physics_spec, feature_spec, values):

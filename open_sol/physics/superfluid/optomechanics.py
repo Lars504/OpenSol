@@ -423,6 +423,7 @@ class FilmOptomechanicalCoupling:
         self._typed_light = typed_light
         self.table = None
         self.messages, self.mode_messages = [], []   # (log level, text) of the last evaluate, of its optical mode
+        self.tells_heat = False                # its messages say how hard heat that is left out pushes
 
     @property
     def label(self) -> str:
@@ -475,7 +476,7 @@ class FilmOptomechanicalCoupling:
 
     def evaluate(self, optical, solver) -> dict:
         """Coupling table of every resonance of the film's last eigen solve against the optical resonance."""
-        self.table, self.messages, self.mode_messages = None, [], []
+        self.table, self.messages, self.mode_messages, self.tells_heat = None, [], [], False
         solve = solver.eigen_solve
         if solve is None:
             raise ValueError(f'{self.label}: the film has no solved resonances')
@@ -532,12 +533,11 @@ class FilmOptomechanicalCoupling:
             extra += JOINT_COLUMNS + (() if self.scattering == FORWARD else TURNED_COLUMNS)
             rows = [solid.row(row, film[index, 0], reference, mode)
                     for index, (row, reference, mode) in enumerate(zip(rows, references, modes))]
-        heating = solver.light_heating
+        heating, names = solver.light_heating, (*OPTOMECHANICS_TABLE_COLUMNS, *(name for name, _ in extra))
+        rates, even_rates, qualities = (
+            [row[names.index(name)] for row in rows]
+            for name in ('g0' if self.scattering == FORWARD else RATE_COLUMN, 'g0_closed', 'mechanical_quality'))
         if heating is not None and heating.coupling is self:
-            names = (*OPTOMECHANICS_TABLE_COLUMNS, *(name for name, _ in extra))
-            rates, even_rates, qualities = (
-                [row[names.index(name)] for row in rows]
-                for name in ('g0' if self.scattering == FORWARD else RATE_COLUMN, 'g0_closed', 'mechanical_quality'))
             # the force of the heat is that of the closed form; its ratio is to the rate of the table (open cavities)
             if self.scattering == FORWARD:
                 pulls = [pull * rate / even if even else pull
@@ -551,7 +551,10 @@ class FilmOptomechanicalCoupling:
             rows = [row + own for row, own in zip(rows, found)]
             messages = [*messages, *heating.messages]
         else:
-            heating = None
+            from .light_heating import heat_left_out
+            found = heat_left_out(self, solver, optical, samples, modes,
+                                  pulls if self.scattering == FORWARD else 2.0 * closed[:, 0], rates)
+            heating, messages, self.tells_heat = None, [*messages, *(found or ())], found is not None
         uniform = forward_pull(samples, np.ones(samples.weights.shape))
         forward = self.scattering == FORWARD
         table = {
@@ -978,8 +981,9 @@ class OpticalDeformation:
         heating = solver.light_heating
         pull = f'the film at rest has the pull of {photons:.4g} photons'
         if heating is None:
-            return [('info', f'{pull}, but not the heat they leave where the resonator absorbs light: '
-                             f'{LIGHT_HEATING_FEATURE} with steady_photons {photons:.4g} adds it')]
+            from .light_heating import not_with
+            return [('info', f'{pull}, but not the heat they leave where the resonator absorbs light. ' + (
+                not_with(solver) or f'{LIGHT_HEATING_FEATURE} with steady_photons {photons:.4g} adds it'))]
         if not heating.heats:
             return []
         light = heating.coupling

@@ -3,19 +3,24 @@ evaporation, heat into the substrate), a heat drive, the loss table, and the slo
 temperature of the film at rest. The equations are in thermal."""
 import math
 
+from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.harmonic_probe import HarmonicProbeRecord, harmonic_probe_result
 from ...core.solver_base import ResultNotSolved
 from ...model.definition_quantum import LIGHT_HEATING_FEATURE
 from ...model.schema import (FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param,
                              feature_path)
+from ..heat.harmonic_heat import cold_library_warning
 from . import helium_data
 from .definition_common import (_PHASE_PARAM, EIGEN_STUDIES, EVAPORATION_FEATURE, FILM_GRIDS, FILM_TEMPERATURE_FEATURE,
-                                HEAT_DRIVE_FEATURE, LIGHT_DRIVE_FEATURE, PointProbe, _expected_film, _validate_drive,
-                                _validate_probe, at_points, enabled, helium_state, point_row)
+                                FILM_TYPE_NAME, HEAT_DRIVE_FEATURE, LIGHT_DRIVE_FEATURE, PointProbe, _expected_film,
+                                _validate_drive, _validate_probe, at_points, enabled, helium_state, point_row,
+                                solves_waves)
 from .definition_nonlinear import CHANGE, POWER, TYPED_AND_LIGHT, WARMING_FEATURE
+from .definition_vortices import FLOW_FEATURES, MOTION_FEATURE
 from .evaporation import warmer_pressure
 from .solver import VOLUME
 from .thermal import CHANNELS, CONSTANT, CUBIC, TEMPERATURE, FilmHeatModel, LossRecord, SolidImpedance
+from .warm_solid import WarmSolid
 
 SUBSTRATE_FEATURE = 'substrate_conductance'
 LAW_PARAM = 'temperature_law'
@@ -26,7 +31,8 @@ _NEED_TEMPERATURE = (EVAPORATION_FEATURE, SUBSTRATE_FEATURE, HEAT_DRIVE_FEATURE,
 _ONCE = (FILM_TEMPERATURE_FEATURE, EVAPORATION_FEATURE)
 _SOLID_PARAMS = ('conductivity', 'density', 'specific_heat')           # of thermal.SolidImpedance
 _SOLID_TEXT = ('the solid warms with the wave when its conductivity, density and specific heat are all given; give all '
-               'three or none (then it stays at the film temperature)')
+               'three or none (then it keeps its steady temperature)')
+_TWICE = 'the solid is given twice: leave heat_physics empty, or conductivity, density and specific_heat'
 SURFACE_NOTICED = 0.1                  # share of the surface in the heat capacity of the film above which `check` tells
 _NO_WARMING = ('in a time-dependent run the evaporation follows the temperature that a heat_signal gives, or that '
                f"light solves ({LIGHT_DRIVE_FEATURE} with '{FILM_TEMPERATURE_FEATURE}'): add one of them, or disable "
@@ -99,6 +105,10 @@ def _apply_substrate(ctx, solver, feature_spec, values, selection):
     solver.film_heat.conductances.append((ctx.domain_mask(selection.entities), float(values['conductance']),
                                           None if None in typed else SolidImpedance(*map(float, typed)),
                                           values[LAW_PARAM]))
+    name = values['heat_physics']
+    if name and (solver.warm_solid is None or not solver.warm_solid.warms_solid(solver)):      # one for the whole film
+        solver.warm_solid = WarmSolid(f"{SUBSTRATE_FEATURE} '{feature_spec.name}'", lambda: ctx.sim.physics[name])
+        solver.add_linear_term(f'{feature_spec.name}: solid', solver.warm_solid.add_terms)
     solver.invalidate()
     return None
 
@@ -169,10 +179,76 @@ def _loss_table_result(session, solver, record, feature_spec, options):
 
 
 # ---- validation ----
+def heat_physics_texts(vctx, physics_spec, name, instead) -> list:
+    """What is wrong with the heat physics `name` as the solid under a film: type, mesh (validate S7.2, harmonic_heat).
+    instead: what to give in place of it."""
+    named = next((entry for entry in vctx.spec.physics if entry.name == name), None)
+    if named is None:
+        return []
+    if named.type != 'heat':
+        return [f"heat_physics '{name}' is of type {named.type}: name a heat physics"]
+    if physics_spec.type == FILM_TYPE_NAME:
+        return [f'a film drawn from above has no solid in the drawing: give {instead} instead of heat_physics']
+    if vctx.mesh is not None and vctx.mesh.kind == TENSOR_MESH:
+        return ['heat_physics needs triangles or tetrahedra']
+    return []
+
+
+def _heats(feature) -> bool:
+    """A light_heating that turns light into heat."""
+    return (feature.params or {}).get('absorption_rate') != 0.0
+
+
 def _validate_substrate(vctx, physics_spec, feature_spec, values):
-    typed = [values[name] is not None for name in _SOLID_PARAMS]
-    partly = any(typed) and not all(typed)
-    return [Issue('error', feature_path(physics_spec, feature_spec), _SOLID_TEXT)] if partly else []
+    path, name = feature_path(physics_spec, feature_spec), values['heat_physics']
+    typed = [values[key] is not None for key in _SOLID_PARAMS]
+    texts = [_SOLID_TEXT] if any(typed) and not all(typed) else []
+    if not name:
+        return [Issue('error', path, text) for text in texts]
+    if any((feature.params or {}).get(key) is not None for feature in enabled(physics_spec, SUBSTRATE_FEATURE)
+           for key in _SOLID_PARAMS):
+        texts.append(_TWICE)
+    others = {(feature.params or {}).get('heat_physics') for feature in enabled(physics_spec, SUBSTRATE_FEATURE)}
+    if others - {name, '', None}:
+        texts.append('one heat_physics holds the solid under the whole film: name the same one everywhere')
+    light = [feature for feature in enabled(physics_spec, LIGHT_HEATING_FEATURE) if _heats(feature)]
+    if light:
+        texts.append(f"'{light[0].name}' ({LIGHT_HEATING_FEATURE}) heats this solid: name the heat_physics there and "
+                     'leave it empty here')
+    if enabled(physics_spec, *FLOW_FEATURES, MOTION_FEATURE):
+        texts.append('a solid that warms with the waves is not known with vortices or a steady flow: leave '
+                     'heat_physics empty')
+    texts += heat_physics_texts(vctx, physics_spec, name, 'conductivity, density and specific_heat')
+    film = vctx.values(vctx.registry.physics_type(physics_spec.type).settings, physics_spec.settings)
+    cold = cold_library_warning(vctx, float(film['temperature'])) if film else ''
+    return [Issue('error', path, text) for text in texts] + ([Issue('warning', path, cold)] if cold else [])
+
+
+def _still_solid_issues(vctx, physics_spec, values) -> list:
+    """An info where a heat physics solves the solid under the film, but the waves leave it at the setting."""
+    substrate, light = enabled(physics_spec, SUBSTRATE_FEATURE), enabled(physics_spec, LIGHT_HEATING_FEATURE)
+    in_time, kelvin = vctx.study_type == TIME_DEPENDENT_STUDY, f"{values['temperature']:.3g} K"
+    if (not substrate or physics_spec.type == FILM_TYPE_NAME or not solves_waves(vctx, physics_spec)
+            or not (in_time or vctx.study_type in (*EIGEN_STUDIES, FREQUENCY_RESPONSE_STUDY))
+            or any((feature.params or {}).get(name) not in (None, '') for feature in substrate
+                   for name in ('heat_physics', *_SOLID_PARAMS))
+            or any(_heats(feature) and any((feature.params or {}).get(name) not in (None, '') for name in
+                                           ('heat_physics', 'solid_heat_capacity')) for feature in light)):
+        return []
+    names = [physics.name for physics in vctx.spec.physics if physics.type == 'heat']
+    if not names or vctx.mesh is None or vctx.mesh.kind not in (TRIANGLE_MESH, TETRAHEDRON_MESH):
+        return []
+    light = [feature for feature in light if _heats(feature)]
+    if in_time:
+        remedy = f'In a run in time it warms only by a {LIGHT_DRIVE_FEATURE}, with a {LIGHT_HEATING_FEATURE}'
+    elif enabled(physics_spec, *FLOW_FEATURES, MOTION_FEATURE):
+        remedy = 'With vortices or a steady flow that is not known'
+    else:
+        remedy = (f"Name it in heat_physics of '{(light or substrate)[0].name}' to let it warm with them; its "
+                  f'conductivity, density and specific heat must hold at that temperature (setting of the film: {kelvin})')
+    return [Issue('info', feature_path(physics_spec, substrate[0]), (
+        f"the waves warm the solid under them, but here it does not follow: '{names[0]}' gives it only its steady "
+        f'temperature. That changes the damping. {remedy}'))]
 
 
 def _validate_loss_table(vctx, physics_spec, feature_spec, values):
@@ -205,9 +281,10 @@ def _in_time_issues(physics_spec, values) -> list:
         elif not solved:
             text = (f'a time-dependent run solves the temperature of the film only from the {POWER} of a heat_signal: '
                     f'give that in place of {CHANGE}, let a {LIGHT_DRIVE_FEATURE} heat it, or disable this feature')
-        elif kind == SUBSTRATE_FEATURE and any(feature.params.get(name) is not None for name in _SOLID_PARAMS):
+        elif kind == SUBSTRATE_FEATURE and any(feature.params.get(name) not in (None, '')
+                                               for name in (*_SOLID_PARAMS, 'heat_physics')):
             text = ('in a time-dependent run the solid stays at the temperature of the setting, or is that of a '
-                    f'{LIGHT_HEATING_FEATURE}: leave its conductivity, density and specific heat empty')
+                    f'{LIGHT_HEATING_FEATURE}: leave its heat_physics, conductivity, density and specific heat empty')
         elif kind == FILM_TEMPERATURE_FEATURE and any(feature.params.get(name) for name in (*_EMPTY_IN_TIME,
                                                                                             'thermal_conductivity')):
             text = ('a time-dependent run needs entropy and specific heat at every temperature and leaves out conduction '
@@ -256,7 +333,7 @@ def validate(vctx, physics_spec, values) -> list:
                                 f'a film has one {name} feature: remove or disable the others'))
     found = enabled(physics_spec, FILM_TEMPERATURE_FEATURE)
     if vctx.study_type == TIME_DEPENDENT_STUDY:
-        return issues + _in_time_issues(physics_spec, values)
+        return issues + _in_time_issues(physics_spec, values) + _still_solid_issues(vctx, physics_spec, values)
     if not found:
         return issues + [Issue('error', feature_path(physics_spec, feature),
                                f"needs the temperature of the film as an unknown: add a '{FILM_TEMPERATURE_FEATURE}' "
@@ -269,7 +346,8 @@ def validate(vctx, physics_spec, values) -> list:
     if not enabled(physics_spec, EVAPORATION_FEATURE, SUBSTRATE_FEATURE):
         issues.append(Issue('info', path, f"nothing takes heat from the film (no '{EVAPORATION_FEATURE}', no "
                                           f"'{SUBSTRATE_FEATURE}'): its waves are adiabatic and lose nothing"))
-    return issues + _surface_heat_issues(vctx, physics_spec, values, found[0])
+    return (issues + _surface_heat_issues(vctx, physics_spec, values, found[0])
+            + _still_solid_issues(vctx, physics_spec, values))
 
 
 def _surface_heat_issues(vctx, physics_spec, values, feature) -> list:
@@ -364,8 +442,8 @@ FEATURES = (
             Param('conductivity', 'float', None, label='Conductivity of the solid', unit='W/(m K)', min=0.0,
                   min_exclusive=True, optional=True,
                   help='At the temperature of the film; library values hold at room temperature. With density and '
-                       'specific_heat: the solid warms and cools with the wave. All three empty: it stays at the film '
-                       'temperature.',
+                       'specific_heat: the solid warms and cools with the wave. All three empty: it keeps its '
+                       'steady temperature.',
                   tip='Heat conduction of the cold solid. With density and specific heat the solid warms with the wave.'
                       '\n\nAll three empty: the solid keeps its temperature.'),
             Param('density', 'float', None, label='Density of the solid', unit='kg/m^3', min=0.0, min_exclusive=True,
@@ -383,17 +461,30 @@ FEATURES = (
                        'boundary below 1 K); waves on a film at T then have G (T / T0)^3. A run in time always takes '
                        'the cubic law. No difference while the film has the temperature of the setting.',
                   tip='How the conductance changes when light or a heat physics warms the film.\n\nMeasured Kapitza '
-                      'conductances grow about as T^3.')),
+                      'conductances grow about as T^3.'),
+            Param('heat_physics', 'ref', '', label='Heat physics of the solid', ref_kind='physics', optional=True,
+                  help="A 'heat' physics on the same mesh (triangles of an axisymmetric model, or tetrahedra) with "
+                       'the solid under the whole film: it then warms and cools with each wave, with its true shape '
+                       'and its cold places, in eigenfrequency, frequency_response, optomechanics and quantum_noise '
+                       'studies. One name for all features of this type; in place of conductivity, density and '
+                       'specific_heat. Its material values must hold at the temperature of the film. With '
+                       'light_heating name it there.',
+                  tip='The heat model of the solid under the film. The solid then warms with the waves.\n\nEmpty: it '
+                      'keeps its temperature.')),
         summary='Heat flow between the film and the solid under it (Kapitza resistance), with or without the warming '
                 'of the solid itself.',
         description='Takes G x theta [W/m^2] out of the film on the selected objects; several features on one object '
-                    'add up. G = conductance with a solid that stays at the temperature of the film setting. With '
+                    'add up. G = conductance with a solid that keeps its steady temperature. With '
                     'conductivity K, density and specific_heat (C per volume together) the solid is a half space that '
                     'warms with the wave: 1 / G = 1 / conductance + 1 / (K q), q^2 = k^2 + j omega C / K, k the '
                     'wavenumber of the film wave at that place and frequency; exact in the frequency for every '
                     'resonance and every driven frequency. The half space holds for a solid thicker than 1 / Re q '
                     '(about the wavelength / 2 pi, at most the penetration depth sqrt(2 K / (omega C)); a warning '
-                    'when it is thinner) and for heat that diffuses (phonon mean free path shorter than that). A very '
+                    'when it is thinner) and for heat that diffuses (phonon mean free path shorter than that). With '
+                    'heat_physics the solid is the drawn one, of any size: its temperature is one more field of the '
+                    'waves, at their azimuthal order (not with vortices or a flow); on a solid that vibrates too '
+                    '(solid_superfluid_motion) its thermal expansion then joins both, so thermoelastic damping is in '
+                    'Q. A very '
                     'large G keeps the film isothermal, a very small one makes it adiabatic; the loss is largest in '
                     'between. Needs a film_temperature feature; in a time_dependent study a heat_signal with '
                     'absorbed_power instead, then G (T^4 - T0^4) / (4 T0^3) goes into a solid that stays at the '

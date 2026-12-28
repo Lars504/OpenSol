@@ -138,6 +138,8 @@ def _check(results_by_name):
     row = _row(results_by_name['no_heat'])
     checks.add('no_heat', [row[name] for name, _ in LIGHT_HEATING_COLUMNS[:4]] == [0.0] * 4
                and stated['heat_stated'] is True and 'heat_stated' not in plain)
+    left_out = [any('Its heat pushes the waves too' in note for note in table['notes']) for table in (plain, stated)]
+    checks.add('says_heat_left_out', left_out == [True, False], left_out)
     return checks.result()
 
 

@@ -220,7 +220,7 @@ def _validate_motion(vctx, coupling_spec, values):
                                            'and by thermal expansion'))
     # with it the joint modes hold the heat that their strain makes
     warmed = any((feature.params or {}).get('heat_physics') and (feature.params or {}).get('absorption_rate') != 0.0
-                 for feature in _enabled(film_spec, HEATING_FEATURE))
+                 for feature in _enabled(film_spec, HEATING_FEATURE) + _enabled(film_spec, 'substrate_conductance'))
     outside = [feature for kind in OUTSIDE_DAMPING for feature in _enabled(solid_spec, kind)
                if not (warmed and kind == 'thermoelastic_damping')]
     if outside:

@@ -79,7 +79,7 @@ def absorbed_light(optical, number, surface_share=0.0, rate=None, *, samples=Non
             text += heat.place_text
     surface = None
     if samples is not None:
-        surface = share / mirror_factor * _surface_pattern(samples, counter_propagating)
+        surface = share / mirror_factor * surface_pattern(samples, counter_propagating)
         if share:
             text += f'; {share:.3g} of it at the coated surface, spread like the squared field there'
     return AbsorbedLight(rate=float(rate), volume=volume, element_power=power, surface=surface, source_text=text,
@@ -97,7 +97,7 @@ def _typed(optical, rate, name) -> str:
     return f'absorption rate {rate / _TWO_PI:.4g} Hz typed, light typed: its place in the solid is not known'
 
 
-def _surface_pattern(samples, counter) -> np.ndarray:
+def surface_pattern(samples, counter) -> np.ndarray:
     """(k, q) shares of |E|^2 just outside the surface, sum 1; counter: E_phi^2 with a minus sign, over the same sum."""
     squares = np.abs(samples.tangential) ** 2
     normal = samples.normal_squared / samples.eps_ambient ** 2
