@@ -37,7 +37,8 @@ FILM_TEMPERATURE_FEATURE, HEAT_DRIVE_FEATURE, EVAPORATION_FEATURE = 'film_temper
 # features with which the waves decay or relax: modes need target_frequency > 0, their matrices are complex or unsymmetric
 DAMPING_FEATURES = (DAMPING_FEATURE, FILM_TEMPERATURE_FEATURE)
 # features that drive the film in a frequency response study
-DRIVE_FEATURES = ('pressure_drive', HEAT_DRIVE_FEATURE, 'light_drive')
+LIGHT_DRIVE_FEATURE = 'light_drive'
+DRIVE_FEATURES = ('pressure_drive', HEAT_DRIVE_FEATURE, LIGHT_DRIVE_FEATURE)
 TENSOR_FEATURE = 'response_tensor'
 MOTION_COUPLING = 'solid_superfluid_motion'           # = coupling.definitions_superfluid_motion's (not imported)
 BY_TEMPERATURE, TYPED = 'by_temperature', 'typed'

@@ -5,13 +5,14 @@ import math
 
 from ...core.harmonic_probe import HarmonicProbeRecord, harmonic_probe_result
 from ...core.solver_base import ResultNotSolved
+from ...model.definition_quantum import LIGHT_HEATING_FEATURE
 from ...model.schema import (FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param,
                              feature_path)
 from . import helium_data
 from .definition_common import (_PHASE_PARAM, EIGEN_STUDIES, EVAPORATION_FEATURE, FILM_GRIDS, FILM_TEMPERATURE_FEATURE,
-                                HEAT_DRIVE_FEATURE, PointProbe, _expected_film, _validate_drive, _validate_probe,
-                                at_points, enabled, helium_state, point_row)
-from .definition_nonlinear import CHANGE, POWER, WARMING_FEATURE
+                                HEAT_DRIVE_FEATURE, LIGHT_DRIVE_FEATURE, PointProbe, _expected_film, _validate_drive,
+                                _validate_probe, at_points, enabled, helium_state, point_row)
+from .definition_nonlinear import CHANGE, POWER, TYPED_AND_LIGHT, WARMING_FEATURE
 from .evaporation import warmer_pressure
 from .solver import VOLUME
 from .thermal import CHANNELS, TEMPERATURE, FilmHeatModel, LossRecord, SolidImpedance
@@ -26,8 +27,9 @@ _SOLID_PARAMS = ('conductivity', 'density', 'specific_heat')           # of ther
 _SOLID_TEXT = ('the solid warms with the wave when its conductivity, density and specific heat are all given; give all '
                'three or none (then it stays at the film temperature)')
 SURFACE_NOTICED = 0.1                  # share of the surface in the heat capacity of the film above which `check` tells
-_NO_WARMING = ('in a time-dependent run the evaporation follows the temperature that a heat_signal gives: add a '
-               'heat_signal, or disable this feature')
+_NO_WARMING = ('in a time-dependent run the evaporation follows the temperature that a heat_signal gives, or that '
+               f"light solves ({LIGHT_DRIVE_FEATURE} with '{FILM_TEMPERATURE_FEATURE}'): add one of them, or disable "
+               'this feature')
 _EMPTY_IN_TIME = ('entropy', 'specific_heat')                           # of film_temperature: empty in a run in time
 SOURCE_SLOTS = {TEMPERATURE: ('K', 'temperature of the solid under the film at rest, one value per mesh node, then one per '
                                    'mesh edge (NaN: none); a warm place carries a thicker film (thermomechanical effect)')}
@@ -180,9 +182,14 @@ def _validate_loss_table(vctx, physics_spec, feature_spec, values):
 
 
 def _in_time_issues(physics_spec, values) -> list:
-    """A time-dependent run: which losses go with a typed and with a solved temperature (heat_signal)."""
-    issues, warming = [], enabled(physics_spec, WARMING_FEATURE)
-    solved = any(feature.params.get(POWER) is not None for feature in warming)
+    """A time-dependent run: which losses go with a typed and with a solved temperature (heat_signal, light_drive)."""
+    issues, warming, light = [], enabled(physics_spec, WARMING_FEATURE), enabled(physics_spec, LIGHT_DRIVE_FEATURE)
+    typed = [feature for feature in warming if feature.params.get(CHANGE) is not None]
+    solved = (any(feature.params.get(POWER) is not None for feature in warming)
+              or bool(light and not typed and enabled(physics_spec, FILM_TEMPERATURE_FEATURE)))
+    if light and typed and any((feature.params or {}).get('absorption_rate') != 0.0
+                               for feature in enabled(physics_spec, LIGHT_HEATING_FEATURE)):
+        issues.append(Issue('error', feature_path(physics_spec, typed[0]), TYPED_AND_LIGHT))
     for feature in enabled(physics_spec, FILM_TEMPERATURE_FEATURE, *_NEED_TEMPERATURE):
         path, kind = feature_path(physics_spec, feature), feature.type
         if kind == EVAPORATION_FEATURE:
@@ -195,10 +202,10 @@ def _in_time_issues(physics_spec, values) -> list:
                     'energy_history')
         elif not solved:
             text = (f'a time-dependent run solves the temperature of the film only from the {POWER} of a heat_signal: '
-                    f'give that in place of {CHANGE}, or disable this feature')
+                    f'give that in place of {CHANGE}, let a {LIGHT_DRIVE_FEATURE} heat it, or disable this feature')
         elif kind == SUBSTRATE_FEATURE and any(feature.params.get(name) is not None for name in _SOLID_PARAMS):
-            text = ('in a time-dependent run the solid stays at the temperature of the setting: leave its conductivity, '
-                    'density and specific heat empty')
+            text = ('in a time-dependent run the solid stays at the temperature of the setting, or is that of a '
+                    f'{LIGHT_HEATING_FEATURE}: leave its conductivity, density and specific heat empty')
         elif kind == FILM_TEMPERATURE_FEATURE and any(feature.params.get(name) for name in (*_EMPTY_IN_TIME,
                                                                                             'thermal_conductivity')):
             text = ('a time-dependent run needs entropy and specific heat at every temperature and leaves out conduction '
@@ -207,11 +214,11 @@ def _in_time_issues(physics_spec, values) -> list:
             continue
         issues.append(Issue('error', path, text))
     if solved and not values['temperature'] > 0.0:
-        issues.append(Issue('error', feature_path(physics_spec, warming[0]),
+        issues.append(Issue('error', feature_path(physics_spec, (*warming, *light)[0]),
                             'at 0 K the liquid has neither entropy nor heat capacity: give the film a temperature > 0'))
     for feature in enabled(physics_spec, EVAPORATION_FEATURE):
         path = feature_path(physics_spec, feature)
-        if not enabled(physics_spec, WARMING_FEATURE):
+        if not (warming or solved):
             issues.append(Issue('error', path, _NO_WARMING))
         if values['filling'] == VOLUME:
             issues.append(Issue('error', path, 'a time-dependent run takes the gas as a large reservoir at constant pressure, '
@@ -379,7 +386,8 @@ FEATURES = (
                     'large G keeps the film isothermal, a very small one makes it adiabatic; the loss is largest in '
                     'between. Needs a film_temperature feature; in a time_dependent study a heat_signal with '
                     'absorbed_power instead, then G (T^4 - T0^4) / (4 T0^3) goes into a solid that stays at the '
-                    'temperature T0 of the setting (phonon radiation, G its slope at T0).',
+                    'temperature T0 of the setting (phonon radiation, G its slope at T0), or with a light_drive into '
+                    'the solid of the light_heating feature.',
         apply=_apply_substrate, validate=_validate_substrate, grids=FILM_GRIDS),
     FeatureType(
         HEAT_DRIVE_FEATURE, 'Oscillating heat', 'source', 'domain',

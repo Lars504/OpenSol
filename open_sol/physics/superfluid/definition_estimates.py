@@ -22,9 +22,9 @@ from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, arnoldi_basis_s
 from ...solvers.solve_steps import PencilNotation, direct_solve_steps, frequency_sweep_steps, shift_invert_steps
 from ...solvers.direct_estimates import time_item_labels
 from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, DAMPING_FEATURES, DRIVE_FEATURES,
-                                EIGEN_STUDIES, EVAPORATION_FEATURE, MOTION_COUPLING, SURFACE_TYPE_NAME, TENSOR_FEATURE,
-                                _expected_film, coated_area, enabled, film_fields, helium_state, study_values,
-                                wanted_resonances)
+                                EIGEN_STUDIES, EVAPORATION_FEATURE, FILM_TEMPERATURE_FEATURE, LIGHT_DRIVE_FEATURE,
+                                MOTION_COUPLING, SURFACE_TYPE_NAME, TENSOR_FEATURE, _expected_film, coated_area,
+                                enabled, film_fields, helium_state, study_values, wanted_resonances)
 from .laws import dispersion_omega
 from .definition_filling import AUTOMATIC, filled_size
 from .definition_vortices import (COUNT_FEATURE, FEATURES as VORTEX_RESULTS, FLOW_FEATURES, MAKING_SPEEDS, MOTION_FEATURE,
@@ -65,6 +65,8 @@ _LIGHT_VALUES = 60               # float64 per quadrature point: complex fields,
 _OPTICAL_DEFORMATION = 'optical_deformation'     # = definition_optomechanics.DEFORMATION_FEATURE
 STEP_ITEM = 'full film per time step (assembly, on a curve also the band solves)'
 _STEP_BLOCKS = 'matrix blocks of a time step'
+_SOLID_FACTOR, SOLID_ITEM = 'factor of the heat of the solid in time', 'heat of the solid per time step (light_drive)'
+_SOLID_ROUNDS = 3.0              # guess: rounds of film and solid temperatures per Newton correction
 _HEAT_PASSES, _HEAT_CALLS = 400.0, 250              # of a solved temperature per correction: about as much as the rest
 _STEP_ITERATIONS, _STEP_FACTORS = 3.0, 0.5          # guesses per time step: Newton corrections, factorisations
 _BAND_ROWS = 22                  # LAPACK band array of both fields of quadratic line elements, float64 per unknown
@@ -162,8 +164,15 @@ def _ring_flow(context) -> bool:
 
 
 def _solves_temperature(context) -> bool:
-    """A run in time with absorbed power (heating.SolvedHeat)."""
+    """A run in time with absorbed power (heating.SolvedHeat) or light that heats (light_in_time.LightHeat)."""
+    if _light_in_time(context) and enabled(context.physics_spec, FILM_TEMPERATURE_FEATURE):
+        return True
     return any((feature.params or {}).get(POWER) is not None for feature in enabled(context.physics_spec, WARMING_FEATURE))
+
+
+def _light_in_time(context) -> bool:
+    """A run in time with a laser (light_in_time.LightInTime)."""
+    return context.spec.study.type == TIME_DEPENDENT_STUDY and bool(enabled(context.physics_spec, LIGHT_DRIVE_FEATURE))
 
 
 def _warm_solid(context) -> bool:
@@ -282,10 +291,15 @@ def _on_factor(context, size) -> bool:
 
 def _expected_step(settings_values, mesh, context) -> float:
     """[s] time_step, or what nonlinear.FilmTimeStepper.automatic_step gives for the expected film on the smallest elements;
-    inf when that film is not known before the run. A pressure_signal or heat_signal may ask for less."""
+    inf when that film is not known before the run. A pressure_signal, heat_signal or light_drive may ask for less."""
     if settings_values['time_step'] is not None:
         return float(settings_values['time_step'])
-    expected = _expected_film(context, context.physics_spec, settings_values)
+    return expected_automatic_step(settings_values, mesh, context, context.physics_spec)
+
+
+def expected_automatic_step(settings_values, mesh, context, physics_spec) -> float:
+    """See _expected_step; context: of an estimate or a validation."""
+    expected = _expected_film(context, physics_spec, settings_values)
     if expected is None:
         return math.inf
     thickness, law = expected
@@ -348,6 +362,10 @@ def memory_estimate(settings_values, mesh, context) -> MemoryEstimate:
                   + 8 * FLOAT64_CSR_ENTRY_BYTES * size.entries),
                  (names['factor'], 2 * _BAND_ROWS * FLOAT64_BYTES * size.unknowns if size.on_curve
                   else _factor_bytes(size, size.unknowns, False))]
+        heated = _heated_solid(context, mesh) if _light_in_time(context) else 0
+        if heated > 1:
+            names['solid'] = _SOLID_FACTOR
+            host.append((_SOLID_FACTOR, int(host_real_lu_bytes(heated, 2))))
         method = _time_method(settings_values, context, size, names)
     else:
         method = SolveMethod((*_static_steps(size, names, context, last=True),), set_up=_set_up(size), **_teaching())
@@ -473,6 +491,12 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
                                  (te.HostStream(6.0 * blocks + (90.0 + warm * _HEAT_PASSES) * quadrature + band),
                                   numpy_calls(110 + warm * _HEAT_CALLS)), per_step=True,
                                  counter=('solvers', context.name, 'counters', 'step_iterations')))
+        heated = _heated_solid(context, mesh) if _light_in_time(context) else 0
+        if heated:                               # light_in_time.LightHeat._settle, beside the temperature of the film
+            rounds = _STEP_ITERATIONS * _SOLID_ROUNDS
+            work = (te.HostStream(rounds * 60.0 * quadrature), numpy_calls(rounds * 60))
+            items.append(te.TimeItem(SOLID_ITEM, 'iteration', 1.0, 'guess', work if heated == 1 else (
+                *work, (rounds, te.HostSolve(float(heated), 2))), per_step=True))
         limit = _expected_step(settings_values, mesh, context)
         if not math.isfinite(limit):
             missing = ('automatic time step (the thickness of the film is not known before the run)',)
@@ -738,6 +762,14 @@ def _response_method(settings_values, context, size, names) -> SolveMethod:
                        set_up=_set_up(size), **_teaching())
 
 
+def _heats_solid(context) -> bool:
+    """light_heating with a solid that has a temperature of its own."""
+    return any((feature.params or {}).get('absorption_rate') != 0.0
+               and ((feature.params or {}).get('heat_physics')
+                    or (feature.params or {}).get('solid_heat_capacity') is not None)
+               for feature in enabled(context.physics_spec, LIGHT_HEATING_FEATURE))
+
+
 def _time_method(settings_values, context, size, names) -> SolveMethod:
     """nonlinear.FilmTimeStepper: the factor of a curve is its own band solve, else the 'linear' role's."""
     solution = 'One solve corrects the thickness and the potential of every point.'
@@ -747,6 +779,8 @@ def _time_method(settings_values, context, size, names) -> SolveMethod:
         'height. The means are chosen so that energy and volume are kept, whatever the step length.'
         + (' What evaporates in a step is booked in both.' if enabled(context.physics_spec, EVAPORATION_FEATURE) else '')
         + (' The temperature of every point is solved within the same iteration.' if _solves_temperature(context) else '')
+        + (' The light follows the film at once: its number of photons, its push and its heat are those of the same '
+           'iteration.' if _light_in_time(context) else '')
         + (' On a line the matrix has a few diagonals only and is solved at once.' if size.on_curve else ''),
         terms=('newton', 'galerkin_elements'), creates=(_MATRICES, _VECTORS, _STEP_BLOCKS)
         + ((names['factor'],) if size.on_curve else ()), work=(STEP_ITEM,),
@@ -757,8 +791,25 @@ def _time_method(settings_values, context, size, names) -> SolveMethod:
                  (r'\bar{h}, \bar{\phi}', 'their means'), (r'\Delta t', 'time step'),
                  (r'\Delta e, \Delta h', 'change of the energy per area over the step, change of the thickness'),
                  (r'\Gamma', 'rate of the linear damping'), (r'\rho, \rho_{s}', 'as in the set-up')))
+    light = () if not _light_in_time(context) else (MethodStep(
+        'light', 'Photons and heat of the step',
+        'The film moves the light resonance under the standing laser line, the photons follow at once. Their number is '
+        'averaged along the step, so that light without absorption neither feeds nor damps a wave. '
+        + ('Film and solid warm together: what leaves one enters the other. ' if 'solid' in names or
+           _heats_solid(context) else '') + 'Repeated in every correction of the step until all agree.',
+        terms=('newton',), creates=(names['solid'],) if 'solid' in names else (),
+        work=(SOLID_ITEM,) if _heats_solid(context) else (),
+        equation=(r'\bar{n} &= \frac{n_{m}}{s^{1} - s^{0}} \int_{s^{0}}^{s^{1}} \frac{ds}'
+                  r'{1 + \left( 2 (\Delta - s) / \kappa \right)^{2}} \\ '
+                  r'C_{s} \frac{\Theta^{1} - \Theta^{0}}{\Delta t} &= -K_{s} \bar{\Theta} + \bar{n} P + Q'),
+        symbols=((r'\bar{n}, n_{m}', 'photons of the step, and with the resonance at the laser'),
+                 ('s^{0}, s^{1}', 'shift of the resonance by the film before and after the step'),
+                 (r'\Delta, \kappa', 'laser minus resonance of the film at rest, linewidth'),
+                 (r'\Theta^{0}, \Theta^{1}, \bar{\Theta}', 'warming of the solid before and after the step, its mean'),
+                 ('C_{s}, K_{s}', 'heat capacity of the solid and its conduction to the cold places'),
+                 ('P, Q', 'absorbed power per photon, heat that comes from the film'), (r'\Delta t', 'time step'))),)
     solves = () if size.on_curve else direct_solve_steps(
         'linear', resolved_back_end(context.solvers) or 'scipy_splu', symmetric=False, solution=solution,
         factor=(names['factor'],), factorised='when the waves have changed enough')
-    return SolveMethod((*_static_steps(size, names, context), *_flow_steps(context), advance, *solves),
+    return SolveMethod((*_static_steps(size, names, context), *_flow_steps(context), advance, *light, *solves),
                        set_up=_set_up(size), **_teaching())

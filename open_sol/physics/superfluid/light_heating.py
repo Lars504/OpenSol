@@ -621,6 +621,7 @@ class LightDrive:
     def __init__(self, name, heating, photon_number, detuning, modulation):
         self.name, self._heating = name, heating
         self.photon_number, self.detuning, self.modulation = float(photon_number), float(detuning), float(modulation)
+        self.in_time = None                            # light_in_time.LightInTime of a run in time
         self.reset()
 
     @property
@@ -689,7 +690,9 @@ class LightDrive:
                 'exist. Take fewer photons, or the other side of the resonance'))
 
     def scalars(self) -> dict:
-        """The loop gain at the last frequency."""
+        """The loop gain at the last frequency; in time the light now."""
+        if self.in_time is not None:
+            return self.in_time.scalars()
         gain = self.rows[-1][2] if self.rows else complex(math.nan, math.nan)
         return {'loop_gain_re': gain.real, 'loop_gain_im': gain.imag}
 
