@@ -145,6 +145,14 @@ def _check_uneven(checks, vortices) -> None:
                          for sign in (1.0, -1.0))
             worst = max(worst, abs((high - low) / (2.0 * step) / (slope * state.r[index]) - 1.0))
     checks.add_error('force_is_slope_of_energy', worst, 1e-5)
+    # two vortices on the sharp rim: a smooth force along it, and one across it that does not ask who comes first
+    crease, pair = film.crease_knots[0], np.array([1, 1])
+    rim, cells = np.full(2, film.u[crease]), np.full(2, crease)
+    push = [film.state(rim, np.array([0.0, turn]), pair, _CORE, 0, cells).around[0] for turn in (1.2, 1.208, 1.216)]
+    checks.add_error('smooth_force_along_the_rim', abs(push[0] - 2.0 * push[1] + push[2]) / abs(push[1]), 1e-3)
+    across = [film.state(rim + np.array([0.0, aside]), np.array([0.0, 1.2]), pair, _CORE, 0, cells).along[1]
+              for aside in (-1e-10, 0.0, 1e-10)]
+    checks.add_error('same_force_in_either_order', np.ptp(across) / abs(across[1]), 1e-6)
     own = RoundVortices(film, [film.at_arc(0.1e-6)], [0.0], [1], [1])
     before = own.around_edges()
     motion = RoundMotion(film, 0.2, 0.0, _CORE, 2.0 * _CORE, {})
@@ -269,7 +277,8 @@ OUTLINE_VORTEX_CASES = (
         'A vortex on top of a disk on a post drifts to the rim, is caught there at the time that its speed along the '
         'outline gives, and stays; energy, speed and depth of the rims agree between the tables, the curve and the '
         'motion; the waves feel it as a ring of vortices. Three vortices on top, side and underside of an even film, '
-        'with a current around the post, against the exact map; a pair on a sphere: energy, speed, time of meeting. '
+        'with a current around the post, against the exact map; the force between two on a sharp rim is smooth; '
+        'a pair on a sphere: energy, speed, time of meeting. '
         'One near the post is lost to it. A pinning site laid on the exact spiral of the vortex catches it; sites on top '
         'have the energy, force and release speed of those on a plane; a hill on the underside turns a vortex aside, which '
         'comes back to its radius; a rough surface holds below its threshold; a post with fast flow lets one quantum go.',

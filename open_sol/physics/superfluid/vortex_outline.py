@@ -35,6 +35,7 @@ from one line equation per order around the axis, and the rings of the body that
 # over the film there (as vortex_flow.RingFlow and 3D films have it); moving vortices must add up to 0.
 import math
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 
@@ -46,7 +47,8 @@ PIECES = 2                     # cells between two points of the film
 WIDEST = 0.1                   # largest cell in u
 POLE_CELLS, POLE_RATIO = 24, math.sqrt(0.5)                    # cells towards a pole, each this x the last
 SELF_ORDERS = 400, 4000        # least and most orders of W; 3 / (smallest cell) between them
-PAIR_ORDERS = 192              # orders of the smooth part of G
+PAIR_ORDERS = 384              # orders of the smooth part of G, faded out (`_faded`)
+FADED = 40.0                   # orders beyond this / (distance in u) are left out: exp(-FADED) of the first
 SHALLOW, LONGEST = 3.0, 690.0  # as vortex_traps: x kT, ln of the longest time given
 HOLLOW = 1.0                   # x kT: a shallower ring is a part of its neighbour
 RIPPLE = 1e-4                  # x the largest W: shallower rings are ripples of the mesh
@@ -58,6 +60,31 @@ def _log_ring(ratio, cosine, sine) -> tuple:
     """L = ln(1 - 2 x cos + x^2) / 2 = -sum x^m cos(m phi) / m, with d/d ln x and d/d phi; x >= 0 any arrays."""
     square = np.maximum((1.0 - ratio) ** 2 + 2.0 * ratio * (1.0 - cosine), 1e-300)
     return 0.5 * np.log(square), ratio * (ratio - cosine) / square, ratio * sine / square
+
+
+def _faded(share) -> np.ndarray:
+    """1 at 0, 0 at 1, all slopes continuous. Next to a sharp rim the orders fall as 1 / m only: broken off, they would add
+    a ripple of 20 % to the force between two vortices on the rim, every 2 pi / orders of their angle."""
+    with np.errstate(over='ignore', divide='ignore'):
+        return 1.0 / (1.0 + np.exp(1.0 / (1.0 - share) - 1.0 / share))
+
+
+_ORDERS = np.arange(1, PAIR_ORDERS + 1, dtype=np.float64)
+_FADES = _faded(_ORDERS / (PAIR_ORDERS + 1))
+
+
+@lru_cache(maxsize=8)
+def _even_waves(count, orders) -> np.ndarray:
+    """exp(j m phi) (orders, count) at even angles."""
+    return np.exp(2j * math.pi / count * np.outer(_ORDERS[:orders], np.arange(count)))
+
+
+@lru_cache(maxsize=64)
+def _all_pairs(count, ways) -> tuple:
+    """Index pairs i < j of `count` vortices, in each of `ways` copies of them that stand one behind the other."""
+    first, second = np.triu_indices(count, 1)
+    shift = count * np.repeat(np.arange(ways), len(first))
+    return np.tile(first, ways) + shift, np.tile(second, ways) + shift
 
 
 class RoundFilm:
@@ -153,10 +180,11 @@ class RoundFilm:
         self.length = float(arc[-1])
 
     @staticmethod
-    def _cubic(u, values) -> np.ndarray:
+    def _cubic(u, values, ends=(None, None)) -> np.ndarray:
+        """Spline coefficients; ends: the slopes at the first and last knot, where they are known."""
         from scipy.interpolate import CubicSpline
         if len(u) > 3:
-            return CubicSpline(u, values, axis=0).c
+            return CubicSpline(u, values, axis=0, bc_type=tuple('not-a-knot' if own is None else (1, own) for own in ends)).c
         slope = np.diff(values, axis=0) / np.diff(u).reshape((-1,) + (1,) * (values.ndim - 1))
         return np.stack([np.zeros_like(slope), np.zeros_like(slope), slope, values[:-1]])
 
@@ -211,7 +239,7 @@ class RoundFilm:
         """Coefficients (4, cells, orders) of the smooth factors of the solutions from the first and from the last
         end."""
         if self._pairs is None:
-            m = np.arange(1, PAIR_ORDERS + 1, dtype=np.float64)
+            m = _ORDERS
             before, behind, *grown = self._sweeps(m, grown=True)
             count, factors, images = len(self.width), [], self._images(self.u)
             for side, logs in enumerate(grown):
@@ -222,8 +250,17 @@ class RoundFilm:
                 factors.append(np.exp(logs - logs[count // 2]))
             p, q = (image[count // 2] ** m for image in images)
             factors[1] *= 2.0 / (before[count // 2] + behind[count // 2]) / ((1.0 - p) * (1.0 - q))
-            self._pairs = tuple(np.concatenate([self._cubic(self.u[first:last + 1], factor[first:last + 1])
-                                                for first, last in self._stretches], axis=1) for factor in factors)
+            # Slopes at the creases from the lines themselves, d ln(psi / sqrt(D)) / du = +-m y - D' / (2 D): guessed by the
+            # spline, the force between two vortices would jump where they swap their order beside a rim.
+            def slope(side, knot, cell):
+                values, slopes = self._read(self.u[knot:knot + 1], np.array([cell]))
+                sign, power = (1.0, -1.0)[side], images[side][knot] ** m
+                return factors[side][knot] * (sign * m * ((before, behind)[side][knot] - 1.0)
+                                              - 0.5 * slopes[0, _D] / values[0, _D] - sign * 2.0 * m * power / (1.0 - power))
+            self._pairs = tuple(np.concatenate([self._cubic(
+                self.u[first:last + 1], factors[side][first:last + 1],
+                (slope(side, first, first) if first else None, slope(side, last, last - 1) if last < count else None))
+                for first, last in self._stretches], axis=1) for side in (0, 1))
         return self._pairs
 
     # ---- reading ----
@@ -297,50 +334,64 @@ class RoundFilm:
         factor = 2.0 * current * sense
         return (UNIT * (own + factor * cross), UNIT * (slope + factor * tilt) / np.exp(values[..., _LNR]), values)
 
-    def _together(self, u, angle, cell, values, slopes, pairs=None) -> tuple:
-        """(G (pairs,), dG/du of the earlier and of the later one, dG/d(phi_i - phi_j), earlier, later) of all pairs, or
-        of the index pairs given."""
-        first, second = np.triu_indices(len(u), 1) if pairs is None else pairs
-        swap = u[first] > u[second]
-        first, second = np.where(swap, second, first), np.where(swap, first, second)
-        before, behind = self._pair_tables()
-        m = np.arange(1, PAIR_ORDERS + 1, dtype=np.float64)
-        x = (u - self.u[cell])[:, None]
-        tables = []
-        for table in (before, behind):
-            c = table[:, cell]
-            tables.append((((c[0] * x + c[1]) * x + c[2]) * x + c[3], (3.0 * c[0] * x + 2.0 * c[1]) * x + c[2]))
-        (rise, rise_slope), (fall, fall_slope) = tables
-        turn = angle[first] - angle[second]
-        cosine, sine = np.cos(turn), np.sin(turn)
-        low, high, near, far = u[first], u[second], self.u[0], self.u[-1]
-        # closed logarithms: the vortex and its images behind the first, the last and both ends
-        plain = _log_ring(np.exp(low - high), cosine, sine)
-        parts = [(-1.0, plain, 1.0, -1.0)]
+    def _logarithms(self, low, high, cosine, sine) -> tuple:
+        """The closed part of G / D between u = low and high >= low: the vortex and its images behind the first, the last
+        and both ends; its slopes along low, high and the angle."""
+        near, far = self.u[0], self.u[-1]
+        parts = [(-1.0, _log_ring(np.exp(low - high), cosine, sine), 1.0, -1.0)]
         if not self.poles[0]:
             parts.append((1.0, _log_ring(np.exp(2.0 * near - low - high), cosine, sine), -1.0, -1.0))
         if not self.poles[1]:
             parts.append((1.0, _log_ring(np.exp(low + high - 2.0 * far), cosine, sine), 1.0, 1.0))
         if not any(self.poles):
             parts.append((-1.0, _log_ring(np.exp(2.0 * (near - far) + high - low), cosine, sine), -1.0, 1.0))
-        value = sum(sign * own[0] for sign, own, _, _ in parts)
-        d_low = sum(sign * own[1] * a for sign, own, a, _ in parts)
-        d_high = sum(sign * own[1] * b for sign, own, _, b in parts)
-        d_turn = sum(sign * own[2] for sign, own, _, _ in parts)
+        return (sum(sign * own[0] for sign, own, _, _ in parts), sum(sign * own[1] * a for sign, own, a, _ in parts),
+                sum(sign * own[1] * b for sign, own, _, b in parts), sum(sign * own[2] for sign, own, _, _ in parts))
+
+    def _shares(self, u, cell, first, second) -> tuple:
+        """What the changes of D add to G / D of pairs with u[first] <= u[second]: factors (pairs, orders) of
+        exp(-m (u_second - u_first)) cos(m turn) in the value and in its slopes along the first and the second."""
+        gap = float((u[second] - u[first]).min(initial=np.inf))
+        count = PAIR_ORDERS if gap * PAIR_ORDERS <= FADED else max(int(math.ceil(FADED / gap)), 1)
+        m, sides = _ORDERS[:count], []
+        x, fade = (u - self.u[cell])[:, None], _FADES[:count]
+        for table, image, pole, own in zip(self._pair_tables(), self._images(u), self.poles, (first, second)):
+            c = [part[cell, :count] for part in table]
+            value, slope = ((c[0] * x + c[1]) * x + c[2]) * x + c[3], (3.0 * c[0] * x + 2.0 * c[1]) * x + c[2]
+            line = None if pole else np.exp(np.log(image)[:, None] * m)
+            sides.append((value[own], slope[own], None if pole else line[own], None if pole else (1.0 - line)[own]))
+        (rise, rise_slope, p_m, p_rest), (fall, fall_slope, q_m, q_rest) = sides
+        still, over = (rise * fall - 1.0) * fade, _FADES[:count] / m
+        for rest in (p_rest, q_rest):
+            over = over if rest is None else over * rest
+        left = still * m * over / fade
+        low, high = left + rise_slope * fall * over, rise * fall_slope * over - left
+        if p_m is not None:
+            low += 2.0 * still * p_m * (1.0 if q_rest is None else q_rest)
+        if q_m is not None:
+            high -= 2.0 * still * q_m * (1.0 if p_rest is None else p_rest)
+        return left / m, low, high
+
+    def _together(self, u, angle, cell, values, slopes, pairs) -> tuple:
+        """(G (pairs,), dG/du of the earlier and of the later one, dG/d(phi_i - phi_j), earlier, later) of index
+        pairs. Two at the same u: the slopes on that side of it from which their cell reads (two on one crease)."""
+        first, second = pairs
+        same = u[first] == u[second]
+        swap = (u[first] > u[second]) | same & (cell[first] > cell[second])
+        first, second = np.where(swap, second, first), np.where(swap, first, second)
+        turn = angle[first] - angle[second]
+        cosine, sine = np.cos(turn), np.sin(turn)
+        low, high = u[first], u[second]
+        value, d_low, d_high, d_turn = self._logarithms(low, high, cosine, sine)
         # what the changes of D add
-        p, q = self._images(u)
-        p_m, q_m = p[first, None] ** m, q[second, None] ** m
-        fade = np.exp((low - high)[:, None] * m)
-        around = turn[:, None] * m
-        waves, still = fade * np.cos(around), rise[first] * fall[second] - 1.0
-        images = (1.0 - p_m) * (1.0 - q_m)
-        left = still * images
-        value += (waves * left / m).sum(axis=1)
-        d_low += (waves * (left + rise_slope[first] * fall[second] * images / m
-                           + 2.0 * still * p_m * (1.0 - q_m))).sum(axis=1)
-        d_high += (waves * (-left + rise[first] * fall_slope[second] * images / m
-                            - 2.0 * still * q_m * (1.0 - p_m))).sum(axis=1)
-        d_turn -= (fade * np.sin(around) * left).sum(axis=1)
+        share, share_low, share_high = self._shares(u, cell, first, second)
+        waves = np.empty((len(first), share.shape[1]), dtype=np.complex128)
+        waves[:] = np.exp(low - high + 1j * turn)[:, None]
+        np.cumprod(waves, axis=1, out=waves)
+        value += np.einsum('pm,pm->p', waves.real, share)
+        d_low += np.einsum('pm,pm->p', waves.real, share_low)
+        d_high += np.einsum('pm,pm->p', waves.real, share_high)
+        d_turn -= np.einsum('pm,pm,m->p', waves.imag, share, _ORDERS[:share.shape[1]])
         mass = np.sqrt(values[first, _D] * values[second, _D])
         d_low = mass * (d_low + 0.5 * value * slopes[first, _D] / values[first, _D])
         d_high = mass * (d_high + 0.5 * value * slopes[second, _D] / values[second, _D])
@@ -353,24 +404,37 @@ class RoundFilm:
         else:
             value = value - 0.5 * (j[second] - j[first])
             d_low, d_high = d_low + 0.5 * d[first], d_high - 0.5 * d[second]
+        same &= cell[first] == cell[second]
+        if same.any():
+            behind = same & (low == self.u[cell[first]])
+            d_low, d_high = np.where(behind, d_high, d_low), np.where(same & ~behind, d_low, d_high)
         return value, d_low, d_high, d_turn, first, second
 
     def state(self, u, angle, quanta, core, current=0, cell=None) -> 'RoundState':
         """RoundState of vortices at u (n,), angle (n,) with quanta (n,); on a closed body they must add up to 0."""
-        u, angle, quanta = np.asarray(u, dtype=np.float64), np.asarray(angle, dtype=np.float64), np.asarray(quanta)
-        cell = self.cell_of(u) if cell is None else cell
+        u = np.asarray(u, dtype=np.float64)
+        return self.states(u, angle, quanta, core, current, [self.cell_of(u) if cell is None else cell])[0]
+
+    def states(self, u, angle, quanta, core, current, cells) -> list:
+        """One `state` per way to read the vortices: cells [(n,)], those of a crease differ. Together they cost little
+        more than one."""
+        ways, count = len(cells), len(u)
+        u, angle, quanta, cell = np.tile(u, ways), np.tile(angle, ways), np.tile(quanta, ways), np.concatenate(cells)
         values, slopes, own, tilt, (cross, lean) = self._own(u, cell, core, False)
-        energy = (float((quanta ** 2 * own + 2.0 * current * quanta * cross).sum())
-                  + current ** 2 * self._current_energy(core))
+        energy = (quanta ** 2 * own + 2.0 * current * quanta * cross).reshape(ways, count).sum(axis=1)
+        energy += current ** 2 * self._current_energy(core) if current else 0.0
         along, around = quanta ** 2 * tilt + 2.0 * current * quanta * lean, np.zeros(len(u))
-        if len(u) > 1:
-            pair, d_low, d_high, d_turn, first, second = self._together(u, angle, cell, values, slopes)
+        if count > 1:
+            pairs = _all_pairs(count, ways)
+            pair, d_low, d_high, d_turn, first, second = self._together(u, angle, cell, values, slopes, pairs)
             both = 2.0 * quanta[first] * quanta[second]
-            energy += float((both * pair).sum())
+            energy += (both * pair).reshape(ways, -1).sum(axis=1)
             along += np.bincount(first, both * d_low, len(u)) + np.bincount(second, both * d_high, len(u))
             around += np.bincount(first, both * d_turn, len(u)) - np.bincount(second, both * d_turn, len(u))
         r = np.exp(values[:, _LNR])
-        return RoundState(UNIT * energy, UNIT * along / r, UNIT * around / r, r, values)
+        along, around = UNIT * along / r, UNIT * around / r
+        return [RoundState(UNIT * float(energy[way]), along[own], around[own], r[own], values[own])
+                for way in range(ways) for own in (slice(way * count, (way + 1) * count),)]
 
     def flow_past(self, places, angles, u, angle, quanta, current=0) -> np.ndarray:
         """(k,) [m/s] around the axis, at places, angles (k,), of the flow of vortices at u, angle (n,) and a current."""
@@ -386,6 +450,38 @@ class RoundFilm:
             slope = np.where(first < count, d_low, d_high).reshape(count, own)
             along = along + 2.0 * slope @ np.asarray(quanta, dtype=np.float64)
         return UNIT * along / (np.exp(values[:count, _LNR]) * CIRCULATION_QUANTUM * values[:count, _D])
+
+    def flow_along(self, place, count, angles, u, angle, quanta, current=0) -> np.ndarray:
+        """`flow_past` at one place with all vortices on one side of it, at `count` even angles from 0 and at angles (k,);
+        its sum over the orders is taken once for all angles."""
+        own = len(u)
+        both, turns = np.concatenate([[place], u]), np.concatenate([2.0 * math.pi / count * np.arange(count), angles])
+        cell = self.cell_of(both)
+        values, slopes = self._read(both, cell)
+        lean = float(self._mean_flow(both[:1], values[:1], False)[1][1][0])
+        along = np.full(len(turns), 2.0 * current * lean)
+        if own:
+            here, others = np.zeros(own, dtype=np.int64), np.arange(1, own + 1)
+            before = bool(place <= u.min())
+            first, second = (here, others) if before else (others, here)
+            share, *leans = self._shares(both, cell, first, second)
+            half = 0.5 * slopes[0, _D] / values[0, _D]
+            weights = 2.0 * np.asarray(quanta) * np.sqrt(values[0, _D] * values[1:, _D])
+            orders = _ORDERS[:share.shape[1]]
+            waves = np.exp(-np.abs(u - place)[:, None] * orders - 1j * angle[:, None] * orders)
+            total = np.einsum('n,nm,nm->m', weights, leans[0 if before else 1] + half * share, waves)
+            along[:count] += (total @ _even_waves(count, len(orders))).real
+            along[count:] += (np.exp(1j * np.asarray(angles)[:, None] * orders) @ total).real
+            turn = turns[:, None] - angle
+            low, high = (place, u) if before else (u, place)
+            value, *slope = self._logarithms(low, high, np.cos(turn), np.sin(turn))[:3]
+            along += (slope[0 if before else 1] + half * value) @ weights
+            # g_0, as in _together
+            first_line, last_line = not self.poles[0], not self.poles[1]
+            mean = (1.0 if before else 0.0) if first_line else (0.0 if before else -1.0) if last_line else (
+                0.5 if before else -0.5)
+            along += 2.0 * mean * float(values[0, _D]) * float(np.sum(quanta))
+        return UNIT * along / (np.exp(values[0, _LNR]) * CIRCULATION_QUANTUM * values[0, _D])
 
     def own_flow(self, places, core, current=0) -> np.ndarray:
         """(k,) [m/s] around the axis: the flow that carries one quantum alone at places (k,), and that of a current."""
