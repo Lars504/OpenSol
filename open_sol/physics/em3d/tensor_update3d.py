@@ -52,7 +52,8 @@ its point-source weights and the rules of what a tensor medium may touch."""
 # - at a mirror plane the strain is mirrored with the structure: d eps_ij with one index along the normal n changes
 #   sign, so g_n is even across an antisymmetric plane and the plane's face takes the inner cell's g_n for both halves
 #   (its E_n is 0 on a symmetric plane). Ghost cells hold none. A drawn crystal is judged by _check_mirrors as before.
-# Not combined (refused, reasons in the messages): conductivity and dispersion poles in or beside a tensor cell, design
+# Not combined (refused, reasons in the messages): conductivity (one that the single-precision update keeps:
+# engine.table_conducts) and dispersion poles in or beside a tensor cell, design
 # regions, conformal conductors, half_storage fields, cylindrical sectors, mirror planes the tensor does not keep;
 # sources, port planes and far-field surfaces of diagonal media (overridable).
 import math
@@ -452,11 +453,11 @@ def _tensor_rows_per_axis(engine, names):
 def uncoupled_cells(engine):
     """Full-grid bool array of the cells whose coupled shear counts as 0 (header): conducting, dispersive, nonlinear or
     gain cells and every cell sharing a face with one; None without any (a host sync)."""
-    xp, materials = engine.xp, engine.domain.materials
+    xp = engine.xp
     held = xp.zeros(engine.shape, dtype=bool)
-    if 'sigma_e' in materials.property_names():
+    if bool(engine.table_conducts.any()):
         for chunk in _chunks(engine.shape):
-            held[chunk] = materials.device_array('sigma_e', chunk) > 0
+            held[chunk] = engine.table_conducts[engine.material_id[chunk]]
     regions = [(region.window, region.mask) for region in engine.pole_regions]
     if engine.nonlinear is not None:
         regions += [(window, mask) for window, mask, _ in engine.nonlinear.regions]
@@ -751,7 +752,7 @@ class TensorUpdate3D:
                   'diagonal permittivity between them, make a metal a pec_domain, or use em_fdfd_3d on a tetrahedra '
                   'mesh')
         grid_box, near = self._neighbourhood(engine)
-        if bool((near & (engine.table_sigma[engine.material_id[grid_box]] > 0)).any()):
+        if bool((near & engine.table_conducts[engine.material_id[grid_box]]).any()):
             raise ValueError('em_fdtd_3d: a conducting material (sigma_e) lies in or touches cells with off-diagonal '
                              f'permittivity{advice}')
         if any(self._overlaps(grid_box, near, region.window, region.mask) for region in engine.pole_regions):

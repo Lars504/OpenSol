@@ -129,7 +129,7 @@ def _rib_modes_spec(adaptation):
     geometry = [GeometrySpec('top_region', 'rectangle', {'x0': 0.0, 'y0': 't_box', 'x1': 'Lx', 'y1': 'Ly'}),
                 GeometrySpec('slab', 'rectangle', {'x0': 0.0, 'y0': 't_box', 'x1': 'Lx', 'y1': 'y_slab'}),
                 GeometrySpec('rib', 'polygon', {'points': rib})]
-    materials = [MaterialSpec('buried_oxide', library='silica', selection=['all']),
+    materials = [MaterialSpec('buried_oxide', library='silica', properties={'sigma_e': 0.0}, selection=['all']),
                  MaterialSpec('top_cladding', properties={'eps_r': 1.0}, selection=['top_region']),
                  MaterialSpec('lithium_niobate_x_cut', properties={'eps_xx': '2.138**2', 'eps_yy': '2.211**2',
                                                                    'eps_zz': '2.211**2'}, selection=['slab', 'rib'])]

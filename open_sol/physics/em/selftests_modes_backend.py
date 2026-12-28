@@ -42,8 +42,8 @@ def _heated_strip_spec(backend):
         title=f'em_modes heated strip ({backend})',
         domain=DomainSpec(size_x=_HEATED_DOMAIN[0], size_y=_HEATED_DOMAIN[1]),
         geometry=[rectangle('core', _HEATED_CORE), rectangle('metal', _HEATED_METAL)],
-        materials=[MaterialSpec('cladding', library='silica', selection=['all']),
-                   MaterialSpec('silicon', library='silicon', selection=['core'])],
+        materials=[MaterialSpec('cladding', library='silica', properties={'sigma_e': 0.0}, selection=['all']),
+                   MaterialSpec('silicon', library='silicon', properties={'sigma_e': 0.0}, selection=['core'])],
         physics=[PhysicsSpec(_HEAT, 'heat', features=[
                      FeatureSpec('substrate', 'temperature', ['y_lo'], {'temperature': 293.15}),
                      FeatureSpec('core_heating', 'heat_source', ['core'], {'Q': _HEATED_POWER_DENSITY})]),

@@ -580,7 +580,7 @@ class EMPhysics3D(EM3DSlots, PhysicsSolver):
     def _add_region(self, region):
         """Check, keep and write a new design region."""
         from .design_index3d import check_design_cells
-        check_design_cells(self.domain.materials, region)
+        check_design_cells(self.domain.materials, region, self.engine.dt)
         for _, window, mask in self.dispersive_regions:
             overlap = [slice(max(mine.start, cells.indices(count)[0]), min(mine.stop, cells.indices(count)[1]))
                        for mine, cells, count in zip(region.box, window, self.engine.shape)]

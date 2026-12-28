@@ -26,7 +26,7 @@ from .definition_common import (EIGENFREQUENCY_STUDY, EM_FAMILY, FREQUENCY_DOMAI
                                 source_slot_docs, unused_wavelength_issues, validate_driven_point,
                                 write_dispersive_materials, Q_LIMIT_HELP)
 from .resonance_extras import resonance_table_callback
-from .materials import EM_MATERIAL_SCHEMAS
+from .materials import EM_MATERIAL_SCHEMAS, LOSSLESS_TANGENT
 from .memory_estimates import pec_memory_estimate
 from .mode_methods import study_wavelengths
 from .renderer_sphere import SphereRenderer
@@ -391,7 +391,8 @@ def _validate_levitated(vctx, physics_spec, feature_spec, values):
         params = vctx.registry.physics_type(physics_spec.type).material_properties
         for material in vctx.spec.materials:
             index = _complex_index(material, vctx.parameters, params, wavelengths)
-            lossy = np.abs(np.nan_to_num(index.imag)) > 1e-9 * np.abs(np.nan_to_num(index.real, nan=1.0))
+            lossy = np.abs(np.nan_to_num(index.imag)) > 0.5 * LOSSLESS_TANGENT * np.abs(
+                np.nan_to_num(index.real, nan=1.0))
             if np.any(lossy):
                 issues.append(Issue('warning', path, f"material '{material.name}' absorbs at a solved wavelength: if "
                                                      'it forms the bead, recoil_heating counts scattered photons only '

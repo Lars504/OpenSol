@@ -30,11 +30,18 @@ _INDEX_REFERENCES = (
 _GROUP_INDEX_REFERENCES = (('silicon_dispersive', 3.59903, 1e-4), ('silica_dispersive', 1.46260, 2e-5),
                            ('silicon_nitride_dispersive', 2.03957, 2e-5))
 
-# (variant, absorption [1/m] at 1.55 um by hand from the source (dB/m x 0.230259, 4 pi k / lambda), relative tolerance)
+# (entry, absorption [1/m] at its absorption_wavelength by hand from the source (dB/m x 0.230259, 4 pi k / lambda,
+# 2 pi n / (lambda Q)), relative tolerance); variants that differ from their parent by the absorption, then the others
 _VARIANT_ABSORPTION = (
     ('silicon_nitride_annealed', 0.02809, 1e-3), ('silicon_nitride_partially_annealed', 0.3684, 1e-3),
     ('silica_thermal_oxide', 7.368e-4, 1e-3), ('pmma_mitsubishi', 27.48, 1e-3),
     ('lithium_niobate_x_cut_annealed', 0.04605, 1e-3), ('lithium_niobate_x_cut_as_sliced', 0.3454, 1e-3))
+_PLAIN_ABSORPTION = (
+    ('silicon', 4.3e-4, 1e-3), ('silica', 4.605e-5, 1e-3), ('silicon_nitride', 8.09e-3, 2e-3),
+    ('lithium_niobate_z_cut', 0.0527, 5e-3), ('gallium_arsenide', 6.5, 1e-3), ('gallium_nitride', 3.914, 2e-3),
+    ('aluminum_nitride_z_cut', 1.059, 2e-3), ('pmma', 29.59, 2e-3), ('calcium_fluoride', 3.21e-3, 5e-3),
+    ('barium_fluoride', 9.26e-4, 5e-3), ('magnesium_fluoride_z_cut', 6.58e-4, 5e-3),
+    ('sapphire_z_cut', 7.08e-3, 5e-3), ('n_bk7', 0.808, 2e-3), ('water_532nm', 0.0516, 2e-3))
 
 
 def _merged_poles(name):
@@ -92,17 +99,19 @@ def check_dispersive_materials(add):
 
 
 def _check_variants(add):
-    """The absorption the variants give a wave against their sources, all other data those of the parent; the families
+    """The absorption the entries give a wave against their sources, all other data those of the parent; the families
     of the lists; what variant and an nk_fit refuse."""
     from ..physics.em.dispersion import complex_permittivity
     from . import REGISTRY, base_entry, effective_material_data, library_order, variants_with
     from ._base import variant
-    omega = 2.0 * math.pi * C0 / 1.55e-6
-    for name, expected, tolerance in _VARIANT_ABSORPTION:
+    for name, expected, tolerance in (*_VARIANT_ABSORPTION, *_PLAIN_ABSORPTION):
+        omega = 2.0 * math.pi * C0 / REGISTRY[name].absorption_wavelength
         properties = effective_material_data(name, {}, None)[0]
         index = np.sqrt(complex(complex_permittivity(properties['eps_r'], properties['sigma_e'], [], omega)))
         absorption = 2.0 * omega / C0 * abs(index.imag)   # of the power
         add(f'{name}_absorption', abs(absorption / expected - 1.0) <= tolerance, value=absorption, expected=expected)
+        if (name, expected, tolerance) in _PLAIN_ABSORPTION:
+            continue
         parent = effective_material_data(REGISTRY[name].variant_of, {}, None)[0]
         changed = sorted(key for key in {*properties, *parent} if properties.get(key) != parent.get(key))
         add(f'{name}_changes', set(changed) <= {'eps_r', 'sigma_e'}, value=changed)
@@ -112,7 +121,8 @@ def _check_variants(add):
                  and base_entry(previous) != REGISTRY[name].variant_of]
     add('variants_below_parent', sorted(order) == sorted(REGISTRY) and not misplaced, value=misplaced)
     lossy = variants_with('silicon_nitride_dispersive', 'sigma_e')
-    add('variants_with_loss', lossy == ['silicon_nitride_annealed', 'silicon_nitride_partially_annealed'], value=lossy)
+    add('variants_with_loss',
+        lossy == ['silicon_nitride', 'silicon_nitride_annealed', 'silicon_nitride_partially_annealed'], value=lossy)
 
     def refused(call, text):
         try:

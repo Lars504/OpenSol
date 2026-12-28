@@ -50,7 +50,7 @@ def _line_row(target, cell):
 
 
 def _water():
-    return MaterialSpec('water', library=_WATER_LIBRARY, selection=['all'])
+    return MaterialSpec('water', library=_WATER_LIBRARY, properties={'sigma_e': 0.0}, selection=['all'])
 
 
 def _brillouin(params):

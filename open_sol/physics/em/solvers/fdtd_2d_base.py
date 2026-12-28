@@ -12,7 +12,7 @@ from ....core.solver_base import PhysicsSolver
 from ....core.sources import LineSource, PointSource
 from ....core.step_graphs import StepGraphCache
 from ....core.step_tables import StepTable
-from ..materials import register_em_arrays
+from ..materials import loss_is_stepped, register_em_arrays
 from ..placement import PERMITTIVITY_SLOTS
 from ..sources import ElectricDipoleSource, MagneticLineCurrentSource
 from ..yee_grid import grid_cell_widths, yee_inverse_spacings
@@ -213,10 +213,11 @@ class _YeeEngine2DBase(PhysicsSolver):
     materials and q_accum stay float32, PEC keep masks bool on the PEC box (_pec_box).
 
     Coefficient storage: da / db hold ONE value ((1,) arrays) while mu_r and sigma_m are uniform, ca (ez; hz ca_x /
-    ca_y) the value 1 while sigma_e is 0 everywhere (PEC cells then need no ca = 0: cb = 0 and the per-step keep hold
-    them at 0); otherwise (nx, ny) arrays, for good once a rebuild found varying values (_rebuild_h_coefficients,
-    _ca_layout: one host sync per check, after each mu_r / sigma_m / sigma_e change). The Yee / conformal kernels take
-    the storage and an int flag; self.da / db / ca(_x / _y) are full-grid READ views (a zero-stride broadcast when
+    ca_y) the value 1 while sigma_e is 0 everywhere, or at single precision too small to change ca (loss_is_stepped at
+    eps 1; PEC cells then need no ca = 0: cb = 0 and the per-step keep hold them at 0); otherwise (nx, ny) arrays, for
+    good once a rebuild found varying values (_rebuild_h_coefficients, _ca_layout: one host sync per check, after each
+    mu_r / sigma_m / sigma_e change). The Yee / conformal kernels take the storage and an int flag; self.da / db /
+    ca(_x / _y) are full-grid READ views (a zero-stride broadcast when
     uniform: ufuncs, ElementwiseKernels and numpy read them; RawKernels take the storage + flag, writers go through
     the rebuilds). cb (and hz cb_x / cb_y) is always per cell and never reallocated (pole, media and port views)."""
 
@@ -429,16 +430,21 @@ class _YeeEngine2DBase(PhysicsSolver):
 
     @property
     def uniform_ca(self) -> bool:
-        """Whether ca (hz: ca_x / ca_y) is the uniform 1 of a sigma_e that is 0 everywhere ((1,) storage)."""
+        """Whether ca (hz: ca_x / ca_y) is the uniform 1 of a sigma_e without effect everywhere ((1,) storage)."""
         return bool(self._ca_coefficients[-1])
 
     def _ca_layout(self, count):
-        """Storage tuple (`count` ca arrays, int32 uniform flag) for this E rebuild: per cell for good once sigma_e is
-        non-zero somewhere (checked once after each sigma_e change: one host sync), else (1,) arrays holding 1;
+        """Storage tuple (`count` ca arrays, int32 uniform flag) for this E rebuild: per cell for good once sigma_e
+        acts somewhere (checked once after each sigma_e change: two host syncs at most), else (1,) arrays holding 1;
         (re)allocated on a layout change, with the read views _CA_NAMES. The caller writes ca only when per cell."""
         if not self._ca_cells and not self._ca_checked:
             self._ca_checked = True
-            self._ca_cells = not _all_zero(self.materials.sigma_e)
+            sigma_e = self.materials.sigma_e
+            if self.dtype == np.float64:
+                self._ca_cells = not _all_zero(sigma_e)
+            else:
+                largest = max(abs(float(sigma_e.max())), abs(float(sigma_e.min())))
+                self._ca_cells = not math.isfinite(largest) or bool(loss_is_stepped(largest, 1.0, self.dt))
         shape = (self.nx, self.ny)
         stored = self._ca_coefficients
         if stored is None or (stored[0].shape == shape) != self._ca_cells:

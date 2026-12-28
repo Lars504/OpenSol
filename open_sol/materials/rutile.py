@@ -21,7 +21,8 @@ RUTILE_Z_CUT = Material(
     electrical=dict(eps_dc=86.0, eps_dc_zz=170.0),
     description='Rutile (single-crystal TiO2), c (optic) axis z (out of plane), at 1.55 um and room temperature: '
                 'eps_zz = n_e^2 is seen by E_z (em_fdtd_ez, em_fdfd_ez), eps_r = n_o^2 by E_x / E_y. Strongly '
-                'birefringent (n_e - n_o about 0.26), lossless. n_o and n_e from the DeVore 1951 formulas, measured '
+                'birefringent (n_e - n_o about 0.26); no measured absorption was found (set sigma_e for your sample). '
+                'n_o and n_e from the DeVore 1951 formulas, measured '
                 '0.43-1.53 um and used here to 1.55 um (n_o 2.613, n_e 2.909 at 589 nm): no table (an nk_fit entry '
                 'would drop eps_zz); at another wavelength set eps_r / eps_zz from '
                 'materials.rutile.RUTILE_ORDINARY_INDEX / _EXTRAORDINARY_INDEX .permittivity(lambda). Thin titania '
@@ -29,7 +30,7 @@ RUTILE_Z_CUT = Material(
                 '(about 2.2-2.4 at 1.55 um): this entry is the crystal, not a film; set eps_r for a film. eps_dc '
                 '(across) and eps_dc_zz (along the c axis) are static values. No thermal or elastic data.',
     summary='Rutile titanium dioxide crystal at 1550 nm, strongly birefringent: refractive index 2.453 for the '
-            'electric field in the plane, 2.709 along z (out of the plane), no loss.\n\n'
+            'electric field in the plane, 2.709 along z (out of the plane), its absorption not known here.\n\n'
             'Titania thin films have a lower index that depends on how they are made: set their permittivity '
             'yourself.',
 )

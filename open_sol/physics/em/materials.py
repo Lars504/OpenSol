@@ -26,10 +26,15 @@ EM_MATERIAL_SCHEMAS = {
 }
 
 
-# loss tangent -Im / Re of an outer (incidence, exterior, surrounding) medium: up to the first it is round-off, up to
-# the second a formula for a lossless medium takes the real part with a warning, above it refuses (core.model_check)
-LOSSLESS_TANGENT = 1e-9
+# loss tangent -Im / Re of an outer (incidence, exterior, surrounding) medium: up to the first (transparent glasses and
+# crystals of the library) a formula for a lossless medium takes the real part silently, amplitudes are off by about the
+# tangent; up to the second with a warning, above it refuses (core.model_check)
+LOSSLESS_TANGENT = 1e-6
 SMALL_LOSS_TANGENT = 1e-3
+_GAIN_ROUND_OFF = 1e-9   # of the opposite sign: gain beyond round-off is refused
+# loss of one time step, sigma_e dt / (eps0 eps_r), below which the single-precision E update has none: its factor
+# (1 - x) / (1 + x), x half of it, rounds to 1
+DROPPED_STEP_LOSS = 2.0 ** -25
 DIVERGENCE_CHECK_STEPS = 500   # FDTD steps between two stop_if_diverged calls past an overridden time-step check
 
 
@@ -41,13 +46,20 @@ def stop_if_diverged(value, label, n_step) -> None:
                            'the permittivity')
 
 
+def loss_is_stepped(sigma_e, permittivity, dt):
+    """Whether a conductivity sigma_e [S/m] acts in the single-precision FDTD update of a cell at the time step dt [s]
+    (DROPPED_STEP_LOSS). A smaller one counts as no loss for the parts of the engine that know lossless cells only; the
+    absorbed power still takes it. Of either sign; scalars or arrays."""
+    return abs(sigma_e) * float(dt) > DROPPED_STEP_LOSS * EPS0 * abs(permittivity)
+
+
 def outer_medium_value(name, value, what, effect='', model_check=STRICT) -> float:
     """Real part of eps or mu (`name`) of the outer medium of a formula for a lossless one. Loss above LOSSLESS_TANGENT
     is reported once per `what` and `name` with `effect` (what it does to the result): model_check.warn up to
     SMALL_LOSS_TANGENT, above it model_check.refuse. ValueError for gain or a real part <= 0."""
     value = complex(value)
     loss = -value.imag / value.real if value.real > 0.0 else math.nan
-    if not loss >= -LOSSLESS_TANGENT:
+    if not loss >= -_GAIN_ROUND_OFF:
         raise ValueError(f'{what} must be lossless with positive {name}, got {name} = {value:.6g}')
     if loss > SMALL_LOSS_TANGENT:
         model_check.refuse(f'{what} must be lossless (a loss tangent up to {SMALL_LOSS_TANGENT:g} runs with a '

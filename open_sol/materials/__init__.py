@@ -6,8 +6,8 @@ import functools
 
 import numpy as np
 
-from ._base import (BH_TABLE, TABLE_KINDS, Material, MaterialTable, NkTable, NonlinearData, RamanData,
-                    SecondOrderData, StrengthData, ThirdOrderData)
+from ._base import (ABSORPTION_WAVELENGTH_TOLERANCE, BH_TABLE, TABLE_KINDS, Material, MaterialTable, NkTable,
+                    NonlinearData, RamanData, SecondOrderData, StrengthData, ThirdOrderData, absorption_range_text)
 from .gold import GOLD
 from .silver import SILVER
 from .aluminum import ALUMINUM
@@ -257,10 +257,31 @@ def _is_nk_fit(pole):
     return isinstance(pole, dict) and pole.get('model') == NK_FIT_MODEL
 
 
+def table_without_absorption(material) -> bool:
+    """Whether the n, k table of a Material comes from an index formula (k = 0 throughout) while its optical dict holds
+    the measured absorption as sigma_e: whoever reads the table adds that sigma_e."""
+    return material.nk_table is not None and 'sigma_e' in (material.optical or {}) and not any(material.nk_table.k)
+
+
+def absorption_gap_text(name, wavelengths, table=False) -> str:
+    """What the absorption data of library material `name` lack at the vacuum wavelengths [m], '' when nothing: none at
+    all (no sigma_e, no damped pole, no k in its table) or a sigma_e measured elsewhere; air needs none.
+    table: its n, k table is read, not its optical dict and poles. For the solvers that take a library name."""
+    material = REGISTRY[name]
+    if base_entry(name) == 'air' or (material.nk_table is not None and any(material.nk_table.k) if table else
+                any(pole.get('gamma') for pole in material.dispersion_models())):
+        return ''
+    if 'sigma_e' not in (material.optical or {}):
+        return 'the library holds no measured absorption of it'
+    reach = absorption_range_text(material, wavelengths)
+    return f'its absorption was {reach}' if reach else ''
+
+
 def _expand_nk_fit(library, properties, poles, dropped):
     """effective_material_data with the one nk_fit entry replaced by its fitted poles (placed first): the library
-    optical dict is dropped (the table replaces it), so are the library tables in `dropped`, and eps_inf becomes eps_r
-    when the fit keeps no Drude pole; `properties` (non-None overrides) win last."""
+    optical dict is dropped (the table replaces it, but a sigma_e beside a formula table, k = 0 throughout), so are the
+    library tables in `dropped`, and eps_inf becomes eps_r when the fit keeps no Drude pole; `properties` (non-None
+    overrides) win last."""
     from ..physics.em.material_fit import nk_fit_settings
     fit_entries = [pole for pole in poles if _is_nk_fit(pole)]
     if len(fit_entries) > 1:
@@ -280,6 +301,8 @@ def _expand_nk_fit(library, properties, poles, dropped):
                          if name not in (material.optical or {}) and name not in dropped}
     if fit.drude is None:
         merged_properties['eps_r'] = fit.eps_inf
+    if table_without_absorption(material):
+        merged_properties['sigma_e'] = float(material.optical['sigma_e'])
     merged_properties.update({name: value for name, value in properties.items() if value is not None})
     return merged_properties, fit.pole_dicts() + [pole for pole in poles if not _is_nk_fit(pole)]
 
@@ -316,4 +339,5 @@ __all__ = [
     'SILICA_THERMAL_OXIDE', 'PMMA_MITSUBISHI', 'LITHIUM_NIOBATE_X_CUT_ANNEALED', 'LITHIUM_NIOBATE_X_CUT_AS_SLICED',
     'REGISTRY', 'get', 'effective_material_data', 'crystal_entry', 'crystal_entries', 'TABLE_OPT_OUTS',
     'dropped_library_tables', 'library_properties', 'base_entry', 'library_order', 'variants_with',
+    'table_without_absorption', 'absorption_gap_text', 'absorption_range_text', 'ABSORPTION_WAVELENGTH_TOLERANCE',
 ]

@@ -314,8 +314,11 @@ def check_thin_film_incoherent(add):
                                                                       np.radians([0.0, 40.0])), _QUADRATURE)
 
     # library indices
-    _close(add, 'silica_model', library_index('silica', [1.55e-6, 0.8e-6], 'model'), math.sqrt(2.085), _ROUND_OFF)
-    _close(add, 'silicon_model', library_index('silicon', 1.55e-6, 'model'), math.sqrt(12.08), _ROUND_OFF)
+    # n - j alpha lambda / (4 pi), absorptions 4.6052e-5 and 4.3e-4 1/m
+    _close(add, 'silica_model', library_index('silica', 1.55e-6, 'model'),
+           math.sqrt(2.085) - 1j * 4.6052e-5 * 1.55e-6 / (4.0 * math.pi), _ROUND_OFF)
+    _close(add, 'silicon_model', library_index('silicon', 1.55e-6, 'model'),
+           math.sqrt(12.08) - 1j * 4.3e-4 * 1.55e-6 / (4.0 * math.pi), _ROUND_OFF)
     table = GOLD.nk_table
     samples = np.array([600e-9, 750e-9])
     expected = (np.interp(samples, table.wavelengths, table.n) - 1j * np.interp(samples, table.wavelengths, table.k))
@@ -347,6 +350,15 @@ def check_thin_film_incoherent(add):
     lossless = solve(Stack((Layer(120e-9, 2.0),), 1.5, 1.0), _WAVELENGTH, 0.5)
     _close(add, 'small_ambient_loss_real_index', [lossy.r_s, lossy.t_p], [lossless.r_s, lossless.t_p], _ROUND_OFF)
     add('small_ambient_loss_warns_once', sum('ambient absorbs' in str(entry.message) for entry in caught) == 1)
+    # media without an absorption that holds: a real number, off the library's wavelength; not a complex number, not air
+    media = (1.5, nk(1.5, 0.0), 1.0003, LibraryIndex('silica', 'model'))
+    counts = []
+    for wavelength in (1.55e-6, 0.8e-6):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            solve(Stack(tuple(Layer(1e-7, medium) for medium in media)), wavelength)
+        counts.append(sum('absorption' in str(entry.message) for entry in caught))
+    add('missing_absorption_warns', counts == [1, 2], value=counts)
     _raises(add, 'refuse_grazing', lambda: solve(slab, _WAVELENGTH, math.pi / 2.0))
     _raises(add, 'refuse_negative_thickness', lambda: Layer(-1e-9, 1.5))
     _raises(add, 'refuse_thin_incoherent', lambda: Layer(0.0, 1.5, coherent=False))

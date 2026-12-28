@@ -1,6 +1,6 @@
 """Library material GALLIUM_ARSENIDE: GaAs at 1.55 um from the Skauli 2003 dispersion formula (0.97-17 um table for
 nk_fit), with thermal, elastic and drift-diffusion data."""
-from ._base import Material, NonlinearData, SecondOrderData, ThirdOrderData
+from ._base import Material, NonlinearData, SecondOrderData, ThirdOrderData, absorption_conductivity
 from .index_formulas import IndexFormula
 
 # T. Skauli et al., "Improved dispersion relations for GaAs and applications to nonlinear optics", J. Appl. Phys. 94,
@@ -30,9 +30,15 @@ GALLIUM_ARSENIDE_NONLINEAR = NonlinearData(
         reference='Ensley and Bambha, Opt. Express 27, 37940 (2019), 2.0 um, 100 fs Z-scan',
         half_gap_wavelength=1.741e-6))   # 2 h c / 1.424 eV
 
+# Absorption [1/m] of undoped bulk wafer at 1.55 um: Khan et al., Opt. Lett. 32, 3248 (2007), 0.065 1/cm as cited by
+# arXiv:2408.07076 (2024), whose polished disk (Q 1.1e6) is close to it (read there, not in the letter). An epitaxial
+# disk with treated surfaces reaches Q 6e6, at most 2.3 1/m (arXiv:1605.00477).
+GALLIUM_ARSENIDE_ABSORPTION = 6.5
+
 GALLIUM_ARSENIDE = Material(
     name='gallium_arsenide',
-    optical=dict(eps_r=GALLIUM_ARSENIDE_INDEX.permittivity()),   # n = 3.3702 at 1.55 um
+    optical=dict(eps_r=GALLIUM_ARSENIDE_INDEX.permittivity(),   # n = 3.3702 at 1.55 um
+                 sigma_e=absorption_conductivity(GALLIUM_ARSENIDE_ABSORPTION, GALLIUM_ARSENIDE_INDEX.permittivity())),
     # Ioffe semiconductor database (300 K); rho as crystal_tensors 'gallium_arsenide'
     thermal=dict(k=55.0, rho=5317.0, cp_=330.0, alpha=5.73e-6),
     # isotropic (Hill) average of the cubic c11, c12, c44 of crystal_tensors 'gallium_arsenide'
@@ -45,17 +51,20 @@ GALLIUM_ARSENIDE = Material(
                     # temperature_laws: Varshni gap (Vurgaftman et al., J. Appl. Phys. 89, 5815 (2001)); lattice-
                     # mobility exponents as tabulated in V. Palankovski, thesis, TU Wien (2000), not checked further
                     varshni_a=5.405e-4, varshni_b=204.0, mobility_n_exponent=2.2, mobility_p_exponent=0.9),
-    description='Undoped gallium arsenide at 1.55 um, lossless (transparent below the 1.42 eV gap, i.e. above about '
-                '0.87 um). eps_r from the Skauli et al. 2003 formula (22 C, 0.97-17 um, including the far-IR '
+    description='Undoped gallium arsenide at 1.55 um (transparent below the 1.42 eV gap, i.e. above about '
+                '0.87 um). sigma_e: 6.5 1/m (0.28 dB/cm) at 1.55 um, bulk wafer (Khan et al. 2007 as cited in '
+                'arXiv:2408.07076); the best epitaxial films absorb at most a third of it (arXiv:1605.00477), small '
+                'disks with bare surfaces far more. eps_r from the Skauli et al. 2003 formula (22 C, 0.97-17 um, '
+                'including the far-IR '
                 'lattice term); its table (formula values, k = 0) serves an nk_fit entry and refuses fit ranges '
-                'below 0.97 um, where the band edge makes GaAs absorbing (no absorbing data here). No dndT (about '
+                'below 0.97 um, where the band edge makes GaAs absorbing (no data of that here). No dndT (about '
                 '2e-4 1/K near 1.55 um: set it from a measurement for thermo-optic models). Thermal, DC and '
                 'drift-diffusion data (300 K, lightly doped mobilities, radiative recombination, band edges) from '
                 'the Ioffe semiconductor database; no sigma_dc (set it for doped GaAs). Elastic data: an isotropic '
                 'average of the cubic crystal; the full elastic, piezoelectric, photoelastic and Pockels tensors come '
                 "from a crystal entry {'model': 'crystal', 'crystal': 'gallium_arsenide', ...}.",
-    summary='Gallium arsenide at 1550 nm: refractive index 3.370 at every wavelength and no loss; it absorbs below '
-            'about 870 nm.\n\n'
+    summary='Gallium arsenide at 1550 nm: refractive index 3.370 at every wavelength, with the small absorption '
+            'of an undoped wafer; it absorbs strongly below about 870 nm.\n\n'
             'For other wavelengths (970 nm to 17 micrometres) add a tabulated-data fit pole. Undoped: set an '
             'electrical conductivity for doped material.',
     nk_table=GALLIUM_ARSENIDE_INDEX.nk_table(),

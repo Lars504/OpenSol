@@ -27,13 +27,14 @@ KDP_Z_CUT_1064NM = Material(
     optical=dict(eps_r=KDP_ORDINARY_INDEX.permittivity(KDP_WAVELENGTH),
                  eps_zz=KDP_EXTRAORDINARY_INDEX.permittivity(KDP_WAVELENGTH)),
     description='Potassium dihydrogen phosphate (KH2PO4, KDP) at 1.064 um and 24.8 C, optic axis along z: eps_zz = '
-                'n_e^2 is seen by E_z, eps_r = n_o^2 by E_x / E_y. Lossless (KDP starts to absorb above about 1.2 um). '
+                'n_e^2 is seen by E_z, eps_r = n_o^2 by E_x / E_y. No measured absorption was found (set sigma_e for '
+                'your sample); KDP starts to absorb above about 1.2 um. '
                 'n_o and n_e from the Zernike 1964 formulas (0.2138-1.529 um; coefficients as quoted by '
                 'refractiveindex.info). At another wavelength (the second harmonic at 532 nm) set eps_r / eps_zz from '
                 'materials.kdp.KDP_ORDINARY_INDEX / KDP_EXTRAORDINARY_INDEX .permittivity(lambda). No table (an nk_fit '
                 'entry would drop eps_zz). Optical data only: no thermal, elastic, piezoelectric or DC data.',
     summary='KDP (potassium dihydrogen phosphate) crystal at 1064 nm with its crystal axis along z: refractive index '
-            '1.494 for the electric field in the plane, 1.460 along z, no loss.\n\n'
+            '1.494 for the electric field in the plane, 1.460 along z, its absorption not known here.\n\n'
             'Carries its second-order coefficient for frequency doubling.',
     # d14 = d36 by Kleinman symmetry
     nonlinear=NonlinearData(chi2=SecondOrderData(

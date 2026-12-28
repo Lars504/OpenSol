@@ -223,8 +223,9 @@ def directional_coupler_spec(physics_type='em_fdtd_hz', source_params=_COUPLER_S
         title='Directional coupler (H_z polarisation)',
         domain=DomainSpec(size_x=size_x, size_y=size_y),
         geometry=strips + lines,
-        materials=[MaterialSpec('cladding', library='silica', selection=['all']),
-                   MaterialSpec('silicon', library='silicon', selection=[strip.name for strip in strips])],
+        materials=[MaterialSpec('cladding', library='silica', properties={'sigma_e': 0.0}, selection=['all']),
+                   MaterialSpec('silicon', library='silicon', properties={'sigma_e': 0.0},
+                                selection=[strip.name for strip in strips])],
         physics=[PhysicsSpec(_PHYSICS_NAME, physics_type, features=features)],
         mesh=MeshSpec(mode='uniform', dx=20e-9),
         study=study)

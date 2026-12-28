@@ -506,8 +506,8 @@ def thermo_optic_phase_shifter_eme_3d_spec():
         domain=DomainSpec(size_x=size_x, size_y=size_y, size_z=size_z),
         geometry=[GeometrySpec('core', 'box', {'x0': x0, 'y0': y0, 'z0': 0.0, 'x1': x1, 'y1': y1, 'z1': size_z}),
                   GeometrySpec('heater', 'box', {'x0': hx0, 'y0': hy0, 'z0': hz0, 'x1': hx1, 'y1': hy1, 'z1': hz1})],
-        materials=[MaterialSpec('cladding', library='silica', selection=['all']),
-                   MaterialSpec('silicon', library='silicon', selection=['core'])],
+        materials=[MaterialSpec('cladding', library='silica', properties={'sigma_e': 0.0}, selection=['all']),
+                   MaterialSpec('silicon', library='silicon', properties={'sigma_e': 0.0}, selection=['core'])],
         # 1.92 M voxels: a Jacobi pcg node on both backends (Automatic would be multigrid pcg)
         solvers=[SolverSpec('heat_cg', 'pcg', {})],
         physics=[PhysicsSpec('heat', 'heat', solvers={'linear': 'heat_cg'}, features=[

@@ -328,6 +328,9 @@ class UnsetValue:
     # concerns(vctx, material_spec, merged properties, poles) -> bool: whether the gap means anything for this material
     # (no loss for vacuum, no stiffness for air); None = every material
     concerns: Callable | None = None
+    # misused(vctx, physics_spec, physics_type, settings_values, [(material_spec, merged properties, poles)]) -> text or
+    # '': a warning on values that are set but do not hold in this run (a library value measured at another wavelength)
+    misused: Callable | None = None
 
 
 @dataclass(frozen=True)

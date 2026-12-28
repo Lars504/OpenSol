@@ -1,7 +1,8 @@
-"""Library material SILICON_NITRIDE: stoichiometric LPCVD silicon nitride (Si3N4) film at 1.55 um (n = 1.996, lossless,
-non-dispersive) with thermal, elastic and DC data; its variants _ANNEALED and _PARTIALLY_ANNEALED with absorption."""
+"""Library material SILICON_NITRIDE: stoichiometric LPCVD silicon nitride (Si3N4) film at 1.55 um (n = 1.996, the
+lowest absorption measured, non-dispersive) with thermal, elastic and DC data; its variants _ANNEALED and
+_PARTIALLY_ANNEALED with the absorption of two processes."""
 from ._base import (Material, NonlinearData, StrengthData, ThirdOrderData, absorption_conductivity, decibel_per_metre,
-                    variant)
+                    quality_factor_absorption, variant)
 
 SILICON_NITRIDE_NONLINEAR = NonlinearData(chi3=ThirdOrderData(
     n2=2.4e-19, tpa_beta=0.0, wavelength=1.55e-6, index=1.996,
@@ -9,22 +10,33 @@ SILICON_NITRIDE_NONLINEAR = NonlinearData(chi3=ThirdOrderData(
                 'low-pressure films too, silicon-rich films reach several times more',
     reference='Ikeda et al., Opt. Express 16, 12987 (2008), telecom band'))
 
+# Q that absorption alone would allow in resonators of LPCVD film annealed repeatedly near 1200 C, near 1.55 um: Liu et
+# al., arXiv:2005.13949 (2020), Fig. 5 (heating response; mean absorption linewidth 0.2 MHz)
+NITRIDE_BEST_ABSORPTION_Q = 1.0e9
+SILICON_NITRIDE_PERMITTIVITY = 3.984   # n = 1.996 at 1.55 um
+
 SILICON_NITRIDE = Material(
     name='silicon_nitride',
-    optical=dict(eps_r=3.984),   # n = 1.996 at 1.55 um
+    optical=dict(eps_r=SILICON_NITRIDE_PERMITTIVITY, sigma_e=absorption_conductivity(
+        quality_factor_absorption(NITRIDE_BEST_ABSORPTION_Q, SILICON_NITRIDE_PERMITTIVITY, 1.55e-6),
+        SILICON_NITRIDE_PERMITTIVITY)),
     thermal=dict(k=10.0, rho=3100.0, cp_=700.0, dndT=2.45e-5, alpha=2.3e-6),
     mechanical=dict(youngs_modulus=2.5e11, poisson_ratio=0.23),
     electrical=dict(eps_dc=7.5),
-    description='Stoichiometric LPCVD silicon nitride (Si3N4), n = 1.996 lossless (about 2.04 in the visible), the '
-                'same at every wavelength: silicon_nitride_dispersive holds the dispersion (group index, spectra), '
-                'silicon_nitride_annealed and silicon_nitride_partially_annealed measured absorption. '
+    description='Stoichiometric LPCVD silicon nitride (Si3N4), n = 1.996 (about 2.04 in the visible), the '
+                'same at every wavelength: silicon_nitride_dispersive holds the dispersion (group index, spectra). '
+                'sigma_e: the lowest absorption found measured in a film near 1.55 um, 8.1e-3 1/m (0.035 dB/m, an '
+                'absorption limit of Q of 1e9; repeated anneals near 1200 C, arXiv:2005.13949). Ordinary films absorb '
+                'more: silicon_nitride_annealed and silicon_nitride_partially_annealed hold two measured processes, '
+                'films without an anneal and plasma-deposited ones absorb far more still. No scattering. '
                 "Film data vary with the deposition: Young's modulus 200-300 GPa, density 2900-3200 kg/m^3, alpha "
                 '1.5-3.3e-6 1/K and above all k (thin films ~2-15 W/(m K), bulk ceramic 15-30): set k and alpha for '
                 'your film when e.g. thermoelastic damping matters. The ~1 GPa tensile deposition stress is not '
                 'included: set initial_stress_* for stressed membranes and strings.',
-    summary='Silicon nitride film at 1550 nm: refractive index 1.996 at every wavelength, no loss, an electrical '
-            "insulator. For group index, ring resonances and spectra use 'silicon_nitride_dispersive', for "
-            "absorption 'silicon_nitride_annealed'.\n\n"
+    summary='Silicon nitride film at 1550 nm: refractive index 1.996 at every wavelength, with the lowest '
+            'absorption measured in such films, an electrical insulator. For group index, ring resonances and '
+            "spectra use 'silicon_nitride_dispersive', for ordinary films 'silicon_nitride_annealed' or "
+            "'silicon_nitride_partially_annealed'.\n\n"
             'Thermal and elastic data are typical film values: check the conductivity and the '
             'built-in stress of your film.',
     nonlinear=SILICON_NITRIDE_NONLINEAR,
@@ -52,7 +64,8 @@ SILICON_NITRIDE_ANNEALED = variant(
                 'absorb; the authors call their values state of the art. Scattering at rough walls is not in it '
                 'and usually exceeds it: the Q of a model with it is the absorption limit (about 2.9e8). sigma_e '
                 'gives the same absorption at every wavelength: use it near 1.55 um. For the dispersive entry set '
-                'the same sigma_e there. FDTD at single precision cannot hold so small a loss (validation warns).',
+                'the same sigma_e there. FDTD at single precision cannot hold so small a loss: use a resonance or '
+                'frequency-domain solve where it counts.',
     summary='Silicon nitride film after a long anneal at about 1200 degrees Celsius: as Silicon nitride, with the '
             'very small absorption left at 1550 nm (0.12 decibel per metre).\n\n'
             'It holds the absorption only. Real waveguides also lose light by scattering at rough walls.',

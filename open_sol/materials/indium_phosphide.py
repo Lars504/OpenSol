@@ -35,8 +35,9 @@ INDIUM_PHOSPHIDE = Material(
                     # temperature_laws: Varshni gap (Vurgaftman et al., J. Appl. Phys. 89, 5815 (2001)); lattice-
                     # mobility exponents as tabulated in V. Palankovski, thesis, TU Wien (2000), not checked further
                     varshni_a=3.63e-4, varshni_b=162.0, mobility_n_exponent=1.9, mobility_p_exponent=1.2),
-    description='Undoped indium phosphide at 1.55 um, lossless (transparent below the 1.34 eV gap, i.e. above about '
-                '0.92 um). eps_r from the Pettit and Turner 1965 Sellmeier formula (room temperature, 0.95-10 um); '
+    description='Undoped indium phosphide at 1.55 um; no measured absorption was found (set sigma_e for your '
+                'sample); transparent below the 1.34 eV gap (above about 0.92 um). eps_r from the Pettit and Turner '
+                '1965 Sellmeier formula (room temperature, 0.95-10 um); '
                 'its table (formula values, k = 0) serves an nk_fit entry and refuses fit ranges below 0.95 um, where '
                 'InP absorbs (no absorbing data here). No dndT (about 2e-4 1/K near 1.55 um: set it from a '
                 'measurement for thermo-optic models). Thermal, DC and drift-diffusion data (300 K, lightly doped '
@@ -47,7 +48,7 @@ INDIUM_PHOSPHIDE = Material(
                 'auger_recombination): about 9e-43 m^6/s (Ioffe). Elastic data: an isotropic average of the cubic '
                 'crystal.',
     summary='Indium phosphide, the substrate of telecom lasers, at 1550 nm: refractive index 3.165 at every '
-            'wavelength and no loss; it absorbs below about 920 nm.\n\n'
+            'wavelength, its small absorption not known here; it absorbs strongly below about 920 nm.\n\n'
             'For other wavelengths (950 nm to 10 micrometres) add a tabulated-data fit pole. Undoped: set an '
             'electrical conductivity for doped material.',
     nk_table=INDIUM_PHOSPHIDE_INDEX.nk_table(),

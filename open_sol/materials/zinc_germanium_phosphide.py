@@ -22,14 +22,16 @@ ZINC_GERMANIUM_PHOSPHIDE_Z_CUT_4UM = Material(
                  eps_zz=ZINC_GERMANIUM_PHOSPHIDE_EXTRAORDINARY_INDEX.permittivity(
                      ZINC_GERMANIUM_PHOSPHIDE_WAVELENGTH)),
     description='Zinc germanium phosphide (ZnGeP2, ZGP) at 4 um and room temperature, optic axis along z: eps_zz = '
-                'n_e^2 is seen by E_z, eps_r = n_o^2 by E_x / E_y. Lossless; real crystals absorb noticeably below '
+                'n_e^2 is seen by E_z, eps_r = n_o^2 by E_x / E_y. No measured absorption was found (set sigma_e for '
+                'your sample); real crystals absorb noticeably below '
                 'about 2 um (defects) and above about 8 um (multi-phonon): set sigma_e there. n_o and n_e from the '
                 'Zelmon et al. 2001 formulas (2-9 um; coefficients as quoted by refractiveindex.info). At another '
                 'wavelength set eps_r / eps_zz from materials.zinc_germanium_phosphide '
                 '.ZINC_GERMANIUM_PHOSPHIDE_ORDINARY_INDEX / _EXTRAORDINARY_INDEX .permittivity(lambda). No table (an '
                 'nk_fit entry would drop eps_zz). Optical data only.',
     summary='Zinc germanium phosphide crystal for the mid infrared, at 4 micrometres, with its crystal axis along z: '
-            'refractive index 3.120 for the electric field in the plane, 3.159 along z, no loss.\n\n'
+            'refractive index 3.120 for the electric field in the plane, 3.159 along z, its absorption not known '
+            'here.\n\n'
             'Carries its large second-order coefficient for frequency conversion.',
     # d14 = d36 by Kleinman symmetry
     nonlinear=NonlinearData(chi2=SecondOrderData(

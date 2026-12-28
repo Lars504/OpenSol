@@ -7,16 +7,17 @@ from .spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec
 _SIZE = 4e-6      # m
 _CELL = 100e-9    # m, validation only
 _AIR = {'eps_r': 1.0, 'k': 0.03}
+_ELSEWHERE = 'the library absorption'   # start of the message about a value measured at another wavelength
 
 
-def _spec(core, physics, study=EIGENFREQUENCY_STUDY):
-    """2D window of air with one square of the core properties and one physics."""
+def _spec(core, physics, study=EIGENFREQUENCY_STUDY, library=None):
+    """2D window of air with one square of the core material and one physics (or a list)."""
     spec = ModelSpec(title='Self-test: unset material values', domain=DomainSpec(size_x=_SIZE, size_y=_SIZE))
     spec.mesh = MeshSpec(mode='uniform', dx=_CELL)
     spec.geometry = [GeometrySpec('square', 'rectangle', {'x0': 1e-6, 'y0': 1e-6, 'x1': 3e-6, 'y1': 3e-6})]
     spec.materials = [MaterialSpec('air', properties=dict(_AIR), selection=['all']),
-                      MaterialSpec('core', properties=core, selection=['square'])]
-    spec.physics = [physics]
+                      MaterialSpec('core', library=library, properties=core, selection=['square'])]
+    spec.physics = physics if isinstance(physics, list) else [physics]
     spec.study = StudySpec(study)
     return spec
 
@@ -29,12 +30,18 @@ def _cases():
     """(case name, spec, expected {start of the message after 'no ': level})."""
     heat = PhysicsSpec('heat', 'heat', features=[FeatureSpec('held', 'temperature', ['x_lo'], {'T': 300.0})])
     metal = FeatureSpec('metal', 'pec_domain', ['square'])
+    pair = [_em(), PhysicsSpec('em_hz', 'em_fdfd_hz')]
+    green = PhysicsSpec('em', 'em_fdfd_ez', settings={'wavelength': 780e-9})
     permittivity, absorption = "permittivity set for 'core':", "absorption set for 'core':"
     return (
         ('unset_eps_r', _spec({'k': 1.0}, _em()), {permittivity: 'warning'}),
         ('unset_eps_r_under_a_conductor', _spec({'k': 1.0}, _em(metal)), {}),
         ('unset_loss', _spec({'eps_r': 4.0}, _em()), {absorption: 'warning'}),   # mu_r and eps_zz stay silent
-        ('unset_loss_driven', _spec({'eps_r': 4.0}, _em(), 'stationary'), {absorption: 'info'}),
+        ('unset_loss_driven', _spec({'eps_r': 4.0}, _em(), 'stationary'), {absorption: 'warning'}),
+        ('unset_loss_of_two_physics', _spec({'eps_r': 4.0}, pair, 'stationary'), {absorption: 'warning'}),
+        ('library_loss', _spec({}, _em(), 'stationary', 'silica'), {}),
+        ('library_loss_elsewhere', _spec({}, green, 'stationary', 'silica'), {_ELSEWHERE: 'warning'}),
+        ('library_loss_elsewhere_set_to_0', _spec({'sigma_e': 0.0}, green, 'stationary', 'silica'), {}),
         ('loss_set_to_0', _spec({'eps_r': 4.0, 'sigma_e': 0.0}, _em()), {}),
         ('unset_k', _spec({'eps_r': 4.0}, heat, 'stationary'), {"thermal conductivity set for 'core':": 'warning'}),
         ('k_set_to_0', _spec({'eps_r': 4.0, 'k': 0.0}, heat, 'stationary'), {}),
@@ -42,15 +49,23 @@ def _cases():
 
 
 def _check_unset_values(results_by_name):
-    """Per case the messages 'no <value> set for <materials>:' equal the expected ones; error = failed cases."""
+    """Per case the messages 'no <value> set for <materials>:' and those about a library absorption measured at another
+    wavelength equal the expected ones, each once; error = failed cases."""
     from .schema import get_registry
     from .validate import validate
 
     registry = get_registry()
     details, failed = {}, []
     for name, spec, expected in _cases():
-        found = {issue.message[3:issue.message.index(':') + 1]: issue.level for issue in validate(spec, registry)
-                 if issue.message.startswith('no ') and ' set for ' in issue.message}
+        found = {}
+        for issue in validate(spec, registry):
+            if issue.message.startswith('no ') and ' set for ' in issue.message:
+                key = issue.message[3:issue.message.index(':') + 1]
+            elif issue.message.startswith(_ELSEWHERE):
+                key = _ELSEWHERE
+            else:
+                continue
+            found[key + ' again' if key in found else key] = issue.level
         details[name] = found
         if found != expected:
             failed.append(name)
@@ -63,8 +78,9 @@ UNSET_VALUES_SELFTEST_CASES = (
         name='model_unset_material_values',
         label='Messages about unset material values',
         description='CPU validation runs (model.unset_values): an unset eps_r and an unset absorption of em_fdfd_ez '
-                    '(warning for resonances, note for a driven solve) and an unset k of heat are named with their '
-                    'material; an explicit 0, a material under a pec_domain, rho in a steady solve and the neutral '
+                    '(resonances and a driven solve; once for two physics), the library absorption of silica at 780 nm '
+                    'and an unset k of heat are named with their material; an explicit 0, a material under a '
+                    'pec_domain, rho in a steady solve and the neutral '
                     'mu_r and eps_zz stay silent. error = number of failed cases, tolerance 0.',
         specs=lambda: {},
         check=_check_unset_values,

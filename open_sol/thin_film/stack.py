@@ -17,6 +17,7 @@ from ..core.model_check import SCRIPT_STRICT, reported_elsewhere
 INDEX_SOURCES = ('auto', 'table', 'model')   # library_index sources (library_index docstring)
 _POLE_MODELS = ('drude', 'lorentz')
 SMALL_AMBIENT_LOSS = 1e-3   # k / n of the ambient up to which its real index is used with a warning; above: refused
+TRANSPARENT_AMBIENT = 5e-7  # k / n up to which there is no warning (a loss tangent of 1e-6, transparent glasses)
 _GAIN = ('the index is used as given: linear gain that neither saturates nor lases. An absorbing medium typed as n + '
          'j k instead of n - j k would amplify here')
 LAYER_GAIN = (_GAIN + '. R, T and the negative absorption are those of the steady state, which means nothing above the '
@@ -26,6 +27,11 @@ SUBSTRATE_GAIN = (_GAIN + '. The transmitted wave is the one that leaves the sta
                   'ambiguous')
 AMBIENT_GAIN = ('the real index of the ambient is used, so R, T and the layer absorption are those of a lossless '
                 'ambient. An absorbing medium typed as n + j k instead of n - j k has the same result here')
+
+
+# consequence of a medium without an absorption that holds, and the ways out
+_NO_ABSORPTION = ('the absorbed share and R + T are not those of the material. Pass its index with a measured '
+                  'extinction, nk(n, k), or nk(n, 0) where no loss is meant')
 
 
 def nk(n, k=0.0, model_check=SCRIPT_STRICT):
@@ -52,21 +58,23 @@ def _wavelength_array(wavelengths):
     return values
 
 
-def library_index(name, wavelengths, source='auto', model_check=SCRIPT_STRICT):
+def library_index(name, wavelengths, source='auto', model_check=SCRIPT_STRICT, absorption=True):
     """Complex index n - j k (complex128, one per vacuum wavelength [m]) of library material `name`.
 
-    source 'table': linear interpolation of the material's tabulated n, k (Material.nk_table; ValueError
-    without a table; outside its range model_check.refuse, overridden: n, k of the nearest table end). 'model': the
+    source 'table': linear interpolation of the material's tabulated n, k (Material.nk_table, a formula table with k = 0
+    completed by the library sigma_e; ValueError without a table; outside its range model_check.refuse, overridden: n,
+    k of the nearest table end). 'model': the
     permittivity an EM model of that material gets, eps_r (else the first Drude eps_inf, else 1) - j sigma_e / (omega
     eps0) + the library dispersion poles at omega = 2 pi c / wavelength; without poles this is the library's 1.55 um
     constant at every wavelength. 'auto': 'table' when the material has a table covering every requested wavelength,
     'model' when it has none or the table covers none of them; a table covering only part of them is refused (choose the
     source explicitly: a silent switch inside one sweep would make a step), overridden: 'table'. Anisotropic (eps_xx /
     eps_yy / eps_zz differing from eps_r), magnetic (mu_r != 1) and gyrotropic materials raise in 'model': this solver
-    is isotropic and non-magnetic."""
+    is isotropic and non-magnetic. Absorption data that lack or belong to another wavelength warn; absorption False:
+    only the real part counts, no such warning."""
     if source not in INDEX_SOURCES:
         raise ValueError(f"library_index source must be one of {', '.join(INDEX_SOURCES)}, got {source!r}")
-    from ..materials import REGISTRY, effective_material_data
+    from ..materials import REGISTRY, absorption_gap_text, effective_material_data
     if not isinstance(name, str) or name not in REGISTRY:
         raise ValueError(f'unknown library material {name!r}; known: {sorted(REGISTRY)}')
     wavelengths = _wavelength_array(wavelengths)
@@ -89,6 +97,9 @@ def library_index(name, wavelengths, source='auto', model_check=SCRIPT_STRICT):
                                    f"{wavelengths.max() * 1e9:.6g} nm; pass source 'table' (inside the table only) or "
                                    f"'model' (the EM model data) explicitly", _held_text(table, wavelengths))
                 source, model_check = 'table', reported_elsewhere()
+    gap = absorption_gap_text(name, wavelengths, table=source == 'table')
+    if gap and absorption:
+        model_check.warn(f"library material '{name}': {gap}", _NO_ABSORPTION, key=('absorption', name))
     if source == 'table':
         return _table_index(name, table, wavelengths, model_check)
     return _model_index(name, properties, poles, wavelengths)
@@ -114,8 +125,11 @@ def _table_index(name, table, wavelengths, model_check):
         model_check.refuse(f"library material '{name}': wavelengths {wavelengths.min() * 1e9:.6g}-"
                            f'{wavelengths.max() * 1e9:.6g} nm leave its n, k table ({low * 1e9:.6g}-'
                            f'{high * 1e9:.6g} nm, {table.reference})', _held_text(table, wavelengths))
+    from ..materials import REGISTRY, table_without_absorption
     n = np.interp(wavelengths, table_wavelengths, np.asarray(table.n, dtype=np.float64))
     k = np.interp(wavelengths, table_wavelengths, np.asarray(table.k, dtype=np.float64))
+    if table_without_absorption(REGISTRY[name]):   # the measured sigma_e beside an index formula: k = sigma / (2 n ..)
+        k = REGISTRY[name].optical['sigma_e'] * wavelengths / (4.0 * math.pi * C0 * EPS0 * n)
     return n - 1j * k
 
 
@@ -169,17 +183,19 @@ class LibraryIndex:
         return library_index(self.name, wavelengths, self.source)
 
 
-def medium_index(material, wavelengths, model_check=SCRIPT_STRICT, gain_consequence=_GAIN):
+def medium_index(material, wavelengths, model_check=SCRIPT_STRICT, gain_consequence=_GAIN, absorption=True):
     """Complex index n - j k (complex128, one per vacuum wavelength [m]) of a medium given as a number (real or
     complex), a library material name (LibraryIndex 'auto'), a LibraryIndex or a callable index(wavelengths [m]) ->
     array. ValueError on non-finite values and an index with Re <= 0 and Im = 0; model_check decides on gain (Im > 0:
     the package convention is n - j k for absorbing media; gain_consequence: what an overridden run does with it) and
-    on wavelengths outside a library table."""
+    on wavelengths outside a library table. A real number other than that of a gas, and a library material without an
+    absorption that holds, warn (absorption False: not, only the real part counts); a complex number, as nk(n, 0) gives,
+    says what is meant."""
     wavelengths = _wavelength_array(wavelengths)
     if isinstance(material, str):
-        values = library_index(material, wavelengths, model_check=model_check)
+        values = library_index(material, wavelengths, model_check=model_check, absorption=absorption)
     elif isinstance(material, LibraryIndex):
-        values = library_index(material.name, wavelengths, material.source, model_check)
+        values = library_index(material.name, wavelengths, material.source, model_check, absorption)
     elif callable(material):
         values = np.asarray(material(wavelengths), dtype=np.complex128)
         if values.shape not in ((), wavelengths.shape):
@@ -187,6 +203,8 @@ def medium_index(material, wavelengths, model_check=SCRIPT_STRICT, gain_conseque
                              f'shape {values.shape}')
     elif isinstance(material, (int, float, complex, np.number)) and not isinstance(material, bool):
         values = np.asarray(material, dtype=np.complex128)
+        if absorption and not isinstance(material, (complex, np.complexfloating)) and abs(material - 1.0) > 0.005:
+            model_check.warn(f'medium of index {material:g}: no absorption given (a real number)', _NO_ABSORPTION)
     else:
         raise TypeError(f'a medium is a number, a library material name, a LibraryIndex or a callable of the '
                         f'wavelengths [m], got {type(material).__name__}')
@@ -279,8 +297,8 @@ class Stack:
         model_check.refuse above. ValueError for gain in an incoherent layer (the intensity recursion drops waves whose
         k_z points against their decay, so it would lose the light crossing that layer)."""
         consequences = (AMBIENT_GAIN, *(LAYER_GAIN for _ in self.layers), SUBSTRATE_GAIN)
-        values = np.stack([medium_index(material, wavelengths, model_check, consequence)
-                           for material, consequence in zip(self.media, consequences)])
+        values = np.stack([medium_index(material, wavelengths, model_check, consequence, absorption=number > 0)
+                           for number, (material, consequence) in enumerate(zip(self.media, consequences))])
         for number, layer in enumerate(self.layers, start=1):
             if not layer.coherent and np.any(values[number].imag > 0.0):
                 raise ValueError(f'stack layer {number} ({layer.name!r}) is incoherent and has gain (Im index > 0): '
@@ -298,7 +316,7 @@ class Stack:
                                    f'{SMALL_AMBIENT_LOSS:g} runs with a warning), got k / n up to {loss:.3g}: the '
                                    'incident power is undefined in an absorbing medium; pass its real part or add a '
                                    'thin absorbing layer', lossless)
-            elif loss > 0.0:
+            elif loss > TRANSPARENT_AMBIENT:
                 model_check.warn(f'the ambient absorbs slightly (k / n up to {loss:.3g})', lossless)
             values[0] = ambient.real
         return values

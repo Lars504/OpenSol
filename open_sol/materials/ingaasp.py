@@ -63,7 +63,8 @@ def _entry(gap_wavelength_nm, mobility_n, mobility_p, radiative, auger_text, ind
                         acceptor_ionization_energy=0.035),
         description=f'Undoped In({1.0 - x:.3f})Ga({x:.3f})As({y:.3f})P({1.0 - y:.3f}), lattice-matched to InP, gap '
                     f'{gap:.3f} eV = {gap_wavelength_nm / 1000:g} um (Nahory et al. 1978): {use_text}. The name gives '
-                    'the gap wavelength; the optical data are for 1.55 um, lossless. eps_r from the modified single '
+                    'the gap wavelength; the optical data are for 1.55 um; no measured absorption was found (set '
+                    'sigma_e for your sample). eps_r from the modified single '
                     'oscillator of Broberg and Lindgren 1984 (room temperature), valid only below the gap: '
                     f'{range_text} um here, refused outside; its table (formula values, k = 0) serves an nk_fit entry. '
                     f'{index_text} Other compositions: materials.index_formulas.broberg_ingaasp(y)'

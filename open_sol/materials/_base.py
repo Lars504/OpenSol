@@ -1,7 +1,8 @@
 """Material (library dataclass: EM poles, optical, thermal, mechanical, electrical, magnetic, fluid, film property
 dicts, tables, nonlinear optical data, strengths), variant (an entry that differs from its parent in a few values),
-absorption_conductivity, NkTable (n + j k per wavelength for nk_fit), MaterialTable (a y(x) curve, its axes, units and
-rules), TABLE_KINDS, NonlinearData (SecondOrderData, ThirdOrderData, RamanData) and StrengthData.
+absorption_conductivity, quality_factor_absorption, NkTable (n + j k per wavelength for nk_fit), MaterialTable (a y(x)
+curve, its axes, units and rules), TABLE_KINDS, NonlinearData (SecondOrderData, ThirdOrderData, RamanData) and
+StrengthData.
 
 NkTable: tabulated complex index for the nk_fit dispersion fit. MaterialTable: a tabulated curve with its source;
 TABLE_KINDS: the curves a Material may carry and the model property each feeds."""
@@ -28,6 +29,12 @@ def decibel_per_metre(value):
 def extinction_absorption(k, wavelength):
     """Power absorption coefficient 4 pi k / wavelength [1/m] of an extinction coefficient k at a wavelength [m]."""
     return 4.0 * math.pi * k / wavelength
+
+
+def quality_factor_absorption(quality_factor, permittivity, wavelength):
+    """Power absorption coefficient 2 pi n / (wavelength Q) [1/m] that alone gives a resonator filled with the medium
+    (n^2 = permittivity) this quality factor. Of a measured intrinsic Q (scattering in it) it is an upper limit."""
+    return 2.0 * math.pi * math.sqrt(permittivity) / (wavelength * quality_factor)
 
 
 @dataclass(frozen=True)
@@ -333,6 +340,9 @@ class Material:
     # apart; no physics reads them. The data are the entry's own, or the parent's with changes (the function variant)
     variant_of: str = ''
     variant: str = ''
+    # vacuum wavelength [m] at which the sigma_e of the optical dict holds: validation warns where a model uses it more
+    # than ABSORPTION_WAVELENGTH_TOLERANCE away (sigma_e is one number, a real absorption is not)
+    absorption_wavelength: float = 1.55e-6
 
     def __post_init__(self):
         if (self.variant_of or self.variant) and not (self.variant and self.name.startswith(f'{self.variant_of}_')):
@@ -394,6 +404,24 @@ class Material:
                 raise TypeError(f"material '{self.name}': unsupported EM pole type "
                                 f"{type(pole).__name__}")
         return models
+
+
+# relative distance from Material.absorption_wavelength up to which a library sigma_e is used without a warning (as for
+# the nonlinear data, physics.em.library_nonlinear)
+ABSORPTION_WAVELENGTH_TOLERANCE = 0.1
+
+
+def absorption_range_text(material, wavelengths) -> str:
+    """'measured at .. um, used at .. um' when the sigma_e of a library Material serves a vacuum wavelength [m] of
+    `wavelengths` more than ABSORPTION_WAVELENGTH_TOLERANCE from the one it holds at; '' otherwise, also without one."""
+    held = material.absorption_wavelength
+    if not (material.optical or {}).get('sigma_e') or not len(wavelengths):
+        return ''
+    low, high = min(wavelengths) * 1e6, max(wavelengths) * 1e6
+    if max(abs(low * 1e-6 - held), abs(high * 1e-6 - held)) <= ABSORPTION_WAVELENGTH_TOLERANCE * held:
+        return ''
+    used = f'{low:.4g} um' if high - low < 1e-3 * high else f'{low:.4g} to {high:.4g} um'
+    return f'measured at {held * 1e6:.4g} um, used at {used}'
 
 
 _PROPERTY_DICTS = ('optical', 'thermal', 'mechanical', 'electrical', 'magnetic', 'fluid', 'film')

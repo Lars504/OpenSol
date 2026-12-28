@@ -1,8 +1,8 @@
 """Library materials LITHIUM_NIOBATE_Z_CUT / _X_CUT: uniaxial lithium niobate films at 1.55 um (n_o / n_e along the
-optic axis), thermal, elastic and DC data, clamped Pockels coefficients (z cut: for a field along z, 3D models);
-_X_CUT_ANNEALED and _X_CUT_AS_SLICED: the x cut with absorption."""
+optic axis), thermal, elastic and DC data, clamped Pockels coefficients (z cut: for a field along z, 3D models)
+and the absorption of the bulk crystal; _X_CUT_ANNEALED and _X_CUT_AS_SLICED: the x cut with that of thin films."""
 from ._base import (Material, NonlinearData, SecondOrderData, absorption_conductivity, decibel_per_metre,
-                    variant)
+                    quality_factor_absorption, variant)
 
 
 def _nonlinear(optic_axis):
@@ -15,10 +15,20 @@ def _nonlinear(optic_axis):
                   "(d22 opposite to d31 and d33): handbook values (Nikogosyan, 'Nonlinear Optical Crystals', 2005)"))
 
 
+# Intrinsic Q near 1.55 um of a polished disk of bulk congruent crystal, so the absorption is at most this:
+# arXiv:1707.02028 (2017). Shams-Ansari et al. (below) put bulk congruent crystal at about 0.2 dB/m too.
+LITHIUM_NIOBATE_BULK_Q = 1.7e8
+_ORDINARY_PERMITTIVITY = 4.889
+_BULK_ABSORPTION_CONDUCTIVITY = absorption_conductivity(
+    quality_factor_absorption(LITHIUM_NIOBATE_BULK_Q, _ORDINARY_PERMITTIVITY, 1.55e-6), _ORDINARY_PERMITTIVITY)
+_BULK_ABSORPTION_TEXT = ('sigma_e: at most 0.053 1/m (0.23 dB/m) at 1.55 um, the loss of a polished disk of bulk '
+                         'congruent crystal (Q 1.7e8, arXiv:1707.02028), the same along every axis (from n_o; 3 % '
+                         'more loss for n_e). ')
+
 LITHIUM_NIOBATE_Z_CUT = Material(
     name='lithium_niobate_z_cut',
     # n_o = 2.211 in plane (E_x, E_y), n_e = 2.138 along the optic axis z (E_z)
-    optical=dict(eps_r=4.889, eps_zz=4.571),
+    optical=dict(eps_r=_ORDINARY_PERMITTIVITY, eps_zz=4.571, sigma_e=_BULK_ABSORPTION_CONDUCTIVITY),
     # alpha: a-axis (in plane), alpha_zz: c-axis along the optic axis z (solid_mechanics only)
     thermal=dict(k=4.6, rho=4640.0, cp_=628.0, dndT_xx=3.0e-6, dndT_yy=3.0e-6, dndT_zz=3.3e-5, alpha=1.5e-5,
                  alpha_zz=7.5e-6),
@@ -30,7 +40,9 @@ LITHIUM_NIOBATE_Z_CUT = Material(
     description='Z-cut lithium niobate film at 1.55 um and room temperature, optic axis z (out of plane): eps_zz = '
                 'n_e^2 (n_e = 2.138) is seen by E_z (em_fdtd_ez, em_fdfd_ez), and the isotropic xy plane has eps_r = '
                 'n_o^2 (n_o = 2.211), seen by E_x / E_y (em_fdtd_hz, em_fdfd_hz). An eps_r override therefore does '
-                'not change E_z: set eps_zz. Lossless and non-dispersive. dndT_zz is dn_e/dT, dndT_xx = dndT_yy '
+                f'not change E_z: set eps_zz. {_BULK_ABSORPTION_TEXT}Films sliced from the crystal absorb more until '
+                'annealed (values at lithium_niobate_x_cut_as_sliced). Non-dispersive. dndT_zz is dn_e/dT, dndT_xx = '
+                'dndT_yy '
                 'dn_o/dT (approximate). For an x-cut film (optic axis along x) use lithium_niobate_x_cut. k and '
                 'alpha are a-axis values, alpha_zz the c-axis expansion (solid_mechanics only); '
                 'alpha is the free crystal (a film bonded to Si follows the substrate: set alpha and alpha_zz to '
@@ -44,7 +56,7 @@ LITHIUM_NIOBATE_Z_CUT = Material(
                 'included: an in-plane applied field acts through r22 (opposite signs on n_xx and n_yy) and r51, which '
                 'depend on how the crystal X axis lies in the plane; a crystal entry carries them.',
     summary='Z-cut lithium niobate film at 1550 nm: refractive index 2.138 for the electric field along z (out of '
-            'the plane), 2.211 in the plane.\n\n'
+            'the plane), 2.211 in the plane, with the small absorption of the bulk crystal.\n\n'
             "To change the out-of-plane value, edit 'Relative permittivity, z (out of plane)', not 'Relative "
             "permittivity'.\n\n"
             'Carries the electro-optic (Pockels) coefficients for a field applied along z, used in 3D models only.',
@@ -54,7 +66,7 @@ LITHIUM_NIOBATE_Z_CUT = Material(
 LITHIUM_NIOBATE_X_CUT = Material(
     name='lithium_niobate_x_cut',
     # optic axis (crystal z) along model x: n_e = 2.138 for E_x, n_o = 2.211 for E_y and E_z
-    optical=dict(eps_r=4.889, eps_xx=4.571),
+    optical=dict(eps_r=_ORDINARY_PERMITTIVITY, eps_xx=4.571, sigma_e=_BULK_ABSORPTION_CONDUCTIVITY),
     # alpha: a-axis (y, z), alpha_xx: c-axis along the optic axis x
     thermal=dict(k=4.6, rho=4640.0, cp_=628.0, dndT_xx=3.3e-5, dndT_yy=3.0e-6, dndT_zz=3.0e-6, alpha=1.5e-5,
                  alpha_xx=7.5e-6),
@@ -64,11 +76,12 @@ LITHIUM_NIOBATE_X_CUT = Material(
     electrical=dict(eps_dc=43.0, eps_dc_xx=28.0, r=8.6e-12, r_xx=30.8e-12),
     description='X-cut lithium niobate film at 1.55 um and room temperature in top view, optic axis (crystal z) along '
                 'model x: eps_xx = n_e^2 is seen by E_x (em_fdtd_hz, em_fdfd_hz, em_modes), eps_r = n_o^2 by E_y '
-                'and E_z. Lossless (lithium_niobate_x_cut_annealed and _as_sliced hold measured absorption) and '
-                'non-dispersive. dndT_xx is dn_e/dT, dndT_yy = dndT_zz dn_o/dT '
+                f'and E_z. {_BULK_ABSORPTION_TEXT}Thin films: lithium_niobate_x_cut_annealed and _as_sliced hold '
+                'their measured absorption. Non-dispersive. dndT_xx is dn_e/dT, dndT_yy = dndT_zz dn_o/dT '
                 '(approximate); k and alpha are a-axis values, alpha_xx the c-axis expansion along x, both the free '
                 'crystal (a film bonded to Si follows the substrate: set alpha and alpha_xx; an alpha override alone '
-                'keeps the library alpha_xx). eps_dc_xx = eps_c and eps_dc = eps_a are clamped values (eps^S, as for RF / '
+                'keeps the library alpha_xx). eps_dc_xx = eps_c and eps_dc = eps_a are clamped values (eps^S, as for '
+                'RF / '
                 'electro-optic electrodes). Pockels coefficients for an applied field along the optic axis '
                 "(electrostatics_em_pockels with field_component 'x'): r_xx = r33 (n_e, E_x of the H_z types), r = "
                 'r13 on r_yy and r_zz (n_o), both clamped (r^S, consistent with the clamped eps_dc; the unclamped '
@@ -76,7 +89,7 @@ LITHIUM_NIOBATE_X_CUT = Material(
                 'acts through r22 / r51 terms, not included '
                 "(keep field_component 'x', in 3D models too).",
     summary='X-cut lithium niobate film at 1550 nm, optic axis along x: refractive index 2.138 for the electric field '
-            'along x, 2.211 along y and z.\n\n'
+            'along x, 2.211 along y and z, with the small absorption of the bulk crystal.\n\n'
             'Carries the electro-optic (Pockels) coefficients for a field applied along x, as between electrodes on '
             'either side of a waveguide running along y.',
     nonlinear=_nonlinear('x'),
@@ -95,7 +108,7 @@ LITHIUM_NIOBATE_X_CUT_ANNEALED = variant(
                 'lithium_niobate_x_cut only by sigma_e, the absorption of about 0.2 dB/m (0.046 1/m) at 1.55 um '
                 f'{_ABSORPTION_SOURCE}The authors put bulk congruent crystal at about the same value. One film, no '
                 f'uncertainty stated.{_ABSORPTION_RANGE} FDTD at single precision cannot hold so '
-                'small a loss (validation warns).',
+                'small a loss: use a resonance or frequency-domain solve where it counts.',
     summary='X-cut lithium niobate film after an anneal in oxygen, which heals the damage of the film transfer: as '
             'Lithium niobate x cut, with its absorption at 1550 nm (0.2 decibel per metre).',
     optical=dict(sigma_e=absorption_conductivity(decibel_per_metre(0.2), LITHIUM_NIOBATE_X_CUT.optical['eps_r'])),

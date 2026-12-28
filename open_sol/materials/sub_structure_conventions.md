@@ -31,9 +31,16 @@ Read the first two sections always, then the section of your kind of data (`grep
   what differs, at which condition, from which source, with uncertainty and validity. An entry whose data are its own
   (`water_532nm`, the dispersive ones) sets the two fields by hand.
 - Absorption is `sigma_e`, computed at import from the number of the source (`absorption_conductivity` with
-  `decibel_per_metre` or `extinction_absorption`), and never replaces the lossless plain entry. Measured on a device:
-  say what surfaces, cladding or scattering add, or leave it out. Add its alpha to `_VARIANT_ABSORPTION` in `selftests`.
-- With absorption `nk_table=None`: an nk_fit drops the optical dict. The refusal then names the parent and sigma_e.
+  `decibel_per_metre`, `extinction_absorption` or `quality_factor_absorption`). The plain entry holds the lowest
+  absorption found measured in good material (the text says bulk or film, and "at most" for a limit), worse processes
+  are variants. No source opened: leave it unset, never 0 and never the value of a similar material. Measured on a
+  device: say what surfaces, cladding or scattering add, or leave it out. Add its alpha to `_VARIANT_ABSORPTION` or
+  `_PLAIN_ABSORPTION` in `selftests`.
+- It holds at `Material.absorption_wavelength` (default 1.55 um) within `ABSORPTION_WAVELENGTH_TOLERANCE`; a solver used
+  elsewhere warns (`absorption_range_text`). A solver that takes library names asks `absorption_gap_text`.
+- A formula table (k = 0 throughout) says nothing about loss: whoever reads it adds the sigma_e of the entry
+  (`table_without_absorption`). A table with k replaces it. A variant with absorption has `nk_table=None`: an nk_fit
+  refuses and names the parent and sigma_e.
 - Code that compares a library name with a fixed string ('air', 'helium_4') asks `base_entry(name)`, so that a variant
   counts as its parent. Lists use `library_order()`. `variants_with(name, property)` finds the relatives that set one.
 

@@ -1,6 +1,6 @@
 """Library materials SILICON_DISPERSIVE, SILICA_DISPERSIVE and SILICON_NITRIDE_DISPERSIVE: the published index formula
-of each as undamped poles (exactly no loss), so EM solves get the right index at every wavelength and the right group
-index; DISPERSIVE_FORMULAS (the formula behind each) and the closed-form pole helpers."""
+of each as undamped poles, with the sigma_e of the plain entry as absorption, so EM solves get the right index at every
+wavelength and the right group index; DISPERSIVE_FORMULAS (the formula behind each) and the closed-form pole helpers."""
 # Entries of their own: the plain ones keep one 1.55 um index, which existing models read. The poles follow from the
 # formula coefficients in closed form at import (no fit), with
 #   - eps_inf >= 1 and non-negative strengths (a stable FDTD update; Im eps = 0 exactly, as gamma = 0),
@@ -87,7 +87,8 @@ SILICON_NITRIDE_INDEX = IndexFormula(sellmeier(1.0, (_NITRIDE_ULTRAVIOLET_TERM, 
 _SILICA_STRENGTH, _SILICA_RESONANCE, _SILICA_CONSTANT = merged_ultraviolet_term(SILICA_ULTRAVIOLET_TERMS)
 
 # caveats every entry shares (what the solvers do with poles)
-_POLE_TEXT = (' The poles are undamped, so there is no absorption at any wavelength. eps_r / eps_inf is only the '
+_POLE_TEXT = (' The poles are undamped: the only absorption is sigma_e, the value of the plain entry (its source and '
+              'what films and devices add are described there), measured near 1.55 um. eps_r / eps_inf is only the '
               'constant part under the poles: do not set eps_r to n^2 on this entry. FDTD usually needs a lower '
               'courant_factor than its default (the error names the largest stable one). In the frequency-domain '
               'solvers (em_modes, em_fdfd_*, em_eme, em_eme_3d) the entry acts at each wavelength as a plain material '
@@ -102,7 +103,7 @@ SILICON_DISPERSIVE = Material(
     name='silicon_dispersive',
     variant_of='silicon', variant='index changes with wavelength (1.2 to 14 um)',
     em=sellmeier_pole(*single_oscillator_term(_SILICON_CONSTANT, _SILICON_SLOPE, REFERENCE_WAVELENGTH * 1e6)),
-    optical=dict(eps_r=1.0),   # eps_inf of the oscillator
+    optical=dict(eps_r=1.0, sigma_e=SILICON.optical['sigma_e']),   # eps_r: eps_inf of the oscillator
     thermal=dict(SILICON.thermal),
     nonlinear=SILICON.nonlinear,
     strength=SILICON.strength,
@@ -117,7 +118,7 @@ SILICON_DISPERSIVE = Material(
                 "table is Li's formula itself (k = 0). Formula coefficients checked against tabulated values of it, "
                 'not against the paper. Other data as in silicon.' + _POLE_TEXT,
     summary='Crystalline silicon whose refractive index changes with wavelength as measured (1.2 to 14 micrometres), '
-            'without loss.\n\n' + _SUMMARY_END,
+            'with the tiny absorption of the purest crystals at 1550 nm.\n\n' + _SUMMARY_END,
     nk_table=SILICON_INDEX.nk_table(),
 )
 
@@ -125,7 +126,7 @@ SILICA_DISPERSIVE = Material(
     name='silica_dispersive',
     variant_of='silica', variant='index changes with wavelength (0.4 to 3.7 um)',
     em=(sellmeier_pole(_SILICA_STRENGTH, _SILICA_RESONANCE), sellmeier_pole(*SILICA_INFRARED_TERM)),
-    optical=dict(eps_r=1.0 + _SILICA_CONSTANT),
+    optical=dict(eps_r=1.0 + _SILICA_CONSTANT, sigma_e=SILICA.optical['sigma_e']),
     thermal=dict(SILICA.thermal),
     nonlinear=SILICA.nonlinear,
     strength=SILICA.strength,
@@ -138,14 +139,15 @@ SILICA_DISPERSIVE = Material(
                 'of the formula above 0.8 um, 2e-5 at 0.4 um and 4e-4 at 0.25 um. Its table is the formula itself (k = '
                 '0). Other data as in silica.' + _POLE_TEXT,
     summary='Fused silica glass whose refractive index changes with wavelength as measured (0.4 to 3.7 micrometres), '
-            'without loss.\n\n' + _SUMMARY_END,
+            'with the tiny loss of fibre glass at 1550 nm.\n\n' + _SUMMARY_END,
     nk_table=SILICA_INDEX.nk_table(),
 )
 
 SILICON_NITRIDE_DISPERSIVE = Material(
     name='silicon_nitride_dispersive',
     variant_of='silicon_nitride', variant='index changes with wavelength (0.31 to 5.5 um)',
-    # no optical dict: the background is the eps_inf = 1 of the Drude pole
+    # no eps_r: the background is the eps_inf = 1 of the Drude pole
+    optical=dict(sigma_e=SILICON_NITRIDE.optical['sigma_e']),
     em=(far_infrared_pole(*_NITRIDE_INFRARED_TERM, eps_inf=1.0), sellmeier_pole(*_NITRIDE_ULTRAVIOLET_TERM)),
     thermal=dict(SILICON_NITRIDE.thermal),
     nonlinear=SILICON_NITRIDE.nonlinear,
@@ -159,7 +161,7 @@ SILICON_NITRIDE_DISPERSIVE = Material(
                 'Lorentz pole to your measured film. Its table is the formula itself (k = 0). Coefficients checked '
                 'against refractiveindex.info, not against the paper. Other data as in silicon_nitride.' + _POLE_TEXT,
     summary='Silicon nitride film whose refractive index changes with wavelength as measured (0.31 to 5.5 '
-            'micrometres), without loss.\n\n' + _SUMMARY_END,
+            'micrometres), with the lowest absorption measured at 1550 nm.\n\n' + _SUMMARY_END,
     nk_table=SILICON_NITRIDE_INDEX.nk_table(),
 )
 

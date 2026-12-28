@@ -29,6 +29,8 @@ reference planes).
   is arithmetic in eps; Li's inverse rule then acts on the averaged cells.
 - The superstrate counts as lossless everywhere, because the incident flux is defined there: with an accepted or
   overridden loss or gain its real permittivity is used.
+- `Medium.absorption_gap` says what the absorption of a medium lacks; a solve warns once per medium. `constant` takes a
+  real number as "not given" and a complex one (2.1 + 0j) as meant: convert with complex() only after that test.
 - Repeated Layer objects share their modes within an angle batch: append the same object, not a copy.
 
 ## Self-tests

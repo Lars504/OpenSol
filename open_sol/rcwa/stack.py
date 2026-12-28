@@ -28,7 +28,8 @@ _MATRICES_PER_ANGLE = 24
 DEFAULT_RESOLUTION_1D = 1024      # raster cells of a shape-built 1D layer
 DEFAULT_RESOLUTION_2D = (256, 256)
 DEFAULT_SUPERSAMPLE = 8           # sub-points per cell and axis for circles, polygons and rotated rectangles
-_LOSSLESS_TOLERANCE = 1e-12       # |Im eps| / Re eps of the superstrate: round-off
+_GAIN_TOLERANCE = 1e-12           # Im eps / Re eps of the superstrate: round-off
+TRANSPARENT_TANGENT = 1e-6        # loss tangent of the superstrate without a warning (transparent glasses)
 SMALL_SUPERSTRATE_LOSS = 1e-3     # -Im eps / Re eps up to which its real part is used with a warning; above: refused
 _NORMAL_ORDER = 1e-12             # |k_par| / k0 below which an order's s vector is the incident one
 
@@ -174,6 +175,7 @@ class Stack:
         incident_flux = np.empty((nw, na, 2))
         eps_superstrate, eps_substrate = np.empty(nw), np.empty(nw, dtype=np.complex128)
         self._report_superstrate_loss(wavelengths, model_check)
+        self._report_missing_absorption(wavelengths, model_check)
         batch = max(1, int(BATCH_BYTES // (_MATRICES_PER_ANGLE * 16 * (2 * nh) ** 2)))
         for iw, wavelength in enumerate(wavelengths):
             media = self._media(wavelength, harm, factorization, model_check)
@@ -244,6 +246,7 @@ class Stack:
         if factorization not in fourier.FACTORIZATIONS:
             raise ValueError(f'factorization must be one of {fourier.FACTORIZATIONS}, got {factorization!r}')
         self._report_superstrate_loss((wavelength,), model_check)
+        self._report_missing_absorption((wavelength,), model_check)
         media = self._media(wavelength, harm, factorization, model_check)
         return _solve_batch(self, media, harm, wavelength, theta, phi, keep_regions=True)
 
@@ -263,13 +266,27 @@ class Stack:
         lossless = ('the real part of its permittivity is used, so amplitudes and efficiencies are those of a lossless '
                     'superstrate (amplitude errors of the order of the loss tangent), without the absorption or gain '
                     'along the way to the stack')
-        if max(losses) > SMALL_SUPERSTRATE_LOSS or min(losses) < -_LOSSLESS_TOLERANCE:
+        if max(losses) > SMALL_SUPERSTRATE_LOSS or min(losses) < -_GAIN_TOLERANCE:
             model_check.refuse(f"superstrate '{self.superstrate.name}' must be lossless (the incident power is defined "
                                f'there; a loss tangent up to {SMALL_SUPERSTRATE_LOSS:g} runs with a warning), got a '
                                f'loss tangent -Im eps / Re eps of {loss:.3g} (negative: gain)', lossless)
-        elif loss > _LOSSLESS_TOLERANCE:
+        elif loss > TRANSPARENT_TANGENT:
             model_check.warn(f"superstrate '{self.superstrate.name}' absorbs slightly (loss tangent up to {loss:.3g})",
                              lossless)
+
+    def _report_missing_absorption(self, wavelengths, model_check):
+        """Once per call and medium: model_check.warn for a medium of the stack without an absorption that holds at the
+        wavelengths [m] (media.Medium.absorption_gap)."""
+        media = [self.substrate]   # of the superstrate the real part counts, and says so (_report_superstrate_loss)
+        for layer in self.layers:
+            media += [layer.background, *(medium for _, medium in layer.paints)]
+        found = {medium.name: gap for medium in media if getattr(medium, 'absorption_gap', None) is not None
+                 and (gap := medium.absorption_gap(wavelengths))}
+        for name, gap in found.items():
+            model_check.warn(f"medium '{name}': {gap}",
+                             'the absorbed share and the sum of the efficiencies are not those of the material. Give a '
+                             'complex permittivity with its measured loss (Im < 0), with + 0j where no loss is meant',
+                             key=('absorption', name))
 
     def _media(self, wavelength, harm, factorization, model_check):
         """Per-wavelength media: superstrate eps (real), substrate eps and per distinct layer ('uniform', eps) or

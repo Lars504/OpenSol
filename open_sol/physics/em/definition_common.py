@@ -27,10 +27,9 @@ from ...solvers.explicit_kernels import stepper_precision
 # OPTOMECHANICAL_STUDIES (studies eigen- or mode-solving an optical physics for g0) are re-exported to the EM
 # definitions
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY,
-                             GYRATION_PROPERTY_NAMES, MODE_ANALYSIS_STUDY, NONLINEAR_STUDY, OPTOMECHANICAL_STUDIES,
-                             PERMITTIVITY_PROPERTY_NAMES, TIME_DEPENDENT_STUDY, DomainRequirements, Issue, Param,
-                             UnsetValue,
-                             array_owner, coupling_reads_absorbed_power, coupling_writes, feature_path, known_physics,
+                             GYRATION_PROPERTY_NAMES, OPTOMECHANICAL_STUDIES, PERMITTIVITY_PROPERTY_NAMES,
+                             TIME_DEPENDENT_STUDY, DomainRequirements, Issue, Param, UnsetValue, array_owner,
+                             coupling_reads_absorbed_power, coupling_writes, feature_path, known_physics,
                              output_field_names, permittivity_arrays, refusal_issue, resolve_values,
                              state_field_names)
 from . import PARKABLE_ARRAYS, EMPhysics
@@ -291,25 +290,18 @@ def em_material_params(polarization, helps, tips=None):
 
 
 # ---- material values left unset (PhysicsType.unset_values) ----
-_LOSS_STUDIES = (EIGENFREQUENCY_STUDY, MODE_ANALYSIS_STUDY, NONLINEAR_STUDY)   # a result is a loss or limited by it
-
-
 def _permittivity_gap(vctx, material, properties, poles):
     """Whether an unset permittivity is an assumption: not with poles (their eps_inf is the background)."""
     return not poles
 
 
-def _absorption_level(vctx, physics_spec, settings_values):
-    """A warning where the study gives a Q factor, linewidth or propagation loss, else a note."""
-    counts = (vctx.study_type in _LOSS_STUDIES or physics_spec.type == 'em_modes'
-              or eigen_solved(vctx.spec, physics_spec.name))
-    return 'warning' if counts else 'info'
-
-
 def _absorption_gap(vctx, material, properties, poles):
     """Whether an unset sigma_e is an assumption: not for a gas or vacuum, a material without permittivity (reported as
-    such), one with a damped pole, or poles the user wrote (their damping is given, 0 included)."""
-    if material.dispersion or is_gas_or_vacuum(vctx, properties):
+    such), one with a damped pole, or poles the user wrote (their damping is given, 0 included; an nk_fit or crystal
+    entry gives none)."""
+    if is_gas_or_vacuum(vctx, properties) or any(
+            isinstance(pole, dict) and pole.get('model') not in ('nk_fit', 'crystal')
+            for pole in material.dispersion or ()):
         return False
     if any(evaluates_to(pole.get('gamma'), vctx.parameters, lambda gamma: gamma > 0.0) for pole in poles):
         return False
@@ -318,10 +310,42 @@ def _absorption_gap(vctx, material, properties, poles):
                               for value in values)
 
 
-def em_unset_values(material_properties, slots, covered_by=('pec_domain',), time_domain=False) -> tuple:
+def _absorption_elsewhere(time_domain, wavelengths_of):
+    """UnsetValue.misused of the absorption: names the materials whose library sigma_e (not one the user typed) serves
+    wavelengths far from the one it was measured at (materials.absorption_range_text). wavelengths_of: the
+    solved_wavelengths hook of the type (None: all_solved_wavelengths); time_domain: the source wavelengths instead."""
+    def misused(vctx, physics_spec, physics_type, settings_values, held):
+        from ...materials import REGISTRY, absorption_range_text   # materials imports physics.em
+        if time_domain:
+            wavelengths = [values['wavelength'] for _, values in _source_values(vctx, physics_spec, physics_type)]
+        else:
+            wavelengths = (wavelengths_of or all_solved_wavelengths)(
+                vctx.spec, physics_spec, settings_values, vctx.parameters, vctx.registry) or ()
+        wavelengths = [value for value in wavelengths if isinstance(value, (int, float)) and 0.0 < value < math.inf]
+        found = []
+        for material, properties, _ in held:
+            entry = REGISTRY.get(material.library) if isinstance(material.library, str) else None
+            if entry is None or not isinstance(material.properties, dict) or (
+                    material.properties.get('sigma_e') is not None or properties.get('sigma_e') is None):
+                continue
+            reach = absorption_range_text(entry, wavelengths)
+            if reach:
+                found.append(f"'{material.name}' ({entry.name}: {reach})")
+        if not found:
+            return ''
+        return (f"the library absorption (sigma_e) of {', '.join(found)} does not hold at the wavelength of the "
+                'light: absorption can change by orders of magnitude, so a Q factor, linewidth, propagation loss or '
+                'absorbed power is not that of the material. Set sigma_e = eps0 c0 n alpha with the power absorption '
+                'alpha [1/m] measured at your wavelength; sigma_e = 0 says that no loss is meant.')
+    return misused
+
+
+def em_unset_values(material_properties, slots, covered_by=('pec_domain',), time_domain=False,
+                    wavelengths=None) -> tuple:
     """UnsetValues (permittivity, absorption) of an EM type with these material Params and permittivity slots;
     covered_by: its feature types that replace the material; time_domain: a time-stepping type, where a small sigma_e
-    needs more than single precision (_faint_loss_issues), so the remedy says so."""
+    needs more than single precision (_faint_loss_issues), so the remedy says so; wavelengths: solved_wavelengths hook
+    of a type that takes them neither from its sources nor from the wavelength setting or study."""
     small = (' A very small sigma_e is lost in single-precision time stepping: it needs double precision, where the '
              'type has it, or a frequency-domain type.' if time_domain else '')
     return (
@@ -333,7 +357,8 @@ def em_unset_values(material_properties, slots, covered_by=('pec_domain',), time
                    'the linear absorption is 0 there, so a Q factor, linewidth, propagation loss or absorbed power '
                    'leaves it out',
                    'Set sigma_e or a dispersion model with damping; sigma_e = 0 says that no loss is meant.' + small,
-                   instead=('sigma_m',), covered_by=covered_by, level=_absorption_level, concerns=_absorption_gap))
+                   instead=('sigma_m',), covered_by=covered_by, concerns=_absorption_gap,
+                   misused=_absorption_elsewhere(time_domain, wavelengths)))
 
 
 # ---- feature parameters ----
@@ -2176,12 +2201,17 @@ def _monitor_band_issues(vctx, physics_spec, physics_type, sources):
 # loss per time step sigma_e dt / (eps0 eps_r) below which single precision garbles it: the E update multiplies by 1 -
 # loss, and float32 numbers just below 1 are 6e-8 apart
 _SINGLE_PRECISION_LOSS = 10 * 2.0 ** -24
+_NOTICED_LOSS = 1e-3          # share of the energy lost over the whole run from which a faint sigma_e counts
+_LONGEST_RUN = 1e-10          # s, the run length judged without a study duration (a few million steps)
 
 
 def _faint_loss_issues(vctx, physics_spec, physics_type):
     """Warning naming the materials whose constant sigma_e is too small for the float32 update of a time-stepping type
-    (_SINGLE_PRECISION_LOSS); [] at stepper precision 'double' or without a time step estimate."""
+    (_SINGLE_PRECISION_LOSS) while the run is long enough for it to take _NOTICED_LOSS of the energy; [] at stepper
+    precision 'double' or without a time step estimate."""
     dt = getattr(vctx.mesh, 'dt', None)
+    duration = study_duration(vctx)
+    duration = duration if isinstance(duration, (int, float)) and duration > 0.0 else _LONGEST_RUN
     if not dt or resolved_stepper_precision(vctx.solvers(physics_spec)) == 'double':
         return []
     faint = []
@@ -2190,7 +2220,8 @@ def _faint_loss_issues(vctx, physics_spec, physics_type):
             continue
         sigma_e = plain_number(properties.get('sigma_e'), vctx.parameters)
         permittivity = plain_number(properties.get('eps_r'), vctx.parameters) or 1.0
-        if sigma_e and 0.0 < sigma_e * dt < _SINGLE_PRECISION_LOSS * EPS0 * abs(permittivity):
+        capacity = EPS0 * abs(permittivity)
+        if sigma_e and _NOTICED_LOSS * capacity / duration < sigma_e < _SINGLE_PRECISION_LOSS * capacity / dt:
             faint.append(f"'{material.name}' ({sigma_e:.3g} S/m)")
     if not faint:
         return []
