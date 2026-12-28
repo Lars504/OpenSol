@@ -27,7 +27,8 @@ import numpy as np
 from .constants import K_B
 
 # What holds a vortex: nothing, the rough surface, it is not there; >= 0: the pin of that index in FilmScene.pins.
-FREE, ROUGH, ABSENT = -1, -2, -3
+# On a round body ROUGH is a rim or valley of the film itself, ROUGH_ROUND its rough surface.
+FREE, ROUGH, ABSENT, ROUGH_ROUND = -1, -2, -3, -4
 NOT_DRAWN, NOT_JOINED = 'the turns are not drawn', 'no line joins them'    # in the notes on drawn paths of vortices
 KINDS = ('strip', 'planar', 'outline', 'surface')
 PATTERNS = ('travelling', 'standing')
@@ -98,10 +99,12 @@ class FilmMovingFlow:
 
 @dataclass
 class FilmPin:
-    """A place that holds vortices (occupied or not): a disk of `radius` [m] in the film."""
+    """A place that holds vortices (occupied or not): a disk of `radius` [m] in the film. normal: outwards there (None:
+    up)."""
     position: np.ndarray
     radius: float
     label: str = ''
+    normal: np.ndarray | None = None
 
 
 @dataclass
@@ -453,7 +456,7 @@ _LISTS = {'bodies': {'positions': np.float64, 'cells': np.int32, 'edges': np.int
           'waves': {'eta': np.complex64, 'velocity': np.complex64, 'solid_amplitudes': np.complex64},
           'vortices': {'position': np.float64, 'normal': np.float64, 'path': np.float64, 'path_times': np.float64,
                        'path_held': np.int32, 'path_gap': np.int32},
-          'pins': {'position': np.float64}, 'currents': {'center': np.float64},
+          'pins': {'position': np.float64, 'normal': np.float64}, 'currents': {'center': np.float64},
           'corners': {'line': np.float64, 'radius': np.float64, 'foot': np.float64, 'sides': np.float32,
                       'rise': np.complex64}, 'mirrors': {},
           'traps': {'position': np.float64, 'pass_position': np.float64}, 'vortex_energies': {'energy': np.float32}}

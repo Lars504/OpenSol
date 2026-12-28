@@ -133,6 +133,29 @@ class SurfaceLoops:
         beside = normals[self.edge_elements, self._local]                                       # (e, 2, 3)
         return inner & (np.einsum('ec,ec->e', beside[:, 0], beside[:, 1]) < CREASE)
 
+    def corner_tips(self) -> tuple:
+        """Per node of the film: (2 pi - the angles of its elements around it, 0 on edge lines and where a real corner of
+        the solid is: other than none or two creases; its share of the film area; (n, 3) mean vector along the crease from
+        node to node, 0 without). A smooth body has the angle 2 pi everywhere, also on a sharp rim; flat facets
+        have not."""
+        from ...fem.assembly3d import _face_basis_derivatives
+        count, space = self.space.n_dofs, self.space
+        one, two = np.moveaxis(np.einsum('qna,mnc->mqac', _face_basis_derivatives(2, np.eye(3)), self.nodes), 2, 0)
+        first = np.stack([one[:, 0], -one[:, 1], -two[:, 2]], axis=1)
+        second = np.stack([two[:, 0], two[:, 1] - one[:, 1], one[:, 2] - two[:, 2]], axis=1)
+        angles = np.arctan2(np.linalg.norm(np.cross(first, second), axis=-1), (first * second).sum(axis=-1))
+        nodes = self.corner_dofs.ravel()
+        missing = np.where(np.isin(np.arange(count), nodes),
+                           2.0 * math.pi - np.bincount(nodes, angles.ravel(), minlength=count), 0.0)
+        ends = self.edges[self.creases]
+        missing[~np.isin(np.bincount(ends.ravel(), minlength=count), (0, 2)) | (self.line_of_node >= 0)] = 0.0
+        along, start = np.zeros((count, 3)), np.full(count, -1)
+        for node, other in np.concatenate([ends, ends[:, ::-1]]).tolist():
+            away = space.dof_points[other] - space.dof_points[node]
+            along[node] += 0.5 * away if start[node] < 0 else -0.5 * away
+            start[node] = other
+        return missing, np.bincount(nodes, np.repeat(space.element_areas / 3.0, 3), minlength=count), along
+
     # ---- handles ----
     def _count_handles(self) -> None:
         space, count = self.space, self.space.n_components

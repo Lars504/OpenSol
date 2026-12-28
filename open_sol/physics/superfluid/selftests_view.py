@@ -237,7 +237,7 @@ def _check_unresolved(checks, results):
                                  for note in scene.notes), scene.notes)
     places = np.zeros((4, 4))
     places[:, 2] = 0.0, 80.0, 160.0, 200.0
-    angle, gaps, left_out = _drawn_way(places, np.zeros(4), True)
+    angle, gaps, left_out = _drawn_way(places, np.zeros(4), True, np.zeros(4, dtype=bool))
     checks.add('resolved_as_it_is', not gaps.any() and left_out == 0.0 and np.allclose(np.degrees(angle), places[:, 2]))
     times, *_, angle, held, gaps = _along_arcs(np.arange(4.0), *places.T[:2], angle, np.array([-1, -1, -2, -2]),
                                                np.array([False, False, True, False]))

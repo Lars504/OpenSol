@@ -195,7 +195,8 @@ def film_page_data(scene, title=None, subtitle='', figure=None) -> dict:
                     for mirror in scene.mirrors],
         'flow': None if scene.flow is None else _b64(scene.flow[nodes], '<f4'),
         'vortices': [_vortex(vortex, scene, scale) for vortex in scene.vortices],
-        'pins': [{'position': _vector(pin.position, scale), 'radius': float(pin.radius) / scale, 'label': pin.label}
+        'pins': [{'position': _vector(pin.position, scale), 'radius': float(pin.radius) / scale, 'label': pin.label,
+                  'normal': None if pin.normal is None else _vector(pin.normal)}
                  for pin in scene.pins],
         'currents': [{'text': current.text, 'quanta': float(current.quanta), 'circulation': float(current.circulation),
                       'center': _vector(current.center, scale), 'radius': float(current.radius) / scale}

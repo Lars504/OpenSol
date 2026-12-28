@@ -464,6 +464,11 @@ class FilmVortices:
         self._speeds = third_sound_speed(local, solver.law, fraction)
         self.mass_at_quadrature = helium.density * fraction * local                             # D (m, q)
         self._compare_films()
+        for name, speed in () if self.motion is None else self.motion.making_speeds():
+            if speed >= self._speeds.max():
+                raise ValueError(f'{self.label}: {name} {speed:.3g} m/s of vortex_motion is not below the speed of '
+                                 f'third sound ({self._speeds.max():.3g} m/s), which no flow of a stable film reaches: '
+                                 'lower it, or leave it empty: then no vortices appear')
         if self.outline:
             return
         density = film_mass(solver, thickness)
@@ -471,11 +476,6 @@ class FilmVortices:
             if np.allclose(density, self._density, rtol=1e-12, atol=0.0):
                 return
             self.flow.release()
-        for name, speed in () if self.motion is None else self.motion.making_speeds():
-            if speed >= self._speeds.max():
-                raise ValueError(f'{self.label}: {name} {speed:.3g} m/s of vortex_motion is not below the speed of '
-                                 f'third sound ({self._speeds.max():.3g} m/s), which no flow of a stable film reaches: '
-                                 'lower it, or leave it empty: then no vortices appear')
         self._density = density
         self.flow = self._new_flow(density)
         if self.has_pins:
@@ -542,6 +542,13 @@ class FilmVortices:
         elements, reference = self.edges.locate(positions)
         mass = self.flow.at_points(elements, reference)[0]
         thickness = self.flow.interpolate(self._rest_thickness, elements, reference)
+        depths = self._site_depths(sites, mass, thickness, self._speeds[elements].mean(axis=1))
+        return PinSites(positions, [site.radius for site in sites], depths, [site.capture_radius for site in sites],
+                        [f'{index + 1} ({site.feature})' for index, site in enumerate(sites)])
+
+    def _site_depths(self, sites, mass, thickness, speeds) -> np.ndarray:
+        """(n,) U [J] of sites where the film at rest has the mass D (n,) [kg/m^2], the thickness (n,) [m] and the third
+        sound the speed (n,) [m/s]."""
         depths = np.empty(len(sites))
         for index, site in enumerate(sites):
             kind, value = site.strength
@@ -557,14 +564,13 @@ class FilmVortices:
             else:
                 raise ValueError(f'{self.label}: {site.text} has a strength of the unknown kind {kind!r}')
         radii = np.array([site.radius for site in sites])
-        limits, speeds = PIN_FORCE * depths / (CIRCULATION_QUANTUM * mass * radii), self._speeds[elements].mean(axis=1)
+        limits = PIN_FORCE * depths / (CIRCULATION_QUANTUM * mass * radii)
         strongest = int(np.argmax(limits / speeds))
         if limits[strongest] >= speeds[strongest]:
             self.solver.warn_once('strong pins', f'{sites[strongest].text} holds a vortex up to {limits[strongest]:.3g} m/s, '
                                                  f'above the speed of third sound there ({speeds[strongest]:.3g} m/s): no '
                                                  'flow that the film stands tears a single quantum off')
-        return PinSites(positions, radii, depths, np.array([site.capture_radius for site in sites]),
-                        [f'{index + 1} ({site.feature})' for index, site in enumerate(sites)])
+        return depths
 
     def _require_flow(self) -> None:
         """The flow of the present film (after a solver.invalidate() the static solve makes it anew)."""
@@ -796,7 +802,7 @@ class FilmVortices:
         edge line; None where a value has no meaning. Sites without a vortex: as one quantum would find them."""
         self._require_flow()
         if self.outline:
-            raise ValueError(f'{self.label}: pins exist on planar films only')
+            raise ValueError(f'{self.label}: pins exist on flat films and films of round bodies only')
         present, solution, rows = self.present, self.solution, []
         warm = film_temperature(self.solver)
 

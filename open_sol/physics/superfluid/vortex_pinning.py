@@ -84,6 +84,17 @@ class PinSites:
     def __init__(self, positions, radii, depths, capture_radii=None, names=None):
         from scipy.spatial import cKDTree
         self.positions = np.array(positions, dtype=np.float64).reshape(-1, 2)
+        self._take(radii, depths, capture_radii, names)
+        # one tree per power of 2 of the radius: a few large sites then do not widen the search among many small ones
+        size = np.floor(np.log2(self.radii / self.radii.min())).astype(np.int64)
+        self._groups = []
+        for own in (np.flatnonzero(size == number) for number in np.unique(size)):
+            radii = self.radii[own]
+            self._groups.append((own, cKDTree(self.positions[own]), float(radii.min()), float(radii.max())))
+        self._refuse_overlap(size)
+
+    def _take(self, radii, depths, capture_radii, names) -> None:
+        """What the sites at `positions` are, checked."""
         count = len(self.positions)
         self.radii, self.depths = (np.array(np.broadcast_to(np.asarray(values, dtype=np.float64), (count,)))
                                    for values in (radii, depths))
@@ -98,13 +109,6 @@ class PinSites:
             raise ValueError('vortex pinning: the depth of a site must be finite and not 0')
         if not ((self.capture_radii > 0.0) & (self.capture_radii <= self.radii * (1.0 + OVERLAP))).all():
             raise ValueError('vortex pinning: a capture radius must be > 0 and not larger than the radius of its site')
-        # one tree per power of 2 of the radius: a few large sites then do not widen the search among many small ones
-        size = np.floor(np.log2(self.radii / self.radii.min())).astype(np.int64)
-        self._groups = []
-        for own in (np.flatnonzero(size == number) for number in np.unique(size)):
-            radii = self.radii[own]
-            self._groups.append((own, cKDTree(self.positions[own]), float(radii.min()), float(radii.max())))
-        self._refuse_overlap(size)
 
     def __len__(self) -> int:
         return len(self.radii)
@@ -147,12 +151,17 @@ class PinSites:
             site[better], distance[better], rim[better] = index[better], found[better], gap[better]
         return site, distance
 
+    def _offset(self, points, site) -> tuple:
+        """((n, 2) [m] slope of half the squared distance to the centres of sites (n,): on a plane the way from there,
+        that distance squared (n,) [m^2])."""
+        away = np.asarray(points, dtype=np.float64).reshape(-1, 2) - self.positions[site]
+        return away, (away ** 2).sum(axis=1)
+
     def _shape(self, points) -> tuple:
         """(site (n,), offset from its centre / b (n, 2), 1 - x^2 (n,), 0 outside)."""
-        points = np.asarray(points, dtype=np.float64).reshape(-1, 2)
         site = self.nearest(points)[0]
-        offset = (points - self.positions[site]) / self.radii[site][:, None]
-        return site, offset, np.maximum(1.0 - (offset ** 2).sum(axis=1), 0.0)
+        away, square = self._offset(points, site)
+        return site, away / self.radii[site][:, None], np.maximum(1.0 - square / self.radii[site] ** 2, 0.0)
 
     def energy(self, points, quanta) -> np.ndarray:
         """(n,) E_pin [J] of vortices of quanta (n,) at points (n, 2)."""
@@ -202,8 +211,8 @@ class PinSites:
         when it goes to the centre) in the flow `velocity` (n, 2), taken as uniform over the site."""
         speed = np.linalg.norm(velocity, axis=1)
         load = self._load(site, quanta, mass, speed)
-        offset = (points - self.positions[site]) / self.radii[site][:, None]
-        square = (offset ** 2).sum(axis=1)
+        away, square = self._offset(points, site)
+        offset, square = away / self.radii[site][:, None], square / self.radii[site] ** 2
         direction = -np.sign(quanta)[:, None] * turned(velocity) / np.where(speed > 0.0, speed, 1.0)[:, None]
         along, holds = (offset * direction).sum(axis=1), (load < 1.0) & (square < 1.0)
         tilt = PIN_FORCE * np.where(holds, load, 0.0)

@@ -61,13 +61,18 @@ def _apply_vortex(ctx, solver, feature_spec, values, selection):
     return None
 
 
-def _apply_pins(ctx, solver, feature_spec, values, selection):
+def _pin_strength(feature_spec, values) -> dict:
+    """Arguments of FilmVortices.add_pins but for the places."""
     given = [name for name in STRENGTHS if values[name] is not None]
     if len(given) != 1:
         raise ValueError(f"{PIN_FEATURE} '{feature_spec.name}': {_strength_text(given)}")
-    _vortices(solver).add_pins(feature_spec.name, _places(ctx, feature_spec, values, selection), radius=values['radius'],
-                               strength=(given[0], float(values[given[0]])), capture_radius=values['capture_radius'],
-                               quanta=int(values['occupied_quanta']))
+    return {'radius': values['radius'], 'strength': (given[0], float(values[given[0]])),
+            'capture_radius': values['capture_radius'], 'quanta': int(values['occupied_quanta'])}
+
+
+def _apply_pins(ctx, solver, feature_spec, values, selection):
+    _vortices(solver).add_pins(feature_spec.name, _places(ctx, feature_spec, values, selection),
+                               **_pin_strength(feature_spec, values))
     return None
 
 
@@ -315,11 +320,12 @@ def rim_notes(solver, edges, places) -> list:
 def _vortex_table_result(session, solver, core_radius, feature_spec, options):
     _require_solved(solver, feature_spec)
     vortices = solver.vortices
-    rows, columns = vortices.rows(core_radius), _VORTEX_COLUMNS
+    rows, outline = vortices.rows(core_radius), vortices.edges is None
+    columns = (*_VORTEX_COLUMNS, *(vortices.extra_columns if outline else ()))
     if vortices.has_pins:
         rows, columns = [(*row, state) for row, state in zip(rows, vortices.states())], (*columns, ('state', '1'))
-    if vortices.edges is None:                                                                  # an outline
-        return _table((*columns, *vortices.extra_columns), rows)
+    if outline:
+        return _table(columns, rows)
     return _table(columns, rows, notes=rim_notes(solver, vortices.edges, vortices.present.positions))
 
 
@@ -632,7 +638,12 @@ def _validate_pinning(vctx, physics_spec, moving) -> list:
     for feature in surfaces[1:]:
         issues.append(Issue('error', feature_path(physics_spec, feature),
                             f'a film has one {SURFACE_PIN_FEATURE} feature: remove or disable the others'))
-    pins = enabled(physics_spec, PIN_FEATURE)
+    pins, round_body = enabled(physics_spec, PIN_FEATURE), physics_spec.type == AXISYMMETRIC_TYPE_NAME
+    if round_body and vctx.study_type == TIME_DEPENDENT_STUDY:
+        issues += [Issue('info', feature_path(physics_spec, feature), (
+            'does nothing in a time_dependent run of a round film, which moves no single vortices: use another study '
+            f'and a {MOTION_FEATURE} with a duration')) for feature in (*pins, *surfaces)]
+        return issues
     if (pins or surfaces) and not moving:
         text = ('' if not surfaces and any(_param(feature, 'occupied_quanta') for feature in pins)
                 and vctx.study_type != TIME_DEPENDENT_STUDY else
@@ -640,7 +651,7 @@ def _validate_pinning(vctx, physics_spec, moving) -> list:
         if text:
             level = 'warning' if vctx.study_type == TIME_DEPENDENT_STUDY else 'info'
             issues += [Issue(level, feature_path(physics_spec, feature), text) for feature in (*pins, *surfaces)]
-    if not moving or (_param(moving[0], 'capture') or AT_RADIUS) == NEVER:
+    if round_body or not moving or (_param(moving[0], 'capture') or AT_RADIUS) == NEVER:
         return issues
     vortices = [(feature, found[1]) for feature in enabled(physics_spec, VORTEX_FEATURE)
                 if (found := _drawn_places(vctx, feature)) is not None and len(found[1])]
@@ -673,7 +684,8 @@ def validate(vctx, physics_spec, values) -> list:
     if moving and not moves_vortices(physics_spec):
         issues.append(Issue('error', feature_path(physics_spec, moving[0]),
                             f"there is no vortex to move: add a '{VORTEX_FEATURE}' "
-                            + ('feature' if physics_spec.type == AXISYMMETRIC_TYPE_NAME else f"or '{CLUSTER_FEATURE}' feature")))
+                            + (f"feature or a '{PIN_FEATURE}' with occupied_quanta, or give a release_velocity"
+                               if physics_spec.type == AXISYMMETRIC_TYPE_NAME else f"or '{CLUSTER_FEATURE}' feature")))
     issues += _validate_pinning(vctx, physics_spec, moving)
     for feature in enabled(physics_spec, SPLITTING_FEATURE):
         if physics_spec.type == AXISYMMETRIC_TYPE_NAME and not int(values['azimuthal_order']):
@@ -1115,7 +1127,8 @@ def moves_vortices(physics_spec) -> bool:
 def ring_flow_features(vctx, physics_spec) -> list:
     """Enabled currents and vortices of an axisymmetric film that leave a flow in it: not currents and spread vortices at one
     place whose quanta add up to 0."""
-    placed = {}
+    placed = {feature.name: [(feature, 1)] for feature in enabled(physics_spec, PIN_FEATURE)
+              if _param(feature, 'occupied_quanta')}
     for feature in enabled(physics_spec, VORTEX_FEATURE, CURRENT_FEATURE, SPREAD_FEATURE, START_FEATURE):
         if feature.type in (VORTEX_FEATURE, START_FEATURE):
             placed[feature.name] = [(feature, 1 if feature.type == VORTEX_FEATURE else

@@ -7,7 +7,7 @@ their motion over the round body and the rings that hold them (OutlineTraps)."""
 # Energy, speed and motion need the whole flow: vortex_outline.RoundFilm on the film at rest, for each film part by
 # itself. Of vortices spread around the axis only the mean flow is known, so they do not go with single ones.
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -19,8 +19,10 @@ from .vortex_flow import AXIS_REACH, RingFlow
 from .vortex_light import SHARE_COLUMNS, LightShares, film_mass, film_temperature, is_warmed, return_flow_texts
 from .vortex_outline import LONGEST, RoundFilm
 from .vortex_outline_motion import RoundHistory, RoundMotion, RoundVortices
+from .vortex_outline_pinning import RoundSites
+from .vortex_pinning import FREE, Pinning
 from .vortex_start import SAME_FILM, free_note, round_start
-from .vortices import CORE_RADIUS, MIN_EDGE_CORES, FilmVortices
+from .vortices import CORE_RADIUS, MIN_EDGE_CORES, FilmVortices, _Site
 
 NOT_WITH_SPREAD = ('of spread_vortices only the mean flow around the axis is known, so nobody can say how they move '
                    "the single ones of a 'vortex' feature. For the waves both do the same: use spread_vortices alone "
@@ -38,19 +40,34 @@ OFF_OUTLINE = 1e-3             # x the length of the outline: a place this close
 SAME_HEIGHT = 1e-6             # x the size of the body: ends of film elements that lie on one level face
 THIN = 3e-9                    # [m] a film thinner than this at a vortex: about eight atomic layers
 LONG_ELEMENT = 10.0            # x the film thickness at a sharp rim: elements beyond it bring a warning
+BENT_SITE = 0.05               # error of the distances in a site on a curved face from which it is told
 ENERGY_SHARES = ('energy_by_pull', 'energy_by_heat')       # of `profile` on a film that heat warms
 
 
 @dataclass(frozen=True, eq=False)
 class _Single:
     """A vortex as placed: feature, quanta, angle [rad], film part (0-based), distance s [m] along the outline of it,
-    place (r, z) [m] on it."""
+    place (r, z) [m] on it; site: index of the pinning site that holds it at the start, FREE without."""
     feature: str
     quanta: int
     angle: float
     part: int
     arc: float
     place: np.ndarray
+    site: int = FREE
+
+
+@dataclass(frozen=True, eq=False)
+class _RoundSite(_Site):
+    """A pinning site at `position` (x, y) of the drawing and an angle [rad]; film part and distance [m] along it are
+    known once it is placed, `position` is then on the outline."""
+    angle: float = 0.0
+    part: int = -1
+    arc: float = math.nan
+
+    @property
+    def text(self) -> str:
+        return f'{super().text}, {math.degrees(self.angle):.6g} deg'
 
 
 class OutlineVortices(FilmVortices):
@@ -63,11 +80,18 @@ class OutlineVortices(FilmVortices):
         self._ring_flow = None                             # `rings`, also while the vortices are placed
         self._films = None                                 # (static profile, {part: RoundFilm})
         self._light_shares = None                          # (static profile, LightShares)
+        self._round_sites = {}                             # {part: RoundSites} on the film at rest now
         self.start_rows = []                               # rows of the table of earlier_vortices
 
     def add_singles(self, name, places, angles, quanta) -> None:
         self._given.append((name, np.asarray(places, dtype=np.float64).reshape(-1, 2),
                             np.asarray(angles, dtype=np.float64), int(quanta)))
+
+    def add_sites(self, name, places, angles, *, radius, strength, capture_radius=None, quanta=0) -> None:
+        """Pinning sites at places as in add_singles; the rest as in add_pins."""
+        reach = float(radius) if capture_radius is None else float(capture_radius)
+        self._sites += [_RoundSite(name, place, float(radius), tuple(strength), reach, int(quanta), float(angle))
+                        for place, angle in zip(np.asarray(places, dtype=np.float64).reshape(-1, 2), angles)]
 
     # ---- places ----
     def _place(self) -> None:
@@ -86,7 +110,12 @@ class OutlineVortices(FilmVortices):
                 raise ValueError(f"{error} (feature '{name}')") from error
         for name, places, angles, quanta in self._given:
             for place, angle in zip(places, angles):
-                self._add_single(rings, name, place, float(angle), quanta)
+                self._add_single(rings, f"vortex '{name}'", name, place, float(angle), quanta)
+        for index, site in enumerate(self._sites):
+            *_, part, arc, spot = self._on_outline(rings, f"pin_site '{site.feature}'", site.position)
+            self._sites[index] = site = replace(site, part=part, arc=arc, position=spot)
+            if site.quanta:
+                self._add_single(rings, f"pin_site '{site.feature}'", site.feature, spot, site.angle, site.quanta, index)
         self._refuse_neighbours()
         rings.require_balance([quanta for _, quanta, _, _ in self._rings])
         if self._start is not None:
@@ -123,7 +152,7 @@ class OutlineVortices(FilmVortices):
         """The vortices of an earlier flat film as rings, its current around a hole as that of the film part."""
         name, start = self._start
         what = f"{self.label}: '{name}'"
-        if self._given or any(own[0] != name for own in self._rings):
+        if self._given or any(own[0] != name for own in self._rings) or any(site.quanta for site in self._sites):
             raise ValueError(f'{what} brings the vortices and currents of an earlier run, another feature places some '
                              'too, which may be the same ones: keep one of the two')
         flat = round_start(start, self._where.get('axis_position'), what)
@@ -193,9 +222,9 @@ class OutlineVortices(FilmVortices):
             raise RuntimeError(f'{self.label}: the vortices laid on the round film turn it by {miss:.3g} quanta '
                                'otherwise than on the flat one')
 
-    def _add_single(self, rings, name, place, angle, quanta) -> None:
-        """Project a place onto the outline and add its mean flow as a source of the rings."""
-        space, axis = rings.space, self._axis
+    def _on_outline(self, rings, what, place) -> tuple:
+        """(element, share of its length, film part, distance [m] along that, point (2,) [m]) nearest to a place."""
+        space = rings.space
         ends = space.dof_points[space.element_dofs[:, :2]]
         start = np.where(space.forward[:, None], ends[:, 0], ends[:, 1])
         along = np.where(space.forward[:, None], ends[:, 1], ends[:, 0]) - start
@@ -205,26 +234,31 @@ class OutlineVortices(FilmVortices):
         length = float(space.edge_lengths.sum())
         if away[element] > OFF_OUTLINE * length:
             r, z = start[element] + share[element] * along[element]
-            raise ValueError(f"{self.label}: ({place[0]:.6g}, {place[1]:.6g}) m of vortex '{name}' does not lie on the "
+            raise ValueError(f"{self.label}: ({place[0]:.6g}, {place[1]:.6g}) m of {what} does not lie on the "
                              f'film ({away[element]:.3g} m away, nearest: ({r:.6g}, {z:.6g}) m): x is the distance '
                              'from the axis, y the height; give a point of the drawn outline that carries film')
-        part, order = int(rings.part[element]), rings.order
+        part = int(rings.part[element])
         chain = rings._chains[part]
         if chain.closed:
-            raise ValueError(f"{self.label}: vortex '{name}' lies on a film part that closes on itself around the "
-                             'ring: it would need a partner of the opposite sense, and its energy is not known here. '
-                             'Use superfluid_film_3d')
-        own, here = rings.part == part, float(share[element])
+            raise ValueError(f'{self.label}: {what} lies on a film part that closes on itself around the ring: a vortex '
+                             'there would need a partner of the opposite sense, and its energy is not known here. '
+                             'For vortices that stay where they are use superfluid_film_3d')
+        lengths, here = space.edge_lengths[chain.elements], float(share[element])
+        arc = float(lengths[:rings.order[element]].sum() + here * lengths[rings.order[element]])
+        return element, here, part, arc, start[element] + here * along[element]
+
+    def _add_single(self, rings, what, name, place, angle, quanta, site=FREE) -> None:
+        """A vortex at a place (held by a site) and its mean flow as a source of the rings."""
+        space, order = rings.space, rings.order
+        element, here, part, arc, spot = self._on_outline(rings, what, place)
+        own = rings.part == part
         pattern = np.where(own & (order < order[element]), 1.0, 0.0)[:, None] * np.ones(space.weights.shape)
         pattern[element] = here                              # exact on average, as for a narrow ring
         starts, stops = rings._poles(part)
         if starts:
             pattern[own] -= 1.0
-        lengths = space.edge_lengths[chain.elements]
-        arc = float(lengths[:order[element]].sum() + here * lengths[order[element]])
-        spot = start[element] + here * along[element]
-        radius = max(float(spot[0]) - axis, 0.0)
-        self.singles[len(self._rings)] = _Single(name, quanta, angle, part, arc, spot)
+        radius = max(float(spot[0]) - self._axis, 0.0)
+        self.singles[len(self._rings)] = _Single(name, quanta, angle, part, arc, spot, site)
         self._rings.append((name, quanta, (radius, radius), part + 1))
         rings.patterns.append(pattern)
         rings.radii.append(radius)
@@ -240,7 +274,7 @@ class OutlineVortices(FilmVortices):
         if self.singles and any(radii is not None and index not in self.singles
                                 for index, (_, _, radii, _) in enumerate(self._rings)):
             raise ValueError(f'{self.label}: {NOT_WITH_SPREAD}')
-        for part in {single.part for single in self.singles.values()}:
+        for part in self._moving_parts():
             self.current(part)
             total = sum(single.quanta for single in self.singles.values() if single.part == part)
             if total and all(self._ring_flow._poles(part)):
@@ -264,10 +298,7 @@ class OutlineVortices(FilmVortices):
         """RoundFilm of film part `part` (0-based) at rest without the pressure of the flow."""
         self._require_flow()
         solver, profile = self.solver, self.solver._profile
-        if solver.corner_turn is not None and solver.corners is not None:
-            raise ValueError(f'{solver.label}: {NOT_IN_CORNERS}')
-        if solver.filled is not None:
-            raise ValueError(f'{solver.label}: {NOT_IN_VOLUMES}')
+        self._refuse_volumes()
         if self._films is None or self._films[0] is not profile:
             self._films = profile, {}
         if part not in self._films[1]:
@@ -276,6 +307,126 @@ class OutlineVortices(FilmVortices):
                                  f'{self.solver.static_space.n_components})')
             self._films[1][part] = self._round_film(part, self._rest_thickness, film_mass(solver, self._rest_thickness))
         return self._films[1][part]
+
+    def _refuse_volumes(self) -> None:
+        if self.solver.corner_turn is not None and self.solver.corners is not None:
+            raise ValueError(f'{self.label}: {NOT_IN_CORNERS}')
+        if self.solver.filled is not None:
+            raise ValueError(f'{self.label}: {NOT_IN_VOLUMES}')
+
+    # ---- pins ----
+    def _solve_rest(self, space) -> None:
+        super()._solve_rest(space)
+        if self._sites:
+            self._set_pins()
+
+    def _set_pins(self) -> None:
+        """The sites on the film at rest as it is now."""
+        self._refuse_volumes()
+        rings, thickness, self._round_sites = self.rings, self._rest_thickness, {}
+        mass = film_mass(self.solver, thickness)
+        for part in sorted({site.part for site in self._sites}):
+            film, own = self._round_film(part, thickness, mass), [
+                index for index, site in enumerate(self._sites) if site.part == part]
+            sites = [self._sites[index] for index in own]
+            for site in sites:
+                self._check_site(film, site)
+            arcs = np.array([site.arc for site in sites])
+            chain, u = rings._chains[part], np.array([film.at_arc(arc) for arc in arcs])
+            ends = np.cumsum(rings.space.edge_lengths[chain.elements])
+            elements = chain.elements[np.minimum(np.searchsorted(ends, arcs), len(ends) - 1)]
+            depths = self._site_depths(sites, film.mass_at(u), film.thickness(u), self._speeds[elements].mean(axis=1))
+            found = self._round_sites[part] = RoundSites(
+                film, arcs, [site.angle for site in sites], [site.radius for site in sites], depths,
+                [site.capture_radius for site in sites], [f'{index + 1} ({self._sites[index].feature})' for index in own],
+                np.array(own) + 1)
+            for site, error in zip(sites, found.distance_error(film)):
+                if error > BENT_SITE:
+                    self.solver.warn_once(f'bent {site.text}', (
+                        f'{site.text}: the face bends so much within its radius ({site.radius:.3g} m) that distances '
+                        f'in it, and with them its force, are off by about {100.0 * error:.2g} %. Make it smaller, or '
+                        'move it to a flatter place'))
+            self._warn_torn(film, found, part)
+
+    def _check_site(self, film, site) -> None:
+        """A site keeps its radius from the ends of the film and from sharp bends."""
+        if site.radius <= self._pin_core:
+            raise ValueError(f'{self.label}: {site.text} has a radius of {site.radius:.3g} m, not more than the vortex '
+                             f'core ({self._pin_core:.3g} m): enlarge it')
+        ends = [arc for arc, pole in zip((0.0, film.length), film.poles) if not pole]
+        away = min((abs(site.arc - end) for end in ends), default=math.inf)
+        if away < site.radius:
+            raise ValueError(f'{self.label}: {site.text} reaches over the edge of the film ({away:.3g} m away, radius '
+                             f'{site.radius:.3g} m): move it away from there or make it smaller')
+        bends = np.abs(film.chain.arc_length[film.creases_at] - site.arc)
+        if len(bends) and bends.min() < site.radius:
+            raise ValueError(f'{self.label}: {site.text} reaches over a sharp bend of the outline ({bends.min():.3g} m '
+                             f'away, radius {site.radius:.3g} m), where a distance on the film from one face to the '
+                             'other is not well defined: draw the rounding of the edge, move the site onto one face, '
+                             'or make it smaller. A sharp rim holds vortices without a site (trap_table)')
+
+    def _warn_torn(self, film, sites, part) -> None:
+        """Vortices that their site cannot hold in the flow of the others."""
+        own = [(number + 1, single) for number, single in self.singles.items() if single.part == part]
+        held = np.array([single.site != FREE for _, single in own], dtype=bool)
+        if not held.any():
+            return
+        speeds, mass = self._speeds_past(film, part, self._pin_core)
+        for (number, single), speed, own_mass in zip([one for one, there in zip(own, held) if there], speeds[held],
+                                                     mass[held]):
+            index = np.flatnonzero(sites.numbers == single.site + 1)
+            limit = float(sites.critical_speed(index, np.array([single.quanta]), own_mass)[0])
+            if speed > limit:
+                self.solver.warn_once(f'pin {single.site}', (
+                    f'{self._sites[single.site].text} cannot hold its vortex (number {number}): the flow passes it at '
+                    f'{speed:.3g} m/s, its critical velocity is {limit:.3g} m/s. What is drawn is no state of rest, a '
+                    'vortex_motion releases it at once'))
+
+    def _speeds_past(self, film, part, core_radius) -> tuple:
+        """((n,) speed [m/s] of the superflow, (n,) D [kg/m^2]) at the single vortices of a film part."""
+        vortices = self._as_placed(film, part)
+        state = film.state(vortices.u, vortices.angle, vortices.quanta, core_radius, vortices.current)
+        return np.linalg.norm(state.flow(vortices.quanta), axis=1), state.mass
+
+    def states(self) -> list:
+        """'pinned' (by a site) or 'free' of every single vortex, else None, in the order of `rows`."""
+        return [None if index not in self.singles else 'free' if self.singles[index].site == FREE else 'pinned'
+                for index in range(len(self._rings))]
+
+    def pin_rows(self, core_radius) -> list:
+        """As in the base class for every site, then its angle [deg], distance along the film [m] and film part; the
+        rings that hold vortices are in the trap_table."""
+        self._require_flow()
+        rows = {}
+        for part, sites in self._round_sites.items():
+            film, own = self.film(part), sites.numbers - 1
+            holder = {single.site: number for number, single in self.singles.items() if single.site != FREE}
+            taken = np.array([index in holder for index in own])
+            quanta = np.array([self._sites[index].quanta or 1 for index in own], dtype=np.int64)
+            speeds, mass, places = np.zeros(len(own)), film.mass_at(sites.u), np.arange(len(own))
+            if taken.any():
+                past = self._speeds_past(film, part, core_radius)[0]
+                rank = {number: row for row, number in enumerate(
+                    number for number, single in self.singles.items() if single.part == part)}
+                speeds[taken] = [past[rank[holder[index]]] for index in own[taken]]
+            limits, orbits = sites.critical_speed(places, quanta, mass), sites.orbit_rate(places, quanta, mass)
+            offsets = np.linalg.norm(sites.rest_offset(places, quanta, mass, np.stack([speeds, 0.0 * speeds], axis=1)),
+                                     axis=1)
+            barriers, heat = sites.barrier(places, quanta, mass, speeds), self.heat(film)
+            for k, index in enumerate(own):
+                site, held, attracts, warm = self._sites[index], bool(taken[k]), sites.depths[k] > 0.0, heat(sites.u[k])
+
+                def over_heat(energy, warm=warm):
+                    return None if warm == 0.0 else float(energy) / warm
+                rows[int(index)] = (
+                    'site', int(index) + 1, site.feature, *map(float, site.position), site.radius,
+                    float(sites.depths[k]), over_heat(sites.depths[k]), float(limits[k]) if attracts else None,
+                    float(orbits[k]) / (2.0 * math.pi) if attracts else None, holder[index] + 1 if held else None,
+                    int(quanta[k]) if held else 0, float(speeds[k]) if held else None,
+                    float(speeds[k] / limits[k]) if held else None, float(offsets[k]) if held else None,
+                    float(barriers[k]) if attracts else None, over_heat(barriers[k]) if attracts else None,
+                    math.degrees(site.angle), site.arc, part + 1)
+        return [rows[index] for index in sorted(rows)]
 
     def _round_film(self, part, thickness, mass) -> RoundFilm:
         return RoundFilm(self.solver.static_space, self.rings._chains[part], mass, thickness, self._axis, self.label)
@@ -311,10 +462,17 @@ class OutlineVortices(FilmVortices):
 
     def round_vortices(self, part) -> RoundVortices:
         """The single vortices of a film part as placed, numbered as in the vortex_table."""
-        film = self.film(part)
+        return self._as_placed(self.film(part), part)
+
+    def _as_placed(self, film, part) -> RoundVortices:
         own = [(index, single) for index, single in self.singles.items() if single.part == part]
+        held = [FREE] * len(own)
+        if part in self._round_sites:
+            place = {int(number) - 1: k for k, number in enumerate(self._round_sites[part].numbers)}
+            held = [place.get(single.site, FREE) for _, single in own]
         return RoundVortices(film, [film.at_arc(single.arc) for _, single in own], [single.angle for _, single in own],
-                             [single.quanta for _, single in own], [index + 1 for index, _ in own], self.current(part))
+                             [single.quanta for _, single in own], [index + 1 for index, _ in own], self.current(part),
+                             held)
 
     # ---- results ----
     def single_flows(self):
@@ -381,21 +539,32 @@ class OutlineVortices(FilmVortices):
     def trajectories(self, duration, samples) -> RoundHistory:
         """RoundHistory of the single vortices over duration [s] on the film at rest."""
         self._require_flow()
-        motion, movers = self.motion, []
+        motion, movers, count = self.motion, [], max(self.singles, default=-1) + 1
         times = np.linspace(0.0, float(duration), int(samples) + 1)
         for part in self._moving_parts():
             film, vortices = self.film(part), self.round_vortices(part)
+            vortices.next_number = count + 1
             heat = self.heat(film)
             rings = {sense: film.rings(motion.core_radius, heat, vortices.current, sense) if not all(film.poles) else []
                      for sense in (1, -1)}
+            pinning = None
+            if self.has_pins:
+                pinning = Pinning(self._round_sites.get(part), self._surface, capture=self._capture,
+                                  temperature=self.solver.helium.temperature, seed=self._seed + part)
             mover = RoundMotion(film, motion.friction, motion.transverse, motion.core_radius, motion.capture, rings,
-                                self.label)
+                                self.label, pinning, motion.release_velocity, motion.edge_nucleation, 2 * len(movers))
             mover.run(vortices, times)
             movers.append((mover, vortices))
-        return RoundHistory(times, max(self.singles) + 1, movers)
+            count = vortices.next_number - 1
+        return RoundHistory(times, count, movers)
 
     def _moving_parts(self) -> list:
-        return sorted({single.part for single in self.singles.values()})
+        """Film parts (0-based) with vortices, or with a current whose post may release some."""
+        parts = {single.part for single in self.singles.values()}
+        if self.motion is not None and self.motion.release_velocity is not None:
+            parts |= {part - 1 for _, quanta, radii, part in self._rings if radii is None and quanta
+                      and not self._ring_flow._chains[part - 1].closed}
+        return sorted(parts)
 
     def motion_notes(self) -> list:
         return list(dict.fromkeys(text for part in self._moving_parts() for text in self.thin_notes(part)))
@@ -566,6 +735,8 @@ class OutlineTraps:
                 for *_, found in self.rings() for ring in found])
             notes += [*self.vortices.heat_notes(), *told[0]]
             warnings += told[1]
+        if self.vortices._sites:
+            notes.append('the energy along the outline is that without the pinning sites: pin_table lists those')
         if any(all(film.poles) for _, _, film, _ in self.rings()):
             notes.append('The film covers the whole body: one vortex alone has its return flow spread evenly over it')
         return rows, notes, warnings

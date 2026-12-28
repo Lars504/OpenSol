@@ -928,7 +928,8 @@ def _draw_flow(scene):
     _bar(sheet, scene, 'speed', cmap, limits, 'speed of\nthe flow\n(m/s)')
     sheet.captions.append(f'Film thickness drawn x {_times(lift)}. Arrows: sense of the flow'
                           + (' around the axis.' if scene.kind == 'outline' else '.')
-                          + (' Vortices on the far side are not marked.' if scene.vortices or scene.kind != 'outline' else ''))
+                          + (' Vortices on the far side are not marked.' if scene.vortices or scene.kind != 'outline' else '')
+                          + (f' Pinning sites ({len(scene.pins)}) are not marked.' if scene.pins else ''))
     _notes(sheet, scene, ('vibrates', 'masses', 'velocity', 'moments'))
     return sheet
 

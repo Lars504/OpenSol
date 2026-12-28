@@ -5,11 +5,11 @@ import math
 
 import numpy as np
 
-from ..core.film_scene import (ABSENT, FREE, KINDS, MASS_NOTE, NOT_DRAWN, NOT_JOINED, PATTERNS, ROUGH, FilmBody,
+from ..core.film_scene import (ABSENT, FREE, KINDS, MASS_NOTE, NOT_DRAWN, NOT_JOINED, PATTERNS, ROUGH, ROUGH_ROUND, FilmBody,
                                FilmCorner, FilmCurrent, FilmMirror, FilmMovingFlow, FilmPin, FilmScene, FilmSnapshots, FilmTrap, FilmVortex,
                                FilmVortexEnergy, FilmWave, wave_direction, wave_values)
 
-__all__ = ['ABSENT', 'FREE', 'KINDS', 'MASS_NOTE', 'NOT_DRAWN', 'NOT_JOINED', 'PATTERNS', 'ROUGH', 'FilmBody', 'FilmCorner',
+__all__ = ['ABSENT', 'FREE', 'KINDS', 'MASS_NOTE', 'NOT_DRAWN', 'NOT_JOINED', 'PATTERNS', 'ROUGH', 'ROUGH_ROUND', 'FilmBody', 'FilmCorner',
            'FilmCurrent', 'FilmMirror', 'FilmMovingFlow', 'FilmPin', 'FilmScene', 'FilmSnapshots', 'FilmTrap', 'FilmVortex',
            'FilmVortexEnergy', 'FilmWave', 'wave_direction', 'wave_values', 'surface_points', 'turned',
            'turned_cells', 'synthetic_disk', 'synthetic_sphere']
