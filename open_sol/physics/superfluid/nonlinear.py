@@ -497,6 +497,8 @@ class FilmTimeStepper:
             raise ValueError(f'{solver.label}: the initial thickness change leaves less than {THINNEST:.0%} of the film '
                              f'somewhere (down to {float((self._rest.thickness + eta).min()):.3g} m): use a smaller one')
         self._now = self._state(eta, phi)
+        if self.wall is not None:
+            self.wall.carry(self._rest.velocity, self._now.mobile)
         self._rates = []                      # (middle time, d eta / dt, d phi / dt) of the last two steps
         self._factored = None                 # step length of the kept factor
         self._contraction = FIRST_CONTRACTION

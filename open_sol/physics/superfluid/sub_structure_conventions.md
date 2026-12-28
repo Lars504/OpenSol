@@ -385,8 +385,10 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - The same pair in time (`wall_in_time`): one transport term int m(h) V . u_t dA, whose linear part is B_f and G's
   partner; never add those as well. `WallInTime` keeps energy only with the photons, the gain of speed and the given
   motion of the SAME round (`FilmTimeStepper._pushing`, `take`), not with ones evaluated again after the last correction.
-- Vortices hand the wall their momentum through jumps of v0 (`follow_flow`): whatever changes v0 (motion, birth,
-  removal, holes) is covered, a new source of flow needs nothing. Vortices and rims see the flow against the wall
+- Vortices hand the wall their momentum Q through jumps of v0 (`follow_flow`): whatever changes them (motion, birth,
+  removal, holes) is covered. Q comes from adjoint fields read at the vortices (`_read_swirl`), never from v0 at
+  quadrature points: that error jumps from element to element and shakes the solid more than a swing of 1 pm. A source
+  of flow beside vortices and hole currents would have to join there. Vortices and rims see the flow against the wall
   (`FilmNow(wall=...)`). The wall answers one step later than the vortices moved: compare sums with that lag.
 - A loss factor in time is a spring with a dashpot tuned to the bare mode, not a friction: a friction is wrong by the
   distance of a joint line from the bare mode (6 % of a line width at 6 %).
