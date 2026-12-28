@@ -75,13 +75,12 @@ from types import SimpleNamespace
 import numpy as np
 
 from ...core.backend import to_host
-from ...model.definition_quantum import HEAT_STATED
+from ...model.definition_quantum import HEAT_STATED, LIGHT_HEATING_COLUMNS
 from ..mechanics.optomechanics import OPTOMECHANICS_TABLE_COLUMNS, OPTOMECHANICS_TABLE_UNITS
 from ..mechanics.optomechanics_open import OPTICAL_NORMALISATIONS, finish_table, resonance_messages
 from .optics import (FILM_WAVES, THIN_FILM_ERROR, counter_propagating_coupling, counter_propagating_vacuum_rate,
                      fields_at, filling_shift, forward_pull, light_near_film, optical_chemical_potential, pull_density,
                      sampled_thickness_error, stored_photon_energy, surface_optical_samples)
-from .light_heating import HEAT_COLUMNS
 from .sharp_edges import edge_errors, no_edges
 from .typed_light import TypedResonance
 
@@ -540,7 +539,7 @@ class FilmOptomechanicalCoupling:
             # the force of the heat is that of the closed form; its ratio is to the rate of the table (open cavities)
             pulls = [pull * rate / even if even else pull for pull, rate, even in zip(closed[:, 0], rates, even_rates)]
             found = heating.rows(solver, optical, samples, pulls, rates, qualities)
-            extra += HEAT_COLUMNS
+            extra += LIGHT_HEATING_COLUMNS
             rows = [row + own for row, own in zip(rows, found)]
             messages = [*messages, *heating.messages]
         else:

@@ -22,7 +22,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ..em3d.absorbed_light import SOLID_PERMITTIVITY, element_heat   # noqa: F401 (the threshold: re-export)
+from ..em3d.absorbed_light import SOLID_PERMITTIVITY, element_heat
 
 _TWO_PI = 2.0 * math.pi
 
@@ -114,11 +114,6 @@ def index_weight(optical, number) -> np.ndarray:
     electric energy per volume / that of the whole drawn part / n)."""
     from .optomechanics import solved_resonance
     resonance = solved_resonance(optical, int(number), 'absorbed light')
-    name = f"optical resonance {number} of '{optical.name}'"
-    elements, stored, _, eps, volumes, count, _ = (_bor_elements(optical, resonance, name)
-                                                   if optical.type_label == 'em_fdfd_bor' else
-                                                   _tetrahedra(optical, resonance))
-    weight, stored = np.zeros(count), stored.sum(axis=1)
-    solid = eps > SOLID_PERMITTIVITY
-    weight[elements[solid]] = stored[solid] / (float(stored.sum()) * volumes[solid] * np.sqrt(eps[solid]))
-    return weight
+    light = element_heat(optical, resonance, int(number), rate=0.0)           # any rate: its energy alone is read
+    solid = light.permittivity > SOLID_PERMITTIVITY
+    return np.where(solid, light.energy_density / np.sqrt(np.where(solid, light.permittivity, 1.0)), 0.0)

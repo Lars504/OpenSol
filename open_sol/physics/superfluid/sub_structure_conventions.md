@@ -130,8 +130,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
   samples at hand take theirs.
 - `absorbed_light` adds surface share, typed light and mirror planes to `em3d.absorbed_light.element_heat` (rate, place
   in the elements, per 1 W of the DRAWN part), which the solids use directly. It is per 1 W of the whole body, so its
-  sums over the drawn part are 1 / mirror_factor; volume and
-  surface part are one watt together. The pattern of counter-propagating light keeps the forward norm and has a sign.
+  sums over the drawn part are 1 / mirror_factor; volume and surface part are one watt together. The
+  pattern of counter-propagating light keeps the forward norm and has a sign.
 
 ## Heat of the absorbed light (`light_heating`)
 - The solid is a wave field (`thermal.SOLID_TEMPERATURE`) on its own nodes, not on film dofs: whatever loops over
@@ -146,6 +146,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
   of the heat is off by g0 / g0_closed.
 - `_Light` divides by `samples.mirror_factor` what is per watt or photon of the whole body. A half drawing by a wall of
   em_fdfd_bor is no mirror plane to the library: g0 and heating are those of the drawn half, zeta is right.
+- Columns, the limit of a steady heating worth a warning and its text are shared with vibrating solids
+  (`definition_quantum.LIGHT_HEATING_COLUMNS`, `noticed_heating`, `onset_heating`): change them there.
 - `absorption_rate` 0.0 is the statement "no heat" and must never become a default; empty means "from the losses of the
   materials". `HEAT_STATED` goes into the table for both.
 - A solid of one temperature under an evenly coated closed film gets no net heat from a wave: zeta is 0 there.

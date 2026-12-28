@@ -80,7 +80,8 @@ def _driven(results) -> tuple:
 
 
 def _check(results_by_name):
-    from .light_heating import HEAT_COLUMNS, modulation_response, photon_response
+    from ...model.definition_quantum import LIGHT_HEATING_COLUMNS
+    from .light_heating import modulation_response, photon_response
     checks, k, coefficients = SubChecks(), _wavenumber(2), _coefficients(**_LOSSES['all'])
     area, power = _LENGTH * _ACROSS, HBAR * _TWO_PI * _OPTICAL * _TWO_PI * _ABSORPTION
     pull, mobility = _TWO_PI * _SHIFT, coefficients['mobility']
@@ -124,12 +125,12 @@ def _check(results_by_name):
     # stated: no heat
     plain, stated = (results_by_name[name].result(_PHYSICS, 'g0') for name in ('unheated', 'no_heat'))
     count = len(plain['columns'])
-    checks.add('older_columns', stated['columns'] == [*plain['columns'], *(name for name, _ in HEAT_COLUMNS)]
+    checks.add('older_columns', stated['columns'] == [*plain['columns'], *(name for name, _ in LIGHT_HEATING_COLUMNS)]
                and np.array_equal(np.array(plain['rows'], dtype=float),
                                   np.array(stated['rows'], dtype=float)[:, :count], equal_nan=True))
     row = _row(results_by_name['no_heat'])
-    checks.add('no_heat', [row[name] for name, _ in HEAT_COLUMNS[:4]] == [0.0] * 4 and stated['heat_stated'] is True
-               and 'heat_stated' not in plain)
+    checks.add('no_heat', [row[name] for name, _ in LIGHT_HEATING_COLUMNS[:4]] == [0.0] * 4
+               and stated['heat_stated'] is True and 'heat_stated' not in plain)
     return checks.result()
 
 

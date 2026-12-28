@@ -7,8 +7,7 @@ import math
 
 from ...core.constants import TENSOR_MESH
 from ...core.solver_base import ResultNotSolved
-from ...model.definition_helpers import evaluates_to, merged_materials
-from ...model.definition_quantum import LIGHT_HEATING_FEATURE
+from ...model.definition_quantum import LIGHT_HEATING_COLUMNS, LIGHT_HEATING_FEATURE, light_is_absorbed
 from ...model.schema import (FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES, TIME_DEPENDENT_STUDY, FeatureType, Issue,
                              Param, feature_path)
 from ..heat.harmonic_heat import cold_library_warning
@@ -19,7 +18,7 @@ from .definition_corners import CORNER_FEATURE
 from .definition_filling import AUTOMATIC, FILLED_FEATURE
 from .definition_thermal import _SOLID_PARAMS, SUBSTRATE_FEATURE
 from .definition_vortices import FLOW_FEATURES, MOTION_FEATURE
-from .light_heating import FILM, HEAT_COLUMNS, SOLID, LightDrive, LightHeating
+from .light_heating import FILM, SOLID, LightDrive, LightHeating
 from .optomechanics import FORWARD
 
 LIGHT_DRIVE_FEATURE = 'light_drive'
@@ -88,16 +87,6 @@ def _coupling_spec(physics_spec, chosen):
     return found[0] if len(found) == 1 else None
 
 
-def _absorbs(vctx) -> bool:
-    """Whether something may absorb light: a conductivity, a pole or a lossy wall (also a value not known before the
-    run)."""
-    return (any(properties is None or poles or any(
-                    evaluates_to(properties.get(name), vctx.parameters, lambda number: number != 0.0)
-                    for name in ('sigma_e', 'sigma_m'))
-                for _, properties, poles in merged_materials(vctx))
-            or any(enabled(physics, 'surface_impedance') for physics in vctx.spec.physics))
-
-
 def _validate_heating(vctx, physics_spec, feature_spec, values):
     path = feature_path(physics_spec, feature_spec)
     texts, issues = [], []
@@ -124,7 +113,7 @@ def _validate_heating(vctx, physics_spec, feature_spec, values):
     if light.get('scattering', FORWARD) != FORWARD:
         texts.append('light that is turned around the axis (scattering counter_propagating) heats in a pattern around '
                      'the axis, which is not modelled: use scattering forward, or absorption_rate 0')
-    if values['absorption_rate'] is None and light and (typed_light or not _absorbs(vctx)):
+    if values['absorption_rate'] is None and light and (typed_light or not light_is_absorbed(vctx)):
         texts.append(('typed light does not tell' if typed_light else 'no material absorbs light, so nothing tells')
                      + ' how much of it turns into heat: type absorption_rate, the absorbed part of the measured '
                        'linewidth'
@@ -157,8 +146,9 @@ def _validate_heating(vctx, physics_spec, feature_spec, values):
                      'solid_heat_capacity and solid_conductance')
     texts += _solid_texts(vctx, physics_spec, values)
     if on_vibrating_solid(vctx, physics_spec):
-        texts.append('not together with a solid that vibrates under the film: the push of the heat on the solid is not '
-                     'modelled')
+        texts.append('not yet on a solid that vibrates under the film: the same heat also pushes the solid, by its '
+                     'expansion, and the two pushes are not solved together. Disable the coupling of film and solid '
+                     'for the film alone, or this feature')
     if enabled(physics_spec, *FLOW_FEATURES, MOTION_FEATURE):
         texts.append('not together with vortices or a steady flow of the film: remove one of the two')
     if enabled(physics_spec, FILLED_FEATURE) or settings.get('hole_filling') == AUTOMATIC:
@@ -217,7 +207,7 @@ def _validate_light_drive(vctx, physics_spec, feature_spec, values):
     return [Issue('error', path, text) for text in texts]
 
 
-_COLUMN_NAMES = ', '.join(name for name, _ in HEAT_COLUMNS)
+_COLUMN_NAMES = ', '.join(name for name, _ in LIGHT_HEATING_COLUMNS)
 FEATURES = (
     FeatureType(
         LIGHT_HEATING_FEATURE, 'Heat of the absorbed light', 'domain_condition', None,

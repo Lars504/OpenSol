@@ -43,18 +43,16 @@ from dataclasses import replace
 import numpy as np
 
 from ...core.constants import HBAR
+from ...model.definition_quantum import heating_warning, noticed_heating, onset_heating
 from ..heat.harmonic_heat import HarmonicHeat, HeatForce, LumpedSolid
 from .absorbed_light import absorbed_light, index_weight
 from .optics import optical_chemical_potential, pull_density
 from .thermal import SOLID_TEMPERATURE, TEMPERATURE, mode_groups
 
 SOLID, FILM = 'solid', 'film'                  # surface_heat_to
-HEAT_COLUMNS = (('heat_in_phase', '1'), ('heat_delayed', '1'), ('absorbed_power_per_photon', 'W'),
-                ('heating_per_photon', 'K'), ('onset_photon_number', '1'))        # the first three: definition_quantum
 SAME_WAVE = 0.5                # overlap below which a wave on the warm solid is another one than that found
 _DARK = 1e-6                   # |w . eta| / (|w| . |eta|) up to which light does not see a wave (round-off)
 _NO_PUSH = 1e-3                # force of the heat / radiation pressure below which a typed solid does nothing
-NOTICED_HEATING = 0.01         # steady rise / T0 above which a warning follows
 CLOSE_WAVES = 0.2              # shift by the light / distance to the next wave above which one wave alone is no model
 SPEED_OF_SOUND = 4.0e3         # [m/s] transverse, of glass and silicon within 40 %: only for a free path in a warning
 _TWO_PI = 2.0 * math.pi
@@ -215,8 +213,9 @@ class LightHeating:
 
     # ---- the coupling table ----
     def rows(self, solver, optical, samples, pulls, rates, qualities) -> list:
-        """Values of HEAT_COLUMNS per resonance of the last eigen solve; pulls: complex w . eta [rad/s/m] per unit shape
-        in the closed form, rates: signed g0 [Hz], qualities: Q of the waves. Fills `forces` and `messages`."""
+        """Values of LIGHT_HEATING_COLUMNS per resonance of the last eigen solve; pulls: complex w . eta [rad/s/m] per
+        unit shape in the closed form, rates: signed g0 [Hz], qualities: Q of the waves. Fills `forces` and
+        `messages`."""
         self._refuse(solver)
         self.messages, resonances = [], solver.eigen_solve.resonances
         if not self.heats:
@@ -266,11 +265,11 @@ class LightHeating:
             return found + [('info', f'waves of azimuthal order {solver.azimuthal_order} get no net push from the heat '
                                      'of light that runs around the axis (heat_in_phase and heat_delayed are 0), and '
                                      'the solid stays cold for them. heating_per_photon: solve waves of order 0')]
-        reach = NOTICED_HEATING * temperature / rise if rise > 0.0 else math.inf
+        reach = noticed_heating(temperature) / rise if rise > 0.0 else math.inf
         found.append(('info', f'the light also heats steadily, {rise:.3g} K per photon where it is largest. The waves '
                               f'are those at {temperature:.4g} K all the same: beyond about {reach:.2g} photons the '
-                              f'film is more than {NOTICED_HEATING:.0%} warmer, and its entropy changes at least three '
-                              'times as much'))
+                              f'film is more than {noticed_heating(temperature):.2g} K warmer, and its entropy changes '
+                              'at least three times as much, relatively'))
         waves = [resonance.omega for resonance in resonances if resonance.omega > 0.0]
         if light.solid is not None and waves:
             found += light.solid.messages(max(waves))
@@ -302,7 +301,6 @@ class LightHeating:
         """Warnings where the first-order onset is not to be trusted."""
         if not kappa > 0.0:
             return
-        warm = {}
         for resonance, rate, onset, force in zip(resonances, rates, onsets, self.forces):
             if not (math.isfinite(onset) and force.zeta):
                 continue
@@ -315,16 +313,8 @@ class LightHeating:
                     f'wave {resonance.number}: at its onset of {abs(onset):.3g} photons the light moves it by '
                     f'{moved / _TWO_PI:.3g} Hz, not little against the {near / _TWO_PI:.3g} Hz to the next wave: the '
                     'two mix and onset_photon_number is a rough number')))
-            if force.heating_per_photon * abs(onset) > NOTICED_HEATING * temperature:
-                warm[resonance.number] = force.heating_per_photon * abs(onset)
-        if warm:
-            self.messages.append(('warning', (
-                f"the photons of the onset of wave{'s' if len(warm) > 1 else ''} {', '.join(map(str, warm))} heat the "
-                "film "
-                f'steadily, by {min(warm.values()):.2g} K or more ({NOTICED_HEATING:.0%} of its temperature is '
-                f'{NOTICED_HEATING * temperature:.2g} K). That is not in onset_photon_number: for a better number '
-                'raise the setting temperature by it and solve again; above the temperature itself the wave does not '
-                'start')))
+        self.messages += onset_heating(onsets, [force.heating_per_photon for force in self.forces], 'the film',
+                                       [f'wave {resonance.number}' for resonance in resonances], temperature)
 
 
 class _Light:
@@ -474,11 +464,10 @@ class LightDrive:
         """Warning about the steady heating of this many photons."""
         rise = light.steady_rise(solver) * HBAR * samples.omega * light.rate * self.photon_number
         temperature = solver.film_heat.temperature
-        if rise > NOTICED_HEATING * temperature:
-            solver.warn_once('light heating', (
-                f'{self.label}: {self.photon_number:.4g} photons also heat steadily by up to {rise:.3g} K, more than '
-                f'{NOTICED_HEATING:.0%} of the {temperature:.4g} K of the film. That is not in the waves: raise the '
-                'setting temperature by it, or take less light'))
+        if rise > noticed_heating(temperature):
+            photons = f'{self.label}: the {self.photon_number:.4g} photons'
+            solver.warn_once('light heating', heating_warning(photons, 'the film', rise, temperature)
+                             + '. Take less light, or raise the setting temperature by it')
 
     def _watch(self, solver, omega, gain) -> None:
         """A run warning where light and wave oscillate by themselves: beside one resonance 1 / gain is linear in omega,

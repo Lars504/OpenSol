@@ -675,11 +675,11 @@ def _light_loop_step(context) -> tuple:
         return ()
     return (MethodStep(
         'loop', 'Close the loop of light and film',
-        'The film is solved once for the push of one photon, pressure and heat, and once for the other drives. Its waves '
-        'shift the light resonance, the shift changes the number of photons, and that number is the push. The loop is one '
-        'number at every frequency.',
-        equation=(r'\delta n = \frac{\bar{n} \left( \chi \, \delta \omega_{0} + \chi_{m} m \right)}{1 - \bar{n} \chi H}, '
-                  r'\quad \delta \omega_{c} = \delta \omega_{0} + H \, \delta n'),
+        'The film is solved once for the push of one photon, pressure and heat, and once for the other drives. Its '
+        'waves shift the light resonance, the shift changes the number of photons, and that number is the push. The '
+        'loop is one number at every frequency.',
+        equation=(r'\delta n = \frac{\bar{n} \left( \chi \, \delta \omega_{0} + \chi_{m} m \right)}'
+                  r'{1 - \bar{n} \chi H}, \quad \delta \omega_{c} = \delta \omega_{0} + H \, \delta n'),
         symbols=((r'\delta n, \bar{n}', 'change of the number of photons and its mean'),
                  (r'\delta \omega_{c}', 'shift of the light resonance'),
                  (r'\delta \omega_{0}', 'the part of the other drives'), ('H', 'shift of the resonance per photon'),

@@ -326,9 +326,10 @@ def _check_bar(results_by_name):
     import numpy as np
 
     from ...core.constants import HBAR
+    from ...model.definition_quantum import onset_heating
     from ..em3d.absorbed_light import ElementHeat
     from .optomechanics_fem import scaled_mode
-    from .photothermal import LightHeating, VibratingSolid, _onset_heating, heat_forces
+    from .photothermal import LightHeating, VibratingSolid, heat_forces
     checks, results = SubChecks(), results_by_name['bar']
     solver = results.session.physics[_PHYSICS]
     resonance, mesh = solver.eigen_solve.resonances[0], solver.domain.mesh
@@ -373,7 +374,8 @@ def _check_bar(results_by_name):
     checks.add_relative('steady rise', even.heating_per_photon,
                         0.5 * power * length ** 2 / (8.0 * conductivity * volume), _BAR_TOLERANCE)
     reach = 1.0 / even.heating_per_photon                                           # photons that heat by 1 K
-    warned = [len(_onset_heating([math.nan, 9.0 * reach, factor * reach], [even] * 3, temperature))
+    warned = [len(onset_heating([math.nan, 9.0 * reach, factor * reach], [even.heating_per_photon] * 3, 'the solid',
+                                'abc', temperature))
               for factor, temperature in ((-0.9, 293.0), (-1.1, 293.0), (0.03, 4.0), (0.05, 4.0))]
     checks.add('warning of the mean heating', warned == [0, 1, 0, 1], warned)
     # reciprocity: the temperature of the mode itself, -j omega T0 G b, gives its thermoelastic damping 1 / Q_TED

@@ -285,9 +285,9 @@ class FilmHeat:
 
     def steady_rise(self, film_load, solid=None, transfer=None, solid_load=None) -> tuple:
         """(theta (n_dofs,), Theta or None) [K] of the film at rest under steady heat [W] into film and solid
-        (solid, transfer: as in add_solid). What evaporates condenses at the cold places and flows back without friction:
-        d mu is the same on a whole film part and no part gains helium, so evaporation carries K q*^2 / T0 (theta - its
-        mean over the part)."""
+        (solid, transfer: as in add_solid). What evaporates condenses at the cold places and flows back without
+        friction: d mu is the same on a whole film part and no part gains helium, so evaporation carries K q*^2 / T0 (theta -
+        its mean over the part)."""
         import scipy.sparse
         from ...solvers.sparse_direct import factorize_host
         space, count = self.film.space, self.film.space.n_dofs
