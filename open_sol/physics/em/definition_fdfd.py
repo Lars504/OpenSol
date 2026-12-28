@@ -36,7 +36,8 @@ from .definition_common import (BOTH_GRIDS, BOX_CELLS, CPML_BC_HELP, DEFAULT_WAV
                                 em_unset_values,
                                 first_solved_wavelength, hz_point_source_params, make_far_field_result_callback,
                                 make_validate_physics, mesh_kind, mode_end_text, mode_number_param, object_result,
-                                resonance_eigenpairs, resonance_table_study_issues, role_counter, sheet_amplitude_param,
+                                over_shifts, resonance_eigenpairs, resonance_table_study_issues, role_counter,
+                                search_range_issues, sheet_amplitude_param,
                                 shortest_solved_wavelength, source_slot_docs, unused_wavelength_issues,
                                 write_dispersive_materials,
                                 Q_LIMIT_HELP, RESONANCE_TABLE_PARAMS, apply_min_q_factor, resonance_option_issues)
@@ -880,6 +881,7 @@ def _make_validate_physics(slot_arrays):
         path = ('physics', physics_spec.name)
         issues = shared_validate(vctx, physics_spec, settings_values)
         issues.extend(unused_wavelength_issues(vctx, settings_values, path))
+        issues.extend(search_range_issues(vctx, settings_values, path))
         issues.extend(_time_dependent_issues(vctx, physics_spec, path))
         if hz:
             issues.extend(_off_diagonal_issues(vctx, physics_spec, path))
@@ -1038,6 +1040,7 @@ def _fdfd_physics_type(polarization):
         domain_requirements=fdfd_domain_requirements,
         mesh_periodic_axes=_mesh_periodic_axes,
         shortest_wavelength=shortest_solved_wavelength,
+        eigen_searches=('nearest', 'targets', 'band'),   # resonance_shifts.MultiShiftResonances
         validate=_make_validate_physics(slot_arrays),
         memory_estimate=fdfd_memory_estimate(polarization),
         time_estimate=partial(_fdfd_time_estimate, polarization=polarization),
@@ -1145,11 +1148,14 @@ def _fdfd_time_estimate(settings_values, mesh, context, polarization='ez'):
                     + (('nonlinear mode coupling: the mode-field sums are not priced',)
                        if stores_mode_fields(context.spec, context.name) else ()))
         resonance_solve = te.combine((
-            te.TimeEstimate((te.TimeItem(HELMHOLTZ_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact', assembly_ops),
-                             resonance_filter_time_item(context.backend, unknowns, nnz, eigenpairs,
-                                                        single_basis=single_basis)), not_estimated=unpriced),
-            context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=16, solves=1.0, factorizations=1.0,
-                                eigenpairs=eigenpairs, single_basis=single_basis, symmetric=symmetric)))
+            te.TimeEstimate((te.TimeItem(HELMHOLTZ_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact', assembly_ops),),
+                            not_estimated=unpriced),
+            over_shifts(context, te.combine((
+                te.TimeEstimate((resonance_filter_time_item(context.backend, unknowns, nnz, eigenpairs,
+                                                            single_basis=single_basis),)),
+                context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=16, solves=1.0,
+                                    factorizations=1.0, eigenpairs=eigenpairs, single_basis=single_basis,
+                                    symmetric=symmetric))))))
         return with_band_sweeps(context, resonance_solve, unknowns=unknowns, nnz=nnz, symmetric=symmetric)
     per_step, rhs = re_solves_per_step(context), float(max(sources, 1))
     if context.study.type == OPTIMIZATION_STUDY:
@@ -1214,17 +1220,16 @@ def _triangle_time_estimate(settings_values, mesh, context):
     if eigen_solved(context.spec, context.name):
         host = eigen_backend_kwargs(context)
         eigenpairs = resonance_eigenpairs(context)
+        search = te.combine((
+            te.TimeEstimate((resonance_filter_time_item(context.backend, unknowns, 3.0 * nnz, eigenpairs,   # A, M, W
+                                                        symmetric=symmetric),)),
+            context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=16, solves=1.0, factorizations=1.0,
+                                eigenpairs=eigenpairs, symmetric=symmetric, factor_scale=FEM_FDFD_LU_FILL[order],
+                                single_basis=search_single_basis(   # a polished mixed LDL^T
+                                    eigen_factorization(context.solvers), unknowns, not host, symmetric,
+                                    spectral_map='shift_invert'), **host)))
         return te.combine((te.TimeEstimate((te.TimeItem(FEM_HELMHOLTZ_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact',
-                                                        assembly_ops),
-                                            resonance_filter_time_item(context.backend, unknowns, 3.0 * nnz,
-                                                                       eigenpairs, symmetric=symmetric))),   # A, M, W
-                           context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=16, solves=1.0,
-                                               factorizations=1.0, eigenpairs=eigenpairs, symmetric=symmetric,
-                                               factor_scale=FEM_FDFD_LU_FILL[order],
-                                               single_basis=search_single_basis(   # a polished mixed LDL^T
-                                                   eigen_factorization(context.solvers), unknowns, not host, symmetric,
-                                                   spectral_map='shift_invert'),
-                                               **host)))
+                                                        assembly_ops),)), over_shifts(context, search)))
     per_step = re_solves_per_step(context)
     points, kind, limit = _driven_points(context)
     assembly = te.TimeItem(FEM_HELMHOLTZ_ASSEMBLY_ITEM, 'assembly', points, kind, assembly_ops, limit=limit,

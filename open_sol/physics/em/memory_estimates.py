@@ -33,7 +33,8 @@ from .bor_focused_beam import CHUNK_VALUES as _DEBYE_CHUNK_VALUES, QUADRATURE_BY
 from .definition_bloch import bloch_active_axes
 from .definition_bloch_bands import band_sweep_steps, planned_band_sweeps
 from .definition_common import (FREQUENCY_DOMAIN_STUDY, _q_accum_referenced, _study_wavelengths, brillouin_reads,
-                                brillouin_scan_solves, eigen_solved, fdtd_parked_material_arrays)
+                                brillouin_scan_solves, eigen_solved, fdtd_parked_material_arrays, kept_resonances,
+                                searched_text)
 from .solvers.fdtd_2d_base import PARKED_BLOCK_CELLS
 from .eigenfrequency import (FILTER_DEVICE_BLOCK_COLUMNS, FILTER_ITEM, LOW_SEARCH_PAIRS, LOW_SEARCH_SUFFIX,
                              MAX_WIDENINGS, MIXED_ARPACK_TOLERANCE, MIXED_EIGS_REFINEMENTS, PML_RESONANCE_FRACTION,
@@ -346,14 +347,17 @@ def resonance_search_method(*, unknowns, unknowns_text, row_entries, target_wave
     basis_where = 'on the graphics card' if search['basis_on_device'] else 'on the processor'
     wavelength = f'{float(target_wavelength) * 1e9:.6g} nm'
     # texts: one or two short sentences on what happens to the model, with its numbers; the names are TERMS
-    searched = f'A resonance is a field the matrix only rescales. Asked for: the {n_resonances} nearest {wavelength}.'
+    asked = search.get('asked')   # definition_common.searched_text: several shifts ('' = one)
+    searched = ('A resonance is a field the matrix only rescales. Asked for: '
+                + (asked or f'the {n_resonances} nearest {wavelength}') + '.')
     if int(n_wanted) > int(n_resonances):
         searched += (f' The solver looks for {n_wanted} candidates, because the absorbing layers add false ones that '
                      'are sorted out afterwards.')
     checked = ('The frequency of each candidate is recomputed accurately from its field. ' if quotients else '')
     checked += (f'Candidates with more than {PML_RESONANCE_FRACTION:.0%} of their energy in the absorbing layers are '
-                f'dropped. If fewer than {n_resonances} are left, the search continues with twice as many candidates '
-                f'(at most {MAX_WIDENINGS} times).')
+                'dropped. ' + ('The fields that several steps found are kept once.' if asked else
+                f'If fewer than {n_resonances} are left, the search continues with twice as many candidates '
+                f'(at most {MAX_WIDENINGS} times).'))
     last = 'filter'
     # the filter's items: those alive in the eigs phase too from the iteration on, the others in its own phase only
     filter_phases = {}
@@ -370,13 +374,17 @@ def resonance_search_method(*, unknowns, unknowns_text, row_entries, target_wave
                    terms=() if operator_term is None else (operator_term,), creates=tuple(assembled),
                    work=tuple(assembly_work), equation=formulation.matrix, symbols=formulation.matrix_symbols,
                    diagram=formulation.matrix_diagram),
-        MethodStep('transform', f'What is searched: resonances near {wavelength}', searched, role=EIGEN_ROLE,
+        MethodStep('transform', f'What is searched: {asked}' if asked else
+                   f'What is searched: resonances near {wavelength}', searched, role=EIGEN_ROLE,
                    terms=('eigenvector', 'shift_invert') + (('squared_cayley',) if cayley else ()),
                    **teaching['transform']),
-        MethodStep('factorise', f'Factorise the matrix once ({kind}, {library})',
+        MethodStep('factorise', f"Factorise the matrix {'at each step of the search' if asked else 'once'} ({kind}, "
+                   f'{library})',
                    f'The matrix is split into triangular factors {where}, so that every later solve is quick. The '
                    'factors are the largest object of the solve. It is taken a tiny step off the target, so a target '
                    'exactly on a resonance cannot make it singular.'
+                   + (' Each step of the search has its own target and frees the factors of the last one; it covers a '
+                      'range of frequencies around it, and the next step goes on where that ends.' if asked else '')
                    + (symmetrized_text(symmetrizer) if symmetric and symmetrizer else '')
                    # a polished mixed search: MIXED_EIGS_REFINEMENTS correction per solve, then Rayleigh quotients
                    + (' Each solve is corrected only once, not to double accuracy: the frequencies are recomputed '
@@ -400,7 +408,7 @@ def resonance_search_method(*, unknowns, unknowns_text, row_entries, target_wave
                    terms=(('rayleigh_quotient',) if quotients else ()) + ('pml',),
                    creates=filter_held + (HeldObject(search['eigenvectors'][0], until='fields'),),
                    work=(FILTER_ITEM,), **teaching['filter']),
-    ) + ((_low_search_step(symmetric, factor, applied, search),) if cayley else ()) + (
+    ) + ((_low_search_step(symmetric, factor, applied, search),) if cayley and not asked else ()) + (
         MethodStep('fields', 'Write the fields back to the mesh',
                    'The chosen resonance becomes the electric and magnetic field on the mesh: the result you plot. '
                    'Choosing another resonance repeats only this step.',
@@ -478,9 +486,9 @@ def _resonance_search(context, n_resonances, unknowns, own_cudss, filter_entries
                       scaled_block=None, sparse_mass_entries=0, symmetric_search=False, ldlt=None,
                       polished_double=False, real_values=False, *, spectral_map):
     """(host items, transient items, search) of a search for n_resonances on the run backend: resonance_search_items
-    and its resonance_search_parts (search, with 'n_wanted' / 'n_basis' added: what resonance_search_method takes) on
-    the sizes of mode_methods.resonance_search_sizes (2 n_resonances + 10 wanted within 1 .. unknowns - 2, the Arnoldi
-    basis of the eigen subspace_size, else basis_per_wanted x wanted, else scipy's); real_values passed on;
+    and its resonance_search_parts (search, with 'n_wanted' / 'n_basis' / 'asked' added: what resonance_search_method
+    takes) on the sizes of mode_methods.resonance_search_sizes (2 n_resonances + 10 wanted within 1 .. unknowns - 2, the
+    Arnoldi basis of the eigen subspace_size, else basis_per_wanted x wanted, else scipy's); real_values passed on;
     symmetric_search (solve_resonances(symmetric=True): A itself complex symmetric, FEM and the BOR FIT operator): the
     filter's lower triangles; ldlt (None = symmetric_search; True also for a symmetrized D A without Bloch phase /
     gyration): the own factor is an LDL^T. Complex64 basis rows by search_single_basis (a polished shift-invert search
@@ -493,7 +501,8 @@ def _resonance_search(context, n_resonances, unknowns, own_cudss, filter_entries
     arguments = (solver_backend(context.spec), unknowns, n_wanted, n_basis, own_cudss, filter_entries, scaled_block,
                  sparse_mass_entries, symmetric_search, single_basis, symmetric_search, real_values)
     host_items, transient_items = resonance_search_items(*arguments)
-    search = {**resonance_search_parts(*arguments), 'n_wanted': n_wanted, 'n_basis': n_basis}
+    search = {**resonance_search_parts(*arguments), 'n_wanted': n_wanted, 'n_basis': n_basis,
+              'asked': searched_text(context)}
     return host_items, transient_items, search
 
 
@@ -1035,15 +1044,20 @@ def fdfd_memory_estimate(polarization):
             system_labels = [label for label, _ in system_items + off_diagonal_run]
         external_transient_items, band_steps = [], ()
         if eigen:   # fdfd_2d.bloch_pencil: the eigen role's own LU, also with a line_block solver
+            # an 'auto' is decided by the first own factor: the resonance solve's, or with line_block the sweep's LU
+            sweep_factorization = (eigen_factorization(context.solvers, n_cells, symmetric=False) if line_block_items
+                                   else eigen_parts['factorization'])
+
             def full_solve(modes):
                 nonlocal external_extra
                 host, transient, external, extra, _ = _eigen_items(context, n_cells, sparse_row, ldlt=False,
-                                                                   n_resonances=modes, general=True)
+                                                                   n_resonances=modes, general=True,
+                                                                   factorization=sweep_factorization)
                 external_extra = max(external_extra, extra)
                 return host, transient, external
             band_host, band_transient, external_transient_items, band_steps = band_sweep_items(
                 context, n_cells, entries, full_solve, (host_items, external_items), eigen_parts['kept'],
-                system_items if parked else ())
+                sweep_factorization, system_items if parked else ())
             host_items += band_host
             transient_items += band_transient
         host_items += off_diagonal_host if superlu_host else []
@@ -1242,8 +1256,9 @@ def _fdfd_fem_memory_estimate(settings_values, mesh, context):
             context, n_resonances, unknowns, on_device, entries, sparse_mass_entries=entries,   # A, B, W: one pattern
             symmetric_search=not general,   # lossless, no PML ring: real
             real_values=real_cross_section_operator(settings_values, context), spectral_map='shift_invert')  # fem_fdfd
+        n_kept = kept_resonances(context, n_resonances)
         eigen_items = {'n_resonances': n_resonances, 'search': search,
-                       'vectors': (f'resonance vectors ({n_resonances} x complex128)', n_resonances * vector_bytes),
+                       'vectors': (f'resonance vectors ({n_kept} x complex128)', n_kept * vector_bytes),
                        'shifted': ('shifted operator copy (sparse complex128)', entries * COMPLEX128_CSR_ENTRY_BYTES)}
         host_items += [*search_host, eigen_items['vectors'], eigen_items['shifted']]
     run_items, external_items, external_extra = [], [], 0
@@ -1341,18 +1356,22 @@ def _line_block_run_items(settings_values, mesh, context, polarization):
 
 
 def _eigen_items(context, n_cells, sparse_row, superlu=True, ldlt=True, polished_double=False, n_resonances=None,
-                 general=False):
+                 general=False, factorization=None):
     """(host items, transient items, external items, external extra, parts) of eigenfrequency.solve_resonances: its
     own factor (superlu: no line_block solver; SuperLU on the host, a cudss eigen factorization outside the pool with
     its pool copies; ldlt: the LDL^T of D A, so a polished mixed one keeps a complex64 basis, as any search when
     polished_double), the operator copy, the Arnoldi work (resonance_search_items), the resonance fields and vectors;
     parts: what resonance_search_method takes (sizes, factorization, resonance_search_parts and the item labels).
-    n_resonances (None: the study's) and general (the own factor booked as an LU): a full solve of a band sweep."""
+    n_resonances (None: the study's), general (the own factor booked as an LU) and factorization (an 'auto' as an
+    earlier solve decided it): a full solve of a band sweep."""
+    n_kept = n_resonances
     if n_resonances is None:
         values = _study_values(context)
         n_resonances = int(values.get('n_resonances', values.get('n_optical_resonances')) or 1)
+        n_kept = kept_resonances(context, n_resonances)
     vector_bytes = COMPLEX128_BYTES * n_cells
-    factorization = eigen_factorization(context.solvers, n_cells, symmetric=ldlt and not general)
+    if factorization is None:
+        factorization = eigen_factorization(context.solvers, n_cells, symmetric=ldlt and not general)
     own_cudss = superlu and factorization in CUDSS_FACTORIZATIONS   # a symmetrized LDL^T of D A, freed after the solve
     # MUMPS / PARDISO: the symmetrized LDL^T of D A on the host (an LU with a Bloch phase or eps_xy: booked as LDL^T)
     factor = (host_factor_items(factorization, 'SuperLU L + U factors (heuristic)', host_lu_bytes(n_cells), n_cells,
@@ -1372,7 +1391,7 @@ def _eigen_items(context, n_cells, sparse_row, superlu=True, ldlt=True, polished
         external_items, external_extra = cudss_factor_items('the shifted operator', n_cells, 5 * n_cells, mixed=mixed,
                                                             general=general, role=EIGEN_ROLE)
     operator_item = ('eigen host operator copy', (5 * COMPLEX128_CSR_ENTRY_BYTES + sparse_row) * n_cells)
-    vectors_item = (f'resonance fields ({n_resonances} x complex128)', n_resonances * vector_bytes)
+    vectors_item = (f'resonance fields ({n_kept} x complex128)', n_kept * vector_bytes)
     work_item = ('eigen solve vectors', _EIGEN_HOST_VECTORS * vector_bytes)
     host_items = factor + [operator_item, *search_host, vectors_item, work_item]
     # the shifted operator copy and the factor live through the search; mass, start vector and weights per round
@@ -1384,13 +1403,14 @@ def _eigen_items(context, n_cells, sparse_row, superlu=True, ldlt=True, polished
     return host_items, transient_items, external_items, external_extra, parts
 
 
-def band_sweep_items(context, unknowns, entries, full_solve, resonance_items, kept_vectors, device_system=()):
+def band_sweep_items(context, unknowns, entries, full_solve, resonance_items, kept_vectors, factorization,
+                     device_system=()):
     """(host items, transient items, external transient items, MethodSteps) of the planned bloch_bands sweeps (nothing
     without one), which run one after the other when the resonance solve is over. full_solve(modes) -> (host, transient,
     external) items of one full solve for `modes` resonances on an LU factor; resonance_items = the (host, external)
     items booked for the resonance solve, whose memory is free again (but for its resonances, the item labelled
-    kept_vectors): only what a full solve needs beyond them is added; device_system: (label, bytes) of the assembled
-    system, alive on the device beside the full solves. Host besides: the pencil (BlochPencil: one matrix and its
+    kept_vectors): only what a full solve needs beyond them is added; factorization: the full solves' library ('auto' as
+    decided); device_system: (label, bytes) of the assembled system, alive on the device beside the full solves. Host besides: the pencil (BlochPencil: one matrix and its
     vectors) and the modes of every full solve (their number is a guess)."""
     sweeps = planned_band_sweeps(context)
     if not sweeps:
@@ -1419,7 +1439,7 @@ def band_sweep_items(context, unknowns, entries, full_solve, resonance_items, ke
                                         'sweep)'), factor) for phase in BAND_SWEEP_PHASES.values()]
     (solve_label, _), (operator_label, _), (modes_label, _) = host_items
     steps = band_sweep_steps(
-        sweeps, unknowns, factor_label(eigen_factorization(context.solvers)), operator=(operator_label,),
+        sweeps, unknowns, factor_label(factorization), operator=(operator_label,),
         solve=(solve_label, *dict.fromkeys(label for _, label, _ in transient_items + external_items)),
         modes=(modes_label,), again=[label for label, _ in (*host_booked, *external_booked) if label != kept_vectors])
     return host_items, transient_items, external_items, steps
@@ -1801,8 +1821,9 @@ def conical_memory_estimate(settings_values, mesh, context):
             context, n_resonances, unknowns, on_device, 13 * unknowns, ldlt=ldlt, polished_double=polished,
             real_values=real_values, spectral_map='squared_cayley')
         transient_items += search_transient
-        vectors_item = (f'resonance fields ({n_resonances} x 6 components complex128)',
-                        6 * n_resonances * COMPLEX128_BYTES * n_cells)
+        n_kept = kept_resonances(context, n_resonances)
+        vectors_item = (f'resonance fields ({n_kept} x 6 components complex128)',
+                        6 * n_kept * COMPLEX128_BYTES * n_cells)
         copies_item = ('real-gauge, shifted and symmetrized operator copies (sparse complex128, rough)',
                        3 * 13 * COMPLEX128_CSR_ENTRY_BYTES * unknowns)
         host_items += [*search_host, vectors_item, copies_item]
@@ -1904,8 +1925,9 @@ def _fem_resonance_memory_estimate(settings_values, mesh, context, n_resonances,
     search_host, search_transient, search = _resonance_search(   # the filter's A, B and W: one operator's entries each
         context, n_resonances, unknowns, on_device, fem_entries, basis_per_wanted, sparse_mass_entries=fem_entries,
         symmetric_search=True, spectral_map='squared_cayley')   # fem_bor / fem_conical
-    vectors_label, n_vectors = (f'{n_resonances}', n_resonances) if n_orders is None else (
-        f'{n_orders} x {n_resonances}', n_orders * n_resonances)
+    n_kept = kept_resonances(context, n_resonances)
+    vectors_label, n_vectors = (f'{n_kept}', n_kept) if n_orders is None else (
+        f'{n_orders} x {n_kept}', n_orders * n_kept)
     factor_items = [] if on_device else host_factor_items(
         factorization, 'SuperLU L + U factors (FEM fill, heuristic)', fem_lu_bytes(unknowns), unknowns,
         fem_entries, symmetric=True, eigen=True, role=EIGEN_ROLE)
@@ -2004,8 +2026,9 @@ def bor_memory_estimate(settings_values, mesh, context):
         search_host, search_transient, search = _resonance_search(   # one order's search at a time (symmetric=True)
             context, n_resonances, unknowns, on_device, entries, symmetric_search=True, spectral_map='squared_cayley')
         transient_items += search_transient
-        vectors_item = (f'resonance fields ({n_orders} x {n_resonances} x complex128)',
-                        n_orders * n_resonances * COMPLEX128_BYTES * unknowns)
+        n_kept = kept_resonances(context, n_resonances)
+        vectors_item = (f'resonance fields ({n_orders} x {n_kept} x complex128)',
+                        n_orders * n_kept * COMPLEX128_BYTES * unknowns)
         host_items += [*search_host, vectors_item]
     run_items, external_items, external_extra = [], [], 0
     if on_device:   # cuDSS LDL^T (_bor_entries_per_row): the lower-triangle CSR copies, vectors

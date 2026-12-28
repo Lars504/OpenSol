@@ -16,6 +16,8 @@ import numpy as np
 from ..core.backend import to_host
 from ..core.constants import LUMPED_PORT_SHEET, PEC_SHEET, RESISTIVE_SHEET, SHEET_KINDS
 from ..core.metric import ANGLE_WRAPS, AXIS_ANGLE_SNAP, CARTESIAN, Coordinates, from_cartesian, to_cartesian
+from .curve_chords import (LEAST_ERROR, OFF_ORIGIN, corner_at, distance_from_chords, place_chords, refuse_many_chords,
+                           rotation_count)
 from .expressions import error_message, evaluate_scalar
 from .schema import Param, resolve_values, short_repr
 from .spec import PART_SEPARATOR, outer_faces
@@ -41,8 +43,14 @@ SAMPLED_KINDS = (SPLINE_KIND, POLAR_CURVE_KIND)   # also hold values['curvature_
 POLYGON_KINDS = ('polygon', *SAMPLED_KINDS)   # resolved values['points'] = the closed polygon (implicitly closed)
 SPLINE_CURVES = ('through_points', 'b_spline')
 SPLINE_MAX_VERTICES = 2048   # sampled vertices of one spline at most (the O(n^2) crossing tests of the meshers)
-POLAR_CURVE_SEGMENTS = 720   # default chords of a polar curve: 9.5e-6 r off a circle; divisible by most dent counts
-_POLAR_SAMPLES = (0.0, 0.29, 0.5, 0.71)   # of each chord's step of phi: its start, then where its distance is measured
+POLAR_CURVE_SEGMENTS = 720   # default chords of a polar curve: 9.5e-6 r off a circle
+POLAR_CURVE_MOST = 4096      # chords
+_POLAR_LEAST = 8             # chords
+_POLAR_SAMPLES = 16384       # of one turn, to find the shape of r(phi) ..
+_POLAR_LEAST_SAMPLES = 1024  # .. and of each part that repeats
+_POLAR_PROBES = np.array([0.29, 0.5, 0.71])   # of each chord's step of phi: where its distance is measured
+_POLAR_SEAM = 1e-6           # of a part: distance at which a corner at phi = 0 is looked for
+_SPLINE_STARTS = 16          # first samples per span of a spline with a tolerance
 _POLAR_JUMP = 1e-6           # x mean radius: |r(2 pi) - r(0)| above it is a jump
 _POLAR_MISSED = 0.1          # x (largest - smallest radius): chords further off the curve miss its shape
 
@@ -126,6 +134,17 @@ _PLANE_Z = Param(name='z', kind='float', default=None, label='z', unit='m', opti
 _TIP_CENTRE_Z = 'Height of the centre above the bottom of the simulated region.'
 _SHEET_RECTANGLE = (('shape', ('rectangle',)),)   # visible_if of a sheet's rectangle corners
 _SHEET_PLANE_RTOL = 1e-9   # a z cut this close (relative) to a horizontal sheet's plane shows its polygon
+
+
+def _chord_tolerance(default_text, default_tip, most):
+    return Param(name='tolerance', kind='float', default=None, label='Chord tolerance', unit='m', optional=True,
+                 min=0.0, min_exclusive=True,
+                 help='Largest distance between the curve and its straight chords: as few chords as keep within it, many '
+                      f'where the curve bends and few where it is straight (more than {most} are an error). null = '
+                      f'{default_text}.',
+                 tip='How closely straight pieces follow the curve; their number then follows from this distance, with '
+                     f'more of them where the curve bends.\n\n{default_tip}')
+
 
 GEOMETRY_KINDS = {kind.name: kind for kind in (
     GeometryKind('rectangle', 'Rectangle', 'domain', (
@@ -218,11 +237,14 @@ GEOMETRY_KINDS = {kind.name: kind for kind in (
                    f'[m]. At most {SPLINE_MAX_VERTICES} vertices per curve (points x segments).',
               tip='How finely the smooth curve is followed: each piece between two points becomes this many straight '
                   'chords.\n\nMore chords follow the curve more closely but put more mesh nodes on it.'),
+        _chord_tolerance('segments chords in every span, which is uneven where spans differ in length or bend',
+                         "Leave empty to use 'Chords per span'.", SPLINE_MAX_VERTICES),
         *_PRISM_3D_PARAMS),
         summary='Smooth closed curve through (or pulled by) a list of points.',
         description="Smooth closed curve (domain object): a closed centripetal Catmull-Rom spline through the points "
                     "(curve 'through_points') or a closed uniform cubic B-spline of control points ('b_spline'), "
-                    "sampled into a polygon of 'segments' chords per span. Every consumer uses that polygon: cell "
+                    "sampled into a polygon of 'segments' chords per span, or by 'tolerance'. Every consumer uses that "
+                    "polygon: cell "
                     "tests (even-odd, half-open like polygon), outlines, the triangle mesher and gmsh (straight "
                     "element edges on the chords, no curved elements), 3D prisms and tapers, fab layouts. Auto mesh "
                     "sizes use its smallest curvature radius at the samples like a circle's radius."),
@@ -245,27 +267,34 @@ GEOMETRY_KINDS = {kind.name: kind for kind in (
               tip='Counter-clockwise rotation of the whole shape about its centre.'),
         Param(name='segments', kind='int', default=POLAR_CURVE_SEGMENTS, label='Chords', unit='1', min=8.0,
               max=4096.0,
-              help='Straight chords round the curve, at equal steps of phi, their ends on the curve: the shape is '
+              help='Straight chords round the curve, their ends on the curve and on every corner of it: the shape is '
                    'this polygon everywhere (cell tests, outlines, triangle and tetrahedron meshes, gmsh, fab '
-                   'layouts), and every chord end is a mesh node, so elements at the outline are no longer than a '
-                   'chord. Chords leave a circle by pi^2 / (2 segments^2) of its radius (720: 9.5e-6 r) and n dents '
-                   'of relative depth d by about 1 + n^2 d times that; validation states the largest distance. '
-                   'Chords that miss the shape (about 5 per dent or fewer) are an error.',
-              tip='Number of straight pieces that follow the curve.\n\n'
+                   'layouts), and every chord end is a mesh node. The chords are short where the curve bends and long '
+                   'where it is straight, so that all leave it by about the same distance; a circle gets equal ones, '
+                   'which leave it by pi^2 / (2 segments^2) of its radius (720: 9.5e-6 r). A curve that repeats '
+                   'n times in one turn gets the same chords in each n-th part, so their number is rounded up to a '
+                   'multiple of n; straight sides take fewer. Validation states the number and the largest distance. '
+                   'Too few for the shape are an error.',
+              tip='Number of straight pieces that follow the curve, placed closer together where it bends.\n\n'
                   '- More follow it more closely; the check of the model says how far they leave it.\n'
                   '- On triangle and tetrahedron meshes each piece ends in a node, so more pieces also mean smaller '
                   'elements at the outline.'),
+        _chord_tolerance('segments sets their number', "Leave empty to use the number of 'Chords'.", POLAR_CURVE_MOST),
         *_PRISM_3D_PARAMS),
         summary='Closed shape whose distance from a centre is a formula of the angle (a disk with dents, a gear).',
         description="Closed shape (domain object) with the radius r(phi) about (cx, cy), sampled into a polygon of "
-                    "'segments' chords at equal steps of phi. Depth and number of dents are then parameters that a "
-                    "sweep can vary, with as many chords at every value. Every consumer uses that polygon, as for a "
+                    "straight chords that all leave the curve by about the same distance: 'segments' of them, or as "
+                    "many as 'tolerance' takes. Depth, steepness and number of dents are then parameters that a sweep "
+                    "can vary. A ring of steep dents with a duty (share of the pitch that is raised) is "
+                    "'R0*(1 + depth*tanh(s*(cos(n*phi) - cos(pi*duty))))', with vertical walls "
+                    "'R0*(1 + depth*(cos(n*phi) > cos(pi*duty)))'. Every consumer uses that polygon, as for a "
                     "spline: cell tests (even-odd, half-open like polygon), outlines, the triangle mesher and gmsh "
                     "(straight element edges on the chords, no curved elements), 3D prisms and tapers, fab layouts. "
                     "Optical resonators: the outline of a disk lies on average 3.3 / segments^2 of its radius inside "
-                    "the curve (720: 6e-6), which raises its resonances by about that fraction. Equal steps of phi "
-                    "scatter practically no light while segments is above 3 times the azimuthal order of the mode; "
-                    "below twice that order they do. A shape with several radii at one angle needs a polygon or a "
+                    "the curve (720: 6e-6), which raises the frequencies of its resonances by about that fraction, "
+                    "and validation warns in resonance studies where the chords matter. The chords of a disk scatter "
+                    "practically no light while segments is above 3 times the azimuthal order of the mode; below twice "
+                    "that order they do. A shape with several radii at one angle needs a polygon or a "
                     "spline."),
     GeometryKind('point', 'Point', 'point', (
         _length('x', 2e-6, 'x', 'x of the point.',
@@ -1037,30 +1066,39 @@ def _resolve_object_values(obj, parameters, folder='') -> dict:
 
 def _resolve_spline(values):
     """Sample a spline's curve in place: values['control_points'] = the spec points, values['points'] = the closed
-    polygon of `segments` chords per span (the through points exact), values['curvature_radius'] = the smallest
-    curvature radius [m] at the samples (inf: straight); ValueError for < 3 points, zero area, a repeated point or too
-    many vertices."""
-    points = values['points']
+    polygon of its chords (the through points exact; `segments` per span, or as few as keep within `tolerance`),
+    values['curvature_radius'] = the smallest curvature radius [m] at the samples (inf: straight) and the entries of
+    _note_chords; ValueError for < 3 points, zero area, a repeated point or too many vertices."""
+    points, tolerance = values['points'], values.get('tolerance')
     if len(points) < 3:
         raise ValueError(f'spline needs at least 3 points, got {len(points)}')
     if _points_on_one_line(points):
         raise ValueError('spline has zero area (all points lie on one line)')
     segments = int(values['segments'])
-    if len(points) * segments > SPLINE_MAX_VERTICES:
+    if tolerance is None and len(points) * segments > SPLINE_MAX_VERTICES:
         raise ValueError(f'spline has {len(points)} points x {segments} segments = {len(points) * segments} vertices, '
                          f'more than {SPLINE_MAX_VERTICES}; lower segments')
-    vertices, radius = spline_vertices(points, values['curve'], segments)
+    vertices, radius, error, area = spline_vertices(points, values['curve'], segments, tolerance)
     values['control_points'] = [(float(x), float(y)) for x, y in points]
     values['points'] = [(float(x), float(y)) for x, y in vertices]
     values['curvature_radius'] = radius
+    _note_chords(values, vertices, error, area)
 
 
-def spline_vertices(points, curve, segments) -> tuple:
-    """(float64 (n segments, 2) vertices, smallest curvature radius [m] at them (inf: none curved)) of the closed
-    spline of the n points: 'through_points' a centripetal Catmull-Rom spline (span i from point i to i + 1 as a
-    cubic Hermite with the Barry-Goldman tangents, so vertex i segments is point i exactly), 'b_spline' a uniform cubic
-    B-spline (span i weighs points i - 1 .. i + 2). Vectorised over spans and samples; ValueError for a point equal to
-    the next one or an unknown curve."""
+def _note_chords(values, vertices, error, area):
+    """What validation says of a sampled curve: values['chord_error'] = the largest distance [m] of the curve from its
+    chords, ['chord_area'] = the area [m^2] between them without sign, ['chord_lengths'] = (shortest, longest) [m]."""
+    lengths = np.hypot(*(np.roll(vertices, -1, axis=0) - vertices).T)
+    values.update(chord_error=error, chord_area=area, chord_lengths=(float(lengths.min()), float(lengths.max())))
+
+
+def spline_vertices(points, curve, segments, tolerance=None) -> tuple:
+    """(float64 (n, 2) vertices, smallest curvature radius [m] at them (inf: none curved), largest distance [m] of the
+    curve from its chords, area [m^2] between them) of the closed spline of the points: 'through_points' a centripetal
+    Catmull-Rom spline (span i from point i to i + 1 as a cubic Hermite with the Barry-Goldman tangents, so every point
+    is a vertex), 'b_spline' a uniform cubic B-spline (span i weighs points i - 1 .. i + 2). `segments` chords per span
+    at equal steps of its parameter, or with a tolerance [m] as few as keep within it. Vectorised over spans and
+    samples; ValueError for a point equal to the next one or an unknown curve."""
     control = np.asarray(points, dtype=np.float64).reshape(-1, 2)
     if curve not in SPLINE_CURVES:
         raise ValueError(f"spline curve must be one of {', '.join(SPLINE_CURVES)}, got {curve!r}")
@@ -1074,8 +1112,6 @@ def spline_vertices(points, curve, segments) -> tuple:
     if len(repeated):
         index = int(repeated[0])
         raise ValueError(f'spline point {index + 1} repeats point {(index + 1) % len(control) + 1}; remove it')
-    s = np.arange(segments, dtype=np.float64) / segments
-    s2, s3 = s * s, s * s * s
     if curve == 'through_points':
         root = np.sqrt(chords)   # centripetal knot steps |P(i+1) - P(i)|^(1/2)
         dt0, dt1, dt2 = np.roll(root, 1)[:, None], root[:, None], np.roll(root, -1)[:, None]
@@ -1083,37 +1119,68 @@ def spline_vertices(points, curve, segments) -> tuple:
                                + (following - control) / dt1)
         tangent_end = dt1 * ((following - control) / dt1 - (after - control) / (dt1 + dt2) + (after - following) / dt2)
         stack = np.stack([control, tangent_start, following, tangent_end], axis=1)   # (n, 4, 2) Hermite data
-        weights = np.column_stack([2.0 * s3 - 3.0 * s2 + 1.0, s3 - 2.0 * s2 + s, -2.0 * s3 + 3.0 * s2, s3 - s2])
-        first = np.column_stack([6.0 * s2 - 6.0 * s, 3.0 * s2 - 4.0 * s + 1.0, -6.0 * s2 + 6.0 * s, 3.0 * s2 - 2.0 * s])
-        second = np.column_stack([12.0 * s - 6.0, 6.0 * s - 4.0, 6.0 - 12.0 * s, 6.0 * s - 2.0])
     else:
         stack = np.stack([previous, control, following, after], axis=1)
-        rest = 1.0 - s
-        weights = np.column_stack([rest ** 3, 3.0 * s3 - 6.0 * s2 + 4.0, -3.0 * s3 + 3.0 * s2 + 3.0 * s + 1.0,
-                                   s3]) / 6.0
-        first = np.column_stack([-rest * rest, 3.0 * s2 - 4.0 * s, -3.0 * s2 + 2.0 * s + 1.0, s2]) * 0.5
-        second = np.column_stack([rest, 3.0 * s - 2.0, 1.0 - 3.0 * s, s])
-    vertices = np.einsum('mk,nkd->nmd', weights, stack).reshape(-1, 2)
+
+    def at(t, order=0):   # t: number of the span + the parameter 0 .. 1 in it
+        span = np.floor(t).astype(np.int64)
+        return np.einsum('mk,mkd->md', _spline_weights(curve, t - span)[order], stack[span % len(control)])
+
+    if tolerance is None:
+        s = np.arange(segments, dtype=np.float64) / segments
+        vertices, velocity, acceleration, middle = (
+            np.einsum('mk,nkd->nmd', weights, stack).reshape(-1, 2)
+            for weights in (*_spline_weights(curve, s), _spline_weights(curve, s + 0.5 / segments)[0]))
+        through = slice(None, None, segments)
+    else:
+        start = np.arange(len(control) * _SPLINE_STARTS + 1) / _SPLINE_STARTS
+        t, error, area, _ = place_chords(at, start, cuts=start[::_SPLINE_STARTS], tolerance=tolerance,
+                                         most=SPLINE_MAX_VERTICES)
+        vertices, velocity, acceleration = (at(t[:-1], order) for order in range(3))
+        through = t[:-1] == np.floor(t[:-1])
     if curve == 'through_points':
-        vertices[::segments] = control   # span starts: the through points exactly
-    velocity = np.einsum('mk,nkd->nmd', first, stack).reshape(-1, 2)
-    acceleration = np.einsum('mk,nkd->nmd', second, stack).reshape(-1, 2)
+        vertices[through] = control   # span starts: the through points exactly
+    if tolerance is None:
+        ends = np.roll(vertices, -1, axis=0)
+        off = distance_from_chords(middle, vertices, ends)
+        error, area = float(off.max()), float(off @ np.hypot(*(ends - vertices).T)) * 2.0 / 3.0
     speed = np.hypot(velocity[:, 0], velocity[:, 1])
     turning = np.abs(velocity[:, 0] * acceleration[:, 1] - velocity[:, 1] * acceleration[:, 0])
     curved = turning > 1e-12 * np.maximum(speed, 1e-300) * np.max(np.hypot(*acceleration.T))
     radius = float(np.min(speed[curved] ** 3 / turning[curved])) if curved.any() else math.inf
-    return vertices, radius
+    return vertices, radius, error, area
+
+
+def _spline_weights(curve, s) -> tuple:
+    """(m, 4) weights of the four vectors of a span at its parameters s (m,): of the position, its first and its second
+    derivative."""
+    s2, s3 = s * s, s * s * s
+    if curve == 'through_points':
+        return (np.column_stack([2.0 * s3 - 3.0 * s2 + 1.0, s3 - 2.0 * s2 + s, -2.0 * s3 + 3.0 * s2, s3 - s2]),
+                np.column_stack([6.0 * s2 - 6.0 * s, 3.0 * s2 - 4.0 * s + 1.0, -6.0 * s2 + 6.0 * s,
+                                 3.0 * s2 - 2.0 * s]),
+                np.column_stack([12.0 * s - 6.0, 6.0 * s - 4.0, 6.0 - 12.0 * s, 6.0 * s - 2.0]))
+    rest = 1.0 - s
+    return (np.column_stack([rest ** 3, 3.0 * s3 - 6.0 * s2 + 4.0, -3.0 * s3 + 3.0 * s2 + 3.0 * s + 1.0, s3]) / 6.0,
+            np.column_stack([-rest * rest, 3.0 * s2 - 4.0 * s, -3.0 * s2 + 2.0 * s + 1.0, s2]) * 0.5,
+            np.column_stack([rest, 3.0 * s - 2.0, 1.0 - 3.0 * s, s]))
 
 
 def _resolve_polar_curve(values, parameters):
-    """Sample r(phi) in place: values['points'] = the closed polygon of `segments` chords, vertices on the curve,
-    values['r'] the text of the formula, values['chord_error'] the largest distance [m] of the curve from its chords,
-    values['chord_lengths'] = (shortest, longest) [m], values['curvature_radius'] the smallest one of the polygon [m];
-    ValueError where r is not finite or not > 0, jumps between 2 pi and 0, or the chords miss the shape."""
-    expression, segments = values['r'], int(values['segments'])
-    phi = np.append(np.add.outer(np.arange(segments), _POLAR_SAMPLES).ravel(), segments) * (2.0 * math.pi / segments)
-    radii = np.broadcast_to(np.asarray(expression.evaluate({**parameters, 'phi': phi}), dtype=np.float64),
-                            phi.shape)
+    """Sample r(phi) in place: values['points'] = the closed polygon of its chords, vertices on the curve, values['r']
+    the text of the formula, values['segments'] the number of chords, values['equal_parts'] into how many equal turns
+    they divide (0: a circle), values['curvature_radius'] the smallest one of the polygon [m], its corners left out, and
+    the entries of _note_chords; ValueError where r is not finite or not > 0, jumps between 2 pi and 0, or the chords
+    miss the shape."""
+    expression, segments, tolerance = values['r'], int(values['segments']), values.get('tolerance')
+
+    def radius(phi):
+        return np.broadcast_to(np.asarray(expression.evaluate({**parameters, 'phi': phi}), dtype=np.float64),
+                               phi.shape)
+
+    phi = (np.arange(-1, _POLAR_SAMPLES + 1) + OFF_ORIGIN) * (2.0 * math.pi / _POLAR_SAMPLES)
+    phi[0], phi[-1] = 0.0, 2.0 * math.pi
+    radii = radius(phi)
     for wrong, problem in ((~np.isfinite(radii), 'is not finite'), (~(radii > 0.0), 'must be greater than 0')):
         if wrong.any():
             index = int(np.argmax(wrong))
@@ -1122,27 +1189,66 @@ def _resolve_polar_curve(values, parameters):
     if abs(radii[-1] - radii[0]) > _POLAR_JUMP * mean_radius:
         raise ValueError(f'r(phi) does not close: {expression.text} = {radii[0]:.9g} m at phi = 0 but '
                          f'{radii[-1]:.9g} m at 2 pi; use whole numbers of periods, e.g. an integer n in cos(n*phi)')
-    turned = phi[:-1] + math.radians(values['angle'])
-    curve = radii[:-1, None] * np.column_stack([np.cos(turned), np.sin(turned)])
-    samples = curve.reshape(segments, len(_POLAR_SAMPLES), 2)
-    vertices = samples[:, 0]
-    chords = np.roll(vertices, -1, axis=0) - vertices
-    lengths = np.hypot(chords[:, 0], chords[:, 1])
-    between = samples[:, 1:] - vertices[:, None]
-    along = np.clip(np.einsum('mkd,md->mk', between, chords) / lengths[:, None] ** 2, 0.0, 1.0)
-    error = float(np.max(np.linalg.norm(between - along[..., None] * chords[:, None], axis=2)))
     largest, smallest = float(radii.max()), float(radii.min())
-    if error > _POLAR_MISSED * (largest - smallest) + 2.0 * largest * (1.0 - math.cos(math.pi / segments)):
+    parts = rotation_count(radius, phi[1:-1], radii[1:-1])
+    if parts:
+        ends, radii, error, area, corners = _polar_chords(radius, parts, segments, tolerance, mean_radius)
+    else:   # a circle
+        if tolerance is not None:
+            segments = max(math.ceil(math.pi / math.acos(max(1.0 - tolerance / largest, 0.0))), _POLAR_LEAST)
+            refuse_many_chords(segments, POLAR_CURVE_MOST, tolerance)
+        step = 2.0 * math.pi / segments
+        ends, corners = np.arange(segments) * step, np.zeros(segments, dtype=bool)
+        radii, error = radius(ends), largest * (1.0 - math.cos(0.5 * step))
+        area = 0.5 * segments * largest ** 2 * (step - math.sin(step))
+    segments, turned = len(ends), math.radians(values['angle'])
+    vertices = _polar_points(radii, ends + turned)
+    following = np.roll(vertices, -1, axis=0)
+    steps = np.diff(ends, append=2.0 * math.pi)   # dents too fine for the samples above show between the chord ends
+    probes = (ends + np.multiply.outer(_POLAR_PROBES, steps)).ravel()
+    count = len(_POLAR_PROBES)
+    error = max(error, float(distance_from_chords(_polar_points(radius(probes), probes + turned),
+                                                  np.tile(vertices, (count, 1)), np.tile(following, (count, 1))).max()))
+    if not error <= _POLAR_MISSED * (largest - smallest) + 2.0 * largest * (1.0 - math.cos(math.pi / segments)):
         raise ValueError(f'{segments} chords miss the shape of r(phi): they leave the curve by up to {error:.3g} m, '
-                         f'while r varies by {largest - smallest:.3g} m; raise segments to at least 10 per period of '
-                         f'the formula')
-    turns = np.abs(np.arctan2(chords[:, 0] * np.roll(chords[:, 1], -1) - chords[:, 1] * np.roll(chords[:, 0], -1),
-                              np.sum(chords * np.roll(chords, -1, axis=0), axis=1)))
+                         f'while r varies by {largest - smallest:.3g} m; '
+                         + ('raise segments to at least 10 per period of the formula' if tolerance is None
+                            else 'lower tolerance'))
+    chords, before = following - vertices, vertices - np.roll(vertices, 1, axis=0)
+    lengths = np.hypot(chords[:, 0], chords[:, 1])
+    turns = np.abs(np.arctan2(before[:, 0] * chords[:, 1] - before[:, 1] * chords[:, 0],
+                              np.sum(before * chords, axis=1)))
+    radius_there = 0.5 * (lengths + np.roll(lengths, 1)) / np.maximum(turns, 1e-300)
     values['points'] = [(x, y) for x, y in (vertices + np.array([values['cx'], values['cy']])).tolist()]
-    values['r'] = expression.text
-    values['chord_error'] = error
-    values['chord_lengths'] = (float(lengths.min()), float(lengths.max()))
-    values['curvature_radius'] = float(np.min(0.5 * (lengths + np.roll(lengths, -1)) / np.maximum(turns, 1e-300)))
+    values.update(r=expression.text, segments=segments, equal_parts=parts,
+                  curvature_radius=float(np.min(radius_there[~corners], initial=math.inf)))
+    _note_chords(values, vertices, error, area)
+
+
+def _polar_points(radii, angles):
+    """(n, 2) points [m] about the centre."""
+    return radii[:, None] * np.column_stack([np.cos(angles), np.sin(angles)])
+
+
+def _polar_chords(radius, parts, segments, tolerance, mean_radius) -> tuple:
+    """(angles of the chord ends, radii there, largest distance [m], area [m^2] between curve and chords, bool per end
+    at a corner) of the curve radius(phi), which repeats `parts` times in one turn: each part gets the same chords, so
+    that the drawing is as symmetric as the formula, `segments` in all or a few more."""
+    part = 2.0 * math.pi / parts
+    pieces = math.ceil(_POLAR_LEAST / parts)   # cut at equal angles: a polygon at least, and ends on the mirror axes
+    each = math.ceil(max(_POLAR_SAMPLES / parts, _POLAR_LEAST_SAMPLES) / pieces)
+    start = np.arange(pieces * each + 1) * (part / (pieces * each))
+    try:
+        t, error, area, corners = place_chords(
+            lambda phi: _polar_points(radius(phi), phi), start, cuts=start[::each], count=math.ceil(segments / parts),
+            tolerance=tolerance, most=POLAR_CURVE_MOST // parts, least_error=LEAST_ERROR * mean_radius)
+    except ValueError as exc:
+        raise ValueError(f'r(phi) repeats {parts} times in one turn, and each part gets the same chords: {exc}'
+                         if parts > 1 else str(exc)) from None
+    near = np.array([2.0 * math.pi - _POLAR_SEAM * part, 0.0, _POLAR_SEAM * part])   # a corner at phi = 0
+    corners[0] = corner_at(_polar_points(radius(near), near))
+    phi = np.add.outer(np.arange(parts) * part, t[:-1]).ravel()
+    return phi, np.tile(radius(t[:-1]), parts), error, area * parts, np.tile(corners[:-1], parts)
 
 
 def _resolve_sheet(values):

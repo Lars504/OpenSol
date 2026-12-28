@@ -13,7 +13,7 @@ from ..core.model_check import model_check_of
 from .analytic import SEGMENT_SAMPLINGS, derived_curve_result, is_curve_source, result_value, split_key
 from .definition_helpers import holds_azimuthal_order, ring_angle_conflict, run_export
 from .expressions import ExpressionError, compile_expression, evaluate_parameters, evaluate_scalar, referenced_names
-from .field_access import DISPLAY_MAX_PIXELS
+from .field_access import DISPLAY_MAX_PIXELS, sharp_corner_text
 from .field_access_tensor import LineAccess, MappedAccess, TensorAccess
 from .field_access_tetrahedra import TetrahedraAccess
 from .field_access_triangles import TriangleAccess
@@ -205,7 +205,10 @@ class Session:
         self.build_seconds = float(build_seconds)
         self.warnings = list(warnings)
         self.warning_log = None             # study._WarningLog of the run_study that built it (None: built alone)
-        self.followed_modes = {}            # physics -> resonance a frequency window follows (resonance_window)
+        self.followed_modes = {}            # physics -> resonance a frequency window follows (resonance_window) or a
+        #                                     sweep of eigenfrequency studies (resonance_follow)
+        self.followed_resonance = None      # the record of resonance_follow in this run (None: nothing followed)
+        self.sweep_point = None             # (index, value) of the parameter sweep this run belongs to
         self.run_finished = False           # the results are those of a finished run (study._run_built)
         self._renderers = {}
         self._access = None                 # this view's FieldAccess (the `access` property; display caches inside)
@@ -647,6 +650,10 @@ class Session:
                                      feature_spec, dict(options))
         if isinstance(result, dict) and result.get('export_file'):
             result = run_export(physics, feature, result, self.features)
+        followed = (self._parent or self).followed_resonance
+        if followed is not None and feature_type.name == 'resonance_table':
+            from .resonance_follow import with_followed   # sweeps that follow a resonance only
+            result = with_followed(result, followed, physics)
         return plain_scalars(result)
 
     # ---- derived values ----
@@ -687,7 +694,12 @@ class Session:
             names = compile_expression(derived.expression).names
             return evaluate_scalar(derived.expression, self._plain_namespace(names, earlier))
         if derived.source is None:
-            return self.evaluate(derived.expression, derived.selection, derived.operation, derived.point, earlier)
+            value = self.evaluate(derived.expression, derived.selection, derived.operation, derived.point, earlier)
+            unbounded = (self.mode_volume_problem(derived.expression)
+                         if derived.operation == 'mode_volume' and not derived.point else None)
+            if unbounded:
+                self.derived_warning(derived.name)(unbounded)
+            return value
         if fetch is None:
             fetch = self._feature_result_of_key
         if is_curve_source(derived.source):
@@ -698,6 +710,12 @@ class Session:
         else:
             result = fetch(derived.source)
         return result_value(result, derived, {**earlier, **self.parameters}, self.derived_warning(derived.name))
+
+    def mode_volume_problem(self, expression):
+        """Warning text where the maximum of the last evaluate(expression, operation='mode_volume') lies at a sharp
+        corner of an outline, on a triangle mesh; None: elsewhere, or another mesh kind."""
+        corner = self._evaluation_view(compile_expression(expression).names).access.largest_corner
+        return None if corner is None else sharp_corner_text(corner)
 
     def derived_warning(self, name):
         """warn(text) callback of the derived value `name`: into the build's ModelCheck, one report per value and

@@ -576,10 +576,10 @@ class FEMPhysics3D:
         return (curl if not frozen else pattern_sum([curl.astype(np.complex128)] + frozen)), symmetric
 
     # ---- eigenfrequency study ----
-    def solve_eigenfrequencies(self, n_resonances):
+    def solve_eigenfrequencies(self, n_resonances, shift_request=None):
         """Up to n_resonances resonances nearest the wavelength (squared-Cayley shift-invert of A on the free dofs;
         host SuperLU (or MUMPS / PARDISO) under the 3D size rule at YEE_EQUIVALENT_UNKNOWNS, or a cuDSS factor) ->
-        EigenSolve."""
+        EigenSolve; shift_request: solve_resonances'."""
         self.eigen_solve = None
         system = self._refresh_system()
         n_free = len(system.free)
@@ -600,7 +600,7 @@ class FEMPhysics3D:
             tolerance_floor=ARPACK_TOLERANCE_FLOOR if self.pml.active else 0.0,
             basis_per_wanted=ARNOLDI_BASIS_PER_WANTED, symmetric=system.symmetric, equilibration=system.equilibration,
             definite_mass=system.definite_mass, min_q_factor=self.min_q_factor,
-            **region_options)
+            shift_request=shift_request, **region_options)
         return self.eigen_solve
 
     def select_resonance(self, number):

@@ -137,7 +137,9 @@ def _order_issues(vctx, settings_values, window_map, path) -> list:
         count = round(sectors)
         issues.append(Issue('info', path, f'azimuthal order m = {order:.6g} (bloch_ky): the field turns by exp(-j m a) '
                                           f'over the sector a = {window_map.size_y:.6g} rad, so the results are the '
-                                          f'waves of the orders m + {count} k (k any whole number)'))
+                                          f'waves of the orders m + {count} k (k any whole number); powers, '
+                                          'integrals and mode areas are those of the drawn sector (the whole ring: '
+                                          f'x {count})'))
     mesh = vctx.mesh
     if not full_ring and mesh is not None and mesh.domain_map is not None:
         cell_angle = float(max(mesh.window_edges('y')[1:] - mesh.window_edges('y')[:-1]))
@@ -197,7 +199,8 @@ def _wall_source_issues(vctx, physics_spec, feature) -> list:
 
 
 def _material_issues(vctx, path) -> list:
-    """Errors for the off-diagonal tensors, an info for eps_xx / eps_yy (radial / angular on this grid)."""
+    """Errors for the off-diagonal tensors, infos for outlines without smoothing and for eps_xx / eps_yy (radial /
+    angular on this grid)."""
     issues = []
     for name, text in ((OFF_DIAGONAL_ARRAY, 'an off-diagonal permittivity'), (GYRATION_Z, 'a magneto-optic medium')):
         if selected_material_sets(vctx, (name,)):
@@ -205,6 +208,11 @@ def _material_issues(vctx, path) -> list:
                                                f'domain: set it to 0{_INSTEAD}'))
     materials = [material for material in vctx.spec.materials
                  if material.selection and isinstance(material.properties, dict)]
+    if any('all' not in material.selection for material in materials) \
+            and vctx.spec.solver_defaults.subpixel_smoothing is False:
+        issues.append(Issue('info', path, 'an outline between the cell edges is drawn as steps of whole cells (first '
+                                          'order in the cell size); solver_defaults.subpixel_smoothing averages the '
+                                          'permittivity of the cells it crosses, which is far more accurate'))
     anisotropic = any(evaluates_to(material.properties.get(name), vctx.parameters, lambda value: True)
                       for material in materials for name in ('eps_xx', 'eps_yy'))
     if anisotropic:

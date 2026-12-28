@@ -32,6 +32,8 @@ from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, LDLT_FACTORIZA
 from ...solvers.direct_estimates import vector_3d_size_issue
 from ..em.bloch_bands import BlochPencil, solve_band_diagrams, yee_axis_positions
 from ..em.eigenfrequency import solve_resonances
+from ..em.resonance_mode_shape import yee_grid_shape
+from ..em.resonance_shifts import MultiShiftResonances
 from ..em.undamped_poles import undamped_chi_grid
 from ..em.yee_grid import face_partner, face_shares
 from .boundaries3d import AXES, solver_boundary_config_3d
@@ -120,7 +122,7 @@ def smoothing_deltas(interface_faces, background_eps, pec, cell_widths, periodic
     return deltas
 
 
-class FDFDPhysics3D(StaticEM3DContract, PhysicsSolver):
+class FDFDPhysics3D(MultiShiftResonances, StaticEM3DContract, PhysicsSolver):
     """3D frequency-domain EM on a Domain3D (BoundaryConfig3D faces cpml / pec / pmc / periodic with Bloch k / mirrors):
     the curl-curl operator at the wavelength setting, solve_eigenfrequencies / select_resonance (eigenfrequency study);
     PEC cells and dispersive poles on cropped masks, permittivity slots for the thermo-optic coupling."""
@@ -229,7 +231,7 @@ class FDFDPhysics3D(StaticEM3DContract, PhysicsSolver):
         system = self._refresh_system()
         self.eigen_solve = solve_resonances(system.operator, system.mass, system.omega, system.energy_weights,
                                             system.in_window, n_resonances, symmetrizer=system.symmetrizer,
-                                            **self._search_options(system))
+                                            shift_request=self.shift_request, **self._search_options(system))
         self.host_factor_bytes = self.eigen_solve.info['factor_host_bytes']
         return self.eigen_solve
 
@@ -278,6 +280,10 @@ class FDFDPhysics3D(StaticEM3DContract, PhysicsSolver):
         volumes = face_dual_volumes(self.widths, self.periodic)[live.full_index]
         volumes[live.plane_faces] *= 0.5
         return volumes
+
+    def mode_shape(self, resonance):
+        """ModeShapeSolver hook: resonance_mode_shape of the last eigen solve."""
+        return yee_grid_shape(self.domain, self.system, self.cell_permittivities()[0], resonance)
 
     def select_resonance(self, number):
         """Show resonance `number` (1-based) of the last solve: E from its unknowns, H from the curl at its complex

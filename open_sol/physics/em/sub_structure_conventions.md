@@ -385,7 +385,9 @@ Capture rules: root file, core sub file "Step graphs". What each graph holds: he
 - Polar (r, phi) grids: `definition_polar` holds the model rules, by allow-lists (`POLAR_FEATURES`, `POLAR_STUDIES`,
   `POLAR_COUPLINGS`): a new feature is refused there until it is proven on metric cells. A new solver method that
   assumes Cartesian cells calls `_require_cartesian`. bloch_ky is the azimuthal order m. Closed forms are
-  semi-discrete: order nu = (2 / dphi) sin(m dphi / 2).
+  semi-discrete: order nu = (2 / dphi) sin(m dphi / 2). Totals and mode_area are those of the drawn sector (told).
+- One sector of a ring is a polar grid with subpixel smoothing, not triangles: the mesher, the absorbing ring and
+  many readers take the window of an element mesh for an axis-parallel rectangle.
 
 ### Eigenfrequency (`eigenfrequency`, shared by 2D FDFD, BOR, conical, em_fdfd_3d, FEM)
 Maps, filters, widenings and polish: its header.
@@ -394,6 +396,12 @@ Maps, filters, widenings and polish: its header.
   can lack a nearer mode. `solve_resonances` checks this: the squared Cayley map searches once more at a lower
   frequency, shift-invert only warns (header "Completeness"). Whoever relies on a complete list reads
   `info['complete_distance']`, and a time estimate of such a search goes through `definition_common.with_low_search`.
+- Search 'targets' / 'band' (`resonance_shifts`, `eigenfrequency._solve_shifts`): one pencil assembled at the wavelength
+  setting, one factor per shift, one alive at a time; what a shift covered follows from its smallest |theta|. A new
+  solver of `solve_resonances` passes `shift_request` on, takes the mixin `MultiShiftResonances` and lists
+  `eigen_searches`; a kept factor of the target serves 'nearest' only.
+- `mode_shape` (`resonance_mode_shape`): the field by which `follow_resonance` recognises a resonance; a new
+  EigenfrequencySolver without it is refused there.
 - `q_factor` can be a lower bound (`q_is_bound`, header "Accuracy of Q"): a consumer that needs the decay reads
   `resolved_q` (inf there), a table marks the rows in `lower_bounds`, a loss budget dict has `q_limit`
   (`resonance_budget.mark_bound`: its kappa is then noise). New resonance tables return through

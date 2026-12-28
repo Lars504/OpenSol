@@ -11,7 +11,8 @@ from ...core.mirror import mirror_faces
 from ...core.model_check import reported_elsewhere
 from ...core.sources import GaussianPulse, RickerWavelet
 from ...core.wavelengths import resolved_wavelengths, wavelength_range
-from ...model.definition_helpers import (dynamic_material_values, eigen_factorization, evaluates_to, is_gas_or_vacuum,
+from ...model.definition_helpers import (dynamic_material_values, eigen_factorization, eigen_search, evaluates_to,
+                                         is_gas_or_vacuum,
                                          merged_materials, parkable_material_arrays, plain_number,
                                          resolved_stepper_precision, study_duration, validate_points_inside)
 from ...model.definition_quantum import quantum_optical_physics
@@ -788,6 +789,58 @@ def unused_wavelength_issues(vctx, settings_values, path):
                                 f"({settings_values['wavelength']:.4g} m) is not used")]
 
 
+# ---- eigenfrequency search 'targets' / 'band' of an optical physics (resonance_shifts) ----
+SEARCH_RANGE_FACTOR = 2.0   # largest ratio of a searched frequency to that of the wavelength setting, or its inverse
+
+
+def _search_settings(spec, parameters, registry) -> dict:
+    """Resolved settings of an eigenfrequency study with search 'targets' / 'band', {} for any other study or search, or
+    when they do not resolve (reported at ('study',))."""
+    if eigen_search(spec) == 'nearest':
+        return {}
+    try:
+        return resolve_values(registry.study_type(spec.study.type).params, spec.study.settings, parameters)
+    except (KeyError, ValueError, TypeError):
+        return {}
+
+
+def search_range_issues(vctx, settings_values, path) -> list:
+    """Errors for a searched frequency more than SEARCH_RANGE_FACTOR from that of the wavelength setting, at which the
+    operator (mesh, absorbing layers, dispersion) is assembled."""
+    study = _search_settings(vctx.spec, vctx.parameters, vctx.registry)
+    setting = C0 / float(settings_values['wavelength'])
+    searched = (list(study.get('target_frequencies') or ()) if study.get('search') == 'targets' else
+                [study['frequency_min'], study['frequency_max']] if study else [])
+    if all(setting / SEARCH_RANGE_FACTOR <= f <= setting * SEARCH_RANGE_FACTOR for f in searched):
+        return []
+    return [Issue('error', path,
+                  f"eigenfrequency search '{study['search']}' asks for f = {', '.join(f'{f:.4g}' for f in searched)} "
+                  f'Hz, but the wavelength setting ({settings_values["wavelength"]:.4g} m, f = {setting:.4g} Hz) '
+                  'decides the mesh, the absorbing layers and the material values: keep every searched frequency '
+                  f'within a factor of {SEARCH_RANGE_FACTOR:g} of it (move the wavelength setting, or search in '
+                  'several runs)')]
+
+
+def kept_resonances(context, n_resonances) -> int:
+    """Resonance fields an eigen solve keeps (memory estimates): n_resonances, x the targets of search 'targets',
+    max_resonances (the upper limit) of search 'band'."""
+    study = _search_settings(context.spec, context.parameters, context.registry)
+    if study.get('search') == 'targets':
+        return int(n_resonances) * max(len(study.get('target_frequencies') or ()), 1)
+    return int(study['max_resonances']) if study else int(n_resonances)
+
+
+def searched_text(context) -> str:
+    """What a search about several shifts asks for ('' = the resonances nearest the wavelength setting)."""
+    study = _search_settings(context.spec, context.parameters, context.registry)
+    if not study:
+        return ''
+    if study['search'] == 'targets':
+        named = ', '.join(f'{f:.5g}' for f in study.get('target_frequencies') or ())
+        return f"the {study['n_resonances']} nearest each of f = {named} Hz"
+    return f"every resonance from f = {study['frequency_min']:.5g} to {study['frequency_max']:.5g} Hz"
+
+
 # ---- eigen-solved FDFD physics: an eigenfrequency study or the optical side of an optomechanics study ----
 _OPTOMECHANICAL_FEATURE = 'optomechanical_coupling'   # feature of a solid or superfluid film naming its optical physics
 BOTH_GRIDS = (TENSOR_MESH, TRIANGLE_MESH)   # PhysicsType / FeatureType.grids of host-solved types also on triangles
@@ -941,7 +994,9 @@ MIN_Q_FACTOR_PARAM = Param(
     'min_q_factor', 'float', 0.0, label='Minimum quality factor', unit='1', min=0.0,
     help='Resonances that decay with a lower Q are left out, and the search goes on for others in their place: up to '
          'twice it doubles the number of eigenvalues, so it may take a few times as long (not in the time estimate) '
-         'and may still find fewer than n_resonances. The notes of the table name the left out ones; resonance_number '
+         "and may still find fewer than n_resonances. Where many are left out, search 'band' of the eigenfrequency "
+         'study is faster and finds every resonance of a frequency range: there they only shorten its steps. The notes '
+         'of the table name the left out ones; resonance_number '
          'counts the kept ones, as everywhere else (selected resonance, optomechanics, sweeps). 0 keeps all.',
     tip='Leaves out resonances that lose their light quickly, for example 1000 to skip the background modes of the '
         'surroundings, and looks for better ones instead.\n\n0 keeps every resonance.')
@@ -952,7 +1007,15 @@ MODE_VOLUME_PARAM = Param(
          'period; a polar sector: of the sector). The same number as a derived value of operation \'mode_volume\' of '
          'eps_r * e_intensity (H_z physics: of eps_xx * (ex_re**2 + ex_im**2) + eps_yy * (ey_re**2 + ey_im**2), '
          'for a turned crystal + 2 * eps_xy * (ex_re * ey_re + ex_im * ey_im)). On '
-         'rectangular cells a maximum at a curved outline converges slowly. Needs no solve.',
+         'rectangular cells a maximum at a curved outline converges slowly. At a sharp corner of a dielectric or metal '
+         'the field in the plane (H_z, axisymmetric and 3D physics; not E_z) has no bound: where the maximum lies '
+         'there, the value falls as the mesh or the outline gets finer and means nothing (the table warns on triangle '
+         'meshes; elsewhere compare two meshes). Derived values that hold: operation \'mode_volume\' with a point '
+         'object (point), which divides by the density there, for an emitter at that place; and w1**2 / w2 of the '
+         'integrals w1 of the density and w2 of its square, which corners hardly change (another definition, larger). '
+         'The two '
+         'partners of a degenerate pair come in any mixture, and a standing wave has up to half the mode volume of a '
+         'travelling one. Needs no solve.',
     tip='Lists how tightly each resonance confines the light: the space it fills, as a volume (2D: an area).')
 MODE_NUMBERS_PARAM = Param(
     'mode_numbers', 'bool', False, label='Mode numbers of a round device',
@@ -966,9 +1029,11 @@ MODE_NUMBERS_PARAM = Param(
 MODE_CENTRE_PARAM = Param(
     'mode_centre', 'ref', None, label='Centre object', ref_kind='geometry', optional=True,
     visible_if=(('mode_numbers', (True,)),),
-    help="Circle, ellipse or point object at the centre of the mode numbers; empty = the centre shared by all circles "
-         'and ellipses of the model. A polygon needs a point object.',
-    tip='The object that marks the centre of the device. Leave empty when all circles of the model share one centre.')
+    help="Object with a centre (circle, ellipse, polar_curve; a point object marks its own place) at the centre of the "
+         'mode numbers; empty = the centre shared by all circles, ellipses and r(phi) curves of the model. A '
+         'rectangle, polygon, spline or combined object needs a point object.',
+    tip='The object that marks the centre of the device. Leave empty when all circles, ellipses and r(phi) curves of '
+        'the model share one centre.')
 RESONANCE_TABLE_PARAMS = (MIN_Q_FACTOR_PARAM, MODE_VOLUME_PARAM, MODE_NUMBERS_PARAM, MODE_CENTRE_PARAM)
 
 
@@ -1088,6 +1153,25 @@ def resonance_eigenpairs(context, optical=True) -> int:
     return 2 * int(wanted) + 10
 
 
+def over_shifts(context, estimate):
+    """The items of one resonance search times the shifts of the eigenfrequency search 'targets' / 'band' (a band: a
+    guess, from the largest number of resonances)."""
+    shifts = float(context.count('eigen_shifts', 1) or 1)
+    if shifts == 1.0:
+        return estimate
+    kind = {'count_kind': 'guess'} if context.count('eigen_band') else {}
+    return replace(estimate, items=tuple(
+        replace(item, count=item.count * shifts, limit=None if item.limit is None else item.limit * shifts, **kind)
+        for item in estimate.items))
+
+
+def cayley_search_time(context, search, eigenpairs, modes_below):
+    """search(eigenpairs) near one target with its second search (with_low_search), or once per shift (over_shifts)."""
+    if eigen_search(context.spec) == 'nearest':
+        return with_low_search(search, eigenpairs, modes_below)
+    return over_shifts(context, search(eigenpairs))
+
+
 def with_low_search(search, eigenpairs, modes_below, searches=1.0, limit_searches=None):
     """search(eigenpairs) (TimeEstimate of a squared-Cayley solve_resonances for 2 n + 10 eigenpairs) + the items of
     its second search below the target (eigenfrequency header "Completeness"), which only the run decides on: a guess
@@ -1193,7 +1277,7 @@ def fem_resonance_time_estimate(settings_values, mesh, context, label, bytes_per
                     eigen_factorization(context.solvers), unknowns,
                     eigen_factorization(context.solvers) in CUDSS_FACTORIZATIONS, True, spectral_map='squared_cayley'),
                 **eigen_backend_kwargs(context))))
-    return te.combine((assembly, with_low_search(search, eigenpairs, modes_below)))
+    return te.combine((assembly, cayley_search_time(context, search, eigenpairs, modes_below)))
 
 
 # features whose media read the permittivity / sigma_e arrays as device arrays (C5 media, phase-change writes)

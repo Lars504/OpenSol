@@ -37,6 +37,8 @@ from ..placement import box_cells, flux_line_cells, port_cells, window_cell
 from ..renderer_bor import BORRenderer
 from ..resonance_budget import mark_bound, pencil_budget
 from ..resonance_shape import SHAPE_COLUMNS, cell_shape
+from ..resonance_mode_shape import bor_grid_shape
+from ..resonance_shifts import MultiShiftResonances
 from ..yee_grid import cpml_grading_cell_size
 from .host_fdfd import SYSTEM_MATERIALS, HostFDFDBase, direct_text
 
@@ -97,7 +99,7 @@ def bor_far_field_box(domain, boundary_config, x0, y0, x1, y1):
     return (ix0, ix1), (iy0, iy1), mirror_sign
 
 
-class BORPhysics(FocusedBeamDrive, HostFDFDBase, PhysicsSolver):
+class BORPhysics(MultiShiftResonances, FocusedBeamDrive, HostFDFDBase, PhysicsSolver):
     """Frequency-domain EM of a body of revolution at azimuthal order m: driven solves (point currents, mode ports,
     focused beams) at omega and shift-invert resonances, on the host; the shown solution feeds the float32 centre
     fields."""
@@ -262,7 +264,7 @@ class BORPhysics(FocusedBeamDrive, HostFDFDBase, PhysicsSolver):
             rejection = None
             try:
                 solves[order] = solve_bor_resonances(order_system, n_resonances, eigen_solver=self.eigen_solver,
-                                                     factorization=factorization)
+                                                     factorization=factorization, shift_request=self.shift_request)
             except RejectedLineBlockSolve as exc:
                 rejection = str(exc)
             if rejection is not None:   # after the except: the search's basis is freed first
@@ -317,6 +319,10 @@ class BORPhysics(FocusedBeamDrive, HostFDFDBase, PhysicsSolver):
         if self._shapes is None or self._shapes[0] is not solve:
             self._shapes = solve, [cell_shape(self._eigen_assembly, resonance) for resonance in solve.resonances]
         return self._shapes[1]
+
+    def mode_shape(self, resonance):
+        """ModeShapeSolver hook: resonance_mode_shape of the last eigen solve."""
+        return bor_grid_shape(self._eigen_assembly, resonance)
 
     def select_resonance(self, number):
         """Show resonance `number` (1-based) of the last eigenfrequency solve in the fields and state (in-plane H
@@ -420,7 +426,7 @@ class BORPhysics(FocusedBeamDrive, HostFDFDBase, PhysicsSolver):
     def _order_factorizations(self, assembly, orders):
         """(order, line-block factorization) per order of `orders`, batched per axis class when the shifted solver is a
         line_block (re-bound to the order families), else (order, None): host factors."""
-        if self._line_block is None:
+        if self._line_block is None or self.shift_request is not None:   # several shifts: factors of their own
             return ((order, None) for order in orders)
         self._drop_line_factor()   # the shared solver is re-bound to the order families
         self._release_batch()

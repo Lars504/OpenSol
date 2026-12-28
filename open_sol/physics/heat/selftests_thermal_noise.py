@@ -409,8 +409,8 @@ def waveguide_thermal_noise_spec():
         domain=DomainSpec(size_x=WAVEGUIDE_LATERAL, size_y=size_y),
         geometry=[GeometrySpec('strip', 'rectangle', {'x0': 0.0, 'y0': WAVEGUIDE_BOX, 'x1': strip_width / 2.0,
                                                       'y1': WAVEGUIDE_BOX + strip_height})],
-        materials=[MaterialSpec('silica', library='silica', selection=['all']),
-                   MaterialSpec('silicon', library='silicon', selection=['strip'])],
+        materials=[MaterialSpec('silica', library='silica', properties={'sigma_e': 0.0}, selection=['all']),
+                   MaterialSpec('silicon', library='silicon', properties={'sigma_e': 0.0}, selection=['strip'])],
         # n_modes 1: the antisymmetric half guides one mode; asking for 2 sent the eigen-solve wide into the PML cluster
         # (2144 operator applications, 14.6 s)
         physics=[PhysicsSpec(MODE_PHYSICS_NAME, MODE_TYPE_NAME, settings={

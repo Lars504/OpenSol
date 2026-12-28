@@ -14,17 +14,17 @@ from ..core.metric import ring_angle
 from ..core.model_check import ERROR, STRICT, reported_elsewhere
 from ..materials import REGISTRY as MATERIAL_LIBRARY, TABLE_KINDS, crystal_entries
 from .analytic import (COMPLEX_FIT_OPERATIONS, CURVE_FUNCTION_ARITY, CURVE_RESULT_KINDS, CURVE_VARIABLES,
-                       DERIVED_CURVE_VARIABLES, DERIVED_RESULT_KINDS, FFT_SERIES, FIT_QUANTITIES, RATIO_SERIES,
-                       RESULT_SAMPLE_NAMES, SEGMENT_SAMPLINGS, complex_fit_series, curve_variables, fit_problem,
-                       is_curve_source, is_segment_3d, split_curve_input, split_key)
+                       DERIVED_CURVE_VARIABLES, DERIVED_RESULT_KINDS, FFT_SERIES, FIT_QUANTITIES, FOLLOWED_ROW,
+                       RATIO_SERIES, RESULT_SAMPLE_NAMES, SEGMENT_SAMPLINGS, complex_fit_series, curve_variables,
+                       fit_problem, is_curve_source, is_segment_3d, split_curve_input, split_key)
 from .expressions import (COORDINATE_NAMES, RESERVED_NAMES, THREE_D_COORDINATE_NAMES, ExpressionError,
                           compile_expression, error_message, evaluate_parameters, evaluate_scalar, is_identifier,
                           is_reserved_name, referenced_names)
 from .definition_helpers import (RING_WEIGHTED_OPERATIONS, azimuthal_order_of, evaluates_to, holds_azimuthal_order,
                                  is_axisymmetric, merged_materials, mesh_kind_of, ring_angle_conflict)
 from .interface_sampling import interface_selection, partner_component
-from .geometry import (CAD_KIND, DOMAIN_COORDINATES, GEOMETRY_KINDS, POLAR_CURVE_KIND, PRINTED_KIND, SHEET_KIND,
-                       array_overlap,
+from .geometry import (CAD_KIND, DOMAIN_COORDINATES, GEOMETRY_KINDS, POLAR_CURVE_KIND, POLAR_CURVE_MOST, PRINTED_KIND,
+                       SAMPLED_KINDS, SHEET_KIND, SPLINE_MAX_VERTICES, array_overlap,
                        boundary_entities, bounding_box, box_window, composite_inputs, is_array_copy,
                        consumed_objects, domain_entities, domain_map, domain_object_rasterizer, expand_entities,
                        interface_entities, line_entities, mask_objects, material_paint_order, object_parts,
@@ -39,7 +39,7 @@ from .meshing import (MESH_ESTIMATE_ERRORS, PHYSICS_BASE_DIVISOR, PHYSICS_OBJECT
                       awaits_built_mesh, fitted_memory_estimate, has_estimated_counts, largest_adjacent_ratio,
                       memory_by_owner, memory_owner_text, mesh_memory_problem, plain_roles_text, size_point_values,
                       with_smallest_counts)
-from .schema import (ADAPTATION_METHODS, BACKENDS, DERIVED_OPERATIONS, FIELD_DERIVED_OPERATIONS,
+from .schema import (ADAPTATION_METHODS, BACKENDS, DERIVED_OPERATIONS, EIGENFREQUENCY_STUDY, FIELD_DERIVED_OPERATIONS,
                      GLOBAL_DERIVED_OPERATION, INTERFACE_OPERATIONS, NONLINEAR_STUDY, OPTOMECHANICAL_STUDIES,
                      SOURCE_FREE_DERIVED_OPERATIONS, INTERFACE_PROJECTIONS, INTERFACE_SIDES, INTERFACE_VARIABLES,
                      FREE_MESH_KINDS, MESH_KIND_DEFAULTS, MEMORY_CHECKS, MESH_KINDS, MESH_PARAMS, MODEL_CHECKS,
@@ -62,6 +62,8 @@ from .triangle_meshing import mirror_mismatch
 MEMORY_WARN_FRACTION = 0.8      # warn when the estimated GPU peak / host memory exceeds this share of its budget
 LARGE_HOST_BYTES = 8 * 2 ** 30  # without a host budget: warn above this estimated host memory (CPU factorisations)
 MAX_COVERAGE_TEST_CELLS = 1e6   # empty-object / override checks: more bounding-box cells to rasterise are skipped
+_CHORD_SHIFT = 1e-4             # relative shift of a resonance by the chords of a sampled curve that gets a warning
+_AREA_PIXELS = 256              # per side: area of the object cut from such a curve
 _COUPLING_EXPRESSION_NAMES = frozenset({'value'})    # coupling 'expression' params see the transferred field value
 _EXPRESSION_KINDS = frozenset({'float', 'int', 'expression'})   # Param kinds whose string values are expressions
 _ENTITY_KIND_TEXT = {'domain': "a domain object or 'all'", 'boundary': 'an outer face or a domain object perimeter',
@@ -393,6 +395,7 @@ class _Validator:
     def check_geometry(self):
         name_counts = Counter(obj.name for obj in self.spec.geometry)
         composite_users = {}   # input object -> composites reading it, in order
+        sampled = []           # (path, resolved shape) of the curves followed by chords
         for obj in self.spec.geometry:
             path = ('geometry', obj.name)
             kind = GEOMETRY_KINDS.get(obj.kind)
@@ -414,11 +417,8 @@ class _Validator:
                 overlap = array_overlap(obj.name, self.vctx.shapes)
                 if overlap is not None:
                     self.warning(path, overlap)
-            if shape is not None and shape.kind == POLAR_CURVE_KIND and name_counts[obj.name] == 1:
-                shortest, longest = shape.values['chord_lengths']
-                self.info(path, f"r(phi) is followed by {shape.values['segments']} chords of {shortest:.3g} to "
-                                f"{longest:.3g} m, which leave the curve by up to {shape.values['chord_error']:.2g} m "
-                                f'(setting: segments)')
+            if shape is not None and shape.kind in SAMPLED_KINDS and name_counts[obj.name] == 1:
+                sampled.append((path, shape))
             if shape is not None and obj.kind == PRINTED_KIND and name_counts[obj.name] == 1:
                 self._check_mask_edge(path, shape.values)
         for input_name, users in composite_users.items():
@@ -428,6 +428,49 @@ class _Validator:
                 else:
                     self.error(('geometry', user), f"'{input_name}' is already an input of '{users[0]}'; "
                                                    f"an object can feed one composite only")
+        for path, shape in sampled:
+            self._check_chords(path, shape, composite_users)
+
+    def _check_chords(self, path, shape, composite_users):
+        """How closely the chords of a sampled curve follow it; a warning in a resonance study where the area they miss
+        moves a resonance noticeably (d lambda / lambda = half the relative change of the area that holds the field)."""
+        values, count = shape.values, len(shape.values['points'])
+        shortest, longest = values['chord_lengths']
+        repeats = (f" in {values['equal_parts']} equal parts" if values.get('equal_parts', 0) > 1 else '')
+        self.info(path, f"{'r(phi)' if shape.kind == POLAR_CURVE_KIND else 'the curve'} is followed by {count} chords "
+                        f"of {shortest:.3g} to {longest:.3g} m{repeats}, which leave it by up to "
+                        f"{values['chord_error']:.2g} m (settings: segments, tolerance)")
+        if self.spec.study.type not in (EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES):
+            return
+        body = shape.name   # what is left of the shape when the others are cut from it
+        while composite_users.get(body) and getattr(self.vctx.shapes.get(composite_users[body][0]), 'kind', '') in (
+                'difference', 'intersection'):
+            body = composite_users[body][0]
+        if body == shape.name or (values.get('axis') or 'z') != 'z':
+            body, (x, y) = shape.name, np.transpose(values['points'])
+            area = 0.5 * abs(float(x @ np.roll(y, -1) - y @ np.roll(x, -1)))
+        else:
+            x0, y0, x1, y1 = bounding_box(body, self.vctx.shapes)
+            steps = (np.arange(_AREA_PIXELS) + 0.5) / _AREA_PIXELS
+            mask = rasterize(body, self.vctx.shapes, *np.meshgrid(x0 + steps * (x1 - x0), y0 + steps * (y1 - y0)), np)
+            area = float(np.mean(mask)) * (x1 - x0) * (y1 - y0)
+        shift = 0.5 * values['chord_area'] / area if area > 0.0 else 0.0
+        if not shift > _CHORD_SHIFT:
+            return
+        # the shift falls with the square of the number of chords, to about a fifth: some more of them
+        factor, left = math.sqrt(1.25 * shift / _CHORD_SHIFT), _CHORD_SHIFT
+        if values.get('tolerance') is not None:
+            remedy = f"tolerance {values['chord_error'] / factor ** 2:.2g} m"
+        else:
+            parts = values.get('equal_parts') or 1
+            most = POLAR_CURVE_MOST if shape.kind == POLAR_CURVE_KIND else (
+                SPLINE_MAX_VERTICES // len(values['control_points']))
+            segments = max(min(math.ceil(values['segments'] * factor / parts) * parts, most), values['segments'])
+            remedy, left = f'segments {segments}', max(left, shift * (values['segments'] / segments) ** 2)
+            remedy += f' (at most {most})' if segments >= most else ''
+        self.warning(path, f"the chords of the curve miss {2.0 * shift:.2g} of the area of '{body}': a resonance moves "
+                           f'by up to about half of that, {shift:.2g} of its wavelength or frequency '
+                           f'({shift * 1550.0:.2g} nm at 1550 nm). {remedy} brings it to {left:.1g}')
 
     def _check_mask_edge(self, path, values):
         """A mask that ends on a face of the domain, or shortly past it, prints a rounded end there although the device
@@ -1937,8 +1980,8 @@ class _Validator:
     def _check_subpixel_smoothing(self):
         self._check_model_wide_flag('subpixel_smoothing', subpixel_smoothing_physics,
                                     'smoothing of material interfaces is ignored by',
-                                    'em_fdtd_ez / _hz, em_fdfd_ez / _hz, em_modes and em_fdtd_3d on Cartesian grids '
-                                    'outside an optimization study')
+                                    'em_fdtd_ez / _hz, em_modes and em_fdtd_3d on Cartesian grids and em_fdfd_ez / _hz '
+                                    'on Cartesian or polar grids, outside an optimization study')
 
     def _check_conformal_boundaries(self):
         self._check_model_wide_flag('conformal_boundaries', conformal_boundaries_physics,
@@ -2610,6 +2653,9 @@ class _Validator:
                 self.warning(path, "at is used only by operation 'at' over a source (over fields: point)")
             for what, raw in (('at', derived.at), ('reference', derived.reference)):
                 message = None if raw is None else self._scalar(raw)[1]
+                if what == 'at' and raw == FOLLOWED_ROW:   # of a resonance_table (model.resonance_follow)
+                    message = (None if (self.spec.study.settings or {}).get('follow_resonance') else
+                               f'{FOLLOWED_ROW} needs follow_resonance of an eigenfrequency study')
                 if message is not None:
                     self.error(path, f'{what}: {message}')
             self._check_tolerance(path, derived.tolerance)

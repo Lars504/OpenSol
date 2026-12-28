@@ -126,7 +126,7 @@ def microdisk_bor_eigenmodes_spec():
                     ParameterSpec('t_disk', _DISK_THICKNESS, 'disk thickness [m]')],
         domain=DomainSpec(size_x=_DISK_DOMAIN[0], size_y=_DISK_DOMAIN[1]),
         geometry=[GeometrySpec('disk', 'rectangle', {'x0': 0.0, 'y0': 0.0, 'x1': 'r_disk', 'y1': 't_disk / 2'})],
-        materials=[MaterialSpec('silicon_disk', properties={'eps_r': 12.11}, selection=['disk'])],
+        materials=[MaterialSpec('silicon_disk', properties={'eps_r': 12.11, 'sigma_e': 0.0}, selection=['disk'])],
         physics=[PhysicsSpec(_PHYSICS, _TYPE, settings={'wavelength': 1.55e-6, 'azimuthal_order': 15,
                                                         'bc_x_hi': 'cpml', 'bc_y_lo': 'pmc', 'bc_y_hi': 'cpml'},
                              features=[FeatureSpec(_TABLE, 'resonance_table')])],

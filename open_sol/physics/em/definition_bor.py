@@ -11,8 +11,8 @@ from ...core.domain import containing_cell
 from ...core.memory_estimate import window_cell_count
 from ...core.mesh import has_uniform_spacing
 from ...model.definition_helpers import (AXISYMMETRIC, AXISYMMETRIC_SPACE_SETTINGS, CUDSS_LINEAR_ROLE, GEOMETRY_SETTING,
-                                         axisymmetric_issues, eigen_factorization, eigen_role, linear_solver_cudss,
-                                         plain_number)
+                                         axisymmetric_issues, eigen_factorization, eigen_role, eigen_search,
+                                         linear_solver_cudss, plain_number)
 from ...model.schema import (MODEL_CHECK_ERROR, STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, SolverRole,
                              feature_path, model_check_level)
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS
@@ -40,7 +40,8 @@ from .definition_common import (BOTH_GRIDS, BOX_CELLS, DEFAULT_WAVELENGTH, EIGEN
                                 other_em_physics_labels, physics_counter, quasi_static_domain_requirements,
                                 raw_settings, resonance_eigenpairs, resonance_table_study_issues, role_counter,
                                 scaled_ops, scipy_issues, shortest_solved_wavelength, single_object, source_slot_docs,
-                                unused_wavelength_issues, validate_driven_point, with_low_search,
+                                unused_wavelength_issues, validate_driven_point, cayley_search_time,
+                                search_range_issues,
                                 write_dispersive_materials, MODE_VOLUME_PARAM, Q_LIMIT_HELP)
 from .definition_feature_validation import (_box_issues, _focused_beam_row_messages, _line_axes, _line_cells,
                                             _line_issues, _line_material_indices, _line_medium_index,
@@ -896,6 +897,7 @@ def _validate_physics(vctx, physics_spec, settings_values):
     path = ('physics', physics_spec.name)
     issues = _SHARED_VALIDATE(vctx, physics_spec, settings_values)
     issues.extend(unused_wavelength_issues(vctx, settings_values, path))
+    issues.extend(search_range_issues(vctx, settings_values, path))
     issues.extend(_other_em_issues(vctx, path))
     issues.extend(_solver_issues(vctx, physics_spec, path))
     issues.extend(_order_list_issues(vctx, physics_spec, settings_values, path))
@@ -1015,7 +1017,7 @@ def _time_estimate(settings_values, mesh, context):
     """Host solves of 3 unknowns per cell. Driven: per solve one BORAssembly, per order (one, or each listed one of an
     order sum) A(m), a factorisation and 1-2 solves of 'linear' (coupled single order: GMRES on the kept factor) or of
     a line_block 'shifted' node, and the port line modes (_port_mode_estimate); eigenfrequency: one assembly, per
-    listed order a factor and a squared-Cayley eigen-solve of 'eigen' (two solves per application; with_low_search; a
+    listed order a factor and a squared-Cayley eigen-solve of 'eigen' (two solves per application; cayley_search_time; a
     cudss factorization: the recipe's 2D 'not estimated'); triangle meshes: _triangle_time_estimate."""
     if mesh.kind == TRIANGLE_MESH:
         return _triangle_time_estimate(settings_values, mesh, context)
@@ -1039,7 +1041,8 @@ def _time_estimate(settings_values, mesh, context):
         def filtered(wanted):   # one search per order
             return te.TimeEstimate((resonance_filter_time_item(context.backend, unknowns, nnz, wanted * n_orders,
                                                                symmetric=True),))
-        if line_block:   # its kept factor serves the search: no second one (solve_resonances warns)
+        # its kept factor serves the search near one target: no second one (solve_resonances warns)
+        if line_block and eigen_search(context.spec) == 'nearest':
             common['eigenpairs'] = eigenpairs
             return te.combine((assembly, filtered(eigenpairs),
                                kept_line_block_factors(context, unknowns, nnz, n_orders, block),
@@ -1055,7 +1058,7 @@ def _time_estimate(settings_values, mesh, context):
             def search(wanted):
                 return te.combine((filtered(wanted), context.solver_work(
                     'eigen', factorizations=n_orders, rhs=2, single_basis=single_basis, eigenpairs=wanted, **common)))
-            return te.combine((assembly, with_low_search(search, eigenpairs, modes_below)))
+            return te.combine((assembly, cayley_search_time(context, search, eigenpairs, modes_below)))
         pardiso = eigen_factorization(context.solvers, unknowns) == 'pardiso'
         factors = te.TimeItem('shift-invert factorisations', 'factorisation', n_orders, 'exact',
                               pardiso_factor_ops(unknowns, 2, True, BOR_LU_SCALE) if pardiso else
@@ -1068,7 +1071,7 @@ def _time_estimate(settings_values, mesh, context):
                 'eigen', product_ops=((2.0, te.HostSolve(unknowns, 2, True, scale=BOR_SOLVE_SCALE,
                                                          library='pardiso' if pardiso else 'superlu')),), backend='cpu',
                 eigenpairs=wanted, **common)))
-        return te.combine((assembly, with_low_search(search, eigenpairs, modes_below)))
+        return te.combine((assembly, cayley_search_time(context, search, eigenpairs, modes_below)))
     points = float(context.count('harmonic_points', 1)) if context.study.type == FREQUENCY_DOMAIN_STUDY else 1.0
     solves, kind, limit = context.static_solves()
     assemblies = points * solves
@@ -1182,6 +1185,7 @@ EM_FDFD_BOR = PhysicsType(
     create=_create,
     domain_requirements=_domain_requirements,
     shortest_wavelength=shortest_solved_wavelength,
+    eigen_searches=('nearest', 'targets', 'band'),   # resonance_shifts.MultiShiftResonances
     validate=_validate_physics,
     memory_estimate=bor_memory_estimate,
     time_estimate=_time_estimate,

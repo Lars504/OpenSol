@@ -186,7 +186,7 @@ def _pn_phase_shifter_spec(from_electrostatics):
         parameters=_junction_parameters(_SHIFTER_DOPING, _SHIFTER_DOPING, _SHIFTER_BIASES[-1], junction_x),
         domain=DomainSpec(size_x=size_x, size_y=size_y),
         geometry=geometry,
-        materials=[MaterialSpec('cladding', library='silica', selection=['all']),
+        materials=[MaterialSpec('cladding', library='silica', properties={'sigma_e': 0.0}, selection=['all']),
                    *_doped_silicon_materials(carriers, _SHIFTER_P_OBJECTS, _SHIFTER_N_OBJECTS)],
         physics=physics,
         mesh=MeshSpec(mode='uniform', dx=_SHIFTER_CELL),

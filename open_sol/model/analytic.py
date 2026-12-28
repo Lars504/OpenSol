@@ -12,6 +12,7 @@ from .expressions import ExpressionError, compile_expression, error_message, eva
 DERIVED_RESULT_KINDS = ('timeseries', 'flux_spectrum', 'far_field', 'xy', 'table')   # DerivedValueSpec.source kinds
 CURVE_RESULT_KINDS = ('timeseries', 'flux_spectrum', 'far_field', 'xy', 'table')   # kinds of AnalyticCurveSpec targets
 CURVE_TARGETS = ('sweep', 'line')   # AnalyticCurveSpec targets besides 'physics.feature'
+FOLLOWED_ROW = 'followed_row'       # 'at' of a resonance_table: the row of the resonance that a sweep follows
 RATIO_SERIES = 'ratio'              # series of a spectral curve drawn on the Spectra ratio-to-reference plot
 FFT_SERIES = 'fft'                  # series of a timeseries curve drawn on the probe FFT plot (variable frequency)
 # result kind -> (abscissa name, sample names known before the run or None: taken from the result)
@@ -228,7 +229,7 @@ def result_value(result, derived, parameters, warn=_warn):
     order = np.argsort(abscissa, kind='stable')
     x, y = abscissa[order], values[order]
     if derived.operation == 'at':
-        position = evaluate_scalar(derived.at, parameters)
+        position = _at_position(result, derived, parameters)
         if period is not None:
             return float(np.interp(position, x, y, period=period))
         if not x[0] <= position <= x[-1]:
@@ -247,6 +248,15 @@ def result_value(result, derived, parameters, warn=_warn):
     return value
 
 
+def _at_position(result, derived, parameters) -> float:
+    """The abscissa of operation 'at'; FOLLOWED_ROW names the row of the followed resonance (model.resonance_follow)."""
+    if derived.at == FOLLOWED_ROW and FOLLOWED_ROW not in result:
+        raise ValueError(f'at = {FOLLOWED_ROW}: the table has no followed resonance; set follow_resonance of the '
+                         'eigenfrequency study')
+    return evaluate_scalar(derived.at, {**parameters, **({FOLLOWED_ROW: float(result[FOLLOWED_ROW])}
+                                                         if FOLLOWED_ROW in result else {})})
+
+
 def _warn_of_bounds(result, derived, parameters, abscissa, warn) -> None:
     """warn(text) when a derived value of a 'table' reads a sample that is only a lower bound (its 'lower_bounds')."""
     bounds = result.get('lower_bounds')
@@ -259,7 +269,7 @@ def _warn_of_bounds(result, derived, parameters, abscissa, warn) -> None:
         if derived.operation == 'last':
             read[:-1] = False
         elif derived.operation == 'at':   # the rows it interpolates between
-            read &= np.abs(abscissa - evaluate_scalar(derived.at, parameters)) < 1.0
+            read &= np.abs(abscissa - _at_position(result, derived, parameters)) < 1.0
         if np.any(read):
             warn(f"{name} of table row {', '.join(str(row) for row in np.flatnonzero(read))} (counted from 0) is a "
                  'lower bound (see the notes of the table): the value follows from the accuracy of the solve, not from '

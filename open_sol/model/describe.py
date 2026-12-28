@@ -159,7 +159,8 @@ _SPEC_FIELD_HELP = {
         'cells two materials share, E_z and the component along the interface see the mean eps, the component '
         'across it the harmonic mean, from fill fraction and normal sampled once at build (64 x 4 and 4 x 64 per '
         'cell); reapplied after every eps change, so thermo-optic and other eps couplings keep working. Honoured by '
-        'em_fdtd_ez / _hz, em_fdfd_ez / _hz, em_modes and em_fdtd_3d outside an optimization study (mode ports '
+        'em_fdtd_ez / _hz, em_fdfd_ez / _hz (polar grids too, where a dented rim, or a circle whose radius falls '
+        'inside a cell, is a staircase without it), em_modes and em_fdtd_3d outside an optimization study (mode ports '
         'included); every other physics ignores it (validation info). em_fdtd_3d: exact for vertical walls of z '
         'prisms, tapers and spheres smoothed per layer (staircased along z), prism tops / bottoms sampled at 16 '
         'heights per half cell; the face eps cost 2 bytes per cell; its setting interface_tensor adds the '
@@ -231,7 +232,8 @@ _SPEC_FIELD_HELP = {
         "phi, y = r sin phi about the origin (planar per unit z, every physics with geometry 'planar'); spherical = "
         '(r, theta) cells of the meridional half plane, x = r sin theta the distance to the rotation axis y, y = r '
         "cos theta (every physics with geometry 'axisymmetric', whole shells). Circles about the origin, annuli, "
-        'spheres, shells and cones (theta = const) are conformal; other shapes staircase on the cell centres. Outer '
+        'spheres, shells and cones (theta = const) are conformal; other shapes staircase on the cell centres '
+        '(em_fdfd_ez / _hz: their permittivity is averaged with solver_defaults.subpixel_smoothing). Outer '
         'faces: x_lo / x_hi = the inner / outer arc (r = 0: no area), y_lo / y_hi = the rays at angle_min / '
         'angle_min + size_y (spherical theta = 0 / pi: the axis, no area); insulated by default (a full 2 pi disk '
         'keeps a cut unless angle_wrap joins them). Only types whose coordinate_grids include polar (heat, '
@@ -608,7 +610,9 @@ _SPEC_FIELD_HELP = {
                                   f"{', '.join(FIELD_DERIVED_OPERATIONS)}): mean is area-weighted, integral = sum of "
                                   'value * cell area (per unit z length; geometry axisymmetric: ring volume 2 pi r * '
                                   'cell area), mode_volume = integral / (maximum over the selection, or the value at '
-                                  'point) [m^3; 2D: m^2], at = the value in the cell containing point. On triangles '
+                                  'point) [m^3; 2D: m^2] (a maximum at a sharp corner has no bound: help of '
+                                  'resonance_table.mode_volume), at = the value in the cell containing point. On '
+                                  'triangles '
                                   'a field that jumps at a material outline (E in the plane, B and H of magnetics) '
                                   'keeps its two sides apart. Every '
                                   'operation but at covers the unfolded structure: a selection reaching mirror faces '
@@ -672,8 +676,9 @@ _SPEC_FIELD_HELP = {
     'DerivedValueSpec.at': "Operation 'at' over a source only (fields: point): abscissa value of the source result, "
                            'number or parameter '
                            'expression in the abscissa unit (wavelength in m for a flux_spectrum, t in s for a '
-                           'timeseries, x in the x unit of an xy result, the 0-based row of a table); outside the '
-                           'sampled range the value is NaN plus a warning.',
+                           'timeseries, x in the x unit of an xy result, the 0-based row of a table, or followed_row: '
+                           'the row of the resonance that follow_resonance of an eigenfrequency study follows); '
+                           'outside the sampled range the value is NaN plus a warning.',
     'DerivedValueSpec.reference': 'Optional analytic value (number or expression of parameters only, in the unit '
                                   'of the derived value); summary.json derived_reference and derived_error = '
                                   '|value - reference| / |reference| (|value - reference| for a zero reference); '

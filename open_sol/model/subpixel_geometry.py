@@ -3,7 +3,9 @@ strip at a time, give every E_z cell / E_x (hi-y) face / E_y (hi-x) face whose a
 its fill fraction, normal and two representative cells (core.interface_geometry); 3D (em_fdtd_3d): that in-plane
 geometry per run of equal cross-sections plus sampled horizontal interfaces, on request also the interface cells with
 their full normal (sampled in all three directions); plus the CPU memory estimates. Backend neutral: arrays on the
-module of the build's coarse index / the Domain (cupy on 'gpu', numpy on 'cpu')."""
+module of the build's coarse index / the Domain (cupy on 'gpu', numpy on 'cpu'). On a 2D polar (r, phi) Domain the
+samples are painted at their drawn positions, and areas and normals are those of the drawing plane (n_x radial, n_y
+angular at the location: the axes of the E components there)."""
 import math
 from types import SimpleNamespace
 
@@ -14,6 +16,7 @@ from ..core.interface_geometry import (BYTES_PER_INTERFACE_CELL_3D, BYTES_PER_LO
                                        InterfaceCells3D, InterfaceGeometry, InterfaceGeometry3D, InterfaceSet,
                                        InterfaceSet3D)
 from ..core.memory_estimate import FLOAT32_BYTES, MemoryEstimate
+from ..core.metric import to_cartesian
 from .geometry import (GEOMETRY_KINDS, _mapped_section_mask, bounding_box, cross_section_key, cross_section_runs,
                        domain_object_boxes, domain_object_rasterizer, paint_material_index, z_extent)
 from .schema import interface_cells_physics, subpixel_smoothing_physics
@@ -25,6 +28,7 @@ SAMPLES_FINE = 64
 SAMPLES_COARSE = 4
 RASTERS = ((SAMPLES_FINE, SAMPLES_COARSE), (SAMPLES_COARSE, SAMPLES_FINE))   # even: dual volumes are two half cells
 STRIP_SAMPLES = 1 << 22        # fine samples per raster strip (int16 image + object masks of one strip)
+_POLAR_STRIP_SAMPLES = 1 << 20  # the same on a polar grid, whose samples are tested point by point
 LOCATION_CHUNK = 512           # interface locations per gather batch (normal windows of 9 x 256 samples each)
 _HALO_CELLS = 2                # strip halo along x: hi-x dual volumes and the 3-cell normal windows
 _PAINTED_KEPT = 4               # 3D: coarse (nx, ny) int16 cross-section images kept by key (2 per plain boundary)
@@ -34,7 +38,9 @@ _BUFFER_BYTES_PER_LOCATION = 4 * FLOAT32_BYTES   # physics/em/subpixel_smoothing
 # int16 strip image + per-run images, cached object bool masks and one object's test (geometry._SEPARABLE_KINDS:
 # its float64 distance sum and bool result over its bounding box, here taken as the whole strip)
 _STRIP_BYTES_PER_SAMPLE = 12
+_POLAR_STRIP_BYTES_PER_SAMPLE = 64   # polar: the drawn float64 x, y of every sample and the terms of one object's test
 _CHUNK_BYTES_PER_SAMPLE = 40   # normal window: int16 values, bool masks, float32 areas, float64 radii
+_POLAR_CHUNK_BYTES_PER_SAMPLE = 72   # polar: float64 x, y offsets of every sample too, not of the two axes
 _GATHER_BYTES_PER_SAMPLE = 4   # a pending batch's gathered window: int16 values + its rows' x widths / positions
 _SET_FIELDS = {'location': 'int64', 'cell_a': 'int32', 'cell_b': 'int32', 'fill': 'float32',
                'normal_square': 'float32', 'upper_cell': 'int32', 'lower_share': 'float32', 'upper_share': 'float32'}
@@ -83,6 +89,9 @@ def build_section_geometries(domain, shapes, expanded_selections, sections, rast
     yee_dx, yee_dy = grid_cell_widths(domain.grid)
     shares = {'faces_y': tuple(xp.asarray(share) for share in face_shares(yee_dy, periodic[1], np.float32)),
               'faces_x': tuple(xp.asarray(share) for share in face_shares(yee_dx, periodic[0], np.float32))}
+    coordinates = getattr(domain, 'coordinates', None)   # none on a _PlaneView
+    polar = coordinates if coordinates is not None and coordinates.polar else None
+    most_samples = STRIP_SAMPLES if polar is None else _POLAR_STRIP_SAMPLES
     candidates = {kind: [] for kind in _CANDIDATES}
     for sx, sy in rasters:
         if min(sx, sy) < 2 or sx % 2 or sy % 2:
@@ -90,8 +99,9 @@ def build_section_geometries(domain, shapes, expanded_selections, sections, rast
         fine_x = _FineAxis(x_edges, window_x, sx, periodic[0])
         fine_y = _FineAxis(y_edges, window_y, sy, periodic[1])
         context = _RasterContext(xp, (sx, sy), (nx, ny), periodic, fine_x, fine_y, shares,
-                                 fine_axis=0 if sx >= sy else 1)
-        strip_cells = max(1, STRIP_SAMPLES // (sx * sy * ny) - 2 * _HALO_CELLS)
+                                 fine_axis=0 if sx >= sy else 1,
+                                 radius_min=None if polar is None else polar.radius_min)
+        strip_cells = max(1, most_samples // (sx * sy * ny) - 2 * _HALO_CELLS)
         strip_samples = (min(strip_cells, nx) + 2 * _HALO_CELLS) * sx * fine_y.size
         limit = LOCATION_CHUNK if len(sections) == 1 else _batch_locations(strip_samples, sx * sy)
         batches = {kind: _Batch(context, kind, limit, candidates[kind]) for kind in _CANDIDATES}
@@ -99,7 +109,8 @@ def build_section_geometries(domain, shapes, expanded_selections, sections, rast
             for i_start in range(0, nx, strip_cells):
                 i_stop = min(i_start + strip_cells, nx)
                 global_fine = np.arange((i_start - _HALO_CELLS) * sx, (i_stop + _HALO_CELLS) * sx)
-                image = _paint(xp, expanded_selections, shapes, fine_x.wrapped(global_fine), fine_y.coordinates, z)
+                image = _paint(xp, expanded_selections, shapes, fine_x.wrapped(global_fine), fine_y.coordinates, z,
+                               polar)
                 strip = _Strip(context, image, i_start, i_stop, global_fine, coarse_index, section)
                 for batch in batches.values():
                     strip.gather(batch)
@@ -161,18 +172,23 @@ class _FineAxis:
 
 class _RasterContext:
     """Grid data shared by the strips of one raster (array module, sampling, run-backend copies of the y axis,
-    shares)."""
+    shares); radius_min [m] of a polar grid (x = r - radius_min, y the angle), None on a Cartesian one."""
 
-    def __init__(self, xp, samples, cells, periodic, fine_x, fine_y, shares, fine_axis):
+    def __init__(self, xp, samples, cells, periodic, fine_x, fine_y, shares, fine_axis, radius_min=None):
         self.xp, self.samples, self.cells, self.periodic = xp, samples, cells, periodic
         self.fine_x, self.fine_y = fine_x, fine_y
-        self.shares, self.fine_axis = shares, fine_axis
+        self.shares, self.fine_axis, self.radius_min = shares, fine_axis, radius_min
         self.y_widths = xp.asarray(fine_y.sample_widths, dtype=xp.float32)
 
 
-def _paint(xp, expanded_selections, shapes, x_coordinates, y_coordinates, z=None):
+def _paint(xp, expanded_selections, shapes, x_coordinates, y_coordinates, z=None, polar=None):
     """int16 (len(x), len(y)) paint_material_index on fine coordinates (3D: the cross-section at height z); x split
-    into non-decreasing runs (periodic wraps repeat cells) because rasterize_window needs non-decreasing centres."""
+    into non-decreasing runs (periodic wraps repeat cells) because rasterize_window needs non-decreasing centres.
+    polar: the core.metric.Coordinates of a polar grid, whose samples are tested at their drawn positions."""
+    if polar is not None:
+        mapped = to_cartesian(polar, False, xp.asarray(x_coordinates)[:, None], xp.asarray(y_coordinates)[None, :], xp)
+        object_mask = domain_object_rasterizer(shapes, None, None, xp, mapped=mapped)
+        return paint_material_index(expanded_selections, object_mask, (x_coordinates.size, y_coordinates.size), xp)
     breaks = np.flatnonzero(np.diff(x_coordinates) < 0.0) + 1
     images = []
     for run in np.split(x_coordinates, breaks):
@@ -282,14 +298,18 @@ def _chunk(context, kind, batch):
     sx, sy = context.samples
     nx, ny = context.cells
     cell_i, block_j = batch['cell_i'], batch['block_j']
-    window_x_widths, window_x_unwrapped = batch['x_widths'], batch['x_unwrapped']
+    window_x_unwrapped = batch['x_unwrapped']
+    radii = None if context.radius_min is None else window_x_unwrapped + context.radius_min
+    x_weights = batch['x_widths']   # of the sample areas: dx, polar r dr (0 beyond the origin)
+    if radii is not None:
+        x_weights = x_weights * xp.maximum(radii, 0.0).astype(xp.float32)
     rows = xp.arange(cell_i.size)
     y_start, window_y_raw, window_y = _y_window(context, kind, batch['block_j_host'])
     window_y_widths = context.y_widths[window_y]
 
     # area fractions of the two leading materials (sample areas weight the halves of a dual volume)
     values = batch['values'][:, sx:2 * sx, sy:2 * sy]
-    areas = window_x_widths[:, sx:2 * sx][:, :, None] * window_y_widths[:, sy:2 * sy][:, None, :]
+    areas = x_weights[:, sx:2 * sx][:, :, None] * window_y_widths[:, sy:2 * sy][:, None, :]
     present = xp.unique(values)
     counts = xp.stack([(areas * (values == material)).sum(axis=(1, 2)) for material in present.tolist()])
     del values, areas
@@ -305,10 +325,14 @@ def _chunk(context, kind, batch):
     centre_x = 0.5 * (window_x_unwrapped[:, sx + sx // 2 - 1] + window_x_unwrapped[:, sx + sx // 2])
     y_middle = y_start + sy // 2
     centre_y = xp.asarray(0.5 * (context.fine_y.unwrapped(y_middle - 1) + context.fine_y.unwrapped(y_middle)))
-    width_x = window_x_widths[:, sx] * sx
+    width_x = batch['x_widths'][:, sx] * sx
     width_y = window_y_widths[:, sy] * sy
-    normal_x, normal_y = _normal(context, material_a, batch, window_y_raw, window_y_widths, centre_x, centre_y,
-                                 xp.minimum(width_x, width_y) * _NORMAL_RADIUS_CELLS)
+    centre_radius = None
+    if radii is not None:
+        centre_radius = centre_x + context.radius_min
+        width_y = width_y * centre_radius   # the arc
+    normal_x, normal_y = _normal(context, material_a, batch, x_weights, window_y_raw, window_y_widths, centre_x,
+                                 centre_y, radii, centre_radius, xp.minimum(width_x, width_y) * _NORMAL_RADIUS_CELLS)
     score = xp.abs(normal_x if context.fine_axis == 0 else normal_y)
     if kind == 'cells':
         normal_square = xp.zeros(cell_i.size, dtype=xp.float32)
@@ -345,21 +369,29 @@ def _chunk(context, kind, batch):
     return {name: array[keep] for name, array in chunk.items()}
 
 
-def _normal(context, material_a, batch, window_y_raw, window_y_widths, centre_x, centre_y, radius):
+def _normal(context, material_a, batch, x_weights, window_y_raw, window_y_widths, centre_x, centre_y, radii,
+            centre_radius, radius):
     """(n_x, n_y) float64 unit normal from the first moment of material a with the radial weight (1 - r^2 / R^2)+
     over the batch's 3 x 3 cell windows of fine samples around the location centres (radial symmetry: exact direction
-    for a straight interface); (sqrt(1/2), sqrt(1/2)) where the moment vanishes."""
+    for a straight interface); (sqrt(1/2), sqrt(1/2)) where the moment vanishes. x_weights: the samples' x widths, on a
+    polar grid times r; there radii (samples) and centre_radius [m] turn the offsets into those of the drawing plane
+    along the location's radial and angular directions (None: Cartesian)."""
     xp = context.xp
-    offset_x = batch['x_unwrapped'] - centre_x[:, None]
     offset_y = xp.asarray(context.fine_y.unwrapped(window_y_raw)) - centre_y[:, None]
-    radius_square = offset_x[:, :, None] ** 2 + offset_y[:, None, :] ** 2
+    if radii is None:
+        offset_x = (batch['x_unwrapped'] - centre_x[:, None])[:, :, None]
+        offset_y = offset_y[:, None, :]
+    else:
+        offset_x = radii[:, :, None] * xp.cos(offset_y)[:, None, :] - centre_radius[:, None, None]
+        offset_y = radii[:, :, None] * xp.sin(offset_y)[:, None, :]
+    radius_square = offset_x ** 2 + offset_y ** 2
     weights = xp.maximum(1.0 - radius_square / (radius ** 2)[:, None, None], 0.0)
-    weights *= batch['x_widths'][:, :, None] * window_y_widths[:, None, :]
+    weights *= x_weights[:, :, None] * window_y_widths[:, None, :]
     scale = (weights * xp.sqrt(radius_square)).sum(axis=(1, 2))
     del radius_square
     weights *= batch['values'] == material_a[:, None, None]
-    moment_x = (weights * offset_x[:, :, None]).sum(axis=(1, 2))
-    moment_y = (weights * offset_y[:, None, :]).sum(axis=(1, 2))
+    moment_x = (weights * offset_x).sum(axis=(1, 2))
+    moment_y = (weights * offset_y).sum(axis=(1, 2))
     length = xp.sqrt(moment_x ** 2 + moment_y ** 2)
     degenerate = length <= _DEGENERATE_MOMENT * scale
     safe_length = xp.where(degenerate, 1.0, length)
@@ -918,14 +950,23 @@ def _local_width(edges, lo, hi) -> float:
     return float(widths[overlapping].mean()) if overlapping.any() else float(widths.min())
 
 
+def _polar_plane(mesh) -> bool:
+    """Whether the MeshEstimate is a 2D polar (r, phi) grid."""
+    window_map = getattr(mesh, 'domain_map', None)
+    return mesh.z_edges is None and window_map is not None and window_map.kind == 'polar' and not window_map.line
+
+
 def estimated_location_count(spec, shapes, mesh) -> int:
     """Rough interface location count: 3 per cell along the bounding-box perimeter of every object a material paints
     (not 'all'), capped at 3 per cell; 3D: 3 per cell face over the bounding-box sides and top / bottom (z extent
     clipped to the mesh); cells of the mean local widths under the box (a graded mesh's finest cell overcounts)."""
     three_d = mesh.z_edges is not None
+    polar = _polar_plane(mesh)
     interface_cells = 0.0
     selections = [material.selection for material in spec.materials]
     for name, (x0, y0, x1, y1) in domain_object_boxes(spec, shapes, selections, skip_all=True):
+        if polar:   # the box in (r, phi)
+            x0, x1, y0, y1 = mesh.domain_map.logical_bounds((x0, y0, x1, y1))
         width, depth = max(x1 - x0, 0.0), max(y1 - y0, 0.0)
         dx, dy = _local_width(mesh.x_edges, x0, x1), _local_width(mesh.y_edges, y0, y1)
         if not three_d:
@@ -958,13 +999,17 @@ def subpixel_memory_estimate(spec, registry, shapes, mesh) -> MemoryEstimate:
         return _memory_estimate_3d(n_locations, mesh, honouring, interface_cells_physics(spec, registry))
     samples_per_cell = SAMPLES_FINE * SAMPLES_COARSE
     n_cells = int(mesh.n_cells)
-    strip_samples = min(STRIP_SAMPLES + 2 * _HALO_CELLS * samples_per_cell * int(mesh.ny), n_cells * samples_per_cell)
+    polar = _polar_plane(mesh)
+    strip_samples = min((_POLAR_STRIP_SAMPLES if polar else STRIP_SAMPLES)
+                        + 2 * _HALO_CELLS * samples_per_cell * int(mesh.ny), n_cells * samples_per_cell)
+    strip_bytes = _POLAR_STRIP_BYTES_PER_SAMPLE if polar else _STRIP_BYTES_PER_SAMPLE
+    chunk_bytes = _POLAR_CHUNK_BYTES_PER_SAMPLE if polar else _CHUNK_BYTES_PER_SAMPLE
     # a gather batch holds one kind's locations of one strip (n_locations counts 3 kinds over every strip); painting
     # is over by then, only the int16 strip image stays
     strip_share = min(1.0, strip_samples / (n_cells * samples_per_cell))
     batch_locations = min(LOCATION_CHUNK, max(math.ceil(n_locations / 3 * strip_share), 1))
-    build_extra = (max(_STRIP_BYTES_PER_SAMPLE * strip_samples,
-                       2 * strip_samples + _CHUNK_BYTES_PER_SAMPLE * batch_locations * 9 * samples_per_cell)
+    build_extra = (max(strip_bytes * strip_samples,
+                       2 * strip_samples + chunk_bytes * batch_locations * 9 * samples_per_cell)
                    + 2 * n_cells + 3 * BYTES_PER_LOCATION * n_locations)
     # per honouring physics its own item, the physics named last ("... '<name>' ..."): the solve flow books it at
     # that physics' set-up box, where the build allocates it (set_subpixel_smoothing in the physics' stages)

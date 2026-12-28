@@ -1,6 +1,6 @@
-"""Several shifts of a complex resonance solve (eigenfrequency search 'targets' / 'band'): the union of the resonances
-nearest several targets, and every resonance of a frequency band, from a per-shift solve callable; merged, frequency
-order. Host numpy."""
+"""Several shifts of a complex resonance solve (eigenfrequency search 'targets' / 'band' of membrane and optics): the
+union of the resonances nearest several targets, and every resonance of a frequency band, from a per-shift solve
+callable; merged, frequency order. Host numpy."""
 # solve_at(target_frequency [Hz], n) -> HarmonicResonanceSolve (resonances nearest the target first, info as
 # harmonic_resonances); count_below(lambda) -> eigenvalues below lambda = omega^2 (Sylvester inertia of a real symmetric
 # pencil) or None. Merge: by Re omega; a cluster within MERGE_TOLERANCE x |omega^2| keeps only the fields independent of
@@ -12,6 +12,10 @@ order. Host numpy."""
 # count is compared with the inertia count of the band (warning on a mismatch, no repair solve), without it a coverage
 # warning. No factor is kept across shifts (each solve_at factorises afresh: no cuDSS plan reuse, unlike
 # physics/mechanics/modal.ModalPencil).
+# A solver whose solve knows the range that it searched completely (`covered`, optics) needs neither the overlap nor the
+# coverage warning (_cover_band): the first shift stands in the middle of the band, each further one in the lowest part
+# that is still open, WINDOW_STEP of the last half-width above its lower end, so that what filters drop (absorbing-layer
+# modes, low Q) shortens the step and never ends the search.
 import math
 import time
 
@@ -24,6 +28,7 @@ DUPLICATE_RESIDUAL = 1e-3      # a cluster field whose part outside the kept one
 BAND_SHIFTS_PER_SLICE = 4      # marching budget: this x ceil(max_resonances / n_per_slice) shifts (+ MAX_GAP_SHIFTS)
 MAX_GAP_SHIFTS = 8             # shifts filling uncovered gaps, per band solve
 BAND_FIRST_SHIFT_FRACTION = 1e-2   # a band from 0 whose shift at 0 is singular (free edges): first shift at this x f_hi
+WINDOW_STEP = 0.8              # of the last window's half-width: the next shift above the open part's lower end
 _SUMMED_INFO = ('factor_seconds', 'eigen_seconds', 'operator_applications', 'eigenvalues_requested',
                 'eigenvalues_converged', 'pml_resonances_dropped', 'region_resonances_dropped', 'widenings',
                 'n_requested')
@@ -32,9 +37,10 @@ _UNCOUNTED_BAND = ('band coverage not verified (no inertia count for a complex p
 _TINY = 1e-300
 
 
-def solve_resonances_at_targets(solve_at, target_frequencies, n_per_target):
+def solve_resonances_at_targets(solve_at, target_frequencies, n_per_target, same=None):
     """HarmonicResonanceSolve of the union of the n_per_target resonances nearest each target [Hz] (one solve_at per
-    target), merged, frequency order; info targets [Hz], shifts, target_frequency NaN."""
+    target), merged, frequency order; info targets [Hz], shifts, target_frequency NaN; same: as in
+    solve_resonances_in_band."""
     started = time.perf_counter()
     targets = sorted({float(target) for target in target_frequencies})
     if not targets:
@@ -44,13 +50,17 @@ def solve_resonances_at_targets(solve_at, target_frequencies, n_per_target):
                   for target, solve in zip(targets, solves) for resonance in solve.resonances]
     info = _combined_info(solves, started, [])
     info.update(targets=targets, shifts=len(targets))
-    return HarmonicResonanceSolve(resonances=_merged(candidates), info=info)
+    return HarmonicResonanceSolve(resonances=merged_resonances(candidates, same), info=info)
 
 
-def solve_resonances_in_band(solve_at, f_lo, f_hi, n_per_slice, max_resonances, count_below=None):
+def solve_resonances_in_band(solve_at, f_lo, f_hi, n_per_slice, max_resonances, count_below=None, covered=None,
+                             frequency_text=None, same=None):
     """HarmonicResonanceSolve of the resonances with f_lo <= Re f < f_hi [Hz] (at most max_resonances, the lowest;
     frequency order) by shifts of n_per_slice resonances marching upward (module header); count_below (real symmetric
-    pencils) gives info 'expected_count'. info 'band' (f_lo, f_hi), 'shifts', 'shift_frequencies' [Hz]."""
+    pencils) gives info 'expected_count'. info 'band' (f_lo, f_hi), 'shifts', 'shift_frequencies' [Hz].
+    covered(solve) -> (low, high) [rad/s] between which the solve missed nothing: the band is covered window by window
+    (header), no coverage warning, info 'unsearched' [(low, high)] [Hz]; frequency_text(f [Hz]) for the warnings;
+    same: (MERGE_TOLERANCE, DUPLICATE_RESIDUAL) of the merge."""
     started = time.perf_counter()
     f_lo, f_hi = float(f_lo), float(f_hi)
     if not (math.isfinite(f_lo) and math.isfinite(f_hi) and 0.0 <= f_lo < f_hi):
@@ -71,19 +81,47 @@ def solve_resonances_in_band(solve_at, f_lo, f_hi, n_per_slice, max_resonances, 
         candidates.extend(zip(solve.resonances, distances))
         return max(distances) if distances else 0.0
 
-    def in_band(resonances):
-        return [resonance for resonance in resonances if omega_lo <= resonance.omega.real < omega_hi]   # as _band_count
+    def merged_in_band():
+        return [resonance for resonance in merged_resonances(candidates, same)
+                if omega_lo <= resonance.omega.real < omega_hi]   # as _band_count
+
+    def kept_of_band():
+        kept = merged_in_band()
+        if len(kept) > max_resonances:
+            warnings.append(f'{len(kept)} resonances found in the band: the lowest {max_resonances} kept '
+                            '(max_resonances)')
+        return kept[:max_resonances]
 
     budget = BAND_SHIFTS_PER_SLICE * math.ceil(max_resonances / n_per_slice) + MAX_GAP_SHIFTS
-    covered = omega_shift = omega_lo
+    if covered is not None:
+        def window(omega_shift):
+            shift(omega_shift)
+            return covered(solves[-1])
+
+        def full(low):   # the lowest max_resonances of the band lie below every part that is still open
+            return (len(candidates) >= max_resonances
+                    and sum(resonance.omega.real < low for resonance in merged_in_band()) >= max_resonances)
+
+        parts, reason = _cover_band(window, omega_lo, omega_hi, budget, full)
+        if parts:
+            text = frequency_text or (lambda frequency: f'{frequency:.6g} Hz')
+            named = '; '.join(f'{text(low / (2.0 * math.pi))} to {text(high / (2.0 * math.pi))}' for low, high in parts)
+            warnings.append(f'part of the band was not searched, f = {named}: {reason}')
+        kept = kept_of_band()
+        info = _combined_info(solves, started, warnings)
+        info.update(band=(f_lo, f_hi), expected_count=None, shifts=len(shift_frequencies),
+                    shift_frequencies=list(shift_frequencies),
+                    unsearched=[(low / (2.0 * math.pi), high / (2.0 * math.pi)) for low, high in parts])
+        return HarmonicResonanceSolve(resonances=kept, info=info)
+    reached = omega_shift = omega_lo
     gaps, capped = [], False
-    while covered < omega_hi:
+    while reached < omega_hi:
         if len(shift_frequencies) >= budget:
-            warnings.append(f'band search stopped after {budget} shifts at f = {covered / (2.0 * math.pi):.6g} Hz: '
+            warnings.append(f'band search stopped after {budget} shifts at f = {reached / (2.0 * math.pi):.6g} Hz: '
                             'raise the resonances per shift')
             capped = True
             break
-        if len(candidates) >= max_resonances and len(in_band(_merged(candidates))) >= max_resonances:
+        if len(candidates) >= max_resonances and len(merged_in_band()) >= max_resonances:
             capped = True
             break
         try:
@@ -98,10 +136,10 @@ def solve_resonances_in_band(solve_at, f_lo, f_hi, n_per_slice, max_resonances, 
                             'resonance: stopped there')
             capped = True
             break
-        if omega_shift - radius > covered:
-            gaps.append((covered, omega_shift - radius))
-        covered = max(covered, omega_shift + radius)
-        omega_shift = covered
+        if omega_shift - radius > reached:
+            gaps.append((reached, omega_shift - radius))
+        reached = max(reached, omega_shift + radius)
+        omega_shift = reached
     fills = 0
     while gaps and fills < MAX_GAP_SHIFTS:
         low, high = gaps.pop(0)
@@ -115,10 +153,7 @@ def solve_resonances_in_band(solve_at, f_lo, f_hi, n_per_slice, max_resonances, 
     for low, high in gaps:
         warnings.append(f'band search: f = {low / (2.0 * math.pi):.6g} - {high / (2.0 * math.pi):.6g} Hz not reached '
                         'by any shift (gap budget spent): resonances there may be missing')
-    kept = in_band(_merged(candidates))
-    if len(kept) > max_resonances:
-        warnings.append(f'{len(kept)} resonances found in the band: the lowest {max_resonances} kept (max_resonances)')
-        kept = kept[:max_resonances]
+    kept = kept_of_band()
     expected = _band_count(count_below, omega_lo, omega_hi)
     if expected is None:
         warnings.append(_UNCOUNTED_BAND)
@@ -135,6 +170,28 @@ def solve_resonances_in_band(solve_at, f_lo, f_hi, n_per_slice, max_resonances, 
     return HarmonicResonanceSolve(resonances=kept, info=info)
 
 
+def _cover_band(window, omega_lo, omega_hi, budget, full):
+    """Shifts window(omega) -> (low, high) [rad/s] searched completely until [omega_lo, omega_hi) is covered (module
+    header): (parts still open, why): after `budget` shifts, or once full(lower end of the lowest open part)."""
+    open_parts, half_width, n_shifts = [(omega_lo, omega_hi)], math.inf, 0
+    while open_parts:
+        low, high = open_parts[0]
+        if n_shifts and full(low):
+            return open_parts, 'max_resonances is reached below it. Raise it to search on'
+        if n_shifts >= budget:
+            return open_parts, (f'the search stopped after {budget} factorisations. Raise the resonances per shift, or '
+                                'search that part in a run of its own')
+        shift = min(0.5 * (low + high), low + WINDOW_STEP * half_width)
+        start, stop = window(shift)
+        n_shifts += 1
+        if not start < shift < stop:
+            return open_parts, f'the search at f = {shift / (2.0 * math.pi):.6g} Hz covered nothing'
+        half_width = stop - shift
+        open_parts = [part for lower, upper in open_parts
+                      for part in ((lower, min(upper, start)), (max(lower, stop), upper)) if part[1] > part[0]]
+    return [], ''
+
+
 def _band_count(count_below, omega_lo, omega_hi):
     """Eigenvalues omega^2 in [omega_lo^2, omega_hi^2) by two inertia counts; None without count_below or a count."""
     if count_below is None:
@@ -145,14 +202,15 @@ def _band_count(count_below, omega_lo, omega_hi):
     return int(upper) - int(lower)
 
 
-def _merged(candidates):
-    """[(HarmonicResonance, distance to its shift)] -> resonances in Re omega order, each cluster reduced to its
-    independent fields (nearest-shift first)."""
+def merged_resonances(candidates, same=None):
+    """[(resonance with omega and field, distance to its shift)] -> resonances in Re omega order, each cluster reduced
+    to its independent fields (nearest-shift first); same: (MERGE_TOLERANCE, DUPLICATE_RESIDUAL) unless given."""
+    tolerance, duplicate = (MERGE_TOLERANCE, DUPLICATE_RESIDUAL) if same is None else same
     clusters = []
     for resonance, distance in sorted(candidates, key=lambda item: item[0].omega.real):
         if clusters:
             previous = clusters[-1][-1][0].omega
-            if abs(resonance.omega ** 2 - previous ** 2) <= MERGE_TOLERANCE * max(abs(resonance.omega) ** 2, _TINY):
+            if abs(resonance.omega ** 2 - previous ** 2) <= tolerance * max(abs(resonance.omega) ** 2, _TINY):
                 clusters[-1].append((resonance, distance))
                 continue
         clusters.append([(resonance, distance)])
@@ -165,7 +223,7 @@ def _merged(candidates):
             for direction in basis:
                 residual -= direction * np.vdot(direction, residual)
             size, original = float(np.linalg.norm(residual)), float(np.linalg.norm(field))
-            if not size > DUPLICATE_RESIDUAL * original:
+            if not size > duplicate * original:
                 continue
             basis.append(residual / size)
             kept.append(resonance)

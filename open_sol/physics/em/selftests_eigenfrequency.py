@@ -8,9 +8,10 @@ import numpy as np
 
 from ...core.constants import C0, EPS0
 from ...model.schema import EIGENFREQUENCY_STUDY, SelfTestCase
-from ...model.selftest_helpers import SubChecks, float_list, solver_role, tolerance_units_result
+from ...model.selftest_helpers import (SubChecks, float_list, solver_role, sorted_relative_error,
+                                       tolerance_units_result)
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
-                           ParameterSpec, PhysicsSpec, SolverSpec, StudySpec)
+                           ParameterSpec, PhysicsSpec, SolverSpec, StudySpec, SweepSpec)
 from .selftests_fdfd import cpu_specs
 
 _PHYSICS = 'em'
@@ -75,7 +76,7 @@ def disk_resonator_eigenmodes_spec():
         parameters=[ParameterSpec('r_disk', _DISK_RADIUS, 'disk radius [m]')],
         domain=DomainSpec(size_x=_DISK_DOMAIN, size_y=_DISK_DOMAIN),
         geometry=[GeometrySpec('disk', 'circle', {'cx': centre, 'cy': centre, 'r': 'r_disk'})],
-        materials=[MaterialSpec('silicon_disk', properties={'eps_r': _DISK_EPS_R}, selection=['disk'])],
+        materials=[MaterialSpec('silicon_disk', properties={'eps_r': _DISK_EPS_R, 'sigma_e': 0.0}, selection=['disk'])],
         physics=[PhysicsSpec(_PHYSICS, 'em_fdfd_ez', settings={'wavelength': _TARGET_WAVELENGTH},
                              features=[FeatureSpec(_TABLE, 'resonance_table')])],
         mesh=MeshSpec(mode='uniform', dx=_CELL),
@@ -221,6 +222,53 @@ def _check_line_block_cavity(results_by_name):
             tolerances[f'{precision} {run} line_block record'] = 1.0
             details[f'{precision} {run} counters'] = dict(counters)
     return tolerance_units_result(errors, tolerances, details)
+
+
+# ---- em_eigenfrequency_band_follow: every resonance of a band from several shifts, and one resonance followed through
+# a sweep of the cavity length in which others cross it; both against the closed form
+_BAND_WAVELENGTHS = (2.3e-6, 0.9e-6)           # m
+_FOLLOW_CELLS_X, _FOLLOW_CELLS_Y = (24, 27, 30, 33, 36), 20
+_FOLLOWED_ORDERS = (1, 2)                      # third nearest the target in the shortest cavity, crossed by (3, 1)
+_LEAST_FOLLOWED_SHARE = 0.95
+
+
+def _closed_form(cells, orders, cell=_CAVITY_CELL):
+    """[Hz] of the lossless ez cavity resonance of `orders`."""
+    return C0 / (2.0 * math.pi) * math.hypot(*(2.0 / cell * math.sin(order * math.pi / (2.0 * (count - 1)))
+                                               for order, count in zip(orders, cells)))
+
+
+def _band_follow_specs():
+    band = _cavity_spec('ez', (51, 31), 0.0)
+    band.study.settings.update(search='band', frequency_min=C0 / _BAND_WAVELENGTHS[0],
+                               frequency_max=C0 / _BAND_WAVELENGTHS[1])
+    follow = _cavity_spec('ez', (_FOLLOW_CELLS_X[0], _FOLLOW_CELLS_Y), 0.0)
+    follow.parameters = [ParameterSpec('cells_x', _FOLLOW_CELLS_X[0])]
+    follow.domain.size_x = f'cells_x * {_CAVITY_CELL}'
+    follow.study.sweep = SweepSpec('cells_x', list(_FOLLOW_CELLS_X))
+    follow.study.settings.update(n_resonances=4, follow_resonance=3)
+    follow.derived_values = [
+        DerivedValueSpec(column, column, operation='at', source=f'{_PHYSICS}.{_TABLE}', at='followed_row')
+        for column in ('frequency', 'followed_share', 'resonance_number')]
+    return {'band': band, 'follow': follow}
+
+
+def _check_band_follow(results_by_name):
+    checks = SubChecks()
+    low, high = (C0 / wavelength for wavelength in _BAND_WAVELENGTHS)
+    expected = sorted(frequency for m in range(1, _MAX_ORDER + 1) for n in range(1, _MAX_ORDER + 1)
+                      if low <= (frequency := _closed_form((51, 31), (m, n))) <= high)
+    table = results_by_name['band'].result(_PHYSICS, _TABLE)
+    found = [float(row[_OMEGA_COLUMNS[0]]) for row in table['rows']]
+    checks.add_error('band', sorted_relative_error(found, expected), _OMEGA_TOLERANCE, found=len(found))
+    checks.add('band_covered', not table['warnings'] and not table['unsearched'], table['warnings'])
+    derived = results_by_name['follow'].summary()['sweep']['derived']
+    expected = [_closed_form((count, _FOLLOW_CELLS_Y), _FOLLOWED_ORDERS) for count in _FOLLOW_CELLS_X]
+    checks.add_error('followed', max(abs(value / reference - 1.0)
+                                     for value, reference in zip(derived['frequency'], expected)), _OMEGA_TOLERANCE)
+    checks.add('crossed', len(set(derived['resonance_number'])) > 1, derived['resonance_number'])
+    checks.add_bound('followed_share', min(derived['followed_share']), _LEAST_FOLLOWED_SHARE, at_least=True)
+    return checks.result()
 
 
 # ---- em_q_floor: the lossy ez cavity on _LINE_BLOCK_CELL cells, whose Q = |eps_t| omega_t eps0 / sigma_e has a closed
@@ -383,6 +431,18 @@ EIGENFREQUENCY_SELFTEST_CASES = (
                     'tolerance 1.',
         specs=_line_block_cavity_specs,
         check=_check_line_block_cavity),
+    SelfTestCase(
+        name='em_eigenfrequency_band_follow',
+        label='EM FDFD: resonances of a band and one followed through a sweep',
+        description='The lossless ez cavity of em_fdfd_eigenfrequency_pec_cavity, 2 runs. band: search band from 2.3 '
+                    f'to 0.9 um with {_N_RESONANCES} resonances per shift returns every closed-form resonance once '
+                    f'(relative {_OMEGA_TOLERANCE:g}) without a warning. follow: the length swept over '
+                    f'{_FOLLOW_CELLS_X} cells at a height of {_FOLLOW_CELLS_Y}, follow_resonance 3 = the (1, 2) mode, '
+                    'which others cross: at every value the row followed_row has its closed-form frequency (relative '
+                    f'{_OMEGA_TOLERANCE:g}) and at least {_LEAST_FOLLOWED_SHARE:g} of the field followed before, and '
+                    'its number changes. error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: cpu_specs(_band_follow_specs()),
+        check=_check_band_follow),
     SelfTestCase(
         name='em_q_floor',
         label='EM FDFD: quality factor beyond the accuracy of the solve',

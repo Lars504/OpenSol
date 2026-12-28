@@ -180,7 +180,7 @@ def silicon_pn_photodiode_spec():
         geometry=[_rectangle('p_region', 0.0, 1e-6, height), _rectangle('n_region', 3e-6, 4e-6, height),
                   _rectangle('absorber', 1e-6, 3e-6, height), _rectangle('anode', 0.0, 0.1e-6, height),
                   _rectangle('cathode', 3.9e-6, 4e-6, height)],
-        materials=[MaterialSpec('silicon', library='silicon', selection=['all'])],
+        materials=[MaterialSpec('silicon', library='silicon', properties={'lifetime': 1e-6}, selection=['all'])],
         physics=[PhysicsSpec(_PHYSICS, DRIFT_DIFFUSION_TYPE_NAME, features=[
             FeatureSpec('background', 'doping', ['all'], {'donors': 1e21}),
             FeatureSpec('p_plus', 'doping', ['p_region'], {'acceptors': 1e24}),

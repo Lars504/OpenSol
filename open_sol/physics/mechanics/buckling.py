@@ -143,5 +143,5 @@ def buckling_table_result(physics) -> dict:
     rows = [[number, mode.load_factor] for number, mode in enumerate(solve.modes, start=1)]
     return {'kind': 'table', 'columns': list(BUCKLING_TABLE_COLUMNS), 'units': list(BUCKLING_TABLE_UNITS),
             'rows': rows, 'selected_mode': getattr(physics, 'selected_buckling_mode', None),
-            'n_requested': solve.info['n_requested'],
+            'n_requested': solve.info['n_requested'], 'warnings': list(solve.info['warnings']),
             **({'constant_loads': True} if solve.info.get('constant_loads') else {})}

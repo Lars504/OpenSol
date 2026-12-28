@@ -15,6 +15,7 @@ from .schema import INTERFACE_VARIABLES
 from .spec import OUTER_FACES_3D, PART_SEPARATOR, RESERVED_ENTITY_NAMES
 
 DISPLAY_MAX_PIXELS = 250_000   # Session.display_field default (also the canvas fallback)
+SHARP_TURN = math.radians(30.0)   # of an outline at a mesh node: a corner, no bend followed by chords
 _PHASE_PARITY_PREFIX = 'phase_'   # = core.mirror's FieldInfo.parity prefix of phasor arguments
 
 
@@ -55,6 +56,7 @@ class FieldAccess:
     """Grid-kind part of the reads of one Session mesh view; `view` (that Session or mesh view) gives renderers,
     solvers, spec, context and the mesh-free namespace. Session checks the arguments and picks the view, then calls
     here; a read the kind lacks raises ValueError."""
+    largest_corner = None   # (x, y) [m] of the sharp corner that holds the maximum of the last mode_volume (triangles)
 
     def __init__(self, view):
         self.view = view
@@ -304,6 +306,14 @@ def cut_plane(plane, size_z):
 def evaluated_points(compiled, namespace, count) -> np.ndarray:
     """float64 (count,) host values of a compiled expression on a namespace of `count` points (element meshes)."""
     return np.broadcast_to(np.asarray(compiled.evaluate(namespace, xp=np), dtype=np.float64), (count,))
+
+
+def sharp_corner_text(corner) -> str:
+    """What is wrong with a mode volume or area whose maximum lies at the sharp corner (x, y) [m]."""
+    return (f'the largest energy density lies at a sharp corner, near ({corner[0]:.4g}, {corner[1]:.4g}) m, where the '
+            'field has no bound: the finer the mesh or the outline there, the smaller the mode volume or area. Divide '
+            'by the density at a point object instead (point of a derived value of operation mode_volume), or take '
+            '(integral of w)**2 / (integral of w**2) of the density w, which settles, from two derived values')
 
 
 def mode_volume_ratio(integral, reference) -> float:

@@ -161,13 +161,17 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 - `app_state.document.results_inputs` keeps the curves and values they read among the inputs of a run, so that an edit
   outdates the results: a new Param of such a feature that names a post-processing item joins it.
 
-## Geometry (`geometry`)
+## Geometry (`geometry`, `curve_chords`)
 Resolved objects against spec objects:
 - Splines: the resolved values['points'] are the sampled polygon, the spec's points are values['control_points']. Code
   on polygons tests `kind in POLYGON_KINDS`, never == 'polygon'; code that moves an object moves the control points,
   array copies move both.
 - Curves r(phi) (`polar_curve`): as splines, but the spec's formula has no control points (values['r'] is its text);
   code that moves one moves cx, cy. What both kinds share tests `SAMPLED_KINDS`.
+- `curve_chords` places the chords of r(phi), and of a spline with a `tolerance`: equal distance from the curve, chord
+  ends on corners, the same chords in every part that repeats (unequal dents would split and mix degenerate modes).
+  Code must not take equal steps of phi or of the outline for granted. Resolved values['segments'] is the number made,
+  not the one asked for. The area between curve and chords (`chord_area`) feeds the warning of resonance studies.
 - Sampled curves have no curved elements: meshers see their chords, so `segments` sets the element size at the boundary.
   Not yet: canvas handles; the GUI draw tool makes a polygon.
 - Polygon point tests: more than `_LOOPED_EDGES` edges take the sorted or counted route, bit-identical to the loop. A
@@ -547,6 +551,10 @@ Masks and paint order:
   skips it. A type joins by the `ResonanceWindowSolver` hooks and `PhysicsType.resonance_window_grids`; its search must
   use the static state of the drive and leave no resonance behind. `followed_modes` (one dict per run_study, handed to
   every session) keeps the followed shape from sweep value to sweep value.
+- `resonance_follow` (eigenfrequency, `follow_resonance`) follows by the same shapes and keeps its track in
+  `followed_modes` too. It never reorders the resonances: loss budgets and other lists are aligned with them by index.
+  `Session.sweep_point` is set by `_run_sweep` alone; without it nothing is followed.
+- A resonance_table result holds `list(solve.info['warnings'])` as 'warnings' (each family builds its own table).
 - Physics drives (`PhysicsDriveSolver`): bound after the background stage and the static states, before
   `reset_frequency_response`. The hook leaves the background physics as it is, since snapshots and results read it
   later: extra solves go through `solve_moved_beam`. A new drive feature joins

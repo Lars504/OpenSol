@@ -377,8 +377,9 @@ def solid_bloch_band_diagram_3d_spec():
                                   'Bloch kx in units of 2 pi / a (Gamma-X: 0-0.5)')],
         domain=DomainSpec(size_x=_TEMPLATE_PERIOD, size_y=_TEMPLATE_WIDTH, size_z=_TEMPLATE_CORE),
         geometry=geometry,
-        materials=[MaterialSpec('silicon', properties=_elastic(_TEMPLATE_YOUNGS, _TEMPLATE_POISSON,
-                                                               rho=_TEMPLATE_DENSITY), selection=['core', 'wing'])],
+        materials=[MaterialSpec('silicon', properties={
+            **_elastic(_TEMPLATE_YOUNGS, _TEMPLATE_POISSON, rho=_TEMPLATE_DENSITY), 'mechanical_loss_factor': 0.0},
+                                selection=['core', 'wing'])],
         physics=[PhysicsSpec(_SOLID, 'solid_mechanics_3d', settings=settings,
                              features=[FeatureSpec(_TABLE, 'resonance_table'),
                                        FeatureSpec(_SHAPES, 'mode_shapes')])],

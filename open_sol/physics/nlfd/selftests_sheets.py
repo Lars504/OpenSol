@@ -754,8 +754,8 @@ def graphene_thg_grating_spec():
                   GeometrySpec('up_line', 'line', {'x0': 0.0, 'y0': 2.2e-6, 'x1': _GRAPHENE_PERIOD, 'y1': 2.2e-6}),
                   GeometrySpec('down_line', 'line', {'x0': 0.0, 'y0': 0.6e-6, 'x1': _GRAPHENE_PERIOD,
                                                      'y1': 0.6e-6})],
-        materials=[MaterialSpec('silica', properties={'eps_r': 2.085}, selection=['substrate']),
-                   MaterialSpec('nitride', properties={'eps_r': 3.98}, selection=['slab', 'tooth'])],
+        materials=[MaterialSpec('silica', properties={'eps_r': 2.085, 'sigma_e': 0.0}, selection=['substrate']),
+                   MaterialSpec('nitride', properties={'eps_r': 3.98, 'sigma_e': 0.0}, selection=['slab', 'tooth'])],
         physics=[PhysicsSpec('nl', 'em_fdfd_nonlinear', settings={'bc_x_lo': 'periodic', 'bc_x_hi': 'periodic'},
                              features=[
             FeatureSpec('p', 'harmonic_channel', [], {'definition': 'wavelength', 'wavelength': 'lambda_p',
