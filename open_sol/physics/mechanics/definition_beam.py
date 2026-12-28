@@ -208,7 +208,8 @@ def _resonance_table_result(session, solver, table, feature_spec, options):
     rows = [[number, resonance.frequency, resonance.omega]
             for number, resonance in enumerate(solve.resonances, start=1)]
     return {'kind': 'table', 'columns': list(MODAL_TABLE_COLUMNS), 'units': list(MODAL_TABLE_UNITS), 'rows': rows,
-            'target_frequency': solve.info['target_frequency'], 'selected_resonance': solver.selected_resonance}
+            'target_frequency': solve.info['target_frequency'], 'selected_resonance': solver.selected_resonance,
+            'warnings': list(solve.info['warnings'])}
 
 
 def _validate_resonance_table(vctx, physics_spec, feature_spec, values):

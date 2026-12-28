@@ -279,10 +279,11 @@ class FEMBORAssembly:
                             in_window=self.layout.in_window[free], equilibration=equilibration)
 
 
-def solve_fem_bor_resonances(system, n_resonances, eigen_solver=None, warnings=()):
+def solve_fem_bor_resonances(system, n_resonances, eigen_solver=None, warnings=(), shift_request=None):
     """eigenfrequency.EigenSolve of up to n_resonances body_of_revolution.BORResonances nearest system.omega
     (squared-Cayley shift-invert by eigen_solver, None = default settings: host SuperLU, or a cuDSS LDL^T of the
-    complex symmetric pencil, cudss_mixed with the float64 Rayleigh polish); fields = free stacked vectors."""
+    complex symmetric pencil, cudss_mixed with the float64 Rayleigh polish); fields = free stacked vectors;
+    shift_request: solve_resonances'."""
     eigen_solver = ArpackShiftInvertSolver() if eigen_solver is None else eigen_solver
     if system.n_unknowns < 4:
         raise ValueError(f'solve_fem_bor_resonances: only {system.n_unknowns} unknowns remain inside the walls')
@@ -290,7 +291,7 @@ def solve_fem_bor_resonances(system, n_resonances, eigen_solver=None, warnings=(
     solve = solve_resonances(system.operator, -system.mass, system.omega, system.energy, system.in_window,
                              n_resonances, spectral_map='squared_cayley', warnings=warnings, eigen_solver=eigen_solver,
                              symmetric=True, equilibration=system.equilibration,
-                             basis_per_wanted=FEM_BOR_ARNOLDI_BASIS_PER_WANTED)
+                             basis_per_wanted=FEM_BOR_ARNOLDI_BASIS_PER_WANTED, shift_request=shift_request)
     return order_eigen_solve(solve, system.azimuthal_order, eigen_solver)
 
 

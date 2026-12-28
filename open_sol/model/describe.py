@@ -672,8 +672,9 @@ _SPEC_FIELD_HELP = {
     'DerivedValueSpec.at': "Operation 'at' over a source only (fields: point): abscissa value of the source result, "
                            'number or parameter '
                            'expression in the abscissa unit (wavelength in m for a flux_spectrum, t in s for a '
-                           'timeseries, x in the x unit of an xy result, the 0-based row of a table); outside the '
-                           'sampled range the value is NaN plus a warning.',
+                           'timeseries, x in the x unit of an xy result, the 0-based row of a table, or followed_row: '
+                           'the row of the resonance that follow_resonance of an eigenfrequency study follows); '
+                           'outside the sampled range the value is NaN plus a warning.',
     'DerivedValueSpec.reference': 'Optional analytic value (number or expression of parameters only, in the unit '
                                   'of the derived value); summary.json derived_reference and derived_error = '
                                   '|value - reference| / |reference| (|value - reference| for a zero reference); '

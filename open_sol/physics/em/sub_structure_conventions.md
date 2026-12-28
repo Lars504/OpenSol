@@ -394,6 +394,12 @@ Maps, filters, widenings and polish: its header.
   can lack a nearer mode. `solve_resonances` checks this: the squared Cayley map searches once more at a lower
   frequency, shift-invert only warns (header "Completeness"). Whoever relies on a complete list reads
   `info['complete_distance']`, and a time estimate of such a search goes through `definition_common.with_low_search`.
+- Search 'targets' / 'band' (`resonance_shifts`, `eigenfrequency._solve_shifts`): one pencil assembled at the wavelength
+  setting, one factor per shift, one alive at a time; what a shift covered follows from its smallest |theta|. A new
+  solver of `solve_resonances` passes `shift_request` on, takes the mixin `MultiShiftResonances` and lists
+  `eigen_searches`; a kept factor of the target serves 'nearest' only.
+- `mode_shape` (`resonance_mode_shape`): the field by which `follow_resonance` recognises a resonance; a new
+  EigenfrequencySolver without it is refused there.
 - `q_factor` can be a lower bound (`q_is_bound`, header "Accuracy of Q"): a consumer that needs the decay reads
   `resolved_q` (inf there), a table marks the rows in `lower_bounds`, a loss budget dict has `q_limit`
   (`resonance_budget.mark_bound`: its kappa is then noise). New resonance tables return through

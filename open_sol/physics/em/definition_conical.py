@@ -23,7 +23,8 @@ from .definition_common import (BOTH_GRIDS, CPML_BC_HELP, DEFAULT_WAVELENGTH, EI
                                 mode_line, object_result, physics_counter, raw_settings, resonance_eigenpairs,
                                 resonance_table_study_issues, scipy_issues, shortest_solved_wavelength,
                                 source_slot_docs, unused_wavelength_issues, validate_driven_point,
-                                with_low_search, write_dispersive_materials, MODE_VOLUME_PARAM, Q_LIMIT_HELP)
+                                cayley_search_time, search_range_issues, write_dispersive_materials,
+                                MODE_VOLUME_PARAM, Q_LIMIT_HELP)
 from .definition_feature_validation import _line_cells, _selected_shapes, validate_line_feature
 from .resonance_extras import resonance_table_callback
 from .eigenfrequency import resonance_filter_time_item, resonance_table_result
@@ -350,6 +351,7 @@ def _validate_physics(vctx, physics_spec, settings_values):
     path = ('physics', physics_spec.name)
     issues = _SHARED_VALIDATE(vctx, physics_spec, settings_values)
     issues.extend(unused_wavelength_issues(vctx, settings_values, path))
+    issues.extend(search_range_issues(vctx, settings_values, path))
     issues.extend(_solver_issues(vctx, physics_spec, settings_values, path))
     issues.extend(fdfd_bloch_issues(vctx, physics_spec, settings_values))
     issues.extend(_triangle_issues(vctx, physics_spec, settings_values, path))
@@ -383,7 +385,7 @@ def _time_estimate(settings_values, mesh, context):
     """Host solves of 3 unknowns per cell: driven (stationary / frequency_domain) per solve one assembly and one solve
     of the 'linear' role, a factorisation per wavelength (coupled: GMRES on the kept factor after a material change);
     eigenfrequency: one assembly, one factor and one squared-Cayley eigen-solve of 'eigen' (2 n_resonances + 10, two
-    solves per application; with_low_search; a cudss factorization: the recipe's 2D 'not estimated'); triangle meshes:
+    solves per application; cayley_search_time; a cudss factorization: the recipe's 2D 'not estimated'); triangles:
     _triangle_time_estimate."""
     if mesh.kind == TRIANGLE_MESH:
         return _triangle_time_estimate(settings_values, mesh, context)
@@ -404,8 +406,8 @@ def _time_estimate(settings_values, mesh, context):
                                                    factorizations=1.0, rhs=2, eigenpairs=wanted,
                                                    single_basis=single_basis, **host)))
         assembly = te.TimeItem(CONICAL_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact', assembly_ops)
-        return te.combine((te.TimeEstimate((assembly,)), with_low_search(
-            search, eigenpairs, cross_section_modes_below(settings_values, mesh))))
+        return te.combine((te.TimeEstimate((assembly,)), cayley_search_time(
+            context, search, eigenpairs, cross_section_modes_below(settings_values, mesh))))
     points = float(context.count('harmonic_points', 1)) if context.study.type == FREQUENCY_DOMAIN_STUDY else 1.0
     solves, kind, limit = context.static_solves()
     assembly = te.TimeItem(CONICAL_ASSEMBLY_ITEM, 'solve', points * solves, kind, assembly_ops,
@@ -461,6 +463,7 @@ EM_FDFD_CONICAL = PhysicsType(
     create=_create,
     domain_requirements=fdfd_domain_requirements,
     shortest_wavelength=shortest_solved_wavelength,
+    eigen_searches=('nearest', 'targets', 'band'),   # resonance_shifts.MultiShiftResonances
     validate=_validate_physics,
     memory_estimate=conical_memory_estimate,
     time_estimate=_time_estimate,

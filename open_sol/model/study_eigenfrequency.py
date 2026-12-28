@@ -6,6 +6,7 @@ import math
 
 from ..core.memory_estimate import EIGEN_SOLVE_PHASE, SELECT_RESONANCE_PHASE
 from .definition_quantum import NONLINEAR_COUPLING_FEATURE, feature_records
+from .resonance_follow import begin as begin_following, follow_issues, follow_params
 from .schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, Issue, Param, StudyType
 from .solver_hooks import (DispersionSweepSolver, EigenfrequencySolver, ModalNonlinearitySolver, ModeCouplingSolver,
                            MultiShiftEigenSolver)
@@ -68,10 +69,12 @@ def _run_eigenfrequency(session, values, emit, control, service):
         f"{', '.join(background) or 'none'}",
         [_RESONANCE_STAGE] + [_NONLINEAR_MODES_STAGE] * bool(nonlinear) + [_DISPERSION_STAGE] * bool(dispersive))
     status, n_found = stage.status, 0
+    follow = begin_following(session, values, solved, emit)
     if status == 'completed':
         _solve_static_states(runner, solved, True, emit)
         status, n_found = _solve_resonance_snapshots(session, solved, values, stage.recorder, stage.live,
-                                                     stage.stages.stage_emit(_RESONANCE_STAGE), control, service)
+                                                     stage.stages.stage_emit(_RESONANCE_STAGE), control, service,
+                                                     follow)
     if status == 'completed':   # every physics solved first: a coupling reads its partner's resonances too
         _evaluate_mode_couplings(runner.physics, emit)
     if status == 'completed' and nonlinear:   # after the snapshots: the hook leaves the shown resonance as it is
@@ -82,7 +85,8 @@ def _run_eigenfrequency(session, values, emit, control, service):
                                           control, service)
     stage.live.update(final=True)
     return {'status': status, 'ticks': n_found, 'tick_unit': 'resonance', 't_end': runner.t,
-            'fixed_point': stage.fixed_point, 'n_resonances': n_found}
+            'fixed_point': stage.fixed_point, 'n_resonances': n_found,
+            **({} if session.followed_resonance is None else {'followed_resonance': session.followed_resonance})}
 
 
 def _evaluate_mode_couplings(physics, emit):
@@ -160,11 +164,13 @@ def _solve_dispersion_sweeps(session, names, emit_stage, emit, control, service)
     return 'completed'
 
 
-def _search_solve(name, solver, values):
-    """The eigen solve of one physics as the search setting asks: solve_eigenfrequencies (nearest), or the
-    MultiShiftEigenSolver hooks (targets / band; ValueError for a solver without them)."""
+def _search_solve(name, solver, values, target=None):
+    """The eigen solve of one physics as the search setting asks: solve_eigenfrequencies (nearest; with a target [Hz]
+    nearest that), or the MultiShiftEigenSolver hooks (targets / band; ValueError for a solver without them)."""
     search = values['search']
     n_resonances = values['n_resonances']
+    if search == 'nearest' and target is not None:
+        return solver.solve_eigenfrequencies_targets(n_resonances, [float(target)])
     if search == 'nearest':
         return solver.solve_eigenfrequencies(n_resonances)
     if not isinstance(solver, MultiShiftEigenSolver):
@@ -177,26 +183,38 @@ def _search_solve(name, solver, values):
                                               n_resonances, int(values['max_resonances']))
 
 
-def _solve_resonance_snapshots(session, solved, values, recorder, live, emit, control, service):
+def _solve_resonance_snapshots(session, solved, values, recorder, live, emit, control, service, follow=None):
     """study._numbered_snapshots of the resonances: the search's eigen solve of every eigen-solved physics (nearest:
     nearest the target first; targets / band: frequency order), one snapshot per resonance number labelled 'resonance
-    k: lambda = ... nm, Q = ...', resonance 1 selected again -> (status, largest count)."""
+    k: lambda = ... nm, Q = ...', resonance 1 (follow, resonance_follow.Follow: the followed one of its physics)
+    selected again -> (status, largest count)."""
     def solve(name, solver):
         join_modes(name, solver, session.runner.physics, emit)
-        eigen_solve = _search_solve(name, solver, values)
+        followed = follow is not None and name == follow.name
+        eigen_solve = _search_solve(name, solver, values, follow.target() if followed else None)
         _log_eigen_solve(name, eigen_solve, emit)
         tell_unabsorbing_materials(session, name, eigen_solve.resonances, emit)
+        if followed:
+            follow.recognise(eigen_solve, emit)
         return [resonance.text() for resonance in eigen_solve.resonances]
 
+    def reselect(solver, count):
+        if follow is None or solver is not follow.solver:
+            return _reselect_first_resonance(solver, count)
+        number = session.followed_resonance['number']
+        solver.select_resonance(number)
+        return number
+
     return _numbered_snapshots(session, solved, solve, lambda solver, number: solver.select_resonance(number),
-                               _reselect_first_resonance, 'resonance', 'eigen solve', recorder, live, emit, control, service,
+                               reselect, 'resonance', 'eigen solve', recorder, live, emit, control, service,
                                solve_phase=EIGEN_SOLVE_PHASE, select_phase=SELECT_RESONANCE_PHASE)
 
 
 def _validate_eigenfrequency(vctx, values):
     """Error when scipy (the host shift-invert eigensolver) is missing (find_spec only, nothing imported); search
-    checks (_search_issues)."""
-    return _scipy_issues(STUDY_NAME, 'host shift-invert eigensolver') + _search_issues(vctx, values)
+    checks (_search_issues), the followed resonance (resonance_follow)."""
+    return (_scipy_issues(STUDY_NAME, 'host shift-invert eigensolver') + _search_issues(vctx, values)
+            + follow_issues(vctx, values, [physics.name for physics, _ in _study_solved_types(vctx, STUDY_NAME)]))
 
 
 def _search_issues(vctx, values):
@@ -246,21 +264,31 @@ _EIGENFREQUENCY_PARAMS = (
                'lowest): shifts march upward; a real symmetric pencil (an undamped solid without Bloch phase, a '
                'lossless membrane without PML) is counted per interval by Sylvester inertia (the summary gives the '
                'count, a short interval gets a repair shift, a mismatch warns); damped, PML, loaded or complex Bloch '
-               'pencils march with half-overlapping shifts and no count (warning: modes may be missing). targets and '
+               'pencils march with half-overlapping shifts and no count (warning: modes may be missing). Optics: the '
+               'eigenvalues of a shift tell the range that it searched completely, the next shift goes on where that '
+               'ends, so modes of the absorbing layers or below min_q_factor cost more shifts but never end the '
+               'search; a warning names every part of the band that was not reached, a note the Q above which the list '
+               'is complete (typically 5 to 50). Every shift uses the mesh, the absorbing layers and the material '
+               'values of the wavelength setting: put it in the middle of the band, at most a factor 2 from any '
+               'searched frequency (f = c / wavelength), and for the exact value of one resonance search again with '
+               'the wavelength set to it. targets and '
                "band list in frequency order and leave the resonance_table's target_frequency NaN (it carries "
                'targets / band / expected_count). They serve solid_mechanics and solid_mechanics_3d on tetrahedra '
-               '(piezoelectric: targets only) and membrane (PML strength at pml_frequency, else the mean target / '
-               'the band centre); the other types take nearest only.',
+               '(piezoelectric: targets only), membrane (PML strength at pml_frequency, else the mean target / '
+               'the band centre), em_fdfd_ez / _hz, em_fdfd_bor, em_fdfd_conical and em_fdfd_3d; the other types take '
+               'nearest only.',
           tip='Which resonances to find.\n\n'
               '- Nearest the target of each physics: the resonances closest to the target set in the physics.\n'
               '- Nearest several targets: the resonances closest to each frequency of a list, from one build.\n'
               '- Every resonance in a band: all resonances between two frequencies, checked by a count where '
               'possible.\n\n'
-              'Solid mechanics and membranes only for the last two.'),
+              'The last two serve solid mechanics, membranes and optics (not the layered sphere). For light, choose '
+              'the band when most resonances near the target are poor ones: frequency = 2.998e8 m/s / wavelength.'),
     Param('target_frequencies', 'float_list', None, label='Target frequencies', unit='Hz', min=0.0, optional=True,
           visible_if=_TARGETS_SEARCH,
-          help="0 = the lowest modes of a supported solid; a damped, PML or loaded pencil needs > 0. Overrides the "
-               'target_frequency setting of every solved physics.',
+          help="0 = the lowest modes of a supported solid; a damped, PML or loaded pencil and optics need > 0. "
+               'Overrides the target_frequency setting of every solved physics (optics: the target, not the '
+               'wavelength setting).',
           tip='Frequencies in hertz to search near; the resonances closest to each are found.'),
     Param('frequency_min', 'float', 0.0, label='Band start', unit='Hz', min=0.0, visible_if=_BAND_SEARCH,
           help="Resonances with Re f >= it are kept; a free body's 0 Hz rigid-body modes are dropped.",
@@ -275,6 +303,7 @@ _EIGENFREQUENCY_PARAMS = (
           tip='Upper limit on the resonances found in the band; the lowest ones are kept.'),
     *_background_fixed_point_params('the resonances are computed'),
     _PARITY_SECTORS_PARAM,
+    *follow_params(),
 )
 _DESCRIPTION = (
     f'Source-free resonances of every eigen-capable physics ({_SOLVED_TYPES_TEXT}; StudySpec.solved_physics '
@@ -286,7 +315,8 @@ _DESCRIPTION = (
     'feature, one snapshot per resonance k (several physics: names and values joined; mirror faces add the parity), '
     'nearest the target first; afterwards each physics shows resonance 1; ticks = the resonance snapshots. Sources '
     'and monitors play no part (their results stay empty). Q or the wavelength versus a parameter: a sweep with a '
-    'derived value of resonance_table; a band diagram along a path of Bloch vectors from few solves: the feature '
+    'derived value of resonance_table (follow_resonance keeps to one resonance by its field, also through '
+    'crossings); a band diagram along a path of Bloch vectors from few solves: the feature '
     'bloch_bands of em_fdfd_ez / _hz / _3d (solved after the snapshots). '
     'em_fdfd_ez / _hz: near omega_t = 2 pi C0 / lambda_t of the wavelength setting, L u = -(omega / C0)^2 M u '
     '(M = eps cells for E_z, mu cells for H_z) by host shift-invert Arnoldi '

@@ -1011,4 +1011,5 @@ def modal_table_result(table, physics) -> dict:
     return {'kind': 'table', 'columns': list(columns), 'units': list(units), 'rows': rows,
             'target_frequency': float(solve.info['target_frequency']), 'selected_resonance': physics.selected_resonance,
             'axial_wavenumber': solve.info.get('axial_wavenumber'), 'targets': solve.info.get('targets'),
-            'band': None if band is None else list(band), 'expected_count': solve.info.get('expected_count')}
+            'band': None if band is None else list(band), 'expected_count': solve.info.get('expected_count'),
+            'warnings': list(solve.info['warnings'])}

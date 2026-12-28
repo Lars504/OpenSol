@@ -634,7 +634,8 @@ def _run_sweep(spec, registry, build, emit, control, service, on_session):
             value_spec = sweep_value_spec(spec, parameter, value)
             kept = reused_session   # a run failure drops reused_session, so this is a computed value's session
 
-            def prepare(run_session):   # called within this iteration (kept, value, warm_state of this value)
+            def prepare(run_session, index=index):   # called within this iteration (kept, value, warm_state of it)
+                run_session.sweep_point = (index, value)
                 if kept is not None:   # the kept build takes this value: loads re-set, run records dropped
                     run_session.set_sweep_value(parameter, value)
                     run_session.reset_run_records()
@@ -2113,9 +2114,9 @@ def _numbered_snapshots(session, names, solve, select, reselect, noun, tick_unit
             emit(_count_progress(runner, (index + fraction) / len(solvers), index, wall_start,
                                  f'{physics_text}: {text}', tick_unit))
             control.checkpoint(service)   # raises Cancelled
-        if reports:
-            solver.report_eigen_progress(progress)
         try:
+            if reports:
+                solver.report_eigen_progress(progress)
             with measured_phase(session, name, solve_phase):
                 texts[name] = solve(name, solver)
         except Cancelled:

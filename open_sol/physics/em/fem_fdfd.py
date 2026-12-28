@@ -330,12 +330,12 @@ def assemble_fem_fdfd(layout, materials, omega) -> FEMFDFDSystem:
 
 
 def solve_fem_fdfd_resonances(system, n_resonances, eigen_solver=None, warnings=(), in_region=None,
-                              min_region_fraction=0.0, min_q_factor=0.0):
+                              min_region_fraction=0.0, min_q_factor=0.0, shift_request=None):
     """eigenfrequency.EigenSolve of up to n_resonances resonances nearest system.omega (shift-invert by eigen_solver,
     None = default settings: host SuperLU, or a cuDSS LDL^T of the complex symmetric pencil, cudss_mixed with the
     float64 Rayleigh polish; an LU without the polish at a Bloch phase); Resonance.field = free-dof values
-    (layout.coefficients maps them); in_region (n_free,) bool / min_region_fraction / min_q_factor: solve_resonances'
-    filters."""
+    (layout.coefficients maps them); in_region (n_free,) bool / min_region_fraction / min_q_factor / shift_request:
+    as solve_resonances."""
     eigen_solver = ArpackShiftInvertSolver() if eigen_solver is None else eigen_solver
     if system.layout.n_unknowns < 4:
         raise ValueError(f'solve_fem_fdfd_resonances: only {system.layout.n_unknowns} unknowns remain inside the walls')
@@ -343,7 +343,8 @@ def solve_fem_fdfd_resonances(system, n_resonances, eigen_solver=None, warnings=
                             n_resonances, warnings=warnings, eigen_solver=eigen_solver,
                             symmetric=system.layout.symmetric,
                             equilibration=system.equilibration, in_region=in_region,
-                            min_region_fraction=min_region_fraction, min_q_factor=min_q_factor)
+                            min_region_fraction=min_region_fraction, min_q_factor=min_q_factor,
+                            shift_request=shift_request)
 
 
 # ---- point loads and point values ----

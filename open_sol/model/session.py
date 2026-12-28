@@ -205,7 +205,10 @@ class Session:
         self.build_seconds = float(build_seconds)
         self.warnings = list(warnings)
         self.warning_log = None             # study._WarningLog of the run_study that built it (None: built alone)
-        self.followed_modes = {}            # physics -> resonance a frequency window follows (resonance_window)
+        self.followed_modes = {}            # physics -> resonance a frequency window follows (resonance_window) or a
+        #                                     sweep of eigenfrequency studies (resonance_follow)
+        self.followed_resonance = None      # the record of resonance_follow in this run (None: nothing followed)
+        self.sweep_point = None             # (index, value) of the parameter sweep this run belongs to
         self.run_finished = False           # the results are those of a finished run (study._run_built)
         self._renderers = {}
         self._access = None                 # this view's FieldAccess (the `access` property; display caches inside)
@@ -647,6 +650,10 @@ class Session:
                                      feature_spec, dict(options))
         if isinstance(result, dict) and result.get('export_file'):
             result = run_export(physics, feature, result, self.features)
+        followed = (self._parent or self).followed_resonance
+        if followed is not None and feature_type.name == 'resonance_table':
+            from .resonance_follow import with_followed   # sweeps that follow a resonance only
+            result = with_followed(result, followed, physics)
         return plain_scalars(result)
 
     # ---- derived values ----

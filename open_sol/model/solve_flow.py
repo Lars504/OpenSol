@@ -1961,8 +1961,8 @@ def _study_steps(spec, study_type, counts, run_time, registry):
         how = ('the eigenvalue solver prepares the system once around the target frequency, then iterates until the '
                'resonances converge' if search == 'nearest' else
                'the eigenvalue solver prepares the system once per shift (each target, or shifts spread over the '
-               'band, with extra factorisations that count the resonances below a frequency), then iterates at each '
-               'until its resonances converge')
+               'band; solids and membranes without loss also count the resonances below a frequency by extra '
+               'factorisations), then iterates at each until its resonances converge')
         return background + [
             ('Eigen solve', f'{pairs:g} resonances' if isinstance(pairs, (int, float)) and pairs else '',
              'An optional prestress solve, then the search for the requested resonances (a number of them, near a '

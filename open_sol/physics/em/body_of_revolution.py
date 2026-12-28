@@ -65,6 +65,7 @@ from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, ArpackShiftInve
 from ...solvers.host_direct import HOST_DIRECT_FACTORIZATIONS, factor_label
 from ...solvers.direct_estimates import size_issue
 from .operators import pml_stretch
+from .resonance_shifts import merged_searches
 
 BOR_SOURCE_COMPONENTS = ('r', 'phi', 'z')
 BOR_FIELD_COMPONENTS = ('er', 'ephi', 'ez', 'hr', 'hphi', 'hz')   # centre phasors of centre_fields
@@ -977,13 +978,14 @@ def order_sum_far_field(order_samples, omega, theta, phi):
     return power_theta + power_phi, power_theta, power_phi, order_means
 
 
-def solve_bor_resonances(system, n_resonances, eigen_solver=None, factorization=None):
+def solve_bor_resonances(system, n_resonances, eigen_solver=None, factorization=None, shift_request=None):
     """eigenfrequency.EigenSolve of up to n_resonances BORResonances nearest system.omega: squared-Cayley shift-invert
     (eigenfrequency.solve_resonances) by eigen_solver (solvers.arpack_shift_invert, None = default settings) on
     `factorization` of system.operator (solve_host, host_bytes, description, e.g. a line-block factor; None = an own
     SuperLU / cuDSS / MUMPS / PARDISO factor at k_t^2 (1 + SHIFT_RELATIVE_OFFSET)); fields = active solution vectors, 1
     real at their largest |component|. The FIT operator is complex symmetric (D = I): a cudss / mumps / pardiso node
-    factors an LDL^T, a mixed one (cudss_mixed, mumps_mixed, pardiso_mixed) adds the float64 Rayleigh polish."""
+    factors an LDL^T, a mixed one (cudss_mixed, mumps_mixed, pardiso_mixed) adds the float64 Rayleigh polish;
+    shift_request: solve_resonances'."""
     eigen_solver = ArpackShiftInvertSolver() if eigen_solver is None else eigen_solver
     warnings = []
     # host SuperLU size rule: only for an own SuperLU / MUMPS / PARDISO factor (a passed line-block factor: no host LU)
@@ -999,7 +1001,7 @@ def solve_bor_resonances(system, n_resonances, eigen_solver=None, factorization=
     solve = solve_resonances(system.operator, -system.mass, system.omega, system.energy_weights, system.in_window,
                              n_resonances, spectral_map='squared_cayley', warnings=warnings,
                              eigen_solver=eigen_solver, factorization=factorization, symmetric=True,
-                             equilibration=bor_row_scale(system))
+                             equilibration=bor_row_scale(system), shift_request=shift_request)
     return order_eigen_solve(solve, system.azimuthal_order, eigen_solver, factorization)
 
 
@@ -1057,6 +1059,7 @@ def merge_order_solves(solves, warnings=()):
                 per_order=[{key: value for key, value in part.items() if key != 'warnings'} for part in infos],
                 warnings=[f"m = {part['azimuthal_order']}: {text}" for part in infos for text in part['warnings']]
                 + list(warnings))
+    info['search'] = merged_searches([part.get('search') for part in infos])
     info['factor_text'] = (f"azimuthal orders m = {', '.join(map(str, orders))}: "
                            + _factor_text([part['factor_kind'] for part in infos], info['factor_seconds'],
                                           info['factor_host_bytes']))

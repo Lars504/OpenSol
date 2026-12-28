@@ -159,7 +159,8 @@ def _eigenvalue_table_result(session, solver, monitor, feature_spec, options):
     rows = [[number, resonance.value.real, resonance.value.imag, resonance.frequency]
             for number, resonance in enumerate(solver.eigen_solve.resonances, start=1)]
     return {'kind': 'table', 'columns': list(EIGENVALUE_COLUMNS), 'units': list(EIGENVALUE_UNITS), 'rows': rows,
-            'selected_resonance': solver.selected_resonance, 'eigenvalue_kind': solver.eigen_solve.info['kind']}
+            'selected_resonance': solver.selected_resonance, 'eigenvalue_kind': solver.eigen_solve.info['kind'],
+            'warnings': list(solver.eigen_solve.info['warnings'])}
 
 
 # ---- validation (CPU only) ----

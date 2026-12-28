@@ -41,7 +41,8 @@ from ..em.definition_common import (DEFAULT_WAVELENGTH, EIGENFREQUENCY_STUDY, EM
                                     _refractive_index, all_solved_wavelengths, boundary_settings_params, eigen_solved,
                                     em_unset_values, make_validate_physics, physics_counter, HOST_DIRECT_NAMES,
                                     resonance_eigenpairs, shortest_solved_wavelength, single_object,
-                                    source_slot_docs, state_arrays_read, window_lengths, with_low_search,
+                                    source_slot_docs, state_arrays_read, window_lengths, cayley_search_time,
+                                    kept_resonances, search_range_issues, searched_text,
                                     MIN_Q_FACTOR_PARAM, MODE_VOLUME_PARAM, Q_LIMIT_HELP, apply_min_q_factor)
 from ..em.definition_bloch_bands import bloch_band_features, with_band_sweeps
 from ..em.definition_fdfd import (_PHASE_PARAM, MIN_REGION_FRACTION_PARAM, resonance_region_memory_estimate,
@@ -879,7 +880,8 @@ def _validate(vctx, physics_spec, settings_values):
             + _tetrahedra_issues(vctx, physics_spec, settings_values, path)
             + _cutoff_issues(vctx, physics_spec, settings_values, path)
             + _optimization_issues(vctx, physics_spec, settings_values, path)
-            + _tensor_issues(vctx, physics_spec, settings_values, path))
+            + _tensor_issues(vctx, physics_spec, settings_values, path)
+            + search_range_issues(vctx, settings_values, path))
 
 
 # ---- memory and run time ----
@@ -935,7 +937,8 @@ def _memory_estimate(settings_values, mesh, context):
     # fdfd3d: the selected resonance's E / H stay on the host on either backend (renderer: one float32 upload);
     # select_resonance writes them (no device upload)
     fields_item = ('resonance fields (6 x complex64, host)', 6 * COMPLEX64_BYTES * n_cells)
-    vectors_item = (f'resonance vectors ({n_resonances} x complex128)', n_resonances * vector_bytes)
+    n_kept = kept_resonances(context, n_resonances)
+    vectors_item = (f'resonance vectors ({n_kept} x complex128)', n_kept * vector_bytes)
     host_items = factor_items + assembled_items + (*search_host, vectors_item, fields_item)
     # parked MaterialGrid arrays (meshing books them nowhere else): on the device while the build paints them, on the
     # host from create
@@ -995,7 +998,7 @@ def _resonance_method(settings_values, context, unknowns, discretisation, sizes,
         basis_setting=eigen_subspace_size(context.solvers),
         tolerance_setting=0.0 if eigen is None else float(eigen.values.get('tolerance', 0.0)),
         tolerance_floor=ARPACK_TOLERANCE_FLOOR if open_model else 0.0, factorization=factorization, general=general,
-        spectral_map='squared_cayley', search=search,
+        spectral_map='squared_cayley', search={**search, 'asked': searched_text(context)},
         assembled=[label for label, _ in assembled_items], assembly_work=(_ASSEMBLY_ITEM,),
         # the factor itself (host, or cuDSS outside the pool) and cuDSS's operator copies; one application's vectors
         factor=[label for label, _ in factor_items] + [label for _, label, _ in cudss_items[:-1]]
@@ -1418,7 +1421,8 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
         ('system vectors (equilibration, window flags, energies, solve vectors)', 6 * vector_bytes),
         ('host element materials (complex eps x 3, 1 / mu, PEC)', n_elements * (4 * COMPLEX128_BYTES + 1)),
     ) + _tensor_host_items(context, n_elements) + curved_estimates(mesh.sizing.geometry_order, mesh.n_edges)[0]
-    vectors_item = (f'resonance vectors ({n_resonances} x complex128)', n_resonances * vector_bytes)
+    n_kept = kept_resonances(context, n_resonances)
+    vectors_item = (f'resonance vectors ({n_kept} x complex128)', n_kept * vector_bytes)
     host_items = factor_items + assembled_items + (*search_host, vectors_item)
     method = _resonance_method(
         settings_values, context, unknowns, ('a few numbers on the edges and faces of every tetrahedron', row_entries),
@@ -1459,9 +1463,9 @@ def _nedelec_factor_work(settings_values, mesh, cudss) -> dict:
 
 def _time_estimate(settings_values, mesh, context):
     """One host assembly and one 'eigen' shift-invert (2 n_resonances + 10 eigenpairs, a factorisation; its second
-    search: with_low_search) on 3 E unknowns per cell; the squared Cayley map does two triangular solves per application
-    (rhs 2), basis as fdfd3d, the factor growing with the grid as fitted above. Applications: the polished search
-    counted from its restarts (POLISHED_RESTARTS_GUESS), else (cpml) per basis vector growing with the grid as
+    search: cayley_search_time) on 3 E unknowns per cell; the squared Cayley map does two triangular solves per
+    application (rhs 2), basis as fdfd3d, the factor growing with the grid as fitted above. Applications: the polished
+    search counted from its restarts (POLISHED_RESTARTS_GUESS), else (cpml) per basis vector growing with the grid as
     fitted above.
     Tetrahedra: the factor by _nedelec_factor_work, else the same recipe at the Yee-equivalent unknowns of the Nedelec
     unknowns (uncalibrated); the per-axis PML growth taken at the cube root of the elements; a frequency_domain study:
@@ -1510,10 +1514,11 @@ def _time_estimate(settings_values, mesh, context):
             'eigen', value_bytes=COMPLEX128_BYTES, solves=1.0, factorizations=1.0, eigenpairs=wanted,
             default_basis=ARNOLDI_BASIS_PER_WANTED * wanted, single_basis=_single_basis(polished), **shared, **size,
             **search_count)))
-    # Weyl: an empty window holds 8 pi V / (3 lambda^3) modes below lambda (0: with_low_search)
+    # Weyl: an empty window holds 8 pi V / (3 lambda^3) modes below lambda (0: cayley_search_time)
     modes_below = 0.0 if config.needs_cpml else (
         8.0 * math.pi * math.prod(window_lengths(mesh)) / (3.0 * float(settings_values['wavelength']) ** 3))
-    resonance_solve = te.combine((te.TimeEstimate((assembly,)), with_low_search(search, eigenpairs, modes_below)))
+    resonance_solve = te.combine((te.TimeEstimate((assembly,)),
+                                  cayley_search_time(context, search, eigenpairs, modes_below)))
     if mesh.kind == TETRAHEDRON_MESH:   # no band sweep there
         return resonance_solve
     return with_band_sweeps(context, resonance_solve, unknowns=unknowns, nnz=nnz,
@@ -1661,6 +1666,7 @@ EM_FDFD_3D = PhysicsType(
     create=_create,
     domain_requirements=_domain_requirements,
     shortest_wavelength=shortest_solved_wavelength,
+    eigen_searches=('nearest', 'targets', 'band'),   # em.resonance_shifts.MultiShiftResonances
     validate=_validate,
     memory_estimate=_memory_estimate,
     parked_material_arrays=_parked_material_arrays,
