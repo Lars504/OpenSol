@@ -156,9 +156,9 @@ def lame_from_moduli(shear, bulk):
 
 # Thermoelastic damping (feature thermoelastic_damping, physics/mechanics/thermoelastic.py): heat's conductivity and
 # specific heat arrays (the names and default 0 of physics/heat THERMAL_SCHEMA; with rho the heat capacity rho cp),
-# optional: allocated only when the solid has an enabled thermoelastic_damping feature and a material sets k / k_xx /
-# k_yy / k_zz / cp (library silicon and silica set them for heat, so the feature condition keeps them off plain
-# solids); a heat physics in the model allocates them anyway.
+# optional: allocated only when the solid has an enabled thermoelastic_damping or light_heating feature and a material
+# sets k / k_xx / k_yy / k_zz / cp (library silicon and silica set them for heat, so the feature condition keeps them
+# off plain solids); a heat physics in the model allocates them anyway.
 TED_ARRAYS = ('k_xx', 'k_yy', 'k_zz', 'cp')
 _TED_TRIGGERS = ('k', 'k_xx', 'k_yy', 'k_zz', 'cp')
-OPTIONAL_TED_SCHEMA = {name: (0.0, _TED_TRIGGERS, ('thermoelastic_damping',)) for name in TED_ARRAYS}
+OPTIONAL_TED_SCHEMA = {name: (0.0, _TED_TRIGGERS, ('thermoelastic_damping', 'light_heating')) for name in TED_ARRAYS}

@@ -303,6 +303,8 @@ Losses and power balance (fem_absorption3d):
   must reach `element_losses` too, else the em_power_balance record is no longer exact and warns; the stored energy of
   resonances (`element_electric_energy`) too.
 - A passive term that dissipates inside the model overrides element_losses. Ports must not: their power leaves.
+- `absorbed_light.element_heat` (heat of a resonance per element) covers em_fdfd_bor on triangles too: it needs both
+  types, and mechanics and superfluid import it from here.
 - Coupled wavelength scan: setting `omega` marks the solver, `step()` solves again; `state_revision` tells the
   couplings that the shown field changed.
 

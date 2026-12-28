@@ -145,8 +145,9 @@ to `solution_state`.
   out).
 
 ## Heat at one frequency (`harmonic_heat.py`)
-- Python only: no feature or study of the heat physics uses it. It takes its matrices from `ThermalSystem`, after the
-  steady solve: another assembly of the heat physics makes it refuse, build a new one.
+- Python only: no feature or study of the heat physics uses it. `HarmonicSolid` (factors, sinks, checks) is also the
+  base of `mechanics.photothermal.VibratingSolid`, which brings its own matrices. `HarmonicHeat` takes its matrices
+  from `ThermalSystem`, after the steady solve: another assembly of the heat physics makes it refuse, build a new one.
 - Mirror planes: the matrices are of the DRAWN part (whole rings of (r, z)), unlike the K/W of the networks, because a
   film space has the same measure. Fields are right as they are; watts and J/K need 2 per plane. `LumpedSolid` takes
   whole-device values and divides them.

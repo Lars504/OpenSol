@@ -49,7 +49,7 @@ class HeatForce:
     power_per_photon: float
 
 
-class _HarmonicSolid:
+class HarmonicSolid:
     """(K + j omega C + film) theta = load, factors kept per omega. capacity [J/K], stiffness [W/K]: symmetric host CSR
     (n, n); held (n,) bool; content (n,) [J/K]: content @ theta = heat stored in the solid."""
 
@@ -152,7 +152,7 @@ class _HarmonicSolid:
         return found + self.notes
 
 
-class HarmonicHeat(_HarmonicSolid):
+class HarmonicHeat(HarmonicSolid):
     """The solid of a solved heat physics (FEMHeatPhysics, axisymmetric; FEMHeatPhysics3D) in the state of its last
     steady solve: build it after that solve and again after every further one. Measure and mirror planes: header."""
 
@@ -309,7 +309,7 @@ class HarmonicHeat(_HarmonicSolid):
         return found
 
 
-class LumpedSolid(_HarmonicSolid):
+class LumpedSolid(HarmonicSolid):
     """A solid of one temperature: heat_capacity [J/K] > 0 and conductance [W/K] >= 0 to a cold bath, both of the WHOLE
     device; mirror_factor: 2 per mirror plane, so that the drawn part beside a drawn film has its share (header).
     element_volumes (mesh elements,) [m^3] (whole rings) for loads given per element (element_volumes)."""

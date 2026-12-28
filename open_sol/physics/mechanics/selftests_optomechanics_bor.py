@@ -3,7 +3,7 @@ sphere WGM moving-boundary rate of a uniform expansion and the symmetry zeros of
 microdisk's flapping and crown modes (B-E8); cpu-backend model runs."""
 import math
 
-from ...core.constants import TRIANGLE_MESH
+from ...core.constants import HBAR, TRIANGLE_MESH
 from ...model.schema import OPTOMECHANICS_STUDY, SelfTestCase
 from ...model.selftest_helpers import float_list
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
@@ -58,6 +58,7 @@ _DISK_FLAP_FREQUENCY = 65.2e6          # Hz
 _DISK_FLAP_FREQUENCY_TOLERANCE = 0.1   # relative: identifies the mode (the next one lies near 0.31 GHz)
 _DISK_CROWN_ORDER = 2
 _SYMMETRY_TOLERANCE = 1e-3             # |g| / |g_contour|
+_DISK_ABSORPTION = 1e6                 # Hz, typed: the heat is even in z too, so it does not push the flapping mode
 
 
 def _bor_settings(order, wavelength, z_lo):
@@ -142,9 +143,12 @@ def _disk_spec(title, solid_settings, n_modes):
 
 def _disk_specs():
     """{'contour': modes near the radial estimate down to the umbrella mode, 'crown': the lowest m = 2 mode}."""
+    contour = _disk_spec('Optomechanics self-test: microdisk contour modes (B-E8)',
+                         {'target_frequency': _DISK_CONTOUR_FREQUENCY}, _DISK_CONTOUR_MODES)
+    contour.physics[1].features.append(FeatureSpec('heat', 'light_heating',
+                                                   params={'absorption_rate': _DISK_ABSORPTION}))
     return {
-        'contour': _disk_spec('Optomechanics self-test: microdisk contour modes (B-E8)',
-                              {'target_frequency': _DISK_CONTOUR_FREQUENCY}, _DISK_CONTOUR_MODES),
+        'contour': contour,
         'crown': _disk_spec('Optomechanics self-test: microdisk m = 2 crown mode (B-E8)',
                             {'target_frequency': 0.0, 'azimuthal_order': _DISK_CROWN_ORDER}, 1)}
 
@@ -177,6 +181,16 @@ def _check_disk(results_by_name):
                                 _DISK_FLAP_FREQUENCY_TOLERANCE)
     errors['flap / contour'] = (abs(contour[flap]) / reference, _SYMMETRY_TOLERANCE)
     errors['crown / contour'] = (abs(crown[0]) / reference, _SYMMETRY_TOLERANCE)
+    columns = contour_table['columns']
+    delayed, power = ([row[columns.index(name)] for row in contour_table['rows']]
+                      for name in ('heat_delayed', 'absorbed_power_per_photon'))
+    best = max(range(len(contour)), key=lambda index: abs(contour[index]))
+    photon_power = HBAR * (2.0 * math.pi) ** 2 * contour_table['optical_frequency'] * _DISK_ABSORPTION
+    errors['absorbed power'] = (abs(power[best] / photon_power - 1.0), 1e-12)
+    errors['heat lags behind the light'] = (0.0 if delayed[best] > 0.0 else math.inf, 1.0)
+    errors['heat on flap / contour'] = (abs(delayed[flap] * contour[flap] / (delayed[best] * contour[best])),
+                                        _SYMMETRY_TOLERANCE)
+    details['heat_delayed'] = float_list(delayed)
     return _report(errors, details)
 
 
@@ -209,6 +223,8 @@ OPTOMECHANICS_BOR_CASES = (
             f'{_DISK_FLAP_FREQUENCY_TOLERANCE:g}), odd in z, whose moving boundary cancels between the faces against '
             f'the z-even |E|^2; crown: the lowest mode of azimuthal_order {_DISK_CROWN_ORDER}, whose cos(2 phi) '
             f'averages out against the travelling resonance. Expected |g_om| / reference <= {_SYMMETRY_TOLERANCE:g} for flap '
-            'and crown, and a finite non-zero reference.'),
+            'and crown, and a finite non-zero reference. contour also has a light_heating with a typed absorption '
+            'rate: absorbed power hbar omega kappa_abs, a force that lags on the best coupled mode, and none on flap '
+            '(same tolerance), since the heat is even in z.'),
         specs=_disk_specs, check=_check_disk, max_wall_time=1800.0),
 )

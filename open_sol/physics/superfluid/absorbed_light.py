@@ -1,15 +1,6 @@
 """Heat that one optical resonance leaves in the solid under a superfluid film: the absorbed part of its linewidth and
 where the light is absorbed, in the mesh elements and at the coated surface (host numpy)."""
-# What is heat. The energy N hbar omega of N photons is absorbed at the rate kappa_abs = the material part of the loss
-# budget (em.resonance_budget.element_budget: kappa_absorption): conductivity sigma_e, damped Drude and Lorentz poles,
-# in 3D also magnetic loss and surface impedances, all at the frequency the solve was aimed at. Light that leaves
-# through ports, by scattering or into the absorbing layers is no heat. All material loss counts as heat at the place
-# where it happens: a model knows no light that is given off again and no carriers that run away before they recombine;
-# where that matters type the rate that turns into heat. A medium that gains light (Im eps > 0) is refused: its loss is
-# no heat source of this kind.
-#
-# Per element, with e the field of the resonance:  P_e / P = int -Im(eps) |e|^2 dV / sum of these. A typed rate keeps
-# this pattern; without loss in the materials it is that of an even loss tangent, Re(eps) |e|^2 in the solids.
+# What is heat, its rate and its place in the elements: em3d.absorbed_light (light alone, any solid reads it).
 #
 # A part `surface_share` may be absorbed AT the surface (adsorbates, a damaged layer), which the materials do not know:
 # it is spread like |E|^2 just outside the coated faces, sample by sample. All of it goes to the samples given.
@@ -31,8 +22,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-SOLID_PERMITTIVITY = 1.2      # a typed rate heats elements above it (no gas, no helium) where no material absorbs
-_GAIN = 1e-12                 # x the largest stored energy of an element: a negative loss beyond it is gain
+from ..em3d.absorbed_light import SOLID_PERMITTIVITY, element_heat   # noqa: F401 (the threshold: re-export)
+
 _TWO_PI = 2.0 * math.pi
 
 
@@ -81,11 +72,11 @@ def absorbed_light(optical, number, surface_share=0.0, rate=None, *, samples=Non
         volume = power = None
         messages = ()
     else:
-        rate, volume, power, text, place, messages = _solved(optical, resonance, int(number), name, rate,
-                                                             counter_propagating)
-        volume, power = (part * ((1.0 - share) / mirror_factor) for part in (volume, power))
+        heat = element_heat(optical, resonance, int(number), rate, counter_propagating)
+        rate, text, messages = heat.rate, heat.rate_text, heat.messages
+        volume, power = (part * ((1.0 - share) / mirror_factor) for part in (heat.density, heat.power))
         if share < 1.0:
-            text += place
+            text += heat.place_text
     surface = None
     if samples is not None:
         surface = share / mirror_factor * _surface_pattern(samples, counter_propagating)
@@ -104,84 +95,6 @@ def _typed(optical, rate, name) -> str:
         raise ValueError(f'absorbed light: the absorption rate {rate / _TWO_PI:.4g} Hz is larger than the whole '
                          f'linewidth {optical.linewidth:.4g} Hz of {name}')
     return f'absorption rate {rate / _TWO_PI:.4g} Hz typed, light typed: its place in the solid is not known'
-
-
-def _solved(optical, resonance, number, name, rate, counter) -> tuple:
-    """(rate, volume, element_power, text of the rate, text of the place, messages) of 1 W in the drawn part."""
-    from ..em.eigenfrequency import q_is_bound
-    from ..em.resonance_budget import TARGET_OFFSET_WARNING, element_budget
-    if optical.type_label == 'em_fdfd_bor':
-        elements, stored, absorbed, eps, volumes, count, omega_target = _bor_elements(optical, resonance, name)
-        signs = np.array([1.0, -1.0, 1.0]) if counter else np.ones(3)
-    elif optical.type_label == 'em_fdfd_3d' and getattr(optical, 'fem', None) is not None:
-        elements, stored, absorbed, eps, volumes, count, omega_target = _tetrahedra(optical, resonance)
-        signs = np.ones(1)
-    else:
-        raise ValueError(f"absorbed light: '{optical.name}' ({optical.type_label}) has no elements to heat: use "
-                         'em_fdfd_bor on a triangles mesh or em_fdfd_3d on a tetrahedra mesh')
-    if absorbed.min(initial=0.0) < -_GAIN * float(np.abs(stored).max()):
-        raise ValueError(f'absorbed light: a material in {name} amplifies light (Im eps > 0): what heats then is not '
-                         'known from the loss of light. Take the gain out of the light model and type absorption_rate')
-    total = float(absorbed.sum())
-    lossy, messages, pattern, place = total > 0.0, [], absorbed, ', heat where the materials absorb'
-    if rate is None:
-        if not lossy:
-            raise ValueError(
-                f'absorbed light: no material in {name} absorbs light (no sigma_e, no damped pole), so nothing is '
-                'heated. Give the solid a sigma_e, take a library material with loss (materials.variants_with(library, '
-                'name) lists the variants), or type absorption_rate, the absorbed part of the measured linewidth')
-        budget = element_budget(resonance.omega, float(stored.sum()), total, omega_target, number)
-        rate = budget['kappa_absorption']
-        text = f'absorption rate {rate / _TWO_PI:.4g} Hz from the losses of the materials (loss budget of {name})'
-        if not q_is_bound(resonance):          # else the solved decay rate, which the notes compare with, is round-off
-            messages += [('warning', note) for note in budget['notes']]
-        if budget['target_offset'] > TARGET_OFFSET_WARNING:
-            messages.append(('warning', 'the materials absorb as at the frequency the light was solved for, '
-                                        f"{budget['target_offset']:.2g} (relative) from {name}: for an exact "
-                                        'absorption rate set the wavelength closer'))
-    elif lossy:
-        text = f'absorption rate {rate / _TWO_PI:.4g} Hz typed'
-    else:
-        pattern = np.where((eps > SOLID_PERMITTIVITY)[:, None], stored, 0.0)
-        total = float(pattern.sum())
-        if not total > 0.0:
-            raise ValueError(f'absorbed light: {name} has no light in a solid: nothing there can absorb')
-        text = f'absorption rate {rate / _TWO_PI:.4g} Hz typed'
-        place = ', no material of the light model absorbs: heat spread like the electric energy in the solids'
-    power, density = np.zeros(count), np.zeros(count)
-    power[elements] = (pattern * signs).sum(axis=1) / total
-    density[elements] = power[elements] / volumes
-    return rate, density, power, text, place, tuple(messages)
-
-
-def _bor_elements(optical, resonance, name) -> tuple:
-    """(elements (k,), stored, absorbed (k, 3) [V^2 m], real eps (k,), ring volumes (k,) [m^3], n_elements, omega of
-    the solve)."""
-    from ..em.fem_bor import FEMBORAssembly, element_electric_energy, resonance_coefficients
-    assembly = optical.assembly
-    if not isinstance(assembly, FEMBORAssembly):
-        raise ValueError(f"absorbed light: '{optical.name}' (em_fdfd_bor) runs on rectangular cells: use a triangles "
-                         'mesh')
-    if np.any(np.imag(assembly.mu[assembly.layout.nedelec.elements]) != 0.0):
-        raise ValueError(f'absorbed light: a magnetic loss (mu_r, sigma_m) in {name} is not split off on triangles: '
-                         'remove it')
-    order = int(resonance.azimuthal_order)
-    elements, stored, absorbed, volumes = element_electric_energy(
-        assembly, resonance_coefficients(assembly.layout, order, resonance.field), order)
-    eps = np.mean([assembly.materials.component(component)[elements].real for component in ('r', 'phi', 'z')], axis=0)
-    return elements, stored, absorbed, eps, _TWO_PI * volumes, assembly.layout.mesh.n_elements, assembly.omega
-
-
-def _tetrahedra(optical, resonance) -> tuple:
-    """_bor_elements on tetrahedra, energies (k, 1)."""
-    from ..em3d.fem_absorption3d import element_electric_energy
-    from .optics_3d import resonance_coefficients
-    fem = optical.fem
-    stored, absorbed = element_electric_energy(fem, resonance_coefficients(fem, resonance))
-    elements = np.flatnonzero((stored != 0.0) | (absorbed != 0.0))
-    eps = np.asarray(fem.element_materials(fem.omega)[0])[elements].real.mean(axis=1)
-    return (elements, stored[elements, None], absorbed[elements, None], eps, fem.mesh.volumes(elements),
-            fem.mesh.n_elements, fem.omega)
 
 
 def _surface_pattern(samples, counter) -> np.ndarray:

@@ -854,11 +854,29 @@ discretisations are in the module headers and are not repeated here.
 - It reads `modal_mass` of the same solve (stored energy from M, never from K, because of complex pencils) and the beta
   of the last assembly. A new solid variant that lists the modal studies keeps both, or the validation refuses the
   feature.
+- `ThermalProblem` is shared with `photothermal.py`, which reads source, conductance, capacity, active and, on element
+  meshes, solid.
 - One private host SuperLU per mode, no solver role, so it does not show in work_counters.
 - After a geometric_nonlinearity state the B_NL(u0) u part of the source is left out (warned).
 - k_xx / k_yy / k_zz / cp are allocated only with an enabled feature or a heat physics: other code must not assume them.
 - Mesh for 0.5 % against Lifshitz-Roukes: 16 cells over the thickness on tensor meshes, 4 (triangles) or 2 (tetrahedra)
   P2 elements.
+
+## Heat of absorbed light (`photothermal.py`, feature light_heating in `definition_light_heating.py`)
+- Signs, mirror planes and the second reading (index) are in the header. zeta is relative to the WHOLE g_om (moving
+  boundary + photoelastic): a new term of g_om changes zeta with it, the force of the heat stays.
+- `add_heat` runs after `finish_table`, on the finite-element table paths only (`OptomechanicalCoupling._heated`). The
+  Yee and planar paths never call it: validation refuses the feature there, so a new path needs both.
+- `quantum.photothermal` and the study read HEAT_COLUMNS by name (`definition_quantum.HEAT_FIELDS`); 'heat_stated' True
+  with zeros means "nothing absorbed", a missing key means "not modelled", which the drive says in a note.
+- The mean heating changes no number, it only warns, by one rule for solids, films and drives
+  (`definition_quantum.noticed_heating`, `heating_warning`).
+- A half model has the light of ONE parity: a disk holds two resonances of opposite parity about its middle plane, often
+  less than a linewidth apart but with g0 13 % apart (silica test disk). Compare a pec and a pmc wall with the full
+  model by omega before calling a difference an error; on mirrored meshes they agree to round-off.
+- The heat is handed over per element, so light and solid must share the mesh object. The skin of the heat wave is far
+  thinner than an element at MHz and above: right for zeta (it is an integral), wrong for a picture of theta.
+- Not built: tensor meshes, plane strain, azimuthal_order >= 1, counter-propagating light, heat at the surface.
 
 ## Mechanical bath and feedback (`bath.py`, `definition_quantum_mech.py`; model sub file for the quantum features)
 - Triangles, tetrahedra and 2D tensor solids are `MechanicalBathSolver`s; 3D tensor solids are not (matrix-free modes).

@@ -7,6 +7,7 @@ optics (host numpy)."""
 import numpy as np
 
 from ...core.constants import TETRAHEDRON_MESH
+from ..em3d.absorbed_light import resonance_coefficients
 from ..mechanics.optomechanics_3d import INTERFACE_DEGREE, VOLUME_DEGREE, _element_samples, nedelec_overlap
 from .optics import SurfaceOpticalSamples, ambient_permittivity, film_facets, is_ambient
 
@@ -80,16 +81,6 @@ def tetrahedra_point_fields(optical, number, points, eps_ambient) -> tuple:
         field[seen] = _field(fem, optical.eigen_solve.resonances[number - 1], elements[seen], reference[seen][:, None],
                              evaluate_nedelec_3d)[:, 0]
     return field, seen
-
-
-def resonance_coefficients(fem, resonance) -> np.ndarray:
-    """Complex128 (n_dofs,) Nedelec coefficients of a resonance (its field: the free dofs), fixed dofs 0."""
-    system = fem.system
-    if system.prolongation is not None:
-        return np.asarray(system.prolongation @ resonance.field, dtype=np.complex128)
-    coefficients = np.zeros(fem.dofs.n_dofs, dtype=np.complex128)
-    coefficients[system.free] = resonance.field
-    return coefficients
 
 
 def _field(fem, resonance, elements, reference, evaluate) -> np.ndarray:

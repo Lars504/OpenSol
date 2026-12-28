@@ -34,7 +34,7 @@ from .study import (Cancelled, LogEvent, _background_fixed_point_params, _backgr
                     joint_sources, run_clock)
 from .study_optomechanics import (MECHANICAL_STAGE, MODE_COUNT_PARAMS, OPTICAL_STAGE, coupled_optical_modes,
                                   optomechanical_roles, solve_mechanical_stage, solve_optical_stage)
-from .study_quantum_scattering import (COUNTER_PROPAGATING, heat_left_out, scattering_couplings,
+from .study_quantum_scattering import (COUNTER_PROPAGATING, heat_left_out, mean_heating_notes, scattering_couplings,
                                        scattering_relation_issues, solve_scattering_drive, solve_sideband_spectrum,
                                        standing_text, unscattered_drive_problems)
 
@@ -355,7 +355,7 @@ def _solve_cavity_drive(run, records):
     if heated:
         notes += [HEAT_NOTE.format(rad_to_hz(numbers['absorption_rate'])), *numbers['notes']]
     left_out, infos = heat_left_out(run, optical, mechanical)
-    notes += left_out
+    notes += left_out + mean_heating_notes(mechanical, numbers['photon_number'], detunings)
     record.result = {
         'kind': 'xy', 'x': rad_to_hz(detunings[order]), 'x_label': 'Detuning', 'x_unit': 'Hz',
         'y_label': 'Drive', 'series': series, 'series_units': units, 'main_detuning': rad_to_hz(detunings[0]),

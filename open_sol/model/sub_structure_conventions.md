@@ -676,6 +676,8 @@ Masks and paint order:
   coupling table, for counter-propagating light also into the dicts of `opposite_waves`. The seam then takes
   `_heated_cooling`; without the columns nothing changes, bit for bit. The key `HEAT_STATED` of the table says that the
   model has an answer about this heat, also "none": without it `heat_left_out` warns that a drive leaves it out.
+- The column `heating_per_photon` (HEATING_FIELD) is optional and serves `mean_heating_notes` alone: a warning where the
+  photons of the drive heat steadily by more than `noticed_heating`. It is not asked of `opposite_waves`.
 - With that heat a growing mode keeps its row (occupations nan), so readers of the drive numbers must expect nan;
   `rad_to_hz` refuses nan. `uncertainty_margin_absent` tells the conservation check that no detuning is steady.
 - Later stages read the bath only from `run.mechanical_modes`, never the tables of the solid again.

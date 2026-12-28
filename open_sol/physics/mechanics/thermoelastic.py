@@ -34,16 +34,18 @@ _THERMAL_ARRAYS = ('k_xx', 'k_yy', 'k_zz', 'cp')
 
 class ThermalProblem:
     """Host pieces of one solid's TED evaluation: source(u) -> b over the scalar dofs, conductance K_T and capacity C_T
-    (CSR over the same dofs), the active (thermal) dofs, the mechanical consistent mass M over the mode dofs and an
-    optional loss operator eta K (None: no perturbative loss factor)."""
+    (CSR over the same dofs), the active (thermal) dofs, the mechanical consistent mass M over the mode dofs, an
+    optional loss operator eta K (None: no perturbative loss factor) and, on element meshes, the bool per mesh element
+    that conducts."""
 
-    def __init__(self, source, conductance, capacity, active, mass, loss=None):
+    def __init__(self, source, conductance, capacity, active, mass, loss=None, solid=None):
         self.source = source
         self.conductance = conductance
         self.capacity = capacity
         self.active = np.flatnonzero(active)
         self.mass = mass
         self.loss = loss
+        self.solid = solid
 
 
 def _host(values):
@@ -63,8 +65,8 @@ def _material_values(solver, label, view=None):
         else:
             values.append(None)
     if values[3] is None:
-        raise ValueError(f'{label}: thermoelastic damping needs the specific heat capacity cp (and the density rho) of '
-                         'the solid: no material sets cp (library silicon / silica do)')
+        raise ValueError(f'{label}: thermoelastic damping and light_heating need the specific heat capacity cp (and '
+                         'the density rho) of the solid: no material sets cp (library silicon / silica do)')
     zeros = np.zeros_like(values[3])
     return tuple(zeros if value is None else value for value in values)
 
@@ -75,7 +77,8 @@ def _capacity(solid, density, cp, label):
     missing = solid & ~(capacity > 0.0)
     if missing.any():
         raise ValueError(f'{label}: {int(missing.sum())} solid cell(s) / element(s) have no heat capacity rho cp > 0: '
-                         'thermoelastic damping needs the density rho and the specific heat cp of every solid cell')
+                         'thermoelastic damping and light_heating need the density rho and the specific heat cp of '
+                         'every solid cell')
     return capacity
 
 
@@ -190,7 +193,8 @@ def _triangle_problem(solver):
     def source(displacement):
         return assemble_strain_source(dofs, np.asarray(displacement).reshape(-1, components), beta,
                                       axisymmetric=axisymmetric, elements=elements)
-    return ThermalProblem(source, conductance.tocsr(), capacity_matrix.tocsr(), active, solver.modal_mass)
+    return ThermalProblem(source, conductance.tocsr(), capacity_matrix.tocsr(), active, solver.modal_mass,
+                          solid=solid)
 
 
 # ---- tetrahedron meshes (solid_mechanics_3d) ----
@@ -219,7 +223,8 @@ def _tetrahedra_problem(solver):
 
     def source(displacement):
         return assemble_strain_source_3d(dofs, np.asarray(displacement).reshape(-1, 3), beta, elements=solid)
-    return ThermalProblem(source, conductance.tocsr(), capacity_matrix.tocsr(), active, solver.modal_mass)
+    return ThermalProblem(source, conductance.tocsr(), capacity_matrix.tocsr(), active, solver.modal_mass,
+                          solid=solid)
 
 
 def thermal_problem(solver) -> ThermalProblem:
