@@ -27,27 +27,27 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/em3d/: lines 980-1076
 - open_sol/physics/eme/: lines 1078-1099
 - open_sol/physics/fluid/: lines 1101-1132
-- open_sol/physics/heat/: lines 1134-1177
-- open_sol/physics/magnetic/: lines 1179-1345
-- open_sol/physics/mechanics/: lines 1347-1623
-- open_sol/physics/membrane/: lines 1625-1651
-- open_sol/physics/migration/: lines 1653-1661
-- open_sol/physics/moisture/: lines 1663-1671
-- open_sol/physics/nlfd/: lines 1673-1706
-- open_sol/physics/particles/: lines 1708-1716
-- open_sol/physics/pde/: lines 1718-1730
-- open_sol/physics/potential/: lines 1732-1825
-- open_sol/physics/semiconductor/: lines 1827-1899
-- open_sol/physics/species/: lines 1901-1910
-- open_sol/physics/superfluid/: lines 1912-2008
-- open_sol/plane_wave/: lines 2010-2016
-- open_sol/quantum/: lines 2018-2032
-- open_sol/quantum_well/: lines 2034-2041
-- open_sol/rcwa/: lines 2043-2052
-- open_sol/solvers/: lines 2054-2078
-- open_sol/thin_film/: lines 2080-2086
-- open_sol/viz/: lines 2088-2106
-- open_sol/web/: lines 2108-2145
+- open_sol/physics/heat/: lines 1134-1178
+- open_sol/physics/magnetic/: lines 1180-1346
+- open_sol/physics/mechanics/: lines 1348-1624
+- open_sol/physics/membrane/: lines 1626-1652
+- open_sol/physics/migration/: lines 1654-1662
+- open_sol/physics/moisture/: lines 1664-1672
+- open_sol/physics/nlfd/: lines 1674-1707
+- open_sol/physics/particles/: lines 1709-1717
+- open_sol/physics/pde/: lines 1719-1731
+- open_sol/physics/potential/: lines 1733-1826
+- open_sol/physics/semiconductor/: lines 1828-1900
+- open_sol/physics/species/: lines 1902-1911
+- open_sol/physics/superfluid/: lines 1913-2009
+- open_sol/plane_wave/: lines 2011-2017
+- open_sol/quantum/: lines 2019-2033
+- open_sol/quantum_well/: lines 2035-2042
+- open_sol/rcwa/: lines 2044-2053
+- open_sol/solvers/: lines 2055-2079
+- open_sol/thin_film/: lines 2081-2087
+- open_sol/viz/: lines 2089-2107
+- open_sol/web/: lines 2109-2146
 
 ## open_sol/
 
@@ -483,7 +483,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `cobalt_iron_49.py`: Library material COBALT_IRON_49: annealed 49 % Co - 49 % Fe - 2 % V soft magnetic alloy with a representative B-H table, conductivity, initial permeability, thermal and elastic data.
 - `constantan.py`: Library material CONSTANTAN: Cu55Ni45 resistance / thermocouple alloy near room temperature (electric currents with the Seebeck coefficient, heat).
 - `copper.py`: Library material COPPER: annealed copper at 20 C (100 % IACS conductivity), thermal and elastic data for coils, bus bars and eddy-current conductors.
-- `cryogenic_solids.py`: Low-temperature laws of substrate solids as functions of temperature (specific heat of crystalline silicon), for models near 1 K, where the room-temperature values of the library entries are wrong by orders of magnitude.
+- `cryogenic_solids.py`: Low-temperature laws of substrate solids as functions of temperature (specific heat of crystalline silicon, thermal conductivity and specific heat of silica glass), for models near 1 K, where the room-temperature values of the library ...
 - `crystal_tensors.py`: Crystal tensors (numpy only, GUI-thread safe): c^E, e, eps^S, photoelastic p and clamped Pockels r per crystal in its standard axes, Bond rotations into model axes by SAW Euler angles, and the sagittal (2D) or full (3D) expansion of a ...
 - `dispersive.py`: Library materials SILICON_DISPERSIVE, SILICA_DISPERSIVE and SILICON_NITRIDE_DISPERSIVE: the published index formula of each as undamped poles (exactly no loss), so EM solves get the right index at every wavelength and the right group ...
 - `electrical_steel_m111_30p_rd.py`: Library material ELECTRICAL_STEEL_M111_30P_RD: grain-oriented 0.30 mm high-permeability electrical steel of grade M111-30P (EN 10107), its rolling-direction B-H table, conductivity, initial permeability and thermal data.
@@ -1142,11 +1142,12 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_fluid.py`: Physics type heat_fluid (Heat Transfer in Fluids): heat's features, validators and renderer on HeatFluidPhysics (solver_fluid.py, tensor meshes) and FEMHeatFluidPhysics[3D] (solver_fluid_fem.py, triangles / tetrahedra), plus the velocity ...
 - `definition_thermal_network.py`: Model layer of the heat features that read the model as a thermal network between its heat sources (thermal_network.py): the FeatureTypes, their validation, results with the SPICE subcircuit, and their estimates
 - `fields.py`: TemperatureField2D / TemperatureField3D: full-grid temperature T [K], coupled heat source Q and applied heat source Q_ext [W/m^3] of HeatPhysics; heat_state, the state() vocabulary of every heat solver.
+- `harmonic_heat.py`: Heat in a solid that oscillates at one frequency: (K + j omega C) theta = load on the operator of a heat physics on triangles in (r, z) or on tetrahedra (HarmonicHeat), the same for a solid of one temperature (LumpedSolid), the map between ...
 - `materials.py`: Thermal material vocabulary: THERMAL_SCHEMA (MaterialGrid arrays and defaults), THERMAL_PROPERTY_ARRAYS and attach_thermal_properties.
 - `renderer.py`: HeatRenderer: window-shaped temperature, temperature rise, heat source and heat-flux fields of a HeatPhysics.
 - `selftests.py`: Analytic heat validation cases (the heated slab by mixed-precision CG, a uniform k_xy box on a graded mesh, the graded k_xy convergence order and flux / dissipation post-processing (CPU), Robin strips along x and y, a 1D fin), the point ...
 - `selftests_3d.py`: Analytic validation of 3D heat (B3, 7-point stencil): a Robin slab along z on a graded z axis (exact discrete identity), z-dependent k_zz and Q, the exact product-of-sines eigenvector read through cuts / segments / the volume, plus the ...
-- `selftests_axisymmetric.py`: Analytic validation of axisymmetric (r, z) heat (B4): a tube heated through its inner perimeter (exact discrete identity) and the azimuthal order 2 harmonic (symmetry 2.14); registered by definition.register.
+- `selftests_axisymmetric.py`: Analytic validation of axisymmetric (r, z) heat (B4): a tube heated through its inner perimeter (exact discrete identity), the azimuthal order 2 harmonic (symmetry 2.14) and heat at one frequency in a cylinder on a cold end; registered by ...
 - `selftests_backend.py`: CPU vs GPU backend case of the DiffusionSystem physics: heat and electric_currents models solved on solver_defaults.backend 'cpu' (numpy / scipy: Automatic = host SuperLU, or a pcg node on numpy) against the same models on 'gpu' and the ...
 - `selftests_contact_layers.py`: Contact layers of heat (thin films, contact resistances): layered bodies with a constant and a temperature-dependent resistance against closed forms on every mesh kind, the finite-volume layer on uneven Cartesian, polar, cylindrical and ...
 - `selftests_coordinates.py`: Exact checks of the coordinate metric (core.metric) and of heat on polar (r, phi) and spherical (r, theta) grids through the DiffusionSystem (scripted HeatPhysics on padding-free polar Domains, incl. the phi wrap); one CPU geometry case ...
