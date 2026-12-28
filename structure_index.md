@@ -39,15 +39,15 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 1733-1826
 - open_sol/physics/semiconductor/: lines 1828-1900
 - open_sol/physics/species/: lines 1902-1911
-- open_sol/physics/superfluid/: lines 1913-2009
-- open_sol/plane_wave/: lines 2011-2017
-- open_sol/quantum/: lines 2019-2033
-- open_sol/quantum_well/: lines 2035-2042
-- open_sol/rcwa/: lines 2044-2053
-- open_sol/solvers/: lines 2055-2079
-- open_sol/thin_film/: lines 2081-2087
-- open_sol/viz/: lines 2089-2107
-- open_sol/web/: lines 2109-2146
+- open_sol/physics/superfluid/: lines 1913-2012
+- open_sol/plane_wave/: lines 2014-2020
+- open_sol/quantum/: lines 2022-2036
+- open_sol/quantum_well/: lines 2038-2045
+- open_sol/rcwa/: lines 2047-2056
+- open_sol/solvers/: lines 2058-2082
+- open_sol/thin_film/: lines 2084-2090
+- open_sol/viz/: lines 2092-2110
+- open_sol/web/: lines 2112-2149
 
 ## open_sol/
 
@@ -1913,6 +1913,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 ## open_sol/physics/superfluid/
 
 - `__init__.py`: Superfluid helium-4 films (third sound) on solid surfaces: film laws (laws), the finite element film spaces on planes, curves and 3D surfaces (space, space_curve, space_surface), the static thickness (static_profile), the linear wave ...
+- `absorbed_light.py`: Heat that one optical resonance leaves in the solid under a superfluid film: the absorbed part of its linewidth and where the light is absorbed, in the mesh elements and at the coated surface (host numpy).
 - `contacts.py`: Where the drawing alone tells that a film goes between two touching objects: the neighbour's material has no data of a solid and counts as empty space (film types on a drawn solid)
 - `convex_edges.py`: EdgeForce: the force of the liquid surface at convex edges of a coated solid that are sharp or rounded with a few nm, in the film at rest and in its waves; the edges of an outline or of faces in 3D
 - `corners.py`: Helium that gathers in the inner corners of a coated solid: the fillet at rest (radius, cross-section and its change with the chemical potential), the corner lines of a film space, and their terms in the film waves
@@ -1931,6 +1932,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_optomechanics.py`: Topic 'light' of the superfluid film types: the features optomechanical_coupling (shift and scattering of an optical resonance by film waves), optical_deformation (the film at rest under stored light) and mechanical_bath, their validation ...
 - `definition_thermal.py`: The temperature of the superfluid film types: features that let a wave change the temperature of the film (entropy, evaporation, heat into the substrate), a heat drive, the loss table, and the slot through which a heat physics sets the ...
 - `definition_topics.py`: The topic modules of the superfluid film types (damping, heat, optics, vortices, ..): one entry in TOPICS adds a definition_<topic>.py to every film type.
+- `definition_typed_light.py`: Topic 'typed light' of the superfluid film types: the feature typed_optical_resonance, a light resonance given by its numbers in place of a light model, and what an optomechanical_coupling that reads it needs.
 - `definition_vortex_count.py`: The feature vortex_count of planar superfluid films: the number of vortices from measured splittings, and which waves tell it best.
 - `definition_vortices.py`: The vortex features of the superfluid film types: vortices, random clusters, persistent currents, pins that hold vortices, their tables, the splitting of waves that run with and against the flow, and the motion of vortices.
 - `definition_vortices_3d.py`: The vortex features of the 3D superfluid film type: vortices and persistent currents on the surface of a solid, their tables and the splitting of the waves that run with and against the flow.
@@ -1988,6 +1990,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `surface_loops.py`: SurfaceLoops: the closed lines that a steady flow can run around on a film over faces of a 3D solid: its edge lines and the loops of its handles (holes through the coated body)
 - `thermal.py`: Temperature of a superfluid film: the small temperature change of a wave as a third field of LinearFilm (entropy left behind by the superflow, evaporation, heat into the substrate), its losses channel by channel, and the thermomechanical ...
 - `thin_film.py`: Where a film is too thick for the thin-film equations: against the bend of its wall, the body under it, the gap in front of it and its own width
+- `typed_light.py`: An optical resonance typed by its numbers (frequency, shift per film thickness, linewidth, pattern on the film) in place of a solved light model, for every film family (host numpy).
 - `volume.py`: BulkPotential: velocity potential of the superfluid helium that fills holes, slots and gaps (real finite elements on the filled mesh elements: tetrahedra, or (r, z) triangles at azimuthal order m) and its join to the film on the free ...
 - `vortex_count.py`: VortexCount: how many vortices a planar superfluid film holds, from the measured splittings of its waves: signal of one quantum per wave, best weights, net number with its error
 - `vortex_flow.py`: Incompressible flow of point vortices and persistent currents on a superfluid film at rest: FilmEdges (the closed edge lines of a planar film), FilmFlow (its stream function by finite elements, the logarithms at the vortices kept analytic) ...
