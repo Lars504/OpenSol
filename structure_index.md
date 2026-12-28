@@ -10,44 +10,44 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/circuit/: lines 125-138
 - open_sol/core/: lines 140-220
 - open_sol/coupling/: lines 222-298
-- open_sol/fem/: lines 300-413
-- open_sol/gui/: lines 415-451
-- open_sol/io/: lines 453-461
-- open_sol/laser/: lines 463-470
-- open_sol/materials/: lines 472-540
-- open_sol/mesh_study/: lines 542-552
-- open_sol/model/: lines 554-702
-- open_sol/photonic_circuit/: lines 704-723
-- open_sol/photonic_link/: lines 725-739
-- open_sol/physics/: lines 741-745
-- open_sol/physics/acoustics/: lines 747-800
-- open_sol/physics/ale/: lines 802-808
-- open_sol/physics/em/: lines 810-962
-- open_sol/physics/em/solvers/: lines 964-988
-- open_sol/physics/em3d/: lines 990-1087
-- open_sol/physics/eme/: lines 1089-1110
-- open_sol/physics/fluid/: lines 1112-1143
-- open_sol/physics/heat/: lines 1145-1189
-- open_sol/physics/magnetic/: lines 1191-1357
-- open_sol/physics/mechanics/: lines 1359-1637
-- open_sol/physics/membrane/: lines 1639-1665
-- open_sol/physics/migration/: lines 1667-1675
-- open_sol/physics/moisture/: lines 1677-1685
-- open_sol/physics/nlfd/: lines 1687-1720
-- open_sol/physics/particles/: lines 1722-1730
-- open_sol/physics/pde/: lines 1732-1744
-- open_sol/physics/potential/: lines 1746-1839
-- open_sol/physics/semiconductor/: lines 1841-1913
-- open_sol/physics/species/: lines 1915-1924
-- open_sol/physics/superfluid/: lines 1926-2048
-- open_sol/plane_wave/: lines 2050-2056
-- open_sol/quantum/: lines 2058-2074
-- open_sol/quantum_well/: lines 2076-2083
-- open_sol/rcwa/: lines 2085-2094
-- open_sol/solvers/: lines 2096-2120
-- open_sol/thin_film/: lines 2122-2128
-- open_sol/viz/: lines 2130-2148
-- open_sol/web/: lines 2150-2187
+- open_sol/fem/: lines 300-414
+- open_sol/gui/: lines 416-452
+- open_sol/io/: lines 454-462
+- open_sol/laser/: lines 464-471
+- open_sol/materials/: lines 473-541
+- open_sol/mesh_study/: lines 543-553
+- open_sol/model/: lines 555-703
+- open_sol/photonic_circuit/: lines 705-724
+- open_sol/photonic_link/: lines 726-740
+- open_sol/physics/: lines 742-746
+- open_sol/physics/acoustics/: lines 748-801
+- open_sol/physics/ale/: lines 803-809
+- open_sol/physics/em/: lines 811-963
+- open_sol/physics/em/solvers/: lines 965-989
+- open_sol/physics/em3d/: lines 991-1088
+- open_sol/physics/eme/: lines 1090-1111
+- open_sol/physics/fluid/: lines 1113-1144
+- open_sol/physics/heat/: lines 1146-1190
+- open_sol/physics/magnetic/: lines 1192-1358
+- open_sol/physics/mechanics/: lines 1360-1638
+- open_sol/physics/membrane/: lines 1640-1666
+- open_sol/physics/migration/: lines 1668-1676
+- open_sol/physics/moisture/: lines 1678-1686
+- open_sol/physics/nlfd/: lines 1688-1721
+- open_sol/physics/particles/: lines 1723-1731
+- open_sol/physics/pde/: lines 1733-1745
+- open_sol/physics/potential/: lines 1747-1840
+- open_sol/physics/semiconductor/: lines 1842-1914
+- open_sol/physics/species/: lines 1916-1925
+- open_sol/physics/superfluid/: lines 1927-2050
+- open_sol/plane_wave/: lines 2052-2058
+- open_sol/quantum/: lines 2060-2076
+- open_sol/quantum_well/: lines 2078-2085
+- open_sol/rcwa/: lines 2087-2096
+- open_sol/solvers/: lines 2098-2122
+- open_sol/thin_film/: lines 2124-2130
+- open_sol/viz/: lines 2132-2150
+- open_sol/web/: lines 2152-2189
 
 ## open_sol/
 
@@ -328,6 +328,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `envelope3d.py`: Beam-envelope element blocks of the Nedelec curl-curl on a TetrahedronMesh: the terms the substitution E = A exp(-j k . x) (a constant real wave vector k) adds to the curl-curl blocks, so the slowly varying envelope A is solved on a mesh ...
 - `field_samplers.py`: Field samplers (core.field_lines FieldSampler) on element meshes, at points located on a triangle mesh (the domain's PointLocator, the dof map's geometry order) or a tetrahedron mesh (its kept PointLocator3D): scale x grad u of a Lagrange ...
 - `film_integrals.py`: Integrals of a thin gas film on the boundary of a solid: on edges of a triangle solid (P1 / P2, planar per m of depth or whole rings) the matrices of the Reynolds equation along them, its coupling to the normal displacement, its end nodes ...
+- `film_skin.py`: Film meshes without tetrahedra: second-order triangles on the faces of the drawn solids alone, in the data class of a tetrahedron mesh
 - `finite_strain.py`: Total-Lagrangian kernels of the 2D nonlinear solid on triangle meshes (physics/mechanics/nonlinear_solid.py): quadrature-point deformation gradients in the reduced form F = (F_xx, F_xy, F_yx, F_yy, F_zz) (planar: F_zz = 1; axisymmetric (r, ...
 - `finite_strain3d.py`: Total-Lagrangian kernels of the 3D nonlinear solid on tetrahedron meshes (physics/mechanics/nonlinear_solid3d.py, the fem.finite_strain analogue): quadrature-point deformation gradients in the full layout (F_iJ at 3 i + J), the internal ...
 - `fixed_pattern.py`: FixedPatternCsr: the CSR pattern of a sum of element blocks, built once with the data slot of every block entry and the free-free restriction, so a re-assembly only sums values (constant pattern, explicit zeros kept); scatter_add, the ...
@@ -1988,6 +1989,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_driven_wall.py`: Self-tests of a vibrating solid driven together with its superfluid film (driven_wall.py): a gyroscope on springs, the force of the helium on a wall of any motion, a disk on a post with a vortex against its joint modes, a shaken support, ...
 - `selftests_filled.py`: Self-tests of filled_volume through the models: a plate with one hole full of helium as an outline and in 3D, the open and the filled state of one hole against their limits, refusals, and light that feels the helium in a hole.
 - `selftests_filling.py`: Self-tests of the film on bent walls and on the free surface of filled holes, on the film spaces (no model runs): the wall of a hole up to the thickness at which it fills, waves on it and around a sphere, curvature signs in both spaces, ...
+- `selftests_film_skin.py`: Self-tests of film meshes without tetrahedra (MeshSpec.film_only, fem.film_skin): waves around a sphere against the closed form (no gmsh), a disk with rounded rims from a CAD file against the axisymmetric film.
 - `selftests_light_heating.py`: Self-tests of light that heats a superfluid film (light_heating): a strip whose light warms the film itself against the 3 x 3 matrix of a plane wave, one on a solid of one temperature and a warm disk with a vortex against their own driven ...
 - `selftests_nonlinear.py`: Self-tests of superfluid films at finite wave heights: small waves in time, energy and volume, a simple wave, a solitary wave, the frequency shift of a strip against its closed form and against runs in time, and of a disk in two film types.
 - `selftests_optomechanics.py`: Self-tests of superfluid films with light: a coated sphere (shift by a uniform film, by the lowest wave, scattering into the counter-propagating partner, deformation by stored light), a laser-driven film wave in the quantum_noise study, a ...
