@@ -7,7 +7,7 @@ from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import MemoryEstimate, host_real_lu_bytes
 from ...fem.object_surfaces import selected_facets
 from ...model.definition_helpers import evaluates_to, merged_materials
-from ...model.definition_quantum import LIGHT_HEATING_FEATURE
+from ...model.definition_quantum import LIGHT_HEATING_FEATURE, light_is_absorbed
 from ...model.schema import FeatureType, Issue, Param, feature_path, refusal_issue, resolve_values
 from .definition_common import OPTOMECHANICAL_STUDIES, _solid_settings, modal_resonance_count, solid_scalar_dofs
 
@@ -134,13 +134,6 @@ def _light_issues(vctx, physics_spec, coupling, path) -> list:
     return issues
 
 
-def _absorbs(vctx) -> bool:
-    """Whether a material may absorb light: a conductivity or a pole (also one not known before the run)."""
-    return any(properties is None or poles or evaluates_to(properties.get('sigma_e'), vctx.parameters,
-                                                           lambda value: value != 0.0)
-               for _, properties, poles in merged_materials(vctx))
-
-
 def _material_issues(vctx, path) -> list:
     """What the solid materials do not say: no expansion or no conductivity (overridable), no heat capacity (error)."""
     issues, expands = [], False
@@ -179,7 +172,7 @@ def _validate(vctx, physics_spec, feature_spec, values):
         return issues
     if coupling is not None:
         issues += _light_issues(vctx, physics_spec, coupling, path)
-    if values['absorption_rate'] is None and not _absorbs(vctx):
+    if values['absorption_rate'] is None and not light_is_absorbed(vctx):
         issues.append(Issue('error', path, 'no material absorbs light, so nothing tells how much of it turns into '
                                            'heat: type absorption_rate, the absorbed part of the measured linewidth, '
                                            'or give the solid a sigma_e'))

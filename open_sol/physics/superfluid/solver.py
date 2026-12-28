@@ -262,6 +262,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         self.quantum_features = []             # definition_quantum.QuantumFeatureRecord of the quantum features
         self.optical_loads = []                # optomechanics.OpticalDeformation: static potentials made by light
         self.typed_lights = {}                 # typed_light.TypedResonance by feature name
+        self.light_heating = self.light_drive = None     # light_heating.LightHeating, LightDrive of these features
         self.static_space = self.space = None
         self._last_thickness = None            # the next static solve starts from it
         self.mouth_slopes = np.zeros(0)        # of the free surfaces of filled volumes at rest (filling.mouth_slope)
@@ -458,6 +459,8 @@ class SuperfluidFilmBase(PhysicsSolver):
             values.update(self.vortex_count.scalars())
         if self.time_stepper is not None:
             values.update(self.time_stepper.scalars(self))
+        if self.light_drive is not None:
+            values.update(self.light_drive.scalars())
         return values
 
     def conservation_records(self) -> list:
@@ -892,7 +895,8 @@ class SuperfluidFilmBase(PhysicsSolver):
             fields.append((wave.extra['solid'], wave.extra['solid_rate']))
         energy, driven = sum(heat.energy(*fields, corner=wave.extra['corner'])), loss_rate is None
         if driven:
-            loss_rate = sum(heat.losses(*fields).values()) / (2.0 * energy) if energy > 0.0 else 0.0
+            lost = sum(heat.losses(*fields, beneath=heat.beneath(wave.extra)).values())
+            loss_rate = lost / (2.0 * energy) if energy > 0.0 else 0.0
         return corner_heat_text(heat, held, self.law.restoring(heat.film.thickness), omega, wave.extra['corner'],
                                 energy, loss_rate, driven)
 
@@ -1119,6 +1123,12 @@ class SuperfluidFilmBase(PhysicsSolver):
             self._film = self.new_film()
         return self._film
 
+    def drop_film(self) -> None:
+        """Forget the linear film, not the static thickness: a contributor changed its terms."""
+        if self._driven is not None:
+            self._driven.release()
+        self._film = self._driven = None
+
     def new_film(self, terms=True):
         """A fresh LinearFilm about the static thickness, with the helium in filled volumes; terms False: without the
         registered ones (no flow, no damping)."""
@@ -1281,6 +1291,8 @@ class SuperfluidFilmBase(PhysicsSolver):
     def solve_eigenfrequencies(self, n_resonances) -> FilmResonanceSolve:
         """The n resonances nearest target_frequency (0: the lowest), nearest first; resonance 1 is shown."""
         requested = int(n_resonances)
+        if self.light_heating is not None:     # searched with the solid at rest, settled below
+            self.light_heating.take_solid(self, False)
         film, notes = self.film, []
         self.search_report = None if self._eigen_progress is None else SearchReport(self._eigen_progress,
                                                                                     self.wave_searches)
@@ -1296,6 +1308,8 @@ class SuperfluidFilmBase(PhysicsSolver):
             notes.append('the last resonance has a partner at the same frequency that is not in the list: ask for one '
                          'more resonance')
         modes = found.modes if self.film_heat is None else self.film_heat.own_frequencies(self, found.modes)
+        if self.light_heating is not None:
+            modes = self.light_heating.settled(self, modes)
         modes = sorted(modes, key=lambda mode: abs(mode.frequency - self.target_frequency))
         if self.wall_motion is not None:
             from .wall_motion import compression_texts
@@ -1371,6 +1385,8 @@ class SuperfluidFilmBase(PhysicsSolver):
         if self.solid_name is not None:
             self._driven_solid = self._checked_solid(self._physics)
             self._driven_solid.harmonic_coupling = None
+        if self.light_drive is not None:
+            self.light_drive.reset()
 
     def plan_frequency_response(self, frequencies, options) -> None:
         """model.solver_hooks.ReducedSweepSolver: the frequencies [Hz] to come (every one is solved and shown)."""
@@ -1399,13 +1415,13 @@ class SuperfluidFilmBase(PhysicsSolver):
         joint = self.driven_wall
         if joint is None and self.solid_name is not None:
             raise ValueError(f'{self.label}: plan_frequency_response comes before a driven solve on a vibrating solid')
-        if joint is None and not self._drives:
+        if joint is None and not self._drives and self.light_drive is None:
             raise ValueError(f'{self.label}: nothing drives the film (add a pressure_drive or another drive feature)')
         omega = 2.0 * math.pi * float(frequency)
         if self.film_heat is not None and self.film_heat.at_frequency(omega):      # a term that depends on omega
-            if self._driven is not None:
-                self._driven.release()
-            self._film = self._driven = None
+            self.drop_film()
+        if self.light_heating is not None:
+            self.light_heating.take_solid(self, True)
         self.response = None                   # a refused one is never shown
         if joint is not None:
             response = joint.film_response(omega)
@@ -1416,7 +1432,9 @@ class SuperfluidFilmBase(PhysicsSolver):
         if joint is None:
             if self._driven is None:
                 self._driven = DrivenFilm(film, self.linear_solver)
-            response = self._driven.solve(omega, self.drive_sources(film, omega)[0])
+            sources = self.drive_sources(film, omega)[0]
+            response = (self._driven.solve(omega, sources) if self.light_drive is None else
+                        self.light_drive.respond(self, self._driven, omega, sources))
         self.counters['driven_solves'] += 1
         if self._resolution_text(frequency):
             text = self._resolution_text(frequency, response)

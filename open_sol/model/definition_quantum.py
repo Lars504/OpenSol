@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..core.constants import HBAR, K_B
+from .definition_helpers import evaluates_to, merged_materials
 from .schema import QUANTUM_NOISE_STUDY, Param
 from .solver_hooks import MechanicalBathSolver, QuantumFeatureSolver
 
@@ -428,6 +429,9 @@ _COUPLING_COLUMNS = ('mechanical_mode', 'effective_mass', 'zero_point_motion', '
 # at the frequency of the mode in phase and late [1], absorbed power of one photon [W]
 HEAT_FIELDS = ('heat_in_phase', 'heat_delayed', 'absorbed_power_per_photon')
 HEATING_FIELD = 'heating_per_photon'      # [K] steady rise by one photon at the hottest place, nan without a cold place
+# (column, unit) that light_heating puts behind a coupling table, of a solid and of a film alike; the last: photons half
+# a linewidth beside the resonance from which the wave grows by itself, > 0 blue, < 0 red
+LIGHT_HEATING_COLUMNS = (*zip(HEAT_FIELDS, ('1', '1', 'W')), (HEATING_FIELD, 'K'), ('onset_photon_number', '1'))
 _NOTICED_HEATING = 0.01, 1.0              # steady rise above which a result warns: share of the temperature, K
 # key of such a table: True = the model says what this heat does, also that it does nothing (the drive warns otherwise)
 HEAT_STATED = 'heat_stated'
@@ -443,6 +447,31 @@ def heating_warning(photons, name, rise, temperature) -> str:
     """The warning about `photons` (text) that heat `name` steadily by `rise` [K]."""
     return (f'{photons} heat {name} steadily by up to {rise:.3g} K, more than {noticed_heating(temperature):.2g} K. '
             'Frequencies, index and size of the resonator at that power are not those calculated here')
+
+
+def onset_heating(onsets, rises, name, wave, temperature) -> list:
+    """[] or [('warning', text)] where the light warms `name` noticeably before the first vibration grows by itself:
+    onset_photon_number and heating_per_photon [K] per row, wave: texts that name the rows."""
+    first = min(range(len(onsets)), key=lambda row: abs(onsets[row]) if math.isfinite(onsets[row]) else math.inf,
+                default=None)
+    if first is None or not math.isfinite(onsets[first]):
+        return []
+    rise = abs(onsets[first]) * rises[first]
+    if not rise > noticed_heating(temperature):            # also nan: no cold place
+        return []
+    photons = f'the {abs(onsets[first]):.3g} photons at which {wave[first]} starts to oscillate, the first of all,'
+    return [('warning', f'{heating_warning(photons, name, rise, temperature)}: onset_photon_number is a rough number')]
+
+
+def light_is_absorbed(vctx) -> bool:
+    """Whether something of a model may absorb light: a conductivity, a pole or a lossy wall (also a value not known
+    before the run)."""
+    return (any(properties is None or poles or any(
+                    evaluates_to(properties.get(name), vctx.parameters, lambda number: number != 0.0)
+                    for name in ('sigma_e', 'sigma_m'))
+                for _, properties, poles in merged_materials(vctx))
+            or any(feature.enabled and feature.type == 'surface_impedance'
+                   for physics in vctx.spec.physics for feature in physics.features))
 
 
 def _coupling_rows(solver, physics, wanted) -> dict:

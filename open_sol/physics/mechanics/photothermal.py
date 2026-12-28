@@ -37,12 +37,11 @@ import numpy as np
 
 from ...core.backend import to_host
 from ...core.constants import HBAR, TETRAHEDRON_MESH
+from ...model.definition_quantum import HEAT_STATED, LIGHT_HEATING_COLUMNS, onset_heating
 from ..heat.harmonic_heat import HarmonicSolid, HeatForce
 from .optomechanics import displacement_resonances
 from .thermoelastic import _RING, _material_values, thermal_problem
 
-HEAT_COLUMNS = (('heat_in_phase', '1'), ('heat_delayed', '1'), ('absorbed_power_per_photon', 'W'),
-                ('heating_per_photon', 'K'), ('onset_photon_number', '1'))
 OUTSIDE_SHARE = 0.01          # part of the heat outside the solid above which it is a warning
 _TWO_PI = 2.0 * math.pi
 
@@ -145,9 +144,8 @@ def heat_forces(solid, light, omega_light, modes, *, index_per_kelvin=0.0, tempe
 
 def add_heat(table, coupling, heating, optical, solid, data) -> None:
     """Extend the table of an evaluated optomechanical_coupling (`data`: modal_overlap_data of the solid) by
-    HEAT_COLUMNS, the key heat_stated and notes, and coupling.messages by the same texts. absorption_rate 0: the light
-    heats nothing, so nothing is solved."""
-    from ...model.definition_quantum import HEAT_STATED
+    LIGHT_HEATING_COLUMNS, the key heat_stated and notes, and coupling.messages by the same texts.
+    absorption_rate 0: the light heats nothing, so nothing is solved."""
     omega_light = _TWO_PI * table['optical_frequency']
     place = {name: table['columns'].index(name) for name in ('frequency', 'g_om', 'g0')}
     count = len(table['rows'])
@@ -179,15 +177,16 @@ def add_heat(table, coupling, heating, optical, solid, data) -> None:
     onsets = [_onset(solid, number, kappa, row[place['frequency']], row[place['g0']], force)
               for number, (row, force) in enumerate(zip(table['rows'], forces), start=1)]
     if heating.absorption_rate != 0.0:
-        messages += _onset_heating(onsets, forces, heating.temperature)
+        messages += onset_heating(onsets, [force.heating_per_photon for force in forces], 'the solid',
+                                  [f'mode {number}' for number in range(1, count + 1)], heating.temperature)
     if any(math.isnan(onset) for onset in onsets):
         messages.append(('info', 'onset_photon_number is empty where the light or the vibration has no loss of its '
                                  'own, or the typed absorption is more than the loss of the light model'))
     table['rows'] = [[*row, force.zeta.real, 0.0 - force.zeta.imag, force.power_per_photon,
                       force.heating_per_photon, onset]
                      for row, force, onset in zip(table['rows'], forces, onsets)]
-    table['columns'] += [name for name, _ in HEAT_COLUMNS]
-    table['units'] += [unit for _, unit in HEAT_COLUMNS]
+    table['columns'] += [name for name, _ in LIGHT_HEATING_COLUMNS]
+    table['units'] += [unit for _, unit in LIGHT_HEATING_COLUMNS]
     table[HEAT_STATED] = True
     messages = [(level, f"heat of the light ('{heating.name}'): {text}") for level, text in messages]
     coupling.messages += messages
@@ -228,21 +227,6 @@ def _onset(solid, number, kappa, frequency, g0, force) -> float:
         return math.nan
     return heat_onset(kappa, _TWO_PI * frequency, _TWO_PI * frequency / quality, _TWO_PI * g0, force.zeta.real,
                       -force.zeta.imag)
-
-
-def _onset_heating(onsets, forces, temperature) -> list:
-    """The warning where the light warms the solid noticeably before the first mode starts to oscillate."""
-    from ...model.definition_quantum import heating_warning, noticed_heating
-    first = min(range(len(onsets)), key=lambda index: abs(onsets[index]) if math.isfinite(onsets[index]) else math.inf,
-                default=None)
-    if first is None or not math.isfinite(onsets[first]):
-        return []
-    rise = abs(onsets[first]) * forces[first].heating_per_photon
-    if not rise > noticed_heating(temperature):            # also nan: no cold place, _messages warns
-        return []
-    photons = f'the {abs(onsets[first]):.3g} photons at which mode {first + 1} starts to oscillate, the first of all,'
-    return [('warning', f"{heating_warning(photons, 'the solid', rise, temperature)}: onset_photon_number is a rough "
-                        'number')]
 
 
 def _messages(heating, light, body, forces, omegas) -> list:

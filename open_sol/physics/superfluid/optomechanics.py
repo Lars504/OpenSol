@@ -75,6 +75,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from ...core.backend import to_host
+from ...model.definition_quantum import HEAT_STATED, LIGHT_HEATING_COLUMNS
 from ..mechanics.optomechanics import OPTOMECHANICS_TABLE_COLUMNS, OPTOMECHANICS_TABLE_UNITS
 from ..mechanics.optomechanics_open import OPTICAL_NORMALISATIONS, finish_table, resonance_messages
 from .optics import (FILM_WAVES, THIN_FILM_ERROR, counter_propagating_coupling, counter_propagating_vacuum_rate,
@@ -530,6 +531,19 @@ class FilmOptomechanicalCoupling:
             extra += JOINT_COLUMNS + (() if self.scattering == FORWARD else TURNED_COLUMNS)
             rows = [solid.row(row, film[index, 0], reference, mode)
                     for index, (row, reference, mode) in enumerate(zip(rows, references, modes))]
+        heating = solver.light_heating
+        if heating is not None and heating.coupling is self:
+            names = (*OPTOMECHANICS_TABLE_COLUMNS, *(name for name, _ in extra))
+            rates, even_rates, qualities = ([row[names.index(name)] for row in rows]
+                                            for name in ('g0', 'g0_closed', 'mechanical_quality'))
+            # the force of the heat is that of the closed form; its ratio is to the rate of the table (open cavities)
+            pulls = [pull * rate / even if even else pull for pull, rate, even in zip(closed[:, 0], rates, even_rates)]
+            found = heating.rows(solver, optical, samples, pulls, rates, qualities)
+            extra += LIGHT_HEATING_COLUMNS
+            rows = [row + own for row, own in zip(rows, found)]
+            messages = [*messages, *heating.messages]
+        else:
+            heating = None
         uniform = forward_pull(samples, np.ones(samples.weights.shape))
         forward = self.scattering == FORWARD
         table = {
@@ -548,6 +562,8 @@ class FilmOptomechanicalCoupling:
             'helium_wavelength_shift': -samples.wavelength * shift * _TWO_PI / samples.omega,
             'uniform_g_om': complex(uniform).real, 'rate_column': 'g0' if forward else RATE_COLUMN,
             'dispersive': forward}
+        if heating is not None:
+            table[HEAT_STATED] = True
         if corners is not None:
             table['corner_optical_shift'] = gathered
         if solid is not None:

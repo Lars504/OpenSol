@@ -87,6 +87,9 @@ potential of a film at rest on a surface that is not equally warm. Host numpy, s
 # target, then each is solved again with G_eff at its own complex omega until that settles (own_frequencies), exact in
 # omega. On a vibrating solid k stays that of the film wave: for a joint mode that is mostly one of the solid the film's
 # temperature varies over the longer scale of that vibration, its Y is then smaller (|k| delta >> 1) than the one used.
+# A solid of finite size (FilmHeat.add_solid; light_heating): a fourth field Theta with C_s dTheta/dt = -K_s Theta + P^T
+# M(G) (theta - P Theta), and G (theta - P Theta) in place of G theta in the film. The boundary then takes G theta*
+# (theta - P Theta) / T0 from the wave: with it the loss table still adds up to 2 Im omega x (energy of the film).
 #
 # Helium in inner corners (corners.py) leaves its heat T0 s rho a_t per length on the corner line, from where the film
 # takes it (the surface has the area of the faces, the arc is a little shorter): theta = that heat / Y,
@@ -113,6 +116,7 @@ from . import helium_data
 from .helium_data import SPECIFIC_GAS_CONSTANT
 
 TEMPERATURE = 'temperature'    # name of the field, its equation and the solver's source slot
+SOLID_TEMPERATURE = 'solid_temperature'        # of FilmHeat.add_solid
 CHANNELS = ('evaporation', 'gas_conduction', 'substrate', 'film_conduction')
 FRACTION_CHANGE = 0.01         # relative change of rho_s over the film's temperatures above which a warning follows
 _REST = 1e-6                   # share of the loss below which what no channel explains counts as roundoff,
@@ -203,6 +207,7 @@ class FilmHeat:
         self._mobility = self._heat = np.zeros(space.n_dofs)                                   # K, L* per dof
         self.exchange = exchange
         self._conducting = {}                                                                  # channel -> its matrix
+        self.transfer = None                   # P of add_solid
         if exchange is not None:
             self._mobility, self._heat, gas = (
                 np.broadcast_to(np.asarray(value, dtype=np.float64), (space.n_components,))[space.component_of_dof]
@@ -251,6 +256,71 @@ class FilmHeat:
             film.add_rate_term(TEMPERATURE, TEMPERATURE, self._rows(self._mass, -mobility * heat ** 2 / start))
         for matrix in self._conducting.values():
             film.add_rate_term(TEMPERATURE, TEMPERATURE, -matrix)
+
+    def add_solid(self, solid, transfer) -> None:
+        """The solid under the film as a further field of the linear film (header): solid, a heat.harmonic_heat solid on
+        the measure of the space; transfer: CSR P (film dofs, unknowns of the solid), P Theta = its temperature under
+        each film dof."""
+        boundary = self._conducting.get('substrate')
+        if boundary is None or np.iscomplexobj(self.conductance):
+            raise ValueError(f'{self.film.name}: heat between the film and a solid needs a conductance between both '
+                             'that does not depend on the frequency')
+        film, into = self.film, (transfer.T @ boundary).tocsr()
+        film.add_field(SOLID_TEMPERATURE, solid.capacity, solid.held)
+        film.add_rate_term(TEMPERATURE, SOLID_TEMPERATURE, (boundary @ transfer).tocsr())
+        film.add_rate_term(SOLID_TEMPERATURE, TEMPERATURE, into)
+        film.add_rate_term(SOLID_TEMPERATURE, SOLID_TEMPERATURE, -(into @ transfer + solid.stiffness).tocsr())
+        self.transfer = transfer
+
+    def potential_sources(self, load) -> dict:
+        """Sources (linear.py) of an oscillating potential mu per mass at the surface of the film, load (n_dofs,) =
+        int rho mu N_i: it adds to d mu wherever that stands, in the superflow and in J (the symmetry of
+        the coefficients needs both)."""
+        condensed = -self._mobility / self.film.density * load
+        return {'phi': -load, 'eta': condensed, TEMPERATURE: self._heat * condensed}
+
+    def beneath(self, extra):
+        """P Theta of the added fields of a wave; None while the solid stays at T0."""
+        return None if self.transfer is None else self.transfer @ extra[SOLID_TEMPERATURE]
+
+    def steady_rise(self, film_load, solid=None, transfer=None, solid_load=None) -> tuple:
+        """(theta (n_dofs,), Theta or None) [K] of the film at rest under steady heat [W] into film and solid
+        (solid, transfer: as in add_solid). What evaporates condenses at the cold places and flows back without
+        friction: d mu is the same on a whole film part and no part gains helium, so evaporation carries K q*^2 / T0 (theta -
+        its mean over the part)."""
+        import scipy.sparse
+        from ...solvers.sparse_direct import factorize_host
+        space, count = self.film.space, self.film.space.n_dofs
+        carried = self._rows(self._mass, self._mobility * (self._heat + self.temperature * self.entropy) ** 2
+                             / self.temperature)
+        matrix = carried + sum(part for part in self._conducting.values())
+        load, free = np.asarray(film_load, dtype=np.float64), ~space.held
+        if solid is not None:
+            across = self._conducting['substrate'] @ transfer
+            matrix = scipy.sparse.bmat([[matrix, -across], [-across.T, transfer.T @ across + solid.stiffness]])
+            load, free = np.concatenate([load, solid_load]), np.concatenate([free, ~solid.held])
+        matrix = scipy.sparse.csr_matrix(matrix)
+        idle = matrix.diagonal() <= 0.0                      # nothing takes heat from there
+        if (load[idle] != 0.0).any():
+            raise ValueError(f'{self.film.name}: part of the film is heated and nothing takes the heat away: it has no '
+                             'steady temperature')
+        free &= ~idle
+        labels, parts = space.component_of_dof, space.n_components
+        ones = np.zeros((count, parts))
+        ones[np.arange(count), labels] = 1.0
+        weights = self._mass @ ones                          # (dofs, parts): integrals over each part
+        pull = np.zeros((len(load), parts))
+        pull[:count] = carried @ ones
+        levelled = self._mobility.any()
+        factor = factorize_host(matrix[free][:, free].tocsr(), real=True)
+        found = np.zeros((len(load), 1 + parts * levelled))
+        for column, values in enumerate([load, *(pull.T if levelled else ())]):
+            found[free, column] = factor.solve_host(values[free])
+        rise = found[:, 0]
+        if levelled:
+            means = (weights / weights.sum(axis=0)).T @ found[:count]                               # (parts, 1 + parts)
+            rise = rise + found[:, 1:] @ np.linalg.solve(np.eye(parts) - means[:, 1:], means[:, 0])
+        return rise[:count], None if solid is None else rise[count:]
 
     # ---- solutions: peak phasors eta [m], phi_amplitude (the potential is j phi_amplitude) [m^2/s], temperature [K]; solid:
     # (a, v^) of a moving wall (FilmMode.extra 'solid', 'solid_rate'); corner: change of the helium in corners
@@ -310,8 +380,10 @@ class FilmHeat:
         free = ~self.film.space.held
         return factorize_host(self._mass[free][:, free], real=True)
 
-    def losses(self, eta, phi_amplitude, temperature, solid=None) -> dict:
-        """Time mean of T0 x (entropy produced) [W] by channel (CHANNELS), 0.0 for one that is not there."""
+    def losses(self, eta, phi_amplitude, temperature, solid=None, beneath=None) -> dict:
+        """Time mean of T0 x (entropy produced) [W] by channel (CHANNELS), 0.0 for one that is not there; beneath: that
+        of the solid (method beneath), then 'substrate' is what the wave loses to it, < 0 where the solid heats the
+        film."""
         powers = dict.fromkeys(CHANNELS, 0.0)
         if self._mobility.any():
             free = ~self.film.space.held
@@ -319,7 +391,8 @@ class FilmHeat:
             local = self._mass_factor.solve_host(force)
             powers['evaporation'] = 0.5 * float(np.sum(self._mobility[free] * (np.conj(local) * force).real))
         for name, matrix in self._conducting.items():
-            powers[name] = 0.5 * float(np.vdot(temperature, matrix @ temperature).real) / self.temperature
+            across = temperature if beneath is None or name != 'substrate' else temperature - beneath
+            powers[name] = 0.5 * float(np.vdot(temperature, matrix @ across).real) / self.temperature
         return powers
 
 
@@ -407,7 +480,7 @@ def mode_losses(heat, mode) -> dict:
     if wall is not None:
         fields += ((mode.extra['solid'], mode.extra['solid_rate']),)
     film, thermal = heat.energy(*fields, corner=mode.extra.get('corner'))
-    powers = heat.losses(*fields)
+    powers = heat.losses(*fields, beneath=heat.beneath(mode.extra))
     if wall is not None:
         powers['solid'] = 0.5 * mode.omega.real * float(np.vdot(fields[3][0], wall.stiffness @ fields[3][0]).imag)
     total, explained = 2.0 * mode.omega.imag * (film + thermal), sum(powers.values())
@@ -551,12 +624,13 @@ class FilmHeatModel:
         self._mode_heats = {}
         if not (self.follows_frequency and modes):
             return modes
-        kept, groups, refined = (self.omega, self.heat), [], []
-        for mode in sorted(modes, key=lambda entry: entry.omega.real):
-            if groups and abs(mode.omega - groups[-1][-1].omega) <= _GROUP * abs(mode.omega):
-                groups[-1].append(mode)
-            else:
-                groups.append([mode])
+        return self.settled(solver, mode_groups(modes))
+
+    def settled(self, solver, groups) -> tuple:
+        """The FilmModes of `mode_groups`, in their order, each group solved again as an eigenspace of the linear film
+        that solver.new_film() now gives (their `extra` holds all its fields)."""
+        kept, refined = (self.omega, self.heat), []
+        modes = [mode for group in groups for mode in group]
         try:
             for group in groups:
                 if solver.search_report is not None:
@@ -575,10 +649,11 @@ class FilmHeatModel:
         from ...solvers.arpack_shift_invert import pattern_combination
         from ...solvers.sparse_direct import factorize_host
         from .modes import _mode
-        omegas, vectors = np.array([mode.omega for mode in group]), None
+        omegas, vectors, system = np.array([mode.omega for mode in group]), None, None
         for _ in range(_MAX_ROUNDS):
             self.omega = complex(omegas.mean())
-            system = solver.new_film().system
+            if system is None or self.follows_frequency:
+                system = solver.new_film().system
             if vectors is None:
                 vectors = np.column_stack([_scaled(system, mode) for mode in group])
             shift = self.omega * (1.0 + 1e-6)                  # beside the eigenvalue: the factor stays regular
@@ -596,6 +671,17 @@ class FilmHeatModel:
                 return [_mode(system, omega, vector) for omega, vector in zip(omegas, vectors.T)]
         raise RuntimeError(f'{solver.label}: the wave at {group[0].frequency:.6g} Hz does not settle on a frequency '
                            'with the warming of the solid at that frequency; move target_frequency closer to it')
+
+
+def mode_groups(modes) -> list:
+    """Lists of the FilmModes that lie together (_GROUP), ascending in frequency."""
+    groups = []
+    for mode in sorted(modes, key=lambda entry: entry.omega.real):
+        if groups and abs(mode.omega - groups[-1][-1].omega) <= _GROUP * abs(mode.omega):
+            groups[-1].append(mode)
+        else:
+            groups.append([mode])
+    return groups
 
 
 def _smallest_extent(solver, mask) -> float:
@@ -640,4 +726,4 @@ class LossRecord:
         self.surface_share = heat.surface_share
         self.driven.append((response.omega / (2.0 * math.pi),
                             *heat.energy(*fields, corner=response.extra.get('corner')),
-                            heat.losses(*fields)))
+                            heat.losses(*fields, beneath=heat.beneath(response.extra))))

@@ -867,10 +867,10 @@ discretisations are in the module headers and are not repeated here.
   boundary + photoelastic): a new term of g_om changes zeta with it, the force of the heat stays.
 - `add_heat` runs after `finish_table`, on the finite-element table paths only (`OptomechanicalCoupling._heated`). The
   Yee and planar paths never call it: validation refuses the feature there, so a new path needs both.
-- `quantum.photothermal` and the study read HEAT_COLUMNS by name (`definition_quantum.HEAT_FIELDS`); 'heat_stated' True
-  with zeros means "nothing absorbed", a missing key means "not modelled", which the drive says in a note.
+- `quantum.photothermal` and the study read `definition_quantum.LIGHT_HEATING_COLUMNS` by name, which films fill too;
+  'heat_stated' True with zeros means "nothing absorbed", a missing key means "not modelled", which the drive says in a note.
 - The mean heating changes no number, it only warns, by one rule for solids, films and drives
-  (`definition_quantum.noticed_heating`, `heating_warning`).
+  (`definition_quantum.noticed_heating`, `heating_warning`, `onset_heating`).
 - A half model has the light of ONE parity: a disk holds two resonances of opposite parity about its middle plane, often
   less than a linewidth apart but with g0 13 % apart (silica test disk). Compare a pec and a pmc wall with the full
   model by omega before calling a difference an error; on mirrored meshes they agree to round-off.

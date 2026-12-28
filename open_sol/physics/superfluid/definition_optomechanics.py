@@ -8,6 +8,7 @@ import dataclasses
 
 from ...core.constants import FACES, FACES_3D, TRIANGLE_MESH
 from ...core.mirror import mirror_faces, own_mirror_faces
+from ...core.solver_base import ResultNotSolved
 from ...model.definition_helpers import enabled_feature_entities
 from ...model.definition_quantum import (BATH_PARAMS, FEEDBACK_COOLING_FEATURE, OPTICAL_MODE_PARAM, QUALITY_SOURCES,
                                          TEMPERATURE_PHYSICS_PARAM, quantum_optical_physics)
@@ -180,7 +181,7 @@ _NO_LIGHT = ('needs its light: name an optical_physics (a film on a drawn solid)
 
 def _coupling_result(session, solver, coupling, feature_spec, options):
     if coupling.table is None:
-        raise ValueError(f"not solved yet: {coupling.label} needs an {_STUDIES_TEXT} study")
+        raise ResultNotSolved(f"not solved yet: {coupling.label} needs an {_STUDIES_TEXT} study")
     return coupling.table
 
 
@@ -271,7 +272,7 @@ def _standing_issues(vctx, physics_spec, path) -> list:
 def _validate_coupling(vctx, physics_spec, feature_spec, values):
     path = feature_path(physics_spec, feature_spec)
     issues = []
-    if vctx.study_type not in OPTOMECHANICAL_STUDIES:
+    if vctx.study_type not in OPTOMECHANICAL_STUDIES and not enabled(physics_spec, 'light_drive'):
         issues.append(Issue('warning', path, f'filled only by an {_STUDIES_TEXT} study (this model runs {vctx.study_type}): '
                                              'its result will be missing'))
     if values['normalisation'] == 'point' and vctx.spec.dimensions != 3:

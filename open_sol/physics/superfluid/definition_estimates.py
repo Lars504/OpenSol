@@ -8,21 +8,23 @@ import numpy as np
 
 from ...core import time_estimate as te
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
-from ...core.memory_estimate import (COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
+from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
                                      FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, host_lu_bytes, host_real_lu_bytes,
                                      solver_item, window_cell_count)
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
-from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
+from ...fem.diffusion import FEM_FILL_FACTOR, active_dofs, lagrange_entries_per_dof, painted_fraction
 from ...model.definition_helpers import (eigen_factorization, element_order, frequency_sweep_counts,
-                                         linear_solver_cudss, numpy_calls, resolved_back_end)
+                                         linear_solver_cudss, numpy_calls, possible_material_names, resolved_back_end)
+from ...model.definition_quantum import LIGHT_HEATING_FEATURE
 from ...model.schema import (FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES, QUANTUM_NOISE_STUDY,
                              TIME_DEPENDENT_STUDY)
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, arnoldi_basis_size
 from ...solvers.solve_steps import PencilNotation, direct_solve_steps, frequency_sweep_steps, shift_invert_steps
 from ...solvers.direct_estimates import time_item_labels
-from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, DAMPING_FEATURES, EIGEN_STUDIES,
-                                EVAPORATION_FEATURE, MOTION_COUPLING, SURFACE_TYPE_NAME, TENSOR_FEATURE, _expected_film,
-                                coated_area, enabled, film_fields, helium_state, study_values, wanted_resonances)
+from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, DAMPING_FEATURES, DRIVE_FEATURES,
+                                EIGEN_STUDIES, EVAPORATION_FEATURE, MOTION_COUPLING, SURFACE_TYPE_NAME, TENSOR_FEATURE,
+                                _expected_film, coated_area, enabled, film_fields, helium_state, study_values,
+                                wanted_resonances)
 from .laws import dispersion_omega
 from .definition_filling import AUTOMATIC, filled_size
 from .definition_vortices import (COUNT_FEATURE, FEATURES as VORTEX_RESULTS, FLOW_FEATURES, MAKING_SPEEDS, MOTION_FEATURE,
@@ -47,6 +49,9 @@ _STREAM_PASSES = 6               # reads and writes of an assembled block in one
 _WAVE_MATRICES = {2: 3 + 2 + 2 + 4, 3: 13 + 8 + 3 + 9}
 _FILLED_NODES = {2: 1.0, 3: 2.0}  # solves on a factor of 3 fields per point against one of as many scalar unknowns
 OWN_FREQUENCY_ITEM = 'waves again with the solid at their own frequencies'
+_CONDUCTIVITIES = ('k', 'k_xx', 'k_yy', 'k_zz')
+_WARM_FACTOR = 'factor of a wave with the warming solid'
+WARM_SOLID_ITEM = 'waves again with the temperature of the solid'
 STATIC_ITEM, WAVE_ASSEMBLY_ITEM = 'static film thickness (assembly)', 'film wave matrices'
 STATIC_FACTOR_ITEM = 'static film thickness (factorisations)'
 _GEOMETRY, _MATRICES = 'film quadrature data (float64)', 'film matrices (CSR, float64)'
@@ -163,6 +168,32 @@ def _warm_solid(context) -> bool:
     """A solid that warms with the wave: the film matrix depends on the frequency (thermal.own_frequencies)."""
     return any((feature.params or {}).get('conductivity') is not None
                for feature in enabled(context.physics_spec, SUBSTRATE_FEATURE))
+
+
+def _heated_solid(context, mesh) -> int:
+    """Unknowns of the solid that warms with the waves (light_heating: the nodes that conduct in its heat physics; 1 for
+    a solid of one temperature), 0 without one."""
+    settings = context.physics_spec.settings or {}
+    if context.physics_spec.type == AXISYMMETRIC_TYPE_NAME and settings.get('azimuthal_order', 0) not in (0, '0', None):
+        return 0
+    for feature in enabled(context.physics_spec, LIGHT_HEATING_FEATURE):
+        params = feature.params or {}
+        if params.get('absorption_rate') == 0.0:
+            continue
+        heat = next((entry for entry in context.spec.physics if entry.name == params.get('heat_physics')), None)
+        if heat is not None and mesh.kind in (TRIANGLE_MESH, TETRAHEDRON_MESH):
+            nodes = int(mesh.n_nodes) + (int(mesh.n_edges) if element_order(heat.settings) == 2 else 0)
+            return active_dofs(nodes, painted_fraction(mesh, possible_material_names(
+                context.spec, lambda properties: any(name in properties for name in _CONDUCTIVITIES))))
+        if params.get('solid_heat_capacity') is not None:
+            return 1
+    return 0
+
+
+def _heated_factor_bytes(unknowns, heated, mesh) -> int:
+    """Complex factor of film and solid (measured entries over the curve: 0.5 - 0.6 on triangles, 1.1 on tetrahedra)."""
+    dimensions = 3 if mesh.kind == TETRAHEDRON_MESH and heated > 1 else 2
+    return int(host_real_lu_bytes(unknowns, dimensions) * COMPLEX128_CSR_ENTRY_BYTES / FLOAT64_CSR_ENTRY_BYTES)
 
 
 def _flow_solves(context) -> float:
@@ -283,6 +314,10 @@ def memory_estimate(settings_values, mesh, context) -> MemoryEstimate:
         host += [(names['factor'], _factor_bytes(size, size.unknowns, damped)),
                  (names['basis'], (basis + 2 * pairs) * size.unknowns
                   * (COMPLEX128_BYTES if damped else FLOAT64_BYTES))]
+        heated = _heated_solid(context, mesh)
+        if heated:
+            names['warm'] = solver_item('eigen', _WARM_FACTOR)
+            host.append((names['warm'], _heated_factor_bytes(size.unknowns + heated, heated, mesh)))
         if _coupled(context):
             host.append((_LIGHT, _LIGHT_VALUES * _QUADRATURE_POINTS[size.order] * FLOAT64_BYTES * size.elements))
         names.update(pairs=pairs, n_basis=basis)
@@ -291,7 +326,9 @@ def memory_estimate(settings_values, mesh, context) -> MemoryEstimate:
         names['factor'] = solver_item('linear', 'factor of the driven film')
         solid = _driven_solid(context, mesh)
         films = _driven_cases(context)[0] if solid else 1
-        host.append((names['factor'], films * _factor_bytes(size, size.unknowns, damped)))
+        heated = _heated_solid(context, mesh)
+        host.append((names['factor'], films * _factor_bytes(size, size.unknowns, damped) if heated < 2 else
+                     _heated_factor_bytes(size.unknowns + heated, heated, mesh)))
         if solid:
             host.append((_SHAPES, 2 * _DRIVEN_SHAPES * solid * FLOAT64_BYTES))
         method = _response_method(settings_values, context, size, names)
@@ -356,13 +393,16 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
         sweep = frequency_sweep_counts(context)
         damped, solid = _damped(context), _driven_solid(context, mesh)
         films, drives = _driven_cases(context) if solid else (1, 1)
+        unknowns = size.unknowns + _heated_solid(context, mesh)
+        if enabled(context.physics_spec, 'light_drive') and len(enabled(context.physics_spec, *DRIVE_FEATURES)) > 1:
+            drives = 2                          # the light and the others
         if solid:
             items.append(te.TimeItem(
                 WALL_ITEM, 'frequency', sweep['points'], 'exact',
                 (te.HostStream(drives * (_DRIVEN_VALUES * quadrature + 2.0 * _DRIVEN_SHAPES * FLOAT64_BYTES * solid)),
                  numpy_calls(600 + 300 * drives))))
         parts.append(context.solver_work(
-            'linear', unknowns=float(size.unknowns), nnz=float(size.fields ** 2 * size.entries),
+            'linear', unknowns=float(unknowns), nnz=float(size.fields ** 2 * size.entries * unknowns / size.unknowns),
             value_bytes=16 if damped else 8,
             solves=drives * sweep['solves'], solves_kind=sweep['solves_kind'], rhs=1.0 if damped else 2.0,
             factorizations=films * sweep['factorizations'], factorizations_kind=sweep['factorizations_kind'],
@@ -399,6 +439,14 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
                 float(wanted_resonances(study_values(context.spec, context.registry, context.parameters))), 'guess',
                 (te.HostStream(36.0 * _STREAM_PASSES * blocks + 60.0 * quadrature), numpy_calls(300),
                  te.HostLU(float(size.unknowns), 2, True, scale=scale), (4.0, solve))))
+        heated = _heated_solid(context, mesh)
+        if heated:                               # light_heating.settled: about 2 factorisations a wave
+            grid = float(size.unknowns + heated), 3 if mesh.kind == TETRAHEDRON_MESH and heated > 1 else 2, True
+            items.append(te.TimeItem(
+                WARM_SOLID_ITEM, 'iteration',
+                float(wanted_resonances(study_values(context.spec, context.registry, context.parameters))), 'guess',
+                (te.HostStream(36.0 * _STREAM_PASSES * blocks * grid[0] / size.unknowns + 60.0 * quadrature),
+                 numpy_calls(400), (2.0, te.HostLU(*grid)), (6.0, te.HostSolve(*grid, scale=2.0)))))
     limit, missing = math.inf, ()
     if study == TIME_DEPENDENT_STUDY:
         band = 4.0 * _BAND_ROWS * FLOAT64_BYTES * size.unknowns if size.on_curve else 0.0          # factor and solves
@@ -528,6 +576,24 @@ def _temperature_steps(size) -> tuple:
                  (r'\rho, \rho_{s}, h, f, \eta, \phi', 'as in the set-up'))),)
 
 
+def _warm_step(names) -> tuple:
+    """light_heating.LightHeating.settled."""
+    if 'warm' not in names:
+        return ()
+    return (MethodStep(
+        'warm', 'Solve each wave again with the temperature of the solid',
+        'The film warms the solid under it and the solid the film. The temperature of the solid is one more field in '
+        'the matrices; each wave found is the start of a few solves with them, until its frequency no longer changes.',
+        creates=(names['warm'],), work=(WARM_SOLID_ITEM,),
+        equation=(r'C_{T} \frac{\partial \vartheta}{\partial t} = \nabla \cdot \left( k \nabla \vartheta \right) + q, '
+                  r'\quad \left. k \frac{\partial \vartheta}{\partial n} \right|_{film} = G \left( \theta - '
+                  r'\vartheta \right)'),
+        symbols=((r'\vartheta', 'temperature change of the solid'),
+                 ('C_{T}, k', 'its heat capacity per volume, conductivity'),
+                 ('q', 'heat of the absorbed light'), ('G', 'thermal conductance between film and solid'),
+                 (r'\theta', 'temperature change of the film'))),)
+
+
 def _eigen_method(settings_values, context, size, names) -> SolveMethod:
     target = float(settings_values['target_frequency'])
     wanted = wanted_resonances(study_values(context.spec, context.registry, context.parameters))
@@ -563,9 +629,22 @@ def _eigen_method(settings_values, context, size, names) -> SolveMethod:
         'The solved light is read just outside the coated surface; its strength there times the thickness change of a wave, '
         'added up over the film, is the change of the light frequency. A deformation by light enters the film at rest first.',
         creates=(_LIGHT,), work=(LIGHT_ITEM,)),)
+    heats = light and any((feature.params or {}).get('absorption_rate') != 0.0
+                          for feature in enabled(context.physics_spec, LIGHT_HEATING_FEATURE))
+    heat = () if not heats else (MethodStep(
+        'heat', 'Compare the heat of the light with its pressure',
+        'A wave is pushed by heat where the heat meets its own temperature. That product, over the product of the '
+        'light and its thickness change, is the force of the heat in units of radiation pressure. No further solve is '
+        'needed.',
+        equation=(r'\zeta = -j \frac{\omega_{L} \kappa_{abs}}{T_{0} \omega} \frac{\int q_{1} \vartheta \, dV}'
+                  r'{\int G_{1} \eta \, dA}'),
+        symbols=((r'\zeta', 'heat_in_phase - j heat_delayed'), (r'\omega_{L}', 'frequency of the light'),
+                 (r'\kappa_{abs}', 'part of its linewidth that is absorbed'), ('q_{1}', 'heat of one absorbed watt'),
+                 ('G_{1}', 'shift of the light per film thickness and area'), ('T_{0}', 'temperature at rest'),
+                 (r'\omega, \eta, \vartheta', 'frequency, thickness and temperature change of the wave'))),)
     return SolveMethod((*_static_steps(size, names, context), *_flow_steps(context), _assemble_step(size),
                         *_temperature_steps(size), search,
-                        factorise, iterate, check, *warm, *light),
+                        factorise, iterate, check, *warm, *_warm_step(names), *light, *heat),
                        set_up=_set_up(size), **_teaching())
 
 
@@ -590,6 +669,24 @@ def _joint_steps(context) -> tuple:
                  (r'\phi, \eta', 'as in the set-up'))),)
 
 
+def _light_loop_step(context) -> tuple:
+    """light_heating.closed_loop."""
+    if not enabled(context.physics_spec, 'light_drive'):
+        return ()
+    return (MethodStep(
+        'loop', 'Close the loop of light and film',
+        'The film is solved once for the push of one photon, pressure and heat, and once for the other drives. Its '
+        'waves shift the light resonance, the shift changes the number of photons, and that number is the push. The '
+        'loop is one number at every frequency.',
+        equation=(r'\delta n = \frac{\bar{n} \left( \chi \, \delta \omega_{0} + \chi_{m} m \right)}'
+                  r'{1 - \bar{n} \chi H}, \quad \delta \omega_{c} = \delta \omega_{0} + H \, \delta n'),
+        symbols=((r'\delta n, \bar{n}', 'change of the number of photons and its mean'),
+                 (r'\delta \omega_{c}', 'shift of the light resonance'),
+                 (r'\delta \omega_{0}', 'the part of the other drives'), ('H', 'shift of the resonance per photon'),
+                 (r'\chi, \chi_{m}', 'answers of the light to a shift and to a change of the laser power'),
+                 ('m', 'modulation of the laser power'))),)
+
+
 def _response_method(settings_values, context, size, names) -> SolveMethod:
     study = study_values(context.spec, context.registry, context.parameters)
     steps = frequency_sweep_steps(
@@ -600,7 +697,7 @@ def _response_method(settings_values, context, size, names) -> SolveMethod:
                         'The thickness change of a shown frequency is the result you plot; probes record every frequency.',
                         creates=(_VECTORS,))
     return SolveMethod((*_static_steps(size, names, context), *_flow_steps(context), _assemble_step(size),
-                        *_temperature_steps(size), *_joint_steps(context), *steps,
+                        *_temperature_steps(size), *_joint_steps(context), *steps, *_light_loop_step(context),
                         fields),
                        set_up=_set_up(size), **_teaching())
 
