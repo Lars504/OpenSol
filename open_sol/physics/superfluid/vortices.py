@@ -81,6 +81,7 @@ S. Forstner et al., New J. Phys. 21, 053029 (2019)). Host numpy, scipy inside fu
 import math
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -89,6 +90,7 @@ from ...model.definition_quantum import noticed_heating
 from .crests import mode_crests
 from .laws import CIRCULATION_QUANTUM, NoFiniteFilm, third_sound_speed
 from .modes import MULTIPLET_TOLERANCE, solve_film_modes
+from .space import on_wall
 from .static_profile import solve_static_profile
 from .vortex_drift import FilmNow, FlowDivergence, PlaceFit
 from .vortex_flow import FilmEdges, FilmFlow, RingFlow, turned
@@ -201,7 +203,7 @@ class FilmVortices:
         self._pin_sites = None                     # PinSites of the film at rest now (None: no sites)
         self._resting = False                      # inside the static solve without the flow
         self._sense = 1.0                          # -1 while the waves of the reversed flow are solved
-        self.response = None                       # SplittingResponse of the last `splitting`: planar films with a row
+        self.response = None                     # SplittingResponse of the last `splitting`: planar films, wall at rest
         self._solution = self._velocity = None     # FlowSolution of `present` and its velocity
         self._rest_thickness = self._rest_edges = None
         solver.set_background_velocity(_NAME, lambda owner, space: self.velocity(space))
@@ -1022,7 +1024,7 @@ class FilmVortices:
             crests = mode_crests(solver, eta[:rest.space.n_dofs] * np.sqrt(weights) @ running)
             self.pair_crests = {number: (math.nan if order is None else order, share)
                                 for number, order, share in zip(numbers, crests.orders, crests.shares)}
-            if isinstance(self.flow, FilmFlow):
+            if isinstance(self.flow, FilmFlow) and rest.wall is None:          # it knows the waves of the film alone
                 mobile = rest.density * mobile_fractions(solver.helium, rest.thickness)[0]
                 self.response = SplittingResponse(self.flow, mobile / self.flow.root ** 2, phi, eta, scale, omega,
                                                   running_pairs, self._cores)
@@ -1096,6 +1098,12 @@ class FilmVortices:
         """eta^H N phi^, the part of P (header "Splitting") without a wall, with the helium in corners."""
         carried = self._coupling_matrix(rest, velocity)
         return eta[:carried.shape[0]].conj().T @ (carried @ phi[:rest.space.n_dofs])
+
+    def _solid_turns(self, rest, modes) -> list:
+        """The part of the vibrating solid in H_ab of the rigid rotation: that of faces in 3D, about z."""
+        from .vortices_surface import SurfaceVortices
+        lifted = SimpleNamespace(space=on_wall(rest.space)[0], wall=rest.wall)
+        return SurfaceVortices._solid_turns(self, lifted, modes)[2:]
 
     def _wall_coupling(self, rest, velocity, phi, eta, omega) -> np.ndarray:
         """P - T omega (header "Splitting") on a vibrating wall."""

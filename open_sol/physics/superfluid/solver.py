@@ -203,6 +203,7 @@ class SuperfluidFilmBase(PhysicsSolver):
     mirror_sides = ()          # sides of the drawing on mirror planes ('x_lo', ..), for pictures (film_view)
     wall_curvature = True      # the surface energy of films on bent walls and at edges (laws.SurfaceLaw, convex_edges)
     holds_volumes = False      # families with a volume mesh take add_filled
+    beside_solid = False       # drawn beside its vibrating solid, whose material it takes in follow_solid
     # change with holes
     space_parts = ('static_space', 'space', 'filled', 'element_sizes', 'display', 'corners', 'convex')
 
@@ -254,6 +255,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         self.vortex_traps = None               # vortex_traps.VortexTraps of a trap_table feature
         self.optomechanical_couplings = []     # filled by a feature of that name; studies and tables read it
         self.solid_name = self.solid_physics = None      # solid whose vibrations move the wall (follow_solid), its solver
+        self.solid_face = None                 # face_motion.SolidFace of a planar film on a solid drawn as a section
         self._physics = {}                     # the live physics by name (follow_solid)
         self.driven_wall = self._driven_solid = None     # driven_wall.DrivenWall of a frequency response with it
         self.response_tensors = []             # driven_wall.ResponseTensor of the features of that name
@@ -333,7 +335,8 @@ class SuperfluidFilmBase(PhysicsSolver):
                 f'no inner corner of {self.corner_turn:g} degrees or more holds helium' if self.corners is None else
                 f'helium in {self.corners.count} inner corner line(s), {self.corners.lengths.sum():.4g} m long')
         self._find_volumes()
-        self.law                               # refuses a film on objects without a van der Waals coefficient
+        if not self.beside_solid:
+            self.law                           # refuses a film on objects without a van der Waals coefficient
         self._publish()
 
     def build_spaces(self) -> None:
@@ -718,6 +721,9 @@ class SuperfluidFilmBase(PhysicsSolver):
                 if alpha is not None:
                     chosen = parents[mask[parents]]
                     local[mask[parents]] = alpha[chosen] if np.ndim(alpha) else alpha
+            if self.solid_face is not None:    # drawn beside its solid, without a material of its own
+                local = np.where(local == 0.0, self.solid_face.below(self._window_values(
+                    getattr(self.domain.materials, ALPHA_ARRAY)).astype(np.float64)), local)
             free = self.static_space.free_surface
             local[free] = local[~free].min() if not free.all() else 1.0
             if not (np.isfinite(local).all() and (local > 0.0).all()):
@@ -1183,7 +1189,8 @@ class SuperfluidFilmBase(PhysicsSolver):
 
     def follow_solid(self, physics_name, physics=None) -> None:
         """The film lies on the vibrating solid of that mechanics physics (coupling solid_superfluid_motion); physics:
-        the live {name: solver} of the simulation, read by a frequency response."""
+        the live {name: solver} of the simulation, read by a frequency response (of the planar family: there, with the
+        place of the film on the solid)."""
         if self.solid_name is not None:
             raise ValueError(f"{self.label}: the film moves with '{self.solid_name}' already; one solid physics must hold all "
                              'bodies that vibrate under one film')
@@ -1194,11 +1201,15 @@ class SuperfluidFilmBase(PhysicsSolver):
         solid = physics_by_name[self.solid_name]
         if solid.system.mesh is not self.static_space.mesh:
             raise ValueError(f"{self.label}: the film and the solid '{self.solid_name}' must share one mesh")
+        self._match_solid(solid)
+        return solid
+
+    def _match_solid(self, solid) -> None:
+        """ValueError for a solid that does not vibrate as the film does."""
         order = int(getattr(solid, 'azimuthal_order', 0) or 0)
         if order != self.azimuthal_order or getattr(solid, 'axisymmetric', False) != getattr(self, 'axisymmetric', False):
             raise ValueError(f"{self.label}: the solid '{self.solid_name}' vibrates with another symmetry or azimuthal order "
                              f'({order}) than the waves of the film ({self.azimuthal_order})')
-        return solid
 
     def join_modes(self, physics_by_name) -> list:
         """model.solver_hooks.JointModeSolver: take the solved modes of the solid as unknowns of the next eigen
@@ -1207,12 +1218,15 @@ class SuperfluidFilmBase(PhysicsSolver):
             return []
         from .wall_motion import solid_modes
         solid = self._checked_solid(physics_by_name)
-        self.solid_physics, self.solid_modes = solid, solid_modes(solid, self.solid_name)
+        bare = solid_modes(solid, self.solid_name)
+        self.solid_physics, self.solid_modes = solid, bare if self.solid_face is None else self.solid_face.modes(bare)
         self._film = self.wall_motion = None
         self.eigen_solve = self.selected_resonance = None
-        frequencies = self.solid_modes.frequencies
+        frequencies = bare.frequencies
         notes = [('info', f"{len(frequencies)} vibration modes of '{self.solid_name}' ({frequencies.min():.6g} to "
                           f'{frequencies.max():.6g} Hz) join the waves of the film')]
+        if self.solid_face is not None:
+            notes.append(('info', self.solid_face.text()))
         # the solid has the modes nearest its own target: all of them within `reach`, none known beyond
         centre, wanted = float(solid.target_frequency), self.target_frequency
         reach = float(np.abs(frequencies - centre).max())
@@ -1229,6 +1243,10 @@ class SuperfluidFilmBase(PhysicsSolver):
                                   'of helium / mass of solid). A soft support and more modes bring them in'))
         return notes
 
+    def wall_notes(self) -> list:
+        """What the results on a vibrating solid leave out, for their tables."""
+        return []
+
     def _add_wall_motion(self, film) -> None:
         from .wall_motion import WallMotion
         if self.solid_modes is None:
@@ -1244,7 +1262,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         film.add_wall_motion(self.wall_motion.wall(film, self.gravity_vector()))
 
     def gravity_vector(self) -> np.ndarray:
-        """(components,) g [m/s^2] against the weight along each axis of the drawing."""
+        """(components,) g [m/s^2] against the weight along each axis of the motion of the wall."""
         return self.gravity * np.asarray(self._height(np.eye(self.space.dof_points.shape[1])))
 
     @property

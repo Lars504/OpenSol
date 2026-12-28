@@ -10,9 +10,10 @@ import numpy as np
 from ..core.constants import TETRAHEDRON_MESH
 from ..core.mirror import AXIS_UNFOLD_TYPES, field_parity, field_plane_signs, image_sign, mirror_faces, unfold_faces
 from ..core.wavelengths import wavelength_label
+from ..coupling.definitions_superfluid_motion import FLAT_FILM, MOTION_COUPLING
 from ..model.definition_helpers import is_axisymmetric
 from ..model.field_data import display_data, phase_animates, phasor_partner
-from ..model.geometry import domain_map
+from ..model.geometry import bounding_box, domain_map, expand_entities, resolve_geometry
 from ..model.meshing import physics_settings
 from ..model.scene_3d import build_scene, plane_outlines
 from ..model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY, OPTOMECHANICAL_STUDIES,
@@ -503,9 +504,30 @@ class ResultsPages:
                                else self._viewer_revolution(key, info, frames[0].layers, mirrors))
         snap_to_mirrors(frames, mirrors)   # before the outlines: a cut next to a mirror plane is drawn on it
         objects = self._viewer_geometry([layer.plane for layer in frames[0].layers]) if geometry else None
+        beside = {} if revolution is None else self._films_from_above(key.partition('.')[0])
+        if beside:                             # drawn beside the section, no part of the body of revolution
+            for profile in revolution.profiles:
+                profile[:, 0] = np.minimum(profile[:, 0], max(min(beside.values()), 0.0))
+            if objects is not None:
+                objects.outlines = [[item for item in items if item.name not in beside] for items in objects.outlines]
         return write_field_viewer(path, frames, quantity, title=self._page_title(title) or info.label,
                                   subtitle=f'{key}, {source} (open_sol)', frame_kind=frame_kind, geometry=objects,
                                   mirrors=mirrors, figure=figure, flow=flow, motion=motion, revolution=revolution)
+
+    def _films_from_above(self, physics) -> dict:
+        """{object: its left end [m]} of the superfluid films on a solid's face that are drawn, seen from above, beside
+        the section of that solid physics (coupling solid_superfluid_motion)."""
+        spec = self.spec
+        films = {coupling.target for coupling in spec.couplings if coupling.enabled
+                 and coupling.type == MOTION_COUPLING and coupling.source == physics}
+        shapes, found = resolve_geometry(spec, self._built_parameters(), errors={}), {}
+        for film in spec.physics:
+            if film.name in films and film.type == FLAT_FILM:
+                for feature in film.features:
+                    if feature.enabled and feature.type == 'film':
+                        found.update({name: float(bounding_box(name, shapes)[0])
+                                      for name in expand_entities(spec, feature.selection) if name in shapes})
+        return found
 
     def _viewer_revolution(self, key, info, layers, mirrors):
         """(ViewerRevolution, mirrors) of a 2D map that is the meridional half plane of a body of revolution about

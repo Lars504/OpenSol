@@ -1,12 +1,15 @@
-"""The feature response_tensor of the superfluid film types on a drawn solid ((r, z) outlines, 3D): how far a vibrating
-solid moves along one direction per force along another, with its film and the flow in it (driven_wall.py)."""
+"""The feature response_tensor of the superfluid film types (3D and (r, z): on a drawn solid; planar: on its face): how
+far a vibrating solid moves along one direction per force along another, with its film and the flow in it
+(driven_wall.py)."""
 from ...core.backend import to_host
 from ...core.constants import TRIANGLE_MESH
 from ...core.harmonic_probe import harmonic_probe_result
 from ...core.mirror import mirror_faces
 from ...core.solver_base import ResultNotSolved
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, Param, feature_path
-from .definition_common import AXISYMMETRIC_TYPE_NAME, MOTION_COUPLING, TENSOR_FEATURE, enabled, on_vibrating_solid
+from .definition_common import (AXISYMMETRIC_TYPE_NAME, FILM_TYPE_NAME, MOTION_COUPLING, SURFACE_TYPE_NAME,
+                                TENSOR_FEATURE,
+                                enabled, on_vibrating_solid)
 from .driven_wall import FORCE, PLANES, SHAKING, ResponseTensor
 
 _READ_AT = Param(
@@ -57,7 +60,7 @@ def _apply_tensor(ctx, solver, feature_spec, values, selection):
 def _tensor_result(session, solver, tensor, feature_spec, options):
     if solver.driven_wall is None or not len(tensor.record):
         raise ResultNotSolved(f"{TENSOR_FEATURE} '{feature_spec.name}': run a {FREQUENCY_RESPONSE_STUDY} study")
-    return {**harmonic_probe_result(tensor.record), 'notes': [solver.driven_wall.text()]}
+    return {**harmonic_probe_result(tensor.record), 'notes': [solver.driven_wall.text(), *solver.wall_notes()]}
 
 
 def _validate_tensor(vctx, physics_spec, feature_spec, values):
@@ -69,18 +72,25 @@ def _validate_tensor(vctx, physics_spec, feature_spec, values):
     if not on_vibrating_solid(vctx, physics_spec):
         issues.append(Issue('error', path, 'reads the motion of the solid under the film: add the coupling '
                                            f'{MOTION_COUPLING} from that solid to this film'))
-    if physics_spec.type == AXISYMMETRIC_TYPE_NAME:
-        order = physics_spec.settings.get('azimuthal_order', 0)
+    if physics_spec.type != SURFACE_TYPE_NAME:
+        solids = [coupling.source for coupling in vctx.spec.couplings if coupling.enabled
+                  and coupling.type == MOTION_COUPLING and coupling.target == physics_spec.name]
+        carrier = (physics_spec if physics_spec.type == AXISYMMETRIC_TYPE_NAME else
+                   next((other for other in vctx.spec.physics if other.name in solids), None))
+        order = 1 if carrier is None else carrier.settings.get('azimuthal_order', 0)
         if order != 1:
             issues.append(Issue('error', path, 'a force across the axis moves a round body in waves of azimuthal_order '
-                                               f'1 only (it is {order}): set it to 1 in the film and in the solid'))
+                                               f'1 only (it is {order}): set it to 1 in ' + (
+                                                   f"'{carrier.name}'" if physics_spec.type == FILM_TYPE_NAME else
+                                                   'the film and in the solid')))
     elif mirror_faces(vctx.spec):
         issues.append(Issue('error', path, 'needs the whole body: across a mirror plane it could not move. Draw both '
                                            'halves and remove the symmetry'))
     return issues
 
 
-def _feature(plane):
+def _feature(type_name):
+    plane = type_name == SURFACE_TYPE_NAME
     directions = 'two directions x and y across the axis' if not plane else 'two directions'
     return FeatureType(
         TENSOR_FEATURE, 'Response tensor (force and motion across)', 'monitor', 'domain',
@@ -97,15 +107,18 @@ def _feature(plane):
                     'chi_xy other than chi_yx; chi_odd then is half the change of (chi_xy - chi_yx) / 2 when the flow '
                     'is turned around. Other drives of the model are solved beside it and shown as fields; without '
                     'any, the fields show the response to the first direction. '
-                    + ('Not with mirror planes. ' if plane else
-                       'azimuthal_order 1: the force is the sum of two waves that turn in opposite senses and feel '
-                       'opposite flows, the fields show the one that turns counter-clockwise. ')
+                    + {SURFACE_TYPE_NAME: 'Not with mirror planes. ',
+                       FILM_TYPE_NAME: 'azimuthal_order 1 of the solid; the objects are those of its section, x and y '
+                                       'are the axes of the film seen from above. ',
+                       AXISYMMETRIC_TYPE_NAME:
+                           'azimuthal_order 1: the force is the sum of two waves that turn in opposite senses and feel '
+                           'opposite flows, the fields show the one that turns counter-clockwise. '}[type_name]
                     + 'Every further drive costs little: one factorisation per frequency holds for both directions.',
         apply=_apply_tensor, result=_tensor_result, validate=_validate_tensor, grids=(TRIANGLE_MESH,))
 
 
-AXISYMMETRIC_FEATURES = (_feature(False),)
-SURFACE_FEATURES = (_feature(True),)
+FLAT_FEATURES, AXISYMMETRIC_FEATURES, SURFACE_FEATURES = (
+    (_feature(name),) for name in (FILM_TYPE_NAME, AXISYMMETRIC_TYPE_NAME, SURFACE_TYPE_NAME))
 
 
 def validate(vctx, physics_spec, values) -> list:

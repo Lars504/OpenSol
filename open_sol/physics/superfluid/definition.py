@@ -10,8 +10,8 @@ from .definition_3d import SURFACE_FILM
 from .definition_axisymmetric import AXISYMMETRIC_FILM
 from .definition_common import (COMMON_SETTINGS, FILM_GRIDS, FILM_TYPE_NAME, LOAD_FEATURES, MATERIAL_PROPERTIES,
                                 PROFILE_FEATURE, RESULT_FEATURES, SOLVER_ROLES, empty_regions, factor_size_issues,
-                                film_feature, film_validation, held_edge_feature, scalar_names, scalars_help,
-                                solver_settings)
+                                film_feature, film_validation, held_edge_feature, on_vibrating_solid, scalar_names,
+                                scalars_help, solver_settings)
 from .definition_estimates import memory_estimate, time_estimate
 from .definition_film_view import AUTOMATIC_RESULTS
 from .definition_topics import (set_up_topics, topic_features, topic_issues, topic_scalars, topic_settings,
@@ -55,6 +55,7 @@ def _create(ctx, physics_spec, values):
     from .solver_flat import LineFilmPhysics, PlanarFilmPhysics
     family = PlanarFilmPhysics if ctx.domain.grid_kind == TRIANGLE_MESH else LineFilmPhysics
     solver = family(ctx.domain, up_direction=values['up_direction'], empty=empty_regions(ctx),
+                    beside_solid=on_vibrating_solid(ctx, physics_spec),
                     **solver_settings(ctx, physics_spec, values))
     solver.film_ends_at_edge = values['film_ends_at_edge']
     return set_up_topics(ctx, solver, physics_spec, values)

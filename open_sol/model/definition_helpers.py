@@ -1893,7 +1893,7 @@ def _coupled_partner_names(vctx, physics_spec, joint_modes=True) -> set:
 def coupled_planar_partners(vctx, physics_spec):
     """Sorted names of the physics coupled to physics_spec by enabled couplings that are planar: their type has no
     'geometry' setting or it resolves to 'planar' (unknown partners and unresolvable settings are skipped)."""
-    partner_names = _coupled_partner_names(vctx, physics_spec)
+    partner_names = _coupled_partner_names(vctx, physics_spec, joint_modes=False)      # joint modes: no field per cell
     physics_by_name = {physics.name: physics for physics in vctx.spec.physics}
     planar = []
     for name in sorted(partner_names):

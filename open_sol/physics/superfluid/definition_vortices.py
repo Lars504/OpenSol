@@ -264,7 +264,10 @@ def _splitting_result(session, solver, record, feature_spec, options, columns=_S
         raise ResultNotSolved(f"{SPLITTING_FEATURE} '{feature_spec.name}': not solved yet (run one of the studies "
                               f"{', '.join(EIGEN_STUDIES)})")
     columns = columns + ((SOLID_COLUMNS[0],) if solver.solid_name is not None else ()) + _SOLVED_COLUMNS
-    return _table(columns, record.rows, warnings=list(record.notes), **_splitting_heat_notes(solver))
+    extra = _splitting_heat_notes(solver)
+    if solver.wall_notes():
+        extra = {'notes': [*extra.get('notes', ()), *solver.wall_notes()]}
+    return _table(columns, record.rows, warnings=list(record.notes), **extra)
 
 
 def _splitting_heat_notes(solver) -> dict:
