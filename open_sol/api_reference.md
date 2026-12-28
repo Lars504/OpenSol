@@ -35914,7 +35914,7 @@ Point vortices without mass on the film at rest, each moved by the flow of the o
 - With release_velocity also the kinds hole_release (off a post) and nucleation (off an outer edge, both with edge = k of hole_quanta_<k>) and the series release_work [J], what the flow gained by them (in energy_balance).
 - With pin_site or surface_pinning also the series pin_energy, total_energy, capture_loss [J] (all in energy_balance) and pinned_by_sites, how many of the pinned ones a site or the rough surface holds.
 - Key held_at_the_end: numbers of the held ones.
-- One vortex alone costs next to nothing however often it circles, several about 0.1 s per turn.
+- One vortex alone costs next to nothing however often it circles, several a few seconds per turn while they drift.
 - Refused: time-dependent studies.
 - Not included: creep out of a rim or site by heat (time_held of the trap_table, barrier of the pin_table), new pairs in the film, the sound of a moving vortex.
 
