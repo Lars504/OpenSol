@@ -1135,7 +1135,8 @@ class FilmVortices:
             modes = solve_film_modes(solver.new_film(), solver.target_frequency, count,
                                      eigen_solver=solver.eigen_solver, report=solver.search_report,
                                      what='waves against the flow').modes
-            return modes if heat is None else heat.own_frequencies(solver, modes)
+            modes = modes if heat is None else heat.own_frequencies(solver, modes)
+            return modes if solver.warm_solid is None else solver.warm_solid.settled(solver, modes)
 
     @contextmanager
     def reversed(self):

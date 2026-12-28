@@ -52,6 +52,7 @@ OWN_FREQUENCY_ITEM = 'waves again with the solid at their own frequencies'
 _CONDUCTIVITIES = ('k', 'k_xx', 'k_yy', 'k_zz')
 _WARM_FACTOR = 'factor of a wave with the warming solid'
 WARM_SOLID_ITEM = 'waves again with the temperature of the solid'
+LEFT_VECTOR_ITEM = 'push on the waves in a flow'
 STEADY_LIGHT_ITEM = 'film and solid at rest in the light (heat solves)'
 _STEADY_ROUNDS = 6               # light_rest: heat, k(T) and thickness in turn, more for a large steady heating
 STATIC_ITEM, WAVE_ASSEMBLY_ITEM = 'static film thickness (assembly)', 'film wave matrices'
@@ -179,6 +180,12 @@ def _warm_solid(context) -> bool:
     """A solid that warms with the wave: the film matrix depends on the frequency (thermal.own_frequencies)."""
     return any((feature.params or {}).get('conductivity') is not None
                for feature in enabled(context.physics_spec, SUBSTRATE_FEATURE))
+
+
+def _light_heats(context) -> bool:
+    """Light whose heat pushes the waves (a coupling table with light_heating)."""
+    return _coupled(context) and any((feature.params or {}).get('absorption_rate') != 0.0
+                                     for feature in enabled(context.physics_spec, LIGHT_HEATING_FEATURE))
 
 
 def _heated_solid(context, mesh) -> int:
@@ -456,12 +463,14 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
     if _solves_modes(context):
         cudss = eigen_factorization(context.solvers) in CUDSS_FACTORIZATIONS
         # the splitting table: the waves at rest, on an outline also those of the reversed flow
-        searches = 1.0 + (0 if not enabled(context.physics_spec, *SPLITTING_FEATURES) else
-                          2 if _ring_flow(context) else 1)
+        split = bool(enabled(context.physics_spec, *SPLITTING_FEATURES))
         # light that waves turn around, driven: the waves against the flow (optomechanics.opposite_waves)
-        searches += float(study == QUANTUM_NOISE_STUDY and _ring_flow(context) and _flowing(context) and any(
-            isinstance(feature.params, dict) and feature.params.get('scattering') == 'counter_propagating'
-            for feature in enabled(context.physics_spec, COUPLING_FEATURE)))
+        against = float(split and _ring_flow(context)) + float(
+            study == QUANTUM_NOISE_STUDY and _ring_flow(context) and _flowing(context) and any(
+                isinstance(feature.params, dict) and feature.params.get('scattering') == 'counter_propagating'
+                for feature in enabled(context.physics_spec, COUPLING_FEATURE)))
+        searches, wanted = 1.0 + split + against, float(wanted_resonances(
+            study_values(context.spec, context.registry, context.parameters)))
         parts.append(context.solver_work(
             'eigen', unknowns=float(size.unknowns), nnz=float(size.fields ** 2 * size.entries),
             value_bytes=16 if _damped(context) else 8, applications_per_basis=APPLICATIONS_PER_BASIS[size.fields],
@@ -471,18 +480,20 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
         if _warm_solid(context):                 # thermal.own_frequencies
             solve = te.HostSolve(float(size.unknowns), 2, True, scale=2.0 * scale)
             items.append(te.TimeItem(
-                OWN_FREQUENCY_ITEM, 'iteration',
-                float(wanted_resonances(study_values(context.spec, context.registry, context.parameters))), 'guess',
+                OWN_FREQUENCY_ITEM, 'iteration', wanted, 'guess',
                 (te.HostStream(36.0 * _STREAM_PASSES * blocks + 60.0 * quadrature), numpy_calls(300),
                  te.HostLU(float(size.unknowns), 2, True, scale=scale), (4.0, solve))))
         heated = _heated_solid(context, mesh)
         if heated:                               # warm_solid.settled: about 2 factorisations a wave
             grid = float(size.unknowns + heated), 3 if mesh.kind == TETRAHEDRON_MESH and heated > 1 else 2, True
             items.append(te.TimeItem(
-                WARM_SOLID_ITEM, 'iteration',
-                float(wanted_resonances(study_values(context.spec, context.registry, context.parameters))), 'guess',
+                WARM_SOLID_ITEM, 'iteration', wanted + against * (wanted + _EXTRA_MODES), 'guess',
                 (te.HostStream(36.0 * _STREAM_PASSES * blocks * grid[0] / size.unknowns + 60.0 * quadrature),
                  numpy_calls(400), (2.0, te.HostLU(*grid)), (6.0, te.HostSolve(*grid, scale=2.0)))))
+        if _light_heats(context) and _flowing(context) and not _ring_flow(context):          # thermal.left_vectors
+            grid = float(size.unknowns + heated), 3 if mesh.kind == TETRAHEDRON_MESH and heated > 1 else 2, True
+            items.append(te.TimeItem(LEFT_VECTOR_ITEM, 'iteration', wanted, 'guess',
+                                     (numpy_calls(200), te.HostLU(*grid), (4.0, te.HostSolve(*grid)))))
     limit, missing = math.inf, ()
     if study == TIME_DEPENDENT_STUDY:
         band = 4.0 * _BAND_ROWS * FLOAT64_BYTES * size.unknowns if size.on_curve else 0.0          # factor and solves
@@ -689,13 +700,14 @@ def _eigen_method(settings_values, context, size, names) -> SolveMethod:
         'The solved light is read just outside the coated surface; its strength there times the thickness change of a wave, '
         'added up over the film, is the change of the light frequency. A deformation by light enters the film at rest first.',
         creates=(_LIGHT,), work=(LIGHT_ITEM,)),)
-    heats = light and any((feature.params or {}).get('absorption_rate') != 0.0
-                          for feature in enabled(context.physics_spec, LIGHT_HEATING_FEATURE))
-    heat = () if not heats else (MethodStep(
+    turned = _flowing(context) and not _ring_flow(context)
+    heat = () if not _light_heats(context) else (MethodStep(
         'heat', 'Compare the heat of the light with its pressure',
         'A wave is pushed by heat where the heat meets its own temperature. That product, over the product of the '
-        'light and its thickness change, is the force of the heat in units of radiation pressure. No further solve is '
-        'needed.',
+        'light and its thickness change, is the force of the heat in units of radiation pressure. '
+        + ('In a flow that is not around an axis, temperature and thickness change are those of the wave in the '
+           'reversed flow, found with one more factorisation per wave.' if turned else 'No further solve is needed.'),
+        work=(LEFT_VECTOR_ITEM,) if turned else (),
         equation=(r'\zeta = -j \frac{\omega_{L} \kappa_{abs}}{T_{0} \omega} \frac{\int q_{1} \vartheta \, dV}'
                   r'{\int G_{1} \eta \, dA}'),
         symbols=((r'\zeta', 'heat_in_phase - j heat_delayed'), (r'\omega_{L}', 'frequency of the light'),

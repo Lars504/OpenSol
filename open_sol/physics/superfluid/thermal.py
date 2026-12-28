@@ -135,6 +135,7 @@ _NO_LOSS = 1e-11               # and the same as a share of omega x energy (1 / 
 _GROUP = 1e-3                  # modes closer than this (relative) are solved together, with G_eff at their mean
 _SETTLED = (1e-3, 1e-10)       # own_frequencies: change of omega against Im omega, against |omega|
 _MAX_ROUNDS = 12
+_LEFT_SETTLED = 1e-9           # left_vectors: relative change of a vector in a round
 _SAME = 1e-9                   # relative: a mean temperature this near to the setting is the setting
 CORNER_LOSS, CORNER_SHIFT = 0.05, 1e-3      # part of the loss, of the frequency that hangs on the mesh beside corners:
                                            # above them a warning follows
@@ -758,6 +759,39 @@ class FilmHeatModel:
                 return [_mode(system, omega, vector) for omega, vector in zip(omegas, vectors.T)]
         raise RuntimeError(f'{solver.label}: the wave at {group[0].frequency:.6g} Hz does not settle on a frequency '
                            'with the warming of the solid at that frequency; move target_frequency closer to it')
+
+
+def left_vectors(system, group) -> np.ndarray:
+    """(n, k) scaled left vectors l of the FilmModes z in one of `mode_groups` of a FilmSystem: l_i . (K - omega_i B)
+    = 0 and l_i . B z_j = delta_ij (no conjugates). Inverse iteration on the transposed pencil from the conjugate waves,
+    which they are without losses."""
+    from ...solvers.arpack_shift_invert import pattern_combination
+    from ...solvers.sparse_direct import factorize_host
+    waves, omegas = np.column_stack([_scaled(system, mode) for mode in group]), [mode.omega for mode in group]
+    image, back = system.capacity @ waves, system.capacity.T.tocsr()
+
+    def iterated(shift, chosen):
+        """The vectors of the waves `chosen` with one factor beside their frequency; None where that does not settle."""
+        # the pencil itself, solved transposed: factors of its transpose fill up ten times more
+        factor = factorize_host(pattern_combination([system.stiffness, system.capacity],
+                                                    [1.0, -complex(shift) * (1.0 + 1e-6)]))
+        vectors, before = np.conj(waves[:, chosen]), None
+        for _ in range(_MAX_ROUNDS):
+            vectors = factor.solve_host_block(back @ vectors, transpose=True)
+            vectors = vectors @ np.linalg.inv(image[:, chosen].T @ vectors)
+            if before is not None and (np.linalg.norm(vectors - before, axis=0)
+                                       <= _LEFT_SETTLED * np.linalg.norm(vectors, axis=0)).all():
+                return vectors
+            before = vectors
+        return None
+    together = iterated(np.mean(omegas), list(range(len(group))))
+    if together is not None:
+        return together
+    single = [iterated(omega, [number]) for number, omega in enumerate(omegas)]
+    if any(found is None for found in single):
+        raise RuntimeError(f'{system.film.name}: the waves near {group[0].frequency:.6g} Hz lie too close together to '
+                           'tell how light pushes each of them in this flow; ask for another target_frequency')
+    return np.column_stack(single)
 
 
 def mode_groups(modes) -> list:

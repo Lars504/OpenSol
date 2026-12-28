@@ -5,6 +5,7 @@ in substrate_conductance; light_heating.LightHeating extends it by the light."""
 # of the solid at its own temperature. The waves are found with the solid at T0 and then solved again on the larger
 # pencil (FilmHeatModel.settled); a driven film holds the solid at once. Azimuthal order m >= 1: the solid warms at that
 # order (HarmonicHeat). On a vibrating solid Theta also pushes the solid by thermal expansion, and the strain makes heat.
+# A flow of the film adds no term here: the heat between film and solid is that of the normal fluid, which is at rest.
 from dataclasses import replace
 
 import numpy as np
@@ -12,6 +13,7 @@ import numpy as np
 from ..heat.harmonic_heat import HarmonicHeat
 from .thermal import SOLID_TEMPERATURE, mode_groups
 
+WAVES = 'waves'                # use of `refuse`: modes, coupling table, driven response
 SAME_WAVE = 0.5                # overlap below which a wave on the warm solid is another one than that found
 
 
@@ -82,7 +84,7 @@ class WarmSolid:
     def settled(self, solver, modes) -> tuple:
         """The FilmModes found with the solid at T0, solved again with the solid that warms (header); ValueError for one
         that becomes another wave."""
-        self._refuse(solver)
+        self.refuse(solver)
         if not (modes and self.warms_solid(solver)):
             return modes
         size, model = self.solid(solver).size, solver.film_heat
@@ -120,13 +122,10 @@ class WarmSolid:
                     'exchange heat too strongly for a wave of the film. Check substrate_conductance and the heat '
                     'capacity of the solid')
 
-    def _refuse(self, solver) -> None:
+    def refuse(self, solver, use=WAVES) -> None:
         """ValueError for a film whose heat cannot go into this solid (validation says the same earlier)."""
         if solver.film_heat is None or solver.film_heat.name is None:
             raise ValueError(f'{self.label}: needs a film_temperature feature')
         if solver.film_heat.follows_frequency:
             raise ValueError(f'{self.label}: leave conductivity, density and specific_heat of substrate_conductance '
                              'empty')
-        if solver.vortices is not None or solver.film.flow is not None:
-            raise ValueError(f'{self.label}: the waves against a flow are solved with the solid at rest: no '
-                             'heat_physics with vortices or a steady flow')

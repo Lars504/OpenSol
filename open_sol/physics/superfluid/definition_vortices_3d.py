@@ -6,7 +6,7 @@ from ...core.constants import TETRAHEDRON_MESH
 from ...core.mirror import mirror_faces
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICS_STUDY, STATIONARY_STUDY,
                              FeatureType, Issue, Param, feature_path)
-from .definition_common import FILM_TEMPERATURE_FEATURE, SURFACE_TYPE_NAME, enabled
+from .definition_common import SURFACE_TYPE_NAME, enabled
 from .definition_vortices import (_CORE_RADIUS, _ON_A_SOLID, CURRENT_FEATURE, FLOW_TABLE_FEATURE, SOLVED_TEXT,
                                   SPLITTING_FEATURE, VORTEX_FEATURE, VORTEX_TABLE_FEATURE, _apply_hole_current,
                                   _apply_splitting, _apply_table, _hole_marks_text, _require_solved, _table,
@@ -85,10 +85,6 @@ def validate(vctx, physics_spec, values) -> list:
     if vctx.study_type not in STUDIES_WITH_FLOW:
         problems.append(f"a flow on a 3D film works in {', '.join(STUDIES_WITH_FLOW)} studies (this study: {vctx.study_type}): "
                         'change the study or disable the feature')
-    warm = enabled(physics_spec, FILM_TEMPERATURE_FEATURE, 'evaporation')
-    if warm:
-        problems.append(f"does not work together with '{warm[0].name}' ({warm[0].type}): the heat that a flow carries over a 3D "
-                        'film is not modelled. Disable one of the two (linear_damping works with a flow)')
     return [Issue('error', feature_path(physics_spec, feature), text) for feature in flows for text in problems]
 
 
@@ -113,8 +109,8 @@ SURFACE_FEATURES = (
                     'post without film (uncoated_solid), around which the flow then runs. Mesh for the waves only: for the flow '
                     'the elements near a vortex are halved until its edge, corner or the far side of a thin plate is resolved. '
                     'Within 0.2 element sizes of a vortex the liquid turns like a solid body. Vortices do not move. Refused: '
-                    'runs in time, mirror planes, film_temperature, evaporation, filled_volume, '
-                    f'corner_helium. {_ON_A_SOLID}',
+                    'runs in time, mirror planes, filled_volume, corner_helium. '
+                    f'{_ON_A_SOLID}',
         apply=_apply_vortex, validate=_validate_vortex, grids=_GRIDS),
     FeatureType(
         CURRENT_FEATURE, 'Persistent current', 'domain_condition', 'domain', min_entities=0, max_entities=1,

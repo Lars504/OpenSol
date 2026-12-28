@@ -189,6 +189,9 @@ def _check_sphere(results_by_name):
 # ---- superfluid_film_3d_vortices ----
 _DISK, _POST, _HEIGHT, _GROUND = 2e-6, 0.6e-6, 0.5e-6, 1e-6
 _MIDDLE, _TOP = 2.3e-6, 1.5e-6
+_WARM = (('film_temperature', [], {'entropy': 50.0, 'specific_heat': 300.0, 'thermal_conductivity': 0.1}),
+         ('evaporation', [], {'latent_heat': 2.1e4, 'vapour_pressure': 80.0, 'accommodation_coefficient': 0.8}),
+         ('substrate_conductance', ['disk'], {'conductance': 300.0}))                  # shifts the splitting by 0.3 %
 
 
 def _model(title, physics_type, geometry, features, mesh, size, settings, count):
@@ -220,17 +223,22 @@ def _disk_specs():
     boxes = [GeometrySpec(name, 'rectangle', {'x0': 0.0, 'y0': low, 'x1': radius, 'y1': high})
              for name, radius, low, high in (('disk', _DISK, _GROUND, _TOP), ('post', _POST, 0.0, _GROUND))]
     ring = FeatureSpec('one', 'spread_vortices', [], {'net_quanta': 1, 'inner_radius': 0.5 * _DISK})
-    return {'solid': _solid_model([_vortex(0.3 * _DISK, 0.4 * _DISK)]),
-            'outline': _model('the same vortex spread over a ring', _OUTLINE, boxes, [ring],
+    warm, settings = [FeatureSpec(name, name, places, params) for name, places, params in _WARM], {
+        'temperature': 1.2, 'target_frequency': 3.4e5}
+    return {'solid': _solid_model([_vortex(0.3 * _DISK, 0.4 * _DISK), *warm], **settings),
+            'outline': _model('the same vortex spread over a ring', _OUTLINE, boxes, [ring, *warm],
                               MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=0.1e-6),
-                              (2.6e-6, 2e-6), {'azimuthal_order': 1}, 2)}
+                              (2.6e-6, 2e-6), {'azimuthal_order': 1, **settings}, 2)}
 
 
 def _check_disk(results_by_name):
     checks, solid, outline = SubChecks(), results_by_name['solid'], results_by_name['outline']
     checks.add_relative('splitting', _cell(solid, 'split', 'first_order_splitting'),
                         _cell(outline, 'split', 'first_order_splitting'), 2e-3)
-    checks.add_relative('solved', _cell(solid, 'split', 'solved_splitting'), _cell(solid, 'split', 'first_order_splitting'), 1e-3)
+    heated = [_cell(film, 'split', 'solved_splitting') / _cell(film, 'split', 'first_order_splitting')
+              for film in (solid, outline)]
+    checks.add_relative('solved', *heated, 1e-3)                                     # the heat of the waves is in it
+    checks.add('heat_matters', heated[1] > 1.002, heated)
     checks.add_error('axis', abs(_cell(solid, 'split', 'axis_z') - 1.0), 1e-3)
     checks.add_relative('angular_momentum', _cell(solid, 'flow', 'angular_momentum_z'),
                         _cell(outline, 'flow', 'angular_momentum'), 1e-3)
@@ -269,7 +277,6 @@ def _check_refusals(results_by_name):
     for name, text, features in (
             ('no_place', 'has no place', [FeatureSpec('one', 'vortex')]),
             ('no_hole', 'marks no hole', [FeatureSpec('current', 'persistent_current')]),
-            ('film_temperature', 'heat that a flow carries', [_vortex(0.0), FeatureSpec('warm', 'film_temperature')]),
             ('corner_helium', 'along corners', [_vortex(0.0), FeatureSpec('corner', 'corner_helium')])):
         found = errors(*features)
         checks.add(name, text in found, found)
@@ -294,12 +301,13 @@ SURFACE_VORTEX_CASES = (
         no_runs, _check_sphere),
     SelfTestCase(
         'superfluid_film_3d_vortices', 'Superfluid film (3D): a vortex on a disk on a post',
-        'A vortex halfway out on top splits the lowest waves as the same vortex spread over a ring in the axisymmetric type; '
+        'A vortex halfway out on top splits the lowest waves as the same vortex spread over a ring in the axisymmetric '
+        'type, both with the heat of the waves; '
         'angular momentum, drift against the conformal map of the film, tables, crests around and picture.',
         _disk_specs, _check_disk),
     SelfTestCase(
         'superfluid_film_3d_vortex_refusals', 'Superfluid film (3D): refused flows',
-        'A vortex without a place, a current without a hole, a film temperature, helium in corners and a run in time are '
+        'A vortex without a place, a current without a hole, helium in corners and a run in time are '
         'refused; a complete set is accepted.',
         no_runs, _check_refusals),
 )
