@@ -409,8 +409,8 @@ const MOVING = DATA.moving_flow && !RUN.velocity ? { ...DATA.moving_flow } : nul
 const ENERGIES = DATA.energies.map((e) => ({ ...e, kelvin: f32(e.kelvin) })), LIGHT = DATA.light ? f32(DATA.light) : null;
 const TRAPS = DATA.traps.map((t, i) => ({ ...t, index: i, normal: UP_AXIS, name: t.number ? (LIGHT ? 'Light trap ' : 'Trap ') + t.number : 'Trap read off the map' }));
 const WINDOW = DATA.window;                    // where the vortices move, when that is a small part of the film
-const FREE = -1, ROUGH = -2, ABSENT = -3;      // what holds a vortex: core/film_scene.py; >= 0: a pin
-const CURRENTS = DATA.currents, PINS = DATA.pins.map((p) => ({ ...p, normal: UP_AXIS }));
+const FREE = -1, ROUGH = -2, ABSENT = -3, ROUGH_ROUND = -4;      // what holds a vortex: core/film_scene.py; >= 0: a pin
+const CURRENTS = DATA.currents, PINS = DATA.pins.map((p) => ({ ...p, normal: p.normal || UP_AXIS }));
 function vortexPlace(v, time) {
   // where a vortex is: on its path at `time` (null: not there), its place in the picture at rest without a time
   if (time === null || !v.moves) return finitePoint(v.position) ? v.position : null;
@@ -1491,7 +1491,7 @@ function heldAt(v, time) {                    // what holds a vortex then: a pin
 }
 const heldBy = (name) => name === 'rough surface' ? 'held by the rough surface' : PINS.some((p) => p.label === name) ? "held by pin '" + name + "'" : name ? 'held by ' + name : 'held';
 function holdText(v, time) {                  // 'free', or 'held by ..'
-  const k = heldAt(v, time), at = k === null ? (v.pinned ? v.hole : null) : k === ROUGH ? (TURN ? 'a rim' : 'rough surface') : k >= 0 ? PINS[k].label : null;
+  const k = heldAt(v, time), at = k === null ? (v.pinned ? v.hole : null) : k === ROUGH ? (TURN ? 'a rim' : 'rough surface') : k === ROUGH_ROUND ? 'rough surface' : k >= 0 ? PINS[k].label : null;
   if (at !== null) return heldBy(at); const t = trapNow(v, time); return t === null ? 'free' : t.number ? 'in ' + t.name.toLowerCase() : LIGHT ? 'in a light trap' : 'in a trap';
 }
 const isHeld = (text) => text.startsWith('held');

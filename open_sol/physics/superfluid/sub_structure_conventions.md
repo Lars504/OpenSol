@@ -283,6 +283,16 @@ objects and every registration point are in the header of `solver.py`. Here is o
   energy but leave speeds 20 % wrong.
 - A sharp rim is a kink of W: the speed jumps there and a vortex is held by both sides. Never step over it or take a
   slope on it (`RoundMotion` ends a step on it). Alone it comes to rest there: it has no orbit frequency.
+- Pinning sites act on vortices by their energy and by holding them only; film and flow stay as they are, also with a
+  `thickness_change`, which is a way to give the depth. That is why round bodies have them (`RoundSites`): they are the
+  only thing there that is not round. What changes D beside the axis (a spot of light) has no place in a `RoundFilm`.
+- Distance to a site: `PinSites._offset` alone knows the geometry, on outlines (s, phi) with the chord that is exact
+  where the face unrolls into a plane. Across a sharp bend there is none: such a site is refused, never cut off.
+  Points are rows of `RoundFilm.marks` there, vectors (around, along the outline).
+- A `RoundMotion` ends a step where a vortex enters the radius of a site and feels its force from then on only
+  (`inside`): energies of sites far from it are 0, and the balance of energy needs the entry exactly.
+- A post on an outline lets vortices go by the rules of the plane. Vortices alone make the circulation around the first
+  edge line, so a new one takes its quanta by itself; at the last line without a pole at the start `current` pays.
 - Recorded places of a vortex may lie many turns apart: never join them by lines, nor sum their distances, without the
   `turned` of the history (and the summed angle on outlines). `film_view` draws gaps, on outlines the slow drift.
 - A ring of light with 2 M spots has 2 M waves along its trap: rays around a ring take their number from
@@ -297,6 +307,9 @@ objects and every registration point are in the header of `solver.py`. Here is o
   without a sign of it: take whole groups (`SurfaceVortices._modes_at_rest`).
 - The drift of a vortex on a 3D film comes from an integral over a wide test function (`SurfaceFlow.slope_reads`): the
   slope in one triangle keeps an error that no mesh of the film removes, as elements there follow the nearest edge.
+- Corners of flat facets on a round shape are tips of cones and drive a vortex as 1 / distance (150 mm/s 1 nm from a
+  rim's corner instead of 0.4): `SurfaceFlow.corner_speeds`, in velocity_error, with a warning, never taken off. Finer
+  elements of the flow do not help, bent faces (geometry_order 2) do. Tests near a rim need those.
 - On a plane the outer edge is a wall for vortices: every result about their place, energy or drift carries
   `definition_vortices.rim_notes`, which `film_ends_at_edge` silences.
 - The stream function uses the thickness without the dent of its own flow (one extra static solve).
@@ -496,7 +509,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Convex edges: corners where three creases meet, walls that change the angle of an edge as they vibrate, 45 degree
   chamfers on 3D meshes of flat facets (`convex_edges`).
 - Vortices: 1D films, motion, pins and clusters on 3D faces, there also a flow with mirror planes;
-  on outlines single sites that hold one, `corner_helium` beside single ones, closed rings of film, motion in time;
+  on outlines pairs born in the film (they need the flow all over the surface at every step, `RoundMotion` knows it at
+  vortices and edges), `corner_helium` beside single ones, closed rings of film, motion in time;
   pairs and creep by heat, a rate of new pairs, waves that lose what a new vortex takes, vortices of an earlier run
   beside drawn ones, damping of waves by held vortices (`shaking_loss` reports it),
   sound of a moving vortex (`capture_loss` stands for it at a site), a generator of random sites, the 1 / r^2 tail of

@@ -34,6 +34,14 @@ numpy, scipy inside functions."""
 #   d_a u(x_i) = <d_a u_h>_t + D_i [F(w_a) - int (1/D) grad u_h . grad w_a],   F the right-hand side:
 # its error is that of u_h times that of a second smooth solution, about 100 x smaller and falling with the mesh. A smaller T
 # has a larger error: the difference is velocity_error.
+#
+# Corners of the mesh. Where flat facets leave out the angle e the surface is the tip of a cone, which drives a vortex at the
+# distance r around it with (kappa n / 4 pi) e / (2 pi - e) / r. The smooth body has the same turn spread evenly: along a
+# rim with corners h apart sum_k 1 / (z - k h) - its mean = (pi / h) (cot(pi z / h) +- i) is false, z = (along, away from) the
+# rim; elsewhere 1 / r - r / R^2 inside the disk pi R^2 that is the corner's share of the area. `corner_speeds`: the
+# largest one of the corners around each vortex, times 1 - (1 - r^2 / t^2)^3 for r < t: the mean <..>_t of 1 / r that the slope
+# above takes. It is an error, not taken off: only the drawing knows whether the
+# corner is real.
 # Sphere, quanta +1 and -1 at the angle g: psi = (kappa D / 2 pi) sum n_i ln|x - x_i|, E = (kappa^2 D / 2 pi) ln(2 R sin(g / 2) /
 # a0), speed kappa cot(g / 2) / (4 pi R).
 import math
@@ -279,7 +287,7 @@ class SurfaceFlowSolution:
 
     def vortex_velocities(self, core_radius) -> tuple:
         """((n, 3) [m/s] with which the flow carries every vortex, were it free; (n,) [m/s] its error by the mesh around
-        the vortex: what the smaller test functions change)."""
+        the vortex: what the smaller test functions change, and what corners of the mesh do (`corner_speeds`))."""
         flow, kappa = self.flow, CIRCULATION_QUANTUM
         surplus = kappa * np.bincount(flow.part, self.quanta, minlength=len(flow.free_lines)) / flow.part_areas
         surplus[np.array(flow.free_lines) >= 0] = 0.0                       # goes around the edge line, else spread evenly
@@ -291,7 +299,8 @@ class SurfaceFlowSolution:
         lengths = np.log(core_radius / flow.reaches) + _TAIL
         slopes += (kappa / (2.0 * _TWO_PI) * self.quanta * lengths)[:, None] * flow.mass_slopes
         velocities = np.cross(flow.normals, slopes / flow.mass[:, None])
-        return velocities[0], np.linalg.norm(velocities[1] - velocities[0], axis=1)
+        return (velocities[0], np.linalg.norm(velocities[1] - velocities[0], axis=1)
+                + np.abs(self.quanta) * flow.corner_speeds()[0])
 
 
 class SurfaceFlow:
@@ -324,7 +333,7 @@ class SurfaceFlow:
         self.root = np.sqrt(self._mass_at(np.repeat(self.mesh.parents, fine.n_points), inside.reshape(-1, 3),
                                           slopes=False)[0].reshape(fine.weights.shape))
         self.part_areas = np.bincount(loops.part_of_element, space.element_areas, minlength=space.n_components)
-        self._slope_reads = None
+        self._slope_reads = self._corner_speeds = None
         self._find_homes()
         self._strips()
         self._loads()
@@ -376,6 +385,34 @@ class SurfaceFlow:
             raise ValueError(f'{self.name}: a vortex lies exactly on an edge of the film or of the solid at {place_of(position)}: '
                              'move it')
         return REACH * reach
+
+    def corner_speeds(self) -> tuple:
+        """Per vortex of one quantum (false speed [m/s] by a corner of the mesh (module header), distance [m] of that corner,
+        angle [rad] missing there)."""
+        if self._corner_speeds is None:
+            loops, found = self.loops, np.zeros((3, len(self.elements)))
+            missing, areas, along = loops.corner_tips() if len(self.elements) else (None,) * 3
+            supports = self._supports() if len(self.elements) else ()
+            for index, (element, position) in enumerate(zip(self.elements, self.positions)):
+                beside = np.isin(loops.corner_dofs, loops.corner_dofs[element]).any(axis=1)
+                nodes = np.unique(loops.corner_dofs[beside])
+                away = position - loops.space.dof_points[nodes]
+                distance = np.maximum(np.linalg.norm(away, axis=1), 1e-30)
+                spacing = np.linalg.norm(along[nodes], axis=1)
+                fields = np.maximum(1.0 / distance - math.pi * distance / areas[nodes], 0.0)
+                rim = spacing > 0.0
+                x = (away[rim] * along[nodes[rim]]).sum(axis=1) / spacing[rim]
+                z = math.pi / spacing[rim] * (x + 1j * np.sqrt(np.maximum(distance[rim] ** 2 - x * x, 0.0)))
+                turn = np.exp(2j * z)                                                       # cot z + i = 2 i turn / (turn - 1)
+                fields[rim] = np.minimum(2.0 * math.pi / spacing[rim] * np.abs(turn) / np.abs(turn - 1.0),
+                                         1.0 / distance[rim])
+                seen = 1.0 - np.maximum(1.0 - (distance / (SOFT * supports[index])) ** 2, 0.0) ** 3
+                speeds = (CIRCULATION_QUANTUM / (2.0 * _TWO_PI) * fields * seen
+                          * np.abs(missing[nodes] / (_TWO_PI - missing[nodes])))
+                worst = int(np.argmax(speeds))
+                found[:, index] = speeds[worst], distance[worst], missing[nodes[worst]]
+            self._corner_speeds = tuple(found)
+        return self._corner_speeds
 
     def _find_homes(self) -> None:
         """The triangle that holds every vortex and what a read there needs."""
@@ -507,18 +544,23 @@ class SurfaceFlow:
                     index, self.elements[others], self.shares[others], self.positions[others])
 
     # ---- slopes at the vortices ----
+    def _supports(self) -> np.ndarray:
+        """(n,) [m] radius of the largest test function of the slope at every vortex."""
+        apart = np.linalg.norm(self.positions[:, None] - self.positions, axis=-1)
+        np.fill_diagonal(apart, np.inf)
+        return np.minimum(self.reaches, CLEAR * apart.min(axis=1))
+
     def slope_reads(self) -> list:
         """Per vortex what gives grad (psi - sum S) there (module header "Slope") with test functions of the reaches
         SUPPORTS x the largest: triangles (k,), weights (2, k, 6, 2) of psi - sum S at their dofs, (2, n, 2) of the quanta
         behind the other terms, (2, 2) of an even source, tangents (2, 3)."""
         if self._slope_reads is None:
-            apart = np.linalg.norm(self.positions[:, None] - self.positions, axis=-1)
-            np.fill_diagonal(apart, np.inf)
-            self._slope_reads = [self._slope_read(index, apart[index]) for index in range(len(self.elements))]
+            self._slope_reads = [self._slope_read(index, reach) for index, reach in enumerate(
+                self._supports() if len(self.elements) else ())]
         return self._slope_reads
 
-    def _slope_read(self, index, apart) -> tuple:
-        normal, reach = self.normals[index], min(self.reaches[index], CLEAR * apart.min(initial=np.inf))
+    def _slope_read(self, index, reach) -> tuple:
+        normal, apart = self.normals[index], np.linalg.norm(self.positions - self.positions[index], axis=1)
         tangents = np.linalg.svd(normal[None])[2][1:]
         around = self._points_around(index)
         near = ((around[3] - self.positions[index]) ** 2).sum(axis=1) < reach ** 2
@@ -539,7 +581,7 @@ class SurfaceFlow:
                 * CIRCULATION_QUANTUM * self.mass[index] / _TWO_PI
                 * _logarithm(squares / self.reaches[index] ** 2)[1] / self.reaches[index] ** 2)[:, None] * along
         used, at = np.unique(triangles, return_inverse=True)
-        reads, sources, sizes = [], np.zeros((len(SUPPORTS), len(apart), 2)), []
+        reads, sources, sizes = [], np.zeros((len(SUPPORTS), len(self.elements), 2)), []
         for number, outer in enumerate(reach * np.array(SUPPORTS)):
             inner = SOFT * outer
             (small, small_slope), (large, large_slope) = _softened(squares, inner), _softened(squares, outer)

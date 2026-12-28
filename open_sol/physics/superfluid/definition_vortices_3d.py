@@ -195,8 +195,8 @@ SURFACE_FEATURES = (
                     'which the flow of all others, the shape of the surface and the slope of the film would carry it (it is '
                     'held still), edge_distance [m]: straight distance to the nearest edge of the film, velocity_error [m/s]: '
                     'what the mesh leaves open of the velocity (a warning follows where that is a '
-                    'large part and a finer mesh helps). Round walls of flat facets (geometry_order 1) shift the drift of a '
-                    'vortex close to them by more than that: take order 2 there. '
+                    'large part), with what a corner of the mesh nearby does: flat facets on a round shape '
+                    '(geometry_order 1) meet in tips that drive a vortex the faster the closer it is. Take order 2 there. '
                     "Sources 'edge' (every edge of the film) and 'handle' (lines around holes through coated objects and around "
                     'their arms): x, y, z the centre of the line, quantum_number around it, counter-clockwise '
                     'seen from the + side of axis.',

@@ -35,8 +35,8 @@ _BALL_CELLS, _SECTION = 8, (0.6e-6, 1.4e-6, 0.6e-6)                         # se
 _RING_CELLS = 32, 6, 4                                                      # around, across, up
 
 
-def _ring_mesh():
-    """Ring around z, its underside at z = 0: a bent box of tetrahedra with curved mantles."""
+def _ring_mesh(curved=True):
+    """Ring around z, its underside at z = 0: a bent box of tetrahedra, its mantles curved or of flat facets."""
     from ...fem.curved3d import AnalyticSurface, curved_mesh
     from ...fem.mesh3d import _KUHN_PATHS, build_tetrahedron_mesh
     inner, outer, height = _SECTION
@@ -54,8 +54,9 @@ def _ring_mesh():
             nodes.append(corner.copy())
         tets.append(np.stack([(node[:, 0] % counts[0] * (counts[1] + 1) + node[:, 1]) * (counts[2] + 1) + node[:, 2]
                               for node in nodes], axis=1))
-    return curved_mesh(build_tetrahedron_mesh(points, np.concatenate(tets)),
-                       [AnalyticSurface('cylinder', np.zeros(3), size, 2, height) for size in (inner, outer)])
+    mesh = build_tetrahedron_mesh(points, np.concatenate(tets))
+    return mesh if not curved else curved_mesh(
+        mesh, [AnalyticSurface('cylinder', np.zeros(3), size, 2, height) for size in (inner, outer)])
 
 
 def _loops(mesh, kept=None):
@@ -142,7 +143,20 @@ def _check_flow(results_by_name):
     checks.add_relative('arm_energy', tube.energy(_CORE), 4.0 * math.pi ** 2 * unit / around, 1e-3)
     checks.add_relative('both_energy', both.energy(_CORE), hole.energy(_CORE) + tube.energy(_CORE), 1e-6)
     checks.add_relative('hole_angular_momentum', hole.angular_momentum()[2], kappa * _MASS * area / (2.0 * math.pi), 1e-3)
+    _check_flat_corner(checks, loops)
     return checks.result()
+
+
+def _check_flat_corner(checks, bent) -> None:
+    """A vortex on top, 10 nm from a corner of the mesh on the outer rim: what flat facets change of its speed is the false
+    part that the program works out."""
+    _, outer, height = _SECTION
+    places = [[outer - 10e-9, 0.0, height], [-0.5 * sum(_SECTION[:2]), 0.0, height]]
+    (right, _), (wrong, errors) = (_flow(loops, places).solve([1, -1], [], []).vortex_velocities(_CORE)
+                                   for loops in (bent, _loops(_ring_mesh(curved=False))))
+    false, speed = float(np.linalg.norm(wrong[0] - right[0])), float(np.linalg.norm(right[0]))
+    checks.add('flat_corner_matters', false > 2.0 * speed, [false, speed])
+    checks.add_error('flat_corner_known', abs(float(errors[0]) / false - 1.0), 0.05)
 
 
 # ---- superfluid_film_3d_vortex_sphere (no runs) ----
@@ -343,7 +357,7 @@ SURFACE_VORTEX_CASES = (
         'superfluid_film_3d_vortex_flow', 'Superfluid film (3D): flow of vortices and currents on curved solids',
         'A pair of opposite vortices on a sphere, one vortex on half a sphere with an edge, and one quantum through the hole and '
         'around the arm of a ring: speed, energy, angular momentum and drift against closed forms; two equal vortices on a '
-        'closed film are refused.',
+        'closed film are refused. What a corner of flat facets adds to the speed of a vortex near it is in velocity_error.',
         no_runs, _check_flow),
     SelfTestCase(
         'superfluid_film_3d_vortex_sphere', 'Superfluid film (3D): splitting of waves on a sphere by vortices',

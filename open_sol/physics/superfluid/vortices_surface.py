@@ -493,12 +493,26 @@ class SurfaceVortices(FilmVortices):
     def unsure_speeds(self, core_radius) -> list:
         """Warnings on vortices whose drift the mesh leaves open."""
         speeds, errors = self.solution.vortex_velocities(core_radius)
-        own = CIRCULATION_QUANTUM * np.abs(self.quanta) / (2.0 * math.pi * self.flow.reaches)
-        unsure = np.flatnonzero((errors > UNSURE * np.linalg.norm(speeds, axis=1)) & (errors > COARSE * own))
+        sizes, own = np.linalg.norm(speeds, axis=1), np.abs(self.quanta)
+        flow, false, warnings = self.flow, own * self.flow.corner_speeds()[0], []
+        least = COARSE * CIRCULATION_QUANTUM * own / (2.0 * math.pi * flow.reaches)
+        unsure = np.flatnonzero((false > UNSURE * sizes) & (false > least))
+        if len(unsure):
+            worst = unsure[np.argmax(false[unsure])]
+            _, away, missing = (float(value[worst]) for value in flow.corner_speeds())
+            warnings.append(
+                f'{len(unsure)} vortex(es) lie too near to a corner of the mesh, e.g. vortex {worst + 1}: '
+                f'{away * 1e9:.3g} nm from one where the flat facets of the mesh make a tip of {math.degrees(missing):.2g} '
+                f'degrees that a smooth body does not have. About {false[worst]:.2g} m/s of its {sizes[worst]:.2g} m/s come '
+                'from there and are false (in velocity_error). Set geometry_order 2 in the mesh, which bends the faces of '
+                'round shapes; shapes from a CAD file stay flat: refine the mesh there and keep vortices half an element away '
+                'from its corners')
+        errors = errors - false
+        unsure = np.flatnonzero((errors > UNSURE * sizes) & (errors > least))
         if not len(unsure):
-            return []
+            return warnings
         worst = unsure[np.argmax(errors[unsure])]
-        return [f'the drift of {len(unsure)} vortex(es) is not resolved, e.g. of vortex {worst + 1}: '
+        return [*warnings, f'the drift of {len(unsure)} vortex(es) is not resolved, e.g. of vortex {worst + 1}: '
                 f'{np.linalg.norm(speeds[worst]):.2g} m/s with an error of about {errors[worst]:.2g} m/s '
                 '(velocity_error). Refine the mesh of the surface around them']
 

@@ -297,9 +297,10 @@ class RoundFilm:
         factor = 2.0 * current * sense
         return (UNIT * (own + factor * cross), UNIT * (slope + factor * tilt) / np.exp(values[..., _LNR]), values)
 
-    def _together(self, u, angle, cell, values, slopes) -> tuple:
-        """(G (pairs,), dG/du of the earlier and of the later one, dG/d(phi_i - phi_j), earlier, later) of all pairs."""
-        first, second = np.triu_indices(len(u), 1)
+    def _together(self, u, angle, cell, values, slopes, pairs=None) -> tuple:
+        """(G (pairs,), dG/du of the earlier and of the later one, dG/d(phi_i - phi_j), earlier, later) of all pairs, or
+        of the index pairs given."""
+        first, second = np.triu_indices(len(u), 1) if pairs is None else pairs
         swap = u[first] > u[second]
         first, second = np.where(swap, second, first), np.where(swap, first, second)
         before, behind = self._pair_tables()
@@ -371,6 +372,28 @@ class RoundFilm:
         r = np.exp(values[:, _LNR])
         return RoundState(UNIT * energy, UNIT * along / r, UNIT * around / r, r, values)
 
+    def flow_past(self, places, angles, u, angle, quanta, current=0) -> np.ndarray:
+        """(k,) [m/s] around the axis, at places, angles (k,), of the flow of vortices at u, angle (n,) and a current."""
+        count, own = len(places), len(u)
+        u, angle = np.concatenate([places, u]), np.concatenate([angles, angle])
+        cell = self.cell_of(u)
+        values, slopes = self._read(u, cell)
+        lean = self._mean_flow(u[:count], values[:count], False)[1][1]
+        along = 2.0 * current * lean
+        if own:
+            pairs = np.repeat(np.arange(count), own), count + np.tile(np.arange(own), count)
+            _, d_low, d_high, _, first, _ = self._together(u, angle, cell, values, slopes, pairs)
+            slope = np.where(first < count, d_low, d_high).reshape(count, own)
+            along = along + 2.0 * slope @ np.asarray(quanta, dtype=np.float64)
+        return UNIT * along / (np.exp(values[:count, _LNR]) * CIRCULATION_QUANTUM * values[:count, _D])
+
+    def own_flow(self, places, core, current=0) -> np.ndarray:
+        """(k,) [m/s] around the axis: the flow that carries one quantum alone at places (k,), and that of a current."""
+        places = np.asarray(places, dtype=np.float64)
+        values, _, _, tilt, (_, lean) = self._own(places, self.cell_of(places), core, False)
+        return (UNIT * (tilt + 2.0 * current * lean)
+                / (np.exp(values[:, _LNR]) * CIRCULATION_QUANTUM * values[:, _D]))
+
     def _current_energy(self, core) -> float:
         """int D du of a current, down to the core on a pole."""
         total = self.whole
@@ -398,6 +421,11 @@ class RoundFilm:
         """h [m] of the film at u."""
         return self._read(np.asarray(u, dtype=np.float64), self.cell_of(u))[0][..., _H]
 
+    def mass_at(self, u) -> np.ndarray:
+        """D = rho_s d [kg/m^2] at u (n,)."""
+        u = np.asarray(u, dtype=np.float64)
+        return self._read(u, self.cell_of(u))[0][..., _D]
+
     def at_arc(self, s) -> float:
         """u at the distance s [m] along the outline."""
         knots = self._knot_values(_S)
@@ -417,6 +445,18 @@ class RoundFilm:
         """(r, z) [m] at u."""
         values = self._read(np.asarray(u, dtype=np.float64), self.cell_of(u) if cell is None else cell)[0]
         return np.exp(values[..., _LNR]), values[..., _Z]
+
+    def marks(self, u, angle, cell=None) -> np.ndarray:
+        """(n, 4) distance along the outline s [m], angle, distance from the axis r [m], dr / ds of places (n,)."""
+        u = np.asarray(u, dtype=np.float64)
+        values, slopes = self._read(u, self.cell_of(u) if cell is None else cell)
+        return np.stack([values[:, _S], np.asarray(angle, dtype=np.float64), np.exp(values[:, _LNR]),
+                         slopes[:, _LNR]], axis=1)
+
+    def widens_from(self, end) -> bool:
+        """The film does not go inwards from its first (0) or last (1) edge line: it ends there around a post."""
+        slope = self.marks(self.u[[-1 if end else 0]], [0.0])[0, 3]
+        return bool((-slope if end else slope) > -1e-6)
 
     def crease_at(self, u) -> int | None:
         """Number of the crease at u, None beside them."""

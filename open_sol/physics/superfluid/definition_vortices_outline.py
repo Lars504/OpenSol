@@ -1,8 +1,10 @@
-"""The features for single vortices on the film of a round body (axisymmetric film type): vortex, vortex_motion,
-trap_table, vortex_energy_curve; and earlier_vortices, those that a run on a flat film left."""
+"""The features for single vortices on the film of a round body (axisymmetric film type): vortex, pin_site,
+surface_pinning, vortex_motion, trap_table, pin_table, vortex_energy_curve; and earlier_vortices, those that a run on a
+flat film left."""
 # Runtime: vortices_outline.OutlineVortices, OutlineTraps (physics: vortex_outline, vortex_outline_motion). The features
 # have the names, columns and series of their planar relatives (definition_vortices, definition_light) wherever the
 # meaning is the same.
+from dataclasses import replace
 from functools import partial
 
 import numpy as np
@@ -10,26 +12,29 @@ import numpy as np
 from ...core.constants import TRIANGLE_MESH
 from ...core.solver_base import ResultNotSolved
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path
+from . import definition_vortices
 from .definition_common import AXISYMMETRIC_TYPE_NAME, enabled
 from .definition_corners import CORNER_FEATURE
 from .definition_filling import FILLED_FEATURE
 from .definition_light import HEAT_HELP, PATTERN_FEATURE, TRAP_FEATURE
-from .definition_vortices import (_CORE_RADIUS, _ON_A_SOLID, _PART, _QUANTUM_NUMBER, CLOCKWISE, CLUSTER_FEATURE,
-                                  COUNTER_CLOCKWISE, MAKING_SPEEDS, MAX_TRACKS, MOTION_FEATURE, PIN_FEATURE,
-                                  SPREAD_FEATURE, START_FEATURE, SURFACE_PIN_FEATURE, VORTEX_FEATURE,
-                                  _START_COLUMNS, _START_FROM, _START_TIME, _apply_start, _places, _require_solved,
-                                  _table, _validate_start, _validate_vortex, _vortices, body_start_result)
+from .definition_vortices import (_CORE_RADIUS, _ON_A_SOLID, _PART, _PIN_COLUMNS, _QUANTUM_NUMBER, AT_RADIUS,
+                                  CLOCKWISE, CLUSTER_FEATURE, COUNTER_CLOCKWISE, MAX_TRACKS,
+                                  MOTION_FEATURE, PIN_FEATURE, PIN_TABLE_FEATURE, SPREAD_FEATURE,
+                                  START_FEATURE, SURFACE_PIN_FEATURE, VORTEX_FEATURE, _START_COLUMNS, _START_FROM,
+                                  _START_TIME, _apply_start, _apply_surface_pinning, _apply_table, _param, _pin_strength,
+                                  _places, _require_solved, _table, _validate_pins, _validate_start, _validate_vortex,
+                                  _vortices, body_start_result)
 
 CURVE_FEATURE = 'vortex_energy_curve'
 OWN_COLUMNS = (('film_part', '1'), ('distance', 'm'), ('edge_radius', 'm'))        # behind vortex_traps.COLUMNS
 _GRIDS = (TRIANGLE_MESH,)
 _NOT_ROUND = {
-    PATTERN_FEATURE: 'light that varies around the axis is not round. A flat film: superfluid_film; light that is even '
-                     'around the axis: em_fdfd_bor with an optical_deformation coupling',
-    PIN_FEATURE: 'one site that holds a vortex is not round: use superfluid_film. The rims of the body hold vortices '
-                 f'without it ({TRAP_FEATURE} lists them)',
-    SURFACE_PIN_FEATURE: 'a rough surface that holds vortices is known on flat films only: use superfluid_film',
+    PATTERN_FEATURE: 'a spot of light or heat beside the axis is not round: it changes the thickness of the film there, '
+                     'and with it the flow of every vortex, which is known here for round films only (unlike a '
+                     f'{PIN_FEATURE}, which leaves the film as it is). A flat film: superfluid_film; light that is '
+                     'even around the axis: em_fdfd_bor with an optical_deformation coupling',
     CLUSTER_FEATURE: f'scatters vortices over a flat film: give a {VORTEX_FEATURE} feature positions and angles'}
+PIN_COLUMNS = (('angle', 'deg'), ('distance', 'm'), ('film_part', '1'))            # behind those of the flat pin_table
 START_COLUMNS = (*_START_COLUMNS, ('earlier_x', 'm'), ('earlier_y', 'm'))
 AXISYMMETRIC_SCALARS = {'trap_depth': 'energy a vortex needs to leave the deepest trap [J], 0 without one (with a '
                                       'trap_table)'}
@@ -54,6 +59,13 @@ def _apply_vortex(ctx, solver, feature_spec, values, selection):
     return None
 
 
+def _apply_pins(ctx, solver, feature_spec, values, selection):
+    places = _places(ctx, feature_spec, values, selection)
+    _vortices(solver).add_sites(feature_spec.name, places, np.radians(_angles(len(places), values)),
+                                **_pin_strength(feature_spec, values))
+    return None
+
+
 class _Motion:
     """Settings of one vortex_motion feature and the path it solved."""
 
@@ -72,7 +84,10 @@ class _Motion:
 def _apply_motion(ctx, solver, feature_spec, values, selection):
     from .vortex_motion import VortexMotion
     _vortices(solver).set_motion(VortexMotion(values['friction'], values['transverse_friction'], values['core_radius'],
-                                              values['capture_distance'], name=solver.label))
+                                              values['capture_distance'], name=solver.label,
+                                              release_velocity=values['release_velocity'],
+                                              edge_nucleation=values['edge_nucleation']),
+                                 capture=values['capture'] == AT_RADIUS, seed=values['seed'])
     return _Motion(values['duration'], values['samples'])
 
 
@@ -89,11 +104,17 @@ def _apply_curve(ctx, solver, feature_spec, values, selection):
 
 # ---- results ----
 def _motion_result(session, solver, motion, feature_spec, options):
+    from .vortex_pinning import FREE
     history = motion.history(solver)
     if history is None:
         raise ResultNotSolved(f"{MOTION_FEATURE} '{feature_spec.name}': nothing solved yet (it needs a duration)")
     present = np.isfinite(history.places[:, :, 0])
-    loss = history.friction_loss + history.removal_loss
+    loss, pins = history.friction_loss + history.removal_loss, solver.vortices.has_pins
+    sheds = solver.vortices.motion.release_velocity is not None
+    if sheds:
+        loss = loss - history.release_work
+    if pins:
+        loss = loss + history.pin_energies + history.capture_loss
     series = {'vortices': present.sum(axis=1).astype(np.float64), 'kinetic_energy': history.energies,
               'angular_momentum': history.momenta, 'pinned': history.held.sum(axis=1).astype(np.float64),
               'friction_loss': history.friction_loss, 'removal_loss': history.removal_loss,
@@ -103,10 +124,18 @@ def _motion_result(session, solver, motion, feature_spec, options):
     quanta = history.edge_quanta.astype(np.float64)
     for edge in np.flatnonzero(quanta.any(axis=0))[:MAX_TRACKS]:
         series[f'hole_quanta_{edge + 1}'], units[f'hole_quanta_{edge + 1}'] = quanta[:, edge], '1'
-    names = [index for index in range(history.count) if present[:, index].any()]
+    names, own = [index for index in range(history.count) if present[:, index].any()], {}
     for index in names[:MAX_TRACKS]:
         for name, column, unit in (('x', 0, 'm'), ('y', 1, 'm'), ('angle', 2, 'deg'), ('distance', 3, 'm')):
             series[f'{name}_{index + 1}'], units[f'{name}_{index + 1}'] = history.places[:, index, column], unit
+    if pins:
+        own = {'pin_energy': history.pin_energies, 'total_energy': history.energies + history.pin_energies,
+               'capture_loss': history.capture_loss,
+               'pinned_by_sites': (history.sites != FREE).sum(axis=1).astype(np.float64)}
+        series.update(own)
+        units.update(dict.fromkeys(own, 'J'), pinned_by_sites='1')
+    if sheds:
+        series['release_work'], units['release_work'] = history.release_work, 'J'
     ends = np.array([int(np.flatnonzero(present[:, index])[-1]) for index in names], dtype=np.int64)
     held = [index + 1 for index, end in zip(names, ends) if end == len(history.times) - 1 and history.held[end, index]]
     return {'kind': 'xy', 'x': np.array(history.times), 'x_label': 'Time', 'x_unit': 's', 'y_label': 'vortex motion',
@@ -125,6 +154,11 @@ def _traps_result(session, solver, traps, feature_spec, options):
     friction, transverse = traps.friction()
     return _table((*COLUMNS, *OWN_COLUMNS, *traps.extra_columns), rows, notes=notes, warnings=warnings,
                   friction=friction, transverse_friction=transverse)
+
+
+def _pin_table_result(session, solver, core_radius, feature_spec, options):
+    _require_solved(solver, feature_spec)
+    return _table((*_PIN_COLUMNS, *PIN_COLUMNS), solver.vortices.pin_rows(core_radius))
 
 
 def _curve_result(session, solver, values, feature_spec, options):
@@ -149,19 +183,31 @@ def _validate_single(vctx, physics_spec, feature_spec, values):
             'stays where it is in a time_dependent run of a round film, which is even around the axis. All it does '
             'there is to thin the film at rest by the pressure of its flow averaged around the axis: waves even '
             'around the axis run across that flow')))
+    return issues + _validate_angles(vctx, physics_spec, feature_spec, values)
+
+
+def _validate_angles(vctx, physics_spec, feature_spec, values) -> list:
     if values['angles'] is not None and all(isinstance(name, str) for name in feature_spec.selection or ()):
         count = len(vctx.objects(feature_spec.selection)) + len(values['positions'] or ())
         try:
             _angles(count, values)
         except ValueError as error:
-            issues.append(Issue('error', feature_path(physics_spec, feature_spec), str(error)))
-    return issues
+            return [Issue('error', feature_path(physics_spec, feature_spec), str(error))]
+    return []
+
+
+def _validate_sites(vctx, physics_spec, feature_spec, values):
+    return (_validate_pins(vctx, physics_spec, feature_spec, values)
+            + _validate_angles(vctx, physics_spec, feature_spec, values))
 
 
 def _validate_motion(vctx, physics_spec, feature_spec, values):
     path, issues = feature_path(physics_spec, feature_spec), []
     if values['capture_distance'] is not None and values['capture_distance'] < values['core_radius']:
         issues.append(Issue('error', path, 'capture_distance is smaller than the vortex core'))
+    if values['edge_nucleation'] and values['release_velocity'] is None:
+        issues.append(Issue('error', path, 'edge_nucleation needs release_velocity, the speed along an edge at which '
+                                           'vortices appear: no value of a real edge is built in'))
     if vctx.study_type == TIME_DEPENDENT_STUDY:
         issues.append(Issue('error', path, 'a time_dependent run of a round film is even around the axis and cannot '
                                            'carry single vortices along: use another study with a duration here '
@@ -176,14 +222,13 @@ def validate(vctx, physics_spec, values) -> list:
     """What single vortices on a round body do not go with."""
     if physics_spec.type != AXISYMMETRIC_TYPE_NAME:
         return []
-    own = enabled(physics_spec, VORTEX_FEATURE, MOTION_FEATURE, TRAP_FEATURE, CURVE_FEATURE)
+    own = enabled(physics_spec, VORTEX_FEATURE, PIN_FEATURE, MOTION_FEATURE, TRAP_FEATURE, CURVE_FEATURE)
     wrong = [Issue('error', feature_path(physics_spec, feature), _NOT_ROUND[feature.type])
              for feature in enabled(physics_spec, *_NOT_ROUND)]
     wrong += [Issue('error', feature_path(physics_spec, feature),
-                    f'{name}: on a round body vortices do not appear by themselves; on a flat film they do '
-                    '(superfluid_film)')
-              for feature in enabled(physics_spec, MOTION_FEATURE) if isinstance(feature.params, dict)
-              for name in (*MAKING_SPEEDS, 'edge_nucleation') if feature.params.get(name)]
+                    'pair_velocity: pairs do not appear in the film of a round body, only on a flat one '
+                    '(superfluid_film); a post can let vortices go (release_velocity)')
+              for feature in enabled(physics_spec, MOTION_FEATURE) if _param(feature, 'pair_velocity')]
     if starts := enabled(physics_spec, START_FEATURE):
         from .vortices_outline import ONLY_RADII
         wrong += [Issue('error', feature_path(physics_spec, feature),
@@ -202,7 +247,8 @@ def validate(vctx, physics_spec, values) -> list:
     spread = enabled(physics_spec, SPREAD_FEATURE)
     issues += [Issue('error', feature_path(physics_spec, feature), f"does not go with '{spread[0].name}': "
                                                                    f"{NOT_WITH_SPREAD}")
-               for feature in enabled(physics_spec, VORTEX_FEATURE) if spread]
+               for feature in enabled(physics_spec, VORTEX_FEATURE, PIN_FEATURE)
+               if spread and (feature.type == VORTEX_FEATURE or _param(feature, 'occupied_quanta'))]
     return issues
 
 
@@ -218,6 +264,11 @@ AXIS_POSITION = Param(
     help='x, y of the point of the flat drawing that lies on the axis of this model. It has to be the middle of that '
          'round film (to 1 % of its radius). Empty: that middle is taken, the notes give it.',
     tip='Where the axis of the round body lies in the drawing of the earlier run.\n\nEmpty: in the middle of its film.')
+_FLAT = {entry.name: entry for entry in definition_vortices.FLAT_FEATURES}
+_FLAT_PARAMS = {name: {param.name: param for param in _FLAT[name].params}
+                for name in (PIN_FEATURE, SURFACE_PIN_FEATURE, MOTION_FEATURE)}
+_OUTLINE_PLACES = ('places on the drawn outline of a coated object, x the distance from the axis, y the height (off it '
+                   'by 0.1 % of its length at most).')
 AXISYMMETRIC_FEATURES = (
     FeatureType(
         START_FEATURE, 'Vortices of an earlier run', 'domain_condition', None, result_kind='table',
@@ -246,9 +297,7 @@ AXISYMMETRIC_FEATURES = (
         VORTEX_FEATURE, 'Vortex', 'domain_condition', 'point', object_kinds=('point',), min_entities=0,
         params=(_QUANTUM_NUMBER,
                 Param('positions', 'table', None, label='Positions', optional=True, columns=(('x', 'm'), ('y', 'm')),
-                      help='One vortex per row, besides the selected point objects: places on the drawn outline of a '
-                           'coated object, x the distance from the axis, y the height (off it by 0.1 % of its length '
-                           'at most).',
+                      help=f'One vortex per row, besides the selected point objects: {_OUTLINE_PLACES}',
                       tip='Places of the vortices on the outline, if you do not draw them as points.'),
                 Param('angles', 'float_list', None, label='Angles around the axis', unit='deg', optional=True,
                       help='One per vortex, selected points first, counter-clockwise seen from above. Empty: 0 for '
@@ -264,6 +313,38 @@ AXISYMMETRIC_FEATURES = (
                     'the post or poles. On a body coated all round the quanta must add up to 0. Not with '
                     f'spread_vortices or corner_helium. {_ON_A_SOLID}',
         apply=_apply_vortex, validate=_validate_single, grids=_GRIDS),
+    FeatureType(
+        PIN_FEATURE, 'Pinning site', 'domain_condition', 'point', object_kinds=('point',), min_entities=0,
+        params=(replace(_FLAT_PARAMS[PIN_FEATURE]['positions'],
+                        help=f'One site per row, besides the selected point objects: {_OUTLINE_PLACES}',
+                        tip='Places of the sites on the outline, if you do not draw them as points.'),
+                Param('angles', 'float_list', None, label='Angles around the axis', unit='deg', optional=True,
+                      help='One per site, selected points first, counter-clockwise seen from above. Empty: 0 for all.',
+                      tip='Where around the axis each site lies.\n\nEmpty: all at the same angle.'),
+                *(param for name, param in _FLAT_PARAMS[PIN_FEATURE].items() if name != 'positions')),
+        summary='A spot on any face of the round body that holds a vortex until the flow past it is too fast.',
+        description='As on a flat film (superfluid_film): energy -n^2 U (1 - d^2 / b^2)^2 for a vortex of n quanta at '
+                    'the distance d < b (a model shape), largest force 8 n^2 U / (3 sqrt(3) b); the vortex is torn off '
+                    'when the superflow past it is faster than the critical velocity. Give exactly one of depth, '
+                    'thickness_change and critical_velocity. The site is one spot at one angle; it does not change the '
+                    'film or its flow, so everything else stays round. d is the shortest way on the film: exact on '
+                    'level faces, walls along the axis and cones; on a round face or rounded rim off by about d^2 / (6 '
+                    'R1 R2), R1 and R2 the bending radii (a warning above 5 %). Refused: a site that reaches over a '
+                    'sharp bend of the outline (30 deg or more), where that way is not well defined (a sharp rim holds '
+                    f'vortices by itself: {TRAP_FEATURE}), over the end of the film at a post, or into another site. '
+                    f'Held and released with a {MOTION_FEATURE} only; {PIN_TABLE_FEATURE} lists the sites. A site '
+                    'smaller than the rounding of a rim adds to what the rim does.',
+        apply=_apply_pins, validate=_validate_sites, grids=_GRIDS),
+    FeatureType(
+        SURFACE_PIN_FEATURE, 'Rough surface', 'domain_condition', None,
+        params=tuple(_FLAT_PARAMS[SURFACE_PIN_FEATURE].values()),
+        summary=_FLAT[SURFACE_PIN_FEATURE].summary,
+        description='As on a flat film (superfluid_film), one threshold for all faces of the body: a vortex stops where '
+                    'it is once the superflow past it is slower than 0.95 times critical_velocity (n quanta: n times '
+                    'it) and is free above it; no pinning energy is counted (rules of Sachkou et al., Science 366, 1480 '
+                    '(2019), supplement S3). On a sharp rim, which holds the vortex across, it holds against the push '
+                    f'along the rim. Acts through a {MOTION_FEATURE}. One per film.',
+        apply=_apply_surface_pinning, grids=_GRIDS),
     FeatureType(
         MOTION_FEATURE, 'Motion of the vortices', 'domain_condition', None, result_kind='xy',
         params=(Param('friction', 'float', 0.0, label='Mutual friction', unit='1', min=0.0,
@@ -291,7 +372,22 @@ AXISYMMETRIC_FEATURES = (
                 Param('samples', 'int', 200, label='Recorded times', min=1, max=4000,
                       help='Equal steps of the duration. A vortex near a rim circles the axis up to some 1e5 times a '
                            'second: the recorded angles count whole turns, the film picture then draws the slow drift.',
-                      tip='Number of recorded times.')),
+                      tip='Number of recorded times.'),
+                *(_FLAT_PARAMS[MOTION_FEATURE][name] for name in ('capture', 'seed')),
+                Param('release_velocity', 'float', None, label='Release velocity', unit='m/s', min=0.0,
+                      min_exclusive=True, optional=True,
+                      help='When the superflow along the end of the film at a post is faster than this, a vortex of one '
+                           'quantum leaves the post and the flow around it falls by one. It appears where the flow '
+                           'carries it away, not at the post. The last quantum stays: its own flow cannot carry it '
+                           'off. The next vortex waits until the first one no longer adds to the flow along the post. '
+                           'Empty: posts keep their quanta. No value is built in: a smooth wall would release none '
+                           'below the speed of third sound, what a rough one does has to be measured.',
+                      tip='Flow speed at which a post starts to lose the flow around it, vortex by vortex.\n\nEmpty: '
+                          'never.'),
+                Param('edge_nucleation', 'bool', False, label='New vortices at outer edges',
+                      help='The same at an end of the film that is no post but its outer edge (a coated top alone): '
+                           'vortices enter there above release_velocity.',
+                      tip='Also lets fast flow along the outer edge of the film create vortices.')),
         summary='Lets the vortices drift over the whole round body, over its rims too, and tells which rim catches '
                 'them.',
         description='Point vortices without mass on the film at rest, each moved by the flow of the others, by the '
@@ -307,10 +403,16 @@ AXISYMMETRIC_FEATURES = (
                     'x_<k>, y_<k> on the drawing, angle_<k> [deg] around the axis, distance_<k> along the film. Key '
                     'events: time, kind (capture, release by a rim; pair, edge: lost), vortex, quantum_number and x, '
                     'y, angle, distance just before the change, for the other one of a pair partner, '
-                    'partner_quantum_number, .. Key held_at_the_end: numbers of the held ones. One vortex alone costs '
-                    'next to nothing however often it circles, several about 0.1 s per turn. Refused: time-dependent '
-                    'studies. Not included: creep out of a rim by heat (time_held of the trap_table), new pairs, the '
-                    'sound of a moving vortex.',
+                    'partner_quantum_number, ..; held_by of capture and release: rim, site (then its number in site) '
+                    'or rough_surface. With release_velocity also the kinds hole_release (off a post) and nucleation '
+                    '(off an outer edge, both with edge = k of hole_quanta_<k>) and the series release_work [J], what '
+                    'the flow gained by them (in energy_balance). With '
+                    f'{PIN_FEATURE} or {SURFACE_PIN_FEATURE} also the series pin_energy, total_energy, capture_loss '
+                    '[J] (all in energy_balance) and pinned_by_sites, how many of the pinned ones a site or the rough '
+                    'surface holds. Key held_at_the_end: numbers of the held ones. One vortex alone costs next to '
+                    'nothing however often it circles, several about 0.1 s per turn. Refused: time-dependent '
+                    'studies. Not included: creep out of a rim or site by heat (time_held of the trap_table, barrier '
+                    'of the pin_table), new pairs in the film, the sound of a moving vortex.',
         apply=_apply_motion, result=_motion_result, validate=_validate_motion, grids=_GRIDS),
     FeatureType(
         TRAP_FEATURE, 'Vortex traps', 'monitor', None, result_kind='table',
@@ -346,6 +448,18 @@ AXISYMMETRIC_FEATURES = (
                     f'{_ESTIMATE}. Elements at a sharp rim up to ten film thicknesses long, else a warning. '
                     f'{HEAT_HELP}.',
         apply=_apply_traps, result=_traps_result, grids=_GRIDS),
+    FeatureType(
+        PIN_TABLE_FEATURE, 'Pin table', 'monitor', None, params=(_CORE_RADIUS,), result_kind='table',
+        summary='Lists the pinning sites: how strongly they hold vortices and how hard the flow pulls.',
+        description="One row per site (place 'site'), columns as on a flat film: x, y on the drawing, radius, depth U "
+                    'and U over k_B T, critical_velocity and orbit_frequency (small circles around the centre) of the '
+                    'vortex held there, or of a single quantum; vortex: its number, speed of the steady flow past it, '
+                    'load = speed / critical_velocity (released above 1), displacement of its place of rest from the '
+                    'centre, barrier: energy left to lift it over the rim of the site under that load, also over k_B '
+                    'T: whether heat could lift it out (only reported, the motion has no such creep). Last columns: '
+                    'angle [deg] around the axis, distance along the film, film_part. The rims that hold vortices are '
+                    f'in the {TRAP_FEATURE}, whose energies are without the sites.',
+        apply=_apply_table, result=_pin_table_result, grids=_GRIDS),
     FeatureType(
         CURVE_FEATURE, 'Energy of a vortex along the film', 'monitor', None, result_kind='xy',
         params=(_PART,
