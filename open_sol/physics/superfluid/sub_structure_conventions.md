@@ -131,6 +131,23 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - `absorbed_light` is per 1 W of the whole body, so its sums over the drawn part are 1 / mirror_factor; volume and
   surface part are one watt together. The pattern of counter-propagating light keeps the forward norm and has a sign.
 
+## Heat of the absorbed light (`light_heating`)
+- The solid is a wave field (`thermal.SOLID_TEMPERATURE`) on its own nodes, not on film dofs: whatever loops over
+  `extra` and expects film dofs must leave it out. A film gets it by `LightHeating.take_solid`, before the solve.
+- Waves are found with the solid at T0 and then solved again (`FilmHeatModel.settled`, after `own_frequencies`): a
+  search on the larger pencil finds the relaxations of the solid instead of waves.
+- The left vector of a wave is the wave itself (no conjugate). It holds while the film equations are symmetric: a new
+  term that breaks that (a flow) must be refused in `light_heating` or needs its own left solve.
+- Radiation pressure is a potential, so it also drives evaporation (`FilmHeat.potential_sources`). A load on phi alone
+  is wrong by about 1 / Q.
+- zeta is a ratio to the pressure in the closed form; g0 is the open form. `evaluate` rescales the pull, else the force
+  of the heat is off by g0 / g0_closed.
+- `_Light` divides by `samples.mirror_factor` what is per watt or photon of the whole body. A half drawing by a wall of
+  em_fdfd_bor is no mirror plane to the library: g0 and heating are those of the drawn half, zeta is right.
+- `absorption_rate` 0.0 is the statement "no heat" and must never become a default; empty means "from the losses of the
+  materials". `HEAT_STATED` goes into the table for both.
+- A solid of one temperature under an evenly coated closed film gets no net heat from a wave: zeta is 0 there.
+
 ## Vortices, pins, traps (`vortex_*`, `vortices`, `light_pattern`)
 - All sources make one flow, registered once as 'vortex flow'. Read v0 again whenever vortices may have moved.
 - Three core sizes, never mix them: a0 (`CORE_RADIUS`) for energy and drift, r_c (`_cores`) for what the waves see,
@@ -304,6 +321,10 @@ objects and every registration point are in the header of `solver.py`. Here is o
   `helium_data.superfluid_fraction`), helium-3. Bulk helium as an acoustic medium is the job of pressure_acoustics.
 - Film fields across different meshes, mode search in a band (one target at a time), GPU assembly, reduced frequency
   sweeps (`ReducedSweepSolver`), expressions of coupled fields in the pressures of a feature.
+- Heat of absorbed light: runs in time, a vibrating solid (its expansion too), corners, full holes, vortices,
+  counter-propagating light (heat with a pattern around the axis: the heat physics solves order 0 alone), the steady
+  warming in the working point, ballistic phonons (only a warning), light that heats in planar films with a heat
+  physics.
 - Typed light: field in the solid, turning around an axis, a `cavity_drive`, `optical_deformation`, dkappa / dx.
 - Periodic (Bloch) cells in 3D: the film space has no phase between opposite faces.
 - Mirror parity: odd waves in 3D. A planar half drawing works with a free (even) or `held_edge` (odd) cut line, but

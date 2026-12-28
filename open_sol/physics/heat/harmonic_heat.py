@@ -101,7 +101,7 @@ class _HarmonicSolid:
         if not (math.isfinite(omega.real) and math.isfinite(omega.imag)):
             raise ValueError(f'{self.name}: the frequency {omega} is not finite')
         if omega == 0.0 and self.regions_without_sink(boundary):
-            raise ValueError(self._no_sink_text(boundary))
+            raise ValueError(self.no_sink_text(boundary))
         while len(self._factors) >= self.kept_factors:
             self._drop(next(iter(self._factors)))
         terms, factors = [self.stiffness, self.capacity], [1.0 + 0.0j, 1j * omega]
@@ -136,7 +136,7 @@ class _HarmonicSolid:
         operator = self.stiffness if boundary is None else (self.stiffness + boundary.real).tocsr()
         return floating_region_count(operator)
 
-    def _no_sink_text(self, boundary=None) -> str:
+    def no_sink_text(self, boundary=None) -> str:
         count = self.regions_without_sink(boundary)
         return (f'{self.name}: {count} part(s) of the solid have no way to a cold place, so steady heat warms them '
                 'without limit: hold the temperature where the solid is clamped, or give a face a cooling condition')
@@ -146,9 +146,13 @@ class _HarmonicSolid:
         one temperature)."""
         return np.empty(0)
 
+    def smallest_extent(self) -> float:
+        """[m] shortest side of the box around the solid (one temperature: inf)."""
+        return math.inf
+
     def messages(self, omega) -> list:
         """(level, text) for the user, level 'warning' or 'info', about this solid at omega [rad/s] > 0."""
-        found = [('warning', self._no_sink_text())] if self.regions_without_sink() else []
+        found = [('warning', self.no_sink_text())] if self.regions_without_sink() else []
         return found + self.notes
 
 
@@ -188,8 +192,13 @@ class HarmonicHeat(_HarmonicSolid):
                                           'leaves out how it changes with the oscillating temperature: an error of the '
                                           f'order of {(high - low) / high:.2g} x the exponent of k(T)'))
 
+    @property
+    def is_current(self) -> bool:
+        """The heat physics is still in the state this solid was built from."""
+        return not self.solver.system.operator_dirty and self.solver.system._reduced is self._operator
+
     def _check_current(self) -> None:
-        if self.solver.system.operator_dirty or self.solver.system._reduced is not self._operator:
+        if not self.is_current:
             raise RuntimeError(f'{self.name}: the heat physics was changed or assembled again since this HarmonicHeat '
                                'was built: build a new one')
 
@@ -295,6 +304,11 @@ class HarmonicHeat(_HarmonicSolid):
         with np.errstate(divide='ignore'):
             return np.sqrt(2.0 * conductivity / (abs(omega) * self._heat_capacity[self.solid]))
 
+    def smallest_extent(self) -> float:
+        mesh = self.solver.domain.mesh
+        corners = (mesh.tets if self._thermal.tetrahedra else mesh.triangles)[self.solid]
+        return float(np.ptp(mesh.points[np.unique(corners)], axis=0).min())
+
     def messages(self, omega) -> list:
         found, depths = super().messages(omega), self.penetration_depths(omega)
         mesh = self.solver.domain.mesh
@@ -311,7 +325,8 @@ class HarmonicHeat(_HarmonicSolid):
 
 class LumpedSolid(_HarmonicSolid):
     """A solid of one temperature: heat_capacity [J/K] > 0 and conductance [W/K] >= 0 to a cold bath, both of the WHOLE
-    device; mirror_factor: 2 per mirror plane, so that the drawn part beside a drawn film has its share (header).
+    device; mirror_factor: whole device / drawn part (2 per mirror plane; the width of a strip whose film is drawn per
+    metre), so that the drawn part beside a drawn film has its share (header).
     element_volumes (mesh elements,) [m^3] (whole rings) for loads given per element (element_volumes)."""
 
     def __init__(self, heat_capacity, conductance, *, element_volumes=None, mirror_factor=1.0, name='solid'):
@@ -319,8 +334,9 @@ class LumpedSolid(_HarmonicSolid):
         if not (0.0 < heat_capacity < math.inf and 0.0 <= conductance < math.inf):
             raise ValueError(f'{name}: a solid of one temperature needs a heat capacity > 0 and a conductance >= 0, '
                              f'got {heat_capacity!r} J/K and {conductance!r} W/K')
-        if not mirror_factor >= 1.0:
-            raise ValueError(f'{name}: the mirror factor is 2 per mirror plane, got {mirror_factor!r}')
+        if not 0.0 < mirror_factor < math.inf:
+            raise ValueError(f'{name}: the mirror factor (whole device / drawn part) must be > 0, got '
+                             f'{mirror_factor!r}')
         capacity = csr_matrix([[heat_capacity / mirror_factor]])
         super().__init__(name, capacity, csr_matrix([[conductance / mirror_factor]]), capacity.toarray()[0])
         self._volumes = None if element_volumes is None else np.asarray(element_volumes, dtype=np.float64)

@@ -1,0 +1,536 @@
+"""Absorbed light that heats the solid and the film and so pushes the film waves ("photothermal back-action"): the solid
+as a further field of the linear film, the force of the heat on every wave against radiation pressure, the onset of
+self-oscillation and the closed loop light -> heat -> wave -> light in a driven response (host numpy)."""
+# Signs: exp(+j omega t), Im omega > 0 decays; Delta = omega_L - omega_c (red < 0).
+#
+# Loop. A wave x moves the resonance by d omega_c = w . eta (w: load of optics.pull_density, closed form), which changes
+# the photon number by dn = n chi(omega) d omega_c, chi = 2 Delta / ((kappa / 2 + j omega)^2 + Delta^2). A photon pushes
+# with b = b_rp + P b_q, P = hbar omega_L kappa_abs [W]: radiation pressure and the heat of 1 W. With the film and the
+# solid in one pencil (K - omega B) x = b dn, H(omega) = w . (K - omega B)^-1 b, a wave with light solves 1 = n chi H.
+#
+# Radiation pressure is the potential mu = hbar pull / rho per photon at the surface of the film, so it adds to d mu
+# wherever that stands: in the superflow and in the evaporation J = K (F eta + mu + L* theta / T0). thermal.py has the
+# coefficients of J symmetric only together with the second place (relative weight 1 / Q of a wave).
+#
+# One wave, weak light: d omega_k = n chi g0^2 (1 + zeta_k), zeta = l . P b_q / l . b_rp with l the left vector of the
+# wave. The film equations with the solid are symmetric in (eta, j phi, theta / T0) up to signs (Onsager), so l is the
+# wave itself, without a complex conjugate, and
+#   zeta_k = -j omega_L kappa_abs f (q . theta_k) / (T0 omega_k (w . eta_k)),
+# q . theta = int (heat of 1 W) x temperature of the wave in film and solid, f = whole body / drawn part (photons and W
+# count the whole body, integrals the drawn part). No further solve. A flow v0 breaks the symmetry: refused.
+#
+# Resonance that moves with the temperature too (index_per_kelvin = dn/dT of the solids): d omega_c = w . eta + o .
+# Theta. The wave is then read by both, 1 + zeta -> (1 + zeta) (1 + o . Theta_k / w . eta_k). The answer of Theta to the
+# light without any wave, P o . (K - omega B)^-1 b_q far from every wave, is no wave: only the driven response has it.
+#
+# The solid belongs to the waves, with light or without: they are found with the solid at T0 and then solved again on
+# the larger pencil (FilmHeatModel.settled). Their frequency and Q are those of the film on a solid that warms.
+# Waves of azimuthal order >= 1 in light that runs around the axis: light gives no net force and no net heat to them,
+# and the heat physics solves order 0 alone; the solid stays at T0 for them and nothing is solved again.
+#
+# Driven (light_drive): laser power P0 (1 + m cos omega t). x = x0 + dn x1, x0 the answer to the other drives, x1 to one
+# photon:
+#   dn = n (m T(omega) + chi w . x0) / (1 - n chi H),
+#   T = ((kappa / 2) (kappa / 2 + j omega) + Delta^2) / ((kappa / 2 + j omega)^2 + Delta^2),
+# both with one factorisation. n chi H is the loop gain; the light holds the wave in a steady response only while no
+# zero of 1 - n chi H lies at Im omega < 0.
+#
+# Mean heating. n P b_q also warms film and solid steadily. That is reported (FilmHeat.steady_rise) and not put into
+# the working point: the waves are those at T0.
+import math
+from dataclasses import replace
+
+import numpy as np
+
+from ...core.constants import HBAR
+from ..heat.harmonic_heat import HarmonicHeat, HeatForce, LumpedSolid
+from .absorbed_light import absorbed_light, index_weight
+from .optics import optical_chemical_potential, pull_density
+from .thermal import SOLID_TEMPERATURE, TEMPERATURE, mode_groups
+
+SOLID, FILM = 'solid', 'film'                  # surface_heat_to
+HEAT_COLUMNS = (('heat_in_phase', '1'), ('heat_delayed', '1'), ('absorbed_power_per_photon', 'W'),
+                ('heating_per_photon', 'K'), ('onset_photon_number', '1'))        # the first three: definition_quantum
+SAME_WAVE = 0.5                # overlap below which a wave on the warm solid is another one than that found
+_DARK = 1e-6                   # |w . eta| / (|w| . |eta|) up to which light does not see a wave (round-off)
+_NO_PUSH = 1e-3                # force of the heat / radiation pressure below which a typed solid does nothing
+NOTICED_HEATING = 0.01         # steady rise / T0 above which a warning follows
+CLOSE_WAVES = 0.2              # shift by the light / distance to the next wave above which one wave alone is no model
+SPEED_OF_SOUND = 4.0e3         # [m/s] transverse, of glass and silicon within 40 %: only for a free path in a warning
+_TWO_PI = 2.0 * math.pi
+
+
+def photon_response(omega, kappa, detuning) -> complex:
+    """chi(omega) [s] of the header (rad/s)."""
+    return 2.0 * detuning / ((0.5 * kappa + 1j * omega) ** 2 + detuning ** 2)
+
+
+def modulation_response(omega, kappa, detuning) -> complex:
+    """T(omega): relative change of the photon number / of the laser power (header)."""
+    half = 0.5 * kappa
+    return (half * (half + 1j * omega) + detuning ** 2) / ((half + 1j * omega) ** 2 + detuning ** 2)
+
+
+class LightHeating:
+    """Runtime of a light_heating feature (solver.light_heating). coupling: function that gives the
+    optomechanics.FilmOptomechanicalCoupling whose light heats; absorption_rate [rad/s] (None: loss budget, 0: no heat);
+    surface_share (0..1) absorbed at the coated surface, handed to surface_heat_to; heat_solver: function that gives a
+    solved heat physics of the solid, or solid = (heat capacity [J/K], conductance [W/K] to a cold bath) of the whole
+    body at one temperature; neither: the solid stays at T0; index_per_kelvin: dn/dT [1/K] of the solids."""
+
+    def __init__(self, name, coupling, *, absorption_rate=None, surface_share=0.0, surface_heat_to=SOLID,
+                 heat_solver=None, solid=None, index_per_kelvin=0.0):
+        self.name, self._coupling = name, coupling
+        self.absorption_rate, self.surface_share = absorption_rate, float(surface_share)
+        self.surface_heat_to, self.index_per_kelvin = surface_heat_to, float(index_per_kelvin)
+        self._heat_solver, self._typed_solid = heat_solver, solid
+        if heat_solver is not None and solid is not None:
+            raise ValueError(f'{self.label}: the solid is given twice, by heat_physics and by its heat capacity')
+        self._solid = self._transfer = None    # harmonic_heat solid; (film space, its P)
+        self._warm = False                     # whether new linear films hold the solid
+        self._light = None                     # (what it was made of, _Light) of the last light
+        self.forces = ()                       # HeatForce per resonance of the last coupling table
+        self.messages = []                     # (log level, text) of it
+
+    @property
+    def label(self) -> str:
+        return f"light_heating '{self.name}'"
+
+    @property
+    def coupling(self):
+        return self._coupling()
+
+    @property
+    def heats(self) -> bool:
+        """False: the user says that no light turns into heat."""
+        return self.absorption_rate != 0.0
+
+    # ---- the solid as a field of the film ----
+    def warms_solid(self, solver) -> bool:
+        """The waves of this film have the temperature of the solid as a further field."""
+        return (self.heats and not solver.azimuthal_order
+                and (self._heat_solver is not None or self._typed_solid is not None))
+
+    def solid(self, solver):
+        """harmonic_heat solid of the present steady state of the heat physics, or the typed one; None: held at T0."""
+        if self._typed_solid is not None:
+            if self._solid is None:
+                typed = self.coupling.typed_light
+                whole = solver.mirror_factor * (1.0 if typed is None or typed.width_across is None else
+                                                typed.width_across)        # 1D: matrices per metre across
+                self._solid = LumpedSolid(*self._typed_solid, mirror_factor=whole, name=f'solid of {self.label}')
+            return self._solid
+        if self._heat_solver is None:
+            return None
+        heat = self._heat_solver()
+        if self._solid is None or self._solid.solver is not heat or not self._solid.is_current:
+            if self._solid is not None:
+                self._solid.release()
+            self._solid, self._transfer = HarmonicHeat(heat), None
+            if self._solid.regions_without_sink():
+                raise ValueError(self._solid.no_sink_text())
+        return self._solid
+
+    def add_terms(self, solver, film) -> None:
+        """SuperfluidFilmBase.add_linear_term, behind the film temperature."""
+        if self._warm:
+            solver.film_heat.heat.add_solid(self.solid(solver), self.transfer(solver, film.space))
+    add_terms.runs_last = 2                    # after FilmHeatModel.add_terms
+
+    def transfer(self, solver, space):
+        """P of FilmHeat.add_solid."""
+        solid = self.solid(solver)             # first: a new solid forgets the old P
+        if self._transfer is None or self._transfer[0] is not space:
+            self._transfer = space, solid.surface(space)
+        return self._transfer[1]
+
+    def take_solid(self, solver, warm) -> None:
+        """Linear films made from now on hold the solid (warm) or keep it at T0."""
+        warm = warm and self.warms_solid(solver)
+        if warm != self._warm:
+            self._warm = warm
+            solver.drop_film()
+
+    def settled(self, solver, modes) -> tuple:
+        """The FilmModes found with the solid at T0, solved again with the solid that warms (header); ValueError for one
+        that becomes another wave."""
+        self._refuse(solver)
+        if not (modes and self.warms_solid(solver)):
+            return modes
+        size, model = self.solid(solver).size, solver.film_heat
+        groups, found = mode_groups(modes), []
+        grown = [[replace(mode, extra={**mode.extra, SOLID_TEMPERATURE: np.zeros(size, dtype=np.complex128)})
+                  for mode in group] for group in groups]
+        self._warm = True                      # for new_film() alone: solver.film stays that of the search
+        try:
+            for start, group in zip(groups, grown):
+                fresh = model.settled(solver, [group])
+                self._check_same(solver, start, fresh)
+                found += fresh
+        finally:
+            self._warm = False
+        return tuple(found)
+
+    def _check_same(self, solver, before, after) -> None:
+        film = solver.film
+        def product(first, second):
+            return np.array([[np.vdot(one.eta, film.restoring_matrix @ other.eta)
+                              + np.vdot(one.phi_amplitude, film.film_flux() @ other.phi_amplitude)
+                              for other in second] for one in first])
+        across, gram = product(before, after), product(before, before)
+        kept = np.einsum('ij,ij->j', across.conj(), np.linalg.solve(gram, across)).real      # onto the span of `before`
+        whole = np.array([product([mode], [mode])[0, 0].real for mode in after])
+        for mode, overlap in zip(after, np.sqrt(np.maximum(kept / whole, 0.0))):
+            if overlap < SAME_WAVE:
+                nearest = min(before, key=lambda entry: abs(entry.omega - mode.omega))
+                raise ValueError(
+                    f'{solver.label}: with the warming of the solid ({self.label}) the wave at {nearest.frequency:.6g} '
+                    f'Hz turns into another one at {mode.frequency:.6g} Hz (overlap {overlap:.2g}): film and solid '
+                    'exchange heat too strongly for a wave of the film. Check substrate_conductance and the heat '
+                    'capacity of the solid')
+
+    def _refuse(self, solver) -> None:
+        """ValueError for a film in which the heat of light is not known (validation says the same earlier)."""
+        if not self.heats:
+            return
+        if solver.film_heat is None or solver.film_heat.name is None:
+            raise ValueError(f'{self.label}: needs a film_temperature feature: heat acts on the film by its '
+                             'temperature')
+        if solver.film_heat.follows_frequency:
+            raise ValueError(f'{self.label}: leave conductivity, density and specific_heat of substrate_conductance '
+                             'empty')
+        for found, what in ((solver.vortices is not None or solver.film.flow is not None, 'vortices or a steady flow'),
+                            (solver.filled is not None or solver.holes is not None, 'holes full of helium'),
+                            (solver.wall_motion is not None or solver.solid_name is not None, 'a vibrating solid')):
+            if found:
+                raise ValueError(f'{self.label}: the push of the heat is not known with {what}. Remove one of the two')
+
+    # ---- the light as loads ----
+    def light(self, solver, optical, samples):
+        """_Light of the resonance in `samples` (optomechanics.film_samples) on the present film."""
+        read = solver.space, self.solid(solver), optical.eigen_solve
+        if self._light is None or any(old is not new for old, new in zip(self._light[0], read)):
+            self._light = read, _Light(self, solver, optical, samples)
+        return self._light[1]
+
+    # ---- the coupling table ----
+    def rows(self, solver, optical, samples, pulls, rates, qualities) -> list:
+        """Values of HEAT_COLUMNS per resonance of the last eigen solve; pulls: complex w . eta [rad/s/m] per unit shape
+        in the closed form, rates: signed g0 [Hz], qualities: Q of the waves. Fills `forces` and `messages`."""
+        self._refuse(solver)
+        self.messages, resonances = [], solver.eigen_solve.resonances
+        if not self.heats:
+            self.forces = (HeatForce(0.0, 0.0, 0.0),) * len(resonances)
+            self.messages.append(('info', f'{self.label}: absorption_rate 0: no light turns into heat'))
+        else:
+            light = self.light(solver, optical, samples)
+            power = HBAR * samples.omega * light.rate
+            rise = math.nan if solver.azimuthal_order else light.steady_rise(solver) * power
+            even = float(np.abs(light.pull).sum())
+            zetas = [0.0 if solver.azimuthal_order or abs(pull) <= _DARK * even else
+                     light.force_ratio(solver, resonance.mode, pull) for resonance, pull in zip(resonances, pulls)]
+            self.forces = tuple(HeatForce(complex(zeta), rise, power) for zeta in zetas)
+            self.messages += light.messages + self._messages(solver, light, rise, resonances)
+        kappa, onsets = samples.kappa, []
+        if self.heats and light.rate > kappa * (1.0 + 1e-9):
+            self.messages.append(('warning', (
+                f'{light.rate / _TWO_PI:.4g} Hz of the linewidth are absorbed, but the light model loses only '
+                f'{kappa / _TWO_PI:.4g} Hz in all: its linewidth is not that of the resonator, so onset_photon_number '
+                'is left empty. Give the solid the sigma_e that makes this loss, and leave absorption_rate empty')))
+            kappa = 0.0
+        for force, resonance, rate, quality in zip(self.forces, resonances, rates, qualities):
+            onsets.append(self._onset(kappa, resonance.omega, quality, rate, force.zeta))
+        if self.heats:
+            self._check_onsets(kappa, resonances, rates, onsets, solver.film_heat.temperature)
+        return [[force.zeta.real, 0.0 - force.zeta.imag, force.power_per_photon, force.heating_per_photon, onset]
+                for force, onset in zip(self.forces, onsets)]
+
+    @staticmethod
+    def _onset(kappa, omega, quality, rate, zeta) -> float:
+        """Photons at kappa / 2 beside the resonance (> 0 blue, < 0 red); nan without a linewidth or for a growing wave,
+        inf for a wave that light does not move."""
+        if not kappa > 0.0 or math.isnan(quality) or math.isnan(rate):
+            return math.nan
+        if rate == 0.0:
+            return math.inf
+        from ...model.quantum_seam import heat_onset
+        return float(heat_onset(kappa, omega, omega / quality, _TWO_PI * abs(rate), zeta.real, -zeta.imag))
+
+    def _messages(self, solver, light, rise, resonances) -> list:
+        temperature = solver.film_heat.temperature
+        found = [('info', f'{self.label}: {light.source_text}. '
+                          + (f'dn/dT of the solids {self.index_per_kelvin:.4g} 1/K' if self.index_per_kelvin else
+                             'dn/dT of the solids is taken as 0: the resonance follows the thickness of the film '
+                             'alone'))]
+        if solver.azimuthal_order:
+            return found + [('info', f'waves of azimuthal order {solver.azimuthal_order} get no net push from the heat '
+                                     'of light that runs around the axis (heat_in_phase and heat_delayed are 0), and '
+                                     'the solid stays cold for them. heating_per_photon: solve waves of order 0')]
+        reach = NOTICED_HEATING * temperature / rise if rise > 0.0 else math.inf
+        found.append(('info', f'the light also heats steadily, {rise:.3g} K per photon where it is largest. The waves '
+                              f'are those at {temperature:.4g} K all the same: beyond about {reach:.2g} photons the '
+                              f'film is more than {NOTICED_HEATING:.0%} warmer, and its entropy changes at least three '
+                              'times as much'))
+        waves = [resonance.omega for resonance in resonances if resonance.omega > 0.0]
+        if light.solid is not None and waves:
+            found += light.solid.messages(max(waves))
+            found += self._free_path(solver, light.solid, max(waves))
+            if isinstance(light.solid, LumpedSolid) and max(abs(force.zeta) for force in self.forces) < _NO_PUSH:
+                found.append(('warning', 'the heat pushes no wave: a solid of one temperature warms an evenly coated '
+                                         'surface evenly, and helium that is as warm everywhere stays where it is. '
+                                         'Take heat_physics for the solid, or say in several substrate_conductance '
+                                         'features where the film lies on other parts'))
+        return found
+
+    @staticmethod
+    def _free_path(solver, solid, omega) -> list:
+        """A warning where the phonons of the solid fly further than its size or the ripple."""
+        depths = solid.penetration_depths(omega)
+        if not len(depths):
+            return []
+        path = 3.0 * 0.5 * omega * float(np.max(depths)) ** 2 / SPEED_OF_SOUND        # K / (rho c) = omega depth^2 / 2
+        ripple = 1.0 / float(np.max(solver.wavenumber(omega)))
+        size = min(ripple, solid.smallest_extent())
+        if path <= size:
+            return []
+        return [('warning', f'heat in the solid is taken to spread by diffusion, but its phonons fly about {path:.2g} '
+                            f'm between two collisions, further than {size:.2g} m (the smaller of its thickness and '
+                            'the wavelength / 2 pi): the force of the heat is then a rough number. A smaller '
+                            'conductivity, as phonons that hit the faces of a thin solid give, comes closer')]
+
+    def _check_onsets(self, kappa, resonances, rates, onsets, temperature) -> None:
+        """Warnings where the first-order onset is not to be trusted."""
+        if not kappa > 0.0:
+            return
+        warm = {}
+        for resonance, rate, onset, force in zip(resonances, rates, onsets, self.forces):
+            if not (math.isfinite(onset) and force.zeta):
+                continue
+            moved = abs(onset) * (_TWO_PI * rate) ** 2 * abs(
+                photon_response(resonance.omega, kappa, math.copysign(0.5 * kappa, onset)) * (1.0 + force.zeta))
+            near = min((abs(resonance.omega - other.omega) for other in resonances if other is not resonance),
+                       default=math.inf)
+            if moved > CLOSE_WAVES * near:
+                self.messages.append(('warning', (
+                    f'wave {resonance.number}: at its onset of {abs(onset):.3g} photons the light moves it by '
+                    f'{moved / _TWO_PI:.3g} Hz, not little against the {near / _TWO_PI:.3g} Hz to the next wave: the '
+                    'two mix and onset_photon_number is a rough number')))
+            if force.heating_per_photon * abs(onset) > NOTICED_HEATING * temperature:
+                warm[resonance.number] = force.heating_per_photon * abs(onset)
+        if warm:
+            self.messages.append(('warning', (
+                f"the photons of the onset of wave{'s' if len(warm) > 1 else ''} {', '.join(map(str, warm))} heat the "
+                "film "
+                f'steadily, by {min(warm.values()):.2g} K or more ({NOTICED_HEATING:.0%} of its temperature is '
+                f'{NOTICED_HEATING * temperature:.2g} K). That is not in onset_photon_number: for a better number '
+                'raise the setting temperature by it and solve again; above the temperature itself the wave does not '
+                'start')))
+
+
+class _Light:
+    """One resonance as loads on a film and its solid (module header): pull w (n_dofs,) [rad/s per m of a dof], push
+    {equation: load} of one photon, heat {field: load of 1 W}, all of the drawn part."""
+
+    def __init__(self, heating, solver, optical, samples):
+        coupling, rate = heating.coupling, heating.absorption_rate
+        if coupling.scattering != 'forward':
+            raise ValueError(f"{heating.label}: '{coupling.name}' turns the light around the axis (scattering "
+                             f'{coupling.scattering}): the heat of the two light waves together is not modelled')
+        self.solid = heating.solid(solver) if heating.warms_solid(solver) else None
+        self.transfer = None if self.solid is None else heating.transfer(solver, solver.film.space)
+        self.samples, self.mirror_factor = samples, samples.mirror_factor
+        sampling = solver.static_space.sampling_matrix(samples.facets, samples.reference)
+        self.pull = sampling.T @ (samples.weights * pull_density(samples, closed=True)).ravel()
+        density = solver.helium.density
+        self.push = sampling.T @ (samples.weights * density
+                                  * optical_chemical_potential(samples, density, photon_number=1.0)).ravel()
+        self.film_heat, self.solid_heat, self.index = np.zeros(len(self.push)), None, None
+        self.rate, self.source_text, self.messages = 0.0, 'no light turns into heat', []
+        if not heating.heats:
+            return
+        absorbed = absorbed_light(optical, coupling.optical_mode, heating.surface_share, rate, samples=samples)
+        self.rate, self.source_text, self.messages = absorbed.rate, absorbed.source_text, list(absorbed.messages)
+        surface = sampling.T @ absorbed.surface.ravel()
+        if heating.surface_heat_to == FILM:
+            self.film_heat = surface
+        inside = heating.surface_share < 1.0
+        if self.solid is None:
+            if not solver.azimuthal_order and (inside or heating.surface_heat_to == SOLID):
+                raise ValueError(f'{heating.label}: light heats the solid, whose temperature is not solved: name its '
+                                 'heat_physics, or give solid_heat_capacity and solid_conductance')
+        else:
+            self.solid_heat = self._volume(heating, absorbed) if inside else np.zeros(self.solid.size)
+            if heating.surface_heat_to == SOLID:
+                self.solid_heat = self.solid_heat + self.transfer.T @ surface
+            if heating.index_per_kelvin:
+                self.index = -samples.omega * heating.index_per_kelvin * self._read_index(optical, coupling)
+
+    def _volume(self, heating, absorbed) -> np.ndarray:
+        """(n,) [W] per W absorbed inside the solid."""
+        if isinstance(self.solid, LumpedSolid):                 # of one temperature: wherever it is absorbed
+            whole = ((1.0 - heating.surface_share) / self.mirror_factor if absorbed.element_power is None else
+                     float(absorbed.element_power.sum()))
+            return np.array([whole])
+        if absorbed.volume is None:
+            raise ValueError(f'{heating.label}: typed light does not tell where in the solid it is absorbed, which '
+                             'heat_physics needs. Set surface_share to 1 (all of it at the coated surface), give '
+                             'solid_heat_capacity and solid_conductance instead, or use a light model')
+        return self.solid.load(absorbed.volume)
+
+    def _read_index(self, optical, coupling) -> np.ndarray:
+        if self.samples.is_typed:
+            raise ValueError(f"'{coupling.name}': typed light does not tell how much of it is in the solid: "
+                             'index_per_kelvin needs a light model')
+        weight = index_weight(optical, coupling.optical_mode)
+        if isinstance(self.solid, LumpedSolid):
+            from ..heat.harmonic_heat import element_volumes
+            return np.array([weight @ element_volumes(optical.domain, self.samples.azimuthal_order is not None)])
+        return self.solid.load(weight)
+
+    def heat_read(self, extra) -> complex:
+        """int (heat of 1 W) x temperature [K W] of the added fields of a wave."""
+        found = self.film_heat @ extra[TEMPERATURE]
+        return found if self.solid is None else found + self.solid_heat @ extra[SOLID_TEMPERATURE]
+
+    def force_ratio(self, solver, mode, pull) -> complex:
+        """zeta of a FilmMode with w . eta = pull (header)."""
+        zeta = (-1j * self.samples.omega * self.rate * self.mirror_factor * self.heat_read(mode.extra)
+                / (solver.film_heat.temperature * mode.omega * pull))
+        if self.index is not None:
+            zeta = (1.0 + zeta) * (1.0 + self.index @ mode.extra[SOLID_TEMPERATURE] / pull) - 1.0
+        return complex(zeta)
+
+    def steady_rise(self, solver) -> float:
+        """[K] largest steady rise per W absorbed in the whole body, in film or solid."""
+        heat = solver.film_heat.heat
+        if self.solid is None:
+            return float(heat.steady_rise(self.film_heat)[0].max()) if self.film_heat.any() else 0.0
+        film, solid = heat.steady_rise(self.film_heat, self.solid, self.transfer, self.solid_heat)
+        return float(max(film.max(), solid.max()))
+
+    # ---- driven ----
+    def photon_sources(self, heat) -> dict:
+        """Sources (LinearFilm) of one photon: its push on superflow and evaporation, its heat (header)."""
+        power = HBAR * self.samples.omega * self.rate
+        if heat is None:                       # waves at constant temperature
+            return {'phi': -self.push}
+        sources = heat.potential_sources(self.push)
+        sources[TEMPERATURE] = sources[TEMPERATURE] + power * self.film_heat
+        if self.solid is not None:
+            sources[SOLID_TEMPERATURE] = power * self.solid_heat
+        return sources
+
+    def shift(self, response) -> complex:
+        """d omega_c [rad/s] of a FilmResponse."""
+        found = self.pull @ response.eta
+        return found if self.index is None else found + self.index @ response.extra[SOLID_TEMPERATURE]
+
+
+class LightDrive:
+    """Runtime of a light_drive feature (solver.light_drive): a laser that keeps photon_number in the resonance at a
+    detuning [linewidths] from it (> 0: laser above), its power modulated by the relative amplitude `modulation`."""
+
+    def __init__(self, name, heating, photon_number, detuning, modulation):
+        self.name, self._heating = name, heating
+        self.photon_number, self.detuning, self.modulation = float(photon_number), float(detuning), float(modulation)
+        self.reset()
+
+    @property
+    def label(self) -> str:
+        return f"light_drive '{self.name}'"
+
+    def reset(self) -> None:
+        self.frequencies, self.rows = [], []           # [Hz]; (dn / n, d omega_c [rad/s], loop gain, largest Theta [K])
+        self._last = None                              # (omega, 1 / loop gain)
+
+    def respond(self, solver, driven, omega, others):
+        """FilmResponse of the closed loop at omega [rad/s]; driven: linear.DrivenFilm, others: {equation: load} of the
+        other drives."""
+        heating = self._heating()
+        heating._refuse(solver)
+        if solver.corner_helium() is not None:
+            raise ValueError(f'{self.label}: the light on helium in inner corners is not known here: leave '
+                             'corner_helium out')
+        coupling = heating.coupling
+        optical = coupling.typed_light
+        if optical is None:
+            raise ValueError(f'{self.label}: this study does not solve light: give the resonance by its numbers '
+                             "(typed_optical_resonance, named in 'typed_resonance' of the coupling)")
+        from .optomechanics import film_samples
+        samples = film_samples(solver, optical, coupling.optical_mode, coupling.eps_helium, coupling.eps_ambient)
+        light = heating.light(solver, optical, samples)
+        kappa, photons = samples.kappa, self.photon_number
+        response, total, gain, shift = closed_loop(
+            light, driven, solver.film_heat.heat, omega, photons, self.detuning * kappa, kappa, self.modulation, others)
+        if not self.rows:
+            self._tell(solver, light, samples)
+        beneath = response.extra.get(SOLID_TEMPERATURE)
+        self.frequencies.append(omega / _TWO_PI)
+        self.rows.append((total / photons, shift, gain, 0.0 if beneath is None else float(np.abs(beneath).max())))
+        self._watch(solver, omega, gain)
+        return response
+
+    def _tell(self, solver, light, samples) -> None:
+        """Warning about the steady heating of this many photons."""
+        rise = light.steady_rise(solver) * HBAR * samples.omega * light.rate * self.photon_number
+        temperature = solver.film_heat.temperature
+        if rise > NOTICED_HEATING * temperature:
+            solver.warn_once('light heating', (
+                f'{self.label}: {self.photon_number:.4g} photons also heat steadily by up to {rise:.3g} K, more than '
+                f'{NOTICED_HEATING:.0%} of the {temperature:.4g} K of the film. That is not in the waves: raise the '
+                'setting temperature by it, or take less light'))
+
+    def _watch(self, solver, omega, gain) -> None:
+        """A run warning where light and wave oscillate by themselves: beside one resonance 1 / gain is linear in omega,
+        and where it is 1 lies the frequency of the wave in the light."""
+        if gain == 0.0:
+            return
+        before, self._last = self._last, (omega, 1.0 / gain)
+        if before is None or before[0] == omega or before[1] == self._last[1]:
+            return
+        slope = (self._last[1] - before[1]) / (omega - before[0])
+        dressed, step = omega + (1.0 - self._last[1]) / slope, abs(omega - before[0])
+        if dressed.imag < 0.0 and min(omega, before[0]) - step <= dressed.real <= max(omega, before[0]) + step:
+            solver.warn_once('self-oscillation', (
+                f'{self.label}: with {self.photon_number:.4g} photons at a detuning of {self.detuning:.4g} linewidths '
+                f'the wave at about {dressed.real / _TWO_PI:.5g} Hz grows by itself: this steady response does not '
+                'exist. Take fewer photons, or the other side of the resonance'))
+
+    def scalars(self) -> dict:
+        """The loop gain at the last frequency."""
+        gain = self.rows[-1][2] if self.rows else complex(math.nan, math.nan)
+        return {'loop_gain_re': gain.real, 'loop_gain_im': gain.imag}
+
+    def result(self) -> dict:
+        """'xy' result vs frequency [Hz]."""
+        from ...core.harmonic_probe import phasor_series
+        order = np.argsort(self.frequencies, kind='stable')
+        photons, shift, gain, warmth = (np.array(column)[order] for column in zip(*self.rows))
+        series, units = {}, {}
+        phasor_series('photon_modulation', photons, '1', series, units)
+        phasor_series('resonance_shift', shift / _TWO_PI, 'Hz', series, units)
+        series.update(loop_gain_re=gain.real, loop_gain_im=gain.imag, solid_heating=warmth)
+        units.update(loop_gain_re='1', loop_gain_im='1', solid_heating='K')
+        frequencies = np.array(self.frequencies)[order]
+        return {'kind': 'xy', 'x': frequencies, 'x_label': 'Frequency', 'x_unit': 'Hz', 'y_label': self.name,
+                'series': series, 'series_units': units, 'photon_number': self.photon_number,
+                'detuning_linewidths': self.detuning}
+
+
+def closed_loop(light, driven, heat, omega, photons, detuning, kappa, modulation=0.0, others=None) -> tuple:
+    """(FilmResponse, change of the photon number, loop gain n chi H, d omega_c [rad/s]) at omega [rad/s] of a film in
+    light (header): light: LightHeating.light, driven: linear.DrivenFilm of the film with its solid, heat: its FilmHeat,
+    photons: mean number, detuning and kappa [rad/s], others: sources of further drives."""
+    alone = driven.solve(omega, light.photon_sources(heat))
+    chi = photon_response(omega, kappa, detuning)
+    gain = photons * chi * light.shift(alone)
+    base = driven.solve(omega, others) if others else None
+    moved = 0.0 if base is None else light.shift(base)
+    total = photons * (modulation * modulation_response(omega, kappa, detuning) + chi * moved) / (1.0 - gain)
+
+    def joined(one, other):
+        return total * one + (0.0 if base is None else other)
+    response = replace(alone, eta=joined(alone.eta, base and base.eta),
+                       phi_amplitude=joined(alone.phi_amplitude, base and base.phi_amplitude),
+                       extra={name: joined(values, base and base.extra[name]) for name, values in alone.extra.items()})
+    return response, total, gain, light.shift(response)

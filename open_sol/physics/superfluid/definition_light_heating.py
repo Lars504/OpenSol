@@ -1,0 +1,308 @@
+"""Topic 'heat of light' of the superfluid film types: light_heating (absorbed light warms solid and film, and the heat
+pushes the film waves) and light_drive (a modulated laser in a frequency response), their validation."""
+# Runtime: light_heating. The heat physics runs before the film as a background physics of the same study; the columns
+# are written by the optomechanical_coupling whose light heats, where the quantum studies read them
+# (definition_quantum).
+import math
+
+from ...core.constants import TENSOR_MESH
+from ...core.solver_base import ResultNotSolved
+from ...model.definition_helpers import evaluates_to, merged_materials
+from ...model.definition_quantum import LIGHT_HEATING_FEATURE
+from ...model.schema import (FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES, TIME_DEPENDENT_STUDY, FeatureType, Issue,
+                             Param, feature_path)
+from ..heat.harmonic_heat import cold_library_warning
+from . import definition_optomechanics         # not its FEATURES tuples: definition_topics would find them here
+from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, FILM_GRIDS, FILM_TEMPERATURE_FEATURE,
+                                FILM_TYPE_NAME, EVAPORATION_FEATURE, _validate_drive, enabled, on_vibrating_solid)
+from .definition_corners import CORNER_FEATURE
+from .definition_filling import AUTOMATIC, FILLED_FEATURE
+from .definition_thermal import _SOLID_PARAMS, SUBSTRATE_FEATURE
+from .definition_vortices import FLOW_FEATURES, MOTION_FEATURE
+from .light_heating import FILM, HEAT_COLUMNS, SOLID, LightDrive, LightHeating
+from .optomechanics import FORWARD
+
+LIGHT_DRIVE_FEATURE = 'light_drive'
+SCALARS = {name: f'last driven frequency, {LIGHT_DRIVE_FEATURE}' for name in ('loop_gain_re', 'loop_gain_im')}
+_LUMPED = ('solid_heat_capacity', 'solid_conductance')
+_TWO_PI = 2.0 * math.pi
+
+
+# ---- feature callbacks ----
+def _coupling_of(solver, chosen, label):
+    """The optomechanics.FilmOptomechanicalCoupling a light_heating reads."""
+    found = [coupling for coupling in solver.optomechanical_couplings
+             if not chosen or coupling.name == chosen.rpartition('.')[2]]
+    if len(found) != 1:
+        raise ValueError(f"{label}: {'coupling names none' if chosen else f'{len(found)} there'}: name one enabled "
+                         f'{COUPLING_FEATURE} of this film in its coupling')
+    return found[0]
+
+
+def _apply_heating(ctx, solver, feature_spec, values, selection):
+    if solver.light_heating is not None:
+        raise ValueError(f'{solver.label}: one {LIGHT_HEATING_FEATURE} per film')
+    typed, rate = [values[name] for name in _LUMPED], values['absorption_rate']
+    if (typed[0] is None) != (typed[1] is None):
+        raise ValueError(f"{LIGHT_HEATING_FEATURE} '{feature_spec.name}': {_HALF_A_SOLID}")
+    label = f"{LIGHT_HEATING_FEATURE} '{feature_spec.name}'"
+    solver.light_heating = heating = LightHeating(
+        feature_spec.name, lambda: _coupling_of(solver, values['coupling'], label),
+        absorption_rate=None if rate is None else _TWO_PI * rate, surface_share=values['surface_share'],
+        surface_heat_to=values['surface_heat_to'],
+        heat_solver=(lambda: ctx.sim.physics[values['heat_physics']]) if values['heat_physics'] else None,
+        solid=None if typed[0] is None else tuple(typed), index_per_kelvin=values['index_per_kelvin'])
+    solver.add_linear_term(feature_spec.name, heating.add_terms)
+    return heating
+
+
+def _apply_drive(ctx, solver, feature_spec, values, selection):
+    if solver.light_drive is not None:
+        raise ValueError(f'{solver.label}: one {LIGHT_DRIVE_FEATURE} per film')
+
+    def heating():
+        if solver.light_heating is None:
+            raise ValueError(f"{LIGHT_DRIVE_FEATURE} '{feature_spec.name}': {_DRIVE_NEEDS}")
+        return solver.light_heating
+    solver.light_drive = LightDrive(feature_spec.name, heating, values['photon_number'], values['detuning'],
+                                    values['modulation'])
+    return solver.light_drive
+
+
+def _drive_result(session, solver, drive, feature_spec, options):
+    if not drive.rows:
+        raise ResultNotSolved(f'not solved yet: {drive.label} needs a {FREQUENCY_RESPONSE_STUDY} study')
+    return drive.result()
+
+
+# ---- validation ----
+_HALF_A_SOLID = 'a solid of one temperature needs both solid_heat_capacity and solid_conductance'
+_DRIVE_NEEDS = (f'needs a {LIGHT_HEATING_FEATURE} feature: it says how much light turns into heat (absorption_rate 0: '
+                'none, then only radiation pressure acts)')
+
+
+def _coupling_spec(physics_spec, chosen):
+    """The enabled optomechanical_coupling FeatureSpec a light_heating reads; None unless there is exactly one."""
+    found = [feature for feature in enabled(physics_spec, COUPLING_FEATURE)
+             if not chosen or f'{physics_spec.name}.{feature.name}' == chosen]
+    return found[0] if len(found) == 1 else None
+
+
+def _absorbs(vctx) -> bool:
+    """Whether something may absorb light: a conductivity, a pole or a lossy wall (also a value not known before the
+    run)."""
+    return (any(properties is None or poles or any(
+                    evaluates_to(properties.get(name), vctx.parameters, lambda number: number != 0.0)
+                    for name in ('sigma_e', 'sigma_m'))
+                for _, properties, poles in merged_materials(vctx))
+            or any(enabled(physics, 'surface_impedance') for physics in vctx.spec.physics))
+
+
+def _validate_heating(vctx, physics_spec, feature_spec, values):
+    path = feature_path(physics_spec, feature_spec)
+    texts, issues = [], []
+    settings = physics_spec.settings if isinstance(physics_spec.settings, dict) else {}
+    coupling = _coupling_spec(physics_spec, values['coupling'])
+    if len(enabled(physics_spec, LIGHT_HEATING_FEATURE)) > 1:
+        texts.append(f'a film has one {LIGHT_HEATING_FEATURE}: disable the others')
+    if coupling is None:
+        count = len(enabled(physics_spec, COUPLING_FEATURE))
+        texts.append(f"needs one {COUPLING_FEATURE} of '{physics_spec.name}', whose light heats "
+                     + (f"('{values['coupling']}' is none)" if values['coupling'] else
+                        f'({count} there: name one in coupling)' if count else '(add one)'))
+    if values['absorption_rate'] == 0.0:                       # no heat: nothing below matters
+        return issues + [Issue('error', path, text) for text in texts]
+    if vctx.study_type == TIME_DEPENDENT_STUDY:
+        texts.append('light that pushes a film in time by its heat is not available yet: use an optomechanics, '
+                     'quantum_noise or frequency_response study')
+    if not enabled(physics_spec, FILM_TEMPERATURE_FEATURE):
+        texts.append(f"add a '{FILM_TEMPERATURE_FEATURE}' feature: heat acts on the film by its temperature")
+    declared = (definition_optomechanics.FLAT_FEATURES if physics_spec.type == FILM_TYPE_NAME else
+                definition_optomechanics.AXISYMMETRIC_FEATURES)[0]
+    light = {} if coupling is None else vctx.values(declared.params, coupling.params) or {}
+    typed_light, lumped = bool(light.get('typed_resonance')), [values[name] is not None for name in _LUMPED]
+    if light.get('scattering', FORWARD) != FORWARD:
+        texts.append('light that is turned around the axis (scattering counter_propagating) heats in a pattern around '
+                     'the axis, which is not modelled: use scattering forward, or absorption_rate 0')
+    if values['absorption_rate'] is None and light and (typed_light or not _absorbs(vctx)):
+        texts.append(('typed light does not tell' if typed_light else 'no material absorbs light, so nothing tells')
+                     + ' how much of it turns into heat: type absorption_rate, the absorbed part of the measured '
+                       'linewidth'
+                     + ('' if typed_light else ', or give the solid a sigma_e'))
+    if any(lumped) and not all(lumped):
+        texts.append(_HALF_A_SOLID)
+    if any(lumped) and values['heat_physics']:
+        texts.append('the solid is given twice: leave heat_physics empty, or solid_heat_capacity and solid_conductance')
+    in_solid = values['surface_share'] < 1.0 or values['surface_heat_to'] == SOLID
+    order = settings.get('azimuthal_order', 0) if physics_spec.type == AXISYMMETRIC_TYPE_NAME else 0
+    if in_solid and order in (0, '0', None):
+        if not (values['heat_physics'] or any(lumped)):
+            texts.append('light heats the solid, whose temperature is not solved: name its heat_physics, or give '
+                         'solid_heat_capacity and solid_conductance')
+        if not enabled(physics_spec, SUBSTRATE_FEATURE):
+            texts.append(f"heat reaches the film from the solid through a '{SUBSTRATE_FEATURE}' feature: add one with "
+                         'a measured conductance')
+    if any((feature.params or {}).get(name) is not None for feature in enabled(physics_spec, SUBSTRATE_FEATURE)
+           for name in _SOLID_PARAMS):
+        texts.append(f"the solid is given here: leave conductivity, density and specific_heat of '{SUBSTRATE_FEATURE}' "
+                     'empty')
+    if typed_light and values['heat_physics'] and values['surface_share'] < 1.0:
+        texts.append('typed light does not tell where in the solid it is absorbed, which heat_physics needs: set '
+                     'surface_share to 1 (all at the coated surface), or give solid_heat_capacity and '
+                     'solid_conductance instead')
+    if typed_light and values['index_per_kelvin']:
+        texts.append('typed light does not tell how much of it is in the solid: index_per_kelvin needs a light model')
+    if values['index_per_kelvin'] and not (values['heat_physics'] or any(lumped)):
+        texts.append('index_per_kelvin needs the temperature of the solid: name its heat_physics, or give '
+                     'solid_heat_capacity and solid_conductance')
+    texts += _solid_texts(vctx, physics_spec, values)
+    if on_vibrating_solid(vctx, physics_spec):
+        texts.append('not together with a solid that vibrates under the film: the push of the heat on the solid is not '
+                     'modelled')
+    if enabled(physics_spec, *FLOW_FEATURES, MOTION_FEATURE):
+        texts.append('not together with vortices or a steady flow of the film: remove one of the two')
+    if enabled(physics_spec, FILLED_FEATURE) or settings.get('hole_filling') == AUTOMATIC:
+        texts.append('not together with holes full of helium: their temperature is not solved')
+    if not in_solid and not enabled(physics_spec, EVAPORATION_FEATURE, SUBSTRATE_FEATURE):
+        texts.append(f"nothing takes the heat out of the film, so it warms without limit: add '{SUBSTRATE_FEATURE}' or "
+                     f"'{EVAPORATION_FEATURE}'")
+    temperature = settings.get('temperature')
+    if values['heat_physics'] and temperature is not None:
+        number = vctx.values(vctx.registry.physics_type(physics_spec.type).settings, settings)
+        cold = cold_library_warning(vctx, float(number['temperature'])) if number else ''
+        if cold:
+            issues.append(Issue('warning', path, cold))
+    return issues + [Issue('error', path, text) for text in texts]
+
+
+def _solid_texts(vctx, physics_spec, values) -> list:
+    """What is wrong with the heat_physics (same mesh, no layers of another type: validate S7.2, harmonic_heat)."""
+    name = values['heat_physics']
+    named = next((entry for entry in vctx.spec.physics if entry.name == name), None)
+    if named is None:
+        return []
+    if named.type != 'heat':
+        return [f"heat_physics '{name}' is of type {named.type}: name a heat physics"]
+    if physics_spec.type == FILM_TYPE_NAME:
+        return ['a film drawn from above has no solid in the drawing: give solid_heat_capacity and solid_conductance '
+                'instead of heat_physics']
+    mesh = vctx.mesh
+    if mesh is not None and mesh.kind == TENSOR_MESH:
+        return ['heat_physics needs triangles or tetrahedra']
+    return []
+
+
+def _validate_light_drive(vctx, physics_spec, feature_spec, values):
+    path = feature_path(physics_spec, feature_spec)
+    if vctx.study_type != FREQUENCY_RESPONSE_STUDY:
+        extra = ' (there a cavity_drive on the light model drives)' if vctx.study_type in OPTOMECHANICAL_STUDIES else ''
+        return [Issue(entry.level, path, entry.message + extra)
+                for entry in _validate_drive(vctx, physics_spec, feature_spec, values)]
+    texts, heating = [], enabled(physics_spec, LIGHT_HEATING_FEATURE)
+    if len(enabled(physics_spec, LIGHT_DRIVE_FEATURE)) > 1:
+        texts.append(f'a film has one {LIGHT_DRIVE_FEATURE}: disable the others')
+    if not heating:
+        texts.append(_DRIVE_NEEDS)
+    else:
+        coupling = _coupling_spec(physics_spec, (heating[0].params or {}).get('coupling'))
+        if coupling is not None and not (coupling.params or {}).get('typed_resonance'):
+            texts.append('this study does not solve light: give the resonance by its numbers (a '
+                         f"typed_optical_resonance, named in typed_resonance of '{coupling.name}')")
+    if enabled(physics_spec, CORNER_FEATURE):
+        texts.append(f'not with {CORNER_FEATURE}: typed light does not know its field there')
+    if on_vibrating_solid(vctx, physics_spec):
+        texts.append('not on a film whose solid vibrates: remove one of the two')
+    if values['modulation'] == 0.0 and len(enabled(physics_spec, 'pressure_drive', 'heat_drive')) == 0:
+        texts.append('modulation 0 and no other drive: nothing oscillates. Give a modulation, or add a pressure_drive')
+    return [Issue('error', path, text) for text in texts]
+
+
+_COLUMN_NAMES = ', '.join(name for name, _ in HEAT_COLUMNS)
+FEATURES = (
+    FeatureType(
+        LIGHT_HEATING_FEATURE, 'Heat of the absorbed light', 'domain_condition', None,
+        params=(
+            Param('coupling', 'ref', None, label='Light', ref_kind='feature', optional=True,
+                  help=f"'film.feature' key of the {COUPLING_FEATURE} whose light heats. Empty: the only one of this "
+                       "film.",
+                  tip="The 'Optomechanical coupling' whose light heats.\n\nEmpty: the only one there is."),
+            Param('absorption_rate', 'float', None, label='Absorption rate', unit='Hz', min=0.0, optional=True,
+                  help='kappa_abs / (2 pi), the part of the linewidth that turns into heat. Empty: from the losses of '
+                       'the materials (sigma_e, damped poles) in the solved light; needed with typed light or where no '
+                       'material absorbs. 0 states that no light turns into heat.',
+                  tip='Part of the linewidth of the light that ends as heat.\n\nEmpty: from the losses of the '
+                      'materials. 0: no heat at all.'),
+            Param('surface_share', 'float', 0.0, label='Share absorbed at the surface', unit='1', min=0.0, max=1.0,
+                  help='Part of the absorbed light that is absorbed at the coated surface (adsorbed water, a damaged '
+                       'layer), spread there like the squared field; the rest inside the solid.',
+                  tip='Which part of the absorbed light is absorbed right at the surface.\n\n0: all of it inside the '
+                      'solid.'),
+            Param('surface_heat_to', 'choice', SOLID, label='Surface heat goes to', choices=(SOLID, FILM),
+                  help='Who takes the heat of surface_share first: the solid, or the film directly. Heat that goes to '
+                       'the film directly pushes it several times more strongly.',
+                  tip='Whether light absorbed at the surface warms the solid first or the film directly.'),
+            Param('heat_physics', 'ref', '', label='Heat physics of the solid', ref_kind='physics', optional=True,
+                  help="A 'heat' physics on the same mesh (triangles of an axisymmetric model, or tetrahedra), solved "
+                       'before the film: conductivity, density, specific heat and the held faces (where the solid is '
+                       'clamped) come from there. Its material values must hold at the temperature of the film.',
+                  tip='The heat model of the solid under the film: how it conducts and where it is held cold.'),
+            Param('solid_heat_capacity', 'float', None, label='Heat capacity of the solid', unit='J/K', min=0.0,
+                  min_exclusive=True, optional=True,
+                  help='In place of heat_physics, with solid_conductance: the whole solid has one temperature. Right '
+                       'when heat crosses it faster than the wave oscillates.',
+                  tip='Instead of a heat model: the heat that warms the whole solid by one kelvin.'),
+            Param('solid_conductance', 'float', None, label='Conductance to the cold bath', unit='W/K', min=0.0,
+                  min_exclusive=True, optional=True,
+                  help='From the solid to its support, with solid_heat_capacity; the ratio of both is its thermal '
+                       'time.',
+                  tip='Heat that leaves the solid through its support per kelvin.'),
+            Param('index_per_kelvin', 'float', 0.0, label='Index change per kelvin', unit='1/K',
+                  help='dn/dT of the solids at the temperature of the film: the resonance then follows the temperature '
+                       'of the solid too, which feeds the wave back a second time. Needs a light model.',
+                  tip='How much the refractive index of the cold solid changes per kelvin.\n\n0: not at all.')),
+        summary='Light absorbed in the solid or at its surface warms the film. Warm helium attracts helium, so this '
+                'heat pushes the film waves, often much more strongly than the pressure of the light, and can start or '
+                'stop them.',
+        description=(
+            f'Adds to the table of an {COUPLING_FEATURE} (optomechanics and quantum_noise studies), per resonance: '
+            f'{_COLUMN_NAMES}. heat_in_phase and heat_delayed are the force of the heat on the wave in units of the '
+            'radiation pressure of the same light, taken at the frequency of the wave: the part in phase with the '
+            'light shifts the frequency, the delayed part (> 0: it lags) damps or feeds the wave, both on the side of '
+            'the resonance and with the size that a cavity_drive in quantum_noise then uses. absorbed_power_per_photon '
+            '[W]; heating_per_photon [K]: largest steady warming of film or solid by one photon; onset_photon_number: '
+            'photons at half a linewidth beside the resonance from which the wave grows by itself, > 0 for a laser '
+            'above the resonance (blue), < 0 below it (red), inf without any effect. The solid under the film warms '
+            'with the wave, so frequency and quality factor of the waves are those on a warming solid. The steady '
+            'warming is reported, not put into the waves: they are those at the temperature of the setting. Needs '
+            f'film_temperature and {SUBSTRATE_FEATURE}, whose conductance is the boundary between solid and film. In a '
+            f'frequency_response study add a {LIGHT_DRIVE_FEATURE}. Waves of azimuthal order >= 1 get no net push from '
+            'light that runs around the axis. Not with vortices, holes full of helium, a vibrating solid, scattering '
+            'counter_propagating or runs in time.'),
+        apply=_apply_heating, validate=_validate_heating, grids=FILM_GRIDS),
+    FeatureType(
+        LIGHT_DRIVE_FEATURE, 'Laser that drives the film', 'source', None, result_kind='xy',
+        params=(
+            Param('photon_number', 'float', None, label='Photons in the resonance', unit='1', min=0.0,
+                  min_exclusive=True, help='Mean number at the given detuning.',
+                  tip='Mean number of photons the laser keeps in the resonance.'),
+            Param('detuning', 'float', None, label='Detuning', unit='1',
+                  help='Laser minus resonance in linewidths, > 0: laser above (blue). -0.5 and 0.5 are the steepest '
+                       'points of the line.',
+                  tip='How far the laser is from the resonance, in linewidths.\n\n0.5: half a linewidth above it.'),
+            Param('modulation', 'float', 0.0, label='Modulation of the power', unit='1', min=0.0,
+                  help='Relative peak amplitude m of the laser power, 1 + m cos(omega t), at the frequencies of the '
+                       'study; results are linear in it. 0: constant laser, with another drive on the film.',
+                  tip='How strongly the laser power is modulated.\n\n0: constant; then something else must drive the '
+                      'film.')),
+        summary='A laser near the light resonance: film waves change the light, the light pushes and warms the film, '
+                'and this loop damps the waves or lets them grow.',
+        description=(
+            f'For frequency_response studies, with {LIGHT_HEATING_FEATURE} and typed light. Every drive of the film is '
+            'answered with the light in the loop: radiation pressure and heat of the absorbed light follow the shift '
+            'of the resonance by the film, through the linewidth of the light. Series vs frequency [Hz]: '
+            'photon_modulation (relative change of the photon number), resonance_shift [Hz], loop_gain (light and film '
+            'once around; 1: a wave that keeps itself going), solid_heating [K], the largest temperature change in the '
+            'solid. Scalars loop_gain_re and loop_gain_im belong to the last frequency. A warning names a wave that '
+            'grows by itself: the steady response does not exist then.'),
+        apply=_apply_drive, result=_drive_result, validate=_validate_light_drive, grids=FILM_GRIDS),
+)
