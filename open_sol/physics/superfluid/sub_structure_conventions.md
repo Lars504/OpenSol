@@ -97,8 +97,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Vortices in time: what the film of the moment adds to v0 is in grad phi already, down to the core. A flow solved anew
   on that film (`FilmFlow` with the present thickness) would count it twice. Never read grad phi or the slope of the
   film at a vortex itself: the error there grows on a finer mesh; `vortex_drift.FilmNow` fits over some elements.
-  Closer to an edge than an element the points that this fit sees change by jumps as the vortex moves: at
-  POSITION_TOLERANCE three of four tries of the mover are repeats there, most of the time of such a run.
+  What it gives must be continuous in the place (no size or index of the element the vortex is in): each jump costs the
+  mover dozens of tries. Nearer to an edge than an element only the image in closed form is right, no fit is.
 - To check that drift against an energy integral over the film of a run, take the smooth part of the film: the dipole
   that the drift itself makes at the core travels with the vortex and does not pull at it.
 - The dent of moving vortices is in `resonance_shift` (`light_in_time.FlowShift`), not in the film shown nor in the wave
