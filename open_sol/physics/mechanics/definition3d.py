@@ -1485,6 +1485,7 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
             factor = dict(factor, applications_per_basis=LANCZOS_APPLICATIONS_PER_BASIS)
         shift_work, _ = eigen_search_counts(context)   # one shift-invert per shift of the eigenfrequency search
         parts = [context.solver_work('eigen', unknowns=unknowns, eigenpairs=eigenpairs, plan_reused=True,
+                                     symmetric=_trivial_bloch_phase(settings_values),
                                      pencil_terms=3 if loaded else 2, **shift_work, **factor), *prestress]
         films = _squeeze_film_time(mesh, context)
         # band_dispersion / kerr_coefficients: their host factors at the first result read (definition_band_kerr)
@@ -1896,11 +1897,12 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
             parts['assembled'].append(host_items[-1])
         if factorization not in CUDSS_FACTORIZATIONS:
             kind = 'complex128' if complex_factor > 1 else 'float64'
-            factor_items = host_factor_items(eigen_host_direct(context.solvers, factored),
+            symmetric = _trivial_bloch_phase(settings_values)
+            factor_items = host_factor_items(eigen_host_direct(context.solvers, factored, symmetric),
                                              f'SuperLU factor of {pencil} ({kind}, heuristic)',
                                              complex_factor * factor_bytes, factored, factored_entries,
                                              complex_values=complex_factor > 1,
-                                             symmetric=_trivial_bloch_phase(settings_values), fill=fill)
+                                             symmetric=symmetric, fill=fill)
             host_items.extend(factor_items)
             parts['factor'] += factor_items
         # a PML, loss or resistive load: the complex symmetric pencil runs eigs_shifted (device Krylov-Schur on a
@@ -2040,7 +2042,8 @@ def _tetrahedra_method(settings_values, context, parts, viscoelastic_steps, *, u
         return modal_method(
             context, unknowns=unknowns, row_entries=entries // max(unknowns, 1),
             target_frequency=settings_values.get('target_frequency', 0.0), n_resonances=modal_resonance_count(context),
-            factorization=eigen_factorization(context.solvers), symmetric=_trivial_bloch_phase(settings_values),
+            factorization=eigen_factorization(context.solvers, unknowns, _trivial_bloch_phase(settings_values)),
+            symmetric=_trivial_bloch_phase(settings_values),
             lanczos=not eigen['complex'], krylov_schur=eigen['basis_on_device'],
             basis_on_device=eigen['basis_on_device'], n_wanted=n_wanted, n_basis=n_basis, matrices_text=text,
             matrix_terms=('bloch',) if periodic else (), rigid_motions=eigen['rigid_motions'], pml=eigen['pml'],

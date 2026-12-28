@@ -726,10 +726,18 @@ def eigen_subspace_size(solvers):
     return 0 if resolved is None else int(resolved.values.get('subspace_size', 0))
 
 
-def eigen_factorization(solvers):
-    """factorization of the resolved 'eigen' solver (arpack_shift_invert.FACTORIZATIONS; 'superlu' also without one)."""
+def eigen_factorization(solvers, unknowns=None, symmetric=True):
+    """factorization of the resolved 'eigen' solver (arpack_shift_invert.FACTORIZATIONS; 'superlu' also without one).
+    With the rows of the shifted operator, and whether it is symmetric (an LDL^T of it or of D A), an 'auto' as the run
+    decides it (arpack_shift_invert.expected_factorization): the estimates of the factor. Without them 'auto' stays
+    'auto', which every caller takes as SuperLU: size rules (a PARDISO refusal ends there)."""
     resolved = (solvers or {}).get('eigen')
-    return 'superlu' if resolved is None else resolved.values.get('factorization', 'superlu')
+    if resolved is None:
+        return 'superlu'
+    if unknowns is None:
+        return resolved.values.get('factorization', 'superlu')
+    from ..solvers.arpack_shift_invert import expected_factorization   # numpy only at module level
+    return expected_factorization(resolved.values, unknowns, symmetric)
 
 
 def eigen_search(spec) -> str:

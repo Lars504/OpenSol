@@ -148,8 +148,15 @@ Choosing the back end:
   above 1.2e5, SuperLU 2-7x below 1e4. Size and memory rules keep SuperLU's numbers for 'auto' (conservative).
 - Call `hint_unknowns(n)` before branching on `back_end`: an undecided cpu 'auto' answers 'scipy_splu', so the caller
   would take the SuperLU branch. The factorize entry points and check_size hint themselves.
-- Eigen solves stay on SuperLU on the cpu: 400-2400 solves per factor, where PARDISO is no faster even at 1.6e5
-  unknowns. Unmeasured: real SPD diffusion on PARDISO, 3D and BOR eigen solves.
+- Eigen 'auto' -> PARDISO (cpu, pydiso) by its own rule, `ArpackShiftInvertSolver.hint_unknowns`: a symmetric shifted
+  operator (LDL^T) from AUTO_EIGEN_MIN_UNKNOWNS = 1.5e4. Its solves are 1.1-3x faster than SuperLU's in 2D (even at
+  the threshold), 2-8x in 3D and Yee bodies of revolution. A general LU (em_modes on tensor meshes, EME, Bloch phases)
+  stays SuperLU: the winner depends on the machine (0.6 to 2.3x).
+- `eigen_factorization(solvers)` answers 'auto' as set; `eigen_factorization(solvers, unknowns, symmetric)` the run's
+  choice: memory items, time recipes and method texts of a host factor use the second, size limits the first (SuperLU's
+  numbers: a refusal ends there). A time recipe passes `SolverWork.symmetric`.
+- pardiso_mixed is never a good 'auto': its refinement makes mechanics solves 6-8x slower than the double factor's.
+- Unmeasured: real SPD diffusion on PARDISO, MUMPS in eigen searches.
 - 'auto' -> cuDSS only where the role has `auto_back_ends` (gpu with nvmath). `expected_back_end` / `resolve_back_end`
   without a role give SuperLU.
 - A library refusal switches an 'auto' runtime to SuperLU for good (`fall_back`), and the entry point factorises again.

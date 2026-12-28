@@ -19,9 +19,9 @@ from ...fem.assembly3d import nedelec_stream_bytes
 from ...fem.curved3d import curved_estimates
 from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZATION_PARAM, eigen_factorization,
                                          eigen_role, eigen_subspace_size, element_order, evaluates_to,
-                                         host_direct_back_end, linear_solver_cudss, optimization_evaluations,
-                                         parkable_material_arrays, plain_number, resolved_back_end,
-                                         selected_material_data)
+                                         host_direct_back_end, linear_solver_cudss, merged_materials,
+                                         optimization_evaluations, parkable_material_arrays, plain_number,
+                                         resolved_back_end, selected_material_data)
 from ...model.schema import (FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY, OPTOMECHANICS_STUDY, DomainRequirements,
                              FeatureType, Issue, Param, PhysicsType, SolverRole, coupling_reads_absorbed_power,
                              refusal_issue, solver_backend)
@@ -730,7 +730,12 @@ def _size_issues(vctx, physics_spec, settings_values, path):
                                                                  f'degree {order}, each counted as '
                                                                  f'{YEE_EQUIVALENT_UNKNOWNS[order]:g} Yee unknowns)'
                                                                  f'{hint}')]
-        # A4: SuperLU (the cpu Automatic) bounded by the counted fill of a built mesh
+        # A4: SuperLU (the cpu Automatic without PARDISO) bounded by the counted fill of a built mesh
+        if role == 'eigen':
+            gyrotropic = any((properties or {}).get(name) not in (None, 0, 0.0) for name in GYRATION_ARRAYS_3D
+                             for _, properties, _ in merged_materials(vctx))
+            general = _boundary_config(settings_values).has_bloch_phase or gyrotropic   # an LU: stays on SuperLU
+            factorization = eigen_factorization(vctx.solvers(physics_spec), unknowns, symmetric=not general)
         counted = nedelec_factor_entries(mesh, order, unknowns) if factorization in ('superlu', 'auto') else None
         slow = '' if counted is None or (issue is not None and issue[0] == 'error') else _slow_superlu_text(
             counted, unknowns, role)
@@ -895,8 +900,8 @@ def _memory_estimate(settings_values, mesh, context):
     n_resonances, n_wanted, n_basis = _arnoldi_sizes(context, unknowns)
     vector_bytes = COMPLEX128_BYTES * unknowns
     row_bytes = INT32_BYTES * unknowns   # CSR indptr per row
-    factorization = eigen_factorization(context.solvers)
     general = config.has_bloch_phase   # a Bloch phase: an LU of the whole matrix
+    factorization = eigen_factorization(context.solvers, unknowns, symmetric=not general)
     # A5: counted fill of the box nested dissection (SuperLU factors in that order, operators3d
     # nested_dissection_ordering; cuDSS's own ND as FactorFill) instead of the n^(4/3) growth laws; MUMPS / PARDISO:
     # the LDL^T of D A (LU with a Bloch phase) at that SuperLU count x superlu_bytes_scale. cuDSS orders the unknowns
@@ -1377,9 +1382,9 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
     n_resonances, n_wanted, n_basis = _arnoldi_sizes(context, unknowns)
     vector_bytes = COMPLEX128_BYTES * unknowns
     matrix_bytes = row_entries * COMPLEX128_CSR_ENTRY_BYTES * unknowns + INT32_BYTES * unknowns
-    factorization = eigen_factorization(context.solvers)
     config = _boundary_config(settings_values)
     symmetric = not (config.has_bloch_phase or _gyrotropic(context))   # MUMPS / PARDISO: LDL^T of the pencil
+    factorization = eigen_factorization(context.solvers, unknowns, symmetric=symmetric)
     if factorization in CUDSS_FACTORIZATIONS:
         factor_items = ()
     elif counted is not None:
@@ -1479,7 +1484,7 @@ def _time_estimate(settings_values, mesh, context):
         unknowns = 3.0 * float(mesh.n_cells)
     nnz = _ROW_ENTRIES * unknowns
     eigenpairs = resonance_eigenpairs(context)
-    factorization = eigen_factorization(context.solvers)
+    factorization = eigen_factorization(context.solvers, operator_rows, symmetric=not general)
     size = dict(unknowns=unknowns, nnz=nnz, factor_scale=_curl_curl_factor_scale(unknowns))
     if mesh.kind == TETRAHEDRON_MESH:
         size.update(_nedelec_factor_work(settings_values, mesh, factorization in CUDSS_FACTORIZATIONS))
@@ -1503,7 +1508,7 @@ def _time_estimate(settings_values, mesh, context):
             symmetric=mesh.kind == TETRAHEDRON_MESH and not general, single_basis=_single_basis(polished)),))
     # SolverWork fields that a band sweep's full solves share (an LU: the general factor of cuDSS is not priced apart)
     shared = dict(dimensions=3, rhs=2.0, operator_rows=float(operator_rows),
-                  device_arnoldi=factorization in CUDSS_FACTORIZATIONS)
+                  device_arnoldi=factorization in CUDSS_FACTORIZATIONS, symmetric=not general)
 
     def search(wanted):
         return te.combine((candidate_filter(wanted), context.solver_work(

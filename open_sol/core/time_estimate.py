@@ -237,6 +237,8 @@ class SolverWork:
     plans_per_step: bool = False   # `plans` is per physics time step (a pattern rebuilt as the solution moves)
     auto_unknowns: float = 0.0     # sparse_direct on the cpu: the size hinted to the runtime (hint_unknowns), by which
                                    # its 'auto' chose SuperLU or PARDISO for every system of the run (0: unknowns)
+    symmetric: bool = True         # eigen role: the shifted operator is symmetric, alone or by the caller's
+                                   # symmetrizer (an LDL^T): the size rule of its 'auto' asks for it
 
     @property
     def factor_per_step(self) -> bool:

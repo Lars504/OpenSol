@@ -618,9 +618,10 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
 
     def _eigen_symmetrizer(self, omega):
         """_symmetrizer for an eigen solver whose own factorization is an LDL^T (cuDSS, MUMPS, PARDISO), else None."""
-        if getattr(self.eigen_solver, 'factorization', None) not in LDLT_FACTORIZATIONS:
-            return None
-        return self._symmetrizer(omega)
+        symmetrizer = self._symmetrizer(omega)
+        if self._line_block is None:   # a cpu 'auto' decides SuperLU / PARDISO before the branch
+            self.eigen_solver.hint_unknowns(self.system.operator.shape[0], symmetric=symmetrizer is not None)
+        return symmetrizer if getattr(self.eigen_solver, 'factorization', None) in LDLT_FACTORIZATIONS else None
 
     def _symmetrizer(self, omega):
         """Stretched cell areas D of the system at omega (D A complex symmetric: a cuDSS / MUMPS / PARDISO factor of

@@ -561,10 +561,11 @@ def polished_mixed_search(factorization, unknowns, symmetric=True) -> bool:
     return bool(symmetric) and eigen_mixed(factorization, unknowns)
 
 
-def host_factorization(solvers, eigen) -> str:
-    """Factorization of a host-matrix FD physics (FDFD on triangles, conical, BOR): the eigen one when eigen-solved,
-    else the cuDSS / MUMPS / PARDISO linear back end, else 'superlu'."""
-    return (eigen_factorization(solvers) if eigen
+def host_factorization(solvers, eigen, unknowns=None, symmetric=True) -> str:
+    """Factorization of a host-matrix FD physics (FDFD on triangles, conical, BOR): the eigen one when eigen-solved
+    (an 'auto' as the run decides it for this many unknowns: eigen_factorization), else the cuDSS / MUMPS / PARDISO
+    linear back end, else 'superlu'."""
+    return (eigen_factorization(solvers, unknowns, symmetric) if eigen
             else resolved_back_end(solvers) if linear_solver_cudss(solvers) or host_direct_back_end(solvers)
             else 'superlu')
 
@@ -1219,7 +1220,7 @@ def _fdfd_fem_memory_estimate(settings_values, mesh, context):
     unknowns = scalar_unknowns(int(mesh.n_nodes), int(mesh.n_edges), order)
     entries = FEM_FDFD_ENTRIES_PER_ROW[order] * unknowns
     eigen = eigen_solved(context.spec, context.physics_spec.name)
-    factorization = host_factorization(context.solvers, eigen)
+    factorization = host_factorization(context.solvers, eigen, unknowns, symmetric=not general)
     on_device = factorization in CUDSS_FACTORIZATIONS
     vector_bytes = COMPLEX128_BYTES * unknowns
     # MUMPS / PARDISO: the LDL^T of the complex symmetric pencil (driven: kept and refactorised in place, one factor;
@@ -1351,7 +1352,7 @@ def _eigen_items(context, n_cells, sparse_row, superlu=True, ldlt=True, polished
         values = _study_values(context)
         n_resonances = int(values.get('n_resonances', values.get('n_optical_resonances')) or 1)
     vector_bytes = COMPLEX128_BYTES * n_cells
-    factorization = eigen_factorization(context.solvers)
+    factorization = eigen_factorization(context.solvers, n_cells, symmetric=ldlt and not general)
     own_cudss = superlu and factorization in CUDSS_FACTORIZATIONS   # a symmetrized LDL^T of D A, freed after the solve
     # MUMPS / PARDISO: the symmetrized LDL^T of D A on the host (an LU with a Bloch phase or eps_xy: booked as LDL^T)
     factor = (host_factor_items(factorization, 'SuperLU L + U factors (heuristic)', host_lu_bytes(n_cells), n_cells,
@@ -1562,7 +1563,7 @@ def _modes_fem_memory_estimate(settings_values, mesh, context):
     arnoldi_vectors = arnoldi_basis_size(n_eigen, transverse, eigen_subspace_size(context.solvers))
     # candidates of one solve are built as modes before the PML / rank selection: coefficients + 4 sample fields
     mode_bytes = COMPLEX128_BYTES * (unknowns + 4 * SAMPLE_POINTS * n_elements)
-    factorization = eigen_factorization(context.solvers)
+    factorization = eigen_factorization(context.solvers, unknowns)
     on_device = factorization in CUDSS_FACTORIZATIONS
     factor_items = [] if on_device else host_factor_items(   # MUMPS / PARDISO: LDL^T of the complex symmetric pencil
         factorization, 'SuperLU L + U factors (FEM fill, heuristic)', fem_lu_bytes(unknowns), unknowns,
@@ -1768,11 +1769,11 @@ def conical_memory_estimate(settings_values, mesh, context):
     n_cells = int(mesh.n_cells)
     unknowns = 3 * n_cells
     eigen = eigen_solved(context.spec, context.physics_spec.name)
-    factorization = host_factorization(context.solvers, eigen)
-    on_device = factorization in CUDSS_FACTORIZATIONS
-    role = EIGEN_ROLE if eigen else 'linear'
     # MUMPS / PARDISO: the LDL^T of D A (an LU with a Bloch phase) at the SuperLU heuristic x superlu_bytes_scale
     general = bool(bloch_active_axes(settings_values))
+    factorization = host_factorization(context.solvers, eigen, unknowns, symmetric=not general)
+    on_device = factorization in CUDSS_FACTORIZATIONS
+    role = EIGEN_ROLE if eigen else 'linear'
     host_items = ([] if on_device else
                   host_factor_items(factorization, 'SuperLU L + U factors (heuristic, x2 for the curl-curl fill)',
                                     2 * host_lu_bytes(unknowns), unknowns, 13 * unknowns,
@@ -1897,7 +1898,7 @@ def _fem_resonance_memory_estimate(settings_values, mesh, context, n_resonances,
     order = DISCRETIZATION_ORDERS[settings_values.get('discretization', 'quadratic')]
     n_elements = int(mesh.n_elements)
     unknowns = estimated_unknowns(n_elements, int(mesh.n_edges), int(mesh.n_nodes), order)
-    factorization = eigen_factorization(context.solvers)
+    factorization = eigen_factorization(context.solvers, unknowns)
     on_device = factorization in CUDSS_FACTORIZATIONS
     fem_entries = FEM_ENTRIES_PER_ROW[order] * unknowns
     search_host, search_transient, search = _resonance_search(   # the filter's A, B and W: one operator's entries each
@@ -1955,7 +1956,7 @@ def bor_memory_estimate(settings_values, mesh, context):
     eigen = eigen_solved(context.spec, context.physics_spec.name)   # the create's test (definition_bor._create)
     shifted = (context.solvers or {}).get('shifted')
     line_block = shifted is not None and shifted.solver_type.name == 'line_block'
-    factorization = host_factorization(context.solvers, eigen)
+    factorization = host_factorization(context.solvers, eigen, unknowns)
     on_device = not line_block and factorization in CUDSS_FACTORIZATIONS
     orders = [abs(int(order)) for order in settings_values.get('azimuthal_orders') or ()] or [
         abs(int(settings_values.get('azimuthal_order') or 0))]

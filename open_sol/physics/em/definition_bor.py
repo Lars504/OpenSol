@@ -16,6 +16,7 @@ from ...model.definition_helpers import (AXISYMMETRIC, AXISYMMETRIC_SPACE_SETTIN
 from ...model.schema import (MODEL_CHECK_ERROR, STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, SolverRole,
                              feature_path, model_check_level)
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS
+from ...solvers.direct_estimates import pardiso_factor_ops
 from .body_of_revolution import BOR_FIELD_COMPONENTS, BOR_SOURCE_COMPONENTS, size_issue_for
 from .fem_bor import FEM_BOR_ARNOLDI_BASIS_PER_WANTED, FEM_BOR_SIZE_REMEDY
 from .fem_modes import DISCRETIZATION_ORDERS
@@ -1055,14 +1056,17 @@ def _time_estimate(settings_values, mesh, context):
                 return te.combine((filtered(wanted), context.solver_work(
                     'eigen', factorizations=n_orders, rhs=2, single_basis=single_basis, eigenpairs=wanted, **common)))
             return te.combine((assembly, with_low_search(search, eigenpairs, modes_below)))
+        pardiso = eigen_factorization(context.solvers, unknowns) == 'pardiso'
         factors = te.TimeItem('shift-invert factorisations', 'factorisation', n_orders, 'exact',
+                              pardiso_factor_ops(unknowns, 2, True, BOR_LU_SCALE) if pardiso else
                               (te.HostLU(unknowns, 2, True, scale=BOR_LU_SCALE),),
                               counter=role_counter(context, 'eigen', 'eigen_factorizations'),
                               seconds_counter=role_counter(context, 'eigen', 'eigen_factor_seconds'))
 
         def search(wanted):
             return te.combine((filtered(wanted), te.TimeEstimate((factors,)), context.solver_work(
-                'eigen', product_ops=((2.0, te.HostSolve(unknowns, 2, True, scale=BOR_SOLVE_SCALE)),), backend='cpu',
+                'eigen', product_ops=((2.0, te.HostSolve(unknowns, 2, True, scale=BOR_SOLVE_SCALE,
+                                                         library='pardiso' if pardiso else 'superlu')),), backend='cpu',
                 eigenpairs=wanted, **common)))
         return te.combine((assembly, with_low_search(search, eigenpairs, modes_below)))
     points = float(context.count('harmonic_points', 1)) if context.study.type == FREQUENCY_DOMAIN_STUDY else 1.0

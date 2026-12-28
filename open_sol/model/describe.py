@@ -2746,7 +2746,7 @@ def _mesh_section(physics_types):
 
 
 def _solvers_section(registry, physics_types):
-    from ..solvers import host_direct, sparse_direct   # numpy only at module level
+    from ..solvers import arpack_shift_invert, host_direct, sparse_direct   # numpy only at module level
     return {
         'about': 'A physics hands its numerical jobs (roles) to solvers: ModelSpec.solvers holds solver nodes '
                  '(SolverSpec: name, type, settings), PhysicsSpec.solvers {role: node name} assigns them; a role left '
@@ -2772,8 +2772,9 @@ def _solvers_section(registry, physics_types):
             'noise, em_fdfd_bor, em_modes); as the linear solver of any other physics it is a misfit.',
             "sparse_direct back_end / arpack_shift_invert factorization auto: a role's auto_back_end_by_grid (its "
             'line under Roles by physics type) applies on the gpu backend when nvmath-python is installed, for '
-            'Automatic and for nodes leaving it auto; else auto is host SuperLU, or PARDISO for linear solves from '
-            f'{sparse_direct.AUTO_PARDISO_MIN_UNKNOWNS:,.0f} unknowns on the cpu backend with pydiso.',
+            'Automatic and for nodes leaving it auto; else auto is host SuperLU, or on the cpu backend with '
+            f'pydiso PARDISO: for linear solves from {sparse_direct.AUTO_PARDISO_MIN_UNKNOWNS:,.0f} unknowns, for '
+            f'eigen searches of a symmetric operator from {arpack_shift_invert.AUTO_EIGEN_MIN_UNKNOWNS:,} unknowns.',
             'sparse_direct back_end / arpack_shift_invert factorization '
             f"{', '.join(host_direct.HOST_DIRECT_BACK_ENDS)}: the optional multicore host solvers MUMPS "
             '(python-mumps) and Intel MKL PARDISO (pydiso, x86-64 only) on both backends, opt-in (only roles whose '

@@ -478,6 +478,7 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
             'eigen', unknowns=float(size.unknowns), nnz=float(size.fields ** 2 * size.entries),
             value_bytes=16 if _damped(context) else 8, applications_per_basis=APPLICATIONS_PER_BASIS[size.fields],
             eigenpairs=_pairs(settings_values, context), solves=searches, factorizations=searches,
+            symmetric=not _damped(context),
             **{**common, 'solve_scale': scale * (1.0 if size.on_curve else _FILLED_NODES[size.fields])},
             **({} if cudss else {'backend': 'cpu'})))
         if _warm_solid(context):                 # thermal.own_frequencies
@@ -685,9 +686,9 @@ def _eigen_method(settings_values, context, size, names) -> SolveMethod:
                  (r'\hat{\phi}, \hat{\eta}', 'potential and thickness change of the wave, a quarter period apart'),
                  (r'\omega', 'angular frequency, 2 pi f')))
     factorise, iterate = shift_invert_steps(
-        'eigen', eigen_factorization(context.solvers), unknowns=size.unknowns, symmetric=not damped,
-        wanted='the waves near the target', n_wanted=names['pairs'], n_basis=names['n_basis'], lanczos=False,
-        tolerance=float(eigen.values.get('tolerance', 0.0)) if eigen else 0.0, factor=(names['factor'],),
+        'eigen', eigen_factorization(context.solvers, size.unknowns, not damped), unknowns=size.unknowns,
+        symmetric=not damped, wanted='the waves near the target', n_wanted=names['pairs'], n_basis=names['n_basis'],
+        lanczos=False, tolerance=float(eigen.values.get('tolerance', 0.0)) if eigen else 0.0, factor=(names['factor'],),
         basis=(names['basis'],), until='check', notation=_NOTATION)
     check = MethodStep(
         'check', 'Combine and check the modes',

@@ -41,8 +41,8 @@ from ...solvers.arpack_shift_invert import (APPLICATIONS_ITEM, CUDSS_FACTORIZATI
                                             arnoldi_basis_size)
 from ...solvers.device_matrices import device_matrix_bytes, device_product_bytes
 from ...solvers.direct_estimates import operator_copy_bytes, solve_buffer_bytes, solve_peak_bytes
-from ...solvers.host_direct import (double_of, factor_label, host_direct_precision, solver_host_bytes,
-                                    superlu_bytes_scale)
+from ...solvers.host_direct import (HOST_DIRECT_BACK_ENDS, double_of, factor_label, host_direct_precision,
+                                    solver_host_bytes, superlu_bytes_scale)
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS, device_pencil_bytes
 from ...solvers.solve_steps import STIFFNESS_MASS_PENCIL, frequency_sweep_steps, shift_invert_steps
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
@@ -1489,14 +1489,16 @@ def _cudss_factor(settings_values, context):
     return None
 
 
-def _host_direct_factor(context):
+def _host_direct_factor(context, dofs=None):
     """The MUMPS / PARDISO back end (host_direct.HOST_DIRECT_BACK_ENDS) of the factor the study uses
-    (frequency_response: the 'linear' back end, eigenfrequency: the 'eigen' factorization), else None."""
+    (frequency_response: the 'linear' back end, eigenfrequency: the 'eigen' factorization, an 'auto' as the run decides
+    it for `dofs` unknowns), else None."""
     study = context.spec.study.type
     if study == FREQUENCY_RESPONSE_STUDY:
         return host_direct_back_end(context.solvers)
     if study == EIGENFREQUENCY_STUDY:
-        return host_direct_back_end(context.solvers, role='eigen')
+        name = eigen_factorization(context.solvers, dofs)
+        return name if name in HOST_DIRECT_BACK_ENDS else None
     return None
 
 
@@ -1526,7 +1528,7 @@ def _memory_estimate(settings_values, mesh, context):
     # labels by solve step: the factor and the job's copies, one solve's / operator application's vectors, the job's
     # pencil copies (frequency_response), the eigen basis, the port resonance refinement (eigenfrequency with ports)
     names = {'factor': [], 'solve': [], 'pencil': [], 'basis': [], 'ports': []}
-    host_direct = _host_direct_factor(context) if triangles and cudss is None else None
+    host_direct = _host_direct_factor(context, dofs) if triangles and cudss is None else None
     if host_direct is not None:   # MUMPS / PARDISO LDL^T: the SuperLU heuristic x superlu_bytes_scale (uncalibrated)
         label = factor_label(host_direct)
         complex_values = (_complex_response(settings_values, context) if study == FREQUENCY_RESPONSE_STUDY
@@ -1914,7 +1916,7 @@ def _eigen_method(settings_values, mesh, context, names, search) -> SolveMethod:
     eigen = (context.solvers or {}).get('eigen')
     lowest = kind not in ('targets', 'band') and target <= 0.0   # the shift at 0 (as the shift_invert_steps call)
     factorise, iterate = shift_invert_steps(
-        'eigen', eigen_factorization(context.solvers), unknowns=dofs, symmetric=True,
+        'eigen', eigen_factorization(context.solvers, dofs), unknowns=dofs, symmetric=True,
         wanted='the vibrations near the target', n_wanted=search['n_wanted'], n_basis=search['n_basis'],
         lanczos=not complex_pencil, basis_on_device=search['basis_on_device'],
         krylov_schur=search['basis_on_device'], tolerance=float(eigen.values.get('tolerance', 0.0)) if eigen else 0.0,

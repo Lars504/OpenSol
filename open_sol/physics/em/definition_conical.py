@@ -393,7 +393,8 @@ def _time_estimate(settings_values, mesh, context):
     if context.study.type == EIGENFREQUENCY_STUDY:
         host = eigen_backend_kwargs(context)
         eigenpairs = resonance_eigenpairs(context, optical=False)
-        factorization = eigen_factorization(context.solvers)
+        symmetric = not bloch_active_axes(settings_values)
+        factorization = eigen_factorization(context.solvers, unknowns, symmetric=symmetric)
         ldlt, polished, _ = conical_search_flags(settings_values, context, factorization, unknowns)   # the memory rule
         single_basis = search_single_basis(factorization, unknowns, factorization in CUDSS_FACTORIZATIONS, ldlt,
                                            polished, spectral_map='squared_cayley')
@@ -402,7 +403,7 @@ def _time_estimate(settings_values, mesh, context):
             return te.combine((te.TimeEstimate((resonance_filter_time_item(context.backend, unknowns, nnz, wanted),)),
                                context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=16, solves=1.0,
                                                    factorizations=1.0, rhs=2, eigenpairs=wanted,
-                                                   single_basis=single_basis, **host)))
+                                                   single_basis=single_basis, symmetric=symmetric, **host)))
         assembly = te.TimeItem(CONICAL_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact', assembly_ops)
         return te.combine((te.TimeEstimate((assembly,)), with_low_search(
             search, eigenpairs, cross_section_modes_below(settings_values, mesh))))
