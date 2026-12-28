@@ -35,6 +35,13 @@ def _reading(solver, feature_spec):
     return reading
 
 
+def _curve_text(name) -> str:
+    """'splitting_expected_3' -> 'resonance 3, expected from the vortices'; the axis says what is drawn."""
+    *words, number = name.split('_')
+    extra = {'expected': ', expected from the vortices', 'ccw': ', counter-clockwise wave', 'cw': ', clockwise wave'}
+    return f"resonance {number}{extra.get(words[-1], '')}"
+
+
 def _swing_result(session, solver, swing, feature_spec, options):
     reading = _reading(solver, feature_spec)
     angles = 'direction and phase' if any(name.startswith('phase') for name in reading.series) else (
@@ -43,6 +50,7 @@ def _swing_result(session, solver, swing, feature_spec, options):
             'y_labels': {'deg': angles, '1': 'ellipse: short / long axis'},
             'series': {name: values for name, (_, values) in reading.series.items()},
             'series_units': {name: unit for name, (unit, _) in reading.series.items()},
+            'series_labels': {name: _curve_text(name) for name in reading.series},
             'notes': reading.notes, 'warnings': reading.warnings}
 
 

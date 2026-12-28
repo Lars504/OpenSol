@@ -1456,11 +1456,19 @@ def _draw_vortex(axes, vortex, scale, size, place=None, time=None):
             if moved.any():
                 _arrow(axes, path[np.flatnonzero(moved)[-1]:], color=color, width=2.0, head=15, zorder=10)
     if not np.isfinite(mark).all():
+        if vortex.path is not None and len(path):
+            axes.plot(*path[-1], **_gone_mark(color))
         return
     place = mark[:2] / scale
     around = sign * np.radians(np.linspace(20.0, 290.0, 61))
     _arrow(axes, place + 11.5 * _points(axes) * np.column_stack([np.cos(around), np.sin(around)]), width=1.2, head=8)
     _vortex_mark(axes, place, vortex.quanta)
+
+
+def _gone_mark(color) -> dict:
+    """The last place of a vortex that has left the film or met its opposite."""
+    return {'marker': 'X', 'linestyle': 'none', 'markersize': 9, 'color': color, 'markeredgecolor': 'white',
+            'zorder': 10}
 
 
 def _vortex_legend(sheet, scene, marks_only=False):
@@ -1473,6 +1481,9 @@ def _vortex_legend(sheet, scene, marks_only=False):
     if not marks_only and any(vortex.path is not None for vortex in scene.vortices):
         marks.append(Line2D([], [], color=VORTEX_COLORS[1 if 1 in signs else -1], linewidth=2.0,
                             **_path_key(scene.vortices, 'its path')))
+        if any(vortex.path is not None and np.isnan(vortex.path[-1]).any() for vortex in scene.vortices):
+            marks.append(Line2D([], [], label='vortex gone from here',
+                                **_gone_mark(VORTEX_COLORS[1 if 1 in signs else -1])))
     if scene.pins and not marks_only:
         marks.append(Line2D([], [], marker='o', linestyle='none', markersize=11, markerfacecolor='none',
                             markeredgecolor=INK, markeredgewidth=1.2, label='pinning site (not to scale)'))

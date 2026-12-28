@@ -208,7 +208,7 @@ class SuperfluidFilmBase(PhysicsSolver):
     space_parts = ('static_space', 'space', 'filled', 'element_sizes', 'display', 'corners', 'convex')
 
     def __init__(self, domain, *, helium, filling, gravity=0.0, order=2, retardation_length=None, target_frequency=0.0,
-                 wave_study=True, in_time=False, linear_solver=None, eigen_solver=None):
+                 wave_study=True, in_time=False, linear_solver=None, eigen_solver=None, free_scale=False):
         if not (math.isfinite(gravity) and gravity >= 0.0):
             raise ValueError(f'{self.type_text}: gravity must be >= 0 (the setting for the up direction gives its '
                              f'sense), got {gravity!r}')
@@ -221,6 +221,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         self.target_frequency = float(target_frequency)
         self.wave_study = bool(wave_study)     # the study solves a wave: its field is the first one shown
         self.in_time = bool(in_time)           # labels of the fields
+        self.free_scale = bool(free_scale)     # labels of the fields: they are modes
         self.linear_solver, self.eigen_solver = linear_solver, eigen_solver
         self.material_schema = {ALPHA_ARRAY: 0.0}
         self.runtime_warnings, self.finalize_warnings, self.finalize_notes = [], [], []
@@ -1553,6 +1554,11 @@ class SuperfluidFilmBase(PhysicsSolver):
         return quality
 
     # ---- shown fields ----
+    @property
+    def field_labels(self) -> tuple:
+        """What renderer.film_field_infos wants to know of the study."""
+        return self.wave_study, self.in_time, self.free_scale
+
     def _driven_sound_text(self, omega) -> str:
         """'' while sound crosses the film fast enough to go with a driven solid (wall_motion.compression_texts)."""
         from .wall_motion import WARN_COMPRESSION

@@ -250,6 +250,23 @@ def table_row_texts(result, n_rows=None):
     return texts
 
 
+def in_shown_units(result):
+    """A 'table' result with every column of lengths in um, nm, .. (wavelengths in nm), for the eye: exports keep
+    metres."""
+    units = [str(unit) for unit in result.get('units') or ()]
+    scales = {}
+    for index, (name, unit) in enumerate(zip(result['columns'], units)):
+        values = [row[index] for row in result['rows']]
+        if unit == 'm' and all(value is None or isinstance(value, (int, float, np.number)) for value in values):
+            scales[index], units[index] = _axis_scale(
+                np.array([math.nan if value is None else value for value in values], dtype=np.float64), unit, name)
+    if not scales:
+        return result
+    return {**result, 'units': units, 'rows': [
+        [value / scales[index] if index in scales and value is not None else value for index, value in enumerate(row)]
+        for row in result['rows']]}
+
+
 # ---- result panels (timeseries, flux and map panels: visualization's shared _draw_* helpers) ----
 def far_field_wavelengths(result):
     """The wavelengths [m] a far-field figure draws (at most 6, evenly chosen), in drawing order."""
@@ -296,7 +313,8 @@ def _draw_xy(fig, result, title, curves=()):
     """One panel per distinct series unit (xy_series_groups), each series of that unit vs x with a legend; NaN values
     leave gaps; axes get an SI prefix (_axis_scale: wavelengths in nm); result keys log_x / log_y (derived curve
     plots) make the axes logarithmic; series_x {name: own abscissa} draws a series over its own x (sweep overlays).
-    Curves go dashed onto the panel, scale and colour of their series (series '' or unknown: the first series)."""
+    Curves go dashed onto the panel, scale and colour of their series (series '' or unknown: the first series).
+    series_labels {name: text} are the words of the legend."""
     groups = xy_series_groups(result)
     if not groups:
         ax = fig.add_subplot()
@@ -307,7 +325,7 @@ def _draw_xy(fig, result, title, curves=()):
     x_label = result.get('x_label') or 'x'
     x_scale, x_unit = _axis_scale(x, result.get('x_unit', ''), x_label)
     own_x = {name: np.asarray(values, dtype=np.float64) for name, values in (result.get('series_x') or {}).items()}
-    marker = 'o' if x.size <= 60 else ''
+    marker, words = 'o' if x.size <= 60 else '', result.get('series_labels') or {}
     axes = fig.subplots(len(groups), 1, sharex=True, squeeze=False)[:, 0]
     series_places = {}   # series name -> (axes, line colour, value scale)
     for ax, (unit, names, label) in zip(axes, groups):
@@ -315,7 +333,7 @@ def _draw_xy(fig, result, title, curves=()):
         y_scale, y_unit = _axis_scale(np.concatenate(list(panel_values.values())), unit, label)
         for name, values, dashes in zip(names, panel_values.values(), _dashes(panel_values, own_x)):
             (line,) = ax.plot(own_x.get(name, x) / x_scale, values / y_scale, linestyle=dashes, marker=marker,
-                              markersize=3, linewidth=1.2, label=name)
+                              markersize=3, linewidth=1.2, label=words.get(name, name))
             series_places[name] = (ax, line.get_color(), y_scale)
         ax.set_ylabel(_with_unit(label, y_unit))
         ax.grid(True, alpha=0.2)
@@ -366,11 +384,13 @@ def _legend(ax):
     lines = [line for line in ax.get_lines() if not _UNLABELLED.fullmatch(str(line.get_label()))]
     if lines:
         beside = {'loc': 'upper left', 'bbox_to_anchor': (1.0, 1.0)} if len(lines) > _MOST_INSIDE else {}
-        ax.legend(handles=lines, labels=[line.get_label() for line in lines], fontsize=7, **beside)
+        ax.legend(handles=lines, labels=[line.get_label() for line in lines],
+                  fontsize=9 if len(lines) <= 4 else 7, **beside)
 
 
 def _draw_table(ax, result, title):
     """matplotlib table of the first 30 rows under 'column (unit)' headers; the title notes a cut."""
+    result = in_shown_units(result)
     columns = [str(column) for column in result['columns']]
     units = [str(unit) for unit in result.get('units') or [''] * len(columns)]
     rows = list(result['rows'])

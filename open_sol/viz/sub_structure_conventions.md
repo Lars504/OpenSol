@@ -161,6 +161,7 @@ canvas cell edges).
 - A solid under a film seen from above is a `FilmBody` with `whole`: a surface in 3D, never extruded. With
   `solid_shapes` it, the film and all marks on it move (`swayAt`, attributes 8 and 9 of the shader; `_swayed` in
   film_figure): drawn as much enlarged as the wave, less where it would leave the picture, which the texts say.
+- A path whose vortex is no longer there ends in a cross (`goneFrom`, `_gone_mark`), with its entry in the legend.
 - Colours that are read as values get little shine (`uShow` > 0): a highlight looks like another value.
 - In a close look, what is sized by `SIZE` follows `sizeShown()`.
 - Print widths lay the picture out anew (`printSize`): a new text joins the line counts of `headingRoom` / `footRoom`,
