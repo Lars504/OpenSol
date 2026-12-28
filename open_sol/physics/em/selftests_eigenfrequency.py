@@ -75,7 +75,7 @@ def disk_resonator_eigenmodes_spec():
         parameters=[ParameterSpec('r_disk', _DISK_RADIUS, 'disk radius [m]')],
         domain=DomainSpec(size_x=_DISK_DOMAIN, size_y=_DISK_DOMAIN),
         geometry=[GeometrySpec('disk', 'circle', {'cx': centre, 'cy': centre, 'r': 'r_disk'})],
-        materials=[MaterialSpec('silicon_disk', properties={'eps_r': _DISK_EPS_R}, selection=['disk'])],
+        materials=[MaterialSpec('silicon_disk', properties={'eps_r': _DISK_EPS_R, 'sigma_e': 0.0}, selection=['disk'])],
         physics=[PhysicsSpec(_PHYSICS, 'em_fdfd_ez', settings={'wavelength': _TARGET_WAVELENGTH},
                              features=[FeatureSpec(_TABLE, 'resonance_table')])],
         mesh=MeshSpec(mode='uniform', dx=_CELL),

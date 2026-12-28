@@ -51,8 +51,9 @@ def azimuthal_content(samples, radii):
 
 def mode_centre(shapes, name, window):
     """(x, y) [m] of the centre of the mode numbers: point or centred object `name` of the resolved `shapes`, '' = the
-    centre that every circle / ellipse of the model shares; window (x0, y0, x1, y1). ValueError with the remedy."""
-    remedy = "set mode_centre to a circle, an ellipse or a point object placed at the centre"
+    centre that every circle, ellipse and r(phi) curve of the model shares; window (x0, y0, x1, y1). ValueError with
+    the remedy."""
+    remedy = "set mode_centre to a circle, ellipse or r(phi) curve, or to a point object placed at the centre"
     if name:
         values = shapes[name].values if name in shapes else {}
         for keys in (('cx', 'cy'), ('x', 'y')):
@@ -62,7 +63,7 @@ def mode_centre(shapes, name, window):
     centres = np.array([[float(shape.values['cx']), float(shape.values['cy'])] for shape in shapes.values()
                         if 'cx' in shape.values and 'cy' in shape.values])
     if not len(centres):
-        raise ValueError(f'mode_numbers needs a centre, and the model has no circle or ellipse: {remedy}')
+        raise ValueError(f'mode_numbers needs a centre, and the model has no circle, ellipse or r(phi) curve: {remedy}')
     if np.max(np.abs(centres - centres[0])) > CENTRE_TOLERANCE * max(window[2] - window[0], window[3] - window[1]):
         raise ValueError(f'mode_numbers needs one centre, and the round objects of the model have several: {remedy}')
     return tuple(centres[0])
@@ -158,19 +159,22 @@ def _energy_expression(session, name) -> str:
     return ' + '.join(terms)
 
 
-def _mode_volume(session, name) -> float:
-    """int eps |E|^2 / max(eps |E|^2) of the shown resonance."""
-    return session.evaluate(_energy_expression(session, name), operation='mode_volume')
+def _mode_volume(session, name, problems) -> float:
+    """int eps |E|^2 / max(eps |E|^2) of the shown resonance; what is wrong with it, or None, joins `problems`."""
+    expression = _energy_expression(session, name)
+    volume = session.evaluate(expression, operation='mode_volume')
+    problems.append(session.mode_volume_problem(expression))
+    return volume
 
 
 # ---- the table ----
 def _with_extras(result, session, solver, name, values) -> dict:
     """The resonance table `result` with the asked columns of `values` (mode_volume, mode_numbers, mode_centre)."""
-    columns, fetches, extras = [], [], {}
+    columns, fetches, extras, problems = [], [], {}, []
     if values.get('mode_volume'):
         volume = session.spec.domain.size_z is not None or getattr(solver, 'axisymmetric', False)
         columns.append(('mode_volume', 'm^3') if volume else ('mode_area', 'm^2'))
-        fetches.append(lambda resonance: (_mode_volume(session, name),))
+        fetches.append(lambda resonance: (_mode_volume(session, name, problems),))
     if values.get('mode_numbers'):
         fetch, extras = _mode_numbers(session, solver, name, values.get('mode_centre') or '')
         columns.extend(MODE_NUMBER_COLUMNS)
@@ -188,7 +192,10 @@ def _with_extras(result, session, solver, name, values) -> dict:
             solver.select_resonance(shown)
         else:
             solver.restore_solution(state)
-    notes = list(result.get('notes', ()))
+    notes, warnings = list(result.get('notes', ())), list(result.get('warnings', ()))
+    wrong = [(row[0], problem) for row, problem in zip(rows, problems) if problem]
+    if wrong:
+        warnings.append(f"{columns[0][0]} of resonance {', '.join(str(number) for number, _ in wrong)}: {wrong[0][1]}")
     if values.get('mode_numbers'):
         first = len(result['columns']) + len(columns) - len(MODE_NUMBER_COLUMNS) + 1
         low = [str(row[0]) for row in rows if row[first] < LOW_SHARE]
@@ -197,7 +204,7 @@ def _with_extras(result, session, solver, name, values) -> dict:
                          '(azimuthal_share): the mode is a mixture of several numbers, of which the largest is given')
     return {**result, 'columns': [*result['columns'], *(column for column, _ in columns)],
             'units': [*result['units'], *(unit for _, unit in columns)], 'rows': rows, **extras,
-            **({'notes': notes} if notes else {})}
+            **({'notes': notes} if notes else {}), **({'warnings': warnings} if warnings else {})}
 
 
 def resonance_table_callback(table_result, params=()):

@@ -1524,7 +1524,7 @@ def ppln_slab_shg_spec():
                   GeometrySpec('source_line', 'line', {'x0': 1e-6, 'y0': 0.0, 'x1': 1e-6, 'y1': _PPLN_HEIGHT}),
                   GeometrySpec('monitor_line', 'line', {'x0': monitor_x, 'y0': 0.0, 'x1': monitor_x,
                                                         'y1': _PPLN_HEIGHT})],
-        materials=[MaterialSpec('silica', library='silica', selection=['all']),
+        materials=[MaterialSpec('silica', library='silica', properties={'sigma_e': 0.0}, selection=['all']),
                    MaterialSpec('ln_extraordinary', properties={'eps_r': _PPLN_LN_EPS_INF}, selection=['ln_slab'],
                                 dispersion=[{'model': 'lorentz', 'delta_eps': _PPLN_LN_DELTA_EPS,
                                              'omega_0': ln_resonance_omega, 'gamma': 0.0}])],
@@ -1654,7 +1654,7 @@ def silicon_thg_waveguide_spec():
                     ParameterSpec('L_nl', 4e-6, 'chi3 section length [m]')],
         domain=DomainSpec(size_x='x_nl + L_nl + 2*um', size_y=_SI_HEIGHT),
         geometry=_silicon_slab_geometry('x_nl + L_nl + 2*um', 'x_nl', 'L_nl', 'x_nl + L_nl + 1*um', back_x=1.5e-6),
-        materials=[MaterialSpec('silica', library='silica', selection=['all']),
+        materials=[MaterialSpec('silica', library='silica', properties={'sigma_e': 0.0}, selection=['all']),
                    MaterialSpec('silicon', library='silicon', selection=['si_slab'],
                                 dispersion=[{'model': 'nk_fit', 'n_lorentz': 3, 'wavelength_start': 440e-9,
                                              'wavelength_stop': 1450e-9}])],
@@ -1693,7 +1693,7 @@ _SHG_SATURATION_GAMMA_L = (0.2, 0.4, 0.6, 0.8, 1.0, 1.2, 1.5, 2.0)
 def shg_saturation_tanh_spec():
     """Template 'shg_saturation_tanh': pump-depleted SHG of a phase-matched strip, sweep of Gamma L to saturation."""
     eps_sh, _, _, kappa_pump, kappa_sh = _depleted_design()
-    medium = MaterialSpec('medium', properties={'eps_r': eps_sh, 'eps_zz': _EZ_EPS}, selection=['all'])
+    medium = MaterialSpec('medium', properties={'eps_r': eps_sh, 'eps_zz': _EZ_EPS, 'sigma_e': 0.0}, selection=['all'])
     channels = [('p', 'ez', {'definition': 'wavelength', 'wavelength': _PUMP_WAVELENGTH}),
                 ('sh', 'hz', {'definition': 'combination', 'combination': '2 p'})]
     probes = _pump_probes('p', 'ez', _DEPLETED_SLAB_CELLS) + _harmonic_probes('sh', 'ey', _DEPLETED_SLAB_CELLS)
@@ -1761,8 +1761,8 @@ def silicon_fwm_waveguide_spec():
                     ParameterSpec('L_nl', 40e-6, 'chi3 section length [m]')],
         domain=DomainSpec(size_x='x_nl + L_nl + 2*um', size_y=_SI_HEIGHT),
         geometry=_silicon_slab_geometry('x_nl + L_nl + 2*um', 'x_nl', 'L_nl', 'x_nl + L_nl + 1*um'),
-        materials=[MaterialSpec('silica', library='silica', selection=['all']),
-                   MaterialSpec('silicon', library='silicon', selection=['si_slab'])],
+        materials=[MaterialSpec('silica', library='silica', properties={'sigma_e': 0.0}, selection=['all']),
+                   MaterialSpec('silicon', library='silicon', properties={'sigma_e': 0.0}, selection=['si_slab'])],
         physics=[PhysicsSpec('nl', 'em_fdfd_nonlinear', settings={
             'coupling_mode': 'pump_depleted', 'iteration_method': 'newton', 'max_iterations': _NEWTON_STEPS},
             features=[

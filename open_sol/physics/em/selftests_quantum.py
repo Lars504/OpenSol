@@ -1057,6 +1057,7 @@ def slab_parametric_squeezer_spec():
     """Template 'slab_parametric_squeezer' (em_fdfd_ez, quantum_noise study)."""
     spec = _slab_source_spec()
     spec.title = SLAB_SQUEEZER_LABEL
+    spec.materials[0].properties['sigma_e'] = 0.0
     spec.study.settings = {'n_optical_resonances': _N_RESONANCES, 'frequency_start': 1e8, 'frequency_stop': 1e14,
                            'n_frequencies': 61, 'log_spacing': True}
     return spec

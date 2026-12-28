@@ -72,7 +72,7 @@ def rectangle_modes_spec(backend='auto', divisions=_RECTANGLE_DIVISIONS):
     return ModelSpec(
         title='Membrane: silicon nitride rectangle modes', description=RECTANGLE_DESCRIPTION,
         domain=DomainSpec(size_x=size_x, size_y=size_y),
-        materials=[MaterialSpec('silicon_nitride_film', properties=dict(_FILM), selection=['all'])],
+        materials=[MaterialSpec('silicon_nitride_film', properties={**_FILM, 'loss_factor': 0.0}, selection=['all'])],
         physics=[PhysicsSpec(_PHYSICS, _MEMBRANE_TYPE, features=[
             FeatureSpec('frame', 'clamped', ['x_lo', 'x_hi', 'y_lo', 'y_hi']), FeatureSpec(_TABLE, 'resonance_table')])],
         meshes=[_triangles(size_x / divisions)], solver_defaults=SolverDefaultsSpec(backend=backend),

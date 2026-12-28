@@ -608,7 +608,9 @@ _SPEC_FIELD_HELP = {
                                   f"{', '.join(FIELD_DERIVED_OPERATIONS)}): mean is area-weighted, integral = sum of "
                                   'value * cell area (per unit z length; geometry axisymmetric: ring volume 2 pi r * '
                                   'cell area), mode_volume = integral / (maximum over the selection, or the value at '
-                                  'point) [m^3; 2D: m^2], at = the value in the cell containing point. On triangles '
+                                  'point) [m^3; 2D: m^2] (a maximum at a sharp corner has no bound: help of '
+                                  'resonance_table.mode_volume), at = the value in the cell containing point. On '
+                                  'triangles '
                                   'a field that jumps at a material outline (E in the plane, B and H of magnetics) '
                                   'keeps its two sides apart. Every '
                                   'operation but at covers the unfolded structure: a selection reaching mirror faces '

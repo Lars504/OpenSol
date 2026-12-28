@@ -9,7 +9,7 @@ from ..core.backend import to_host
 from ..core.constants import DTYPE, FACES_3D, TRIANGLE_MESH
 from ..viz.display_reduce import default_reduction, pixel_reduction, point_bins, reduce_points_into
 from .definition_helpers import TRIANGLE_FIELD_PIXELS
-from .field_access import ElementAccess, evaluated_points as _evaluated, mode_volume_ratio, outline_void
+from .field_access import SHARP_TURN, ElementAccess, evaluated_points as _evaluated, mode_volume_ratio, outline_void
 from .field_data import FieldData
 from .interface_sampling import interface_selection
 
@@ -218,9 +218,32 @@ class TriangleAccess(ElementAccess):
             return integral / (images.count * float(np.sum(weights)))
         if operation == 'integral':
             return integral
-        reference = (self._point_value(compiled, point, operation, earlier) if point
-                     else float(max(array.max() for array in drawn_and_images)))
-        return mode_volume_ratio(integral, reference)
+        if point:
+            return mode_volume_ratio(integral, self._point_value(compiled, point, operation, earlier))
+        self.largest_corner = self._sharp_corner(compiled.names, located.location.element[int(np.argmax(values))])
+        return mode_volume_ratio(integral, float(max(array.max() for array in drawn_and_images)))
+
+    def _sharp_corner(self, names, element):
+        """(x, y) [m] of the corner of `element` at which an outline where a field of `names` jumps turns by more than
+        SHARP_TURN (a chord of a followed curve turns less) or meets another one; None without."""
+        view, mesh = self.view, self.domain.mesh
+        cut = np.zeros(mesh.n_edges, dtype=bool)
+        for physics, field_name in {view._field_names[name] for name in names if name in view._field_names}:
+            if view._physics_view(physics) is view:
+                outline = getattr(view.renderer(physics), 'outline_cut', lambda component: None)(field_name)
+                cut |= False if outline is None else outline
+        edges = np.flatnonzero(cut)
+        for node in mesh.triangles[element].tolist():
+            ends = mesh.edges[edges]
+            held = np.any(ends == node, axis=1)
+            curves = mesh.edge_curve[edges[held]]
+            if np.count_nonzero(held) < 2 or (curves[0] >= 0 and np.all(curves == curves[0])):
+                continue
+            directions = mesh.points[np.sum(ends[held], axis=1) - node] - mesh.points[node]
+            directions /= np.hypot(*directions.T)[:, None]
+            if len(directions) > 2 or directions[0] @ directions[1] > -math.cos(SHARP_TURN):
+                return tuple(float(value) for value in mesh.points[node])
+        return None
 
     def _point_value(self, compiled, point, operation, earlier) -> float:
         """Value at point object `point`; on an outline where the expression jumps, the side of larger magnitude (a
