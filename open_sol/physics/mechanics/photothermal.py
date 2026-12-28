@@ -215,6 +215,7 @@ def say_heat_left_out(table, coupling, optical) -> None:
                 'the light_heating of the film')
         coupling.messages.append(('info', text))
         table['notes'].append(text)
+        coupling.tells_heat = True
 
 
 def _light_heat(coupling, heating, optical):

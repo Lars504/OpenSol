@@ -147,9 +147,10 @@ def _check(results_by_name):
 # mu_0 of the filling, T of the film, nu and b of evaporation.gas_law, all per area:
 #   fed       -alpha / h^3 = mu_0 + int s dT,   heat = G (T - T0) + q(T) with the gas of the cold film
 #   isolated  no net evaporation, tau^2 exp(b(mu) (1 - 1 / tau)) = exp((mu_0 - mu) / (R T0)),
-#             -alpha / h^3 = mu + int s dT,   heat = (G + 2 R nu) (T - T0);   its waves are those of a film with this
-#             thickness and T typed ('typed')
-_COLD, _CONTACT, _RESTING = 0.6, 2.0, {'fed': 40.0, 'isolated': 0.02, 'solid': 1.0}       # photons
+#             -alpha / h^3 = mu + int s dT,   heat = G (T^4 - T0^4) / (4 T0^3) + 2 R nu (T - T0), a conductance that
+#             grows as T^3;   its waves are those of a film with this thickness, T and G (T / T0)^3 typed ('typed')
+#   held      a held amount of helium that does not evaporate keeps its thickness,   heat = G (T - T0)
+_COLD, _CONTACT, _RESTING = 0.6, 2.0, {'fed': 40.0, 'isolated': 0.02, 'solid': 1.0, 'held': 0.02}       # photons
 _LEVEL = -_ALPHA / (12e-9) ** 3
 _PHOTON_FLUX = HBAR * _TWO_PI ** 2 * _OPTICAL * _ABSORPTION / (_LENGTH * _ACROSS)          # [W/m^2] heat of a photon
 
@@ -180,10 +181,17 @@ def _isolated_level(film) -> float:
 
 
 def _isolated_film() -> float:
-    return _COLD + _RESTING['isolated'] * _PHOTON_FLUX / (_CONTACT + 2.0 * _gas_constant() * _cold_gas(_LEVEL)[0])
+    from scipy.optimize import brentq
+    gas = 2.0 * _gas_constant() * _cold_gas(_LEVEL)[0]
+    return brentq(lambda film: _radiated(film) + gas * (film - _COLD) - _RESTING['isolated'] * _PHOTON_FLUX, _COLD, 1.0,
+                  xtol=1e-14)
 
 
-def _resting(title, temperature, level, heating):
+def _radiated(film) -> float:
+    return _CONTACT * (film ** 4 - _COLD ** 4) / (4.0 * _COLD ** 3)
+
+
+def _resting(title, temperature, level, heating, **contact):
     spec = _strip(title, 2, heating, pattern='1')
     physics = spec.physics[0]
     physics.settings = {'temperature': temperature, 'gravity': 0.0, 'filling': 'pressure_ratio',
@@ -192,17 +200,23 @@ def _resting(title, temperature, level, heating):
         if feature.type in ('film_temperature', 'evaporation'):
             feature.params = {}
         elif feature.type == 'substrate_conductance':
-            feature.params = {'conductance': _CONTACT}
+            feature.params = {'conductance': _CONTACT, **contact}
     return spec
 
 
 def _rest_specs():
-    given = {'fed': _HEAT, 'isolated': {**_HEAT, 'helium_supply': 'gas'}, 'solid': {**_SOLID, 'helium_supply': 'gas'}}
+    given = {'fed': _HEAT, 'isolated': {**_HEAT, 'helium_supply': 'gas'}, 'solid': {**_SOLID, 'helium_supply': 'gas'},
+             'held': _HEAT}
     specs = {name: _resting(f'film at rest in steady light, {name}', _COLD, _LEVEL,
-                            {**heating, 'steady_photons': _RESTING[name]}) for name, heating in given.items()}
+                            {**heating, 'steady_photons': _RESTING[name]},
+                            temperature_law='cubic' if name == 'isolated' else 'constant')
+             for name, heating in given.items()}
+    held = specs['held'].physics[0]
+    held.settings = {**held.settings, 'filling': 'mean_thickness', 'mean_thickness': 12e-9}
+    held.features = [feature for feature in held.features if feature.type != 'evaporation']
     film = _isolated_film()
     specs['typed'] = _resting('the same film, its temperature typed', film, _isolated_level(film) + _fountain(film),
-                              _HEAT)
+                              _HEAT, conductance=_CONTACT * (film / _COLD) ** 3)
     return specs
 
 
@@ -211,19 +225,22 @@ def _check_rest(results_by_name):
     rate, steepness = _cold_gas(_LEVEL)
     for name, photons in _RESTING.items():
         film, warmer = tables[name]['film_temperature'], tables[name]['film_temperature'] / _COLD
-        if name == 'fed':
+        if name == 'held':
+            level, emitted = _LEVEL, rate
+        elif name == 'fed':
             level, emitted = _LEVEL + _fountain(film), rate * warmer ** 2 * math.exp(steepness * (1.0 - 1.0 / warmer))
         else:
             level, emitted = _isolated_level(film) + _fountain(film), rate
         thickness = float(results_by_name[name].session.physics[_PHYSICS].profile.thickness.mean())
         checks.add_relative(f'{name}_thickness', thickness, (-_ALPHA / level) ** (1.0 / 3.0), 1e-6)
-        carried = _gas_constant() * (2.0 * (film * emitted - _COLD * rate) + steepness * _COLD * (emitted - rate))
+        carried = 0.0 if name == 'held' else _gas_constant() * (
+            2.0 * (film * emitted - _COLD * rate) + steepness * _COLD * (emitted - rate))
         if name == 'solid':                    # a bath takes the rest of the heat
             solid = tables[name]['solid_temperature_max']
             checks.add_relative('solid_to_film', _CONTACT * (solid - film), carried, 1e-6)
             carried += _SOLID['solid_conductance'] * (solid - _COLD) / (_LENGTH * _ACROSS)
         else:
-            carried += _CONTACT * (film - _COLD)
+            carried += _radiated(film) if name == 'isolated' else _CONTACT * (film - _COLD)
         checks.add_relative(f'{name}_heat', carried, photons * _PHOTON_FLUX, 1e-6)
     waves, typed = (dict(zip(tables[name]['columns'], tables[name]['rows'][0])) for name in ('isolated', 'typed'))
     for name in ('frequency', 'mechanical_quality', 'heating_per_photon'):
@@ -329,8 +346,9 @@ LIGHT_HEATING_CASES = (
     SelfTestCase(
         'superfluid_film_steady_light', 'Superfluid film: at rest under the steady heat of light (1D)',
         'Even light warms a strip of film (steady_photons): thickness and heat balance of a film that is fed along '
-        'itself, which gets thicker, of an isolated one, which dries until no more evaporates than condenses, and of '
-        'one on a solid of one temperature, against closed forms. Frequency and quality factor of the waves are those of a '
+        'itself, which gets thicker, of an isolated one over a conductance that grows as T^3, which dries until no more '
+        'evaporates than condenses, of one on a solid of one temperature, and of a held amount of helium that does not '
+        'evaporate, against closed forms. Frequency and quality factor of the waves are those of a '
         'film whose temperature and gas pressure are typed.',
         _rest_specs, _check_rest, backends=('cpu',)),
     SelfTestCase(

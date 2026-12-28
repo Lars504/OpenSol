@@ -94,19 +94,29 @@ def modulation_response(omega, kappa, detuning) -> complex:
     return (half * (half + 1j * omega) + detuning ** 2) / ((half + 1j * omega) ** 2 + detuning ** 2)
 
 
-def heat_left_out(coupling, solver, optical, samples, modes, pulls, rates) -> list:
+def not_with(solver) -> str:
+    """Why this film cannot have a light_heating, as a sentence; '' when it can."""
+    if solver.vortices is not None or solver.film.flow is not None:
+        return 'light_heating does not work with vortices or a steady flow, so it is missing here'
+    if solver.filled is not None or solver.holes is not None:
+        return 'light_heating does not work with holes full of helium, so it is missing here'
+    return ''
+
+
+def heat_left_out(coupling, solver, optical, samples, modes, pulls, rates):
     """[] or [(level, text)] for the table of `coupling` in a film without light_heating: how hard the heat of the
-    absorbed light would push the FilmMode with the largest of `rates` [Hz], at most, against radiation pressure.
+    absorbed light would push the FilmMode with the largest of `rates` [Hz], at most, against radiation pressure. None:
+    not estimated.
     pulls: complex w . eta [rad/s/m] per mode in the closed form. zeta of the header with all heat handed to the film
     where the light is; without film_temperature the wave that keeps its heat, theta / T0 = s rho eta / C."""
     if not modes or not np.any(rates) or solver.film_heat is None:
-        return []
+        return None
     number = int(np.argmax(np.abs(rates)))
     mode, start, helium = modes[number], solver.film_heat.temperature, solver.helium
     rate = None if samples.is_typed else absorption_rate(optical, coupling.optical_mode)
     known = rate is not None
     if known and not rate > 0.0:
-        return []
+        return None
     if TEMPERATURE in mode.extra:
         change = mode.extra[TEMPERATURE] / start
     elif start > 0.0:
@@ -114,7 +124,7 @@ def heat_left_out(coupling, solver, optical, samples, modes, pulls, rates) -> li
                     + helium_data.surface_heat_capacity(start))
         change = helium_data.entropy(start) * helium.density / capacity * mode.eta
     else:
-        return []                              # helium without entropy
+        return None                            # helium without entropy
     pattern = surface_pattern(samples, coupling.scattering != 'forward')
     met = np.sum(pattern * (solver.static_space.sampling_matrix(samples.facets, samples.reference)
                             @ change).reshape(pattern.shape))
@@ -133,14 +143,12 @@ def heat_left_out(coupling, solver, optical, samples, modes, pulls, rates) -> li
     other = solver.light_heating
     if other is not None:
         remedy = f"{other.label} gives the heat of the light of '{other.coupling.name}' only"
-    elif solver.vortices is not None or solver.film.flow is not None:
-        remedy = 'light_heating does not work with vortices or a steady flow, so it is missing here'
-    elif solver.filled is not None or solver.holes is not None:
-        remedy = 'light_heating does not work with holes full of helium, so it is missing here'
     else:
-        remedy = 'Add light_heating to the film to get it (absorption_rate 0 there: no light turns into heat)'
+        remedy = not_with(solver) or ('Add light_heating to the film to get it (absorption_rate 0 there: no light '
+                                      'turns into heat)')
     level = 'warning' if known and ratio >= 1.0 else 'info'
-    return [(level, f'{size}. This table leaves it out. {remedy}')]
+    return [(level, f'{size}. This table leaves it out, and so do damping, occupation and onset of a cavity_drive. '
+                    f'{remedy}')]
 
 
 class LightHeating(WarmSolid):

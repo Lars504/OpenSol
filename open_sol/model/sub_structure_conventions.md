@@ -463,7 +463,8 @@ Masks and paint order:
 - A result pass after the study but inside the loop is timed into `results_seconds` (hand the summary to
   `_feature_results`), else it counts as 'other'.
 - Whoever computes the final results of a session calls `study.tell_result_warnings` after them (sweep values, sectors,
-  api, GUI): it also logs `runtime_warnings` that came after the study's last check.
+  api, GUI): it also logs `runtime_warnings` that came after the study's last check, and as
+  info a solver's `runtime_notes` (a property about the state shown now).
 - A study-specific record of the summary reaches summary.json only through api `_STUDY_SUMMARY_KEYS`.
 - Progress stages: a run creates one `study._StageProgress` with the stages it has and hands `stage_emit(name)` to each
   as its `emit`, else the bar restarts at 0. A stage emits its own fraction 0 to 1, never decreasing, and names the

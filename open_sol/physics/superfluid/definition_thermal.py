@@ -19,10 +19,11 @@ from .definition_nonlinear import CHANGE, POWER, TYPED_AND_LIGHT, WARMING_FEATUR
 from .definition_vortices import FLOW_FEATURES, MOTION_FEATURE
 from .evaporation import warmer_pressure
 from .solver import VOLUME
-from .thermal import CHANNELS, TEMPERATURE, FilmHeatModel, LossRecord, SolidImpedance
+from .thermal import CHANNELS, CONSTANT, CUBIC, TEMPERATURE, FilmHeatModel, LossRecord, SolidImpedance
 from .warm_solid import WarmSolid
 
 SUBSTRATE_FEATURE = 'substrate_conductance'
+LAW_PARAM = 'temperature_law'
 LOSS_TABLE_FEATURE, TEMPERATURE_PROBE_FEATURE = 'loss_table', 'film_temperature_probe'
 _FOUNTAIN = 'temperature of the substrate'     # registration name of the static potential: no feature is called so
 _NEED_TEMPERATURE = (EVAPORATION_FEATURE, SUBSTRATE_FEATURE, HEAT_DRIVE_FEATURE, LOSS_TABLE_FEATURE,
@@ -30,7 +31,7 @@ _NEED_TEMPERATURE = (EVAPORATION_FEATURE, SUBSTRATE_FEATURE, HEAT_DRIVE_FEATURE,
 _ONCE = (FILM_TEMPERATURE_FEATURE, EVAPORATION_FEATURE)
 _SOLID_PARAMS = ('conductivity', 'density', 'specific_heat')           # of thermal.SolidImpedance
 _SOLID_TEXT = ('the solid warms with the wave when its conductivity, density and specific heat are all given; give all '
-               'three or none (then it stays at the film temperature)')
+               'three or none (then it keeps its steady temperature)')
 _TWICE = 'the solid is given twice: leave heat_physics empty, or conductivity, density and specific_heat'
 SURFACE_NOTICED = 0.1                  # share of the surface in the heat capacity of the film above which `check` tells
 _NO_WARMING = ('in a time-dependent run the evaporation follows the temperature that a heat_signal gives, or that '
@@ -102,7 +103,8 @@ def _apply_substrate(ctx, solver, feature_spec, values, selection):
     if None in typed and any(value is not None for value in typed):
         raise ValueError(f"{solver.label}: '{feature_spec.name}': {_SOLID_TEXT}")
     solver.film_heat.conductances.append((ctx.domain_mask(selection.entities), float(values['conductance']),
-                                          None if None in typed else SolidImpedance(*map(float, typed))))
+                                          None if None in typed else SolidImpedance(*map(float, typed)),
+                                          values[LAW_PARAM]))
     name = values['heat_physics']
     if name and (solver.warm_solid is None or not solver.warm_solid.warms_solid(solver)):      # one for the whole film
         solver.warm_solid = WarmSolid(f"{SUBSTRATE_FEATURE} '{feature_spec.name}'", lambda: ctx.sim.physics[name])
@@ -243,9 +245,9 @@ def _still_solid_issues(vctx, physics_spec, values) -> list:
         remedy = 'With vortices or a steady flow that is not known'
     else:
         remedy = (f"Name it in heat_physics of '{(light or substrate)[0].name}' to let it warm with them; its "
-                  f'conductivity, density and specific heat must hold at {kelvin}')
+                  f'conductivity, density and specific heat must hold at that temperature (setting of the film: {kelvin})')
     return [Issue('info', feature_path(physics_spec, substrate[0]), (
-        f"the waves warm the solid under them, but here it stays at {kelvin}: '{names[0]}' gives it only its steady "
+        f"the waves warm the solid under them, but here it does not follow: '{names[0]}' gives it only its steady "
         f'temperature. That changes the damping. {remedy}'))]
 
 
@@ -440,8 +442,8 @@ FEATURES = (
             Param('conductivity', 'float', None, label='Conductivity of the solid', unit='W/(m K)', min=0.0,
                   min_exclusive=True, optional=True,
                   help='At the temperature of the film; library values hold at room temperature. With density and '
-                       'specific_heat: the solid warms and cools with the wave. All three empty: it stays at the film '
-                       'temperature.',
+                       'specific_heat: the solid warms and cools with the wave. All three empty: it keeps its '
+                       'steady temperature.',
                   tip='Heat conduction of the cold solid. With density and specific heat the solid warms with the wave.'
                       '\n\nAll three empty: the solid keeps its temperature.'),
             Param('density', 'float', None, label='Density of the solid', unit='kg/m^3', min=0.0, min_exclusive=True,
@@ -451,6 +453,15 @@ FEATURES = (
                   help='At the temperature of the film (see conductivity): a crystal has about T^3 of it, a glass '
                        'more.',
                   tip='Heat needed to warm a kilogram of the cold solid by one kelvin.'),
+            Param(LAW_PARAM, 'choice', CONSTANT, label='When the film is warmer', choices=(CONSTANT, CUBIC),
+                  choice_labels=((CONSTANT, 'Conductance stays as typed'), (CUBIC, 'Conductance grows as T^3')),
+                  help='For a film at rest that light (steady_photons) or a heat physics makes warmer than its setting '
+                       'T0. constant: the conductance is G at every temperature. cubic: G is that at T0 and the heat '
+                       'into the solid is G (T^4 - Ts^4) / (4 T0^3) (phonon radiation, the usual law of a Kapitza '
+                       'boundary below 1 K); waves on a film at T then have G (T / T0)^3. A run in time always takes '
+                       'the cubic law. No difference while the film has the temperature of the setting.',
+                  tip='How the conductance changes when light or a heat physics warms the film.\n\nMeasured Kapitza '
+                      'conductances grow about as T^3.'),
             Param('heat_physics', 'ref', '', label='Heat physics of the solid', ref_kind='physics', optional=True,
                   help="A 'heat' physics on the same mesh (triangles of an axisymmetric model, or tetrahedra) with "
                        'the solid under the whole film: it then warms and cools with each wave, with its true shape '
@@ -463,7 +474,7 @@ FEATURES = (
         summary='Heat flow between the film and the solid under it (Kapitza resistance), with or without the warming '
                 'of the solid itself.',
         description='Takes G x theta [W/m^2] out of the film on the selected objects; several features on one object '
-                    'add up. G = conductance with a solid that stays at the temperature of the film setting. With '
+                    'add up. G = conductance with a solid that keeps its steady temperature. With '
                     'conductivity K, density and specific_heat (C per volume together) the solid is a half space that '
                     'warms with the wave: 1 / G = 1 / conductance + 1 / (K q), q^2 = k^2 + j omega C / K, k the '
                     'wavenumber of the film wave at that place and frequency; exact in the frequency for every '

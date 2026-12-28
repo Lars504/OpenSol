@@ -34,9 +34,10 @@ from .study import (Cancelled, LogEvent, _background_fixed_point_params, _backgr
                     joint_sources, run_clock)
 from .study_optomechanics import (MECHANICAL_STAGE, MODE_COUNT_PARAMS, OPTICAL_STAGE, coupled_optical_modes,
                                   optomechanical_roles, solve_mechanical_stage, solve_optical_stage)
-from .study_quantum_scattering import (COUNTER_PROPAGATING, heat_left_out, mean_heating_notes, scattering_couplings,
-                                       scattering_relation_issues, solve_scattering_drive, solve_sideband_spectrum,
-                                       standing_text, steady_photon_notes, unscattered_drive_problems)
+from .study_quantum_scattering import (COUNTER_PROPAGATING, heat_left_out, held_light_notes, mean_heating_notes,
+                                       scattering_couplings, scattering_relation_issues, solve_scattering_drive,
+                                       solve_sideband_spectrum, standing_text, steady_photon_notes,
+                                       unscattered_drive_problems)
 
 STUDY_NAME = QUANTUM_NOISE_STUDY
 QUANTUM_STAGE = 'Quantum noise'   # progress stage of the quantum stage handlers (only with records they handle)
@@ -359,6 +360,7 @@ def _solve_cavity_drive(run, records):
             f'The vibrations are those under the steady heat of {steady:.4g} photons;')), *numbers['notes']]
     left_out, infos = heat_left_out(run, optical, mechanical)
     notes += left_out + mean_heating_notes(mechanical, numbers['photon_number'], detunings)
+    notes += held_light_notes(run, optical, numbers['photon_number'])
     for found, texts in zip((notes, infos), steady_photon_notes(mechanical, numbers['photon_number'])):
         found += texts
     record.result = {

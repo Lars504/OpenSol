@@ -153,7 +153,7 @@ def _check_return_flow(checks):
     """The superflow that feeds an evaporation cos(q x) along a groove."""
     from .evaporation import FilmEvaporation
     solver = _groove('steps')
-    solver.film_heat = SimpleNamespace(vapour=(2.1e4, 80.0, 0.8), entropy=50.0, temperature=1.2, conductances=[])
+    solver.film_heat = SimpleNamespace(vapour=(2.1e4, 80.0, 0.8), entropy=50.0, start=1.2, conductances=[])
     space, q = solver.static_space, math.pi / _LONG
     law = FilmEvaporation(solver)
     law.evaporating = space.element_average(np.cos(q * space.points[..., 0]))

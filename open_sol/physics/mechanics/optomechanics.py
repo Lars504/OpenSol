@@ -706,6 +706,7 @@ class OptomechanicalCoupling:
         solid for this coupling adds what the heat of the light does (photothermal)."""
         self.table = self.integrands = self.turning = None
         self.messages, self.mode_messages = [], []
+        self.tells_heat = False                # its messages say how hard heat that is left out pushes
         data = solid.modal_overlap_data()
         if self.counter_propagating and getattr(optical, 'polarization', None) != BOR_POLARIZATION:
             raise ValueError(f"optomechanical_coupling '{self.name}': scattering {COUNTER_PROPAGATING} needs "

@@ -16,7 +16,7 @@ SAME_WAVE = 0.5                # overlap below which a wave on the warm solid is
 
 
 class WarmSolid:
-    """label: the feature, for texts; heat_solver() -> the heat physics (None: the solid stays at T0)."""
+    """label: the feature, for texts; heat_solver() -> the heat physics (None: the solid keeps its temperature)."""
 
     def __init__(self, label, heat_solver=None):
         self.label, self._heat_solver = label, heat_solver

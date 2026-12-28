@@ -343,7 +343,8 @@ _FILM_BATH_TEXTS = {
     'bath_temperature': dict(
         default=None, optional=True,
         help='Temperature [K] of the bath of every listed wave when temperature_physics is empty. Empty: the temperature '
-             'setting of the film. 0 = no thermal phonons.',
+             'setting of the film, or that of its waves where a heat physics or steady_photons warm it. 0 = no '
+             'thermal phonons.',
         tip='Temperature of the surroundings the waves exchange heat with.\n\nEmpty: the temperature of the film.'),
     TEMPERATURE_PHYSICS_PARAM: dict(
         help="A heat physics on the same mesh, solved as a background physics: each wave's bath temperature is the mean of "

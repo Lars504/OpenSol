@@ -73,6 +73,9 @@ def _check(results_by_name):
         checks.add_relative(f'{name}_warm', thick, float(np.cbrt(_ALPHA / (_GRAVITY * (_HEIGHT + warm) - lift))),
                             _TOLERANCE)
         checks.add_bound(f'{name}_thicker_where_warm', thick / thin, 1.03, at_least=True)
+        film = results_by_name[name].session.physics[_FILM]                         # the waves: the mean, its helium
+        checks.add_relative(f'{name}_waves', film.film_heat.temperature, 0.5 * (_COLD + _WARM), _TOLERANCE)
+        checks.add(f'{name}_helium', film.helium.temperature == film.film_heat.temperature, film.helium.temperature)
     return checks.result()
 
 
@@ -81,7 +84,7 @@ def _check(results_by_name):
 #   nu(T) = nu_0 (T / T0)^2 exp(b (1 - T0 / T)),  J = nu - x nu_0,  q = R ((2 T + b T0) nu - (2 + b) T0 x nu_0).
 # 'plate' (planar, large cell, both couplings, fed from an edge): Q t = q(T) = G (T_s - T); thickness at T; rho_s d v =
 # J x. 'sealed' (planar, closed, its edges in the thermal radiation of a warm room): uniform, so J = 0:
-#   Q t + sigma (T_room^4 - T_s^4) x 4 t / side = 2 R nu(T) (T - T0) = G (T_s - T).
+#   Q t + sigma (T_room^4 - T_s^4) x 4 t / side = 2 R nu(T) (T - T0) = G (T_s^4 - T^4) / (4 T0^3), G growing as T^3.
 # 'post' (r, z), wall coated, large cell: q(T_s) = Q radius / 2.
 # 'slab' (tetrahedra), top coated, closed: k (T_b - T_s) / H = G (T_s - T) = 2 R nu(T) (T - T0).
 # 'fin' (planar, closed), one side held at T0 + dT, small: q = q' theta - a <theta>, J = nu' (theta - <theta>), <> the
@@ -135,11 +138,11 @@ def _root(function) -> float:
 
 
 def _cooled(film_type, size, *, gas, filling, geometry=(), heat=(), film=(), conductance=None, plate=None, both=False,
-            critical=None,            kind=TRIANGLE_MESH, dx, k=_K, settings=None, coating=None):
+            critical=None, kind=TRIANGLE_MESH, dx, k=_K, settings=None, coating=None, law='constant'):
     """A solid with the features `heat` whose film evaporates."""
     solid = [geometry[0].name] if geometry else ['all']
     contact = [] if conductance is None else [FeatureSpec('contact', 'substrate_conductance', solid,
-                                                          {'conductance': conductance})]
+                                                          {'conductance': conductance, 'temperature_law': law})]
     options = {'gas': gas, **({} if plate is None else {'plate_thickness': plate}),
                **({} if critical is None else {'critical_velocity': critical})}
     return with_exact_cg(ModelSpec(
@@ -178,7 +181,7 @@ def _cooled_specs():
                           heat=[_source(_FLUXES['sealed'] / _PLATE), FeatureSpec(
                               'room', 'radiation', ['x_lo', 'x_hi', 'y_lo', 'y_hi'],
                               {'emissivity': 1.0, 'T_amb': _ROOM})],
-                          dx=_SIDE / 5, k=1e4,
+                          dx=_SIDE / 5, k=1e4, law='cubic',
                           settings={'discretization': 'linear'}),
         'post': _cooled('superfluid_film_axisymmetric', plane, gas='reservoir', filling=typed, geometry=[post],
                         heat=[FeatureSpec('light', 'heat_source', ['post'], {'Q': 4.0 * _FLUXES['post'] / _SIDE})],
@@ -222,7 +225,7 @@ def _check_uniform(checks, results_by_name):
                      / (evaporated * _SIDE / flow), 2e-5)
 
     def warmed(T):                                                                  # sealed
-        solid = T + _sealed_heat(T, typed) / _CONDUCTANCE
+        solid = (T ** 4 + 4.0 * _START ** 3 * _sealed_heat(T, typed) / _CONDUCTANCE) ** 0.25
         return _FLUXES['sealed'] + _STEFAN * (_ROOM ** 4 - solid ** 4) * 4.0 * _PLATE / _SIDE
     film = _root(lambda T: _sealed_heat(T, typed) - warmed(T))
     flux = warmed(film)
@@ -321,7 +324,8 @@ def _check_warnings(checks, results_by_name):
         return ' | '.join(results_by_name[name].session.physics[_FILM].runtime_warnings)
     checks.add('plate: faster than the critical velocity', 'critical velocity' in warned('plate'), warned('plate'))
     checks.add('post: nothing feeds the film', 'held_edge' in warned('post'), warned('post'))
-    checks.add('slab: a steady state', not warned('slab'), warned('slab'))
+    checks.add('slab: a steady state', 'held_edge' not in warned('slab'), warned('slab'))
+    checks.add('slab: 0.1 K warmer than its setting', 'heat_superfluid_temperature' in warned('slab'), warned('slab'))
     law = results_by_name['slab'].session.physics[_FILM].evaporation
     checks.add('sealed: much warmer than its setting', 'superfluid fraction' in warned('sealed'), warned('sealed'))
     checks.add_raises('refused: warmer than superfluid', lambda: law.settle(np.full(len(law.entities), 50.0)))
@@ -360,7 +364,8 @@ SUPERFLUID_COUPLING_CASES = (
         'heat_superfluid_temperature', 'Heat -> superfluid film: thicker where the solid is warm',
         'Solids between a side at 0.5 K and one at 0.6 K, coated with a film fed from a bath 0.1 m below: smallest and '
         "largest thickness against h = (alpha / (g H - int s dT))^(1/3) on a plane (quadratic and linear heat elements), on "
-        f'the wall of a cylinder (r, z) and on top of a slab of tetrahedra, to {_TOLERANCE:g}.',
+        f'the wall of a cylinder (r, z) and on top of a slab of tetrahedra, to {_TOLERANCE:g}. Waves would take the '
+        'helium of the mean temperature.',
         specs=_specs, check=_check),
     SelfTestCase(
         _EVAPORATION, 'Superfluid film -> heat: evaporation cools the solid',

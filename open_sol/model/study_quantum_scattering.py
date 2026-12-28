@@ -15,7 +15,7 @@ from ..core.model_check import model_check_of
 from .definition_quantum import (BACKWARD_POWER_PARAM, CAVITY_DRIVE_FEATURE, FEEDBACK_COOLING_FEATURE, HEAT_FIELDS,
                                  HEATING_FIELD, HEAT_STATED, LIGHT_HEATING_FEATURE, MECHANICAL_BATH_FEATURE,
                                  MODE_SPLITTING_PARAM, OPTICAL_MODE_PARAM,
-                                 QUANTUM_READOUT_FEATURE, SCATTERING_COLUMNS, SCATTERING_HEAT_COLUMNS,
+                                 QUANTUM_READOUT_FEATURE, SAME_PHOTONS, SCATTERING_COLUMNS, SCATTERING_HEAT_COLUMNS,
                                  SCATTERING_HEAT_SERIES, SCATTERING_SERIES, SCATTERING_WAVE_SERIES,
                                  SIDEBAND_SERIES, SIDEBAND_SPECTRUM_FEATURE, STEADY_PHOTONS, TRANSDUCER_FEATURE,
                                  WAVE_SENSES, WAVE_SPLITTING_PARAM, add_power_split, bath_modes, heating_warning,
@@ -197,8 +197,13 @@ def _wave_text(wave) -> str:
 def heat_left_out(run, optical, waves) -> tuple:
     """(texts for a warning, texts for an info) of a drive whose light also heats what vibrates while the model says
     nothing about it: no heat force and no heat_stated on any of the `waves` (MechanicalModeData or RunningWaveData) of
-    a physics. Nothing where the resonance does not absorb."""
+    a physics. Nothing where the resonance does not absorb, or where the coupling table says how much it matters
+    (tells_heat)."""
     said = {wave.physics for wave in waves if wave.heated or wave.heat_stated}
+    said |= {name for name, solver in run.session.physics.items()
+             if any(getattr(coupling, 'tells_heat', False)
+                    and (coupling.optical_physics, coupling.optical_mode) == (optical.physics, optical.mode)
+                    for coupling in getattr(solver, 'optomechanical_couplings', ()))}
     names = [name for name in dict.fromkeys(wave.physics for wave in waves) if name not in said]
     films = [name for name in names if run.session.spec.physics_by_name(name).type.startswith(_FILM_TYPES)]
     solids = [name for name in names if name not in films]
@@ -255,6 +260,21 @@ def steady_photon_notes(modes, photons) -> tuple:
                          f'detunings: up to {away * rise:.2g} K off, so frequency, damping and force of the heat hold '
                          'near the main detuning only')
     return warnings, infos
+
+
+def held_light_notes(run, optical, photons) -> list:
+    """A warning per film whose optical_deformation holds the light of the driven resonance (OpticalModeData
+    `optical`) at another photon number than the drive has at the main detuning, photons[0]."""
+    notes, main = [], float(photons[0])
+    for name, solver in run.session.physics.items():
+        for load in getattr(solver, 'optical_loads', ()):
+            held = load.held_photons()
+            if ((load.optical_physics, load.optical_mode) == (optical.physics, optical.mode)
+                    and abs(held - main) > SAME_PHOTONS * main):
+                notes.append(f"'{name}' rests under the pull of {held:.4g} photons ({load.label}), but this drive has "
+                             f'{main:.4g} at the main detuning: '
+                             + (f'type photon_number {main:.4g} there' if main else 'disable that feature'))
+    return notes
 
 
 def solve_scattering_drive(run, record, optical, couplings, detunings_of) -> None:
@@ -320,7 +340,7 @@ def solve_scattering_drive(run, record, optical, couplings, detunings_of) -> Non
         notes.append('threshold_power not found: no steady state leads up to it')
     left_out, infos = heat_left_out(run, optical, waves)
     photons = numbers['photon_number'] + numbers['photon_number_backward']         # both heat evenly around the axis
-    notes += left_out + mean_heating_notes(waves, photons, detunings)
+    notes += left_out + mean_heating_notes(waves, photons, detunings) + held_light_notes(run, optical, photons)
     for found, texts in zip((notes, infos), steady_photon_notes(waves, photons)):
         found += texts
     record.result = {
