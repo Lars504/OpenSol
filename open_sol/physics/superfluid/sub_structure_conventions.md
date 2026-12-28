@@ -297,6 +297,13 @@ objects and every registration point are in the header of `solver.py`. Here is o
   without a sign of it: take whole groups (`SurfaceVortices._modes_at_rest`).
 - The drift of a vortex on a 3D film comes from an integral over a wide test function (`SurfaceFlow.slope_reads`): the
   slope in one triangle keeps an error that no mesh of the film removes, as elements there follow the nearest edge.
+- Vortices that move on a 3D film: `vortex_flow_charts.ChartFlow` (one factor, any place), on patches laid flat
+  (`film_charts`); only its self-tests reach it so far. Read a vortex only through its chart, two or more elements inside its
+  border: closer, or in a map that folds, the numbers are wrong by any factor without a sign (`_new_chart` refuses).
+- `ChartFlow`: the slope of an uneven film jumps from element to element, and the drift has it times ln(a0): take it from
+  `mass_at`, never from one element, and never across a sharp edge of the solid, where slopes really jump.
+- `ChartFlow.step` returns what crossed the handle loops: whoever moves vortices adds it to the quanta of the loops, or the
+  flow jumps. Charts change only in `settle`, between whole steps; places w of two charts cannot be compared.
 - On a plane the outer edge is a wall for vortices: every result about their place, energy or drift carries
   `definition_vortices.rim_notes`, which `film_ends_at_edge` silences.
 - The stream function uses the thickness without the dent of its own flow (one extra static solve).
@@ -448,6 +455,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Film seen from above on a solid: helium on rim and underside, light (features, optomechanics,
   quantum_noise; in time typed light with `shift_per_displacement`), solids that are not
   axisymmetric, faces that are not flat.
+- Vortices that move on 3D films: the flow for them is there (`vortex_flow_charts`), its film mesh without a solid mesh, the
+  motion itself and the features are not.
 - `swing`: vortices that feel the swing (over the film at rest they do not), pairs driven off resonance together
   (`response_tensor` adds them), frequency that depends on the height (only told), several drives.
 - Inner corners: vortices and currents in 3D (the corner's current is a jump of the stream function) and over a
