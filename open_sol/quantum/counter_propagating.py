@@ -49,6 +49,15 @@ self-oscillation."""
 # momentum of one running wave means nothing: every bath is a rotating-wave channel (error 1 / Q), and the output
 # commutators hold.
 #
+# Heat of the absorbed light: laser and scattered light heat in a pattern with the crests of the wave, whose force
+# follows the one of the light with the factor zeta (`photothermal`: numbers, sign, noise of the absorption):
+#   db/dt += -i G conj(zeta) [A_-^+ + A_3] / sqrt(kappa_abs),
+#   db'/dt += -i G' conj(zeta') [A_- + A_3^+] / sqrt(kappa_abs),
+# A_- the backward light that the absorption takes out, A_3 the vacuum of the light with three times the crests. zeta at
+# the frequency of the wave alone (a rotating wave needs no more). With one laser on a smooth resonance only: else a
+# resting pattern heats too, whose zeta at rest is not known. The noise is that of a pattern as strong as the light
+# itself; the share of the field along the ring, which weakens the pattern by o < 1, would raise it by 1 / o^2.
+#
 # Detuning from the resonance as the light holds it: the even shift by the stored light belongs to waves that are not
 # here. Left out: the pump lost to the scattered light (`turned_share` tells it), noise of the laser, all above
 # threshold.
@@ -63,6 +72,7 @@ from ..core.model_check import STRICT
 from .gaussian import (GaussianSystem, UnstableSystemError, nonnegative, positive, thermal_input, total_kappa,
                        unique_channels)
 from .measures import occupation, symplectic_form, thermal_occupation
+from .photothermal import ABSORPTION_CHANNEL, heat_gain, heat_number
 
 FORWARD, BACKWARD = 'forward', 'backward'
 DIRECTIONS = (FORWARD, BACKWARD)
@@ -80,13 +90,16 @@ _LINE_OFFSETS = np.concatenate([[0.0], np.geomspace(1e-2, 1e3, 71)])      # half
 @dataclass(frozen=True, eq=False)
 class RunningWave:
     """One sound wave running around the ring: name, frequency Om / (2 pi) [Hz], quality factor, vacuum scattering rate
-    g / (2 pi) [Hz] (header), bath temperature [K], and whether it runs with the forward light."""
+    g / (2 pi) [Hz] (header), bath temperature [K], whether it runs with the forward light, and the force of the
+    absorbed light / that of the light itself, in phase and delayed (`photothermal`)."""
     name: str
     frequency: float
     quality_factor: float
     rate: float
     temperature: float
     with_light: bool
+    heat_in_phase: float = 0.0
+    heat_delayed: float = 0.0
 
     def __post_init__(self):
         if not isinstance(self.name, str) or not self.name or self.name in DIRECTIONS:
@@ -95,6 +108,12 @@ class RunningWave:
         positive(f"quality_factor of wave '{self.name}'", self.quality_factor)
         nonnegative(f"rate of wave '{self.name}'", self.rate)
         nonnegative(f"temperature of wave '{self.name}'", self.temperature)
+        heat_number(self.heat_in_phase, self.heat_delayed)
+
+    @property
+    def zeta(self) -> complex:
+        """Force of the absorbed light / of the light, exp(+j omega t)."""
+        return heat_number(self.heat_in_phase, self.heat_delayed)
 
     @property
     def omega(self):
@@ -120,12 +139,13 @@ class CounterPropagatingLight:
     """Header. optical_frequency [Hz] of both light waves, channels: DecayChannels of either (linewidths [Hz]), waves:
     RunningWaves; the laser enters by channel `port` with power [W] forwards and backward_power [W] the other way,
     detuning [Hz]; splitting [Hz]: distance of the two peaks that a fixed roughness makes of the resonance (2 J / 2 pi);
-    uneven: (name of a wave with the light, of its partner against it, 2 K / 2 pi [Hz]) per pair that the rim couples.
+    uneven: (name of a wave with the light, of its partner against it, 2 K / 2 pi [Hz]) per pair that the rim couples;
+    absorption: name of the channel whose light heats (needed where a wave has a heat force).
     ValueError without a steady state; a system above threshold can be built, `stable` tells it, and its spectra raise
     UnstableSystemError."""
 
     def __init__(self, optical_frequency, channels, waves, port, power, detuning, backward_power=0.0, splitting=0.0,
-                 uneven=(), model_check=STRICT):
+                 uneven=(), model_check=STRICT, absorption=ABSORPTION_CHANNEL):
         self.omega_optical = _TWO_PI * positive('optical_frequency', optical_frequency)
         self.channels, self.waves = unique_channels(channels), tuple(waves)
         self.kappa = total_kappa(self.channels)
@@ -146,6 +166,13 @@ class CounterPropagatingLight:
             raise ValueError('light from both sides on a split resonance: the result depends on the phase between the '
                              'two lasers and the roughness, which is not known. Give backward_power or splitting, '
                              'not both')
+        self.absorption, self.heated = absorption, any(wave.zeta for wave in self.waves)
+        self.kappa_absorption = next((channel.kappa for channel in self.channels if channel.name == absorption), 0.0)
+        if self.heated and not self.kappa_absorption > 0.0:
+            raise ValueError(f"heat of the absorbed light needs a channel '{absorption}' with a linewidth > 0")
+        if self.heated and (self.scatter or self.powers[1]):
+            raise ValueError('heat of the absorbed light together with light from both sides or a split resonance: the '
+                             'light then also heats in a pattern at rest, which is not modelled')
         self.uneven = {}
         for name, partner, distance in uneven:
             self._couple(name, partner, 0.5 * _TWO_PI * nonnegative('splitting of the waves', distance))
@@ -159,6 +186,7 @@ class CounterPropagatingLight:
         # the waves as they run on an even ring: numbers of each by itself (the eigenmodes of a coupled pair are of
         # both)
         self.even = self._system(self.alpha, self.grating, False).model() if self.uneven else self.model
+        self.cold = self._system(self.alpha, self.grating, False, False).model() if self.heated else self.even
         self._covariance = self._stable = None
 
     def _couple(self, name, partner, rate):
@@ -201,7 +229,7 @@ class CounterPropagatingLight:
                          f'shifts the resonance by up to {strongest / _TWO_PI:.3g} Hz, against a linewidth of '
                          f'{self.kappa / _TWO_PI:.3g} Hz: lower the power')
 
-    def _system(self, alpha, grating, rim=True) -> GaussianSystem:
+    def _system(self, alpha, grating, rim=True, heat=True) -> GaussianSystem:
         system = GaussianSystem((*DIRECTIONS, *(wave.name for wave in self.waves)))
         for direction in DIRECTIONS:
             system.add_frequency(direction, -self.delta)
@@ -220,7 +248,24 @@ class CounterPropagatingLight:
             system.add_beam_splitter(swaps, wave.name, wave.rate_angular * abs(other), cmath.phase(other))
         for (name, partner), rate in self.uneven.items() if rim else ():
             system.add_beam_splitter(name, partner, rate)
+        if self.heated and heat:
+            self._add_heat(system, abs(alpha[0]))
         return system
+
+    def _add_heat(self, system, pump) -> None:
+        """The force of the light absorbed in the pattern of laser and scattered light (header)."""
+        pattern = 'heat_pattern'                                                  # A_3 passes by: no mode of its own
+        system.add_channel(pattern, np.zeros(system.dimension))
+        for wave in self.waves:
+            force = -1j * wave.rate_angular * pump * np.conj(wave.zeta) / math.sqrt(self.kappa_absorption)
+            plain = np.array([[force.real, -force.imag], [force.imag, force.real]])       # d b = force x light
+            turned = plain * np.array([1.0, -1.0])                                        # d b = force x light^+
+            slot = 2 * system.index(wave.name)
+            for channel, block in ((f'{BACKWARD}:{self.absorption}', turned if wave.with_light else plain),
+                                   (pattern, plain if wave.with_light else turned)):
+                columns = np.zeros((system.dimension, 2))
+                columns[slot:slot + 2] = block
+                system.feed_output(channel, columns)
 
     # ---- numbers ----
     @property
@@ -278,6 +323,9 @@ class CounterPropagatingLight:
     def rate_damping(self, name) -> float:
         """First-order optical damping [rad/s] (header)."""
         wave = self._wave(name)
+        if self.heated:
+            return -heat_gain(wave.rate_angular, self.photon_numbers[0], self.kappa, self.delta, wave.omega, wave.zeta,
+                              wave.with_light)
         blue, red = (float((np.abs(np.linalg.solve(-1j * shift * np.eye(2) - self._optical_drift(self.grating),
                                                    self._source(wave, side))) ** 2).sum())
                      for side, shift in ((BLUE, wave.omega), (RED, -wave.omega)))
@@ -287,16 +335,20 @@ class CounterPropagatingLight:
         """'coupling_rate' g sqrt(n) of the forward light, 'optical_damping', 'optical_spring' (drift eigenvalue minus
         the bare one; damping < 0: amplified) [Hz], 'frequency' and 'linewidth' [Hz] with the light, 'occupation' (nan
         above threshold) and 'thermal_occupation'. On an uneven rim all but the occupation are those of the wave on an
-        even one; `lines` has what is seen."""
+        even one; `lines` has what is seen. 'heat_damping' and 'heat_spring' [Hz]: what the heat of the absorbed light
+        adds to the damping and the spring."""
         wave = self._wave(name)
         value = self.even.mode_eigenvalue(name)
+        cold = self.cold.mode_eigenvalue(name) if self.heated else value
         return {'coupling_rate': float(wave.rate) * abs(self.alpha[0]),
                 'optical_damping': (-2.0 * value.real - wave.gamma) / _TWO_PI,
                 'optical_spring': (value.imag - wave.omega) / _TWO_PI, 'frequency': value.imag / _TWO_PI,
                 'linewidth': -2.0 * value.real / _TWO_PI,
                 'occupation': (float(occupation(self.covariance, self.model.mode_names.index(name))) if self.stable
                                else math.nan),
-                'thermal_occupation': wave.n_thermal}
+                'thermal_occupation': wave.n_thermal,
+                'heat_damping': -2.0 * (value.real - cold.real) / _TWO_PI,
+                'heat_spring': (value.imag - cold.imag) / _TWO_PI}
 
     def lines(self, name) -> list:
         """[(frequency, linewidth)] [Hz] with the light of this wave, slowest first: two where an uneven rim couples it to

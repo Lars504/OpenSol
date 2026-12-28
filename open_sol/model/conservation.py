@@ -350,10 +350,12 @@ def _loss_budget_records(result):
 def _quantum_records(result):
     """quantum_uncertainty (2 x max(0, -uncertainty_margin)) and quantum_commutator (the larger of commutator_residual
     and output_commutator_error; skipped without either) of a quantum_noise 'xy' result; a non-numeric margin is a
-    NaN residual (failed loudly)."""
-    margin = _float_cell(result.get('uncertainty_margin'))
+    NaN residual (failed loudly), unless 'uncertainty_margin_absent' says why there is none (no steady state)."""
+    margin, absent = _float_cell(result.get('uncertainty_margin')), result.get('uncertainty_margin_absent')
     records = [{'check': 'quantum_uncertainty', 'residual': math.nan if margin is None else max(0.0, -2.0 * margin),
                 'terms': {'uncertainty_margin': margin if margin is not None else math.nan}}]
+    if absent:
+        records = [{'check': 'quantum_uncertainty', 'skipped': absent}]
     terms = {key: _float_cell(result.get(key)) for key in ('commutator_residual', 'output_commutator_error')
              if result.get(key) is not None}
     if not terms:

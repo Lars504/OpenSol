@@ -321,6 +321,14 @@ def _check_quantum_counter_propagating(results_by_name):
     return checks.result()
 
 
+def _check_quantum_photothermal(results_by_name):
+    """quantum.selftests_photothermal (its own module; quantum imports no model)."""
+    from ..quantum.selftests_photothermal import check_quantum_photothermal
+    checks = SubChecks()
+    check_quantum_photothermal(checks.add)
+    return checks.result()
+
+
 def _check_soft_limits(results_by_name):
     """Param soft range (validation text, builder range check at both levels), the runner's long steps and hand-off."""
     from ..core.model_check import ERROR, WARNING, ModelCheck
@@ -921,6 +929,19 @@ ANALYTIC_SELFTEST_CASES = (
                     'tolerance 0.',
         specs=lambda: {},
         check=_check_quantum_counter_propagating,
+        max_wall_time=10.0),
+    SelfTestCase(
+        name='quantum_photothermal',
+        label='Quantum noise: heat of the absorbed light that pushes the waves',
+        description='CPU checks of quantum.photothermal (no model run): without heat the numbers of the radiation '
+                    'pressure model (1e-8); one wave with a late and with an early heat force: damping, spring, '
+                    'occupation and noise of the absorption against the closed forms (1e-2), commutators (1e-12), the '
+                    'onset bracketed; two close waves in strong light against the loop equation in exp(+j omega t) '
+                    '(1e-8); the steady amplitude of a self-oscillation against the equations in time (2e-2); running '
+                    'waves in light from one side against heat_gain (1e-2); refusals. error = number of failed '
+                    'sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_check_quantum_photothermal,
         max_wall_time=10.0),
     SelfTestCase(
         name='quantum_squeezing',

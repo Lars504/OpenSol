@@ -672,6 +672,12 @@ Masks and paint order:
   is refused in `scattering_relation_issues`. The names of its wave series end in _with / _against.
 - Where the drive power goes (`power_split`, `add_power_split`) is shared by both drive stages. `power_absorbed` is left
   out, never guessed, where the split of the loss is not known (`OpticalModeData.absorption_rate`).
+- Heat of the absorbed light: whatever computes it puts the columns `HEAT_FIELDS` (`definition_quantum`) into the
+  coupling table, for counter-propagating light also into the dicts of `opposite_waves`. The seam then takes
+  `_heated_cooling`; without the columns nothing changes, bit for bit. The key `HEAT_STATED` of the table says that the
+  model has an answer about this heat, also "none": without it `heat_left_out` warns that a drive leaves it out.
+- With that heat a growing mode keeps its row (occupations nan), so readers of the drive numbers must expect nan;
+  `rad_to_hz` refuses nan. `uncertainty_margin_absent` tells the conservation check that no detuning is steady.
 - Later stages read the bath only from `run.mechanical_modes`, never the tables of the solid again.
 - A source's numbers are computed once (`_parametric_numbers`). A readout that names a source is filled from them: it
   needs no drive and is not in `run.readouts`.
