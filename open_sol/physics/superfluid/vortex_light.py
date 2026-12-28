@@ -26,6 +26,7 @@ import numpy as np
 from .light_pattern import LightPattern
 
 SHARE_COLUMNS = (('depth_by_pull', 'J'), ('depth_by_heat', 'J'))       # of a trap_table on a film that heat warms
+RETURN_BESIDE = 0.02           # x the speed of the vortices, for ways that leave it out
 RETURN_NOTICED = 0.5           # x the escape_speed of a trap: from here on a return flow is a warning
 
 
@@ -142,9 +143,10 @@ class LightShares:
                        'other, at the same place')
 
 
-def return_flow_texts(solver, traps) -> tuple:
+def return_flow_texts(solver, traps, beside=None) -> tuple:
     """(notes, warnings) about the superflow that feeds the evaporation; traps: (place, pass (2,) [m] on the drawing or
-    None: anywhere on the film, escape speed [m/s]) of each."""
+    None: anywhere on the film, escape speed [m/s]) of each; beside: instead, the largest speed [m/s] of
+    vortices whose paths leave it out: a warning where it is not small against that."""
     law, light = solver.evaporation, solver.light_heating
     speeds, whole = None if light is None or light.rest is None else light.rest.returning, True
     if speeds is not None:
@@ -154,8 +156,11 @@ def return_flow_texts(solver, traps) -> tuple:
     if speeds is None or not speeds.any():
         return [], []
     text = (f'What evaporates where the film is warm comes back as superflow along it, up to {speeds.max():.2g} m/s. '
-            'It pushes vortices as any flow does, but is not in their energy: depths and times held are those without '
-            'it')
+            'It pushes vortices as any flow does, but ')
+    if beside is not None:
+        text += f'is left out of the ways of the vortices here, which go at up to {beside:.2g} m/s'
+        return ([], [text]) if speeds.max() > RETURN_BESIDE * beside else ([text], [])
+    text += 'is not in their energy: depths and times held are those without it'
     if not whole:
         text += ('. Helium that comes in from outside to replace a net loss is missing in this speed: a held_edge '
                  'where the film is fed adds it')

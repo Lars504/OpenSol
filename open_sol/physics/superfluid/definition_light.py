@@ -1,19 +1,23 @@
-"""Light that traps vortices on flat superfluid films: the features light_pattern (steady light as a pattern) and
-trap_table (where the film holds a vortex, how firmly and for how long)."""
-# Runtime: light_pattern.LightPattern, vortex_traps.VortexTraps (the physics and what is left out: their headers).
+"""Light that traps vortices on flat superfluid films and on those of 3D solids: the features light_pattern (steady light as a
+pattern) and trap_table (where the film holds a vortex, how firmly and for how long)."""
+# Runtime: light_pattern.LightPattern, vortex_traps.VortexTraps, in 3D vortex_traps_surface.SurfaceTraps (the physics and what
+# is left out: their headers).
 import math
+from dataclasses import replace
 
-from ...core.constants import TRIANGLE_MESH
+from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
+from ...core.mirror import mirror_faces
 from ...core.solver_base import ResultNotSolved
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path
-from .definition_common import FILM_TYPE_NAME, LIGHT_DRIVE_FEATURE, at_points, enabled
+from .definition_common import FILM_TYPE_NAME, LIGHT_DRIVE_FEATURE, SURFACE_TYPE_NAME, at_points, enabled
 from .definition_vortices import CORE_RADIUS, _table, rim_notes
 
 PATTERN_FEATURE, TRAP_FEATURE = 'light_pattern', 'trap_table'
 EXPRESSION, RING, TABLE = 'expression', 'ring', 'table'
 AMOUNTS = ('peak_field_squared', 'photon_number', 'stored_energy')     # = light_pattern.AMOUNTS: exactly one is given
-_GRIDS = (TRIANGLE_MESH,)
-FLAT_SCALARS = {'trap_depth': 'energy a vortex needs to leave the deepest trap [J], 0 without one (with a trap_table)'}
+_GRIDS, _GRIDS_3D = (TRIANGLE_MESH,), (TETRAHEDRON_MESH,)
+FLAT_SCALARS = SURFACE_SCALARS = {
+    'trap_depth': 'energy a vortex needs to leave the deepest trap [J], 0 without one (with a trap_table)'}
 
 
 def _amount(values) -> tuple:
@@ -33,6 +37,8 @@ def _amount(values) -> tuple:
 
 def _shape_problem(values) -> str:
     """What is wrong with the pattern's own parameters; '' for nothing."""
+    if 'shape' not in values:                                                # a 3D film
+        return '' if values['intensity'] is not None else 'needs intensity, an expression of x, y and z'
     kind = values['shape']
     if (values['center_x'] is None) != (values['center_y'] is None):
         return 'give both center_x and center_y, or none of them'
@@ -56,22 +62,26 @@ def _shape_problem(values) -> str:
 
 
 def _apply_pattern(ctx, solver, feature_spec, values, selection):
-    from .definition_optomechanics import library_permittivity
-    from .light_pattern import LightPattern, ring_pattern, table_pattern
+    from .light_pattern import ring_pattern, table_pattern
     problem, amount = _amount(values)
     problem = problem or _shape_problem(values)
     if problem:
         raise ValueError(f"{PATTERN_FEATURE} '{feature_spec.name}': {problem}")
+    if values.get('shape', EXPRESSION) == EXPRESSION:
+        return _light(solver, feature_spec, values, amount, lambda points, middle: at_points(ctx, values['intensity'], points))
     centre = None if values['center_x'] is None else (float(values['center_x']), float(values['center_y']))
-    if values['shape'] == EXPRESSION:
-        def pattern(points, middle):
-            return at_points(ctx, values['intensity'], points)
-    elif values['shape'] == RING:
+    if values['shape'] == RING:
         pattern = ring_pattern(float(values['ring_radius']), float(values['ring_width']), int(values['bright_rings']),
                                int(values['wave_number']), float(values['contrast']), math.radians(values['phase']),
                                centre)
     else:
         pattern = table_pattern(*zip(*values['profile']), centre)
+    return _light(solver, feature_spec, values, amount, pattern)
+
+
+def _light(solver, feature_spec, values, amount, pattern):
+    from .definition_optomechanics import library_permittivity
+    from .light_pattern import LightPattern
     permittivity = values['helium_permittivity']
     return LightPattern(solver, feature_spec.name, pattern, amount,
                         permittivity=library_permittivity() if permittivity is None else permittivity,
@@ -89,8 +99,17 @@ def _pattern_result(session, solver, light, feature_spec, options):
 
 def _apply_traps(ctx, solver, feature_spec, values, selection):
     from .vortex_traps import VortexTraps
-    return VortexTraps(solver, feature_spec.name, core_radius=values['core_radius'], friction=values['friction'],
-                       transverse_friction=values['transverse_friction'], largest_number=values['largest_number'])
+    return _traps(VortexTraps, solver, feature_spec, values)
+
+
+def _apply_surface_traps(ctx, solver, feature_spec, values, selection):
+    from .vortex_traps_surface import SurfaceTraps
+    return _traps(SurfaceTraps, solver, feature_spec, values)
+
+
+def _traps(kind, solver, feature_spec, values):
+    return kind(solver, feature_spec.name, core_radius=values['core_radius'], friction=values['friction'],
+                transverse_friction=values['transverse_friction'], largest_number=values['largest_number'])
 
 
 def _traps_result(session, solver, traps, feature_spec, options):
@@ -98,9 +117,10 @@ def _traps_result(session, solver, traps, feature_spec, options):
     _require_solved(solver, feature_spec)
     rows, notes, warnings = traps.table()
     friction, transverse = traps.friction()
-    names = [name for name, _ in COLUMNS]
-    x, y = names.index('x'), names.index('y')
-    notes = notes + rim_notes(solver, traps.edges(), [(row[x], row[y]) for row in rows])
+    if solver.static_space.kind != 'surface':
+        names = [name for name, _ in COLUMNS]
+        x, y = names.index('x'), names.index('y')
+        notes = notes + rim_notes(solver, traps.edges(), [(row[x], row[y]) for row in rows])
     return _table((*COLUMNS, *traps.extra_columns), rows, notes=notes, warnings=warnings, friction=friction,
                   transverse_friction=transverse)
 
@@ -117,8 +137,18 @@ def _validate_pattern(vctx, physics_spec, feature_spec, values):
 
 def validate(vctx, physics_spec, values) -> list:
     """One trap_table per film; steady light beside the laser of a run in time."""
-    if physics_spec.type != FILM_TYPE_NAME:
+    if physics_spec.type not in (FILM_TYPE_NAME, SURFACE_TYPE_NAME):
         return []
+    traps = enabled(physics_spec, TRAP_FEATURE)
+    if physics_spec.type == SURFACE_TYPE_NAME and mirror_faces(vctx.spec):
+        return [Issue('error', feature_path(physics_spec, feature),
+                      f"the model is cut by a mirror plane ({', '.join(mirror_faces(vctx.spec))}): the flow of one vortex is "
+                      'not even about it. Draw the whole object') for feature in traps]
+    liquid = enabled(physics_spec, 'filled_volume', 'corner_helium') if physics_spec.type == SURFACE_TYPE_NAME else ()
+    if liquid and traps:
+        return [Issue('error', feature_path(physics_spec, feature),
+                      f"the flow around a vortex leaves out the helium of '{liquid[0].name}' ({liquid[0].type}): remove or "
+                      'disable one of the two') for feature in traps]
     lasers = enabled(physics_spec, LIGHT_DRIVE_FEATURE) if vctx.study_type == TIME_DEPENDENT_STUDY else ()
     beside = [Issue('info', feature_path(physics_spec, feature),
                     f"pulls on the film all through this run with the strength typed here, and the light of "
@@ -128,7 +158,7 @@ def validate(vctx, physics_spec, values) -> list:
               for feature in enabled(physics_spec, PATTERN_FEATURE)] if lasers else []
     return beside + [Issue('error', feature_path(physics_spec, feature),
                   f'a film has one {TRAP_FEATURE}: remove or disable the others')
-            for feature in enabled(physics_spec, TRAP_FEATURE)[1:]]
+            for feature in traps[1:]]
 
 
 HEAT_HELP = ('On a film that heat warms (heat_superfluid_temperature, steady_photons of light_heating) W has the '
@@ -304,4 +334,48 @@ FLAT_FEATURES = (
                     'depth, 5 % in orbit_frequency and time_held, 30 % in held_at_least, which counts passes whose '
                     f'heights differ by that error. {HEAT_HELP}.',
         apply=_apply_traps, result=_traps_result, grids=_GRIDS),
+)
+_FLAT = {entry.name: entry for entry in FLAT_FEATURES}
+
+
+def _in_3d(text, *changes) -> str:
+    """A text of the flat film with what is different in 3D; every change has to find its place."""
+    for old, new in changes:
+        if text.count(old) != 1:
+            raise AssertionError(f'the text of the flat film changed: {old!r}')
+        text = text.replace(old, new)
+    return text
+
+
+SURFACE_FEATURES = (
+    replace(
+        _FLAT[PATTERN_FEATURE], grids=_GRIDS_3D,
+        params=tuple(replace(param, optional=True, visible_if=(),
+                             help='Relative |E|^2 on the film as an expression of x, y, z [m] and the parameters, >= 0; only its '
+                                  'shape counts. A spot of the radius w (1 / e) around (x0, y0, z0): '
+                                  'exp(-((x - x0)**2 + (y - y0)**2 + (z - z0)**2) / w**2). It falls on every coated face that '
+                                  'the expression reaches: no face shades another one.',
+                             tip='A formula in x, y and z. Only the shape matters: the strength is set below.')
+                     if param.name == 'intensity' else param
+                     for param in _FLAT[PATTERN_FEATURE].params
+                     if param.name not in ('shape', 'center_x', 'center_y', 'ring_radius', 'ring_width', 'bright_rings',
+                                           'wave_number', 'contrast', 'phase', 'profile')),
+        description=_in_3d(_FLAT[PATTERN_FEATURE].description, (
+            'so does light_heating with steady_photons for typed light. ', ''), (
+            'trap_table reads and shares out between pull and heat; ', 'trap_table reads and shares out between pull and heat. '))),
+    replace(
+        _FLAT[TRAP_FEATURE], grids=_GRIDS_3D, apply=_apply_surface_traps,
+        summary='Finds the places where the film on the solid holds a vortex, for example a dark spot between bright ones: how '
+                'deep each trap is, and how long heat leaves a vortex in it.',
+        description=_in_3d(_FLAT[TRAP_FEATURE].description, (
+            'without the other vortices, which push far harder than most light at distances of a few um, and without pin_site). '
+            'The outer edge is a wall: a film that goes on around the rim pulls less, its traps are deeper (vortex_table). ',
+            'without the other vortices, which push far harder than most light at distances of a few um, and without pin_site), '
+            'the flow over all faces and around the rims included. The film must end somewhere (uncoated_solid), and not go '
+            'through a hole of the solid. Within 2 mesh elements of a sharp edge, where the film gets thin, the energy is off by '
+            'up to half of kappa^2 rho_s h / (4 pi) (a warning gives it in J), from there on right to 2 to 3 % of what it falls '
+            'by towards the edge. The search solves the flow for a vortex at every corner of the film mesh: some 25 to 60 s for 3000 '
+            'film elements, 2 minutes for 8000. '), (
+            '. In derived values', '. Columns z and pass_z follow behind ring_radius. A sharp edge of the solid holds vortices '
+            'by itself: that is no row, but a way_out (sharp_edge). In derived values'))),
 )

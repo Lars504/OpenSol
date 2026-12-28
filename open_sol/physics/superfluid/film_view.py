@@ -874,7 +874,7 @@ def film_traps(solver) -> tuple:
     and, without times, the others of the energy map."""
     traps, energies, rows = [], [], {}
     table = solver.vortex_traps
-    if table is None or solver.static_space.kind == 'outline':             # rings: the trap_table lists them
+    if table is None or solver.static_space.kind in ('outline', 'surface'):      # the trap_table lists them
         return traps, energies
     from .vortex_traps import COLUMNS, film_temperature
     points, friction = solver.static_space.dof_points, table.friction()[0]
@@ -975,6 +975,9 @@ def film_scene(solver, title='', vortex_history=None, light_patterns=()) -> Film
             shapes = None
         if shapes is None and (waves or snapshots is not None):
             notes.append('The solid vibrates too; its own motion is not drawn')
+    if kind == 'surface' and solver.vortex_traps is not None:
+        notes.append('The traps for vortices are not drawn here: the trap_table has their places, the field vortex_energy the '
+                     'energy of a vortex over the film')
     corners = film_corners(solver, positions, changes)
     traps, vortex_energies = film_traps(solver)
     speeds = np.asarray(solver.sound_speed())[~space.free_surface]

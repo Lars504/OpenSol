@@ -2139,8 +2139,8 @@ MESH_PARAMS = (
     Param('film_only', 'bool', False, label='Faces for a film only', visible_if=(('kind', (TETRAHEDRON_MESH,)),),
           tip='Meshes only the faces of the drawn solids, for a superfluid film on them. Nothing inside or around the '
               'solids is meshed, so thin rounded rims cost almost nothing.\n\n'
-              'It fits models with nothing but the film: waves, thickness, vortices. Light, heat, vibrating solids and '
-              'filled holes need the mesh of the volume. Needs Gmsh, except for disks, posts and balls on one axis.',
+              'It fits models with nothing but the film: waves, thickness, vortices, light given as a light_pattern. Light '
+              'that is solved, heat, vibrating solids and filled holes need the mesh of the volume. Needs Gmsh, except for disks, posts and balls on one axis.',
           help='Tetrahedra: no tetrahedra, only second-order triangles on the faces of the drawn solids, their middle '
                'nodes on the exact faces (whatever geometry_order says). All physics on this mesh must be '
                'superfluid_film_3d without filled volumes. Elements: dx and the refinements (in every mode); at most 30 '

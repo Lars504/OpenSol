@@ -47,8 +47,9 @@ def film_field_infos(axes, wave_study=False, in_time=False, free_scale=False) ->
                            cmap='viridis'))
     infos.append(FieldInfo('film_velocity_return', 'Speed of the superflow that feeds the evaporation', unit='m/s',
                            cmap='viridis'))
-    if tuple(axes) == ('x', 'y'):              # flat films
+    if tuple(axes) in (('x', 'y'), ('x', 'y', 'z')):        # flat films and those in 3D
         infos.append(FieldInfo('vortex_energy', 'Energy of one vortex', unit='J', cmap='viridis'))
+    if tuple(axes) == ('x', 'y'):              # flat films
         infos.append(FieldInfo('vortex_signal', 'Splitting of this wave by one vortex at each place', unit='Hz',
                                signed=True, cmap='RdBu_r', requires_study=EIGEN_STUDIES, parity='scalar'))
     if in_time:
