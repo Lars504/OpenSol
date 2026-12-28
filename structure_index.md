@@ -39,15 +39,15 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 1740-1833
 - open_sol/physics/semiconductor/: lines 1835-1907
 - open_sol/physics/species/: lines 1909-1918
-- open_sol/physics/superfluid/: lines 1920-2030
-- open_sol/plane_wave/: lines 2032-2038
-- open_sol/quantum/: lines 2040-2056
-- open_sol/quantum_well/: lines 2058-2065
-- open_sol/rcwa/: lines 2067-2076
-- open_sol/solvers/: lines 2078-2102
-- open_sol/thin_film/: lines 2104-2110
-- open_sol/viz/: lines 2112-2130
-- open_sol/web/: lines 2132-2169
+- open_sol/physics/superfluid/: lines 1920-2033
+- open_sol/plane_wave/: lines 2035-2041
+- open_sol/quantum/: lines 2043-2059
+- open_sol/quantum_well/: lines 2061-2068
+- open_sol/rcwa/: lines 2070-2079
+- open_sol/solvers/: lines 2081-2105
+- open_sol/thin_film/: lines 2107-2113
+- open_sol/viz/: lines 2115-2133
+- open_sol/web/: lines 2135-2172
 
 ## open_sol/
 
@@ -1946,6 +1946,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_vortices.py`: The vortex features of the superfluid film types: vortices, random clusters, persistent currents, pins that hold vortices, their tables, the splitting of waves that run with and against the flow, and the motion of vortices.
 - `definition_vortices_3d.py`: The vortex features of the 3D superfluid film type: vortices and persistent currents on the surface of a solid, their tables and the splitting of the waves that run with and against the flow.
 - `definition_vortices_outline.py`: The features for single vortices on the film of a round body (axisymmetric film type): vortex, vortex_motion, trap_table, vortex_energy_curve; and earlier_vortices, those that a run on a flat film left.
+- `definition_wall_in_time.py`: The feature solid_motion of a flat film: how the solid under it moves in a run in time (wall_in_time.py).
 - `driven_wall.py`: DrivenWall: a vibrating solid and the superfluid film on it, driven together at one frequency after another (a frequency_response study with the coupling solid_superfluid_motion), and ResponseTensor: how far the body moves along one ...
 - `evaporation.py`: Steady evaporation of a superfluid film that a warm solid heats: the heat the film takes from the solid at every place as a law q(T) for a heat physics (heat.surface_law), the mass that evaporates, and the superflow that brings it back; ...
 - `face_motion.py`: SolidFace: a planar film (seen from above) on the flat upper face of a solid drawn as an axisymmetric section (r, z): what the vibrations of azimuthal order m of that solid are in the plane of the film
@@ -1991,6 +1992,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_vortices_3d.py`: Self-tests of vortices and persistent currents on films over 3D solids: flow on a sphere, on a bowl with an edge and on a ring against closed forms, the splitting of waves on a sphere, a disk on a post against the outline type, refusals.
 - `selftests_vortices_outline.py`: Self-test of single vortices on the film of a round body: energy, speed and motion against exact maps (even film on a disk on a post, sphere), a vortex that drifts to a rim and stays there, one lost to the post, and its rims as traps.
 - `selftests_wall_flow.py`: Self-tests of vortices and currents on a vibrating solid (wall_flow.py): a body that moves as a whole, one that tilts as a gyroscope, a wall that slides under its film, the joint modes of an elastic sphere and of a disk on a post; the same ...
+- `selftests_wall_in_time.py`: Self-tests of a vibrating solid under a flat film in time (wall_in_time.py): bodies that turn about their axis against angular momentum, a film that stays while its floor turns, the push of light, a loss factor; a disk on a post with a ...
 - `selftests_wall_motion.py`: Self-tests of a superfluid film on a vibrating solid (wall_motion.py, coupling solid_superfluid_motion): bodies on springs that carry all their helium along, elastic spheres in (r, z) with a crossing of film and solid, their losses and ...
 - `sharp_edges.py`: What the mesh at sharp edges of the solid misses of the light's pull on a superfluid film: exponent of the field at an edge, its strength from the solved field, the missing part of the pull
 - `solver.py`: SuperfluidFilmBase: the solver every superfluid film type shares (static thickness, third-sound resonances, driven response, shown fields) over a FilmSpace, with the registration points through which features and topic modules extend it
@@ -2025,6 +2027,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `vortices_outline.py`: OutlineVortices: single vortices, currents and spread vortices of a film on an outline (axisymmetric film type); their motion over the round body and the rings that hold them (OutlineTraps).
 - `vortices_surface.py`: SurfaceVortices: the vortices and persistent currents of a superfluid film on a 3D solid: where they sit, their flow (vortex_flow_surface) and what it does to the waves (vortices.FilmVortices)
 - `wall_flow.py`: wall_flow: what a steady flow of the film (vortices, persistent currents) adds to the joint waves of film and vibrating wall: matrices for linear.LinearFilm.add_background_flow, on outlines, surfaces and planes
+- `wall_in_time.py`: WallInTime: the vibrating solid under a flat film in a run in time
 - `wall_motion.py`: WallMotion: the vibrations of the solid that carries a superfluid film, as terms of the film's linear system (the moving wall of linear.LinearFilm.add_wall_motion), from the modes a mechanics solver found
 - `warm_solid.py`: The solid under a film as a further field of the film waves: a heat physics of the same study gives its conduction, heat capacity and cold places, so it warms and cools with each wave (host numpy)
 - `warming.py`: What the heat_signals of a superfluid film give a run in time: FilmWarming, a typed temperature with the thermomechanical potential -int s dT that drives the film, or FilmPower, absorbed power (heating solves the temperature); and what ...
