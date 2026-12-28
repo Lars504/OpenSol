@@ -39,6 +39,9 @@ CHECKS = {
     'film_energy_balance': (1e-6, 1e-3, 'change of the wave energy of a superfluid film = work of the pressures - damping '
                                         'losses - what evaporation takes and what turns to heat '
                                         '(time_dependent study)'),
+    # its residual measures the mesh of the film: a warning, never a failure
+    'vortex_energy_balance': (1e-2, None, 'energy of vortices that move over a 3D film + what friction, capture and loss took '
+                                          '- what releases gave = as at the start (time_dependent study)'),
     'film_volume_balance': (1e-8, 1e-5, 'the volume of a superfluid film stays but for what evaporated (the difference over '
                                         'the largest volume that moved)'),
     'film_heat_balance': (1e-6, 1e-3, 'heat absorbed by a superfluid film = stored + passed on to the solid + taken by '

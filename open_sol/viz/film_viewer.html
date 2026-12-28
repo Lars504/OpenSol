@@ -471,6 +471,7 @@ function movingFlow(time, out) {
   for (let i = 0; i < 3 * N; i++) out[i] = a[i] + w * (b[i] - a[i]);
   vortexFlow(out, VORTICES.map((v) => vortexPlace(v, time)), 1); return out;
 }
+const quantaThen = (time) => DATA.kind === 'surface' && DRIFT && !MOVING && time !== null ? ' at the start' : '';   // no later flow is kept there
 function currentQuanta(k, time) {             // of a persistent current: they may change while vortices move
   if (!MOVING || time === null) return CURRENTS[k].quanta;
   let f = 0; while (f + 1 < MOVING.times.length && MOVING.times[f + 1] <= time) f++; return MOVING.current_quanta[f][k];
@@ -1323,7 +1324,7 @@ function setUniforms(view, proj) {
   gl.uniform1f(u.uLo, lo / top); gl.uniform1f(u.uHi, hi / top); gl.uniform1f(u.uValue, 1 / top); gl.uniform1f(u.uEtaUnit, (unit || 1) / top); gl.uniform1f(u.uEtaHeight, state.move === 'run' ? RUN.largest : 0);
   gl.uniform1f(u.uHatch, 0); gl.uniform1i(u.uContour, state.contours ? 1 : 0); gl.uniform1f(u.uCStep, tickStep(lo, hi) / top); gl.uniform1f(u.uPixel, pixelRatio);
   const at = [], n = [], R = whirlRadius();
-  if (state.vortices) for (const v of VORTICES) { const p = vortexPlace(v, runTime()); if (!p || at.length >= 4 * MAX_WHIRLS) continue; at.push(...p, v.sign); n.push(...v.normal); }
+  if (state.vortices) for (const v of VORTICES) { const p = vortexPlace(v, runTime()); if (!p || at.length >= 4 * MAX_WHIRLS) continue; at.push(...p, v.sign); n.push(...normalOf(v, p)); }
   gl.uniform1i(u.uWhirls, state.show === 'speed' || state.show === 'energy' ? 0 : at.length / 4); gl.uniform1f(u.uWhirlR, R); gl.uniform1f(u.uClock, whirlClock);
   if (at.length) { gl.uniform4fv(u.uWhirl, at); gl.uniform3fv(u.uWhirlN, n); }
 }
@@ -1437,6 +1438,10 @@ function surfaceHeight(p) {                  // drawn height of the film, as it 
 const lifted = (p, n, I, high) => { const q = plus(SOLID ? nodesAt(p).reduce((sum, [at, share]) => plus(sum, swayAt(at), share), p) : p, n, (high === undefined ? surfaceHeight(p) : high) + 0.004 * sizeShown()); return q.map((v, c) => v * I.a[c] + I.b[c]); };
 const facing = (p, n, I) => { const w = n.map((v, c) => v * I.a[c]), eye = cam.target.map((t, i) => t + cam.dist * eyeDir()[i]);
   return dot(w, norm(sub(eye, p.map((v, c) => v * I.a[c] + I.b[c] - center[c])))); };
+const overFaces = (v) => DATA.kind === 'surface' && v.moves;
+function normalOf(v, p) {                     // out of the film at a place of a vortex: that of its start, but for one that moved over the faces of a solid
+  if (!overFaces(v)) return v.normal; const n = nodesAt(p).reduce((sum, [at, share]) => plus(sum, point(film.L, at), share), [0, 0, 0]); return Math.hypot(...n) > 1e-6 ? norm(n) : v.normal; }
+function wayNormals(v) { if (!v.wayNormals) v.wayNormals = v.path.map((p) => finitePoint(p) ? normalOf(v, p) : v.normal); return v.wayNormals; }
 function frameOf(n) { const e1 = norm(Math.abs(n[0]) < 0.9 ? cross(n, [1, 0, 0]) : cross(n, [0, 1, 0])); return [e1, cross(n, e1)]; }
 function strokeLine(points, colour, width) { const c = actx; if (points.length < 2) return;
   c.lineJoin = c.lineCap = 'round';
@@ -1491,7 +1496,7 @@ function heldAt(v, time) {                    // what holds a vortex then: a pin
 }
 const heldBy = (name) => name === 'rough surface' ? 'held by the rough surface' : PINS.some((p) => p.label === name) ? "held by pin '" + name + "'" : name ? 'held by ' + name : 'held';
 function holdText(v, time) {                  // 'free', or 'held by ..'
-  const k = heldAt(v, time), at = k === null ? (v.pinned ? v.hole : null) : k === ROUGH ? (TURN ? 'a rim' : 'rough surface') : k === ROUGH_ROUND ? 'rough surface' : k >= 0 ? PINS[k].label : null;
+  const k = heldAt(v, time), at = k === null ? (v.pinned ? v.hole : null) : k === ROUGH ? (TURN ? 'a rim' : DATA.kind === 'surface' ? 'a sharp edge' : 'rough surface') : k === ROUGH_ROUND ? 'rough surface' : k >= 0 ? PINS[k].label : null;
   if (at !== null) return heldBy(at); const t = trapNow(v, time); return t === null ? 'free' : t.number ? 'in ' + t.name.toLowerCase() : LIGHT ? 'in a light trap' : 'in a trap';
 }
 const isHeld = (text) => text.startsWith('held');
@@ -1507,15 +1512,16 @@ function drawWhirls(view, proj) {
   for (const I of images()) {
     const flip = I.a[0] * I.a[1] * I.a[2], colourOf = (sign) => DATA.colors.vortex[sign * flip > 0 ? 0 : 1];
     for (const v of VORTICES) if (v.moves) {                    // where it went: faint ahead, full behind
-      const past = [[]], rest = [[]];                            // lines, a new one where it turned too far for a line
-      v.path.forEach((p, k) => { if (!finitePoint(p) || facing(p, v.normal, I) < 0) return; const s = project(lifted(p, v.normal, I), view, proj); if (!s) return;
-        const lines = time === null || v.times[k] <= time ? past : rest; if (v.gap && v.gap[k]) lines.push([]); lines[lines.length - 1].push(s); });
-      const next = v.times.findIndex((t) => t > time), here = v.gap && v.gap[next] ? null : vortexPlace(v, time); if (here && time !== null) { const s = project(lifted(here, v.normal, I), view, proj); if (s) { past[past.length - 1].push(s); rest[0].unshift(s); } }
+      const past = [[]], rest = [[]], normals = wayNormals(v);   // lines, a new one where it turned too far for a line, and behind the solid
+      v.path.forEach((p, k) => { const lines = time === null || v.times[k] <= time ? past : rest, away = !finitePoint(p) || facing(p, normals[k], I) < 0;
+        if (away) { if (overFaces(v)) lines.push([]); return; } const s = project(lifted(p, normals[k], I), view, proj); if (!s) return;
+        if (v.gap && v.gap[k]) lines.push([]); lines[lines.length - 1].push(s); });
+      const next = v.times.findIndex((t) => t > time), here = v.gap && v.gap[next] ? null : vortexPlace(v, time); if (here && time !== null && !(overFaces(v) && facing(here, normalOf(v, here), I) < 0)) { const s = project(lifted(here, normalOf(v, here), I), view, proj); if (s) { past[past.length - 1].push(s); rest[0].unshift(s); } }
       for (const [lines, alpha, width] of [[rest, 0.45, 1.5], [past, 1, 2]]) { c.globalAlpha = alpha;
         for (const line of lines) if (line.length === 1 && v.gap) { for (const [r, colour] of [[2.4 * width, themeColors.halo], [1.6 * width, colourOf(v.sign)]]) { c.beginPath(); c.arc(line[0][0], line[0][1], r * px / 1.4, 0, 2 * Math.PI); c.fillStyle = colour; c.fill(); } }
           else { strokeLine(line, colourOf(v.sign), width * px); wayArrows(line, colourOf(v.sign), px); } }
       c.globalAlpha = 1;
-      const gone = goneFrom(v, time), at = gone && facing(gone, v.normal, I) >= 0 && project(lifted(gone, v.normal, I), view, proj); if (at) goneSign(c, at[0], at[1], 6 * px, colourOf(v.sign));
+      const gone = goneFrom(v, time), at = gone && facing(gone, normalOf(v, gone), I) >= 0 && project(lifted(gone, normalOf(v, gone), I), view, proj); if (at) goneSign(c, at[0], at[1], 6 * px, colourOf(v.sign));
     }
     for (const pin of PINS) {                                   // places that can hold a vortex: open rings
       if (facing(pin.position, pin.normal, I) < 0.06) continue;
@@ -1526,16 +1532,16 @@ function drawWhirls(view, proj) {
       if (!finitePoint(f.center) || !quanta) continue;
       const sign = quanta > 0 ? 1 : -1, radius = Math.max(1.35 * f.radius, 0.07 * SIZE);
       const line = turnArrow(f.center, UP, radius, sign, I, view, proj, colourOf(sign), 1.72 * Math.PI, 2.6 * px); if (!line) continue;
-      const tip = line[24], size = 1.05 * fig.font_size * px, many = Math.abs(quanta), text = (sign * flip > 0 ? '+' : '−') + fmt(many, 3) + (many === 1 ? ' quantum' : ' quanta');
+      const tip = line[24], size = 1.05 * fig.font_size * px, many = Math.abs(quanta), text = (sign * flip > 0 ? '+' : '−') + fmt(many, 3) + (many === 1 ? ' quantum' : ' quanta') + quantaThen(time);
       c.font = '700 ' + size + 'px ' + themeColors.font; c.textAlign = 'center'; c.textBaseline = 'middle'; c.lineWidth = 0.3 * size; c.strokeStyle = themeColors.halo; c.lineJoin = 'round';
       let low = line[0]; for (const p of line) if (p[1] > low[1]) low = p; const x = low[0], y = low[1] + 1.1 * size;
       c.strokeText(text, x, y); c.fillStyle = themeColors.headText; c.fillText(text, x, y);
     }
     const small = VORTICES.length > 40, r = (small ? 4.2 : 6.4) * fig.font_size / 11 * px * (printSize ? 0.8 : 1);
     for (const v of VORTICES) {
-      const p = vortexPlace(v, time); if (!p || facing(p, v.normal, I) < 0.06) continue;
-      const s = project(lifted(p, v.normal, I), view, proj); if (!s) continue;
-      if (!small) turnArrow(p, v.normal, 0.92 * R, v.sign, I, view, proj, colourOf(v.sign), 1.5 * Math.PI, 1.9 * px);
+      const p = vortexPlace(v, time), n = p && normalOf(v, p); if (!p || facing(p, n, I) < 0.06) continue;
+      const s = project(lifted(p, n, I), view, proj); if (!s) continue;
+      if (!small) turnArrow(p, n, 0.92 * R, v.sign, I, view, proj, colourOf(v.sign), 1.5 * Math.PI, 1.9 * px);
       mark(c, s[0], s[1], { sign: v.sign * flip, pinned: heldNow(v) }, r); marksShown.push({ v, x: s[0], y: s[1], r: 1.8 * r });
       if (Math.abs(v.quanta) > 1) { c.font = '700 ' + 1.8 * r + 'px ' + themeColors.font; c.textAlign = 'left'; c.textBaseline = 'middle'; c.lineWidth = 0.5 * r; c.strokeStyle = themeColors.halo;
         c.strokeText('×' + Math.abs(v.quanta), s[0] + 1.8 * r, s[1]); c.fillStyle = themeColors.headText; c.fillText('×' + Math.abs(v.quanta), s[0] + 1.8 * r, s[1]); }
@@ -1819,7 +1825,7 @@ function syncKey() {                         // what the signs of the picture me
     const holds = [...new Set(some.map((v) => held.get(v)))];
     row(icon({ sign, pinned }), DATA.colors.turn[sign > 0 ? 0 : 1] + (pinned ? ', ' + holds.slice(0, 3).join(', ') + (holds.length > 3 ? ' …' : '') : (DRIFT && time !== null) || holds.some((h) => h !== 'free') ? ', ' + holds.slice(0, 3).join(', ') : ''), String(some.length)); }
   const symbol = (text) => item('span', { textContent: text, style: 'font-size:19px;line-height:1;text-align:center;color:var(--ink)' });
-  CURRENTS.forEach((f, k) => { const q = quanta[k]; if (q) row(symbol(q < 0 ? '↻' : '↺'), f.text.replace(/^[\d.]+ quant(a|um) /, 'current '), (q > 0 ? '+' : '−') + fmt(Math.abs(q), 3) + (Math.abs(q) === 1 ? ' quantum' : ' quanta'), Math.abs(q) + (Math.abs(q) === 1 ? ' quantum' : ' quanta') + ', circulation ' + fmt(f.quanta ? f.circulation / f.quanta * q : f.circulation, 3) + ' m²/s'); });
+  CURRENTS.forEach((f, k) => { const q = quanta[k]; if (q) row(symbol(q < 0 ? '↻' : '↺'), f.text.replace(/^[\d.]+ quant(a|um) /, 'current ') + quantaThen(time), (q > 0 ? '+' : '−') + fmt(Math.abs(q), 3) + (Math.abs(q) === 1 ? ' quantum' : ' quanta'), Math.abs(q) + (Math.abs(q) === 1 ? ' quantum' : ' quanta') + ', circulation ' + fmt(f.quanta ? f.circulation / f.quanta * q : f.circulation, 3) + ' m²/s'); });
   if (DRIFT) for (const [text, past] of pathKey(time)) { const e = item('canvas', { width: 40, height: 40 }); e.style.width = e.style.height = '20px'; pathSign(e.getContext('2d'), 4, 20, 32, past, 2); row(e, text, ''); }
   if (DRIFT && goneCount(time)) { const e = item('canvas', { width: 40, height: 40 }); e.style.width = e.style.height = '20px'; goneSign(e.getContext('2d'), 20, 20, 10, pathColour()); row(e, 'vortex gone from here', String(goneCount(time))); }
   for (const [text, sign] of trapSigns()) { const e = item('canvas', { width: 40, height: 40 }); e.style.width = e.style.height = '20px'; sign(e.getContext('2d'), 6, 20, 14, 2); row(e, text, text.endsWith('trap') ? String(ownTraps().length) : ''); }

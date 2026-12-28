@@ -1,7 +1,10 @@
 """SurfaceVortices: the vortices and persistent currents of a superfluid film on a 3D solid: where they sit, their
-flow (vortex_flow_surface) and what it does to the waves (vortices.FilmVortices). Host numpy."""
-# Vortices stay where they are. A vortex of n > 0 quanta turns counter-clockwise seen from outside the solid at its place, a
-# current of n > 0 seen from the + side of the axis (x, y or z) nearest to the normal of the line it runs along.
+flow (vortex_flow_surface), what it does to the waves (vortices.FilmVortices) and how they move. Host numpy."""
+# `quanta`, `positions`, line_quanta and handle_quanta are those drawn, also after a motion, and so is the flow that the waves
+# feel. Motion (vortex_motion_surface) has its own flow (`charts`) on the same film at rest: over a duration (`trajectories`)
+# or in a run in time (`advance`: `present`, `history`), always from the drawn places. A vortex of n > 0 quanta turns
+# counter-clockwise seen from outside the solid at its place, a current of n > 0 seen from the + side of the axis (x, y or
+# z) nearest to the normal of the line it runs along.
 #
 # Which currents there are: one around every edge line (a hole of the film, a foot or post that carries none) and, per
 # handle (a hole through a coated body), two around loops, one through the hole and one around the solid beside it. The sum
@@ -42,16 +45,22 @@ flow (vortex_flow_surface) and what it does to the waves (vortices.FilmVortices)
 # Equal waves. A body of high symmetry has more than two waves of one frequency (2 l + 1 on a sphere); with some of them missing
 # the flow between the others gives a wrong splitting. _modes_at_rest takes whole groups only.
 import math
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import numpy as np
 
+from ...core.constants import K_B
 from .laws import CIRCULATION_QUANTUM
 from .modes import solve_film_modes
 from .surface_loops import SurfaceLoops, place_of
+from .vortex_flow_charts import ChartFlow
 from .vortex_flow_surface import SurfaceFlow
+from .vortex_light import film_temperature, is_warmed, pulling_light
+from .vortex_motion_surface import MovingVortices, SurfaceHistory, SurfaceMotion, SurfaceSites
+from .vortex_pairs_surface import SurfacePairs
+from .vortex_pinning import FREE, Pinning
 from .vortex_start import SAME_FILM, free_note, same_place
-from .vortices import AT_REST, CORE_RADIUS, EXTRA_MODES, MIN_EDGE_CORES, FilmVortices
+from .vortices import AT_REST, CORE_RADIUS, EXTRA_MODES, MIN_EDGE_CORES, FilmVortices, _Site
 from .wall_motion import surface_motion
 
 LEAST_FLOW = 1e-3              # x the largest coupling by the flow: below it two waves are no pair
@@ -61,7 +70,19 @@ UNSURE, COARSE = 0.2, 3e-4     # x the drift, x its own flow at the distance of 
 LEVEL = 1e-6                   # x the size of the body: nodes that lie in one level face
 CLEAR_OF_EDGES = 0.2           # x the size of a film element: closer to an edge the core of a vortex hangs over it (_cores)
 MODE_TRIES = 4                 # solves at rest, each for half as many modes again
+TURNED = 0.5                   # least cosine between the normals of the film within a site
+WIDENS = 1e-3                  # rad: total turn of an edge line towards the film from which on the film widens from it
+FACETS = 0.02                  # rad: largest tip of the mesh away from drawn edges below which its faces count as bent
+THIN_ELEMENT = 10.0            # film thicknesses: length of the elements beside a sharp bend above which a note says so
+UNBALANCED = 1e-2              # of the energy: change of its balance above which a warning says so
 _AXES = 'xyz'
+
+
+@dataclass(frozen=True, eq=False)
+class _SurfaceSite(_Site):
+    @property
+    def text(self) -> str:
+        return f"the site of pin_site '{self.feature}' at {place_of(self.position)}"
 
 
 class SurfaceVortices(FilmVortices):
@@ -73,9 +94,15 @@ class SurfaceVortices(FilmVortices):
         super().__init__(solver)
         self.loops = None
         self.start_rows = []                               # rows of the table of earlier_vortices
+        self._charts = self._mover = self.pairs = None                  # (flow, ChartFlow), SurfaceMotion of a run in time
 
     def add_vortices(self, name, positions, quanta) -> None:
         self._points.append((name, np.asarray(positions, dtype=np.float64).reshape(-1, 3), np.asarray(quanta, dtype=np.int64)))
+
+    def add_pins(self, name, places, *, radius, strength, capture_radius=None, quanta=0) -> None:
+        reach = float(radius) if capture_radius is None else float(capture_radius)
+        self._sites += [_SurfaceSite(name, place, float(radius), tuple(strength), reach, int(quanta))
+                        for place in np.asarray(places, dtype=np.float64).reshape(-1, 3)]
 
     def add_hole_currents_at(self, name, points, quanta) -> None:
         self._marked_holes.append((name, np.asarray(points, dtype=np.float64).reshape(-1, 3), [int(own) for own in quanta]))
@@ -288,10 +315,16 @@ class SurfaceVortices(FilmVortices):
             self.solver.warn_once('currents of an earlier run', text)
 
     def _place_vortices(self, loops) -> None:
-        self.quanta = np.concatenate([np.empty(0, dtype=np.int64)] + [quanta for _, _, quanta in self._points])
+        self._place_sites(loops)
+        on_site = [index for index, site in enumerate(self._sites) if site.quanta]
+        points = self._points + [(self._sites[index].feature, self._sites[index].position[None],
+                                  np.array([self._sites[index].quanta], dtype=np.int64)) for index in on_site]
+        self.quanta = np.concatenate([np.empty(0, dtype=np.int64)] + [quanta for _, _, quanta in points])
+        self.held = np.full(len(self.quanta), FREE, dtype=np.int64)                   # the site of each, FREE: none
+        self.held[len(self.quanta) - len(on_site):] = on_site
         self._spots, places, self._edge_distances = [], [], []
         least = MIN_EDGE_CORES * CORE_RADIUS
-        for name, points, _ in self._points:
+        for name, points, _ in points:
             for point in points:
                 away, element, share, place = loops.locate(point)
                 what = f"{self.label}: the vortex of '{name}' at {place_of(point)}"
@@ -311,6 +344,37 @@ class SurfaceVortices(FilmVortices):
                 places.append(place)
                 self._edge_distances.append(rim if math.isfinite(rim) else None)
         self.positions = np.array(places).reshape(-1, 3)
+
+    def _place_sites(self, loops) -> None:
+        """The sites on the film, each on one face, clear of its ends."""
+        self._site_spots = []
+        for index, site in enumerate(self._sites):
+            away, element, share, place = loops.locate(site.position)
+            if away > OFF_FILM * self.solver.element_sizes[element]:
+                raise ValueError(f'{self.label}: {site.text} does not lie on the film, the nearest coated face is {away:.3g} m '
+                                 'away: put it on the surface of the coated object')
+            if site.radius <= self._pin_core:
+                raise ValueError(f'{self.label}: {site.text} has a radius of {site.radius:.3g} m, not more than the vortex core '
+                                 f'({self._pin_core:.3g} m): enlarge it')
+            rim, crease = (loops.distance_to(place, chosen) for chosen in (loops.rims, loops.creases))
+            if rim < site.radius:
+                raise ValueError(f'{self.label}: {site.text} reaches over the edge of the film ({rim:.3g} m away, radius '
+                                 f'{site.radius:.3g} m): move it away from there or make it smaller')
+            if crease < site.radius:
+                raise ValueError(f'{self.label}: {site.text} reaches over a sharp edge of the solid ({crease:.3g} m away, radius '
+                                 f'{site.radius:.3g} m), where a distance on the film from one face to the other is not well '
+                                 'defined: draw the rounding of the edge, move the site onto one face, or make it smaller')
+            normals = np.cross(loops.nodes[:, 1] - loops.nodes[:, 0], loops.nodes[:, 2] - loops.nodes[:, 0])
+            normals *= np.sign((normals * loops.space.normals.mean(axis=1)).sum(axis=1))[:, None]
+            normals /= np.linalg.norm(normals, axis=1)[:, None]
+            from .solver_surface import _nearest_on_triangles
+            near = _nearest_on_triangles(place, loops.nodes[:, :3])[0] < site.radius
+            if (normals[near] @ normals[element] < TURNED).any():
+                raise ValueError(f'{self.label}: {site.text} has a radius of {site.radius:.3g} m, within which the film bends by '
+                                 'more than 60 degrees or lies on another face (the far side of a thin plate): its distances '
+                                 'are straight ones. Make it smaller')
+            self._sites[index] = replace(site, position=place)
+            self._site_spots.append((element, share))
 
     def _place_currents(self, loops, lines, handles) -> None:
         """Quanta of every edge line (film on the left) and of every loop around a handle; lines {number: (what, quanta)}
@@ -516,12 +580,188 @@ class SurfaceVortices(FilmVortices):
                 f'{np.linalg.norm(speeds[worst]):.2g} m/s with an error of about {errors[worst]:.2g} m/s '
                 '(velocity_error). Refine the mesh of the surface around them']
 
-    # ---- snapshots: nothing moves ----
-    def solution_state(self) -> None:
-        return None
+    # ---- pins ----
+    def _set_pins(self) -> None:
+        self._pin_sites = None
+        if not self._sites:
+            return
+        elements, mass, thickness = self._at_sites()
+        depths = self._site_depths(self._sites, mass, thickness, self._speeds[elements].mean(axis=1))
+        self._pin_sites = SurfaceSites([site.position for site in self._sites], [site.radius for site in self._sites], depths,
+                                       [site.capture_radius for site in self._sites],
+                                       [f'{index + 1} ({site.feature})' for index, site in enumerate(self._sites)])
+        held = np.flatnonzero(self.held != FREE)
+        if not len(held):
+            return
+        speeds = np.linalg.norm(self.solution.vortex_velocities(self._pin_core)[0][held], axis=1)
+        limits = self._pin_sites.critical_speed(self.held[held], self.quanta[held], mass[self.held[held]])
+        for number, site, speed, limit in zip(held + 1, self.held[held], speeds, limits):
+            if speed > limit:
+                self.solver.warn_once(f'pin {site}', (
+                    f'{self._sites[site].text} cannot hold its vortex (number {number}): the flow of the others passes it at '
+                    f'{speed:.3g} m/s, its critical velocity is {limit:.3g} m/s. What is drawn is no state of rest, a '
+                    'vortex_motion releases it at once'))
+
+    def normal_at(self, element) -> np.ndarray:
+        """(3,) outward normal of the film in the middle of an element."""
+        normal = self.solver.static_space.normals[element].mean(axis=0)
+        return normal / np.linalg.norm(normal)
+
+    def _at_sites(self, *fields) -> tuple:
+        """(film elements (p,), D [kg/m^2], thickness [m], every further nodal field (n_dofs,)) at the sites."""
+        from ...fem.assembly3d import _face_basis
+        space, elements = self.solver.static_space, np.array([element for element, _ in self._site_spots], dtype=np.int64)
+        basis = _face_basis(space.order, np.array([share for _, share in self._site_spots]))
+        return elements, *((basis * np.asarray(own)[space.element_dofs[elements]]).sum(axis=1)
+                           for own in (self._density, self._rest_thickness, *fields))
+
+    def states(self) -> list:
+        return ['free' if held == FREE else 'pinned' for held in self.held] + [None] * (len(self.loops.lines) + len(self.handles))
+
+    def pin_rows(self, core_radius) -> list:
+        """As in the base class for every site, then its z."""
+        self._require_flow()
+        if not self._sites:
+            return []
+        sites, places = self._pin_sites, np.arange(len(self._sites))
+        _, mass, _, warm = self._at_sites(film_temperature(self.solver))
+        holder = np.full(len(places), -1, dtype=np.int64)
+        on_site = np.flatnonzero(self.held != FREE)
+        holder[self.held[on_site]] = on_site
+        taken, speeds = holder >= 0, np.zeros(len(places))
+        quanta = np.where(taken, self.quanta[holder] if len(self.quanta) else 0, 1)
+        if taken.any():
+            speeds[taken] = np.linalg.norm(self.solution.vortex_velocities(core_radius)[0][holder[taken]], axis=1)
+        limits, orbits = sites.critical_speed(places, quanta, mass), sites.orbit_rate(places, quanta, mass)
+        offsets = np.linalg.norm(sites.rest_offset(places, quanta, mass, np.stack([speeds, 0.0 * speeds], axis=1)), axis=1)
+        barriers, rows = sites.barrier(places, quanta, mass, speeds), []
+        for k, site in enumerate(self._sites):
+            held, attracts, heat = bool(taken[k]), sites.depths[k] > 0.0, K_B * float(warm[k])
+            x, y, z = map(float, site.position)
+            rows.append(('site', k + 1, site.feature, x, y, site.radius, float(sites.depths[k]),
+                         float(sites.depths[k]) / heat if heat else None, float(limits[k]) if attracts else None,
+                         float(orbits[k]) / (2.0 * math.pi) if attracts else None, int(holder[k]) + 1 if held else None,
+                         int(quanta[k]) if held else 0, float(speeds[k]) if held else None,
+                         float(speeds[k] / limits[k]) if held else None, float(offsets[k]) if held else None,
+                         float(barriers[k]) if attracts else None,
+                         float(barriers[k]) / heat if attracts and heat else None, z))
+        return rows
+
+    # ---- motion ----
+    @property
+    def charts(self) -> ChartFlow:
+        """The flow for vortices that move, on the film at rest."""
+        self._require_flow()
+        if self._charts is None or self._charts[0] is not self.flow:
+            self._charts = self.flow, ChartFlow(self.loops, self._density, [section['loop'] for section in self.handles],
+                                                self._free_lines)
+        return self._charts[1]
+
+    def _solve_rest(self, space) -> None:
+        super()._solve_rest(space)
+        if self.motion is None or self.path.duration is None and self.solver.time_stepper is None:
+            return
+        if space.order != 2:
+            raise ValueError(f'{self.label}: vortices that move on a 3D solid need element_order 2')
+        light = pulling_light(self.solver)
+        if light or is_warmed(self.solver):
+            raise ValueError(f"{self.label}: vortices that move on a 3D solid do not go with "
+                             f"{'light (' + ', '.join(light) + ')' if light else 'a film that is warmer in places'} yet: "
+                             'disable the one or the other, or use superfluid_film')
+
+    def _outer_lines(self) -> list:
+        """Per edge line whether the film ends there at its outer edge: it does not widen from there (as from a post)."""
+        flow = self.charts
+        inside = np.bincount(flow.faces.corners.ravel(), flow.faces.angles.ravel(), minlength=len(flow.loops.line_of_node))
+        turns = [float((math.pi - inside[np.unique(self.loops.edges[line['edges']])]).sum()) for line in self.loops.lines]
+        return [turn > WIDENS for turn in turns]
+
+    def _begin_motion(self, end) -> tuple:
+        """(SurfaceMotion, MovingVortices as drawn, SurfaceHistory with the start)."""
+        motion, flow, pinning = self.motion, self.charts, None
+        if self.has_pins:
+            pinning = Pinning(self._pin_sites, self._surface, capture=self._capture,
+                              temperature=self.solver.helium.temperature, seed=self._seed)
+        pairs = None if motion.pairs is None else SurfacePairs(flow, motion.pairs.velocity, motion.pairs.most, motion.capture)
+        self.pairs = pairs
+        mover = SurfaceMotion(flow, motion.friction, motion.transverse, motion.core_radius, motion.capture, pinning=pinning,
+                              release_velocity=motion.release_velocity, edge_nucleation=motion.edge_nucleation,
+                              outer=self._outer_lines() if motion.release_velocity is not None else (), pairs=pairs, end=end)
+        vortices = MovingVortices(flow, flow.locate(self.positions), self.quanta, self.line_quanta, self.handle_quanta,
+                                  motion.core_radius, self.held)
+        history = SurfaceHistory(len(self.quanta))
+        mover.start(vortices, 0.0)
+        mover.record(history, vortices, 0.0)
+        return mover, vortices, history
+
+    def trajectories(self, duration, samples) -> SurfaceHistory:
+        """The vortices over `duration` [s] on the film at rest, from their drawn places."""
+        mover, vortices, history = self._begin_motion(float(duration))
+        mover.advance(vortices, np.linspace(0.0, float(duration), int(samples) + 1), history)
+        history.path = mover.path
+        return history
+
+    def drawn_quanta(self, history) -> np.ndarray:
+        """(t, lines and loops) quanta as in the vortex_table: counter-clockwise about the + side of the axis of each."""
+        senses = [self.loops.axis_of_line(number)[1] for number in range(len(self.loops.lines))]
+        lines = np.array(history.line_quanta).reshape(len(history.times), -1) * np.array(senses, dtype=np.int64)
+        return np.concatenate([lines, np.array(history.loop_quanta).reshape(len(history.times), -1)], axis=1).astype(np.int64)
+
+    def motion_warnings(self, history) -> list:
+        """What the mesh leaves open of the speeds."""
+        flow, found = self.charts, []
+        faces = flow.faces
+        tips = np.abs(faces.tips[np.unique(faces.corners)])
+        if tips.max(initial=0.0) > FACETS:
+            found.append(f'the faces of the mesh are flat where the solid is round (corners of up to '
+                         f'{math.degrees(tips.max()):.2g} degrees that the solid does not have). What they do to a vortex nearby is spread over the elements '
+                         'around, but speeds are off by some per cent: on a sphere of 600 (1800) flat faces by up to 13 % (8 %), '
+                         'by 0.1 % with bent ones. Set geometry_order 2 in the mesh; shapes from a CAD file stay flat: refine '
+                         'the mesh until the paths no longer change')
+        if self.pairs is not None:
+            found += self.pairs.doubts.values()
+        balance, scale = history.balance(), max(map(abs, (history.energies[0], *history.losses[-1].values())))
+        off = float(np.ptp(balance)) / scale if scale else 0.0
+        if off > UNBALANCED:
+            found.append(f'energy_balance changes by {off:.2g} of the energy: the elements are too large for how the thickness '
+                         'of the film changes on the way of the vortices (thin at the sharp edges of the solid, above all). '
+                         'Refine the mesh there')
+        return found
+
+    def motion_notes(self) -> list:
+        loops, notes = self.loops, ['the film is at rest, and the arrows of its flow in the picture are those of the start']
+        beside = np.unique(loops.edge_elements[loops.creases])
+        if len(beside) and not self.charts.uniform:
+            size, thickness = float(np.median(self.solver.element_sizes[beside])), self.mean_thickness(beside)
+            if size > THIN_ELEMENT * thickness:
+                notes.append(f'the film elements at the sharp edges of the solid are {size:.2g} m long, the film there is '
+                             f'{thickness:.2g} m thick: how much thinner it gets at an edge, and with that whether the edge '
+                             'holds a vortex, is resolved with elements of a few film thicknesses there, or with the '
+                             'rounding of the edge drawn')
+        return notes
+
+    # time participant (still_film.StillFilm)
+    def advance(self, solver, state, t, dt) -> None:
+        if self._mover is None or t < self.history.times[-1] - 0.5 * dt:                    # the first step, or a new start
+            self._mover, self.present, self.history = self._begin_motion(math.inf)
+        self._mover.advance(self.present, [t, t + dt], self.history)
+        self.history.path = self._mover.path
+
+    def dt_limit(self) -> float:
+        return math.inf
+
+    # ---- snapshots ----
+    def solution_state(self) -> dict | None:
+        if self._mover is None:
+            return None
+        return {'mover': self._mover.solution_state(), 'present': self.present.copy(), 'history': self.history.copy()}
 
     def restore_solution(self, state) -> None:
-        pass
+        self._mover = self.present = self.history = None
+        if state is not None:
+            self._mover, *_ = self._begin_motion(math.inf)
+            self._mover.restore_solution(state['mover'])
+            self.present, self.history = state['present'].copy(), state['history'].copy()
 
     # ---- splitting (module header) ----
     def splitting(self, eigen_solve) -> tuple:

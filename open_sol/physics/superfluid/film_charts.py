@@ -5,6 +5,12 @@ which the flow of a vortex has a closed form. Host numpy, scipy inside functions
 # pi x the Euler number in all, to every digit. With s = 0 on the border the patch's border can be drawn flat with its
 # own lengths; one coordinate of w is the harmonic function with those values, the other its partner. On an edge line
 # s has no slope across but its bend, so that it becomes the line y = 0.
+#
+# Flat facets on a round body put the whole curvature into their corners. A vortex near such a tip would circle around it:
+# its speed has the slope of s. So s as the vortices read it (`scale`, not the one that lays the border flat) has the
+# load of every tip spread over the elements around it, each by how much it bends against its neighbours (the flat top
+# beside a rounded rim takes nothing), that of one on a crease or an edge line along these. Real corners of the solid
+# (`FilmFaces._tips`) stay tips.
 import math
 from functools import cached_property
 
@@ -13,6 +19,8 @@ import numpy as np
 from .space_surface import _SECOND_DERIVATIVES
 
 ORDER = 4                      # of the maps on a patch
+REAL_TIP = 0.5                 # [rad] missing at a corner of the mesh from which on it is one of the solid (as for creases:
+                               # surface_loops.CREASE)
 
 
 def _lattice(order) -> np.ndarray:
@@ -159,7 +167,44 @@ class FilmFaces:
         chords = self.nodes[:, [1, 2, 2]] - self.nodes[:, [0, 0, 1]]
         self.sizes = np.linalg.norm(chords, axis=-1).max(axis=1)
         self.angles = self._corner_angles()
+        self.tips, self.tip_loads, self.tip_line, self.tip_edges = self._tips()
         self.face_numbers = self._smooth_faces()
+
+    def _tips(self) -> tuple:
+        """Corners of the mesh that a smooth body does not have: (missing angle [rad] of the film dofs (n,), 0 at others and at
+        real corners; what of it lies on every element, as the factors (m, 3) of the hat functions of its corners [1/m^2],
+        and, for those on a crease or edge line, along it (n,) [1/m]; the mesh edges (e,) bool of these)."""
+        loops, count, areas = self.loops, self.space.n_dofs, self.space.element_areas
+        nodes = self.corners.ravel()
+        missing = np.where(np.isin(np.arange(count), nodes), 2.0 * math.pi, 0.0)
+        missing -= np.bincount(nodes, self.angles.ravel(), minlength=count)
+        on_line = loops.line_of_node >= 0
+        missing[on_line] -= math.pi
+        number = np.bincount(loops.edges[loops.creases].ravel(), minlength=count)
+        missing[np.abs(missing) > REAL_TIP] = 0.0
+        missing[np.where(on_line, number > 0, (number != 0) & (number != 2))] = 0.0
+        along = loops.rims | loops.creases
+        ends = loops.edges[along]
+        lengths = np.linalg.norm(self.space.dof_points[ends[:, 0]] - self.space.dof_points[ends[:, 1]], axis=1)
+        size = np.bincount(ends.ravel(), np.repeat(0.5 * lengths, 2), minlength=count)
+        line = np.divide(missing, size, out=np.zeros(count), where=size > 0.0)
+        # how much an element bends: Gauss curvature of the normals in the middles of its edges
+        first, second = self.nodes[:, 1] - self.nodes[:, 0], self.nodes[:, 2] - self.nodes[:, 0]
+        own = np.cross(first, second) * self.sides[:, None]
+        own /= np.linalg.norm(own, axis=1)[:, None]
+        beside = loops.edge_elements.copy()
+        beside[along, 1] = beside[along, 0]
+        mean = own[beside[:, 0]] + own[beside[:, 1]]
+        mean = (mean / np.linalg.norm(mean, axis=1)[:, None])[loops.element_edges]                       # ab, ac, bc
+        kept = along[loops.element_edges]
+        mean[kept] = np.broadcast_to(own[:, None], mean.shape)[kept]
+        turns = 2.0 * np.stack([mean[:, 2] - mean[:, 1], mean[:, 2] - mean[:, 0]], axis=1)
+        form = np.einsum('mac,mbc->mab', turns, np.stack([first, second], axis=1))
+        off = 0.5 * (form[:, 0, 1] + form[:, 1, 0])
+        bent = np.abs(form[:, 0, 0] * form[:, 1, 1] - off ** 2) / areas + 1e-9 * areas / areas.sum()          # K x area
+        total = np.bincount(nodes, np.repeat(bent, 3), minlength=count)
+        tips = np.where(size > 0.0, 0.0, np.divide(missing, total, out=np.zeros(count), where=total > 0.0))
+        return missing, 3.0 * tips[self.corners] * (bent / areas)[:, None], line, along
 
     def _smooth_faces(self) -> np.ndarray:
         """(m,) number of the face each element lies on, faces ending at the sharp edges of the solid."""
@@ -207,6 +252,22 @@ class FilmFaces:
         tangents = np.einsum('qna,mnc->mqac', QUADRATIC.read(self.edge_shares(number, t))[1], self.nodes[elements])
         return np.linalg.norm(np.einsum('a,mqac->mqc', (np.eye(3)[b] - np.eye(3)[a])[1:], tangents), axis=-1)
 
+    def line_corners(self, elements) -> np.ndarray:
+        """Corners of these elements on an edge line of which they have no mesh edge there: the stream function is constant
+        along the line, which a chart that only touches it does not know."""
+        loops = self.loops
+        edges = np.unique(loops.element_edges[elements])
+        corners = np.unique(self.corners[elements])
+        along = loops.edges[edges[loops.edge_elements[edges, 1] < 0]]
+        return np.setdiff1d(corners[loops.line_of_node[corners] >= 0], along)
+
+    def off_lines(self, elements, kept) -> np.ndarray:
+        """These elements without those that only touch an edge line; with their neighbours there if `kept` is one of them."""
+        while len(touched := self.line_corners(elements)):
+            around = np.flatnonzero(np.isin(self.corners, touched).any(axis=1))
+            elements = np.union1d(elements, around) if kept in around else np.setdiff1d(elements, around)
+        return elements
+
     def _corner_angles(self) -> np.ndarray:
         """(m, 3) angle of every element at its corners."""
         angles = np.empty((len(self.nodes), 3))
@@ -240,6 +301,8 @@ class Patch:
         forward = faces.sides[elements[rows]] * _TURNS[sides] > 0
         nodes = loops.edges[edges[alone]]
         starts, stops = np.where(forward, nodes.T, nodes.T[::-1])
+        if len(faces.line_corners(elements)):
+            raise NoChart('touches an edge line in a point')
         order = np.argsort(starts)
         if (np.diff(starts[order]) == 0).any():
             raise NoChart('touches itself')
@@ -266,7 +329,8 @@ class Patch:
 
 class Chart:
     """A patch laid flat: w = x + i y (count,) at the dofs of `space`, scale (count,) = ln |d w / d x| there. The map keeps
-    angles, and lengths at the border as far as it can; a piece of an edge line (one at most) lies on y = 0, the film above."""
+    angles (`scale` smoothed over the tips of flat facets), and lengths at the border as far as it can; a piece of an edge
+    line (one at most) lies on y = 0, the film above."""
 
     def __init__(self, faces, elements, order=ORDER):
         self.faces, self.elements, self.patch = faces, elements, Patch(faces, elements)
@@ -280,7 +344,9 @@ class Chart:
         self.rim = np.unique(self.border[~patch.wall])
         self._factor = None                                                     # of the last dofs solved for
         self.load, self.missing = self._curvature()
-        self._map(self._develop())
+        flat = self._develop()
+        self.scale = self._solved(self.rim, 0.0, -self._spread_load())           # before _map: the same factor
+        self._map(flat)
         self._factor = None
 
     def _solved(self, given, values, load):
@@ -304,11 +370,39 @@ class Chart:
         missing[self.border[:, 0]] -= math.pi
         return load, missing
 
+    def _spread_load(self) -> np.ndarray:
+        """The load of lap s with the tips spread (module header)."""
+        space, faces = self.space, self.faces
+        own = faces.corners[self.elements]
+        load = self.load + self.missing
+        load[:len(space.corners)] -= faces.tips[space.corners]
+        shares, weights, _, area = space.rule
+        functions = space.shape.read(shares)[0]
+        inside = faces.tip_loads[self.elements] @ shares.T
+        load += space.add(np.einsum('mq,q,qi->mi', inside * area, weights, functions))
+        t, w = gauss_line(space.shape.order + 1)
+        chosen = faces.tip_edges[faces.loops.element_edges[self.elements]]
+        for side in range(3):
+            rows = np.flatnonzero(chosen[:, side])
+            if not len(rows):
+                continue
+            here = faces.edge_shares(side, t)
+            # an edge inside the patch belongs to both its elements
+            elements = self.elements[rows]
+            beside = faces.loops.edge_elements[faces.loops.element_edges[elements, side]]
+            twice = np.isin(beside, self.elements).all(axis=1) & (beside >= 0).all(axis=1)
+            line = faces.tip_line[own[rows]]
+            values = (line @ here.T) * faces.edge_speed(elements, side, t) * np.where(twice, 0.5, 1.0)[:, None]
+            local = np.zeros((len(self.elements), space.shape.count))
+            local[rows] = np.einsum('eq,q,qi->ei', values, w, space.shape.read(here)[0])
+            load += space.add(local)
+        return load
+
     def _develop(self) -> np.ndarray:
         """(e, order + 1) complex: the border laid flat, its lengths kept but for the wall, which becomes straight."""
         space, faces, patch, order = self.space, self.faces, self.patch, self.space.shape.order
         load = self.load + self.missing
-        self.scale = scale = self._solved(self.rim, 0.0, -load)
+        scale = self._solved(self.rim, 0.0, -load)
         turned = self.stiffness @ scale + load                                   # int (turning of the border) N_i
         t, w = gauss_line(order + 3)
         # edge functions at Gauss points in the direction of the walk

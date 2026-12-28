@@ -1,0 +1,236 @@
+{
+ "title": "Two vortices on a disk with an oval post: one is held, one leaves (superfluid_film_3d)",
+ "description": "Two vortices start on top of a silica disk whose post is an oval. One sits on a point of the surface that holds it. The other runs over the top, the rim and the underside, loses energy by friction and leaves at the post after 5.3 ms. The post is not round, so this needs the film in 3D.\n\n### Model\n- A disk of radius `R_disk` = 3 um, 0.5 um thick, on a dry post, 4 um long and 1.4 um wide.\n- `film`: 7.5 nm of helium at 0.5 K on the top, the side and the underside. `wall_curvature` is off: the film is taken as equally thick everywhere. In reality surface tension thins it at the sharp rims, which can hold a vortex; that needs mesh elements of some 10 nm there.\n- `vortices`: two of the same sense. `site` holds the first one until the superflow past it is faster than `v_hold`.\n- `motion`: follows them through a time-dependent study, over a film at rest.\n\n`v_hold`, the size of the site (60 nm) and `friction` are assumed, not measured. Friction on smooth silica at 0.5 K is some 2e-6 (arXiv:1902.04409): the same way out would take 25,000 times as long.\n\n### Results (cpu, 20 s)\n- `motion`: places `x_1` .. `z_2` of both, what is left and what friction took. Under `events`: a capture at 0 s, and the loss of vortex 2 at the edge along the post at 5.31 ms.\n- `energy_balance` stays the same to 1e-4: what the flow loses, friction and the leaving vortex take.\n- `film_view` shows both ways over all faces.\n\n| `v_hold` | What happens |\n|---|---|\n| 0.02 m/s | vortex 1 stays, vortex 2 leaves after 5.31 ms |\n| 0.008 m/s | the same |\n| 0.006 m/s | the site does not hold vortex 1, which leaves first, after 5.17 ms |\n\n### Notes\n- By hand: two vortices 2.3 um apart drive each other with kappa / (2 pi x 2.3 um) = 7 mm/s, before the edges of the film count. A site has to hold against such speeds.\n- The current around the post is 2 quanta at the start, one for each vortex in the film (`hole_quanta_1`). It is 1 after the loss.\n- A run that goes on from here with waves: type the last places into a `vortex` feature of an eigenfrequency study, which gives the splittings.\n",
+ "version": 2,
+ "parameters": [
+  {
+   "name": "R_disk",
+   "expression": "3*um",
+   "description": "radius of the silica disk [m]"
+  },
+  {
+   "name": "h_disk",
+   "expression": "0.5*um",
+   "description": "thickness of the disk [m]"
+  },
+  {
+   "name": "a_post",
+   "expression": "2*um",
+   "description": "half the length of the oval post, along x [m]"
+  },
+  {
+   "name": "b_post",
+   "expression": "0.7*um",
+   "description": "half its width, along y [m]"
+  },
+  {
+   "name": "h_post",
+   "expression": "0.6*um",
+   "description": "height of the post [m]"
+  },
+  {
+   "name": "d_film",
+   "expression": "7.5*nm",
+   "description": "thickness of the helium film [m]"
+  },
+  {
+   "name": "y_site",
+   "expression": "1.8*um",
+   "description": "distance of the point that holds a vortex from the middle of the disk, along -y [m]"
+  },
+  {
+   "name": "v_hold",
+   "expression": 0.02,
+   "description": "speed of the superflow at which that point lets go [m/s] (assumed)"
+  },
+  {
+   "name": "friction",
+   "expression": 0.05,
+   "description": "mutual friction coefficient (assumed, high: a short run)"
+  },
+  {
+   "name": "t_end",
+   "expression": "8*ms",
+   "description": "length of the run [s]"
+  }
+ ],
+ "domain": {
+  "size_x": "2.2*R_disk",
+  "size_y": "2.2*R_disk",
+  "size_z": "h_post + 1.6*h_disk"
+ },
+ "geometry": [
+  {
+   "name": "disk",
+   "kind": "cylinder_z",
+   "params": {
+    "cx": "1.1*R_disk",
+    "cy": "1.1*R_disk",
+    "r": "R_disk",
+    "z0": "h_post",
+    "z1": "h_post + h_disk"
+   }
+  },
+  {
+   "name": "post",
+   "kind": "ellipse",
+   "params": {
+    "cx": "1.1*R_disk",
+    "cy": "1.1*R_disk",
+    "a": "a_post",
+    "b": "b_post",
+    "z0": 0.0,
+    "z1": "h_post"
+   }
+  }
+ ],
+ "selections": [],
+ "materials": [
+  {
+   "name": "silica",
+   "library": "silica",
+   "properties": {},
+   "dispersion": null,
+   "selection": [
+    "disk",
+    "post"
+   ]
+  }
+ ],
+ "physics": [
+  {
+   "name": "film",
+   "type": "superfluid_film_3d",
+   "settings": {
+    "temperature": 0.5,
+    "mean_thickness": "d_film",
+    "wall_curvature": false
+   },
+   "features": [
+    {
+     "name": "coating",
+     "type": "film",
+     "selection": [
+      "disk"
+     ],
+     "params": {},
+     "enabled": true
+    },
+    {
+     "name": "dry_post",
+     "type": "uncoated_solid",
+     "selection": [
+      "post"
+     ],
+     "params": {},
+     "enabled": true
+    },
+    {
+     "name": "vortices",
+     "type": "vortex",
+     "selection": [],
+     "params": {
+      "positions": [
+       [
+        "1.1*R_disk",
+        "1.1*R_disk - y_site",
+        "h_post + h_disk"
+       ],
+       [
+        "1.1*R_disk + 1.5*um",
+        "1.1*R_disk",
+        "h_post + h_disk"
+       ]
+      ]
+     },
+     "enabled": true
+    },
+    {
+     "name": "site",
+     "type": "pin_site",
+     "selection": [],
+     "params": {
+      "positions": [
+       [
+        "1.1*R_disk",
+        "1.1*R_disk - y_site",
+        "h_post + h_disk"
+       ]
+      ],
+      "radius": "60*nm",
+      "critical_velocity": "v_hold"
+     },
+     "enabled": true
+    },
+    {
+     "name": "motion",
+     "type": "vortex_motion",
+     "selection": [],
+     "params": {
+      "friction": "friction",
+      "samples": 160
+     },
+     "enabled": true
+    },
+    {
+     "name": "list",
+     "type": "vortex_table",
+     "selection": [],
+     "params": {},
+     "enabled": true
+    },
+    {
+     "name": "sites",
+     "type": "pin_table",
+     "selection": [],
+     "params": {},
+     "enabled": true
+    }
+   ],
+   "every": 1
+  }
+ ],
+ "couplings": [],
+ "meshes": [
+  {
+   "name": "tetrahedra",
+   "kind": "tetrahedra",
+   "mode": "nonuniform",
+   "dx": "0.4*um",
+   "mesher": "builtin",
+   "sweep_axis": "z",
+   "geometry_order": 2,
+   "curvature_factor": 0.4
+  }
+ ],
+ "solver_defaults": {
+  "backend": "cpu"
+ },
+ "study": {
+  "type": "time_dependent",
+  "settings": {
+   "duration": "t_end"
+  },
+  "stored_fields": [
+   "film.film_thickness"
+  ],
+  "sweep": null
+ },
+ "derived_values": [
+  {
+   "name": "vortices_left",
+   "expression": "vortices",
+   "selection": [],
+   "operation": "last",
+   "source": "film.motion"
+  },
+  {
+   "name": "held",
+   "expression": "pinned",
+   "selection": [],
+   "operation": "last",
+   "source": "film.motion"
+  }
+ ],
+ "analytic_curves": []
+}

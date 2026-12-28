@@ -20,6 +20,7 @@ from ...core.film_scene import (ABSENT, NOT_DRAWN, NOT_JOINED, ROUGH, ROUGH_ROUN
                                 wave_direction)
 from ...core.solver_base import ResultNotSolved
 from .laws import CIRCULATION_QUANTUM
+from .vortex_motion_surface import RIM_HELD
 from .vortex_pinning import FREE, SURFACE
 
 KINDS = {'line': 'strip', 'planar': 'planar', 'outline': 'outline', 'surface': 'surface'}
@@ -589,12 +590,63 @@ def _planar_vortices(solver, history, notes) -> tuple:
     return result, pins, currents, moving
 
 
-def _surface_vortices(solver, notes) -> tuple:
-    """(vortices, currents) of a film on a 3D solid; arrows show the currents around z only."""
+def _surface_ways(history) -> tuple:
+    """({index of a vortex: {path: .., ..} of its FilmVortex} of a vortex_motion_surface.SurfaceHistory, longest step [m] of
+    those thinned out, 0: none). A vortex that ever moved, appeared or left has a way."""
+    ways, begin, longest = {}, history.path[0][0], 0.0
+    times, numbers, places, held = (np.concatenate(own) for own in zip(*(
+        (np.full(len(numbers), time), numbers, places, held) for time, numbers, places, held in history.path)))
+    held = np.where(held == RIM_HELD, ROUGH, np.where(held == SURFACE, ROUGH_ROUND, held))
+    moments = np.array([time for time, *_ in history.path])
+    most = max(MOST_POINTS // max(history.count, 1), PATH_POINTS)
+    for index in range(history.count):
+        own = np.flatnonzero(numbers == index)
+        if not len(own):
+            continue
+        way = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(places[own], axis=0), axis=1))])
+        if len(own) > most:                                       # equal steps of the way, and every change
+            changes = np.flatnonzero(np.diff(held[own]))
+            kept = np.searchsorted(way, np.linspace(0.0, way[-1] * (1.0 - 1e-12), most))
+            kept = np.unique(np.concatenate([kept, [0, len(own) - 1], changes, changes + 1]))
+            longest, own = max(longest, way[-1] / most), own[kept]
+        time, place, state = times[own], places[own], held[own]
+        first, last = time[0] > begin, time[-1] < moments[-1]
+        if not (first or last or way[-1] > 0.0):
+            continue
+        gone = np.full((1, 3), np.nan)
+        if first:
+            before = moments[np.searchsorted(moments, time[0]) - 1]
+            time, place = np.append(before, time), np.concatenate([gone, place])
+            state = np.append(ABSENT, state)
+        if last:
+            after = moments[np.searchsorted(moments, time[-1], side='right')]
+            time, place = np.append(time, after), np.concatenate([place, gone])
+            state = np.append(state, ABSENT)
+        ways[index] = {'path': place, 'path_times': time, 'path_held': state}
+    return ways, longest
+
+
+def _surface_vortices(solver, history, notes) -> tuple:
+    """(vortices, pins, currents) of a film on a 3D solid at the places drawn, with their ways (history: SurfaceHistory or
+    None); arrows show the currents around z only."""
     vortices = solver.vortices
-    result = [FilmVortex(position=place.copy(), quanta=int(quanta), normal=normal.copy(), label=f'vortex {number}')
-              for number, (place, normal, quanta) in enumerate(
-                  zip(vortices.flow.positions, vortices.flow.normals, vortices.quanta), 1)]
+    ways, longest = ({}, 0.0) if history is None or not history.path else _surface_ways(history)
+    names = _pin_names(vortices._sites)
+    pins = [FilmPin(site.position.copy(), float(site.radius), name, vortices.normal_at(element))
+            for site, name, (element, _) in zip(vortices._sites, names, vortices._site_spots)]
+    result = [FilmVortex(position=place.copy(), quanta=int(quanta), normal=normal.copy(), label=f'vortex {number}',
+                         pinned=bool(held != FREE), hole='' if held == FREE else names[held], **ways.pop(number - 1, {}))
+              for number, (place, normal, quanta, held) in enumerate(
+                  zip(vortices.flow.positions, vortices.flow.normals, vortices.quanta, vortices.held), 1)]
+    for index, way in sorted(ways.items()):                                   # that an edge let go
+        first = way['path'][np.isfinite(way['path'][:, 0])][0]
+        result.append(FilmVortex(position=np.full(3, np.nan), quanta=history.quanta_of[index + 1], label=f'vortex {index + 1}',
+                                 normal=vortices.normal_at(vortices.loops.locate(first)[1]), **way))
+    if any(vortex.path is not None for vortex in result):
+        notes.append('The vortices are drawn where they start, with the arrows of the flow then')
+    if longest > np.median(solver.element_sizes):
+        notes.append(f'The ways of the vortices are long: drawn with straight pieces of up to {1e6 * longest:.2g} um, which cut '
+                     'through a bent solid')
     currents, others = [], []
     for number, centre, axis, quanta, radius in vortices.drawn_currents():
         if axis != 2:
@@ -604,7 +656,7 @@ def _surface_vortices(solver, notes) -> tuple:
                                     quanta * CIRCULATION_QUANTUM, centre.copy(), radius))
     if others:
         notes.append(f"Currents without an arrow: {', '.join(others)}")
-    return result, currents
+    return result, pins, currents
 
 
 def _quanta(count) -> str:
@@ -896,7 +948,10 @@ def film_scene(solver, title='', vortex_history=None, light_patterns=()) -> Film
                for index, (_, _, radii, _) in enumerate(solver.vortices._rings)):
             notes.append('An axisymmetric model spreads its vortices evenly around the axis')
     elif solver.vortices is not None and kind == 'surface':
-        vortices, currents = _surface_vortices(solver, notes)
+        history = vortex_history
+        if history is None and stepper is not None:
+            history = solver.vortices.history
+        vortices, pins, currents = _surface_vortices(solver, history, notes)
     elif solver.vortices is not None:
         history = vortex_history
         if history is None and stepper is not None:

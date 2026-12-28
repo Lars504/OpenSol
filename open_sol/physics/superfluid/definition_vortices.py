@@ -14,8 +14,8 @@ from ...model.definition_helpers import EXPORT_CLASH_NOTE, validate_points_insid
 from ...model.expressions import ExpressionError
 from ...model.geometry import cad_file_path
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path, resolve_values
-from .definition_common import (AXISYMMETRIC_TYPE_NAME, CREST_COLUMNS, CREST_TEXT, EIGEN_STUDIES, SOLID_COLUMNS,
-                                LIGHT_DRIVE_FEATURE, SURFACE_TYPE_NAME, enabled)
+from .definition_common import (AXISYMMETRIC_TYPE_NAME, CREST_COLUMNS, CREST_TEXT, EIGEN_STUDIES, FILM_TYPE_NAME,
+                                SOLID_COLUMNS, LIGHT_DRIVE_FEATURE, SURFACE_TYPE_NAME, enabled)
 from .laws import CIRCULATION_QUANTUM
 
 VORTEX_FEATURE, CLUSTER_FEATURE, CURRENT_FEATURE = 'vortex', 'vortex_cluster', 'persistent_current'
@@ -486,8 +486,12 @@ def _validate_hole_current(vctx, physics_spec, feature_spec, values):
 
 
 def _validate_pins(vctx, physics_spec, feature_spec, values):
-    path = feature_path(physics_spec, feature_spec)
-    issues = _validate_places(vctx, physics_spec, feature_spec, values)
+    return _validate_places(vctx, physics_spec, feature_spec, values) + pin_issues(physics_spec, feature_spec, values)
+
+
+def pin_issues(physics_spec, feature_spec, values) -> list:
+    """What a pin_site says of itself, on any film."""
+    path, issues = feature_path(physics_spec, feature_spec), []
     given = [name for name in STRENGTHS if values[name] is not None]
     if len(given) != 1:
         issues.append(Issue('error', path, _strength_text(given)))
@@ -651,7 +655,7 @@ def _validate_pinning(vctx, physics_spec, moving) -> list:
         if text:
             level = 'warning' if vctx.study_type == TIME_DEPENDENT_STUDY else 'info'
             issues += [Issue(level, feature_path(physics_spec, feature), text) for feature in (*pins, *surfaces)]
-    if round_body or not moving or (_param(moving[0], 'capture') or AT_RADIUS) == NEVER:
+    if physics_spec.type != FILM_TYPE_NAME or not moving or (_param(moving[0], 'capture') or AT_RADIUS) == NEVER:
         return issues
     vortices = [(feature, found[1]) for feature in enabled(physics_spec, VORTEX_FEATURE)
                 if (found := _drawn_places(vctx, feature)) is not None and len(found[1])]
@@ -672,11 +676,6 @@ def _validate_pinning(vctx, physics_spec, moving) -> list:
 
 def validate(vctx, physics_spec, values) -> list:
     """What the vortex features need from each other and from the settings."""
-    if physics_spec.type == SURFACE_TYPE_NAME:             # definition_vortices_3d
-        return [Issue('error', feature_path(physics_spec, feature),
-                      'vortices on the faces of a 3D solid stay where they are drawn: motion and new pairs are for '
-                      f'flat films (superfluid_film), whose run an {START_FEATURE} feature brings here')
-                for feature in enabled(physics_spec, MOTION_FEATURE)]
     issues, moving = [], enabled(physics_spec, MOTION_FEATURE)
     for feature in moving[1:]:
         issues.append(Issue('error', feature_path(physics_spec, feature),
@@ -684,9 +683,11 @@ def validate(vctx, physics_spec, values) -> list:
     if moving and not moves_vortices(physics_spec):
         issues.append(Issue('error', feature_path(physics_spec, moving[0]),
                             f"there is no vortex to move: add a '{VORTEX_FEATURE}' "
-                            + (f"feature or a '{PIN_FEATURE}' with occupied_quanta, or give a release_velocity"
-                               if physics_spec.type == AXISYMMETRIC_TYPE_NAME else f"or '{CLUSTER_FEATURE}' feature")))
+                            + (f"or '{CLUSTER_FEATURE}' feature" if physics_spec.type == FILM_TYPE_NAME else
+                               f"feature or a '{PIN_FEATURE}' with occupied_quanta, or give a release_velocity")))
     issues += _validate_pinning(vctx, physics_spec, moving)
+    if physics_spec.type == SURFACE_TYPE_NAME:             # the others: definition_vortices_3d
+        return issues
     for feature in enabled(physics_spec, SPLITTING_FEATURE):
         if physics_spec.type == AXISYMMETRIC_TYPE_NAME and not int(values['azimuthal_order']):
             issues.append(Issue('error', feature_path(physics_spec, feature),

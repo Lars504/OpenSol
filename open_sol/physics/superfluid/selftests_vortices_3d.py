@@ -329,6 +329,44 @@ def _check_laid(checks, solid, outline) -> None:
             checks.add(f'laid_{name}', False, 'accepted')
 
 
+# ---- superfluid_film_3d_vortex_run ----
+def _run_specs():
+    """One vortex drifts into a pinning site: over the solid in time, over its outline for a duration."""
+    ends, start, spot, turn = 1.3e-3, 0.5 * _DISK, 0.535 * _DISK, 20.0
+    hold = {'radius': 0.1e-6, 'critical_velocity': 0.02}
+    solid = _solid_model([
+        _vortex(start), FeatureSpec('move', 'vortex_motion', [], {'friction': 0.2, 'samples': 4}),
+        FeatureSpec('hold', 'pin_site', [], {'positions': [[
+            _MIDDLE + spot * math.cos(math.radians(turn)), _MIDDLE + spot * math.sin(math.radians(turn)), _TOP]], **hold})])
+    boxes = [GeometrySpec(name, 'rectangle', {'x0': 0.0, 'y0': low, 'x1': radius, 'y1': high})
+             for name, radius, low, high in (('disk', _DISK, _GROUND, _TOP), ('post', _POST, 0.0, _GROUND))]
+    outline = _model('the same over an outline', _OUTLINE, boxes, [
+        FeatureSpec('one', 'vortex', [], {'positions': [[start, _TOP]]}),
+        FeatureSpec('move', 'vortex_motion', [], {'friction': 0.2, 'samples': 4, 'duration': ends}),
+        FeatureSpec('hold', 'pin_site', [], {'positions': [[spot, _TOP]], 'angles': [turn], **hold})],
+        MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=0.1e-6), (2.6e-6, 2e-6), {}, 2)
+    solid.meshes[0].dx = 0.4e-6
+    solid.study, outline.study = StudySpec(TIME_DEPENDENT_STUDY, {'duration': ends}), StudySpec('stationary', {})
+    for model in (solid, outline):
+        model.physics[0].features = [own for own in model.physics[0].features
+                                     if own.type not in ('vortex_splitting', 'resonance_table')]
+    return {'solid': solid, 'outline': outline}
+
+
+def _check_run(results_by_name):
+    checks = SubChecks()
+    solid, outline = (results_by_name[name].result(_PHYSICS, 'move') for name in ('solid', 'outline'))
+    caught = [[(event['kind'], event['held_by']) for event in own['events']] for own in (solid, outline)]
+    checks.add('caught', caught[0] == caught[1] == [('capture', 'site')], caught)
+    checks.add_relative('time_of_capture', solid['events'][0]['time'], outline['events'][0]['time'], 1e-3)
+    for name in ('friction_loss', 'capture_loss', 'pin_energy'):
+        checks.add_relative(name, solid['series'][name][-1], outline['series'][name][-1], 1e-3)
+    balance = np.asarray(solid['series']['energy_balance'])
+    checks.add_error('balance', float(np.ptp(balance) / balance[0]), 1e-5)
+    checks.add('no_warnings', not solid['warnings'], solid['warnings'])
+    return checks.result()
+
+
 # ---- superfluid_film_3d_vortex_refusals (no runs) ----
 def _check_refusals(results_by_name):
     from ...model.validate import validate
@@ -346,7 +384,10 @@ def _check_refusals(results_by_name):
         found = errors(*features)
         checks.add(name, text in found, found)
     found = errors(_vortex(0.0), study=StudySpec(TIME_DEPENDENT_STUDY, {'duration': 1e-6}))
-    checks.add('in_time', 'a flow on a 3D film works in' in found, found)
+    checks.add('in_time', 'Add a vortex_motion' in found, found)
+    found = errors(_vortex(0.0), FeatureSpec('move', 'vortex_motion'), FeatureSpec('push', 'pressure_signal', ['disk'], {}),
+                   study=StudySpec(TIME_DEPENDENT_STUDY, {'duration': 1e-6}))
+    checks.add('waves_in_time', 'at rest' in found, found)
     found = errors(_vortex(0.0), FeatureSpec('current', 'persistent_current', ['post']))
     checks.add('accepted', not found, found)
     return checks.result()
@@ -371,6 +412,11 @@ SURFACE_VORTEX_CASES = (
         'angular momentum, drift against the conformal map of the film, tables, crests around and picture. Vortices '
         'of an earlier run on a flat disk laid onto both, and what is refused.',
         _disk_specs, _check_disk),
+    SelfTestCase(
+        'superfluid_film_3d_vortex_run', 'Superfluid film (3D): a vortex drifts into a pinning site in time',
+        'Time-dependent run of a disk on a post, film at rest: a vortex with friction reaches a site, at the time and with the '
+        'losses that the axisymmetric type finds; energy balance.',
+        _run_specs, _check_run),
     SelfTestCase(
         'superfluid_film_3d_vortex_refusals', 'Superfluid film (3D): refused flows',
         'A vortex without a place, a current without a hole, helium in corners and a run in time are '

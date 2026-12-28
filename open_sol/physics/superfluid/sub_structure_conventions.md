@@ -312,12 +312,22 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - The drift of a vortex on a 3D film comes from an integral over a wide test function (`SurfaceFlow.slope_reads`): the
   slope in one triangle keeps an error that no mesh of the film removes, as elements there follow the nearest edge.
 - Vortices that move on a 3D film: `vortex_flow_charts.ChartFlow` (one factor, any place), on patches laid flat
-  (`film_charts`); only its self-tests reach it so far. Read a vortex only through its chart, two or more elements inside its
-  border: closer, or in a map that folds, the numbers are wrong by any factor without a sign (`_new_chart` refuses).
+  (`film_charts`). Read a vortex only through its chart, two or more elements inside its border: closer, or in a map that
+  folds, the numbers are wrong by any factor without a sign (`_new_chart` refuses). So they are where a patch meets an
+  edge line in one corner only: it does not know that the stream function is constant there (`FilmFaces.off_lines`).
 - `ChartFlow`: the slope of an uneven film jumps from element to element, and the drift has it times ln(a0): take it from
   `mass_at`, never from one element, and never across a sharp edge of the solid, where slopes really jump.
 - `ChartFlow.step` returns what crossed the handle loops: whoever moves vortices adds it to the quanta of the loops, or the
   flow jumps. Charts change only in `settle`, between whole steps; places w of two charts cannot be compared.
+- Moving vortices in 3D (`vortex_motion_surface`; pairs born: `vortex_pairs_surface`) stay on their own smooth face: a
+  step ends on a sharp edge, where the speeds of both faces hold a vortex or let it pass, as on an outline. Rounded rims
+  are ordinary film: a vortex at rest there is not `pinned`. The energy balance finds what a wrong chart or a coarse
+  mesh spoils (`vortex_energy_balance`); look there first.
+- A run in time of a 3D film with moving vortices has no waves: `still_film.StillFilm` replaces the `FilmTimeStepper`,
+  steps from record to record and refuses all that moves or heats the film. The flow in tables and picture is that of
+  the start; vortices that moved are in the history only.
+- Quanta of edge lines in the mover are counted with the film on the left; `SurfaceVortices.drawn_quanta` turns them into
+  the lines and signs of the `vortex_table`.
 - Corners of flat facets on a round shape are tips of cones and drive a vortex as 1 / distance (150 mm/s 1 nm from a
   rim's corner instead of 0.4): `SurfaceFlow.corner_speeds`, in velocity_error, with a warning, never taken off. Finer
   elements of the flow do not help, bent faces (geometry_order 2) do. Tests near a rim need those.
@@ -472,8 +482,9 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Film seen from above on a solid: helium on rim and underside, light (features, optomechanics,
   quantum_noise; in time typed light with `shift_per_displacement`), solids that are not
   axisymmetric, faces that are not flat.
-- Vortices that move on 3D films: the flow for them is there (`vortex_flow_charts`), its film mesh without a solid mesh, the
-  motion itself and the features are not.
+- Vortices that move on 3D films: waves, light, heat or a vibrating solid beside them, light patterns that hold them, a
+  film mesh of its own for them, corners where three sharp edges meet (the run stops there), splittings along the way,
+  the flow at later times in the picture, vortices handed on to a next run.
 - `swing`: vortices that feel the swing (over the film at rest they do not), pairs driven off resonance together
   (`response_tensor` adds them), frequency that depends on the height (only told), several drives.
 - Inner corners: vortices and currents in 3D (the corner's current is a jump of the stream function) and over a
@@ -521,7 +532,7 @@ objects and every registration point are in the header of `solver.py`. Here is o
   several vortices together, traps on 3D faces, random paths by heat (the times are rates).
 - Convex edges: corners where three creases meet, walls that change the angle of an edge as they vibrate, 45 degree
   chamfers on 3D meshes of flat facets (`convex_edges`).
-- Vortices: 1D films, motion, pins and clusters on 3D faces, there also a flow with mirror planes;
+- Vortices: 1D films, clusters on 3D faces, there also a flow with mirror planes;
   on outlines pairs born in the film (they need the flow all over the surface at every step, `RoundMotion` knows it at
   vortices and edges), `corner_helium` beside single ones, closed rings of film, motion in time;
   pairs and creep by heat, a rate of new pairs, waves that lose what a new vortex takes, vortices of an earlier run

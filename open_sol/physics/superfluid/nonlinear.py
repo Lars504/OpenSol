@@ -312,6 +312,8 @@ class FilmTimeStepper:
     Registration before the first step: add_drive, add_initial, add_record, include. solver.time_participants move after
     every step."""
 
+    still = False                                # still_film.StillFilm: the film stays at rest
+
     def __init__(self, solver, *, time_step=None, time_tolerance=None):
         if solver.azimuthal_order:
             raise ValueError(f'{solver.label}: a time-dependent run needs azimuthal_order 0 (waves of finite height mix the '

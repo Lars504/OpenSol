@@ -16,7 +16,7 @@ def set_up(ctx, solver, physics_spec, values) -> None:
         if mask.any():
             materials.append((region.name, mask, is_solid(region.properties)))
     solver.view_materials = tuple(materials)
-    if ctx.study_type == TIME_DEPENDENT_STUDY:
+    if ctx.study_type == TIME_DEPENDENT_STUDY and not solver.time_stepper.still:
         from .film_view import FilmStates
         solver.view_states = solver.time_stepper.add_record(FilmStates())
 
