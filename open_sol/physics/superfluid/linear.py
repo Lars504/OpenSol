@@ -27,9 +27,13 @@ response. Host numpy, scipy inside functions."""
 # reservoir or evaporation breaks this. Neither is a mode (modes.py takes them out).
 # Scaling: K entries of phi and eta differ by many orders; x = s z with s_phi = diag(L)^-1/2, s_eta = diag(A)^-1/2 (means),
 # added fields by their capacity at the same frequency scale. One number per field keeps every symmetry.
-# The equations of added fields also get a factor per row (_pivot_rows): the heat of the superflow is up to 1e4 x the
-# diagonal of phi, a factorisation would then take its pivots off the diagonal and lose its order (25 x the fill, 300 x
-# the time). Rows of K and B alike: the modes stay the same.
+# Rows of an added field (_combine_rows, _pivot_rows), K and B alike: the modes stay as they are. Entropy stays where
+# superfluid leaves, C dT/dt = -T0 s L phi + ..: up to 1e4 x the diagonal of phi, or, scaled down to it, a diagonal of T
+# far below the fountain term rho s M in its column. Either way a factorisation takes pivots off the diagonal and loses
+# its order (20 x the fill, 200 x the time; hidden only where evaporation or conduction makes the diagonal of T large).
+# T0 s x the mass balance added to that row takes the flow out: C dT/dt + T0 s rho d eta/dt = .. couples T to eta alone,
+# at the same place. One factor for all added rows then makes the diagonal of T as large as the fountain term even at
+# the slowest wave, and no larger: at 1.9 K rows of T in front of those of eta fill the factor up again.
 # Fields of azimuthal order m >= 1 or on held dofs are 0 there; their rows and columns are left out (free masks).
 #
 # Filled volumes (extend_potential, volume.py). On the free surface of helium that fills a hole (space.free_surface) no
@@ -80,6 +84,7 @@ from functools import cached_property
 import numpy as np
 
 SYMMETRY_TOLERANCE = 1e-12     # x the largest entry of a pair of blocks (_mirrored)
+_CANCELLED = 1e-14             # what is left of an entry that the mass balance takes out of an added row (round-off)
 NULL_TOLERANCE = 1e-10         # row sums of K against those of |K|, row by row, for a constant to be a null vector
                                # (their roundoff grows as the squared aspect ratio of an element: 1e-12 at 100)
 _ROW_FACTORS = {'phi': -1.0, 'solid_rate': -1.0}   # r_e of the module header (every other equation: -j)
@@ -152,6 +157,7 @@ class LinearFilm:
         self.restoring_matrix = space.combine((1.0, space.mass(self.density * restoring)),
                                               (1.0, space.stiffness(self.surface_tension)))        # A
         self.capacities = {'phi': self.inertia, 'eta': self.inertia}
+        self.per_mass = {}                     # added field -> per_mass of add_field
         self._held = {'phi': space.held, 'eta': space.held}
         self.wall = None              # MovingWall of add_wall_motion
         self.corners = None           # corners.CornerTerms of add_corners
@@ -273,10 +279,11 @@ class LinearFilm:
         self.wall = wall
         self._forget()
 
-    def add_field(self, name, capacity, held=None) -> None:
+    def add_field(self, name, capacity, held=None, per_mass=0.0) -> None:
         """A further field with the rate equation capacity dy/dt = 0 (terms by add_rate_term); capacity: invertible
         square sparse matrix (n, n), n free to differ from the film's n_dofs; held (n,) bool: dofs fixed at 0 (None:
-        the space's held dofs when the size is n_dofs, else none)."""
+        the space's held dofs when the size is n_dofs, else none). per_mass: its terms hold -per_mass x those of the
+        mass balance 'eta' (T0 s of a temperature); the solver takes them out."""
         if self.wall_flow is not None:
             raise ValueError(f'{self.name}: over a vibrating solid a flow is not known together with a film '
                              'temperature')
@@ -291,6 +298,7 @@ class LinearFilm:
             raise ValueError(f'{self.name}: the held mask of {name!r} has shape {held.shape}, its field '
                              f'{capacity.shape[0]} dofs')
         self.capacities[name] = capacity.tocsr()
+        self.per_mass[name] = float(per_mass)
         self._held[name] = held
         self._forget()
 
@@ -632,9 +640,10 @@ class FilmSystem:
         self.capacity = scipy.sparse.bmat(capacity, format='csr')
         self.symmetric = _mirrored(stiffness, False) and _mirrored(capacity, False)
         self.hermitian = _mirrored(stiffness, True) and _mirrored(capacity, True)
-        self._row_scale = self.scale
+        self._row_scale, self._combined = self.scale, None
         if len(names) > 2 and not (self.symmetric or self.hermitian):
-            rows = self._pivot_rows()
+            self._combine_rows()
+            rows = self._pivot_rows(rate / used[1])
             for matrix in (self.stiffness, self.capacity):
                 matrix.data *= np.repeat(rows, np.diff(matrix.indptr))
             self._row_scale = rows * self.scale
@@ -644,17 +653,39 @@ class FilmSystem:
         self.real = not (np.iscomplexobj(self.stiffness.data) or np.iscomplexobj(self.capacity.data))
         self._constants(scipy.sparse)
 
-    def _pivot_rows(self) -> np.ndarray:
-        """(n,) factors <= 1 for the equations of the added fields (module header), 1 for the others."""
+    def _combine_rows(self) -> None:
+        """Add per_mass x the mass balance (the rows 'phi') to the rows of the added fields (module header)."""
         import scipy.sparse
-        rows, diagonal = np.ones(self.size), np.zeros(self.size)
-        for name in ('phi', 'eta'):
-            diagonal[self.slices[name]] = np.abs(self.stiffness.diagonal()[self.slices[name]])
-        inverse = np.where(diagonal > 0.0, 1.0 / np.where(diagonal > 0.0, diagonal, 1.0), 0.0)
-        ratios = abs(self.stiffness) @ scipy.sparse.diags(inverse)
-        largest = ratios.tocsr().max(axis=1).toarray().ravel()
+        from ...solvers.arpack_shift_invert import pattern_combination
+        rows, columns, shares = [], [], []
+        for name, share in self.film.per_mass.items():
+            if share:                                                         # as many dofs as the film
+                free, flow = self.free[name], self.free['phi'][:len(self.free[name])]
+                rows.append(self.slices[name].start + (np.cumsum(free) - 1)[free & flow])
+                columns.append(self.slices['phi'].start + (np.cumsum(flow) - 1)[free & flow])
+                shares.append(share * self.scale[rows[-1]] / self.scale[columns[-1]])
+        if not rows:
+            return
+        self._combined = scipy.sparse.csr_matrix(
+            (np.concatenate(shares), (np.concatenate(rows), np.concatenate(columns))), shape=(self.size,) * 2)
+        for name in ('stiffness', 'capacity'):
+            parts = getattr(self, name), self._combined @ getattr(self, name)
+            total, size = pattern_combination(parts, (1.0, 1.0)), pattern_combination([abs(part) for part in parts],
+                                                                                      (1.0, 1.0))
+            total.data[np.abs(total.data) <= _CANCELLED * size.data] = 0.0       # stays stored: the order stays good
+            setattr(self, name, total)
+
+    def _pivot_rows(self, slowest) -> np.ndarray:
+        """(n,) factors of the equations: one for those of all added fields (module header) that serves from the
+        frequency `slowest` [rad/s] on, 1 for the others."""
+        rows, stiffness = np.ones(self.size), abs(self.stiffness)
+        own, largest = stiffness.diagonal() + slowest * abs(self.capacity).diagonal(), 0.0
         for name in self.film.fields[2:]:
-            rows[self.slices[name]] = 1.0 / np.maximum(largest[self.slices[name]], 1.0)
+            for beside in (self.slices['phi'], self.slices['eta']):
+                column = stiffness[beside][:, self.slices[name]].max(axis=0).toarray().ravel()
+                largest = max(largest, float((column / own[self.slices[name]]).max()))
+        for name in self.film.fields[2:]:
+            rows[self.slices[name]] = largest if largest > 0.0 else 1.0
         return rows
 
     def _with_wall(self, stiffness, capacity, scale, free) -> tuple:
@@ -765,6 +796,8 @@ class FilmSystem:
             if row == 'phi' and self.film.extended:                     # nothing drives the interior of a volume
                 values = np.concatenate([values, np.zeros(len(self.film.bulk_held), dtype=values.dtype)])
             result[self.slices[row]] = -_ROW_FACTORS.get(equation, -1j) * values[self.free[row]]
+        if self._combined is not None:         # result: the rows as they are assembled, scaled as x
+            result = result + self._combined @ (self.scale * result) / self.scale
         return self._row_scale * result
 
 

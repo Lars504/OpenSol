@@ -246,7 +246,7 @@ class FilmHeat:
 
     def _add_terms(self) -> None:
         film, start, entropy = self.film, self.temperature, self.entropy
-        film.add_field(TEMPERATURE, self.capacity)
+        film.add_field(TEMPERATURE, self.capacity, per_mass=start * entropy)
         film.add_rate_term('phi', TEMPERATURE, film.density * entropy * self._mass if film.corners is None else
                            entropy * film.grown_inertia)
         film.add_rate_term(TEMPERATURE, 'phi', -start * entropy * film.film_flux())
