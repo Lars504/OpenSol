@@ -170,8 +170,8 @@ def _check_absent(checks, results):
     from types import SimpleNamespace
     from ...model.study_optomechanics import _absent_couplings, _empty_table
     physics, table = results.session.physics, results.result(_PHYSICS, _COUPLING)
-    found = SimpleNamespace(name='found', optical_physics=_LIGHT, optical_mode=1)
-    gone = SimpleNamespace(name='gone', optical_physics=_LIGHT, optical_mode=99)
+    found = SimpleNamespace(name='found', optical_physics=_LIGHT, optical_mode=1, typed_light=None)
+    gone = SimpleNamespace(name='gone', optical_physics=_LIGHT, optical_mode=99, typed_light=None)
     absent = _absent_couplings(physics, _PHYSICS, SimpleNamespace(optomechanical_couplings=[gone, found]))
     checks.add('absent_named', list(absent) == ['gone'] and 'resonance 99' in absent['gone'], absent)
     empty = _empty_table(gone, table, absent['gone'])
