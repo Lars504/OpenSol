@@ -19,9 +19,13 @@ edge, a pinning site or a rough surface holds them. Host numpy, scipy inside fun
 # Energy (vortex_energy.py). Where a stretch of the way ends (at a change of chart, or once the energy asks for a step of
 # DRIFT x the room) `_correct` takes the vortices back to it; on a bend they move along it only.
 #
-# Along a sharp edge under an uneven film the energy goes up and down once per mesh edge, since the thickness there does (film
-# of 10 nm on a disk of 3 um: 4 %, 0.15 kappa^2 D / (4 pi)). Edges half as long halve the height, not the slope: the mesh holds
-# a vortex there against all but very close others. `_along_edge` measures it at every capture and says so (`doubts`).
+# Along a sharp edge under an uneven film the energy goes up and down once per mesh edge: the film there is a dip some 10 nm
+# wide, and the mesh resolves neither its thickness nor the flow through it. Film of 10 nm on a disk of 3 um, edges of 50 nm,
+# in kappa^2 D / (4 pi), D at the edge: height 0.35, slope 30 per um, where a vortex 1 um away pulls with 2. Measured, all
+# not enough: edges of 25 nm 0.2 and 34; D smoothed along the edge 0.12 and 12 (25 nm: 0.05 and 11), D of the distance to
+# the edge alone 0.10 and 11, rows of 3 or 10 nm along the edge 0.27 and 25 to 27, cubic elements 0.33 and 24. D that rises
+# over 60 (120) nm gives 2 (0.6) on the same mesh. So the mesh holds a vortex there against all but very close others:
+# `_along_edge` measures it at every capture and says so (`doubts`).
 #
 # Lost are vortices that reach an edge line of the film ('edge') or one of the opposite sense ('pair'). The circulation of
 # the line, counted with the film on its left, falls by the quanta that leave over it and grows by those it releases; one that
@@ -388,10 +392,22 @@ class SurfaceMotion:
         would have to be on the same film, closer than its size, to pull as strongly (module header)."""
         flow, places = self.flow, vortices.places
         chart = flow.charts[places.chart[index]]
-        powers = chart.bend_w[np.flatnonzero(chart.bends == vortices.bend[index])[0]] @ chart.bend_powers
+        # over two mesh edges, where there are: within one of them its up and down looks like a smooth change
+        own = int(np.flatnonzero(chart.bends == vortices.bend[index])[0])
+        ends = flow.loops.edges[chart.bends]
+        alike = (np.sort(chart.bend_faces, axis=1) == np.sort(chart.bend_faces[own])).all(axis=1)
+        way = [(own, False)]
+        for end in (1, 0):
+            after = np.flatnonzero(alike & (ends == ends[own, end]).any(axis=1) & (chart.bends != chart.bends[own]))
+            if len(after):
+                way = [(own, end == 0), (int(after[0]), ends[after[0], 1] == ends[own, end])]
+                break
+        shares = np.linspace(0.0, 1.0, EDGE_PLACES)
+        track = [(1.0 - shares if back else shares)[:, None] ** np.arange(chart.bend_powers.shape[0])
+                 @ (chart.bend_w[row] @ chart.bend_powers) for row, back in way]
         energies, points, steps = [], [], np.zeros(len(vortices), dtype=complex)
-        for share in np.linspace(0.0, 1.0, EDGE_PLACES):
-            steps[index] = share ** np.arange(len(powers)) @ powers - places.w[index]
+        for w in np.concatenate([track[0], *(one[1:] for one in track[1:])]):
+            steps[index] = w - places.w[index]
             there, crossed = flow.step(places, steps, vortices.face, vortices.bend)
             loops = vortices.loop_quanta + np.rint(crossed @ vortices.quanta).astype(np.int64)
             solution = flow.solve(there, vortices.quanta, CIRCULATION_QUANTUM * vortices.line_quanta, loops)
@@ -401,14 +417,16 @@ class SurfaceMotion:
         pulls, at = np.diff(energies) / ways, np.cumsum(ways) - 0.5 * ways
         wild = float(np.abs(pulls - np.polyval(np.polyfit(at, pulls, 1), at)).max())          # beside a smooth change
         mass = float(solution.roots[index] ** 2)
-        if wild * self._size > (rival := CIRCULATION_QUANTUM ** 2 * abs(float(vortices.quanta[index])) * mass / (2.0 * math.pi)):
+        rival = CIRCULATION_QUANTUM ** 2 * abs(float(vortices.quanta[index])) * mass / (2.0 * math.pi)
+        if wild * self._size > rival:
             self._doubt(f'along an edge {vortices.numbers[index]}', (
                 f'vortex {vortices.numbers[index]} is held by the sharp edge at {place_of(vortices.positions[index])}, and the '
-                'mesh holds it at its place along that edge too: the thickness of the film goes up and down there from element '
-                f'to element ({ways.sum():.2g} m), which pulls it to and fro as strongly as another vortex {rival / wild:.2g} m '
-                'away. Weaker pulls do not move it along the edge, though they would on a real film. When it got to the edge is '
+                'mesh holds it at its place along that edge too: it does not resolve the narrow dip of the film there, so the '
+                f'energy goes up and down with every element ({ways.sum() / len(way):.2g} m), which pulls the vortex to and fro '
+                f'as strongly as another one {rival / wild:.2g} m away. Weaker '
+                'pulls do not move it along the edge, though they would on a real film. When it got to the edge is '
                 'not touched by this; where it is along the edge later, and with that how the other vortices move from then on, '
-                'is not to be trusted. Smaller elements do not help. On a round body the axisymmetric film '
+                'is not to be trusted. Elements half as long pull as strongly. On a round body the axisymmetric film '
                 '(superfluid_film_axisymmetric) has no such error'))
 
     def _at_rest(self, vortices, span) -> bool:
