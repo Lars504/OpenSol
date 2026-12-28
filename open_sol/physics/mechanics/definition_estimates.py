@@ -5,7 +5,7 @@ pattern_sum stream; imported by both definitions at module level (mechanics sub 
 from ...core import time_estimate as te
 from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, EIGEN_SOLVE_PHASE, FLOAT64_BYTES,
                                      FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, host_counted_lu_bytes)
-from ...model.definition_helpers import eigen_factorization, eigen_subspace_size, host_direct_back_end
+from ...model.definition_helpers import eigen_factorization, eigen_subspace_size
 from ...model.schema import solver_backend
 from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, DEVICE_PENCIL_MIN_ENTRIES, MIXED_EIGEN_MIN_UNKNOWNS,
                                             SINGLE_BASIS_MIN_TOLERANCE, arnoldi_basis_bytes, arnoldi_basis_size)
@@ -265,11 +265,13 @@ def host_factor_items(name, superlu_label, superlu_bytes, n_unknowns, entries, s
                                mixed=host_direct_precision(name) == 'mixed')))
 
 
-def eigen_host_direct(solvers, unknowns):
-    """The MUMPS / PARDISO factorization the 'eigen' runtime factors a pencil of `unknowns` with (S5c,
-    ArpackShiftInvertSolver.factorization_for: a *_mixed one below MIXED_EIGEN_MIN_UNKNOWNS factors in double), else
-    None."""
-    name = host_direct_back_end(solvers, role='eigen')
-    if name is not None and host_direct_precision(name) == 'mixed' and int(unknowns) < MIXED_EIGEN_MIN_UNKNOWNS:
+def eigen_host_direct(solvers, unknowns, symmetric=True):
+    """The MUMPS / PARDISO factorization the 'eigen' runtime factors a pencil of `unknowns` with (an 'auto' as the run
+    decides it: eigen_factorization; S5c, ArpackShiftInvertSolver.factorization_for: a *_mixed one below
+    MIXED_EIGEN_MIN_UNKNOWNS factors in double), else None."""
+    name = eigen_factorization(solvers, unknowns, symmetric)
+    if name not in HOST_DIRECT_BACK_ENDS:
+        return None
+    if host_direct_precision(name) == 'mixed' and int(unknowns) < MIXED_EIGEN_MIN_UNKNOWNS:
         return double_of(name)
     return name

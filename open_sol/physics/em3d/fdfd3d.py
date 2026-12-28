@@ -349,6 +349,7 @@ class FDFDPhysics3D(MultiShiftResonances, StaticEM3DContract, PhysicsSolver):
         in_window_cells[window] = True
         in_window = np.tile(in_window_cells.ravel(), 3)[live.full_index] | live.plane_faces
         # cuDSS / MUMPS / PARDISO reorder themselves: the host nested dissection only for a SuperLU factor
+        self.eigen_solver.hint_unknowns(operator.shape[0], symmetric=symmetrizer is not None)
         elimination_order = (None if self.eigen_solver.factorization in LDLT_FACTORIZATIONS
                              else nested_dissection_ordering(live))
         self._counters['assemblies'] += 1

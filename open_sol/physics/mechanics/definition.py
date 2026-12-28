@@ -1441,7 +1441,8 @@ def _fem_memory_estimate(settings_values, mesh, context, shown=()):
             # a loss factor leaves M real (float64 in the complex pencil); a PML stretch or a Bloch reduction does not
             mass_bytes=16 if pml or complex_bloch_pencil_2d(settings_values) else FLOAT64_BYTES)
         host_items.extend((name, (2 if complex_pencil else 1) * value) for name, value in _eigen_host_items(
-            context, vector_dofs, entries, rigid_motions, pml, basis_on_device))
+            context, vector_dofs, entries, rigid_motions, pml, basis_on_device,
+            symmetric=not complex_bloch_pencil_2d(settings_values)))
         transient_items += eigen_transient
         factors += eigen_factors
         factor_phases.update(eigen_phases)
@@ -1626,7 +1627,8 @@ def _fem_method(settings_values, context, parts, viscoelastic_steps, *, eigen, v
         device_transient, device_host, device_factors = parts['device'] or ((), (), ())
         device_factor, device_applied = split_eigen_items(device_transient)
         host = eigen_host_parts(context, vector_dofs, entries, eigen['rigid_motions'], eigen['pml'],
-                                eigen['basis_on_device'])
+                                eigen['basis_on_device'],
+                                symmetric=not complex_bloch_pencil_2d(settings_values))
         loss = bool(context.material_sets(LOSS_ARRAYS[0]))
         text = ' The loss factor makes the stiffness complex.' if loss else ''
         periodic = bool(periodic_axes_2d(settings_values))
@@ -1635,8 +1637,9 @@ def _fem_method(settings_values, context, parts, viscoelastic_steps, *, eigen, v
         return modal_method(
             context, unknowns=vector_dofs, row_entries=entries // max(vector_dofs, 1),
             target_frequency=settings_values.get('target_frequency', 0.0), n_resonances=modal_resonance_count(context),
-            factorization=eigen_factorization(context.solvers), symmetric=True,
-            lanczos=not (loss or eigen['pml']), krylov_schur=eigen['basis_on_device'],
+            factorization=eigen_factorization(context.solvers, vector_dofs,
+                                              symmetric=not complex_bloch_pencil_2d(settings_values)),
+            symmetric=True, lanczos=not (loss or eigen['pml']), krylov_schur=eigen['basis_on_device'],
             basis_on_device=eigen['basis_on_device'], n_wanted=host['n_wanted'], n_basis=host['n_basis'],
             matrices_text=text, matrix_terms=('bloch',) if periodic else (), rigid_motions=eigen['rigid_motions'],
             pml=eigen['pml'], assembled=assembled + item_labels(host['copies']),
@@ -1784,7 +1787,9 @@ def _memory_estimate(settings_values, mesh, context):
                            _GUIDED_ASSEMBLY_BYTES_PER_ENTRY * guided_entries)
         parts['assembled'] += [temporaries, guided_assembly]
         parts['device'] = (eigen_transient, eigen_host_items, factors)
-        host_items = (guided_assembly, *_eigen_host_items(context, guided_dofs, guided_entries), *eigen_host_items)
+        host_items = (guided_assembly, *_eigen_host_items(
+            context, guided_dofs, guided_entries, symmetric=not complex_bloch_pencil_2d(settings_values)),
+                      *eigen_host_items)
     elif piezoelectric:
         piezo_assembly, piezo_factor = _piezo_host_items(context, dofs // 2, study in MODAL_STUDIES)
         host_items = piezo_assembly + piezo_factor
@@ -1815,7 +1820,8 @@ def _memory_estimate(settings_values, mesh, context):
             context, dofs, entries, FLOAT64_BYTES, mass_entries=entries // 2)   # Q1 mass: one component per row
         transient_items += eigen_transient
         parts['device'] = (eigen_transient, eigen_host_items, factors)
-        host_items = (*_eigen_host_items(context, dofs, entries), *eigen_host_items)
+        host_items = (*_eigen_host_items(context, dofs, entries,
+                                         symmetric=not complex_bloch_pencil_2d(settings_values)), *eigen_host_items)
     elif study == FREQUENCY_RESPONSE_STUDY:   # host stencils of K, loss, M and the complex factor per frequency
         stencils = ('frequency response host stencils', 3 * _GUIDED_ASSEMBLY_BYTES_PER_ENTRY * entries)
         response_items = frequency_response_host_items(dofs, complex_factor=bool(context.material_sets(LOSS_ARRAYS[0])))
@@ -1903,7 +1909,8 @@ def _tensor_method(settings_values, context, parts, *, dofs, pencil_dofs, pencil
     if study in MODAL_STUDIES:
         device_transient, device_host, device_factors = parts['device'] or ((), (), ())
         device_factor, device_applied = split_eigen_items(device_transient)
-        host = eigen_host_parts(context, pencil_dofs, pencil_entries)
+        host = eigen_host_parts(context, pencil_dofs, pencil_entries,
+                                symmetric=not complex_bloch_pencil_2d(settings_values))
         text, terms = '', ()
         if guided:
             text = (' Guided modes: the displacement along the waveguide joins as a third unknown of every node, at '
@@ -1917,7 +1924,9 @@ def _tensor_method(settings_values, context, parts, *, dofs, pencil_dofs, pencil
         method = modal_method(
             context, unknowns=pencil_dofs, row_entries=pencil_entries // max(pencil_dofs, 1),
             target_frequency=settings_values.get('target_frequency', 0.0), n_resonances=modal_resonance_count(context),
-            factorization=eigen_factorization(context.solvers), symmetric=True, lanczos=True,
+            factorization=eigen_factorization(context.solvers, pencil_dofs,
+                                              symmetric=not complex_bloch_pencil_2d(settings_values)),
+            symmetric=True, lanczos=True,
             n_wanted=host['n_wanted'], n_basis=host['n_basis'], matrices_text=text, matrix_terms=terms,
             assembled=item_labels(parts['assembled'], host['copies']),
             assembly_work=(GUIDED_ASSEMBLY_ITEM,) if guided else (STIFFNESS_ASSEMBLY_ITEM, MASS_COPIES_ITEM),
@@ -1994,17 +2003,19 @@ def _piezo_host_items(context, nodes, modal) -> tuple:
     return assembly, (('piezoelectric SuperLU L + U factors (float64, heuristic)', host_real_lu_bytes(coupled_dofs)),)
 
 
-def eigen_host_parts(context, dofs, entries, rigid_motions=0, pml=False, basis_on_device=False) -> dict:
+def eigen_host_parts(context, dofs, entries, rigid_motions=0, pml=False, basis_on_device=False,
+                     symmetric=True) -> dict:
     """Host items of modal.solve_modes by what they are (_eigen_host_items lists them; the solve method names them):
     'copies' (K, M, K - sigma M), 'factor' (SuperLU / MUMPS / PARDISO; cuDSS: eigen_device_items), 'basis' (the
     Arnoldi / Lanczos basis with the eigenvectors; () when basis_on_device: the device Krylov-Schur holds it, booked by
     eigen_device_items), 'eigenvectors' (alone, on the host, beside a device basis) and 'modes' (the kept mode
-    shapes), each a tuple of items; 'n_wanted' / 'n_basis' (rigid_motions asked on top)."""
+    shapes), each a tuple of items; 'n_wanted' / 'n_basis' (rigid_motions asked on top); symmetric: no complex
+    Hermitian (Bloch) pencil, for the choice of an 'auto' factorization."""
     n_wanted, n_basis = eigen_basis_counts(context, dofs, rigid_motions, pml)
     n_resonances = modal_kept_count(context)   # several targets / a band keep more mode shapes
     csr_entry_bytes = FLOAT64_BYTES + INT32_BYTES
     factor = (() if eigen_factorization(context.solvers) in CUDSS_FACTORIZATIONS
-              else host_factor_items(eigen_host_direct(context.solvers, dofs),
+              else host_factor_items(eigen_host_direct(context.solvers, dofs, symmetric),
                                      'eigen SuperLU L + U factors (float64, heuristic)', host_real_lu_bytes(dofs), dofs,
                                      entries))
     vectors = ((f'eigenvectors ({n_wanted} vectors; the basis is on the device)', n_wanted * FLOAT64_BYTES * dofs),)
@@ -2017,10 +2028,10 @@ def eigen_host_parts(context, dofs, entries, rigid_motions=0, pml=False, basis_o
             'n_wanted': n_wanted, 'n_basis': n_basis}
 
 
-def _eigen_host_items(context, dofs, entries, rigid_motions=0, pml=False, basis_on_device=False):
+def _eigen_host_items(context, dofs, entries, rigid_motions=0, pml=False, basis_on_device=False, symmetric=True):
     """Host items of modal.solve_modes (eigen_host_parts, in this order): K, M, K - sigma M copies, the factor, the
     basis or the eigenvectors alone, the kept modes."""
-    parts = eigen_host_parts(context, dofs, entries, rigid_motions, pml, basis_on_device)
+    parts = eigen_host_parts(context, dofs, entries, rigid_motions, pml, basis_on_device, symmetric)
     return (*parts['copies'], *parts['factor'], *parts['basis'], *parts['eigenvectors'], *parts['modes'])
 
 
@@ -2099,7 +2110,8 @@ def _modal_time_estimate(settings_values, context, nodes, dofs, entries, assembl
     pencil_bytes = 2 * FLOAT64_BYTES if complex_bloch_pencil_2d(settings_values) else FLOAT64_BYTES
     return te.combine((te.TimeEstimate(items),
                        context.solver_work('eigen', unknowns=float(unknowns), nnz=float(nnz), value_bytes=pencil_bytes,
-                                           dimensions=2, eigenpairs=eigenpairs, plan_reused=True, **shift_work)))
+                                           dimensions=2, eigenpairs=eigenpairs, plan_reused=True,
+                                           symmetric=not complex_bloch_pencil_2d(settings_values), **shift_work)))
 
 
 def _frequency_response_time_estimate(context, dofs, entries, assembly_ops, io_ops):
@@ -2282,7 +2294,8 @@ def _fem_time_estimate(settings_values, mesh, context):
                                                value_bytes=(2 * FLOAT64_BYTES if complex_pencil or bloch
                                                             else FLOAT64_BYTES),
                                                dimensions=2, eigenpairs=eigenpairs, plan_reused=True,
-                                               ordering_kept=ordering_kept, **shift_work, **scales, **host)))
+                                               symmetric=not bloch, ordering_kept=ordering_kept, **shift_work,
+                                               **scales, **host)))
     if study == FREQUENCY_RESPONSE_STUDY:   # factorisations: the study's harmonic_factorizations (sweep_method)
         # the kept HarmonicSystem on the 'linear' runtime (solver_fem._harmonic_system): one complex symmetric factor
         # per factorisation there (host SuperLU, or cuDSS refreshed from its DevicePencil), plus per factorisation the

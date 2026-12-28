@@ -10,8 +10,8 @@ import numpy as np
 from .cudss_factor import CudssAccuracyError, canonical_csr, csr_rows, is_cudss_factor, release_factor
 from .device_matrices import device_matrix
 from .direct_estimates import LOWER_STORED_FRACTION
-from .host_direct import (HOST_DIRECT_FACTORIZATIONS, HOST_DIRECT_MIXED_BACK_ENDS, double_of, is_host_direct_factor,
-                          quiet_openblas)
+from .host_direct import (HOST_DIRECT_FACTORIZATIONS, HOST_DIRECT_MIXED_BACK_ENDS, double_of, host_direct_available,
+                          is_host_direct_factor, quiet_openblas)
 from .sparse_direct import SparseDirectSolver
 
 # Shift-invert across several shifts (B1): the shifted operator K - sigma M is built on one fixed pattern (ShiftPencil
@@ -305,14 +305,26 @@ class ShiftPencil:
 # float64 refinement (only roles whose setting_choices accept it: callers that ask for loose solves, em_fdfd_3d).
 # 'auto' (B1a): the role's auto_back_ends[grid] on the gpu with nvmath-python (schema.auto_back_end_values, marked by
 # sparse_direct.AUTO_BACK_END_KEY: the runtime then falls back to SuperLU on a cuDSS refusal, B1b), else SuperLU
-# Host direct factorizations (solvers.host_direct: MUMPS / MKL PARDISO, + _mixed): opt-in like cuDSS, never 'auto', on
-# both backends; factorize_host returns a HostDirectFactorization (host solves, LDL^T of a symmetric request, inertia
-# from the library's pivots); a refusal raises (no fallback); *_mixed below mixed_min_unknowns factors in double (S5c).
+# (on the cpu backend PARDISO by size: AUTO_EIGEN_MIN_UNKNOWNS).
+# Host direct factorizations (solvers.host_direct: MUMPS / MKL PARDISO, + _mixed): opt-in like cuDSS, on both backends;
+# factorize_host returns a HostDirectFactorization (host solves, LDL^T of a symmetric request, inertia from the
+# library's pivots); a refusal of a chosen one raises (no fallback); *_mixed below mixed_min_unknowns factors in double
+# (S5c).
 FACTORIZATIONS = ('auto', 'superlu', 'cudss', 'cudss_mixed') + HOST_DIRECT_FACTORIZATIONS
 CUDSS_FACTORIZATIONS = ('cudss', 'cudss_mixed')
 LDLT_FACTORIZATIONS = CUDSS_FACTORIZATIONS + HOST_DIRECT_FACTORIZATIONS   # an own factor honouring symmetric /
                                                                          # symmetrizer / row_scale (SuperLU: LU)
 MIXED_FACTORIZATIONS = ('cudss_mixed',) + HOST_DIRECT_MIXED_BACK_ENDS   # a float32 / complex64 factor + refinement
+# 'auto' of a model runtime on the cpu backend with pydiso (schema.auto_back_end_values marks it by AUTO_BY_SIZE_KEY)
+# takes AUTO_EIGEN_BACK_END for a symmetric shifted operator (its LDL^T) of at least AUTO_EIGEN_MIN_UNKNOWNS rows, else
+# SuperLU: ArpackShiftInvertSolver.hint_unknowns. Measured on a loaded 4-core machine at 1.2e4 to 3e5 unknowns:
+# LDL^T solves in 2D even with SuperLU's near 1.5e4, from 3e4 1.1-2x faster on one thread and 1.6-3x on four; on Yee
+# bodies of revolution and in 3D about 2-4x and 3-8x. A general LU gained 1.2-2.3x there but lost on a fast 24-thread
+# desktop (0.6-0.94x at 1.6e5): it stays SuperLU. pardiso_mixed never: its refinement makes a solve slower than the
+# double factor's
+AUTO_BY_SIZE_KEY = 'factorization_by_size'
+AUTO_EIGEN_BACK_END = 'pardiso'
+AUTO_EIGEN_MIN_UNKNOWNS = 15_000
 SCIPY_DEFAULT_BASIS = 20   # scipy eigs ncv default: min(n, max(2 k + 1, 20))
 # Arnoldi / Lanczos restarts of eigs / eigsh_shifted / eigsh_inverse: converging solves need tens; scipy's own default
 # 10 n let a solve whose rounding noise exceeds the tolerance (a shift on a resonance) run uninterruptibly for minutes
@@ -486,6 +498,24 @@ def backend_misfit(values, backend) -> str:
     return ''
 
 
+def auto_by_size_available() -> bool:
+    """Whether the size rule of 'auto' can pick AUTO_EIGEN_BACK_END here (pydiso installed; metadata only: GUI-thread
+    safe)."""
+    return host_direct_available(AUTO_EIGEN_BACK_END)
+
+
+def expected_factorization(values, n_unknowns, symmetric=True) -> str:
+    """The factorization the resolved `values` of an eigen role take for a shifted operator of n_unknowns rows
+    (estimators, CPU; {}: superlu): the size rule of an 'auto' marked by AUTO_BY_SIZE_KEY
+    (hint_unknowns), else the value itself, 'superlu' for an 'auto' without the mark."""
+    factorization = values.get('factorization', 'superlu')
+    if factorization != 'auto':
+        return factorization
+    by_size = (values.get(AUTO_BY_SIZE_KEY) and symmetric and int(n_unknowns) >= AUTO_EIGEN_MIN_UNKNOWNS
+               and auto_by_size_available())
+    return AUTO_EIGEN_BACK_END if by_size else 'superlu'
+
+
 def _back_end_of(factorization) -> str:
     """The sparse_direct back end of a factorization name ('superlu' -> 'scipy_splu', the others alike)."""
     return 'scipy_splu' if factorization == 'superlu' else factorization
@@ -513,17 +543,23 @@ class ArpackShiftInvertSolver:
     unresolved 'auto' = superlu); keeps no factor itself. Every factorisation goes through a private SparseDirectSolver
     (its back end the factorization's, 'scipy_splu' for superlu), which counts it; the eigen_* counters remap its
     work_counters. fallback_factorization ('superlu' for a cuDSS value resolved from 'auto'): a cuDSS refusal switches
-    that runtime to SuperLU for good (B1b, SparseDirectSolver.fall_back; fallback_refusal its A4 hook). device_arnoldi
-    (a gpu model runtime): eigs runs the device Krylov-Schur around host matvecs too (device_arnoldi_fits)."""
+    that runtime to SuperLU for good (B1b, SparseDirectSolver.fall_back; fallback_refusal its A4 hook). auto_by_size (an
+    'auto' of the cpu backend): undecided, answering 'superlu', until hint_unknowns decides once by the first operator's
+    size and symmetry; a PARDISO refusal then falls back likewise. device_arnoldi (a gpu model runtime): eigs runs the
+    device Krylov-Schur around host matvecs too (device_arnoldi_fits)."""
 
     def __init__(self, tolerance=0.0, subspace_size=0, label=None, factorization='superlu',
-                 fallback_factorization=None, mixed_min_unknowns=0, device_arnoldi=False):
+                 fallback_factorization=None, mixed_min_unknowns=0, device_arnoldi=False, auto_by_size=False):
         if not (float(tolerance) >= 0.0 and int(subspace_size) >= 0):
             raise ValueError(f'need tolerance >= 0 and subspace_size >= 0, got {tolerance!r}, {subspace_size!r}')
         if factorization not in FACTORIZATIONS:
             raise ValueError(f"factorization must be one of {', '.join(FACTORIZATIONS)}, got {factorization!r}")
         if fallback_factorization not in (None, 'superlu'):
             raise ValueError(f"fallback_factorization must be None or 'superlu', got {fallback_factorization!r}")
+        if auto_by_size and factorization != 'auto':
+            raise ValueError(f"auto_by_size decides factorization 'auto', got {factorization!r}")
+        self._auto_by_size = bool(auto_by_size)
+        self._size_pending = self._auto_by_size and auto_by_size_available()
         factorization = 'superlu' if factorization == 'auto' else factorization
         self.tolerance = float(tolerance)
         self.subspace_size = int(subspace_size)
@@ -531,11 +567,7 @@ class ArpackShiftInvertSolver:
         self.label = label if label is not None else (lambda: 'arpack_shift_invert')
         # the factorisations: cuDSS needs the gpu, the others take host matrices on either backend; the ShiftPencils'
         # DevicePencils too (factorize_pencil)
-        self._runtime = SparseDirectSolver(
-            back_end=_back_end_of(factorization), label=self.label,
-            backend='gpu' if factorization in CUDSS_FACTORIZATIONS else 'cpu',
-            fallback_back_end=None if fallback_factorization is None else _back_end_of(fallback_factorization),
-            setting='factorization')
+        self._runtime = self._private_runtime(factorization)
         self._own_factorizations = 0      # counting SuperLUs (inertia) beside the runtime's factorisations
         self._own_factor_seconds = 0.0    # their seconds and the shift combination / row scale before a factorisation
         self.n_eigen_solves = 0
@@ -551,10 +583,33 @@ class ArpackShiftInvertSolver:
         self.single_basis_polished = 0     # complex64-basis pairs re-evaluated in float64 (polished_theta)
         self.single_basis_unpolished = 0   # far complex64-basis pairs whose quotient was refused (Ritz value kept)
 
+    def _private_runtime(self, factorization) -> SparseDirectSolver:
+        """The SparseDirectSolver behind `factorization`, falling back to fallback_factorization."""
+        fallback = self.fallback_factorization
+        return SparseDirectSolver(back_end=_back_end_of(factorization), label=self.label,
+                                  backend='gpu' if factorization in CUDSS_FACTORIZATIONS else 'cpu',
+                                  fallback_back_end=None if fallback is None else _back_end_of(fallback),
+                                  setting='factorization')
+
+    def hint_unknowns(self, n_unknowns, symmetric=True) -> None:
+        """Decide an undecided 'auto' (auto_by_size) from its first shifted operator, once: AUTO_EIGEN_BACK_END for a
+        symmetric one (real or complex symmetric, by the caller's symmetrizer too) of AUTO_EIGEN_MIN_UNKNOWNS rows, a
+        refusal then falling back to SuperLU with a warning; else SuperLU. factorize_host and the shifted searches hint
+        themselves; a caller that branches on `factorization` before them (symmetrizer, elimination order) hints
+        first."""
+        if not self._size_pending:
+            return
+        self._size_pending = False
+        if symmetric and int(n_unknowns) >= AUTO_EIGEN_MIN_UNKNOWNS:
+            refusal_hook = self._runtime.fallback_refusal
+            self.fallback_factorization = 'superlu'
+            self._runtime = self._private_runtime(AUTO_EIGEN_BACK_END)   # nothing is counted yet on the first one
+            self._runtime.fallback_refusal = refusal_hook
+
     @property
     def factorization(self) -> str:
         """The factorization in use (FACTORIZATIONS but 'auto'): the runtime's back end ('superlu' for SuperLU, also
-        after a B1b fallback)."""
+        after a B1b fallback and while an auto_by_size runtime is undecided: hint_unknowns)."""
         back_end = self._runtime.known_back_end
         return 'superlu' if back_end == 'scipy_splu' else back_end
 
@@ -665,6 +720,7 @@ class ArpackShiftInvertSolver:
         first solve unless defer_check is False; after a B1b fall_back inside it: the runtime's SuperLU of the
         combination, the DevicePencil dropped), else factorize_host of pencil.operator. singular_fallback False: a cuDSS
         zero pivot raises instead of a B1b fall_back (count_below moves the shift first)."""
+        self.hint_unknowns(pencil.n_rows, symmetric=pencil.symmetric)
         start = time.perf_counter()   # eigen_factor_seconds include the combination and the row scale
         real = pencil.dtype.kind != 'c' and all(not np.iscomplexobj(coefficient) for coefficient in coefficients)
         if row_scale is None and self.factorization in LDLT_FACTORIZATIONS:
@@ -693,7 +749,9 @@ class ArpackShiftInvertSolver:
         |diag|^-1/2; previous: a cuDSS factor refactorised in place, plan reused for an unchanged pattern;
         symmetric_known: a canonical CSR vouched symmetric, no canonicalising copy or asymmetry check; SuperLU ignores
         all four), or MUMPS / PARDISO (host_arrays solves; refusals raise). A runtime resolved from 'auto' falls back
-        to SuperLU on a cuDSS refusal (SparseDirectSolver.fall_back; a zero pivot only with singular_fallback)."""
+        to SuperLU on a cuDSS or PARDISO refusal (SparseDirectSolver.fall_back; a cuDSS zero pivot only with
+        singular_fallback)."""
+        self.hint_unknowns(matrix.shape[0], symmetric=symmetric)
         factor = self._runtime.factorize_host(matrix, real=real, symmetric=symmetric, row_scale=row_scale,
                                               previous=previous, symmetric_known=symmetric_known and symmetric,
                                               ordering=ordering, singular_fallback=singular_fallback,
@@ -1169,6 +1227,8 @@ class ArpackShiftInvertSolver:
         if self.single_basis_polished or self.single_basis_unpolished:
             counters.update(eigen_single_basis_polished=self.single_basis_polished,
                             eigen_single_basis_unpolished=self.single_basis_unpolished)
+        if self._auto_by_size:   # the settings of the record keep 'auto'
+            counters['back_end'] = self.factorization
         if self.fallback_factorization is not None or self.n_auto_fallbacks:
             counters['eigen_auto_fallbacks'] = self.n_auto_fallbacks
         # eigen_reused_orderings above is SuperLU's; a cuDSS plan on a kept ordering (e.g. the static K_ff's) shows in
@@ -1614,9 +1674,9 @@ def time_estimate(values, work):
     (krylov_schur_applications), else applications_per_basis x the basis."""
     from dataclasses import replace
     from ..core import time_estimate as te
-    factorization = values.get('factorization')
-    # the runtime's size rule reads the rows of the factored operator (factorization_for), not an equivalent size
+    # the runtime's size rules read the rows of the factored operator (factorization_for), not an equivalent size
     mixed_rule_rows = float(work.operator_rows or work.unknowns)
+    factorization = expected_factorization(values, mixed_rule_rows, work.symmetric)
     if factorization == 'cudss_mixed' and mixed_rule_rows < MIXED_EIGEN_MIN_UNKNOWNS:
         factorization = 'cudss'   # S5c: a model runtime factors small operators in double
     on_device = factorization in CUDSS_FACTORIZATIONS and not work.product_ops

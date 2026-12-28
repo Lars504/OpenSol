@@ -18,7 +18,8 @@ from ...model.definition_helpers import (eigen_factorization, element_order, fre
 from ...model.definition_quantum import LIGHT_HEATING_FEATURE
 from ...model.schema import (FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES, QUANTUM_NOISE_STUDY,
                              TIME_DEPENDENT_STUDY)
-from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, arnoldi_basis_size
+from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, HOST_DIRECT_FACTORIZATIONS, arnoldi_basis_size
+from ...solvers.host_direct import host_direct_precision, solver_host_bytes, superlu_bytes_scale
 from ...solvers.solve_steps import PencilNotation, direct_solve_steps, frequency_sweep_steps, shift_invert_steps
 from ...solvers.direct_estimates import time_item_labels
 from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, DAMPING_FEATURES, DRIVE_FEATURES,
@@ -139,6 +140,16 @@ def _factor_bytes(size, unknowns, complex_values) -> int:
     if size.on_curve and not size.bulk:
         return int(2 * _CURVE_BAND_ENTRIES * unknowns * (COMPLEX128_BYTES if complex_values else FLOAT64_BYTES))
     return int(FEM_FILL_FACTOR * (host_lu_bytes if complex_values else host_real_lu_bytes)(unknowns))
+
+
+def _pencil_factor_bytes(size, damped, solvers) -> int:
+    """The factor of the wave search on the library that the run takes; MUMPS / PARDISO: with its operator copies."""
+    library, superlu = eigen_factorization(solvers, size.unknowns, not damped), _factor_bytes(size, size.unknowns, damped)
+    if library not in HOST_DIRECT_FACTORIZATIONS:
+        return superlu
+    return int(superlu * superlu_bytes_scale(library, symmetric=not damped, complex_values=damped)) + solver_host_bytes(
+        size.unknowns, size.fields ** 2 * size.entries, complex_values=damped, symmetric=not damped,
+        mixed=host_direct_precision(library) == 'mixed')
 
 
 def _pairs(settings_values, context) -> int:
@@ -345,7 +356,7 @@ def memory_estimate(settings_values, mesh, context) -> MemoryEstimate:
         basis = arnoldi_basis_size(pairs, size.unknowns)
         names['factor'] = solver_item('eigen', 'factor of the film pencil')
         names['basis'] = solver_item('eigen', 'basis vectors')
-        host += [(names['factor'], _factor_bytes(size, size.unknowns, damped)),
+        host += [(names['factor'], _pencil_factor_bytes(size, damped, context.solvers)),
                  (names['basis'], (basis + 2 * pairs) * size.unknowns
                   * (COMPLEX128_BYTES if damped else FLOAT64_BYTES))]
         heated = _heated_solid(context, mesh)
@@ -478,6 +489,7 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
             'eigen', unknowns=float(size.unknowns), nnz=float(size.fields ** 2 * size.entries),
             value_bytes=16 if _damped(context) else 8, applications_per_basis=APPLICATIONS_PER_BASIS[size.fields],
             eigenpairs=_pairs(settings_values, context), solves=searches, factorizations=searches,
+            symmetric=not _damped(context),
             **{**common, 'solve_scale': scale * (1.0 if size.on_curve else _FILLED_NODES[size.fields])},
             **({} if cudss else {'backend': 'cpu'})))
         if _warm_solid(context):                 # thermal.own_frequencies
@@ -685,9 +697,9 @@ def _eigen_method(settings_values, context, size, names) -> SolveMethod:
                  (r'\hat{\phi}, \hat{\eta}', 'potential and thickness change of the wave, a quarter period apart'),
                  (r'\omega', 'angular frequency, 2 pi f')))
     factorise, iterate = shift_invert_steps(
-        'eigen', eigen_factorization(context.solvers), unknowns=size.unknowns, symmetric=not damped,
-        wanted='the waves near the target', n_wanted=names['pairs'], n_basis=names['n_basis'], lanczos=False,
-        tolerance=float(eigen.values.get('tolerance', 0.0)) if eigen else 0.0, factor=(names['factor'],),
+        'eigen', eigen_factorization(context.solvers, size.unknowns, not damped), unknowns=size.unknowns,
+        symmetric=not damped, wanted='the waves near the target', n_wanted=names['pairs'], n_basis=names['n_basis'],
+        lanczos=False, tolerance=float(eigen.values.get('tolerance', 0.0)) if eigen else 0.0, factor=(names['factor'],),
         basis=(names['basis'],), until='check', notation=_NOTATION)
     check = MethodStep(
         'check', 'Combine and check the modes',

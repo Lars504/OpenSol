@@ -1133,6 +1133,7 @@ def _fdfd_time_estimate(settings_values, mesh, context, polarization='ez'):
     assembly_ops = fdfd_assembly_ops(unknowns, polarization)
     if eigen_solved(context.spec, context.name):
         eigenpairs = resonance_eigenpairs(context)
+        symmetric = not fdfd_general_lu(settings_values, context, polarization)   # the LDL^T of D A, else an LU
         # the memory estimate's search rule (own cuDSS factor, LDL^T, E2 / host mixed polish): the basis precision
         single_basis = search_single_basis(eigen_factorization(context.solvers), unknowns,
                                            *fdfd_eigen_search_flags(settings_values, context, polarization, unknowns),
@@ -1153,8 +1154,9 @@ def _fdfd_time_estimate(settings_values, mesh, context, polarization='ez'):
                 te.TimeEstimate((resonance_filter_time_item(context.backend, unknowns, nnz, eigenpairs,
                                                             single_basis=single_basis),)),
                 context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=16, solves=1.0,
-                                    factorizations=1.0, eigenpairs=eigenpairs, single_basis=single_basis))))))
-        return with_band_sweeps(context, resonance_solve, unknowns=unknowns, nnz=nnz)
+                                    factorizations=1.0, eigenpairs=eigenpairs, single_basis=single_basis,
+                                    symmetric=symmetric))))))
+        return with_band_sweeps(context, resonance_solve, unknowns=unknowns, nnz=nnz, symmetric=symmetric)
     per_step, rhs = re_solves_per_step(context), float(max(sources, 1))
     if context.study.type == OPTIMIZATION_STUDY:
         (points, kind, limit), rhs = optimization_evaluations(context), 2.0 * rhs   # + the adjoint solve
@@ -1222,7 +1224,7 @@ def _triangle_time_estimate(settings_values, mesh, context):
             te.TimeEstimate((resonance_filter_time_item(context.backend, unknowns, 3.0 * nnz, eigenpairs,   # A, M, W
                                                         symmetric=symmetric),)),
             context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=16, solves=1.0, factorizations=1.0,
-                                eigenpairs=eigenpairs, factor_scale=FEM_FDFD_LU_FILL[order],
+                                eigenpairs=eigenpairs, symmetric=symmetric, factor_scale=FEM_FDFD_LU_FILL[order],
                                 single_basis=search_single_basis(   # a polished mixed LDL^T
                                     eigen_factorization(context.solvers), unknowns, not host, symmetric,
                                     spectral_map='shift_invert'), **host)))

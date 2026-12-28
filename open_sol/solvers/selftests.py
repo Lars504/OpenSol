@@ -180,6 +180,7 @@ def _check_sparse_direct(results_by_name):
     _refused(failed, 'cpu_refuses_cusolver_qr',
              lambda: SparseDirectSolver(back_end='cusolver_qr', backend='cpu').back_end, ValueError)
     _check_auto_pardiso_rule(failed, back_ends)
+    _check_auto_eigen_rule(failed, back_ends)
     return _outcome(errors, failed, {'back_ends': back_ends, 'backends': list(backends)})
 
 
@@ -263,6 +264,46 @@ def _check_auto_pardiso_rule(failed, back_ends) -> None:
         switched = large.fall_back(HostDirectAccuracyError('self-test refusal'), AUTO_PARDISO_MIN_UNKNOWNS)
     if not switched or large.back_end != 'scipy_splu' or large.work_counters().get('auto_fallbacks') != 1:
         failed.append('cpu_auto_pardiso_refusal_falls_back_to_scipy_splu')
+
+
+def _check_auto_eigen_rule(failed, back_ends) -> None:
+    """Eigen 'auto' marked by schema.auto_back_end_values on the cpu: the runtime and the estimators'
+    expected_factorization decide alike by size and symmetry, once; a PARDISO refusal falls back to SuperLU; an
+    unmarked 'auto' stays SuperLU (no factorisation run)."""
+    import warnings
+    from ..model.definition_helpers import eigen_role
+    from ..model.schema import auto_back_end_values
+    from .arpack_shift_invert import (AUTO_BY_SIZE_KEY, AUTO_EIGEN_BACK_END, AUTO_EIGEN_MIN_UNKNOWNS,
+                                      ArpackShiftInvertSolver, auto_by_size_available, expected_factorization)
+    from .host_direct import HostDirectAccuracyError
+    size = AUTO_EIGEN_MIN_UNKNOWNS
+    large = AUTO_EIGEN_BACK_END if auto_by_size_available() else 'superlu'
+    values = auto_back_end_values({'factorization': 'auto'}, eigen_role(), 'cpu', 'tensor')
+    if not values.get(AUTO_BY_SIZE_KEY) or auto_back_end_values(
+            {'factorization': 'auto'}, eigen_role(), 'gpu', 'tensor').get(AUTO_BY_SIZE_KEY):
+        failed.append('cpu_auto_eigen_marked_on_the_cpu_only')
+    for name, unknowns, symmetric, expected in (('small', size - 1, True, 'superlu'), ('large', size, True, large),
+                                                ('large_general', size, False, 'superlu')):
+        solver = ArpackShiftInvertSolver(factorization='auto', auto_by_size=True)
+        solver.hint_unknowns(unknowns, symmetric=symmetric)
+        solver.hint_unknowns(size, symmetric=True)   # decided: no effect
+        back_ends[f'cpu_auto_eigen_{name}'] = solver.factorization
+        if not solver.factorization == expected_factorization(values, unknowns, symmetric) == expected:
+            failed.append(f'cpu_auto_eigen_{name}_resolves_{expected}')
+    unmarked = ArpackShiftInvertSolver(factorization='auto')
+    unmarked.hint_unknowns(size)
+    if unmarked.factorization != 'superlu' or expected_factorization({'factorization': 'auto'}, size) != 'superlu':
+        failed.append('unmarked_auto_eigen_resolves_superlu')
+    if large == 'superlu':
+        return
+    solver = ArpackShiftInvertSolver(factorization='auto', auto_by_size=True)
+    solver.hint_unknowns(size)
+    runtime = solver._runtime
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', RuntimeWarning)
+        switched = runtime.back_end == large and runtime.fall_back(HostDirectAccuracyError('self-test refusal'), size)
+    if not switched or solver.factorization != 'superlu' or solver.work_counters().get('eigen_auto_fallbacks') != 1:
+        failed.append('cpu_auto_eigen_refusal_falls_back_to_superlu')
 
 
 # --- line_block ---------------------------------------------------------------------------------------------------
