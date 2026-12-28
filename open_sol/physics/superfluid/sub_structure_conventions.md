@@ -289,6 +289,10 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Distance to a site: `PinSites._offset` alone knows the geometry, on outlines (s, phi) with the chord that is exact
   where the face unrolls into a plane. Across a sharp bend there is none: such a site is refused, never cut off.
   Points are rows of `RoundFilm.marks` there, vectors (around, along the outline).
+- Next to a sharp rim the orders of the pair energy fall as 1 / m only. Broken off they leave a ripple in the force that is
+  wrong by 20 % and makes the steps 100 x too short: they fade out (`_faded`). Slopes of the pair tables at a bend come
+  from the line equation, never from a spline's guess: a force that jumps where two vortices swap their order traps the
+  solver of the motion there for ever.
 - A `RoundMotion` ends a step where a vortex enters the radius of a site and feels its force from then on only
   (`inside`): energies of sites far from it are 0, and the balance of energy needs the entry exactly.
 - A post on an outline lets vortices go by the rules of the plane. Vortices alone make the circulation around the first

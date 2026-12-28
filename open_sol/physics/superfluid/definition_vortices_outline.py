@@ -410,8 +410,8 @@ AXISYMMETRIC_FEATURES = (
                     f'{PIN_FEATURE} or {SURFACE_PIN_FEATURE} also the series pin_energy, total_energy, capture_loss '
                     '[J] (all in energy_balance) and pinned_by_sites, how many of the pinned ones a site or the rough '
                     'surface holds. Key held_at_the_end: numbers of the held ones. One vortex alone costs next to '
-                    'nothing however often it circles, several about 0.1 s per turn. Refused: time-dependent '
-                    'studies. Not included: creep out of a rim or site by heat (time_held of the trap_table, barrier '
+                    'nothing however often it circles, several a few seconds per turn while they drift. Refused: '
+                    'time-dependent studies. Not included: creep out of a rim or site by heat (time_held of the trap_table, barrier '
                     'of the pin_table), new pairs in the film, the sound of a moving vortex.',
         apply=_apply_motion, result=_motion_result, validate=_validate_motion, grids=_GRIDS),
     FeatureType(

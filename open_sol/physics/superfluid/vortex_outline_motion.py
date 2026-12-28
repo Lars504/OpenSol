@@ -58,6 +58,7 @@ REACH, RELEASED = 1.0, 3.0     # film thicknesses from the bottom of a valley: h
 #                                the second (a vortex that swings around a rim is one capture, not many)
 _AT_CREASE = 1e-12             # u: closer to a crease is on it
 TOLERANCE = 1e-8               # error of a step in u and phi, less where another vortex or an edge is near
+NEAR_POLE = 0.1                # x the distance to its neighbours: what a step near the axis is measured by at least
 LEFT_SITE = 1e-6               # x its radius beyond the rim of a site: it is outside again
 FIRST_LOOK, LOOK = 17, 9       # places looked at along a step for a site on the way, and between two of them
 RIM, SITE, ROUGH_SURFACE = 'rim', 'site', 'rough_surface'      # held_by of the events
@@ -153,24 +154,26 @@ class RoundMotion:
         self._posts = [film.widens_from(end) for end in (0, 1)]
         self._shedding = [] if release_velocity is None else [
             end for end, pole in enumerate(film.poles) if not pole and (self._posts[end] or edge_nucleation)]
+        self._borders = np.array(film._stretches)
         r = np.exp(film._table[3, :, 2])
         wide = np.flatnonzero(r > POLE_ZONE * r.max())
         self._zones = (film.u[wide[0]] if film.poles[0] else -math.inf, film.u[wide[-1]] if film.poles[1] else math.inf)
 
     # ---- velocities ----
-    def _state(self, vortices, u, angle, behind, pins=True):
-        """RoundState with every vortex read on its own face; held ones on the face behind or before their crease. pins:
-        with the force of the sites they are in."""
-        film = self.film
-        face = np.where((vortices.on >= 0) & ~behind, vortices.face - 1, vortices.face) if vortices.on.max() >= 0 else (
-            vortices.face)
-        first, last = np.array(film._stretches)[face].T
-        cell = np.clip(film.cell_of(u), first, last - 1)
-        state = film.state(u, angle, vortices.quanta, self.core, vortices.current, cell)
+    def _states(self, vortices, u, angle, behind, pins=True) -> list:
+        """One RoundState per entry of behind, with every vortex read on its own face; those on a crease on the face
+        behind (True) or before it. pins: with the force of the sites they are in."""
+        film, cells, at = self.film, [], self.film.cell_of(u)
+        for side in behind:
+            first, last = self._borders[np.where((vortices.on >= 0) & ~side, vortices.face - 1, vortices.face)].T
+            cells.append(np.clip(at, first, last - 1))
+        states = film.states(u, angle, vortices.quanta, self.core, vortices.current, cells)
         if pins and self._sites is not None and (vortices.inside != FREE).any():
-            force = self._sites.force(film.marks(u, angle, cell), vortices.quanta) * (vortices.inside != FREE)[:, None]
-            state = replace(state, along=state.along - force[:, 1], around=state.around - force[:, 0])
-        return state
+            forces = [self._sites.force(film.marks(u, angle, cell), vortices.quanta) * (vortices.inside != FREE)[:, None]
+                      for cell in cells]
+            states = [replace(state, along=state.along - force[:, 1], around=state.around - force[:, 0])
+                      for state, force in zip(states, forces)]
+        return states
 
     def _drift(self, vortices, state) -> tuple:
         """((n, 2) velocity along s and phi, (n,) power friction takes)."""
@@ -183,12 +186,12 @@ class RoundMotion:
     def _rates(self, vortices, u, angle) -> tuple:
         """(du/dt, dphi/dt, friction power [W], state, whether each one on a crease is still held there, speed [m/s] of the
         superflow against which a rough surface has to hold each)."""
-        after = self._state(vortices, u, angle, True)
-        velocity, power = self._drift(vortices, after)
         on = np.flatnonzero(vortices.on >= 0)
+        after, *before = self._states(vortices, u, angle, (True, False) if len(on) else (True,))
+        velocity, power = self._drift(vortices, after)
         stays, passing = np.ones(len(vortices), dtype=bool), np.linalg.norm(after.flow(vortices.quanta), axis=1)
         if len(on):
-            ahead = self._state(vortices, u, angle, False)
+            ahead = before[0]
             before, _ = self._drift(vortices, ahead)
             goes_on = velocity[on, 0] > 0.0
             stays[on] = (before[on, 0] >= 0.0) & (velocity[on, 0] <= 0.0)
@@ -314,8 +317,10 @@ class RoundMotion:
 
         booked, r = self.friction_loss, np.exp(film._read(vortices.u, film.cell_of(vortices.u))[0][:, 2])
         scale = abs(self.energy(vortices)) or 1.0
-        fine = TOLERANCE * np.minimum(1.0, self._room(vortices, vortices.positions()) / np.maximum(r, 1e-300))
-        fine = np.where(near, TOLERANCE * np.abs(plane), fine)
+        room = self._room(vortices, vortices.positions()) / np.maximum(r, 1e-300)
+        fine = TOLERANCE * np.minimum(1.0, room)
+        # near the axis its distance from there (1e-11 m for one drawn on it) is no measure for a vortex
+        fine = np.where(near, TOLERANCE * np.abs(plane) * np.maximum(1.0, NEAR_POLE * room), fine)
         start = np.concatenate([np.where(near, plane.real, vortices.u), np.where(near, plane.imag, vortices.angle),
                                 np.zeros(count * counted + 1)])
         solver = LSODA(rates, now, start, float(times[-1]), rtol=1e-12,
@@ -433,8 +438,10 @@ class RoundMotion:
 
     def _loose(self, vortices, u, angle) -> np.ndarray:
         """(n,) > 0 where a vortex on a crease is no longer pushed onto it from both sides, relative to those pushes."""
-        after, before = (self._drift(vortices, self._state(vortices, u, angle, behind))[0][:, 0]
-                         for behind in (True, False))
+        if not (vortices.on >= 0).any():
+            return np.full(len(vortices), -1.0)
+        after, before = (self._drift(vortices, state)[0][:, 0]
+                         for state in self._states(vortices, u, angle, (True, False)))
         size = np.maximum(np.abs(after) + np.abs(before), 1e-300)
         return np.where((vortices.on >= 0) & (vortices.held == FREE), np.maximum(after, -before) / size - 1e-12, -1.0)
 
@@ -480,8 +487,8 @@ class RoundMotion:
 
     def _leave(self, vortices, index, way=0) -> None:
         crease = int(vortices.on[index])
-        before = self._drift(vortices, self._state(vortices, vortices.u, vortices.angle, False))[0][index, 0]
-        after = self._drift(vortices, self._state(vortices, vortices.u, vortices.angle, True))[0][index, 0]
+        after, before = (self._drift(vortices, state)[0][index, 0]
+                         for state in self._states(vortices, vortices.u, vortices.angle, (True, False)))
         onward = after > 0.0 if not way else after > 0.0 if way > 0 else not before < 0.0
         vortices.on[index], vortices.face[index] = FREE, crease + 1 if onward else crease
 
@@ -549,9 +556,9 @@ class RoundMotion:
         """(how far edge line `end` is beyond the release of a vortex, <= 0: it keeps its quanta; the place u and the
         angle where the next one appears, its quantum)."""
         film, threshold = self.film, self.release_velocity
-        angles = np.concatenate([np.linspace(0.0, 2.0 * math.pi, EDGE_ANGLES, endpoint=False), angle])
+        angles = np.concatenate([2.0 * math.pi / EDGE_ANGLES * np.arange(EDGE_ANGLES), angle])
         beside = film.u[-1] - _BESIDE if end else film.u[0] + _BESIDE
-        along = film.flow_past(np.full(len(angles), beside), angles, u, angle, vortices.quanta, vortices.current)
+        along = film.flow_along(beside, EDGE_ANGLES, angle, u, angle, vortices.quanta, vortices.current)
         best = int(np.argmax(np.abs(along)))
         speed, sense = abs(float(along[best])), 1 if along[best] > 0.0 else -1
         own, excess = np.flatnonzero(vortices.origin == end), speed
@@ -600,7 +607,7 @@ class RoundMotion:
     def _carried(self, vortices, u, angle) -> tuple:
         """(velocity (n, 2) [m/s] without the sites, around and along; mass (n,); load (n,) of those on a site, else
         0)."""
-        state = self._state(vortices, u, angle, True, pins=False)
+        state, = self._states(vortices, u, angle, (True,), pins=False)
         flow, loads, on_site = state.flow(vortices.quanta)[:, ::-1], np.zeros(len(vortices)), vortices.held >= 0
         if on_site.any():
             loads[on_site] = np.linalg.norm(flow[on_site], axis=1) / self._sites.critical_speed(
