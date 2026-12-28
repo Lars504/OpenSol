@@ -392,7 +392,7 @@ class SurfaceFilmPhysics(SuperfluidFilmBase):
         return self._elements()
 
     def renderer(self):
-        return LagrangeSampleRenderer(self, self.name, film_field_infos(('x', 'y', 'z'), self.wave_study, self.in_time),
+        return LagrangeSampleRenderer(self, self.name, film_field_infos(('x', 'y', 'z'), *self.field_labels),
                                       self.shown_label)
 
     def lagrange_field(self, component) -> tuple:

@@ -18,10 +18,11 @@ _IN_TIME = ((' (real part)', ''), ('imaginary part', 'imaginary part: 0 in a run
             ('change amplitude', 'change (size)'), ('speed amplitude', 'speed of the waves'))
 
 
-def film_field_infos(axes, wave_study=False, in_time=False) -> dict:
+def film_field_infos(axes, wave_study=False, in_time=False, free_scale=False) -> dict:
     """FieldInfo per field, velocities with the components `axes` (FilmSpace.gradient_names; a line keeps 'y', 0).
     wave_study: the run solves a wave, whose thickness change is then its main field; a type's output_fields, listed
-    before a study is known, name the thickness, which every study has. in_time: labels of a run in time. Parities: a
+    before a study is known, name the thickness, which every study has. in_time: labels of a run in time;
+    free_scale: the fields of a wave are those of a mode, whose size means nothing. Parities: a
     film is even about a mirror plane of the model; components along and around an outline are mirrored with it."""
     def wave(name, label, unit, signed=True, cmap='RdBu_r', primary=False, parity='scalar'):
         return FieldInfo(name, label, unit=unit, signed=signed, cmap=cmap, primary=primary, requires_study=WAVE_STUDIES,
@@ -53,6 +54,9 @@ def film_field_infos(axes, wave_study=False, in_time=False) -> dict:
     if in_time:
         for old, new in _IN_TIME:
             infos = [replace(info, label=info.label.replace(old, new)) for info in infos]
+    if free_scale:
+        infos = [replace(info, label=f'{info.label}, free scale')
+                 if info.requires_study == WAVE_STUDIES and info.unit != 'rad' else info for info in infos]
     return {info.name: info for info in infos}
 
 

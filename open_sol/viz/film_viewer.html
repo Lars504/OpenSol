@@ -1477,6 +1477,12 @@ function mark(c, x, y, v, r) {
   shape(r * 1.18); c.fillStyle = '#ffffff'; c.fill(); shape(r); c.fillStyle = colour; c.fill();
   c.strokeStyle = '#0d1118'; c.lineWidth = 0.26 * r; c.lineCap = 'butt'; c.beginPath(); c.moveTo(x - 0.52 * r, y); c.lineTo(x + 0.52 * r, y); if (v.sign > 0) { c.moveTo(x, y - 0.52 * r); c.lineTo(x, y + 0.52 * r); } c.stroke();
 }
+function goneFrom(v, time) {                  // the last place of a vortex that is no longer on the film, or null
+  if (!v.moves || vortexPlace(v, time)) return null; let last = null;
+  v.path.forEach((p, k) => { if (finitePoint(p) && (time === null || v.times[k] <= time)) last = p; }); return last; }
+function goneSign(c, x, y, r, colour) { const line = (w, s) => { c.lineCap = 'round'; c.lineWidth = w; c.strokeStyle = s; c.beginPath(); c.moveTo(x - r, y - r); c.lineTo(x + r, y + r); c.moveTo(x - r, y + r); c.lineTo(x + r, y - r); c.stroke(); };
+  line(0.95 * r, themeColors.halo); line(0.5 * r, colour); }
+const goneCount = (time) => VORTICES.filter((v) => goneFrom(v, time)).length;
 function heldAt(v, time) {                    // what holds a vortex then: a pin, FREE, ROUGH or ABSENT; at rest: null, as given
   if (time === null || !v.moves) return null;
   const p = vortexPlace(v, time); if (!p) return ABSENT;
@@ -1509,6 +1515,7 @@ function drawWhirls(view, proj) {
         for (const line of lines) if (line.length === 1 && v.gap) { for (const [r, colour] of [[2.4 * width, themeColors.halo], [1.6 * width, colourOf(v.sign)]]) { c.beginPath(); c.arc(line[0][0], line[0][1], r * px / 1.4, 0, 2 * Math.PI); c.fillStyle = colour; c.fill(); } }
           else { strokeLine(line, colourOf(v.sign), width * px); wayArrows(line, colourOf(v.sign), px); } }
       c.globalAlpha = 1;
+      const gone = goneFrom(v, time), at = gone && facing(gone, v.normal, I) >= 0 && project(lifted(gone, v.normal, I), view, proj); if (at) goneSign(c, at[0], at[1], 6 * px, colourOf(v.sign));
     }
     for (const pin of PINS) {                                   // places that can hold a vortex: open rings
       if (facing(pin.position, pin.normal, I) < 0.06) continue;
@@ -1663,6 +1670,7 @@ function drawKey(c, x0, y, s, right, dry) {   // returns its rows; dry: counts t
     if (held.length) parts.push([held.length < VORTICES.length ? held.length + ' held' : texts.length === 1 ? texts[0] : 'held', (x) => mark(c, x + r, y, { sign: held[0].sign, pinned: true }, 0.7 * r)]);
     else if (DRIFT && time !== null) { if (TRAPS.length && VORTICES.length === 1 && parts.length) parts[0][0] += ', ' + holdText(VORTICES[0], time); else parts.push(['free', null]); }
     if (DRIFT) for (const [text, past] of pathKey(time)) parts.push([text, (x) => pathSign(c, x, y, 2 * r, past, pixelRatio)]);
+    if (DRIFT && goneCount(time)) parts.push(['vortex gone from here', (x) => goneSign(c, x + r, y, 0.6 * r, pathColour())]);
   }
   if (fullHoles()) parts.push([fullHoles() + ' hole' + (fullHoles() > 1 ? 's' : '') + ' full of helium', (x) => { c.beginPath(); c.ellipse(x + r, y, r, 0.72 * r, 0, 0, 2 * Math.PI); liquidSign(c, y - 0.7 * r, y + 0.7 * r, pixelRatio); }]);
   for (const [text, sign] of trapSigns(true)) parts.push([text, (x) => sign(c, x, y, r, pixelRatio)]);
@@ -1803,7 +1811,7 @@ function syncMore() { const m = $('moves'); m.classList.toggle('above', m.scroll
 let keyKept = null;
 function syncKey() {                         // what the signs of the picture mean, with the state of vortices and currents now
   const time = runTime(), there = VORTICES.filter((v) => vortexPlace(v, time)), held = new Map(there.map((v) => [v, holdText(v, time)]));
-  const quanta = CURRENTS.map((_, k) => currentQuanta(k, time)), kept = JSON.stringify([[...held].map(([v, text]) => [v.index, text]), quanta, state.mirror, trapsOn() && [passesShown(), state.show, state.energy]]); if (kept === keyKept) return; keyKept = kept;
+  const quanta = CURRENTS.map((_, k) => currentQuanta(k, time)), kept = JSON.stringify([[...held].map(([v, text]) => [v.index, text]), quanta, goneCount(time), state.mirror, trapsOn() && [passesShown(), state.show, state.energy]]); if (kept === keyKept) return; keyKept = kept;
   $('whirls').hidden = !CAN.whirls && !PINS.length && !fullHoles() && !trapsOn(); $('key').replaceChildren(); $('keyhead').textContent = TRAPS.length ? 'Signs in the picture' : CAN.whirls || PINS.length ? 'Vortices and currents' : 'Helium in bulk';
   const icon = (v) => { const e = item('canvas', { width: 40, height: 40 }); e.style.width = e.style.height = '20px'; mark(e.getContext('2d'), 20, 20, v, v.pinned ? 9 : 12); return e; };
   const row = (first, text, count, title) => $('key').append(first, item('span', { textContent: text }), item('span', { className: 'num', textContent: count, title: title || '' }));
@@ -1813,6 +1821,7 @@ function syncKey() {                         // what the signs of the picture me
   const symbol = (text) => item('span', { textContent: text, style: 'font-size:19px;line-height:1;text-align:center;color:var(--ink)' });
   CURRENTS.forEach((f, k) => { const q = quanta[k]; if (q) row(symbol(q < 0 ? '↻' : '↺'), f.text.replace(/^[\d.]+ quant(a|um) /, 'current '), (q > 0 ? '+' : '−') + fmt(Math.abs(q), 3) + (Math.abs(q) === 1 ? ' quantum' : ' quanta'), Math.abs(q) + (Math.abs(q) === 1 ? ' quantum' : ' quanta') + ', circulation ' + fmt(f.quanta ? f.circulation / f.quanta * q : f.circulation, 3) + ' m²/s'); });
   if (DRIFT) for (const [text, past] of pathKey(time)) { const e = item('canvas', { width: 40, height: 40 }); e.style.width = e.style.height = '20px'; pathSign(e.getContext('2d'), 4, 20, 32, past, 2); row(e, text, ''); }
+  if (DRIFT && goneCount(time)) { const e = item('canvas', { width: 40, height: 40 }); e.style.width = e.style.height = '20px'; goneSign(e.getContext('2d'), 20, 20, 10, pathColour()); row(e, 'vortex gone from here', String(goneCount(time))); }
   for (const [text, sign] of trapSigns()) { const e = item('canvas', { width: 40, height: 40 }); e.style.width = e.style.height = '20px'; sign(e.getContext('2d'), 6, 20, 14, 2); row(e, text, text.endsWith('trap') ? String(ownTraps().length) : ''); }
   if (PINS.length) row(symbol('○'), 'places that hold vortices', String(PINS.length));
   if (fullHoles()) { const e = item('canvas', { width: 40, height: 40 }); e.style.width = e.style.height = '20px'; const c = e.getContext('2d'); c.beginPath(); c.ellipse(20, 20, 13, 9, 0, 0, 2 * Math.PI); liquidSign(c, 11, 29, 2); row(e, 'hole full of helium', String(fullHoles())); }

@@ -125,7 +125,7 @@ class PlanarFilmPhysics(FlatFilmPhysics):
         return lagrange_dofs(self.mesh, 0)
 
     def renderer(self):
-        return FEMFieldRenderer(self, self.name, film_field_infos(('x', 'y'), self.wave_study, self.in_time),
+        return FEMFieldRenderer(self, self.name, film_field_infos(('x', 'y'), *self.field_labels),
                                 self.shown_label)
 
     def fem_field(self, component) -> tuple:
@@ -201,7 +201,7 @@ class LineFilmPhysics(FlatFilmPhysics):
         return held
 
     def renderer(self):
-        return FilmLineRenderer(self, self.name, film_field_infos(('x', 'y'), self.wave_study, self.in_time))
+        return FilmLineRenderer(self, self.name, film_field_infos(('x', 'y'), *self.field_labels))
 
     def window_field(self, component):
         """float32 (nx, 1) cell means of a component on the backend."""

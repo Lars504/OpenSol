@@ -46,6 +46,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - A solver attribute built from a film space goes into the class attribute `space_parts` of its family, or is made
   again when `solver.static_space` is another object.
 - A new source of flow or body of helium is invisible in pictures until `film_view.film_scene` fills it.
+- Turns of a vortex in a run in time are those round the middle of its way (`_round_trips`): a wave shakes it, so the
+  bends of its path count nothing.
 - `film_view._round_bodies` turns the section under a flat film around its axis; the film lies at z = 0. The motion of
   a solid is drawn from its modes (`FaceModes.body`), not in a driven response or with a displacement of the foot.
 

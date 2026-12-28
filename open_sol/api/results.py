@@ -922,8 +922,17 @@ class Results(ResultsPages):
                 freq_index = self._brightest_frequency(key, physics, feature, len(result['frequency']))
             result = self.session.feature_result(physics, feature, freq_index=freq_index)
             freq_index = None   # the result now holds the 2D 'intensity' of that frequency
-        return save_result_figure(result, path, title=title or key, freq_index=freq_index,
+        return save_result_figure(result, path, title=title or self._titled(key), freq_index=freq_index,
                                   curves=self._analytic_overlays(key, result))
+
+    def _titled(self, key) -> str:
+        """'label of the feature (key)', the key alone where the model does not tell it."""
+        physics, _, name = key.partition('.')
+        for physics_spec in () if self.spec is None else self.spec.physics:
+            for feature in physics_spec.features if physics_spec.name == physics else ():
+                if feature.name == name:
+                    return f'{get_registry().physics_type(physics_spec.type).feature_type(feature.type).label} ({key})'
+        return key
 
     def _analytic_overlays(self, key, result):
         """[(name, abscissa, values, series)] of the analytic curves targeting result key (far field: per curve one at
@@ -949,7 +958,7 @@ class Results(ResultsPages):
         parameters = self._built_parameters()
         curves = [(curve.name, *feature_curve(curve, result, parameters), curve.series)
                   for curve in self.spec.analytic_curves if curve.target == key and curve.x_column == x_column]
-        return save_result_figure(table_xy(result, x_column), path, title=f"{key} vs {x_column or 'row'}",
+        return save_result_figure(table_xy(result, x_column), path, title=f"{self._titled(key)} vs {x_column or 'row'}",
                                   curves=curves)
 
     def _line_curve_figure(self, curve, path):

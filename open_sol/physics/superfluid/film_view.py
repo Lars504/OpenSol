@@ -431,6 +431,14 @@ def _turned(history) -> np.ndarray:
     return np.where(np.isnan(turned), from_places, turned)
 
 
+def _round_trips(places) -> float:
+    """Times that a way (t, 2) goes round its own middle; what goes to and fro does not count."""
+    places = places[np.isfinite(places).all(axis=1)] @ [1.0, 1j]
+    away = places - places.mean()
+    angle = np.unwrap(np.angle(away[away != 0.0]))
+    return float(abs(angle[-1] - angle[0])) / (2.0 * math.pi) if len(angle) else 0.0
+
+
 def _gaps(turned) -> np.ndarray:
     """(k, ..) bool: more than WIDEST_TURN since the place before."""
     return np.concatenate([np.zeros((1, *turned.shape[1:]), dtype=bool),
@@ -518,14 +526,18 @@ def _planar_vortices(solver, history, notes) -> tuple:
     quanta_of = {**present.quanta_of, **({} if history is None else history.quanta_of)}
     quanta_of.update(zip(present.numbers.tolist(), present.quanta.tolist()))
     if history is not None:
-        turned = _turned(history)
+        turned, every_step = _turned(history), bool(np.isnan(np.array(history.turned)).all())    # a run in time
         moments = _kept_moments(history, turned)
         places, states = _states(history, moments)
         gaps = _gaps(turned[moments])
         steps = np.linalg.norm(np.diff(places, axis=0, prepend=places[:1]), axis=-1)
         bends = np.abs(np.diff(turned[moments], axis=0, prepend=turned[moments][:1]))
-        # a line this short hides nothing
-        gaps &= ~((steps < SHORT_STEP * np.ptp(solver.mesh.points, axis=0).max()) & (bends <= math.pi))
+        short = SHORT_STEP * np.ptp(solver.mesh.points, axis=0).max()
+        if every_step:                             # its true way between the moments, as a wave shakes it
+            ways = np.linalg.norm(np.diff(np.array(history.positions), axis=0), axis=-1)
+            ways = np.concatenate([np.zeros((1, history.count)), np.cumsum(np.nan_to_num(ways), axis=0)])[moments]
+            steps, bends = np.diff(ways, axis=0, prepend=ways[:1]), 0.0
+        gaps &= ~((steps < short) & (bends <= math.pi))                         # a line this short hides nothing
         times = np.array(history.times)[moments]
     result, kept, moves, open_ways = [], [], False, []
     for number, quanta in sorted(quanta_of.items()):
@@ -538,7 +550,8 @@ def _planar_vortices(solver, history, notes) -> tuple:
                 moves, gap = True, gaps[:, number - 1] & (state != ABSENT)
                 if gap.any():
                     path['path_gap'] = gap.astype(np.int32)
-                    open_ways.append((number, float(np.abs(np.diff(turned[:, number - 1])).sum()) / (2.0 * math.pi)))
+                    open_ways.append((number, _round_trips(np.array(history.positions)[:, number - 1]) if every_step
+                                      else float(np.abs(np.diff(turned[:, number - 1])).sum()) / (2.0 * math.pi)))
         if index is None and not path:
             continue
         held = FREE if index is None else int(present.held[index])
@@ -548,7 +561,8 @@ def _planar_vortices(solver, history, notes) -> tuple:
             quanta=int(quanta), pinned=held != FREE, hole=hole, label=f'vortex {number}', **path))
         kept.append(number - 1)
     if open_ways:
-        notes.append(_open_note(open_ways))
+        notes += [_open_note(own) for own in ([way for way in open_ways if way[1] >= 1.0],
+                                              [way for way in open_ways if way[1] < 1.0]) if own]
     currents, edges, holes = [], vortices.edges, []
     ever = present.hole_quanta != 0
     if history is not None:
@@ -600,7 +614,8 @@ def _turns_of(turns) -> tuple:
 
 def _open_note(turns) -> str:
     who, ending, often = _turns_of(turns)
-    return (f'{who} turn{ending} round {often}, in places more than a quarter turn between two recorded times: there '
+    motion = f'turn{ending} round {often}' if turns[0][1] >= 1.0 else f'move{ending} to and fro on the way'
+    return (f'{who} {motion}, in places more than a quarter turn between two recorded times: there '
             f'the recorded places are dots, {NOT_JOINED}')
 
 

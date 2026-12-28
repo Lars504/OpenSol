@@ -234,7 +234,7 @@ class AxisymmetricFilmPhysics(SuperfluidFilmBase):
         return lagrange_dofs(self.mesh, 0)
 
     def renderer(self):
-        return FEMFieldRenderer(self, self.name, film_field_infos(('s', 'phi'), self.wave_study, self.in_time),
+        return FEMFieldRenderer(self, self.name, film_field_infos(('s', 'phi'), *self.field_labels),
                                 self.shown_label)
 
     def fem_field(self, component) -> tuple:
