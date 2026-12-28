@@ -3,7 +3,7 @@ RunControl.checkpoint (also when cancelled while paused), a paused transient run
 count running time only while summary wall_time stays the wall clock, and app_state.run_status takes the paused
 time off a sweep's time remaining; registered by study.register. Warnings of
 computed results reach the run log once (study.tell_result_warnings), what a run that ended early or a study without
-some result gives to the readers of api.Results, the texts of events and failures, a build's memory warning
+some result gives to the readers of api.Results, the lines of a long build, the texts of events and failures, a build's memory warning
 knows the host items of the cpu backend, and a derived series is quiet about values that come with the first step."""
 import threading
 import time
@@ -127,9 +127,38 @@ def _status_checks(add):
     add('sweep_eta_excludes_pause', shown == expected, {'eta': shown, 'expected': expected})
 
 
+def _build_line_checks(add):
+    """BuildProgress on a fake clock: the lines of a step of 4 s, of one of 28 s that logs once, and of a quiet row of
+    short steps."""
+    from ..core.build_progress import BuildProgress, report
+    now, lines = [0.0], []
+    progress = BuildProgress(lambda level, message: lines.append((now[0], message)), clock=lambda: now[0])
+
+    def wait(seconds):
+        for _ in range(seconds):
+            now[0] += 1.0
+            progress.look()
+    progress.begin('short')
+    wait(4)
+    progress.begin('long')
+    wait(12)
+    progress.log('info', 'a word')
+    progress.report(0.4)
+    wait(16)
+    progress.begin(None)
+    for step in range(3):
+        progress.begin(f'step {step}')
+        wait(4)
+    report(0.5)   # outside a build: nothing
+    add('build_lines', lines == [
+        (9.0, 'Building: long, 5 s so far'), (16.0, 'a word'), (26.0, 'Building: long, 40 %, 22 s so far'),
+        (32.0, 'Building: long done in 28 s'), (42.0, 'Building: step 2, 2 s so far')], lines)
+
+
 def _check_progress_pause(_results_by_name):
     """Failed sub-checks (error = their count, tolerance 0)."""
     checks = SubChecks()
+    _build_line_checks(checks.add)
     _clock_checks(checks.add)
     _status_checks(checks.add)
     _run_checks(checks.add)

@@ -10,7 +10,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..core import gpu_memory
+from ..core import gpu_memory, run_log
 from ..core.backend import array_module_of, cp, to_host
 from ..core.constants import C0, TENSOR_MESH
 from ..core.damped_iteration import AndersonHistory
@@ -1020,7 +1020,8 @@ def _run_built(session, spec, registry, emit, control, service):
     session.phase_memory = {}   # this run's measured_phase records
     study_start = time.perf_counter()
     try:
-        additions = study_type.run(session, values, emit, control, service) or {}
+        with run_log.told_to(_log_to(emit)):
+            additions = study_type.run(session, values, emit, control, service) or {}
     except Cancelled:   # a run that does not handle cancellation itself
         additions = {'status': 'cancelled'}
     except Exception:   # what the solvers found before the failure may be its cause

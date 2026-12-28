@@ -12,6 +12,7 @@ from ..core import gpu_memory, host_memory
 from ..core.backend import array_module_of, cp, to_host
 from ..core.box_values import BoxValues
 from ..core.constants import DTYPE
+from ..core.build_progress import BuildProgress
 from ..core.kernels import axis_first_reduce
 from ..core.model_check import ModelCheck, model_check_of
 from ..coupling.coupling_term import TransferredPhysics, state_revisions
@@ -619,16 +620,18 @@ def build(spec, registry=None, log=None, live_parameters=()) -> Session:
     """Validate and build spec into a Session (GPU); ModelError lists the problems at their node paths.
     live_parameters: a reused sweep build's swept parameter and its dependents (BuildContext.follow_parameters)."""
     from .meshing import element_meshes_kept
-    with element_meshes_kept():   # an element mesh made for the memory judgement is the one the domain stage uses
-        return _build(spec, registry, log, live_parameters)
+    # an element mesh made for the memory judgement is the one the domain stage uses
+    with element_meshes_kept(), BuildProgress(log if log is not None else _print_log) as progress:
+        return _build(spec, registry, progress, live_parameters)
 
 
-def _build(spec, registry, log, live_parameters):
-    """build() inside its element mesh scope."""
+def _build(spec, registry, progress, live_parameters):
+    """build() inside its element mesh scope and with its progress lines."""
     from .validate import validate
     start = time.perf_counter()
     registry = registry if registry is not None else get_registry()
-    log = log if log is not None else _print_log
+    log = progress.log
+    progress.begin('checks and estimates')
     _warm_cudss(spec, registry)   # the library load overlaps validation and meshing
 
     budget = gpu_memory.budget_bytes()
@@ -648,9 +651,11 @@ def _build(spec, registry, log, live_parameters):
         # then the meshes are built (kept for the domain stage, so no second mesher run; one that cannot fit in the RAM
         # is refused before its mesher runs) and the memory and size judgements and the ledger check are on their counts
         _raise_errors(validate(spec, registry, estimates=estimates), log)
+        progress.begin(CHECK_MESHING_STAGE)
         meshing_start = time.perf_counter()
         estimates = _built_estimates(spec, registry, estimates, log)
         meshing_seconds = time.perf_counter() - meshing_start
+        progress.begin('checks and estimates')
     issues = validate(spec, registry, memory_budget=budget, host_budget=host_budget, estimates=estimates)
     _raise_errors(issues, log)
     _log_issues(issues, log)
@@ -667,7 +672,7 @@ def _build(spec, registry, log, live_parameters):
     estimate = _memory_estimate(estimates, log, budget)
     from .meshing import kept_element_mesh_keys
     kept_mesh_keys = kept_element_mesh_keys()   # before meshing: the build estimate skips a mesher run reusing one
-    ledger = gpu_memory.MemoryLedger(backend=solver_backend(spec))   # cpu: traced numpy bytes (tracemalloc)
+    ledger = gpu_memory.MemoryLedger(solver_backend(spec), progress.begin)   # cpu: traced numpy bytes (tracemalloc)
     ledger.add_time('validation + mesh / memory estimates', validated - start - meshing_seconds)
     if meshing_seconds:
         ledger.add_time(CHECK_MESHING_STAGE, meshing_seconds)
@@ -680,6 +685,7 @@ def _build(spec, registry, log, live_parameters):
         raise
     finally:
         ledger.stop()
+    progress.begin('run-time estimate')
     session.build_memory = _memory_record(ledger, estimate, compare=True)
     log('info', gpu_memory.ledger_time_text(session.build_memory))
     _log_build_estimate(spec, estimates, session.build_memory, kept_mesh_keys, log)

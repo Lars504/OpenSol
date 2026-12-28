@@ -4614,7 +4614,7 @@ Resonances with region_energy_fraction below this are dropped (counted in the st
 
 #### `em_fdfd_3d.resonance_table.min_q_factor`
 
-Resonances that decay with a lower Q are left out, and the search goes on for others in their place: up to twice it doubles the number of eigenvalues, so it may take a few times as long (not in the time estimate) and may still find fewer than n_resonances.
+Resonances that decay with a lower Q are left out, and the search goes on for others in their place: up to twice it doubles the number of eigenvalues, so it may take a few times as long and two to three times the memory (`check` states the memory of the widest search, the time estimate holds the first one), and may still find fewer than n_resonances.
 - Where many are left out, search 'band' of the eigenfrequency study is faster and finds every resonance of a frequency range: there they only shorten its steps.
 - The notes of the table name the left out ones; resonance_number counts the kept ones, as everywhere else (selected resonance, optomechanics, sweeps).
 - 0 keeps all.

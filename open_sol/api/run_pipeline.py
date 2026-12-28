@@ -65,9 +65,10 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
         parameters=None, backend=None, snapshots=True, html=False) -> 'Results':
     """Build + run a spec on this thread, blocking (never next to a GUI BackendWorker in one process) -> Results;
     progress: True prints short lines, those of the running study at most every 2 s (ProgressPrinter to stdout), or
-    callable(event), which gets every event but live frames (str(event) is its short line); parameters {name:
-    expression} and backend ('auto' | 'gpu' | 'cpu': solver_defaults.backend) override the model (kept in model.json);
-    snapshots False stores only the final state (StudyType.final_state_settings, not kept in model.json). html True
+    callable(event), which gets every event but live frames (str(event) is its short line; the lines of a long build
+    come from a helper thread, one call at a time); parameters {name: expression} and backend ('auto' | 'gpu' | 'cpu':
+    solver_defaults.backend) override the model (kept in model.json); snapshots False stores only the final state
+    (StudyType.final_state_settings, not kept in model.json). html True
     (<out_dir>/<name>.html) or a path: writes the web page of Results.export_html() while the run is live; an
     eigenfrequency run without a mode_shapes feature gets one (schema.with_gui_run_features, kept in model.json). With
     out_dir it always writes summary.json + log.txt (a failed report write: status 'failed'); without, a failed build

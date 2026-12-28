@@ -2068,6 +2068,11 @@ def _mapped_section_mask(name, resolved, x_mapped, y_mapped, xp, z=None):
     if z is None:
         return rasterize(name, resolved, x_mapped, y_mapped, xp)
     shape = _domain_shape(name, resolved)
+    if shape.kind == 'array' and len(shape.values['inputs']) >= _BUCKETED_COPIES:
+        inside = _array_points(shape, resolved, (x_mapped.reshape(-1), y_mapped.reshape(-1)),
+                               lambda copy, at: _mapped_section_mask(copy, resolved, *at, xp, z), xp)
+        if inside is not None:
+            return inside.reshape(x_mapped.shape)
     if shape.kind in UNION_KINDS + ('intersection',):
         masks = [_mapped_section_mask(item, resolved, x_mapped, y_mapped, xp, z)
                  for item in shape.values['inputs']]

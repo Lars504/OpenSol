@@ -11,8 +11,8 @@ from ...core.memory_estimate import (BOOL_BYTES, COMPLEX64_BYTES, COMPLEX128_BYT
                                      RoomSized, host_lu_bytes, phase_before_items, solver_item, solver_items,
                                      window_cell_count)
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
-from ...model.definition_helpers import (eigen_factorization, eigen_subspace_size, host_direct_back_end,
-                                         linear_solver_cudss, resolved_back_end, resolved_stepper_precision,
+from ...model.definition_helpers import (eigen_factorization, eigen_search, eigen_subspace_size,
+                                         host_direct_back_end, linear_solver_cudss, resolved_back_end, resolved_stepper_precision,
                                          reused_sweep, spec_merged_materials)
 from ...model.definition_resonance import point_trace_items
 from ...model.schema import (OPTIMIZATION_STUDY, PERMITTIVITY_PROPERTY_NAMES, TIME_DEPENDENT_STUDY, resolve_values,
@@ -39,7 +39,7 @@ from .definition_common import (FREQUENCY_DOMAIN_STUDY, _q_accum_referenced, _st
 from .solvers.fdtd_2d_base import PARKED_BLOCK_CELLS
 from .eigenfrequency import (FILTER_DEVICE_BLOCK_COLUMNS, FILTER_ITEM, LOW_SEARCH_PAIRS, LOW_SEARCH_SUFFIX,
                              MAX_WIDENINGS, MIXED_ARPACK_TOLERANCE, MIXED_EIGS_REFINEMENTS, PML_RESONANCE_FRACTION,
-                             SHIFT_RELATIVE_OFFSET, single_basis_search)
+                             SHIFT_RELATIVE_OFFSET, single_basis_search, widest_search)
 from .fdtd_solve_methods import YEE_2D_STEP_ITEM, fdtd_solve_method
 from .focused_beam import wave_count
 from .materials import GYRATION_Z, LOSSLESS_TANGENT
@@ -450,8 +450,12 @@ def resonance_search_method(*, unknowns, unknowns_text, row_entries, target_wave
                          + (', then a Rayleigh quotient per eigenvalue' if polished else '')))
     set_up = (f'The {field} is {unknowns_text}: {int(unknowns):,} unknowns. No matrix is built yet: that is '
               'the first step of the study.')
+    # a band is searched by further shifts, not by wider passes
+    row_bytes = 8 if search['basis_on_device'] and 'complex64' in search['basis'][0] else COMPLEX128_BYTES
+    widest = None if search['in_band'] else widest_search(unknowns, n_wanted, n_basis, int(basis_setting),
+                                                          search['basis_on_device'], row_bytes)
     return SolveMethod(steps, resolved=tuple(resolved), set_up=set_up, equation=formulation.equation,
-                       symbols=formulation.symbols, diagram=formulation.diagram)
+                       symbols=formulation.symbols, diagram=formulation.diagram, widest=widest)
 
 
 def _low_search_step(symmetric, factor, applied, search) -> MethodStep:
@@ -513,8 +517,8 @@ def _resonance_search(context, n_resonances, unknowns, own_cudss, filter_entries
                       scaled_block=None, sparse_mass_entries=0, symmetric_search=False, ldlt=None,
                       polished_double=False, real_values=False, *, spectral_map):
     """(host items, transient items, search) of a search for n_resonances on the run backend: resonance_search_items
-    and its resonance_search_parts (search, with 'n_wanted' / 'n_basis' / 'asked' added: what resonance_search_method
-    takes) on the sizes of mode_methods.resonance_search_sizes (2 n_resonances + 10 wanted within 1 .. unknowns - 2, the
+    and its resonance_search_parts (search, with 'n_wanted' / 'n_basis' / 'asked' / 'in_band' added: what
+    resonance_search_method takes) on the sizes of mode_methods.resonance_search_sizes (2 n_resonances + 10 wanted within 1 .. unknowns - 2, the
     Arnoldi basis of the eigen subspace_size, else basis_per_wanted x wanted, else scipy's); real_values passed on;
     symmetric_search (solve_resonances(symmetric=True): A itself complex symmetric, FEM and the BOR FIT operator): the
     filter's lower triangles; ldlt (None = symmetric_search; True also for a symmetrized D A without Bloch phase /
@@ -529,7 +533,7 @@ def _resonance_search(context, n_resonances, unknowns, own_cudss, filter_entries
                  sparse_mass_entries, symmetric_search, single_basis, symmetric_search, real_values)
     host_items, transient_items = resonance_search_items(*arguments)
     search = {**resonance_search_parts(*arguments), 'n_wanted': n_wanted, 'n_basis': n_basis,
-              'asked': searched_text(context)}
+              'asked': searched_text(context), 'in_band': eigen_search(context.spec) == 'band'}
     return host_items, transient_items, search
 
 

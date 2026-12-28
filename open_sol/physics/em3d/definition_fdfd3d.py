@@ -18,8 +18,8 @@ from ...core.solve_method import HeldObject
 from ...fem.assembly3d import nedelec_stream_bytes
 from ...fem.curved3d import curved_estimates
 from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZATION_PARAM, eigen_factorization,
-                                         eigen_role, eigen_subspace_size, element_order, evaluates_to,
-                                         host_direct_back_end, linear_solver_cudss, merged_materials,
+                                         eigen_role, eigen_search, eigen_subspace_size, element_order,
+                                         evaluates_to, host_direct_back_end, linear_solver_cudss, merged_materials,
                                          optimization_evaluations, parkable_material_arrays, plain_number,
                                          resolved_back_end, selected_material_data)
 from ...model.schema import (FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY, OPTOMECHANICS_STUDY, DomainRequirements,
@@ -1003,7 +1003,8 @@ def _resonance_method(settings_values, context, unknowns, discretisation, sizes,
         basis_setting=eigen_subspace_size(context.solvers),
         tolerance_setting=0.0 if eigen is None else float(eigen.values.get('tolerance', 0.0)),
         tolerance_floor=ARPACK_TOLERANCE_FLOOR if open_model else 0.0, factorization=factorization, general=general,
-        spectral_map='squared_cayley', search={**search, 'asked': searched_text(context)},
+        spectral_map='squared_cayley', search={**search, 'asked': searched_text(context),
+                                                 'in_band': eigen_search(context.spec) == 'band'},
         assembled=[label for label, _ in assembled_items], assembly_work=(_ASSEMBLY_ITEM,),
         # the factor itself (host, or cuDSS outside the pool) and cuDSS's operator copies; one application's vectors
         factor=[label for label, _ in factor_items] + [label for _, label, _ in cudss_items[:-1]]
