@@ -1,10 +1,11 @@
-"""LightPattern: steady light over a flat superfluid film, given as a pattern in the drawing plane. It thins or thickens
-the film at rest through its potential on the surface, and with it guides vortices (vortex_traps.py). Host numpy."""
+"""LightPattern: steady light over a superfluid film, given as a pattern in the drawing plane or, in 3D, in
+space. It thins or thickens the film at rest through its potential on the surface, and with it guides vortices
+(vortex_traps.py). Host numpy."""
 # Potential. Peak phasors E of the light at the film surface, on the vacuum side of it (E_t along, E_n across the
 # surface). Helium (eps_h) that replaces vacuum gains the energy per mass
 #   V = -(eps0 / (4 rho)) (eps_h - 1) (|E_t|^2 + |E_n|^2 / eps_h)       <= 0: thicker where it is bright,
 # the same as optics.py ("Chemical potential") with eps_a = 1 and D_n = eps0 E_n; the outward pressure is -rho V.
-# Pattern. V = -v0 g(x, y), g >= 0 with the largest value 1. The strength v0 is given once, as
+# Pattern. V = -v0 g(x, y), in 3D g(x, y, z), g >= 0 with the largest value 1. The strength v0 is given once, as
 #   the peak of |E|^2:   v0 = eps0 (eps_h - 1) (1 - q + q / eps_h) |E|^2 / (4 rho),   q = |E_n|^2 / |E|^2 everywhere,
 #   N photons or their energy N h f:   v0 = N h f' / (rho int g dA),   f' = -df / d(eta) > 0 [Hz/m]: how far the
 #     frequency of the resonance falls per metre of film added evenly on the drawn film. (N photons gain -N h f'

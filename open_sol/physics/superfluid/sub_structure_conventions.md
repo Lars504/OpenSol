@@ -299,6 +299,9 @@ objects and every registration point are in the header of `solver.py`. Here is o
   edge line, so a new one takes its quanta by itself; at the last line without a pole at the start `current` pays.
 - Recorded places of a vortex may lie many turns apart: never join them by lines, nor sum their distances, without the
   `turned` of the history (and the summed angle on outlines). `film_view` draws gaps, on outlines the slow drift.
+- Traps on 3D faces: `vortex_traps_surface.SurfaceTraps`, the search of `vortex_traps` with the methods of `_Search` under
+  "the plane" and the map overridden: a new step of the search that knows places of the plane only belongs into such a
+  method. Within 2 elements of a sharp edge its energies are off by up to e0 D / 2 (table in the header of the module).
 - A ring of light with 2 M spots has 2 M waves along its trap: rays around a ring take their number from
   `vortex_traps._Waves`, a fixed one (24, 32) samples the bright spots only and reads far too deep a trap.
 - Waves at rest that nearly coincide are any mixture of what the flow tells apart: never read the diagonal of their
@@ -509,11 +512,12 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Film seen from above on a solid: helium on rim and underside, light (features, optomechanics,
   quantum_noise; in time typed light with `shift_per_displacement`), solids that are not
   axisymmetric, faces that are not flat.
-- Vortices that move on 3D films: waves, light, heat or a vibrating solid beside them, light patterns that hold them,
-  corners where three sharp edges meet (the run stops there), splittings along the way, the flow at later times in the
+- Vortices that move on 3D films: waves, light or heat that change in time or a vibrating solid beside them, corners
+  where three sharp edges meet (the run stops there), splittings along the way, the flow at later times in the
   picture, vortices handed on to a next run.
 - Light, heat and vibration on a mesh of the faces alone (`MeshSpec.film_only`): they couple within one mesh only.
-  `space_surface.carry_matrix` reads film values from the volume mesh; nothing uses it yet.
+  `space_surface.carry_matrix` reads film values from the volume mesh; nothing uses it yet. (`light_pattern` is no field
+  of the mesh and works on either.)
 - `swing`: vortices that feel the swing (over the film at rest they do not), pairs driven off resonance together
   (`response_tensor` adds them), frequency that depends on the height (only told), several drives.
 - Inner corners: vortices and currents in 3D (the corner's current is a jump of the stream function) and over a
@@ -557,8 +561,10 @@ objects and every registration point are in the header of `solver.py`. Here is o
   planar films, the pull per photon against the radius as a table from the axisymmetric type.
 - Light that holds vortices: light that changes in time in a `trap_table` (a run in time has it), heat of a
   `light_pattern` without a heat physics or `steady_photons` (its table says so), light solved again on the
-  dented film, the superflow that feeds evaporation in the energy of a vortex (it has sources; only told), traps of
-  several vortices together, traps on 3D faces, random paths by heat (the times are rates).
+  dented film, the superflow that feeds evaporation in the energy of a vortex and in the ways of vortices on 3D films (it
+  has sources; only told), traps of several vortices together, random paths by heat (the times are rates).
+- Traps on 3D faces: films without an edge or with handles (refused), minima on sharp edges (only named), the picture of
+  the traps in `film_view`, a map from fewer solves than one per mesh corner (14 ms each).
 - Convex edges: corners where three creases meet, walls that change the angle of an edge as they vibrate, 45 degree
   chamfers on 3D meshes of flat facets (`convex_edges`).
 - Vortices: 1D films, clusters on 3D faces, there also a flow with mirror planes;

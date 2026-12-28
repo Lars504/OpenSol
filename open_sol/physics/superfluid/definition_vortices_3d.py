@@ -37,7 +37,8 @@ _START_COLUMNS = (('source', '1'), ('number', '1'), ('earlier_number', '1'), *_P
                   ('held', '1'), ('earlier_x', 'm'), ('earlier_y', 'm'))
 _FLOW_COLUMNS = (('kinetic_energy', 'J'), *((f'angular_momentum_{axis}', 'kg m^2/s') for axis in 'xyz'),
                  ('largest_speed', 'm/s'), ('largest_speed_over_third_sound', '1'))
-_AT_REST = ('in a run in time with vortices that move on a 3D solid the film itself is at rest, without waves, light and heat: ')
+_AT_REST = ('in a run in time with vortices that move on a 3D solid the film itself is at rest, without waves and without light '
+            'or heat that change in time (steady light is a light_pattern): ')
 # what would move or warm it, and what records waves
 _NOT_AT_REST = (
     'pressure_signal', 'heat_signal', 'initial_thickness', 'initial_mode', 'light_drive', 'light_heating',
@@ -413,11 +414,13 @@ SURFACE_FEATURES = (
                 'their paths.',
         description='Point vortices without mass on the film at rest, each moved by the flow of the others, by the uneven film '
                     'and by the shape of the solid, slowed by mutual friction. In a time_dependent study too the film itself '
-                    'is at rest: waves, light, heat and a vibrating solid are refused there. With friction a vortex drifts to '
-                    'thin film. A sharp edge of the drawing (30 degrees or more) can hold it: it stays part of the result, '
-                    'not lost, and moves along the edge only; on a rounded edge it comes to rest where the film is thinnest, '
-                    'which is not counted as held. How firmly a sharp edge holds is right only where the elements beside it '
-                    'are no longer than some film thicknesses; several vortices near one need this most. Where three sharp '
+                    'is at rest: waves, light and heat that change in time and a vibrating solid are refused there. Steady light '
+                    '(light_pattern), and outside of such a study the heat of a coupled heat physics, shape that film: they '
+                    'hold or drive vortices. With friction a vortex drifts to thin film. A sharp edge of the drawing (30 '
+                    'degrees or more) can hold it: it stays part of the result, not lost, and moves along the edge only; on a '
+                    'rounded edge it comes to rest where the film is thinnest, which is not counted as held. How firmly a '
+                    'sharp edge holds is right only where the elements beside it are no longer than some film thicknesses; '
+                    'several vortices near one need this most. Where three sharp '
                     'edges meet a run stops with an error. The waves of another study feel the vortices where they are '
                     'drawn. Series against x = time [s]: vortices, kinetic_energy [J], '
                     'angular_momentum_x, _y, _z [kg m^2/s], pinned (number held), friction_loss, removal_loss [J], '

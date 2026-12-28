@@ -31,7 +31,7 @@ _GRIDS = (TRIANGLE_MESH,)
 _NOT_ROUND = {
     PATTERN_FEATURE: 'a spot of light or heat beside the axis is not round: it changes the thickness of the film there, '
                      'and with it the flow of every vortex, which is known here for round films only (unlike a '
-                     f'{PIN_FEATURE}, which leaves the film as it is). A flat film: superfluid_film; light that is '
+                     f'{PIN_FEATURE}, which leaves the film as it is). Use superfluid_film_3d; light that is '
                      'even around the axis: em_fdfd_bor with an optical_deformation coupling',
     CLUSTER_FEATURE: f'scatters vortices over a flat film: give a {VORTEX_FEATURE} feature positions and angles'}
 PIN_COLUMNS = (('angle', 'deg'), ('distance', 'm'), ('film_part', '1'))            # behind those of the flat pin_table

@@ -15,10 +15,10 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from ...core.constants import C0, EPS0, K_B
+from ...core.constants import C0, EPS0, K_B, TETRAHEDRON_MESH
 from ...model.schema import SelfTestCase
 from ...model.selftest_helpers import SubChecks, no_runs
-from ...model.spec import FeatureSpec, GeometrySpec
+from ...model.spec import FeatureSpec, GeometrySpec, MeshSpec
 from .selftests_vortices import (_ALPHA, _CORE, _FRACTION, _PHYSICS, _RHO, _THICKNESS, _TYPED, CIRCULATION_QUANTUM,
                                  PLANCK, _cell, _spec, _still)
 
@@ -212,6 +212,41 @@ def _check_trap(results_by_name):
 
     _check_energy(checks, results)
     _check_heat(checks, results.session.physics[_PHYSICS])
+    return checks.result()
+
+
+def _surface_specs():
+    """The same spot on the top of a coated cylinder, whose film ends at its rim."""
+    spec = _trap_specs()['spot']
+    spec.title = 'Self-test: a vortex in a dark spot on a 3D solid'
+    spec.domain.size_z = 1.2 * _R
+    spec.geometry = [GeometrySpec('disk', 'cylinder_z', {'cx': 0.5 * _BOX, 'cy': 0.5 * _BOX, 'r': _R, 'z0': 0.1 * _R,
+                                                         'z1': 1.1 * _R})]
+    spec.meshes = [MeshSpec(name='faces', kind=TETRAHEDRON_MESH, mode='uniform', dx=0.5 * _SPOT, film_only=True)]
+    film, = spec.physics
+    film.type = 'superfluid_film_3d'
+    film.features = [feature for feature in film.features if feature.name in ('coating', 'light', 'traps')]
+    film.features[0].params['coated_faces'] = 'direction'
+    film.features[-1].params['friction'] = _GRIP
+    return {'spot': spec}
+
+
+def _check_surface(results_by_name):
+    checks, results, numbers = SubChecks(), results_by_name['spot'], _spot_numbers()
+    table = results.result(_PHYSICS, 'traps')
+    checks.add('one_trap', len(table['rows']) == 1, table['warnings'])
+    grip = 1.0 / (CIRCULATION_QUANTUM * _FRACTION * _RHO * _cell(results, 'traps', 'thickness'))          # g
+    place, exit_place = (np.array([_cell(results, 'traps', name) for name in names]) - [0.5 * _BOX, 0.5 * _BOX, 1.1 * _R]
+                         for names in (('x', 'y', 'z'), ('pass_x', 'pass_y', 'pass_z')))
+    checks.add_error('place', float(np.linalg.norm(place)) / _SPOT, 5e-2)
+    checks.add_error('on_the_face', abs(float(exit_place[2])) / _SPOT, 1e-9)
+    checks.add_relative('pass', float(np.linalg.norm(exit_place)), numbers['distance'], 5e-2)
+    checks.add_relative('depth', _cell(results, 'traps', 'depth'), numbers['depth'], 3e-2)
+    checks.add_relative('orbit_frequency', _cell(results, 'traps', 'orbit_frequency'),
+                        grip * numbers['curvature'] / (2.0 * math.pi), 0.15)          # elements of w / 2; its note says so
+    checks.add_relative('settling_time', _cell(results, 'traps', 'settling_time'),
+                        1.0 / (_GRIP * grip * numbers['curvature']), 0.15)
+    checks.add_relative('scalar', results.session.physics[_PHYSICS].scalars()['trap_depth'], numbers['depth'], 3e-2)
     return checks.result()
 
 
@@ -496,7 +531,7 @@ def _check_map(checks) -> None:
     cubic = 0.5 * (x * x + y * y) - x ** 3 / 3.0
     basins = _Basins(cubic, links, [np.flatnonzero(x > 1.59)], 1e-6, np.full(n * n, 1e-3))
     label = next(own for own in basins.passes if math.hypot(x[basins.point[own]], y[basins.point[own]]) < 0.03)
-    heights, integrals = _Search._orbits(SimpleNamespace(space=SimpleNamespace(
+    heights, integrals = _Search._orbits(SimpleNamespace(pieces=_Search.pieces, space=SimpleNamespace(
         dof_points=np.stack([x, y], 1), element_dofs=elements)), cubic, basins.labels, basins.joined(basins.passes[label][2]),
         float(cubic[basins.point[label]]), 1.0 / 6.0 - 1e-6)
     checks.add_relative('loss_of_an_orbit', integrals[0], 72.0 / 35.0, 1e-2)
@@ -521,7 +556,9 @@ def _check_curvature(checks) -> None:
             return (1.0 - rest + blur * noise.normal(),
                     turn @ (2.0 * rest * stiff * own) + blur * noise.normal(size=2), 1.0, 1.0, size)
         trap = Trap(np.zeros(2), 0.0, before, 1.0, 1.0, size, outlet=turn @ np.array([0.0, 2.4]), barrier=1.0)
-        _Search._refine_curvature(SimpleNamespace(exact=solve, sizes=np.array([size]), edges=edges), trap)
+        _Search._refine_curvature(SimpleNamespace(
+            exact=solve, sizes=np.array([size]), edges=edges, _frame=lambda place: np.eye(2),
+            _go=lambda place, steps: place + steps), trap)
         if blur:
             checks.add(name, trap.curvature is before and trap.error > USEFUL, trap.error)
         else:
@@ -572,6 +609,11 @@ TRAP_CASES = (
         'vortex over a dip of 30 % (exact) and beside a shallow one (first-order integral), the map against exact '
         'solves.',
         _trap_specs, _check_trap),
+    SelfTestCase(
+        'superfluid_film_3d_light_trap', 'Superfluid film on a 3D solid: a vortex in a dark spot of light',
+        'The dark spot in the middle of the flat top of a cylinder, on a mesh of its faces alone: place, depth, pass, orbit '
+        'frequency and settling time of the trap against the integrals of the flat film.',
+        _surface_specs, _check_surface),
     SelfTestCase(
         'superfluid_film_ring_traps', 'Superfluid film: traps of a standing ring of light',
         'A bright ring with a standing part of two waves around: four equal traps just inside it at the dark angles, '

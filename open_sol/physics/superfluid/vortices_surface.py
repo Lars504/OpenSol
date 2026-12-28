@@ -56,7 +56,7 @@ from .surface_loops import SurfaceLoops, place_of
 from .vortex_energy import friction_doubts
 from .vortex_flow_charts import ChartFlow
 from .vortex_flow_surface import SurfaceFlow
-from .vortex_light import film_temperature, is_warmed, pulling_light
+from .vortex_light import film_temperature, is_warmed, pulling_light, return_flow_texts
 from .vortex_motion_surface import MovingVortices, SurfaceHistory, SurfaceMotion, SurfaceSites
 from .vortex_pairs_surface import SurfacePairs
 from .vortex_pinning import FREE, Pinning
@@ -669,11 +669,6 @@ class SurfaceVortices(FilmVortices):
             return
         if space.order != 2:
             raise ValueError(f'{self.label}: vortices that move on a 3D solid need element_order 2')
-        light = pulling_light(self.solver)
-        if light or is_warmed(self.solver):
-            raise ValueError(f"{self.label}: vortices that move on a 3D solid do not go with "
-                             f"{'light (' + ', '.join(light) + ')' if light else 'a film that is warmer in places'} yet: "
-                             'disable the one or the other, or use superfluid_film')
 
     def _outer_lines(self) -> list:
         """Per edge line whether the film ends there at its outer edge: it does not widen from there (as from a post)."""
@@ -729,6 +724,10 @@ class SurfaceVortices(FilmVortices):
         if self.pairs is not None:
             found += self.pairs.doubts.values()
         found += history.doubts.values()
+        if is_warmed(self.solver):
+            steps, spans = np.linalg.norm(np.diff(history.positions, axis=0), axis=2), np.diff(history.times)
+            fastest = float(np.nan_to_num(steps[spans > 0.0] / spans[spans > 0.0][:, None]).max(initial=0.0))
+            found += return_flow_texts(self.solver, [], beside=fastest)[1]
         off = history.mesh_error()
         if off > UNBALANCED:
             found.append(f'the mesh gets {off:.2g} of the energy along the ways wrong (energy_balance, mesh_work_sum): the '
@@ -738,6 +737,11 @@ class SurfaceVortices(FilmVortices):
 
     def motion_notes(self) -> list:
         loops, notes = self.loops, ['the film is at rest, and the arrows of its flow in the picture are those of the start']
+        light = pulling_light(self.solver)
+        if light or is_warmed(self.solver):
+            causes = [f"'{name}' (light)" for name in light] + ['the heat of the solid'] * is_warmed(self.solver)
+            notes.append(f"the film on which the vortices move is shaped by {' and '.join(causes)}, the same all "
+                         'the time')
         beside = np.unique(loops.edge_elements[loops.creases])
         if len(beside) and not self.charts.uniform:
             size, thickness = float(np.median(self.solver.element_sizes[beside])), self.mean_thickness(beside)
