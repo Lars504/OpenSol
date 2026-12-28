@@ -40,6 +40,18 @@ it; and what the linear film expects of the run (host numpy)."""
 # The Newton matrix of the film (nonlinear.py) does not know the light nor the solid: that slows the rounds by about
 # (omega a / 2)^2 x 2 |d omega| / omega, d omega the shift of the wave by the light, and changes no result.
 #
+# Flow. Vortices and currents: v0 of the moment is in the film equations of every step (nonlinear.py), vortices ride on
+# the film as light and heat move it (vortex_drift.FilmNow) and leave their friction heat in it. The film at rest, from
+# which s counts, has the dent P = rho_s v0^2 / 2 of the first arrangement in it, so nothing is counted twice; the film
+# equations keep that dent where it was. Its way with moving vortices is in s alone, as the slow film has it
+# (FlowShift): with F y = w - (its mean by area), F the restoring forces of the film, a pressure P moves the resonance by
+#   s = -y . int P N dA,   and P = rho_s v0^2 / 2 by   s_v = -dE/de of the flow energy E at the thickness d + e y,
+# which has the cores right (hollow, a0). A vortex that moves with u_i adds P = -rho u_i . v0i, from
+# the phase of its flow that moves along (Bernoulli's equation beside a moving vortex), with its images:
+#   s_u = -sum_i kappa n_i D_i (z x u_i) . grad zeta(x_i),   int D grad zeta . grad N dA = int rho y N dA for every N.
+# Of order (v0 / c3)^2. Waves are too fast for that dent (their part in u_i is left out), and that it moves makes no
+# waves here. hbar n s_v is also the energy of the vortex in the light.
+#
 # What the heating changes: the film has its temperature in entropy, heat capacity, evaporation and superfluid share
 # (heating.py). C, K and the law of G stay those at T0, density and surface tension of helium too.
 #
@@ -58,7 +70,9 @@ from ...model.definition_quantum import noticed_heating
 from ..acoustics.signals import Signal
 from ..heat.harmonic_heat import LumpedSolid
 from .heating import _NOTHING, _SETTLED, SolvedHeat
+from .laws import CIRCULATION_QUANTUM
 from .nonlinear import STEPS_PER_PERIOD, signal_step
+from .vortex_flow import turned
 
 AT_ONCE = 20.0                 # linewidth [Hz] / fastest frequency of the run from which light follows at once
 RAMP_STEPS = 20                # steps in rise_time
@@ -74,6 +88,8 @@ _ROOT_STEPS = 40
 _DARK = 1e-6                   # pull of a wave / the largest up to which light does not see it
 _SLOW = 1e-3                   # frequency / the slowest wave at which H stands for H(0): after some 1000 periods
 _SAME_WAVE = 0.2               # x its frequency: further off the root is another wave
+_TRIED = 1e-2                  # largest relative change of the thickness from which FlowShift takes its slope
+FLOW_SERIES = ('vortex_shift', 'Hz')
 SERIES = (('photon_number', '1'), ('resonance_shift', 'Hz'), ('absorbed_power', 'W'), ('solid_heating', 'K'))
 
 
@@ -125,6 +141,52 @@ class LaserPower:
                          for first, last in zip(ends[:-1], ends[1:]))) / span
 
 
+class FlowShift:
+    """Shift [rad/s] of the resonance by the dent that vortices and currents make in the film (header "Flow"). pull
+    (n_dofs,): load of the shift by a change of the thickness."""
+
+    def __init__(self, solver, pull):
+        import scipy.sparse
+        from ...solvers.sparse_direct import SparseDirectSolver
+        self.vortices, helium = solver.vortices, solver.helium
+        self.vortices._require_flow()
+        space, thickness = self.vortices.edges.space, self.vortices._rest_thickness
+        areas, linear = np.asarray(space.mass() @ np.ones(space.n_dofs)), SparseDirectSolver(backend='cpu')
+        parts = [space.component_of_dof == part for part in range(space.n_components)]
+        kept = scipy.sparse.csr_matrix([areas * part for part in parts if not (part & space.held).any()])
+        free = np.concatenate([~space.held, np.ones(kept.shape[0], dtype=bool)])
+        matrix = scipy.sparse.bmat([[solver.new_film(terms=False).restoring_matrix, kept.T], [kept, None]],
+                                   format='csr')[free][:, free]
+        found = np.zeros(len(free))
+        found[free] = linear.factorize_host(matrix, real=True).solve_host(
+            np.concatenate([pull, np.zeros(kept.shape[0])])[free])
+        answer = found[:space.n_dofs]                                                                           # y
+        self._size = _TRIED * float(thickness.min()) / float(np.abs(answer).max())
+
+        def mobile(height):
+            return helium.density * np.asarray(helium.superfluid_fraction(height)) * height
+        self._flows = [self.vortices._new_flow(mobile(thickness + side * self._size * answer)) for side in (1.0, -1.0)]
+        local, dofs = space.values_at_quadrature(thickness), np.arange(space.n_dofs)
+        load = helium.density * space.load(space.values_at_quadrature(answer))
+        first = np.array([dofs[part][0] for part in parts])                    # zeta is known up to a constant
+        inside = np.setdiff1d(dofs, first)
+        self._zeta = np.zeros(space.n_dofs)
+        stiffness = space.stiffness(mobile(local))[inside][:, inside].tocsr()
+        self._zeta[inside] = linear.factorize_host(stiffness, real=True, symmetric=True).solve_host(load[inside])
+
+    def __call__(self, present) -> float:
+        """Of a VortexArray."""
+        motion, flow = self.vortices.motion, self.vortices.flow
+        more, less = (present.solve(own).energy(motion.core_radius) for own in self._flows)
+        shift = (less - more) / (2.0 * self._size)
+        if len(present):
+            now = motion.at_rest(present, flow)
+            slope = flow.slope_at(self._zeta, now.solution.elements, now.solution.reference)
+            shift -= CIRCULATION_QUANTUM * float((present.quanta * now.mass
+                                                  * (turned(now.velocity) * slope).sum(axis=1)).sum())
+        return shift
+
+
 class LightInTime:
     """The light of a light_drive in a run in time (header). drive: light_heating.LightDrive (photon_number at
     `detuning` from the film at rest without light), heating: function that gives the LightHeating, power: LaserPower.
@@ -138,7 +200,8 @@ class LightInTime:
         self.shift = 0.0                       # [rad/s] now
         self.absorbed = 0.0                    # [J] in the whole body since the start
         self.heat = None                       # LightHeat, None without a film temperature
-        self._origin = self._rest = None
+        self._origin = self._rest = self._flow = None
+        self._offset = self.flow_shift = self._dented = 0.0         # [rad/s]: without waves, of the moved dent, its start
 
     @property
     def label(self) -> str:
@@ -152,7 +215,7 @@ class LightInTime:
     def build(self, stepper) -> None:
         """The light on this film, with every refusal."""
         solver, heating, drive = stepper.solver, self._heating(), self.drive
-        heating._refuse(solver)
+        heating._refuse(solver, in_time=True)
         if solver.corner_helium() is not None:
             raise ValueError(f'{self.label}: the light on helium in inner corners is not known here: leave '
                              'corner_helium out')
@@ -186,6 +249,8 @@ class LightInTime:
             self.film_heat = self.power_per_photon * absorbed.surface / self.space.weights
         self.solid = light.solid
         self._check_speed(stepper)
+        if solver.vortices is not None and solver.vortices.motion is not None:
+            self._flow = FlowShift(solver, light.pull)
         self.notes = [*(text for level, text in light.messages if level != 'warning'), light.source_text]
         self.warnings = [text for level, text in light.messages if level == 'warning']
 
@@ -201,12 +266,21 @@ class LightInTime:
     def begin(self, rest) -> None:
         self._origin, self._rest, self._offset = rest.thickness, None, 0.0
         self.times, self.rows = [], []
-        self.photons = self.absorbed = 0.0
+        self.photons = self.absorbed = self.flow_shift = 0.0
         self._follow(rest)
 
     def _follow(self, rest) -> None:
-        if rest is not self._rest:
-            self._rest, self._offset = rest, float(self.light.pull @ (rest.thickness - self._origin))
+        """The film at rest and the flow of the moment: where the resonance is without waves."""
+        if rest is self._rest:
+            return
+        known, self._rest = self._rest, rest
+        still = float(self.light.pull @ (rest.thickness - self._origin))
+        if self._flow is not None:
+            present = self._flow.vortices.present
+            if known is None or known.profile is not rest.profile:                  # this one has their dent in it
+                self._dented = self._flow(present)
+            self.flow_shift = self._flow(present) - self._dented
+        self._offset = still + self.flow_shift
 
     # ---- a step ----
     def prepare(self, time, span, rest) -> None:
@@ -229,7 +303,8 @@ class LightInTime:
         self.shift = self._offset + float(self.light.pull @ eta)
         photons = self.peak * float(self.power(time)) / (1.0 + ((self.shift - self.detuning) / (0.5 * self.kappa)) ** 2)
         warmest = 0.0 if self.heat is None or self.heat.solid is None else float(self.heat.solid_rise.max())
-        return photons, self.shift / _TWO_PI, photons * self.power_per_photon, warmest
+        found = photons, self.shift / _TWO_PI, photons * self.power_per_photon, warmest
+        return found if self._flow is None else (*found, self.flow_shift / _TWO_PI)
 
     def sample(self, stepper, time) -> None:
         """A record of the stepper."""
@@ -254,17 +329,17 @@ class LightInTime:
 
     def result(self) -> dict:
         """'xy' result vs time [s]."""
-        columns = np.array(self.rows).T
+        columns, named = np.array(self.rows).T, SERIES if self._flow is None else (*SERIES, FLOW_SERIES)
         return {'kind': 'xy', 'x': np.array(self.times), 'x_label': 'Time', 'x_unit': 's', 'y_label': 'light',
-                'series': {name: column for (name, _), column in zip(SERIES, columns)}, 'series_units': dict(SERIES),
+                'series': {name: column for (name, _), column in zip(named, columns)}, 'series_units': dict(named),
                 'photon_number': self.drive.photon_number, 'detuning_linewidths': self.drive.detuning,
                 'warnings': list(self.warnings), 'notes': [*self.notes, IN_THE_RUN if self.heats else NO_HEAT]}
 
     def state(self):
-        return self._origin, self._offset, self._rest, self.absorbed, self.photons
+        return (self._origin, self._offset, self._rest, self.absorbed, self.photons, self.flow_shift, self._dented)
 
     def restore(self, state) -> None:
-        self._origin, self._offset, self._rest, self.absorbed, self.photons = state
+        (self._origin, self._offset, self._rest, self.absorbed, self.photons, self.flow_shift, self._dented) = state
 
     # ---- what to expect ----
     def expect(self) -> None:

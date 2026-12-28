@@ -181,7 +181,7 @@ def _validate_heating(vctx, physics_spec, feature_spec, values):
     if on_vibrating_solid(vctx, physics_spec) and any(lumped):
         texts.append('the solid vibrates under the film, and how a solid of one temperature pushes its own vibration '
                      'is not known: name its heat_physics instead of solid_heat_capacity and solid_conductance')
-    if enabled(physics_spec, *FLOW_FEATURES, MOTION_FEATURE):
+    if vctx.study_type != TIME_DEPENDENT_STUDY and enabled(physics_spec, *FLOW_FEATURES, MOTION_FEATURE):
         texts.append('not together with vortices or a steady flow of the film: remove one of the two')
     if enabled(physics_spec, FILLED_FEATURE) or settings.get('hole_filling') == AUTOMATIC:
         texts.append('not together with holes full of helium: their temperature is not solved')
@@ -388,7 +388,7 @@ FEATURES = (
             'push in units of that of the same light, for the wave with the light and the one against it alike, and '
             'onset_photon_number counts photons of the driven light wave with the laser at the best detuning '
             '(film_wave travelling). Such waves are short: the solid under the film needs elements below '
-            'radius / order. Not with vortices or holes full of helium.\n\n'
+            'radius / order. Not with vortices (a time_dependent study knows them) or holes full of helium.\n\n'
             f'In a time_dependent study the {LIGHT_DRIVE_FEATURE} heats film and solid step by step (heat_physics of '
             'an axisymmetric model, or a solid of one temperature): the steady warming builds up in the run itself, '
             'from the film at rest without light, so steady_photons is refused there. Not in time: light that runs '
@@ -443,7 +443,9 @@ FEATURES = (
             'for a linewidth below 20 x the fastest wave of the run), radiation pressure and heat act on the moving '
             'film, and film and solid warm, so a wave that feeds itself grows until it swings steadily, and one '
             'that is cooled dies out. Series vs time [s]: photon_number, resonance_shift [Hz] against the film at '
-            'rest at the start, absorbed_power [W] of the whole body, solid_heating [K], the largest in the solid; '
+            'rest at the start, absorbed_power [W] of the whole body, solid_heating [K], the largest in the solid, '
+            'with a vortex_motion vortex_shift [Hz], the part of resonance_shift from the dent that moving vortices '
+            'carry through the film (none of slowly drying helium; the film shown keeps the dent of the start); '
             'scalars of these names hold the last values. The notes of the result tell the photon number from which '
             'a wave grows and the swing it should reach. An initial_mode near that swing saves the time of growing. '
             'The balances are in the conservation checks.'),

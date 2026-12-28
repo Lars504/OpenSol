@@ -329,7 +329,10 @@ def memory_estimate(settings_values, mesh, context) -> MemoryEstimate:
         host.append((_BULK_ITEM, 4 * _BULK_ENTRIES[size.order] * size.bulk * FLOAT64_CSR_ENTRY_BYTES))
     names = {'static': static_factor}
     if _flowing(context) and not _ring_flow(context):
-        host.append((solver_item('linear', _FLOW_FACTOR), _factor_bytes(size, _flow_points(size, context), False)))
+        moving = context.spec.study.type == TIME_DEPENDENT_STUDY and moves_vortices(context.physics_spec)
+        flows = 1 if not moving else 4 if _light_in_time(context) else 2           # + FlowDivergence, + 2 of FlowShift
+        host.append((solver_item('linear', _FLOW_FACTOR),
+                     flows * _factor_bytes(size, _flow_points(size, context), False)))
     if _solves_modes(context):
         pairs = _pairs(settings_values, context)
         basis = arnoldi_basis_size(pairs, size.unknowns)
@@ -797,7 +800,10 @@ def _time_method(settings_values, context, size, names) -> SolveMethod:
         'The film moves the light resonance under the standing laser line, the photons follow at once. Their number is '
         'averaged along the step, so that light without absorption neither feeds nor damps a wave. '
         + ('Film and solid warm together: what leaves one enters the other. ' if 'solid' in names or
-           _heats_solid(context) else '') + 'Repeated in every correction of the step until all agree.',
+           _heats_solid(context) else '')
+        + ('Vortices move after the step, on the film as it is then; the dent that they carry along moves the resonance '
+           'too. ' if moves_vortices(context.physics_spec) else '')
+        + 'Repeated in every correction of the step until all agree.',
         terms=('newton',), creates=(names['solid'],) if 'solid' in names else (),
         work=(SOLID_ITEM,) if _heats_solid(context) else (),
         equation=(r'\bar{n} &= \frac{n_{m}}{s^{1} - s^{0}} \int_{s^{0}}^{s^{1}} \frac{ds}'

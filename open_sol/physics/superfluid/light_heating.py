@@ -245,8 +245,9 @@ class LightHeating(WarmSolid):
             self._solids[0] = LumpedSolid(*self._typed_solid, mirror_factor=whole, name=f'solid of {self.label}')
         return self._solids[0]
 
-    def _refuse(self, solver) -> None:
-        """ValueError for a film in which the heat of light is not known (validation says the same earlier)."""
+    def _refuse(self, solver, in_time=False) -> None:
+        """ValueError for a film in which the heat of light is not known (validation says the same earlier); in_time: a
+        run in time, which knows it on a flow."""
         if not self.heats:
             return
         if solver.film_heat is None or solver.film_heat.name is None:
@@ -255,7 +256,8 @@ class LightHeating(WarmSolid):
         if solver.film_heat.follows_frequency:
             raise ValueError(f'{self.label}: leave conductivity, density and specific_heat of substrate_conductance '
                              'empty')
-        for found, what in ((solver.vortices is not None or solver.film.flow is not None, 'vortices or a steady flow'),
+        flows = not in_time and (solver.vortices is not None or solver.film.flow is not None)
+        for found, what in ((flows, 'vortices or a steady flow'),
                             (solver.filled is not None or solver.holes is not None, 'holes full of helium')):
             if found:
                 raise ValueError(f'{self.label}: the push of the heat is not known with {what}. Remove one of the two')

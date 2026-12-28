@@ -899,6 +899,23 @@ class FilmTimeStepper:
         """(n_dofs,) h [m] now."""
         return self._rest.thickness + self._now.eta
 
+    def mobile_change(self) -> np.ndarray:
+        """(n_dofs,) ln of the mobile mass now / that of the film at rest."""
+        change = np.log(self._mobile.values(self.thickness)[0] / self._mobile.values(self._rest.thickness)[0])
+        return change if self._share is None else change + np.log(self.space.nodal_average(self._share))
+
+    def warmth(self, time) -> tuple | None:
+        """(temperature at rest [K], (n_dofs,) change of the film temperature [K] now), None without heat."""
+        if self._heat is None:
+            return None
+        return self._heat.start, self.space.nodal_average(self._heat.change(self.solver, self.space, time))
+
+    def add_heat(self, energies) -> None:
+        """Heat (m,) [J] that vortices left in the film elements in the last step: it warms the film in the next one.
+        Without a solved temperature there is none to warm."""
+        if self._heat is not None and self._heat.solved and energies.any():
+            self._heat.waiting = self._heat.waiting + (energies / self.space.element_areas)[:, None]
+
     @property
     def background_velocity(self):
         """(m, q, c) v0 [m/s] of the last step (None: no such flow), also of a restored snapshot."""
@@ -954,6 +971,8 @@ class FilmTimeStepper:
             terms = {'absorbed': absorbed, 'converted': self.converted, 'to_solid': -to_solid, 'stored': -stored,
                      'evaporation': -self.evaporation_heat, 'work_on_flow': -self.fountain_work,
                      'carried_off': -self._carried}
+            if self._heat.from_vortices:
+                terms['vortex_friction'] = self._heat.from_vortices
             records.append({'check': 'film_heat_balance', 'terms': terms,
                             'residual': abs(sum(terms.values())) / self._heat.turned_over})
             records += self._heat.conservation_records()

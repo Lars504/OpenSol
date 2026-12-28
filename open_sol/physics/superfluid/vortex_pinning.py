@@ -373,14 +373,16 @@ class Pinning:
     def shake(self, vortices, carried, mass, duration, friction) -> None:
         """Book as shaking_loss what friction takes from the vortices that sites hold while their place of rest moves
         with the flow (last call: `duration` [s] ago). A report only: held vortices stay at the centre and the waves do
-        not feel it."""
+        not feel it. friction: a number, or one per vortex."""
         rests = np.full((len(vortices), 2), np.nan)
         on_site = np.flatnonzero(vortices.held >= 0)
-        if len(on_site) and friction > 0.0:
+        if len(on_site) and np.any(friction):
             site, quanta, own_mass = vortices.held[on_site], vortices.quanta[on_site], mass[on_site]
             rests[on_site] = self.sites.rest_offset(site, quanta, own_mass, carried[on_site])
             moved = ((rests[on_site] - vortices.rests[on_site]) ** 2).sum(axis=1)
             known = np.isfinite(moved)
-            self.ledger['shaking_loss'] += float(friction * CIRCULATION_QUANTUM / duration
-                                                 * (np.abs(quanta) * own_mass * moved)[known].sum())
+            power = np.abs(quanta) * own_mass * moved
+            if np.ndim(friction):
+                power, friction = power * friction[on_site], 1.0
+            self.ledger['shaking_loss'] += float(friction * CIRCULATION_QUANTUM / duration * power[known].sum())
         vortices.rests = rests

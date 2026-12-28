@@ -103,10 +103,11 @@ class Reaction:
 class TypedHeat:
     """The heat side of a run whose temperature a warming.FilmWarming types: that is the drive, here are the evaporation
     (gas: evaporation.GasExchange or None) and the superfluid share."""
-    absorbed = to_solid = stored = turned_over = 0.0
+    absorbed = to_solid = stored = turned_over = from_vortices = 0.0
+    solved = False
 
     def __init__(self, warming, gas):
-        self.warming, self.gas = warming, gas
+        self.warming, self.gas, self.start = warming, gas, warming.temperature
         self._share = SuperfluidShare(warming.temperature)
 
     @property
@@ -146,6 +147,7 @@ class SolvedHeat:
     """The film temperature solved from absorbed power (header). power: warming.FilmPower; gas: evaporation.GasExchange
     or None; conductance (m, 1) or 0: G [W/(m^2 K)]."""
     fountain = 0.0                                        # none of the drives is its V_T
+    solved = True
 
     def __init__(self, solver, space, power, gas, conductance):
         self.solver, self.space, self.power, self.gas, self.conductance = solver, space, power, gas, conductance
@@ -154,6 +156,7 @@ class SolvedHeat:
         self._least = -(1.0 - _COLDEST) * self.start
         self._most = helium_data.T_MAX + 0.5 * _SPARE - self.start
         self.absorbed = self.to_solid = self.stored = 0.0                                       # [J] since the start
+        self.waiting, self.from_vortices = 0.0, 0.0        # friction heat: (m, 1) [J/m^2] of the next step, [J] so far
         self.turned_over = 0.0                 # [J] sum of what every place took and gave: scale of the heat balance
         self._take(np.zeros(space.weights.shape))
         self._rates = []
@@ -179,6 +182,8 @@ class SolvedHeat:
     def begin(self, thickness, converted) -> None:
         """thickness (m, q) at the start; converted [J/m^2]: kinetic energy that the change of the share set free."""
         self._height, self._heat = thickness, self._power if converted is None else self._power + converted / self._span
+        if np.ndim(self.waiting):
+            self._heat = self._heat + self.waiting / self._span
         self._guess = self._theta
         if self._rates:
             self._guess = np.clip(self._theta + self._span * self._rates[-1], self._least, self._most)
@@ -273,6 +278,9 @@ class SolvedHeat:
         self.turned_over += float(np.abs(gained).sum() + (weights * (np.abs(self._power) + np.abs(point['loss'])
                                                                      + np.abs(point['taken']))).sum())
         self.absorbed += float((weights * self._power).sum())
+        if np.ndim(self.waiting):
+            self.from_vortices += float((weights / self._span * self.waiting).sum())
+            self.waiting = 0.0
         self.to_solid += float((weights * point['loss']).sum())
         return float((weights * point['taken']).sum())
 
@@ -290,10 +298,12 @@ class SolvedHeat:
         return []
 
     def state(self):
-        return self._theta, self.absorbed, self.to_solid, self.stored, self.turned_over, list(self._rates)
+        return (self._theta, self.absorbed, self.to_solid, self.stored, self.turned_over, list(self._rates),
+                self.waiting, self.from_vortices)
 
     def restore(self, state) -> None:
-        theta, self.absorbed, self.to_solid, self.stored, self.turned_over, rates = state
+        (theta, self.absorbed, self.to_solid, self.stored, self.turned_over, rates, self.waiting,
+         self.from_vortices) = state
         self._take(theta)
         self._rates = list(rates)
 
