@@ -1,6 +1,7 @@
 """Quantum package: Gaussian quantum-noise numerics on host numpy (linear open systems, covariances, spectra, conditional
 states, feedback) and assemblers from plain numbers for cavity optomechanics, light scattered backwards by running sound
-waves, piezo-optomechanical transducers, squeezed-light sources, levitated particles and quantum-limited sensing;
+waves, the delayed force of absorbed light that heats, piezo-optomechanical transducers, squeezed-light sources,
+levitated particles and quantum-limited sensing;
 imports only core.constants and numpy at module level (scipy inside functions)."""
 from .counter_propagating import CounterPropagatingLight, RunningWave
 from .feedback import (cold_damping, cold_damping_filter, cold_damping_occupation_rwa, conditional_occupation_rwa,
@@ -18,6 +19,9 @@ from .optomechanics import (Drive, MechanicalMode, OptomechanicalSystem, classic
 from .parametric import (LightSource, after_loss, degenerate_parametric_oscillator, dpo_spectrum_reference,
                          kerr_parametric_pair, kerr_squeezer, nondegenerate_parametric_oscillator,
                          nondegenerate_threshold, squeezing_after_loss_db, total_efficiency)
+from .photothermal import (ABSORPTION_CHANNEL, Oscillation, PhotothermalSystem, heat_gain, heat_number,
+                           heated_occupation, heated_rates, onset_photon_number, oscillation,
+                           signed_onset_photon_number, vibration_response)
 from .sensing import (detection_efficiency, homodyne_fisher_rate, imprecision, intensity_fisher_rate,
                       quantum_fisher_rate, squeezed_fisher_rate, squeezed_noise)
 from .transducer import (MicrowaveResonator, Transducer, TransducerMode, TransmissionLine, coupling_from_frequencies,
@@ -43,4 +47,6 @@ __all__ = [
     'Transducer', 'TransducerMode', 'MicrowaveResonator', 'TransmissionLine', 'electromechanical_coupling',
     'coupling_from_frequencies', 'line_coupling', 'motional_capacitance', 'resonator_capacitance',
     'CounterPropagatingLight', 'RunningWave',
+    'PhotothermalSystem', 'Oscillation', 'ABSORPTION_CHANNEL', 'heat_number', 'heated_rates', 'heated_occupation',
+    'heat_gain', 'onset_photon_number', 'signed_onset_photon_number', 'oscillation', 'vibration_response',
 ]

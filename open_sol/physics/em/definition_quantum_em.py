@@ -20,7 +20,8 @@ from ...model.definition_quantum import (LOSS_BUDGET_COLUMNS, LOSS_BUDGET_FEATUR
 from ...model.definition_quantum import (CAVITY_DRIVE_FEATURE, COOLING_COLUMNS, DISPLACEMENT_SERIES,
                                          DRIVE_EXTERNAL_PORT, DRIVE_MODE_SERIES, DRIVE_PARAMS, DRIVE_PORT_PARAM,
                                          DRIVE_SERIES, QUANTUM_READOUT_FEATURE, READOUT_PARAMS, SCATTERING_COLUMNS,
-                                         SCATTERING_DRIVE_PARAMS, SCATTERING_SERIES, SCATTERING_WAVE_SERIES,
+                                         HEAT_COLUMNS, HEAT_SERIES, LIGHT_HEATING_FEATURE, SCATTERING_DRIVE_PARAMS,
+                                         SCATTERING_HEAT_SERIES, SCATTERING_SERIES, SCATTERING_WAVE_SERIES,
                                          SIDEBAND_PARAMS, SIDEBAND_SPECTRUM_FEATURE)
 from ...model.definition_quantum import (COUPLING_PARAM, PARAMETRIC_COUPLING_PROCESS, PARAMETRIC_DEGENERATE,
                                          PARAMETRIC_KERR, PARAMETRIC_KERR_PAIR, PARAMETRIC_NONDEGENERATE,
@@ -504,6 +505,18 @@ _DRIVE_DESCRIPTION = (
     f"columns {', '.join(COOLING_COLUMNS)} at the main detuning (sideband_asymmetry = n / (n + 1)). Detuning sign: "
     'negative = red = cooling. An unstable detuning (blue side above the parametric instability) fails the run naming '
     'it. One cavity_drive per model. '
+    f'Where the coupled physics has {LIGHT_HEATING_FEATURE}, the heat of the absorbed light also pushes its '
+    'vibrations: '
+    'optical_damping, optical_spring and the occupations are then those of radiation pressure and heat together, and '
+    f"behind all other series come, per mode, {', '.join(f'{name} [{unit}]' for name, unit in HEAT_SERIES)}: the part "
+    'of the damping (> 0 damps, < 0 amplifies) and of the frequency shift that the heat makes, the quanta that the '
+    'random arrival of the absorbed photons adds (a part of occupation), and how far the resonance swings to either '
+    'side once a vibration has grown by itself into a steady oscillation (0: it does not grow; nan: two grow, or no '
+    'steady amplitude). A detuning with a growing vibration then stays in the result, its occupations nan. '
+    f"The bath tables get {', '.join(name for name, _ in HEAT_COLUMNS)} behind their other columns. The steady heating "
+    'also shifts the resonance; it is not in the working point, so detuning_reference must be effective. Refused with '
+    'this heat: squeezed light, readout, feedback and transducer. Without the feature the heat is left out, which the '
+    'run says (a warning for a superfluid film on a resonance that absorbs). '
     f"Where the laser power goes [W], series {', '.join(name for name, _unit in POWER_SERIES)}, a channel of rate "
     'kappa_j taking hbar omega_laser kappa_j x photon number: power_returned leaves by the drive port, power_lost is '
     'absorbed and radiated (kappa minus the ports); these two and power_other_ports add up to power. Only light at '
@@ -531,7 +544,10 @@ _SCATTERING_DESCRIPTION = (
     f'photons / s that the wave sends back out of the port). threshold_power [W]: the laser power at which the first '
     'wave grows by itself (Brillouin lasing; backward_power in proportion); above it the main detuning fails the run, '
     'a point of detuning_scan is nan. turned_share: photons in the sidebands / of the laser, must stay << 1. The bath '
-    f"tables get {SCATTERING_COLUMNS[0][0]} .. {SCATTERING_COLUMNS[-1][0]}. The baths act as rotating_wave whatever "
+    f"tables get {SCATTERING_COLUMNS[0][0]} .. {SCATTERING_COLUMNS[-1][0]}. With {LIGHT_HEATING_FEATURE} on the film "
+    'the heat of the absorbed light pushes the waves too: '
+    f"{' and '.join(name for name, _ in SCATTERING_HEAT_SERIES)} [Hz] of every wave come behind all other series and "
+    'columns, light from one side on an unsplit resonance only. The baths act as rotating_wave whatever '
     f'bath_model says (running waves; error 1 / Q). wave_splitting couples b and b\' by an uneven rim, hbar K '
     f'(b^dagger b\' + '
     'h.c.), K = half of it: both waves then hold both lines (mechanical_modes: lines [[frequency, linewidth], ..] '

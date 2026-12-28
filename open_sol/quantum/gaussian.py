@@ -42,6 +42,8 @@ vectorised transfer functions and spectra, homodyne-conditioned covariances and 
 # Feedback (state augmentation): y = C_m r + sqrt(2 eta) u^T r_in,k + sqrt(2 (1 - eta)) u^T r_det (r_det a vacuum input
 # of the detector loss); filter dz/dt = A_f z + b_f y; force a (c_f^T z + d_f y) added to dr/dt (a = actuator column):
 # A' = [[A + d_f a C_m, a c_f^T], [b_f C_m, A_f]], every input column extended by its share of y.
+# Output that drives the modes (`feed_output`: absorbed light that heats): dr/dt += F r_out,k, r_out,k = r_in,k + K_k r,
+# so A += F K_k and B_k += F; that output is used up and no longer listed.
 import math
 from dataclasses import dataclass
 
@@ -235,10 +237,12 @@ class LinearModel:
     N), NoiseInputs, outputs {channel: (K (2, N), input index)}. The first n_quantum = 2 n_modes states are the mode
     quadratures, any further ones classical filter states (feedback). Built by GaussianSystem.model() or
     with_feedback; keep one for repeated spectra (the eigendecomposition is cached). model_check (a core.model_check
-    ModelCheck, handed on by with_feedback; may be set later) overrides an inaccurate covariance solve."""
+    ModelCheck, handed on by with_feedback; may be set later) overrides an inaccurate covariance solve. used_up: names
+    of Lindblad inputs whose output drives the modes and is not listed (GaussianSystem.feed_output)."""
 
-    def __init__(self, drift, inputs, outputs, mode_names, n_quantum, model_check=STRICT):
+    def __init__(self, drift, inputs, outputs, mode_names, n_quantum, model_check=STRICT, used_up=()):
         self.model_check = model_check
+        self.used_up = frozenset(used_up)
         drift = np.array(drift, dtype=np.float64)
         if drift.ndim != 2 or drift.shape[0] != drift.shape[1] or not np.all(np.isfinite(drift)):
             raise ValueError(f'the drift must be a finite square matrix, got shape {drift.shape}')
@@ -651,7 +655,7 @@ class LinearModel:
     def output_commutator_error(self, frequencies, method='auto'):
         """max |T J_in T^dag - J_out| over the analysis frequencies f [Hz] and every output pair (0 up to round-off for
         a physical system of Lindblad channels; T is J-unitary). Refused with Brownian baths or filter states."""
-        if (self.n_classical or len(self.outputs) != len(self.inputs)
+        if (self.n_classical or len(self.outputs) + len(self.used_up) != len(self.inputs)
                 or any(item.ohmic_frequency > 0.0 or not np.any(item.commutator) for item in self.inputs)):
             raise ValueError('output_commutator_error holds only when every input is a Lindblad channel with its '
                              'output and there is no feedback: a Brownian bath or classical noise has no white '
@@ -682,6 +686,7 @@ class GaussianSystem:
         self.hamiltonian = np.zeros((2 * len(modes), 2 * len(modes)))
         self._channels = []   # (name, c (2n,) complex, V_in (2, 2))
         self._baths = []      # (name, mode, gamma, n_thermal, omega)
+        self._fed = {}        # channel name: (2n, 2) F of feed_output
 
     @property
     def n_modes(self):
@@ -804,6 +809,24 @@ class GaussianSystem:
                             nonnegative(f"n_thermal of bath '{name}'", n_thermal),
                             positive(f"oscillator_frequency of bath '{name}'", oscillator_frequency)))
 
+    def feed_output(self, name, columns):
+        """The output of channel `name` drives the modes: dr/dt += columns r_out (columns (2n, 2) real, rad/s x 1 /
+        sqrt(rad/s)), added to what it already does. It keeps the commutators only where `commutator_residual` says
+        so."""
+        if name not in self.channel_names:
+            raise ValueError(f'unknown channel {name!r}; channels: {self.channel_names}')
+        columns = np.array(columns, dtype=np.float64)
+        if columns.shape != (self.dimension, 2) or not np.all(np.isfinite(columns)):
+            raise ValueError(f"channel '{name}': columns must be a finite ({self.dimension}, 2) matrix")
+        self._fed[name] = self._fed.get(name, 0.0) + columns
+
+    def _columns_and_rows(self, name, coupling) -> tuple:
+        """(B_k (2n, 2), K_k (2, 2n)) of a channel (header)."""
+        columns = math.sqrt(2.0) * symplectic_form(self.n_modes) @ np.column_stack([-coupling.imag, coupling.real])
+        if name in self._fed:
+            columns = columns + self._fed[name]
+        return columns, math.sqrt(2.0) * np.vstack([coupling.real, coupling.imag])
+
     # -- compile --
     def drift(self, brownian=True):
         """A = Omega (G + Im(C^dag C)) (minus the Brownian damping when `brownian`)."""
@@ -812,6 +835,9 @@ class GaussianSystem:
         for _, coupling, _ in self._channels:
             dissipative += np.imag(np.outer(np.conj(coupling), coupling))
         drift = omega @ (self.hamiltonian + dissipative)
+        for name, coupling, _ in self._channels:
+            if name in self._fed:
+                drift += self._fed[name] @ self._columns_and_rows(name, coupling)[1]
         if brownian:
             for _, mode, gamma, _, _ in self._baths:
                 p_slot = 2 * self.index(mode) + 1
@@ -820,18 +846,17 @@ class GaussianSystem:
 
     def model(self):
         """The LinearModel of the current system (inputs: channels in order, then Brownian baths)."""
-        omega = symplectic_form(self.n_modes)
         inputs, outputs = [], {}
         for name, coupling, covariance in self._channels:
-            columns = math.sqrt(2.0) * omega @ np.column_stack([-coupling.imag, coupling.real])
-            rows = math.sqrt(2.0) * np.vstack([coupling.real, coupling.imag])
-            outputs[name] = (rows, len(inputs))
+            columns, rows = self._columns_and_rows(name, coupling)
+            if name not in self._fed:
+                outputs[name] = (rows, len(inputs))
             inputs.append(NoiseInput(name, columns, covariance, _J2.copy()))
         for name, mode, gamma, n_thermal, frequency in self._baths:
             column = np.zeros((self.dimension, 1))
             column[2 * self.index(mode) + 1, 0] = math.sqrt(2.0 * gamma)
             inputs.append(NoiseInput(name, column, np.array([[n_thermal + 0.5]]), np.zeros((1, 1)), frequency))
-        return LinearModel(self.drift(), inputs, outputs, self.modes, self.dimension)
+        return LinearModel(self.drift(), inputs, outputs, self.modes, self.dimension, used_up=self._fed)
 
     def commutator_residual(self):
         """max |A_L Omega + Omega A_L^T + sum_k B_k J B_k^T| / max(|A_L|, |B|^2) over the Lindblad part (Brownian
@@ -840,8 +865,8 @@ class GaussianSystem:
         drift = self.drift(brownian=False)
         total = drift @ omega + omega @ drift.T
         scale = float(np.max(np.abs(drift))) if self.dimension else 0.0
-        for _, coupling, _ in self._channels:
-            columns = math.sqrt(2.0) * omega @ np.column_stack([-coupling.imag, coupling.real])
+        for name, coupling, _ in self._channels:
+            columns, _ = self._columns_and_rows(name, coupling)
             total += columns @ _J2 @ columns.T
             scale = max(scale, float(np.max(np.abs(columns))) ** 2)
         return float(np.max(np.abs(total))) / max(scale, 1e-300)

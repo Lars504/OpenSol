@@ -17,6 +17,8 @@ from .definition_quantum import (COOLING_COLUMNS, COOLING_UNITS, DISPLACEMENT_SE
                                  DRIVE_MODE_SERIES, DRIVE_PORT_PARAM, DRIVE_SERIES, FEEDBACK_COOLING_FEATURE,
                                  FEEDBACK_SERIES, OUTPUT_NOISE_SERIES, QUANTUM_READOUT_FEATURE, READOUT_PARAM,
                                  add_power_split, hz_to_rad, mode_series_name)
+from .definition_quantum import (BARE_WITH_HEAT, HEAT_COLUMNS, HEAT_LEFT_OUT, HEAT_SERIES, LIGHT_HEATING_FEATURE,
+                                 SQUEEZED_WITH_HEAT)
 from .definition_quantum import (ELECTROMECHANICAL_PARAM, TRANSDUCER_CIRCUIT_RESONATOR, TRANSDUCER_FEATURE,
                                  TRANSDUCER_SERIES, WAVE_SENSES)
 from .definition_quantum import (COUPLING_PARAM, PARAMETRIC_COUPLING_PROCESS, PARAMETRIC_KERR, PARAMETRIC_KERR_PAIR,
@@ -24,7 +26,7 @@ from .definition_quantum import (COUPLING_PARAM, PARAMETRIC_COUPLING_PROCESS, PA
                                  PARAMETRIC_SOURCE_FEATURE, PUMP_POWER_INPUT, SIDEBAND_SPECTRUM_FEATURE)
 from .resonance_window import (FIXED_ONLY, RESONANCE_SOURCE, judge_lines, open_window, range_param, window_issues,
                                window_params)
-from .schema import QUANTUM_NOISE_STUDY, STATIONARY_STUDY, Issue, Param, StudyType, feature_path
+from .schema import QUANTUM_NOISE_STUDY, STATIONARY_STUDY, Issue, Param, StudyType, feature_path, refusal_issue
 from .solver_hooks import (EigenfrequencySolver, MechanicalBathSolver, ModeCouplingSolver, ModeShapeSolver,
                            ModeSolver)
 from .study import (Cancelled, LogEvent, _background_fixed_point_params, _background_stage, _count_progress,
@@ -32,9 +34,9 @@ from .study import (Cancelled, LogEvent, _background_fixed_point_params, _backgr
                     joint_sources, run_clock)
 from .study_optomechanics import (MECHANICAL_STAGE, MODE_COUNT_PARAMS, OPTICAL_STAGE, coupled_optical_modes,
                                   optomechanical_roles, solve_mechanical_stage, solve_optical_stage)
-from .study_quantum_scattering import (COUNTER_PROPAGATING, scattering_couplings, scattering_relation_issues,
-                                       solve_scattering_drive, solve_sideband_spectrum, standing_text,
-                                       unscattered_drive_problems)
+from .study_quantum_scattering import (COUNTER_PROPAGATING, heat_left_out, scattering_couplings,
+                                       scattering_relation_issues, solve_scattering_drive, solve_sideband_spectrum,
+                                       standing_text, unscattered_drive_problems)
 
 STUDY_NAME = QUANTUM_NOISE_STUDY
 QUANTUM_STAGE = 'Quantum noise'   # progress stage of the quantum stage handlers (only with records they handle)
@@ -273,19 +275,26 @@ def _mode_label(mode) -> str:
     return f"vibration mode {mode.mode} of '{mode.physics}'"
 
 
+HEAT_NOTE = ('the heat of the absorbed light ({:.4g} Hz of the linewidth) also pushes the vibrations: optical_damping, '
+             'optical_spring and the occupations are those of radiation pressure and heat together, heat_damping and '
+             'heat_spring are the part of the heat. The steady heating is not in the working point: the detuning '
+             'counts from the resonance as it is under this light')
+
+
 def _cooling_rows(run, mechanical, numbers, notes):
-    """Append COOLING_COLUMNS at the main detuning to every mechanical_bath table (NaN for a mode the drive does not
-    couple, with a note)."""
+    """Append COOLING_COLUMNS, and HEAT_COLUMNS where absorbed light heats, at the main detuning to every
+    mechanical_bath table (NaN for a mode the drive does not couple, with a note)."""
+    heat = HEAT_COLUMNS if 'heat_damping' in numbers else ()
     index = {(mode.physics, mode.mode): column for column, mode in enumerate(mechanical)}
     for bath in run.records_of(MECHANICAL_BATH_FEATURE):
         table = bath.result
-        table['columns'] = list(table['columns']) + list(COOLING_COLUMNS)
-        table['units'] = list(table['units']) + list(COOLING_UNITS)
+        table['columns'] = list(table['columns']) + list(COOLING_COLUMNS) + [name for name, _ in heat]
+        table['units'] = list(table['units']) + list(COOLING_UNITS) + [unit for _, unit in heat]
         table.setdefault('notes', [])
         for row in table['rows']:
             column = index.get((bath.physics, int(row[0])))
             if column is None:
-                row.extend([math.nan] * len(COOLING_COLUMNS))
+                row.extend([math.nan] * (len(COOLING_COLUMNS) + len(heat)))
                 table['notes'].append(f'mode {row[0]}: not coupled to the driven resonance (quantum columns NaN)')
                 continue
             mode = mechanical[column]
@@ -297,6 +306,8 @@ def _cooling_rows(run, mechanical, numbers, notes):
                         rad_to_hz(numbers['optical_spring'][0, column]),
                         occupation, float(numbers['occupation_rates'][0, column]),
                         float(numbers['occupation_limit'][0, column]), occupation / (occupation + 1.0)])
+            row.extend(rad_to_hz(numbers[name][0, column]) if unit == 'Hz' else float(numbers[name][0, column])
+                       for name, unit in heat)
         table['notes'].extend(notes)
 
 
@@ -340,6 +351,11 @@ def _solve_cavity_drive(run, records):
             series[key], units[key] = (rad_to_hz(data) if unit == 'Hz' else data), unit
     if not mechanical:
         notes.append('no vibration mode couples to the driven resonance: the optical mode alone')
+    heated = 'heat_damping' in numbers
+    if heated:
+        notes += [HEAT_NOTE.format(rad_to_hz(numbers['absorption_rate'])), *numbers['notes']]
+    left_out, infos = heat_left_out(run, optical, mechanical)
+    notes += left_out
     record.result = {
         'kind': 'xy', 'x': rad_to_hz(detunings[order]), 'x_label': 'Detuning', 'x_unit': 'Hz',
         'y_label': 'Drive', 'series': series, 'series_units': units, 'main_detuning': rad_to_hz(detunings[0]),
@@ -353,7 +369,9 @@ def _solve_cavity_drive(run, records):
                               'g0': rad_to_hz(mode.g0), 'quality_factor': mode.quality_factor}
                              for mode in mechanical],
         'uncertainty_margin': float(numbers['uncertainty_margin']),
-        'commutator_residual': float(numbers['commutator_residual']), 'notes': notes}
+        'commutator_residual': float(numbers['commutator_residual']), 'notes': notes + infos}
+    if heated and math.isnan(numbers['uncertainty_margin']):
+        record.result['uncertainty_margin_absent'] = 'a vibration grows by itself at every detuning: no steady state'
     _cooling_rows(run, mechanical, numbers, notes)
     run.summary['drive'] = {
         'feature': record.feature, 'physics': record.physics, 'optical_mode': optical.mode,
@@ -367,6 +385,10 @@ def _solve_cavity_drive(run, records):
                   for column, mode in enumerate(mechanical)]}
     powers = add_power_split(record.result, run.summary['drive'], *power_split(
         optical, numbers['photon_number'], numbers['laser_frequency'], drive.power), order)
+    for column, mode in enumerate(mechanical if heated else ()):
+        for name, unit in HEAT_SERIES:                    # nan where a wave grows: no rad_to_hz, which refuses it
+            key = mode_series_name(name, mode.physics, mode.mode)
+            series[key], units[key] = numbers[name][order, column] / (2.0 * math.pi if unit == 'Hz' else 1.0), unit
     run.emit(LogEvent('info', f"{record.physics}: cavity drive '{record.feature}': resonance {optical.mode}, "
                               f'kappa / 2 pi = {rad_to_hz(optical.kappa):.4g} Hz ({optical.sources[0][1]}), kappa_ex / '
                               f'2 pi = {rad_to_hz(optical.kappa_external):.4g} Hz ({optical.sources[1][1]}), P = '
@@ -375,8 +397,9 @@ def _solve_cavity_drive(run, records):
                               + ''.join(f"; {_mode_label(mode)}: C = {numbers['cooperativity'][0, column]:.4g}, "
                                         f"n = {numbers['occupation'][0, column]:.4g}"
                                         for column, mode in enumerate(mechanical))))
-    for note in notes:
-        run.emit(LogEvent('warning', f"{record.physics}: cavity drive '{record.feature}': {note}"))
+    for level, texts in (('warning', notes), ('info', infos)):
+        for note in texts:
+            run.emit(LogEvent(level, f"{record.physics}: cavity drive '{record.feature}': {note}"))
 
 
 def _readout_reference(record, mechanical) -> int:
@@ -1188,7 +1211,11 @@ def _drive_relation_issues(vctx, enabled, drive, sourced=None) -> list:
                                 f"optical_mode {values[OPTICAL_MODE_PARAM]} differs from the {CAVITY_DRIVE_FEATURE} "
                                 f"'{drive_feature.name}' (resonance {drive_mode}): the drive needs the g0 of the "
                                 'driven resonance'))
-    issues += scattering_relation_issues(enabled, scattering, dispersive, drive, drive_values)
+    # an absorption_rate of 0 states that nothing heats: nothing is left out then
+    acting = [(physics, feature) for physics, feature in enabled if feature.type != LIGHT_HEATING_FEATURE
+              or (_feature_values(vctx, physics, feature) or {}).get('absorption_rate') != 0.0]
+    issues += scattering_relation_issues(acting, scattering, dispersive, drive, drive_values)
+    issues += _heat_issues(vctx.spec, acting, {physics.name for physics, _feature in dispersive}, drive, drive_values)
     if scattering:                                        # the detectors of one resonance are refused there
         readouts, feedbacks, transducers = [], [], []
     bathed = {physics.name for physics, feature in enabled if feature.type == MECHANICAL_BATH_FEATURE}
@@ -1243,6 +1270,26 @@ def _drive_relation_issues(vctx, enabled, drive, sourced=None) -> list:
         if physics.name not in coupled:
             issues.append(Issue('error', path, f"'{physics.name}' is not coupled to the driven resonance of "
                                                f"'{drive_physics.name}' (no {_COUPLING_FEATURE} naming it)"))
+    return issues
+
+
+def _heat_issues(spec, enabled, coupled, drive, drive_values) -> list:
+    """Refusals of what leaves out or does not know the heat of the absorbed light, where a physics in `coupled` (names,
+    coupled to the driven resonance) has a LIGHT_HEATING_FEATURE."""
+    heated = next((f'{physics.name}.{feature.name}' for physics, feature in enabled
+                   if feature.type == LIGHT_HEATING_FEATURE and physics.name in coupled), None)
+    if heated is None:
+        return []
+    path = feature_path(*drive)
+    issues = [refusal_issue(spec, path, *texts) for wrong, texts in (
+        (drive_values.get('detuning_reference') == 'bare', BARE_WITH_HEAT),
+        (drive_values.get('input_state') == 'squeezed', SQUEEZED_WITH_HEAT)) if wrong]
+    for physics, feature in enabled:
+        if feature.type in (QUANTUM_READOUT_FEATURE, FEEDBACK_COOLING_FEATURE, TRANSDUCER_FEATURE):
+            issues.append(refusal_issue(spec, feature_path(physics, feature),
+                                        f"{feature.type} leaves out the heat of the absorbed light, which '{heated}' "
+                                        f"lets push the vibrations. Disable one of the two; '{drive[1].name}' has the "
+                                        'cooling with the heat', HEAT_LEFT_OUT))
     return issues
 
 

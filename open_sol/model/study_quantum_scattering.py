@@ -12,9 +12,11 @@ import numpy as np
 
 from ..core.constants import HBAR
 from ..core.model_check import model_check_of
-from .definition_quantum import (BACKWARD_POWER_PARAM, CAVITY_DRIVE_FEATURE, FEEDBACK_COOLING_FEATURE,
-                                 MECHANICAL_BATH_FEATURE, MODE_SPLITTING_PARAM, OPTICAL_MODE_PARAM,
-                                 QUANTUM_READOUT_FEATURE, SCATTERING_COLUMNS, SCATTERING_SERIES, SCATTERING_WAVE_SERIES,
+from .definition_quantum import (BACKWARD_POWER_PARAM, CAVITY_DRIVE_FEATURE, FEEDBACK_COOLING_FEATURE, HEAT_FIELDS,
+                                 HEAT_STATED, LIGHT_HEATING_FEATURE, MECHANICAL_BATH_FEATURE, MODE_SPLITTING_PARAM,
+                                 OPTICAL_MODE_PARAM,
+                                 QUANTUM_READOUT_FEATURE, SCATTERING_COLUMNS, SCATTERING_HEAT_COLUMNS,
+                                 SCATTERING_HEAT_SERIES, SCATTERING_SERIES, SCATTERING_WAVE_SERIES,
                                  SIDEBAND_SERIES, SIDEBAND_SPECTRUM_FEATURE, TRANSDUCER_FEATURE, WAVE_SENSES,
                                  WAVE_SPLITTING_PARAM, add_power_split, bath_modes, hz_to_rad, mode_series_name,
                                  rad_to_hz)
@@ -27,6 +29,8 @@ _ONE_RESONANCE_FEATURES = (QUANTUM_READOUT_FEATURE, FEEDBACK_COOLING_FEATURE, TR
 _TURNED_SHARE = 0.05         # photons in the sidebands / of the laser above which the pump is no longer constant
 _SEVERAL_STATES = 0.1        # = quantum.counter_propagating.SEVERAL_STATES
 _LOW_SHARE = 0.6             # share of a wave's shape in its partner below which their pairing is a guess
+_NO_ABSORPTION = 1e-9        # absorption / linewidth up to which it is the round-off of a lossless solve
+_FILM_TYPES = 'superfluid_film'      # start of the type names of physics.superfluid
 _LOW_QUALITY = 100.0         # Q of a wave below which a note says that the bath is a rotating-wave one
 
 
@@ -56,6 +60,11 @@ def scattering_drive_problems(values) -> list:
     return problems
 
 
+RESTING_HEAT = (f'{BACKWARD_POWER_PARAM} or {MODE_SPLITTING_PARAM} together with the heat of the absorbed light: light '
+                'from both sides also heats in a pattern at rest, which is not modelled. Set both to 0, or switch the '
+                'heating off')
+
+
 def unscattered_drive_problems(values) -> list:
     """Settings of light and waves running both ways on a drive that no wave turns around."""
     return [f'{name} has an effect only where an optomechanical_coupling of scattering {COUNTER_PROPAGATING} names '
@@ -79,6 +88,10 @@ def scattering_relation_issues(enabled, scattering, dispersive, drive, drive_val
                for physics, feature in dispersive]
     if drive_values:
         issues += [Issue('error', drive_path, text) for text in scattering_drive_problems(drive_values)]
+        if ((drive_values.get(BACKWARD_POWER_PARAM) or drive_values.get(MODE_SPLITTING_PARAM))
+                and any(feature.type == LIGHT_HEATING_FEATURE and physics.name in {film.name for film, _ in scattering}
+                        for physics, feature in enabled)):
+            issues.append(Issue('error', drive_path, RESTING_HEAT))
     for physics, feature in enabled:
         if feature.type in _ONE_RESONANCE_FEATURES:
             issues.append(Issue('error', feature_path(physics, feature), _detector_text(feature.type, scattering[0])))
@@ -156,11 +169,18 @@ def _running_waves(run, record, couplings) -> tuple:
             notes.append(f"wave {number} of '{name}' is so strongly damped (Q = "
                          f"{min(quality, bathed['quality_factor']):.3g}) "
                          'that the bath of a slowly decaying wave used here is good only to about 1 / Q')
-        for with_light, omega, own, scatter in (
-                (True, bathed['omega'], bathed['quality_factor'], rate),
-                (False, hz_to_rad(partner['frequency']), quality, partner['rate'])):
+        heat = {field: bathed[field] for field in HEAT_FIELDS if field in bathed}
+        missing = [field for field in heat if field not in partner]
+        if missing:
+            raise ValueError(f"{label}: the wave of '{name}' that runs against wave {number} has no "
+                             f"{', '.join(missing)} (opposite_waves), while the wave with the light has: give both")
+        stated = bathed.get(HEAT_STATED, False)
+        for with_light, omega, own, scatter, pushed in (
+                (True, bathed['omega'], bathed['quality_factor'], rate, heat),
+                (False, hz_to_rad(partner['frequency']), quality, partner['rate'],
+                 {field: float(partner[field]) for field in heat})):
             waves.append(RunningWaveData(name, number, with_light, omega, own, hz_to_rad(scatter),
-                                         bathed['bath_temperature']))
+                                         bathed['bath_temperature'], **pushed, heat_stated=stated))
     return waves, notes
 
 
@@ -170,6 +190,31 @@ def _sense(wave) -> str:
 
 def _wave_text(wave) -> str:
     return f"wave {wave.mode} of '{wave.physics}' running {_sense(wave)} the light"
+
+
+def heat_left_out(run, optical, waves) -> tuple:
+    """(texts for a warning, texts for an info) of a drive whose light also heats what vibrates while the model says
+    nothing about it: no heat force and no heat_stated on any of the `waves` (MechanicalModeData or RunningWaveData) of
+    a physics. Nothing where the resonance does not absorb."""
+    said = {wave.physics for wave in waves if wave.heated or wave.heat_stated}
+    names = [name for name in dict.fromkeys(wave.physics for wave in waves) if name not in said]
+    films = [name for name in names if run.session.spec.physics_by_name(name).type.startswith(_FILM_TYPES)]
+    solids = [name for name in names if name not in films]
+    rate, unknown = optical.absorption_rate()
+    if not names or (rate is not None and rate <= _NO_ABSORPTION * optical.kappa):
+        return [], []
+    light = (f'how much light the resonance absorbs is not known ({unknown}). Absorbed light also heats' if rate is None
+             else f'the resonance absorbs light ({rad_to_hz(rate):.4g} Hz of its linewidth), which also heats')
+    warnings, infos = [], []
+    if films:
+        text = (f"{light} the film and the solid of '{', '.join(films)}'. That heat pushes the waves too and is left "
+                'out here. In helium films below about 1 K its force is usually 10^2 to 10^3 times radiation pressure, '
+                'so damping, occupation and onset hold only for a resonator that does not absorb. Add '
+                f'{LIGHT_HEATING_FEATURE} to the film')
+        (infos if rate is None else warnings).append(text)
+    if solids:
+        infos.append(f"{light} '{', '.join(solids)}'. The push of that heat on the vibrations is left out")
+    return warnings, infos
 
 
 def solve_scattering_drive(run, record, optical, couplings, detunings_of) -> None:
@@ -186,6 +231,9 @@ def solve_scattering_drive(run, record, optical, couplings, detunings_of) -> Non
     if problems:
         raise ValueError(f"{label}: {'; '.join(problems)}")
     waves, notes = _running_waves(run, record, couplings)
+    heated = any(wave.heated for wave in waves)
+    if heated and (values.get(BACKWARD_POWER_PARAM) or values.get(MODE_SPLITTING_PARAM)):
+        raise ValueError(f'{label}: {RESTING_HEAT}')
     detunings = detunings_of(waves)
     drive = ScatteringDriveData(float(values['power']), detunings, float(values.get(BACKWARD_POWER_PARAM) or 0.0),
                                 *(hz_to_rad(values.get(name) or 0.0) for name in (MODE_SPLITTING_PARAM,
@@ -221,8 +269,14 @@ def solve_scattering_drive(run, record, optical, couplings, detunings_of) -> Non
         notes.append(f'light from both sides presses a resting grating into the film that shifts the resonance by '
                      f'{grating:.2g} linewidths: other steady states may exist, this is the one that grows from low '
                      'power')
+    if heated:
+        notes.append('the heat of the absorbed light also pushes the waves: optical_damping, optical_spring and the '
+                     'occupations are those of the light and its heat together, heat_damping and heat_spring are the '
+                     'part of the heat')
     if math.isnan(threshold):
         notes.append('threshold_power not found: no steady state leads up to it')
+    left_out, infos = heat_left_out(run, optical, waves)
+    notes += left_out
     record.result = {
         'kind': 'xy', 'x': rad_to_hz(detunings[order]), 'x_label': 'Detuning', 'x_unit': 'Hz', 'y_label': 'Drive',
         'series': series, 'series_units': units, 'main_detuning': rad_to_hz(detunings[0]),
@@ -240,7 +294,7 @@ def solve_scattering_drive(run, record, optical, couplings, detunings_of) -> Non
                               'quality_factor': wave.quality_factor,
                               'lines': [list(line) for line in numbers['lines'][wave.name]]} for wave in waves],
         'uncertainty_margin': float(numbers['uncertainty_margin']),
-        'commutator_residual': float(numbers['commutator_residual']), 'notes': notes}
+        'commutator_residual': float(numbers['commutator_residual']), 'notes': notes + infos}
     _bath_columns(run, waves, numbers, notes)
     run.summary['drive'] = {
         'feature': record.feature, 'physics': record.physics, 'optical_mode': optical.mode,
@@ -254,6 +308,10 @@ def solve_scattering_drive(run, record, optical, couplings, detunings_of) -> Non
     powers = add_power_split(record.result, run.summary['drive'], *power_split(
         optical, numbers['photon_number'] + numbers['photon_number_backward'], optical.omega + detunings,
         drive.power + drive.backward_power), order)
+    for column, wave in enumerate(waves if heated else ()):
+        for name, unit in SCATTERING_HEAT_SERIES:
+            key = mode_series_name(f'{name}_{_sense(wave)}', wave.physics, wave.mode)
+            series[key], units[key] = rad_to_hz(numbers[name][order, column]), unit
     run.emit(LogEvent('info', f"{record.physics}: {label}: resonance {optical.mode}, kappa / 2 pi = "
                               f'{rad_to_hz(optical.kappa):.4g} Hz, P = {drive.power:.4g} W (threshold {threshold:.4g} '
                               f"W) at Delta / 2 pi = {rad_to_hz(detunings[0]):.4g} Hz: n_cav = "
@@ -265,17 +323,20 @@ def solve_scattering_drive(run, record, optical, couplings, detunings_of) -> Non
                               + ''.join(f"; the uneven rim mixes {_wave_text(wave)} and its partner: lines at "
                                         + ' and '.join(f'{line[0]:.6g} Hz' for line in numbers['lines'][wave.name])
                                         for wave in waves if wave.with_light and drive.wave_splitting)))
-    for note in notes:
-        run.emit(LogEvent('warning', f'{record.physics}: {label}: {note}'))
+    for level, texts in (('warning', notes), ('info', infos)):
+        for note in texts:
+            run.emit(LogEvent(level, f'{record.physics}: {label}: {note}'))
 
 
 def _bath_columns(run, waves, numbers, notes) -> None:
-    """Append SCATTERING_COLUMNS at the main detuning to the bath tables (nan: scatters no driven light)."""
+    """Append SCATTERING_COLUMNS, and SCATTERING_HEAT_COLUMNS where absorbed light heats, at the main detuning to the
+    bath tables (nan: scatters no driven light)."""
+    columns = SCATTERING_COLUMNS + (SCATTERING_HEAT_COLUMNS if any(wave.heated for wave in waves) else ())
     place = {(wave.physics, wave.mode, _sense(wave)): column for column, wave in enumerate(waves)}
     for bath in run.records_of(MECHANICAL_BATH_FEATURE):
         table = bath.result
-        table['columns'] = [*table['columns'], *(name for name, _ in SCATTERING_COLUMNS)]
-        table['units'] = [*table['units'], *(unit for _, unit in SCATTERING_COLUMNS)]
+        table['columns'] = [*table['columns'], *(name for name, _ in columns)]
+        table['units'] = [*table['units'], *(unit for _, unit in columns)]
         table['notes'] = [*table.get('notes', ()), *notes]
         for row in table['rows']:
             for sense in WAVE_SENSES:
@@ -287,6 +348,10 @@ def _bath_columns(run, waves, numbers, notes) -> None:
                 row.extend([rad_to_hz(wave.omega), wave.quality_factor, rad_to_hz(wave.rate)])
                 row.extend(rad_to_hz(numbers[name][0, column]) if unit == 'Hz' else float(numbers[name][0, column])
                            for name, unit in SCATTERING_WAVE_SERIES)
+            for sense in WAVE_SENSES if len(columns) > len(SCATTERING_COLUMNS) else ():
+                column = place.get((bath.physics, int(row[0]), sense))
+                row.extend(math.nan if column is None else rad_to_hz(numbers[name][0, column])
+                           for name, _ in SCATTERING_HEAT_SERIES)
 
 
 def solve_sideband_spectrum(run, records) -> None:

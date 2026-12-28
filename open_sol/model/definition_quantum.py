@@ -28,6 +28,7 @@ MECHANICAL_BATH_FEATURE = 'mechanical_bath'
 FEEDBACK_COOLING_FEATURE = 'feedback_cooling'
 TRANSDUCER_FEATURE = 'microwave_optical_transducer'
 SIDEBAND_SPECTRUM_FEATURE = 'sideband_spectrum'
+LIGHT_HEATING_FEATURE = 'light_heating'      # on a vibrating physics: its coupling table then has HEAT_FIELDS columns
 # features on an optical physics: the quantum_noise study eigen- (or mode-) solves every physics carrying an enabled one
 # and every physics a nonlinear_mode_coupling names as its partner (quantum_optical_physics / record_optical_physics:
 # the one rule of validation, estimates and run)
@@ -67,6 +68,21 @@ DRIVE_SERIES = (('photon_number', '1'), ('detuning_effective', 'Hz'))
 DRIVE_MODE_SERIES = (('coupling_rate', 'Hz'), ('optical_damping', 'Hz'), ('optical_spring', 'Hz'),
                      ('cooperativity', '1'), ('quantum_cooperativity', '1'), ('occupation', '1'),
                      ('occupation_rates', '1'), ('occupation_limit', '1'))
+# behind all others where the heat of the absorbed light pushes a vibration: per mode of cavity_drive HEAT_SERIES (waves
+# that turn the light around: SCATTERING_HEAT_SERIES), of the mechanical_bath tables HEAT_COLUMNS
+HEAT_SERIES = (('heat_damping', 'Hz'), ('heat_spring', 'Hz'), ('absorption_noise_occupation', '1'),
+               ('oscillation_shift', 'Hz'))
+HEAT_COLUMNS = HEAT_SERIES[:3]
+SCATTERING_HEAT_SERIES = HEAT_SERIES[:2]
+# (refusal, what the numbers are with model_check 'warning'), one text for validation and run
+HEAT_LEFT_OUT = 'the numbers are those of radiation pressure alone, which can be far from the truth'
+BARE_WITH_HEAT = ('detuning_reference bare: the steady heat of the light also shifts the resonance, by an amount that '
+                  'is not known here. Use effective: the detuning from the resonance as it is under this light',
+                  'the shift by the steady heat is left out, so the detuning is not the one of the experiment')
+SQUEEZED_WITH_HEAT = ('squeezed light together with the heat of the absorbed light is not tested. Use input_state '
+                      'coherent, or switch the heating off',
+                      'the occupation takes the squeezed light into account, occupation_rates and occupation_limit are '
+                      'those of an ideal laser')
 # cavity_drive, behind all others: where the laser power goes (power_absorbed only where the split of the loss is
 # known); at the main detuning also as the extra 'main_<name>'
 POWER_SERIES = (('power_returned', 'W'), ('power_other_ports', 'W'), ('power_lost', 'W'), ('power_absorbed', 'W'))
@@ -87,6 +103,8 @@ SCATTERING_WAVE_SERIES = (('coupling_rate', 'Hz'), ('optical_damping', 'Hz'), ('
                           ('occupation', '1'), ('sideband_rate', '1/s'))
 SCATTERING_COLUMNS = tuple((f'{name}_{sense}', unit) for sense in WAVE_SENSES for name, unit in (
     ('frequency', 'Hz'), ('quality_factor', '1'), ('scattering_rate', 'Hz'), *SCATTERING_WAVE_SERIES))
+SCATTERING_HEAT_COLUMNS = tuple((f'{name}_{sense}', unit) for sense in WAVE_SENSES
+                                for name, unit in SCATTERING_HEAT_SERIES)
 # sideband_spectrum (x = distance from the laser [Hz]): per direction of the light and side of the laser (red: below)
 SIDEBAND_SERIES = (('', '1'), ('_power', 'W/Hz'), ('_noise', '1'))
 # feedback_cooling (x = feedback damping [Hz])
@@ -406,11 +424,17 @@ def bath_table(session, solver, record) -> dict:
 
 
 _COUPLING_COLUMNS = ('mechanical_mode', 'effective_mass', 'zero_point_motion', 'g0')   # optomechanics table columns
+# further ones where absorbed light heats (quantum_seam.MechanicalModeData): force of that heat / of radiation pressure
+# at the frequency of the mode in phase and late [1], absorbed power of one photon [W]
+HEAT_FIELDS = ('heat_in_phase', 'heat_delayed', 'absorbed_power_per_photon')
+# key of such a table: True = the model says what this heat does, also that it does nothing (the drive warns otherwise)
+HEAT_STATED = 'heat_stated'
 
 
 def _coupling_rows(solver, physics, wanted) -> dict:
-    """{mechanical mode: (m_eff [kg], x_zpf [m], g0 [Hz])} of the solid's optomechanical_coupling named `wanted` (None:
-    the first whose light was found); {} without one. ValueError for a named coupling that is missing or not solved."""
+    """{mechanical mode: (m_eff [kg], x_zpf [m], g0 [Hz], {name: value of the HEAT_FIELDS columns and HEAT_STATED it
+    has})} of the solid's optomechanical_coupling named `wanted` (None: the first whose light was found); {} without
+    one. ValueError for a named coupling that is missing or not solved."""
     couplings = list(getattr(solver, 'optomechanical_couplings', ()))
     if wanted is not None:
         coupling = next((coupling for coupling in couplings if coupling.name == wanted), None)
@@ -425,7 +449,10 @@ def _coupling_rows(solver, physics, wanted) -> dict:
             return {}
     columns = list(coupling.table['columns'])
     index = [columns.index(name) for name in _COUPLING_COLUMNS]
-    return {int(row[index[0]]): tuple(float(row[position]) for position in index[1:])
+    heat = {name: columns.index(name) for name in HEAT_FIELDS if name in columns}
+    stated = {HEAT_STATED: True} if coupling.table.get(HEAT_STATED) else {}
+    return {int(row[index[0]]): (*(float(row[position]) for position in index[1:]),
+                                 {**{name: float(row[position]) for name, position in heat.items()}, **stated})
             for row in coupling.table['rows']}
 
 
@@ -433,7 +460,8 @@ def bath_modes(session, records, couplings=None) -> list:
     """One dict per mode of the filled mechanical_bath records (record order, row order) with exactly the
     model.quantum_seam.MechanicalModeData fields: physics, mode, omega [rad/s], gamma = omega / Q [rad/s],
     quality_factor, effective_mass [kg], zero_point_motion [m], g0 [rad/s] (2 pi x the coupling table's g0 [Hz]),
-    bath_temperature [K], bath_model, sources ((quality_factor, source), (bath_temperature, source)). The coupling row
+    bath_temperature [K], bath_model, sources ((quality_factor, source), (bath_temperature, source)); HEAT_FIELDS and
+    HEAT_STATED only where the coupling table has them. The coupling row
     comes from couplings {physics: optomechanical_coupling name} or the solid's first evaluated coupling, matched by
     mechanical_mode; without one effective_mass, zero_point_motion and g0 are NaN (MechanicalModeData refuses them).
     ValueError for an unfilled record or a mode two baths list."""
@@ -452,13 +480,14 @@ def bath_modes(session, records, couplings=None) -> list:
                                  'features: give each mode one bath')
             seen.add((record.physics, number))
             omega, quality = hz_to_rad(row[1]), float(row[2])
-            effective_mass, zero_point_motion, g0_hz = rows.get(number, (math.nan, math.nan, math.nan))
+            effective_mass, zero_point_motion, g0_hz, heat = rows.get(number, (math.nan, math.nan, math.nan, {}))
             modes.append({'physics': record.physics, 'mode': number, 'omega': omega, 'gamma': omega / quality,
                           'quality_factor': quality, 'effective_mass': effective_mass,
                           'zero_point_motion': zero_point_motion,
                           'g0': hz_to_rad(g0_hz) if math.isfinite(g0_hz) else math.nan,
                           'bath_temperature': float(row[4]), 'bath_model': table['bath_model'],
-                          'sources': (('quality_factor', quality_source), ('bath_temperature', temperature_source))})
+                          'sources': (('quality_factor', quality_source), ('bath_temperature', temperature_source)),
+                          **heat})
     return modes
 
 
@@ -518,7 +547,8 @@ DRIVE_PARAMS = (
               'from the resonance without light.'),
     Param('detuning_scan', 'float_list', (), label='Detuning scan',
           help='Further detunings (detuning_unit) of the result curve; the main detuning is always included. An '
-               'unstable detuning (blue side above the parametric instability) fails the run naming it.',
+               'unstable detuning (blue side above the parametric instability) fails the run naming it; with '
+               f'{LIGHT_HEATING_FEATURE} it stays, without occupation, with the amplitude of the oscillation.',
           tip='Extra detunings at which the cooling is computed, to draw it as a curve.'),
     Param('input_state', 'choice', 'coherent', label='Laser noise', choices=INPUT_STATES,
           choice_labels=(('coherent', 'Ideal laser (shot noise)'), ('squeezed', 'Squeezed light'),

@@ -56,6 +56,19 @@ Formulas, noise models and numerical limits are in the module headers.
   `wave_numbers` the frequency, damping and spring of the wave on an even rim (`even`), occupations come from the whole.
 - `LinearModel.output_flux` counts photons (0 for vacuum); `output_spectrum` is symmetrised, 1/2 for vacuum.
 
+## Heat of the absorbed light (photothermal)
+- zeta (heat force / radiation pressure) is meant in exp(+j omega t) everywhere. `heat_in_phase` and `heat_delayed` are
+  real numbers of a filter in time and need no conversion; only Z = conj(zeta) appears in exp(-i omega t) formulas.
+- The heat follows the OUTPUT of the absorption channel, which is therefore one of its own, apart from the other losses,
+  and has no entry in `LinearModel.outputs` (`used_up`). Taking the resonator field alone loses the noise of the
+  absorption; adding it as independent noise loses its correlation with the light.
+- The filter knows zeta at the wave's own frequency only. Its value at rest is meaningless: never use it for the steady
+  heating or a static shift (`oscillation` takes `static` for that).
+- `mode_results` has the keys of `OptomechanicalSystem.mode_results` (plain = weak coupling, _exact = from the drift),
+  so that the seam reads both alike. It works with growing modes, whose occupations are nan.
+- `oscillation` balances the first harmonic of one wave, exact in kappa / omega. With a Q below about 30 or far above
+  the onset the higher harmonics of the wave change the amplitude by a few percent.
+
 ## Transducer (transducer)
 - The vibration baths are 'lindblad' here, so that the output commutators hold; a Brownian bath would break them.
 - C_m, C_0 and the given frequency belong to the modes with the electrode shorted. A resonator is tuned to

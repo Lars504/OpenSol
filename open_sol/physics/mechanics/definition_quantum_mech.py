@@ -6,7 +6,7 @@ definition3d.py (tetrahedra). No cupy at module level."""
 from ...core.constants import TETRAHEDRON_MESH
 from ...core.memory_estimate import FLOAT64_BYTES, MemoryEstimate
 from ...model.definition_quantum import (BATH_COLUMNS, BATH_PARAMS, BATH_WEIGHTINGS, COOLING_COLUMNS,
-                                         FEEDBACK_COOLING_FEATURE, FEEDBACK_PARAMS, FEEDBACK_SERIES,
+                                         FEEDBACK_COOLING_FEATURE, FEEDBACK_PARAMS, FEEDBACK_SERIES, HEAT_COLUMNS,
                                          MECHANICAL_BATH_FEATURE, QUALITY_SOURCES, TEMPERATURE_FIELD,
                                          TEMPERATURE_PHYSICS_PARAM, QuantumFeatureRecord, attach, bath_table,
                                          record_result)
@@ -166,7 +166,9 @@ def mechanical_bath_feature(grids, where_text):
             f"the columns {', '.join(COOLING_COLUMNS)} at the main detuning (g0, coupling_rate g / 2 pi, "
             'optical_damping, optical_spring in Hz; occupation the steady state, occupation_rates the rate equation, '
             'occupation_limit the back-action limit (inf where the light heats), sideband_asymmetry n / (n + 1); NaN '
-            'for a mode not coupled to the driven resonance, with a note). Not modelled with temperature_physics: '
+            'for a mode not coupled to the driven resonance, with a note), and where absorbed light heats and pushes '
+            f"the vibrations {', '.join(name for name, _ in HEAT_COLUMNS)} (cavity_drive). Not modelled with "
+            'temperature_physics: '
             'guided and piezoelectric modes.'),
         apply=_apply_mechanical_bath, result=_mechanical_bath_result, validate=_validate_mechanical_bath,
         memory_estimate=_mechanical_bath_memory, grids=grids)

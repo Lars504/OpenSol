@@ -18,10 +18,14 @@ core.model_check.ModelCheck) decides on an inaccurate covariance (quantum.gaussi
 #   mechanical Omega, g0          rad/s              MechanicalMode(Hz = / 2 pi)       -
 #   g, damping, spring, rates     -                  mode_results Hz (x 2 pi here)     rad/s
 #   feedback damping, filter      rad/s              cold_damping (rad/s, unchanged)   rad/s
+#   heat of the absorbed light    1, W per photon    PhotothermalSystem (1, Hz)        rad/s (x 2 pi here)
 #   analysis frequency f          Hz                 spectra (Hz, unchanged)           -
 #   output noise                  -                  SNU (vacuum 1)                    SNU
 #   displacement spectra          -                  m^2/Hz one-sided                  m^2/Hz one-sided
 #   angles (readout, squeezing)   rad                rad (frame shifted here)          rad
+# Heat of the absorbed light (quantum.photothermal): zeta = force of the heat / of radiation pressure at the frequency
+# of the mode, in exp(+j omega t) of the field solvers, crosses as the real numbers heat_in_phase = Re zeta and
+# heat_delayed = -Im zeta (> 0: late), which mean the same in either convention.
 # Frames: the drive's input covariance is given in the frame of the INPUT carrier (angle 0 = its amplitude
 # quadrature) and turned into the intracavity frame by its carrier phase arg(i Delta_eff - kappa / 2); a readout angle
 # is measured from the amplitude quadrature of the OUTPUT carrier of its port (carrier_phases; a port with no carrier
@@ -48,6 +52,7 @@ core.model_check.ModelCheck) decides on an inaccurate covariance (quantum.gaussi
 # Quadratures of a chi2 source: no carrier at the signal, so angles are in the gain frame (the coupling phase only
 # rotates it): angle 0 = the amplified quadrature, pi / 2 = the squeezed one at zero signal detuning. Kerr source: the
 # driven mode's carrier (alpha real), angles from the output carrier amplitude quadrature of the port as above.
+import dataclasses
 import math
 from dataclasses import dataclass
 
@@ -56,6 +61,7 @@ import numpy as np
 from .. import quantum
 from ..core.constants import HBAR, K_B
 from ..core.model_check import STRICT
+from .definition_quantum import BARE_WITH_HEAT, HEAT_LEFT_OUT, SQUEEZED_WITH_HEAT
 
 BATH_MODELS = ('brownian', 'rotating_wave')   # MechanicalModeData.bath_model
 READOUT_KINDS = ('homodyne',)                  # ReadoutData.kind (heterodyne: not modelled)
@@ -63,6 +69,7 @@ DETUNING_REFERENCES = ('effective', 'bare')    # DriveData.detuning_reference
 INPUT_STATES = ('coherent', 'squeezed', 'thermal')   # drive_input_covariance
 EXTERNAL_PORT = 'external'                     # OpticalModeData.port default (= definition_quantum.DRIVE_EXTERNAL_PORT)
 INTERNAL_CHANNEL = '(internal loss)'           # the undetected rest kappa - sum(ports): absorption and radiation
+ABSORBED_CHANNEL, OTHER_LOSS_CHANNEL = '(absorbed light)', '(other loss)'   # its two parts where absorbed light heats
 FEEDBACK_SCAN_POINTS = 41                      # default feedback damping scan (log-spaced)
 CHI2_SOURCE_PROCESSES = ('degenerate', 'nondegenerate')   # parametric_squeezing (= definition_quantum PARAMETRIC_*)
 SIGNAL_PREFIX, IDLER_PREFIX = 'signal', 'idler'           # channel names of a pair: '<prefix>:<channel>'
@@ -154,11 +161,21 @@ class OpticalModeData:
         return max(self.kappa_absorption, 0.0), ''
 
 
+def _check_heat(label, wave) -> None:
+    for name in ('heat_in_phase', 'heat_delayed', 'absorbed_power_per_photon'):
+        value = getattr(wave, name)
+        _require(_finite(value) and (value >= 0.0 or name != 'absorbed_power_per_photon'),
+                 f'{label}: {name} {value!r} must be finite' + ' >= 0' * (name == 'absorbed_power_per_photon'))
+
+
 @dataclass(frozen=True, eq=False)
 class MechanicalModeData:
     """One solved vibration mode coupled to the driven optical mode (optomechanics g0 table row + Q + bath).
     sources (('quality_factor', 'override' | 'thermoelastic' | 'damped' | 'coupling'), ('bath_temperature', 'value' |
-    '<heat physics>'))."""
+    '<heat physics>')). heat_in_phase and heat_delayed: force of the heat of the absorbed light on the mode at its
+    frequency / radiation pressure force (header), 0 without; absorbed_power_per_photon: hbar omega kappa_abs [W] of the
+    light behind them, 0 = the absorption of the optical mode's loss budget. heat_stated: the model says what this heat
+    does, also where that is nothing (else the drive warns that it is left out); a heat force states it by itself."""
     physics: str
     mode: int                    # 1-based vibration mode number
     omega: float                 # rad/s
@@ -170,6 +187,10 @@ class MechanicalModeData:
     bath_temperature: float      # K
     bath_model: str = 'brownian'
     sources: tuple = ()
+    heat_in_phase: float = 0.0   # 1
+    heat_delayed: float = 0.0    # 1, > 0: the force lags behind the light
+    absorbed_power_per_photon: float = 0.0   # W
+    heat_stated: bool = False
 
     def __post_init__(self):
         label = f"mechanical mode {self.mode} of '{self.physics}'"
@@ -181,6 +202,12 @@ class MechanicalModeData:
                  f'{label}: bath_temperature {self.bath_temperature!r} K must be finite >= 0')
         _require(self.bath_model in BATH_MODELS,
                  f"{label}: bath_model {self.bath_model!r}; valid: {', '.join(BATH_MODELS)}")
+        _check_heat(label, self)
+
+    @property
+    def heated(self) -> bool:
+        """The absorbed light heats and pushes this mode."""
+        return self.heat_in_phase != 0.0 or self.heat_delayed != 0.0
 
 
 @dataclass(frozen=True, eq=False)
@@ -409,7 +436,10 @@ def cooling(optical, mechanical, drive, model_check=STRICT) -> dict:
     the light heats), 'anti_stokes_rate' A_- / 'stokes_rate' A_+ [1/s], 'sideband_asymmetry' n / (n + 1);
     'thermal_occupation' (n_mech,); floats 'uncertainty_margin' (least symplectic eigenvalue - 1/2 over every detuning)
     and 'commutator_residual' (largest relative drift / input commutator defect of the Lindblad part); 'mode_names'.
-    ValueError naming the detuning and the largest growth rate when one detuning is unstable."""
+    ValueError naming the detuning and the largest growth rate when one detuning is unstable. With heat of the absorbed
+    light (MechanicalModeData.heated): _heated_cooling."""
+    if any(mode.heated for mode in mechanical):
+        return _heated_cooling(optical, mechanical, drive, model_check)
     modes, channels = _mechanical_modes(mechanical), _channels(optical)
     detunings = np.asarray(drive.detunings, dtype=np.float64)
     n_det, n_mech = detunings.size, len(modes)
@@ -436,6 +466,144 @@ def cooling(optical, mechanical, drive, model_check=STRICT) -> dict:
             'mode_names': [mode.name for mode in modes]}
 
 
+# ---- absorbed light that heats and pushes (quantum.photothermal: its header) ----
+_HEAT_KEYS = (('heat_damping', 'heat_damping', True), ('heat_spring', 'heat_spring', True),
+              ('absorption_noise_occupation', 'absorption_noise_occupation', False))
+
+
+def heat_onset(kappa, omega, gamma, g0, heat_in_phase, heat_delayed) -> float:
+    """Photons in the resonator at which a mode starts to oscillate by itself with the laser half a linewidth beside the
+    resonance, > 0 on the blue side (laser above it), < 0 on the red one, inf where the light has no effect (rates and
+    frequencies in rad/s; first order in the light)."""
+    return quantum.signed_onset_photon_number(g0, kappa, omega, gamma, quantum.heat_number(heat_in_phase, heat_delayed))
+
+
+def heat_absorption_rate(optical, waves) -> float:
+    """kappa_abs [rad/s] of the light behind the heat forces of `waves` (MechanicalModeData or RunningWaveData), from
+    their absorbed_power_per_photon, else from the loss budget; ValueError where it is unknown, differs between waves or
+    is more than the loss beside the ports."""
+    label = f"optical mode {optical.mode} of '{optical.physics}'"
+    powers = [wave.absorbed_power_per_photon for wave in waves if wave.heated and wave.absorbed_power_per_photon > 0.0]
+    if powers:
+        _require(max(powers) - min(powers) <= 1e-6 * max(powers),
+                 f'{label}: the heat forces belong to different absorbed powers per photon, {min(powers):.6g} to '
+                 f'{max(powers):.6g} W: one resonance absorbs at one rate. Give every heat force the same absorption '
+                 'rate')
+        rate, unknown = powers[0] / (HBAR * optical.omega), ''
+    else:
+        rate, unknown = optical.absorption_rate()
+    _require(rate, f'{label}: the absorbed light heats, but how fast the light is absorbed is not known'
+                   + (f' ({unknown})' if unknown else ' (the loss budget finds none)') + ': give the absorption rate')
+    internal = sum(value for name, value, _kind in optical.channel_rates() if name == INTERNAL_CHANNEL)
+    _require(rate <= internal + _BUDGET_SLACK * optical.kappa,
+             f'{label}: the absorption {rate / _TWO_PI:.4g} Hz behind the heat is more than the loss beside the ports, '
+             f'{internal / _TWO_PI:.4g} Hz: raise the linewidth, or lower the absorption rate or the external '
+             'linewidth')
+    return min(rate, internal)
+
+
+def _heated_channels(optical, waves) -> tuple:
+    """_channels with the internal loss split into ABSORBED_CHANNEL and OTHER_LOSS_CHANNEL."""
+    rate = heat_absorption_rate(optical, waves)
+    channels = []
+    for channel in _channels(optical):
+        if channel.name != INTERNAL_CHANNEL:
+            channels.append(channel)
+            continue
+        channels.append(quantum.DecayChannel(ABSORBED_CHANNEL, rate / _TWO_PI, 'absorption'))
+        if channel.kappa - rate > _ROUNDOFF * optical.kappa:
+            channels.append(quantum.DecayChannel(OTHER_LOSS_CHANNEL, (channel.kappa - rate) / _TWO_PI, 'radiation'))
+    return tuple(channels)
+
+
+def _refuse_heat(mechanical, what, model_check) -> None:
+    """Refusal of a calculation that knows radiation pressure alone."""
+    names = [f"{mode.mode} of '{mode.physics}'" for mode in mechanical if mode.heated]
+    if names:
+        model_check.refuse(f'{what} leaves out the heat of the absorbed light, which also pushes vibration mode '
+                           f"{', '.join(names)}. Read cooling and damping from the drive, or switch the heating off",
+                           HEAT_LEFT_OUT, key=('heat left out', what))
+
+
+def _heated_cooling(optical, mechanical, drive, model_check) -> dict:
+    """cooling with the force of the heat (quantum.PhotothermalSystem): the same keys, 'optical_damping',
+    'optical_spring', their '_rates' and the occupations now of radiation pressure and heat together (anti_stokes_rate
+    and stokes_rate stay those of radiation pressure), and per detuning and mode 'heat_damping', 'heat_spring' [rad/s]
+    (the part the heat adds), 'absorption_noise_occupation' (part of occupation_backaction from the randomness of the
+    absorption), 'oscillation_shift' [rad/s] (peak shift of the resonance in the steady oscillation of a mode that grows
+    by itself, the laser held at its detuning from the mean resonance; 0: it does not), 'onset_photon_number' and
+    'onset_power' [W] (first order; inf: the light damps it); 'absorption_rate' [rad/s], 'notes' (texts). A detuning
+    with a growing mode keeps its row without occupations (nan); more than one growing mode, or a jump:
+    oscillation_shift nan too. 'uncertainty_margin' is then that of the other detunings, nan without any."""
+    if drive.detuning_reference != 'effective':
+        model_check.refuse(*BARE_WITH_HEAT)
+    if float(np.linalg.eigvalsh(drive.input_covariance)[0]) < 0.5 - 1e-9:
+        model_check.refuse(*SQUEEZED_WITH_HEAT)
+    modes, channels = _mechanical_modes(mechanical), _heated_channels(optical, mechanical)
+    heat = {name.name: (mode.heat_in_phase, mode.heat_delayed) for name, mode in zip(modes, mechanical)}
+    absorbed = next(channel.kappa for channel in channels if channel.name == ABSORBED_CHANNEL)
+    detunings = np.asarray(drive.detunings, dtype=np.float64)
+    keys = _COOLING_KEYS + _HEAT_KEYS
+    per_mode = {key: np.full((detunings.size, len(modes)), math.nan) for key in (
+        *(key for key, _, _ in keys), 'oscillation_shift', 'onset_photon_number', 'onset_power')}
+    points = {key: np.empty(detunings.size) for key in ('photon_number', 'detuning_effective', 'laser_frequency')}
+    margins, commutator, notes = [], 0.0, []
+    for index, detuning in enumerate(detunings):
+        state = quantum.classical_steady_state(optical.omega / _TWO_PI, optical.kappa, optical.kappa_external,
+                                               drive.power, float(detuning) / _TWO_PI, quantum.static_pull(modes),
+                                               drive.detuning_reference, 'lowest')
+        delta, photons = state['detuning_effective'], state['n_cav']
+        points['photon_number'][index], points['detuning_effective'][index] = photons, delta
+        points['laser_frequency'][index] = state['omega_laser']
+        covariance = quantum.rotated_input(drive.input_covariance, math.atan2(delta, -0.5 * optical.kappa))
+        system = quantum.PhotothermalSystem(
+            [dataclasses.replace(channel, input_covariance=covariance) if channel.name == optical.port else channel
+             for channel in channels], modes, heat, photons, delta / _TWO_PI, ABSORBED_CHANNEL, model_check)
+        commutator = max(commutator, system.commutator_residual())
+        for column, (mode, zeta) in enumerate(zip(modes, system.zeta.values())):
+            numbers = system.mode_results(mode.name)
+            for key, name, rate in keys:
+                per_mode[key][index, column] = _TWO_PI * numbers[name] if rate else numbers[name]
+            onset = quantum.onset_photon_number(mode.g0_angular, optical.kappa, delta, mode.omega, mode.gamma, zeta)
+            per_mode['onset_photon_number'][index, column] = onset
+            per_mode['onset_power'][index, column] = drive.power * onset / photons
+        if system.growing or system.lost:
+            swing, note = _oscillation(system, modes, mechanical)
+            onset = min((per_mode['onset_power'][index, column] for column, mode in enumerate(modes)
+                         if mode.name in system.growing), default=math.inf)
+            notes.append(f'at a detuning of {detuning / _TWO_PI:.6g} Hz {note}'
+                         + (f'. Onset at about {onset:.3g} W' if onset < drive.power else ''))
+            per_mode['oscillation_shift'][index] = swing
+        else:
+            per_mode['oscillation_shift'][index] = 0.0
+            margins.append(system.uncertainty_margin())
+    occupation = per_mode['occupation']
+    return {**points, **per_mode, 'sideband_asymmetry': occupation / (occupation + 1.0),
+            'thermal_occupation': np.array([mode.n_thermal for mode in modes], dtype=np.float64),
+            'uncertainty_margin': min(margins, default=math.nan), 'commutator_residual': commutator,
+            'mode_names': [mode.name for mode in modes], 'absorption_rate': absorbed, 'notes': notes}
+
+
+def _oscillation(system, modes, mechanical) -> tuple:
+    """(peak shift of the resonance per mode [rad/s], text of what grows) of a PhotothermalSystem without a state of
+    rest."""
+    lost = np.full(len(modes), math.nan)
+    names = {mode.name: f"vibration mode {data.mode} of '{data.physics}'" for mode, data in zip(modes, mechanical)}
+    growing = ' and '.join(names[name] for name in system.growing)
+    if system.lost:
+        return lost, 'the light has no steady state (its own push or heat makes it jump): no occupations'
+    if len(system.growing) > 1:
+        return lost, (f'{growing} grow by themselves: no occupations, and no amplitude, because which of them wins is '
+                      'not calculated')
+    try:
+        found = system.oscillation()
+    except (quantum.UnstableSystemError, RuntimeError) as error:
+        return lost, f'{growing} grows by itself: no occupations, and its amplitude was not found ({error})'
+    swing = np.array([found.amplitude if mode.name in system.growing else 0.0 for mode in modes])
+    return swing, (f'{growing} grows by itself until it moves the resonance by +-{found.amplitude / _TWO_PI:.4g} Hz '
+                   f'({found.amplitude / system.kappa:.3g} linewidths): no occupations')
+
+
 # ---- light scattered into the counter-propagating wave (quantum.counter_propagating: its header) ----
 @dataclass(frozen=True, eq=False)
 class RunningWaveData:
@@ -449,6 +617,18 @@ class RunningWaveData:
     quality_factor: float
     rate: float                  # rad/s, >= 0
     bath_temperature: float      # K
+    heat_in_phase: float = 0.0   # MechanicalModeData: force of the absorbed light / of the light itself
+    heat_delayed: float = 0.0
+    absorbed_power_per_photon: float = 0.0   # W
+    heat_stated: bool = False
+
+    def __post_init__(self):
+        _check_heat(f"wave {self.mode} of '{self.physics}'", self)
+
+    @property
+    def heated(self) -> bool:
+        """The absorbed light heats and pushes this wave."""
+        return self.heat_in_phase != 0.0 or self.heat_delayed != 0.0
 
     @property
     def name(self) -> str:
@@ -474,17 +654,20 @@ def _scattering_system(optical, waves, drive, detuning, model_check):
     behind = {(wave.physics, wave.mode): wave.name for wave in waves if not wave.with_light}
     uneven = [(wave.name, behind[wave.physics, wave.mode], float(drive.wave_splitting) / _TWO_PI)
               for wave in waves if wave.with_light] if drive.wave_splitting else ()
+    heated = any(wave.heated for wave in waves)
     return quantum.CounterPropagatingLight(
-        optical.omega / _TWO_PI, _channels(optical),
+        optical.omega / _TWO_PI, _heated_channels(optical, waves) if heated else _channels(optical),
         [quantum.RunningWave(wave.name, wave.omega / _TWO_PI, wave.quality_factor, wave.rate / _TWO_PI,
-                             wave.bath_temperature, wave.with_light) for wave in waves],
+                             wave.bath_temperature, wave.with_light, wave.heat_in_phase, wave.heat_delayed)
+         for wave in waves],
         optical.port, float(drive.power), float(detuning) / _TWO_PI, float(drive.backward_power),
-        float(drive.mode_splitting) / _TWO_PI, uneven, model_check)
+        float(drive.mode_splitting) / _TWO_PI, uneven, model_check, ABSORBED_CHANNEL)
 
 
 # scattering(): per detuning and wave, (result key, wave_numbers key, x 2 pi)
 _WAVE_KEYS = (('coupling_rate', 'coupling_rate', True), ('optical_damping', 'optical_damping', True),
-              ('optical_spring', 'optical_spring', True), ('occupation', 'occupation', False))
+              ('optical_spring', 'optical_spring', True), ('occupation', 'occupation', False),
+              ('heat_damping', 'heat_damping', True), ('heat_spring', 'heat_spring', True))
 
 
 def scattering(optical, waves, drive, model_check=STRICT) -> dict:
@@ -493,7 +676,8 @@ def scattering(optical, waves, drive, model_check=STRICT) -> dict:
     forward laser, the backward one in proportion; inf: no wave is amplified, nan: not found], 'turned_share' (photons
     in the sidebands / photons of the laser, inside the resonator), 'grating_shift' (/ kappa); (n_det, n_waves)
     'coupling_rate' g sqrt(n), 'optical_damping' (< 0: amplified), 'optical_spring' [rad/s], 'occupation',
-    'sideband_rate' [photons / s leaving backwards through the port in the sidebands of that wave]; floats
+    'sideband_rate' [photons / s leaving backwards through the port in the sidebands of that wave], 'heat_damping' and
+    'heat_spring' [rad/s] (the part that the heat of the absorbed light adds, 0 without); floats
     'uncertainty_margin' (nan: every point above threshold) and 'commutator_residual'; 'lines' {wave name: [(frequency,
     linewidth)] [Hz]} at the main detuning, two where drive.wave_splitting couples the pair (damping and spring are then
     those of the wave on an even rim). Above threshold turned_share,
@@ -581,6 +765,7 @@ def readout_spectra(optical, mechanical, drive_index, drive, readout, frequencie
     frequencies = np.asarray(frequencies, dtype=np.float64).reshape(-1)
     _require(frequencies.size >= 1 and np.all(np.isfinite(frequencies)) and np.all(frequencies >= 0.0),
              f'readout analysis frequencies must be a non-empty finite array >= 0 Hz, got {frequencies!r}')
+    _refuse_heat(mechanical, 'the readout', model_check)
     detunings = np.asarray(drive.detunings, dtype=np.float64)
     _require(0 <= int(drive_index) < detunings.size, f'drive_index {drive_index!r} outside the {detunings.size} '
                                                      'drive detunings')
@@ -650,6 +835,7 @@ def feedback(optical, mechanical, drive, readout, mode_index, dampings, filter_b
     modes, channels = _mechanical_modes(mechanical), _channels(optical)
     _require(0 <= int(mode_index) < len(modes), f'feedback mode_index {mode_index!r} outside the {len(modes)} coupled '
                                                 'mechanical mode(s)')
+    _refuse_heat(mechanical, 'feedback cooling', model_check)
     record, mode = mechanical[int(mode_index)], modes[int(mode_index)]
     dampings = np.asarray(dampings if dampings is not None else (), dtype=np.float64).reshape(-1)
     if dampings.size == 0:
@@ -1131,6 +1317,7 @@ def transducer(optical, mechanical, electric, microwave, photon_number, detuning
     (Transducer.summary; frequencies and widths in Hz), 'mode_numbers' (closed forms of mode `reference` (0-based)),
     'uncertainty_margin', 'commutator_residual', 'output_commutator_error' (at the peak)}. The vibration baths are taken
     rotating-wave. ValueError for an unstable system."""
+    _refuse_heat(mechanical, 'the transducer', model_check)
     channels = [quantum.DecayChannel(channel.name, channel.linewidth, channel.kind,
                                      input_covariance if channel.name == optical.port else None)
                 for channel in _channels(optical)]
