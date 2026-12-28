@@ -19,7 +19,8 @@ Read the first two sections always, then the section of your kind of data (`grep
 - A law of temperature is a `heat_T` expression in the description for the user to write (conductivity, E(T)), not a
   property. Exceptions with properties of their own: the laws of drift_diffusion and the Curie data of magnets.
 - Room-temperature k and cp are wrong by orders of magnitude near 1 K. Low-temperature laws are functions with a range
-  in `cryogenic_solids.py`, never in the plain entries.
+  in `cryogenic_solids.py`, never in the plain entries; the description of the entry shows them as `heat_T` expressions
+  made from the same coefficients (`polynomial_text`).
 
 ## Variants (sub-materials: another process, product, doping, wavelength range)
 - A variant is an entry with a plain name of its own, `<parent>_<what it is>`: library names become material names,

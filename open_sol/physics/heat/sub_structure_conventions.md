@@ -18,7 +18,7 @@ structure_conventions.md.
 - T and its probe samples are float32 (3e-5 K at 300 K) at any solver precision. Drive a linear model hard enough to
   stand above that.
 - No frequency-domain study: modulated heating is a time_dependent run read by derived values (integral of 2 f T cos /
-  sin over the last period).
+  sin over the last period). Other physics that need heat at one frequency use `harmonic_heat.py` (section below).
 - Electrothermal feedback on tensor meshes (sigma(T) and currents_heat_joule, both staggered): the Joule heat of a step
   belongs to the temperature two steps back. The decay r per step solves r^2 (C / dt + G) = r C / dt + dP/dT; the steady
   state is not affected.
@@ -143,6 +143,21 @@ to `solution_state`.
   frequencies: those read 1e-8 where Z(t) near the shortest time is off by 1e-4.
 - A new storage term of the heat equation joins `ThermalSystem.capacity` and `_validate_impedance` (latent heat is left
   out).
+
+## Heat at one frequency (`harmonic_heat.py`)
+- Python only: no feature or study of the heat physics uses it. It takes its matrices from `ThermalSystem`, after the
+  steady solve: another assembly of the heat physics makes it refuse, build a new one.
+- Mirror planes: the matrices are of the DRAWN part (whole rings of (r, z)), unlike the K/W of the networks, because a
+  film space has the same measure. Fields are right as they are; watts and J/K need 2 per plane. `LumpedSolid` takes
+  whole-device values and divides them.
+- `surface` maps corner to corner and edge middle to edge middle. A linear film on a quadratic solid is refused: its
+  heat enters at the corners only and the flow is 1 % off at any mesh size.
+- `boundary` matrices are recognized by identity: build one per conductance and keep it, else every solve factorizes.
+- `balance` adds up to the heat by construction (its sum is the residual of the solve): it does not test the matrices.
+- The film's evaporation belongs to the film. A superfluid_heat_evaporation surface law on the same face would count it
+  twice: model_check refuses it.
+- k'(T) theta grad T is left out: 0.6 % where T varies by 0.8 % in the solid, 6 % where it varies by 7 % (silica glass
+  at 0.5 K). `messages` warns above 1 %.
 
 ## Thermal noise (`thermal_noise.py`, features thermorefractive_noise / particle_noise, study thermal_noise)
 - 'line_block' in mixed precision rejects very ill-conditioned shifts (low f on an insulated region). They are solved on
