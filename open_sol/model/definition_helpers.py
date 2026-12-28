@@ -1776,8 +1776,9 @@ def azimuthal_order_of(settings_values):
 def azimuthal_order_issues(vctx, physics_spec, path, settings_values):
     """Rules of an azimuthal_order m != 0 (symmetry 2.14): geometry axisymmetric on a Cartesian domain (errors), one m
     shared by every physics with the setting (a refusal; an info for a pair that reads one physics through
-    ORDER_SPLIT_READERS features and shares no coupling), a warning naming the coupled partners, those of couplings with
-    CouplingType.joint_modes left out (linear in the amplitudes of one order: exact)."""
+    ORDER_SPLIT_READERS features and shares no coupling; nothing for the heat_physics of a light_heating), a
+    warning naming the coupled partners, those of couplings with CouplingType.joint_modes left out (linear in the
+    amplitudes of one order: exact)."""
     order = azimuthal_order_of(settings_values)
     if not order:
         return []
@@ -1789,6 +1790,8 @@ def azimuthal_order_issues(vctx, physics_spec, path, settings_values):
         issues.append(Issue('error', path, f'azimuthal_order {order} needs a Cartesian (r, z) domain, not the '
                                            f'{vctx.domain_map.grid_text} grid: set it to 0'))
     partners = sorted(_coupled_partner_names(vctx, physics_spec))
+    read = {(feature.params or {}).get('heat_physics') for physics in vctx.spec.physics for feature in physics.features
+            if feature.enabled and feature.type == 'light_heating' and isinstance(feature.params or {}, dict)}
     for other, other_type in known_physics(vctx.spec, vctx.registry):
         if other.name == physics_spec.name:
             continue
@@ -1798,6 +1801,8 @@ def azimuthal_order_issues(vctx, physics_spec, path, settings_values):
         if other_values is None or not is_axisymmetric(other_values) or azimuthal_order_of(other_values) == order:
             continue
         other_order = azimuthal_order_of(other_values)
+        if other.name in read and not other_order and other.name not in partners:
+            continue                               # light_heating takes its matrices and adds the order itself
         shared = sorted(order_split_reads(physics_spec) & order_split_reads(other))
         if shared and other.name not in partners:
             issues.append(Issue('info', path, f"azimuthal_order {order} differs from that of '{other.name}' "

@@ -800,6 +800,64 @@ def _add_turned(checks, results_by_name):
                         6.0 * float((still['g0'] ** 2 / still['frequency']).sum()), 5e-3)
 
 
+# ---- superfluid_vibrating_sphere_heat: 'shifted' and 'turned' of above, the light absorbed in the whole sphere, whose
+# heat pushes the film (fountain, evaporation) and the gel by its expansion. A turn of the sphere takes the vibration of
+# no crests into that of two, and with it pull and heat of the light by the same factor sqrt(6): zeta and Q are equal,
+# one with forward light and heat of order 0, one with light turned around and heat and strain of order 2. (Only the
+# cold core and the mesh know the axis.)
+_HEATED, _EXPANSION, _KAPITZA = 0.5, 1e-3, 30.0          # [K], [1/K] far too large: 2 / 3 of zeta, [W/(m^2 K)]
+
+
+def _heated_model(order):
+    spec, core = _cavity_model(order), {'cx': 0.0, 'cy': 1.3 * _R, 'r': 0.3 * _R}
+    film, coated = spec.physics[1], spec.materials[0].selection
+    spec.title = 'Self-test: heat of the light on a film and the sphere that vibrates under it'
+    spec.geometry.append(GeometrySpec('core', 'circle', core))
+    spec.materials[0].properties.update(k=5e-3, cp=8.25e-4, alpha=_EXPANSION)
+    film.settings = {**{name: value for name, value in film.settings.items() if name not in (
+        'helium_density', 'helium_surface_tension', 'superfluid_fraction')},
+        'helium_properties': 'by_temperature', 'temperature': _HEATED}
+    film.features[1].params.pop('mechanical_quality_factor')
+    film.features += [FeatureSpec('warm', 'film_temperature'), FeatureSpec('gas', 'evaporation'),
+                      FeatureSpec('boundary', 'substrate_conductance', coated, {'conductance': _KAPITZA}),
+                      FeatureSpec('loss', 'loss_table'),
+                      FeatureSpec('hot', 'light_heating', params={'heat_physics': 'heat', 'absorption_rate': 1e7})]
+    spec.physics.insert(0, PhysicsSpec(
+        'heat', 'heat', settings={'geometry': 'axisymmetric', 'T0': _HEATED},
+        features=[FeatureSpec('cold', 'fixed_temperature_domain', ['core'], {'temperature': _HEATED})]))
+    return spec
+
+
+def _check_heated(results_by_name):
+    from ...model.validate import validate
+    from .selftests_optomechanics import _COUPLING
+    checks, rows = SubChecks(), {}
+    for name, rate in (('shifted', 'g0'), ('turned', 'counter_propagating_rate')):
+        _, own = _table(results_by_name[name], _WAVES, _COUPLING)
+        here = int(np.argmax(np.abs(own[rate])))
+        rows[name] = {'rate': abs(own[rate][here]), 'quality': own['mechanical_quality'][here],
+                      'zeta': own['heat_in_phase'][here] - 1j * own['heat_delayed'][here]}
+        _, losses = _table(results_by_name[name], _WAVES, 'loss')
+        checks.add(f'{name}_losses_add_up', bool(np.isinf(losses['q_other']).all()), losses['q_other'].tolist())
+    still, turned = rows['shifted'], rows['turned']
+    checks.add_relative('rate', turned['rate'] / still['rate'], math.sqrt(6.0), 5e-3)
+    checks.add_relative('quality', turned['quality'], still['quality'], 1e-3)
+    checks.add_error('zeta', abs(turned['zeta'] / still['zeta'] - 1.0), 1.5e-2, shifted=str(still['zeta']))
+
+    def errors(change):
+        spec = _heated_model(0)
+        change(spec.physics[2], spec.physics[3])
+        return ' | '.join(issue.message for issue in validate(spec) if issue.level == 'error')
+    for name, text, change in (
+            ('heat_at_the_solid', 'without its film', lambda film, solid: solid.features.append(
+                FeatureSpec('own', 'light_heating', params={'absorption_rate': 1e7}))),
+            ('one_temperature', 'one temperature', lambda film, solid: film.features[-1].params.update(
+                heat_physics='', solid_heat_capacity=1e-15, solid_conductance=1e-9))):
+        found = errors(change)
+        checks.add(f'refused_{name}', text in found, found)
+    return checks.result()
+
+
 def _table(results, physics, feature):
     table = results.result(physics, feature)
     rows = np.array(table['rows'], dtype=np.float64).reshape(-1, len(table['columns']))
@@ -911,6 +969,14 @@ SUPERFLUID_WALL_MOTION_CASES = (
         'none shift it (5e-3), with a flow the sums of g^2 and g^2 / Omega over the waves both ways are kept.',
         lambda: {'driven': _light_model(), 'shifted': _cavity_model(0), 'turned': _cavity_model(2, _TURNED_QUANTA)},
         _check_light, backends=('cpu',)),
+    SelfTestCase(
+        'superfluid_vibrating_sphere_heat', 'Heat of the light on a vibrating sphere and its superfluid film (r, z)',
+        'A gel sphere with its film in a round cavity, the light absorbed in it: the heat pushes the film by fountain '
+        'and evaporation and the sphere by expansion. Turned about its centre the vibration without crests around the '
+        'axis becomes one with two, so forward light on the one and light that is turned around on the other must give '
+        'the same quality factor (1e-3) and the same heat_in_phase and heat_delayed (1.5e-2, 6e-3 measured, 1e-3 with '
+        'elements half as large), and sqrt(6) times the rate. The losses add up; two refused models.',
+        lambda: {'shifted': _heated_model(0), 'turned': _heated_model(2)}, _check_heated, backends=('cpu',)),
     SelfTestCase(
         'superfluid_vibrating_sphere_3d', 'Elastic sphere vibrating under its superfluid film (3D, mirror planes)',
         'The crossing of superfluid_vibrating_sphere on an octant with symmetry planes (two waves and two modes of l = 2, '

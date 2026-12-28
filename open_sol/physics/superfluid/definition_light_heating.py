@@ -116,9 +116,6 @@ def _validate_heating(vctx, physics_spec, feature_spec, values):
                 definition_optomechanics.AXISYMMETRIC_FEATURES)[0]
     light = {} if coupling is None else vctx.values(declared.params, coupling.params) or {}
     typed_light, lumped = bool(light.get('typed_resonance')), [values[name] is not None for name in _LUMPED]
-    if light.get('scattering', FORWARD) != FORWARD:
-        texts.append('light that is turned around the axis (scattering counter_propagating) heats in a pattern around '
-                     'the axis, which is not modelled: use scattering forward, or absorption_rate 0')
     if values['absorption_rate'] is None and light and (typed_light or not light_is_absorbed(vctx)):
         texts.append(('typed light does not tell' if typed_light else 'no material absorbs light, so nothing tells')
                      + ' how much of it turns into heat: type absorption_rate, the absorbed part of the measured '
@@ -130,9 +127,15 @@ def _validate_heating(vctx, physics_spec, feature_spec, values):
         texts.append('the solid is given twice: leave heat_physics empty, or solid_heat_capacity and solid_conductance')
     in_solid = values['surface_share'] < 1.0 or values['surface_heat_to'] == SOLID
     order = settings.get('azimuthal_order', 0) if physics_spec.type == AXISYMMETRIC_TYPE_NAME else 0
-    if in_solid and order in (0, '0', None):
-        if not (values['heat_physics'] or any(lumped)):
-            texts.append(NO_SOLID)
+    turned = light.get('scattering', FORWARD) != FORWARD       # light both ways pushes waves of order 2 M
+    if in_solid and (turned or order in (0, '0', None)):
+        if turned and any(lumped):
+            texts.append('light that runs both ways around the axis warms the solid in as many warm and cold places as '
+                         'the film wave has, which a solid of one temperature does not have: name its heat_physics '
+                         'instead of solid_heat_capacity and solid_conductance')
+        elif not (values['heat_physics'] or any(lumped)):
+            texts.append(NO_SOLID if not (turned or on_vibrating_solid(vctx, physics_spec)) else
+                         'light heats the solid, whose temperature is not solved: name its heat_physics')
         if not enabled(physics_spec, SUBSTRATE_FEATURE):
             texts.append(f"heat reaches the film from the solid through a '{SUBSTRATE_FEATURE}' feature: add one with "
                          'a measured conductance')
@@ -150,11 +153,10 @@ def _validate_heating(vctx, physics_spec, feature_spec, values):
         texts.append('index_per_kelvin needs the temperature of the solid: name its heat_physics, or give '
                      'solid_heat_capacity and solid_conductance')
     texts += _solid_texts(vctx, physics_spec, values)
-    texts += _steady_texts(vctx, physics_spec, values, settings, in_solid, any(lumped))
-    if on_vibrating_solid(vctx, physics_spec):
-        texts.append('not yet on a solid that vibrates under the film: the same heat also pushes the solid, by its '
-                     'expansion, and the two pushes are not solved together. Disable the coupling of film and solid '
-                     'for the film alone, or this feature')
+    texts += _steady_texts(vctx, physics_spec, values, settings, in_solid and not turned, any(lumped))
+    if on_vibrating_solid(vctx, physics_spec) and any(lumped):
+        texts.append('the solid vibrates under the film, and how a solid of one temperature pushes its own vibration '
+                     'is not known: name its heat_physics instead of solid_heat_capacity and solid_conductance')
     if enabled(physics_spec, *FLOW_FEATURES, MOTION_FEATURE):
         texts.append('not together with vortices or a steady flow of the film: remove one of the two')
     if enabled(physics_spec, FILLED_FEATURE) or settings.get('hole_filling') == AUTOMATIC:
@@ -309,11 +311,23 @@ FEATURES = (
             'warming is reported and not put into the waves, unless steady_photons says for how many photons: then the '
             'film rests on the solid warmed by them (heat physics with its k(T), or the solid of one temperature), and '
             'all columns are those of that state; the table also has film_temperature, film_temperature_min and _max, '
-            'solid_temperature_max [K], steady_absorbed_power [W], steady_thickness_change_min and _max [m]. Needs '
+            'solid_temperature_max [K], steady_absorbed_power [W], steady_thickness_change_min and _max [m]. For waves '
+            'of any order it is the heat that light of one direction leaves evenly around the axis (scattering '
+            'counter_propagating: count the photons of the driven light wave). Needs '
             f'film_temperature and {SUBSTRATE_FEATURE}, whose conductance is the boundary between solid and film. In a '
             f'frequency_response study add a {LIGHT_DRIVE_FEATURE}. Waves of azimuthal order >= 1 get no net push from '
-            'light that runs around the axis. Not with vortices, holes full of helium, a vibrating solid, scattering '
-            'counter_propagating or runs in time.'),
+            'light that runs one way around the axis. Light of scattering counter_propagating heats in a pattern with '
+            'the crests of the wave: heat_physics (solved at order 0, taken at the order of the wave) then gives the '
+            'push in units of that of the same light, for the wave with the light and the one against it alike, and '
+            'onset_photon_number counts photons of the driven light wave with the laser at the best detuning '
+            '(film_wave travelling). Such waves are short: the solid under the film needs elements below '
+            'radius / order. Not with vortices, holes full of helium or runs in time.\n\nOn a solid that vibrates '
+            '(coupling solid_superfluid_motion) the heat pushes film and solid together: the film as above, '
+            'the solid by the thermal expansion alpha of its materials, whose strain makes heat too (thermoelastic '
+            'damping is then in Q). The push of the heat on both is then compared with that of the light on both. '
+            'Needs heat_physics; set it here, not at the solid. steady_photons warm film and solid; vibrations, '
+            'stiffness and alpha of the solid stay those before that heat, and its steady expansion is left out (a '
+            'note says how large it is).'),
         apply=_apply_heating, validate=_validate_heating, grids=FILM_GRIDS),
     FeatureType(
         LIGHT_DRIVE_FEATURE, 'Laser that drives the film', 'source', None, result_kind='xy',

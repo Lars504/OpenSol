@@ -158,6 +158,32 @@ def _tensor_problem(solver):
     return ThermalProblem(source, csr(stiffness_blocks), csr(capacity_blocks), active, solver.modal_mass, loss)
 
 
+# ---- thermal stress on element meshes ----
+def thermal_stress(solver) -> tuple:
+    """(solid Lagrange map, beta per mesh element in the Voigt rows of fem.elasticity / elasticity3d, 0 outside the
+    solid, bool per mesh element: solid) of a solid on triangles or tetrahedra; the elastic PML ring takes no part."""
+    if solver.domain.grid_kind == TETRAHEDRON_MESH:
+        solid = np.asarray(to_host(solver._solid), dtype=bool) & np.asarray(solver.domain.mesh.window_elements(),
+                                                                             dtype=bool)
+        beta = np.asarray(solver._thermal_stress(), dtype=np.float64)
+        return solver.system.full, np.where(solid[:, None], beta, 0.0), solid
+    solid = np.asarray(solver._solid, dtype=bool) & np.asarray(solver._window_elements, dtype=bool)
+    beta_x, beta_y, beta_z, beta_xy = (np.broadcast_to(_host(values), solid.shape) for values in
+                                       solver._thermal_coefficients(plane_stress=solver.out_of_plane == 'plane_stress'))
+    rows = (beta_x, beta_y, beta_z, beta_xy) if solver.axisymmetric else (beta_x, beta_y, beta_xy)
+    return solver.system.dofs, np.where(solid[:, None], np.stack(rows, axis=1), 0.0), solid
+
+
+def largest_expansion(solver) -> tuple:
+    """(largest |alpha| [1/K], extents [m] of the box around it) of the solid of `thermal_stress`."""
+    solid, mesh = thermal_stress(solver)[2], solver.domain.mesh
+    alpha = np.asarray(solver._expansion(), dtype=np.float64)
+    if solver.domain.grid_kind != TETRAHEDRON_MESH:              # three arrays there, columns in 3D
+        alpha = alpha.T
+    corners = (mesh.tets if solver.domain.grid_kind == TETRAHEDRON_MESH else mesh.triangles)[solid]
+    return float(np.abs(alpha[solid]).max()), np.ptp(mesh.points[np.unique(corners)], axis=0)
+
+
 # ---- triangle meshes (the solid map's P1 / P2) ----
 def _triangle_problem(solver):
     """ThermalProblem of a 2D SolidMechanicsFEMPhysics (triangle mesh) after its eigenfrequency solve; the elastic PML
@@ -171,16 +197,10 @@ def _triangle_problem(solver):
                          'modelled)')
     if solver.guided:
         raise ValueError(f'{label}: thermoelastic damping is not available for guided (2.5D) modes')
-    dofs = system.dofs
     axisymmetric = solver.axisymmetric
-    solid = np.asarray(solver._solid, dtype=bool) & np.asarray(solver._window_elements, dtype=bool)
+    dofs, beta, solid = thermal_stress(solver)
     k_xx, k_yy, _, cp = _material_values(solver, label)
     capacity = _capacity(solid, _host(solver.domain.materials.rho), cp, label)
-    plane_stress = solver.out_of_plane == 'plane_stress'
-    beta_x, beta_y, beta_z, beta_xy = (np.broadcast_to(_host(values), solid.shape)
-                                       for values in solver._thermal_coefficients(plane_stress=plane_stress))
-    rows = (beta_x, beta_y, beta_z, beta_xy) if axisymmetric else (beta_x, beta_y, beta_xy)
-    beta = np.where(solid[:, None], np.stack(rows, axis=1), 0.0)
     elements = solid[dofs.elements]   # per dof map element
     scale = _RING if axisymmetric else 1.0
     conductance = scale * assemble_stiffness(dofs, np.stack([k_xx, k_yy], axis=1), axisymmetric=axisymmetric,
@@ -210,12 +230,9 @@ def _tetrahedra_problem(solver):
                          'the potential as a fourth dof per node)')
     if system.bloch is not None:
         raise ValueError(f'{label}: thermoelastic damping is not available in a Bloch cell (periodic axes)')
-    dofs = system.full
-    solid = np.asarray(to_host(solver._solid), dtype=bool) & np.asarray(solver.domain.mesh.window_elements(),
-                                                                         dtype=bool)
+    dofs, beta, solid = thermal_stress(solver)
     k_xx, k_yy, k_zz, cp = _material_values(solver, label)
     capacity = _capacity(solid, _host(solver.domain.materials.rho), cp, label)
-    beta = np.where(solid[:, None], np.asarray(solver._thermal_stress(), dtype=np.float64), 0.0)
     conductance = assemble_lagrange_stiffness_3d(dofs, np.stack([k_xx, k_yy, k_zz], axis=1), elements=solid)
     capacity_matrix = assemble_lagrange_mass_3d(dofs, capacity, elements=solid)
     active = np.zeros(dofs.n_dofs, dtype=bool)

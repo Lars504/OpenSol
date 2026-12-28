@@ -254,6 +254,9 @@ class LightRest:
         if law.conductance is not None and law.conductance.any():
             text += ('. The substrate_conductance is taken as typed, although a Kapitza conductance grows about as '
                      'T^3: type that of the warm film')
+        if heating.turned:
+            text += ('. The photons are those of the driven light wave: it heats evenly around the axis. The light '
+                     'that the film waves turn around, and the pattern that both make together, are not in this heat')
         if model.conductivity:
             text += '. Heat that flows along the film is left out of this steady state'
         self.messages = [('info', text)]

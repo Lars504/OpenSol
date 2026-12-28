@@ -624,6 +624,7 @@ class RunningWaveData:
     absorbed_power_per_photon: float = 0.0   # W
     heat_stated: bool = False
     heating_per_photon: float = 0.0          # K (MechanicalModeData)
+    steady_photons: float = 0.0              # (MechanicalModeData)
 
     def __post_init__(self):
         _check_heat(f"wave {self.mode} of '{self.physics}'", self)

@@ -14,6 +14,7 @@ from ...model.definition_quantum import (BATH_PARAMS, FEEDBACK_COOLING_FEATURE, 
                                          TEMPERATURE_PHYSICS_PARAM, quantum_optical_physics)
 from ...model.schema import (EIGENFREQUENCY_STUDY, OPTOMECHANICAL_STUDIES, OPTOMECHANICS_STUDY, FeatureType, Issue, Param,
                              feature_path)
+from ..mechanics.definition_common import half_drawing_issues
 from ..mechanics.definition_quantum_mech import mechanical_bath_feature
 from ..mechanics.optomechanics_open import OPTICAL_NORMALISATIONS
 from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, FILM_FEATURE, FILM_GRIDS,
@@ -297,6 +298,9 @@ def _validate_coupling(vctx, physics_spec, feature_spec, values):
     issues += pair_issues
     if optical is None or physics_spec.type != AXISYMMETRIC_TYPE_NAME:
         return issues
+    coated = [entity for _, entities in enabled_feature_entities(vctx, physics_spec, (FILM_FEATURE,))
+              for entity in entities]
+    issues += half_drawing_issues(vctx, optical.name, settings, coated, path)
     film_settings = vctx.values(vctx.registry.physics_type(physics_spec.type).settings, physics_spec.settings)
     if film_settings is None:
         return issues

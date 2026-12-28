@@ -90,6 +90,9 @@ potential of a film at rest on a surface that is not equally warm. Host numpy, s
 # A solid of finite size (FilmHeat.add_solid; light_heating): a fourth field Theta with C_s dTheta/dt = -K_s Theta + P^T
 # M(G) (theta - P Theta), and G (theta - P Theta) in place of G theta in the film. The boundary then takes G theta*
 # (theta - P Theta) / T0 from the wave: with it the loss table still adds up to 2 Im omega x (energy of the film).
+# If that solid vibrates (modes U_j of rate v_j, wall_motion.py), b_j = int beta : eps(U_j) phi dV (beta = C : alpha,
+# stress per kelvin) joins both: force b_j . Theta on mode j, heat -T0 b_j v_j into Theta (thermoelastic.py). The solid
+# takes the power -v . b^T Theta from the wave; it stands in q_solid. Beside it the film feels the wall as before.
 #
 # Helium in inner corners (corners.py) leaves its heat T0 s rho a_t per length on the corner line, from where the film
 # takes it (the surface has the area of the faces, the arc is a little shorter): theta = that heat / Y,
@@ -207,7 +210,7 @@ class FilmHeat:
         self._mobility = self._heat = np.zeros(space.n_dofs)                                   # K, L* per dof
         self.exchange = exchange
         self._conducting = {}                                                                  # channel -> its matrix
-        self.transfer = None                   # P of add_solid
+        self.transfer = self.expansion = None  # P, b of add_solid
         if exchange is not None:
             self._mobility, self._heat, gas = (
                 np.broadcast_to(np.asarray(value, dtype=np.float64), (space.n_components,))[space.component_of_dof]
@@ -257,10 +260,11 @@ class FilmHeat:
         for matrix in self._conducting.values():
             film.add_rate_term(TEMPERATURE, TEMPERATURE, -matrix)
 
-    def add_solid(self, solid, transfer) -> None:
+    def add_solid(self, solid, transfer, expansion=None) -> None:
         """The solid under the film as a further field of the linear film (header): solid, a heat.harmonic_heat solid on
         the measure of the space; transfer: CSR P (film dofs, unknowns of the solid), P Theta = its temperature under
-        each film dof."""
+        each film dof; expansion: b (unknowns of the solid, modes of the wall) [N/K] of a solid that vibrates (None:
+        without thermal expansion)."""
         boundary = self._conducting.get('substrate')
         if boundary is None or np.iscomplexobj(self.conductance):
             raise ValueError(f'{self.film.name}: heat between the film and a solid needs a conductance between both '
@@ -270,7 +274,16 @@ class FilmHeat:
         film.add_rate_term(TEMPERATURE, SOLID_TEMPERATURE, (boundary @ transfer).tocsr())
         film.add_rate_term(SOLID_TEMPERATURE, TEMPERATURE, into)
         film.add_rate_term(SOLID_TEMPERATURE, SOLID_TEMPERATURE, -(into @ transfer + solid.stiffness).tocsr())
-        self.transfer = transfer
+        self.transfer, self.expansion = transfer, expansion
+        if expansion is not None:
+            film.add_wall_term('solid_rate', SOLID_TEMPERATURE, expansion.T)
+            film.add_wall_term(SOLID_TEMPERATURE, 'solid_rate', -self.temperature * expansion)
+
+    def expansion_power(self, extra) -> complex:
+        """[W] complex power that the vibration of a solid gives to its heat (real part: the time mean); 0 without."""
+        if self.expansion is None:
+            return 0.0
+        return -0.5 * complex(np.vdot(1j * extra['solid_rate'], self.expansion.T @ extra[SOLID_TEMPERATURE]))
 
     def potential_sources(self, load) -> dict:
         """Sources (linear.py) of an oscillating potential mu per mass at the surface of the film, load (n_dofs,) =
@@ -473,9 +486,9 @@ def corner_heat_text(heat, held, restoring, omega, change, energy, loss_rate, dr
 
 def mode_losses(heat, mode) -> dict:
     """Loss budget of a modes.FilmMode of FilmHeat's film: q_total, q_<channel>, q_other (linear damping and whatever else
-    the film loses), thermal_share (part of the mean energy that sits in the heat capacity), temperature_per_thickness [K/m],
-    largest against largest change; on a vibrating solid q_solid too (its loss factor). 1 / q_total = sum of 1 / q_channel,
-    from 2 Im omega x energy = sum of the powers."""
+    the film loses), thermal_share (part of the mean energy that sits in the heat capacity), temperature_per_thickness
+    [K/m], largest against largest change; on a vibrating solid q_solid too (loss factor, heat of its strain).
+    1 / q_total = sum of 1 / q_channel, from 2 Im omega x energy = sum of the powers."""
     wall = heat.film.wall
     fields = mode.eta, mode.phi_amplitude, mode.extra[TEMPERATURE]
     if wall is not None:
@@ -483,7 +496,8 @@ def mode_losses(heat, mode) -> dict:
     film, thermal = heat.energy(*fields, corner=mode.extra.get('corner'))
     powers = heat.losses(*fields, beneath=heat.beneath(mode.extra))
     if wall is not None:
-        powers['solid'] = 0.5 * mode.omega.real * float(np.vdot(fields[3][0], wall.stiffness @ fields[3][0]).imag)
+        powers['solid'] = (0.5 * mode.omega.real * float(np.vdot(fields[3][0], wall.stiffness @ fields[3][0]).imag)
+                           + heat.expansion_power(mode.extra).real)
     total, explained = 2.0 * mode.omega.imag * (film + thermal), sum(powers.values())
     rest, stored = total - explained, mode.omega.real * (film + thermal)
     if abs(rest) <= _REST * (abs(total) + explained) + _NO_LOSS * stored:

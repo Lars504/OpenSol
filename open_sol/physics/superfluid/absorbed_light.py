@@ -108,12 +108,13 @@ def _surface_pattern(samples, counter) -> np.ndarray:
     return samples.weights * (parallel + normal) / whole
 
 
-def index_weight(optical, number) -> np.ndarray:
+def index_weight(optical, number, counter_propagating=False) -> np.ndarray:
     """(n_elements,) [1/m^3] of a solved resonance: a warming T(x) that raises the refractive index n of the solids by
     (dn/dT) T shifts it by -omega dn/dT int weight T dV over the drawn part (first order in dn/dT; weight = stored
-    electric energy per volume / that of the whole drawn part / n)."""
+    electric energy per volume / that of the whole drawn part / n); counter_propagating: for the coupling of the two
+    waves around the axis, E_phi^2 with a minus sign."""
     from .optomechanics import solved_resonance
     resonance = solved_resonance(optical, int(number), 'absorbed light')
-    light = element_heat(optical, resonance, int(number), rate=0.0)           # any rate: its energy alone is read
+    light = element_heat(optical, resonance, int(number), 0.0, counter_propagating)     # rate: its energy alone is read
     solid = light.permittivity > SOLID_PERMITTIVITY
     return np.where(solid, light.energy_density / np.sqrt(np.where(solid, light.permittivity, 1.0)), 0.0)

@@ -146,6 +146,13 @@ objects and every registration point are in the header of `solver.py`. Here is o
   of the heat is off by g0 / g0_closed.
 - `_Light` divides by `samples.mirror_factor` what is per watt or photon of the whole body. A half drawing by a wall of
   em_fdfd_bor is no mirror plane to the library: g0 and heating are those of the drawn half, zeta is right.
+  `mechanics.definition_common.half_drawing_issues` warns, for films and solids.
+- Counter-propagating light: pull and heat have one pattern, 2 Re(conj(a_+) a_- ..), without a factor 1/2, while the
+  coupling G of `_amplitudes` is half the pull. Rows therefore hand `2 G` to `LightHeating.rows`. The solid is then
+  `HarmonicHeat(heat, m)` on the order-0 heat physics, for waves of order >= 1 in general.
+- On a vibrating solid the strain couples to the same temperature field (`FilmHeat.add_solid`, expansion): ONE feature,
+  that of the film, holds the heat of both, and thermoelastic damping is in Q. The solid's own `light_heating` is
+  refused there. Its modes are found without heat, only the modes of the list feel it.
 - Columns, the limit of a steady heating worth a warning and its text are shared with vibrating solids
   (`definition_quantum.LIGHT_HEATING_COLUMNS`, `noticed_heating`, `onset_heating`): change them there.
 - `steady_photons` (`light_rest.py`) moves the working point: `rest_state` runs before each solve, `forget_rest` brings
@@ -156,6 +163,9 @@ objects and every registration point are in the header of `solver.py`. Here is o
   (thinner, very fast in T). There is no third: a warm film over cold gas without a supply has no steady state.
 - The fed film leaves evaporation unbalanced in `heating_per_photon` (`steady_rise(fed=True)`); without steady_photons
   the gas is closed, so even heating is not cooled by it. The two numbers differ by far where evaporation cools.
+- The rest state is of order 0 for waves of any order (`static_space`, `new_film(even=True)`, `solid(even=True)`). It
+  solves the heat physics again, so every `HarmonicHeat` is built after it: `LightHeating.solid` checks `is_current`,
+  keep none elsewhere. The modes, stiffness and alpha of a vibrating solid are older than it (its stage runs before).
 - The table of `optical_deformation` counts from the warm film without pull (`DarkFilm.keep`), so heat and pull are not
   counted twice.
 - `absorption_rate` 0.0 is the statement "no heat" and must never become a default; empty means "from the losses of the
@@ -335,11 +345,12 @@ objects and every registration point are in the header of `solver.py`. Here is o
   `helium_data.superfluid_fraction`), helium-3. Bulk helium as an acoustic medium is the job of pressure_acoustics.
 - Film fields across different meshes, mode search in a band (one target at a time), GPU assembly, reduced frequency
   sweeps (`ReducedSweepSolver`), expressions of coupled fields in the pressures of a feature.
-- Heat of absorbed light: runs in time, a vibrating solid (its expansion too), corners, full holes, vortices,
-  counter-propagating light (heat with a pattern around the axis: the heat physics solves order 0 alone), ballistic
-  phonons (only a warning), light that heats in planar films with a heat physics. At rest under steady light: helium
-  of the local instead of the mean temperature, a photon number that follows the drive, the T^3 of the conductance,
-  heat along the film, the shift of the optical resonance by the warm solid.
+- Heat of absorbed light: runs in time, corners, full holes, vortices and flow (the left vector of a wave is another
+  one then), a driven response with a vibrating solid, a solid of one temperature that vibrates, ballistic phonons
+  (only a warning), light that heats in planar films with a heat physics. At rest under steady light: helium of the
+  local instead of the mean temperature, a photon number that follows the drive, the T^3 of the conductance, heat along
+  the film, the shift of the optical resonance by the warm solid, a pattern at rest of light from both sides, a
+  vibrating solid that expands and softens (its modes and alpha are those before the light).
 - Typed light: field in the solid, turning around an axis, a `cavity_drive`, `optical_deformation`, dkappa / dx.
 - Periodic (Bloch) cells in 3D: the film space has no phase between opposite faces.
 - Mirror parity: odd waves in 3D. A planar half drawing works with a free (even) or `held_edge` (odd) cut line, but
