@@ -8,46 +8,46 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/api/: lines 58-71
 - open_sol/app_state/: lines 73-123
 - open_sol/circuit/: lines 125-138
-- open_sol/core/: lines 140-217
-- open_sol/coupling/: lines 219-295
-- open_sol/fem/: lines 297-410
-- open_sol/gui/: lines 412-448
-- open_sol/io/: lines 450-458
-- open_sol/laser/: lines 460-467
-- open_sol/materials/: lines 469-537
-- open_sol/mesh_study/: lines 539-549
-- open_sol/model/: lines 551-697
-- open_sol/photonic_circuit/: lines 699-718
-- open_sol/photonic_link/: lines 720-734
-- open_sol/physics/: lines 736-740
-- open_sol/physics/acoustics/: lines 742-795
-- open_sol/physics/ale/: lines 797-803
-- open_sol/physics/em/: lines 805-956
-- open_sol/physics/em/solvers/: lines 958-982
-- open_sol/physics/em3d/: lines 984-1081
-- open_sol/physics/eme/: lines 1083-1104
-- open_sol/physics/fluid/: lines 1106-1137
-- open_sol/physics/heat/: lines 1139-1183
-- open_sol/physics/magnetic/: lines 1185-1351
-- open_sol/physics/mechanics/: lines 1353-1631
-- open_sol/physics/membrane/: lines 1633-1659
-- open_sol/physics/migration/: lines 1661-1669
-- open_sol/physics/moisture/: lines 1671-1679
-- open_sol/physics/nlfd/: lines 1681-1714
-- open_sol/physics/particles/: lines 1716-1724
-- open_sol/physics/pde/: lines 1726-1738
-- open_sol/physics/potential/: lines 1740-1833
-- open_sol/physics/semiconductor/: lines 1835-1907
-- open_sol/physics/species/: lines 1909-1918
-- open_sol/physics/superfluid/: lines 1920-2033
-- open_sol/plane_wave/: lines 2035-2041
-- open_sol/quantum/: lines 2043-2059
-- open_sol/quantum_well/: lines 2061-2068
-- open_sol/rcwa/: lines 2070-2079
-- open_sol/solvers/: lines 2081-2105
-- open_sol/thin_film/: lines 2107-2113
-- open_sol/viz/: lines 2115-2133
-- open_sol/web/: lines 2135-2172
+- open_sol/core/: lines 140-218
+- open_sol/coupling/: lines 220-296
+- open_sol/fem/: lines 298-411
+- open_sol/gui/: lines 413-449
+- open_sol/io/: lines 451-459
+- open_sol/laser/: lines 461-468
+- open_sol/materials/: lines 470-538
+- open_sol/mesh_study/: lines 540-550
+- open_sol/model/: lines 552-698
+- open_sol/photonic_circuit/: lines 700-719
+- open_sol/photonic_link/: lines 721-735
+- open_sol/physics/: lines 737-741
+- open_sol/physics/acoustics/: lines 743-796
+- open_sol/physics/ale/: lines 798-804
+- open_sol/physics/em/: lines 806-957
+- open_sol/physics/em/solvers/: lines 959-983
+- open_sol/physics/em3d/: lines 985-1082
+- open_sol/physics/eme/: lines 1084-1105
+- open_sol/physics/fluid/: lines 1107-1138
+- open_sol/physics/heat/: lines 1140-1184
+- open_sol/physics/magnetic/: lines 1186-1352
+- open_sol/physics/mechanics/: lines 1354-1632
+- open_sol/physics/membrane/: lines 1634-1660
+- open_sol/physics/migration/: lines 1662-1670
+- open_sol/physics/moisture/: lines 1672-1680
+- open_sol/physics/nlfd/: lines 1682-1715
+- open_sol/physics/particles/: lines 1717-1725
+- open_sol/physics/pde/: lines 1727-1739
+- open_sol/physics/potential/: lines 1741-1834
+- open_sol/physics/semiconductor/: lines 1836-1908
+- open_sol/physics/species/: lines 1910-1919
+- open_sol/physics/superfluid/: lines 1921-2034
+- open_sol/plane_wave/: lines 2036-2042
+- open_sol/quantum/: lines 2044-2060
+- open_sol/quantum_well/: lines 2062-2069
+- open_sol/rcwa/: lines 2071-2080
+- open_sol/solvers/: lines 2082-2106
+- open_sol/thin_film/: lines 2108-2114
+- open_sol/viz/: lines 2116-2134
+- open_sol/web/: lines 2136-2173
 
 ## open_sol/
 
@@ -199,6 +199,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_superconducting_film.py`: Self-test checks of the superconducting film formulas (CPU, no model run): the Mattis-Bardeen integrals against their low-frequency and low-temperature closed forms, the film impedance against its thin, thick and two-face forms and an ...
 - `sensor_noise.py`: Sensor noise figures on plain numbers (host numpy): noise-equivalent input of a responsivity and a sum of noise terms, its integral over a band, and the variance of averaged readings and the Allan variance by their exact transfer functions.
 - `shape_map.py`: Shape design regions of the optimization study: a polygon outline whose vertices follow a few parameters -> the exact area share of every design cell inside it -> value = v_min + share (v_max - v_min), and the closed-form chain rule of a ...
+- `shared_file.py`: Files that several processes write at once (browser windows, parallel self-tests): own temporary names, a lock beside the file, and the retry that Windows needs while another process has the file open
 - `solve_method.py`: Solve methods: the steps a physics' solve runs through in a study (MethodStep), the memory items each step creates with how long they are held (HeldObject), and the glossary of method names the step texts use (TERMS)
 - `solver_base.py`: PhysicsSolver ABC: the solver contract (prepare, step, dt_limit, state, inject_source) every physics implements. quasi_static_step: the step() skeleton of the quasi-static solvers (dt_limit inf)
 - `sources.py`: Temporal envelopes (GaussianPulse, ContinuousWave, RickerWavelet), their sampled DFT spectra and the soft PointSource / LineSource field injections of the FDTD steppers.
