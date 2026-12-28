@@ -99,7 +99,8 @@ def _traps_result(session, solver, traps, feature_spec, options):
     names = [name for name, _ in COLUMNS]
     x, y = names.index('x'), names.index('y')
     notes = notes + rim_notes(solver, traps.edges(), [(row[x], row[y]) for row in rows])
-    return _table(COLUMNS, rows, notes=notes, warnings=warnings, friction=friction, transverse_friction=transverse)
+    return _table((*COLUMNS, *traps.extra_columns), rows, notes=notes, warnings=warnings, friction=friction,
+                  transverse_friction=transverse)
 
 
 def _require_solved(solver, feature_spec) -> None:
@@ -121,6 +122,13 @@ def validate(vctx, physics_spec, values) -> list:
             for feature in enabled(physics_spec, TRAP_FEATURE)[1:]]
 
 
+HEAT_HELP = ('On a film that heat warms (heat_superfluid_temperature, steady_photons of light_heating) W has the '
+             'thickness and the superfluid fraction at the temperature of each place, and two columns follow: '
+             'depth_by_pull and depth_by_heat [J], the depth less that between the same two places on the film without '
+             'the pull of the light, or without the heat; below 0 it works against the trap. Heat makes a connected '
+             'film thicker where it is warm, as the pull does where it is bright: both drive vortices out of the '
+             'light. A note gives the changes of thickness and superfluid fraction and the superflow that feeds the '
+             'evaporation against the escape_speed: it is not in W')
 _RING = (('shape', (RING,)),)
 _ROUND = (('shape', (RING, TABLE)),)
 _NEEDS_PULL = 'Needs frequency_pull. '
@@ -211,7 +219,7 @@ FLAT_FEATURES = (
                        'frequency_pull.',
                   tip='How long the resonator keeps its light. Only tells how much power it loses.')),
         summary='Steady light on the film, drawn as a pattern of bright and dark. The film gets thicker where it is '
-                'bright, and vortices are drawn to the dark, thin places. The heat of the light is left out.',
+                'bright, and vortices are drawn to the dark, thin places. The heat of the light needs a heat physics.',
         description='Adds V = -(eps0 / (4 rho)) (eps_h - 1) (|E_t|^2 + |E_n|^2 / eps_h) to the static film equation in '
                     'every study; several light_pattern features add up. The light does not change in time. Result, '
                     'one row: photons, stored energy, peak |E|^2, peak pressure on the surface, largest increase and '
@@ -222,7 +230,8 @@ FLAT_FEATURES = (
                     'computed here survives only if a very small part of the lost light is absorbed. Compare '
                     'power_lost with 4e-9 W/K times the warming you can bear. A heat physics with your absorbed power '
                     'and the coupling heat_superfluid_temperature adds this to the same thickness, which the '
-                    'trap_table reads; without it a run leaves it out. Also not included: the light solved again on '
+                    'trap_table reads and shares out between pull and heat; without it a run leaves it out. Also '
+                    'not included: the light solved again on '
                     'the changed film, its fall over the film thickness (a few %).',
         apply=_apply_pattern, result=_pattern_result, validate=_validate_pattern, grids=_GRIDS),
     FeatureType(
@@ -282,6 +291,6 @@ FLAT_FEATURES = (
                     '1 k_B T in the depth is a factor of 3, and the temperature counts as much. Traps alike by '
                     'symmetry show the error of the mesh: with 2 to 3 element edges from minimum to pass about 1 % in '
                     'depth, 5 % in orbit_frequency and time_held, 30 % in held_at_least, which counts passes whose '
-                    'heights differ by that error.',
+                    f'heights differ by that error. {HEAT_HELP}.',
         apply=_apply_traps, result=_traps_result, grids=_GRIDS),
 )

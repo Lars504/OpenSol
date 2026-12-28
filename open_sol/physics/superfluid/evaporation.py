@@ -318,9 +318,23 @@ class FilmEvaporation:
         fed[self.film.static_space.component_of_dof[held]] = True
         return fed & (self.gas == RESERVOIR)
 
+    def return_speeds(self) -> np.ndarray:
+        """(m,) largest |v_s| [m/s] in every film element."""
+        return np.sqrt((self.return_flow() ** 2).sum(axis=-1)).max(axis=1)
+
     def return_speed(self) -> float:
         """Largest |v_s| [m/s]."""
-        return float(np.sqrt((self.return_flow() ** 2).sum(axis=-1)).max())
+        return float(self.return_speeds().max())
+
+    def is_whole(self) -> bool:
+        """`return_flow` leaves out no net loss."""
+        return not self._starved().any()
+
+    def _starved(self) -> np.ndarray:
+        """Bool per part: it loses or gains helium for good."""
+        emitted = np.bincount(self.part, self.areas * np.abs(self.evaporating), minlength=self.count)
+        return (~self._fed(self.film._held_dofs(self.film.static_space))
+                & (np.abs(self._net_loss()) > _UNFED * emitted))
 
     def scalars(self) -> dict:
         """SCALARS of the drawn film; {} before a solution."""
@@ -336,9 +350,7 @@ class FilmEvaporation:
         if self.evaporating is None:
             return
         self._check_temperatures()
-        emitted = np.bincount(self.part, self.areas * np.abs(self.evaporating), minlength=self.count)
-        starved = (~self._fed(self.film._held_dofs(self.film.static_space))
-                   & (np.abs(self._net_loss()) > _UNFED * emitted))
+        starved = self._starved()
         if self.gas == RESERVOIR and starved.any():
             self.film.warn_once('evaporation unfed', f'{int(starved.sum())} film part(s) lose or gain helium for good '
                                 f'({float(np.abs(self._net_loss()[starved]).max()):.3g} kg/s): the gas is a reservoir '

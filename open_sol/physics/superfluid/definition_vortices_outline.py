@@ -11,7 +11,7 @@ from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, fea
 from .definition_common import AXISYMMETRIC_TYPE_NAME, enabled
 from .definition_corners import CORNER_FEATURE
 from .definition_filling import FILLED_FEATURE
-from .definition_light import PATTERN_FEATURE, TRAP_FEATURE
+from .definition_light import HEAT_HELP, PATTERN_FEATURE, TRAP_FEATURE
 from .definition_vortices import (_CORE_RADIUS, _ON_A_SOLID, _PART, _QUANTUM_NUMBER, CLOCKWISE, CLUSTER_FEATURE,
                                   COUNTER_CLOCKWISE, MAKING_SPEEDS, MAX_TRACKS, MOTION_FEATURE, PIN_FEATURE,
                                   SPREAD_FEATURE, START_FEATURE, SURFACE_PIN_FEATURE, VORTEX_FEATURE, _places,
@@ -119,18 +119,22 @@ def _traps_result(session, solver, traps, feature_spec, options):
     _require_solved(solver, feature_spec)
     rows, notes, warnings = traps.table()
     friction, transverse = traps.friction()
-    return _table((*COLUMNS, *OWN_COLUMNS), rows, notes=notes, warnings=warnings, friction=friction,
-                  transverse_friction=transverse)
+    return _table((*COLUMNS, *OWN_COLUMNS, *traps.extra_columns), rows, notes=notes, warnings=warnings,
+                  friction=friction, transverse_friction=transverse)
 
 
 def _curve_result(session, solver, values, feature_spec, options):
     _require_solved(solver, feature_spec)
     part, vortices = values['part'] - 1, solver.vortices
     line = vortices.profile(part, values['core_radius'], 1 if values['sense'] == COUNTER_CLOCKWISE else -1)
-    units = {'energy': 'J', 'velocity_around': 'm/s', 'circling_frequency': 'Hz', 'thickness': 'm', 'x': 'm', 'y': 'm'}
+    units = {'energy': 'J', 'velocity_around': 'm/s', 'circling_frequency': 'Hz', 'thickness': 'm', 'x': 'm', 'y': 'm',
+             'energy_by_pull': 'J', 'energy_by_heat': 'J'}
+    units = {name: unit for name, unit in units.items() if name in line}
     return {'kind': 'xy', 'x': line['distance'], 'x_label': 'Distance along the film', 'x_unit': 'm',
             'y_label': 'energy of one vortex', 'series': {name: line[name] for name in units}, 'series_units': units,
-            'series_apart': ['thickness'], 'part': values['part'], 'notes': vortices.thin_notes(part), 'warnings': vortices.mesh_warnings(part)}
+            'series_apart': ['thickness'], 'part': values['part'],
+            'notes': vortices.thin_notes(part) + vortices.heat_notes(),
+            'warnings': vortices.mesh_warnings(part)}
 
 
 # ---- validation ----
@@ -296,7 +300,8 @@ AXISYMMETRIC_FEATURES = (
                     'ring, or why no time is given (too_shallow: below 3 k_B T, no_friction, no_friction_given, '
                     'no_temperature, practically_for_ever, no_way_out). Last columns: film_part, distance along the '
                     'film, edge_radius of the drawn rounding (0 a sharp edge, empty elsewhere). '
-                    f'{_ESTIMATE}. Elements at a sharp rim up to ten film thicknesses long, else a warning.',
+                    f'{_ESTIMATE}. Elements at a sharp rim up to ten film thicknesses long, else a warning. '
+                    f'{HEAT_HELP}.',
         apply=_apply_traps, result=_traps_result, grids=_GRIDS),
     FeatureType(
         CURVE_FEATURE, 'Energy of a vortex along the film', 'monitor', None, result_kind='xy',
@@ -312,6 +317,7 @@ AXISYMMETRIC_FEATURES = (
                     'of one quantum there (with a persistent_current: less that of the current alone), velocity_around '
                     '[m/s] and circling_frequency [Hz], > 0 counter-clockwise seen from above, with which it circles '
                     'the axis while it is there (0 on a sharp rim, which holds it), thickness, x, y. Without the other '
-                    f'vortices. {_RIMS}{_ESTIMATE}.',
+                    f'vortices. {_RIMS}{_ESTIMATE}. On a film that heat warms also energy_by_pull and energy_by_heat: '
+                    'the energy less that on the film without the pull of the light, or without the heat.',
         apply=_apply_curve, result=_curve_result, grids=_GRIDS),
 )
