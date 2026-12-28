@@ -57,7 +57,7 @@ class OutlineVortices(FilmVortices):
         self._given, self.singles = [], {}     # (feature, places, angles, quanta); {number of its ring: _Single}
         self._ring_flow = None                             # `rings`, also while the vortices are placed
         self._films = None                                 # (static profile, {part: RoundFilm})
-        self._shares = None                                # (static profile, LightShares)
+        self._light_shares = None                          # (static profile, LightShares)
 
     def add_singles(self, name, places, angles, quanta) -> None:
         self._given.append((name, np.asarray(places, dtype=np.float64).reshape(-1, 2),
@@ -176,9 +176,9 @@ class OutlineVortices(FilmVortices):
         profile = self.solver._profile
         if not is_warmed(self.solver):
             return None
-        if self._shares is None or self._shares[0] is not profile:
-            self._shares = profile, LightShares(self.solver, self._rest_thickness)
-        return self._shares[1]
+        if self._light_shares is None or self._light_shares[0] is not profile:
+            self._light_shares = profile, LightShares(self.solver, self._rest_thickness)
+        return self._light_shares[1]
 
     def heat_notes(self) -> list:
         """What the heat does to the energy of a vortex; [] on a film that none warms."""
