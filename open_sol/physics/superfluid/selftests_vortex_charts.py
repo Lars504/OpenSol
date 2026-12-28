@@ -299,6 +299,9 @@ def _check_motion(results_by_name):
     checks.add_raises('patch_at_a_corner', lambda: Patch(faces, np.array([corner])), NoChart)
     around = faces.off_lines(np.array([corner]), corner)
     checks.add('patch_made_larger', len(around) > 1 and not len(faces.line_corners(around)), len(around))
+    narrow = _turned([(_line((_UM, 0.1 * _UM), (_UM, 0.0)), 1)], 36)
+    checks.add_raises('one_element_wide', lambda: ChartFlow(narrow, np.full(narrow.space.n_dofs, _MASS), free_lines=[0]).locate(
+        [[_UM, 0.0, 0.05 * _UM]]))
     return checks.result()
 
 

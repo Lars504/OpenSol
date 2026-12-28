@@ -619,7 +619,9 @@ class OutlineVortices(FilmVortices):
         return [text] if thin < THIN else []
 
     def mesh_warnings(self, part) -> list:
-        """Elements at a sharp rim that are too long for the film there."""
+        """Elements at a sharp rim that are too long for the film there; none where nothing thins the film at a rim."""
+        if self.solver.edge_force is None:
+            return []
         film, space = self.film(part), self.solver.static_space
         lengths = space.edge_lengths[film.chain.elements]
         per = (len(film.chain.dofs) - 1) // len(lengths)
@@ -631,7 +633,7 @@ class OutlineVortices(FilmVortices):
                     self._rest_thickness[film.chain.dofs[index]]))
         if worst <= LONG_ELEMENT:
             return []
-        return [f'the elements at a sharp rim are {worst:.2g} times as long as the film there is thick: the film '
+        return [f'the elements at a sharp rim are {worst:.3g} times as long as the film there is thick: the film '
                 'beside it comes out wavy, which can make traps that do not exist, and the escape_speed of the rim too '
                 f'low. Refine the mesh at the rim to at most {LONG_ELEMENT:g} times']
 

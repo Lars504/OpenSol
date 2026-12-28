@@ -19,6 +19,7 @@ import numpy as np
 from .space_surface import _SECOND_DERIVATIVES
 
 ORDER = 4                      # of the maps on a patch
+OFF_LINES = 12                 # rounds in which a patch is made to keep off an edge line, or to lie along it
 REAL_TIP = 0.5                 # [rad] missing at a corner of the mesh from which on it is one of the solid (as for creases:
                                # surface_loops.CREASE)
 
@@ -262,11 +263,17 @@ class FilmFaces:
         return np.setdiff1d(corners[loops.line_of_node[corners] >= 0], along)
 
     def off_lines(self, elements, kept) -> np.ndarray:
-        """These elements without those that only touch an edge line; with their neighbours there if `kept` is one of them."""
-        while len(touched := self.line_corners(elements)):
+        """These elements without those that only touch an edge line. Once `kept` is one of them: with their neighbours there,
+        and nothing is taken away any more. NoChart where that has no end soon, as in a film one element wide."""
+        larger = False
+        for _ in range(OFF_LINES):
+            touched = self.line_corners(elements)
+            if not len(touched):
+                return elements
             around = np.flatnonzero(np.isin(self.corners, touched).any(axis=1))
-            elements = np.union1d(elements, around) if kept in around else np.setdiff1d(elements, around)
-        return elements
+            larger = larger or kept in around
+            elements = np.union1d(elements, around) if larger else np.setdiff1d(elements, around)
+        raise NoChart('edge lines all around')
 
     def _corner_angles(self) -> np.ndarray:
         """(m, 3) angle of every element at its corners."""
