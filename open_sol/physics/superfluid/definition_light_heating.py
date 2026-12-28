@@ -258,7 +258,7 @@ def _validate_light_drive(vctx, physics_spec, feature_spec, values):
             texts.append(f"{NO_LIGHT_MODEL} ('{coupling.name}')")
     if enabled(physics_spec, CORNER_FEATURE):
         texts.append(f'not with {CORNER_FEATURE}: typed light does not know its field there')
-    if on_vibrating_solid(vctx, physics_spec):
+    if on_vibrating_solid(vctx, physics_spec) and not in_time:
         texts.append('not on a film whose solid vibrates: remove one of the two')
     if in_time:
         return ([Issue('error', path, text) for text in texts]

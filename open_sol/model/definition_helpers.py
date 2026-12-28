@@ -823,10 +823,16 @@ def frequency_sweep_counts(context) -> dict:
 
 
 def _joined_to_a_film(context) -> bool:
-    """The physics is the solid of an enabled CouplingType.joint_modes coupling: driven in modes and corrections
-    (superfluid.driven_wall), with one factor for each and some back substitutions per frequency."""
+    """The physics is the solid of a film (moves_with_a_film): driven in modes and corrections (superfluid.driven_wall),
+    with one factor for each and some back substitutions per frequency."""
+    return moves_with_a_film(context, context.physics_spec)
+
+
+def moves_with_a_film(context, physics_spec) -> bool:
+    """The physics is the solid of an enabled CouplingType.joint_modes coupling; context: anything with spec and
+    registry."""
     joint = {kind.name for kind in context.registry.coupling_types() if kind.joint_modes}
-    return any(coupling.enabled and coupling.type in joint and coupling.source == context.physics_spec.name
+    return any(coupling.enabled and coupling.type in joint and coupling.source == physics_spec.name
                for coupling in context.spec.couplings)
 
 

@@ -176,7 +176,8 @@ discretisations are in the module headers and are not repeated here.
   new branch of HarmonicSystem by `self._terms`, `self._scale_terms` or `self._functionals`.
 - `harmonic_coupling`, `harmonic_parts()`, `transient_coupling` and `show_dynamic_state()` are the only hooks of the
   acoustics' structure couplings, on triangles and tetrahedra alike (the first two also of a driven film,
-  `superfluid/driven_wall.py`). Keep them additive; the joint solves live in physics/acoustics and
+  `superfluid/driven_wall.py`; a transient_coupling with `whole_solid`, `superfluid/wall_in_time.py`, moves the solid
+  itself, also at m >= 1). Keep them additive; the joint solves live in physics/acoustics and
   physics/superfluid. What `_check_transient_coupling` refuses, the validation of the coupling refuses too, so that a
   model fails at check time.
 - azimuthal_order m >= 1 is driven by prescribed displacements or a physics drive only; cos(m phi) loads are refused.

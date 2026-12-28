@@ -1,8 +1,12 @@
 """Model-layer pieces of the 2D solid_mechanics frequency response and anisotropic stiffness: the
 admittance feature, their validation rules and the host memory items; imported by definition.py."""
 from ...core.memory_estimate import FLOAT64_BYTES, INT32_BYTES, host_lu_bytes
-from ...model.definition_helpers import evaluates_to, is_axisymmetric, merged_materials, on_tetrahedra, on_triangles
-from ...model.schema import EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, Param, feature_path
+from ...model.definition_helpers import (evaluates_to, is_axisymmetric, merged_materials, moves_with_a_film,
+                                         on_tetrahedra,
+                                         on_triangles)
+from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue,
+                             Param,
+                             feature_path)
 from .bvd import FIT_KEYS
 from .definition_common import mixed_formulation, modal_study_issues
 from .frequency_response import ADMITTANCE_SERIES, AdmittanceMonitor, admittance_result, driven_electrode
@@ -150,7 +154,8 @@ def frequency_response_issues(vctx, physics_spec, settings_values, path, thermal
                         if properties.get(name) is not None})
         fem = on_triangles(vctx, physics_spec) or on_tetrahedra(vctx, physics_spec)
         eigenfrequency = vctx.study_type == EIGENFREQUENCY_STUDY
-        if eigenfrequency and fem and not piezoelectric:   # the damped modes read eta
+        under_film = vctx.study_type == TIME_DEPENDENT_STUDY and moves_with_a_film(vctx, physics_spec)
+        if eigenfrequency and fem and not piezoelectric or under_film:   # the damped modes read eta
             lossy = [name for name in lossy if name != LOSS_ARRAYS[0]]
         if lossy:
             note = ('; on triangle and tetrahedron meshes mechanical_loss_factor damps the modes'

@@ -512,6 +512,13 @@ def newton_steps(back_end, *, load_steps, iterations_per_step, tangent=(), tange
     return newton, factorise, solved
 
 
+UNDER_FILM_STEP = MethodStep(
+    'under_film', 'Find the vibration modes for the film',
+    'The matrix is used once, to find the vibration modes that the time steps resolve. From then on the superfluid '
+    'film '
+    'moves the solid in these modes, together with itself; the fields show that motion.', terms=('eigenvector',))
+
+
 def static_method(*, unknowns, row_entries, solve_steps, assembled=(), assembly_work=(), matrix_free=False,
                   coupled=False, unit_solves=(), unit_terms=0, outputs=(), outputs_work=(), set_up='',
                   element='', formulation=None) -> SolveMethod:

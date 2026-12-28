@@ -16,6 +16,7 @@ from .definition_estimates import memory_estimate, time_estimate
 from .definition_film_view import AUTOMATIC_RESULTS
 from .definition_topics import (set_up_topics, topic_features, topic_issues, topic_scalars, topic_settings,
                                 topic_slots, topic_studies)
+from .definition_wall_in_time import SOLID_MOTION
 from .renderer import STATE_FIELD_NAMES, film_field_infos
 from .selftests import TEMPLATES
 from .selftests_surface import SURFACE_TEMPLATES
@@ -47,7 +48,7 @@ FEATURES = (
                     'crosses. Vacuum, air or helium_4 painted on a coated object does not cut the film (the run warns): '
                     'cut a hole out with a difference object, or leave the object out of the selection.'),
     held_edge_feature(allow_interior=True), *LOAD_FEATURES, *RESULT_FEATURES, PROFILE_FEATURE,
-    *topic_features(FILM_TYPE_NAME))
+    *topic_features(FILM_TYPE_NAME), SOLID_MOTION)
 
 
 def _create(ctx, physics_spec, values):

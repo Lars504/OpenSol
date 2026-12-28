@@ -379,6 +379,16 @@ objects and every registration point are in the header of `solver.py`. Here is o
   shapes sqrt(2) x those of the travelling wave; the fields and probes of the solid show the first (cos, along +x). The
   plane is lifted (`space.LiftedPlane`, `on_wall`), so the formulas of 3D faces serve. The film has no material of its
   own: its law waits for `follow_solid` (`beside_solid`).
+- The same pair in time (`wall_in_time`): one transport term int m(h) V . u_t dA, whose linear part is B_f and G's
+  partner; never add those as well. `WallInTime` keeps energy only with the photons, the gain of speed and the given
+  motion of the SAME round (`FilmTimeStepper._pushing`, `take`), not with ones evaluated again after the last correction.
+- Vortices hand the wall their momentum through jumps of v0 (`follow_flow`): whatever changes v0 (motion, birth,
+  removal, holes) is covered, a new source of flow needs nothing. Vortices and rims see the flow against the wall
+  (`FilmNow(wall=...)`). The wall answers one step later than the vortices moved: compare sums with that lag.
+- A loss factor in time is a spring with a dashpot tuned to the bare mode, not a friction: a friction is wrong by the
+  distance of a joint line from the bare mode (6 % of a line width at 6 %).
+- In time the solid moves in its modes only. Its record for others is `wall.history` (`SolidHistory`), a_x and a_y at the
+  place of largest motion; `swing` reads it.
 
 ## Pictures (`film_view`; print and page: viz sub file)
 - The scene is made when the result is asked for; during a run only `FilmStates` records.
@@ -389,14 +399,15 @@ objects and every registration point are in the header of `solver.py`. Here is o
 
 ## Not built (seams)
 - Vibrating solid, driven: heat, evaporation, full holes, corners, light, potentials per mass, reduced sweeps, a free
-  body, viscoelastic or mixed solids and PML, a force on a face or along another axis than two of the drawing, runs in
-  time.
+  body, viscoelastic or mixed solids and PML, a force on a face or along another axis than two of the drawing.
+- Vibrating solid in time: films of (r, z) and 3D, any heat of the film, `held_edge`, `time_tolerance`, cos(m phi) loads
+  at m >= 1, what a load bends beyond the modes, light shifted by given displacements or by the y partner.
 - Vibrating solid: a flow with film temperature, full holes, corners or mirror planes, vortices that move against
-  the wall, light that travels around a 3D solid, damping or temperature of the film with full holes, normal or
+  the wall but for a flat film in time, light that travels around a 3D solid, damping or temperature of the film with full holes, normal or
   compressible helium in holes, change of the attraction by bending, joint modes at 0 Hz, bath temperature from a heat
   physics, a solid deformed by the light under the film, 1D films.
-- Film seen from above on a solid: helium on rim and underside, runs in time, light (features, optomechanics,
-  quantum_noise), solids that are not axisymmetric, faces that are not flat.
+- Film seen from above on a solid: helium on rim and underside, light (features, optomechanics,
+  quantum_noise; in time typed light with `shift_per_displacement`), solids that are not axisymmetric, faces that are not flat.
 - Inner corners: vortices and currents in 3D (the corner's current is a jump of the stream function) and over a
   vibrating solid, runs in time, `mode_nonlinearity`; own evaporation and heat to the wall; a strain that
   opens the corner; light solved again with this helium; corners between a coated and a bare face; planar and 1D

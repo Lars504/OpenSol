@@ -129,12 +129,14 @@ class FilmNow:
     """Module header, for the VortexMotion of one step. flow: the FilmFlow at rest; phi (n_dofs,) [m^2/s]; change
     (n_dofs,): ln(D / D_rest); fit: PlaceFit; sizes (m,) [m] of the elements; sources: (positions, quanta, numbers) of
     the vortices whose flow the film had in this step; unevenness (m, q, 2): FlowDivergence.slope of it; drag (n_dofs,):
-    friction / that at rest or None. Called with (elements, reference) it gives grad phi (n, 2) [m/s] away from
-    vortices."""
+    friction / that at rest or None; wall (n_dofs, 2) [m/s]: velocity of a solid that moves under the film (None: at
+    rest): vortices and flow go against it. Called with (elements, reference) it gives grad phi - wall (n, 2) [m/s]
+    away from vortices."""
 
-    def __init__(self, flow, phi, change, fit, sizes, sources, unevenness, core_radius, drag=None):
+    def __init__(self, flow, phi, change, fit, sizes, sources, unevenness, core_radius, drag=None, wall=None):
         space = flow.space
         self.flow, self._fit, self._sizes, self._drag, self._core = flow, fit, sizes, drag, core_radius
+        self._wall = wall
         self._phi, self._slope = np.asarray(phi, dtype=np.float64), None
         self._moving = space.gradients_at_quadrature(self._phi).reshape(-1, 2)
         self._steeper = space.gradients_at_quadrature(change).reshape(-1, 2)
@@ -146,6 +148,8 @@ class FilmNow:
     def __call__(self, elements, reference) -> np.ndarray:
         if self._slope is None:
             self._slope = self.flow.nodal_slope(self._phi)
+            if self._wall is not None:
+                self._slope = self._slope - self._wall
         return self.flow.interpolate(self._slope, elements, reference)
 
     def at_vortices(self, positions, quanta, numbers, elements, reference) -> tuple:
@@ -162,4 +166,6 @@ class FilmNow:
                 own = 0.5 * np.log(squares / length ** 2) * slope + apart * (apart @ slope)[:, None] / squares
                 read, inside = read - quanta[index] * (weights @ own), inside + 1.0
             velocity[index] = read + quanta[index] * inside * slope
+        if self._wall is not None and len(quanta):
+            velocity -= self.flow.interpolate(self._wall, elements, reference)
         return velocity, None if self._drag is None else self.flow.interpolate(self._drag, elements, reference)

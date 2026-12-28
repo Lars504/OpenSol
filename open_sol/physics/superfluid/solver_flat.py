@@ -79,11 +79,19 @@ class PlanarFilmPhysics(FlatFilmPhysics):
         return held_edge_dofs(self, space, self._held)
 
     # ---- on a vibrating solid drawn as a section beside it ----
-    def follow_solid(self, physics_name, physics=None, face_height=None, axis=None) -> None:
-        """face_height, axis: as height and axis of face_motion.SolidFace."""
+    def follow_solid(self, physics_name, physics=None, face_height=None, axis=None,
+                     shift_per_displacement=None) -> None:
+        """face_height, axis: as height and axis of face_motion.SolidFace; shift_per_displacement: shift of
+        wall_in_time.WallInTime."""
         super().follow_solid(physics_name, physics)
         self._face_place = face_height, axis
-        self._checked_solid(self._physics)
+        solid = self._checked_solid(self._physics)
+        if self.time_stepper is not None:
+            from .nonlinear import STEPS_PER_PERIOD
+            from .wall_in_time import SolidInTime, SteppedByFilm, WallInTime
+            solid.transient_coupling = SteppedByFilm(self)
+            self.time_stepper.set_solid(lambda stepper: WallInTime(
+                stepper, SolidInTime(self, 1.0 / (STEPS_PER_PERIOD * stepper.longest_step())), shift_per_displacement))
 
     def _match_solid(self, solid) -> None:
         from .face_motion import SolidFace

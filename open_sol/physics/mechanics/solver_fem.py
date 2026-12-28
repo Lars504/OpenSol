@@ -451,6 +451,9 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         sample after a re-solve and at every dt = inf call. ValueError with an elastic PML or an azimuthal order (the
         eigenfrequency / frequency_response studies only). dynamics: one Newmark / generalised-alpha step of dt
         (structural_dynamics.DynamicSolid._dynamic_step); time followers of feature values at t (quasi-static)."""
+        if getattr(self.transient_coupling, 'whole_solid', False):     # a superfluid film moves its vibration modes
+            self.transient_coupling.solid_step(t, dt)
+            return
         only = self._eigen_only()
         if only:
             studies = ('eigenfrequency study' if self._eigen_only(azimuthal=False, harmonic=True)
