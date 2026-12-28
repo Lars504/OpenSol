@@ -23,6 +23,8 @@ from ..materials import GYRATION_Z
 from ..placement import PERMITTIVITY_ARRAYS, PROBE_COMPONENTS, require_polarization
 from ..renderer import FDFDRendererEz, FDFDRendererHz
 from ..resonance_budget import port_budget, port_power
+from ..resonance_mode_shape import scalar_triangle_shape
+from ..resonance_shifts import MultiShiftResonances
 from .fem_em_base import TriangleEMPhysics
 from .harmonic_shell import COMPONENT_UNITS, HarmonicEMShell, harmonic_state_names
 from .kept_factor import KeptFactor
@@ -80,7 +82,7 @@ class FEMHarmonicProbe:
         return omegas, np.array(values, dtype=np.complex128)
 
 
-class FEMFDFDPhysics(HarmonicEMShell, TriangleEMPhysics):
+class FEMFDFDPhysics(MultiShiftResonances, HarmonicEMShell, TriangleEMPhysics):
     """Frequency-domain E_z ('ez') or H_z ('hz') on a fem.domain.TriangleDomain: Lagrange elements of degree 1 / 2 with a
     PML ring; driven solves factorised once per (omega, materials) by the 'linear' role on the host, resonances by the
     'eigen' role; state fields and source slots per element (field_dofs: P0)."""
@@ -218,7 +220,8 @@ class FEMFDFDPhysics(HarmonicEMShell, TriangleEMPhysics):
                                                      warnings=() if issue is None else (issue[1],),
                                                      in_region=in_region,
                                                      min_region_fraction=0.0 if region is None else region.min_fraction,
-                                                     min_q_factor=self.min_q_factor)
+                                                     min_q_factor=self.min_q_factor,
+                                                     shift_request=self.shift_request)
         self.eigen_solve.info.update(n_elements=int(self.mesh.n_elements), order=self.order,
                                      assembly_seconds=system.assembly_seconds)
         if self.loss_budget_request is not None:
@@ -236,6 +239,10 @@ class FEMFDFDPhysics(HarmonicEMShell, TriangleEMPhysics):
             return budget
         return port_budget(budget, {name: port_power(*monitor.read(self, system, coefficients))
                                     for name, monitor in ports.items()})
+
+    def mode_shape(self, resonance):
+        """ModeShapeSolver hook: resonance_mode_shape of the last eigen solve."""
+        return scalar_triangle_shape(self.system, resonance)
 
     def select_resonance(self, number):
         """Show resonance `number` (1-based) of the last eigenfrequency solve in solution and the per-element state

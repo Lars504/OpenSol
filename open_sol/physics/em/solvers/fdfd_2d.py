@@ -51,6 +51,8 @@ from ..placement import (PERMITTIVITY_ARRAYS, box_window_faces, electric_dipole_
 from ..renderer import FDFDRendererEz, FDFDRendererHz
 from ..nonlinear_coupling import ISOTROPY_TOLERANCE, ModeField, ModeWindow, window_rows_energy
 from ..resonance_budget import StoredEnergyMonitor, interior_window_rows, pencil_budget, port_budget, port_power
+from ..resonance_mode_shape import scalar_grid_shape
+from ..resonance_shifts import MultiShiftResonances
 from ..sheet_conductivity import ConductingSheet, SheetConductivity
 from ..sources import bloch_line_phase
 from ..subpixel_smoothing import SubpixelSmoothing
@@ -101,7 +103,7 @@ _REDUCED_TEXT = 'reduced basis'
 _NOT_KEPT = 'not kept'   # _restored_sensitivity of a restored snapshot whose solve kept no adjoint gradient
 
 
-class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
+class FDFDPhysics(MultiShiftResonances, FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
     """Frequency-domain EM on a Domain, polarisation 'ez' (E_z, H_x, H_y) or 'hz' (H_z, E_x, E_y): assembles the complex
     Helmholtz system at omega, factorises it once per (omega, materials) and solves for the summed phasor sources."""
     # Dirty flags are host bools: _system_dirty (materials, eps slots, PEC, poles, a new omega) reassembles and
@@ -371,10 +373,7 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         system = self._refresh_system(check_driven_size=self._line_block is not None)
         shape = self._field_re.shape
         mass = self._eigen_mass(system)
-        # cell areas of the PML-share filter = the outer product of these factors (polar: r_c dr x dphi)
-        area_factors = (self.domain.cell_widths() if self.metric is None
-                        else (self.metric.volume.along_x, self.metric.volume.along_y))
-        cell_areas = np.outer(*(np.asarray(factor, dtype=np.float64) for factor in area_factors))
+        cell_areas = self._cell_areas()   # of the PML-share filter
         in_window = np.zeros(shape, dtype=bool)
         in_window[self.domain.physical_window()] = True
         host_operator = _host_sparse(system.operator)
@@ -386,14 +385,15 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         # Kept mode fields likewise: the nonlinear rates are products of 3-4 of them.
         budgeted = self.loss_budget_request is not None or bool(self.mode_field_request)
         options = {'field_of': lambda vector: vector.reshape(shape), 'eigen_solver': self.eigen_solver,
-                   'min_q_factor': self.min_q_factor,
+                   'min_q_factor': self.min_q_factor, 'shift_request': self.shift_request,
                    'symmetrizer': self._eigen_symmetrizer(system.omega),
                    'left_symmetrizer' if budgeted else 'rayleigh_symmetrizer': self._adjoint_symmetrizer(host_operator)}
         energy_constant = 0.5 * (EPS0 if system.polarization == 'ez' else MU0)   # U = this x Re(E_M) (M = eps | mu)
         if self.resonance_region is not None:
             options.update(in_region=self.resonance_region.cells.ravel(),
                            min_region_fraction=self.resonance_region.min_fraction)
-        kept = self._system_line_factor() if self._line_block is not None else None
+        # a search about several shifts makes its own factors
+        kept = self._system_line_factor() if self._line_block is not None and self.shift_request is None else None
         factorization = (None if kept is None else
                          LineBlockFactorization(kept[0], kept[1], f'{self._line_block.label()} (shift-invert)'))
         size_warnings = self._eigen_size_warnings() if factorization is None else ()
@@ -428,6 +428,12 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
             self._add_port_budgets(budgets)
             self._keep_loss_budgets(budgets)
         return self.eigen_solve
+
+    def _cell_areas(self):
+        """Host (nx, ny) cell areas [m^2] (polar: r_c dr x dphi)."""
+        factors = (self.domain.cell_widths() if self.metric is None
+                   else (self.metric.volume.along_x, self.metric.volume.along_y))
+        return np.outer(*(np.asarray(factor, dtype=np.float64) for factor in factors))
 
     def _eigen_mass(self, system):
         """Host complex128 flat (nx*ny,) mass diagonal M of the eigenproblem of `system` (eps, hz: mu), 0 on its
@@ -647,6 +653,10 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
         if issue[0] == 'error':
             raise ValueError(f'eigenfrequency solve: {issue[1]}')
         return [issue[1]]
+
+    def mode_shape(self, resonance):
+        """ModeShapeSolver hook: resonance_mode_shape of the last eigen solve."""
+        return scalar_grid_shape(self.domain, self._eigen_mass(self.system), self._cell_areas(), resonance)
 
     def select_resonance(self, number):
         """Show resonance `number` (1-based) of the last eigenfrequency solve in solution, q_abs and the state arrays

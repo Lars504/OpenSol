@@ -351,11 +351,11 @@ def real_gauge_operator(system):
 
 
 def solve_conical_resonances(cell_widths, boundary_config, pml_dx, materials, k_z, n_wanted, omega_guess,
-                             eigen_solver=None):
+                             eigen_solver=None, shift_request=None):
     """ConicalEigenSolve of up to n_wanted resonances C_H mu^-1 C_E E = k0^2 eps E at k_z [rad/m] nearest omega_guess
     (eigenfrequency.solve_resonances, squared Cayley: statics and PML resonances dropped, PML stretched at omega_guess);
     eigen_solver None = default settings (host SuperLU; cudss / mumps / pardiso: LDL^T of D A without a Bloch phase,
-    else LU)."""
+    else LU); shift_request: solve_resonances'."""
     started = time.perf_counter()
     if isinstance(n_wanted, bool) or not isinstance(n_wanted, (int, np.integer)) or n_wanted < 1:
         raise ValueError(f"n_wanted must be an integer >= 1, got {n_wanted!r}")
@@ -383,7 +383,8 @@ def solve_conical_resonances(cell_widths, boundary_config, pml_dx, materials, k_
     solve = solve_resonances(operator, system.eps_active, system.omega, energy_weights, in_window, int(n_wanted),
                              field_of=lambda vector: gauge * vector, spectral_map='squared_cayley', warnings=warnings,
                              eigen_solver=eigen_solver, tolerance_floor=_ARPACK_TOLERANCE_FLOOR,
-                             symmetrizer=symmetrizer, equilibration=conical_row_scale(system))
+                             symmetrizer=symmetrizer, equilibration=conical_row_scale(system),
+                             shift_request=shift_request)
     del operator
     resonances = [ConicalResonance(omega=resonance.omega, wavelength=resonance.wavelength,
                                    q_factor=resonance.q_factor, pml_fraction=resonance.pml_fraction,

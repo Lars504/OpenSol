@@ -14,9 +14,9 @@ from ..core.metric import ring_angle
 from ..core.model_check import ERROR, STRICT, reported_elsewhere
 from ..materials import REGISTRY as MATERIAL_LIBRARY, TABLE_KINDS, crystal_entries
 from .analytic import (COMPLEX_FIT_OPERATIONS, CURVE_FUNCTION_ARITY, CURVE_RESULT_KINDS, CURVE_VARIABLES,
-                       DERIVED_CURVE_VARIABLES, DERIVED_RESULT_KINDS, FFT_SERIES, FIT_QUANTITIES, RATIO_SERIES,
-                       RESULT_SAMPLE_NAMES, SEGMENT_SAMPLINGS, complex_fit_series, curve_variables, fit_problem,
-                       is_curve_source, is_segment_3d, split_curve_input, split_key)
+                       DERIVED_CURVE_VARIABLES, DERIVED_RESULT_KINDS, FFT_SERIES, FIT_QUANTITIES, FOLLOWED_ROW,
+                       RATIO_SERIES, RESULT_SAMPLE_NAMES, SEGMENT_SAMPLINGS, complex_fit_series, curve_variables,
+                       fit_problem, is_curve_source, is_segment_3d, split_curve_input, split_key)
 from .expressions import (COORDINATE_NAMES, RESERVED_NAMES, THREE_D_COORDINATE_NAMES, ExpressionError,
                           compile_expression, error_message, evaluate_parameters, evaluate_scalar, is_identifier,
                           is_reserved_name, referenced_names)
@@ -2653,6 +2653,9 @@ class _Validator:
                 self.warning(path, "at is used only by operation 'at' over a source (over fields: point)")
             for what, raw in (('at', derived.at), ('reference', derived.reference)):
                 message = None if raw is None else self._scalar(raw)[1]
+                if what == 'at' and raw == FOLLOWED_ROW:   # of a resonance_table (model.resonance_follow)
+                    message = (None if (self.spec.study.settings or {}).get('follow_resonance') else
+                               f'{FOLLOWED_ROW} needs follow_resonance of an eigenfrequency study')
                 if message is not None:
                     self.error(path, f'{what}: {message}')
             self._check_tolerance(path, derived.tolerance)

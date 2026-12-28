@@ -21,6 +21,8 @@ from ..harmonic import cell_permeability, cell_permittivity, shown_phasor_fields
 from ..materials import register_em_arrays
 from ..placement import cpml_extended_span, flux_line_cells, line_mirror_factor, port_cells, window_cell
 from ..renderer_conical import ConicalRenderer
+from ..resonance_mode_shape import conical_grid_shape
+from ..resonance_shifts import MultiShiftResonances
 from ..subpixel_smoothing import SubpixelSmoothing
 from ..yee_grid import cpml_grading_cell_size, grid_cell_widths
 from ....solvers.host_direct import is_host_direct_factor
@@ -40,7 +42,7 @@ COMPONENT_UNITS = {'ex': 'V/m', 'ey': 'V/m', 'ez': 'V/m', 'hx': 'A/m', 'hy': 'A/
 _CELL_EPS = {'x': 'eps_xx', 'y': 'eps_yy', 'z': 'eps_zz'}   # CrossSectionMaterials cell eps per E component
 
 
-class ConicalPhysics(HostFDFDBase, PhysicsSolver):
+class ConicalPhysics(MultiShiftResonances, HostFDFDBase, PhysicsSolver):
     """Frequency-domain EM of a z-invariant structure at fixed k_z (fields ~ exp(j (omega t - k_z z))): host driven
     solves and shift-invert resonances; the shown solution feeds the float32 centre fields."""
     # FDFDPhysics attribute set (domain, polarization, boundary_config, sources, monitors, dispersive_regions,
@@ -125,8 +127,13 @@ class ConicalPhysics(HostFDFDBase, PhysicsSolver):
         self._eigen_materials = self._conical_materials(self.omega)
         self.eigen_solve = solve_conical_resonances(self._cell_widths, self.boundary_config, self.pml_dx,
                                                     self._eigen_materials, self.k_z, int(n_resonances), self.omega,
-                                                    eigen_solver=self.eigen_solver)
+                                                    eigen_solver=self.eigen_solver, shift_request=self.shift_request)
         return self.eigen_solve
+
+    def mode_shape(self, resonance):
+        """ModeShapeSolver hook: resonance_mode_shape of the last eigen solve."""
+        return conical_grid_shape(self.domain, self.eigen_solve.system, self._eigen_materials, self._cell_widths,
+                                  resonance)
 
     def select_resonance(self, number):
         """Show resonance `number` (1-based) of the last eigenfrequency solve in the fields and state; the next step()

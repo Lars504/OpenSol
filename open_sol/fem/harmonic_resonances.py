@@ -537,4 +537,4 @@ def resonance_table(solve, selected_resonance=None) -> dict:
     return {'kind': 'table', 'columns': list(columns), 'units': list(units), 'rows': rows,
             'target_frequency': float(solve.info['target_frequency']), 'selected_resonance': selected_resonance,
             'targets': solve.info.get('targets'), 'band': None if band is None else list(band),
-            'expected_count': solve.info.get('expected_count')}
+            'expected_count': solve.info.get('expected_count'), 'warnings': list(solve.info['warnings'])}

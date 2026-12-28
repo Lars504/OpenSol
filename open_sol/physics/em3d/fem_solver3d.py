@@ -46,6 +46,7 @@ from ...core.model_check import model_check_of
 from ...core.solver_base import PhysicsSolver
 from ...fem.mesh3d import POOR_RADIUS_RATIO
 from ..em.materials import material_solution_state, restore_material_solution
+from ..em.resonance_shifts import MultiShiftResonances
 from .fem3d import FEMPhysics3D
 from .fem_absorption3d import element_losses, power_balance_record
 from .fem_adjoint3d import OBJECTIVE_UNITS_3D, adjoint_gradient, is_objective_3d, solve_design
@@ -62,7 +63,7 @@ from .renderer_fem3d import FEMRenderer3D
 _AXIS_VECTORS = {'x': (1.0, 0.0, 0.0), 'y': (0.0, 1.0, 0.0), 'z': (0.0, 0.0, 1.0)}
 
 
-class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
+class FEMResonancePhysics3D(MultiShiftResonances, StaticEM3DContract, PhysicsSolver):
     """3D resonances and driven solves on a fem.domain3d.TetrahedronDomain (BoundaryConfig3D faces cpml / pec / pmc /
     mirrors / periodic with Bloch k on matching mesh sides): solve_eigenfrequencies / select_resonance as
     FDFDPhysics3D; solve_harmonic(omega) of the frequency_domain study with add_dipole / add_volume_current sources and
@@ -404,10 +405,28 @@ class FEMResonancePhysics3D(StaticEM3DContract, PhysicsSolver):
         self.eigen_solve = None
         self.selected_resonance = None
         self.driven_shown = False
-        self.eigen_solve = self.fem.solve_eigenfrequencies(n_resonances)
+        self.eigen_solve = self.fem.solve_eigenfrequencies(n_resonances, shift_request=self.shift_request)
         self.host_factor_bytes = self.eigen_solve.info['factor_host_bytes']
         self._show_absorbed()
         return self.eigen_solve
+
+    def mode_shape(self, resonance):
+        """ModeShapeSolver hook (em.resonance_mode_shape): sqrt(|eps|) E at the degree-2 quadrature points of the window
+        elements."""
+        from ...fem.quadrature3d import tetrahedron_rule
+        from ...fem.sampling3d import nedelec_at_reference
+        from .absorbed_light import resonance_coefficients
+        fem, rule = self.fem, tetrahedron_rule(2)
+        mesh, count = fem.mesh, len(rule.points)
+        eps, _, pec = fem.element_materials(fem.omega)
+        elements = np.flatnonzero(np.asarray(mesh.window_elements(), dtype=bool) & ~np.asarray(pec, dtype=bool))
+        repeated = np.repeat(elements, count)
+        field, _ = nedelec_at_reference(fem.dofs, resonance_coefficients(fem, resonance), repeated,
+                                        np.tile(rule.points, (len(elements), 1)))
+        corners = mesh.points[mesh.tets[elements]]
+        points = corners[:, :1] + np.einsum('qc,kcd->kqd', rule.points, corners[:, 1:] - corners[:, :1])   # straight
+        return (points.reshape(-1, 3), np.sqrt(np.abs(np.asarray(eps)[repeated])) * field,
+                np.repeat(mesh.volumes(elements) / count, count))
 
     def select_resonance(self, number):
         """Show resonance `number` (1-based) of the last solve (the renderer samples its Nedelec field)."""

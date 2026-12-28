@@ -186,7 +186,7 @@ def open_window(session, values, name, eigen_solve, shapes, emit, quality) -> Re
     if reach is not None and (start < reach[0] or stop > reach[1]):
         emit(LogEvent('info', f'the {len(resonances)} resonances computed cover {max(reach[0], 0.0):.6g} to '
                               f'{reach[1]:.6g} Hz: more of them may lie in the rest of the window'))
-    pair = () if shapes is None else tuple(shapes[index] for index in np.flatnonzero(_partners(resonances, number)))
+    pair = () if shapes is None else tuple(shapes[index] for index in np.flatnonzero(near_partners(resonances, number)))
     shape = None if shapes is None else shapes[number - 1]
     last = session.followed_modes.get(name)
     session.followed_modes[name] = {   # a split pair comes in any mix of its two shapes: the earlier shape stays
@@ -194,9 +194,16 @@ def open_window(session, values, name, eigen_solve, shapes, emit, quality) -> Re
     return ResonanceWindow(start, stop, record, shape, pair)
 
 
-def _partners(resonances, number):
+def frequency_of(resonance) -> float:
+    """[Hz] of a resonance of any solver (optical ones have omega alone)."""
+    if hasattr(resonance, 'frequency'):
+        return float(resonance.frequency)
+    return float(resonance.omega.real) / (2.0 * math.pi)
+
+
+def near_partners(resonances, number):
     """bool per resonance: at the frequency of resonance `number` within PARTNER_DISTANCE (itself included)."""
-    frequencies = np.array([resonance.frequency for resonance in resonances])
+    frequencies = np.array([frequency_of(resonance) for resonance in resonances])
     return np.abs(frequencies - frequencies[number - 1]) <= PARTNER_DISTANCE * frequencies[number - 1]
 
 
@@ -217,7 +224,7 @@ def _followed(session, name, asked, resonances, shapes, emit) -> tuple:
         return asked, None
     overlaps = np.array([shape_share(last['shape'], shape) for shape in shapes])
     number = int(np.argmax(overlaps)) + 1
-    share = float(overlaps[_partners(resonances, number)].sum())
+    share = float(overlaps[near_partners(resonances, number)].sum())
     if share < OTHER_SHAPE:
         raise ValueError(
             f"the vibration of '{name}' the window follows is not among the {len(resonances)} resonances computed "
@@ -238,19 +245,24 @@ def _followed(session, name, asked, resonances, shapes, emit) -> tuple:
 
 def shape_share(old, new) -> float:
     """Share |<a, b>|^2 / (|a|^2 |b|^2) of two mode shapes (points (n, d), values (n, c), weights (n,)) on the nodes of
-    the new one; the old one is read at the nearest node, both bodies scaled to the same box."""
+    the new one (moved_values)."""
+    return field_overlaps(moved_values(old, new), new[1], new[2])[0]
+
+
+def moved_values(old, new) -> np.ndarray:
+    """The values of the mode shape `old` on the nodes of `new`: read at the nearest node, both bodies scaled to the
+    same box; 0 where the two have other components or dimensions."""
     points, values, weights = new
     old_points, old_values, old_weights = old
     if values.shape[1] != old_values.shape[1] or points.shape[1] != old_points.shape[1]:
-        return 0.0
+        return np.zeros(values.shape)
     if old_points.shape == points.shape and np.array_equal(old_points, points):
-        moved = old_values
-    else:
-        from scipy.spatial import cKDTree
-        held, body = old_weights > 0.0, weights > 0.0   # the nodes that move: those of the vibrating body
-        moved = np.zeros(values.shape, dtype=old_values.dtype)
-        moved[body] = old_values[held][cKDTree(_in_box(old_points[held])).query(_in_box(points[body]))[1]]
-    return _share(moved, values, weights)
+        return old_values
+    from scipy.spatial import cKDTree
+    held, body = old_weights > 0.0, weights > 0.0   # the nodes that move: those of the vibrating body
+    moved = np.zeros(values.shape, dtype=old_values.dtype)
+    moved[body] = old_values[held][cKDTree(_in_box(old_points[held])).query(_in_box(points[body]))[1]]
+    return moved
 
 
 def _in_box(points):
@@ -259,9 +271,17 @@ def _in_box(points):
 
 
 def _share(a, b, weights) -> float:
-    product = weights[:, None] * b
-    norms = float(np.vdot(a, weights[:, None] * a).real) * float(np.vdot(b, product).real)
-    return float(abs(np.vdot(a, product)) ** 2 / norms) if norms > 0.0 else 0.0
+    return field_overlaps(a, b, weights)[0]
+
+
+def field_overlaps(a, b, weights) -> tuple:
+    """(share |<b, a>|^2 / (|a|^2 |b|^2), complex factor <b, a> / |b|^2 of b in a) of values (n, c)."""
+    product = weights[:, None] * a
+    own, other = float(np.vdot(a, product).real), float(np.vdot(b, weights[:, None] * b).real)
+    if not own * other > 0.0:
+        return 0.0, 0.0
+    overlap = np.vdot(b, product)
+    return float(abs(overlap) ** 2 / (own * other)), overlap / other
 
 
 def _others(name, number, resonances, start, stop, linewidth, emit) -> list:

@@ -110,17 +110,17 @@ def assemble_fem_conical(layout, materials, omega, k_z) -> FEMConicalSystem:
                             assembly_seconds=time.perf_counter() - started)
 
 
-def solve_fem_conical_resonances(system, n_resonances, eigen_solver=None, warnings=()):
+def solve_fem_conical_resonances(system, n_resonances, eigen_solver=None, warnings=(), shift_request=None):
     """eigenfrequency.EigenSolve of up to n_resonances resonances nearest system.omega (squared-Cayley shift-invert by
     eigen_solver, None = default settings: host SuperLU, or a cuDSS LDL^T of the complex symmetric pencil, cudss_mixed
-    with the float64 Rayleigh polish); fields = free [e; w] vectors."""
+    with the float64 Rayleigh polish); fields = free [e; w] vectors; shift_request: solve_resonances'."""
     eigen_solver = ArpackShiftInvertSolver() if eigen_solver is None else eigen_solver
     if system.n_unknowns < 4:
         raise ValueError(f'solve_fem_conical_resonances: only {system.n_unknowns} unknowns remain inside the walls')
     # solve_resonances' A = L + k_t^2 M' with L = K, M' = -M (fem_bor alike): its own factor is of K - s M
     return solve_resonances(system.operator, -system.mass, system.omega, system.energy, system.in_window,
                             n_resonances, spectral_map='squared_cayley', warnings=warnings, eigen_solver=eigen_solver,
-                            symmetric=True, equilibration=system.equilibration)
+                            symmetric=True, equilibration=system.equilibration, shift_request=shift_request)
 
 
 def resonance_field(system, field) -> FEMConicalField:

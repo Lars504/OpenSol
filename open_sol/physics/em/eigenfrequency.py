@@ -56,6 +56,8 @@ from ...solvers.arpack_shift_invert import (LDLT_FACTORIZATIONS, ArpackShiftInve
                                             device_arnoldi_fits)
 from ...solvers.cudss_factor import is_cudss_factor
 from ...solvers.host_direct import is_host_direct_factor, library_solve_text
+from .resonance_shifts import (FAR_FROM_SETTING, covered_fraction, covered_range, search_note, search_text,
+                               wavelength_text)
 
 PML_RESONANCE_FRACTION = 0.5    # resonances with a larger share of the |u|^2 energy weights in PML cells are dropped
 PML_WARN_FRACTION = 1e-2        # a mode that is used (port, coupling) with a larger energy share in the PML warns
@@ -260,8 +262,11 @@ class EigenSolve:
                   f"{info.get('min_region_fraction', 0.0):g} dropped" if info.get('region') else '')
         if info.get('min_q_factor'):
             region += f", {len(info['low_q_dropped'])} below Q = {info['min_q_factor']:g} left out"
-        return (f"{len(self.resonances)} of {info['n_requested']} resonances near lambda = "
-                f"{info['target_wavelength'] * 1e9:.6g} nm: {info['n_unknowns']:,} unknowns ({factor}; "
+        searched = info.get('search')
+        found = (f"{len(self.resonances)} of {info['n_requested']} resonances near lambda = "
+                 f"{info['target_wavelength'] * 1e9:.6g} nm" if searched is None else
+                 f'{len(self.resonances)} resonances {search_text(searched)}')
+        return (f"{found}: {info['n_unknowns']:,} unknowns ({factor}; "
                 f"eigs{arnoldi} {info['eigen_seconds']:.3g} s{widened}, {info['operator_applications']} operator "
                 f"applications, "
                 f"{info['eigenvalues_converged']} of {info['eigenvalues_requested']} eigenvalues, "
@@ -378,7 +383,7 @@ def solve_resonances(host_operator, mass, omega_target, energy_weights, in_windo
                      spectral_map='shift_invert', warnings=(), eigen_solver=None, factorization=None, ordering=None,
                      tolerance_floor=0.0, basis_per_wanted=0, symmetrizer=None, symmetric=False, equilibration=None,
                      in_region=None, min_region_fraction=0.0, rayleigh_symmetrizer=None, definite_mass=None,
-                     min_q_factor=0.0, left_symmetrizer=None):
+                     min_q_factor=0.0, left_symmetrizer=None, shift_request=None):
     """EigenSolve of up to n_resonances resonances nearest omega_target [rad/s] of the host operator A assembled there
     (module header) on flat unknowns: mass = complex M diagonal (0 = pinned row) or scipy sparse M (FEM; a pinned row
     is all zero), energy_weights = (n,) |u|^2 weights or a sparse real (Bloch: Hermitian) energy matrix W (per-row
@@ -402,6 +407,7 @@ def solve_resonances(host_operator, mass, omega_target, energy_weights, in_windo
     (module header "Real spectra"): True = the caller vouches a real sparse M definite (FEM masses of positive real
     eps), None = only a diagonal M of one sign on the free rows counts, False = never; min_q_factor: decaying
     resonances of a lower Q are left out and searched past like PML modes (info 'low_q_dropped' [(wavelength, Q)]);
+    shift_request: search about its frequencies instead of omega_target (_solve_shifts; no factorization passed);
     left_symmetrizer: D as rayleigh_symmetrizer, for the error of Im omega alone (no polish). An own factor
     (factorization None) is released on return and on an exception (root "GPU memory and session lifetime":
     cuDSS / MUMPS / PARDISO memory is invisible to the pools, and a traceback would keep it alive)."""
@@ -413,7 +419,8 @@ def solve_resonances(host_operator, mass, omega_target, energy_weights, in_windo
             ordering=ordering, tolerance_floor=tolerance_floor, basis_per_wanted=basis_per_wanted,
             symmetrizer=symmetrizer, symmetric=symmetric, equilibration=equilibration, in_region=in_region,
             min_region_fraction=min_region_fraction, rayleigh_symmetrizer=rayleigh_symmetrizer,
-            definite_mass=definite_mass, min_q_factor=float(min_q_factor), left_symmetrizer=left_symmetrizer)
+            definite_mass=definite_mass, min_q_factor=float(min_q_factor), left_symmetrizer=left_symmetrizer,
+            shift_request=shift_request)
     finally:
         _release_factors(owned)
 
@@ -421,7 +428,7 @@ def solve_resonances(host_operator, mass, omega_target, energy_weights, in_windo
 def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, in_window, n_resonances, field_of,
                       spectral_map, warnings, eigen_solver, factorization, ordering, tolerance_floor, basis_per_wanted,
                       symmetrizer, symmetric, equilibration, in_region, min_region_fraction, rayleigh_symmetrizer,
-                      definite_mass, min_q_factor, left_symmetrizer):
+                      definite_mass, min_q_factor, left_symmetrizer, shift_request):
     """solve_resonances; its own factor is appended to `owned` as soon as it exists (the caller releases it)."""
     started = time.perf_counter()
     eigen_solver = ArpackShiftInvertSolver() if eigen_solver is None else eigen_solver
@@ -457,10 +464,11 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
     start_vector = (random.standard_normal(n_unknowns) + 1j * random.standard_normal(n_unknowns))
     start_vector[~free] = 0.0
 
-    def search(shift, factorization, n_wanted, enough, name=''):
+    def search(shift, factorization, n_wanted, enough, name='', near=omega_target, n_kept=n_resonances):
         """_ShiftSearch of n_wanted eigenpairs about the spectral parameter `shift` on `factorization` (None: an own one
         of A + (shift - k_t^2) M, released before the return), the eigenpairs doubled until enough(candidates, theta,
-        candidates of the last pass or -1) (MAX_WIDENINGS); name: prefix of its warnings."""
+        candidates of the last pass or -1) (MAX_WIDENINGS); name: prefix of its warnings; near: omega that ranks
+        the candidates, the first n_kept of which get their floor of Im omega."""
         search_started = time.perf_counter()
         operator = host_operator
         factor_text = None if factorization is None else f"{factorization.description} factor of the linear solver"
@@ -577,7 +585,7 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
                 applications += pass_applications
                 theta = np.asarray(theta, dtype=np.complex128)
                 candidates, dropped, rayleigh_change = _filtered_candidates(
-                    theta, vectors, spectral_map, shift, resonance_filter, omega_target, polish, min_region_fraction,
+                    theta, vectors, spectral_map, shift, resonance_filter, near, polish, min_region_fraction,
                     real_spectrum=real_spectrum, min_q_factor=min_q_factor)
                 # stop when enough, or at the limit
                 if enough(candidates, theta, previous_count) or widenings == MAX_WIDENINGS or n_wanted >= n_free - 2:
@@ -608,10 +616,10 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
         passes = eigen_passes(n_wanted, start_vector)   # the decomposition is freed on return
         resonance_filter = None   # frees the device copies before the fields are built
         if not lossless:
-            floors = _decay_floors(host_operator, b_mass, target_squared, passes.candidates[:n_resonances],
+            floors = _decay_floors(host_operator, b_mass, target_squared, passes.candidates[:n_kept],
                                    passes.vectors if polish else None, left_scale, left_weights,
                                    lambda residual: factorization.solve_host(factor_scale * residual))
-            passes.candidates[:n_resonances] = [candidate[:4] + (floor,) + candidate[5:]
+            passes.candidates[:n_kept] = [candidate[:4] + (floor,) + candidate[5:]
                                                 for candidate, floor in zip(passes.candidates, floors)]
         if not passes.converged:
             warnings.append(f'{name}ARPACK converged {np.size(passes.theta)} of {passes.n_wanted} eigenvalues near '
@@ -628,6 +636,13 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
         _release_factors(owned)
         return found
 
+    if shift_request is not None:
+        if factorization is not None:
+            raise ValueError('a search about several shifts makes its own factors: pass no factorization')
+        return _solve_shifts(search, shift_request, target_wavelength, n_free, spectral_map == 'squared_cayley',
+                             lossless, field_of, min_q_factor, warnings, started,
+                             {'n_unknowns': n_unknowns, 'nested_dissection': ordering is not None,
+                              'region': in_region is not None, 'min_region_fraction': min_region_fraction})
     line_factor = factorization is not None   # a caller's: it stays alive, no second factor beside it
     # own factor of A + (sigma - k_t^2) M, sigma = k_t^2 (1 + SHIFT_RELATIVE_OFFSET): never exactly on a resonance
     first_shift = target_squared if line_factor else target_squared * (1.0 + SHIFT_RELATIVE_OFFSET)
@@ -701,7 +716,8 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
                         f'the {n_wanted} eigenvalues nearest it): set the wavelength nearer the resonance (a coarse '
                         'mesh shifts it), raise n_resonances, or resolve the cladding and PML better (PML modes crowd '
                         'a coarse one)' + (', or lower min_region_fraction' if dropped['region'] else '')
-                        + (', or lower min_q_factor' if dropped['low_q'] else ''))
+                        + (', or lower min_q_factor' if dropped['low_q'] else '')
+                        + _searched_text(passes.theta if passes is not None else None, first.shift, spectral_map))
     info = {'n_unknowns': n_unknowns, 'n_requested': n_resonances, 'target_wavelength': target_wavelength,
             'factor_host_bytes': first.host_bytes, 'factor_seconds': first.factor_seconds,
             'eigen_seconds': first.eigen_seconds, 'seconds': time.perf_counter() - started,
@@ -723,6 +739,141 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
     info.update(second_search=second_info, complete_text=complete_text, complete_distance=complete_distance,
                 gap_side=gap_side, gap_warning=gap_warning)
     return EigenSolve(resonances=resonances, info=info)
+
+
+@dataclass(frozen=True, eq=False)
+class _ShiftMode:
+    """A candidate (_filtered_candidates) of one of several shifts, as fem.resonance_search merges them."""
+    omega: complex
+    field: np.ndarray   # its own copy of the vector
+    candidate: tuple
+
+
+@dataclass(frozen=True, eq=False)
+class _ShiftSolve:
+    """One shift of _solve_shifts: its modes, counts and seconds, and covered_range."""
+    resonances: list
+    info: dict
+    covered: tuple
+
+
+def _solve_shifts(search, request, setting_wavelength, n_free, cayley, lossless, field_of, min_q_factor, warnings,
+                  started, info):
+    """EigenSolve (frequency order) of a resonance_shifts.ShiftRequest: `search` of _solve_resonances once per target,
+    or until the band is covered (fem.resonance_search), one factor alive at a time; info 'search': targets, band,
+    shifts, shift_frequencies, unsearched [(low, high)] [Hz], complete_above_q, setting_wavelength."""
+    from ...fem.resonance_search import solve_resonances_at_targets, solve_resonances_in_band
+    in_band = request.band is not None
+    low_q, solves, windows = [], [], []
+    band = tuple(2.0 * math.pi * edge for edge in request.band) if in_band else None
+
+    def enough(candidates, theta, previous):   # band: what was dropped is met by a further shift, not by a wider pass
+        return in_band or len(candidates) >= request.n_resonances or len(candidates) == previous
+
+    def solve_at(frequency, n_resonances):
+        omega = 2.0 * math.pi * frequency
+        request.tell(covered_fraction(windows, band) if in_band else len(solves) / len(request.targets), len(solves),
+                     frequency)
+        name = f'near {wavelength_text(frequency)}: '
+        shift = (omega / C0) ** 2 * (1.0 + SHIFT_RELATIVE_OFFSET)
+        n_kept = n_free if in_band else n_resonances
+        found = search(shift, None, min(2 * n_resonances + 10, n_free - 2), enough, name=name, near=omega,
+                       n_kept=n_kept)
+        passes = found.passes
+        kept = [candidate for candidate in passes.candidates[:n_kept]
+                if not in_band or band[0] <= candidate[1].real < band[1]]
+        _join_omegas(low_q, [low for low in passes.dropped['low_q'] if not in_band or band[0] <= low.real < band[1]])
+        if not in_band:
+            if len(kept) < n_resonances:
+                warnings.append(f"{name}{len(kept)} of {n_resonances} resonances found ({passes.dropped['pml']} PML "
+                                f"resonances and {len(passes.dropped['low_q'])} below min_q_factor dropped): search "
+                                "'band' goes on past them")
+            elif cayley and (gap := _low_gap(omega, kept, shift, passes.theta)) is not None:
+                warnings.append(f'{name}resonances below {_frequency_text(gap[1])} can be missing although they lie '
+                                "nearer than the farthest one listed: search 'band' covers such a range")
+            elif not cayley and (edge := _high_edge(omega, kept, shift, passes.theta)) is not None:
+                warnings.append(f'{name}resonances above {_frequency_text(edge[1])} can be missing although they lie '
+                                "nearer than the farthest one listed: search 'band' covers such a range")
+        modes = []
+        for candidate in kept:
+            vector = candidate[-1].copy()   # a view would keep the whole block of the pass
+            modes.append(_ShiftMode(candidate[1], vector, candidate[:-1]))
+        covered = covered_range(passes.theta, shift, cayley)
+        windows.append(covered[:2])
+        solves.append(_ShiftSolve(modes, {
+            'warnings': [], 'factor_seconds': found.factor_seconds, 'eigen_seconds': found.eigen_seconds,
+            'operator_applications': passes.applications, 'eigenvalues_requested': passes.n_wanted,
+            'eigenvalues_converged': int(passes.theta.size), 'widenings': passes.widenings,
+            'pml_resonances_dropped': passes.dropped['pml'], 'region_resonances_dropped': passes.dropped['region'],
+            'factor_host_bytes': found.host_bytes or 0, 'factor_text': found.factor_text, 'arnoldi': found.arnoldi},
+            covered))
+        return solves[-1]
+
+    same = 2.0 * SAME_MODE_FREQUENCY, SAME_MODE_RESIDUAL   # of omega^2
+    if in_band:
+        merged = solve_resonances_in_band(solve_at, *request.band, request.n_resonances, request.max_resonances,
+                                          covered=lambda solve: solve.covered[:2], frequency_text=wavelength_text,
+                                          same=same)
+    else:
+        merged = solve_resonances_at_targets(solve_at, request.targets, request.n_resonances, same=same)
+    warnings.extend(merged.info['warnings'])
+    modes = merged.resonances
+    if not modes:
+        dropped = f'{len(low_q)} below min_q_factor {min_q_factor:g} and ' if min_q_factor > 0.0 else ''
+        warnings.append(f"no resonance found; {dropped}{merged.info['pml_resonances_dropped']} PML resonances left out")
+    if not lossless:
+        warnings.extend(unknown_accuracy_warning((mode.omega, mode.candidate[4]) for mode in modes))
+        setting = 2.0 * math.pi * C0 / setting_wavelength
+        far = [f'{2.0e9 * math.pi * C0 / mode.omega.real:.6g}' for mode in modes
+               if abs(mode.omega.real / setting - 1.0) > FAR_FROM_SETTING]
+        if far:
+            warnings.append(f"resonance at {', '.join(far)} nm: more than {FAR_FROM_SETTING:.0%} from the frequency of "
+                            f'the wavelength setting ({1e9 * setting_wavelength:.6g} nm), whose absorbing layers and '
+                            'losses were used. Set the wavelength nearer to them and search again')
+    resonances = [_resonance(mode.omega, mode.candidate[2], mode.field if field_of is None else field_of(mode.field),
+                             mode.candidate[3], mode.candidate[4], lossless) for mode in modes]
+    first = solves[0].info
+    n_requested = request.max_resonances if in_band else request.n_resonances * len(request.targets)
+    info.update({key: merged.info[key] for key in (
+        'factor_seconds', 'eigen_seconds', 'operator_applications', 'eigenvalues_requested', 'eigenvalues_converged',
+        'widenings', 'pml_resonances_dropped', 'region_resonances_dropped', 'factor_host_bytes')})
+    info.update(n_requested=n_requested, target_wavelength=math.nan, seconds=time.perf_counter() - started,
+                warnings=warnings, basis_kept=False, second_search=None, complete_text='', complete_distance=math.inf,
+                gap_side='', gap_warning='')
+    if min_q_factor > 0.0:
+        low_q.sort(key=lambda omega: omega.real)
+        info.update(min_q_factor=min_q_factor, low_q_dropped=[
+            (2.0 * math.pi * C0 / omega.real, omega.real / (2.0 * omega.imag)) for omega in low_q])
+    if first['factor_text'] is not None:
+        info.update(factor_text=first['factor_text'], nested_dissection=False)
+    if first['arnoldi'] in ('device Krylov-Schur', 'host Krylov-Schur'):
+        info['arnoldi'] = first['arnoldi']
+    info['search'] = {'targets': list(request.targets) or None, 'band': list(request.band) if in_band else None,
+                      'shifts': len(solves), 'shift_frequencies': merged.info.get('shift_frequencies',
+                                                                                  list(request.targets)),
+                      'unsearched': merged.info.get('unsearched', []),
+                      'complete_above_q': 0.0 if lossless else max(solve.covered[2] for solve in solves),
+                      'setting_wavelength': setting_wavelength}
+    return EigenSolve(resonances=resonances, info=info)
+
+
+def _join_omegas(known, found) -> None:
+    """Add to `known` the omegas `found` by one shift that it lacks (within 1e-6): equal ones of one shift are the
+    members of a degenerate set and each count."""
+    waiting = list(known)
+    for omega in found:
+        same = next((other for other in waiting if abs(omega - other) <= 1e-6 * abs(omega)), None)
+        if same is None:
+            known.append(omega)
+        else:
+            waiting.remove(same)
+
+
+def _searched_text(theta, shift, spectral_map) -> str:
+    """End of the warning of a short list: the range that the pairs `theta` cover and the search that goes past it."""
+    low, high = (0.0, 0.0) if theta is None else covered_range(theta, shift, spectral_map == 'squared_cayley')[:2]
+    return ((f'. Looked at: {_frequency_text(low)} to {_frequency_text(high)}' if 0.0 < low < high < math.inf else '')
+            + ". To search farther, use search 'band' of the eigenfrequency study: what is left out does not end it")
 
 
 def _release_factors(owned):
@@ -1413,13 +1564,19 @@ def resonance_table_result(table, physics) -> dict:
     units = RESONANCE_TABLE_UNITS + ((REGION_COLUMN[1],) if with_region else ())
     result = {'kind': 'table', 'columns': list(columns), 'units': list(units), 'rows': rows,
               'target_wavelength': float(solve.info['target_wavelength']),
-              'selected_resonance': physics.selected_resonance}
+              'selected_resonance': physics.selected_resonance, 'warnings': list(solve.info['warnings'])}
+    searched = solve.info.get('search')
+    if searched is not None:
+        result.update(targets=searched['targets'], band=searched['band'], expected_count=None,
+                      unsearched=[list(part) for part in searched['unsearched']], notes=[search_note(searched)])
     low = solve.info.get('low_q_dropped')
     if low:
         named = ', '.join(f'{wavelength * 1e9:.6g} nm (Q = {quality:.3g})'
                           for wavelength, quality in low[:_NAMED_LOW_Q])
-        result['notes'] = [f"{len(low)} resonances below min_q_factor {solve.info['min_q_factor']:g} were found and "
-                           f"left out, nearest first: {named}{', ...' if len(low) > _NAMED_LOW_Q else ''}"]
+        order = 'nearest first' if searched is None else 'by frequency'
+        result.setdefault('notes', []).append(
+            f"{len(low)} resonances below min_q_factor {solve.info['min_q_factor']:g} were found and left out, "
+            f"{order}: {named}{', ...' if len(low) > _NAMED_LOW_Q else ''}")
     return result
 
 

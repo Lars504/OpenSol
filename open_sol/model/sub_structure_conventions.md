@@ -551,6 +551,10 @@ Masks and paint order:
   skips it. A type joins by the `ResonanceWindowSolver` hooks and `PhysicsType.resonance_window_grids`; its search must
   use the static state of the drive and leave no resonance behind. `followed_modes` (one dict per run_study, handed to
   every session) keeps the followed shape from sweep value to sweep value.
+- `resonance_follow` (eigenfrequency, `follow_resonance`) follows by the same shapes and keeps its track in
+  `followed_modes` too. It never reorders the resonances: loss budgets and other lists are aligned with them by index.
+  `Session.sweep_point` is set by `_run_sweep` alone; without it nothing is followed.
+- A resonance_table result holds `list(solve.info['warnings'])` as 'warnings' (each family builds its own table).
 - Physics drives (`PhysicsDriveSolver`): bound after the background stage and the static states, before
   `reset_frequency_response`. The hook leaves the background physics as it is, since snapshots and results read it
   later: extra solves go through `solve_moved_beam`. A new drive feature joins

@@ -15,11 +15,13 @@ from ..harmonic import shown_phasor_fields
 from ..renderer_bor import BORRenderer
 from ..resonance_budget import element_budget, mark_bound
 from ..resonance_shape import element_shape
+from ..resonance_mode_shape import bor_triangle_shape
+from ..resonance_shifts import MultiShiftResonances
 from .fdfd_bor import BOR_MATERIAL_SCHEMA_KEY, BOR_PERMITTIVITY_ARRAYS, BOR_PERMITTIVITY_SLOTS, BOR_POLARIZATION
 from .fem_em_base import TriangleEMPhysics
 
 
-class FEMBORPhysics(TriangleEMPhysics):
+class FEMBORPhysics(MultiShiftResonances, TriangleEMPhysics):
     """Resonances of a body of revolution on a fem.domain.TriangleDomain (x = r from the x_lo window edge = the axis,
     y = z): per azimuthal order of azimuthal_orders the n resonances nearest the wavelength (fem_bor, one assembly per
     solve); the selected one feeds the per-element state and fem_field (nodal values in the element degree)."""
@@ -85,7 +87,8 @@ class FEMBORPhysics(TriangleEMPhysics):
         if issue is not None and issue[0] == 'error':
             raise ValueError(f'eigenfrequency solve: {issue[1]}')
         assembly = FEMBORAssembly(layout, materials, omega)
-        solves = [solve_fem_bor_resonances(assembly.system(order), n_resonances, eigen_solver=self.eigen_solver)
+        solves = [solve_fem_bor_resonances(assembly.system(order), n_resonances, eigen_solver=self.eigen_solver,
+                                           shift_request=self.shift_request)
                   for order in self.azimuthal_orders]
         self.eigen_solve = merge_order_solves(solves, () if issue is None else (issue[1],))
         self.eigen_solve.info.update(n_elements=int(self.mesh.n_elements), order=self.order,
@@ -138,6 +141,10 @@ class FEMBORPhysics(TriangleEMPhysics):
         if self._shapes is None or self._shapes[0] is not solve:
             self._shapes = solve, [element_shape(self._assembly, resonance) for resonance in solve.resonances]
         return self._shapes[1]
+
+    def mode_shape(self, resonance):
+        """ModeShapeSolver hook: resonance_mode_shape of the last eigen solve."""
+        return bor_triangle_shape(self._assembly, resonance)
 
     def select_resonance(self, number):
         """Show resonance `number` (1-based) of the last eigenfrequency solve in the per-element state and fem_field (H

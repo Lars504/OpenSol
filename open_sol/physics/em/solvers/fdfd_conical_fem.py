@@ -11,6 +11,8 @@ from ..fem_conical import (FEM_CONICAL_SIZE_REMEDY, absorbed_power_means, assemb
 from ..fem_modes import FEMModeMaterials, element_means, mode_error_indicator, nodal_fields
 from ..harmonic import shown_phasor_fields
 from ..renderer_conical import ConicalRenderer
+from ..resonance_mode_shape import conical_triangle_shape
+from ..resonance_shifts import MultiShiftResonances
 from .fdfd_conical import (CONICAL_MATERIAL_SCHEMA_KEY, CONICAL_PERMITTIVITY_ARRAYS, CONICAL_PERMITTIVITY_SLOTS,
                            CONICAL_POLARIZATION, _real_wavenumber)
 from .fem_em_base import TriangleEMPhysics
@@ -20,7 +22,7 @@ _E_NAMES = tuple(f'e{component}' for component in COMPONENTS)
 _H_NAMES = tuple(f'h{component}' for component in COMPONENTS)
 
 
-class FEMConicalPhysics(TriangleEMPhysics):
+class FEMConicalPhysics(MultiShiftResonances, TriangleEMPhysics):
     """Resonances of a z-invariant structure at fixed k_z on a fem.domain.TriangleDomain: the n nearest the wavelength
     setting (fem_conical, one assembly per solve); the selected one feeds the per-element state and fem_field (nodal
     values in the element degree)."""
@@ -70,7 +72,8 @@ class FEMConicalPhysics(TriangleEMPhysics):
             raise ValueError(f'eigenfrequency solve: {issue[1]}')
         system = assemble_fem_conical(layout, materials, omega, self.k_z)
         self.eigen_solve = solve_fem_conical_resonances(system, int(n_resonances), eigen_solver=self.eigen_solver,
-                                                        warnings=() if issue is None else (issue[1],))
+                                                        warnings=() if issue is None else (issue[1],),
+                                                        shift_request=self.shift_request)
         self.eigen_solve.info.update(n_elements=int(self.mesh.n_elements), order=self.order, k_z=self.k_z,
                                      assembly_seconds=system.assembly_seconds)
         self._system = system
@@ -79,6 +82,10 @@ class FEMConicalPhysics(TriangleEMPhysics):
         self.n_solves += 1
         self.last_solve_seconds = time.perf_counter() - start
         return self.eigen_solve
+
+    def mode_shape(self, resonance):
+        """ModeShapeSolver hook: resonance_mode_shape of the last eigen solve."""
+        return conical_triangle_shape(self._system, resonance)
 
     def select_resonance(self, number):
         """Show resonance `number` (1-based) of the last eigenfrequency solve in the per-element state and fem_field (H
