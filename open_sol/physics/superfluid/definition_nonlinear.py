@@ -1,8 +1,9 @@
 """The superfluid film at finite wave heights: the time-dependent study of the full film (settings, pressure and heat
 signals, initial states, records) and the table of how the frequency of a wave shifts with its height."""
 # Runtime: nonlinear.FilmTimeStepper, installed by set_up in a time-dependent study only (solver.time_stepper is None
-# otherwise and the features of such a run do nothing), and mode_nonlinearity.ModeNonlinearity. All of it works on every
-# kind of film space; profile_history alone needs the arc length of a line or an outline.
+# otherwise and the features of such a run do nothing; still_film.StillFilm where vortices move over
+# a 3D film at rest), and mode_nonlinearity.ModeNonlinearity. All of it works on every kind of film space; profile_history
+# alone needs the arc length of a line or an outline.
 import math
 
 import numpy as np
@@ -15,9 +16,10 @@ from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, fea
 from ..acoustics.signals import SIGNAL_KINDS, Signal
 from .definition_common import (_LOAD_PARAMS, _PART_PARAM, DAMPING_FEATURE, EIGEN_STUDIES, EVAPORATION_FEATURE,
                                 FILM_FEATURE, FILM_GRIDS, FILM_TEMPERATURE_FEATURE, FILM_TYPE_NAME, HELD_EDGE_FEATURE,
-                                LIGHT_DRIVE_FEATURE, _expected_film, at_points, enabled, helium_state,
+                                LIGHT_DRIVE_FEATURE, SURFACE_TYPE_NAME, _expected_film, at_points, enabled, helium_state,
                                 on_vibrating_solid, point_row, study_values)
-from .definition_vortices import FLOW_FEATURES, MOTION_FEATURE
+from .definition_vortices import FLOW_FEATURES, MOTION_FEATURE, moves_vortices
+from .definition_vortices_3d import still_step
 
 SIGNAL_FEATURE, WARMING_FEATURE = 'pressure_signal', 'heat_signal'
 CHANGE, POWER = 'temperature_change', 'absorbed_power'           # what a heat_signal gives
@@ -73,7 +75,12 @@ SETTINGS = (
 
 def set_up(ctx, solver, physics_spec, values) -> None:
     """The time stepper of a time-dependent run."""
-    if ctx.study_type == TIME_DEPENDENT_STUDY:
+    if ctx.study_type != TIME_DEPENDENT_STUDY:
+        return
+    if physics_spec.type == SURFACE_TYPE_NAME and moves_vortices(physics_spec):
+        from .still_film import StillFilm
+        solver.set_time_stepper(StillFilm(solver, still_step(ctx.spec, ctx.registry, ctx.parameters, physics_spec, values)))
+    else:
         from .nonlinear import install
         install(solver, time_step=values['time_step'], time_tolerance=values['time_tolerance'])
 

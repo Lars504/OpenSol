@@ -924,12 +924,14 @@ def _draw_flow(scene):
         ring = np.column_stack([middle[0] + reach * np.cos(around), middle[1] + reach * np.sin(around),
                                 np.full(len(around), height)])
         _arrow(axes, camera.project(ring)[:, :2] / scale)
+    ways = scene.kind == 'surface' and _ways_over_faces(axes, camera, scale, scene, lift)
     _vortices_on_wave(axes, camera, scale, scene, scene.thickness, lift)
     _bar(sheet, scene, 'speed', cmap, limits, 'speed of\nthe flow\n(m/s)')
     sheet.captions.append(f'Film thickness drawn x {_times(lift)}. Arrows: sense of the flow'
                           + (' around the axis.' if scene.kind == 'outline' else '.')
                           + (' Vortices on the far side are not marked.' if scene.vortices or scene.kind != 'outline' else '')
-                          + (f' Pinning sites ({len(scene.pins)}) are not marked.' if scene.pins else ''))
+                          + (f' Pinning sites ({len(scene.pins)}) are not marked.' if scene.pins else '')
+                          + (' Coloured lines: ways of the vortices, where they are seen from here.' if ways else ''))
     _notes(sheet, scene, ('vibrates', 'masses', 'velocity', 'moments'))
     return sheet
 
@@ -994,6 +996,21 @@ def _vortices_on_wave(axes, camera, scale, scene, height, lift, size=1.0):
         turn = place + ring * (np.cos(around)[:, None] * first + np.sin(around)[:, None] * np.cross(up, first))
         _arrow(axes, camera.project(turn)[:, :2] / scale, width=1.2, head=8)
         _vortex_mark(axes, camera.project(place)[:2] / scale, vortex.quanta, 14.5 * size)
+
+
+def _ways_over_faces(axes, camera, scale, scene, lift) -> bool:
+    """The ways of the vortices over the faces of a solid, on the raised film where it looks at the viewer; True: any."""
+    from scipy.spatial import cKDTree
+    tree, moved = cKDTree(scene.positions), [vortex for vortex in scene.vortices if vortex.path is not None]
+    for vortex in moved:
+        path = np.asarray(vortex.path, dtype=np.float64)
+        there = np.isfinite(path).all(axis=1)
+        nodes = tree.query(np.where(there[:, None], path, 0.0))[1]
+        line = camera.project(path + lift * scene.thickness[nodes, None] * scene.normals[nodes])[:, :2] / scale
+        line[~there | (scene.normals[nodes] @ camera.axes[2] <= 0.0)] = np.nan
+        for color, width, order in (('white', 2.8, 11.0), (VORTEX_COLORS[1 if vortex.quanta > 0 else -1], 1.4, 11.1)):
+            axes.plot(*line.T, color=color, linewidth=width, solid_joinstyle='round', clip_on=axes.axison, zorder=order)
+    return bool(moved)
 
 
 def _vortex_mark(axes, place, quanta, large=14.5):

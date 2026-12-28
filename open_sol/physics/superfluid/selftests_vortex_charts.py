@@ -80,11 +80,8 @@ def _disk(rim):
     return pieces if not rim else [pieces[0], (arc(0.0), 2), pieces[1], (arc(0.5 * math.pi), 2), pieces[2]]
 
 
-def _check_disk(checks, name, rim):
-    from .vortex_flow_charts import ChartFlow
-    pieces = _disk(rim)
-    loops = _turned(pieces)
-    flow = ChartFlow(loops, np.full(loops.space.n_dofs, _MASS), free_lines=[0])
+def _disk_energy(pieces) -> tuple:
+    """((n, 2) r and z on the outline, way along it (n,), energy (n,) in _UNIT of a vortex there)."""
     outline = np.concatenate([np.array([piece(t) for t in np.linspace(0.0, 1.0, 8001)[1:]]) for piece, _ in pieces])
     steps, r = np.hypot(*np.diff(outline, axis=0).T), outline[:, 0]
     change = np.diff(r) / r[:-1]
@@ -93,7 +90,16 @@ def _check_disk(checks, name, rim):
     u = np.concatenate([[0.0], np.cumsum(steps / r[:-1] * flat)])
     w, arc = np.exp(u - u[-1]), np.concatenate([[0.0], np.cumsum(steps)]) + r[0]
     with np.errstate(divide='ignore'):
-        exact = np.log((1.0 - w ** 2) * r / (w * _CORE))
+        return outline, arc, np.log((1.0 - w ** 2) * r / (w * _CORE))
+
+
+def _check_disk(checks, name, rim):
+    from .vortex_flow_charts import ChartFlow
+    pieces = _disk(rim)
+    loops = _turned(pieces)
+    flow = ChartFlow(loops, np.full(loops.space.n_dofs, _MASS), free_lines=[0])
+    outline, arc, exact = _disk_energy(pieces)
+    r = outline[:, 0]
     ends = [2.0 * _UM, _DISK - 0.01 * _UM, 0.5 * (_DISK + _POST), _POST + 0.01 * _UM]
     top = outline[:, 1] > 0.5 * _THICK
     rows = [int(np.argmin(np.abs(r - ends[0]) + ~top)), int(np.argmin(np.abs(r - ends[1]) + ~top)),
@@ -232,6 +238,70 @@ def _check_flow(results_by_name):
     return checks.result()
 
 
+def _moved(flow, points, quanta, times, friction, **more):
+    """(MovingVortices, SurfaceHistory) after the motion; an edge line has all the quanta."""
+    from .vortex_motion_surface import MovingVortices, SurfaceHistory, SurfaceMotion
+    lines = [sum(quanta)][:len(flow.loops.lines)]
+    vortices, history = MovingVortices(flow, flow.locate(points), quanta, lines, [], _CORE), SurfaceHistory(len(quanta))
+    motion = SurfaceMotion(flow, friction, 0.0, _CORE, 2.0 * _CORE, end=times[-1], **more)
+    motion.start(vortices, 0.0)
+    motion.record(history, vortices, 0.0)
+    motion.advance(vortices, times, history)
+    return vortices, history
+
+
+def _check_motion(results_by_name):
+    """A pair on a sphere and a vortex on a disk on a post with sharp rims, slowed by friction, against the times that their
+    energies give; a site below and above its critical speed."""
+    from ...fem.curved3d import curved_mesh
+    from ...fem.selftests_curved3d import ball_mesh, sphere_surface
+    from .film_charts import FilmFaces, NoChart, Patch
+    from .vortex_flow_charts import ChartFlow
+    from .vortex_motion_surface import SurfaceSites
+    from .vortex_pinning import FREE, Pinning
+    checks, kappa = SubChecks(), CIRCULATION_QUANTUM
+    ball = _loops(curved_mesh(ball_mesh(8, _UM), [sphere_surface(_UM)]))
+    flow, half = ChartFlow(ball, np.full(ball.space.n_dofs, _MASS), free_lines=[-1]), 0.5
+    pair = _UM * np.array([[0.0, 0.0, 1.0], [math.sin(2.0 * half), 0.0, math.cos(2.0 * half)]])
+    meeting = -4.0 * math.pi * _UM ** 2 / (0.2 * kappa) * math.log(math.cos(half))
+    vortices, history = _moved(flow, pair, [1, -1], np.linspace(0.0, 1.1 * meeting, 5), 0.2)
+    balance = history.balance()
+    checks.add('sphere_pair_met', [event['kind'] for event in vortices.events] == ['pair'], str(vortices.events))
+    checks.add_relative('sphere_meeting', vortices.events[0]['time'], meeting, 1e-3)
+    checks.add_error('sphere_balance', np.ptp(balance) / _UNIT, 3e-3)
+
+    pieces, friction, start = _disk(0.0), 0.3, 1.5 * _UM
+    loops = _turned(pieces)
+    flow = ChartFlow(loops, np.full(loops.space.n_dofs, _MASS), free_lines=[0])
+    outline, arc, energy = _disk_energy(pieces)
+    first = int(np.argmin(np.abs(outline[:, 0] - start) + (outline[:, 1] < 0.5 * _THICK)))
+    slope = np.abs(np.diff(energy) / np.diff(arc))[first:-1]
+    arrival = float((np.diff(arc)[first:-1] / slope).sum()) * 4.0 * math.pi / (friction * kappa)
+    place = [[start, 0.0, _THICK]]
+    # two steps between records are long ones: over rims and from chart to chart
+    vortices, history = _moved(flow, place, [1], np.linspace(0.0, 1.1 * arrival, 4), friction)
+    checks.add('disk_left_at_the_post', [event['kind'] for event in vortices.events] == ['edge'], str(vortices.events))
+    checks.add_relative('disk_arrival', vortices.events[0]['time'], arrival, 5e-3)
+    checks.add_error('disk_balance', np.ptp(history.balance()) / _UNIT, 3e-3)
+
+    speed = float(np.linalg.norm(flow.solve(flow.locate(place), [1], [0.0]).vortex_velocities(_CORE)[0]))
+    size, deep = 50e-9, 1e-20
+    fastest = SurfaceSites(place, [size], [deep]).critical_speed(np.array([0]), np.array([1]), np.array([_MASS]))
+    for name, share in (('holds', 1.05), ('lets_go', 0.95)):
+        site = SurfaceSites(place, [size], [deep * share * speed / float(np.ravel(fastest)[0])])
+        vortices, _ = _moved(flow, place, [1], np.array([0.0, 40.0 * size / speed]), 3.0, pinning=Pinning(site))
+        checks.add(f'site_{name}', bool((vortices.inside != FREE).any()) == (share > 1.0), str(vortices.events))
+
+    # a patch that meets an edge line in one corner only does not know that the stream function is constant there
+    faces = FilmFaces(loops)
+    line = np.unique(loops.edges[loops.lines[0]['edges']])
+    corner = int(np.flatnonzero(np.isin(faces.corners, line).sum(axis=1) == 1)[0])
+    checks.add_raises('patch_at_a_corner', lambda: Patch(faces, np.array([corner])), NoChart)
+    around = faces.off_lines(np.array([corner]), corner)
+    checks.add('patch_made_larger', len(around) > 1 and not len(faces.line_corners(around)), len(around))
+    return checks.result()
+
+
 CHART_FLOW_CASES = (
     SelfTestCase(
         'superfluid_film_3d_moving_vortices', 'Superfluid film (3D): flow for vortices that move',
@@ -240,4 +310,10 @@ CHART_FLOW_CASES = (
         'closed forms. One of a pair goes once around a ring: a quantum passes, and the energy is the work of its speeds. '
         'Too coarse meshes and too long steps are refused.',
         no_runs, _check_flow),
+    SelfTestCase(
+        'superfluid_film_3d_vortex_motion', 'Superfluid film (3D): vortices that move',
+        'With friction a pair on a sphere meets, and a vortex on a disk on a post drifts over both sharp rims to the post, '
+        'at the times that follow from the energies; the energy balance of both. A pinning site holds a vortex 5 % below its '
+        'critical speed and not 5 % above it. Charts that meet an edge line in one corner are refused.',
+        no_runs, _check_motion),
 )

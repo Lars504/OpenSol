@@ -1,7 +1,7 @@
 """ChartFlow: the flow of point vortices and currents on a film over bent faces, for vortices that move: one factor for all
 places, closed forms in charts (film_charts) near every vortex. Host numpy, scipy inside functions."""
-# So far only its self-tests reach this module: vortices that move on 3D films are to use it. Vortices that stay:
-# vortex_flow_surface, whose signs, edge lines, handle loops and quanta are the ones here.
+# Vortices that move on 3D films use it (vortex_motion_surface). Vortices that stay: vortex_flow_surface, whose signs,
+# edge lines, handle loops and quanta are the ones here.
 #
 # div(grad psi / D) = kappa sum n_i delta_i, v = n x grad psi / D, D = rho_s d, psi constant on every edge line. In a chart w
 # of a patch P around vortex i, q = sqrt(D), S = ln|w - w_i| (less the image ln|w - conj(w_i)| where the patch
@@ -17,8 +17,13 @@ places, closed forms in charts (film_charts) near every vortex. Host numpy, scip
 #     D v_i = n x [q_i (grad f + c_i grad s / 2) + (f + c_i (ln a0 + s)) grad q].
 # Uneven D: lap f = V f, V = q lap(1 / q): what the logarithms leave in f by V is known and taken out before the fit.
 # A place with 0 quanta reads the flow there.
+#
+# Sharp bends of the solid. psi, D and ln|dw/dx| go on over them, their slopes jump, so a vortex on one has two speeds. A
+# mover may keep a place on its own smooth face: beyond the bend it is read there as if that face went on (shares < 0),
+# up to EXTENDED elements. `on_bend` gives the nearest place of a bend, `beyond_bend` the same place read on the other
+# face, ChartSolution.behind the solution read there.
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -32,13 +37,15 @@ SIZE = 5.0                     # radius of a chart x the largest side of the ele
 SHRINK, TRIALS = 0.8, 8        # a patch with a hole in it is made smaller by this, one too shallow larger, this often
 FOLDED = 0.5                   # least share of an element's area in a chart that keeps angles
 DEEP = 2.0                     # elements to the border of its chart below which a vortex is never read
-SETTLED = 3.0                  # and from which on it keeps its chart (0.9 of what the middle has where that is less)
+ROOM = 0.1                     # what the middle of a chart needs above that, for a step to have a place
+SETTLED = 3.0                  # and from which on it keeps its chart (less where the middle has not much more)
 AIMED = 3.3                    # what the middle of a new chart should have
 FIT_ORDER, FIT_REACH = 8, 0.65   # harmonic polynomials, and how far they reach in distances to the border
 INNER, OUTER = 0.6, 0.9        # shares of that reach within which a vortex keeps its chart, and may be read at all
 MASS_REACH, UNEVEN_REACH = 1.5, 2.0            # elements that the cubics for D and for f reach where D is uneven
 UNEVEN_RULE = 4                # points per direction of the integrals of grad q
 NEAREST = 1e-14                # [m], far below any core
+EXTENDED = 1.0                 # element: how far beyond its face a place is still read on it
 
 
 @dataclass(frozen=True, eq=False)
@@ -88,6 +95,8 @@ class _FlowChart:
         own = chart.w[chart.border[~patch.wall]]
         self.way, self.way_step = own @ edge.T, own @ slope[..., 0].T * weights
         self.way_functions = shape.read(along)[0][:, shape.edge_nodes[0]]
+        self.face_of = flow.faces.face_numbers[elements]                          # between sharp bends
+        self._bends(flow)
         self._outside(flow)
         self._uneven(flow, dofs)
         # size of the elements at the border, in the chart
@@ -102,7 +111,52 @@ class _FlowChart:
         own = float(sides[self.position[element]])
         self.mass_reach, self.uneven_reach = MASS_REACH * own, UNEVEN_REACH * own
         self._fit()
-        self.deep = min(SETTLED, max(DEEP, 0.9 * float(self.depth(self.middle)[0])))
+        middle = float(self.depth(self.middle)[0])
+        self.deep = min(SETTLED, max(0.5 * (DEEP + middle), 0.9 * middle))
+
+    def _bends(self, flow) -> None:
+        """The mesh edges on sharp bends between two elements of the chart: bends (b,), their nodes in the chart in the order
+        from the lower to the higher film dof (b, order + 1), and the faces beside them (b, 2)."""
+        loops, elements, shape = flow.faces.loops, self.chart.elements, self.chart.space.shape
+        edges = np.unique(loops.element_edges[elements])
+        edges = edges[loops.creases[edges]]
+        inside = self.position[loops.edge_elements[edges]] >= 0
+        self.bends = edges = edges[inside.all(axis=1)]
+        rows = self.position[loops.edge_elements[edges, 0]]
+        self.bend_w = self.chart.w[self.chart.space.dofs[rows[:, None], shape.edge_nodes[loops._local[edges, 0]]]]
+        self.bend_faces = flow.faces.face_numbers[loops.edge_elements[edges]]
+        t = np.arange(shape.order + 1) / shape.order
+        self.bend_powers = np.linalg.inv(t[:, None] ** np.arange(len(t))).T                # nodal values @ this: powers of t
+
+    def on_bend(self, place, face, near=-1) -> tuple:
+        """(place in `bends` or -1, share t of its length, w there, dw / dt) of the point of the sharp bends around the
+        smooth face `face` nearest to `place`; near >= 0: only along the bend that this mesh edge lies on."""
+        own = np.flatnonzero((self.bend_faces == face).any(axis=1))
+        if near >= 0:
+            pair = np.sort(self.bend_faces[self.bends == near][0])
+            own = own[(np.sort(self.bend_faces[own], axis=1) == pair).all(axis=1)]
+        if not len(own):
+            return -1, 0.0, 0j, 0j
+        first, last = self.bend_w[own, 0], self.bend_w[own, -1]
+        way = last - first
+        share = np.clip(((place - first) * way.conj()).real / np.abs(way) ** 2, 0.0, 1.0)
+        away = np.abs(first + share * way - place)
+        best, result = math.inf, None
+        for index in np.argsort(away, kind='stable')[:3]:
+            powers, t = self.bend_w[own[index]] @ self.bend_powers, float(share[index])
+            orders = np.arange(len(powers))
+            for _ in range(20):
+                value = t ** orders @ powers
+                slope = (orders[1:] * t ** orders[:-1]) @ powers[1:]
+                step = ((place - value) * np.conj(slope)).real / abs(slope) ** 2
+                after = min(max(t + step, 0.0), 1.0)
+                done, t = abs(after - t) < 1e-14, after
+                if done:
+                    break
+            value, slope = t ** orders @ powers, (orders[1:] * t ** orders[:-1]) @ powers[1:]
+            if abs(value - place) < best:
+                best, result = abs(value - place), (int(own[index]), t, complex(value), complex(slope))
+        return result
 
     def _uneven(self, flow, dofs) -> None:
         """Where the superfluid mass is uneven: root = sqrt(D) at the nodes, and at the points of the integrals (all in one
@@ -122,7 +176,7 @@ class _FlowChart:
         root = np.sqrt(mass @ functions.T)
         change = np.einsum('qia,mi->mqa', tilt, mass) / (2.0 * root[..., None] ** 3)
         change = 1j * (by[..., 0] * change[..., 1] - by[..., 1] * change[..., 0]) / size
-        faces, self.face = np.unique(flow.faces.face_numbers[elements], return_inverse=True)              # between sharp edges
+        faces, self.face = np.unique(self.face_of, return_inverse=True)
         self.on_face = [np.searchsorted(self.nodes, np.unique(dofs[self.face == number])) for number in range(len(faces))]
         count = root.size
         self.inside_w, self.inside_over, self.inside_change = (own @ fine[0].T).ravel(), (1.0 / root).ravel(), change.ravel()
@@ -293,33 +347,52 @@ class _FlowChart:
         """(n,) elements between w (n,) and the border of the chart."""
         return (np.abs(np.asarray(w)[:, None] - self.rim_w) / self.rim_sizes).min(axis=1)
 
-    def readable(self, w) -> np.ndarray:
-        return (self.depth(w) >= DEEP) & (np.abs(w - self.middle) <= OUTER * self.reach)
+    def readable(self, w, slack=0.0) -> np.ndarray:
+        """(n,) bool; slack: for places that were in the chart before rounding."""
+        return (self.depth(w) >= DEEP - slack) & (np.abs(w - self.middle) <= (OUTER + slack) * self.reach)
 
-    def find(self, w) -> tuple:
-        """(film element or -1, shares) of places w (n,) in the chart."""
-        chart, shape = self.chart, self.chart.space.shape
-        corners = chart.w[chart.space.dofs[:, :3]]
+    def find(self, w, faces=None) -> tuple:
+        """(film element or -1, shares) of places w (n,) in the chart; faces (n,): the smooth face on which each is read, also
+        a little beyond its bends."""
+        corners = self.chart.w[self.chart.space.dofs[:, :3]]
         found, result = np.full(len(w), -1, dtype=np.int64), np.zeros((len(w), 3))
         for index, place in enumerate(w):
+            if not np.isfinite(place):
+                continue
             a, b, c = corners.T
             area = ((b - a).conj() * (c - a)).imag
             share = np.stack([((c - b).conj() * (place - b)).imag, ((a - c).conj() * (place - c)).imag,
                               ((b - a).conj() * (place - a)).imag], axis=1) / area[:, None]
-            for row in np.argsort(-share.min(axis=1), kind='stable')[:6]:
-                own = share[row].copy()
-                for _ in range(8):
-                    values, slopes = shape.read(own)
-                    away, by = place - values @ chart.w[chart.space.dofs[row]], slopes.T @ chart.w[chart.space.dofs[row]]
-                    size = (by[0].conj() * by[1]).imag
-                    step = np.array([(away.conjugate() * by[1]).imag, (by[0].conjugate() * away).imag]) / size
-                    own += [-step.sum(), *step]
-                    if np.abs(step).max() < 1e-14:
-                        break
+            depth = share.min(axis=1)
+            for row in np.argsort(-depth, kind='stable')[:6]:
+                own = self._shares_in(row, share[row], place)
                 if own.min() > -1e-10:
-                    found[index], result[index] = chart.elements[row], own
+                    found[index], result[index] = self.chart.elements[row], own
                     break
+            if faces is None or found[index] < 0 or self.face_of[row] == faces[index]:
+                continue
+            found[index], best = -1, -EXTENDED
+            mine = np.flatnonzero(self.face_of == faces[index])
+            for row in mine[np.argsort(-depth[mine], kind='stable')[:4]]:
+                own = self._shares_in(row, share[row], place)
+                if np.isfinite(own).all() and own.min() > best:
+                    found[index], result[index], best = self.chart.elements[row], own, own.min()
         return found, result
+
+    def _shares_in(self, row, share, place) -> np.ndarray:
+        """(3,) barycentrics of a place in the bent element `row` of the chart, also outside of it."""
+        shape, nodes, own = self.chart.space.shape, self.chart.w[self.chart.space.dofs[row]], share.copy()
+        for _ in range(8):
+            values, slopes = shape.read(own)
+            away, by = place - values @ nodes, slopes.T @ nodes
+            size = (by[0].conj() * by[1]).imag
+            step = np.array([(away.conjugate() * by[1]).imag, (by[0].conjugate() * away).imag]) / size
+            own += [-step.sum(), *step]
+            if not np.abs(step).max() < 10.0:
+                return np.full(3, np.nan)
+            if np.abs(step).max() < 1e-14:
+                break
+        return own if np.abs(step).max() < 1e-9 else np.full(3, np.nan)
 
 
 class ChartFlow:
@@ -353,7 +426,7 @@ class ChartFlow:
             self.line_of_node[space.dofs[rows][:, space.shape.edge_nodes[side]]] = own[rows, None]
         self._strips(handles)
         self._factorize()
-        self.charts = []
+        self.charts, self._beside, self._moments = [], None, None
 
     # ---- the system ----
     def _strips(self, handles) -> None:
@@ -433,16 +506,20 @@ class ChartFlow:
         self.charts.append(chart)
         return len(self.charts) - 1, chart.middle[0]
 
-    def step(self, places, steps) -> tuple:
-        """(places after the steps d w (n,), crossed (loops, n)). Whoever moves vortices with quanta n adds crossed @ n to
-        the quanta of the handle loops: the flow then goes on without a jump. An element of -1: left over an edge line.
-        The charts stay; settle() changes them, between whole steps."""
+    def step(self, places, steps, faces=None, bends=None) -> tuple:
+        """(places after the steps d w (n,), crossed (loops, n)); faces (n,): the smooth face each is read on
+        (_FlowChart.find), bends (n,): mesh edge of the sharp bend that each stays on, -1: none.
+        Whoever moves vortices with quanta n adds crossed @ n to the quanta of the handle loops: the flow then goes on
+        without a jump. An element of -1: left over an edge line. The charts stay; settle() changes them, between whole
+        steps."""
         w = places.w + steps
         elements, shares = places.element.copy(), places.shares.copy()
         crossed = np.zeros((len(self.strips), len(w)))
         for number in np.unique(places.chart):
             chart, rows = self.charts[number], np.flatnonzero(places.chart == number)
-            elements[rows], shares[rows] = chart.find(w[rows])
+            elements[rows], shares[rows] = chart.find(w[rows], None if faces is None else faces[rows])
+            for row in rows[bends[rows] >= 0] if bends is not None else ():
+                elements[row], shares[row], w[row] = self.bend_place(chart, w[row], faces[row], bends[row])[:3]
             gone = (elements[rows] < 0) & (w[rows].imag <= 0.0) if chart.walled else np.zeros(len(rows), dtype=bool)
             if (~gone & ((elements[rows] < 0) | ~chart.readable(w[rows]))).any():
                 raise ValueError(f'{self.name}: a step of a vortex leads out of its chart: take shorter steps')
@@ -451,6 +528,35 @@ class ChartFlow:
                 after = Places(places.chart[stay], w[stay], elements[stay], shares[stay])
                 crossed[:, stay] = self._turns_at(chart, after) - self._turns_at(chart, places.take(stay))
         return Places(places.chart, w, elements, shares), crossed
+
+    def bend_place(self, chart, place, face, near=-1) -> tuple:
+        """(element on the smooth face `face`, shares, w, unit d w along the bend, mesh edge) of the nearest place on a sharp
+        bend of the face (near: _FlowChart.on_bend); element -1: none in the chart."""
+        index, t, w, slope = chart.on_bend(place, face, near)
+        if index < 0:
+            return -1, np.zeros(3), place, 0j, -1
+        edge = int(chart.bends[index])
+        side = int(np.argmax(chart.bend_faces[index] == face))
+        return (*self._edge_place(edge, side, t), w, slope / abs(slope), edge)
+
+    def _edge_place(self, edge, side, t) -> tuple:
+        """(element, shares) of the place t along a mesh edge in the element on one side of it."""
+        return int(self.loops.edge_elements[edge, side]), self.faces.edge_shares(int(self.loops._local[edge, side]),
+                                                                                 np.array([t]))[0]
+
+    def beyond_bend(self, places, rows, edges) -> tuple:
+        """(places that lie (rows (k,)) on the mesh edges (k,) of a sharp bend read on the element behind it, (k,) unit d w
+        across the bend, from their own element to that one)."""
+        elements, shares, across = places.element.copy(), places.shares.copy(), np.empty(len(rows), dtype=complex)
+        for index, (row, edge) in enumerate(zip(rows, edges)):
+            side = int(self.loops.edge_elements[edge, 0] != places.element[row])
+            local = int(self.loops._local[edge, side])
+            own = places.shares[row][[1, 2, 2][local]]
+            elements[row], shares[row] = self._edge_place(edge, 1 - side, own)
+            by = self.charts[places.chart[row]].read_map(places.element[row], places.shares[row])[1][0]
+            along = (by[0], by[1], by[1] - by[0])[local]
+            across[index] = -1j * float(self.loops._left[edge, side]) * along / abs(along)
+        return Places(places.chart, places.w, elements, shares), across
 
     def settle(self, places) -> Places:
         """The same places, each in a chart in which it lies deep."""
@@ -488,7 +594,7 @@ class ChartFlow:
         away = dijkstra(self.faces.ways, directed=False, indices=dofs[element], min_only=True,
                         limit=size / SHRINK ** 4)[dofs].max(axis=1)
         for _ in range(TRIALS):
-            elements = np.flatnonzero(away <= size)
+            elements = self.faces.off_lines(np.flatnonzero(away <= size), element)
             if last is None or len(elements) != last:
                 last = len(elements)
                 try:
@@ -507,7 +613,7 @@ class ChartFlow:
                 size *= SHRINK
             else:
                 break
-        if deepest >= DEEP:
+        if deepest >= DEEP + ROOM:
             return best
         place = QUADRATIC.read(share)[0] @ self.faces.nodes[element]
         raise ValueError(f'{self.name}: the elements around the vortex at {place_of(place)} are too large to follow it: the film '
@@ -519,10 +625,33 @@ class ChartFlow:
         for number in np.unique(places.chart):
             rows, chart = np.flatnonzero(places.chart == number), self.charts[number]
             w, by, scale, slope = chart.read_map(places.element[rows], places.shares[rows])
-            if not chart.readable(w).all():
-                raise RuntimeError(f'{self.name}: a vortex is read too close to the border of its chart: settle() was left out')
+            if not chart.readable(w, 1e-9).all():
+                raise RuntimeError(f'{self.name}: a vortex is read too close to the border of its chart: settle() was left '
+                                   'out')
             result.append((int(number), rows, w, by, scale, slope))
         return result
+
+    def edges_beside(self) -> tuple:
+        """Of all mesh edges on edge lines (e,): element, shares (e, 3) of the middle, line, unit tangent (e, 3) with the film
+        on the left, and what turns values at the nodes of the element into the slope into the film (e, nodes) [1/m]."""
+        if self._beside is None:
+            loops, edges = self.loops, np.flatnonzero(self.loops.rims)
+            elements, local = loops.edge_elements[edges, 0], loops._local[edges, 0]
+            shares = np.array([self.faces.edge_shares(int(number), np.array([0.5]))[0] for number in local]).reshape(-1, 3)
+            tangents = np.einsum('ena,enc->eac', QUADRATIC.read(shares)[1], self.faces.nodes[elements])
+            along = np.stack([tangents[:, 0], tangents[:, 1], tangents[:, 1] - tangents[:, 0]], axis=1)[
+                np.arange(len(edges)), local] * loops._left[edges, 0, None]
+            along /= np.linalg.norm(along, axis=1)[:, None]
+            normals = np.cross(tangents[:, 0], tangents[:, 1]) * self.faces.sides[elements][:, None]
+            inwards = np.cross(normals / np.linalg.norm(normals, axis=1)[:, None], along)
+            metric = np.einsum('eac,ebc->eab', tangents, tangents)
+            shift = np.einsum('eab,eb->ea', np.linalg.inv(metric), np.einsum('eac,ec->ea', tangents, inwards))
+            line = np.full(len(loops.edges), -1, dtype=np.int64)
+            for number, own in enumerate(loops.lines):
+                line[own['edges']] = number
+            self._beside = (elements, shares, line[edges], along,
+                            np.einsum('eia,ea->ei', self.space.shape.read(shares)[1], shift))
+        return self._beside
 
     # ---- flow ----
     def solve(self, places, quanta, circulations=(), loop_quanta=()) -> 'ChartSolution':
@@ -723,6 +852,77 @@ class ChartSolution:
             total = (root * (slopes[rows].conj() + 0.5 * own * gradient(tilt))
                      + (values[rows] + own * (math.log(core_radius) + scale)) * self.root_slopes[rows])
             result[rows] = 1j * np.exp(2.0 * scale) * total / root ** 2
+        return result
+
+    @property
+    def scales(self) -> np.ndarray:
+        """(n,) |d w / d x| [1/m] at the vortices."""
+        result = np.empty(len(self.quanta))
+        for _, rows, _, _, scale, _ in self.reads:
+            result[rows] = np.exp(scale)
+        return result
+
+    def behind(self, places) -> 'ChartSolution':
+        """This flow with the vortices read at the same places on other elements (ChartFlow.beyond_bend)."""
+        reads = self.flow.read(places)
+        return replace(self, places=places, reads=reads, root_slopes=self.flow._roots_at(reads, places)[1])
+
+    def _stream(self) -> np.ndarray:
+        """Nodal stream function with the logarithms, without the jumps of the handle loops."""
+        total, strength = self.rest.copy(), CIRCULATION_QUANTUM * self.quanta * self.roots / _TWO_PI
+        for number, rows, w, _, scale, _ in self.reads:
+            chart = self.flow.charts[number]
+            total[chart.nodes] += chart.root * (chart.logarithms(w, scale) @ strength[rows])
+        return total
+
+    def edge_speeds(self) -> np.ndarray:
+        """(e,) speed [m/s] along the edge lines, with the film on the left, in the middles of ChartFlow.edges_beside."""
+        flow = self.flow
+        elements, shares, _, _, slopes = flow.edges_beside()
+        local, more = self._stream()[flow.space.dofs[elements]], np.zeros(len(elements))
+        for loop, (rows, values) in enumerate(flow.strips):
+            for row, own in zip(rows, values):
+                local[elements == row] += self.fluxes[loop] * own
+        strength = CIRCULATION_QUANTUM * self.quanta * self.roots / _TWO_PI
+        roots = np.sqrt((QUADRATIC.read(shares)[0] * flow.mass_field[flow.film.element_dofs[elements]]).sum(axis=1))
+        for number, rows, w, _, scale, _ in self.reads:                         # logarithms close to the edge
+            chart = flow.charts[number]
+            here = np.flatnonzero(chart.position[elements] >= 0)
+            if not (chart.walled and len(here)):
+                continue
+            nodal = np.zeros(flow.space.count)
+            nodal[chart.nodes] = chart.root * (chart.logarithms(w, scale) @ strength[rows])
+            local[here] -= nodal[flow.space.dofs[elements[here]]]
+            places, _, sizes, _ = chart.read_map(elements[here], shares[here])
+            more[here] += roots[here] * np.exp(sizes) * (
+                (-2.0 * w.imag / np.abs(places.real[:, None] - w) ** 2) @ strength[rows])
+        return -((slopes * local).sum(axis=1) + more) / roots ** 2
+
+    def angular_momentum(self) -> np.ndarray:
+        """(3,) [kg m^2/s], the same about every point: of the stream function at the nodes, the logarithms as such at half an
+        element from the vortices and constant within."""
+        flow = self.flow
+        if flow._moments is None:
+            shares, weights, _, _ = flow.space.rule
+            functions, slopes = flow.space.shape.read(shares)
+            values, by = QUADRATIC.read(shares)
+            nodes = flow.faces.nodes
+            places, tangents = np.einsum('qn,mnc->mqc', values, nodes), np.einsum('qna,mnc->mqac', by, nodes)
+            # n x grad f dA = (f_2 t_1 - f_1 t_2) d xi of every bent triangle, whose sides say which way n points
+            first = np.einsum('q,mqc,qi->mic', weights, np.cross(places, tangents[:, :, 0]), slopes[..., 1])
+            second = np.einsum('q,mqc,qi->mic', weights, np.cross(places, tangents[:, :, 1]), slopes[..., 0])
+            flow._moments = (second - first) * flow.faces.sides[:, None, None]
+        total, strength = self.rest.copy(), CIRCULATION_QUANTUM * self.quanta * self.roots / _TWO_PI
+        for number, rows, w, _, _, _ in self.reads:
+            chart = flow.charts[number]
+            least = 0.25 * chart.rim_sizes.min()
+            values = np.log(np.maximum(np.abs(chart.w[:, None] - w), least))
+            if chart.walled:
+                values -= np.log(np.maximum(np.abs(chart.w[:, None] - w.conj()), least))
+            total[chart.nodes] += chart.root * (values @ strength[rows])
+        result = np.einsum('mic,mi->c', flow._moments, total[flow.space.dofs])
+        for flux, (rows, values) in zip(self.fluxes, flow.strips):
+            result += flux * np.einsum('mic,mi->c', flow._moments[rows], values)
         return result
 
     def vortex_velocities(self, core_radius) -> np.ndarray:

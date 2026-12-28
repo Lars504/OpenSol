@@ -27,7 +27,7 @@ import numpy as np
 from .constants import K_B
 
 # What holds a vortex: nothing, the rough surface, it is not there; >= 0: the pin of that index in FilmScene.pins.
-# On a round body ROUGH is a rim or valley of the film itself, ROUGH_ROUND its rough surface.
+# On a round body ROUGH is a rim or valley of the film itself, on a 3D solid a sharp edge, ROUGH_ROUND their rough surface.
 FREE, ROUGH, ABSENT, ROUGH_ROUND = -1, -2, -3, -4
 NOT_DRAWN, NOT_JOINED = 'the turns are not drawn', 'no line joins them'    # in the notes on drawn paths of vortices
 KINDS = ('strip', 'planar', 'outline', 'surface')

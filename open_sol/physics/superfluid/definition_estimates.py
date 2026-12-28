@@ -32,6 +32,7 @@ from .definition_filling import AUTOMATIC, filled_size
 from .definition_vortices import (COUNT_FEATURE, FEATURES as VORTEX_RESULTS, FLOW_FEATURES, MAKING_SPEEDS, MOTION_FEATURE,
                                   PIN_TABLE_FEATURE, PIN_FEATURE, SPLITTING_FEATURES, SURFACE_PIN_FEATURE,
                                   SWING_FEATURE, VORTEX_TABLE_FEATURE, flow_sources, moves_vortices)
+from .definition_vortices_3d import still_step
 from .definition_light_coupling import sees_light
 from .definition_nonlinear import POWER, WARMING_FEATURE
 from .definition_thermal import SUBSTRATE_FEATURE
@@ -82,6 +83,9 @@ _DRIFT_BYTES = 1.3e9             # per vortex of a 3D film listed in a vortex_ta
 _EXTRA_MODES = 2                 # = vortices.EXTRA_MODES
 SWING_ITEM, _SWING_WAVES = 'joint waves at rest, to read the swing', 6      # = swing.WAVES_IN_RUN
 _MOTION_SOLVES_GUESS = 3000.0    # 6 per step of the vortex motion, some 500 steps
+_CHART_FACTOR, CHART_ITEM = 'factor of the flow of moving vortices', 'motion of the vortices over the solid'
+_CHART_SOLVES_GUESS = 2000.0     # 7 per step and what a record or an event adds: 1000 to 5000 for 1 to 3 vortices
+_CHART_VALUES = 150              # passes over the points of the film a solve makes beside its factor (logarithms, borders)
 _STILL_SOLVES_GUESS = 1500.0     # a single vortex: 500 to 1000 until it leaves or turned once, 2200 into a trap
 
 
@@ -246,7 +250,7 @@ def _flow_solves(context) -> float:
     if enabled(context.physics_spec, COUNT_FEATURE) and _solves_modes(context):       # the map of every pair of waves
         count += 0.5 * wanted_resonances(study_values(context.spec, context.registry, context.parameters))
     moving, swing = moves_vortices(context.physics_spec), bool(enabled(context.physics_spec, SWING_FEATURE))
-    if moving:
+    if moving and not _on_solid(context):
         count += _STILL_SOLVES_GUESS if _smooth_flow(context) else _MOTION_SOLVES_GUESS
     if ((moving and enabled(context.physics_spec, *SPLITTING_FEATURES) or swing) and _solves_modes(context)
             and not _on_solid(context)):                                                         # vortex_signal
@@ -255,6 +259,18 @@ def _flow_solves(context) -> float:
     if swing and context.spec.study.type == TIME_DEPENDENT_STUDY:
         count += 0.5 * _SWING_WAVES * (_SWING_WAVES - 1)
     return count
+
+
+def _over_solid(context) -> bool:
+    """Vortices move over the faces of a 3D solid (vortex_motion_surface)."""
+    return _on_solid(context) and moves_vortices(context.physics_spec) and (
+        context.spec.study.type == TIME_DEPENDENT_STUDY
+        or (enabled(context.physics_spec, MOTION_FEATURE)[0].params or {}).get('duration') is not None)
+
+
+def _still(context) -> bool:
+    """A run in time over a film at rest (still_film.StillFilm)."""
+    return context.spec.study.type == TIME_DEPENDENT_STUDY and _over_solid(context)
 
 
 def _smooth_flow(context) -> bool:
@@ -373,9 +389,12 @@ def memory_estimate(settings_values, mesh, context) -> MemoryEstimate:
     names = {'static': static_factor}
     if _flowing(context) and not _ring_flow(context):
         moving = context.spec.study.type == TIME_DEPENDENT_STUDY and moves_vortices(context.physics_spec)
-        flows = 1 if not moving else 4 if _light_in_time(context) else 2           # + FlowDivergence, + 2 of FlowShift
+        flows = 1 if not moving or _on_solid(context) else (
+            4 if _light_in_time(context) else 2)                                   # + FlowDivergence, + 2 of FlowShift
         host.append((solver_item('linear', _FLOW_FACTOR),
                      flows * _factor_bytes(size, _flow_points(size, context), False)))
+        if _over_solid(context):
+            host.append((solver_item('linear', _CHART_FACTOR), _factor_bytes(size, 2 * size.elements + 3, False)))
     if _solves_modes(context):
         pairs = _pairs(settings_values, context)
         basis = arnoldi_basis_size(pairs, size.unknowns)
@@ -402,7 +421,7 @@ def memory_estimate(settings_values, mesh, context) -> MemoryEstimate:
         if solid:
             host.append((_SHAPES, 2 * _DRIVEN_SHAPES * solid * FLOAT64_BYTES))
         method = _response_method(settings_values, context, size, names)
-    elif study == TIME_DEPENDENT_STUDY:
+    elif study == TIME_DEPENDENT_STUDY and not _still(context):
         names['factor'] = 'band factor of a time step' if size.on_curve else solver_item('linear', 'factor of a time step')
         host += [(_STEP_BLOCKS, 14 * FLOAT64_BYTES * size.elements * size.local ** 2
                   + 8 * FLOAT64_CSR_ENTRY_BYTES * size.entries),
@@ -472,6 +491,11 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
         factor = _factor_bytes(size, _flow_points(size, context), False) if planar else 0
         items.append(te.TimeItem(FLOW_ITEM, 'solve', solves, 'guess',
                                  (te.HostStream(2.0 * factor + logs), numpy_calls(150))))
+    if _over_solid(context):
+        points = 2 * size.elements + 3
+        items.append(te.TimeItem(CHART_ITEM, 'solve', _CHART_SOLVES_GUESS, 'guess', (
+            te.HostStream(2.0 * _factor_bytes(size, points, False) + _CHART_VALUES * FLOAT64_BYTES * points),
+            numpy_calls(400))))
     parts = []
     if _on_factor(context, size):   # the 'linear' role's items are those of the wave solves
         items.append(te.TimeItem(STATIC_FACTOR_ITEM, 'iteration', iterations, 'guess',
@@ -494,7 +518,7 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
             solves=drives * sweep['solves'], solves_kind=sweep['solves_kind'], rhs=1.0 if damped else 2.0,
             factorizations=films * sweep['factorizations'], factorizations_kind=sweep['factorizations_kind'],
             plan_reused=True, **common, **host))
-    elif study == TIME_DEPENDENT_STUDY and not size.on_curve:
+    elif study == TIME_DEPENDENT_STUDY and not size.on_curve and not _still(context):
         parts.append(context.solver_work(
             'linear', unknowns=float(size.unknowns), nnz=float(4 * size.entries), value_bytes=8,
             solves=_STEP_ITERATIONS + _STEP_FACTORS * _MODES_IN_TIME * _solid_in_time(context),
@@ -541,7 +565,9 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
             items.append(te.TimeItem(LEFT_VECTOR_ITEM, 'iteration', wanted, 'guess',
                                      (numpy_calls(200), te.HostLU(*grid), (4.0, te.HostSolve(*grid)))))
     limit, missing = math.inf, ()
-    if study == TIME_DEPENDENT_STUDY:
+    if _still(context):
+        limit = still_step(context.spec, context.registry, context.parameters, context.physics_spec, settings_values)
+    elif study == TIME_DEPENDENT_STUDY:
         band = 4.0 * _BAND_ROWS * FLOAT64_BYTES * size.unknowns if size.on_curve else 0.0          # factor and solves
         warm = _solves_temperature(context)
         items.append(te.TimeItem(STEP_ITEM, 'iteration', _STEP_ITERATIONS, 'guess',
@@ -645,7 +671,26 @@ def _flow_steps(context) -> tuple:
         symbols=((r'\psi', 'stream function: the flow follows its contour lines'),
                  (r'\kappa', 'circulation quantum h / m_4'), ('n_{i}', 'quantum number of vortex i'),
                  *(((r'\mathbf{n}', 'direction out of the solid'),) if solid else ()),
-                 (r'\rho_{s}, h', 'as in the set-up'))),)
+                 (r'\rho_{s}, h', 'as in the set-up'))), *_over_solid_steps(context))
+
+
+def _over_solid_steps(context) -> tuple:
+    """vortex_motion_surface.SurfaceMotion."""
+    if not _over_solid(context):
+        return ()
+    return (MethodStep(
+        'motion', 'Follow the vortices over the solid',
+        'Every vortex goes with the flow of all others at its place and slides across it by friction. The bent film around it '
+        'is laid out flat (keeping angles), where its own whirl is known in closed form; the same sparse factor gives the rest '
+        'of the flow for every new place. Steps are as long as the wanted accuracy allows and end where a vortex meets an edge, '
+        'a pinning site or another vortex.',
+        terms=('galerkin_elements',), creates=(solver_item('linear', _CHART_FACTOR),), work=(CHART_ITEM,),
+        equation=(r'\dot{\mathbf{x}}_{i} = (1 - \alpha_{t}) \mathbf{v}_{i} - \alpha s_{i} \, \mathbf{n} \times '
+                  r'\mathbf{v}_{i}'),
+        symbols=((r'\mathbf{x}_{i}', 'place of vortex i'), ('s_{i}', 'its sense, + 1 or - 1'),
+                 (r'\mathbf{v}_{i}', 'velocity of the superfluid that carries it, without its own whirl'),
+                 (r'\alpha, \alpha_{t}', 'friction and transverse friction of the feature'),
+                 (r'\mathbf{n}', 'direction out of the solid'))),)
 
 
 def _assemble_step(size) -> MethodStep:
