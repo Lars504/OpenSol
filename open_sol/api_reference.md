@@ -54,1014 +54,1014 @@ Line ranges in api_reference.md (Read with offset / limit; Grep '^## ' lists the
   - lines 3406-3436: Dispersion pole models (MaterialSpec.dispersion items)
 - lines 3438-3526: Mesh
 - lines 3528-3817: Solvers
-- lines 3819-8669: Shared help texts
-- lines 8671-8749: Features of every physics type
-- lines 8751-8965: Physics type `beam` - Beam (1D)
-- lines 8967-9131: Physics type `charged_particle_tracing` - Charged Particle Tracing
-- lines 9133-9310: Physics type `coefficient_form_pde` - Coefficient form PDE
-- lines 9312-9476: Physics type `compressible_flow` - Compressible Flow (finite volume)
-- lines 9478-10655: Physics type `drift_diffusion` - Semiconductor (drift-diffusion)
-  - lines 9536-9621: Settings (PhysicsSpec.settings)
-  - lines 9623-9730: Material properties (MaterialSpec.properties)
-  - lines 9732-9772: Fields
-  - lines 9774-9780: Source slots
-  - lines 9782-9809: Feature `drift_diffusion.doping_dependent_mobility` - Doping-dependent mobility
-  - lines 9811-9828: Feature `drift_diffusion.field_dependent_mobility` - Field-dependent mobility
-  - lines 9830-9857: Feature `drift_diffusion.surface_mobility` - Surface mobility (Lombardi)
-  - lines 9859-9888: Feature `drift_diffusion.hall_effect` - Hall effect
-  - lines 9890-9900: Feature `drift_diffusion.doping` - Doping
-  - lines 9902-9944: Feature `drift_diffusion.doping_profile` - Implant / diffusion profile
-  - lines 9946-9975: Feature `drift_diffusion.ohmic_contact` - Ohmic contact
-  - lines 9977-10016: Feature `drift_diffusion.gate` - Gate
-  - lines 10018-10028: Feature `drift_diffusion.auger_recombination` - Auger recombination
-  - lines 10030-10038: Feature `drift_diffusion.symmetry` - Symmetry
-  - lines 10040-10072: Feature `drift_diffusion.generation` - Generation
-  - lines 10074-10091: Feature `drift_diffusion.impact_ionization` - Impact ionization
-  - lines 10093-10117: Feature `drift_diffusion.geiger_mode` - Single-photon avalanche diode
-  - lines 10119-10145: Feature `drift_diffusion.band_to_band_tunneling` - Band-to-band tunnelling
-  - lines 10147-10162: Feature `drift_diffusion.trap_assisted_tunneling` - Trap-assisted tunnelling
-  - lines 10164-10180: Feature `drift_diffusion.thermionic_emission` - Thermionic emission
-  - lines 10182-10194: Feature `drift_diffusion.small_signal_admittance` - Small-signal admittance
-  - lines 10196-10209: Feature `drift_diffusion.small_signal_response` - Small-signal response
-  - lines 10211-10219: Feature `drift_diffusion.transient_probe` - Semiconductor probe
-  - lines 10221-10232: Feature `drift_diffusion.transient_current` - Transient terminal current
-  - lines 10234-10280: Feature `drift_diffusion.schottky_contact` - Schottky contact
-  - lines 10282-10303: Feature `drift_diffusion.nonlocal_band_to_band_tunneling` - Non-local band-to-band tunnelling
-  - lines 10305-10387: Feature `drift_diffusion.light_emission` - Light emission
-  - lines 10389-10395: Feature `drift_diffusion.light_profile` - Light along the device
-  - lines 10397-10410: Feature `drift_diffusion.interface_charge` - Fixed interface charge
-  - lines 10412-10431: Feature `drift_diffusion.surface_recombination` - Surface recombination
-  - lines 10433-10476: Feature `drift_diffusion.interface_traps` - Interface traps
-  - lines 10478-10499: Feature `drift_diffusion.device_noise` - Noise of a terminal current
-  - lines 10501-10518: Feature `drift_diffusion.dopant_spread` - Spread from random dopants
-  - lines 10520-10578: Feature `drift_diffusion.quantum_well` - Quantum wells
-  - lines 10580-10601: Feature `drift_diffusion.gain_spectrum` - Gain spectrum of the wells
-  - lines 10603-10609: Feature `drift_diffusion.well_subbands` - Energy levels of the wells
-  - lines 10611-10646: Feature `drift_diffusion.external_circuit` - External circuit
-  - lines 10648-10655: Feature `drift_diffusion.circuit_probe` - Circuit probe
-- lines 10657-10913: Physics type `elastic_waves` - Elastic and Acoustic Waves, time domain (2D, in-plane)
-- lines 10915-11383: Physics type `electric_currents` - Electric Currents
-  - lines 10943-10955: Settings (PhysicsSpec.settings)
-  - lines 10957-10973: Material properties (MaterialSpec.properties)
-  - lines 10975-11006: Fields
-  - lines 11008-11014: Source slots
-  - lines 11016-11034: Feature `electric_currents.voltage` - Voltage
-  - lines 11036-11053: Feature `electric_currents.terminal` - Terminal
-  - lines 11055-11063: Feature `electric_currents.current_density` - Current density
-  - lines 11065-11074: Feature `electric_currents.symmetry` - Symmetry
-  - lines 11076-11084: Feature `electric_currents.current_source` - Current source
-  - lines 11086-11092: Feature `electric_currents.potential_probe` - Potential probe
-  - lines 11094-11120: Feature `electric_currents.design_region` - Design region
-  - lines 11122-11132: Feature `electric_currents.adjoint_objective` - Optimization objective
-  - lines 11134-11153: Feature `electric_currents.conductance_matrix` - Conductance matrix
-  - lines 11155-11186: Feature `electric_currents.infinite_elements` - Infinite elements
-  - lines 11188-11209: Feature `electric_currents.periodic_condition` - Periodic condition
-  - lines 11211-11238: Feature `electric_currents.contact_layer` - Contact layer
-  - lines 11240-11262: Feature `electric_currents.current_shell` - Current shell
-  - lines 11264-11288: Feature `electric_currents.bem_exterior` - Open exterior (boundary elements)
-  - lines 11290-11333: Feature `electric_currents.electrode_reaction` - Electrode reaction
-  - lines 11335-11365: Feature `electric_currents.hall_effect` - Hall effect
-  - lines 11367-11383: Feature `electric_currents.anisotropic_magnetoresistance` - Anisotropic magnetoresistance
-- lines 11385-11856: Physics type `electric_currents_ac` - Electric Currents, AC
-  - lines 11406-11418: Settings (PhysicsSpec.settings)
-  - lines 11420-11443: Material properties (MaterialSpec.properties)
-  - lines 11445-11489: Fields
-  - lines 11491-11493: Source slots
-  - lines 11495-11501: Feature `electric_currents_ac.ground` - Ground
-  - lines 11503-11528: Feature `electric_currents_ac.terminal` - Terminal
-  - lines 11530-11547: Feature `electric_currents_ac.current_density` - Current density
-  - lines 11549-11562: Feature `electric_currents_ac.current_source` - Current source
-  - lines 11564-11572: Feature `electric_currents_ac.probe` - Potential probe
-  - lines 11574-11581: Feature `electric_currents_ac.external_circuit` - External circuit
-  - lines 11583-11605: Feature `electric_currents_ac.force_calculation` - Force and torque
-  - lines 11607-11674: Feature `electric_currents_ac.breakdown_integral` - Breakdown (ionisation integral)
-  - lines 11676-11691: Feature `electric_currents_ac.admittance_matrix` - Admittance matrix
-  - lines 11693-11733: Feature `electric_currents_ac.line_parameters` - Line parameters
-  - lines 11735-11766: Feature `electric_currents_ac.infinite_elements` - Infinite elements
-  - lines 11768-11797: Feature `electric_currents_ac.periodic_condition` - Periodic condition
-  - lines 11799-11825: Feature `electric_currents_ac.contact_layer` - Contact layer
-  - lines 11827-11848: Feature `electric_currents_ac.current_shell` - Current shell
-  - lines 11850-11856: Feature `electric_currents_ac.symmetry` - Symmetry
-- lines 11858-12386: Physics type `electric_currents_transient` - Electric Currents, Transient
-  - lines 11887-11944: Settings (PhysicsSpec.settings)
-  - lines 11946-12012: Material properties (MaterialSpec.properties)
-  - lines 12014-12066: Fields
-  - lines 12068-12072: Source slots
-  - lines 12074-12080: Feature `electric_currents_transient.ground` - Ground
-  - lines 12082-12102: Feature `electric_currents_transient.terminal` - Terminal
-  - lines 12104-12113: Feature `electric_currents_transient.current_source` - Current source
-  - lines 12115-12131: Feature `electric_currents_transient.current_density` - Current density
-  - lines 12133-12141: Feature `electric_currents_transient.probe` - Potential probe
-  - lines 12143-12156: Feature `electric_currents_transient.temperature_change` - Temperature change
-  - lines 12158-12165: Feature `electric_currents_transient.external_circuit` - External circuit
-  - lines 12167-12174: Feature `electric_currents_transient.circuit_probe` - Circuit probe
-  - lines 12176-12202: Feature `electric_currents_transient.contact_layer` - Contact layer
-  - lines 12204-12225: Feature `electric_currents_transient.current_shell` - Current shell
-  - lines 12227-12258: Feature `electric_currents_transient.infinite_elements` - Infinite elements
-  - lines 12260-12289: Feature `electric_currents_transient.periodic_condition` - Periodic condition
-  - lines 12291-12316: Feature `electric_currents_transient.force_calculation` - Force and torque
-  - lines 12318-12378: Feature `electric_currents_transient.breakdown_integral` - Breakdown (ionisation integral)
-  - lines 12380-12386: Feature `electric_currents_transient.symmetry` - Symmetry
-- lines 12388-12500: Physics type `electromigration` - Electromigration and stress migration
-- lines 12502-13032: Physics type `electrostatics` - Electrostatics
-  - lines 12533-12549: Settings (PhysicsSpec.settings)
-  - lines 12551-12584: Material properties (MaterialSpec.properties)
-  - lines 12586-12622: Fields
-  - lines 12624-12627: Source slots
-  - lines 12629-12660: Feature `electrostatics.voltage` - Voltage
-  - lines 12662-12683: Feature `electrostatics.terminal` - Terminal
-  - lines 12685-12693: Feature `electrostatics.surface_charge` - Surface charge
-  - lines 12695-12704: Feature `electrostatics.symmetry` - Symmetry
-  - lines 12706-12714: Feature `electrostatics.charge_density` - Charge density
-  - lines 12716-12722: Feature `electrostatics.potential_probe` - Potential probe
-  - lines 12724-12750: Feature `electrostatics.design_region` - Design region
-  - lines 12752-12762: Feature `electrostatics.adjoint_objective` - Optimization objective
-  - lines 12764-12783: Feature `electrostatics.capacitance_matrix` - Capacitance matrix
-  - lines 12785-12816: Feature `electrostatics.infinite_elements` - Infinite elements
-  - lines 12818-12839: Feature `electrostatics.periodic_condition` - Periodic condition
-  - lines 12841-12862: Feature `electrostatics.contact_layer` - Contact layer
-  - lines 12864-12884: Feature `electrostatics.current_shell` - Current shell
-  - lines 12886-12910: Feature `electrostatics.bem_exterior` - Open exterior (boundary elements)
-  - lines 12912-12941: Feature `electrostatics.electrolyte` - Electrolyte
-  - lines 12943-12963: Feature `electrostatics.force_calculation` - Force and torque
-  - lines 12965-13018: Feature `electrostatics.breakdown_integral` - Breakdown (ionisation integral)
-  - lines 13020-13032: Feature `electrostatics.temperature_change` - Temperature change
-- lines 13034-13218: Physics type `electrostatics_bem` - Electrostatics, boundary elements
-- lines 13220-13456: Physics type `em_eme` - Electromagnetic Waves, eigenmode expansion (2D)
-- lines 13458-13732: Physics type `em_eme_3d` - Electromagnetic Waves, eigenmode expansion (3D)
-- lines 13734-14435: Physics type `em_fdfd_3d` - Electromagnetic Waves, frequency domain (3D)
-  - lines 13764-13793: Settings (PhysicsSpec.settings)
-  - lines 13795-13832: Material properties (MaterialSpec.properties)
-  - lines 13834-13862: Fields
-  - lines 13864-13868: Source slots
-  - lines 13870-13876: Feature `em_fdfd_3d.pec_domain` - Perfect electric conductor
-  - lines 13878-13896: Feature `em_fdfd_3d.resonance_table` - Resonance table
-  - lines 13898-13924: Feature `em_fdfd_3d.bloch_bands` - Band diagram (few full solves)
-  - lines 13926-13934: Feature `em_fdfd_3d.bloch_band_curves` - Band diagram plot
-  - lines 13936-13950: Feature `em_fdfd_3d.dipole_source` - Dipole source
-  - lines 13952-13966: Feature `em_fdfd_3d.volume_current` - Volume current
-  - lines 13968-13977: Feature `em_fdfd_3d.s_parameters` - S-parameter table
-  - lines 13979-13988: Feature `em_fdfd_3d.absorbed_power_total` - Absorbed power
-  - lines 13990-14030: Feature `em_fdfd_3d.wave_port` - Wave port
-  - lines 14032-14077: Feature `em_fdfd_3d.far_field` - Far-field pattern
-  - lines 14079-14109: Feature `em_fdfd_3d.surface_impedance` - Surface impedance (lossy conductor)
-  - lines 14111-14137: Feature `em_fdfd_3d.sheet_impedance` - Sheet impedance
-  - lines 14139-14158: Feature `em_fdfd_3d.lumped_port` - Lumped port
-  - lines 14160-14178: Feature `em_fdfd_3d.touchstone` - Touchstone export
-  - lines 14180-14205: Feature `em_fdfd_3d.beam_envelope` - Beam envelope
-  - lines 14207-14241: Feature `em_fdfd_3d.chi2_medium` - Second-order nonlinear medium
-  - lines 14243-14281: Feature `em_fdfd_3d.chi3_medium` - Third-order nonlinear medium
-  - lines 14283-14299: Feature `em_fdfd_3d.harmonic_generation` - Harmonic generation
-  - lines 14301-14338: Feature `em_fdfd_3d.nonlinear_mixing` - Nonlinear mixing
-  - lines 14340-14376: Feature `em_fdfd_3d.periodic_port` - Periodic port
-  - lines 14378-14408: Feature `em_fdfd_3d.design_region` - Design region
-  - lines 14410-14435: Feature `em_fdfd_3d.adjoint_objective` - Optimization objective
-- lines 14437-14879: Physics type `em_fdfd_bor` - Electromagnetic Waves, frequency domain (axisymmetric, azimuthal order m)
-  - lines 14468-14503: Settings (PhysicsSpec.settings)
-  - lines 14505-14524: Material properties (MaterialSpec.properties)
-  - lines 14526-14550: Fields
-  - lines 14552-14556: Source slots
-  - lines 14558-14574: Feature `em_fdfd_bor.point_source` - Point source
-  - lines 14576-14584: Feature `em_fdfd_bor.field_probe` - Field probe
-  - lines 14586-14592: Feature `em_fdfd_bor.pec_domain` - Perfect electric conductor
-  - lines 14594-14613: Feature `em_fdfd_bor.mode_source` - Mode source
-  - lines 14615-14653: Feature `em_fdfd_bor.focused_beam` - Focused beam
-  - lines 14655-14667: Feature `em_fdfd_bor.flux_monitor` - Flux monitor
-  - lines 14669-14685: Feature `em_fdfd_bor.mode_monitor` - Mode monitor
-  - lines 14687-14702: Feature `em_fdfd_bor.sparameters` - S-parameters
-  - lines 14704-14719: Feature `em_fdfd_bor.far_field` - Far-field pattern
-  - lines 14721-14733: Feature `em_fdfd_bor.optical_force` - Optical force
-  - lines 14735-14749: Feature `em_fdfd_bor.resonance_table` - Resonance table
-  - lines 14751-14768: Feature `em_fdfd_bor.loss_budget` - Loss budget
-  - lines 14770-14842: Feature `em_fdfd_bor.cavity_drive` - Cavity drive
-  - lines 14844-14863: Feature `em_fdfd_bor.quantum_readout` - Quantum readout
-  - lines 14865-14879: Feature `em_fdfd_bor.sideband_spectrum` - Sidebands of turned light
-- lines 14881-15071: Physics type `em_fdfd_conical` - Electromagnetic Waves, frequency domain (out-of-plane wave number k_z)
-- lines 15073-15602: Physics type `em_fdfd_ez` - Electromagnetic Waves, frequency domain (2D, electric field out of plane)
-  - lines 15095-15108: Settings (PhysicsSpec.settings)
-  - lines 15110-15126: Material properties (MaterialSpec.properties)
-  - lines 15128-15145: Fields
-  - lines 15147-15149: Source slots
-  - lines 15151-15160: Feature `em_fdfd_ez.point_source` - Point source
-  - lines 15162-15174: Feature `em_fdfd_ez.line_source` - Line source
-  - lines 15176-15190: Feature `em_fdfd_ez.gaussian_beam` - Gaussian beam
-  - lines 15192-15201: Feature `em_fdfd_ez.plane_wave_tfsf` - Plane wave box (+x)
-  - lines 15203-15230: Feature `em_fdfd_ez.mode_source` - Mode source
-  - lines 15232-15246: Feature `em_fdfd_ez.focused_beam` - Focused beam
-  - lines 15248-15254: Feature `em_fdfd_ez.pec_domain` - Perfect electric conductor
-  - lines 15256-15269: Feature `em_fdfd_ez.conducting_sheet` - Conducting sheet
-  - lines 15271-15285: Feature `em_fdfd_ez.effective_index` - Effective index (2.5D)
-  - lines 15287-15307: Feature `em_fdfd_ez.phase_change_medium` - Phase-change medium
-  - lines 15309-15317: Feature `em_fdfd_ez.field_probe` - Field probe
-  - lines 15319-15329: Feature `em_fdfd_ez.flux_monitor` - Flux monitor
-  - lines 15331-15354: Feature `em_fdfd_ez.mode_monitor` - Mode monitor
-  - lines 15356-15372: Feature `em_fdfd_ez.sparameters` - S-parameters
-  - lines 15374-15382: Feature `em_fdfd_ez.far_field` - Far-field pattern
-  - lines 15384-15394: Feature `em_fdfd_ez.adjoint_objective` - Optimization objective
-  - lines 15396-15411: Feature `em_fdfd_ez.design_region` - Design region
-  - lines 15413-15431: Feature `em_fdfd_ez.shape_region` - Shape region
-  - lines 15433-15444: Feature `em_fdfd_ez.resonance_table` - Resonance table
-  - lines 15446-15458: Feature `em_fdfd_ez.bloch_bands` - Band diagram (few full solves)
-  - lines 15460-15468: Feature `em_fdfd_ez.bloch_band_curves` - Band diagram plot
-  - lines 15470-15480: Feature `em_fdfd_ez.loss_budget` - Loss budget
-  - lines 15482-15488: Feature `em_fdfd_ez.stored_photons` - Stored photons
-  - lines 15490-15513: Feature `em_fdfd_ez.nonlinear_mode_coupling` - Nonlinear mode coupling
-  - lines 15515-15532: Feature `em_fdfd_ez.squeezing_transfer` - Squeezing transfer
-  - lines 15534-15558: Feature `em_fdfd_ez.cavity_drive` - Cavity drive
-  - lines 15560-15575: Feature `em_fdfd_ez.quantum_readout` - Quantum readout
-  - lines 15577-15602: Feature `em_fdfd_ez.parametric_source` - Parametric source
-- lines 15604-16182: Physics type `em_fdfd_hz` - Electromagnetic Waves, frequency domain (2D, magnetic field out of plane)
-  - lines 15627-15640: Settings (PhysicsSpec.settings)
-  - lines 15642-15675: Material properties (MaterialSpec.properties)
-  - lines 15677-15701: Fields
-  - lines 15703-15707: Source slots
-  - lines 15709-15728: Feature `em_fdfd_hz.point_source` - Point source
-  - lines 15730-15745: Feature `em_fdfd_hz.line_source` - Line source
-  - lines 15747-15763: Feature `em_fdfd_hz.gaussian_beam` - Gaussian beam
-  - lines 15765-15774: Feature `em_fdfd_hz.plane_wave_tfsf` - Plane wave box (+x)
-  - lines 15776-15804: Feature `em_fdfd_hz.mode_source` - Mode source
-  - lines 15806-15820: Feature `em_fdfd_hz.focused_beam` - Focused beam
-  - lines 15822-15831: Feature `em_fdfd_hz.pec_domain` - Perfect electric conductor
-  - lines 15833-15846: Feature `em_fdfd_hz.conducting_sheet` - Conducting sheet
-  - lines 15848-15862: Feature `em_fdfd_hz.effective_index` - Effective index (2.5D)
-  - lines 15864-15884: Feature `em_fdfd_hz.phase_change_medium` - Phase-change medium
-  - lines 15886-15894: Feature `em_fdfd_hz.field_probe` - Field probe
-  - lines 15896-15908: Feature `em_fdfd_hz.flux_monitor` - Flux monitor
-  - lines 15910-15934: Feature `em_fdfd_hz.mode_monitor` - Mode monitor
-  - lines 15936-15952: Feature `em_fdfd_hz.sparameters` - S-parameters
-  - lines 15954-15962: Feature `em_fdfd_hz.far_field` - Far-field pattern
-  - lines 15964-15974: Feature `em_fdfd_hz.adjoint_objective` - Optimization objective
-  - lines 15976-15991: Feature `em_fdfd_hz.design_region` - Design region
-  - lines 15993-16011: Feature `em_fdfd_hz.shape_region` - Shape region
-  - lines 16013-16024: Feature `em_fdfd_hz.resonance_table` - Resonance table
-  - lines 16026-16038: Feature `em_fdfd_hz.bloch_bands` - Band diagram (few full solves)
-  - lines 16040-16048: Feature `em_fdfd_hz.bloch_band_curves` - Band diagram plot
-  - lines 16050-16060: Feature `em_fdfd_hz.loss_budget` - Loss budget
-  - lines 16062-16068: Feature `em_fdfd_hz.stored_photons` - Stored photons
-  - lines 16070-16093: Feature `em_fdfd_hz.nonlinear_mode_coupling` - Nonlinear mode coupling
-  - lines 16095-16112: Feature `em_fdfd_hz.squeezing_transfer` - Squeezing transfer
-  - lines 16114-16138: Feature `em_fdfd_hz.cavity_drive` - Cavity drive
-  - lines 16140-16155: Feature `em_fdfd_hz.quantum_readout` - Quantum readout
-  - lines 16157-16182: Feature `em_fdfd_hz.parametric_source` - Parametric source
-- lines 16184-16893: Physics type `em_fdfd_nonlinear` - Nonlinear optics, frequency domain (2D, harmonic channels)
-  - lines 16204-16233: Settings (PhysicsSpec.settings)
-  - lines 16235-16248: Material properties (MaterialSpec.properties)
-  - lines 16250-16290: Fields
-  - lines 16292-16296: Source slots
-  - lines 16298-16326: Feature `em_fdfd_nonlinear.harmonic_channel` - Harmonic channel
-  - lines 16328-16371: Feature `em_fdfd_nonlinear.chi2_medium` - Second-order nonlinear medium
-  - lines 16373-16458: Feature `em_fdfd_nonlinear.chi3_medium` - Third-order nonlinear medium
-  - lines 16460-16485: Feature `em_fdfd_nonlinear.surface_chi2` - Surface second-order nonlinearity
-  - lines 16487-16515: Feature `em_fdfd_nonlinear.sheet_nonlinearity` - Nonlinear sheet
-  - lines 16517-16553: Feature `em_fdfd_nonlinear.power_sweep` - Power sweep (hysteresis, S-curve)
-  - lines 16555-16567: Feature `em_fdfd_nonlinear.pec_domain` - Perfect electric conductor
-  - lines 16569-16592: Feature `em_fdfd_nonlinear.conducting_sheet` - Conducting sheet
-  - lines 16594-16618: Feature `em_fdfd_nonlinear.design_region` - Design region
-  - lines 16620-16653: Feature `em_fdfd_nonlinear.poling_design` - Poling design
-  - lines 16655-16681: Feature `em_fdfd_nonlinear.point_source` - Point source
-  - lines 16683-16703: Feature `em_fdfd_nonlinear.line_source` - Line source
-  - lines 16705-16727: Feature `em_fdfd_nonlinear.gaussian_beam` - Gaussian beam
-  - lines 16729-16748: Feature `em_fdfd_nonlinear.plane_wave_tfsf` - Plane wave box (+x)
-  - lines 16750-16783: Feature `em_fdfd_nonlinear.mode_source` - Mode source
-  - lines 16785-16802: Feature `em_fdfd_nonlinear.field_probe` - Field probe
-  - lines 16804-16819: Feature `em_fdfd_nonlinear.flux_monitor` - Flux monitor
-  - lines 16821-16850: Feature `em_fdfd_nonlinear.mode_monitor` - Mode monitor
-  - lines 16852-16866: Feature `em_fdfd_nonlinear.far_field` - Far-field pattern
-  - lines 16868-16893: Feature `em_fdfd_nonlinear.adjoint_objective` - Optimization objective
-- lines 16895-17102: Physics type `em_fdfd_sphere` - Electromagnetic Waves, frequency domain (spherically symmetric, multipole orders)
-- lines 17104-17698: Physics type `em_fdtd_3d` - Electromagnetic Waves, time domain (3D)
-  - lines 17125-17165: Settings (PhysicsSpec.settings)
-  - lines 17167-17180: Material properties (MaterialSpec.properties)
-  - lines 17182-17216: Fields
-  - lines 17218-17222: Source slots
-  - lines 17224-17238: Feature `em_fdtd_3d.dipole_source` - Dipole source
-  - lines 17240-17248: Feature `em_fdtd_3d.field_probe` - Field probe
-  - lines 17250-17273: Feature `em_fdtd_3d.resonance_monitor` - Resonance finder
-  - lines 17275-17293: Feature `em_fdtd_3d.flux_plane` - Flux plane
-  - lines 17295-17310: Feature `em_fdtd_3d.flux_box` - Flux box
-  - lines 17312-17325: Feature `em_fdtd_3d.dft_plane` - Field map layer
-  - lines 17327-17337: Feature `em_fdtd_3d.pec_domain` - Perfect electric conductor
-  - lines 17339-17358: Feature `em_fdtd_3d.plane_wave_source` - Plane wave
-  - lines 17360-17388: Feature `em_fdtd_3d.mode_source` - Mode source
-  - lines 17390-17411: Feature `em_fdtd_3d.mode_monitor` - Mode monitor
-  - lines 17413-17458: Feature `em_fdtd_3d.far_field` - Far-field pattern
-  - lines 17460-17489: Feature `em_fdtd_3d.gaussian_beam_source` - Gaussian beam
-  - lines 17491-17522: Feature `em_fdtd_3d.focused_beam_source` - Focused beam
-  - lines 17524-17556: Feature `em_fdtd_3d.sparameters` - S-parameters (all ports)
-  - lines 17558-17583: Feature `em_fdtd_3d.design_region` - Design region
-  - lines 17585-17615: Feature `em_fdtd_3d.shape_region` - Shape region
-  - lines 17617-17641: Feature `em_fdtd_3d.adjoint_objective` - Optimization objective
-  - lines 17643-17669: Feature `em_fdtd_3d.nonlinear_medium` - Nonlinear medium
-  - lines 17671-17698: Feature `em_fdtd_3d.gain_medium` - Gain medium
-- lines 17700-17970: Physics type `em_fdtd_bor` - Electromagnetic Waves, time domain (axisymmetric, azimuthal order m)
-- lines 17972-18378: Physics type `em_fdtd_ez` - Electromagnetic Waves, time domain (2D, electric field out of plane)
-  - lines 17988-18020: Settings (PhysicsSpec.settings)
-  - lines 18022-18032: Material properties (MaterialSpec.properties)
-  - lines 18034-18058: Fields
-  - lines 18060-18063: Source slots
-  - lines 18065-18076: Feature `em_fdtd_ez.point_source` - Point source
-  - lines 18078-18092: Feature `em_fdtd_ez.line_source` - Line source
-  - lines 18094-18110: Feature `em_fdtd_ez.gaussian_beam` - Gaussian beam
-  - lines 18112-18123: Feature `em_fdtd_ez.plane_wave_tfsf` - Plane wave box (+x)
-  - lines 18125-18151: Feature `em_fdtd_ez.mode_source` - Mode source
-  - lines 18153-18159: Feature `em_fdtd_ez.pec_domain` - Perfect electric conductor
-  - lines 18161-18175: Feature `em_fdtd_ez.effective_index` - Effective index (2.5D)
-  - lines 18177-18197: Feature `em_fdtd_ez.nonlinear_medium` - Nonlinear medium
-  - lines 18199-18224: Feature `em_fdtd_ez.gain_medium` - Gain medium
-  - lines 18226-18246: Feature `em_fdtd_ez.phase_change_medium` - Phase-change medium
-  - lines 18248-18256: Feature `em_fdtd_ez.field_probe` - Field probe
-  - lines 18258-18271: Feature `em_fdtd_ez.resonance_monitor` - Resonance finder
-  - lines 18273-18290: Feature `em_fdtd_ez.flux_monitor` - Flux monitor
-  - lines 18292-18320: Feature `em_fdtd_ez.mode_monitor` - Mode monitor
-  - lines 18322-18343: Feature `em_fdtd_ez.sparameters` - S-parameters
-  - lines 18345-18363: Feature `em_fdtd_ez.dft_monitor` - Field map monitor
-  - lines 18365-18378: Feature `em_fdtd_ez.far_field` - Far-field pattern
-- lines 18380-18819: Physics type `em_fdtd_hz` - Electromagnetic Waves, time domain (2D, magnetic field out of plane)
-  - lines 18399-18433: Settings (PhysicsSpec.settings)
-  - lines 18435-18450: Material properties (MaterialSpec.properties)
-  - lines 18452-18476: Fields
-  - lines 18478-18482: Source slots
-  - lines 18484-18506: Feature `em_fdtd_hz.point_source` - Point source
-  - lines 18508-18526: Feature `em_fdtd_hz.line_source` - Line source
-  - lines 18528-18548: Feature `em_fdtd_hz.gaussian_beam` - Gaussian beam
-  - lines 18550-18561: Feature `em_fdtd_hz.plane_wave_tfsf` - Plane wave box (+x)
-  - lines 18563-18590: Feature `em_fdtd_hz.mode_source` - Mode source
-  - lines 18592-18598: Feature `em_fdtd_hz.pec_domain` - Perfect electric conductor
-  - lines 18600-18614: Feature `em_fdtd_hz.effective_index` - Effective index (2.5D)
-  - lines 18616-18637: Feature `em_fdtd_hz.nonlinear_medium` - Nonlinear medium
-  - lines 18639-18664: Feature `em_fdtd_hz.gain_medium` - Gain medium
-  - lines 18666-18686: Feature `em_fdtd_hz.phase_change_medium` - Phase-change medium
-  - lines 18688-18696: Feature `em_fdtd_hz.field_probe` - Field probe
-  - lines 18698-18711: Feature `em_fdtd_hz.resonance_monitor` - Resonance finder
-  - lines 18713-18730: Feature `em_fdtd_hz.flux_monitor` - Flux monitor
-  - lines 18732-18761: Feature `em_fdtd_hz.mode_monitor` - Mode monitor
-  - lines 18763-18784: Feature `em_fdtd_hz.sparameters` - S-parameters
-  - lines 18786-18804: Feature `em_fdtd_hz.dft_monitor` - Field map monitor
-  - lines 18806-18819: Feature `em_fdtd_hz.far_field` - Far-field pattern
-- lines 18821-19240: Physics type `em_modes` - Electromagnetic Waves, cross-section modes
-  - lines 18850-18923: Settings (PhysicsSpec.settings)
-  - lines 18925-18957: Material properties (MaterialSpec.properties)
-  - lines 18959-18979: Fields
-  - lines 18981-18985: Source slots
-  - lines 18987-18996: Feature `em_modes.mode_table` - Mode table
-  - lines 18998-19010: Feature `em_modes.mode_dispersion` - Mode dispersion
-  - lines 19012-19042: Feature `em_modes.shg_overlap` - Second-harmonic overlap
-  - lines 19044-19058: Feature `em_modes.bend_overlap` - Straight-to-bend overlap
-  - lines 19060-19085: Feature `em_modes.roughness_loss` - Roughness scattering loss
-  - lines 19087-19119: Feature `em_modes.fibre_coupling` - Fibre coupling
-  - lines 19121-19138: Feature `em_modes.ring_dispersion` - Ring integrated dispersion
-  - lines 19140-19149: Feature `em_modes.pec_domain` - Perfect electric conductor
-  - lines 19151-19170: Feature `em_modes.loss_budget` - Loss budget (ring)
-  - lines 19172-19219: Feature `em_modes.cavity_drive` - Cavity drive
-  - lines 19221-19240: Feature `em_modes.quantum_readout` - Quantum readout
-- lines 19242-19508: Physics type `fluid_flow_3d` - Fluid Flow (3D, lattice Boltzmann)
-- lines 19510-19894: Physics type `frame` - Frame (beams and trusses)
-- lines 19896-20038: Physics type `general_form_pde` - General form PDE
-- lines 20040-20499: Physics type `heat` - Heat Transfer in Solids
-  - lines 20055-20062: Settings (PhysicsSpec.settings)
-  - lines 20064-20083: Material properties (MaterialSpec.properties)
-  - lines 20085-20101: Fields
-  - lines 20103-20107: Source slots
-  - lines 20109-20116: Feature `heat.temperature` - Temperature
-  - lines 20118-20126: Feature `heat.heat_flux` - Heat flux
-  - lines 20128-20138: Feature `heat.convection` - Convective cooling
-  - lines 20140-20150: Feature `heat.radiation` - Surface-to-ambient radiation
-  - lines 20152-20166: Feature `heat.surface_to_surface_radiation` - Surface-to-surface radiation
-  - lines 20168-20174: Feature `heat.symmetry` - Symmetry
-  - lines 20176-20218: Feature `heat.contact_layer` - Contact layer (thin film or contact resistance)
-  - lines 20220-20231: Feature `heat.thermoelectric_junction` - Thermoelectric junction (Peltier heat)
-  - lines 20233-20241: Feature `heat.heat_source` - Heat source
-  - lines 20243-20250: Feature `heat.point_heat_source` - Point heat source
-  - lines 20252-20260: Feature `heat.fixed_temperature_domain` - Fixed temperature (domain)
-  - lines 20262-20276: Feature `heat.out_of_plane_convection` - Out-of-plane convection
-  - lines 20278-20286: Feature `heat.initial_temperature` - Initial temperature
-  - lines 20288-20299: Feature `heat.phase_change` - Phase change (latent heat)
-  - lines 20301-20307: Feature `heat.temperature_probe` - Temperature probe
-  - lines 20309-20362: Feature `heat.thermorefractive_noise` - Thermorefractive noise
-  - lines 20364-20405: Feature `heat.particle_noise` - Diffusing particle scattering
-  - lines 20407-20434: Feature `heat.design_region` - Design region
-  - lines 20436-20449: Feature `heat.adjoint_objective` - Optimization objective
-  - lines 20451-20471: Feature `heat.thermal_resistance_matrix` - Thermal resistance matrix
-  - lines 20473-20499: Feature `heat.thermal_impedance` - Thermal impedance over time
-- lines 20501-20726: Physics type `heat_fluid` - Heat Transfer in Fluids
-- lines 20728-20978: Physics type `laminar_flow` - Laminar Flow (2D)
-- lines 20980-21424: Physics type `magnetic_fields_ac` - Magnetic Fields, AC (2D)
-  - lines 21005-21033: Settings (PhysicsSpec.settings)
-  - lines 21035-21061: Material properties (MaterialSpec.properties)
-  - lines 21063-21104: Fields
-  - lines 21106-21108: Source slots
-  - lines 21110-21116: Feature `magnetic_fields_ac.magnetic_insulation` - Magnetic insulation
-  - lines 21118-21124: Feature `magnetic_fields_ac.symmetry` - Symmetry (field normal)
-  - lines 21126-21136: Feature `magnetic_fields_ac.external_field` - External magnetic field
-  - lines 21138-21146: Feature `magnetic_fields_ac.fixed_potential` - Fixed vector potential
-  - lines 21148-21158: Feature `magnetic_fields_ac.infinite_elements` - Infinite elements
-  - lines 21160-21170: Feature `magnetic_fields_ac.thin_gap` - Thin air gap
-  - lines 21172-21200: Feature `magnetic_fields_ac.bem_exterior` - Open exterior (boundary elements)
-  - lines 21202-21220: Feature `magnetic_fields_ac.periodic_condition` - Periodic condition
-  - lines 21222-21230: Feature `magnetic_fields_ac.current_source` - Current density
-  - lines 21232-21268: Feature `magnetic_fields_ac.coil` - Coil or conductor
-  - lines 21270-21297: Feature `magnetic_fields_ac.thin_layer` - Thin conducting layer
-  - lines 21299-21315: Feature `magnetic_fields_ac.impedance_boundary` - Impedance boundary
-  - lines 21317-21323: Feature `magnetic_fields_ac.probe` - Vector potential probe
-  - lines 21325-21332: Feature `magnetic_fields_ac.external_circuit` - External circuit
-  - lines 21334-21358: Feature `magnetic_fields_ac.core_loss` - Core loss (iron loss)
-  - lines 21360-21370: Feature `magnetic_fields_ac.laminated_core` - Laminated core
-  - lines 21372-21390: Feature `magnetic_fields_ac.impedance_matrix` - Impedance matrix
-  - lines 21392-21402: Feature `magnetic_fields_ac.force_calculation` - Force and torque
-  - lines 21404-21424: Feature `magnetic_fields_ac.moving_conductor` - Moving conductor
-- lines 21426-22059: Physics type `magnetic_fields_ac_3d` - Magnetic Fields, AC (3D)
-  - lines 21449-21498: Settings (PhysicsSpec.settings)
-  - lines 21500-21523: Material properties (MaterialSpec.properties)
-  - lines 21525-21566: Fields
-  - lines 21568-21570: Source slots
-  - lines 21572-21580: Feature `magnetic_fields_ac_3d.magnetic_insulation` - Magnetic insulation
-  - lines 21582-21588: Feature `magnetic_fields_ac_3d.perfect_magnetic_conductor` - Perfect magnetic conductor
-  - lines 21590-21596: Feature `magnetic_fields_ac_3d.symmetry` - Symmetry (field normal)
-  - lines 21598-21604: Feature `magnetic_fields_ac_3d.antisymmetry` - Antisymmetry (field tangential)
-  - lines 21606-21614: Feature `magnetic_fields_ac_3d.magnetic_field` - Applied magnetic field
-  - lines 21616-21631: Feature `magnetic_fields_ac_3d.external_field` - External magnetic field
-  - lines 21633-21680: Feature `magnetic_fields_ac_3d.coil` - Coil
-  - lines 21682-21709: Feature `magnetic_fields_ac_3d.solid_conductor` - Solid conductor
-  - lines 21711-21726: Feature `magnetic_fields_ac_3d.impedance_boundary` - Impedance boundary
-  - lines 21728-21748: Feature `magnetic_fields_ac_3d.thin_layer` - Thin conducting layer
-  - lines 21750-21770: Feature `magnetic_fields_ac_3d.thin_gap` - Thin air gap
-  - lines 21772-21815: Feature `magnetic_fields_ac_3d.moving_conductor` - Moving conductor
-  - lines 21817-21825: Feature `magnetic_fields_ac_3d.probe` - Magnetic probe
-  - lines 21827-21834: Feature `magnetic_fields_ac_3d.external_circuit` - External circuit
-  - lines 21836-21860: Feature `magnetic_fields_ac_3d.core_loss` - Core loss (iron loss)
-  - lines 21862-21877: Feature `magnetic_fields_ac_3d.impedance_matrix` - Impedance matrix
-  - lines 21879-21929: Feature `magnetic_fields_ac_3d.winding_capacitance` - Winding capacitance
-  - lines 21931-21957: Feature `magnetic_fields_ac_3d.winding_capacitance_matrix` - Winding capacitance matrix
-  - lines 21959-21970: Feature `magnetic_fields_ac_3d.laminated_core` - Laminated core
-  - lines 21972-21994: Feature `magnetic_fields_ac_3d.periodic_condition` - Periodic condition
-  - lines 21996-22023: Feature `magnetic_fields_ac_3d.infinite_elements` - Infinite elements
-  - lines 22025-22045: Feature `magnetic_fields_ac_3d.bem_exterior` - Open exterior (boundary elements)
-  - lines 22047-22059: Feature `magnetic_fields_ac_3d.force_calculation` - Force and torque
-- lines 22061-22277: Physics type `magnetic_fields_h_ac` - Magnetic Fields, H Formulation (AC)
-- lines 22279-22523: Physics type `magnetic_fields_h_ac_3d` - Magnetic Fields, H Formulation (AC, 3D)
-- lines 22525-22864: Physics type `magnetic_fields_h_transient` - Magnetic Fields, H Formulation (Transient)
-- lines 22866-23242: Physics type `magnetic_fields_h_transient_3d` - Magnetic Fields, H Formulation (Transient, 3D)
-- lines 23244-24092: Physics type `magnetic_fields_transient` - Magnetic Fields, Transient
-  - lines 23268-23299: Settings (PhysicsSpec.settings)
-  - lines 23301-23372: Material properties (MaterialSpec.properties)
-  - lines 23374-23423: Fields
-  - lines 23425-23427: Source slots
-  - lines 23429-23435: Feature `magnetic_fields_transient.magnetic_insulation` - Magnetic insulation
-  - lines 23437-23443: Feature `magnetic_fields_transient.perfect_magnetic_conductor` - Perfect magnetic conductor
-  - lines 23445-23458: Feature `magnetic_fields_transient.symmetry` - Symmetry (field normal)
-  - lines 23460-23482: Feature `magnetic_fields_transient.magnetic_field` - Applied magnetic field
-  - lines 23484-23512: Feature `magnetic_fields_transient.external_field` - External magnetic field
-  - lines 23514-23557: Feature `magnetic_fields_transient.coil` - Coil
-  - lines 23559-23586: Feature `magnetic_fields_transient.solid_conductor` - Solid conductor
-  - lines 23588-23596: Feature `magnetic_fields_transient.probe` - Magnetic probe
-  - lines 23598-23607: Feature `magnetic_fields_transient.bh_loop` - B-H loop
-  - lines 23609-23638: Feature `magnetic_fields_transient.harmonic_analysis` - Harmonic analysis
-  - lines 23640-23703: Feature `magnetic_fields_transient.moving_band` - Moving band (rotating machine)
-  - lines 23705-23773: Feature `magnetic_fields_transient.linear_moving_band` - Moving band (linear motor)
-  - lines 23775-23795: Feature `magnetic_fields_transient.moving_conductor` - Moving conductor
-  - lines 23797-23804: Feature `magnetic_fields_transient.external_circuit` - External circuit
-  - lines 23806-23813: Feature `magnetic_fields_transient.circuit_probe` - Circuit probe
-  - lines 23815-23836: Feature `magnetic_fields_transient.core_loss` - Core loss (iron loss)
-  - lines 23838-23860: Feature `magnetic_fields_transient.superconductor` - Superconductor (E-J power law)
-  - lines 23862-23881: Feature `magnetic_fields_transient.laminated_core` - Laminated core
-  - lines 23883-23901: Feature `magnetic_fields_transient.periodic_condition` - Periodic condition
-  - lines 23903-23914: Feature `magnetic_fields_transient.force_calculation` - Force and torque
-  - lines 23916-23951: Feature `magnetic_fields_transient.infinite_elements` - Infinite elements
-  - lines 23953-23984: Feature `magnetic_fields_transient.bem_exterior` - Open exterior (boundary elements)
-  - lines 23986-24012: Feature `magnetic_fields_transient.machine_outputs` - Machine outputs (motor / generator)
-  - lines 24014-24026: Feature `magnetic_fields_transient.machine_series` - Machine series
-  - lines 24028-24055: Feature `magnetic_fields_transient.thin_layer` - Thin conducting layer
-  - lines 24057-24080: Feature `magnetic_fields_transient.impedance_boundary` - Impedance boundary
-  - lines 24082-24092: Feature `magnetic_fields_transient.thin_gap` - Thin air gap
-- lines 24094-24959: Physics type `magnetic_fields_transient_3d` - Magnetic Fields, Transient (3D)
-  - lines 24123-24146: Settings (PhysicsSpec.settings)
-  - lines 24148-24206: Material properties (MaterialSpec.properties)
-  - lines 24208-24261: Fields
-  - lines 24263-24265: Source slots
-  - lines 24267-24275: Feature `magnetic_fields_transient_3d.magnetic_insulation` - Magnetic insulation
-  - lines 24277-24283: Feature `magnetic_fields_transient_3d.perfect_magnetic_conductor` - Perfect magnetic conductor
-  - lines 24285-24291: Feature `magnetic_fields_transient_3d.symmetry` - Symmetry (field normal)
-  - lines 24293-24299: Feature `magnetic_fields_transient_3d.antisymmetry` - Antisymmetry (field tangential)
-  - lines 24301-24318: Feature `magnetic_fields_transient_3d.magnetic_field` - Applied magnetic field
-  - lines 24320-24346: Feature `magnetic_fields_transient_3d.external_field` - External magnetic field
-  - lines 24348-24405: Feature `magnetic_fields_transient_3d.coil` - Coil
-  - lines 24407-24441: Feature `magnetic_fields_transient_3d.solid_conductor` - Solid conductor
-  - lines 24443-24513: Feature `magnetic_fields_transient_3d.moving_conductor` - Moving conductor
-  - lines 24515-24523: Feature `magnetic_fields_transient_3d.probe` - Magnetic probe
-  - lines 24525-24534: Feature `magnetic_fields_transient_3d.bh_loop` - B-H loop
-  - lines 24536-24563: Feature `magnetic_fields_transient_3d.harmonic_analysis` - Harmonic analysis
-  - lines 24565-24572: Feature `magnetic_fields_transient_3d.external_circuit` - External circuit
-  - lines 24574-24581: Feature `magnetic_fields_transient_3d.circuit_probe` - Circuit probe
-  - lines 24583-24608: Feature `magnetic_fields_transient_3d.infinite_elements` - Infinite elements
-  - lines 24610-24633: Feature `magnetic_fields_transient_3d.bem_exterior` - Open exterior (boundary elements)
-  - lines 24635-24657: Feature `magnetic_fields_transient_3d.periodic_condition` - Periodic condition
-  - lines 24659-24735: Feature `magnetic_fields_transient_3d.sliding_interface` - Sliding interface (rotor)
-  - lines 24737-24796: Feature `magnetic_fields_transient_3d.linear_sliding_interface` - Linear sliding interface (mover)
-  - lines 24798-24811: Feature `magnetic_fields_transient_3d.force_calculation` - Force and torque
-  - lines 24813-24838: Feature `magnetic_fields_transient_3d.machine_outputs` - Machine outputs (motor / generator)
-  - lines 24840-24849: Feature `magnetic_fields_transient_3d.machine_series` - Machine series
-  - lines 24851-24872: Feature `magnetic_fields_transient_3d.thin_layer` - Thin conducting layer
-  - lines 24874-24894: Feature `magnetic_fields_transient_3d.impedance_boundary` - Impedance boundary
-  - lines 24896-24916: Feature `magnetic_fields_transient_3d.thin_gap` - Thin air gap
-  - lines 24918-24936: Feature `magnetic_fields_transient_3d.laminated_core` - Laminated core
-  - lines 24938-24959: Feature `magnetic_fields_transient_3d.core_loss` - Core loss (iron loss)
-- lines 24961-25214: Physics type `magnetostatics` - Magnetostatics (2D)
-- lines 25216-25507: Physics type `magnetostatics_3d` - Magnetostatics (3D)
-- lines 25509-25734: Physics type `magnetostrictive_vibration` - Magnetostrictive vibration (2D)
-- lines 25736-26026: Physics type `magnetostrictive_vibration_3d` - Magnetostrictive vibration (3D)
-- lines 26028-26523: Physics type `membrane` - Membrane
-  - lines 26046-26098: Settings (PhysicsSpec.settings)
-  - lines 26100-26132: Material properties (MaterialSpec.properties)
-  - lines 26134-26150: Fields
-  - lines 26152-26157: Source slots
-  - lines 26159-26165: Feature `membrane.clamped` - Clamped
-  - lines 26167-26175: Feature `membrane.clamped_line` - Clamped line
-  - lines 26177-26183: Feature `membrane.simply_supported_line` - Simply supported line
-  - lines 26185-26191: Feature `membrane.simply_supported` - Simply supported
-  - lines 26193-26206: Feature `membrane.symmetry` - Symmetry
-  - lines 26208-26217: Feature `membrane.antisymmetry` - Antisymmetry
-  - lines 26219-26230: Feature `membrane.pressure_load` - Pressure load
-  - lines 26232-26243: Feature `membrane.line_force` - Line force
-  - lines 26245-26256: Feature `membrane.point_force` - Point force
-  - lines 26258-26269: Feature `membrane.line_force_line` - Line force on a line
-  - lines 26271-26277: Feature `membrane.field_probe` - Displacement probe
-  - lines 26279-26292: Feature `membrane.resonance_table` - Resonance table
-  - lines 26294-26320: Feature `membrane.beam_spot_coupling` - Beam-spot coupling
-  - lines 26322-26361: Feature `membrane.squeeze_film_damping` - Squeeze-film damping
-  - lines 26363-26414: Feature `membrane.port` - Port
-  - lines 26416-26452: Feature `membrane.mode_projection` - Mode projection
-  - lines 26454-26463: Feature `membrane.domain_energy` - Domain energy
-  - lines 26465-26475: Feature `membrane.initial_values` - Initial values
-  - lines 26477-26486: Feature `membrane.energy_monitor` - Energy monitor
-  - lines 26488-26523: Feature `membrane.time_domain_port` - Time-domain port
-- lines 26525-26644: Physics type `moisture_transport` - Moisture in solids
-- lines 26646-26730: Physics type `moving_mesh` - Moving mesh
-- lines 26732-27449: Physics type `nonlinear_solid` - Nonlinear Solid Mechanics (2D)
-  - lines 26749-26860: Settings (PhysicsSpec.settings)
-  - lines 26862-26890: Material properties (MaterialSpec.properties)
-  - lines 26892-26925: Fields
-  - lines 26927-26930: Source slots
-  - lines 26932-26941: Feature `nonlinear_solid.fixed` - Fixed
-  - lines 26943-26949: Feature `nonlinear_solid.roller` - Roller
-  - lines 26951-26967: Feature `nonlinear_solid.symmetry` - Symmetry
-  - lines 26969-26981: Feature `nonlinear_solid.displacement` - Displacement
-  - lines 26983-26996: Feature `nonlinear_solid.boundary_load` - Boundary load
-  - lines 26998-27008: Feature `nonlinear_solid.body_force` - Body force
-  - lines 27010-27027: Feature `nonlinear_solid.pressure_load` - Pressure (follows the surface)
-  - lines 27029-27068: Feature `nonlinear_solid.rigid_contact` - Rigid contact
-  - lines 27070-27099: Feature `nonlinear_solid.contact_pair` - Contact pair
-  - lines 27101-27132: Feature `nonlinear_solid.self_contact` - Self-contact
-  - lines 27134-27228: Feature `nonlinear_solid.material_model` - Material model
-  - lines 27230-27240: Feature `nonlinear_solid.temperature_change` - Temperature change
-  - lines 27242-27250: Feature `nonlinear_solid.solid_average` - Solid average
-  - lines 27252-27260: Feature `nonlinear_solid.solid_probe` - Solid probe
-  - lines 27262-27274: Feature `nonlinear_solid.safety_factor` - Safety factor
-  - lines 27276-27300: Feature `nonlinear_solid.spring_support` - Spring support
-  - lines 27302-27324: Feature `nonlinear_solid.elastic_layer` - Thin elastic layer
-  - lines 27326-27359: Feature `nonlinear_solid.cohesive_interface` - Cohesive interface (delamination)
-  - lines 27361-27396: Feature `nonlinear_solid.cycle_fatigue` - Fatigue life per cycle
-  - lines 27398-27417: Feature `nonlinear_solid.stress_fatigue` - Fatigue damage from stress
-  - lines 27419-27449: Feature `nonlinear_solid.history_fatigue` - Fatigue life of a recorded history
-- lines 27451-28181: Physics type `nonlinear_solid_3d` - Nonlinear Solid Mechanics (3D)
-  - lines 27468-27574: Settings (PhysicsSpec.settings)
-  - lines 27576-27626: Material properties (MaterialSpec.properties)
-  - lines 27628-27668: Fields
-  - lines 27670-27673: Source slots
-  - lines 27675-27684: Feature `nonlinear_solid_3d.fixed` - Fixed
-  - lines 27686-27692: Feature `nonlinear_solid_3d.roller` - Roller
-  - lines 27694-27710: Feature `nonlinear_solid_3d.symmetry` - Symmetry
-  - lines 27712-27724: Feature `nonlinear_solid_3d.displacement` - Displacement
-  - lines 27726-27741: Feature `nonlinear_solid_3d.boundary_load` - Boundary load
-  - lines 27743-27755: Feature `nonlinear_solid_3d.body_force` - Body force
-  - lines 27757-27773: Feature `nonlinear_solid_3d.pressure_load` - Pressure (follows the surface)
-  - lines 27775-27825: Feature `nonlinear_solid_3d.rigid_contact` - Rigid contact
-  - lines 27827-27860: Feature `nonlinear_solid_3d.contact_pair` - Contact pair
-  - lines 27862-27956: Feature `nonlinear_solid_3d.material_model` - Material model
-  - lines 27958-27968: Feature `nonlinear_solid_3d.temperature_change` - Temperature change
-  - lines 27970-27978: Feature `nonlinear_solid_3d.solid_average` - Solid average
-  - lines 27980-27988: Feature `nonlinear_solid_3d.solid_probe` - Solid probe
-  - lines 27990-28002: Feature `nonlinear_solid_3d.safety_factor` - Safety factor
-  - lines 28004-28032: Feature `nonlinear_solid_3d.spring_support` - Spring support
-  - lines 28034-28056: Feature `nonlinear_solid_3d.elastic_layer` - Thin elastic layer
-  - lines 28058-28091: Feature `nonlinear_solid_3d.cohesive_interface` - Cohesive interface (delamination)
-  - lines 28093-28128: Feature `nonlinear_solid_3d.cycle_fatigue` - Fatigue life per cycle
-  - lines 28130-28149: Feature `nonlinear_solid_3d.stress_fatigue` - Fatigue damage from stress
-  - lines 28151-28181: Feature `nonlinear_solid_3d.history_fatigue` - Fatigue life of a recorded history
-- lines 28183-28602: Physics type `plate` - Plate (Reissner-Mindlin, 2D)
-  - lines 28198-28233: Settings (PhysicsSpec.settings)
-  - lines 28235-28241: Material properties (MaterialSpec.properties)
-  - lines 28243-28273: Fields
-  - lines 28275-28278: Source slots
-  - lines 28280-28286: Feature `plate.clamped` - Clamped
-  - lines 28288-28294: Feature `plate.simply_supported` - Simply supported
-  - lines 28296-28302: Feature `plate.symmetry` - Symmetry
-  - lines 28304-28314: Feature `plate.pressure` - Pressure
-  - lines 28316-28324: Feature `plate.point_force` - Point force
-  - lines 28326-28344: Feature `plate.initial_values` - Initial values
-  - lines 28346-28354: Feature `plate.plate_probe` - Plate probe
-  - lines 28356-28379: Feature `plate.fluid_film` - Fluid film
-  - lines 28381-28400: Feature `plate.film_port` - Film port
-  - lines 28402-28421: Feature `plate.film_opening` - Film opening
-  - lines 28423-28433: Feature `plate.film_monitor` - Film monitor
-  - lines 28435-28491: Feature `plate.layer` - Layer
-  - lines 28493-28505: Feature `plate.thermal_load` - Temperature change
-  - lines 28507-28513: Feature `plate.layer_stress` - Layer stresses
-  - lines 28515-28522: Feature `plate.bow` - Bow and curvature
-  - lines 28524-28532: Feature `plate.layer_charge` - Electrode charge
-  - lines 28534-28548: Feature `plate.deposition_table` - Wafer bow layer by layer
-  - lines 28550-28558: Feature `plate.energy_monitor` - Energy monitor
-  - lines 28560-28566: Feature `plate.resonance_table` - Resonance table
-  - lines 28568-28576: Feature `plate.mode_shapes` - Mode shapes
-  - lines 28578-28584: Feature `plate.buckling_table` - Buckling table
-  - lines 28586-28594: Feature `plate.base_acceleration` - Base acceleration
-  - lines 28596-28602: Feature `plate.frequency_probe` - Frequency probe
-- lines 28604-28912: Physics type `pressure_acoustics` - Pressure Acoustics, frequency domain
-- lines 28914-29028: Physics type `pressure_acoustics_bem` - Pressure Acoustics, boundary elements
-- lines 29030-29159: Physics type `pressure_acoustics_bem_3d` - Pressure Acoustics, boundary elements (3D)
-- lines 29161-29349: Physics type `pressure_acoustics_transient` - Pressure Acoustics, transient
-- lines 29351-29454: Physics type `ray_acoustics` - Ray Acoustics
-- lines 29456-29569: Physics type `ray_acoustics_3d` - Ray Acoustics (3D)
-- lines 29571-30202: Physics type `shell` - Shell (flat facets on flat, cylindrical, spherical or explicit surfaces, joined pieces, ribs)
-  - lines 29591-29652: Settings (PhysicsSpec.settings)
-  - lines 29654-29660: Material properties (MaterialSpec.properties)
-  - lines 29662-29703: Fields
-  - lines 29705-29710: Source slots
-  - lines 29712-29718: Feature `shell.fixed` - Fixed
-  - lines 29720-29726: Feature `shell.pinned` - Pinned
-  - lines 29728-29738: Feature `shell.symmetry` - Symmetry
-  - lines 29740-29760: Feature `shell.constraint` - Prescribed constraint
-  - lines 29762-29783: Feature `shell.line_constraint` - Line constraint
-  - lines 29785-29805: Feature `shell.point_constraint` - Point constraint
-  - lines 29807-29818: Feature `shell.pressure` - Pressure
-  - lines 29820-29835: Feature `shell.surface_load` - Surface load
-  - lines 29837-29850: Feature `shell.edge_load` - Edge load
-  - lines 29852-29865: Feature `shell.line_load` - Line load
-  - lines 29867-29880: Feature `shell.point_force` - Point force
-  - lines 29882-29912: Feature `shell.initial_values` - Initial values
-  - lines 29914-29922: Feature `shell.shell_probe` - Shell probe
-  - lines 29924-29960: Feature `shell.patch` - Patch in space
-  - lines 29962-29973: Feature `shell.joint` - Joint of pieces
-  - lines 29975-30022: Feature `shell.rib` - Rib (beam stiffener)
-  - lines 30024-30082: Feature `shell.layer` - Layer
-  - lines 30084-30097: Feature `shell.thermal_load` - Temperature change
-  - lines 30099-30105: Feature `shell.layer_stress` - Layer stresses
-  - lines 30107-30115: Feature `shell.bow` - Bow and curvature
-  - lines 30117-30125: Feature `shell.layer_charge` - Electrode charge
-  - lines 30127-30135: Feature `shell.energy_monitor` - Energy monitor
-  - lines 30137-30143: Feature `shell.resonance_table` - Resonance table
-  - lines 30145-30156: Feature `shell.mode_shapes` - Mode shapes
-  - lines 30158-30164: Feature `shell.buckling_table` - Buckling table
-  - lines 30166-30179: Feature `shell.equilibrium_path` - Equilibrium path
-  - lines 30181-30194: Feature `shell.base_acceleration` - Base acceleration
-  - lines 30196-30202: Feature `shell.frequency_probe` - Frequency probe
-- lines 30204-31595: Physics type `solid_mechanics` - Solid Mechanics (2D)
-  - lines 30243-30361: Settings (PhysicsSpec.settings)
-  - lines 30363-30443: Material properties (MaterialSpec.properties)
-  - lines 30445-30517: Fields
-  - lines 30519-30524: Source slots
-  - lines 30526-30543: Feature `solid_mechanics.fixed` - Fixed
-  - lines 30545-30551: Feature `solid_mechanics.roller` - Roller
-  - lines 30553-30577: Feature `solid_mechanics.symmetry` - Symmetry
-  - lines 30579-30594: Feature `solid_mechanics.displacement` - Displacement
-  - lines 30596-30602: Feature `solid_mechanics.fixed_domain` - Fixed (domain)
-  - lines 30604-30621: Feature `solid_mechanics.prescribed_displacement_domain` - Prescribed displacement (domain)
-  - lines 30623-30639: Feature `solid_mechanics.boundary_load` - Boundary load
-  - lines 30641-30656: Feature `solid_mechanics.segment_load` - Boundary load (segment)
-  - lines 30658-30669: Feature `solid_mechanics.body_force` - Body force
-  - lines 30671-30680: Feature `solid_mechanics.temperature_change` - Temperature change
-  - lines 30682-30690: Feature `solid_mechanics.solid_probe` - Solid probe
-  - lines 30692-30701: Feature `solid_mechanics.frequency_probe` - Frequency probe
-  - lines 30703-30714: Feature `solid_mechanics.resonance_table` - Resonance table
-  - lines 30716-30757: Feature `solid_mechanics.squeeze_film_damping` - Squeeze-film damping
-  - lines 30759-30781: Feature `solid_mechanics.slide_film_damping` - Slide-film damping
-  - lines 30783-30789: Feature `solid_mechanics.buckling_table` - Buckling table
-  - lines 30791-30803: Feature `solid_mechanics.electrostatic_transducer` - Electrostatic transducer
-  - lines 30805-30817: Feature `solid_mechanics.safety_factor` - Safety factor
-  - lines 30819-30843: Feature `solid_mechanics.spring_support` - Spring support
-  - lines 30845-30867: Feature `solid_mechanics.elastic_layer` - Thin elastic layer
-  - lines 30869-30900: Feature `solid_mechanics.crack` - Crack
-  - lines 30902-30921: Feature `solid_mechanics.stress_fatigue` - Fatigue damage from stress
-  - lines 30923-30953: Feature `solid_mechanics.history_fatigue` - Fatigue life of a recorded history
-  - lines 30955-30977: Feature `solid_mechanics.acceleration_load` - Acceleration
-  - lines 30979-30996: Feature `solid_mechanics.centrifugal_load` - Centrifugal force
-  - lines 30998-31018: Feature `solid_mechanics.gyroscope_coupling` - Gyroscope coupling
-  - lines 31020-31049: Feature `solid_mechanics.random_vibration` - Random vibration
-  - lines 31051-31088: Feature `solid_mechanics.shock_response` - Shock response
-  - lines 31090-31108: Feature `solid_mechanics.process_step` - Process step
-  - lines 31110-31126: Feature `solid_mechanics.process_history` - Bow after each step
-  - lines 31128-31167: Feature `solid_mechanics.rigid_connector` - Rigid connector
-  - lines 31169-31198: Feature `solid_mechanics.reduced_model` - Reduced model for circuits
-  - lines 31200-31218: Feature `solid_mechanics.component_reduction` - Component reduction (Craig-Bampton)
-  - lines 31220-31238: Feature `solid_mechanics.thermoelastic_damping` - Thermoelastic damping
-  - lines 31240-31264: Feature `solid_mechanics.mechanical_bath` - Mechanical bath
-  - lines 31266-31277: Feature `solid_mechanics.feedback_cooling` - Feedback cooling
-  - lines 31279-31294: Feature `solid_mechanics.electromechanical_coupling` - Electromechanical coupling
-  - lines 31296-31319: Feature `solid_mechanics.microwave_optical_transducer` - Microwave-optical transducer
-  - lines 31321-31343: Feature `solid_mechanics.duffing_coefficients` - Nonlinear mode coefficients (Duffing)
-  - lines 31345-31361: Feature `solid_mechanics.duffing_response` - Nonlinear mode response (Duffing)
-  - lines 31363-31388: Feature `solid_mechanics.optomechanical_coupling` - Optomechanical coupling
-  - lines 31390-31402: Feature `solid_mechanics.light_heating` - Heat of the absorbed light
-  - lines 31404-31468: Feature `solid_mechanics.brillouin_scattering` - Brillouin scattering spectrum
-  - lines 31470-31486: Feature `solid_mechanics.electrode` - Electrode
-  - lines 31488-31499: Feature `solid_mechanics.electrode_domain` - Electrode (domain)
-  - lines 31501-31511: Feature `solid_mechanics.electrode_signal` - Electrode signal
-  - lines 31513-31527: Feature `solid_mechanics.admittance` - Admittance
-  - lines 31529-31547: Feature `solid_mechanics.initial_values` - Initial values
-  - lines 31549-31576: Feature `solid_mechanics.design_region` - Design region
-  - lines 31578-31595: Feature `solid_mechanics.adjoint_objective` - Optimization objective
-- lines 31597-33020: Physics type `solid_mechanics_3d` - Solid Mechanics (3D)
-  - lines 31628-31698: Settings (PhysicsSpec.settings)
-  - lines 31700-31826: Material properties (MaterialSpec.properties)
-  - lines 31828-31918: Fields
-  - lines 31920-31926: Source slots
-  - lines 31928-31940: Feature `solid_mechanics_3d.fixed` - Fixed
-  - lines 31942-31951: Feature `solid_mechanics_3d.roller` - Roller
-  - lines 31953-31973: Feature `solid_mechanics_3d.symmetry` - Symmetry
-  - lines 31975-31989: Feature `solid_mechanics_3d.displacement` - Displacement
-  - lines 31991-31997: Feature `solid_mechanics_3d.fixed_domain` - Fixed (domain)
-  - lines 31999-32011: Feature `solid_mechanics_3d.prescribed_displacement_domain` - Prescribed displacement (domain)
-  - lines 32013-32033: Feature `solid_mechanics_3d.boundary_load` - Boundary load
-  - lines 32035-32048: Feature `solid_mechanics_3d.body_force` - Body force
-  - lines 32050-32059: Feature `solid_mechanics_3d.temperature_change` - Temperature change
-  - lines 32061-32069: Feature `solid_mechanics_3d.solid_probe` - Solid probe
-  - lines 32071-32077: Feature `solid_mechanics_3d.frequency_probe` - Frequency probe
-  - lines 32079-32091: Feature `solid_mechanics_3d.resonance_table` - Resonance table
-  - lines 32093-32099: Feature `solid_mechanics_3d.buckling_table` - Buckling table
-  - lines 32101-32113: Feature `solid_mechanics_3d.electrostatic_transducer` - Electrostatic transducer
-  - lines 32115-32127: Feature `solid_mechanics_3d.safety_factor` - Safety factor
-  - lines 32129-32157: Feature `solid_mechanics_3d.spring_support` - Spring support
-  - lines 32159-32181: Feature `solid_mechanics_3d.elastic_layer` - Thin elastic layer
-  - lines 32183-32202: Feature `solid_mechanics_3d.stress_fatigue` - Fatigue damage from stress
-  - lines 32204-32234: Feature `solid_mechanics_3d.history_fatigue` - Fatigue life of a recorded history
-  - lines 32236-32266: Feature `solid_mechanics_3d.acceleration_load` - Acceleration
-  - lines 32268-32290: Feature `solid_mechanics_3d.centrifugal_load` - Centrifugal force
-  - lines 32292-32316: Feature `solid_mechanics_3d.gyroscope_coupling` - Gyroscope coupling
-  - lines 32318-32349: Feature `solid_mechanics_3d.random_vibration` - Random vibration
-  - lines 32351-32390: Feature `solid_mechanics_3d.shock_response` - Shock response
-  - lines 32392-32410: Feature `solid_mechanics_3d.process_step` - Process step
-  - lines 32412-32431: Feature `solid_mechanics_3d.process_history` - Bow after each step
-  - lines 32433-32482: Feature `solid_mechanics_3d.rigid_connector` - Rigid connector
-  - lines 32484-32507: Feature `solid_mechanics_3d.effective_properties` - Effective material of a cell
-  - lines 32509-32538: Feature `solid_mechanics_3d.reduced_model` - Reduced model for circuits
-  - lines 32540-32558: Feature `solid_mechanics_3d.component_reduction` - Component reduction (Craig-Bampton)
-  - lines 32560-32575: Feature `solid_mechanics_3d.mode_shapes` - Mode shapes
-  - lines 32577-32624: Feature `solid_mechanics_3d.squeeze_film_damping` - Squeeze-film damping
-  - lines 32626-32648: Feature `solid_mechanics_3d.slide_film_damping` - Slide-film damping
-  - lines 32650-32668: Feature `solid_mechanics_3d.thermoelastic_damping` - Thermoelastic damping
-  - lines 32670-32694: Feature `solid_mechanics_3d.mechanical_bath` - Mechanical bath
-  - lines 32696-32707: Feature `solid_mechanics_3d.feedback_cooling` - Feedback cooling
-  - lines 32709-32722: Feature `solid_mechanics_3d.electromechanical_coupling` - Electromechanical coupling
-  - lines 32724-32747: Feature `solid_mechanics_3d.microwave_optical_transducer` - Microwave-optical transducer
-  - lines 32749-32771: Feature `solid_mechanics_3d.duffing_coefficients` - Nonlinear mode coefficients (Duffing)
-  - lines 32773-32789: Feature `solid_mechanics_3d.duffing_response` - Nonlinear mode response (Duffing)
-  - lines 32791-32808: Feature `solid_mechanics_3d.band_dispersion` - Band dispersion (group velocity, GVD)
-  - lines 32810-32828: Feature `solid_mechanics_3d.kerr_coefficients` - Kerr coefficients (amplitude-dependent frequency)
-  - lines 32830-32847: Feature `solid_mechanics_3d.electrode` - Electrode
-  - lines 32849-32862: Feature `solid_mechanics_3d.electrode_domain` - Electrode (domain)
-  - lines 32864-32878: Feature `solid_mechanics_3d.admittance` - Admittance
-  - lines 32880-32905: Feature `solid_mechanics_3d.optomechanical_coupling` - Optomechanical coupling
-  - lines 32907-32919: Feature `solid_mechanics_3d.light_heating` - Heat of the absorbed light
-  - lines 32921-32943: Feature `solid_mechanics_3d.initial_values` - Initial values
-  - lines 32945-32974: Feature `solid_mechanics_3d.design_region` - Design region
-  - lines 32976-32993: Feature `solid_mechanics_3d.adjoint_objective` - Optimization objective
-  - lines 32995-33020: Feature `solid_mechanics_3d.waveguide_port` - Waveguide port
-- lines 33022-33276: Physics type `species_transport` - Dissolved species
-- lines 33278-34143: Physics type `superfluid_film` - Superfluid film
-  - lines 33294-33339: Settings (PhysicsSpec.settings)
-  - lines 33341-33343: Material properties (MaterialSpec.properties)
-  - lines 33345-33409: Fields
-  - lines 33411-33413: Source slots
-  - lines 33415-33425: Feature `superfluid_film.film` - Helium film
-  - lines 33427-33433: Feature `superfluid_film.held_edge` - Held edge
-  - lines 33435-33444: Feature `superfluid_film.static_load` - Steady pressure or potential
-  - lines 33446-33457: Feature `superfluid_film.pressure_drive` - Oscillating pressure or potential
-  - lines 33459-33467: Feature `superfluid_film.linear_damping` - Linear damping
-  - lines 33469-33475: Feature `superfluid_film.film_probe` - Thickness probe
-  - lines 33477-33483: Feature `superfluid_film.resonance_table` - Resonance table
-  - lines 33485-33491: Feature `superfluid_film.film_table` - Film table
-  - lines 33493-33501: Feature `superfluid_film.film_profile` - Profile along the film
-  - lines 33503-33517: Feature `superfluid_film.mechanical_bath` - Mechanical bath
-  - lines 33519-33529: Feature `superfluid_film.film_temperature` - Film temperature
-  - lines 33531-33542: Feature `superfluid_film.evaporation` - Evaporation and condensation
-  - lines 33544-33556: Feature `superfluid_film.substrate_conductance` - Heat into the solid
-  - lines 33558-33570: Feature `superfluid_film.heat_drive` - Oscillating heat
-  - lines 33572-33578: Feature `superfluid_film.film_temperature_probe` - Film temperature probe
-  - lines 33580-33586: Feature `superfluid_film.loss_table` - Loss table
-  - lines 33588-33594: Feature `superfluid_film.vortex_splitting` - Splitting of the waves
-  - lines 33596-33603: Feature `superfluid_film.vortex_table` - Vortex table
-  - lines 33605-33612: Feature `superfluid_film.flow_table` - Flow table
-  - lines 33614-33624: Feature `superfluid_film.initial_thickness` - Initial thickness
-  - lines 33626-33638: Feature `superfluid_film.initial_mode` - Initial wave
-  - lines 33640-33646: Feature `superfluid_film.thickness_history` - Thickness over time
-  - lines 33648-33658: Feature `superfluid_film.profile_history` - Profiles over time
-  - lines 33660-33666: Feature `superfluid_film.energy_history` - Energy over time
-  - lines 33668-33674: Feature `superfluid_film.mode_nonlinearity` - Frequency shift with height
-  - lines 33676-33689: Feature `superfluid_film.typed_optical_resonance` - Typed light resonance
-  - lines 33691-33708: Feature `superfluid_film.light_heating` - Heat of the absorbed light
-  - lines 33710-33721: Feature `superfluid_film.light_drive` - Laser that drives the film
-  - lines 33723-33768: Feature `superfluid_film.optomechanical_coupling` - Optomechanical coupling
-  - lines 33770-33786: Feature `superfluid_film.vortex` - Vortex
-  - lines 33788-33804: Feature `superfluid_film.vortex_cluster` - Random vortices
-  - lines 33806-33824: Feature `superfluid_film.persistent_current` - Persistent current
-  - lines 33826-33852: Feature `superfluid_film.pin_site` - Pinning site
-  - lines 33854-33864: Feature `superfluid_film.surface_pinning` - Rough surface
-  - lines 33866-33882: Feature `superfluid_film.earlier_vortices` - Vortices of an earlier run
-  - lines 33884-33950: Feature `superfluid_film.vortex_motion` - Motion of the vortices
-  - lines 33952-33963: Feature `superfluid_film.pin_table` - Pin table
-  - lines 33965-33984: Feature `superfluid_film.pressure_signal` - Pressure pulse or signal
-  - lines 33986-34004: Feature `superfluid_film.heat_signal` - Heat pulse or signal
-  - lines 34006-34056: Feature `superfluid_film.light_pattern` - Light on the film
-  - lines 34058-34091: Feature `superfluid_film.trap_table` - Vortex traps
-  - lines 34093-34143: Feature `superfluid_film.vortex_count` - Number of vortices
-- lines 34145-34810: Physics type `superfluid_film_3d` - Superfluid film (3D)
-  - lines 34167-34211: Settings (PhysicsSpec.settings)
-  - lines 34213-34215: Material properties (MaterialSpec.properties)
-  - lines 34217-34285: Fields
-  - lines 34287-34289: Source slots
-  - lines 34291-34310: Feature `superfluid_film_3d.film` - Helium film
-  - lines 34312-34318: Feature `superfluid_film_3d.uncoated_solid` - Uncoated solid
-  - lines 34320-34326: Feature `superfluid_film_3d.held_edge` - Held edge
-  - lines 34328-34337: Feature `superfluid_film_3d.static_load` - Steady pressure or potential
-  - lines 34339-34350: Feature `superfluid_film_3d.pressure_drive` - Oscillating pressure or potential
-  - lines 34352-34360: Feature `superfluid_film_3d.linear_damping` - Linear damping
-  - lines 34362-34368: Feature `superfluid_film_3d.film_probe` - Thickness probe
-  - lines 34370-34376: Feature `superfluid_film_3d.resonance_table` - Resonance table
-  - lines 34378-34384: Feature `superfluid_film_3d.film_table` - Film table
-  - lines 34386-34399: Feature `superfluid_film_3d.film_surface` - Film surface data
-  - lines 34401-34407: Feature `superfluid_film_3d.mode_shapes` - Moving film surface
-  - lines 34409-34423: Feature `superfluid_film_3d.mechanical_bath` - Mechanical bath
-  - lines 34425-34435: Feature `superfluid_film_3d.film_temperature` - Film temperature
-  - lines 34437-34448: Feature `superfluid_film_3d.evaporation` - Evaporation and condensation
-  - lines 34450-34462: Feature `superfluid_film_3d.substrate_conductance` - Heat into the solid
-  - lines 34464-34476: Feature `superfluid_film_3d.heat_drive` - Oscillating heat
-  - lines 34478-34484: Feature `superfluid_film_3d.film_temperature_probe` - Film temperature probe
-  - lines 34486-34492: Feature `superfluid_film_3d.loss_table` - Loss table
-  - lines 34494-34504: Feature `superfluid_film_3d.initial_thickness` - Initial thickness
-  - lines 34506-34518: Feature `superfluid_film_3d.initial_mode` - Initial wave
-  - lines 34520-34526: Feature `superfluid_film_3d.thickness_history` - Thickness over time
-  - lines 34528-34534: Feature `superfluid_film_3d.energy_history` - Energy over time
-  - lines 34536-34542: Feature `superfluid_film_3d.mode_nonlinearity` - Frequency shift with height
-  - lines 34544-34557: Feature `superfluid_film_3d.typed_optical_resonance` - Typed light resonance
-  - lines 34559-34576: Feature `superfluid_film_3d.light_heating` - Heat of the absorbed light
-  - lines 34578-34589: Feature `superfluid_film_3d.light_drive` - Laser that drives the film
-  - lines 34591-34614: Feature `superfluid_film_3d.optomechanical_coupling` - Optomechanical coupling
-  - lines 34616-34638: Feature `superfluid_film_3d.optical_deformation` - Deformation by light
-  - lines 34640-34659: Feature `superfluid_film_3d.pressure_signal` - Pressure pulse or signal
-  - lines 34661-34679: Feature `superfluid_film_3d.heat_signal` - Heat pulse or signal
-  - lines 34681-34687: Feature `superfluid_film_3d.filled_volume` - Filled volume
-  - lines 34689-34695: Feature `superfluid_film_3d.hole_table` - Hole table
-  - lines 34697-34704: Feature `superfluid_film_3d.corner_helium` - Helium in inner corners
-  - lines 34706-34712: Feature `superfluid_film_3d.corner_table` - Corner table
-  - lines 34714-34730: Feature `superfluid_film_3d.vortex` - Vortex
-  - lines 34732-34747: Feature `superfluid_film_3d.persistent_current` - Persistent current
-  - lines 34749-34770: Feature `superfluid_film_3d.vortex_splitting` - Splitting of the waves
-  - lines 34772-34781: Feature `superfluid_film_3d.vortex_table` - Vortex table
-  - lines 34783-34790: Feature `superfluid_film_3d.flow_table` - Flow table
-  - lines 34792-34810: Feature `superfluid_film_3d.response_tensor` - Response tensor (force and motion across)
-- lines 34812-35544: Physics type `superfluid_film_axisymmetric` - Superfluid film (axisymmetric)
-  - lines 34833-34879: Settings (PhysicsSpec.settings)
-  - lines 34881-34883: Material properties (MaterialSpec.properties)
-  - lines 34885-34952: Fields
-  - lines 34954-34956: Source slots
-  - lines 34958-34973: Feature `superfluid_film_axisymmetric.film` - Helium film
-  - lines 34975-34981: Feature `superfluid_film_axisymmetric.uncoated_solid` - Uncoated solid
-  - lines 34983-34989: Feature `superfluid_film_axisymmetric.held_edge` - Held edge
-  - lines 34991-35000: Feature `superfluid_film_axisymmetric.static_load` - Steady pressure or potential
-  - lines 35002-35013: Feature `superfluid_film_axisymmetric.pressure_drive` - Oscillating pressure or potential
-  - lines 35015-35023: Feature `superfluid_film_axisymmetric.linear_damping` - Linear damping
-  - lines 35025-35031: Feature `superfluid_film_axisymmetric.film_probe` - Thickness probe
-  - lines 35033-35039: Feature `superfluid_film_axisymmetric.resonance_table` - Resonance table
-  - lines 35041-35047: Feature `superfluid_film_axisymmetric.film_table` - Film table
-  - lines 35049-35057: Feature `superfluid_film_axisymmetric.film_profile` - Profile along the film
-  - lines 35059-35073: Feature `superfluid_film_axisymmetric.mechanical_bath` - Mechanical bath
-  - lines 35075-35085: Feature `superfluid_film_axisymmetric.film_temperature` - Film temperature
-  - lines 35087-35098: Feature `superfluid_film_axisymmetric.evaporation` - Evaporation and condensation
-  - lines 35100-35112: Feature `superfluid_film_axisymmetric.substrate_conductance` - Heat into the solid
-  - lines 35114-35126: Feature `superfluid_film_axisymmetric.heat_drive` - Oscillating heat
-  - lines 35128-35134: Feature `superfluid_film_axisymmetric.film_temperature_probe` - Film temperature probe
-  - lines 35136-35142: Feature `superfluid_film_axisymmetric.loss_table` - Loss table
-  - lines 35144-35150: Feature `superfluid_film_axisymmetric.vortex_splitting` - Splitting of the waves
-  - lines 35152-35159: Feature `superfluid_film_axisymmetric.vortex_table` - Vortex table
-  - lines 35161-35168: Feature `superfluid_film_axisymmetric.flow_table` - Flow table
-  - lines 35170-35180: Feature `superfluid_film_axisymmetric.initial_thickness` - Initial thickness
-  - lines 35182-35194: Feature `superfluid_film_axisymmetric.initial_mode` - Initial wave
-  - lines 35196-35202: Feature `superfluid_film_axisymmetric.thickness_history` - Thickness over time
-  - lines 35204-35214: Feature `superfluid_film_axisymmetric.profile_history` - Profiles over time
-  - lines 35216-35222: Feature `superfluid_film_axisymmetric.energy_history` - Energy over time
-  - lines 35224-35230: Feature `superfluid_film_axisymmetric.mode_nonlinearity` - Frequency shift with height
-  - lines 35232-35245: Feature `superfluid_film_axisymmetric.typed_optical_resonance` - Typed light resonance
-  - lines 35247-35264: Feature `superfluid_film_axisymmetric.light_heating` - Heat of the absorbed light
-  - lines 35266-35277: Feature `superfluid_film_axisymmetric.light_drive` - Laser that drives the film
-  - lines 35279-35302: Feature `superfluid_film_axisymmetric.optomechanical_coupling` - Optomechanical coupling
-  - lines 35304-35326: Feature `superfluid_film_axisymmetric.optical_deformation` - Deformation by light
-  - lines 35328-35340: Feature `superfluid_film_axisymmetric.persistent_current` - Persistent current
-  - lines 35342-35363: Feature `superfluid_film_axisymmetric.spread_vortices` - Vortices spread over a ring
-  - lines 35365-35384: Feature `superfluid_film_axisymmetric.pressure_signal` - Pressure pulse or signal
-  - lines 35386-35404: Feature `superfluid_film_axisymmetric.heat_signal` - Heat pulse or signal
-  - lines 35406-35412: Feature `superfluid_film_axisymmetric.filled_volume` - Filled volume
-  - lines 35414-35420: Feature `superfluid_film_axisymmetric.hole_table` - Hole table
-  - lines 35422-35429: Feature `superfluid_film_axisymmetric.corner_helium` - Helium in inner corners
-  - lines 35431-35437: Feature `superfluid_film_axisymmetric.corner_table` - Corner table
-  - lines 35439-35457: Feature `superfluid_film_axisymmetric.vortex` - Vortex
-  - lines 35459-35484: Feature `superfluid_film_axisymmetric.vortex_motion` - Motion of the vortices
-  - lines 35486-35509: Feature `superfluid_film_axisymmetric.trap_table` - Vortex traps
-  - lines 35511-35526: Feature `superfluid_film_axisymmetric.vortex_energy_curve` - Energy of a vortex along the film
-  - lines 35528-35544: Feature `superfluid_film_axisymmetric.response_tensor` - Response tensor (force and motion across)
-- lines 35546-35671: Physics type `thermoviscous_acoustics` - Thermoviscous Acoustics, frequency domain
-- lines 35673-35819: Physics type `weak_form_pde` - Weak form PDE
-- lines 35821-35837: Coupling type `acoustics_em_acousto_optic` - Acousto-optic effect (elastic waves -> electromagnetic waves)
-- lines 35839-35849: Coupling type `currents_ac_heat_joule` - Joule heating (AC electric currents -> heat)
-- lines 35851-35865: Coupling type `currents_flow_lorentz_force` - Lorentz force (electric currents -> flow, MHD)
-- lines 35867-35880: Coupling type `currents_heat_joule` - Joule heating (electric currents -> heat)
-- lines 35882-35895: Coupling type `currents_heat_peltier` - Peltier and Thomson heat (electric currents -> heat)
-- lines 35897-35903: Coupling type `currents_migration_wind` - Electron wind (electric currents -> electromigration)
-- lines 35905-35935: Coupling type `currents_sheet_lorentz_force` - Lorentz force on a film (electric currents -> shell, plate, membrane)
-- lines 35937-35946: Coupling type `currents_species_electrode` - Electrode current into dissolved species (electric currents -> species)
-- lines 35948-35964: Coupling type `currents_transient_heat_joule` - Joule heating (transient electric currents -> heat)
-- lines 35966-35977: Coupling type `electrostatic_solid_force` - Electrostatic force (electrostatics -> solid mechanics)
-- lines 35979-35992: Coupling type `electrostatics_acoustics_piezo` - Piezoelectric coupling (electrostatics <-> elastic waves)
-- lines 35994-36027: Coupling type `electrostatics_em_pockels` - Pockels effect (electrostatics -> electromagnetic waves)
-- lines 36029-36059: Coupling type `electrostatics_solid_electrostriction` - Electrostriction (electrostatics -> solid mechanics)
-- lines 36061-36069: Coupling type `em_acoustics_photoacoustic` - Photoacoustic heating (electromagnetic waves -> elastic waves)
-- lines 36071-36089: Coupling type `em_heat_joule` - Joule heating (electromagnetic waves -> heat)
-- lines 36091-36105: Coupling type `em_semiconductor_generation` - Photogeneration (electromagnetic waves -> semiconductor)
-- lines 36107-36123: Coupling type `em_semiconductor_two_photon_generation` - Two-photon generation (nonlinear optics -> semiconductor)
-- lines 36125-36134: Coupling type `em_solid_optical_force` - Optical force (electromagnetic waves -> solid mechanics)
-- lines 36136-36149: Coupling type `field_transfer` - Field transfer
-- lines 36151-36184: Coupling type `flow_currents_motional_emf` - Motional EMF (flow -> electric currents, MHD)
-- lines 36186-36201: Coupling type `fluid_heat_convection` - Convective heat transport (laminar flow -> heat)
-- lines 36203-36215: Coupling type `fluid_heat_fluid_velocity` - Flow velocity into heat in fluids (flow -> heat_fluid)
-- lines 36217-36229: Coupling type `fluid_species_velocity` - Flow velocity into dissolved species (flow -> species)
-- lines 36231-36243: Coupling type `heat_beam_thermal_strain` - Thermal expansion of beams and frames (heat -> beam, frame)
-- lines 36245-36258: Coupling type `heat_currents_seebeck` - Seebeck effect (heat -> electric currents)
-- lines 36260-36274: Coupling type `heat_electric_pyroelectric` - Pyroelectric effect (heat -> electrostatics / transient currents)
-- lines 36276-36286: Coupling type `heat_em_phase_change` - Phase change (heat -> electromagnetic waves)
-- lines 36288-36311: Coupling type `heat_em_thermo_optic` - Thermo-optic effect (heat -> electromagnetic waves)
-- lines 36313-36332: Coupling type `heat_flow_buoyancy` - Buoyancy (heat -> flow, Boussinesq)
-- lines 36334-36346: Coupling type `heat_layered_thermal_strain` - Thermal expansion of layers (heat -> plate, shell)
-- lines 36348-36363: Coupling type `heat_magnetic_curie` - Curie law (heat -> magnetic fields)
-- lines 36365-36371: Coupling type `heat_migration_temperature` - Temperature of the metal (heat -> electromigration)
-- lines 36373-36382: Coupling type `heat_moisture_temperature` - Temperature of the materials (heat -> moisture)
-- lines 36384-36398: Coupling type `heat_semiconductor_temperature` - Lattice temperature (heat -> semiconductor)
-- lines 36400-36415: Coupling type `heat_solid_thermal_strain` - Thermal expansion (heat -> solid mechanics)
-- lines 36417-36428: Coupling type `heat_superfluid_temperature` - Substrate temperature (heat -> superfluid film)
-- lines 36430-36442: Coupling type `magnetic_3d_heat_induction` - Induction heating (magnetic fields AC 3D -> heat)
-- lines 36444-36454: Coupling type `magnetic_currents_hall` - Hall effect (magnetostatics -> electric currents)
-- lines 36456-36467: Coupling type `magnetic_h_ac_3d_heat_loss` - Conductor loss (magnetic fields H formulation AC, 3D -> heat)
-- lines 36469-36480: Coupling type `magnetic_h_ac_heat_loss` - Conductor loss (magnetic fields H formulation AC -> heat)
-- lines 36482-36499: Coupling type `magnetic_h_transient_3d_heat_loss` - Conductor and superconductor loss (magnetic fields H formulation 3D -> heat)
-- lines 36501-36518: Coupling type `magnetic_h_transient_heat_loss` - Conductor and superconductor loss (magnetic fields H formulation -> heat)
-- lines 36520-36531: Coupling type `magnetic_heat_core_loss` - Core (iron) loss (magnetic fields -> heat)
-- lines 36533-36546: Coupling type `magnetic_heat_induction` - Induction heating (magnetic fields AC -> heat)
-- lines 36548-36565: Coupling type `magnetic_shell_maxwell_force` - In-plane magnetic force (Maxwell stress; magnetic fields -> flat shell)
-- lines 36567-36577: Coupling type `magnetic_solid_lorentz_force` - Lorentz force (magnetic fields -> solid mechanics)
-- lines 36579-36592: Coupling type `magnetic_solid_lorentz_force_3d` - Lorentz force 3D (magnetic fields -> solid mechanics 3D)
-- lines 36594-36615: Coupling type `magnetic_solid_magnetoelastic` - Magneto-elastic law: magnetostriction (magnetostatics -> solid mechanics)
-- lines 36617-36633: Coupling type `magnetic_solid_magnetostriction` - Magnetostriction (magnetic fields -> solid mechanics)
-- lines 36635-36649: Coupling type `magnetic_solid_maxwell_force` - Magnetic force (Maxwell stress; magnetic fields -> solid mechanics)
-- lines 36651-36665: Coupling type `magnetic_solid_maxwell_force_3d` - Magnetic force 3D (Maxwell stress; magnetic fields -> solid mechanics 3D)
-- lines 36667-36679: Coupling type `magnetic_transient_3d_heat_loss` - Eddy-current loss (magnetic fields transient 3D -> heat)
-- lines 36681-36693: Coupling type `magnetic_transient_heat_loss` - Eddy and hysteresis loss (magnetic fields transient -> heat)
-- lines 36695-36710: Coupling type `moisture_solid_swelling` - Moisture swelling (moisture -> solid mechanics)
-- lines 36712-36730: Coupling type `moving_mesh_deformation` - Deformed geometry (moving mesh -> PDE, electrostatics, currents, heat)
-- lines 36732-36743: Coupling type `particles_electrostatics_space_charge` - Beam space charge (particles -> electrostatics)
-- lines 36745-36759: Coupling type `pde_solid_electrostatic_force` - Electrostatic force (coefficient form PDE -> solid mechanics)
-- lines 36761-36771: Coupling type `potential_species_drift` - Drift of ions (electric potential -> species)
-- lines 36773-36799: Coupling type `semiconductor_em_free_carriers` - Free carriers at every wavelength (semiconductor -> nonlinear optics)
-- lines 36801-36821: Coupling type `semiconductor_em_plasma_dispersion` - Free-carrier plasma dispersion (semiconductor -> electromagnetic waves)
-- lines 36823-36843: Coupling type `semiconductor_heat_dissipation` - Self-heating (semiconductor -> heat)
-- lines 36845-36867: Coupling type `solid_currents_contact` - Current through a contact (solid -> electric currents)
-- lines 36869-36890: Coupling type `solid_currents_piezoresistive` - Piezoresistivity (solid mechanics -> electric currents)
-- lines 36892-36907: Coupling type `solid_em_strain_optic` - Strain-optic effect (solid mechanics -> electromagnetic waves)
-- lines 36909-36962: Coupling type `solid_em_strain_optic_3d` - Strain-optic effect in 3D (solid mechanics -> electromagnetic waves)
-- lines 36964-36990: Coupling type `solid_heat_contact` - Heat through a contact (solid -> heat)
-- lines 36992-37007: Coupling type `solid_heat_inelastic_work` - Heat of plastic work (solid mechanics -> heat)
-- lines 37009-37031: Coupling type `solid_magnetic_magnetoelastic` - Magneto-elastic law: stress effect on the magnetic field (solid mechanics -> magnetostatics)
-- lines 37033-37047: Coupling type `solid_magnetic_stress_permeability` - Stress-dependent permeability (solid mechanics -> magnetic fields)
-- lines 37049-37063: Coupling type `solid_membrane_tension` - Film prestress (solid mechanics -> membrane)
-- lines 37065-37074: Coupling type `solid_migration_stress` - Start stress (solid mechanics -> electromigration)
-- lines 37076-37083: Coupling type `solid_moving_mesh` - Structure drives mesh (solid mechanics -> moving mesh)
-- lines 37085-37127: Coupling type `solid_semiconductor_stress` - Stress effects in semiconductors (solid mechanics -> drift-diffusion)
-- lines 37129-37159: Coupling type `solid_superfluid_motion` - Vibration under the film (solid <-> superfluid film)
-- lines 37161-37180: Coupling type `superfluid_heat_evaporation` - Evaporation cooling (superfluid film -> heat)
-- lines 37182-37244: Study type `eigenfrequency` - Eigenfrequency
-- lines 37246-37275: Study type `electrostatic_pull_in` - Electrostatic pull-in
-- lines 37277-37325: Study type `frequency_domain` - Frequency domain
-- lines 37327-37414: Study type `frequency_response` - Frequency response
-- lines 37416-37440: Study type `linear_buckling` - Linear buckling
-- lines 37442-37476: Study type `load_path` - Load path (snap-through)
-- lines 37478-37497: Study type `mode_analysis` - Mode analysis
-- lines 37499-37531: Study type `nonlinear_frequency_domain` - Nonlinear frequency domain
-- lines 37533-37616: Study type `optimization` - Optimization
-- lines 37618-37643: Study type `optomechanics` - Optomechanics
-- lines 37645-37693: Study type `periodic_steady_state` - Periodic steady state
-- lines 37695-37718: Study type `port_sweep` - Port sweep
-- lines 37720-37771: Study type `quantum_noise` - Quantum noise
-- lines 37773-37794: Study type `stationary` - Stationary
-- lines 37796-37828: Study type `thermal_noise` - Thermal noise
-- lines 37830-37845: Study type `time_dependent` - Time dependent
-- lines 37847-37924: Templates
-- lines 37926-38219: Results, reports and files
+- lines 3819-8691: Shared help texts
+- lines 8693-8771: Features of every physics type
+- lines 8773-8987: Physics type `beam` - Beam (1D)
+- lines 8989-9153: Physics type `charged_particle_tracing` - Charged Particle Tracing
+- lines 9155-9332: Physics type `coefficient_form_pde` - Coefficient form PDE
+- lines 9334-9498: Physics type `compressible_flow` - Compressible Flow (finite volume)
+- lines 9500-10677: Physics type `drift_diffusion` - Semiconductor (drift-diffusion)
+  - lines 9558-9643: Settings (PhysicsSpec.settings)
+  - lines 9645-9752: Material properties (MaterialSpec.properties)
+  - lines 9754-9794: Fields
+  - lines 9796-9802: Source slots
+  - lines 9804-9831: Feature `drift_diffusion.doping_dependent_mobility` - Doping-dependent mobility
+  - lines 9833-9850: Feature `drift_diffusion.field_dependent_mobility` - Field-dependent mobility
+  - lines 9852-9879: Feature `drift_diffusion.surface_mobility` - Surface mobility (Lombardi)
+  - lines 9881-9910: Feature `drift_diffusion.hall_effect` - Hall effect
+  - lines 9912-9922: Feature `drift_diffusion.doping` - Doping
+  - lines 9924-9966: Feature `drift_diffusion.doping_profile` - Implant / diffusion profile
+  - lines 9968-9997: Feature `drift_diffusion.ohmic_contact` - Ohmic contact
+  - lines 9999-10038: Feature `drift_diffusion.gate` - Gate
+  - lines 10040-10050: Feature `drift_diffusion.auger_recombination` - Auger recombination
+  - lines 10052-10060: Feature `drift_diffusion.symmetry` - Symmetry
+  - lines 10062-10094: Feature `drift_diffusion.generation` - Generation
+  - lines 10096-10113: Feature `drift_diffusion.impact_ionization` - Impact ionization
+  - lines 10115-10139: Feature `drift_diffusion.geiger_mode` - Single-photon avalanche diode
+  - lines 10141-10167: Feature `drift_diffusion.band_to_band_tunneling` - Band-to-band tunnelling
+  - lines 10169-10184: Feature `drift_diffusion.trap_assisted_tunneling` - Trap-assisted tunnelling
+  - lines 10186-10202: Feature `drift_diffusion.thermionic_emission` - Thermionic emission
+  - lines 10204-10216: Feature `drift_diffusion.small_signal_admittance` - Small-signal admittance
+  - lines 10218-10231: Feature `drift_diffusion.small_signal_response` - Small-signal response
+  - lines 10233-10241: Feature `drift_diffusion.transient_probe` - Semiconductor probe
+  - lines 10243-10254: Feature `drift_diffusion.transient_current` - Transient terminal current
+  - lines 10256-10302: Feature `drift_diffusion.schottky_contact` - Schottky contact
+  - lines 10304-10325: Feature `drift_diffusion.nonlocal_band_to_band_tunneling` - Non-local band-to-band tunnelling
+  - lines 10327-10409: Feature `drift_diffusion.light_emission` - Light emission
+  - lines 10411-10417: Feature `drift_diffusion.light_profile` - Light along the device
+  - lines 10419-10432: Feature `drift_diffusion.interface_charge` - Fixed interface charge
+  - lines 10434-10453: Feature `drift_diffusion.surface_recombination` - Surface recombination
+  - lines 10455-10498: Feature `drift_diffusion.interface_traps` - Interface traps
+  - lines 10500-10521: Feature `drift_diffusion.device_noise` - Noise of a terminal current
+  - lines 10523-10540: Feature `drift_diffusion.dopant_spread` - Spread from random dopants
+  - lines 10542-10600: Feature `drift_diffusion.quantum_well` - Quantum wells
+  - lines 10602-10623: Feature `drift_diffusion.gain_spectrum` - Gain spectrum of the wells
+  - lines 10625-10631: Feature `drift_diffusion.well_subbands` - Energy levels of the wells
+  - lines 10633-10668: Feature `drift_diffusion.external_circuit` - External circuit
+  - lines 10670-10677: Feature `drift_diffusion.circuit_probe` - Circuit probe
+- lines 10679-10935: Physics type `elastic_waves` - Elastic and Acoustic Waves, time domain (2D, in-plane)
+- lines 10937-11405: Physics type `electric_currents` - Electric Currents
+  - lines 10965-10977: Settings (PhysicsSpec.settings)
+  - lines 10979-10995: Material properties (MaterialSpec.properties)
+  - lines 10997-11028: Fields
+  - lines 11030-11036: Source slots
+  - lines 11038-11056: Feature `electric_currents.voltage` - Voltage
+  - lines 11058-11075: Feature `electric_currents.terminal` - Terminal
+  - lines 11077-11085: Feature `electric_currents.current_density` - Current density
+  - lines 11087-11096: Feature `electric_currents.symmetry` - Symmetry
+  - lines 11098-11106: Feature `electric_currents.current_source` - Current source
+  - lines 11108-11114: Feature `electric_currents.potential_probe` - Potential probe
+  - lines 11116-11142: Feature `electric_currents.design_region` - Design region
+  - lines 11144-11154: Feature `electric_currents.adjoint_objective` - Optimization objective
+  - lines 11156-11175: Feature `electric_currents.conductance_matrix` - Conductance matrix
+  - lines 11177-11208: Feature `electric_currents.infinite_elements` - Infinite elements
+  - lines 11210-11231: Feature `electric_currents.periodic_condition` - Periodic condition
+  - lines 11233-11260: Feature `electric_currents.contact_layer` - Contact layer
+  - lines 11262-11284: Feature `electric_currents.current_shell` - Current shell
+  - lines 11286-11310: Feature `electric_currents.bem_exterior` - Open exterior (boundary elements)
+  - lines 11312-11355: Feature `electric_currents.electrode_reaction` - Electrode reaction
+  - lines 11357-11387: Feature `electric_currents.hall_effect` - Hall effect
+  - lines 11389-11405: Feature `electric_currents.anisotropic_magnetoresistance` - Anisotropic magnetoresistance
+- lines 11407-11878: Physics type `electric_currents_ac` - Electric Currents, AC
+  - lines 11428-11440: Settings (PhysicsSpec.settings)
+  - lines 11442-11465: Material properties (MaterialSpec.properties)
+  - lines 11467-11511: Fields
+  - lines 11513-11515: Source slots
+  - lines 11517-11523: Feature `electric_currents_ac.ground` - Ground
+  - lines 11525-11550: Feature `electric_currents_ac.terminal` - Terminal
+  - lines 11552-11569: Feature `electric_currents_ac.current_density` - Current density
+  - lines 11571-11584: Feature `electric_currents_ac.current_source` - Current source
+  - lines 11586-11594: Feature `electric_currents_ac.probe` - Potential probe
+  - lines 11596-11603: Feature `electric_currents_ac.external_circuit` - External circuit
+  - lines 11605-11627: Feature `electric_currents_ac.force_calculation` - Force and torque
+  - lines 11629-11696: Feature `electric_currents_ac.breakdown_integral` - Breakdown (ionisation integral)
+  - lines 11698-11713: Feature `electric_currents_ac.admittance_matrix` - Admittance matrix
+  - lines 11715-11755: Feature `electric_currents_ac.line_parameters` - Line parameters
+  - lines 11757-11788: Feature `electric_currents_ac.infinite_elements` - Infinite elements
+  - lines 11790-11819: Feature `electric_currents_ac.periodic_condition` - Periodic condition
+  - lines 11821-11847: Feature `electric_currents_ac.contact_layer` - Contact layer
+  - lines 11849-11870: Feature `electric_currents_ac.current_shell` - Current shell
+  - lines 11872-11878: Feature `electric_currents_ac.symmetry` - Symmetry
+- lines 11880-12408: Physics type `electric_currents_transient` - Electric Currents, Transient
+  - lines 11909-11966: Settings (PhysicsSpec.settings)
+  - lines 11968-12034: Material properties (MaterialSpec.properties)
+  - lines 12036-12088: Fields
+  - lines 12090-12094: Source slots
+  - lines 12096-12102: Feature `electric_currents_transient.ground` - Ground
+  - lines 12104-12124: Feature `electric_currents_transient.terminal` - Terminal
+  - lines 12126-12135: Feature `electric_currents_transient.current_source` - Current source
+  - lines 12137-12153: Feature `electric_currents_transient.current_density` - Current density
+  - lines 12155-12163: Feature `electric_currents_transient.probe` - Potential probe
+  - lines 12165-12178: Feature `electric_currents_transient.temperature_change` - Temperature change
+  - lines 12180-12187: Feature `electric_currents_transient.external_circuit` - External circuit
+  - lines 12189-12196: Feature `electric_currents_transient.circuit_probe` - Circuit probe
+  - lines 12198-12224: Feature `electric_currents_transient.contact_layer` - Contact layer
+  - lines 12226-12247: Feature `electric_currents_transient.current_shell` - Current shell
+  - lines 12249-12280: Feature `electric_currents_transient.infinite_elements` - Infinite elements
+  - lines 12282-12311: Feature `electric_currents_transient.periodic_condition` - Periodic condition
+  - lines 12313-12338: Feature `electric_currents_transient.force_calculation` - Force and torque
+  - lines 12340-12400: Feature `electric_currents_transient.breakdown_integral` - Breakdown (ionisation integral)
+  - lines 12402-12408: Feature `electric_currents_transient.symmetry` - Symmetry
+- lines 12410-12522: Physics type `electromigration` - Electromigration and stress migration
+- lines 12524-13054: Physics type `electrostatics` - Electrostatics
+  - lines 12555-12571: Settings (PhysicsSpec.settings)
+  - lines 12573-12606: Material properties (MaterialSpec.properties)
+  - lines 12608-12644: Fields
+  - lines 12646-12649: Source slots
+  - lines 12651-12682: Feature `electrostatics.voltage` - Voltage
+  - lines 12684-12705: Feature `electrostatics.terminal` - Terminal
+  - lines 12707-12715: Feature `electrostatics.surface_charge` - Surface charge
+  - lines 12717-12726: Feature `electrostatics.symmetry` - Symmetry
+  - lines 12728-12736: Feature `electrostatics.charge_density` - Charge density
+  - lines 12738-12744: Feature `electrostatics.potential_probe` - Potential probe
+  - lines 12746-12772: Feature `electrostatics.design_region` - Design region
+  - lines 12774-12784: Feature `electrostatics.adjoint_objective` - Optimization objective
+  - lines 12786-12805: Feature `electrostatics.capacitance_matrix` - Capacitance matrix
+  - lines 12807-12838: Feature `electrostatics.infinite_elements` - Infinite elements
+  - lines 12840-12861: Feature `electrostatics.periodic_condition` - Periodic condition
+  - lines 12863-12884: Feature `electrostatics.contact_layer` - Contact layer
+  - lines 12886-12906: Feature `electrostatics.current_shell` - Current shell
+  - lines 12908-12932: Feature `electrostatics.bem_exterior` - Open exterior (boundary elements)
+  - lines 12934-12963: Feature `electrostatics.electrolyte` - Electrolyte
+  - lines 12965-12985: Feature `electrostatics.force_calculation` - Force and torque
+  - lines 12987-13040: Feature `electrostatics.breakdown_integral` - Breakdown (ionisation integral)
+  - lines 13042-13054: Feature `electrostatics.temperature_change` - Temperature change
+- lines 13056-13240: Physics type `electrostatics_bem` - Electrostatics, boundary elements
+- lines 13242-13478: Physics type `em_eme` - Electromagnetic Waves, eigenmode expansion (2D)
+- lines 13480-13754: Physics type `em_eme_3d` - Electromagnetic Waves, eigenmode expansion (3D)
+- lines 13756-14457: Physics type `em_fdfd_3d` - Electromagnetic Waves, frequency domain (3D)
+  - lines 13786-13815: Settings (PhysicsSpec.settings)
+  - lines 13817-13854: Material properties (MaterialSpec.properties)
+  - lines 13856-13884: Fields
+  - lines 13886-13890: Source slots
+  - lines 13892-13898: Feature `em_fdfd_3d.pec_domain` - Perfect electric conductor
+  - lines 13900-13918: Feature `em_fdfd_3d.resonance_table` - Resonance table
+  - lines 13920-13946: Feature `em_fdfd_3d.bloch_bands` - Band diagram (few full solves)
+  - lines 13948-13956: Feature `em_fdfd_3d.bloch_band_curves` - Band diagram plot
+  - lines 13958-13972: Feature `em_fdfd_3d.dipole_source` - Dipole source
+  - lines 13974-13988: Feature `em_fdfd_3d.volume_current` - Volume current
+  - lines 13990-13999: Feature `em_fdfd_3d.s_parameters` - S-parameter table
+  - lines 14001-14010: Feature `em_fdfd_3d.absorbed_power_total` - Absorbed power
+  - lines 14012-14052: Feature `em_fdfd_3d.wave_port` - Wave port
+  - lines 14054-14099: Feature `em_fdfd_3d.far_field` - Far-field pattern
+  - lines 14101-14131: Feature `em_fdfd_3d.surface_impedance` - Surface impedance (lossy conductor)
+  - lines 14133-14159: Feature `em_fdfd_3d.sheet_impedance` - Sheet impedance
+  - lines 14161-14180: Feature `em_fdfd_3d.lumped_port` - Lumped port
+  - lines 14182-14200: Feature `em_fdfd_3d.touchstone` - Touchstone export
+  - lines 14202-14227: Feature `em_fdfd_3d.beam_envelope` - Beam envelope
+  - lines 14229-14263: Feature `em_fdfd_3d.chi2_medium` - Second-order nonlinear medium
+  - lines 14265-14303: Feature `em_fdfd_3d.chi3_medium` - Third-order nonlinear medium
+  - lines 14305-14321: Feature `em_fdfd_3d.harmonic_generation` - Harmonic generation
+  - lines 14323-14360: Feature `em_fdfd_3d.nonlinear_mixing` - Nonlinear mixing
+  - lines 14362-14398: Feature `em_fdfd_3d.periodic_port` - Periodic port
+  - lines 14400-14430: Feature `em_fdfd_3d.design_region` - Design region
+  - lines 14432-14457: Feature `em_fdfd_3d.adjoint_objective` - Optimization objective
+- lines 14459-14901: Physics type `em_fdfd_bor` - Electromagnetic Waves, frequency domain (axisymmetric, azimuthal order m)
+  - lines 14490-14525: Settings (PhysicsSpec.settings)
+  - lines 14527-14546: Material properties (MaterialSpec.properties)
+  - lines 14548-14572: Fields
+  - lines 14574-14578: Source slots
+  - lines 14580-14596: Feature `em_fdfd_bor.point_source` - Point source
+  - lines 14598-14606: Feature `em_fdfd_bor.field_probe` - Field probe
+  - lines 14608-14614: Feature `em_fdfd_bor.pec_domain` - Perfect electric conductor
+  - lines 14616-14635: Feature `em_fdfd_bor.mode_source` - Mode source
+  - lines 14637-14675: Feature `em_fdfd_bor.focused_beam` - Focused beam
+  - lines 14677-14689: Feature `em_fdfd_bor.flux_monitor` - Flux monitor
+  - lines 14691-14707: Feature `em_fdfd_bor.mode_monitor` - Mode monitor
+  - lines 14709-14724: Feature `em_fdfd_bor.sparameters` - S-parameters
+  - lines 14726-14741: Feature `em_fdfd_bor.far_field` - Far-field pattern
+  - lines 14743-14755: Feature `em_fdfd_bor.optical_force` - Optical force
+  - lines 14757-14771: Feature `em_fdfd_bor.resonance_table` - Resonance table
+  - lines 14773-14790: Feature `em_fdfd_bor.loss_budget` - Loss budget
+  - lines 14792-14864: Feature `em_fdfd_bor.cavity_drive` - Cavity drive
+  - lines 14866-14885: Feature `em_fdfd_bor.quantum_readout` - Quantum readout
+  - lines 14887-14901: Feature `em_fdfd_bor.sideband_spectrum` - Sidebands of turned light
+- lines 14903-15093: Physics type `em_fdfd_conical` - Electromagnetic Waves, frequency domain (out-of-plane wave number k_z)
+- lines 15095-15624: Physics type `em_fdfd_ez` - Electromagnetic Waves, frequency domain (2D, electric field out of plane)
+  - lines 15117-15130: Settings (PhysicsSpec.settings)
+  - lines 15132-15148: Material properties (MaterialSpec.properties)
+  - lines 15150-15167: Fields
+  - lines 15169-15171: Source slots
+  - lines 15173-15182: Feature `em_fdfd_ez.point_source` - Point source
+  - lines 15184-15196: Feature `em_fdfd_ez.line_source` - Line source
+  - lines 15198-15212: Feature `em_fdfd_ez.gaussian_beam` - Gaussian beam
+  - lines 15214-15223: Feature `em_fdfd_ez.plane_wave_tfsf` - Plane wave box (+x)
+  - lines 15225-15252: Feature `em_fdfd_ez.mode_source` - Mode source
+  - lines 15254-15268: Feature `em_fdfd_ez.focused_beam` - Focused beam
+  - lines 15270-15276: Feature `em_fdfd_ez.pec_domain` - Perfect electric conductor
+  - lines 15278-15291: Feature `em_fdfd_ez.conducting_sheet` - Conducting sheet
+  - lines 15293-15307: Feature `em_fdfd_ez.effective_index` - Effective index (2.5D)
+  - lines 15309-15329: Feature `em_fdfd_ez.phase_change_medium` - Phase-change medium
+  - lines 15331-15339: Feature `em_fdfd_ez.field_probe` - Field probe
+  - lines 15341-15351: Feature `em_fdfd_ez.flux_monitor` - Flux monitor
+  - lines 15353-15376: Feature `em_fdfd_ez.mode_monitor` - Mode monitor
+  - lines 15378-15394: Feature `em_fdfd_ez.sparameters` - S-parameters
+  - lines 15396-15404: Feature `em_fdfd_ez.far_field` - Far-field pattern
+  - lines 15406-15416: Feature `em_fdfd_ez.adjoint_objective` - Optimization objective
+  - lines 15418-15433: Feature `em_fdfd_ez.design_region` - Design region
+  - lines 15435-15453: Feature `em_fdfd_ez.shape_region` - Shape region
+  - lines 15455-15466: Feature `em_fdfd_ez.resonance_table` - Resonance table
+  - lines 15468-15480: Feature `em_fdfd_ez.bloch_bands` - Band diagram (few full solves)
+  - lines 15482-15490: Feature `em_fdfd_ez.bloch_band_curves` - Band diagram plot
+  - lines 15492-15502: Feature `em_fdfd_ez.loss_budget` - Loss budget
+  - lines 15504-15510: Feature `em_fdfd_ez.stored_photons` - Stored photons
+  - lines 15512-15535: Feature `em_fdfd_ez.nonlinear_mode_coupling` - Nonlinear mode coupling
+  - lines 15537-15554: Feature `em_fdfd_ez.squeezing_transfer` - Squeezing transfer
+  - lines 15556-15580: Feature `em_fdfd_ez.cavity_drive` - Cavity drive
+  - lines 15582-15597: Feature `em_fdfd_ez.quantum_readout` - Quantum readout
+  - lines 15599-15624: Feature `em_fdfd_ez.parametric_source` - Parametric source
+- lines 15626-16204: Physics type `em_fdfd_hz` - Electromagnetic Waves, frequency domain (2D, magnetic field out of plane)
+  - lines 15649-15662: Settings (PhysicsSpec.settings)
+  - lines 15664-15697: Material properties (MaterialSpec.properties)
+  - lines 15699-15723: Fields
+  - lines 15725-15729: Source slots
+  - lines 15731-15750: Feature `em_fdfd_hz.point_source` - Point source
+  - lines 15752-15767: Feature `em_fdfd_hz.line_source` - Line source
+  - lines 15769-15785: Feature `em_fdfd_hz.gaussian_beam` - Gaussian beam
+  - lines 15787-15796: Feature `em_fdfd_hz.plane_wave_tfsf` - Plane wave box (+x)
+  - lines 15798-15826: Feature `em_fdfd_hz.mode_source` - Mode source
+  - lines 15828-15842: Feature `em_fdfd_hz.focused_beam` - Focused beam
+  - lines 15844-15853: Feature `em_fdfd_hz.pec_domain` - Perfect electric conductor
+  - lines 15855-15868: Feature `em_fdfd_hz.conducting_sheet` - Conducting sheet
+  - lines 15870-15884: Feature `em_fdfd_hz.effective_index` - Effective index (2.5D)
+  - lines 15886-15906: Feature `em_fdfd_hz.phase_change_medium` - Phase-change medium
+  - lines 15908-15916: Feature `em_fdfd_hz.field_probe` - Field probe
+  - lines 15918-15930: Feature `em_fdfd_hz.flux_monitor` - Flux monitor
+  - lines 15932-15956: Feature `em_fdfd_hz.mode_monitor` - Mode monitor
+  - lines 15958-15974: Feature `em_fdfd_hz.sparameters` - S-parameters
+  - lines 15976-15984: Feature `em_fdfd_hz.far_field` - Far-field pattern
+  - lines 15986-15996: Feature `em_fdfd_hz.adjoint_objective` - Optimization objective
+  - lines 15998-16013: Feature `em_fdfd_hz.design_region` - Design region
+  - lines 16015-16033: Feature `em_fdfd_hz.shape_region` - Shape region
+  - lines 16035-16046: Feature `em_fdfd_hz.resonance_table` - Resonance table
+  - lines 16048-16060: Feature `em_fdfd_hz.bloch_bands` - Band diagram (few full solves)
+  - lines 16062-16070: Feature `em_fdfd_hz.bloch_band_curves` - Band diagram plot
+  - lines 16072-16082: Feature `em_fdfd_hz.loss_budget` - Loss budget
+  - lines 16084-16090: Feature `em_fdfd_hz.stored_photons` - Stored photons
+  - lines 16092-16115: Feature `em_fdfd_hz.nonlinear_mode_coupling` - Nonlinear mode coupling
+  - lines 16117-16134: Feature `em_fdfd_hz.squeezing_transfer` - Squeezing transfer
+  - lines 16136-16160: Feature `em_fdfd_hz.cavity_drive` - Cavity drive
+  - lines 16162-16177: Feature `em_fdfd_hz.quantum_readout` - Quantum readout
+  - lines 16179-16204: Feature `em_fdfd_hz.parametric_source` - Parametric source
+- lines 16206-16915: Physics type `em_fdfd_nonlinear` - Nonlinear optics, frequency domain (2D, harmonic channels)
+  - lines 16226-16255: Settings (PhysicsSpec.settings)
+  - lines 16257-16270: Material properties (MaterialSpec.properties)
+  - lines 16272-16312: Fields
+  - lines 16314-16318: Source slots
+  - lines 16320-16348: Feature `em_fdfd_nonlinear.harmonic_channel` - Harmonic channel
+  - lines 16350-16393: Feature `em_fdfd_nonlinear.chi2_medium` - Second-order nonlinear medium
+  - lines 16395-16480: Feature `em_fdfd_nonlinear.chi3_medium` - Third-order nonlinear medium
+  - lines 16482-16507: Feature `em_fdfd_nonlinear.surface_chi2` - Surface second-order nonlinearity
+  - lines 16509-16537: Feature `em_fdfd_nonlinear.sheet_nonlinearity` - Nonlinear sheet
+  - lines 16539-16575: Feature `em_fdfd_nonlinear.power_sweep` - Power sweep (hysteresis, S-curve)
+  - lines 16577-16589: Feature `em_fdfd_nonlinear.pec_domain` - Perfect electric conductor
+  - lines 16591-16614: Feature `em_fdfd_nonlinear.conducting_sheet` - Conducting sheet
+  - lines 16616-16640: Feature `em_fdfd_nonlinear.design_region` - Design region
+  - lines 16642-16675: Feature `em_fdfd_nonlinear.poling_design` - Poling design
+  - lines 16677-16703: Feature `em_fdfd_nonlinear.point_source` - Point source
+  - lines 16705-16725: Feature `em_fdfd_nonlinear.line_source` - Line source
+  - lines 16727-16749: Feature `em_fdfd_nonlinear.gaussian_beam` - Gaussian beam
+  - lines 16751-16770: Feature `em_fdfd_nonlinear.plane_wave_tfsf` - Plane wave box (+x)
+  - lines 16772-16805: Feature `em_fdfd_nonlinear.mode_source` - Mode source
+  - lines 16807-16824: Feature `em_fdfd_nonlinear.field_probe` - Field probe
+  - lines 16826-16841: Feature `em_fdfd_nonlinear.flux_monitor` - Flux monitor
+  - lines 16843-16872: Feature `em_fdfd_nonlinear.mode_monitor` - Mode monitor
+  - lines 16874-16888: Feature `em_fdfd_nonlinear.far_field` - Far-field pattern
+  - lines 16890-16915: Feature `em_fdfd_nonlinear.adjoint_objective` - Optimization objective
+- lines 16917-17124: Physics type `em_fdfd_sphere` - Electromagnetic Waves, frequency domain (spherically symmetric, multipole orders)
+- lines 17126-17720: Physics type `em_fdtd_3d` - Electromagnetic Waves, time domain (3D)
+  - lines 17147-17187: Settings (PhysicsSpec.settings)
+  - lines 17189-17202: Material properties (MaterialSpec.properties)
+  - lines 17204-17238: Fields
+  - lines 17240-17244: Source slots
+  - lines 17246-17260: Feature `em_fdtd_3d.dipole_source` - Dipole source
+  - lines 17262-17270: Feature `em_fdtd_3d.field_probe` - Field probe
+  - lines 17272-17295: Feature `em_fdtd_3d.resonance_monitor` - Resonance finder
+  - lines 17297-17315: Feature `em_fdtd_3d.flux_plane` - Flux plane
+  - lines 17317-17332: Feature `em_fdtd_3d.flux_box` - Flux box
+  - lines 17334-17347: Feature `em_fdtd_3d.dft_plane` - Field map layer
+  - lines 17349-17359: Feature `em_fdtd_3d.pec_domain` - Perfect electric conductor
+  - lines 17361-17380: Feature `em_fdtd_3d.plane_wave_source` - Plane wave
+  - lines 17382-17410: Feature `em_fdtd_3d.mode_source` - Mode source
+  - lines 17412-17433: Feature `em_fdtd_3d.mode_monitor` - Mode monitor
+  - lines 17435-17480: Feature `em_fdtd_3d.far_field` - Far-field pattern
+  - lines 17482-17511: Feature `em_fdtd_3d.gaussian_beam_source` - Gaussian beam
+  - lines 17513-17544: Feature `em_fdtd_3d.focused_beam_source` - Focused beam
+  - lines 17546-17578: Feature `em_fdtd_3d.sparameters` - S-parameters (all ports)
+  - lines 17580-17605: Feature `em_fdtd_3d.design_region` - Design region
+  - lines 17607-17637: Feature `em_fdtd_3d.shape_region` - Shape region
+  - lines 17639-17663: Feature `em_fdtd_3d.adjoint_objective` - Optimization objective
+  - lines 17665-17691: Feature `em_fdtd_3d.nonlinear_medium` - Nonlinear medium
+  - lines 17693-17720: Feature `em_fdtd_3d.gain_medium` - Gain medium
+- lines 17722-17992: Physics type `em_fdtd_bor` - Electromagnetic Waves, time domain (axisymmetric, azimuthal order m)
+- lines 17994-18400: Physics type `em_fdtd_ez` - Electromagnetic Waves, time domain (2D, electric field out of plane)
+  - lines 18010-18042: Settings (PhysicsSpec.settings)
+  - lines 18044-18054: Material properties (MaterialSpec.properties)
+  - lines 18056-18080: Fields
+  - lines 18082-18085: Source slots
+  - lines 18087-18098: Feature `em_fdtd_ez.point_source` - Point source
+  - lines 18100-18114: Feature `em_fdtd_ez.line_source` - Line source
+  - lines 18116-18132: Feature `em_fdtd_ez.gaussian_beam` - Gaussian beam
+  - lines 18134-18145: Feature `em_fdtd_ez.plane_wave_tfsf` - Plane wave box (+x)
+  - lines 18147-18173: Feature `em_fdtd_ez.mode_source` - Mode source
+  - lines 18175-18181: Feature `em_fdtd_ez.pec_domain` - Perfect electric conductor
+  - lines 18183-18197: Feature `em_fdtd_ez.effective_index` - Effective index (2.5D)
+  - lines 18199-18219: Feature `em_fdtd_ez.nonlinear_medium` - Nonlinear medium
+  - lines 18221-18246: Feature `em_fdtd_ez.gain_medium` - Gain medium
+  - lines 18248-18268: Feature `em_fdtd_ez.phase_change_medium` - Phase-change medium
+  - lines 18270-18278: Feature `em_fdtd_ez.field_probe` - Field probe
+  - lines 18280-18293: Feature `em_fdtd_ez.resonance_monitor` - Resonance finder
+  - lines 18295-18312: Feature `em_fdtd_ez.flux_monitor` - Flux monitor
+  - lines 18314-18342: Feature `em_fdtd_ez.mode_monitor` - Mode monitor
+  - lines 18344-18365: Feature `em_fdtd_ez.sparameters` - S-parameters
+  - lines 18367-18385: Feature `em_fdtd_ez.dft_monitor` - Field map monitor
+  - lines 18387-18400: Feature `em_fdtd_ez.far_field` - Far-field pattern
+- lines 18402-18841: Physics type `em_fdtd_hz` - Electromagnetic Waves, time domain (2D, magnetic field out of plane)
+  - lines 18421-18455: Settings (PhysicsSpec.settings)
+  - lines 18457-18472: Material properties (MaterialSpec.properties)
+  - lines 18474-18498: Fields
+  - lines 18500-18504: Source slots
+  - lines 18506-18528: Feature `em_fdtd_hz.point_source` - Point source
+  - lines 18530-18548: Feature `em_fdtd_hz.line_source` - Line source
+  - lines 18550-18570: Feature `em_fdtd_hz.gaussian_beam` - Gaussian beam
+  - lines 18572-18583: Feature `em_fdtd_hz.plane_wave_tfsf` - Plane wave box (+x)
+  - lines 18585-18612: Feature `em_fdtd_hz.mode_source` - Mode source
+  - lines 18614-18620: Feature `em_fdtd_hz.pec_domain` - Perfect electric conductor
+  - lines 18622-18636: Feature `em_fdtd_hz.effective_index` - Effective index (2.5D)
+  - lines 18638-18659: Feature `em_fdtd_hz.nonlinear_medium` - Nonlinear medium
+  - lines 18661-18686: Feature `em_fdtd_hz.gain_medium` - Gain medium
+  - lines 18688-18708: Feature `em_fdtd_hz.phase_change_medium` - Phase-change medium
+  - lines 18710-18718: Feature `em_fdtd_hz.field_probe` - Field probe
+  - lines 18720-18733: Feature `em_fdtd_hz.resonance_monitor` - Resonance finder
+  - lines 18735-18752: Feature `em_fdtd_hz.flux_monitor` - Flux monitor
+  - lines 18754-18783: Feature `em_fdtd_hz.mode_monitor` - Mode monitor
+  - lines 18785-18806: Feature `em_fdtd_hz.sparameters` - S-parameters
+  - lines 18808-18826: Feature `em_fdtd_hz.dft_monitor` - Field map monitor
+  - lines 18828-18841: Feature `em_fdtd_hz.far_field` - Far-field pattern
+- lines 18843-19262: Physics type `em_modes` - Electromagnetic Waves, cross-section modes
+  - lines 18872-18945: Settings (PhysicsSpec.settings)
+  - lines 18947-18979: Material properties (MaterialSpec.properties)
+  - lines 18981-19001: Fields
+  - lines 19003-19007: Source slots
+  - lines 19009-19018: Feature `em_modes.mode_table` - Mode table
+  - lines 19020-19032: Feature `em_modes.mode_dispersion` - Mode dispersion
+  - lines 19034-19064: Feature `em_modes.shg_overlap` - Second-harmonic overlap
+  - lines 19066-19080: Feature `em_modes.bend_overlap` - Straight-to-bend overlap
+  - lines 19082-19107: Feature `em_modes.roughness_loss` - Roughness scattering loss
+  - lines 19109-19141: Feature `em_modes.fibre_coupling` - Fibre coupling
+  - lines 19143-19160: Feature `em_modes.ring_dispersion` - Ring integrated dispersion
+  - lines 19162-19171: Feature `em_modes.pec_domain` - Perfect electric conductor
+  - lines 19173-19192: Feature `em_modes.loss_budget` - Loss budget (ring)
+  - lines 19194-19241: Feature `em_modes.cavity_drive` - Cavity drive
+  - lines 19243-19262: Feature `em_modes.quantum_readout` - Quantum readout
+- lines 19264-19530: Physics type `fluid_flow_3d` - Fluid Flow (3D, lattice Boltzmann)
+- lines 19532-19916: Physics type `frame` - Frame (beams and trusses)
+- lines 19918-20060: Physics type `general_form_pde` - General form PDE
+- lines 20062-20521: Physics type `heat` - Heat Transfer in Solids
+  - lines 20077-20084: Settings (PhysicsSpec.settings)
+  - lines 20086-20105: Material properties (MaterialSpec.properties)
+  - lines 20107-20123: Fields
+  - lines 20125-20129: Source slots
+  - lines 20131-20138: Feature `heat.temperature` - Temperature
+  - lines 20140-20148: Feature `heat.heat_flux` - Heat flux
+  - lines 20150-20160: Feature `heat.convection` - Convective cooling
+  - lines 20162-20172: Feature `heat.radiation` - Surface-to-ambient radiation
+  - lines 20174-20188: Feature `heat.surface_to_surface_radiation` - Surface-to-surface radiation
+  - lines 20190-20196: Feature `heat.symmetry` - Symmetry
+  - lines 20198-20240: Feature `heat.contact_layer` - Contact layer (thin film or contact resistance)
+  - lines 20242-20253: Feature `heat.thermoelectric_junction` - Thermoelectric junction (Peltier heat)
+  - lines 20255-20263: Feature `heat.heat_source` - Heat source
+  - lines 20265-20272: Feature `heat.point_heat_source` - Point heat source
+  - lines 20274-20282: Feature `heat.fixed_temperature_domain` - Fixed temperature (domain)
+  - lines 20284-20298: Feature `heat.out_of_plane_convection` - Out-of-plane convection
+  - lines 20300-20308: Feature `heat.initial_temperature` - Initial temperature
+  - lines 20310-20321: Feature `heat.phase_change` - Phase change (latent heat)
+  - lines 20323-20329: Feature `heat.temperature_probe` - Temperature probe
+  - lines 20331-20384: Feature `heat.thermorefractive_noise` - Thermorefractive noise
+  - lines 20386-20427: Feature `heat.particle_noise` - Diffusing particle scattering
+  - lines 20429-20456: Feature `heat.design_region` - Design region
+  - lines 20458-20471: Feature `heat.adjoint_objective` - Optimization objective
+  - lines 20473-20493: Feature `heat.thermal_resistance_matrix` - Thermal resistance matrix
+  - lines 20495-20521: Feature `heat.thermal_impedance` - Thermal impedance over time
+- lines 20523-20748: Physics type `heat_fluid` - Heat Transfer in Fluids
+- lines 20750-21000: Physics type `laminar_flow` - Laminar Flow (2D)
+- lines 21002-21446: Physics type `magnetic_fields_ac` - Magnetic Fields, AC (2D)
+  - lines 21027-21055: Settings (PhysicsSpec.settings)
+  - lines 21057-21083: Material properties (MaterialSpec.properties)
+  - lines 21085-21126: Fields
+  - lines 21128-21130: Source slots
+  - lines 21132-21138: Feature `magnetic_fields_ac.magnetic_insulation` - Magnetic insulation
+  - lines 21140-21146: Feature `magnetic_fields_ac.symmetry` - Symmetry (field normal)
+  - lines 21148-21158: Feature `magnetic_fields_ac.external_field` - External magnetic field
+  - lines 21160-21168: Feature `magnetic_fields_ac.fixed_potential` - Fixed vector potential
+  - lines 21170-21180: Feature `magnetic_fields_ac.infinite_elements` - Infinite elements
+  - lines 21182-21192: Feature `magnetic_fields_ac.thin_gap` - Thin air gap
+  - lines 21194-21222: Feature `magnetic_fields_ac.bem_exterior` - Open exterior (boundary elements)
+  - lines 21224-21242: Feature `magnetic_fields_ac.periodic_condition` - Periodic condition
+  - lines 21244-21252: Feature `magnetic_fields_ac.current_source` - Current density
+  - lines 21254-21290: Feature `magnetic_fields_ac.coil` - Coil or conductor
+  - lines 21292-21319: Feature `magnetic_fields_ac.thin_layer` - Thin conducting layer
+  - lines 21321-21337: Feature `magnetic_fields_ac.impedance_boundary` - Impedance boundary
+  - lines 21339-21345: Feature `magnetic_fields_ac.probe` - Vector potential probe
+  - lines 21347-21354: Feature `magnetic_fields_ac.external_circuit` - External circuit
+  - lines 21356-21380: Feature `magnetic_fields_ac.core_loss` - Core loss (iron loss)
+  - lines 21382-21392: Feature `magnetic_fields_ac.laminated_core` - Laminated core
+  - lines 21394-21412: Feature `magnetic_fields_ac.impedance_matrix` - Impedance matrix
+  - lines 21414-21424: Feature `magnetic_fields_ac.force_calculation` - Force and torque
+  - lines 21426-21446: Feature `magnetic_fields_ac.moving_conductor` - Moving conductor
+- lines 21448-22081: Physics type `magnetic_fields_ac_3d` - Magnetic Fields, AC (3D)
+  - lines 21471-21520: Settings (PhysicsSpec.settings)
+  - lines 21522-21545: Material properties (MaterialSpec.properties)
+  - lines 21547-21588: Fields
+  - lines 21590-21592: Source slots
+  - lines 21594-21602: Feature `magnetic_fields_ac_3d.magnetic_insulation` - Magnetic insulation
+  - lines 21604-21610: Feature `magnetic_fields_ac_3d.perfect_magnetic_conductor` - Perfect magnetic conductor
+  - lines 21612-21618: Feature `magnetic_fields_ac_3d.symmetry` - Symmetry (field normal)
+  - lines 21620-21626: Feature `magnetic_fields_ac_3d.antisymmetry` - Antisymmetry (field tangential)
+  - lines 21628-21636: Feature `magnetic_fields_ac_3d.magnetic_field` - Applied magnetic field
+  - lines 21638-21653: Feature `magnetic_fields_ac_3d.external_field` - External magnetic field
+  - lines 21655-21702: Feature `magnetic_fields_ac_3d.coil` - Coil
+  - lines 21704-21731: Feature `magnetic_fields_ac_3d.solid_conductor` - Solid conductor
+  - lines 21733-21748: Feature `magnetic_fields_ac_3d.impedance_boundary` - Impedance boundary
+  - lines 21750-21770: Feature `magnetic_fields_ac_3d.thin_layer` - Thin conducting layer
+  - lines 21772-21792: Feature `magnetic_fields_ac_3d.thin_gap` - Thin air gap
+  - lines 21794-21837: Feature `magnetic_fields_ac_3d.moving_conductor` - Moving conductor
+  - lines 21839-21847: Feature `magnetic_fields_ac_3d.probe` - Magnetic probe
+  - lines 21849-21856: Feature `magnetic_fields_ac_3d.external_circuit` - External circuit
+  - lines 21858-21882: Feature `magnetic_fields_ac_3d.core_loss` - Core loss (iron loss)
+  - lines 21884-21899: Feature `magnetic_fields_ac_3d.impedance_matrix` - Impedance matrix
+  - lines 21901-21951: Feature `magnetic_fields_ac_3d.winding_capacitance` - Winding capacitance
+  - lines 21953-21979: Feature `magnetic_fields_ac_3d.winding_capacitance_matrix` - Winding capacitance matrix
+  - lines 21981-21992: Feature `magnetic_fields_ac_3d.laminated_core` - Laminated core
+  - lines 21994-22016: Feature `magnetic_fields_ac_3d.periodic_condition` - Periodic condition
+  - lines 22018-22045: Feature `magnetic_fields_ac_3d.infinite_elements` - Infinite elements
+  - lines 22047-22067: Feature `magnetic_fields_ac_3d.bem_exterior` - Open exterior (boundary elements)
+  - lines 22069-22081: Feature `magnetic_fields_ac_3d.force_calculation` - Force and torque
+- lines 22083-22299: Physics type `magnetic_fields_h_ac` - Magnetic Fields, H Formulation (AC)
+- lines 22301-22545: Physics type `magnetic_fields_h_ac_3d` - Magnetic Fields, H Formulation (AC, 3D)
+- lines 22547-22886: Physics type `magnetic_fields_h_transient` - Magnetic Fields, H Formulation (Transient)
+- lines 22888-23264: Physics type `magnetic_fields_h_transient_3d` - Magnetic Fields, H Formulation (Transient, 3D)
+- lines 23266-24114: Physics type `magnetic_fields_transient` - Magnetic Fields, Transient
+  - lines 23290-23321: Settings (PhysicsSpec.settings)
+  - lines 23323-23394: Material properties (MaterialSpec.properties)
+  - lines 23396-23445: Fields
+  - lines 23447-23449: Source slots
+  - lines 23451-23457: Feature `magnetic_fields_transient.magnetic_insulation` - Magnetic insulation
+  - lines 23459-23465: Feature `magnetic_fields_transient.perfect_magnetic_conductor` - Perfect magnetic conductor
+  - lines 23467-23480: Feature `magnetic_fields_transient.symmetry` - Symmetry (field normal)
+  - lines 23482-23504: Feature `magnetic_fields_transient.magnetic_field` - Applied magnetic field
+  - lines 23506-23534: Feature `magnetic_fields_transient.external_field` - External magnetic field
+  - lines 23536-23579: Feature `magnetic_fields_transient.coil` - Coil
+  - lines 23581-23608: Feature `magnetic_fields_transient.solid_conductor` - Solid conductor
+  - lines 23610-23618: Feature `magnetic_fields_transient.probe` - Magnetic probe
+  - lines 23620-23629: Feature `magnetic_fields_transient.bh_loop` - B-H loop
+  - lines 23631-23660: Feature `magnetic_fields_transient.harmonic_analysis` - Harmonic analysis
+  - lines 23662-23725: Feature `magnetic_fields_transient.moving_band` - Moving band (rotating machine)
+  - lines 23727-23795: Feature `magnetic_fields_transient.linear_moving_band` - Moving band (linear motor)
+  - lines 23797-23817: Feature `magnetic_fields_transient.moving_conductor` - Moving conductor
+  - lines 23819-23826: Feature `magnetic_fields_transient.external_circuit` - External circuit
+  - lines 23828-23835: Feature `magnetic_fields_transient.circuit_probe` - Circuit probe
+  - lines 23837-23858: Feature `magnetic_fields_transient.core_loss` - Core loss (iron loss)
+  - lines 23860-23882: Feature `magnetic_fields_transient.superconductor` - Superconductor (E-J power law)
+  - lines 23884-23903: Feature `magnetic_fields_transient.laminated_core` - Laminated core
+  - lines 23905-23923: Feature `magnetic_fields_transient.periodic_condition` - Periodic condition
+  - lines 23925-23936: Feature `magnetic_fields_transient.force_calculation` - Force and torque
+  - lines 23938-23973: Feature `magnetic_fields_transient.infinite_elements` - Infinite elements
+  - lines 23975-24006: Feature `magnetic_fields_transient.bem_exterior` - Open exterior (boundary elements)
+  - lines 24008-24034: Feature `magnetic_fields_transient.machine_outputs` - Machine outputs (motor / generator)
+  - lines 24036-24048: Feature `magnetic_fields_transient.machine_series` - Machine series
+  - lines 24050-24077: Feature `magnetic_fields_transient.thin_layer` - Thin conducting layer
+  - lines 24079-24102: Feature `magnetic_fields_transient.impedance_boundary` - Impedance boundary
+  - lines 24104-24114: Feature `magnetic_fields_transient.thin_gap` - Thin air gap
+- lines 24116-24981: Physics type `magnetic_fields_transient_3d` - Magnetic Fields, Transient (3D)
+  - lines 24145-24168: Settings (PhysicsSpec.settings)
+  - lines 24170-24228: Material properties (MaterialSpec.properties)
+  - lines 24230-24283: Fields
+  - lines 24285-24287: Source slots
+  - lines 24289-24297: Feature `magnetic_fields_transient_3d.magnetic_insulation` - Magnetic insulation
+  - lines 24299-24305: Feature `magnetic_fields_transient_3d.perfect_magnetic_conductor` - Perfect magnetic conductor
+  - lines 24307-24313: Feature `magnetic_fields_transient_3d.symmetry` - Symmetry (field normal)
+  - lines 24315-24321: Feature `magnetic_fields_transient_3d.antisymmetry` - Antisymmetry (field tangential)
+  - lines 24323-24340: Feature `magnetic_fields_transient_3d.magnetic_field` - Applied magnetic field
+  - lines 24342-24368: Feature `magnetic_fields_transient_3d.external_field` - External magnetic field
+  - lines 24370-24427: Feature `magnetic_fields_transient_3d.coil` - Coil
+  - lines 24429-24463: Feature `magnetic_fields_transient_3d.solid_conductor` - Solid conductor
+  - lines 24465-24535: Feature `magnetic_fields_transient_3d.moving_conductor` - Moving conductor
+  - lines 24537-24545: Feature `magnetic_fields_transient_3d.probe` - Magnetic probe
+  - lines 24547-24556: Feature `magnetic_fields_transient_3d.bh_loop` - B-H loop
+  - lines 24558-24585: Feature `magnetic_fields_transient_3d.harmonic_analysis` - Harmonic analysis
+  - lines 24587-24594: Feature `magnetic_fields_transient_3d.external_circuit` - External circuit
+  - lines 24596-24603: Feature `magnetic_fields_transient_3d.circuit_probe` - Circuit probe
+  - lines 24605-24630: Feature `magnetic_fields_transient_3d.infinite_elements` - Infinite elements
+  - lines 24632-24655: Feature `magnetic_fields_transient_3d.bem_exterior` - Open exterior (boundary elements)
+  - lines 24657-24679: Feature `magnetic_fields_transient_3d.periodic_condition` - Periodic condition
+  - lines 24681-24757: Feature `magnetic_fields_transient_3d.sliding_interface` - Sliding interface (rotor)
+  - lines 24759-24818: Feature `magnetic_fields_transient_3d.linear_sliding_interface` - Linear sliding interface (mover)
+  - lines 24820-24833: Feature `magnetic_fields_transient_3d.force_calculation` - Force and torque
+  - lines 24835-24860: Feature `magnetic_fields_transient_3d.machine_outputs` - Machine outputs (motor / generator)
+  - lines 24862-24871: Feature `magnetic_fields_transient_3d.machine_series` - Machine series
+  - lines 24873-24894: Feature `magnetic_fields_transient_3d.thin_layer` - Thin conducting layer
+  - lines 24896-24916: Feature `magnetic_fields_transient_3d.impedance_boundary` - Impedance boundary
+  - lines 24918-24938: Feature `magnetic_fields_transient_3d.thin_gap` - Thin air gap
+  - lines 24940-24958: Feature `magnetic_fields_transient_3d.laminated_core` - Laminated core
+  - lines 24960-24981: Feature `magnetic_fields_transient_3d.core_loss` - Core loss (iron loss)
+- lines 24983-25236: Physics type `magnetostatics` - Magnetostatics (2D)
+- lines 25238-25529: Physics type `magnetostatics_3d` - Magnetostatics (3D)
+- lines 25531-25756: Physics type `magnetostrictive_vibration` - Magnetostrictive vibration (2D)
+- lines 25758-26048: Physics type `magnetostrictive_vibration_3d` - Magnetostrictive vibration (3D)
+- lines 26050-26545: Physics type `membrane` - Membrane
+  - lines 26068-26120: Settings (PhysicsSpec.settings)
+  - lines 26122-26154: Material properties (MaterialSpec.properties)
+  - lines 26156-26172: Fields
+  - lines 26174-26179: Source slots
+  - lines 26181-26187: Feature `membrane.clamped` - Clamped
+  - lines 26189-26197: Feature `membrane.clamped_line` - Clamped line
+  - lines 26199-26205: Feature `membrane.simply_supported_line` - Simply supported line
+  - lines 26207-26213: Feature `membrane.simply_supported` - Simply supported
+  - lines 26215-26228: Feature `membrane.symmetry` - Symmetry
+  - lines 26230-26239: Feature `membrane.antisymmetry` - Antisymmetry
+  - lines 26241-26252: Feature `membrane.pressure_load` - Pressure load
+  - lines 26254-26265: Feature `membrane.line_force` - Line force
+  - lines 26267-26278: Feature `membrane.point_force` - Point force
+  - lines 26280-26291: Feature `membrane.line_force_line` - Line force on a line
+  - lines 26293-26299: Feature `membrane.field_probe` - Displacement probe
+  - lines 26301-26314: Feature `membrane.resonance_table` - Resonance table
+  - lines 26316-26342: Feature `membrane.beam_spot_coupling` - Beam-spot coupling
+  - lines 26344-26383: Feature `membrane.squeeze_film_damping` - Squeeze-film damping
+  - lines 26385-26436: Feature `membrane.port` - Port
+  - lines 26438-26474: Feature `membrane.mode_projection` - Mode projection
+  - lines 26476-26485: Feature `membrane.domain_energy` - Domain energy
+  - lines 26487-26497: Feature `membrane.initial_values` - Initial values
+  - lines 26499-26508: Feature `membrane.energy_monitor` - Energy monitor
+  - lines 26510-26545: Feature `membrane.time_domain_port` - Time-domain port
+- lines 26547-26666: Physics type `moisture_transport` - Moisture in solids
+- lines 26668-26752: Physics type `moving_mesh` - Moving mesh
+- lines 26754-27471: Physics type `nonlinear_solid` - Nonlinear Solid Mechanics (2D)
+  - lines 26771-26882: Settings (PhysicsSpec.settings)
+  - lines 26884-26912: Material properties (MaterialSpec.properties)
+  - lines 26914-26947: Fields
+  - lines 26949-26952: Source slots
+  - lines 26954-26963: Feature `nonlinear_solid.fixed` - Fixed
+  - lines 26965-26971: Feature `nonlinear_solid.roller` - Roller
+  - lines 26973-26989: Feature `nonlinear_solid.symmetry` - Symmetry
+  - lines 26991-27003: Feature `nonlinear_solid.displacement` - Displacement
+  - lines 27005-27018: Feature `nonlinear_solid.boundary_load` - Boundary load
+  - lines 27020-27030: Feature `nonlinear_solid.body_force` - Body force
+  - lines 27032-27049: Feature `nonlinear_solid.pressure_load` - Pressure (follows the surface)
+  - lines 27051-27090: Feature `nonlinear_solid.rigid_contact` - Rigid contact
+  - lines 27092-27121: Feature `nonlinear_solid.contact_pair` - Contact pair
+  - lines 27123-27154: Feature `nonlinear_solid.self_contact` - Self-contact
+  - lines 27156-27250: Feature `nonlinear_solid.material_model` - Material model
+  - lines 27252-27262: Feature `nonlinear_solid.temperature_change` - Temperature change
+  - lines 27264-27272: Feature `nonlinear_solid.solid_average` - Solid average
+  - lines 27274-27282: Feature `nonlinear_solid.solid_probe` - Solid probe
+  - lines 27284-27296: Feature `nonlinear_solid.safety_factor` - Safety factor
+  - lines 27298-27322: Feature `nonlinear_solid.spring_support` - Spring support
+  - lines 27324-27346: Feature `nonlinear_solid.elastic_layer` - Thin elastic layer
+  - lines 27348-27381: Feature `nonlinear_solid.cohesive_interface` - Cohesive interface (delamination)
+  - lines 27383-27418: Feature `nonlinear_solid.cycle_fatigue` - Fatigue life per cycle
+  - lines 27420-27439: Feature `nonlinear_solid.stress_fatigue` - Fatigue damage from stress
+  - lines 27441-27471: Feature `nonlinear_solid.history_fatigue` - Fatigue life of a recorded history
+- lines 27473-28203: Physics type `nonlinear_solid_3d` - Nonlinear Solid Mechanics (3D)
+  - lines 27490-27596: Settings (PhysicsSpec.settings)
+  - lines 27598-27648: Material properties (MaterialSpec.properties)
+  - lines 27650-27690: Fields
+  - lines 27692-27695: Source slots
+  - lines 27697-27706: Feature `nonlinear_solid_3d.fixed` - Fixed
+  - lines 27708-27714: Feature `nonlinear_solid_3d.roller` - Roller
+  - lines 27716-27732: Feature `nonlinear_solid_3d.symmetry` - Symmetry
+  - lines 27734-27746: Feature `nonlinear_solid_3d.displacement` - Displacement
+  - lines 27748-27763: Feature `nonlinear_solid_3d.boundary_load` - Boundary load
+  - lines 27765-27777: Feature `nonlinear_solid_3d.body_force` - Body force
+  - lines 27779-27795: Feature `nonlinear_solid_3d.pressure_load` - Pressure (follows the surface)
+  - lines 27797-27847: Feature `nonlinear_solid_3d.rigid_contact` - Rigid contact
+  - lines 27849-27882: Feature `nonlinear_solid_3d.contact_pair` - Contact pair
+  - lines 27884-27978: Feature `nonlinear_solid_3d.material_model` - Material model
+  - lines 27980-27990: Feature `nonlinear_solid_3d.temperature_change` - Temperature change
+  - lines 27992-28000: Feature `nonlinear_solid_3d.solid_average` - Solid average
+  - lines 28002-28010: Feature `nonlinear_solid_3d.solid_probe` - Solid probe
+  - lines 28012-28024: Feature `nonlinear_solid_3d.safety_factor` - Safety factor
+  - lines 28026-28054: Feature `nonlinear_solid_3d.spring_support` - Spring support
+  - lines 28056-28078: Feature `nonlinear_solid_3d.elastic_layer` - Thin elastic layer
+  - lines 28080-28113: Feature `nonlinear_solid_3d.cohesive_interface` - Cohesive interface (delamination)
+  - lines 28115-28150: Feature `nonlinear_solid_3d.cycle_fatigue` - Fatigue life per cycle
+  - lines 28152-28171: Feature `nonlinear_solid_3d.stress_fatigue` - Fatigue damage from stress
+  - lines 28173-28203: Feature `nonlinear_solid_3d.history_fatigue` - Fatigue life of a recorded history
+- lines 28205-28624: Physics type `plate` - Plate (Reissner-Mindlin, 2D)
+  - lines 28220-28255: Settings (PhysicsSpec.settings)
+  - lines 28257-28263: Material properties (MaterialSpec.properties)
+  - lines 28265-28295: Fields
+  - lines 28297-28300: Source slots
+  - lines 28302-28308: Feature `plate.clamped` - Clamped
+  - lines 28310-28316: Feature `plate.simply_supported` - Simply supported
+  - lines 28318-28324: Feature `plate.symmetry` - Symmetry
+  - lines 28326-28336: Feature `plate.pressure` - Pressure
+  - lines 28338-28346: Feature `plate.point_force` - Point force
+  - lines 28348-28366: Feature `plate.initial_values` - Initial values
+  - lines 28368-28376: Feature `plate.plate_probe` - Plate probe
+  - lines 28378-28401: Feature `plate.fluid_film` - Fluid film
+  - lines 28403-28422: Feature `plate.film_port` - Film port
+  - lines 28424-28443: Feature `plate.film_opening` - Film opening
+  - lines 28445-28455: Feature `plate.film_monitor` - Film monitor
+  - lines 28457-28513: Feature `plate.layer` - Layer
+  - lines 28515-28527: Feature `plate.thermal_load` - Temperature change
+  - lines 28529-28535: Feature `plate.layer_stress` - Layer stresses
+  - lines 28537-28544: Feature `plate.bow` - Bow and curvature
+  - lines 28546-28554: Feature `plate.layer_charge` - Electrode charge
+  - lines 28556-28570: Feature `plate.deposition_table` - Wafer bow layer by layer
+  - lines 28572-28580: Feature `plate.energy_monitor` - Energy monitor
+  - lines 28582-28588: Feature `plate.resonance_table` - Resonance table
+  - lines 28590-28598: Feature `plate.mode_shapes` - Mode shapes
+  - lines 28600-28606: Feature `plate.buckling_table` - Buckling table
+  - lines 28608-28616: Feature `plate.base_acceleration` - Base acceleration
+  - lines 28618-28624: Feature `plate.frequency_probe` - Frequency probe
+- lines 28626-28934: Physics type `pressure_acoustics` - Pressure Acoustics, frequency domain
+- lines 28936-29050: Physics type `pressure_acoustics_bem` - Pressure Acoustics, boundary elements
+- lines 29052-29181: Physics type `pressure_acoustics_bem_3d` - Pressure Acoustics, boundary elements (3D)
+- lines 29183-29371: Physics type `pressure_acoustics_transient` - Pressure Acoustics, transient
+- lines 29373-29476: Physics type `ray_acoustics` - Ray Acoustics
+- lines 29478-29591: Physics type `ray_acoustics_3d` - Ray Acoustics (3D)
+- lines 29593-30224: Physics type `shell` - Shell (flat facets on flat, cylindrical, spherical or explicit surfaces, joined pieces, ribs)
+  - lines 29613-29674: Settings (PhysicsSpec.settings)
+  - lines 29676-29682: Material properties (MaterialSpec.properties)
+  - lines 29684-29725: Fields
+  - lines 29727-29732: Source slots
+  - lines 29734-29740: Feature `shell.fixed` - Fixed
+  - lines 29742-29748: Feature `shell.pinned` - Pinned
+  - lines 29750-29760: Feature `shell.symmetry` - Symmetry
+  - lines 29762-29782: Feature `shell.constraint` - Prescribed constraint
+  - lines 29784-29805: Feature `shell.line_constraint` - Line constraint
+  - lines 29807-29827: Feature `shell.point_constraint` - Point constraint
+  - lines 29829-29840: Feature `shell.pressure` - Pressure
+  - lines 29842-29857: Feature `shell.surface_load` - Surface load
+  - lines 29859-29872: Feature `shell.edge_load` - Edge load
+  - lines 29874-29887: Feature `shell.line_load` - Line load
+  - lines 29889-29902: Feature `shell.point_force` - Point force
+  - lines 29904-29934: Feature `shell.initial_values` - Initial values
+  - lines 29936-29944: Feature `shell.shell_probe` - Shell probe
+  - lines 29946-29982: Feature `shell.patch` - Patch in space
+  - lines 29984-29995: Feature `shell.joint` - Joint of pieces
+  - lines 29997-30044: Feature `shell.rib` - Rib (beam stiffener)
+  - lines 30046-30104: Feature `shell.layer` - Layer
+  - lines 30106-30119: Feature `shell.thermal_load` - Temperature change
+  - lines 30121-30127: Feature `shell.layer_stress` - Layer stresses
+  - lines 30129-30137: Feature `shell.bow` - Bow and curvature
+  - lines 30139-30147: Feature `shell.layer_charge` - Electrode charge
+  - lines 30149-30157: Feature `shell.energy_monitor` - Energy monitor
+  - lines 30159-30165: Feature `shell.resonance_table` - Resonance table
+  - lines 30167-30178: Feature `shell.mode_shapes` - Mode shapes
+  - lines 30180-30186: Feature `shell.buckling_table` - Buckling table
+  - lines 30188-30201: Feature `shell.equilibrium_path` - Equilibrium path
+  - lines 30203-30216: Feature `shell.base_acceleration` - Base acceleration
+  - lines 30218-30224: Feature `shell.frequency_probe` - Frequency probe
+- lines 30226-31617: Physics type `solid_mechanics` - Solid Mechanics (2D)
+  - lines 30265-30383: Settings (PhysicsSpec.settings)
+  - lines 30385-30465: Material properties (MaterialSpec.properties)
+  - lines 30467-30539: Fields
+  - lines 30541-30546: Source slots
+  - lines 30548-30565: Feature `solid_mechanics.fixed` - Fixed
+  - lines 30567-30573: Feature `solid_mechanics.roller` - Roller
+  - lines 30575-30599: Feature `solid_mechanics.symmetry` - Symmetry
+  - lines 30601-30616: Feature `solid_mechanics.displacement` - Displacement
+  - lines 30618-30624: Feature `solid_mechanics.fixed_domain` - Fixed (domain)
+  - lines 30626-30643: Feature `solid_mechanics.prescribed_displacement_domain` - Prescribed displacement (domain)
+  - lines 30645-30661: Feature `solid_mechanics.boundary_load` - Boundary load
+  - lines 30663-30678: Feature `solid_mechanics.segment_load` - Boundary load (segment)
+  - lines 30680-30691: Feature `solid_mechanics.body_force` - Body force
+  - lines 30693-30702: Feature `solid_mechanics.temperature_change` - Temperature change
+  - lines 30704-30712: Feature `solid_mechanics.solid_probe` - Solid probe
+  - lines 30714-30723: Feature `solid_mechanics.frequency_probe` - Frequency probe
+  - lines 30725-30736: Feature `solid_mechanics.resonance_table` - Resonance table
+  - lines 30738-30779: Feature `solid_mechanics.squeeze_film_damping` - Squeeze-film damping
+  - lines 30781-30803: Feature `solid_mechanics.slide_film_damping` - Slide-film damping
+  - lines 30805-30811: Feature `solid_mechanics.buckling_table` - Buckling table
+  - lines 30813-30825: Feature `solid_mechanics.electrostatic_transducer` - Electrostatic transducer
+  - lines 30827-30839: Feature `solid_mechanics.safety_factor` - Safety factor
+  - lines 30841-30865: Feature `solid_mechanics.spring_support` - Spring support
+  - lines 30867-30889: Feature `solid_mechanics.elastic_layer` - Thin elastic layer
+  - lines 30891-30922: Feature `solid_mechanics.crack` - Crack
+  - lines 30924-30943: Feature `solid_mechanics.stress_fatigue` - Fatigue damage from stress
+  - lines 30945-30975: Feature `solid_mechanics.history_fatigue` - Fatigue life of a recorded history
+  - lines 30977-30999: Feature `solid_mechanics.acceleration_load` - Acceleration
+  - lines 31001-31018: Feature `solid_mechanics.centrifugal_load` - Centrifugal force
+  - lines 31020-31040: Feature `solid_mechanics.gyroscope_coupling` - Gyroscope coupling
+  - lines 31042-31071: Feature `solid_mechanics.random_vibration` - Random vibration
+  - lines 31073-31110: Feature `solid_mechanics.shock_response` - Shock response
+  - lines 31112-31130: Feature `solid_mechanics.process_step` - Process step
+  - lines 31132-31148: Feature `solid_mechanics.process_history` - Bow after each step
+  - lines 31150-31189: Feature `solid_mechanics.rigid_connector` - Rigid connector
+  - lines 31191-31220: Feature `solid_mechanics.reduced_model` - Reduced model for circuits
+  - lines 31222-31240: Feature `solid_mechanics.component_reduction` - Component reduction (Craig-Bampton)
+  - lines 31242-31260: Feature `solid_mechanics.thermoelastic_damping` - Thermoelastic damping
+  - lines 31262-31286: Feature `solid_mechanics.mechanical_bath` - Mechanical bath
+  - lines 31288-31299: Feature `solid_mechanics.feedback_cooling` - Feedback cooling
+  - lines 31301-31316: Feature `solid_mechanics.electromechanical_coupling` - Electromechanical coupling
+  - lines 31318-31341: Feature `solid_mechanics.microwave_optical_transducer` - Microwave-optical transducer
+  - lines 31343-31365: Feature `solid_mechanics.duffing_coefficients` - Nonlinear mode coefficients (Duffing)
+  - lines 31367-31383: Feature `solid_mechanics.duffing_response` - Nonlinear mode response (Duffing)
+  - lines 31385-31410: Feature `solid_mechanics.optomechanical_coupling` - Optomechanical coupling
+  - lines 31412-31424: Feature `solid_mechanics.light_heating` - Heat of the absorbed light
+  - lines 31426-31490: Feature `solid_mechanics.brillouin_scattering` - Brillouin scattering spectrum
+  - lines 31492-31508: Feature `solid_mechanics.electrode` - Electrode
+  - lines 31510-31521: Feature `solid_mechanics.electrode_domain` - Electrode (domain)
+  - lines 31523-31533: Feature `solid_mechanics.electrode_signal` - Electrode signal
+  - lines 31535-31549: Feature `solid_mechanics.admittance` - Admittance
+  - lines 31551-31569: Feature `solid_mechanics.initial_values` - Initial values
+  - lines 31571-31598: Feature `solid_mechanics.design_region` - Design region
+  - lines 31600-31617: Feature `solid_mechanics.adjoint_objective` - Optimization objective
+- lines 31619-33042: Physics type `solid_mechanics_3d` - Solid Mechanics (3D)
+  - lines 31650-31720: Settings (PhysicsSpec.settings)
+  - lines 31722-31848: Material properties (MaterialSpec.properties)
+  - lines 31850-31940: Fields
+  - lines 31942-31948: Source slots
+  - lines 31950-31962: Feature `solid_mechanics_3d.fixed` - Fixed
+  - lines 31964-31973: Feature `solid_mechanics_3d.roller` - Roller
+  - lines 31975-31995: Feature `solid_mechanics_3d.symmetry` - Symmetry
+  - lines 31997-32011: Feature `solid_mechanics_3d.displacement` - Displacement
+  - lines 32013-32019: Feature `solid_mechanics_3d.fixed_domain` - Fixed (domain)
+  - lines 32021-32033: Feature `solid_mechanics_3d.prescribed_displacement_domain` - Prescribed displacement (domain)
+  - lines 32035-32055: Feature `solid_mechanics_3d.boundary_load` - Boundary load
+  - lines 32057-32070: Feature `solid_mechanics_3d.body_force` - Body force
+  - lines 32072-32081: Feature `solid_mechanics_3d.temperature_change` - Temperature change
+  - lines 32083-32091: Feature `solid_mechanics_3d.solid_probe` - Solid probe
+  - lines 32093-32099: Feature `solid_mechanics_3d.frequency_probe` - Frequency probe
+  - lines 32101-32113: Feature `solid_mechanics_3d.resonance_table` - Resonance table
+  - lines 32115-32121: Feature `solid_mechanics_3d.buckling_table` - Buckling table
+  - lines 32123-32135: Feature `solid_mechanics_3d.electrostatic_transducer` - Electrostatic transducer
+  - lines 32137-32149: Feature `solid_mechanics_3d.safety_factor` - Safety factor
+  - lines 32151-32179: Feature `solid_mechanics_3d.spring_support` - Spring support
+  - lines 32181-32203: Feature `solid_mechanics_3d.elastic_layer` - Thin elastic layer
+  - lines 32205-32224: Feature `solid_mechanics_3d.stress_fatigue` - Fatigue damage from stress
+  - lines 32226-32256: Feature `solid_mechanics_3d.history_fatigue` - Fatigue life of a recorded history
+  - lines 32258-32288: Feature `solid_mechanics_3d.acceleration_load` - Acceleration
+  - lines 32290-32312: Feature `solid_mechanics_3d.centrifugal_load` - Centrifugal force
+  - lines 32314-32338: Feature `solid_mechanics_3d.gyroscope_coupling` - Gyroscope coupling
+  - lines 32340-32371: Feature `solid_mechanics_3d.random_vibration` - Random vibration
+  - lines 32373-32412: Feature `solid_mechanics_3d.shock_response` - Shock response
+  - lines 32414-32432: Feature `solid_mechanics_3d.process_step` - Process step
+  - lines 32434-32453: Feature `solid_mechanics_3d.process_history` - Bow after each step
+  - lines 32455-32504: Feature `solid_mechanics_3d.rigid_connector` - Rigid connector
+  - lines 32506-32529: Feature `solid_mechanics_3d.effective_properties` - Effective material of a cell
+  - lines 32531-32560: Feature `solid_mechanics_3d.reduced_model` - Reduced model for circuits
+  - lines 32562-32580: Feature `solid_mechanics_3d.component_reduction` - Component reduction (Craig-Bampton)
+  - lines 32582-32597: Feature `solid_mechanics_3d.mode_shapes` - Mode shapes
+  - lines 32599-32646: Feature `solid_mechanics_3d.squeeze_film_damping` - Squeeze-film damping
+  - lines 32648-32670: Feature `solid_mechanics_3d.slide_film_damping` - Slide-film damping
+  - lines 32672-32690: Feature `solid_mechanics_3d.thermoelastic_damping` - Thermoelastic damping
+  - lines 32692-32716: Feature `solid_mechanics_3d.mechanical_bath` - Mechanical bath
+  - lines 32718-32729: Feature `solid_mechanics_3d.feedback_cooling` - Feedback cooling
+  - lines 32731-32744: Feature `solid_mechanics_3d.electromechanical_coupling` - Electromechanical coupling
+  - lines 32746-32769: Feature `solid_mechanics_3d.microwave_optical_transducer` - Microwave-optical transducer
+  - lines 32771-32793: Feature `solid_mechanics_3d.duffing_coefficients` - Nonlinear mode coefficients (Duffing)
+  - lines 32795-32811: Feature `solid_mechanics_3d.duffing_response` - Nonlinear mode response (Duffing)
+  - lines 32813-32830: Feature `solid_mechanics_3d.band_dispersion` - Band dispersion (group velocity, GVD)
+  - lines 32832-32850: Feature `solid_mechanics_3d.kerr_coefficients` - Kerr coefficients (amplitude-dependent frequency)
+  - lines 32852-32869: Feature `solid_mechanics_3d.electrode` - Electrode
+  - lines 32871-32884: Feature `solid_mechanics_3d.electrode_domain` - Electrode (domain)
+  - lines 32886-32900: Feature `solid_mechanics_3d.admittance` - Admittance
+  - lines 32902-32927: Feature `solid_mechanics_3d.optomechanical_coupling` - Optomechanical coupling
+  - lines 32929-32941: Feature `solid_mechanics_3d.light_heating` - Heat of the absorbed light
+  - lines 32943-32965: Feature `solid_mechanics_3d.initial_values` - Initial values
+  - lines 32967-32996: Feature `solid_mechanics_3d.design_region` - Design region
+  - lines 32998-33015: Feature `solid_mechanics_3d.adjoint_objective` - Optimization objective
+  - lines 33017-33042: Feature `solid_mechanics_3d.waveguide_port` - Waveguide port
+- lines 33044-33298: Physics type `species_transport` - Dissolved species
+- lines 33300-34167: Physics type `superfluid_film` - Superfluid film
+  - lines 33316-33361: Settings (PhysicsSpec.settings)
+  - lines 33363-33365: Material properties (MaterialSpec.properties)
+  - lines 33367-33431: Fields
+  - lines 33433-33435: Source slots
+  - lines 33437-33447: Feature `superfluid_film.film` - Helium film
+  - lines 33449-33455: Feature `superfluid_film.held_edge` - Held edge
+  - lines 33457-33466: Feature `superfluid_film.static_load` - Steady pressure or potential
+  - lines 33468-33479: Feature `superfluid_film.pressure_drive` - Oscillating pressure or potential
+  - lines 33481-33489: Feature `superfluid_film.linear_damping` - Linear damping
+  - lines 33491-33497: Feature `superfluid_film.film_probe` - Thickness probe
+  - lines 33499-33505: Feature `superfluid_film.resonance_table` - Resonance table
+  - lines 33507-33513: Feature `superfluid_film.film_table` - Film table
+  - lines 33515-33523: Feature `superfluid_film.film_profile` - Profile along the film
+  - lines 33525-33539: Feature `superfluid_film.mechanical_bath` - Mechanical bath
+  - lines 33541-33551: Feature `superfluid_film.film_temperature` - Film temperature
+  - lines 33553-33564: Feature `superfluid_film.evaporation` - Evaporation and condensation
+  - lines 33566-33578: Feature `superfluid_film.substrate_conductance` - Heat into the solid
+  - lines 33580-33592: Feature `superfluid_film.heat_drive` - Oscillating heat
+  - lines 33594-33600: Feature `superfluid_film.film_temperature_probe` - Film temperature probe
+  - lines 33602-33608: Feature `superfluid_film.loss_table` - Loss table
+  - lines 33610-33616: Feature `superfluid_film.vortex_splitting` - Splitting of the waves
+  - lines 33618-33625: Feature `superfluid_film.vortex_table` - Vortex table
+  - lines 33627-33634: Feature `superfluid_film.flow_table` - Flow table
+  - lines 33636-33646: Feature `superfluid_film.initial_thickness` - Initial thickness
+  - lines 33648-33660: Feature `superfluid_film.initial_mode` - Initial wave
+  - lines 33662-33668: Feature `superfluid_film.thickness_history` - Thickness over time
+  - lines 33670-33680: Feature `superfluid_film.profile_history` - Profiles over time
+  - lines 33682-33688: Feature `superfluid_film.energy_history` - Energy over time
+  - lines 33690-33696: Feature `superfluid_film.mode_nonlinearity` - Frequency shift with height
+  - lines 33698-33711: Feature `superfluid_film.typed_optical_resonance` - Typed light resonance
+  - lines 33713-33732: Feature `superfluid_film.light_heating` - Heat of the absorbed light
+  - lines 33734-33745: Feature `superfluid_film.light_drive` - Laser that drives the film
+  - lines 33747-33792: Feature `superfluid_film.optomechanical_coupling` - Optomechanical coupling
+  - lines 33794-33810: Feature `superfluid_film.vortex` - Vortex
+  - lines 33812-33828: Feature `superfluid_film.vortex_cluster` - Random vortices
+  - lines 33830-33848: Feature `superfluid_film.persistent_current` - Persistent current
+  - lines 33850-33876: Feature `superfluid_film.pin_site` - Pinning site
+  - lines 33878-33888: Feature `superfluid_film.surface_pinning` - Rough surface
+  - lines 33890-33906: Feature `superfluid_film.earlier_vortices` - Vortices of an earlier run
+  - lines 33908-33974: Feature `superfluid_film.vortex_motion` - Motion of the vortices
+  - lines 33976-33987: Feature `superfluid_film.pin_table` - Pin table
+  - lines 33989-34008: Feature `superfluid_film.pressure_signal` - Pressure pulse or signal
+  - lines 34010-34028: Feature `superfluid_film.heat_signal` - Heat pulse or signal
+  - lines 34030-34080: Feature `superfluid_film.light_pattern` - Light on the film
+  - lines 34082-34115: Feature `superfluid_film.trap_table` - Vortex traps
+  - lines 34117-34167: Feature `superfluid_film.vortex_count` - Number of vortices
+- lines 34169-34836: Physics type `superfluid_film_3d` - Superfluid film (3D)
+  - lines 34191-34235: Settings (PhysicsSpec.settings)
+  - lines 34237-34239: Material properties (MaterialSpec.properties)
+  - lines 34241-34309: Fields
+  - lines 34311-34313: Source slots
+  - lines 34315-34334: Feature `superfluid_film_3d.film` - Helium film
+  - lines 34336-34342: Feature `superfluid_film_3d.uncoated_solid` - Uncoated solid
+  - lines 34344-34350: Feature `superfluid_film_3d.held_edge` - Held edge
+  - lines 34352-34361: Feature `superfluid_film_3d.static_load` - Steady pressure or potential
+  - lines 34363-34374: Feature `superfluid_film_3d.pressure_drive` - Oscillating pressure or potential
+  - lines 34376-34384: Feature `superfluid_film_3d.linear_damping` - Linear damping
+  - lines 34386-34392: Feature `superfluid_film_3d.film_probe` - Thickness probe
+  - lines 34394-34400: Feature `superfluid_film_3d.resonance_table` - Resonance table
+  - lines 34402-34408: Feature `superfluid_film_3d.film_table` - Film table
+  - lines 34410-34423: Feature `superfluid_film_3d.film_surface` - Film surface data
+  - lines 34425-34431: Feature `superfluid_film_3d.mode_shapes` - Moving film surface
+  - lines 34433-34447: Feature `superfluid_film_3d.mechanical_bath` - Mechanical bath
+  - lines 34449-34459: Feature `superfluid_film_3d.film_temperature` - Film temperature
+  - lines 34461-34472: Feature `superfluid_film_3d.evaporation` - Evaporation and condensation
+  - lines 34474-34486: Feature `superfluid_film_3d.substrate_conductance` - Heat into the solid
+  - lines 34488-34500: Feature `superfluid_film_3d.heat_drive` - Oscillating heat
+  - lines 34502-34508: Feature `superfluid_film_3d.film_temperature_probe` - Film temperature probe
+  - lines 34510-34516: Feature `superfluid_film_3d.loss_table` - Loss table
+  - lines 34518-34528: Feature `superfluid_film_3d.initial_thickness` - Initial thickness
+  - lines 34530-34542: Feature `superfluid_film_3d.initial_mode` - Initial wave
+  - lines 34544-34550: Feature `superfluid_film_3d.thickness_history` - Thickness over time
+  - lines 34552-34558: Feature `superfluid_film_3d.energy_history` - Energy over time
+  - lines 34560-34566: Feature `superfluid_film_3d.mode_nonlinearity` - Frequency shift with height
+  - lines 34568-34581: Feature `superfluid_film_3d.typed_optical_resonance` - Typed light resonance
+  - lines 34583-34602: Feature `superfluid_film_3d.light_heating` - Heat of the absorbed light
+  - lines 34604-34615: Feature `superfluid_film_3d.light_drive` - Laser that drives the film
+  - lines 34617-34640: Feature `superfluid_film_3d.optomechanical_coupling` - Optomechanical coupling
+  - lines 34642-34664: Feature `superfluid_film_3d.optical_deformation` - Deformation by light
+  - lines 34666-34685: Feature `superfluid_film_3d.pressure_signal` - Pressure pulse or signal
+  - lines 34687-34705: Feature `superfluid_film_3d.heat_signal` - Heat pulse or signal
+  - lines 34707-34713: Feature `superfluid_film_3d.filled_volume` - Filled volume
+  - lines 34715-34721: Feature `superfluid_film_3d.hole_table` - Hole table
+  - lines 34723-34730: Feature `superfluid_film_3d.corner_helium` - Helium in inner corners
+  - lines 34732-34738: Feature `superfluid_film_3d.corner_table` - Corner table
+  - lines 34740-34756: Feature `superfluid_film_3d.vortex` - Vortex
+  - lines 34758-34773: Feature `superfluid_film_3d.persistent_current` - Persistent current
+  - lines 34775-34796: Feature `superfluid_film_3d.vortex_splitting` - Splitting of the waves
+  - lines 34798-34807: Feature `superfluid_film_3d.vortex_table` - Vortex table
+  - lines 34809-34816: Feature `superfluid_film_3d.flow_table` - Flow table
+  - lines 34818-34836: Feature `superfluid_film_3d.response_tensor` - Response tensor (force and motion across)
+- lines 34838-35572: Physics type `superfluid_film_axisymmetric` - Superfluid film (axisymmetric)
+  - lines 34859-34905: Settings (PhysicsSpec.settings)
+  - lines 34907-34909: Material properties (MaterialSpec.properties)
+  - lines 34911-34978: Fields
+  - lines 34980-34982: Source slots
+  - lines 34984-34999: Feature `superfluid_film_axisymmetric.film` - Helium film
+  - lines 35001-35007: Feature `superfluid_film_axisymmetric.uncoated_solid` - Uncoated solid
+  - lines 35009-35015: Feature `superfluid_film_axisymmetric.held_edge` - Held edge
+  - lines 35017-35026: Feature `superfluid_film_axisymmetric.static_load` - Steady pressure or potential
+  - lines 35028-35039: Feature `superfluid_film_axisymmetric.pressure_drive` - Oscillating pressure or potential
+  - lines 35041-35049: Feature `superfluid_film_axisymmetric.linear_damping` - Linear damping
+  - lines 35051-35057: Feature `superfluid_film_axisymmetric.film_probe` - Thickness probe
+  - lines 35059-35065: Feature `superfluid_film_axisymmetric.resonance_table` - Resonance table
+  - lines 35067-35073: Feature `superfluid_film_axisymmetric.film_table` - Film table
+  - lines 35075-35083: Feature `superfluid_film_axisymmetric.film_profile` - Profile along the film
+  - lines 35085-35099: Feature `superfluid_film_axisymmetric.mechanical_bath` - Mechanical bath
+  - lines 35101-35111: Feature `superfluid_film_axisymmetric.film_temperature` - Film temperature
+  - lines 35113-35124: Feature `superfluid_film_axisymmetric.evaporation` - Evaporation and condensation
+  - lines 35126-35138: Feature `superfluid_film_axisymmetric.substrate_conductance` - Heat into the solid
+  - lines 35140-35152: Feature `superfluid_film_axisymmetric.heat_drive` - Oscillating heat
+  - lines 35154-35160: Feature `superfluid_film_axisymmetric.film_temperature_probe` - Film temperature probe
+  - lines 35162-35168: Feature `superfluid_film_axisymmetric.loss_table` - Loss table
+  - lines 35170-35176: Feature `superfluid_film_axisymmetric.vortex_splitting` - Splitting of the waves
+  - lines 35178-35185: Feature `superfluid_film_axisymmetric.vortex_table` - Vortex table
+  - lines 35187-35194: Feature `superfluid_film_axisymmetric.flow_table` - Flow table
+  - lines 35196-35206: Feature `superfluid_film_axisymmetric.initial_thickness` - Initial thickness
+  - lines 35208-35220: Feature `superfluid_film_axisymmetric.initial_mode` - Initial wave
+  - lines 35222-35228: Feature `superfluid_film_axisymmetric.thickness_history` - Thickness over time
+  - lines 35230-35240: Feature `superfluid_film_axisymmetric.profile_history` - Profiles over time
+  - lines 35242-35248: Feature `superfluid_film_axisymmetric.energy_history` - Energy over time
+  - lines 35250-35256: Feature `superfluid_film_axisymmetric.mode_nonlinearity` - Frequency shift with height
+  - lines 35258-35271: Feature `superfluid_film_axisymmetric.typed_optical_resonance` - Typed light resonance
+  - lines 35273-35292: Feature `superfluid_film_axisymmetric.light_heating` - Heat of the absorbed light
+  - lines 35294-35305: Feature `superfluid_film_axisymmetric.light_drive` - Laser that drives the film
+  - lines 35307-35330: Feature `superfluid_film_axisymmetric.optomechanical_coupling` - Optomechanical coupling
+  - lines 35332-35354: Feature `superfluid_film_axisymmetric.optical_deformation` - Deformation by light
+  - lines 35356-35368: Feature `superfluid_film_axisymmetric.persistent_current` - Persistent current
+  - lines 35370-35391: Feature `superfluid_film_axisymmetric.spread_vortices` - Vortices spread over a ring
+  - lines 35393-35412: Feature `superfluid_film_axisymmetric.pressure_signal` - Pressure pulse or signal
+  - lines 35414-35432: Feature `superfluid_film_axisymmetric.heat_signal` - Heat pulse or signal
+  - lines 35434-35440: Feature `superfluid_film_axisymmetric.filled_volume` - Filled volume
+  - lines 35442-35448: Feature `superfluid_film_axisymmetric.hole_table` - Hole table
+  - lines 35450-35457: Feature `superfluid_film_axisymmetric.corner_helium` - Helium in inner corners
+  - lines 35459-35465: Feature `superfluid_film_axisymmetric.corner_table` - Corner table
+  - lines 35467-35485: Feature `superfluid_film_axisymmetric.vortex` - Vortex
+  - lines 35487-35512: Feature `superfluid_film_axisymmetric.vortex_motion` - Motion of the vortices
+  - lines 35514-35537: Feature `superfluid_film_axisymmetric.trap_table` - Vortex traps
+  - lines 35539-35554: Feature `superfluid_film_axisymmetric.vortex_energy_curve` - Energy of a vortex along the film
+  - lines 35556-35572: Feature `superfluid_film_axisymmetric.response_tensor` - Response tensor (force and motion across)
+- lines 35574-35699: Physics type `thermoviscous_acoustics` - Thermoviscous Acoustics, frequency domain
+- lines 35701-35847: Physics type `weak_form_pde` - Weak form PDE
+- lines 35849-35865: Coupling type `acoustics_em_acousto_optic` - Acousto-optic effect (elastic waves -> electromagnetic waves)
+- lines 35867-35877: Coupling type `currents_ac_heat_joule` - Joule heating (AC electric currents -> heat)
+- lines 35879-35893: Coupling type `currents_flow_lorentz_force` - Lorentz force (electric currents -> flow, MHD)
+- lines 35895-35908: Coupling type `currents_heat_joule` - Joule heating (electric currents -> heat)
+- lines 35910-35923: Coupling type `currents_heat_peltier` - Peltier and Thomson heat (electric currents -> heat)
+- lines 35925-35931: Coupling type `currents_migration_wind` - Electron wind (electric currents -> electromigration)
+- lines 35933-35963: Coupling type `currents_sheet_lorentz_force` - Lorentz force on a film (electric currents -> shell, plate, membrane)
+- lines 35965-35974: Coupling type `currents_species_electrode` - Electrode current into dissolved species (electric currents -> species)
+- lines 35976-35992: Coupling type `currents_transient_heat_joule` - Joule heating (transient electric currents -> heat)
+- lines 35994-36005: Coupling type `electrostatic_solid_force` - Electrostatic force (electrostatics -> solid mechanics)
+- lines 36007-36020: Coupling type `electrostatics_acoustics_piezo` - Piezoelectric coupling (electrostatics <-> elastic waves)
+- lines 36022-36055: Coupling type `electrostatics_em_pockels` - Pockels effect (electrostatics -> electromagnetic waves)
+- lines 36057-36087: Coupling type `electrostatics_solid_electrostriction` - Electrostriction (electrostatics -> solid mechanics)
+- lines 36089-36097: Coupling type `em_acoustics_photoacoustic` - Photoacoustic heating (electromagnetic waves -> elastic waves)
+- lines 36099-36117: Coupling type `em_heat_joule` - Joule heating (electromagnetic waves -> heat)
+- lines 36119-36133: Coupling type `em_semiconductor_generation` - Photogeneration (electromagnetic waves -> semiconductor)
+- lines 36135-36151: Coupling type `em_semiconductor_two_photon_generation` - Two-photon generation (nonlinear optics -> semiconductor)
+- lines 36153-36162: Coupling type `em_solid_optical_force` - Optical force (electromagnetic waves -> solid mechanics)
+- lines 36164-36177: Coupling type `field_transfer` - Field transfer
+- lines 36179-36212: Coupling type `flow_currents_motional_emf` - Motional EMF (flow -> electric currents, MHD)
+- lines 36214-36229: Coupling type `fluid_heat_convection` - Convective heat transport (laminar flow -> heat)
+- lines 36231-36243: Coupling type `fluid_heat_fluid_velocity` - Flow velocity into heat in fluids (flow -> heat_fluid)
+- lines 36245-36257: Coupling type `fluid_species_velocity` - Flow velocity into dissolved species (flow -> species)
+- lines 36259-36271: Coupling type `heat_beam_thermal_strain` - Thermal expansion of beams and frames (heat -> beam, frame)
+- lines 36273-36286: Coupling type `heat_currents_seebeck` - Seebeck effect (heat -> electric currents)
+- lines 36288-36302: Coupling type `heat_electric_pyroelectric` - Pyroelectric effect (heat -> electrostatics / transient currents)
+- lines 36304-36314: Coupling type `heat_em_phase_change` - Phase change (heat -> electromagnetic waves)
+- lines 36316-36339: Coupling type `heat_em_thermo_optic` - Thermo-optic effect (heat -> electromagnetic waves)
+- lines 36341-36360: Coupling type `heat_flow_buoyancy` - Buoyancy (heat -> flow, Boussinesq)
+- lines 36362-36374: Coupling type `heat_layered_thermal_strain` - Thermal expansion of layers (heat -> plate, shell)
+- lines 36376-36391: Coupling type `heat_magnetic_curie` - Curie law (heat -> magnetic fields)
+- lines 36393-36399: Coupling type `heat_migration_temperature` - Temperature of the metal (heat -> electromigration)
+- lines 36401-36410: Coupling type `heat_moisture_temperature` - Temperature of the materials (heat -> moisture)
+- lines 36412-36426: Coupling type `heat_semiconductor_temperature` - Lattice temperature (heat -> semiconductor)
+- lines 36428-36443: Coupling type `heat_solid_thermal_strain` - Thermal expansion (heat -> solid mechanics)
+- lines 36445-36456: Coupling type `heat_superfluid_temperature` - Substrate temperature (heat -> superfluid film)
+- lines 36458-36470: Coupling type `magnetic_3d_heat_induction` - Induction heating (magnetic fields AC 3D -> heat)
+- lines 36472-36482: Coupling type `magnetic_currents_hall` - Hall effect (magnetostatics -> electric currents)
+- lines 36484-36495: Coupling type `magnetic_h_ac_3d_heat_loss` - Conductor loss (magnetic fields H formulation AC, 3D -> heat)
+- lines 36497-36508: Coupling type `magnetic_h_ac_heat_loss` - Conductor loss (magnetic fields H formulation AC -> heat)
+- lines 36510-36527: Coupling type `magnetic_h_transient_3d_heat_loss` - Conductor and superconductor loss (magnetic fields H formulation 3D -> heat)
+- lines 36529-36546: Coupling type `magnetic_h_transient_heat_loss` - Conductor and superconductor loss (magnetic fields H formulation -> heat)
+- lines 36548-36559: Coupling type `magnetic_heat_core_loss` - Core (iron) loss (magnetic fields -> heat)
+- lines 36561-36574: Coupling type `magnetic_heat_induction` - Induction heating (magnetic fields AC -> heat)
+- lines 36576-36593: Coupling type `magnetic_shell_maxwell_force` - In-plane magnetic force (Maxwell stress; magnetic fields -> flat shell)
+- lines 36595-36605: Coupling type `magnetic_solid_lorentz_force` - Lorentz force (magnetic fields -> solid mechanics)
+- lines 36607-36620: Coupling type `magnetic_solid_lorentz_force_3d` - Lorentz force 3D (magnetic fields -> solid mechanics 3D)
+- lines 36622-36643: Coupling type `magnetic_solid_magnetoelastic` - Magneto-elastic law: magnetostriction (magnetostatics -> solid mechanics)
+- lines 36645-36661: Coupling type `magnetic_solid_magnetostriction` - Magnetostriction (magnetic fields -> solid mechanics)
+- lines 36663-36677: Coupling type `magnetic_solid_maxwell_force` - Magnetic force (Maxwell stress; magnetic fields -> solid mechanics)
+- lines 36679-36693: Coupling type `magnetic_solid_maxwell_force_3d` - Magnetic force 3D (Maxwell stress; magnetic fields -> solid mechanics 3D)
+- lines 36695-36707: Coupling type `magnetic_transient_3d_heat_loss` - Eddy-current loss (magnetic fields transient 3D -> heat)
+- lines 36709-36721: Coupling type `magnetic_transient_heat_loss` - Eddy and hysteresis loss (magnetic fields transient -> heat)
+- lines 36723-36738: Coupling type `moisture_solid_swelling` - Moisture swelling (moisture -> solid mechanics)
+- lines 36740-36758: Coupling type `moving_mesh_deformation` - Deformed geometry (moving mesh -> PDE, electrostatics, currents, heat)
+- lines 36760-36771: Coupling type `particles_electrostatics_space_charge` - Beam space charge (particles -> electrostatics)
+- lines 36773-36787: Coupling type `pde_solid_electrostatic_force` - Electrostatic force (coefficient form PDE -> solid mechanics)
+- lines 36789-36799: Coupling type `potential_species_drift` - Drift of ions (electric potential -> species)
+- lines 36801-36827: Coupling type `semiconductor_em_free_carriers` - Free carriers at every wavelength (semiconductor -> nonlinear optics)
+- lines 36829-36849: Coupling type `semiconductor_em_plasma_dispersion` - Free-carrier plasma dispersion (semiconductor -> electromagnetic waves)
+- lines 36851-36871: Coupling type `semiconductor_heat_dissipation` - Self-heating (semiconductor -> heat)
+- lines 36873-36895: Coupling type `solid_currents_contact` - Current through a contact (solid -> electric currents)
+- lines 36897-36918: Coupling type `solid_currents_piezoresistive` - Piezoresistivity (solid mechanics -> electric currents)
+- lines 36920-36935: Coupling type `solid_em_strain_optic` - Strain-optic effect (solid mechanics -> electromagnetic waves)
+- lines 36937-36990: Coupling type `solid_em_strain_optic_3d` - Strain-optic effect in 3D (solid mechanics -> electromagnetic waves)
+- lines 36992-37018: Coupling type `solid_heat_contact` - Heat through a contact (solid -> heat)
+- lines 37020-37035: Coupling type `solid_heat_inelastic_work` - Heat of plastic work (solid mechanics -> heat)
+- lines 37037-37059: Coupling type `solid_magnetic_magnetoelastic` - Magneto-elastic law: stress effect on the magnetic field (solid mechanics -> magnetostatics)
+- lines 37061-37075: Coupling type `solid_magnetic_stress_permeability` - Stress-dependent permeability (solid mechanics -> magnetic fields)
+- lines 37077-37091: Coupling type `solid_membrane_tension` - Film prestress (solid mechanics -> membrane)
+- lines 37093-37102: Coupling type `solid_migration_stress` - Start stress (solid mechanics -> electromigration)
+- lines 37104-37111: Coupling type `solid_moving_mesh` - Structure drives mesh (solid mechanics -> moving mesh)
+- lines 37113-37155: Coupling type `solid_semiconductor_stress` - Stress effects in semiconductors (solid mechanics -> drift-diffusion)
+- lines 37157-37188: Coupling type `solid_superfluid_motion` - Vibration under the film (solid <-> superfluid film)
+- lines 37190-37209: Coupling type `superfluid_heat_evaporation` - Evaporation cooling (superfluid film -> heat)
+- lines 37211-37273: Study type `eigenfrequency` - Eigenfrequency
+- lines 37275-37304: Study type `electrostatic_pull_in` - Electrostatic pull-in
+- lines 37306-37354: Study type `frequency_domain` - Frequency domain
+- lines 37356-37443: Study type `frequency_response` - Frequency response
+- lines 37445-37469: Study type `linear_buckling` - Linear buckling
+- lines 37471-37505: Study type `load_path` - Load path (snap-through)
+- lines 37507-37526: Study type `mode_analysis` - Mode analysis
+- lines 37528-37560: Study type `nonlinear_frequency_domain` - Nonlinear frequency domain
+- lines 37562-37645: Study type `optimization` - Optimization
+- lines 37647-37672: Study type `optomechanics` - Optomechanics
+- lines 37674-37722: Study type `periodic_steady_state` - Periodic steady state
+- lines 37724-37747: Study type `port_sweep` - Port sweep
+- lines 37749-37800: Study type `quantum_noise` - Quantum noise
+- lines 37802-37823: Study type `stationary` - Stationary
+- lines 37825-37857: Study type `thermal_noise` - Thermal noise
+- lines 37859-37874: Study type `time_dependent` - Time dependent
+- lines 37876-37953: Templates
+- lines 37955-38248: Results, reports and files
 
 ## Model spec
 
@@ -8280,11 +8280,20 @@ Adds to the table of an optomechanical_coupling (optomechanics and quantum_noise
   - heating_per_photon [K]: largest steady warming of film or solid by one photon;
   - onset_photon_number: photons at half a linewidth beside the resonance from which the wave grows by itself, > 0 for a laser above the resonance (blue), < 0 below it (red), inf without any effect.
 - The solid under the film warms with the wave, so frequency and quality factor of the waves are those on a warming solid.
-- The steady warming is reported, not put into the waves: they are those at the temperature of the setting.
+- The steady warming is reported and not put into the waves, unless steady_photons says for how many photons: then the film rests on the solid warmed by them (heat physics with its k(T), or the solid of one temperature), and all columns are those of that state;
+  - the table also has film_temperature, film_temperature_min and _max, solid_temperature_max [K], steady_absorbed_power [W], steady_thickness_change_min and _max [m].
+- For waves of any order it is the heat that light of one direction leaves evenly around the axis (scattering counter_propagating: count the photons of the driven light wave).
 - Needs film_temperature and substrate_conductance, whose conductance is the boundary between solid and film.
 - In a frequency_response study add a light_drive.
-- Waves of azimuthal order >= 1 get no net push from light that runs around the axis.
-- Not with vortices, holes full of helium, a vibrating solid, scattering counter_propagating or runs in time.
+- Waves of azimuthal order >= 1 get no net push from light that runs one way around the axis.
+- Light of scattering counter_propagating heats in a pattern with the crests of the wave: heat_physics (solved at order 0, taken at the order of the wave) then gives the push in units of that of the same light, for the wave with the light and the one against it alike, and onset_photon_number counts photons of the driven light wave with the laser at the best detuning (film_wave travelling).
+- Such waves are short: the solid under the film needs elements below radius / order.
+- Not with vortices, holes full of helium or runs in time.
+
+On a solid that vibrates (coupling solid_superfluid_motion) the heat pushes film and solid together: the film as above, the solid by the thermal expansion alpha of its materials, whose strain makes heat too (thermoelastic damping is then in Q).
+- The push of the heat on both is then compared with that of the light on both.
+- Needs heat_physics; set it here, not at the solid.
+- steady_photons warm film and solid; vibrations, stiffness and alpha of the solid stay those before that heat, and its steady expansion is left out (a note says how large it is).
 
 #### `superfluid_film.light_heating.absorption_rate`
 
@@ -8305,6 +8314,19 @@ A 'heat' physics on the same mesh (triangles of an axisymmetric model, or tetrah
 #### `superfluid_film.light_heating.index_per_kelvin`
 
 dn/dT of the solids at the temperature of the film: the resonance then follows the temperature of the solid too, which feeds the wave back a second time. Needs a light model.
+
+#### `superfluid_film.light_heating.steady_photons`
+
+Mean photon number whose steady heat the film at rest has: temperature of solid and film, the thickness that goes with it, and the helium of the waves (superfluid fraction, entropy, heat capacity, evaporation) at the mean temperature of the film.
+- Typed values, also substrate_conductance, stay as typed.
+- A cavity_drive says how many photons it has: type that number.
+- Empty: the film rests at the temperature setting, and the heating is only reported.
+
+#### `superfluid_film.light_heating.helium_supply`
+
+Used with steady_photons.
+- film: the film goes on to a cold place that keeps it at the chemical potential of the filling, and superflow brings what evaporates: it is thicker where it is warm (with a fixed amount of helium, that amount moves to the warm places).
+- gas: an isolated film, which has only what it takes from the gas at the temperature setting: it gets thinner when it is warm; needs evaporation and a filling that fixes the gas.
 
 #### `superfluid_film.light_drive`
 
@@ -33706,6 +33728,8 @@ Params:
 - `solid_conductance` [W/K] (> 0; nullable) - Conductance to the cold bath
   From the solid to its support, with solid_heat_capacity; the ratio of both is its thermal time.
 - `index_per_kelvin` [1/K] (default 0) - Index change per kelvin. Help: shared `superfluid_film.light_heating.index_per_kelvin`
+- `steady_photons` [1] (>= 0; nullable) - Photons that heat steadily. Help: shared `superfluid_film.light_heating.steady_photons`
+- `helium_supply` (default "film"; film | gas) - Helium of the warm film. Help: shared `superfluid_film.light_heating.helium_supply`
 
 ### Feature `superfluid_film.light_drive` - Laser that drives the film
 
@@ -34574,6 +34598,8 @@ Params:
 - `solid_conductance` [W/K] (> 0; nullable) - Conductance to the cold bath
   From the solid to its support, with solid_heat_capacity; the ratio of both is its thermal time.
 - `index_per_kelvin` [1/K] (default 0) - Index change per kelvin. Help: shared `superfluid_film.light_heating.index_per_kelvin`
+- `steady_photons` [1] (>= 0; nullable) - Photons that heat steadily. Help: shared `superfluid_film.light_heating.steady_photons`
+- `helium_supply` (default "film"; film | gas) - Helium of the warm film. Help: shared `superfluid_film.light_heating.helium_supply`
 
 ### Feature `superfluid_film_3d.light_drive` - Laser that drives the film
 
@@ -35262,6 +35288,8 @@ Params:
 - `solid_conductance` [W/K] (> 0; nullable) - Conductance to the cold bath
   From the solid to its support, with solid_heat_capacity; the ratio of both is its thermal time.
 - `index_per_kelvin` [1/K] (default 0) - Index change per kelvin. Help: shared `superfluid_film.light_heating.index_per_kelvin`
+- `steady_photons` [1] (>= 0; nullable) - Photons that heat steadily. Help: shared `superfluid_film.light_heating.steady_photons`
+- `helium_supply` (default "film"; film | gas) - Helium of the warm film. Help: shared `superfluid_film.light_heating.helium_supply`
 
 ### Feature `superfluid_film_axisymmetric.light_drive` - Laser that drives the film
 
@@ -37151,6 +37179,7 @@ The study (eigenfrequency, optomechanics, quantum_noise) solves the solid first;
 - frequency_response: the drives of the solid (its loads, displacements, base) and a pressure_drive of the film act on both together, probes and support results of the solid read the joint motion;
   - the feature response_tensor of the film gives the motion along one direction per force along another.
 - The solid then needs a support and constant moduli (losses: mechanical_loss_factor), sweep_method direct; not with film_temperature, evaporation, full holes, corner_helium or light.
+- Heat of the light: the light_heating of the film (with heat_physics) pushes both together, that of the solid is refused.
 - Refused in all studies: flow with film_temperature, evaporation, full holes, corner_helium or mirror planes; piezoelectric, guided, periodic or absorbing solids.
 - Left out: pressure of the helium at rest on the solid, terms of film thickness / radius of the wall, change of the attraction by bending, strain that opens an inner corner, pressure of a flow on the solid (second order in its speed), sound in helium (warning above omega l / c1 = 0.3, error above 1) and gas.
 

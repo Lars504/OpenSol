@@ -7,7 +7,7 @@ from ...core.constants import FACES, FACES_3D, TENSOR_MESH, TETRAHEDRON_MESH, TR
 from ...core.mirror import MIRROR_SIGNS, feature_mirror_faces, mirror_faces, own_mirror_faces
 from ...model.definition_helpers import evaluates_to, merged_materials
 from ...model.schema import FeatureType, Issue, Param, feature_path, subpixel_smoothing_physics
-from .definition_common import OPTOMECHANICAL_STUDIES, TED_FEATURE, held_faces, plain_value
+from .definition_common import OPTOMECHANICAL_STUDIES, TED_FEATURE, half_drawing_issues, held_faces, plain_value
 from .optomechanics import (NORMALISATIONS, OPTOMECHANICS_TABLE_COLUMNS, SCATTERING, OptomechanicalCoupling,
                             optomechanical_table_result)
 from .optomechanics_open import OPTICAL_NORMALISATIONS
@@ -474,7 +474,7 @@ def _pairing_issues(vctx, physics_spec, values, optical, settings, path):
     """Optics / solid pairing: em_fdfd_bor (on a triangles mesh) with an axisymmetric triangle solid or a
     solid_mechanics_3d on tetrahedra, the planar types with a planar 2D solid (errors); the em_fdfd_bor-only params;
     em_fdfd_bor: an error per model mirror plane (a symmetry face: m_eff x 2) that is no pec / pmc z wall of the optics,
-    an info per pec / pmc z face the solid holds by a roller only (a mirror plane: m_eff of the drawn half)."""
+    a warning per pec / pmc z wall that the solid touches or holds by a roller only (half_drawing_issues)."""
     issues = []
     solid_3d = physics_spec.type == _SOLID_3D_TYPE
     raw = physics_spec.settings if isinstance(physics_spec.settings, dict) else {}
@@ -521,15 +521,11 @@ def _pairing_issues(vctx, physics_spec, values, optical, settings, path):
                                                f"{settings.get(f'bc_{face}')!r}): its resonance is not the mirrored "
                                                'one, and m_eff would count the image (x 2); set a pec / pmc z wall, '
                                                'or remove the symmetry face'))
-    own = feature_mirror_faces(vctx.spec, physics_spec)
-    rollers = held_faces(vctx, physics_spec, FACES)   # roller / symmetry / fixed faces
-    for face in ('y_lo', 'y_hi'):
-        if settings.get(f'bc_{face}') in _BOR_WALL_TYPES and face in rollers and face not in planes and face not in own:
-            issues.append(Issue('info', path, f"optical face {face} of '{name}' is a {settings[f'bc_{face}']} wall and "
-                                              'the solid holds it by a roller: if it is a mirror plane, m_eff is that of '
-                                              'the drawn half (the whole body: twice it, g0 / sqrt(2)); a Symmetry '
-                                              'feature there counts the whole body'))
-    return issues
+    solids = [entity for material, properties, _ in merged_materials(vctx)
+              if properties is not None and any(key in properties for key in ('youngs_modulus', 'c11'))
+              for entity in material.selection]
+    return issues + half_drawing_issues(vctx, name, settings, solids, path,
+                                        silent=held_faces(vctx, physics_spec, FACES, ('fixed',)))   # a clamped end
 
 
 def _fdfd_3d_pairing_issues(vctx, physics_spec, values, optical, settings, path):

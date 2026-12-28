@@ -156,6 +156,12 @@ class LightInTime:
         if solver.corner_helium() is not None:
             raise ValueError(f'{self.label}: the light on helium in inner corners is not known here: leave '
                              'corner_helium out')
+        if solver.wall_motion is not None or solver.solid_name is not None:
+            raise ValueError(f'{self.label}: not on a film whose solid vibrates: remove one of the two')
+        if heating.turned:
+            raise ValueError(f'{self.label}: {TURNED_LIGHT}')
+        if heating.heats and heating.rest is not None:
+            raise ValueError(f'{heating.label}: {RESTS_COLD}')
         coupling = heating.coupling
         if coupling.typed_light is None:
             raise ValueError(f'{self.label}: {NO_LIGHT_MODEL}')
@@ -276,6 +282,11 @@ class LightInTime:
                               'wave')
 
 
+RESTS_COLD = ('a run in time starts from the film at rest without light and warms film and solid step by step, so '
+              'steady_photons would count their heat twice: leave it empty. The photons are those of the light_drive; '
+              'an optomechanics study with steady_photons has the waves of the warm film')
+TURNED_LIGHT = ('a run in time does not know light that runs both ways around the axis: set scattering of the coupling '
+                'to forward, or take an optomechanics study')
 NO_LIGHT_MODEL = ('this study does not solve light: give the resonance by its numbers, a typed_optical_resonance named '
                   "in 'typed_resonance' of the coupling. An optomechanics study with the light model has them: "
                   'linewidth, and uniform_g_om / (2 pi) as shift_per_thickness')

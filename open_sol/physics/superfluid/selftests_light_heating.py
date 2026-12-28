@@ -1,6 +1,7 @@
 """Self-tests of light that heats a superfluid film (light_heating): a strip whose light warms the film itself against
-the 3 x 3 matrix of a plane wave, one on a solid of one temperature against its own driven response, and a wave that
-grows in the light over time."""
+the 3 x 3 matrix of a plane wave, one on a solid of one temperature against its own driven response, the film at rest
+under the steady heat of the light (light_rest) against its balances and a film whose temperature is typed, and a wave
+that grows in the light over time."""
 # Strip of selftests_thermal, light 1 + cos(k x), k = 2 pi / L, so light, heat and waves have the parts 1 and cos(k x)
 # alone. With d/dt x = M x + b per photon, x = (phi, eta, theta), mu = hbar G / (rho A) and q = P / A on the area A, G
 # the shift of the whole film per thickness, P = hbar omega_L kappa_abs:
@@ -20,7 +21,7 @@ from ...core.constants import HBAR
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, OPTOMECHANICS_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks
 from ...model.spec import FeatureSpec, GeometrySpec, StudySpec
-from .selftests_thermal import (_CAPACITY, _ENTROPY, _LENGTH, _LOSSES, _PHYSICS, _RHO, _TEMPERATURE, _THICKNESS,
+from .selftests_thermal import (_ALPHA, _CAPACITY, _ENTROPY, _LENGTH, _LOSSES, _PHYSICS, _RHO, _TEMPERATURE, _THICKNESS,
                                 _Liquid, _coefficients, _matrix, _model_spec, _wave, _wavenumber)
 
 _TWO_PI = 2.0 * math.pi
@@ -140,9 +141,97 @@ def _check(results_by_name):
     return checks.result()
 
 
+# ---- at rest under steady light: even light, 12 nm at 0.6 K over gas of a fixed pressure, helium of the tables
+# mu_0 of the filling, T of the film, nu and b of evaporation.gas_law, all per area:
+#   fed       -alpha / h^3 = mu_0 + int s dT,   heat = G (T - T0) + q(T) with the gas of the cold film
+#   isolated  no net evaporation, tau^2 exp(b(mu) (1 - 1 / tau)) = exp((mu_0 - mu) / (R T0)),
+#             -alpha / h^3 = mu + int s dT,   heat = (G + 2 R nu) (T - T0);   its waves are those of a film with this
+#             thickness and T typed ('typed')
+_COLD, _CONTACT, _RESTING = 0.6, 2.0, {'fed': 40.0, 'isolated': 0.02, 'solid': 1.0}       # photons
+_LEVEL = -_ALPHA / (12e-9) ** 3
+_PHOTON_FLUX = HBAR * _TWO_PI ** 2 * _OPTICAL * _ABSORPTION / (_LENGTH * _ACROSS)          # [W/m^2] heat of a photon
+
+
+def _gas_constant() -> float:
+    from .helium_data import SPECIFIC_GAS_CONSTANT
+    return SPECIFIC_GAS_CONSTANT
+
+
+def _cold_gas(level) -> tuple:
+    """(nu, b) at T0 of a film whose chemical potential is `level`."""
+    from . import helium_data
+    from .evaporation import gas_law
+    vapour = float(helium_data.latent_heat(_COLD)), float(helium_data.vapour_pressure(_COLD)), 1.0
+    return gas_law(_COLD, vapour, float(helium_data.entropy(_COLD)), level)
+
+
+def _fountain(film) -> float:
+    from . import helium_data
+    return float(helium_data.entropy_integral(film) - helium_data.entropy_integral(_COLD))
+
+
+def _isolated_level(film) -> float:
+    level, warmer, thermal = _LEVEL, film / _COLD, _gas_constant() * _COLD
+    for _ in range(80):
+        level = _LEVEL - thermal * (2.0 * math.log(warmer) + _cold_gas(level)[1] * (1.0 - 1.0 / warmer))
+    return level
+
+
+def _isolated_film() -> float:
+    return _COLD + _RESTING['isolated'] * _PHOTON_FLUX / (_CONTACT + 2.0 * _gas_constant() * _cold_gas(_LEVEL)[0])
+
+
+def _resting(title, temperature, level, heating):
+    spec = _strip(title, 2, heating, pattern='1')
+    physics = spec.physics[0]
+    physics.settings = {'temperature': temperature, 'gravity': 0.0, 'filling': 'pressure_ratio',
+                        'pressure_ratio': math.exp(level / (_gas_constant() * temperature)), 'target_frequency': 2e6}
+    for feature in physics.features:
+        if feature.type in ('film_temperature', 'evaporation'):
+            feature.params = {}
+        elif feature.type == 'substrate_conductance':
+            feature.params = {'conductance': _CONTACT}
+    return spec
+
+
+def _rest_specs():
+    given = {'fed': _HEAT, 'isolated': {**_HEAT, 'helium_supply': 'gas'}, 'solid': {**_SOLID, 'helium_supply': 'gas'}}
+    specs = {name: _resting(f'film at rest in steady light, {name}', _COLD, _LEVEL,
+                            {**heating, 'steady_photons': _RESTING[name]}) for name, heating in given.items()}
+    film = _isolated_film()
+    specs['typed'] = _resting('the same film, its temperature typed', film, _isolated_level(film) + _fountain(film),
+                              _HEAT)
+    return specs
+
+
+def _check_rest(results_by_name):
+    checks, tables = SubChecks(), {name: results.result(_PHYSICS, 'g0') for name, results in results_by_name.items()}
+    rate, steepness = _cold_gas(_LEVEL)
+    for name, photons in _RESTING.items():
+        film, warmer = tables[name]['film_temperature'], tables[name]['film_temperature'] / _COLD
+        if name == 'fed':
+            level, emitted = _LEVEL + _fountain(film), rate * warmer ** 2 * math.exp(steepness * (1.0 - 1.0 / warmer))
+        else:
+            level, emitted = _isolated_level(film) + _fountain(film), rate
+        thickness = float(results_by_name[name].session.physics[_PHYSICS].profile.thickness.mean())
+        checks.add_relative(f'{name}_thickness', thickness, (-_ALPHA / level) ** (1.0 / 3.0), 1e-6)
+        carried = _gas_constant() * (2.0 * (film * emitted - _COLD * rate) + steepness * _COLD * (emitted - rate))
+        if name == 'solid':                    # a bath takes the rest of the heat
+            solid = tables[name]['solid_temperature_max']
+            checks.add_relative('solid_to_film', _CONTACT * (solid - film), carried, 1e-6)
+            carried += _SOLID['solid_conductance'] * (solid - _COLD) / (_LENGTH * _ACROSS)
+        else:
+            carried += _CONTACT * (film - _COLD)
+        checks.add_relative(f'{name}_heat', carried, photons * _PHOTON_FLUX, 1e-6)
+    waves, typed = (dict(zip(tables[name]['columns'], tables[name]['rows'][0])) for name in ('isolated', 'typed'))
+    for name in ('frequency', 'mechanical_quality', 'heating_per_photon'):
+        checks.add_relative(name, waves[name], typed[name], 1e-5)
+    return checks.result()
+
+
 # ---- superfluid_film_light_in_time: 0.8 K, laser above the resonance
 _COOL, _STEPS, _PERIODS = 0.8, 20, 20
-_CONTACT, _BRIGHT = 100.0, 0.8                                               # G_s, n_m / 2: 1.5 x the onset
+_TOUCH, _BRIGHT = 100.0, 0.8                                                 # G_s, n_m / 2: 1.5 x the onset
 _IN_TIME = {'surface_share': 0.5, 'surface_heat_to': 'film', 'absorption_rate': _ABSORPTION,
             'solid_heat_capacity': 1e-14, 'solid_conductance': 1e-8}
 _RISE = 8                                                                    # periods in which the laser gets bright
@@ -155,7 +244,7 @@ def _in_light() -> dict:
     from .light_in_time import steady_shift
     k, liquid = _wavenumber(2), _Liquid(_COOL, *(float(getattr(helium_data, name)(_COOL)) for name in (
         'entropy', 'specific_heat', 'surface_heat_capacity')))
-    matrix, area = _matrix(k, _coefficients(conductance=_CONTACT), liquid), _LENGTH * _ACROSS
+    matrix, area = _matrix(k, _coefficients(conductance=_TOUCH), liquid), _LENGTH * _ACROSS
     source = np.array([-HBAR * _TWO_PI * _SHIFT / (_RHO * area), 0.0, _IN_TIME['surface_share'] * HBAR * _TWO_PI ** 2
                        * _OPTICAL * _ABSORPTION / (area * liquid.capacity)])
 
@@ -179,7 +268,7 @@ def _time_specs():
         film = spec.physics[0]
         by_type = {feature.type: feature for feature in film.features}
         by_type['film_temperature'].params = {}
-        by_type['substrate_conductance'].params = {'conductance': _CONTACT}
+        by_type['substrate_conductance'].params = {'conductance': _TOUCH}
         film.features = [feature for feature in film.features if feature.type not in ('evaporation', 'loss_table')]
         film.features += [
             FeatureSpec('laser', 'light_drive', params={'photon_number': _BRIGHT, 'detuning': _DETUNING,
@@ -235,6 +324,13 @@ LIGHT_HEATING_CASES = (
         'film: the force in the table is that of the driven response. absorption_rate 0 leaves every older column of '
         'the table bit for bit.',
         _specs, _check, backends=('cpu',)),
+    SelfTestCase(
+        'superfluid_film_steady_light', 'Superfluid film: at rest under the steady heat of light (1D)',
+        'Even light warms a strip of film (steady_photons): thickness and heat balance of a film that is fed along '
+        'itself, which gets thicker, of an isolated one, which dries until no more evaporates than condenses, and of '
+        'one on a solid of one temperature, against closed forms. Frequency and quality factor of the waves are those of a '
+        'film whose temperature and gas pressure are typed.',
+        _rest_specs, _check_rest, backends=('cpu',)),
     SelfTestCase(
         'superfluid_film_light_in_time', 'Superfluid film: a wave that light lets grow (1D, in time)',
         'Typed light 1 + cos(2 pi x / L) warms a strip at 0.8 K and the solid under it, laser half a linewidth above '

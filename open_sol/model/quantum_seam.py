@@ -193,6 +193,7 @@ class MechanicalModeData:
     absorbed_power_per_photon: float = 0.0   # W
     heat_stated: bool = False
     heating_per_photon: float = 0.0          # K, steady rise at the hottest place, nan: not known; for warnings only
+    steady_photons: float = 0.0              # photons whose steady heat the mode already has; for warnings only
 
     def __post_init__(self):
         label = f"mechanical mode {self.mode} of '{self.physics}'"
@@ -634,6 +635,7 @@ class RunningWaveData:
     absorbed_power_per_photon: float = 0.0   # W
     heat_stated: bool = False
     heating_per_photon: float = 0.0          # K (MechanicalModeData)
+    steady_photons: float = 0.0              # (MechanicalModeData)
 
     def __post_init__(self):
         _check_heat(f"wave {self.mode} of '{self.physics}'", self)

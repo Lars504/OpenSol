@@ -17,9 +17,9 @@ from .definition_quantum import (BACKWARD_POWER_PARAM, CAVITY_DRIVE_FEATURE, FEE
                                  MODE_SPLITTING_PARAM, OPTICAL_MODE_PARAM,
                                  QUANTUM_READOUT_FEATURE, SCATTERING_COLUMNS, SCATTERING_HEAT_COLUMNS,
                                  SCATTERING_HEAT_SERIES, SCATTERING_SERIES, SCATTERING_WAVE_SERIES,
-                                 SIDEBAND_SERIES, SIDEBAND_SPECTRUM_FEATURE, TRANSDUCER_FEATURE, WAVE_SENSES,
-                                 WAVE_SPLITTING_PARAM, add_power_split, bath_modes, heating_warning, hz_to_rad,
-                                 mode_series_name, noticed_heating, rad_to_hz)
+                                 SIDEBAND_SERIES, SIDEBAND_SPECTRUM_FEATURE, STEADY_PHOTONS, TRANSDUCER_FEATURE,
+                                 WAVE_SENSES, WAVE_SPLITTING_PARAM, add_power_split, bath_modes, heating_warning,
+                                 hz_to_rad, mode_series_name, noticed_heating, rad_to_hz)
 from .schema import Issue, feature_path
 from .study import LogEvent
 
@@ -181,7 +181,8 @@ def _running_waves(run, record, couplings) -> tuple:
                  {field: float(partner[field]) for field in heat})):
             waves.append(RunningWaveData(name, number, with_light, omega, own, hz_to_rad(scatter),
                                          bathed['bath_temperature'], **pushed, heat_stated=stated,
-                                         heating_per_photon=bathed.get(HEATING_FIELD, 0.0)))
+                                         heating_per_photon=bathed.get(HEATING_FIELD, 0.0),
+                                         steady_photons=bathed.get(STEADY_PHOTONS, 0.0)))
     return waves, notes
 
 
@@ -225,12 +226,35 @@ def mean_heating_notes(waves, photons, detunings) -> list:
     notes = []
     for name in dict.fromkeys(wave.physics for wave in waves):
         own = [wave for wave in waves if wave.physics == name]
+        if any(wave.steady_photons for wave in own):            # steady_photon_notes
+            continue
         temperature, position = min(wave.bath_temperature for wave in own), int(np.argmax(photons))
         rise = max(wave.heating_per_photon for wave in own) * float(photons[position])
         if rise > noticed_heating(temperature):            # False for nan
             notes.append(heating_warning(f'the {float(photons[position]):.3g} photons of this drive (at a detuning of '
                                          f'{rad_to_hz(detunings[position]):.4g} Hz)', f"'{name}'", rise, temperature))
     return notes
+
+
+def steady_photon_notes(modes, photons) -> tuple:
+    """(warnings, infos) per physics whose `modes` (MechanicalModeData or RunningWaveData) already have the
+    steady heat of steady_photons, where the drive has other photon numbers (n_det,), the main detuning first."""
+    warnings, infos = [], []
+    for name in dict.fromkeys(mode.physics for mode in modes if mode.steady_photons):
+        own = [mode for mode in modes if mode.physics == name]
+        steady, rise = own[0].steady_photons, max(mode.heating_per_photon for mode in own)
+        noticed = noticed_heating(min(mode.bath_temperature for mode in own))
+        main, away = float(photons[0]), float(np.abs(np.asarray(photons) - steady).max())
+        text = f"'{name}' has the steady heat of {steady:.4g} photons (steady_photons), but this drive has "
+        if abs(main - steady) * rise > noticed:            # False for nan
+            warnings.append(f'{text}{main:.4g} at the main detuning, which makes it about '
+                            f"{abs(main - steady) * rise:.2g} K {'warmer' if main > steady else 'colder'}: type "
+                            f'steady_photons {main:.4g}')
+        elif away * rise > noticed:
+            infos.append(f'{text}between {float(np.min(photons)):.3g} and {float(np.max(photons)):.3g} over the '
+                         f'detunings: up to {away * rise:.2g} K off, so frequency, damping and force of the heat hold '
+                         'near the main detuning only')
+    return warnings, infos
 
 
 def solve_scattering_drive(run, record, optical, couplings, detunings_of) -> None:
@@ -289,11 +313,16 @@ def solve_scattering_drive(run, record, optical, couplings, detunings_of) -> Non
         notes.append('the heat of the absorbed light also pushes the waves: optical_damping, optical_spring and the '
                      'occupations are those of the light and its heat together, heat_damping and heat_spring are the '
                      'part of the heat')
+    steady = max(wave.steady_photons for wave in waves)
+    if steady:
+        notes.append(f'the waves are those under the steady heat of {steady:.4g} photons (steady_photons)')
     if math.isnan(threshold):
         notes.append('threshold_power not found: no steady state leads up to it')
     left_out, infos = heat_left_out(run, optical, waves)
-    notes += left_out + mean_heating_notes(waves, numbers['photon_number'] + numbers['photon_number_backward'],
-                                           detunings)
+    photons = numbers['photon_number'] + numbers['photon_number_backward']         # both heat evenly around the axis
+    notes += left_out + mean_heating_notes(waves, photons, detunings)
+    for found, texts in zip((notes, infos), steady_photon_notes(waves, photons)):
+        found += texts
     record.result = {
         'kind': 'xy', 'x': rad_to_hz(detunings[order]), 'x_label': 'Detuning', 'x_unit': 'Hz', 'y_label': 'Drive',
         'series': series, 'series_units': units, 'main_detuning': rad_to_hz(detunings[0]),

@@ -14,7 +14,7 @@ from ...model.definition_helpers import (MODAL_NONLINEARITY_FEATURES, conducting
                                          pyroelectric_params, reports_model_checks, spec_merged_materials,
                                          static_permittivity_param, study_frequencies)
 from ...model.expressions import ExpressionError, evaluate_scalar
-from ...model.geometry import expand_entities, material_selections
+from ...model.geometry import bounding_box, expand_entities, material_selections
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREE_MESH_KINDS, FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY,
                              OPTOMECHANICAL_STUDIES, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType,
                              Issue, Param, feature_path, resolve_values)
@@ -697,6 +697,32 @@ def held_faces(vctx, physics_spec, faces_all, holders=MIRROR_HOLDERS) -> set:
     for _, entities in enabled_feature_entities(vctx, physics_spec, holders):
         faces.update(entity for entity in entities if entity in faces_all)
     return faces
+
+
+def half_drawing_issues(vctx, name, settings, entities, path, silent=()) -> list:
+    """Warning per z face of an (r, z) model where em_fdfd_bor `name` (its settings) has a pec / pmc wall that one of
+    the objects `entities` touches, while no physics declares the face a mirror plane: the drawn half then counts as the
+    whole body. Faces in `silent` are left out."""
+    size, planes, issues = vctx.domain_size, mirror_faces(vctx.spec), []
+    if size is None:
+        return issues
+    reached = {'y_lo', 'y_hi'} if 'all' in entities else set()
+    for item in vctx.objects(entities):
+        try:
+            _, low, _, high = bounding_box(item, vctx.shapes)
+        except (KeyError, ValueError, TypeError):   # an unresolved object: reported elsewhere
+            continue
+        margin = 1e-6 * size[1]
+        reached |= {face for face, there in (('y_lo', low <= margin), ('y_hi', high >= size[1] - margin)) if there}
+    for face in sorted(reached - set(planes) - set(silent)):
+        if settings.get(f'bc_{face}') in ('pec', 'pmc'):
+            issues.append(Issue('warning', path, (
+                f"the body ends on {face}, where '{name}' has a {settings[f'bc_{face}']} wall. If only half of the "
+                'body is drawn and this wall is its middle, say so: add a symmetry feature on '
+                f'{face} to the solid or heat physics of the model (without one: draw the whole body). Until then the '
+                'drawn half counts as the whole body: g0 comes out sqrt(2) too large, the mass half and the heating '
+                'per photon twice as large. Nothing to do if the body really ends at a metal wall')))
+    return issues
 
 
 def model_mirror_issues(vctx, physics_spec, path, faces_all, axis_held=False, reported=()) -> list:

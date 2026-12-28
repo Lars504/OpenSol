@@ -75,7 +75,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from ...core.backend import to_host
-from ...model.definition_quantum import HEAT_STATED, LIGHT_HEATING_COLUMNS
+from ...model.definition_quantum import HEAT_FIELDS, HEAT_STATED, LIGHT_HEATING_COLUMNS
 from ..mechanics.optomechanics import OPTOMECHANICS_TABLE_COLUMNS, OPTOMECHANICS_TABLE_UNITS
 from ..mechanics.optomechanics_open import OPTICAL_NORMALISATIONS, finish_table, resonance_messages
 from .optics import (FILM_WAVES, THIN_FILM_ERROR, counter_propagating_coupling, counter_propagating_vacuum_rate,
@@ -534,10 +534,17 @@ class FilmOptomechanicalCoupling:
         heating = solver.light_heating
         if heating is not None and heating.coupling is self:
             names = (*OPTOMECHANICS_TABLE_COLUMNS, *(name for name, _ in extra))
-            rates, even_rates, qualities = ([row[names.index(name)] for row in rows]
-                                            for name in ('g0', 'g0_closed', 'mechanical_quality'))
+            rates, even_rates, qualities = (
+                [row[names.index(name)] for row in rows]
+                for name in ('g0' if self.scattering == FORWARD else RATE_COLUMN, 'g0_closed', 'mechanical_quality'))
             # the force of the heat is that of the closed form; its ratio is to the rate of the table (open cavities)
-            pulls = [pull * rate / even if even else pull for pull, rate, even in zip(closed[:, 0], rates, even_rates)]
+            if self.scattering == FORWARD:
+                pulls = [pull * rate / even if even else pull
+                         for pull, rate, even in zip(closed[:, 0], rates, even_rates)]
+            else:                                      # the pattern of the light pulls with twice G (optics.py header)
+                even = np.abs(closed[:, 0])
+                used = even if opened is None else np.abs(opened[:, 0])
+                pulls = 2.0 * closed[:, 0] * np.divide(used, even, out=np.ones_like(even), where=even > 0.0)
             found = heating.rows(solver, optical, samples, pulls, rates, qualities)
             extra += LIGHT_HEATING_COLUMNS
             rows = [row + own for row, own in zip(rows, found)]
@@ -564,6 +571,7 @@ class FilmOptomechanicalCoupling:
             'dispersive': forward}
         if heating is not None:
             table[HEAT_STATED] = True
+            table.update(heating.rest_numbers)
         if corners is not None:
             table['corner_optical_shift'] = gathered
         if solid is not None:
@@ -593,18 +601,20 @@ class FilmOptomechanicalCoupling:
 
     def opposite_waves(self, optical, solver) -> list:
         """Counter-propagating table, one dict per row for the partner of that wave that runs around the axis the other
-        way (order -m: the wave of the reversed flow): 'frequency' [Hz], 'rate' [Hz] as RATE_COLUMN, 'quality', and
-        'share' of its energy in the shape of the wave. Without a flow the numbers of the row itself. One more eigen
-        solve with a flow."""
+        way (order -m: the wave of the reversed flow): 'frequency' [Hz], 'rate' [Hz] as RATE_COLUMN, 'quality', 'share'
+        of its energy in the shape of the wave, and HEAT_FIELDS where the light heats. Without a flow the numbers of the
+        row itself. One more eigen solve with a flow."""
         if self.scattering != COUNTER_PROPAGATING or self.film_wave != 'travelling':
             raise ValueError(f'{self.label}: single running waves need scattering {COUNTER_PROPAGATING} and film_wave '
                              f'travelling (now {self.scattering}, {self.film_wave})')
         if self.table is None or solver.eigen_solve is None:
             raise ValueError(f'{self.label}: not evaluated yet')
         place = {name: self.table['columns'].index(name) for name in ('frequency', RATE_COLUMN, 'mechanical_quality')}
+        heat = {name: self.table['columns'].index(name) for name in HEAT_FIELDS if name in self.table['columns']}
         if solver.film.flow is None:
             return [{'frequency': row[place['frequency']], 'rate': row[place[RATE_COLUMN]],
-                     'quality': row[place['mechanical_quality']], 'share': 1.0} for row in self.table['rows']]
+                     'quality': row[place['mechanical_quality']], 'share': 1.0,
+                     **{name: row[column] for name, column in heat.items()}} for row in self.table['rows']]
         found = solver.vortices.opposite_waves(solver.eigen_solve)
         samples = film_samples(solver, optical, self.optical_mode, self.eps_helium, self.eps_ambient,
                                self.optical_normalisation)
@@ -963,9 +973,17 @@ class DarkFilm:
         self.full = None if solver.holes is None else solver.holes.full.copy()
         held = solver.corner_helium()
         self.corners = None if held is None else (held.lines, held.fillet.area)
+        self._kept = None
+
+    def keep(self, solver) -> None:
+        """The film changes from now on for other reasons than this light: `change` stays that of the present film."""
+        self._kept = None
+        self._kept = self.change(solver), None if self.corners is None else self.corner_change(solver)
 
     def change(self, solver) -> np.ndarray:
         """(n_dofs,) [m] thickness now less this one; 0 where a hole changed its state and only one of both films lies."""
+        if self._kept is not None:
+            return self._kept[0]
         thickness, entities = solver.profile.thickness, solver.static_space.dof_entities
         if entities is self.entities or np.array_equal(entities, self.entities):
             return thickness - self.thickness
@@ -976,6 +994,8 @@ class DarkFilm:
     def corner_change(self, solver) -> np.ndarray:
         """(e, q) [m^2] cross-section of the helium in inner corners now less that without light; 0 on a corner line
         that only one of both films has (a hole changed its state)."""
+        if self._kept is not None and self._kept[1] is not None:
+            return self._kept[1]
         held = solver.corner_helium()
         if self.corners is None:
             return np.zeros(held.fillet.area.shape)
@@ -997,6 +1017,8 @@ def apply_optical_loads(solver, physics_by_name) -> list:
     the film solved so far -> [(level, text)]."""
     if not solver.optical_loads:
         return []
+    if solver.light_heating is not None:
+        solver.light_heating.forget_rest(solver)
     for load in solver.optical_loads:
         load.reset()
     solver.invalidate()

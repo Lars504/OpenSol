@@ -10,7 +10,7 @@ import numpy as np
 from ..core.constants import AZIMUTHAL_ORDER_SETTING, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..model.definition_helpers import evaluates_to, is_axisymmetric, merged_materials, mesh_kind_of
 from ..model.schema import OPTIMIZATION_STUDY, THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY, CouplingType, Issue, Param
-from ..physics.heat.surface_law import SURFACE_LAW_SLOT
+from ..physics.heat.surface_law import SURFACE_LAW_SLOT, entity_temperature
 from ..physics.superfluid.evaporation import CLOSED, GASES, SCALARS, FilmEvaporation
 from ..physics.superfluid.helium_data import T_MAX
 from .coupling_term import CouplingTerm
@@ -28,24 +28,12 @@ _CONDUCTIVITIES = ('k', 'k_xx', 'k_yy', 'k_zz')
 
 
 def _entity_temperature(_, heat, film):
-    """CouplingTerm transform -> T [K], host float64 (n_points + n_edges,): at the mesh nodes, then on the mesh edges (the
-    P2 coefficient; of linear elements the mean of the two ends). NaN where nothing conducts and on both sides of a
-    contact layer, whose entities have two temperatures. With the evaporation heat coupled back and a
-    substrate_conductance: the temperature of the film above that boundary."""
+    """CouplingTerm transform -> T [K] of heat.surface_law.entity_temperature. With the evaporation heat coupled back
+    and a substrate_conductance: the temperature of the film above that boundary."""
     if getattr(heat, 'window', None) is not None:
         raise TypeError(f"heat '{heat.name}' runs on a rectangular-cell mesh: the film temperature needs one triangle or "
                         'tetrahedron mesh for both physics')
-    system, mesh = heat.system, heat.system.mesh
-    dofs, values = heat.nodal_field(heat.T0)
-    elements = np.flatnonzero(system.active) if hasattr(system, 'active') else system.dofs.elements
-    solved = np.unique(dofs.element_dofs[elements])
-    solved = solved[solved < dofs.entity_count]
-    temperature = np.full(mesh.n_points + mesh.n_edges, np.nan)
-    temperature[solved] = values[solved]
-    if dofs.copy_origin is not None:
-        temperature[dofs.copy_origin] = np.nan
-    if dofs.order == 1:
-        temperature[mesh.n_points:] = temperature[mesh.edges].mean(axis=1)
+    temperature = entity_temperature(heat)
     law = film.evaporation
     if law is not None and law.conductance is not None:
         entities = film.static_space.dof_entities

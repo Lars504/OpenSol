@@ -31,9 +31,9 @@ structure_conventions.md.
   layer.
 - Automatic on the gpu takes cuDSS on element meshes and in transients on 2D tensor meshes, else pcg (1D: banded). It
   pays above ~1e5 dofs; a small steady solve pays its plan and start, and back_end 'scipy_splu' keeps it on the host.
-- Open: azimuthal_order != 0 and thermal_noise on triangles; multigrid pcg on P2 (its aggregation counts negative
-  off-diagonals only); 'cudss_mixed' is not measured (kappa ~ (L / h)^2 x the k contrast), nor cuDSS on meshes with
-  sliver tetrahedra.
+- Open: azimuthal_order != 0 in a run (at one frequency: `HarmonicHeat`) and thermal_noise on triangles;
+  multigrid pcg on P2 (its aggregation counts negative off-diagonals only); 'cudss_mixed' is not measured (kappa ~
+  (L / h)^2 x the k contrast), nor cuDSS on meshes with sliver tetrahedra.
 
 ## Heat balance (`HeatPhysics.conservation_records`; tensor meshes only)
 - `DiffusionSystem.balance_terms` assumes that the assembled rows sum to losses + capacity + face conductances. A new
@@ -63,6 +63,8 @@ structure_conventions.md.
   Validation judges a pixel preview; `mesh_patches` still raises at run start for thinner parts.
 - Surface law of a coupled physics (`SurfaceLawTerm`; elements, steady): couplings exist only after finalize, so
   `awaits_surface_law` leaves the first assembly to the first step, and `_has_anchor` counts the law as an anchor.
+- `superfluid.light_rest` borrows a heat physics: it attaches a law, solves, and takes it away (`detach_surface_law`),
+  so T stays that under the light. HarmonicHeat has to be built after it.
 
 ## Phase change (`_solve_phase_change` in solver.py and solver_fem.py)
 - Newton on the enthalpy with step halving. Two simpler ways were dropped: the apparent-capacity chord cycles at large
@@ -154,6 +156,10 @@ to `solution_state`.
 - `surface` maps corner to corner and edge middle to edge middle. A linear film on a quadratic solid is refused: its
   heat enters at the corners only and the flow is 1 % off at any mesh size.
 - `boundary` matrices are recognized by identity: build one per conductance and keep it, else every solve factorizes.
+- `HarmonicHeat(solver, m)`: heat that runs around the axis at order m >= 1, on the matrices of an order-0 heat physics
+  plus m^2 k / r^2, unknowns on the axis removed, measure 2 pi r at every order (as a film space). Ripples of high order
+  are as shallow as r / m: `messages` with the temperatures of the waves judges the elements they warm.
+- `strain_load` is the thermoelastic partner (N/K) of a vibration on the same mesh: any orders of heat and solid.
 - `balance` adds up to the heat by construction (its sum is the residual of the solve): it does not test the matrices.
 - The film's evaporation belongs to the film. A superfluid_heat_evaporation surface law on the same face would count it
   twice: model_check refuses it.

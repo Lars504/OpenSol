@@ -17,6 +17,7 @@ AXISYMMETRIC_FILM, SURFACE_FILM = 'superfluid_film_axisymmetric', 'superfluid_fi
 _FILM_OF = {SOLID: AXISYMMETRIC_FILM, SOLID_3D: SURFACE_FILM}
 JOINT_STUDIES = (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, *OPTOMECHANICAL_STUDIES)
 LIGHT_FEATURE, BATH_FEATURE, DAMPING_FEATURE = 'optomechanical_coupling', 'mechanical_bath', 'linear_damping'
+HEATING_FEATURE = 'light_heating'                                             # of a film, and of a solid
 FILM_TEMPERATURE_FEATURE = 'film_temperature'
 FLOW_FEATURES = ('vortex', 'persistent_current', 'spread_vortices')           # steady flows (superfluid/wall_flow.py)
 # damping a solid computes from its solved modes, beside its eigen solve: joint modes do not contain it
@@ -28,13 +29,13 @@ STILL_FEATURES = ('film', 'uncoated_solid', 'filled_volume', 'hole_table', 'stat
                   'film_probe', 'film_profile', 'film_surface', 'mode_shapes', DAMPING_FEATURE,
                   FILM_TEMPERATURE_FEATURE, 'evaporation', 'substrate_conductance', 'loss_table', LIGHT_FEATURE,
                   'optical_deformation', BATH_FEATURE, 'corner_helium', 'corner_table', *FLOW_FEATURES,
-                  'vortex_splitting', 'vortex_table', 'flow_table', 'response_tensor')
+                  'vortex_splitting', 'vortex_table', 'flow_table', 'response_tensor', HEATING_FEATURE)
 # of these, what a driven response (superfluid/driven_wall.py) does not know, and why; the drives that it knows
 _NOT_DRIVEN = {
     **dict.fromkeys((FILM_TEMPERATURE_FEATURE, 'evaporation', 'substrate_conductance'),
                     'heat and evaporation of the film'),
     'filled_volume': 'the push of the helium in full holes', 'corner_helium': 'the push of the helium in corners',
-    **dict.fromkeys((LIGHT_FEATURE, 'optical_deformation', BATH_FEATURE), 'light and heat baths')}
+    **dict.fromkeys((LIGHT_FEATURE, 'optical_deformation', BATH_FEATURE, HEATING_FEATURE), 'light and heat baths')}
 DRIVEN_FEATURES = ('pressure_drive',)
 
 
@@ -211,7 +212,17 @@ def _validate_motion(vctx, coupling_spec, values):
         issues.append(Issue('error', path, f"'{damped[0].name}' ({damped[0].type}) of '{film_spec.name}' acts on the flow against "
                                            'the wall, which on a vibrating solid is known for the film only, not for the helium '
                                            'in full holes: remove one of the two (a loss factor of the solid still works)'))
-    outside = [feature for kind in OUTSIDE_DAMPING for feature in _enabled(solid_spec, kind)]
+    heating = _enabled(solid_spec, HEATING_FEATURE)
+    if heating:
+        issues.append(Issue('error', path, f"'{heating[0].name}' (light_heating) of '{solid_spec.name}' knows the "
+                                           f"solid without its film. Use the light_heating of '{film_spec.name}' with "
+                                           'a heat_physics instead: it pushes film and solid together, by evaporation '
+                                           'and by thermal expansion'))
+    # with it the joint modes hold the heat that their strain makes
+    warmed = any((feature.params or {}).get('heat_physics') and (feature.params or {}).get('absorption_rate') != 0.0
+                 for feature in _enabled(film_spec, HEATING_FEATURE))
+    outside = [feature for kind in OUTSIDE_DAMPING for feature in _enabled(solid_spec, kind)
+               if not (warmed and kind == 'thermoelastic_damping')]
     if outside:
         issues.append(Issue('warning', path, ', '.join(f"'{feature.name}' ({feature.type})" for feature in outside)
                             + f" of '{solid_spec.name}' is found for its own modes afterwards: Q of the joint modes "
@@ -263,7 +274,9 @@ MOTION_TYPE = CouplingType(
                 'together, probes and support results of the solid read the joint motion; the feature response_tensor '
                 'of the film gives the motion along one direction per force along another. The solid then needs a '
                 'support and constant moduli (losses: mechanical_loss_factor), sweep_method direct; not with '
-                'film_temperature, evaporation, full holes, corner_helium or light. Refused in all studies: flow with '
+                'film_temperature, evaporation, full holes, corner_helium or light. Heat of the light: the '
+                'light_heating of the film (with heat_physics) pushes both together, that of the solid is refused. '
+                'Refused in all studies: flow with '
                 'film_temperature, evaporation, full holes, corner_helium or mirror planes; piezoelectric, guided, '
                 'periodic or '
                 'absorbing '
