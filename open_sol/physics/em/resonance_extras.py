@@ -163,6 +163,16 @@ def _mode_volume(session, name) -> float:
     return session.evaluate(_energy_expression(session, name), operation='mode_volume')
 
 
+def _joined_sectors(session) -> int:
+    """How many turned copies of a polar window with joined rays make the full ring (1: any other model, or a sector
+    that does not divide the turn)."""
+    window_map = session.context.domain_map
+    if window_map is None or window_map.kind != 'polar' or window_map.angle_wrap == 'none':
+        return 1
+    sectors = 2.0 * math.pi / window_map.size_y
+    return round(sectors) if abs(sectors - round(sectors)) <= 1e-6 * sectors else 1
+
+
 # ---- the table ----
 def _with_extras(result, session, solver, name, values) -> dict:
     """The resonance table `result` with the asked columns of `values` (mode_volume, mode_numbers, mode_centre)."""
@@ -189,6 +199,11 @@ def _with_extras(result, session, solver, name, values) -> dict:
         else:
             solver.restore_solution(state)
     notes = list(result.get('notes', ()))
+    sectors = _joined_sectors(session)
+    if values.get('mode_volume') and sectors > 1:
+        notes.append(f'mode_area is that of the drawn sector, one of {sectors} alike: x {sectors} for the whole ring, '
+                     'with the wave travelling around it (the standing waves a full-ring model may return peak up to '
+                     'twice as high, so their area is down to half of that)')
     if values.get('mode_numbers'):
         first = len(result['columns']) + len(columns) - len(MODE_NUMBER_COLUMNS) + 1
         low = [str(row[0]) for row in rows if row[first] < LOW_SHARE]

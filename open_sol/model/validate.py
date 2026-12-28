@@ -1937,8 +1937,8 @@ class _Validator:
     def _check_subpixel_smoothing(self):
         self._check_model_wide_flag('subpixel_smoothing', subpixel_smoothing_physics,
                                     'smoothing of material interfaces is ignored by',
-                                    'em_fdtd_ez / _hz, em_fdfd_ez / _hz, em_modes and em_fdtd_3d on Cartesian grids '
-                                    'outside an optimization study')
+                                    'em_fdtd_ez / _hz, em_modes and em_fdtd_3d on Cartesian grids and em_fdfd_ez / _hz '
+                                    'on Cartesian or polar grids, outside an optimization study')
 
     def _check_conformal_boundaries(self):
         self._check_model_wide_flag('conformal_boundaries', conformal_boundaries_physics,

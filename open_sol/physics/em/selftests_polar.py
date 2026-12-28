@@ -1,7 +1,7 @@
 """CPU self-tests of the 2D FDFD on polar (r, phi) Domains (scripted FDFDPhysics on
 the cpu backend, one case also as a model file): PEC disk cavity and dielectric whispering-gallery resonances vs Bessel
-/ Hankel closed forms, a ring of phased line currents in a C_4 sector with an angular Bloch phase and a cylindrical
-PML."""
+/ Hankel closed forms, a smoothed outline that crosses the rings and rays at every angle, a ring of phased line
+currents in a C_4 sector with an angular Bloch phase and a cylindrical PML."""
 # Closed forms are semi-discrete: a phasor e^{-j m phi} on uniform angle cells dphi is an exact eigenvector of the
 # discrete angular operator with order nu = (2 / dphi) sin(m dphi / 2) (m_eff), so the Bessel functions take that
 # non-integer order and only the radial discretisation (second order) and the PML remain as errors.
@@ -39,6 +39,14 @@ _WGM_ORDER = 6                      # phase 6 x 2 pi / 16 = 3 pi / 4 across the 
 _WGM_OMEGA_TOLERANCE = 3e-3         # relative Re omega
 _WGM_Q_TOLERANCE = 5e-2             # relative Q (Q follows k exponentially)
 _WGM_MODEL_TOLERANCE = 1e-7         # the model file vs the scripted solver: one matrix, eigen solver precision
+# the same disk drawn off the origin on a full ring with subpixel smoothing (H_z): no closed form knows the origin
+_SHIFTED = 'hz shifted'
+_SHIFTED_CENTRE = (0.35e-6, 0.12e-6)   # m
+_SHIFTED_DR = _WGM_RADIUS / 16.4    # m
+_SHIFTED_CELLS = (32, 96)           # uniform dr to 1.95 R, angle cells
+_SHIFTED_TOLERANCE = 7e-3           # relative Re omega: measured 6.1e-3 (grid dispersion), 8.4e-3 as a staircase
+_NORMAL_TOLERANCE = 0.03            # n_r^2 / n_phi^2 at the faces vs the circle's (measured 0.015)
+_AREA_TOLERANCE = 1e-4              # relative disk area from the fills (measured 1e-5, staircase 3e-3)
 
 # ---- ring of N phased line currents I e^{-j m phi_j} (one per angle cell of column i0) in a C_4 sector, vacuum
 _RING_WAVELENGTH = 1e-6             # m
@@ -182,10 +190,65 @@ def _wgm_spec(polarization):
         study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1}))
 
 
+def _shifted_spec():
+    """The disk of _wgm_spec off the origin on a full polar ring, its permittivity smoothed."""
+    spec = _wgm_spec('hz')
+    radial, angular = _SHIFTED_CELLS
+    spec.title = 'Whispering-gallery disk off the origin of a polar ring (hz)'
+    spec.domain = DomainSpec(size_x=radial * _SHIFTED_DR, size_y=2.0 * math.pi, coordinates='polar',
+                             angle_wrap='periodic')
+    spec.geometry[0].params.update(cx=_SHIFTED_CENTRE[0], cy=_SHIFTED_CENTRE[1])
+    spec.mesh.dx, spec.mesh.axes[0].segments = _SHIFTED_DR, [MeshSegmentSpec(angular)]
+    spec.physics[0].settings.update(bloch_ky=0, pml_cells=10,
+                                    wavelength=2.0 * math.pi * C0 / _wgm_expected('hz', _WGM_ORDER).real)
+    spec.solver_defaults.subpixel_smoothing = True
+    return spec
+
+
+def _shifted_errors(results):
+    """(errors, tolerances) of _shifted_spec: the resonance vs the closed form of the disk; the faces' normals and the
+    disk area from the interface geometry on the same cells vs the drawn circle."""
+    from ...model.geometry import ResolvedShape
+    from ...model.subpixel_geometry import build_interface_geometry
+
+    table = results.result('em.res')
+    wanted = _wgm_expected('hz', _WGM_ORDER).real / (2.0 * math.pi)
+    frequency = float(table['rows'][0][table['columns'].index('frequency')])
+    errors, tolerances = {'shifted omega': abs(frequency / wanted - 1.0)}, {'shifted omega': _SHIFTED_TOLERANCE}
+
+    (n_radial, n_angles), (cx, cy) = _SHIFTED_CELLS, _SHIFTED_CENTRE
+    physics, domain = _polar_fdfd('hz', np.full(n_radial, _SHIFTED_DR), 0, n_angles, 2.0 * math.pi / n_angles,
+                                  ('pmc', 'pec', 'periodic', 'periodic'), 'periodic', 0.0, 1.5e-6)
+    r_edges, phi_edges = domain.cell_edges()
+    r_centres, phi_centres = domain.cell_centers()
+    x, y = np.outer(r_centres, np.cos(phi_centres)), np.outer(r_centres, np.sin(phi_centres))
+    inside = np.hypot(x - cx, y - cy) <= _WGM_RADIUS
+    shape = ResolvedShape('disk', 'circle', {'cx': cx, 'cy': cy, 'r': _WGM_RADIUS})
+    geometry = build_interface_geometry(domain, {'disk': shape}, [('disk',)], inside.astype(np.int16))
+    for kind, component in (('faces_x', np.sin), ('faces_y', np.cos)):   # E_phi on the arcs, E_r on the rays
+        faces = getattr(geometry, kind)
+        i, j = np.divmod(np.asarray(faces.location), n_angles)
+        radius = r_edges[i + 1] if kind == 'faces_x' else r_centres[i]
+        angle = phi_edges[j + 1] if kind == 'faces_y' else phi_centres[j]
+        outward = np.arctan2(radius * np.sin(angle) - cy, radius * np.cos(angle) - cx)
+        errors[f'shifted {kind}'] = float(np.max(np.abs(np.asarray(faces.normal_square)
+                                                        - component(outward - angle) ** 2)))
+        tolerances[f'shifted {kind}'] = _NORMAL_TOLERANCE
+    share = inside.ravel().astype(np.float64)
+    cells, fill = geometry.cells, np.asarray(geometry.cells.fill, dtype=np.float64)
+    share[np.asarray(cells.location)] = np.where(inside.ravel()[np.asarray(cells.cell_a)], fill, 1.0 - fill)
+    area = float(share @ np.outer(physics.metric.volume.along_x, physics.metric.volume.along_y).ravel())
+    errors['shifted area'] = abs(area / (math.pi * _WGM_RADIUS ** 2) - 1.0)
+    tolerances['shifted area'] = _AREA_TOLERANCE
+    return errors, tolerances
+
+
 def _check_whispering_gallery(results):
     """Complex resonance of the dielectric disk in one C_16 sector (Bloch order 6, cylindrical PML) vs the
-    semi-discrete Hankel matching root, both polarisations; the model file of the same sector vs that solver."""
-    errors, tolerances, details = {}, {}, {}
+    semi-discrete Hankel matching root, both polarisations; the model file of the same sector vs that solver; the
+    smoothed disk off the origin (_shifted_errors)."""
+    errors, tolerances = _shifted_errors(results[_SHIFTED])
+    details = {}
     span = 2.0 * math.pi / _WGM_SECTORS
     dr = _WGM_RADIUS / _WGM_DISK_CELLS
     for polarization in ('ez', 'hz'):
@@ -339,9 +402,13 @@ POLAR_SELFTEST_CASES = (
                      '= J_nu H2\', u = k R, nu = the semi-discrete order): relative Re omega to '
                      f'{_WGM_OMEGA_TOLERANCE:g} and Q to {_WGM_Q_TOLERANCE:g}. The same sector as a model file (polar '
                      'domain, angle_wrap, bloch_ky = m, resonance_table) must give the scripted omega and Q to '
-                     f'{_WGM_MODEL_TOLERANCE:g}. measured = error = the worst deviation in tolerance units, tolerance '
-                     '1.'),
-        specs=lambda: cpu_specs({polarization: _wgm_spec(polarization) for polarization in ('ez', 'hz')}),
+                     f'{_WGM_MODEL_TOLERANCE:g}. The disk drawn off the origin on a full ring of '
+                     f'{_SHIFTED_CELLS[0]} x {_SHIFTED_CELLS[1]} cells with subpixel smoothing (hz): the same root to '
+                     f'{_SHIFTED_TOLERANCE:g}, n_r^2 / n_phi^2 at its interface faces to {_NORMAL_TOLERANCE:g} and its '
+                     f'area from the fills to {_AREA_TOLERANCE:g}. measured = error = the worst deviation in tolerance '
+                     'units, tolerance 1.'),
+        specs=lambda: cpu_specs({**{polarization: _wgm_spec(polarization) for polarization in ('ez', 'hz')},
+                                 _SHIFTED: _shifted_spec()}),
         check=_check_whispering_gallery, max_wall_time=120.0),
     SelfTestCase(
         name='em_fdfd_polar_ring_source',

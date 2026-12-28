@@ -1558,10 +1558,11 @@ def _honouring_physics(spec, registry, enabled, flag, extra_reason) -> tuple:
 
 def subpixel_smoothing_physics(spec, registry) -> tuple:
     """((honouring physics names), {ignoring physics name: reason}) of solver_defaults.subpixel_smoothing: honoured
-    by types declaring PhysicsType.subpixel_smoothing (2D or 3D) on Cartesian grids outside the optimization study, on
-    either backend; ((), {}) when off. CPU, GUI-thread safe (validate, builder, memory estimate, GUI)."""
+    by types declaring PhysicsType.subpixel_smoothing (2D or 3D) on Cartesian grids, and on 2D polar ones where they
+    run there, outside the optimization study, on either backend; ((), {}) when off. CPU, GUI-thread safe
+    (validate, builder, memory estimate, GUI)."""
     def study_reason(physics_spec, physics_type):
-        if spec.dimensions == 2 and spec.domain.coordinates != 'cartesian':   # its normals and faces are Cartesian
+        if spec.dimensions == 2 and spec.domain.coordinates not in ('cartesian', 'polar'):
             return f'{spec.domain.coordinates} grids keep the plain cell values (refine the cells across the interface)'
         return ('the optimization study needs the plain face means for its gradient'
                 if spec.study.type == OPTIMIZATION_STUDY else None)   # the adjoint gradient (physics/em/adjoint)
