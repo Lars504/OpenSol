@@ -33,7 +33,7 @@
     {"name": "glass", "library": null,
      "properties": {"eps_r": "eps_glass", "k": "k_glass", "dndT": "dndT_glass", "youngs_modulus": "E_glass",
                     "poisson_ratio": "nu_glass", "alpha": "alpha_glass", "photoelastic_p11": "p11_glass",
-                    "photoelastic_p12": "p12_glass"},
+                    "photoelastic_p12": "p12_glass", "sigma_e": 0.0},
      "dispersion": null, "selection": ["all"]}
   ],
   "physics": [

@@ -42,7 +42,7 @@
   "geometry": [],
   "selections": [],
   "materials": [
-    {"name": "filling", "library": null, "properties": {"eps_r": "n_core**2"}, "dispersion": null,
+    {"name": "filling", "library": null, "properties": {"eps_r": "n_core**2", "sigma_e": 0.0}, "dispersion": null,
      "selection": ["all"]}
   ],
   "physics": [

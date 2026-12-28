@@ -37,11 +37,11 @@
   ],
   "selections": [],
   "materials": [
-    {"name": "patch_material", "library": null, "properties": {"eps_r": "eps_slab"}, "dispersion": null,
+    {"name": "patch_material", "library": null, "properties": {"eps_r": "eps_slab", "sigma_e": 0.0}, "dispersion": null,
      "selection": ["patch"]},
     {"name": "hole_air", "library": null, "properties": {"eps_r": 1.0}, "dispersion": null,
      "selection": ["holes_a", "holes_b"]},
-    {"name": "defect_material", "library": null, "properties": {"eps_r": "eps_slab"}, "dispersion": null,
+    {"name": "defect_material", "library": null, "properties": {"eps_r": "eps_slab", "sigma_e": 0.0}, "dispersion": null,
      "selection": ["defect_fill"]},
     {"name": "end_hole_air", "library": null, "properties": {"eps_r": 1.0}, "dispersion": null,
      "selection": ["end_hole"]}

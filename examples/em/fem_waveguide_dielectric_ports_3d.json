@@ -28,7 +28,7 @@
   "selections": [],
   "materials": [
     {"name": "vacuum", "library": null, "properties": {"eps_r": 1.0}, "dispersion": null, "selection": ["all"]},
-    {"name": "dielectric", "library": null, "properties": {"eps_r": "eps_d"}, "dispersion": null,
+    {"name": "dielectric", "library": null, "properties": {"eps_r": "eps_d", "sigma_e": 0.0}, "dispersion": null,
      "selection": ["block"]}
   ],
   "physics": [

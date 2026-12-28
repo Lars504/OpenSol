@@ -47,7 +47,7 @@
   ],
   "selections": [],
   "materials": [
-    {"name": "high_index", "library": null, "properties": {"eps_r": "n_H**2"}, "dispersion": null,
+    {"name": "high_index", "library": null, "properties": {"eps_r": "n_H**2", "sigma_e": 0.0}, "dispersion": null,
      "selection": ["layer_1", "layer_2", "layer_3", "layer_4"]}
   ],
   "physics": [

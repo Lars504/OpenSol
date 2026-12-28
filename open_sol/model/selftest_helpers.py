@@ -384,9 +384,10 @@ def float32_value(value):
 
 
 def glass_half_space(x_start, size_x, size_y, eps_r):
-    """(GeometrySpec 'half_space' covering x >= x_start over the full height, MaterialSpec 'glass' of eps_r on it)."""
+    """(GeometrySpec 'half_space' covering x >= x_start over the full height, MaterialSpec 'glass' of eps_r on it,
+    without loss as in the closed forms)."""
     return (GeometrySpec('half_space', 'rectangle', {'x0': x_start, 'y0': 0.0, 'x1': size_x, 'y1': size_y}),
-            MaterialSpec('glass', properties={'eps_r': eps_r}, selection=['half_space']))
+            MaterialSpec('glass', properties={'eps_r': eps_r, 'sigma_e': 0.0}, selection=['half_space']))
 
 
 def analytic_slab_index(k0, thickness, core_eps, cladding_eps, polarization, odd=False):

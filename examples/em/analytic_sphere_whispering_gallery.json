@@ -88,7 +88,8 @@
       "name": "silica",
       "library": null,
       "properties": {
-        "eps_r": "n_s**2"
+        "eps_r": "n_s**2",
+        "sigma_e": 0.0
       },
       "dispersion": null,
       "selection": [

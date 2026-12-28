@@ -286,7 +286,9 @@ SHG_METASURFACE_DESCRIPTION = (
     'eps 1 .. 4, filter radius 60 nm, tanh projection reaching beta 8 over 3 continuation stages, at most 30 L-BFGS-B '
     'iterations each) is shaped to maximise the second-harmonic flux transmitted into the silica (adjoint_objective of '
     'channel sh): the layer focuses and phase-matches the pump in the film. The design_density field is stored per '
-    'iteration; the design_region result shows J and the grayness versus iteration. 2D: powers per unit length in z.')
+    'iteration; the design_region result shows J and the grayness versus iteration. 2D: powers per unit length in z. '
+    'sigma_e of the film and the silica: the absorption measured in bulk at 1.55 um (at most 0.053 and 4.6e-5 1/m, '
+    'arXiv:1707.02028 and arXiv:2111.00105), used for both channels.')
 SHG_METASURFACE_SUMMARY = ('Lets the optimiser shape a patterned layer on a thin lithium niobate film so that it '
                            'converts as much 1550 nm light as possible into its second harmonic at 775 nm.')
 _META_CELL = 20e-9                   # m
@@ -296,6 +298,9 @@ _META_DESIGN = (1.5e-6, 2.3e-6)      # m, x range of the design layer
 _META_FILM = (2.3e-6, 2.6e-6)        # m, x range of the LN film
 _META_SOURCE_X, _META_OBJECTIVE_X = 0.51e-6, 4.01e-6   # m
 _META_EPS = {'air': 1.0, 'nitride': 4.0, 'ln': 4.58, 'silica': 2.1}
+# S/m, eps0 c0 n alpha at 1.55 um: lithium niobate at most 0.053 1/m (arXiv:1707.02028), silica at most 4.6e-5 1/m
+# (arXiv:2111.00105)
+_META_SIGMA_E = {'ln': 3.01e-4, 'silica': 1.77e-7}
 
 
 def shg_metasurface_optimization_spec():
@@ -325,8 +330,10 @@ def shg_metasurface_optimization_spec():
                                                                                     _META_SIZE_X),
                   line('source_line', _META_SOURCE_X), line('objective_line', _META_OBJECTIVE_X)],
         materials=[MaterialSpec('air', properties={'eps_r': _META_EPS['air']}, selection=['all']),
-                   MaterialSpec('lithium_niobate_e', properties={'eps_r': _META_EPS['ln']}, selection=['film']),
-                   MaterialSpec('silica', properties={'eps_r': _META_EPS['silica']}, selection=['substrate'])],
+                   MaterialSpec('lithium_niobate_e', properties={'eps_r': _META_EPS['ln'],
+                                                                 'sigma_e': _META_SIGMA_E['ln']}, selection=['film']),
+                   MaterialSpec('silica', properties={'eps_r': _META_EPS['silica'],
+                                                      'sigma_e': _META_SIGMA_E['silica']}, selection=['substrate'])],
         physics=[PhysicsSpec(_PHYSICS, 'em_fdfd_nonlinear', settings=dict(PERIODIC_Y),
                              features=features)],
         mesh=MeshSpec(mode='uniform', dx=_META_CELL),

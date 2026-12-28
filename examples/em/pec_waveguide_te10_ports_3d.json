@@ -44,7 +44,7 @@
   ],
   "selections": [],
   "materials": [
-    {"name": "section_material", "library": null, "properties": {"eps_r": "eps_sec"}, "dispersion": null,
+    {"name": "section_material", "library": null, "properties": {"eps_r": "eps_sec", "sigma_e": 0.0}, "dispersion": null,
      "selection": ["section"]}
   ],
   "physics": [

@@ -41,7 +41,7 @@
   ],
   "selections": [],
   "materials": [
-    {"name": "glass_material", "library": null, "properties": {"eps_r": "n_glass**2"}, "dispersion": null,
+    {"name": "glass_material", "library": null, "properties": {"eps_r": "n_glass**2", "sigma_e": 0.0}, "dispersion": null,
      "selection": ["glass_in", "glass_out"]}
   ],
   "physics": [

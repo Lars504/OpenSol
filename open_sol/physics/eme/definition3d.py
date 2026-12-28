@@ -320,8 +320,8 @@ def _memory_estimate(settings_values, mesh, context):
     external_items, external_extra = (), 0
     if on_device:
         from ...solvers.device_matrices import device_matrix_bytes
-        from ..em.memory_estimates import real_cross_section_operator
-        real = real_cross_section_operator(settings_values, context)
+        from ..em.memory_estimates import real_cross_section_solve
+        real = real_cross_section_solve(settings_values, context)
         value_bytes, value_type = (FLOAT64_BYTES, 'float64') if real else (COMPLEX128_BYTES, 'complex128')
         mode_solve = [(f'cuDSS operator copy ({value_type} CSR)',
                        operator_copy_bytes(unknowns, entries, value_bytes, symmetric=False)),

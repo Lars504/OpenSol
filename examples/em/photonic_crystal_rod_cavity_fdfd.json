@@ -25,7 +25,7 @@
   ],
   "selections": [],
   "materials": [
-    {"name": "rod_material", "library": null, "properties": {"eps_r": "eps_rod"}, "dispersion": null,
+    {"name": "rod_material", "library": null, "properties": {"eps_r": "eps_rod", "sigma_e": 0.0}, "dispersion": null,
      "selection": ["rods"]},
     {"name": "defect_material", "library": null, "properties": {"eps_r": "eps_def"}, "dispersion": null,
      "selection": ["defect"]}

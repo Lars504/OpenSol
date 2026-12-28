@@ -1048,11 +1048,11 @@ def _time_estimate(settings_values, mesh, context):
         # Krylov-Schur around the host solve (gpu run, large basis) stay complex
         from ...model.definition_helpers import eigen_subspace_size
         from ...solvers.arpack_shift_invert import APPLICATIONS_PER_BASIS_GUESS, arnoldi_basis_size, device_arnoldi_fits
-        from .memory_estimates import real_cross_section_operator
+        from .memory_estimates import real_cross_section_solve
         basis = arnoldi_basis_size(eigenpairs, int(unknowns), eigen_subspace_size(context.solvers), default_basis)
         device_krylov = context.backend == 'gpu' and device_arnoldi_fits(unknowns, basis, host_matvec=True)
         if (eigen_factorization(context.solvers) not in CUDSS_FACTORIZATIONS and not device_krylov
-                and real_cross_section_operator(settings_values, context)):
+                and real_cross_section_solve(settings_values, context)):
             common['value_bytes'] = 8
         # group index / dispersion (mode_step_betas): per step one targeted search per mode (an upper figure: close
         # modes share a shift), each its own factorisation + GROUP_TARGETED_APPLICATIONS, when group_targeted against

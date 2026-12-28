@@ -5,7 +5,7 @@ import math
 from dataclasses import replace
 from functools import lru_cache
 
-from ...core.constants import TRIANGLE_MESH
+from ...core.constants import C0, EPS0, TRIANGLE_MESH
 from ...core.memory_estimate import (BOOL_BYTES, COMPLEX64_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES,
                                      EIGEN_SOLVE_PHASE, FLOAT32_BYTES, FLOAT64_BYTES, INT32_BYTES, MemoryEstimate,
                                      RoomSized, host_lu_bytes, phase_before_items, solver_item, solver_items,
@@ -15,7 +15,8 @@ from ...model.definition_helpers import (eigen_factorization, eigen_subspace_siz
                                          linear_solver_cudss, resolved_back_end, resolved_stepper_precision,
                                          reused_sweep, spec_merged_materials)
 from ...model.definition_resonance import point_trace_items
-from ...model.schema import OPTIMIZATION_STUDY, TIME_DEPENDENT_STUDY, resolve_values, solver_backend
+from ...model.schema import (OPTIMIZATION_STUDY, PERMITTIVITY_PROPERTY_NAMES, TIME_DEPENDENT_STUDY, resolve_values,
+                             solver_backend)
 from ...solvers.arpack_shift_invert import (APPLICATIONS_ITEM, CUDSS_FACTORIZATIONS, EIGSH_SHIFT_RELATIVE_OFFSET,
                                             FACTORISATIONS_ITEM, LDLT_FACTORIZATIONS, MIXED_EIGEN_MIN_UNKNOWNS,
                                             MIXED_FACTORIZATIONS, PLAN_ITEM, arnoldi_basis_bytes, arnoldi_basis_size,
@@ -41,7 +42,7 @@ from .eigenfrequency import (FILTER_DEVICE_BLOCK_COLUMNS, FILTER_ITEM, LOW_SEARC
                              SHIFT_RELATIVE_OFFSET, single_basis_search)
 from .fdtd_solve_methods import YEE_2D_STEP_ITEM, fdtd_solve_method
 from .focused_beam import wave_count
-from .materials import GYRATION_Z
+from .materials import GYRATION_Z, LOSSLESS_TANGENT
 from .mode_methods import (CONICAL_ASSEMBLY_ITEM, FEM_CONICAL_ASSEMBLY_ITEM, FEM_MODE_ASSEMBLY_ITEM,
                            MODE_ASSEMBLY_ITEM, conical_driven_method, conical_resonance_method,
                            cross_section_mode_method, resonance_search_sizes, study_wavelengths)
@@ -201,6 +202,32 @@ def _arnoldi_item(host_items, transient_items, unknowns, basis, context, device_
     else:
         host_items.append((solver_item('eigen', f'Arnoldi basis ({basis} {"float64" if real else "complex128"} '
                                                 'vectors)'), basis_bytes))
+
+
+def real_cross_section_solve(settings_values, context):
+    """Whether em_modes, the 3D mode ports or EME 3D on a tensor mesh solve a real cross-section problem (estimators):
+    real_cross_section_operator, or no more loss than cross_section_modes.faint_loss adds afterwards (sigma_e as plain
+    numbers, at the wavelength setting; False where they cannot tell)."""
+    from .cross_section_modes import cpml_cross_section
+    if real_cross_section_operator(settings_values, context):
+        return True
+    if (cpml_cross_section(settings_values) or bloch_active_axes(settings_values) or context.material_sets('sigma_m')
+            or any(feature.enabled and feature.type in _SIGMA_E_FEATURES
+                   for physics in context.spec.physics for feature in physics.features)):
+        return False
+    wavelength = settings_values.get('wavelength')
+    if not (isinstance(wavelength, (int, float)) and wavelength > 0.0):
+        return False
+    omega = 2.0 * math.pi * C0 / wavelength
+    for _, properties, poles in spec_merged_materials(context.spec):
+        sigma_e = (properties or {}).get('sigma_e') or 0.0
+        if poles or not isinstance(sigma_e, (int, float)):
+            return False
+        smallest = min((properties[name] for name in PERMITTIVITY_PROPERTY_NAMES
+                        if isinstance((properties or {}).get(name), (int, float))), default=1.0)
+        if abs(sigma_e) > LOSSLESS_TANGENT * omega * EPS0 * abs(smallest):
+            return False
+    return True
 
 
 def real_cross_section_operator(settings_values, context):
@@ -1479,7 +1506,7 @@ def modes_memory_estimate(settings_values, mesh, context):
         host_items.append(('group-index / dispersion operator reshifted to a tracked mode (sparse complex128)',
                            row_entries * COMPLEX128_CSR_ENTRY_BYTES * unknowns))
     # E1: an own factor of a real operator is float64 and host ARPACK runs real (float64 basis)
-    real = not line_block and real_cross_section_operator(settings_values, context)
+    real = not line_block and real_cross_section_solve(settings_values, context)
     n_transient = len(transient_items)
     _arnoldi_item(host_items, transient_items, unknowns, arnoldi_vectors, context, on_device, real=real)
     basis_on_device = len(transient_items) > n_transient

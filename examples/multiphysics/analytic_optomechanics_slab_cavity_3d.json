@@ -48,7 +48,7 @@
     {"name": "vacuum", "library": null, "properties": {"eps_r": 1.0}, "dispersion": null, "selection": ["all"]},
     {"name": "glass", "library": null,
      "properties": {"eps_r": "eps_s", "youngs_modulus": "E_s", "poisson_ratio": "nu_s", "rho": "rho_s",
-                    "photoelastic_p11": "p11_s", "photoelastic_p12": "p12_s"},
+                    "photoelastic_p11": "p11_s", "photoelastic_p12": "p12_s", "sigma_e": 0.0},
      "dispersion": null, "selection": ["slab"]}
   ],
   "physics": [

@@ -7,7 +7,7 @@ import numpy as np
 
 from ...core.constants import C0
 from ...model.schema import SelfTestCase
-from ...model.selftest_helpers import max_relative_error
+from ...model.selftest_helpers import SubChecks, max_relative_error
 
 _WAVELENGTH = 1.55e-6                             # m, vacuum
 _CLADDING_INDEX = 1.444
@@ -54,6 +54,10 @@ _FIBRE_EXTENT = 4.4e-6                            # m from the axis to the pec w
 _FIBRE_SCAN_POINTS = 4001                         # sign-change scan of the exact relations over n2 < n_eff < n1
 _FIBRE_TOLERANCE = 5e-4                           # |n_eff - exact|, see the case description
 # (label, x_lo face, y_lo face, modes compared, exact families of those modes)
+# em_cross_section_faint_loss: silicon-like core in a glass-like cladding, loss tangents 3e-7 and 1e-7
+_FAINT_CELLS, _FAINT_CELL, _FAINT_MODES = 50, 40e-9, 3
+_FAINT_PERMITTIVITY = (2.085 * (1.0 - 1e-7j), 12.08 * (1.0 - 3e-7j))   # cladding, core
+_FAINT_TOLERANCE = 1e-4                         # of Im n_eff: round-off of the complex solve over the tangent
 _FIBRE_SOLVES = (
     ('he11', 'antisymmetric', 'symmetric', 1, ('he11',)),
     ('te01_he21', 'antisymmetric', 'antisymmetric', 2, ('te01', 'he21')),
@@ -379,6 +383,30 @@ def _check_fibre(results_by_name):
                         'te01_minus_tm01_exact': exact['te01'] - exact['tm01'], 'violations': violations}}
 
 
+def _check_faint_loss(_results):
+    """Im n_eff of a lossless solve + perturbation vs the complex solve of the same problem, walls and a mirror."""
+    from . import cross_section_modes
+    from .boundaries import BoundaryConfig
+    checks, details = SubChecks(), {}
+    widths = np.full(_FAINT_CELLS, _FAINT_CELL), np.full(_FAINT_CELLS, _FAINT_CELL)
+    eps = np.full((_FAINT_CELLS,) * 2, _FAINT_PERMITTIVITY[0], dtype=np.complex128)
+    for label, boundary, core in (('walls', ('pec',) * 4, (slice(20, 30), slice(20, 25))),
+                                  ('square', ('pec',) * 4, (slice(20, 30), slice(20, 30))),   # a degenerate pair
+                                  ('mirror', ('symmetric', 'pec', 'pec', 'pec'), (slice(None, 6), slice(20, 25)))):
+        permittivity = eps.copy()
+        permittivity[core] = _FAINT_PERMITTIVITY[1]
+        problem = cross_section_modes.prepare_cross_section_modes(
+            widths, BoundaryConfig(*boundary), _FAINT_CELL, _isotropic(cross_section_modes, permittivity),
+            2.0 * math.pi * C0 / _WAVELENGTH)
+        checks.add(f'{label}_is_faint', cross_section_modes.faint_loss(problem))
+        fast, full = (np.array([mode.n_eff for mode in cross_section_modes.solve_prepared_modes(
+            problem, _FAINT_MODES, perturb_loss=perturb).modes]) for perturb in (True, False))
+        checks.add_error(f'{label}_n_eff', np.max(np.abs(fast.real - full.real)), 1e-9)
+        checks.add_error(f'{label}_loss', np.max(np.abs(fast.imag / full.imag - 1.0)), _FAINT_TOLERANCE)
+        details[label] = {'n_eff': fast.real.tolist(), 'n_eff_imag': fast.imag.tolist()}
+    return checks.result(**details)
+
+
 CROSS_SECTION_CPU_SELFTESTS = (
     SelfTestCase(
         name='em_cross_section_te_slab',
@@ -456,4 +484,14 @@ CROSS_SECTION_CPU_SELFTESTS = (
         specs=lambda: {},
         check=_check_fibre,
         max_wall_time=120.0),
+    SelfTestCase(
+        name='em_cross_section_faint_loss',
+        label='EM cross-section modes: loss of transparent materials',
+        description='Script solves (cpu) of a core (eps_r 12.08, loss tangent 3e-7) in a cladding (2.085, 1e-7), '
+                    f'{_FAINT_CELLS} x {_FAINT_CELLS} cells of 40 nm between pec walls: a 400 x 200 nm core, a square '
+                    'one with a degenerate pair, half a core at a mirror. So small a loss is left out of the '
+                    f'eigen-solve and added by first-order perturbation: Im n_eff of {_FAINT_MODES} modes within '
+                    f'{_FAINT_TOLERANCE:g} of the complex solve of the same problem, Re n_eff within 1e-9.',
+        specs=dict,
+        check=_check_faint_loss),
 )

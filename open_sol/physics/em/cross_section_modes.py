@@ -53,6 +53,7 @@ from .boundaries import MIRROR_TYPES, BCType, cpml_axis_profiles
 from ...solvers.arpack_shift_invert import (ArpackShiftInvertSolver, arnoldi_basis_size, device_factor_matvec,
                                             guarded_start_vector, pattern_combination)
 from ...solvers.direct_estimates import size_issue
+from .faint_loss import first_order_shifts
 from .materials import LOSSLESS_TANGENT
 from .operators import bloch_wrap_phases, pml_stretch, yee_operators
 from .slab_modes import _transverse_wavenumber, peak_cell
@@ -100,6 +101,8 @@ PML_ARNOLDI_BASIS_PER_WANTED = 5
 # n + 8: 630). The margin keeps a degenerate partner at the cut; on CPML a solve whose dropped PML modes leave fewer than
 # n_modes candidates is redone at 2 n + 10
 ABOVE_SPECTRUM_EXTRA_EIGENPAIRS = 4
+# with_faint_loss: ||y^T (A - l B)|| of the left vectors over || |y|^T |A - shift B| ||, above which they are not used
+LEFT_VECTOR_TOLERANCE = 1e-7
 # S3: the same narrow count for a solve that keeps its PML modes (EME, drop_pml_modes False): n + 6 (eme.md). Exact
 # without a PML stretch (every beta^2 real below the shift); with one, a PML mode beyond the converged disk can rank
 # above the n-th mode only with |Im beta^2| > sqrt(1 - f^2) x the disk radius, so the solve is redone at 2 n + 10 when
@@ -806,7 +809,7 @@ def prepare_cross_section_modes(cell_widths, boundary_config, pml_dx, materials,
     b_active = scipy.sparse.diags(system.b_diagonal[active_index], 0, format='csr')
     if system.b_coupling is not None:
         b_active = (b_active + system.b_coupling[active_index][:, active_index]).tocsr()
-    guess = _default_index(materials) if n_eff_guess is None else complex(n_eff_guess)
+    guess = _default_index(materials) if n_eff_guess is None else _search_index(n_eff_guess)
     if not (np.isfinite(guess) and guess != 0):
         raise ValueError(f"n_eff_guess must be finite and non-zero, got {n_eff_guess!r}")
     shift = (system.k0 * guess) ** 2 * (1.0 + _SHIFT_RELATIVE_OFFSET)
@@ -815,6 +818,13 @@ def prepare_cross_section_modes(cell_widths, boundary_config, pml_dx, materials,
                                operator=(a_active - shift * b_active).tocsr(), b_active=b_active, shift=shift,
                                guess=guess, warnings=tuple(warnings), assembly_seconds=time.perf_counter() - started,
                                default_shift_above_spectrum=above_spectrum)
+
+
+def _search_index(n_eff_guess):
+    """complex index to search near, without the imaginary part of a faint loss (LOSSLESS_TANGENT): it would make a real
+    operator complex and moves the search by nothing that counts."""
+    guess = complex(n_eff_guess)
+    return complex(guess.real) if abs(guess.imag) <= LOSSLESS_TANGENT * abs(guess.real) else guess
 
 
 def _lossless_positive(system):
@@ -828,6 +838,68 @@ def _lossless_positive(system):
                 for values in (system.inv_exx, system.inv_eyy, system.inv_ezz))
             and all(transparent(values) and bool(np.all(values.real > 0.0))
                     for values in (system.mu_x, system.mu_y, system.mu_z)))
+
+
+def faint_loss(problem):
+    """Whether the operator of a CrossSectionProblem is complex only because of losses below LOSSLESS_TANGENT (no PML,
+    no Bloch phase, real shift): its real part is then solved and with_faint_loss adds the losses."""
+    system = problem.system
+    if not np.any(problem.operator.data.imag) or complex(problem.shift).imag != 0.0:
+        return False
+    if any(np.iscomplexobj(matrix.data) and np.any(matrix.data.imag)
+           for matrix in (system.dx_e, system.dy_e, system.dx_h, system.dy_h)):
+        return False
+    values = [system.inv_exx, system.inv_eyy, system.inv_ezz, system.mu_x, system.mu_y, system.mu_z]
+    if system.in_plane is not None:
+        coupling = system.in_plane.data
+        if np.max(np.abs(coupling.imag), initial=0.0) > LOSSLESS_TANGENT * np.max(np.abs(coupling.real), initial=0.0):
+            return False
+    return all(bool(np.all(np.abs(diagonal.imag) <= LOSSLESS_TANGENT * np.abs(diagonal.real))) for diagonal in values)
+
+
+def factor_operator(problem):
+    """(A - shift B to factor, whether it is real): float64 without an imaginary part and under faint_loss, else
+    complex128. A real one takes ~1/4 of the LU multiply-adds and half the bytes."""
+    real = not np.any(problem.operator.data.imag) or faint_loss(problem)
+    return (problem.operator.real if real else problem.operator), real
+
+
+def with_faint_loss(problem, candidates):
+    """The candidates (beta^2, beta, hx, hy) of the real part of a faint_loss problem with the losses in beta^2 to first
+    order (faint_loss.first_order_shifts), None when the left vectors fail their check (LEFT_VECTOR_TOLERANCE): then
+    only the complex problem will do. The left vectors need no solve: modes are orthogonal under sum (E_a x H_b).z dA
+    and E_t = eps^-1 D_t with eps^-1 in B, so y = [-D_y area; D_x area], j beta D_x = Dy^e g - l h_y, -j beta D_y =
+    Dx^e g - l h_x (constant factors left out) with g = (Dx^h mxx h_x + Dy^h myy h_y) / mzz."""
+    if not candidates:
+        return candidates
+    system, layout, active = problem.system, problem.layout, problem.active_index
+    right = np.stack([np.concatenate((hx.ravel(), hy.ravel())) for _, _, hx, hy in candidates], axis=1).real
+    values = np.array([candidate[0].real for candidate in candidates])
+    n_grid = right.shape[0] // 2
+    hx, hy = right[:n_grid], right[n_grid:]
+    gradient = (system.dx_h.real @ (system.mu_x.real[:, None] * hx)
+                + system.dy_h.real @ (system.mu_y.real[:, None] * hy)) / system.mu_z.real[:, None]
+    left = np.concatenate((layout.y_face_area.ravel()[:, None] * (system.dx_e.real @ gradient - values * hx),
+                           layout.x_face_area.ravel()[:, None] * (system.dy_e.real @ gradient - values * hy)))[active]
+    right = right[active]
+    operator, mass, shift = problem.operator, problem.b_active, problem.shift.real
+    image, weighted = operator.T.real @ left, mass.T.real @ left
+    defect = np.linalg.norm(image - weighted * (values - shift), axis=0)
+    scale = np.linalg.norm(abs(operator.T.real) @ np.abs(left), axis=0)
+    if not (np.all(defect <= LEFT_VECTOR_TOLERANCE * scale) and np.all(np.einsum('ij,ij->j', weighted, right) != 0.0)):
+        return None
+    mass_loss = mass.imag @ right
+    # y^T (dA - l dB) x of all pairs (row: left), operator = A - shift B
+    change = 1j * (left.T @ (operator.imag @ right + shift * mass_loss) - (left.T @ mass_loss) * values)
+    shifts, groups = first_order_shifts(values, left.T @ (mass.real @ right), change)
+    fields = [list(candidate[2:]) for candidate in candidates]
+    for group, mixing in groups:
+        for column, weights in zip(group, mixing.T):
+            fields[column] = [sum(weight * candidates[member][part] for weight, member in zip(weights, group))
+                              for part in (2, 3)]
+    squares = values + shifts
+    return [(square, wavenumber, *field) for square, wavenumber, field
+            in zip(squares, _transverse_wavenumber(squares), fields)]
 
 
 def mode_eigen_count(n_modes, n_unknowns=None, narrow=False, keep_pml_modes=False):
@@ -861,7 +933,7 @@ def _kept_pml_near_cut(candidates, shift, n_modes, k0):
 
 def solve_prepared_modes(problem, n_modes, start_vector=None, eigen_solver=None, drop_pml_modes=True,
                          factorization=None, tolerance_floor=0.0, warm_guard=False, n_required=None, n_extra=0,
-                         targeted=False):
+                         targeted=False, perturb_loss=True):
     """CrossSectionSolve of a CrossSectionProblem (solve_cross_section_modes' ranking and PML rule) on `factorization`
     of problem.operator (solve_host, host_bytes, description: e.g. a line-block factor; None = the eigen solver's own:
     SuperLU, cuDSS, MUMPS / PARDISO); ARPACK at machine precision or tolerance_floor (E3: MODE_ARPACK_TOLERANCE_FLOOR),
@@ -870,7 +942,8 @@ def solve_prepared_modes(problem, n_modes, start_vector=None, eigen_solver=None,
     (None: n_modes; the widening resumes the narrow Krylov decomposition where the device Krylov-Schur ran it);
     n_extra: modes returned beyond n_modes when the search found them (it is sized by n_modes alone);
     targeted: the shift sits at known modes (mode_group_indices): exactly n_modes eigenpairs, PML modes kept, no
-    widening."""
+    widening; perturb_loss: a faint_loss problem on an own factor is solved without its losses, which with_faint_loss
+    adds (False: the complex problem itself)."""
     if isinstance(n_modes, bool) or not isinstance(n_modes, (int, np.integer)) or n_modes < 1:
         raise ValueError(f"n_modes must be an integer >= 1, got {n_modes!r}")
     drop_pml_modes = drop_pml_modes and not targeted   # targeted: overlap tracking judges the pairs, not the PML rule
@@ -883,11 +956,13 @@ def solve_prepared_modes(problem, n_modes, start_vector=None, eigen_solver=None,
     own_factor = factorization is None
     real_operator = False
     if own_factor:   # host SuperLU, or the eigen solver's cuDSS factorization (description)
-        # a real operator (walls, lossless, no PML stretch / Bloch phase, real shift): a float64 factor, ~1/4 of the
-        # LU multiply-adds and half its bytes; host ARPACK then runs real (E1: dnaupd, one real solve per application)
-        real_operator = not np.any(problem.operator.data.imag)
-        factorization = eigen_solver.factorize_host(problem.operator.real if real_operator else problem.operator,
-                                                    real=real_operator)
+        # a real operator (walls, lossless or nearly so, no PML stretch / Bloch phase, real shift): a float64 factor;
+        # host ARPACK then runs real (E1: dnaupd, one real solve per application)
+        operator, real_operator = factor_operator(problem)
+        if real_operator and not perturb_loss:
+            operator, real_operator = problem.operator, not np.any(problem.operator.data.imag)
+        factorization = eigen_solver.factorize_host(operator, real=real_operator)
+    faint = real_operator and bool(np.any(problem.operator.data.imag))
     factor_kind = getattr(factorization, 'description', 'SuperLU' if own_factor else 'external')
     factorized = time.perf_counter()
     initial = _start_vector(start_vector, active_index, shape, real=real_operator)
@@ -904,7 +979,7 @@ def solve_prepared_modes(problem, n_modes, start_vector=None, eigen_solver=None,
     if real_operator:
         b_values = np.ascontiguousarray(b_values.real)   # B real when A - shift B is (shift real)
         b_coupled = None if b_coupled is None else b_coupled.real
-    device_matvec = device_factor_matvec(factorization, b_active)
+    device_matvec = device_factor_matvec(factorization, b_active.real if faint else b_active)
     floor = max(float(tolerance_floor), PML_ARPACK_TOLERANCE_FLOOR if stretched and (pml_clusters or targeted) else 0.0)
 
     def matvec(vector):
@@ -969,6 +1044,16 @@ def solve_prepared_modes(problem, n_modes, start_vector=None, eigen_solver=None,
     if not converged:
         warnings.append(f'ARPACK converged {n_converged} of {n_wanted} eigenvalues near n_eff = {guess:.6g}; modes '
                         f'may be missing (set the effective index guess near the wanted mode)')
+    if faint:   # the wanted ones (a degenerate partner may follow them): the last of a search are not converged
+        ranked = _rank_order(np.array([candidate[0] for candidate in candidates], dtype=np.complex128), system.k0)
+        wanted = ranked[:int(n_modes) + int(n_extra) + 1]
+        lossy = with_faint_loss(problem, [candidates[index] for index in wanted])
+        if lossy is None:
+            return solve_prepared_modes(problem, n_modes, start_vector=start_vector, eigen_solver=eigen_solver,
+                                        drop_pml_modes=drop_pml_modes, tolerance_floor=tolerance_floor,
+                                        warm_guard=warm_guard, n_required=n_required, n_extra=n_extra,
+                                        targeted=targeted, perturb_loss=False)
+        candidates = lossy
     eigen_done = time.perf_counter()
     values = np.array([candidate[0] for candidate in candidates], dtype=np.complex128)
     ranked = _rank_order(values, system.k0)
@@ -1098,7 +1183,7 @@ def mode_overlap(mode_a, mode_b):
 def reshifted_problem(problem, n_eff_guess):
     """The CrossSectionProblem shifted to (k0 n_eff_guess)^2 (1 + _SHIFT_RELATIVE_OFFSET) on the same assembly: A - shift
     B + (old - new shift) B on the operator's pattern (B is diagonal; explicit zeros kept, so a kept ordering matches)."""
-    guess = complex(n_eff_guess)
+    guess = _search_index(n_eff_guess)
     if not (np.isfinite(guess) and guess != 0):
         raise ValueError(f"n_eff_guess must be finite and non-zero, got {n_eff_guess!r}")
     shift = (problem.system.k0 * guess) ** 2 * (1.0 + _SHIFT_RELATIVE_OFFSET)

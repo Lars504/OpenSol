@@ -38,7 +38,7 @@
   ],
   "selections": [],
   "materials": [
-    {"name": "slab_material", "library": null, "properties": {"eps_r": "n_slab**2"}, "dispersion": null,
+    {"name": "slab_material", "library": null, "properties": {"eps_r": "n_slab**2", "sigma_e": 0.0}, "dispersion": null,
      "selection": ["slab"]}
   ],
   "physics": [

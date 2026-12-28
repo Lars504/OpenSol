@@ -96,7 +96,8 @@
    "name": "dielectric",
    "library": null,
    "properties": {
-    "eps_r": "eps_d"
+    "eps_r": "eps_d",
+    "sigma_e": 0.0
    },
    "dispersion": null,
    "selection": [

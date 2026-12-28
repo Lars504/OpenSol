@@ -26,7 +26,7 @@
     {"name": "face_vacuum", "kind": "interface", "entities": ["half_space"], "side": "outside"}
   ],
   "materials": [
-    {"name": "glass", "library": null, "properties": {"eps_r": "n_glass**2"}, "dispersion": null,
+    {"name": "glass", "library": null, "properties": {"eps_r": "n_glass**2", "sigma_e": 0.0}, "dispersion": null,
      "selection": ["half_space"]}
   ],
   "physics": [

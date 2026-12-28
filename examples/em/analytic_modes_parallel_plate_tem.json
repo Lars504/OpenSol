@@ -23,7 +23,7 @@
   "geometry": [],
   "selections": [],
   "materials": [
-    {"name": "uniaxial_filling", "library": null, "properties": {"eps_r": "eps_o", "eps_yy": "eps_e"},
+    {"name": "uniaxial_filling", "library": null, "properties": {"eps_r": "eps_o", "eps_yy": "eps_e", "sigma_e": 0.0},
      "dispersion": null, "selection": ["all"]}
   ],
   "physics": [

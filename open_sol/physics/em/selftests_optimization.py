@@ -254,8 +254,8 @@ def waveguide_bend_optimization_spec():
                   vertical_line('source_line', _BEND_SOURCE_X, 0.0, _BEND_SIZE),
                   GeometrySpec('output_line', 'line', {'x0': 0.0, 'y0': _BEND_OUTPUT_Y, 'x1': _BEND_SIZE,
                                                        'y1': _BEND_OUTPUT_Y})],
-        materials=[MaterialSpec('silica', properties={'eps_r': _SILICA_EPS_R}, selection=['all']),
-                   MaterialSpec('silicon', properties={'eps_r': _SILICON_EPS_R},
+        materials=[MaterialSpec('silica', library='silica', properties={'eps_r': _SILICA_EPS_R}, selection=['all']),
+                   MaterialSpec('silicon', library='silicon', properties={'eps_r': _SILICON_EPS_R},
                                 selection=['input_strip', 'output_strip'])],
         physics=[PhysicsSpec(_PHYSICS_NAME, 'em_fdfd_ez', settings={'wavelength': _WAVELENGTH}, features=[
             FeatureSpec('source', 'mode_source', ['source_line'],

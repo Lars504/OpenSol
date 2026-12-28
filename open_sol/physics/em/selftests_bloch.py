@@ -326,7 +326,7 @@ def bloch_band_diagram_spec():
         geometry=[GeometrySpec('rod', 'circle', {'cx': centre, 'cy': centre, 'r': _ROD_RADIUS}),
                   GeometrySpec('source_point', 'point', {'x': 0.12e-6, 'y': 0.33e-6}),
                   GeometrySpec('monitor_point', 'point', {'x': 0.37e-6, 'y': 0.16e-6})],
-        materials=[MaterialSpec('rod', properties={'eps_r': _ROD_EPS_R}, selection=['rod'])],
+        materials=[MaterialSpec('rod', properties={'eps_r': _ROD_EPS_R, 'sigma_e': 0.0}, selection=['rod'])],
         physics=[PhysicsSpec(_PHYSICS_NAME, 'em_fdtd_ez', settings={**periodic, 'bloch_kx': 'k_fraction * 2 * pi / a'},
                              features=[
             FeatureSpec('source', 'point_source', ['source_point'],
@@ -367,13 +367,16 @@ _SWEEP_BANDS = 4
 _SWEEP_EXTRA_MODES = 8
 _SWEEP_FRACTIONS = np.stack([np.linspace(0.2, 0.4, 9), np.linspace(0.1, 0.2, 9)], axis=1)   # (kx, ky) in 2 pi / a
 _SWEEP_SIGMA = 2e3                       # S/m of the lossy rods: Im eps = -0.12 at 1 um
+_FAINT_SIGMA = 0.1                       # S/m: loss tangent 7e-7, taken by perturbation (LOSSLESS_TANGENT)
+_FAINT_TOLERANCE = 1e-4                  # of Im omega: the full solves' residuals over the tangent
 # relative residual asked for -> omega agreement asked for: second order without loss (1e-8 x the ratio of lambda to the
 # distance of the next bands), first order with loss
 _SWEEP_TOLERANCES = {'hz': (1e-4, 1e-6), 'ez': (1e-4, 2e-4)}
 
 
-def _sweep_physics(polarization, wave_vector):
-    """FDFDPhysics of the graded rod cell (cpu) with the Bloch vector [rad/m] in its boundary settings."""
+def _sweep_physics(polarization, wave_vector, rod_sigma=None):
+    """FDFDPhysics of the graded rod cell (cpu) with the Bloch vector [rad/m] in its boundary settings;
+    rod_sigma [S/m]: None = _SWEEP_SIGMA in ez, 0 in hz."""
     from ...core.domain import Domain
     from ...core.material_grid import MaterialGrid
     from ...core.mesh import NonUniformGrid2D
@@ -391,8 +394,10 @@ def _sweep_physics(polarization, wave_vector):
     rod = np.hypot(centres[:, None], centres[None, :]) <= _ROD_RADIUS
     for name in physics.permittivity_arrays:
         getattr(domain.materials, name)[rod] = _ROD_EPS_R
-    if polarization == 'ez':
-        domain.materials.sigma_e[rod] = _SWEEP_SIGMA
+    if rod_sigma is None:
+        rod_sigma = _SWEEP_SIGMA if polarization == 'ez' else 0.0
+    if rod_sigma:
+        domain.materials.sigma_e[rod] = rod_sigma
     physics.materials_changed(physics.permittivity_arrays)
     return physics
 
@@ -455,9 +460,10 @@ def _check_band_sweep(_results):
     wave_vectors = 2.0 * math.pi / _LATTICE * _SWEEP_FRACTIONS
     target = 2.0 * math.pi / 1e-6   # omega_t / c0
 
-    def full_bands(wave_vector, static=False):
+    def full_bands(wave_vector, static=False, rod_sigma=None):
         """omega of the bands nearest the target in omega^2, ascending; static: with the omega = 0 band."""
-        solve = _sweep_physics(polarization, wave_vector).solve_eigenfrequencies(_SWEEP_BANDS + _SWEEP_EXTRA_MODES)
+        physics = _sweep_physics(polarization, wave_vector, rod_sigma)
+        solve = physics.solve_eigenfrequencies(_SWEEP_BANDS + _SWEEP_EXTRA_MODES)
         omegas = np.array([resonance.omega for resonance in solve.resonances] + [0.0] * static, dtype=np.complex128)
         squares = (omegas / C0) ** 2
         nearest = np.argsort(np.abs(squares - target ** 2), kind='stable')[:_SWEEP_BANDS]
@@ -484,6 +490,13 @@ def _check_band_sweep(_results):
             checks.add('hz_static_band', centre.omega[0, 0] == 0.0)
         details[polarization] = {'exact': [int(index) for index in np.flatnonzero(sweep.exact)],
                                  'worst_residual': float(sweep.residuals.max()), 'basis_size': sweep.basis_size}
+    for polarization in _SWEEP_TOLERANCES:   # a loss below LOSSLESS_TANGENT: a Hermitian sweep + perturbation
+        faint = bloch_band_sweep(_sweep_physics(polarization, wave_vectors[3], _FAINT_SIGMA), wave_vectors[3:4],
+                                 _SWEEP_BANDS, extra_modes=_SWEEP_EXTRA_MODES)
+        expected = full_bands(wave_vectors[3], rod_sigma=_FAINT_SIGMA)
+        checks.add(f'{polarization}_faint_loss_hermitian', faint.hermitian)
+        checks.add_error(f'{polarization}_faint_loss', np.max(np.abs(faint.omega[0].imag / expected.imag - 1.0)),
+                         _FAINT_TOLERANCE)
     return checks.result(**details)
 
 
@@ -525,7 +538,9 @@ BLOCH_SELFTEST_CASES = (
                     f"within {_SWEEP_TOLERANCES['hz'][1]:g} (relative residual {_SWEEP_TOLERANCES['hz'][0]:g}, error "
                     f"of second order) and of the ez bands with lossy rods within {_SWEEP_TOLERANCES['ez'][1]:g} "
                     '(first order), fewer full solves than Bloch vectors, the solver\'s own system untouched, and the '
-                    'zone centre with its omega = 0 band.',
+                    'zone centre with its omega = 0 band. Rods with a loss tangent of 7e-7 run as a lossless problem '
+                    'plus perturbation: the decay rates of their bands, both polarisations, within '
+                    f'{_FAINT_TOLERANCE:g} of the full complex solve.',
         specs=dict,
         check=_check_band_sweep),
     SelfTestCase(

@@ -73,7 +73,8 @@
       "name": "d2o",
       "library": null,
       "properties": {
-        "eps_r": "n_d2o**2"
+        "eps_r": "n_d2o**2",
+        "sigma_e": 0.0
       },
       "dispersion": null,
       "selection": [
@@ -84,7 +85,8 @@
       "name": "silicon",
       "library": null,
       "properties": {
-        "eps_r": "n_si**2"
+        "eps_r": "n_si**2",
+        "sigma_e": 0.0
       },
       "dispersion": null,
       "selection": [

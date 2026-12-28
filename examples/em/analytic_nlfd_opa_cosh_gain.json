@@ -36,7 +36,7 @@
   ],
   "selections": [],
   "materials": [
-    {"name": "birefringent_medium", "library": null, "properties": {"eps_r": "eps_p", "eps_zz": "eps_zz_si"},
+    {"name": "birefringent_medium", "library": null, "properties": {"eps_r": "eps_p", "eps_zz": "eps_zz_si", "sigma_e": 0.0},
      "dispersion": null, "selection": ["all"]}
   ],
   "physics": [

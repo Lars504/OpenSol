@@ -49,7 +49,7 @@
   ],
   "selections": [],
   "materials": [
-    {"name": "glass", "library": null, "properties": {"eps_r": "n0**2", "k": "k_glass", "dndT": "dndT_glass"},
+    {"name": "glass", "library": null, "properties": {"eps_r": "n0**2", "k": "k_glass", "dndT": "dndT_glass", "sigma_e": 0.0},
      "dispersion": null, "selection": ["all"]},
     {"name": "absorber", "library": null,
      "properties": {"eps_r": "n0**2", "k": "k_glass", "dndT": "dndT_glass", "sigma_e": "sigma_slab"},

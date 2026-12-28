@@ -7,6 +7,7 @@
     {"name": "E_glass", "expression": 7.3e10, "description": "Young's modulus of silica [Pa]"},
     {"name": "nu_glass", "expression": 0.17, "description": "Poisson ratio of silica"},
     {"name": "n_glass", "expression": 1.444, "description": "refractive index n0 of silica at 1550 nm (relative permittivity n0^2)"},
+    {"name": "alpha_glass", "expression": 4.6e-05, "description": "absorption of silica [1/m]: at most 4.6e-5 at 1.55 um (0.2 dB/km), bulk fibre glass (arXiv:2111.00105); deposited films absorb far more"},
     {"name": "p11_glass", "expression": 0.121, "description": "photoelastic coefficient p11 of silica"},
     {"name": "p12_glass", "expression": 0.270, "description": "photoelastic coefficient p12 of silica"},
     {"name": "lambda0", "expression": "1550*nm", "description": "wavelength of the optical physics [m]; no source, sets only the mesh check"},
@@ -28,7 +29,7 @@
   "materials": [
     {"name": "silica_strip", "library": null,
      "properties": {"eps_r": "n_glass**2", "youngs_modulus": "E_glass", "poisson_ratio": "nu_glass",
-                    "photoelastic_p11": "p11_glass", "photoelastic_p12": "p12_glass"},
+                    "photoelastic_p11": "p11_glass", "photoelastic_p12": "p12_glass", "sigma_e": "eps0_const*c_const*n_glass*alpha_glass"},
      "dispersion": null, "selection": ["all"]}
   ],
   "physics": [

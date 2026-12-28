@@ -37,10 +37,10 @@
   ],
   "selections": [],
   "materials": [
-    {"name": "cladding", "library": null, "properties": {"eps_r": "n0**2", "eps_dc": 3.9}, "dispersion": null,
+    {"name": "cladding", "library": null, "properties": {"eps_r": "n0**2", "eps_dc": 3.9, "sigma_e": 0.0}, "dispersion": null,
      "selection": ["all"]},
     {"name": "lithium_niobate", "library": null,
-     "properties": {"eps_r": "n0**2", "eps_dc": 43.0, "eps_dc_yy": 28.0, "r_yy": "r33", "r_xx": "r13"},
+     "properties": {"eps_r": "n0**2", "eps_dc": 43.0, "eps_dc_yy": 28.0, "r_yy": "r33", "r_xx": "r13", "sigma_e": 0.0},
      "dispersion": null, "selection": ["crystal"]}
   ],
   "physics": [

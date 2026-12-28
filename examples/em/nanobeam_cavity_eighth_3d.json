@@ -4,6 +4,7 @@
   "version": 1,
   "parameters": [
     {"name": "n_si", "expression": 3.48, "description": "refractive index of the silicon beam"},
+    {"name": "alpha_si", "expression": 0.00043, "description": "absorption of silicon [1/m]: 4.3e-4 at 1.55 um, the lowest measured in bulk crystal (float zone, arXiv:2001.11173); doping and surfaces add far more"},
     {"name": "a_lat", "expression": "350*nm", "description": "hole spacing, the lattice constant [m]"},
     {"name": "r_hole", "expression": "0.28*a_lat", "description": "radius of the air holes [m]"},
     {"name": "w_beam", "expression": "500*nm", "description": "beam width, along y [m]"},
@@ -28,7 +29,7 @@
   "selections": [],
   "materials": [
     {"name": "air", "library": null, "properties": {"eps_r": 1.0}, "dispersion": null, "selection": ["all"]},
-    {"name": "silicon", "library": null, "properties": {"eps_r": "n_si**2"}, "dispersion": null, "selection": ["beam"]},
+    {"name": "silicon", "library": null, "properties": {"eps_r": "n_si**2", "sigma_e": "eps0_const*c_const*n_si*alpha_si"}, "dispersion": null, "selection": ["beam"]},
     {"name": "air_holes", "library": null, "properties": {"eps_r": 1.0}, "dispersion": null,
      "selection": ["holes"]}
   ],
