@@ -39,15 +39,15 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 1740-1833
 - open_sol/physics/semiconductor/: lines 1835-1907
 - open_sol/physics/species/: lines 1909-1918
-- open_sol/physics/superfluid/: lines 1920-2028
-- open_sol/plane_wave/: lines 2030-2036
-- open_sol/quantum/: lines 2038-2054
-- open_sol/quantum_well/: lines 2056-2063
-- open_sol/rcwa/: lines 2065-2074
-- open_sol/solvers/: lines 2076-2100
-- open_sol/thin_film/: lines 2102-2108
-- open_sol/viz/: lines 2110-2128
-- open_sol/web/: lines 2130-2167
+- open_sol/physics/superfluid/: lines 1920-2030
+- open_sol/plane_wave/: lines 2032-2038
+- open_sol/quantum/: lines 2040-2056
+- open_sol/quantum_well/: lines 2058-2065
+- open_sol/rcwa/: lines 2067-2076
+- open_sol/solvers/: lines 2078-2102
+- open_sol/thin_film/: lines 2104-2110
+- open_sol/viz/: lines 2112-2130
+- open_sol/web/: lines 2132-2169
 
 ## open_sol/
 
@@ -1938,6 +1938,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_light_heating.py`: Topic 'heat of light' of the superfluid film types: light_heating (absorbed light warms solid and film, and the heat pushes the film waves) and light_drive (a laser in a frequency response or a run in time), their validation.
 - `definition_nonlinear.py`: The superfluid film at finite wave heights: the time-dependent study of the full film (settings, pressure and heat signals, initial states, records) and the table of how the frequency of a wave shifts with its height.
 - `definition_optomechanics.py`: Topic 'light' of the superfluid film types: the features optomechanical_coupling (shift and scattering of an optical resonance by film waves), optical_deformation (the film at rest under stored light) and mechanical_bath, their validation ...
+- `definition_swing.py`: The feature swing of a film seen from above: how vortices turn the direction in which the solid under it swings, over a film at rest and in a run in time, as curves and as a table.
 - `definition_thermal.py`: The temperature of the superfluid film types: features that let a wave change the temperature of the film (entropy, evaporation, heat into the substrate), a heat drive, the loss table, and the slot through which a heat physics sets the ...
 - `definition_topics.py`: The topic modules of the superfluid film types (damping, heat, optics, vortices, ..): one entry in TOPICS adds a definition_<topic>.py to every film type.
 - `definition_typed_light.py`: Topic 'typed light' of the superfluid film types: the feature typed_optical_resonance, a light resonance given by its numbers in place of a light model, and what an optomechanical_coupling that reads it needs.
@@ -2001,6 +2002,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `space_surface.py`: Film space on faces of a tetrahedron mesh: the coated surface of a 3D solid, flat or curved elements, any number of separate parts, around edges and corners
 - `static_profile.py`: Equilibrium thickness of a film at rest: Newton solve of the static film equation at a given chemical potential (film connected with a reservoir) or a held helium volume
 - `surface_loops.py`: SurfaceLoops: the closed lines that a steady flow can run around on a film over faces of a 3D solid: its edge lines and the loops of its handles (holes through the coated body)
+- `swing.py`: The swing of a vibrating solid under a planar film with vortices: how its direction turns, and what splitting of its joint waves that says
 - `thermal.py`: Temperature of a superfluid film: the small temperature change of a wave as a third field of LinearFilm (entropy left behind by the superflow, evaporation, heat into the substrate), its losses channel by channel, and the thermomechanical ...
 - `thin_film.py`: Where a film is too thick for the thin-film equations: against the bend of its wall, the body under it, the gap in front of it and its own width
 - `typed_light.py`: An optical resonance typed by its numbers (frequency, shift per film thickness, linewidth, pattern on the film) in place of a solved light model, for every film family (host numpy).
