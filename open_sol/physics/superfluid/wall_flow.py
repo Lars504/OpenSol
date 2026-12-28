@@ -114,3 +114,41 @@ def surface_densities(space, shape, mass, velocity, mobile_flux) -> tuple:
     tilted = np.einsum('mqc,mqc->mq', forward, space.normals)[..., None] * space.normals
     return (mass[..., None] * (common - forward), np.einsum('mqc,mqc->mq', mobile_flux, values), values,
             mass[..., None] * (common + tilted))
+
+
+class WallWaves:
+    """What the moving wall adds to the coupling of two joint waves by a flow v0, as a vector that multiplies v0
+    (vortex_signal.SplittingResponse). film: LinearFilm on a plane with a MovingWall, mobile: w (m, q). With P and T of
+    vortices.py "Splitting" and waves a, b of frequencies omega_a, omega_b
+      j H_ab = -(P - T omega)_ab + (P - T omega)_ba = -int v0 . c dA;
+    c without the part of the film alone, w (eta_a grad phi_b - eta_b grad phi_a), is `density`."""
+
+    def __init__(self, film, mobile):
+        if film.space.kind != 'planar':
+            raise ValueError(f'{film.name}: the coupling of joint waves place by place is known on a plane only')
+        self.space, self.shapes, self.mobile = on_wall(film.space)[0], film.wall.shapes, mobile[..., None]
+        self.mass = (film.superfluid_density * film.thickness)[..., None]                                       # R
+
+    def density(self, first, second) -> np.ndarray:
+        """(m, q, 2) of two waves, each (a (k,), omega a (k,), eta (m, q), grad phi^ (m, q, 2)); real."""
+        motions = [[surface_motion(self.space, self.shapes @ part) for part in wave[:2]] for wave in (first, second)]
+        ((moved_a, rate_a), (moved_b, rate_b)), (eta_a, slope_a), (eta_b, slope_b) = motions, first[2:], second[2:]
+        turning = (self._pushed(moved_a, rate_b) - self._pushed(rate_b, moved_a)
+                   + self._pushed(rate_a, moved_b) - self._pushed(moved_b, rate_a))                  # W of T omega
+        return (self.mass * (self._stretched(moved_a, slope_b) - self._stretched(moved_b, slope_a) + 0.5 * turning)
+                - self.mobile * (eta_a[..., None] * rate_b[0][..., :2] - eta_b[..., None] * rate_a[0][..., :2]))
+
+    @staticmethod
+    def _stretched(motion, slope) -> np.ndarray:
+        """F[U] . grad psi / R as a vector on v0."""
+        plane = motion[1][..., :2, :2]                                                                           # J
+        return (np.trace(plane, axis1=-2, axis2=-1)[..., None] * slope - np.einsum('mqdc,mqd->mqc', plane, slope)
+                - np.einsum('mqcd,mqd->mqc', plane, slope))
+
+    @staticmethod
+    def _pushed(first, second) -> np.ndarray:
+        """U_i . (F[U_j] + R (v0 . grad) U_j) / R as a vector on v0."""
+        moved, slopes = first[0], second[1]
+        plane, along = slopes[..., :2, :2], moved[..., :2]
+        return (np.trace(plane, axis1=-2, axis2=-1)[..., None] * along - np.einsum('mqcd,mqd->mqc', plane, along)
+                + moved[..., 2:] * slopes[..., 2, :2])

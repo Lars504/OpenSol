@@ -231,6 +231,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Over a `duration` vortices move on the film at rest, and the waves of that study are solved with the drawn places;
   splittings elsewhere come from `vortex_signal.SplittingResponse`, never from a flow per place. In a run in time the
   film at rest keeps the dent of the first arrangement.
+- `SplittingResponse` needs real waves at rest. Those of a lossy solid are not quite real (`most_real`); beyond 3 %
+  there is no response and `vortex_splitting` says so, its own rows do not need it.
 - The velocity of a vortex from one solve scatters by about 1 % from place to place: read its derivatives from a fit
   over two elements or more (`vortex_orbits.StillFlow`), never from close differences. Long orbits need a velocity
   that comes from one energy, else they open or shrink.
@@ -379,6 +381,15 @@ objects and every registration point are in the header of `solver.py`. Here is o
   shapes sqrt(2) x those of the travelling wave; the fields and probes of the solid show the first (cos, along +x). The
   plane is lifted (`space.LiftedPlane`, `on_wall`), so the formulas of 3D faces serve. The film has no material of its
   own: its law waits for `follow_solid` (`beside_solid`).
+- Swing of that solid (`swing`): m x its direction is half the phase between the counter-clockwise and the clockwise
+  wave, turned by pi x splitting x time. A steady drive holds it at an angle instead: no splitting is read there.
+  Amplitudes are those of one standing partner at its largest place; `effective_mass` of a solved mode counts the
+  largest displacement of a wave that runs around, both partners at once: another mass where the solid moves along r
+  and phi.
+- In a run in time every line of the solid is read through a window as long as 4 / the distance to the next joint line:
+  whatever it is compared with goes through the same window and the same straight line (`SwingRecord.averaged`,
+  `slope`). Frequencies of the run are those of the implicit midpoint (`in_run`, `exact`), never those of a resonance
+  search.
 
 ## Pictures (`film_view`; print and page: viz sub file)
 - The scene is made when the result is asked for; during a run only `FilmStates` records.
@@ -397,6 +408,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
   physics, a solid deformed by the light under the film, 1D films.
 - Film seen from above on a solid: helium on rim and underside, runs in time, light (features, optomechanics,
   quantum_noise), solids that are not axisymmetric, faces that are not flat.
+- `swing`: vortices that feel the swing (over the film at rest they do not), pairs driven off resonance together
+  (`response_tensor` adds them), frequency that depends on the height (only told), several drives.
 - Inner corners: vortices and currents in 3D (the corner's current is a jump of the stream function) and over a
   vibrating solid, runs in time, `mode_nonlinearity`; own evaporation and heat to the wall; a strain that
   opens the corner; light solved again with this helium; corners between a coated and a bare face; planar and 1D

@@ -1,6 +1,6 @@
 """Self-tests of a vibrating solid driven together with its superfluid film (driven_wall.py): a gyroscope on springs,
 the force of the helium on a wall of any motion, a disk on a post with a vortex against its joint modes, a shaken
-support, an uneven body in 3D, a disk under a film seen from above (face_motion.py)."""
+support, an uneven body in 3D, a disk under a film seen from above (face_motion.py) and its swing (swing.py)."""
 import math
 
 import numpy as np
@@ -256,6 +256,57 @@ def _check_uneven_disk(results_by_name):
     return checks.result()
 
 
+# ---- superfluid_swing. A rigid disk on a spring that holds it in the middle, spin L_z of the liquid, u = x + j y:
+#   u'' = -w0^2 u - 2 g u' + j (L_z / I) u':  splitting L_z / (2 pi I), direction +pi x splitting x time,
+# stepped by the implicit midpoint rule as a run in time, on uneven records. Envelope of the same disk of order m = 2;
+# the counter-clockwise wave is (1, -j), with M_xy = +j pi x splitting the faster one.
+def _check_turning_disk(checks):
+    from .swing import PairSwing, SwingRecord, circular, decay_rate, slope, turned_angle
+    frequency, splitting, damping, step, order = 1e6, 1500.0, 600.0, 5e-8, 2
+    rates = np.array([[0.0, 1.0], [-(2.0 * math.pi * frequency) ** 2, -2.0 * damping + 2j * math.pi * splitting]])
+    values, vectors = np.linalg.eig(rates)
+    grown = (1.0 + 0.5 * step * values) / (1.0 - 0.5 * step * values)
+    steps = np.delete(np.arange(8001), np.arange(5, 8000, 9))
+    states = (vectors * np.linalg.solve(vectors, [1e-12 * np.exp(0.3j), 0.0])) @ grown[:, None] ** steps
+    record = SwingRecord(step * steps, states[0].real, states[0].imag, states[1].real, states[1].imag, step)
+    line = record.strongest()
+    times, ccw, cw = record.lines(line, 2e-5)
+    stretch = record.stretch(line)
+    checks.add_error('read_frequency', abs(record.exact(line) / frequency - 1.0), 5e-4)
+    read = slope(times, turned_angle(ccw, cw)) / math.pi * stretch
+    checks.add_error('read_splitting', abs(read / splitting - 1.0), 1e-4)
+    checks.add_error('read_decay', abs(decay_rate(times, ccw, cw) * stretch / damping - 1.0), 1e-4)
+    middle, half = 2.0 * math.pi * frequency, math.pi * splitting
+    pair = PairSwing(1, order, np.broadcast_to([[middle, 1j * half], [-1j * half, middle]], (2, 2, 2)), damping,
+                     np.eye(2), np.ones(2))
+    free, held = (pair.follow(np.array([0.0, end]), middle, *how) for end, how in (
+        (1e-4, ((1.0, 0.0),)), (0.1, ((0.0, 0.0), (1.0, 0.0)))))
+    checks.add_error('turned', abs(order * turned_angle(*circular(*free.T), order)[-1] / (half * 1e-4) - 1.0), 1e-9)
+    tangent = math.tan(order * turned_angle(*circular(*held.T), order)[-1])
+    checks.add_error('driven', abs(tangent * damping / half - 1.0), 1e-9)
+
+
+def _swing_specs():
+    spec = _from_above()
+    spec.physics[0].features += [FeatureSpec('swing', 'swing', [], {'duration': 1e-4}),
+                                 FeatureSpec('read', 'swing_table')]
+    return {'turning': spec}
+
+
+def _check_swing(results_by_name):
+    checks = SubChecks()
+    _check_turning_disk(checks)
+    totals = _totals(results_by_name['turning'])
+    table = results_by_name['turning'].result(_WAVES, 'read')
+    found = {name: list(column) for name, column in zip(table['columns'], zip(*table['rows']))}
+    checks.add('rows', found['resonance_at_rest'] == totals['resonance_at_rest'], str(found['resonance_at_rest']))
+    for column in ('splitting_expected', 'splitting'):
+        wrong = np.array(found[column]) / np.array(totals['solved_splitting']) - 1.0
+        checks.add_error(column, float(np.abs(wrong).max()), 3e-3, found=found[column],
+                         expected=totals['solved_splitting'])
+    return checks.result()
+
+
 SUPERFLUID_DRIVEN_WALL_CASES = (
     SelfTestCase(
         'superfluid_driven_wall_rigid', 'Driven body with a flow around it: gyroscope, force of the helium',
@@ -281,4 +332,11 @@ SUPERFLUID_DRIVEN_WALL_CASES = (
         'The disk of superfluid_driven_disk in 3D with a heavy piece on one side: chi_xy is not 0 without the vortex, '
         'chi_odd is (1e-9); with it chi_odd is the same from one flow and from the flow turned around (1e-8).',
         _uneven_specs, _check_uneven_disk, heavy=True),
+    SelfTestCase(
+        'superfluid_swing', 'Swing of a disk: vortices turn its direction',
+        'A rigid disk on a spring with a spinning liquid: splitting and decay read from a made run in time (1e-4), the '
+        'slow envelope and the angle under a steady force against closed forms (1e-9). The disk of '
+        'superfluid_face_disk: the first-order splitting of its joint modes for a vortex at any place, and the turning '
+        'of its swing, against the solve with that vortex (3e-3).',
+        _swing_specs, _check_swing),
 )

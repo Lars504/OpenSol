@@ -22,7 +22,9 @@ VORTEX_FEATURE, CLUSTER_FEATURE, CURRENT_FEATURE = 'vortex', 'vortex_cluster', '
 SPREAD_FEATURE, MOTION_FEATURE, START_FEATURE = 'spread_vortices', 'vortex_motion', 'earlier_vortices'
 SPLITTING_FEATURE, VORTEX_TABLE_FEATURE, FLOW_TABLE_FEATURE = 'vortex_splitting', 'vortex_table', 'flow_table'
 COUNT_FEATURE = 'vortex_count'                     # definition_vortex_count
-SPLITTING_FEATURES = (SPLITTING_FEATURE, COUNT_FEATURE)        # those that need the waves at rest and their pairs
+SWING_FEATURE = 'swing'                            # definition_swing
+SPLITTING_FEATURES = (SPLITTING_FEATURE, COUNT_FEATURE,
+                      SWING_FEATURE)   # those that need the waves at rest, their pairs
 PIN_FEATURE, SURFACE_PIN_FEATURE, PIN_TABLE_FEATURE = 'pin_site', 'surface_pinning', 'pin_table'
 # those that make a flow (a pin with a vortex on it; an empty one still makes the film's FilmVortices, estimated alike)
 FLOW_FEATURES = (VORTEX_FEATURE, CLUSTER_FEATURE, CURRENT_FEATURE, SPREAD_FEATURE, PIN_FEATURE, START_FEATURE)
@@ -239,7 +241,8 @@ def _apply_motion(ctx, solver, feature_spec, values, selection):
         motion.friction_law = lambda temperature: law.evaluate({**ctx.parameters, 'T': temperature})
     vortices.set_motion(motion, capture=values['capture'] == AT_RADIUS, seed=values['seed'])
     solver.add_time_participant(feature_spec.name, vortices)
-    return _Motion(values['duration'], values['samples'])
+    vortices.path = _Motion(values['duration'], values['samples'])
+    return vortices.path
 
 
 # ---- results ----
@@ -703,7 +706,8 @@ _PART = Param('part', 'int', 1, label='Film part', min=1,
 _POSITIONS = Param('positions', 'table', None, label='Positions', optional=True, columns=(('x', 'm'), ('y', 'm')),
                    help='One site per row, besides the selected point objects.',
                    tip='Places of the sites, if you do not draw them as points.')
-_ON_A_SOLID = ('On a vibrating solid (coupling solid_superfluid_motion) the flow is tied to the moving wall; not with '
+_ON_A_SOLID = ('On a vibrating solid (coupling solid_superfluid_motion) the flow is tied to the moving wall, and the '
+               'vortices do not feel its vibration in an eigenfrequency study; not with '
                'film_temperature, evaporation, filled holes or corner_helium.')
 _START_FROM = Param(
     'start_from', 'str', None, label='Run folder',
@@ -1062,9 +1066,10 @@ FEATURES = (
                     'splitting means: vortex_count (planar films). The field vortex_signal '
                     '[Hz] shows for the shown resonance the first-order splitting that one counter-clockwise quantum '
                     'would give at each place: put a trap where it is large to measure a vortex there, where it is '
-                    'steep to see it move. '
-                    f'Along a path: series splitting_<n> of {MOTION_FEATURE}. Costs one more resonance '
-                    'solve (an outline: two).',
+                    'steep to see it move; for joint modes with a solid under a planar film it counts the flow at the '
+                    f'moving wall and the spin of the solid too. Along a path: series splitting_<n> of '
+                    f'{MOTION_FEATURE}; how the solid then turns the direction of its swing: {SWING_FEATURE}. '
+                    'Costs one more resonance solve (an outline: two).',
         apply=_apply_splitting, result=_splitting_result, validate=_validate_splitting, grids=_GRIDS),
     FeatureType(
         VORTEX_TABLE_FEATURE, 'Vortex table', 'monitor', None, params=(_CORE_RADIUS,), result_kind='table',

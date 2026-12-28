@@ -11,6 +11,9 @@ the vortices, from one solve per pair of waves instead of one flow per place. Ho
 # by CORE_POINTS (exact for a cubic). On an even disk this meets the closed form to 5e-5, the flow of one place read at
 # the quadrature points (first_order_splitting) to about 1e-3.
 #
+# Joint waves of film and vibrating solid: G holds the shares of the moving wall too (wall_flow.WallWaves), smooth like
+# the one above, so nothing else changes.
+#
 # Holds for vortices slow against the waves. A wave that rings longer than a vortex takes for a turn sees the mean of
 # the turn and gets sidebands at the frequency of the turns.
 import math
@@ -23,6 +26,19 @@ CORE_POINTS = np.array([[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]]) * mat
 MATCH_WEIGHT = 0.6             # share of the energy of a mode with flow in the pair at rest it is matched to
 OWN_WAVE = 1e-6                # share of a wave at rest outside a pair, below: it belongs to the pair
 REAL_MODE = 1e-6               # imaginary part of a mode at rest, relative: above, the fields above are not enough
+REAL_JOINT_MODE = 0.03         # the same of a joint mode, whose solid has losses: the error is its square
+
+
+def most_real(phi, eta) -> tuple:
+    """(phi, eta) (n, k) of modes with each turned to its most real phase, and the largest imaginary part left (relative
+    to the largest entry of the same half)."""
+    if not (np.iscomplexobj(phi) or np.iscomplexobj(eta)):
+        return phi, eta, 0.0
+    largest = [np.abs(half).max(axis=0) for half in (phi, eta)]
+    turn = np.exp(-0.5j * np.angle(sum(((half / size) ** 2).sum(axis=0) for half, size in zip((phi, eta), largest))))
+    phi, eta = phi * turn, eta * turn
+    left = max(float((np.abs(half.imag).max(axis=0) / size).max()) for half, size in zip((phi, eta), largest))
+    return phi.real, eta.real, left
 
 
 def pair_sizes(omega, flow, basis, states=None) -> tuple:
@@ -40,36 +56,41 @@ def pair_sizes(omega, flow, basis, states=None) -> tuple:
 
 
 class SplittingResponse:
-    """Module header. flow: the FilmFlow, of which only `space`, `adjoint`, `turned`, `locate`, `interpolate` and
-    `hole_points` are used; weight w / D (m, q); phi, eta (n_dofs, k) modes at rest, scale s (k,), omega (k,)
-    [rad/s]; pairs [(number, (k, 2) real basis, sign of the counter-clockwise wave in H)]; cores: f(film elements,
-    quanta) -> r_c [m]."""
+    """Module header. flow: the FilmFlow, of which only `space`, `adjoint`, `turned`, `locate`, `interpolate`,
+    `hole_points` and `root` are used; weight w / D (m, q); real phi, eta (n_dofs, k) modes at rest, scale s (k,), omega
+    (k,) [rad/s]; pairs [(number, (k, 2) real basis, sign of the counter-clockwise wave in H)]; cores: f(film elements,
+    quanta) -> r_c [m]; wall: wall_flow.WallWaves of the solid under joint waves, whose v^ and a then stand behind phi
+    and eta."""
 
-    def __init__(self, flow, weight, phi, eta, scale, omega, pairs, cores):
-        for values in (phi, eta):
-            if np.iscomplexobj(values) and np.abs(values.imag).max() > REAL_MODE * np.abs(values).max():
-                raise ValueError(f'{flow.name}: the waves at rest are not real: their splitting along a path of '
-                                 'vortices is not known')
+    def __init__(self, flow, weight, phi, eta, scale, omega, pairs, cores, wall=None):
+        if np.iscomplexobj(phi) or np.iscomplexobj(eta):
+            raise ValueError(f'{flow.name}: the response of a splitting needs the real shapes of the waves at rest '
+                             '(most_real)')
         self.flow, self.weight, self.omega, self.pairs, self.cores = flow, weight, omega, pairs, cores
-        self.phi, self.eta = np.real(phi) * scale, np.real(eta) * scale
+        count, self.wall = flow.space.n_dofs, wall
+        self.phi, self.eta = phi[:count] * scale, eta[:count] * scale
+        self.moved = None if wall is None else eta[count:] * scale                    # a of the solid
         self._maps = {}                                        # number of a pair: field
 
     def _field(self, first, second) -> np.ndarray:
-        """chi (n_dofs,) of two waves, each (phi^, eta) scaled."""
+        """chi (n_dofs,) of two waves, each (k,) coefficients on the scaled modes at rest."""
         flow, space = self.flow, self.flow.space
-        phi, eta = (np.stack([one[part] for one in (first, second)]) for part in (0, 1))
-        level = [space.values_at_quadrature(own) for own in eta]
-        slope = [space.gradients_at_quadrature(own) for own in phi]
+        level = [space.values_at_quadrature(self.eta @ own) for own in (first, second)]
+        slope = [space.gradients_at_quadrature(self.phi @ own) for own in (first, second)]
         carried = level[0][..., None] * slope[1] - level[1][..., None] * slope[0]
-        return flow.adjoint(self.weight[..., None] * flow.turned(carried))
+        load = self.weight[..., None] * flow.turned(carried)
+        if self.wall is not None:
+            load += flow.turned(self.wall.density(*(
+                (self.moved @ own, self.moved @ (self.omega * own), eta, slopes)
+                for own, eta, slopes in zip((first, second), level, slope)))) / (flow.root ** 2)[..., None]
+        return flow.adjoint(load)
 
     def pair_map(self, number) -> np.ndarray:
         """(n_dofs,) splitting [Hz] of a pair by one counter-clockwise quantum at each place, > 0 where the
         counter-clockwise wave is the faster one."""
         if number not in self._maps:
             basis, sense = next((basis, sense) for own, basis, sense in self.pairs if own == number)
-            waves = [(self.phi @ column, self.eta @ column) for column in basis.T]
-            self._maps[number] = sense * CIRCULATION_QUANTUM / math.pi * self._field(*waves)
+            self._maps[number] = sense * CIRCULATION_QUANTUM / math.pi * self._field(*basis.T)
         return self._maps[number]
 
     def neighbours(self, number, reach) -> list:
@@ -81,9 +102,8 @@ class SplittingResponse:
             rest = -basis @ basis[other]                       # that wave without the part in the pair
             rest[other] += 1.0
             if rest @ rest > OWN_WAVE:
-                wave = self.phi @ rest, self.eta @ rest
                 found.append((abs(float(self.omega[other] - middle)), CIRCULATION_QUANTUM * np.stack(
-                    [self._field((self.phi @ column, self.eta @ column), wave) for column in basis.T])))
+                    [self._field(column, rest) for column in basis.T])))
         return found
 
     def matrices(self, positions, quanta, hole_quanta) -> np.ndarray:
@@ -100,21 +120,28 @@ class SplittingResponse:
         over = (found.reshape(-1, len(CORE_POINTS)) < 0).any(axis=1).repeat(len(CORE_POINTS))              # an edge
         found = np.where(over, elements.repeat(len(CORE_POINTS)), found)
         inside = np.where(over[:, None], reference.repeat(len(CORE_POINTS), axis=0), inside)
-        result = np.zeros((len(positions), count, count), dtype=np.complex128)
+        result, unit = np.zeros((len(positions), count, count), dtype=np.complex128), np.eye(count)
         for a in range(count):
             for b in range(a + 1, count):
-                field = self._field((self.phi[:, a], self.eta[:, a]), (self.phi[:, b], self.eta[:, b]))
+                field = self._field(unit[a], unit[b])
                 values = flow.interpolate(field, found, inside).reshape(-1, len(CORE_POINTS)).mean(axis=1)
                 sums = np.bincount(rows, own * values, minlength=len(positions)) + hole_quanta @ field[flow.hole_points]
                 result[:, a, b] = 1j * CIRCULATION_QUANTUM * sums
                 result[:, b, a] = -result[:, a, b]
         return result
 
+    def flows_along(self, history) -> np.ndarray:
+        """`matrices` for the records of a VortexHistory."""
+        quanta = np.array([history.quanta_at(time) for time in history.times])
+        return self.matrices(np.array(history.positions), quanta, np.array(history.hole_quanta, dtype=np.float64))
+
     def along(self, history) -> tuple:
         """({number of a pair: (t,) first-order splitting [Hz], as in the table of vortex_splitting}, [numbers of the
         pairs that other waves mix into somewhere]) for the records of a VortexHistory."""
-        quanta = np.array([history.quanta_at(time) for time in history.times])
-        flows = self.matrices(np.array(history.positions), quanta, np.array(history.hole_quanta, dtype=np.float64))
+        return self.splittings(self.flows_along(history))
+
+    def splittings(self, flows) -> tuple:
+        """`along` for `matrices` (t, k, k)."""
         states, result, mixed = np.linalg.eigh(np.diag(self.omega) + flows), {}, []
         for number, basis, sense in self.pairs:
             sizes, crowded = pair_sizes(self.omega, flows, basis, states)
@@ -123,3 +150,29 @@ class SplittingResponse:
             if crowded.any():
                 mixed.append(number)
         return result, mixed
+
+    def pair_matrices(self, flows) -> dict:
+        """{number of a pair: (t, 2, 2) [rad/s] the Hermitian matrix that moves its two real waves, d c / dt = j M c,
+        with what the other waves add in second order}: the two states of all waves that belong to the pair, turned onto
+        it by the nearest unitary (without beats against the others, for flows that change slowly against the distance
+        to them)."""
+        still, result = np.diag(self.omega), {}
+        levels, vectors = np.linalg.eigh(still + flows)
+        for number, basis, _ in self.pairs:
+            parts = basis.T @ vectors                                                            # (t, 2, k)
+            shares = (np.abs(parts) ** 2).sum(axis=-2)
+            found = np.sort(np.argsort(-shares, axis=-1, kind='stable')[:, :2], axis=-1)
+            left, _, right = np.linalg.svd(np.take_along_axis(parts, found[:, None], axis=-1))
+            unitary = left @ right
+            own = np.take_along_axis(levels, found, axis=-1)
+            matrix = (unitary * own[:, None]) @ np.conj(np.swapaxes(unitary, 1, 2))
+            alone = np.take_along_axis(shares, found, axis=-1).min(axis=-1) < MATCH_WEIGHT       # as in pair_sizes
+            matrix[alone] = basis.T @ (still + flows[alone]) @ basis
+            result[number] = matrix
+        return result
+
+    def turning(self, number, matrices) -> np.ndarray:
+        """(t,) [Hz] the splitting that the flow alone makes in the `pair_matrices` of a pair (sign as `along`): what
+        turns a standing wave, without the splitting at rest of an uneven film."""
+        sense = next(sense for own, _, sense in self.pairs if own == number)
+        return sense / math.pi * matrices[:, 0, 1].imag
