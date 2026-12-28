@@ -22,6 +22,7 @@ from .geometry import (bounding_box, domain_extent, domain_size_z, expand_entiti
 from .schema import (FREE_MESH_KINDS, FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY,
                      get_registry, resolve_values, resolved_solvers, solver_backend, state_field_names)
 from .spec import outer_faces
+from .subpixel_geometry import subpixel_time_estimate
 
 # a coupled fixed point (stationary study, background stage) solves the physics on or downstream of a coupling cycle
 # this many times (guess: depends on the coupling strength); the harmonic FDTD pulse runs this fraction of max_duration
@@ -414,6 +415,14 @@ def stored_profile(backend):
     return profile, reason
 
 
+def profile_command_text(backend) -> str:
+    """How to get a machine profile for the backend, with the command."""
+    from ..core.backend import default_backend_name
+    choice = '' if backend == default_backend_name() else f' --backend {backend}'
+    return (f'`python -m open_sol profile --quick{choice}` measures this machine once, in 5 to 10 seconds; from then '
+            'on the estimates are given')
+
+
 def estimate_time(spec, parameters, registry=None, mesh_estimate=None, profile=None, per_run=False, shapes=None,
                   runs=None, plain_roles=frozenset(), memory_parts=None):
     """(TimeEstimate, message) of running the spec on its backend: every physics' recipe (none: 'not estimated'),
@@ -430,7 +439,7 @@ def estimate_time(spec, parameters, registry=None, mesh_estimate=None, profile=N
     if profile is None:
         profile, reason = stored_profile(backend)
         if profile is None:
-            return None, f'{reason}: run `python -m open_sol profile` to estimate run times'
+            return None, f'run time and build time not estimated, {reason}: {profile_command_text(backend)}'
     if per_run:
         estimate = _run_estimate(spec, parameters, registry, mesh_estimate, backend, shapes=shapes,
                                  plain_roles=plain_roles, memory_parts=memory_parts)
@@ -619,7 +628,8 @@ def estimate_overheads(spec, parameters, registry=None, mesh_estimate=None, prof
     """{'build': TimeEstimate, 'output': TimeEstimate} of the work around the study, priced on `profile` (None: the
     stored machine profile; {} without one). Generic guesses from the memory estimate, one item per owner of its items
     (_build_owner_items), plus the mesh items (mesh_build_items) and the physics' own build work
-    (PhysicsType.build_time_estimate; kernel compiles are not counted); output adds every run's resonance fits
+    (PhysicsType.build_time_estimate; kernel compiles are not counted) and the subpixel geometry
+    (_subpixel_build_part); output adds every run's resonance fits
     (definition_resonance.resonance_fit_items: the post-study results_seconds). A sweep builds once
     per value, once with reuse_build (on its own mesh; an unchanged element_mesh_key is meshed once: run_study keeps it) and
     writes once (the last value's arrays). per_run: the spec as one run (the builder's log); kept_mesh_keys: {mesh
@@ -655,6 +665,7 @@ def estimate_overheads(spec, parameters, registry=None, mesh_estimate=None, prof
         prefix = f'{run_label}: ' if run_label else ''
         build_items += _build_owner_items(memory, prefix)
         build_items += mesh_build_items(run_spec, run_parameters, meshes, kept_keys, prefix, run_shapes)
+        physics_parts.append(_subpixel_build_part(run_spec, run_parameters, registry, meshes, prefix, run_shapes))
         physics_parts.append(_physics_build_part(run_spec, run_parameters, registry, meshes, prefix, run_shapes))
     build = combine((TimeEstimate(tuple(build_items)), *physics_parts))
     repeats, name = repeated_runs(spec)
@@ -694,6 +705,18 @@ def _physics_build_part(spec, parameters, registry, meshes, prefix='', shapes=No
                 parts.append(physics_type.build_time_estimate(settings, mesh, context, shapes).labelled(label))
             except Exception as exc:   # a recipe bug: never stops validation nor costs the other estimates
                 parts.append(TimeEstimate(not_estimated=(f'{label} (recipe failed: {exc})',)))
+    return combine(parts)
+
+
+def _subpixel_build_part(spec, parameters, registry, meshes, prefix='', shapes=None) -> TimeEstimate:
+    """One run's subpixel geometry of every tensor mesh whose physics smooth outlines (subpixel_time_estimate)."""
+    parts = []
+    for name, mesh in meshes.items():
+        if mesh.kind == TENSOR_MESH:
+            shapes = resolve_geometry(spec, parameters, errors={}) if shapes is None else shapes
+            view = meshing._spec_with_physics(spec, spec.physics_on(name))
+            parts.append(subpixel_time_estimate(view, registry, shapes, mesh).labelled(
+                f'{prefix}{BUILD_OWNER_PREFIX}subpixel smoothing'))
     return combine(parts)
 
 

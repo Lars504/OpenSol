@@ -5,6 +5,7 @@ from pathlib import Path
 from .. import __version__
 from ..core.backend import default_backend_name, gpu_available
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH
+from ..core.gpu_memory import format_bytes
 from ..core.time_estimate import format_seconds
 from ..core.time_profile import profile_path, profile_text, run_profile
 from ..core.wavelengths import resolved_wavelengths
@@ -44,7 +45,7 @@ def check(spec, out_dir=None, parameters=None, memory_budget=None, host_budget=N
     solver_defaults.backend; max_wall_time [s]: a warning when even the shortest estimated run time exceeds it."""
     registry = get_registry()
     meshes, mesh_errors, study, memory, solvers, transfers = {}, {}, None, None, None, []
-    time_record = None
+    time_record = time_missing = None   # the estimate, or why there is none (without a machine profile: the command)
     by_mesh = {}   # mesh name -> MemoryEstimate (check.json meshes gpu_bytes / host_bytes)
     override_issues = []
     try:
@@ -96,7 +97,10 @@ def check(spec, out_dir=None, parameters=None, memory_budget=None, host_budget=N
         solvers = _solver_report(model_spec, registry, parameter_values, estimates.plain_roles)
         if estimates.meshes_ok and memory is not None:
             time_record, time_issue = _time_report(estimates, max_wall_time)
+            if time_record is None:
+                time_missing = time_issue.message
             issues.append(time_issue)
+            issues.extend(_widest_search_issues(memory, solver_backend(model_spec), memory_budget, host_budget))
     counts = {level: sum(1 for issue in issues if issue.level == level) for level in ISSUE_LEVELS}
     used = [] if model_spec is None else model_spec.used_meshes()
     default_name = used[0].name if used else None   # 'mesh' / 'mesh_error': the first used mesh
@@ -116,6 +120,7 @@ def check(spec, out_dir=None, parameters=None, memory_budget=None, host_budget=N
                                                         'host_budget': host_budget},
         'time_estimate': time_record,
         'solvers': solvers,
+        'time_estimate_missing': time_missing,
     }
     if out_dir is not None:
         write_json(Path(out_dir) / 'check.json', report)
@@ -148,12 +153,36 @@ def _time_report(estimates, max_wall_time=None):
     build_text = '' if overheads_error is None else f'; build not estimated: {overheads_error}'
     if build_part is not None:
         record['build'] = build_part.as_dict()
-        build_text = f'; build estimated {format_seconds(build_part.seconds_guess)}'
+        build_text = f'; build estimated {format_seconds(build_part.seconds_guess)}' + (
+            f" without {', '.join(build_part.not_estimated)}" if build_part.not_estimated else '')
     if max_wall_time is not None and estimate.seconds_low > float(max_wall_time):
         return record, Issue('warning', ('study',),
                              f'{estimate.text()}: even the shortest estimate exceeds max_wall_time '
                              f'{format_seconds(float(max_wall_time))}')
     return record, Issue('info', ('study',), estimate.text(count=3) + build_text)
+
+
+def _widest_search_issues(memory, backend, memory_budget, host_budget) -> list:
+    """What a resonance search that repeats itself with more eigenvalues takes at its peak, per search that may: a
+    warning when that exceeds a budget."""
+    issues = []
+    for owner, search in memory.widest_searches():
+        wide = {'host': memory.host + search.host_bytes, 'gpu': memory.device_peak + search.device_bytes}
+        text = f'{format_bytes(memory.host)} of main memory'
+        wide_text = format_bytes(wide['host'])
+        if backend == 'gpu':
+            text += f' and {format_bytes(memory.device_peak)} of GPU memory'
+            wide_text += f" and {format_bytes(wide['gpu'])}"
+        over = [name for name, need, budget in (('main memory', wide['host'], host_budget),
+                                                ('GPU memory', wide['gpu'] if backend == 'gpu' else 0, memory_budget))
+                if budget is not None and need > budget]
+        issues.append(Issue(
+            'warning' if over else 'info', ('study',),
+            f'{owner}: the model needs about {text} while the first pass of the resonance search runs. When too few '
+            'resonances are left (a minimum quality factor, modes of the absorbing layers), the search repeats itself '
+            f'up to {search.passes - 1} times, for up to {search.eigenvalues} eigenvalues, and then needs up to '
+            f'{wide_text}' + (f", more than the free {' and '.join(over)}" if over else '')))
+    return issues
 
 
 def _solver_report(spec, registry, parameters, plain_roles=frozenset()):

@@ -51,7 +51,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ...core import run_log
 from ...core.constants import C0
+from ...core.gpu_memory import format_bytes
+from ...core.solve_method import WidestSearch
 from ...solvers.arpack_shift_invert import (LDLT_FACTORIZATIONS, ArpackShiftInvertSolver, arnoldi_basis_size,
                                             device_arnoldi_fits)
 from ...solvers.cudss_factor import is_cudss_factor
@@ -137,10 +140,34 @@ MAX_WIDENINGS = 2
 WIDENING_BASIS_RESERVE = 2
 
 
+def widest_search(unknowns, n_wanted, n_basis, subspace_size, basis_on_device, row_bytes):
+    """What the last pass of a search takes on top of its first one (WidestSearch; None: too small to widen), counted
+    as eigen_passes holds it. n_wanted / n_basis: of the first pass; row_bytes: of a number of the basis. Beside the
+    wider basis the rows of the pass before stay alive (a device search: parked on the host), and the eigenvectors of
+    both passes; a reserve is np.empty, which takes no memory until it is filled."""
+    unknowns, wanted, basis = int(unknowns), int(n_wanted), int(n_basis)
+    per_wanted = 0 if basis == arnoldi_basis_size(wanted, unknowns) else basis // wanted
+    kept_rows = basis_on_device or device_arnoldi_fits(unknowns, basis)   # else host ARPACK: nothing is resumed
+    stored, passes, held = WIDENING_BASIS_RESERVE * basis, 1, 0
+    while passes <= MAX_WIDENINGS and wanted < unknowns - 2:
+        wider = min(2 * wanted, unknowns - 2)
+        wider_basis = arnoldi_basis_size(wider, unknowns, subspace_size, per_wanted * wider)
+        in_place = not basis_on_device and basis < wider_basis <= stored   # resumed in the reserved rows
+        old_rows = int(row_bytes) * basis if kept_rows and not in_place else 0
+        held = max(held, 16 * (wanted + wider) + old_rows + (0 if basis_on_device else int(row_bytes) * wider_basis))
+        stored = stored if in_place else wider_basis
+        wanted, basis, passes = wider, wider_basis, passes + 1
+    if passes == 1:
+        return None
+    first = 16 * int(n_wanted) + (0 if basis_on_device else int(row_bytes) * int(n_basis))
+    device = int(row_bytes) * max(basis - int(n_basis), 0) if basis_on_device else 0
+    return WidestSearch(passes, wanted, max(held - first, 0) * unknowns, device * unknowns)
+
+
 def _device_basis_for_widening(kept_decomposition, wider_basis):
     """(state, warning text, fits) before a device widening to wider_basis: storage that holds it is kept; else the kept
     rows go to the host when the wider basis fits gpu_memory.pool_room_bytes, and fits is False when it does not."""
-    from ...core.gpu_memory import format_bytes, pool_room_bytes
+    from ...core.gpu_memory import pool_room_bytes
     kept_basis, kept_hessenberg = kept_decomposition
     parked = isinstance(kept_basis, np.ndarray)   # _parked_decomposition: no device rows held
     if not parked and kept_basis.shape[0] >= wider_basis + 1:
@@ -592,9 +619,9 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
                 if enough(candidates, theta, previous_count) or widenings == MAX_WIDENINGS or n_wanted >= n_free - 2:
                     break
                 wider_wanted = min(2 * n_wanted, n_free - 2)
+                wider_basis = arnoldi_basis_size(wider_wanted, n_unknowns, eigen_solver.subspace_size,
+                                                 int(basis_per_wanted) * wider_wanted)
                 if kept_decomposition is not None and (on_device or host_device):
-                    wider_basis = arnoldi_basis_size(wider_wanted, n_unknowns, eigen_solver.subspace_size,
-                                                     int(basis_per_wanted) * wider_wanted)
                     kept_decomposition, note, fits = _device_basis_for_widening(kept_decomposition, wider_basis)
                     if note:
                         warnings.append(name + (
@@ -605,9 +632,15 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
                     if note:   # the freed basis blocks go back to the device when it is the tighter bound (once)
                         from ...core.gpu_memory import pool_room_bytes
                         pool_room_bytes(release_cached=True)
+                widenings += 1
+                number_bytes = 8 if (on_device or host_device) and single_basis_search(polish, spectral_map) else 16
+                run_log.tell('info', f'{eigen_solver.label()}: {name}{len(candidates)} resonances kept of '
+                                     f'{np.size(theta)} eigenvalues, the search goes on for {wider_wanted} (widening '
+                                     f'{widenings} of at most {MAX_WIDENINGS}): its basis grows from {basis} to '
+                                     f'{wider_basis} vectors, '
+                                     f'{format_bytes(number_bytes * wider_basis * n_unknowns)}')
                 previous_count = len(candidates)
                 n_wanted = wider_wanted
-                widenings += 1
                 if kept_decomposition is None:   # host ARPACK takes one start vector: the random one + the Ritz vectors
                     start_vector = _widened_start(start_vector, vectors, free)
             return _EigenPasses(theta=theta, vectors=np.asarray(vectors), candidates=candidates, dropped=dropped,

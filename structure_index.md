@@ -8,46 +8,46 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/api/: lines 58-71
 - open_sol/app_state/: lines 73-123
 - open_sol/circuit/: lines 125-138
-- open_sol/core/: lines 140-218
-- open_sol/coupling/: lines 220-296
-- open_sol/fem/: lines 298-411
-- open_sol/gui/: lines 413-449
-- open_sol/io/: lines 451-459
-- open_sol/laser/: lines 461-468
-- open_sol/materials/: lines 470-538
-- open_sol/mesh_study/: lines 540-550
-- open_sol/model/: lines 552-698
-- open_sol/photonic_circuit/: lines 700-719
-- open_sol/photonic_link/: lines 721-735
-- open_sol/physics/: lines 737-741
-- open_sol/physics/acoustics/: lines 743-796
-- open_sol/physics/ale/: lines 798-804
-- open_sol/physics/em/: lines 806-957
-- open_sol/physics/em/solvers/: lines 959-983
-- open_sol/physics/em3d/: lines 985-1082
-- open_sol/physics/eme/: lines 1084-1105
-- open_sol/physics/fluid/: lines 1107-1138
-- open_sol/physics/heat/: lines 1140-1184
-- open_sol/physics/magnetic/: lines 1186-1352
-- open_sol/physics/mechanics/: lines 1354-1632
-- open_sol/physics/membrane/: lines 1634-1660
-- open_sol/physics/migration/: lines 1662-1670
-- open_sol/physics/moisture/: lines 1672-1680
-- open_sol/physics/nlfd/: lines 1682-1715
-- open_sol/physics/particles/: lines 1717-1725
-- open_sol/physics/pde/: lines 1727-1739
-- open_sol/physics/potential/: lines 1741-1834
-- open_sol/physics/semiconductor/: lines 1836-1908
-- open_sol/physics/species/: lines 1910-1919
-- open_sol/physics/superfluid/: lines 1921-2036
-- open_sol/plane_wave/: lines 2038-2044
-- open_sol/quantum/: lines 2046-2062
-- open_sol/quantum_well/: lines 2064-2071
-- open_sol/rcwa/: lines 2073-2082
-- open_sol/solvers/: lines 2084-2108
-- open_sol/thin_film/: lines 2110-2116
-- open_sol/viz/: lines 2118-2136
-- open_sol/web/: lines 2138-2175
+- open_sol/core/: lines 140-220
+- open_sol/coupling/: lines 222-298
+- open_sol/fem/: lines 300-413
+- open_sol/gui/: lines 415-451
+- open_sol/io/: lines 453-461
+- open_sol/laser/: lines 463-470
+- open_sol/materials/: lines 472-540
+- open_sol/mesh_study/: lines 542-552
+- open_sol/model/: lines 554-701
+- open_sol/photonic_circuit/: lines 703-722
+- open_sol/photonic_link/: lines 724-738
+- open_sol/physics/: lines 740-744
+- open_sol/physics/acoustics/: lines 746-799
+- open_sol/physics/ale/: lines 801-807
+- open_sol/physics/em/: lines 809-960
+- open_sol/physics/em/solvers/: lines 962-986
+- open_sol/physics/em3d/: lines 988-1085
+- open_sol/physics/eme/: lines 1087-1108
+- open_sol/physics/fluid/: lines 1110-1141
+- open_sol/physics/heat/: lines 1143-1187
+- open_sol/physics/magnetic/: lines 1189-1355
+- open_sol/physics/mechanics/: lines 1357-1635
+- open_sol/physics/membrane/: lines 1637-1663
+- open_sol/physics/migration/: lines 1665-1673
+- open_sol/physics/moisture/: lines 1675-1683
+- open_sol/physics/nlfd/: lines 1685-1718
+- open_sol/physics/particles/: lines 1720-1728
+- open_sol/physics/pde/: lines 1730-1742
+- open_sol/physics/potential/: lines 1744-1837
+- open_sol/physics/semiconductor/: lines 1839-1911
+- open_sol/physics/species/: lines 1913-1922
+- open_sol/physics/superfluid/: lines 1924-2039
+- open_sol/plane_wave/: lines 2041-2047
+- open_sol/quantum/: lines 2049-2065
+- open_sol/quantum_well/: lines 2067-2074
+- open_sol/rcwa/: lines 2076-2085
+- open_sol/solvers/: lines 2087-2111
+- open_sol/thin_film/: lines 2113-2119
+- open_sol/viz/: lines 2121-2139
+- open_sol/web/: lines 2141-2178
 
 ## open_sol/
 
@@ -144,6 +144,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `blurred_mask.py`: Regions blurred by a Gaussian (host numpy): the exact image of polygons under a Gaussian blur, its gradient, the outline where it takes a given value (lithography: an aerial image cut at a resist threshold), and the distance to the ...
 - `body_totals.py`: Force / torque totals of a body from a volume force density (Lorentz J x B, the Maxwell-stress densities of core.maxwell_stress, ...): net force F = int f dV and moment M = int r x f dV about the model origin, unfolded over the model ...
 - `box_values.py`: BoxValues: float32 build values on a full-grid index box (3D z-dependent feature expressions of BuildContext.eval_field), so no full-grid float array is needed.
+- `build_progress.py`: Progress lines of a long build: BuildProgress says in the build's log which step it is at, for how long, and how far where the step reports it (`report`), whenever a step takes long or nothing was logged for a while
 - `circuit.py`: SPICE-like external circuits coupled to field solvers (numpy only): FieldCircuit, the coupling a field physics holds as its `circuit` attribute, on the charge / flux-form engine core.circuit_mna.CircuitSystem (its `system`)
 - `circuit_devices.py`: Nonlinear circuit device models (numpy only, no MNA knowledge): diode, voltage-controlled switch, level-1 MOSFET, Gummel-Poon-lite BJT and level-1 JFET evaluated for a charge-oriented engine F(x) + dQ(x)/dt = 0, the SPICE3 Newton limiters ...
 - `circuit_export.py`: SPICE `.subckt` export of lumped port matrices (numpy only): coil R / L matrices (also from a complex impedance matrix at one frequency) and Maxwell capacitance / conductance matrices of terminals (also from a complex admittance matrix), ...
@@ -192,6 +193,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `raman.py`: Delayed Raman response of a medium in the frequency domain (numpy only): the damped-oscillator spectrum H(Omega) of the two-time model of silica and of a Raman line given by its shift and width.
 - `renderer.py`: FieldInfo (label, unit, colormap, mirror parity of one field component), polar relabelling and the PhysicsRenderer ABC that maps a solver's state to fields over the physical window.
 - `resonance.py`: Harmonic inversion of time-stepped probe signals (the resonance_monitor of every time-stepped physics), host numpy only: mix the band down, Kaiser anti-alias FIR, decimate, matrix pencil -> frequency, decay rate, Q, amplitude and phase per ...
+- `run_log.py`: Lines a solver writes into the log of the run while it computes: `tell` sends one to the log that the study made active on this thread (`told_to`); what a solver finds out at the end goes the way of its warnings instead.
 - `selftests_circuit.py`: Self-test checks of the electrical circuit engine (CPU, no model run; dense circuits of <= 10 unknowns): device Jacobians against central differences and the limiting round trip (circuit_devices), .subckt / .param / .model parsing ...
 - `selftests_harmonic_probe.py`: Self-test check of core.harmonic_probe (CPU, no model run): record / replace / keep-both / series round trip; the SelfTestCase that runs it lives in model.selftests_analytic, which passes its SubChecks.add (core imports no model).
 - `selftests_monitors.py`: Self-test check of the core.monitors ProbeRows host parking (CPU, no model run): rows recorded around parks, device growth and a column added later read back exactly; the SelfTestCase lives in model.selftests_analytic, which passes its ...
@@ -575,6 +577,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `describe.py`: API reference generated from the registry, the spec dataclasses, the expression vocabulary, the material library and the templates: describe() gives markdown text or a JSON-able dict (CPU only, deterministic, ASCII).
 - `describe_brief.py`: Short views of the API reference (describe(topic, brief=True), and what the command shows of a long text): one line per part of a topic, params by name with unit and default, and without a topic every topic in one line.
 - `describe_search.py`: Looking things up in the API reference without its exact topic name: a bare or partial name ('flux_monitor', 'heat.convection.h'), a name spelled otherwise, or words ('vortex trap light'), ranked over names, labels, help texts, result ...
+- `edge_cells.py`: Cells of a 2D grid that the outline of a drawn object may cross, found from the outlines alone, and the material at the fine samples of such cells: all samples of any other cell share one material, so one of them is enough ...
 - `estimates.py`: One model's CPU estimate sequence (ModelEstimates): parameters and geometry resolved once, the used meshes, the memory estimate fitted to the budgets (plain roles), and the run-time estimates; a stage that raised keeps its message ...
 - `estimation.py`: Parameter estimation parts that need no model run (StudySpec.estimation): the resolved setup and its checks (shared by validate and model.study_estimation), the weighted residuals of targets and measured curves, and fit statistics.
 - `expression_derivatives.py`: Exact source-to-source derivatives of checked expression trees (model.expressions.parse_expression, before its power rewrite): differentiate(tree, name) -> the derivative tree (compile it with expressions.expression_from_tree), the folding ...
@@ -681,7 +684,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `study_sampling.py`: Run loop of a parameter study (StudySpec.parameter_study): one build and run per parameter set (random samples, corners, a grid or a list: model.parameter_study), on the study loop's machinery (model.study); keeps the derived values of ...
 - `study_sectors.py`: Parity-sector runs of one study (symmetry 2.6, study setting parity_sectors): one build and run per symmetric / antisymmetric combination of the model's mirror faces (per sweep value with a parameter sweep), merged into one summary and one ...
 - `study_thermal_noise.py`: The 'thermal_noise' StudyType: background physics to a stationary fixed point, the mode solve of every em_modes physics, then the thermorefractive noise spectra of every heat physics (thermorefractive_noise features) on a log- or linearly ...
-- `subpixel_geometry.py`: Subpixel smoothing geometry, computed once at build: supersampled rasters of the material regions, one x strip at a time, give every E_z cell / E_x (hi-y) face / E_y (hi-x) face whose averaging volume two materials share its fill fraction, ...
+- `subpixel_geometry.py`: Subpixel smoothing geometry, computed once at build: supersampled rasters of the cells that an outline may cross (edge_cells; every other cell takes one value) give every E_z cell / E_x (hi-y) face / E_y (hi-x) face whose averaging volume ...
 - `surrogate.py`: Gaussian process regression of one number over a few parameters (numpy, scipy inside functions): kernels with one length scale per parameter, hyper-parameters from the restricted likelihood with its gradient, prediction with its ...
 - `surrogate_search.py`: Minimum or maximum of an expensive result over a few parameters in few runs (Bayesian optimisation): SurrogateSearch proposes the runs by the expected improvement of a surrogate (model.surrogate_study), its caller runs them.
 - `surrogate_study.py`: Surrogate of a parameter study: one Gaussian process per derived value (model.surrogate) over the study's parameters in their own units, with its leave-one-out quality, prediction, yield, Sobol indices and optimum, and its JSON form

@@ -360,10 +360,12 @@ class MemoryLedger:
     """Pool accounting of one build: the used-bytes change and wall time of each tracked stage and the pool's
     high-water mark. peak_bytes = largest pool reserved size at a stage exit minus the used and free bytes at creation
     (block rounding: high; stranded free blocks the build reuses: low), at least the used-bytes growth.
-    backend 'cpu': the same over host bytes traced by tracemalloc (started here unless already on; stop() ends it)."""
+    backend 'cpu': the same over host bytes traced by tracemalloc (started here unless already on; stop() ends it).
+    on_stage(owner) is called when a stage begins, on_stage(None) when it ends (build_progress)."""
 
-    def __init__(self, backend='gpu'):
+    def __init__(self, backend='gpu', on_stage=None):
         self.kind = backend
+        self._on_stage = on_stage if on_stage is not None else lambda owner: None
         self._started_tracing = False
         if backend == 'cpu':
             self._start_tracing()
@@ -411,6 +413,7 @@ class MemoryLedger:
         used_before = int(pool.used_bytes())
         completed = False
         self._active_owner = str(owner)
+        self._on_stage(self._active_owner)
         started = time.perf_counter()
         try:
             yield
@@ -422,6 +425,7 @@ class MemoryLedger:
             self._update_peak(pool)
             if not completed and self.failed_owner is None:
                 self.failed_owner = str(owner)
+            self._on_stage(None)
 
     def add_time(self, owner, seconds) -> None:
         """Book the wall time of an untracked build phase (validation, estimates) under owner."""

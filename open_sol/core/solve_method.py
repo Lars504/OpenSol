@@ -450,6 +450,17 @@ class MethodStep:
 
 
 @dataclass(frozen=True)
+class WidestSearch:
+    """An eigen search that repeats itself with twice the eigenvalues while too few usable ones are found: passes at
+    most, eigenvalues of the last, and the host / device bytes that its peak takes on top of the first pass (the memory
+    estimate books the first one)."""
+    passes: int
+    eigenvalues: int
+    host_bytes: int
+    device_bytes: int
+
+
+@dataclass(frozen=True)
 class SolveMethod:
     """The steps of one physics' solve in the study, in run order. owner: the label prefix of the memory items its
     steps name (set by MemoryEstimate.labelled; '' as the estimator returns it). resolved ((role, setting name, text)):
@@ -462,6 +473,7 @@ class SolveMethod:
     equation: str = ''       # teaching fields (module docstring): the equations this physics solves, as the
     symbols: tuple = ()      # model states them (before any mesh), shown in its set-up box
     diagram: str = ''
+    widest: WidestSearch = None   # an eigen search that may repeat itself: what its last pass takes
 
     def __post_init__(self):
         object.__setattr__(self, 'steps', tuple(self.steps))

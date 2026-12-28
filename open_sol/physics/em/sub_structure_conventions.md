@@ -552,6 +552,8 @@ Tensor meshes only. The 2D and BOR beams share `FocusedBeamSource`, their physic
   tensor meshes, which are refused now.
 - `mode_methods` imports only core and solvers at module level, since memory_estimates imports it.
   `resonance_search_sizes` mirrors the counts of `_resonance_search`: change both.
+- The memory estimate books the first pass of a resonance search; `eigenfrequency.widest_search` counts what the last
+  widening adds (`check` states it) and mirrors what `eigen_passes` keeps alive: change both.
 
 ## em_modes on triangles (`fem_modes`, `solvers/modes_fem`)
 - ModePhysics and FEMModePhysics share `modes_2d._ModeStudyMixin`, and FEMMode has the attributes that `mode_overlap`

@@ -246,6 +246,10 @@ class MemoryEstimate:
         extra = ((FACTORISATION_EXTRA_LABEL, self.external_extra),) if self.external_extra else ()
         return pool_items + self.external_items + extra
 
+    def widest_searches(self) -> list:
+        """[(owner, WidestSearch)] of the eigen searches that may repeat themselves (not in the totals)."""
+        return [(method.owner, method.widest) for method in self.methods if method.widest is not None]
+
     def at_room(self, room_bytes):
         """Copy with every room_sized item as its solver sizes it when room_bytes of pool room are free before the run
         (the budget less what other sessions hold): the room it sees is what the steady arrays, the run-long external
@@ -327,6 +331,10 @@ class MemoryEstimate:
                                              for phase_name, label, size in sorted(self.external_transient_items,
                                                                                    key=lambda item: -item[2])],
                 'external_peak': self.external_peak,
+                'widest_searches': [{'owner': owner, 'passes': search.passes, 'eigenvalues': search.eigenvalues,
+                                     'host': self.host + search.host_bytes,
+                                     'device_peak': self.device_peak + search.device_bytes}
+                                    for owner, search in self.widest_searches()],
                 'room_sized': [{'label': entry.label, 'unit_bytes': entry.unit_bytes, 'max_units': entry.max_units}
                                for entry in self.room_sized]}
 

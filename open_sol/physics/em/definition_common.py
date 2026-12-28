@@ -993,7 +993,8 @@ Q_LIMIT_HELP = (
 MIN_Q_FACTOR_PARAM = Param(
     'min_q_factor', 'float', 0.0, label='Minimum quality factor', unit='1', min=0.0,
     help='Resonances that decay with a lower Q are left out, and the search goes on for others in their place: up to '
-         'twice it doubles the number of eigenvalues, so it may take a few times as long (not in the time estimate) '
+         'twice it doubles the number of eigenvalues, so it may take a few times as long and two to three times the '
+         'memory (`check` states the memory of the widest search, the time estimate holds the first one), '
          "and may still find fewer than n_resonances. Where many are left out, search 'band' of the eigenfrequency "
          'study is faster and finds every resonance of a frequency range: there they only shorten its steps. The notes '
          'of the table name the left out ones; resonance_number '

@@ -371,6 +371,12 @@ Masks and paint order:
 - Conformal self-tests set tolerances below the staircase error, so that a silent fallback fails: keep it so.
 - Subpixel smoothing: `subpixel_geometry` is backend neutral, so an array operation there must exist in numpy and cupy;
   `subpixel_memory_estimate` is rough and passes only because the arrays are small.
+- Only cells that `edge_cells` finds from the outlines are sampled finely; every other cell takes one value. So a kind
+  whose edge `geometry.outline` does not follow is smoothed wrongly without a word: a new kind gives its whole outline.
+- The sample coordinates of padding cells repeat the outermost window centre, so an axis may step back there: `_paint`
+  splits both axes into runs that do not decrease before it paints.
+- A long build stage calls `core.build_progress.report(share done)` where it loops; the line in the log follows by
+  itself. `core.build_progress` logs from a helper thread, so nothing in a log callback may touch the GPU.
 - 3D faces treat interfaces as vertical within a layer (n_z only 0 or 1). Slanted walls have a true n_z only in the
   interface cells (`cells=True`), whose normal has an arbitrary sign per cell: use n_i n_j only.
 
