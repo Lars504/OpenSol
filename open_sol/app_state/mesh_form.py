@@ -501,11 +501,14 @@ def mesh_estimate_text(document, mesh_name) -> tuple:
                    else 'estimate from the sizes')
         # builtin: its finest grid cell (h_min unused); swept: the thinnest layer or smallest triangle
         smallest = estimate.dx_min if builtin or swept else sizing.h_min
-        lines = [f"{'' if estimate.counts_built else 'About '}{estimate.n_elements:,} tetrahedra, "
+        lines = [f'{estimate.film_triangles:,} triangles on the faces of the solids (the built mesh)'
+                 if estimate.film_triangles else
+                 f"{'' if estimate.counts_built else 'About '}{estimate.n_elements:,} tetrahedra, "
                  f'{estimate.n_nodes:,} nodes, {estimate.n_edges:,} edges ({counted})', *memory_lines,
                  f"Element size {format_quantity(smallest, 'm')} (minimum) to "
                  f"{format_quantity(sizing.h_max, 'm')} (maximum), growth rate {sizing.growth:g}",
-                 'The memory estimate is that of these tetrahedra.' if estimate.counts_built else
+                 f"The memory estimate is that of these {'triangles' if estimate.film_triangles else 'tetrahedra'}."
+                 if estimate.counts_built else
                  'The tetrahedra themselves are made by Build mesh or when the model is built; the memory '
                  'estimate then uses their real number.']
     else:

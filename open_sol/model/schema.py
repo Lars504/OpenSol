@@ -473,6 +473,10 @@ class PhysicsType:
     # frequency_domain (StudyType.coupled_points): its solver has a settable omega and step() solves the driven problem
     # there (em_fdfd_3d: tetrahedra); a type that supports stationary needs no entry
     coupled_wavelength_grids: tuple = ()
+    # (spec, physics_spec) -> [(object names, bool)] in painting order: True, a film may lie on the volumes of these
+    # objects, False, they are empty; the type runs on meshes of faces alone (MeshSpec.film_only); None = it needs the
+    # volume
+    film_solids: Callable | None = None
     # eigenfrequency search values the type's solver serves ('targets' / 'band': solver_hooks MultiShiftEigenSolver);
     # the study's validate refuses the others
     eigen_searches: tuple = ('nearest',)
@@ -2129,6 +2133,19 @@ MESH_PARAMS = (
               'to the top. Both together mesh one quarter.',
           help='Triangles: as mirror_x about y = size_y / 2 (equal absorbing rings on y_lo and y_hi); with mirror_x '
                'the quarter window is meshed and mirrored twice.'),
+    Param('film_only', 'bool', False, label='Faces for a film only', visible_if=(('kind', (TETRAHEDRON_MESH,)),),
+          tip='Meshes only the faces of the drawn solids, for a superfluid film on them. Nothing inside or around the '
+              'solids is meshed, so thin rounded rims cost almost nothing.\n\n'
+              'It fits models with nothing but the film: waves, thickness, vortices. Light, heat, vibrating solids and '
+              'filled holes need the mesh of the volume. Needs Gmsh, except for disks, posts and balls on one axis.',
+          help='Tetrahedra: no tetrahedra, only second-order triangles on the faces of the drawn solids, their middle '
+               'nodes on the exact faces (whatever geometry_order says). All physics on this mesh must be '
+               'superfluid_film_3d without filled volumes. Elements: dx and the refinements; at most 30 degrees of '
+               'bend per element, 12 or more around every closed edge line; narrow bent faces (rounded rims) get rows '
+               'of long elements, 3 across a quarter turn; smaller elements around holes, necks and bridges, as moving '
+               'vortices need them. Cylinders and spheres on one axis inside the window need no gmsh (mesher '
+               "'builtin' works); everything else needs mesher 'gmsh'. Sheets, periodic faces and sweep_axis are "
+               'refused. The check gives the number of triangles.'),
 )
 
 

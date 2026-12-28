@@ -30,7 +30,10 @@ object interface face tags (mesh.object_faces from element_membership, the build
 # cylinder mantles and arc sides of the prisms (ellipses, tapers) of the same Solids (TetrahedronMesh.edge_midpoints),
 # after the region tags; swept layers: the vertical walls the footprint conforms to (swept_solids), on a polar grid
 # swept_meshing.bent_polar_mesh.
+import os
+import threading
 import time
+from collections import OrderedDict
 from dataclasses import replace
 
 import numpy as np
@@ -75,6 +78,15 @@ def tetrahedralize(spec, parameters, registry=None, mesh=None, *, shapes=None, s
     if sheets and swept:
         raise ValueError("sheet objects need sweep_axis 'none' (mesher gmsh, or builtin with the sheets on node "
                          'planes)')
+
+    if sizing.film_solids:
+        started = time.perf_counter()
+        built, count = film_mesh(spec, parameters, shapes, sizing, names, cad)
+        if log is not None:
+            label = default_mesh_name(spec) if mesh is None else mesh
+            log('info', f"mesh '{label}': {count:,} triangles on the faces of the solids, no tetrahedra, "
+                        f'in {time.perf_counter() - started:.1f} s')
+        return built
 
     def region_of(centroids, cad_volumes=None):   # CAD solids only with the mesh's cad_volumes (none: untagged)
         region = np.full(len(centroids), -1, dtype=np.int32)
@@ -137,6 +149,77 @@ def tetrahedralize(spec, parameters, registry=None, mesh=None, *, shapes=None, s
     if log is not None:
         label = default_mesh_name(spec) if mesh is None else mesh
         log('info', _timing_text(label, built.n_elements, time.perf_counter() - started, timings))
+    return built
+
+
+_FILM_MESHES = OrderedDict()   # meshing.element_mesh_key -> film_mesh: the check counts it, the run takes it
+_FILM_LOCK = threading.Lock()
+
+
+def film_mesh(spec, parameters, shapes, sizing, names=None, cad=None):
+    """(the TetrahedronMesh (film_only: fem.film_skin) of a sizing with film_solids, how many of its triangles lie
+    between a solid and what is empty). Round bodies on one axis by turning their outline, else by gmsh. ValueError
+    where that is not chosen, RuntimeError when it fails."""
+    from ..fem import film_skin
+    from .meshing import element_mesh_key, tetrahedron_box
+    window = (0.0, 0.0, 0.0, *(float(size) for size in domain_size(spec, parameters)),
+              float(domain_size_z(spec, parameters)))
+    names = tagged_objects(spec, shapes) if names is None else names
+    cad = cad_imports(shapes)[0] if cad is None else cad
+    key = element_mesh_key(sizing, window[3:], shapes) + repr(
+        [(entry.path, os.stat(entry.path).st_size, os.stat(entry.path).st_mtime_ns) for entry in cad])
+    with _FILM_LOCK:
+        if key in _FILM_MESHES:
+            _FILM_MESHES.move_to_end(key)
+            return _FILM_MESHES[key]
+    columns = cad_imports(shapes)[1]
+
+    def inside(name, places, cad_volumes):
+        if name in columns:
+            return cad_volumes[:, columns[name]].any(axis=1)
+        return np.asarray(contains_points_3d(name, shapes, *places.T), dtype=bool)
+
+    def solid_volumes(places, cad_volumes):
+        found = np.zeros(len(places), dtype=bool)
+        for objects, solid in sizing.film_solids:
+            for name in objects:
+                found[inside(name, places, cad_volumes)] = solid
+        return found
+    low, high = tetrahedron_box(spec, parameters, sizing)
+    solids = model_solids(shapes, sizing, low, high)
+    loose = sorted({repr(name) for name in names for part in primitives_without_solids(name, shapes)
+                    if shapes[part].kind != CAD_KIND})
+    if loose:
+        raise ValueError(f"film_only: {', '.join(loose)} cannot be drawn face by face (a polygon that crosses itself, "
+                         'or a taper that closes a corner radius): change it, or switch film_only off')
+    sized = sizing.face_sizes or len(sizing.size_points) or sizing.edge_sizes or sizing.surface_sizes
+    if not cad and not sized and film_skin.round_axis(window, solids) is not None:
+        built = film_skin.turned_skin(window, solids, sizing.h_max)
+    elif sizing.mesher != 'gmsh':
+        raise ValueError("film_only needs mesher 'gmsh' here: without it only cylinders and spheres on one axis, "
+                         'inside the window and without sizes at faces, edges or points, are meshed')
+    else:
+        built = film_skin.skin_with_gmsh(
+            window, solids, sizing.h_max, solid_volumes=solid_volumes, h_min=sizing.h_min, growth=sizing.growth,
+            sized_faces=sizing.face_sizes, size_points=sizing.size_points,
+            sized_regions=sized_regions(shapes, sizing, low, high),
+            sized_surfaces=sized_surfaces(shapes, sizing, low, high), cad_imports=cad)
+    places, region = built.inset_centroids(), np.full(built.n_elements, -1, dtype=np.int32)
+    for index, name in enumerate(names):
+        region[inside(name, places, built.cad_volumes)] = index
+    region = np.asarray(built.by_entity_majority(region), dtype=np.int32)
+    built = replace(built, region=region, region_names=tuple(names))
+    faces = {}
+    for name in names:                                    # the loose elements' other sides are no faces of an object
+        own = interface_faces(built, element_membership(built, name, shapes))
+        faces[name] = own[np.isin(own, built.drawn_faces)].astype(np.int32)
+    built = replace(built, object_faces=faces, shell_shares={}, object_volumes={})
+    solid = np.append(built.by_entity_majority(solid_volumes(places, built.cad_volumes)), False)
+    built = built, int(np.count_nonzero(np.diff(solid[built.face_elements[built.film_faces]], axis=1)))
+    with _FILM_LOCK:
+        _FILM_MESHES[key] = built
+        while len(_FILM_MESHES) > 4:
+            _FILM_MESHES.popitem(last=False)
     return built
 
 

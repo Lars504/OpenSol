@@ -70,6 +70,7 @@ class TetrahedronMesh:
     # model.meshing.make_domain warns); None: not computed
     shell_shares: dict | None = None
     object_volumes: dict | None = None   # domain object -> volume [m^3] of its window elements (model.mesh_objects)
+    film_only: bool = False   # faces of solids for a film on them; loose elements beside them fill nothing (film_skin)
 
     @property
     def n_points(self) -> int:
@@ -145,6 +146,18 @@ class TetrahedronMesh:
         inside = self.in_window(self._centroids)
         inside.setflags(write=False)
         return inside
+
+    @cached_property
+    def drawn_faces(self) -> np.ndarray:
+        """int64 faces of a film_only mesh that lie on the drawing: film_faces and those on the window sides."""
+        return np.unique(np.concatenate([self.film_faces, *(self.face_tags or {}).values()])).astype(np.int64)
+
+    @cached_property
+    def film_faces(self) -> np.ndarray:
+        """int64 faces of a film_only mesh between two volumes: its triangles without those on the window sides."""
+        if not self.film_only:
+            raise ValueError('film_faces: this mesh has tetrahedra, its film lies on faces that the film chooses')
+        return np.flatnonzero((self.face_elements >= 0).all(axis=1)).astype(np.int64)
 
     @property
     def curved(self) -> bool:

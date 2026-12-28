@@ -141,6 +141,8 @@ class FilmSize:
 
 def surface_counts(mesh, area, order) -> tuple:
     """(faces, points) of a film of that area [m^2] on an estimated tetrahedron mesh, at its smallest element size."""
+    if mesh.film_triangles:                                     # MeshSpec.film_only: counted on the mesh itself
+        return mesh.film_triangles, 2 * mesh.film_triangles + 3
     faces = max(1, min(int(mesh.n_faces), math.ceil(area / (_FACE_AREA * float(mesh.dx_min) ** 2))))
     return faces, (2 * faces if order == 2 else faces // 2) + 3
 

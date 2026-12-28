@@ -196,6 +196,8 @@ class TriangleSizing:
     polar_unfollowed: tuple = ()
     # triangles and swept footprints: BoundaryLayerSizing per MeshSpec.boundary_layers entry (graded side layers)
     boundary_layers: tuple = ()
+    # tetrahedra with MeshSpec.film_only: (object names, a film may lie on them) in painting order; () = a volume mesh
+    film_solids: tuple = ()
 
 
 @dataclass
@@ -372,6 +374,7 @@ class TetrahedronMeshEstimate(TriangleMeshEstimate):
     paint order on centres clamped into the window), e.g. a solid's share of the dofs."""
     n_faces: int = 0
     kind: str = TETRAHEDRON_MESH
+    film_triangles: int = 0     # of a film_only mesh, whose counts are those of the mesh itself
     npml_sides: dict = field(default_factory=lambda: {face: 0 for face in FACES_3D})
 
 
@@ -1814,6 +1817,9 @@ def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters,
         surface_sizes=surface_sizes,
         boundary_layers=boundary_layer_sizing(spec, mesh_spec, parameters, shapes, three_d, swept, mesh['mesher'],
                                               periodic_axes, mirror_axes))
+    if mesh['film_only'] is True:
+        return replace(sizing, film_solids=_film_solids(spec, label, on_mesh, registry, shapes, sizing, three_d, swept),
+                       axis_edges=())
     if swept:   # the z layers: graded_window_edges z (object faces snapped) + the PML shell
         edges = layer_edges(spec, mesh_spec, parameters, shapes, sizing)
         sizing = replace(sizing, sweep_axis='z', layer_edges=edges,
@@ -1827,6 +1833,22 @@ def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters,
     axis_edges = tuple(builtin_axis_edges(spec, mesh_spec, parameters, shapes, sizing))
     return replace(sizing, axis_edges=axis_edges,
                    axis_edges_digest=hashlib.sha1(b''.join(edges.tobytes() for edges in axis_edges)).hexdigest())
+
+
+def _film_solids(spec, label, on_mesh, registry, shapes, sizing, three_d, swept) -> tuple:
+    """TriangleSizing.film_solids of a film_only mesh; ValueError where faces alone cannot serve."""
+    if not three_d:
+        raise ValueError(f'{label}: film_only applies to tetrahedron meshes only')
+    others = [physics for physics in on_mesh if registry.physics_type(physics.type).film_solids is None]
+    if others:
+        raise ValueError(f'{label}: film_only makes triangles on the faces of the solids for a film, nothing inside or '
+                         f"around them, which {', '.join(repr(physics.name) for physics in others)} needs. Switch "
+                         'film_only off, or give the film a mesh of its own (physics mesh)')
+    if swept or sizing.periodic_axes or any(shape.kind == 'sheet' for shape in shapes.values()):
+        raise ValueError(f'{label}: film_only works without sweep_axis, periodic faces and sheet objects')
+    painted = [(tuple(names), bool(solid)) for physics in on_mesh
+               for names, solid in registry.physics_type(physics.type).film_solids(spec, physics)]
+    return tuple(painted) or (((), False),)
 
 
 def _sized_faces(spec, mesh_spec, parameters, shapes, h_max) -> tuple:
@@ -2654,6 +2676,20 @@ def _tetrahedron_estimate(spec, mesh_spec, parameters, registry, shapes):
     size_z = domain_size_z(spec, parameters)
     window_low = np.zeros(3)
     window_high = np.array([*domain_size(spec, parameters), size_z], dtype=np.float64)
+    if sizing.film_solids:
+        from .tetrahedral_meshing import film_mesh
+        try:
+            mesh, count = film_mesh(spec, parameters, shapes, sizing)
+        except RuntimeError as error:
+            raise ValueError(f"mesh '{mesh_spec.name}': {error}") from None
+        corners = mesh.points[mesh.faces[mesh.film_faces]]
+        longest = np.linalg.norm(corners - np.roll(corners, 1, axis=1), axis=2).max(axis=1)
+        return TetrahedronMeshEstimate(
+            name=mesh_spec.name, sizing=sizing, n_elements=mesh.n_elements, n_nodes=mesh.n_points, n_edges=mesh.n_edges,
+            n_faces=mesh.n_faces, dx_min=float(longest.min()),
+            dx_max=sizing.h_max, extent=tuple(np.stack([low, high], axis=1).ravel().tolist()),
+            material_elements={material.name: 0.0 for material in spec.materials}, counts_built=True,
+            film_triangles=count)
     sampled = (0, 1, 2)   # axes whose raster cells are not the mesh's
     if sizing.sweep_axis:   # swept prism layers: footprint triangles x 3 x layers
         from .swept_meshing import swept_estimate

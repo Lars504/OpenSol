@@ -17,6 +17,7 @@ from .space import (CURVED_RULE_DEGREE, STRAIGHT_RULE_DEGREE, FilmSpace, checked
                     volume_links)
 
 FLAT_TOLERANCE = 1e-9         # curvature x size of a face below which it is flat (round-off of its midpoints)
+_CARRY_NEAR = 24              # nearest Gauss points of the other film that carry_matrix looks at
 _SECOND_DERIVATIVES = np.array([[4.0, 4.0, 0.0, -8.0, 0.0, 0.0],       # xi xi, xi eta, eta eta of the quadratic basis
                                 [4.0, 0.0, 0.0, -4.0, -4.0, 4.0],
                                 [4.0, 0.0, 4.0, 0.0, -8.0, 0.0]])
@@ -132,3 +133,36 @@ def surface_film_space(mesh, film_faces, solid_elements, *, order=2, degree=None
         reference_points=bary, element_entities=faces, parent_elements=solid, outer_elements=outer,
         free_surface=free_surface, curvatures=curvatures,
         links=volume_links(mesh.tets, filled_elements, entities, mesh.n_points))
+
+
+def carry_matrix(source, target):
+    """scipy.sparse (target dofs, source dofs): film values of one film mesh (light, temperature, thickness solved with
+    a volume mesh) at the dofs of another of the same solid (MeshSpec.film_only), read on the nearest source element
+    that faces the same way. ValueError where it is farther than half an element, or no element there faces that way."""
+    from scipy.sparse import csr_matrix
+    from scipy.spatial import cKDTree
+    from .solver_surface import _nearest_on_triangles
+    first = np.unique(target.element_dofs, return_index=True)[1]
+    element, local = np.divmod(first, target.element_dofs.shape[1])
+    share = np.concatenate([np.eye(3), [[0.5, 0.5, 0.0], [0.5, 0.0, 0.5], [0.0, 0.5, 0.5]]])[local]
+    places, ways = target.dof_points, target.normals[element, np.argmax(share @ target.reference_points.T, axis=1)]
+    corners = source.dof_points[source.element_dofs[:, :3]]
+    sizes = np.linalg.norm(corners - np.roll(corners, 1, axis=1), axis=2).max(axis=1)
+    count = min(_CARRY_NEAR, len(corners))
+    near = cKDTree(source.points.reshape(-1, 3)).query(places, k=count)[1].reshape(-1, count) // source.n_points
+    distance, shares = _nearest_on_triangles(np.repeat(places, count, axis=0), corners[near.ravel()])
+    distance, shares = distance.reshape(-1, count), shares.reshape(-1, count, 3)
+    facing = np.einsum('dkc,dc->dk', source.normals[near].mean(axis=2), ways) > 0.5
+    distance = np.where(facing, distance, np.inf)
+    best = np.argmin(distance, axis=1)
+    rows = np.arange(len(places))
+    chosen, away = near[rows, best], distance[rows, best]
+    lost = np.flatnonzero(away > 0.5 * sizes[chosen])
+    if lost.size:
+        x, y, z = places[lost[0]]
+        raise ValueError(f'values cannot be carried from one film to the other: {lost.size:,} places, the first at '
+                         f'({x:.4g}, {y:.4g}, {z:.4g}) m, have no film element of the other mesh beside them that '
+                         'faces the same way. The two films must lie on the same solid; refine the coarser mesh there')
+    values = source._basis_at(shares[rows, best])
+    return csr_matrix((values.ravel(), (np.repeat(rows, values.shape[1]), source.element_dofs[chosen].ravel())),
+                      shape=(target.n_dofs, source.n_dofs))

@@ -227,6 +227,27 @@ def read_msh_blocks(path) -> tuple:
     return np.concatenate(tags), np.concatenate(coordinates), parametric, blocks
 
 
+def read_msh_entities(path) -> tuple:
+    """({point: place}, {curve: end points}, {surface: curves}, {volume: surfaces}) of the $Entities of a .msh 4.1 ASCII
+    file: the drawing's own faces and lines, tags with gmsh's signs."""
+    with open(path, encoding='ascii', errors='replace') as handle:
+        rows = iter(handle.read().split('$Entities', 1)[-1].split('$EndEntities', 1)[0].strip().split('\n'))
+    counts = [int(value) for value in next(rows).split()]
+    points = {}
+    for _ in range(counts[0]):
+        row = next(rows).split()
+        points[int(row[0])] = np.array([float(value) for value in row[1:4]])
+    parts = []
+    for count in counts[1:]:                                    # tag, box (6), names, borders, each after their number
+        bounds = {}
+        for _ in range(count):
+            row = next(rows).split()
+            start = 8 + int(row[7])
+            bounds[int(row[0])] = [int(value) for value in row[start + 1:start + 1 + int(row[start])]]
+        parts.append(bounds)
+    return points, *parts
+
+
 def node_index(tags) -> np.ndarray:
     """Lookup node tag -> row of the coordinates (-1 for unused tags)."""
     index_of = np.full(int(tags.max()) + 1 if tags.size else 1, -1, dtype=np.int64)

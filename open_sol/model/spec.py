@@ -202,6 +202,7 @@ class MeshSpec:
     face_sizes: list = field(default_factory=list)   # tetrahedra: MeshFaceSizeSpec (sizes near plane faces)
     # triangles (and swept prism footprints): MeshBoundaryLayerSpec (graded layers along chosen sides)
     boundary_layers: list = field(default_factory=list)
+    film_only: bool = _MESH_DEFAULTS['film_only']   # tetrahedra: triangles on the solids' faces alone (fem.film_skin)
 
 
 @dataclass

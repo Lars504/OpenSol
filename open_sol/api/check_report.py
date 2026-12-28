@@ -263,8 +263,8 @@ def _mesh_record(mesh):
 
 def _mesh_records(spec, parameters, meshes, mesh_errors, by_mesh):
     """check.json 'meshes': per MeshSpec {name, kind, mode, shape ([nx, ny(, nz)] or null), elements (triangles /
-    tetrahedra, else null), cells, dx_min, dx_max, max_ratio, physics, used, gpu_bytes, host_bytes (null without an
-    estimate), error}."""
+    tetrahedra / a film_only mesh: triangles that may carry the film, else null), cells, dx_min, dx_max, max_ratio,
+    physics, used, gpu_bytes, host_bytes (null without an estimate), error}."""
     records = []
     for mesh_spec in spec.meshes:
         mesh = meshes.get(mesh_spec.name)
@@ -277,7 +277,8 @@ def _mesh_records(spec, parameters, meshes, mesh_errors, by_mesh):
             'name': mesh_spec.name, 'kind': mesh_spec.kind, 'mode': mesh_spec.mode,
             'shape': (None if mesh is None or mesh.kind != TENSOR_MESH
                       else [mesh.nx, mesh.ny] + ([mesh.nz] if mesh.z_edges is not None else [])),
-            'elements': None if mesh is None or mesh.kind == TENSOR_MESH else mesh.n_elements,
+            'elements': (None if mesh is None or mesh.kind == TENSOR_MESH
+                         else getattr(mesh, 'film_triangles', 0) or mesh.n_elements),
             'cells': None if mesh is None else mesh.n_cells,
             'dx_min': None if mesh is None else mesh.dx_min, 'dx_max': None if mesh is None else mesh.dx_max,
             'max_ratio': max_ratio, 'physics': [physics.name for physics in spec.physics_on(mesh_spec.name)],

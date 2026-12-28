@@ -311,6 +311,9 @@ objects and every registration point are in the header of `solver.py`. Here is o
   without a sign of it: take whole groups (`SurfaceVortices._modes_at_rest`).
 - The drift of a vortex on a 3D film comes from an integral over a wide test function (`SurfaceFlow.slope_reads`): the
   slope in one triangle keeps an error that no mesh of the film removes, as elements there follow the nearest edge.
+- Film on `MeshSpec.film_only` (`fem.film_skin`): the elements beside a face are loose and fill nothing. Take from them
+  masks, sides and materials, never volumes, fields between the faces or neighbours of neighbours. A new physics type
+  that runs there sets `PhysicsType.film_solids`; anything that needs the volume refuses in `_film_mesh_issues`.
 - Vortices that move on a 3D film: `vortex_flow_charts.ChartFlow` (one factor, any place), on patches laid flat
   (`film_charts`). Read a vortex only through its chart, two or more elements inside its border: closer, or in a map that
   folds, the numbers are wrong by any factor without a sign (`_new_chart` refuses). So they are where a patch meets an
@@ -482,9 +485,11 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Film seen from above on a solid: helium on rim and underside, light (features, optomechanics,
   quantum_noise; in time typed light with `shift_per_displacement`), solids that are not
   axisymmetric, faces that are not flat.
-- Vortices that move on 3D films: waves, light, heat or a vibrating solid beside them, light patterns that hold them, a
-  film mesh of its own for them, corners where three sharp edges meet (the run stops there), splittings along the way,
-  the flow at later times in the picture, vortices handed on to a next run.
+- Vortices that move on 3D films: waves, light, heat or a vibrating solid beside them, light patterns that hold them,
+  corners where three sharp edges meet (the run stops there), splittings along the way, the flow at later times in the
+  picture, vortices handed on to a next run.
+- Light, heat and vibration on a mesh of the faces alone (`MeshSpec.film_only`): they couple within one mesh only.
+  `space_surface.carry_matrix` reads film values from the volume mesh; nothing uses it yet.
 - `swing`: vortices that feel the swing (over the film at rest they do not), pairs driven off resonance together
   (`response_tensor` adds them), frequency that depends on the height (only told), several drives.
 - Inner corners: vortices and currents in 3D (the corner's current is a jump of the stream function) and over a
