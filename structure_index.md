@@ -16,38 +16,38 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/laser/: lines 460-467
 - open_sol/materials/: lines 469-537
 - open_sol/mesh_study/: lines 539-549
-- open_sol/model/: lines 551-696
-- open_sol/photonic_circuit/: lines 698-717
-- open_sol/photonic_link/: lines 719-733
-- open_sol/physics/: lines 735-739
-- open_sol/physics/acoustics/: lines 741-794
-- open_sol/physics/ale/: lines 796-802
-- open_sol/physics/em/: lines 804-953
-- open_sol/physics/em/solvers/: lines 955-979
-- open_sol/physics/em3d/: lines 981-1078
-- open_sol/physics/eme/: lines 1080-1101
-- open_sol/physics/fluid/: lines 1103-1134
-- open_sol/physics/heat/: lines 1136-1180
-- open_sol/physics/magnetic/: lines 1182-1348
-- open_sol/physics/mechanics/: lines 1350-1628
-- open_sol/physics/membrane/: lines 1630-1656
-- open_sol/physics/migration/: lines 1658-1666
-- open_sol/physics/moisture/: lines 1668-1676
-- open_sol/physics/nlfd/: lines 1678-1711
-- open_sol/physics/particles/: lines 1713-1721
-- open_sol/physics/pde/: lines 1723-1735
-- open_sol/physics/potential/: lines 1737-1830
-- open_sol/physics/semiconductor/: lines 1832-1904
-- open_sol/physics/species/: lines 1906-1915
-- open_sol/physics/superfluid/: lines 1917-2024
-- open_sol/plane_wave/: lines 2026-2032
-- open_sol/quantum/: lines 2034-2050
-- open_sol/quantum_well/: lines 2052-2059
-- open_sol/rcwa/: lines 2061-2070
-- open_sol/solvers/: lines 2072-2096
-- open_sol/thin_film/: lines 2098-2104
-- open_sol/viz/: lines 2106-2124
-- open_sol/web/: lines 2126-2163
+- open_sol/model/: lines 551-697
+- open_sol/photonic_circuit/: lines 699-718
+- open_sol/photonic_link/: lines 720-734
+- open_sol/physics/: lines 736-740
+- open_sol/physics/acoustics/: lines 742-795
+- open_sol/physics/ale/: lines 797-803
+- open_sol/physics/em/: lines 805-956
+- open_sol/physics/em/solvers/: lines 958-982
+- open_sol/physics/em3d/: lines 984-1081
+- open_sol/physics/eme/: lines 1083-1104
+- open_sol/physics/fluid/: lines 1106-1137
+- open_sol/physics/heat/: lines 1139-1183
+- open_sol/physics/magnetic/: lines 1185-1351
+- open_sol/physics/mechanics/: lines 1353-1631
+- open_sol/physics/membrane/: lines 1633-1659
+- open_sol/physics/migration/: lines 1661-1669
+- open_sol/physics/moisture/: lines 1671-1679
+- open_sol/physics/nlfd/: lines 1681-1714
+- open_sol/physics/particles/: lines 1716-1724
+- open_sol/physics/pde/: lines 1726-1738
+- open_sol/physics/potential/: lines 1740-1833
+- open_sol/physics/semiconductor/: lines 1835-1907
+- open_sol/physics/species/: lines 1909-1918
+- open_sol/physics/superfluid/: lines 1920-2027
+- open_sol/plane_wave/: lines 2029-2035
+- open_sol/quantum/: lines 2037-2053
+- open_sol/quantum_well/: lines 2055-2062
+- open_sol/rcwa/: lines 2064-2073
+- open_sol/solvers/: lines 2075-2099
+- open_sol/thin_film/: lines 2101-2107
+- open_sol/viz/: lines 2109-2127
+- open_sol/web/: lines 2129-2166
 
 ## open_sol/
 
@@ -361,7 +361,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `reduced_outputs.py`: Cheap outputs of reduced frequency sweeps: the field policy of a sweep (fields published only for stored snapshots and the last frequency) and ReducedRows, chosen rows of x = P V y + x0 and of A_s x precomputed as small dense blocks, so a ...
 - `renderer.py`: Shared renderer of triangle-mesh physics: fem_field(component) -> (Lagrange DofMap, host float64 coefficients) from the physics' own fem_field (nodal P1 / P2 unknowns, P0 element fields); Session rasterises and samples them. device_field ...
 - `renderer3d.py`: Shared renderer of tetrahedron-mesh scalar physics (the 2D fem.renderer.FEMFieldRenderer analogue): sample(component, points) of the physics' lagrange_field(component) -> (DofMap3D, host coefficients) (nodal P1 / P2 unknowns, P0 element ...
-- `resonance_search.py`: Several shifts of a complex resonance solve (eigenfrequency search 'targets' / 'band'): the union of the resonances nearest several targets, and every resonance of a frequency band, from a per-shift solve callable; merged, frequency order
+- `resonance_search.py`: Several shifts of a complex resonance solve (eigenfrequency search 'targets' / 'band' of membrane and optics): the union of the resonances nearest several targets, and every resonance of a frequency band, from a per-shift solve callable; ...
 - `sampling.py`: Field sampling on triangle meshes: point location (bucket grid over element boxes, barycentric test, Newton on the P2 map of curved elements), evaluation of Lagrange / Nedelec fields at points, the display raster (pixel centres -> values, ...
 - `sampling3d.py`: Point location and field evaluation on a TetrahedronMesh: the containing element of physical points by a k-d tree over element centroids, Lagrange fields (values and gradients) and Nedelec fields (values and curls) there, also on curved ...
 - `selftests.py`: Self-test case list of the fem package (registered by model.study.register); later FEM stages append theirs.
@@ -604,6 +604,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `polygon_spacing.py`: Exact widths, gaps and distances of plane regions given as boundary loops (host numpy, scipy inside a function): where a region, or the space around it, is narrower than a length (`facing_spots`), where two regions come closer to each ...
 - `process_stack.py`: Reusable process stacks: what a fabrication process makes of the layers of a chip layout (material, height, thickness, sidewall angle per layer, films without a mask, etched regions), and the 3D model of an in-memory model.fab_layout ...
 - `quantum_seam.py`: Plain-number records of solved optical and mechanical modes and the calls that turn them into quantum figures of merit through open_sol.quantum (the only module of the package that calls it).
+- `resonance_follow.py`: One resonance followed through the parameter sweep of an eigenfrequency study (settings follow_resonance and follow_physics): the resonance whose field has the largest share of the field followed so far
 - `resonance_window.py`: A frequency window around a resonance of the model (study settings frequency_range 'resonance' of frequency_response and quantum_noise): the shared Params and their checks, the range from the resonance found, the same vibration followed ...
 - `result_views.py`: Data side of the result views both GUIs share (Qt gui.results*, browser web.results_api): sorted curve xy dicts, the Sweep tab's plots (labels and xy per analytic.sweep_quantities entry) and the Derived values / Derived curves texts and ...
 - `sampling.py`: Random parameter sets and their statistics on plain numbers (numpy and the standard library, no scipy): marginal distributions, plain random and Latin hypercube samples with correlations, summary statistics, the Wilson interval of a yield ...
@@ -885,7 +886,9 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `renderer_sphere.py`: Renderer of the spherically symmetric FDFD (solvers/fdfd_sphere.SpherePhysics): window-shaped float32 radial profiles of the shown solution (sphere-RMS amplitudes of E_r, E_t, H_r, H_t summed over every solved multipole term), |E|, |E|^2, ...
 - `resonance_budget.py`: Loss budget of a solved resonance from the eigen pencil: material and operator absorption, out-flow, ports and radiation summing to its decay rate; the photon number per watt of a port drive, the ring form of a guided mode (em_modes), the ...
 - `resonance_extras.py`: Optional columns of the EM resonance_table results, computed once per eigen solve from the fields of each resonance in turn (no solve; one resonance shown at a time, the shown one restored): - mode_volume (3D, axisymmetric: m^3) / ...
+- `resonance_mode_shape.py`: The field of an optical resonance as a shape that is recognised again after a parameter changed (solver_hooks ModeShapeSolver of the EM solvers): (points (n, d) [m], values (n, c), weights (n,))
 - `resonance_shape.py`: Which mode a solved body-of-revolution resonance is, from its field (host numpy): the share of its energy in the solids, the number of field maxima along r and along z there and the share of E_z (ResonanceShape); the extra columns of the ...
+- `resonance_shifts.py`: Several shifts of an optical resonance search (eigenfrequency search 'targets' / 'band'): the request a solver passes to eigenfrequency.solve_resonances, the range that a shift searched completely, and the study hooks
 - `results.py`: Result dicts of EM monitors (numpy arrays, builtin floats / ints / str) for plots, export and the GUI.
 - `roughness_loss.py`: Interface roughness scattering loss of cross-section modes (em_modes feature 'roughness_loss'): the volume-current (Payne-Lacey / Marcuse) radiation of the polarisation a rough wall adds, from the solved mode's fields on the walls of the ...
 - `selftests.py`: Analytic E_z-polarisation EM self-test cases (line-current Hankel field and far-field isotropy; the plane-wave and Fresnel cases come from selftests_hz's polarisation-generic factories), the wall-plane case of both FDTD polarisations (wall ...
