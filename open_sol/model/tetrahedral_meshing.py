@@ -194,7 +194,7 @@ def film_mesh(spec, parameters, shapes, sizing, names=None, cad=None):
                          'or a taper that closes a corner radius): change it, or switch film_only off')
     sized = sizing.face_sizes or len(sizing.size_points) or sizing.edge_sizes or sizing.surface_sizes
     if not cad and not sized and film_skin.round_axis(window, solids) is not None:
-        built = film_skin.turned_skin(window, solids, sizing.h_max)
+        built = film_skin.turned_skin(window, solids, sizing.h_max, sizing.film_edges, solid_volumes)
     elif sizing.mesher != 'gmsh':
         raise ValueError("film_only needs mesher 'gmsh' here: without it only cylinders and spheres on one axis, "
                          'inside the window and without sizes at faces, edges or points, are meshed')
@@ -203,7 +203,8 @@ def film_mesh(spec, parameters, shapes, sizing, names=None, cad=None):
             window, solids, sizing.h_max, solid_volumes=solid_volumes, h_min=sizing.h_min, growth=sizing.growth,
             sized_faces=sizing.face_sizes, size_points=sizing.size_points,
             sized_regions=sized_regions(shapes, sizing, low, high),
-            sized_surfaces=sized_surfaces(shapes, sizing, low, high), cad_imports=cad)
+            sized_surfaces=sized_surfaces(shapes, sizing, low, high), cad_imports=cad,
+            edges=sizing.film_edges)
     places, region = built.inset_centroids(), np.full(built.n_elements, -1, dtype=np.int32)
     for index, name in enumerate(names):
         region[inside(name, places, built.cad_volumes)] = index

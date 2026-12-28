@@ -50,7 +50,34 @@ def _check_sphere(results_by_name):
     checks.add_error('carried', float(np.abs(carried - fine.dof_points).max()), 2e-2)     # flat triangles of 0.2
     away = _film_of(turned_skin(window, [Solid('half', 'sphere', (0.0, 0.0, 0.0, 0.5))], 0.3))
     checks.add_raises('not_carried', lambda: carry_matrix(away, fine))
+    _check_edges(checks, window)
     return checks.result()
+
+
+def _check_edges(checks, window):
+    """Small elements beside the rims of a flat cylinder, in rows and even ones: the same faces, still closed."""
+    from ...fem.film_edges import LONG
+    from ...fem.film_skin import turned_skin
+    from ...fem.gmsh3d import Solid
+    size, disk = 0.04, [Solid('disk', 'cylinder', (0.0, 0.0, -0.2, 1.0, 0.4))]
+
+    def held(places, _):
+        return (np.hypot(places[:, 0], places[:, 1]) < 1.0) & (np.abs(places[:, 2]) < 0.2)
+    plain = _film_of(turned_skin(window, disk, 0.3))
+    for label, even in (('rows', False), ('even', True)):
+        mesh = turned_skin(window, disk, 0.3, (size, even), held)
+        space, corners = _film_of(mesh), mesh.faces[mesh.film_faces]
+        checks.add_relative(f'{label}_area', space.area, plain.area, 1e-6)
+        ends = np.sort(np.stack([corners[:, [k, (k + 1) % 3]] for k in range(3)], axis=1), axis=2)
+        shared = np.unique(ends.reshape(-1, 2), axis=0, return_counts=True)[1]
+        checks.add(f'{label}_closed', bool((shared == 2).all()), int((shared != 2).sum()))
+        places = mesh.points[ends]
+        # cut sides stay on the second-order arcs of the coarse mesh, a little off the circle
+        rim = np.hypot(np.hypot(places[..., 0], places[..., 1]) - 1.0, np.abs(places[..., 2]) - 0.2) < 1e-3
+        beside = rim.all(axis=2).any(axis=1)
+        lengths = np.linalg.norm(places[beside, :, 0] - places[beside, :, 1], axis=2).max(axis=1)
+        wide = lengths if even else 2.0 * space.element_areas[beside] / lengths
+        checks.add_bound(f'{label}_size', float(wide.max()), size * (LONG if even else 1.05))
 
 
 # ---- superfluid_film_3d_rounded_rim: a disk of 3 um, rims of 50 nm, elements of R / 6
@@ -139,7 +166,8 @@ FILM_SKIN_CASES = (
     SelfTestCase(
         'superfluid_film_3d_faces_only', 'Superfluid film 3D: a mesh of the faces alone, sphere',
         f'film_only without gmsh: l = 1 (three waves) and l = 2 (five) of a coated sphere and its area to '
-        f'{_TOLERANCE:g}; film values carried from one film mesh to a finer one, refused between bodies apart.',
+        f'{_TOLERANCE:g}; film values carried from one film mesh to a finer one, refused between bodies apart; '
+        'small elements beside the rims of a cylinder leave its faces as they were.',
         _sphere_specs, _check_sphere),
     SelfTestCase(
         'superfluid_film_3d_rounded_rim', 'Superfluid film 3D: a mesh of the faces alone, rounded rims',

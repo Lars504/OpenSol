@@ -25,6 +25,7 @@ from functools import cached_property
 
 import numpy as np
 
+from .film_edges import refine_edges
 from .mesh3d import build_tetrahedron_mesh, one_sided
 
 TURN = math.pi / 6.0          # an element of a bent face turns by this at most: 3 across a quarter-round rim
@@ -590,10 +591,12 @@ def _parts(mesh, cuts, n_cad) -> tuple:
 
 
 def skin_with_gmsh(window, solids, h_max, *, solid_volumes, h_min=None, growth=None, executable=None, timeout=None,
-                   sized_faces=(), size_points=None, sized_regions=(), sized_surfaces=(), cad_imports=(), timings=None):
+                   sized_faces=(), size_points=None, sized_regions=(), sized_surfaces=(), cad_imports=(), timings=None,
+                   edges=None):
     """The film mesh of the faces between the solids of a window (x0, y0, z0, x1, y1, z1) [m]; sizes as
     gmsh3d.mesh_solids_with_gmsh. solid_volumes(places (n, 3) [m], cad volumes (n, k)) -> bool (n,): whether a film may
-    lie on the volume there: faces between such a volume and one that is none get rows and finer holes and bridges."""
+    lie on the volume there: faces between such a volume and one that is none get rows and finer holes and bridges.
+    edges: None or (size [m], even) of film_edges.refine_edges."""
     from .gmsh3d import _frame, cad_volume_bounds, geo_text
     from .gmsh_io import GMSH_ENVIRONMENT, GMSH_TIMEOUT, find_gmsh
     executable = executable or find_gmsh()
@@ -684,7 +687,12 @@ def skin_with_gmsh(window, solids, h_max, *, solid_volumes, h_min=None, growth=N
         sides[own, column] = inner
         if outer:
             sides[own, 1 - column] = outer[0]
-    return skin_mesh(points, triangles.reshape(-1, 6), sides, window,
+    found = points, triangles.reshape(-1, 6), sides
+    if edges is not None:
+        inner = np.array([kept[tag][0] for tag in kept]) * scale + origin
+        solid = solid_volumes(inner, np.array([held[tag] for tag in kept]).reshape(len(kept), n_cad))
+        found = refine_edges(*found, {**dict(zip(kept, np.asarray(solid).tolist())), OUTSIDE: False}, *edges, window)
+    return skin_mesh(*found, window,
                      {**held, OUTSIDE: np.zeros(n_cad, dtype=bool)} if n_cad else None)
 
 
@@ -921,9 +929,9 @@ def _roots(function, nothing) -> list:
     return found
 
 
-def turned_skin(window, solids, h_max):
+def turned_skin(window, solids, h_max, edges=None, solid_volumes=None):
     """The film mesh of round bodies (round_axis), all nodes and middles on their faces; an object's own element size on
-    its faces."""
+    its faces. edges, solid_volumes: as in skin_with_gmsh."""
     from .gmsh3d import FRAME_AXES
     axis, centre = round_axis(window, solids)
     first, second, along = FRAME_AXES[axis]
@@ -1004,4 +1012,22 @@ def turned_skin(window, solids, h_max):
     inner = np.where(np.abs(points[triangles[:, :3], 2] - window[along]).max(axis=1) <= slack, True,
                      np.abs(points[triangles[:, :3], 2] - window[3 + along]).max(axis=1) <= slack)
     sides = np.where(inner[:, None] & (sides == OUTSIDE), -1, sides)                     # nothing beyond the window
-    return skin_mesh(placed, triangles, sides, window)
+    found = placed, triangles, sides
+    if edges is not None:
+        found = refine_edges(*found, _solid_tags(*found, solid_volumes), *edges, window)
+    return skin_mesh(*found, window)
+
+
+def _solid_tags(points, triangles, sides, solid_volumes) -> dict:
+    """{volume tag: whether solid_volumes says so} from a place just off one triangle of each."""
+    solid = {}
+    corners = points[triangles[:, :3]]
+    normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    size = np.sqrt(np.linalg.norm(normals, axis=1))
+    middles = points[triangles[:, 3:]].mean(axis=1) * 4.0 / 3.0 - corners.mean(axis=1) / 3.0
+    for column, sign in ((0, 1.0), (1, -1.0)):
+        for tag in set(np.unique(sides[:, column]).tolist()) - set(solid) - {-1}:
+            row = int(np.argmin(np.where(sides[:, column] == tag, size, np.inf)))
+            place = middles[row] + sign * LIFT * normals[row] / size[row]
+            solid[tag] = bool(solid_volumes(place[None], np.zeros((1, 0), dtype=bool))[0])
+    return solid

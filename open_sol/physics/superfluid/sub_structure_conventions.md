@@ -371,6 +371,12 @@ objects and every registration point are in the header of `solver.py`. Here is o
   `solver.new_film` does.
 - A sharp edge thins the film to 2 nm over one healing length: `profile.minimum` and local c3 are those of the edge.
   Scales of the film (step size, resolution) take `convex_edges.typical_thickness`.
+- Elements longer than the healing length there (both ways, across the edge and along it) also give a ridge that is not
+  real one element from the edge: 10 % too thick at 1.5 healing lengths, 24 % at 5. It turns vortices back. Waves and
+  thickness need them short across the edge only, moving vortices along it too.
+- `film_only` meshes get such elements by themselves (`definition_3d._film_edges`, `fem.film_edges`) from the thickness
+  the settings promise. Where the film gathers in holes the faces hold less than that, so the healing length of the run
+  is shorter: `solver._check_edges` measures it and has the last word.
 - Self-tests against formulas for even films on bodies with sharp edges set `wall_curvature` off.
 
 ## Helium in inner corners (`corners`)
