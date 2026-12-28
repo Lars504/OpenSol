@@ -435,6 +435,7 @@ LIGHT_HEATING_COLUMNS = (*zip(HEAT_FIELDS, ('1', '1', 'W')), (HEATING_FIELD, 'K'
 _NOTICED_HEATING = 0.01, 1.0              # steady rise above which a result warns: share of the temperature, K
 # key of such a table: True = the model says what this heat does, also that it does nothing (the drive warns otherwise)
 HEAT_STATED = 'heat_stated'
+SAME_PHOTONS = 0.01                       # relative: photon numbers of one light that differ by more are told
 STEADY_PHOTONS = 'steady_photons'         # key of such a table: photons whose steady heat the modes already have
 
 
