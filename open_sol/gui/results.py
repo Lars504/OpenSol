@@ -248,7 +248,7 @@ class ResultsPanel(FieldTabMixin, SpectraTabsMixin, SweepTabMixin, ProfileTabMix
                            labelled_field(native_field, self._study_summary, None), path),
                        on_error=lambda error: self._show_message(f'Export failed: {_error_text(error)}'))
             return
-        self._write_field_export(field_data, path)
+        self._write_field_export(field_data.native_cells(), path)   # a polar / spherical snapshot: its cells
 
     def export_volume_data(self):
         """3D models: ask for a .npz path and write the selected field of the current session state on every window

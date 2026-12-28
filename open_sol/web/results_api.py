@@ -304,7 +304,8 @@ class _ResultsRoutes:
         return self._field_json(app, bridge, field, query)
 
     def _read_field(self, app, bridge, query, native_export=False):
-        """(FieldData, '') of a field query, or (None, why a snapshot / cut is not stored)."""
+        """(FieldData, '') of a field query, or (None, why a snapshot / cut is not stored); native_export: on its native
+        cells where they are kept (the Export data rule)."""
         if query.live is not None:
             payload = self._state.live_frame(query.live)
             if payload is None:
@@ -331,7 +332,8 @@ class _ResultsRoutes:
             return None, unstored_cut_message(query.plane[0])
         replay = self._held_replay(bridge, query)
         if replay is not None and query.snapshot < len(replay['frames']):   # the canvas follows a replay
-            return replay['frames'][query.snapshot], ''
+            field = replay['frames'][query.snapshot]
+            return field.native_cells() if native_export else field, ''
         key = f'{query.physics}.{query.component}'
         if kept is not None:   # host data of a kept sweep value: no worker call
             from ..model.session import nearest_snapshot_cut
@@ -339,10 +341,12 @@ class _ResultsRoutes:
                 field = nearest_snapshot_cut(kept[query.snapshot], key, plane)
             except (KeyError, IndexError) as exc:
                 return None, f'This snapshot of the sweep value holds no {key}: {error_message(exc)}'
-            return labelled_field(field, study, query.snapshot, kept), ''
+            field = labelled_field(field, study, query.snapshot, kept)
+            return field.native_cells() if native_export else field, ''
         _refuse_session(bridge, self._state)
         field = app.worker_call(_read_snapshot, query.snapshot, key, plane)
-        return labelled_field(field, study, query.snapshot), ''
+        field = labelled_field(field, study, query.snapshot)
+        return field.native_cells() if native_export else field, ''
 
     def read_shown_field(self, body):
         """app.read_results_field: (FieldData unfolded as asked, note) of a Field tab query body {physics, component,
@@ -721,7 +725,7 @@ class _ResultsRoutes:
         path = _export_path(body, _TABLE_SUFFIXES)
         query = _field_body(body)
         bridge = _bridge_snapshot(app)
-        native = query.snapshot is None and query.live is None and query.dft is None and not query.unfold
+        native = query.live is None and query.dft is None and not query.unfold
         field, problem = self._read_field(app, bridge, query, native_export=native)
         if problem:
             raise _Refused(problem)

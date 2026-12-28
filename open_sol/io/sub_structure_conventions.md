@@ -32,6 +32,10 @@ What a format holds is in the module headers and docstrings; for users: `describ
   `loaded_summary` names: add a new non-finite slot there (whole trees: `_NUMERIC_SUMMARY_TREES`), else a loaded run
   holds strings where a live one holds floats. Result scalars and table cells: `_restore_nonfinite`. Digests keep the
   strings on purpose.
+- `RESULTS_FORMAT_VERSION` 2 stores the cells of polar / spherical fields and each different grid once
+  (`mapped_grid/<digest>`). Pictures are painted on read, so a change of the painting changes old results too. Version 1
+  files hold pictures and stay readable.
+- A field of one value everywhere is stored as one number: read array entries of a field through `_read_values`.
 - Display images (`FieldData.display`): an older save without the entry loads with none and shows its values as they
   are.
 

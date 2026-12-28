@@ -263,10 +263,12 @@ _SPEC_FIELD_HELP = {
         'Polar only: none (default) | periodic | antiperiodic. periodic joins the y_hi ray to the y_lo ray: a full 2 '
         'pi annulus or disk without a cut, or one C_N sector of size_y = 2 pi / N whose sources and conditions share '
         'the symmetry (warning when 2 pi / size_y is not whole). antiperiodic = u changes sign across the wrap (Bloch '
-        'phase pi; needs an even N = 2 pi / size_y, else an error): sources alternating in sign between sectors; other '
-        'Bloch phases are not available. y_lo / y_hi are then no boundary (features selecting them: error). Exact in '
-        'the finite-volume operator; anchoring counts loops through the wrap (an antiperiodic loop anchors on its '
-        'own).'),
+        'phase pi; needs an even N = 2 pi / size_y, else an error): sources alternating in sign between sectors. heat, '
+        'electric_currents and electrostatics have these two phases only. em_fdfd_ez / _hz take any whole number of '
+        'waves around the ring: angle_wrap periodic, bc_y_lo / bc_y_hi periodic and bloch_ky = the azimuthal order m '
+        'give the phase exp(-j m size_y) from sector to sector (antiperiodic is refused there: use bloch_ky). '
+        'y_lo / y_hi are then no boundary (features selecting them: error). Exact in the finite-volume operator; '
+        'anchoring counts loops through the wrap (an antiperiodic loop anchors on its own).'),
     'DomainSpec.size_z': 'null (default) = a 2D model; a length in m (> 0) makes it 3D, z from 0 to size_z: the xy '
                          "layout is extruded over each object's z0..z1 (layer stack), the outer faces gain z_lo / "
                          'z_hi and only physics types whose dimensions include 3 are allowed. z cells: uniform at dx, '
@@ -1577,7 +1579,13 @@ _RESULTS_NOTES = (
         'np.savez archive, read with np.load(path, allow_pickle=False); written unless run --no-arrays '
         '(save_arrays=False).',
         'field/<physics>.<component>/values (float32 (nx, ny) window cells), .../x_edges and .../y_edges (float64 '
-        'cell edges, m). On a triangle mesh values is an image over the window; the values on the mesh are '
+        'cell edges, m). Fields that are the same everywhere (values, display, cells, node_values) are saved as one '
+        'number, an array of shape (1, 1) (node_values: (1,)), their shape in metadata shapes. Polar / '
+        'spherical domains: field/<physics>.<component>/cells (float32 (nr, n_angle)) in place of values and edges, '
+        "on the grid mapped_grid/<grid>/x_edges (r - radius_min, m), y_edges (angle - angle_min, rad), ... (<grid> = "
+        'metadata fields[key].mapped.grid); snapshots alike. Results.field and snapshot_field draw the image or, with '
+        'native=True, give the cells. On a triangle mesh values is an image over the window; the '
+        'values on the mesh are '
         'field/<physics>.<component>/node_values (float32 (n,)) at triangulation/<table>/nodes (float64 (n, 2) m) with '
         'triangulation/<table>/triangles (int32 (k, 3)), <table> = metadata fields[key].triangulation (null: a field '
         'constant per element). Shorter: Results.field(key).triangulation. At a material outline a node value is the '
@@ -1597,8 +1605,11 @@ _RESULTS_NOTES = (
         'snapshot/<index>/cut<c>/<physics>.<component>/... per stored cut and snapshot/<index>/segment/<curve '
         'name>/distance, values, centre_x, centre_y, centre_z (float64) per 3D-segment line curve.',
         "metadata: 0-d unicode JSON string (json.loads(str(npz['metadata']))) {format (open_sol.results), version "
-        '(1), fields {key: {physics, component, info {name, label, unit, signed, cmap, primary}, time, time_label, '
-        'plane, mesh, triangulation}}, results {key: non-array entries (table rows included)}, sweep_results [...], '
+        '(2; 1 in older files, which hold images of polar / spherical fields), fields {key: '
+        '{physics, component, info {name, label, unit, signed, cmap, primary}, time, time_label, '
+        'plane, mesh, triangulation, shapes, mapped {grid, max_pixels, display (reduction mode)}}}, '
+        'mapped_grids {<grid>: the domain (kind, size_x, size_y, radius_min, angle_min, angle_wrap, line)}, '
+        'results {key: non-array entries (table rows included)}, sweep_results [...], '
         'sector_results [...], sector_combined_results {key: ...} (arrays under sector_combined/<key>/), '
         'snapshots [{time, label, fields {key: {extent, info, time_label, native_shape ([nx, ny] window cells when '
         'resampled, else null), plane, axes (names of the value axes), unfolded (already mirrored over the mirror '
@@ -1907,7 +1918,7 @@ _RESULTS_NOTES = (
         'or not: values is an image over the window (NaN outside the mesh); the numbers on the mesh, live and saved: '
         "nodes, triangles, node_values = Results.load(DIR).field('heat.T').triangulation ((n, 2) m, (k, 3), (n,); None "
         "for a field constant per element). Polar / spherical domains: a containing-cell image over the "
-        "sector's box, NaN outside, native_shape set; native=True (live only) gives the window cells "
+        "sector's box, NaN outside, native_shape set; native=True (live and saved) gives the window cells "
         "instead: axes ('r', 'phi' | 'theta'), x_centers = r in m, y_centers = the "
         'angle in rad, extent (r_min, r_max, angle_min, angle_max), mapped_centres = the drawing-plane (x, y) '
         'centres in m, float64 (nx, ny) each.',
@@ -1993,12 +2004,15 @@ _RESULTS_NOTES = (
         'ValueError for a name not drawn on the page).',
         'Stored states (live, closed and loaded alike): snapshots() -> [(time, label, [physics.component keys])] '
         '(frequency_domain: one per wavelength, field() holds only the last); snapshot_field(index, name, '
-        'physics=None, plane=None) -> FieldData of one snapshot, float32 on the native window cells (x_centers / '
+        'physics=None, plane=None, native=False) -> FieldData of one snapshot, float32 on the native window '
+        'cells (x_centers / '
         'y_centers set, graded meshes included) up to 250,000 window cells, else the cell under each pixel centre '
         'of a uniform grid over extent (x_centers None, native_shape set, reduction mode "nearest"; its display '
         'image, the peak per pixel, in FieldData.display: see Snapshots); 3D: plane None = the mid-height z cut, '
         '(axis, position '
         "[m]) = the StudySpec.stored_cuts plane on that axis nearest position, an int = that stored cut; "
+        "native=True: the (r, angle) cells of a polar / spherical domain as in Results.field, up to 1,000,000 cells "
+        "(more: the final state only, field(native=True)); "
         'sweep_result(physics, feature) or '
         "sweep_result('physics.feature') -> [result dict (a table, spectrum, ... of that value), or None for a failed "
         "value] in summary()['sweep']['values'] order (the fields of a value: sweep_field or sweep_value_results); "
@@ -2007,7 +2021,7 @@ _RESULTS_NOTES = (
         'column per sweep value (sort=False: the k-th row), NaN where missing (e.g. the bands of a '
         "resonance_monitor over a Bloch k sweep); sweep() -> copy of the sweep table {parameter, values, derived, "
         'reference, error, converged, failed, derived_series}; sweep_field(index, name, snapshot=-1, physics=None, '
-        'plane=None) -> FieldData of a kept snapshot of sweep value index (keep_fields; snapshot / name / plane as '
+        'plane=None, native=False) -> FieldData of a kept snapshot of sweep value index (keep_fields; the others as '
         "snapshot_field); sweep_figure(quantity, path, series=None, title='') -> PNG of a sweep: quantity "
         "'physics.feature' = one curve of that result per swept value (legend '<parameter> = <value>'; series picks "
         "an xy series or a flux_spectrum power / power_per_cw; far fields in dB at their first wavelength), "
@@ -2488,7 +2502,9 @@ def _spec_notes():
             'feature survives. Session.display_field (live frames) gives such images, its reduction= also "mean" '
             '(area mean) or "nearest". Triangle meshes: the raster of FE values at the pixel centres, displayed '
             'with the display nodes inside each pixel reduced into it. Polar / spherical windows: the cell under '
-            'each pixel centre, displayed with the cells centred in each pixel reduced into it. 3D: the mid-height z '
+            'each pixel centre, displayed with the cells centred in each pixel reduced into it, both drawn from the '
+            'stored cells when they are read (above 1,000,000 cells only the two images are stored). '
+            '3D: the mid-height z '
             'cut plus each StudySpec.stored_cuts plane.',
             'A physics type lists the studies it supports; a study with a background study (e.g. frequency_domain: '
             'stationary) also accepts the physics that support only that one and solves them first as background '
