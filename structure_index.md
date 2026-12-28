@@ -16,38 +16,38 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/laser/: lines 460-467
 - open_sol/materials/: lines 469-537
 - open_sol/mesh_study/: lines 539-549
-- open_sol/model/: lines 551-695
-- open_sol/photonic_circuit/: lines 697-716
-- open_sol/photonic_link/: lines 718-732
-- open_sol/physics/: lines 734-738
-- open_sol/physics/acoustics/: lines 740-793
-- open_sol/physics/ale/: lines 795-801
-- open_sol/physics/em/: lines 803-952
-- open_sol/physics/em/solvers/: lines 954-978
-- open_sol/physics/em3d/: lines 980-1077
-- open_sol/physics/eme/: lines 1079-1100
-- open_sol/physics/fluid/: lines 1102-1133
-- open_sol/physics/heat/: lines 1135-1179
-- open_sol/physics/magnetic/: lines 1181-1347
-- open_sol/physics/mechanics/: lines 1349-1627
-- open_sol/physics/membrane/: lines 1629-1655
-- open_sol/physics/migration/: lines 1657-1665
-- open_sol/physics/moisture/: lines 1667-1675
-- open_sol/physics/nlfd/: lines 1677-1710
-- open_sol/physics/particles/: lines 1712-1720
-- open_sol/physics/pde/: lines 1722-1734
-- open_sol/physics/potential/: lines 1736-1829
-- open_sol/physics/semiconductor/: lines 1831-1903
-- open_sol/physics/species/: lines 1905-1914
-- open_sol/physics/superfluid/: lines 1916-2023
-- open_sol/plane_wave/: lines 2025-2031
-- open_sol/quantum/: lines 2033-2049
-- open_sol/quantum_well/: lines 2051-2058
-- open_sol/rcwa/: lines 2060-2069
-- open_sol/solvers/: lines 2071-2095
-- open_sol/thin_film/: lines 2097-2103
-- open_sol/viz/: lines 2105-2123
-- open_sol/web/: lines 2125-2162
+- open_sol/model/: lines 551-696
+- open_sol/photonic_circuit/: lines 698-717
+- open_sol/photonic_link/: lines 719-733
+- open_sol/physics/: lines 735-739
+- open_sol/physics/acoustics/: lines 741-794
+- open_sol/physics/ale/: lines 796-802
+- open_sol/physics/em/: lines 804-953
+- open_sol/physics/em/solvers/: lines 955-979
+- open_sol/physics/em3d/: lines 981-1078
+- open_sol/physics/eme/: lines 1080-1101
+- open_sol/physics/fluid/: lines 1103-1134
+- open_sol/physics/heat/: lines 1136-1180
+- open_sol/physics/magnetic/: lines 1182-1348
+- open_sol/physics/mechanics/: lines 1350-1628
+- open_sol/physics/membrane/: lines 1630-1656
+- open_sol/physics/migration/: lines 1658-1666
+- open_sol/physics/moisture/: lines 1668-1676
+- open_sol/physics/nlfd/: lines 1678-1711
+- open_sol/physics/particles/: lines 1713-1721
+- open_sol/physics/pde/: lines 1723-1735
+- open_sol/physics/potential/: lines 1737-1830
+- open_sol/physics/semiconductor/: lines 1832-1904
+- open_sol/physics/species/: lines 1906-1915
+- open_sol/physics/superfluid/: lines 1917-2024
+- open_sol/plane_wave/: lines 2026-2032
+- open_sol/quantum/: lines 2034-2050
+- open_sol/quantum_well/: lines 2052-2059
+- open_sol/rcwa/: lines 2061-2070
+- open_sol/solvers/: lines 2072-2096
+- open_sol/thin_film/: lines 2098-2104
+- open_sol/viz/: lines 2106-2124
+- open_sol/web/: lines 2126-2163
 
 ## open_sol/
 
@@ -559,6 +559,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `build_masks.py`: MeshMasks: the grid-kind part of a BuildContext (domain-object masks, coordinates of field expressions, boundary and point lookups), one class per kind: Cartesian / mapped 2D windows, 3D tensor boxes / sectors, triangles, tetrahedra.
 - `builder.py`: Builds a validated ModelSpec into solvers (Domain, materials, physics, features, couplings) -> Session, on the run backend (schema.solver_backend: cupy arrays on the gpu, numpy on the cpu; `ctx.xp` / `domain.xp`).
 - `conservation.py`: Per-run conservation residuals for summary.json: EM power balance, S-parameter reciprocity and passivity, terminal currents summing to zero, heat balance and passive resonances with Q > 0, each against a warning and a failure threshold.
+- `curve_chords.py`: Straight chords along a smooth or kinked curve, placed so that each leaves the curve by about the same distance: many where it bends, few where it is straight, and a chord end on every corner (plain numpy; the sampled outlines of ...
 - `definition_bem_exterior.py`: Physics-neutral parts of the 'bem_exterior' feature (open space beyond selected window faces by the FEM-BEM exterior of fem.bem_coupling) of the element-mesh types: its name, grids and max_boundary_dofs Param, the window faces and ...
 - `definition_diffusion_design.py`: Feature types 'design_region' and 'adjoint_objective' of the DiffusionSystem physics (heat, electric_currents, electrostatics: core.fv_adjoint) for the optimization study, and their run-time count rule.
 - `definition_force.py`: Physics-neutral 'force_calculation' feature: the force and torque on a selected body from the Maxwell stress of the fields just outside it (core.maxwell_stress SurfaceFaces / surface_totals), unfolded over the model mirror planes the body ...
