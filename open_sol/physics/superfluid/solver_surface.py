@@ -69,6 +69,15 @@ class SurfaceFilmPhysics(SuperfluidFilmBase):
         super().prepare(domain)
         self.mesh = domain.mesh
 
+    def finalize(self) -> None:
+        """Vortices and traps that this film cannot have are refused here: before the light is solved, not after."""
+        fresh = self.static_space is None
+        super().finalize()
+        if fresh and self.vortices is not None:
+            self.vortices._place()
+        if fresh and self.vortex_traps is not None:
+            self.vortex_traps.check_film()
+
     # ---- registration ----
     def add_region(self, name, mask, alpha=None, direction=None, angle=None) -> None:
         """Solid (bool per element) whose free faces carry the film; direction (3,): only faces whose outward normal lies

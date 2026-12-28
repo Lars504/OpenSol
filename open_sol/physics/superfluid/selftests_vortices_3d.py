@@ -167,7 +167,8 @@ def _check_sphere(results_by_name):
     from ...fem.selftests_curved3d import ball_mesh, sphere_surface
     from .solver import ALPHA_ARRAY, MEAN_THICKNESS, Filling, HeliumState
     from .solver_surface import SurfaceFilmPhysics
-    from .vortices import film_vortices
+    from .vortex_traps_surface import SurfaceTraps
+    from .vortices import CORE_RADIUS, film_vortices
     checks, cells = SubChecks(), 8
     mesh = ball_mesh(2 * cells, 2.0 * _R)                                   # the solid and empty space around it
     solid = np.linalg.norm(mesh.points, axis=1)[mesh.tets].max(axis=1) < _R * (1.0 + 1e-9)
@@ -188,6 +189,14 @@ def _check_sphere(results_by_name):
         film.step()
         film.solve_eigenfrequencies(8)                                          # l = 1 and 2: 3 + 5 waves
         found[sign] = [row for row in found['rows'] if row[2] == 'total']
+    film = SurfaceFilmPhysics(domain, filling=Filling(MEAN_THICKNESS, 3e-9), order=2, helium=film.helium)
+    film.add_region('coating', solid, _ALPHA)
+    SurfaceTraps(film, 'traps', core_radius=CORE_RADIUS)
+    try:
+        film.finalize()                                                         # before anything is solved
+        checks.add('closed_traps', False, 'accepted')
+    except ValueError as error:
+        checks.add('closed_traps', 'the film is closed' in str(error), str(error))
     totals = found[1]
     checks.add('pairs', len(totals) == len(found[-1]) == 3, len(totals))      # l = 1: one, l = 2: m = 1 and 2
     if len(totals) != 3 or len(found[-1]) != 3:
@@ -372,8 +381,8 @@ def _check_refusals(results_by_name):
     from ...model.validate import validate
     checks = SubChecks()
 
-    def errors(*features, study=None):
-        model = _solid_model(features, 'refusals')
+    def errors(*features, study=None, **settings):
+        model = _solid_model(features, 'refusals', **settings)
         if study is not None:
             model.study = study
         return ' | '.join(issue.message for issue in validate(model) if issue.level == 'error')
@@ -388,6 +397,12 @@ def _check_refusals(results_by_name):
     found = errors(_vortex(0.0), FeatureSpec('move', 'vortex_motion'), FeatureSpec('push', 'pressure_signal', ['disk'], {}),
                    study=StudySpec(TIME_DEPENDENT_STUDY, {'duration': 1e-6}))
     checks.add('waves_in_time', 'at rest' in found, found)
+    found = errors(_vortex(0.0), FeatureSpec('move', 'vortex_motion'), FeatureSpec('warm', 'film_temperature'),
+                   study=StudySpec(TIME_DEPENDENT_STUDY, {'duration': 1e-6}))
+    checks.add('heat_in_time', 'nothing warms it' in found and 'heat_signal' not in found, found)
+    found = errors(_vortex(0.0), FeatureSpec('move', 'vortex_motion', [], {'duration': 1e-6}),
+                   FeatureSpec('traps', 'trap_table'), discretization='linear')
+    checks.add('linear', found.count("'quadratic'") == 2, found)
     found = errors(_vortex(0.0), FeatureSpec('current', 'persistent_current', ['post']))
     checks.add('accepted', not found, found)
     return checks.result()
@@ -403,7 +418,8 @@ SURFACE_VORTEX_CASES = (
     SelfTestCase(
         'superfluid_film_3d_vortex_sphere', 'Superfluid film (3D): splitting of waves on a sphere by vortices',
         'Opposite vortices at the ends of a tilted axis split the waves of degree 1 and 2 by the known frequency, the same for '
-        'every order; axis of the waves, the solve with flow, and the opposite sign.',
+        'every order; axis of the waves, the solve with flow, and the opposite sign. A trap_table is refused on '
+        'this closed film before anything is solved.',
         no_runs, _check_sphere),
     SelfTestCase(
         'superfluid_film_3d_vortices', 'Superfluid film (3D): a vortex on a disk on a post',
@@ -419,7 +435,7 @@ SURFACE_VORTEX_CASES = (
         _run_specs, _check_run),
     SelfTestCase(
         'superfluid_film_3d_vortex_refusals', 'Superfluid film (3D): refused flows',
-        'A vortex without a place, a current without a hole, helium in corners and a run in time are '
-        'refused; a complete set is accepted.',
+        'A vortex without a place, a current without a hole, helium in corners, linear elements under a '
+        'vortex that moves or is trapped, and waves and heat in a run in time are refused; a complete set is accepted.',
         no_runs, _check_refusals),
 )

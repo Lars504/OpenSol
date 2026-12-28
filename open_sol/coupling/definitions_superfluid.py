@@ -122,7 +122,9 @@ def _pair_issues(vctx, path, heat_name, film_name) -> list:
                                    'tetrahedron mesh for both physics')
               for spec in (heat_spec, film_spec) if mesh_kind_of(vctx, spec) == TENSOR_MESH]
     if vctx.study_type == TIME_DEPENDENT_STUDY:
-        issues.append(Issue('error', path, 'the film follows a steady temperature only: not in a time_dependent study'))
+        issues.append(Issue('error', path, 'the film follows a steady temperature only: not in a time_dependent '
+                                           'study. Take another one, e.g. stationary or eigenfrequency; vortices '
+                                           'move there too, for the duration of their vortex_motion'))
     if vctx.study_type == OPTIMIZATION_STUDY:
         issues.append(Issue('error', path, 'this coupling has no adjoint: not in an optimization study'))
     settings = vctx.values(heat_type.settings, heat_spec.settings)

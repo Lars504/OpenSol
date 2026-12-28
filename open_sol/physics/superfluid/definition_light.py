@@ -8,7 +8,8 @@ from dataclasses import replace
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.mirror import mirror_faces
 from ...core.solver_base import ResultNotSolved
-from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path
+from ...model.definition_helpers import element_order
+from ...model.schema import OPTOMECHANICAL_STUDIES, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path
 from .definition_common import FILM_TYPE_NAME, LIGHT_DRIVE_FEATURE, SURFACE_TYPE_NAME, at_points, enabled
 from .definition_vortices import CORE_RADIUS, _table, rim_notes
 
@@ -149,6 +150,9 @@ def validate(vctx, physics_spec, values) -> list:
         return [Issue('error', feature_path(physics_spec, feature),
                       f"the flow around a vortex leaves out the helium of '{liquid[0].name}' ({liquid[0].type}): remove or "
                       'disable one of the two') for feature in traps]
+    if traps and physics_spec.type == SURFACE_TYPE_NAME and element_order(values) != 2:
+        return [Issue('error', feature_path(physics_spec, feature),
+                      "traps on a 3D solid need the setting discretization 'quadratic'") for feature in traps]
     lasers = enabled(physics_spec, LIGHT_DRIVE_FEATURE) if vctx.study_type == TIME_DEPENDENT_STUDY else ()
     beside = [Issue('info', feature_path(physics_spec, feature),
                     f"pulls on the film all through this run with the strength typed here, and the light of "
@@ -156,6 +160,12 @@ def validate(vctx, physics_spec, values) -> list:
                     'are the same light, disable this feature. The heat of this light is not in the run, only that of '
                     'the laser')
               for feature in enabled(physics_spec, PATTERN_FEATURE)] if lasers else []
+    solved = enabled(physics_spec, 'optical_deformation') if vctx.study_type in OPTOMECHANICAL_STUDIES else ()
+    if solved:
+        beside += [Issue('info', feature_path(physics_spec, feature),
+                         f"pulls on the film, and the solved light of '{solved[0].name}' (optical_deformation) pulls "
+                         'on it as well: right for two lights. If both are the same light, disable one of the two')
+                   for feature in enabled(physics_spec, PATTERN_FEATURE)]
     return beside + [Issue('error', feature_path(physics_spec, feature),
                   f'a film has one {TRAP_FEATURE}: remove or disable the others')
             for feature in traps[1:]]
@@ -362,7 +372,9 @@ SURFACE_FEATURES = (
                                            'wave_number', 'contrast', 'phase', 'profile')),
         description=_in_3d(_FLAT[PATTERN_FEATURE].description, (
             'so does light_heating with steady_photons for typed light. ', ''), (
-            'trap_table reads and shares out between pull and heat; ', 'trap_table reads and shares out between pull and heat. '))),
+            'trap_table reads and shares out between pull and heat; ',
+            'trap_table reads and shares out between pull and heat. Light that is solved, not typed: '
+            'optical_deformation in an optomechanics study, its heat by light_heating with steady_photons. '))),
     replace(
         _FLAT[TRAP_FEATURE], grids=_GRIDS_3D, apply=_apply_surface_traps,
         summary='Finds the places where the film on the solid holds a vortex, for example a dark spot between bright ones: how '
@@ -371,7 +383,8 @@ SURFACE_FEATURES = (
             'without the other vortices, which push far harder than most light at distances of a few um, and without pin_site). '
             'The outer edge is a wall: a film that goes on around the rim pulls less, its traps are deeper (vortex_table). ',
             'without the other vortices, which push far harder than most light at distances of a few um, and without pin_site), '
-            'the flow over all faces and around the rims included. The film must end somewhere (uncoated_solid), and not go '
+            'the flow over all faces and around the rims included. Solved light counts as light_pattern does '
+            '(optical_deformation in an optomechanics study). The film must end somewhere (uncoated_solid), and not go '
             'through a hole of the solid. Within 2 mesh elements of a sharp edge, where the film gets thin, the energy is off by '
             'up to half of kappa^2 rho_s h / (4 pi) (a warning gives it in J), from there on right to 2 to 3 % of what it falls '
             'by towards the edge. The search solves the flow for a vortex at every corner of the film mesh: some 25 to 60 s for 3000 '

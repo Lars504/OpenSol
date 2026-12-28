@@ -302,6 +302,10 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Traps on 3D faces: `vortex_traps_surface.SurfaceTraps`, the search of `vortex_traps` with the methods of `_Search` under
   "the plane" and the map overridden: a new step of the search that knows places of the plane only belongs into such a
   method. Within 2 elements of a sharp edge its energies are off by up to e0 D / 2 (table in the header of the module).
+- What a film refuses by its shape (closed, through a hole) is found on the mesh, not by `check`: refuse it in
+  `SurfaceFilmPhysics.finalize`, before a light of minutes is solved, never first when a table or picture is read.
+- Steady light and heat under moving vortices are a matter of studies that are not time_dependent, with a `duration`
+  in the vortex_motion: a text that refuses them in time names that way (`_STEADY_INSTEAD`), not light_drive.
 - A ring of light with 2 M spots has 2 M waves along its trap: rays around a ring take their number from
   `vortex_traps._Waves`, a fixed one (24, 32) samples the bright spots only and reads far too deep a trap.
 - Waves at rest that nearly coincide are any mixture of what the flow tells apart: never read the diagonal of their
