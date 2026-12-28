@@ -22,32 +22,32 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/: lines 738-742
 - open_sol/physics/acoustics/: lines 744-797
 - open_sol/physics/ale/: lines 799-805
-- open_sol/physics/em/: lines 807-958
-- open_sol/physics/em/solvers/: lines 960-984
-- open_sol/physics/em3d/: lines 986-1083
-- open_sol/physics/eme/: lines 1085-1106
-- open_sol/physics/fluid/: lines 1108-1139
-- open_sol/physics/heat/: lines 1141-1185
-- open_sol/physics/magnetic/: lines 1187-1353
-- open_sol/physics/mechanics/: lines 1355-1633
-- open_sol/physics/membrane/: lines 1635-1661
-- open_sol/physics/migration/: lines 1663-1671
-- open_sol/physics/moisture/: lines 1673-1681
-- open_sol/physics/nlfd/: lines 1683-1716
-- open_sol/physics/particles/: lines 1718-1726
-- open_sol/physics/pde/: lines 1728-1740
-- open_sol/physics/potential/: lines 1742-1835
-- open_sol/physics/semiconductor/: lines 1837-1909
-- open_sol/physics/species/: lines 1911-1920
-- open_sol/physics/superfluid/: lines 1922-2041
-- open_sol/plane_wave/: lines 2043-2049
-- open_sol/quantum/: lines 2051-2067
-- open_sol/quantum_well/: lines 2069-2076
-- open_sol/rcwa/: lines 2078-2087
-- open_sol/solvers/: lines 2089-2113
-- open_sol/thin_film/: lines 2115-2121
-- open_sol/viz/: lines 2123-2141
-- open_sol/web/: lines 2143-2180
+- open_sol/physics/em/: lines 807-959
+- open_sol/physics/em/solvers/: lines 961-985
+- open_sol/physics/em3d/: lines 987-1084
+- open_sol/physics/eme/: lines 1086-1107
+- open_sol/physics/fluid/: lines 1109-1140
+- open_sol/physics/heat/: lines 1142-1186
+- open_sol/physics/magnetic/: lines 1188-1354
+- open_sol/physics/mechanics/: lines 1356-1634
+- open_sol/physics/membrane/: lines 1636-1662
+- open_sol/physics/migration/: lines 1664-1672
+- open_sol/physics/moisture/: lines 1674-1682
+- open_sol/physics/nlfd/: lines 1684-1717
+- open_sol/physics/particles/: lines 1719-1727
+- open_sol/physics/pde/: lines 1729-1741
+- open_sol/physics/potential/: lines 1743-1836
+- open_sol/physics/semiconductor/: lines 1838-1910
+- open_sol/physics/species/: lines 1912-1921
+- open_sol/physics/superfluid/: lines 1923-2042
+- open_sol/plane_wave/: lines 2044-2050
+- open_sol/quantum/: lines 2052-2068
+- open_sol/quantum_well/: lines 2070-2077
+- open_sol/rcwa/: lines 2079-2088
+- open_sol/solvers/: lines 2090-2114
+- open_sol/thin_film/: lines 2116-2122
+- open_sol/viz/: lines 2124-2142
+- open_sol/web/: lines 2144-2181
 
 ## open_sol/
 
@@ -845,6 +845,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `dispersion.py`: Complex permittivity eps(omega) of the FDTD material arrays in the exp(+j omega t) convention (lossy: Im < 0), one component at a time; H_z face values come from yee_grid.face_average of eps, sigma_e and the mask weights.
 - `effective_index.py`: Effective-index (2.5D) collapse of a vertical layer stack (B4): the guided mode of the stack, solved by the A3 slab mode solver on a fine 1D grid across the layers, gives n_eff; a 2D top view then uses eps = n_eff^2
 - `eigenfrequency.py`: A6 eigenfrequency solve of an assembled FDFD system (host numpy / scipy; with an own cuDSS factor the operator applications and the Krylov-Schur basis run on the GPU, cupy inside the solver): shift-invert Arnoldi about the target omega; ...
+- `faint_loss.py`: Losses too small to matter for the fields (loss tangents up to materials.LOSSLESS_TANGENT: transparent glasses and crystals), added to the eigenvalues of a lossless problem by first-order perturbation
 - `fdfd_line_block.py`: Line-block layout of the 2D FDFD Helmholtz operator (solvers/line_block in the 'linear' role of em_fdfd_ez / _hz): block axis rule, layout, the wavelength batch plan of every line-block physics (WavelengthBatchPlan) and CPU byte counts; ...
 - `fdfd_monitors.py`: Harmonic monitors of the FDFD physics: record(physics, system) after every solve keeps one value per omega (a repeated omega overwrites); the result functions list the recorded wavelengths in ascending order.
 - `fdfd_ports.py`: Slab-mode ports of the FDFD physics (A4b-3): the one-sided ModeSourcePhasor, the HarmonicModeMonitor and their results; port geometry, mode selection, warnings and the mode table are shared with the FDTD ports (mode_ports).
