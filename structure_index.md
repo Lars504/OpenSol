@@ -39,15 +39,15 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 1741-1834
 - open_sol/physics/semiconductor/: lines 1836-1908
 - open_sol/physics/species/: lines 1910-1919
-- open_sol/physics/superfluid/: lines 1921-2034
-- open_sol/plane_wave/: lines 2036-2042
-- open_sol/quantum/: lines 2044-2060
-- open_sol/quantum_well/: lines 2062-2069
-- open_sol/rcwa/: lines 2071-2080
-- open_sol/solvers/: lines 2082-2106
-- open_sol/thin_film/: lines 2108-2114
-- open_sol/viz/: lines 2116-2134
-- open_sol/web/: lines 2136-2173
+- open_sol/physics/superfluid/: lines 1921-2036
+- open_sol/plane_wave/: lines 2038-2044
+- open_sol/quantum/: lines 2046-2062
+- open_sol/quantum_well/: lines 2064-2071
+- open_sol/rcwa/: lines 2073-2082
+- open_sol/solvers/: lines 2084-2108
+- open_sol/thin_film/: lines 2110-2116
+- open_sol/viz/: lines 2118-2136
+- open_sol/web/: lines 2138-2175
 
 ## open_sol/
 
@@ -1936,6 +1936,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_filling.py`: Helium that fills holes, slots and gaps, in the film types that have a volume mesh ((r, z) outlines, 3D): the feature that says which objects are full, holes that fill and empty by themselves, the curvature energy of films on bent walls, ...
 - `definition_film_view.py`: The automatic result 'film_view' of every film type: what a picture of the solved film needs (film_view.py).
 - `definition_light.py`: Light that traps vortices on flat superfluid films: the features light_pattern (steady light as a pattern) and trap_table (where the film holds a vortex, how firmly and for how long).
+- `definition_light_coupling.py`: Topic 'light and waves' of the superfluid film types: the result light_coupling, which an eigenfrequency study gives by itself when the model has light (light_coupling.py).
 - `definition_light_heating.py`: Topic 'heat of light' of the superfluid film types: light_heating (absorbed light warms solid and film, and the heat pushes the film waves) and light_drive (a laser in a frequency response or a run in time), their validation.
 - `definition_nonlinear.py`: The superfluid film at finite wave heights: the time-dependent study of the full film (settings, pressure and heat signals, initial states, records) and the table of how the frequency of a wave shifts with its height.
 - `definition_optomechanics.py`: Topic 'light' of the superfluid film types: the features optomechanical_coupling (shift and scattering of an optical resonance by film waves), optical_deformation (the film at rest under stored light) and mechanical_bath, their validation ...
@@ -1958,6 +1959,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `helium_data.py`: Bulk properties of liquid helium-4 at saturated vapour pressure against temperature (superfluid fraction, density, entropy, specific heat, latent heat, vapour pressure, surface tension, first sound), numpy in / out.
 - `hole_states.py`: HoleStates: holes that fill and empty by themselves (hole_filling 'automatic')
 - `laws.py`: Plain formulas of a superfluid helium-4 film: the van der Waals film potential (optionally retarded) with its derivatives, the same on a bent wall with the curvature energy of the liquid surface (SurfaceLaw), equilibrium thickness, ...
+- `light_coupling.py`: How strongly light sees each wave of a film in an eigenfrequency study: the table that comes by itself when the model has light.
 - `light_heating.py`: Absorbed light that heats the solid and the film and so pushes the film waves ("photothermal back-action"): the solid as a further field of the linear film, the force of the heat on every wave against radiation pressure, the onset of ...
 - `light_in_time.py`: Light in a run in time of a superfluid film (light_drive in a time_dependent study): the resonance follows the film, the number of photons follows the resonance at once, its pressure and heat move the film; the solid that warms under it; ...
 - `light_pattern.py`: LightPattern: steady light over a flat superfluid film, given as a pattern in the drawing plane
