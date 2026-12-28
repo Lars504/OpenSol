@@ -211,6 +211,10 @@ def _found_specs():
             ('plates',), [MaterialSpec('vacuum', selection=['cup'])], fills=28, helium_history='removing')}
     for name in ('cut', 'painted'):
         specs[name].parameters = [ParameterSpec('n_fills', _FILLS[0])]
+    # at the sharp edges shorter than the healing length of the thinnest film, 5.6 nm: no warning at all is expected
+    for name in ('cut', 'painted', 'waves', 'drawn'):                        # one mesh: they are compared to round-off
+        specs[name].meshes[0].size_points = [[radius, z, 5.0 * _NM] for plate, hole in ((low, _SMALL), (high, _HOLE))
+                                             for radius in (hole, _RIM) for z in (plate, plate + _THICK)]
     # wide disks that share one volume, enough for 4.2 nm on all faces, the wide wall (6.5 nm) and the narrow hole: with
     # both open 4.4 nm, too thick for the narrow hole; with both full 3.4 nm, too thin for the wide one. The film is
     # thinner at the four outer edges and the two of the open hole

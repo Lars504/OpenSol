@@ -27,7 +27,7 @@ from .definition_topics import (AUTOMATIC_RESULTS, set_up_topics, topic_features
                                 topic_settings, topic_slots, topic_studies)
 from .definition_vortices import moves_vortices
 from .renderer import STATE_FIELD_NAMES, film_field_infos
-from .solver import ALPHA_ARRAY
+from .solver import ALPHA_ARRAY, RESOLVED_EDGE
 
 _GRIDS = (TETRAHEDRON_MESH,)
 SURFACE_FEATURE, MODE_SHAPES_FEATURE = 'film_surface', 'mode_shapes'
@@ -272,7 +272,8 @@ def _coarse_edges(vctx, physics_spec, values, path) -> list:
     length = expected_healing_length(vctx.spec, physics_spec, values, vctx.parameters)
     names = {name for _, entities in enabled_feature_entities(vctx, physics_spec, (FILM_FEATURE,)) for name in entities
              if name in vctx.shapes and vctx.shapes[name].kind not in _NO_SHARP_EDGE}
-    coarse = sorted(name for name in names if length < min(
+    # as solver._check_edges: it measures how wide the triangles beside an edge are, 0.87 x the size where they are even
+    coarse = sorted(name for name in names if RESOLVED_EDGE * length < math.sqrt(0.75) * min(
         sizes.get(name, sizing.h_max) for sizes in (sizing.object_sizes, sizing.surface_sizes, sizing.edge_sizes)))
     return [Issue('info', path, (
         f"surface tension thins the film within about {length:.2g} m of sharp edges (wall_curvature), and the elements "
