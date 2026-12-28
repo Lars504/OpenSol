@@ -243,11 +243,11 @@ def _refused(function, *arguments):
 def check_film_data(add):
     """add(name, passed, value=None, **details) per sub-check of the liquid helium functions
     (physics.superfluid.helium_data), the entry helium_4, the van der Waals coefficients alpha_vdw and the
-    low-temperature specific heat of silicon."""
+    low-temperature laws of silicon and silica glass."""
     from ..core.constants import K_B
     from ..physics.superfluid import helium_data
     from . import REGISTRY
-    from .cryogenic_solids import silicon_specific_heat
+    from .cryogenic_solids import silica_glass_conductivity, silica_glass_specific_heat, silicon_specific_heat
 
     for name, factor, tolerance, relative, rows in _HELIUM_TABLES:
         expected = np.array(list(rows.values()))
@@ -313,3 +313,6 @@ def check_film_data(add):
     heat = float(silicon_specific_heat(2.0))
     add('silicon_specific_heat', abs(heat / (8.0 * 2.690e-4) - 1.0) <= 1e-3 and _refused(silicon_specific_heat, 5.0),
         value=heat)
+    glass = [float(law(0.284)) for law in (silica_glass_conductivity, silica_glass_specific_heat)]
+    add('silica_glass', all(abs(value / table - 1.0) <= 0.03 for value, table in zip(glass, (1.6e-3, 3.4e-4)))
+        and _refused(silica_glass_conductivity, 5.0) and _refused(silica_glass_specific_heat, 0.0), value=glass)

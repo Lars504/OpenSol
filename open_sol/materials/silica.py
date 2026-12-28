@@ -3,6 +3,7 @@ photoelastic, DC and helium film data and its Malitson 1965 formula table; its v
 from ..core.raman import SILICA_RAMAN_FRACTION, SILICA_RAMAN_TIMES
 from ._base import (Material, NonlinearData, RamanData, StrengthData, ThirdOrderData, absorption_conductivity,
                     decibel_per_metre, variant)
+from .cryogenic_solids import SILICA_GLASS_CONDUCTIVITY, SILICA_GLASS_SPECIFIC_HEAT, polynomial_text
 from .index_formulas import IndexFormula, sellmeier
 
 # I. H. Malitson, "Interspecimen comparison of the refractive index of fused silica", J. Opt. Soc. Am. 55, 1205
@@ -54,7 +55,11 @@ SILICA = Material(
                 'silica_thermal_oxide the absorption of a grown oxide. Its '
                 'table (the Malitson 1965 Sellmeier formula, 20 C, 0.21-3.71 um, k = 0) serves an nk_fit entry. '
                 'Elastic data of bulk fused silica (deposited oxide films are often softer, 60-70 GPa). '
-                'alpha_vdw: helium-4 film, Baker et al. 2016. Thermal data: room temperature, wrong near 1 K.',
+                'alpha_vdw: helium-4 film, Baker et al. 2016. Thermal data: room temperature, wrong near 1 K. For bulk '
+                'glass between 0.12 and 1.05 K type instead, with the name of the heat physics in place of heat, k = '
+                f'{polynomial_text(SILICA_GLASS_CONDUCTIVITY)} W/(m K) and cp = '
+                f'{polynomial_text(SILICA_GLASS_SPECIFIC_HEAT)} J/(kg K): fits printed in arXiv:2208.05660, within 6 % '
+                'and 10 % of the measured points (functions in materials.cryogenic_solids).',
     summary='Fused silica glass at 1550 nm: refractive index 1.444 at every wavelength, no loss, an electrical '
             'insulator.\n\n'
             "For group index, spectra or other wavelengths use 'silica_dispersive', for absorption "

@@ -1,11 +1,12 @@
 """Analytic validation of axisymmetric (r, z) heat (B4): a tube heated through its inner perimeter (exact discrete
-identity) and the azimuthal order 2 harmonic (symmetry 2.14); registered by definition.register."""
+identity), the azimuthal order 2 harmonic (symmetry 2.14) and heat at one frequency in a cylinder on a cold end;
+registered by definition.register."""
 import math
 
 import numpy as np
 
 from ...model.schema import STATIONARY_STUDY, SelfTestCase, SelfTestVariant
-from ...model.selftest_helpers import with_exact_cg
+from ...model.selftest_helpers import SubChecks, no_runs, with_exact_cg
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                            PhysicsSpec, StudySpec)
 from .selftests import _field_arrays   # reads heat.T
@@ -42,6 +43,17 @@ ORDER_2_B = ORDER_2_RISE / CYLINDER_RADIUS ** 2   # K/m^2
 ORDER_2_FLUX = 2.0 * THERMAL_CONDUCTIVITY * ORDER_2_B * CYLINDER_RADIUS   # W/m^2 inward on x_hi
 ORDER_2_T0 = 300.0                 # K
 ORDER_2_SETTINGS = {'geometry': 'axisymmetric', 'azimuthal_order': 2, 'T0': ORDER_2_T0}
+
+# heat_at_one_frequency: even heat q in a cylinder 0 < z < L held at z = 0, a film that takes g theta (g complex) on its
+# lid. With kappa^2 = j omega rho cp / k, p = q / (j omega rho cp), Y = k kappa:
+#   theta = p (1 - cosh kappa z) + B sinh kappa z,   B = p (Y sinh kappa L + g (cosh kappa L - 1)) / (Y cosh kappa L +
+#   g sinh kappa L)
+# (g = 0: p (1 - cosh kappa (L - z) / cosh kappa L)); Y B is the heat per area that reaches the cold end.
+HARMONIC_RADIUS, HARMONIC_LENGTH, HARMONIC_CELLS = 5e-6, 20e-6, 8   # m, m, along z
+HARMONIC_TEMPERATURE = 0.5             # K, silica glass
+HARMONIC_OMEGA = 2.0 * math.pi * 1e6   # rad/s: the heat wave falls to 1 / e over 30 um
+HARMONIC_FILM = 300.0 + 150.0j         # W/(m^2 K), about Y / 2
+HARMONIC_TOLERANCE = 5e-5              # quadratic elements of 2.5 um: 2.2e-5 measured, 4e-6 at half the size
 
 
 def _tube_runs():
@@ -128,6 +140,65 @@ def _check_order_2(results_by_name):
                         'n_cells': list(values.shape)}}
 
 
+def _check_harmonic(results_by_name):
+    """Temperature along the wall, heat into the cold end and the balance of HarmonicHeat against the closed form, and a
+    solid of one temperature beside a mirror plane."""
+    from ...core.fv_diffusion import BCSide
+    from ...fem.domain import TriangleDomain
+    from ...fem.mesh import build_triangle_mesh
+    from ...materials.cryogenic_solids import silica_glass_conductivity, silica_glass_specific_heat
+    from ..superfluid.space_curve import outline_film_space
+    from .harmonic_heat import HarmonicHeat, LumpedSolid, element_volumes
+    from .solver_fem import FEMHeatPhysics
+    checks, length, omega = SubChecks(), HARMONIC_LENGTH, HARMONIC_OMEGA
+    rho = 2200.0
+    k, cp = (law(HARMONIC_TEMPERATURE) for law in (silica_glass_conductivity, silica_glass_specific_heat))
+    r, z = np.array([0.0, 0.5, 1.0]) * HARMONIC_RADIUS, np.linspace(0.0, length, HARMONIC_CELLS + 1)
+    first = (np.arange(2)[:, None] * len(z) + np.arange(HARMONIC_CELLS)).reshape(-1)
+    right = first + len(z)
+    mesh = build_triangle_mesh(np.stack(np.meshgrid(r, z, indexing='ij'), axis=-1).reshape(-1, 2),
+                               np.concatenate([np.stack([first, right, right + 1], axis=1),
+                                               np.stack([first, right + 1, first + 1], axis=1)]),
+                               window=(0.0, 0.0, HARMONIC_RADIUS, length))
+    domain, everywhere = TriangleDomain(mesh, backend='cpu'), np.ones(mesh.n_elements, dtype=bool)
+    heat = FEMHeatPhysics(domain, T0=HARMONIC_TEMPERATURE, axisymmetric=True, require_anchor=False)
+    for name, value in (('k_xx', k), ('k_yy', k), ('rho', rho), ('cp', cp)):
+        domain.materials.assign(name, None, np.full(mesh.n_elements, value))
+    heat.finalize()
+    adrift = HarmonicHeat(heat)
+    checks.add_raises('steady_without_a_cold_place', lambda: adrift.solve(0.0, adrift.load(1.0 * everywhere)))
+    heat.set_face_bc('y_lo', BCSide('dirichlet', value=HARMONIC_TEMPERATURE))
+    checks.add_raises('changed_heat_physics', lambda: adrift.load(1.0 * everywhere), RuntimeError)
+    solid = HarmonicHeat(heat)
+
+    ends = mesh.points[mesh.edges]
+    lid, wall = (outline_film_space(mesh, np.flatnonzero((np.abs(ends[:, :, axis] - place) < 1e-12).all(axis=1)),
+                                    everywhere) for axis, place in ((1, length), (0, HARMONIC_RADIUS)))
+    area = math.pi * HARMONIC_RADIUS ** 2
+    density = everywhere / (area * length)                                                  # 1 W
+    load, reads, height = solid.load(density), solid.surface(wall), wall.dof_points[:, 1]
+    checks.add_relative('unit_power', solid.power(density), 1.0, 1e-12)
+    kappa = np.sqrt(1j * omega * rho * cp / k)
+    p, y, sinh, cosh = density[0] / (1j * omega * rho * cp), k * kappa, np.sinh(kappa * length), np.cosh(kappa * length)
+    for name, g in (('bare', 0.0), ('film', HARMONIC_FILM)):
+        film = solid.boundary(lid, np.full(lid.n_dofs, g)) if g else None
+        theta = solid.solve(omega, load, film)
+        b = p * (y * sinh + g * (cosh - 1.0)) / (y * cosh + g * sinh)
+        expected = p * (1.0 - np.cosh(kappa * height)) + b * np.sinh(kappa * height)
+        checks.add_error(f'{name}_temperature', np.abs(reads @ theta - expected).max() / np.abs(expected).max(),
+                         HARMONIC_TOLERANCE)
+        stored, taken, sunk = solid.balance(omega, theta, load, 1.0, film)
+        checks.add_error(f'{name}_heat_into_the_cold_end', abs(sunk / (area * y * b) - 1.0), HARMONIC_TOLERANCE)
+        checks.add_error(f'{name}_heat_into_the_film', abs(taken - g * area * (p * (1.0 - cosh) + b * sinh)),
+                         HARMONIC_TOLERANCE)
+        checks.add_error(f'{name}_balance', abs(stored + taken + sunk - 1.0), 1e-10)
+
+    lumped = LumpedSolid(2e-15, 3e-9, element_volumes=element_volumes(domain, axisymmetric=True), mirror_factor=2.0)
+    theta = lumped.solve(omega, lumped.load(density))
+    checks.add_error('one_temperature', abs(theta[0] * (3e-9 + 2e-15j * omega) / 2.0 - 1.0), 1e-12)
+    return checks.result()
+
+
 AXISYMMETRIC_SELFTEST_CASES = (
     SelfTestCase(
         name='heat_axisymmetric_inner_flux', label='Heat: axisymmetric tube heated through its inner surface',
@@ -160,4 +231,12 @@ AXISYMMETRIC_SELFTEST_CASES = (
                      'the cpu backend (numpy, the exact pcg node), same tolerance.'),
         specs=_order_2_runs, check=_check_order_2,
         variants=(SelfTestVariant('cpu', tolerance=EXACT_IDENTITY_TOLERANCE, backend='cpu'),)),
+    SelfTestCase(
+        name='heat_at_one_frequency', label='Heat at one frequency: cylinder on a cold end, with a film on its lid',
+        description=(f'Evenly heated silica glass at {HARMONIC_TEMPERATURE:g} K, held at one end, on {HARMONIC_CELLS} '
+                     'quadratic triangle cells: the oscillating temperature along the wall (read by a film space), the '
+                     'heat into the cold end and into a film of complex conductance on the lid against the closed form '
+                     f'with cosh and sinh, tolerance {HARMONIC_TOLERANCE:g}; stored + film + sink = heat to 1e-10; a '
+                     'solid of one temperature; a refusal of steady heat without a cold place. No run.'),
+        specs=no_runs, check=_check_harmonic),
 )
