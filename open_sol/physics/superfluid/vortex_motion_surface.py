@@ -13,8 +13,9 @@ edge, a pinning site or a rough surface holds them. Host numpy, scipy inside fun
 # step ends on the bend exactly. Both sides push towards it: held on it, `kept`, moving only along it with the mean of both
 # velocities that has no part across (event 'capture', held_by rim); both the same way: over it; the pushes of the others
 # win: it leaves (event 'release'). The less friction, the faster this mean answers to the others: with a vortex on a bend
-# the rule is an implicit one (Radau). Where three bends meet nothing is known of the flow in reach of the thin film: an
-# error. A rounded edge needs none of this: the thinner film there draws the vortex in, and it comes to rest in its middle.
+# the rule is an implicit one (Radau), but without the ripple of the mesh (below), where RK45 takes a quarter of the solves.
+# Where three bends meet nothing is known of the flow in reach of the thin film: an error. A rounded edge needs none of this:
+# the thinner film there draws the vortex in, and it comes to rest in its middle.
 #
 # Energy (vortex_energy.py). Where a stretch of the way ends (at a change of chart, or once the energy asks for a step of
 # DRIFT x the room) `_correct` takes the vortices back to it; on a bend they move along it only.
@@ -23,9 +24,15 @@ edge, a pinning site or a rough surface holds them. Host numpy, scipy inside fun
 # wide, and the mesh resolves neither its thickness nor the flow through it. Film of 10 nm on a disk of 3 um, edges of 50 nm,
 # in kappa^2 D / (4 pi), D at the edge: height 0.35, slope 30 per um, where a vortex 1 um away pulls with 2. Measured, all
 # not enough: edges of 25 nm 0.2 and 34; D smoothed along the edge 0.12 and 12 (25 nm: 0.05 and 11), D of the distance to
-# the edge alone 0.10 and 11, rows of 3 or 10 nm along the edge 0.27 and 25 to 27, cubic elements 0.33 and 24. D that rises
-# over 60 (120) nm gives 2 (0.6) on the same mesh. So the mesh holds a vortex there against all but very close others:
-# `_along_edge` measures it at every capture and says so (`doubts`).
+# the edge alone 0.10 and 11, rows of 3 or 10 nm along the edge 0.27 and 25 to 27, cubic elements 0.33 and 24. Nearly all
+# of it is the vortex's own energy, a function of its place alone. So that ripple (vortex_crease.py) is taken out of the force
+# along the edge (`_along_crease`) and out of the energy (`_flow_energy`) alike, for vortices on an edge; not for free ones: an
+# edge lets go only where both with and without the ripple nothing holds the vortex (`_loose`), else the ripple just beside the
+# edge would bring it back at once. What the energy changes by when an edge takes hold of a vortex or lets it go is
+# booked apart (`crease_change`). `_along_edge` measures at every capture what is left and says it (`doubts`).
+# Not so for friction below SLIDES: an edge then hardly holds a vortex that is pulled along it, and just beside the edge the
+# ripple, there in full, leads it back in circles of some nm (friction 0.005: 1e4 of them in the time in which it should go
+# around the disk). The mesh holds it on the edge then, and `_along_edge` says so.
 #
 # Lost are vortices that reach an edge line of the film ('edge') or one of the opposite sense ('pair'). The circulation of
 # the line, counted with the film on its left, falls by the quanta that leave over it and grows by those it releases; one that
@@ -44,6 +51,7 @@ import numpy as np
 
 from .laws import CIRCULATION_QUANTUM
 from .surface_loops import place_of
+from .vortex_crease import CreaseRipple
 from .vortex_energy import LARGEST, book, mesh_share, steps_back
 from .vortex_flow_charts import Places
 from .vortex_outline_motion import LEFT_SITE, RIM, ROUGH_SURFACE, SITE
@@ -53,6 +61,9 @@ from .vortex_pinning import FREE, OVERLAP, REPIN, SURFACE, PinSites, release_dis
 TOLERANCE = 1e-5               # error of a step x the way to the next vortex, edge line, or across two film elements
 LOSS = 1e-6                    # and of the energy that friction takes, x the energy of the flow
 LOOSEST = 0.01                 # both are more by 1 / friction on a bend, where the way along it is so much less exact
+RIPPLED = 10.0                 # and by this under an uneven film: what the mesh leaves of its ripple is 5 % of the pull there
+CLEARLY = 0.1                  # push off such a bend / the pushes of both sides, with the ripple, from which on it lets go
+SLIDES = 0.02                  # friction from which on a vortex on such a bend goes without the ripple
 FIRST_STEP = 0.02              # x that way, at the speed there
 JACOBIAN_STEP = 2e-3           # x the way to the next vortex or edge
 MAX_STEPS = 50000              # of a run: hours
@@ -62,7 +73,7 @@ LOOKS = 9                      # places along a step at which a site is looked f
 STRAIGHT = 0.125               # x the radius of a site: way between two of these that counts as straight
 STILL = 1e-9                   # x the size of the film: a vortex that would go less than this to the end is at rest
 AWAY = 1e-7                    # elements: beyond a bend
-EDGE_PLACES = 9                # along a mesh edge, at which the energy of a vortex held there is compared
+EDGE_PLACES = 9                # over a mesh edge, at which the pull along it on a vortex held there is compared
 DRIFT = 1e-4                   # x the way to the next vortex or edge: a step back to the energy that ends a stretch
 KEPT, MOST_BETWEEN = 0.5, 12   # elements between places kept along the ways, and how many within one step
 PATH_LIMIT = 40000             # places kept along the ways of all vortices together
@@ -176,7 +187,9 @@ class MovingVortices:
 class _Look:
     """The flow at some places of the vortices: solution, on the other side of their bend `behind` (None: nobody is on
     one), scales (n,) |dw/dx|, mass (n,) D, bare and flow (n,) complex: the velocity [m/s] that carries each in its chart
-    without and with the sites."""
+    without and with the sites; beside (k,), (k,): of those on a bend, what carries them just off it on their own side and
+    behind, with the ripple of the mesh. energy [J]: of the flow, for vortices on a sharp edge under an uneven film without the
+    ripple (vortex_crease.py)."""
 
 
 class SurfaceMotion:
@@ -194,7 +207,7 @@ class SurfaceMotion:
             line for line, own in enumerate(outer) if edge_nucleation or not own]
         self._outer, self._size = list(outer), math.sqrt(flow.film.area)
         self.losses = dict.fromkeys(('friction_loss', 'capture_loss', 'removal_loss', 'release_work', 'mesh_work',
-                                     'mesh_work_sum', 'mesh_work_largest', 'turnover'), 0.0)
+                                     'mesh_work_sum', 'mesh_work_largest', 'turnover', 'crease_change'), 0.0)
         self._level, self._ready = None, None        # what the energy + losses have to be; the flow at the start of a stretch
         self.steps, self._step, self._length, self.path = 0, None, 0, []
         self.doubts, self._warn, self._pace = {}, warn, None
@@ -204,6 +217,9 @@ class SurfaceMotion:
                              f'(the smallest: {0.5 * smallest:.3g} m), in which it is measured: lower it')
         loops = flow.loops
         ends = np.bincount(loops.edges[loops.creases].ravel(), minlength=flow.film.n_dofs)
+        self._creases = None
+        if not flow.uniform and loops.creases.any() and friction >= SLIDES:
+            self._creases = CreaseRipple(flow, core)
         self._corners = flow.film.dof_points[(ends != 0) & (ends != 2) & (loops.line_of_node < 0)]
 
     # ---- flow and velocities ----
@@ -217,12 +233,47 @@ class SurfaceMotion:
             force = self._sites.force(self._marks(places, look.scales), quanta) @ [1.0, 1j]
             look.push = np.where(vortices.inside != FREE, 1j * force / (CIRCULATION_QUANTUM * quanta * look.mass), 0.0)
         look.flow, look.behind, look.rows = look.bare + look.push, None, np.flatnonzero(vortices.bend >= 0)
+        ripple = 0.0
         if len(look.rows):
             edges = np.array([self._bend_edge(places, row, vortices) for row in look.rows], dtype=np.int64)
             beyond, look.across = flow.beyond_bend(places, look.rows, edges)
             other = solution.behind(beyond)
             look.behind = (other.rates(self.core) / other.scales)[look.rows] + look.push[look.rows]
+            look.beside = look.flow[look.rows], look.behind.copy()
+            if self._creases is not None:
+                ripple = self._along_crease(look, places, quanta, edges)
+        look.energy = solution.energy(self.core) - ripple
         return look
+
+    def _along_crease(self, look, places, quanta, edges) -> float:
+        """Takes the ripple of the mesh out of the force along its edge on every vortex on one, and out of its D; what it adds
+        to the energy [J]."""
+        ripple = 0.0
+        for index, (row, edge) in enumerate(zip(look.rows, edges)):
+            chart, across = self.flow.charts[places.chart[row]], look.across[index]
+            number = int(np.flatnonzero(chart.bends == edge)[0])
+            ends = chart.bend_w[number, [0, -1]]
+            sense = np.sign((1j * across * (ends[1] - ends[0]).conjugate()).real)
+            own, too_much, mass = self._creases.at(places, row, edge, slope=True)
+            ripple += float(quanta[row]) ** 2 * own
+            wanted = (((look.bare[row] * across.conjugate()).real * look.mass[row]
+                       - sense * quanta[row] * too_much / CIRCULATION_QUANTUM) / mass
+                      + (look.push[row] * across.conjugate()).real)
+            look.mass[row] = mass
+            for flow, at in ((look.flow, row), (look.behind, index)):
+                flow[at] += (wanted - (flow[at] * across.conjugate()).real) * across
+        return ripple
+
+    def _flow_energy(self, vortices, solution) -> float:
+        """[J] of the flow (`_Look.energy`)."""
+        return solution.energy(self.core) - self._ripple(vortices, solution.places)
+
+    def _ripple(self, vortices, places) -> float:
+        """[J] what the mesh alone adds for the vortices on sharp edges."""
+        if self._creases is None:
+            return 0.0
+        return sum(float(vortices.quanta[row]) ** 2 * self._creases.at(places, row, self._bend_edge(places, row, vortices))[0]
+                   for row in np.flatnonzero(vortices.bend >= 0))
 
     def _bend_edge(self, places, row, vortices) -> int:
         """The mesh edge of its bend on which a vortex lies now."""
@@ -257,7 +308,7 @@ class SurfaceMotion:
             along = 1j * across
             before, after = velocity[on], self._drift(look.behind, quanta[on])
             towards, away = (before * across.conj()).real, (after * across.conj()).real
-            stays[on] = (towards >= 0.0) & (away <= 0.0)
+            stays[on] = self._loose(vortices, look) <= 0.0
             room = towards - away
             share = np.where(room > 0.0, towards / np.where(room > 0.0, room, 1.0), 0.5)
             mean = (1.0 - share) * (before * along.conj()).real + share * (after * along.conj()).real
@@ -388,8 +439,8 @@ class SurfaceMotion:
                    'more quanta'))
 
     def _along_edge(self, vortices, index) -> None:
-        """How strongly the mesh alone pulls a vortex to and fro along the sharp edge that holds it: said where another vortex
-        would have to be on the same film, closer than its size, to pull as strongly (module header)."""
+        """How strongly the mesh alone still pulls a vortex to and fro along the sharp edge that holds it: said where another
+        vortex on the same film would have to be closer than its size to pull as strongly (module header)."""
         flow, places = self.flow, vortices.places
         chart = flow.charts[places.chart[index]]
         # over two mesh edges, where there are: within one of them its up and down looks like a smooth change
@@ -411,23 +462,31 @@ class SurfaceMotion:
             there, crossed = flow.step(places, steps, vortices.face, vortices.bend)
             loops = vortices.loop_quanta + np.rint(crossed @ vortices.quanta).astype(np.int64)
             solution = flow.solve(there, vortices.quanta, CIRCULATION_QUANTUM * vortices.line_quanta, loops)
-            energies.append(solution.energy(self.core))
+            energies.append(self._flow_energy(vortices, solution))
             points.append(flow.points(there)[index])
         ways = np.linalg.norm(np.diff(points, axis=0), axis=1)
         pulls, at = np.diff(energies) / ways, np.cumsum(ways) - 0.5 * ways
         wild = float(np.abs(pulls - np.polyval(np.polyfit(at, pulls, 1), at)).max())          # beside a smooth change
         mass = float(solution.roots[index] ** 2)
         rival = CIRCULATION_QUANTUM ** 2 * abs(float(vortices.quanta[index])) * mass / (2.0 * math.pi)
-        if wild * self._size > rival:
-            self._doubt(f'along an edge {vortices.numbers[index]}', (
-                f'vortex {vortices.numbers[index]} is held by the sharp edge at {place_of(vortices.positions[index])}, and the '
-                'mesh holds it at its place along that edge too: it does not resolve the narrow dip of the film there, so the '
-                f'energy goes up and down with every element ({ways.sum() / len(way):.2g} m), which pulls the vortex to and fro '
-                f'as strongly as another one {rival / wild:.2g} m away. Weaker '
-                'pulls do not move it along the edge, though they would on a real film. When it got to the edge is '
-                'not touched by this; where it is along the edge later, and with that how the other vortices move from then on, '
-                'is not to be trusted. Elements half as long pull as strongly. On a round body the axisymmetric film '
-                '(superfluid_film_axisymmetric) has no such error'))
+        if wild * self._size <= rival:
+            return
+        what = f'vortex {vortices.numbers[index]} is held by the sharp edge at {place_of(vortices.positions[index])}, and the '
+        better = 'On a round body the axisymmetric film (superfluid_film_axisymmetric) has no such error'
+        if self._creases is None:
+            text = (f'{what}mesh holds it at its place along that edge too: it does not resolve the narrow dip of the film '
+                    f'there, so the energy goes up and down with every element ({ways.sum() / len(way):.2g} m), which '
+                    f'pulls the vortex to and fro as strongly as another one {rival / wild:.2g} m away. Weaker pulls do not move '
+                    'it along the edge, though they would on a real film. When it got to the edge is not touched by this; where '
+                    'it is along the edge later, and with that how the other vortices move from then on, is not to be '
+                    'trusted. Elements half as long pull as strongly. '
+                    f'With a friction of {SLIDES:g} or more this pull is taken out. {better}')
+        else:
+            text = (f'{what}mesh still pulls it to and fro along that edge, since it does not resolve the narrow dip of the film '
+                    f'there: as strongly as another vortex {rival / wild:.2g} m away, though the up and down of its own energy '
+                    'is taken out. Weaker pulls may not move it along the edge, and the other vortices then move wrongly too. '
+                    f'When it got to the edge is not touched by this. {better}')
+        self._doubt(f'along an edge {vortices.numbers[index]}', text)
 
     def _at_rest(self, vortices, span) -> bool:
         if not (vortices.held == FREE).any():                      # what makes vortices did so at the last change
@@ -472,6 +531,8 @@ class SurfaceMotion:
             """(places, loop quanta) of a state; ValueError outside the charts."""
             steps = y[:count] + 1j * y[count:2 * count]
             steps = np.where(still, 0.0, steps)
+            if not np.isfinite(steps).all():
+                raise ValueError('a stage of this step led nowhere')
             places, crossed = flow.step(begin, steps, vortices.face, np.where(still, -1, vortices.bend))
             if (places.element < 0).any():
                 raise ValueError('over an edge line')
@@ -515,7 +576,7 @@ class SurfaceMotion:
 
         room = self._room(vortices, begin) * start.scales
         on_bend = vortices.bend >= 0
-        loose = 1.0 / min(1.0, max(self.friction, LOOSEST)) if on_bend.any() else 1.0
+        loose = self._looseness() if on_bend.any() else 1.0
         near = TOLERANCE * room * np.where(on_bend, loose, 1.0)
         fine = np.concatenate([near, near, np.full(count * counted, 1e-8), [LOSS * loose]])
         speeds = np.abs(self._rates(vortices, start)[0]) * start.scales
@@ -525,7 +586,8 @@ class SurfaceMotion:
         if not now + first > now:
             return end
         # atol says all; Radau solves its equations to 10 x 2.2e-16 / rtol of it
-        rule, more = (Radau, {'jac': slopes, 'rtol': 1e-13}) if on_bend.any() else (RK45, {'rtol': 1e-12})
+        implicit = on_bend.any() and self._creases is None
+        rule, more = (Radau, {'jac': slopes, 'rtol': 1e-13}) if implicit else (RK45, {'rtol': 1e-12})
         solver = rule(rates, now, known[0].copy(), end, atol=fine, first_step=first, **more)
         booked, turned, before = self.losses['friction_loss'], self.losses['turnover'], now
         strength = CIRCULATION_QUANTUM * np.abs(vortices.quanta) * (~still & ~on_bend)
@@ -592,7 +654,8 @@ class SurfaceMotion:
     def _taken(self) -> float:
         """[J] that the energy has lost so far."""
         losses = self.losses
-        return losses['friction_loss'] + losses['capture_loss'] + losses['removal_loss'] - losses['release_work']
+        return (losses['friction_loss'] + losses['capture_loss'] + losses['removal_loss'] - losses['release_work']
+                - losses['crease_change'])
 
     def _steps_back(self, vortices, places, look, missing) -> tuple:
         """vortex_energy.steps_back, complex in the charts."""
@@ -602,14 +665,23 @@ class SurfaceMotion:
             pull = 0.5 * ((look.flow[on] + look.behind) * across.conj()).real
             gradient[on] = CIRCULATION_QUANTUM * vortices.quanta[on] * look.mass[on] * pull * 1j * across
         gradient[vortices.held != FREE] = 0.0
-        return steps_back(gradient, missing, self._room(vortices, places))
+        if self._creases is None or not len(look.rows):
+            return steps_back(gradient, missing, self._room(vortices, places))
+        # the place along a sharp edge is so much less exact, and so is the energy there: the step is mostly that vortex's
+        share = np.where(vortices.bend >= 0, RIPPLED, 1.0)
+        steps, size = steps_back(gradient * share, missing, self._room(vortices, places))
+        return None if steps is None else steps * share, size
+
+    def _looseness(self) -> float:
+        """How many times less exactly than that of a free vortex the place along a sharp edge is followed."""
+        return (1.0 if self._creases is None else RIPPLED) / min(1.0, max(self.friction, LOOSEST))
 
     def _drifted(self, vortices, places, look, friction_loss) -> bool:
         """Whether the energy asks for a step back that is worth a new start here; with a vortex on a bend, where the way is an
         implicit rule, a start costs too much."""
         if len(look.rows):
             return False
-        missing = (look.solution.energy(self.core) + self._pin_energy_at(places, vortices) + self._taken()
+        missing = (look.energy + self._pin_energy_at(places, vortices) + self._taken()
                    + friction_loss - self.losses['friction_loss'] - self._level)
         return DRIFT < self._steps_back(vortices, places, look, missing)[1] < LARGEST
 
@@ -621,7 +693,7 @@ class SurfaceMotion:
         places, loops = vortices.places, vortices.loop_quanta
         look = self._look(vortices, places, loops)
         self._ready = places, look
-        energy = look.solution.energy(self.core) + self.pin_energy(vortices)
+        energy = look.energy + self.pin_energy(vortices)
         steps, size = self._steps_back(vortices, places, look, energy + self._taken() - self._level)
         if not TOLERANCE < size < LARGEST:
             return
@@ -639,7 +711,7 @@ class SurfaceMotion:
         if self._change(moved, moved.places, moved.loop_quanta, after, np.zeros(len(vortices) * counted)) > 0.0 or (
                 self._sites is not None and self._entered(moved)):
             return
-        book(self.losses, after.solution.energy(self.core) + self.pin_energy(moved) - energy)
+        book(self.losses, after.energy + self.pin_energy(moved) - energy)
         vortices.places, vortices.loop_quanta = moved.places, moved.loop_quanta
         if len(look.rows):
             vortices.bend = np.array([self._bend_edge(vortices.places, row, vortices) if bend >= 0 else -1
@@ -697,12 +769,14 @@ class SurfaceMotion:
         return result
 
     def _loose(self, vortices, look) -> np.ndarray:
-        """(k,) > 0 where a vortex on a bend is no longer pushed onto it from both sides, relative to those pushes."""
-        on = look.rows
-        before, after = ((self._drift(flow, vortices.quanta[on]) * look.across.conj()).real
-                         for flow in (look.flow[on], look.behind))
-        size = np.maximum(np.abs(after) + np.abs(before), 1e-300)
-        return np.where(vortices.held[on] == FREE, np.maximum(after, -before) / size - 1e-12, -1.0)
+        """(k,) > 0 where a vortex on a bend is no longer pushed onto it from both sides, relative to those pushes. Without
+        the ripple of the mesh and, clearly, with it: beside the bend that is there, and would bring the vortex back at once."""
+        on, found = look.rows, []
+        for flows in ((look.flow[on], look.behind), look.beside):
+            before, after = ((self._drift(flow, vortices.quanta[on]) * look.across.conj()).real for flow in flows)
+            found.append(np.maximum(after, -before) / np.maximum(np.abs(after) + np.abs(before), 1e-300) - 1e-12)
+        return np.where(vortices.held[on] == FREE, np.minimum(
+            found[0], found[1] - (0.0 if self._creases is None else CLEARLY)), -1.0)
 
     def _happen(self, vortices, time) -> None:
         """What `_change` announced."""
@@ -716,8 +790,9 @@ class SurfaceMotion:
         if (vortices.bend >= 0).any():
             look = self._look(vortices, vortices.places, vortices.loop_quanta)
             loose = self._loose(vortices, look) > 0.0
-            for index, across, behind in zip(look.rows[loose], look.across[loose], look.behind[loose]):
+            for index, across, behind in zip(look.rows[loose], look.across[loose], look.beside[1][loose]):
                 onward = (self._drift(behind, vortices.quanta[index]) * np.conj(across)).real > 0.0
+                self._change_crease(vortices, index, self._bend_edge(vortices.places, index, vortices), -1.0)
                 self._leave(vortices, int(index), onward)
                 if vortices.held[index] == FREE:
                     vortices.tell(time, 'release', index, held_by=RIM)
@@ -745,11 +820,21 @@ class SurfaceMotion:
         look = self._look(vortices, vortices.places, vortices.loop_quanta)
         if self._rates(vortices, look)[2][index]:
             vortices.tell(time, 'capture', index, held_by=RIM)
+            self._change_crease(vortices, index, edge, 1.0)
             if not flow.uniform:
                 self._along_edge(vortices, index)
             return
-        across = look.across[np.flatnonzero(look.rows == index)[0]]
-        self._leave(vortices, index, (self._drift(look.flow, vortices.quanta)[index] * np.conj(across)).real >= 0.0)
+        row = np.flatnonzero(look.rows == index)[0]
+        self._leave(vortices, index, (self._drift(look.beside[0][row], vortices.quanta[index]) * np.conj(
+            look.across[row])).real >= 0.0)
+
+    def _change_crease(self, vortices, index, edge, sense) -> None:
+        """Books what the energy changes by when a sharp edge takes hold of a vortex (sense 1) or lets it go (-1): only
+        while held it is without the ripple of the mesh."""
+        if self._creases is None:
+            return
+        self.losses['crease_change'] -= sense * float(vortices.quanta[index]) ** 2 * self._creases.at(
+            vortices.places, index, edge)[0]
 
     def _leave(self, vortices, index, onward) -> None:
         """From a bend onto the face behind it (onward) or its own."""
@@ -1054,7 +1139,7 @@ class SurfaceMotion:
         """[J] of the flow and the sites."""
         flow = self.flow.solve(vortices.places, vortices.quanta, CIRCULATION_QUANTUM * vortices.line_quanta,
                                vortices.loop_quanta)
-        return flow.energy(self.core) + self.pin_energy(vortices)
+        return self._flow_energy(vortices, flow) + self.pin_energy(vortices)
 
 
 class SurfaceHistory:
@@ -1093,7 +1178,7 @@ class SurfaceHistory:
         self.times.append(float(time))
         self.positions.append(places)
         self.held.append(held)
-        self.energies.append(look.solution.energy(vortices.core))
+        self.energies.append(look.energy)
         self.pin_energies.append(float(pin_energy))
         self.momenta.append(look.solution.angular_momentum())
         self.numbers.append(len(vortices))
@@ -1110,7 +1195,8 @@ class SurfaceHistory:
     def balance(self) -> np.ndarray:
         """(t,) [J] what stays constant."""
         return (np.array(self.energies) + np.array(self.pin_energies) + self.booked('friction_loss')
-                + self.booked('capture_loss') + self.booked('removal_loss') - self.booked('release_work'))
+                + self.booked('capture_loss') + self.booked('removal_loss') - self.booked('release_work')
+                - self.booked('crease_change'))
 
     def mesh_error(self) -> float:
         """What the mesh got wrong / the energies of the run: the steps back to the energy, and what they left in the

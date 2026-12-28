@@ -328,10 +328,12 @@ objects and every registration point are in the header of `solver.py`. Here is o
   Check with differences of `energy` a few nm apart. Coarse elements at a sharp edge then cost accuracy, no longer the sign.
 - At a sharp edge the slope of D jumps by [D'], so that of the energy goes as [D'] ln(2 d / a0) with the distance d to
   it: two places 1 nm and 10 nm from an edge differ much, and no difference across an edge means anything.
-- Along a sharp edge under an uneven film the energy goes up and down once per mesh edge: the mesh holds
-  a vortex on that edge against all but very close others. Neither elements half as long, nor thin rows, nor a smoothed film
-  there help enough (numbers: header of `vortex_motion_surface`), since the flow through the dip is not resolved either. The
-  run measures and says it (`SurfaceMotion._along_edge`). Across the edge, and when it is reached, is right.
+- Along a sharp edge under an uneven film the energy of a vortex goes up and down once per mesh edge, nearly all of it its own
+  energy, a function of its place. Neither elements half as long, nor thin rows, nor a smoothed film there help enough
+  (header of `vortex_motion_surface`). For a vortex held there `vortex_crease.CreaseRipple` takes it out of force
+  AND energy (from friction SLIDES on): use `_Look.energy`, never `solution.energy`, wherever a `SurfaceMotion` compares energies. Free ones beside the edge still have
+  it, so capture and release ask both (`_loose`), else a vortex goes to and fro over the edge without end.
+- Read twice at one place, the energy of a vortex is the same to 1e-3 e0 D only if both reads use the same chart.
 - A patch is measured in metres first, then in elements of their own size (`FilmFaces.steps`): `film_only` meshes double their
   size from row to row, and a disk of 5 small elements ends within 2 large ones.
 - `ChartFlow.step` returns what crossed the handle loops: whoever moves vortices adds it to the quanta of the loops, or the
