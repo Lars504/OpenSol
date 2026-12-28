@@ -39,15 +39,15 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 1742-1835
 - open_sol/physics/semiconductor/: lines 1837-1909
 - open_sol/physics/species/: lines 1911-1920
-- open_sol/physics/superfluid/: lines 1922-2040
-- open_sol/plane_wave/: lines 2042-2048
-- open_sol/quantum/: lines 2050-2066
-- open_sol/quantum_well/: lines 2068-2075
-- open_sol/rcwa/: lines 2077-2086
-- open_sol/solvers/: lines 2088-2112
-- open_sol/thin_film/: lines 2114-2120
-- open_sol/viz/: lines 2122-2140
-- open_sol/web/: lines 2142-2179
+- open_sol/physics/superfluid/: lines 1922-2041
+- open_sol/plane_wave/: lines 2043-2049
+- open_sol/quantum/: lines 2051-2067
+- open_sol/quantum_well/: lines 2069-2076
+- open_sol/rcwa/: lines 2078-2087
+- open_sol/solvers/: lines 2089-2113
+- open_sol/thin_film/: lines 2115-2121
+- open_sol/viz/: lines 2123-2141
+- open_sol/web/: lines 2143-2180
 
 ## open_sol/
 
@@ -1948,7 +1948,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_vortex_count.py`: The feature vortex_count of planar superfluid films: the number of vortices from measured splittings, and which waves tell it best.
 - `definition_vortices.py`: The vortex features of the superfluid film types: vortices, random clusters, persistent currents, pins that hold vortices, their tables, the splitting of waves that run with and against the flow, and the motion of vortices.
 - `definition_vortices_3d.py`: The vortex features of the 3D superfluid film type: vortices and persistent currents on the surface of a solid, their tables and the splitting of the waves that run with and against the flow.
-- `definition_vortices_outline.py`: The features for single vortices on the film of a round body (axisymmetric film type): vortex, vortex_motion, trap_table, vortex_energy_curve; and earlier_vortices, those that a run on a flat film left.
+- `definition_vortices_outline.py`: The features for single vortices on the film of a round body (axisymmetric film type): vortex, pin_site, surface_pinning, vortex_motion, trap_table, pin_table, vortex_energy_curve; and earlier_vortices, those that a run on a flat film left.
 - `definition_wall_in_time.py`: The feature solid_motion of a flat film: how the solid under it moves in a run in time (wall_in_time.py).
 - `driven_wall.py`: DrivenWall: a vibrating solid and the superfluid film on it, driven together at one frequency after another (a frequency_response study with the coupling solid_superfluid_motion), and ResponseTensor: how far the body moves along one ...
 - `evaporation.py`: Steady evaporation of a superfluid film that a warm solid heats: the heat the film takes from the solid at every place as a law q(T) for a heat physics (heat.surface_law), the mass that evaporates, and the superflow that brings it back; ...
@@ -1996,7 +1996,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_vortex_charts.py`: Self-tests of the flow of moving vortices on films over bent faces (vortex_flow_charts): sphere, cylinder between two edges with uneven film, disk on a post, ring with a hole, against closed forms.
 - `selftests_vortices.py`: Self-tests of vortices and persistent currents on superfluid films: drift, energy and angular momentum against closed forms, a current around a hole, the splitting of waves on a disk (plane and outline), pairs in motion, refusals.
 - `selftests_vortices_3d.py`: Self-tests of vortices and persistent currents on films over 3D solids: flow on a sphere, on a bowl with an edge and on a ring against closed forms, the splitting of waves on a sphere, a disk on a post against the outline type, refusals.
-- `selftests_vortices_outline.py`: Self-test of single vortices on the film of a round body: energy, speed and motion against exact maps (even film on a disk on a post, sphere), a vortex that drifts to a rim and stays there, one lost to the post, and its rims as traps.
+- `selftests_vortices_outline.py`: Self-test of single vortices on the film of a round body: energy, speed and motion against exact maps (even film on a disk on a post, sphere), a vortex that drifts to a rim and stays there, one lost to the post, its rims as traps, pinning ...
 - `selftests_wall_flow.py`: Self-tests of vortices and currents on a vibrating solid (wall_flow.py): a body that moves as a whole, one that tilts as a gyroscope, a wall that slides under its film, the joint modes of an elastic sphere and of a disk on a post; the same ...
 - `selftests_wall_in_time.py`: Self-tests of a vibrating solid under a flat film in time (wall_in_time.py): bodies that turn about their axis against angular momentum, a film that stays while its floor turns, the push of light, a loss factor, helium that turns normal, a ...
 - `selftests_wall_motion.py`: Self-tests of a superfluid film on a vibrating solid (wall_motion.py, coupling solid_superfluid_motion): bodies on springs that carry all their helium along, elastic spheres in (r, z) with a crossing of film and solid, their losses and ...
@@ -2024,7 +2024,8 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `vortex_motion.py`: Motion of point vortices on a planar superfluid film: carried by the local superfluid velocity, slowed by mutual friction with the resting normal fluid, held by pins, released by holes and edges, born in pairs where the flow is fast, ...
 - `vortex_orbits.py`: Vortices that circle in a trap on a film at rest: OrbitLog finds their turns, since when they are held, how fast they circle and how the orbit shrinks; StillFlow is the velocity of a single one as a smooth function of its place
 - `vortex_outline.py`: RoundFilm: energy and velocity of single vortices anywhere on the film of a round body (top, rim, side, underside), from one line equation per order around the axis, and the rings of the body that hold a vortex
-- `vortex_outline_motion.py`: RoundMotion: single vortices that drift over the whole film of a round body, over its rims, and stay where a rim holds them
+- `vortex_outline_motion.py`: RoundMotion: single vortices that drift over the whole film of a round body, over its rims, and stay where a rim, a pinning site or a rough surface holds them
+- `vortex_outline_pinning.py`: RoundSites: pinning sites (vortex_pinning.PinSites) on the film of a round body
 - `vortex_pairs.py`: Pairs of opposite vortices that appear inside a planar superfluid film where the flow is faster than a given speed: where, how far apart and how many (PairNucleation)
 - `vortex_pinning.py`: Pinning of point vortices on a superfluid film: sites of a smooth potential that hold one vortex each (PinSites), a rough surface that holds slow vortices anywhere (SurfacePinning), the rules by which a vortex is caught and torn off ...
 - `vortex_signal.py`: SplittingResponse: the first-order splitting of the waves of a planar superfluid film as a function of the place of the vortices, from one solve per pair of waves instead of one flow per place
