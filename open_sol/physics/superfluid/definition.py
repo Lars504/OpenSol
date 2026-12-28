@@ -13,9 +13,8 @@ from .definition_common import (COMMON_SETTINGS, FILM_GRIDS, FILM_TYPE_NAME, LOA
                                 film_feature, film_validation, held_edge_feature, on_vibrating_solid, scalar_names,
                                 scalars_help, solver_settings)
 from .definition_estimates import memory_estimate, time_estimate
-from .definition_film_view import AUTOMATIC_RESULTS
-from .definition_topics import (set_up_topics, topic_features, topic_issues, topic_scalars, topic_settings,
-                                topic_slots, topic_studies)
+from .definition_topics import (AUTOMATIC_RESULTS, set_up_topics, topic_features, topic_issues, topic_scalars,
+                                topic_settings, topic_slots, topic_studies)
 from .definition_wall_in_time import SOLID_MOTION
 from .renderer import STATE_FIELD_NAMES, film_field_infos
 from .selftests import TEMPLATES

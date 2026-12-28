@@ -45,7 +45,8 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 - In a search 'template(s)' and 'example(s)' are no text to find: either asks for both kinds of models
   (`_MODEL_WORDS`). Other kind words (`_KIND_WORDS`) only rank their kind higher, since they are also ordinary words.
 - `PhysicsType.automatic_results`: the result callback gets runtime and feature_spec None. A model feature of the same
-  name wins.
+  name wins. `FeatureType.listed` leaves one out of models it says nothing about (`Session.automatic_results`);
+  sweeps keep those of kind 'table'. `describe_topics` and the 'features' of `describe` hold them too (key 'automatic').
 - `Registry.register_shared_feature` is for a result computed only from other results of the run: no apply, no
   selection. The model holds it on one physics by convention only.
 

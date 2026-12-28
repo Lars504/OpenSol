@@ -273,7 +273,10 @@ def _standing_issues(vctx, physics_spec, path) -> list:
 def _validate_coupling(vctx, physics_spec, feature_spec, values):
     path = feature_path(physics_spec, feature_spec)
     issues = []
-    if vctx.study_type not in OPTOMECHANICAL_STUDIES and not enabled(physics_spec, 'light_drive'):
+    if vctx.study_type == EIGENFREQUENCY_STUDY:
+        issues.append(Issue('info', path, f"the result light_coupling of '{physics_spec.name}' has g0 of every wave; "
+                                          f'the full table comes from an {OPTOMECHANICS_STUDY} study'))
+    elif vctx.study_type not in OPTOMECHANICAL_STUDIES and not enabled(physics_spec, 'light_drive'):
         issues.append(Issue('warning', path, f'filled only by an {_STUDIES_TEXT} study (this model runs {vctx.study_type}): '
                                              'its result will be missing'))
     if values['normalisation'] == 'point' and vctx.spec.dimensions != 3:
@@ -397,7 +400,7 @@ MECHANICAL_BATH = dataclasses.replace(
 _COUPLING = FeatureType(
     COUPLING_FEATURE, 'Optomechanical coupling', 'monitor', None, params=_COUPLING_PARAMS, result_kind='table',
     summary="Computes how strongly each film wave shifts or reflects a light resonance (vacuum coupling rate) in an "
-            "'Optomechanics' or 'Quantum noise' study.",
+            "'Optomechanics' or 'Quantum noise' study. An eigenfrequency study gives the main numbers by itself.",
     description=(
         'Vacuum coupling of one optical resonance to every film wave of the study. The film surface moves by eta along the '
         'normal: helium replaces the vacuum or gas outside, d omega = -(omega / 2) int eta eps0 [(eps_h - eps_a) |E_par|^2 + '

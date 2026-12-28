@@ -274,6 +274,8 @@ class FeatureType:
     # point location in its own mesh, so that physics may run on another mesh (validate: the feature-ref and one-mesh
     # study rules let it)
     located_refs: tuple = ()
+    # listed(spec, physics_spec) -> bool, automatic results only: False leaves it out of the results of such a model
+    listed: Callable | None = None
 
     def __post_init__(self):
         if not (isinstance(self.grids, tuple) and self.grids and set(self.grids) <= set(MESH_KINDS)):

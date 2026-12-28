@@ -79,12 +79,14 @@ from ...model.definition_quantum import (HEAT_FIELDS, HEAT_STATED, LIGHT_HEATING
                                          SAME_PHOTONS, noticed_heating)
 from ..mechanics.optomechanics import OPTOMECHANICS_TABLE_COLUMNS, OPTOMECHANICS_TABLE_UNITS
 from ..mechanics.optomechanics_open import OPTICAL_NORMALISATIONS, finish_table, resonance_messages
+from .crests import resonance_crests
 from .optics import (FILM_WAVES, THIN_FILM_ERROR, counter_propagating_coupling, counter_propagating_vacuum_rate,
                      fields_at, filling_shift, forward_pull, light_near_film, optical_chemical_potential, pull_density,
                      sampled_thickness_error, stored_photon_energy, surface_optical_samples)
 from .sharp_edges import edge_errors, no_edges
 from .typed_light import TypedResonance
 
+SEEN = ('yes', 'hardly', 'no', 'not known')         # does the light see a wave
 FORWARD, COUNTER_PROPAGATING = 'forward', 'counter_propagating'
 SCATTERING = (FORWARD, COUNTER_PROPAGATING)
 RATE_COLUMN = 'counter_propagating_rate'
@@ -98,6 +100,7 @@ JOINT_COLUMNS = (('g_om_film', 'rad/s/m'), ('g_om_solid', 'rad/s/m'), ('g0_film'
 TURNED_COLUMNS = (('rate_film', 'Hz'), ('rate_solid', 'Hz'))
 # waves below give no edge warning, their coupling is zero or cancels: x the largest one, x an even film as high
 _HARDLY, _DARK = 0.05, 0.01
+_NOTHING = 1e-6                                     # x an even film as high: light does not see the wave (round-off)
 _CANCEL = 0.05                                      # |film + solid| below this x (|film| + |solid|): a note follows
 DEFORMATION_COLUMNS = (('photon_number', '1'), ('stored_energy', 'J'), ('largest_pressure', 'Pa'),
                        ('largest_potential', 'm^2/s^2'), ('largest_thickening', 'm'), ('largest_thinning', 'm'),
@@ -409,6 +412,8 @@ class FilmOptomechanicalCoupling:
     opposite_waves (quantum_noise with counter-propagating light), quality_factor (Q of waves the film model leaves
     undamped; None) and quality_from (always None: a film has no thermoelastic feature)."""
     quality_from = None
+    tells_orders = True                        # warns when the order of the waves does nothing to the light
+    solid_couplings = None                     # couplings of a vibrating solid to read, None: those of its features
 
     def __init__(self, name, optical_physics, optical_mode, *, eps_helium, eps_ambient=None, scattering=FORWARD,
                  film_wave='travelling', reference_point=None, effective_index=None, quality_factor=None,
@@ -432,6 +437,7 @@ class FilmOptomechanicalCoupling:
         self.table = None
         self.messages, self.mode_messages = [], []   # (log level, text) of the last evaluate, of its optical mode
         self.tells_heat = False                # its messages say how hard heat that is left out pushes
+        self.sight = []                        # (SEEN entry, why not '') per wave of the last evaluate
 
     @property
     def label(self) -> str:
@@ -516,7 +522,8 @@ class FilmOptomechanicalCoupling:
         at_samples = _on_samples(solver, samples, shapes)
         solid = None
         if solver.wall_motion is not None:
-            solid = _SolidPart(self, solver, 'open' if samples.is_open else 'closed')
+            solid = (_TypedSolidPart(self, solver) if samples.is_typed else
+                     _SolidPart(self, solver, 'open' if samples.is_open else 'closed'))
             solid_closed, solid_used = solid.changes(modes)
             at_samples = at_samples + _mouth_motion(solver, samples, modes)
         closed = self._amplitudes(samples, at_samples, True)
@@ -533,6 +540,7 @@ class FilmOptomechanicalCoupling:
         motion = edges.on_edges(shapes) * float(self._shifts(samples))
         pulls = closed[:, 0] * (1.0 if self.scattering == FORWARD else 2.0)
         edge_error = edges.relative(motion, pulls)
+        self.sight = self._sight(solver, samples, at_samples, pulls, film[:, 0] if solid is not None else None)
         rows = [self._row(resonance, reference, closed[index], None if opened is None else opened[index], samples, solver,
                           error) + [float(edge_error[index])]
                 for index, (resonance, reference) in enumerate(zip(solve.resonances, references))]
@@ -545,7 +553,7 @@ class FilmOptomechanicalCoupling:
         rates, even_rates, qualities = (
             [row[names.index(name)] for row in rows]
             for name in ('g0' if self.scattering == FORWARD else RATE_COLUMN, 'g0_closed', 'mechanical_quality'))
-        if heating is not None and heating.coupling is self:
+        if heating is not None and heating.coupling.name == self.name:           # itself, or its copy (light_coupling)
             # the force of the heat is that of the closed form; its ratio is to the rate of the table (open cavities)
             if self.scattering == FORWARD:
                 pulls = [pull * rate / even if even else pull
@@ -676,6 +684,52 @@ class FilmOptomechanicalCoupling:
             return True
         return self.film_order == (0 if self.scattering == FORWARD else 2 * abs(samples.azimuthal_order))
 
+    def _sight(self, solver, samples, shapes, pulls, film) -> list:
+        """[(entry of SEEN, why the light does not see the wave)] per wave. shapes (n, k, q): thickness change at the
+        samples; pulls (n,): of the closed form; film (n,): the film's part where a solid vibrates too, else None."""
+        turned = self.scattering == COUNTER_PROPAGATING
+        density = np.abs(pull_density(samples, counter_propagating=turned, closed=True))
+        weights, count = samples.weights * density, len(pulls)
+        even, light_order = float(weights.sum()), samples.azimuthal_order
+        if not (count and even > 0.0):
+            return [(SEEN[2], 'the light does not reach the film')] * count
+        heights = np.abs(shapes)
+        largest = np.array([1.0 if solver.wall_motion is not None else max(float(height.max()), 1e-300)
+                            for height in heights])
+        met = np.tensordot(heights, weights, axes=2) / (even * largest)
+        lit = density[samples.weights > 0.0]
+        level, found = samples.is_typed and np.ptp(lit) <= 1e-9 * lit.max(), []
+        crests = None
+        for index, (pull, height) in enumerate(zip(np.abs(pulls), largest)):
+            share = float(pull) / (even * height)
+            if math.isnan(share):
+                found.append((SEEN[3], 'how far the solid moves the light is not typed'))
+                continue
+            if share >= _DARK:
+                found.append((SEEN[0], ''))
+                continue
+            if film is not None and abs(film[index]) >= _DARK * even:
+                text = 'the parts of film and solid cancel'
+            elif not self._shifts(samples):
+                order = abs(light_order)
+                text = ('symmetry: ' + (f'light of order {order} sees waves of order 0 (shift) and {2 * order} (turned '
+                                        f'round, {order} - -{order})' if order else
+                                        'light that is even around the axis sees waves of order 0 only')
+                        + f', this one has order {self.film_order}')
+            elif met[index] < _DARK:
+                text = 'the film hardly moves where the light is'
+            elif level:
+                text = 'the light is as strong everywhere (light_profile), so thicker and thinner places cancel'
+            else:
+                crests = crests or _crest_orders(solver)
+                around = crests[index]
+                text = ('thicker and thinner places under the light cancel'
+                        + (f' ({around} crests around)' if around else ''))
+            nothing = share <= _NOTHING
+            found.append((SEEN[2] if nothing else SEEN[1],
+                          text if nothing else f'{text}; {share:.1g} of the shift by an even film is left'))
+        return found
+
     def _corner_amplitudes(self, corners, changes, closed) -> np.ndarray:
         """_amplitudes of the changes (n, e, q) [m^2] in the corners."""
         weights = corners.pulls(self.scattering, closed)[0] * float(self._shifts(corners.samples))
@@ -738,7 +792,8 @@ class FilmOptomechanicalCoupling:
     def _notes(self, solver, samples, error, references) -> list:
         notes = [] if self.mode_messages else _far_message(samples, self.optical_mode)
         notes += _thickness_message(solver, samples, error)
-        if self.scattering == FORWARD and samples.azimuthal_order is not None and solver.azimuthal_order:
+        if (self.scattering == FORWARD and samples.azimuthal_order is not None and solver.azimuthal_order
+                and self.tells_orders):
             notes.append(('warning', f'film waves of azimuthal order {solver.azimuthal_order} change the light path as much '
                                      'as they shorten it: they do not shift a resonance that travels around the axis (g0 is '
                                      'exactly 0). Use order 0, or counter-propagating light with twice the optical order'))
@@ -751,11 +806,22 @@ class FilmOptomechanicalCoupling:
         if solver.mirror_factor != 1.0:
             notes.append(('info', f'effective masses are of the whole film, {solver.mirror_factor:g} x the drawn part '
                                   '(mirror planes)'))
+        for text in dict.fromkeys(text.partition(';')[0] for _, text in self.sight if text):
+            if not self._shifts(samples):      # said by the warning above
+                break
+            numbers = [str(number) for number, (_, own) in enumerate(self.sight, 1) if own.partition(';')[0] == text]
+            notes.append(('info', f"the light hardly sees wave {', '.join(numbers)}: {text}"))
         still = [number for number, reference in enumerate(references, 1) if reference == 0.0]
         if still:
             notes.append(('warning', f"the film does not move at the reference point in wave {', '.join(map(str, still))}: "
                                      'its effective mass and g_om there are infinite (g0 is not affected)'))
         return notes
+
+
+def _crest_orders(solver) -> tuple:
+    """Crests around per wave of the last eigen solve, None where there is no single number."""
+    crests = resonance_crests(solver)
+    return (None,) * len(solver.eigen_solve.resonances) if crests is None else crests.orders
 
 
 # ---- the vibrating solid under the film (module header) ----
@@ -765,7 +831,7 @@ class _SolidPart:
 
     def __init__(self, coupling, solver, form):
         self.coupling, forward = coupling, coupling.scattering == FORWARD
-        found = [own for own in solver.solid_physics.optomechanical_couplings
+        found = [own for own in coupling.solid_couplings or solver.solid_physics.optomechanical_couplings
                  if own.table is not None and own.optical_physics == coupling.optical_physics
                  and int(own.optical_mode) == coupling.optical_mode and own.table['scattering'] == coupling.scattering]
         if not found:
@@ -844,6 +910,50 @@ class _SolidPart:
                                   "helium_4 is right, with 'vacuum' their part is too large by the relative order (eps_helium - "
                                   '1) / (eps_solid - 1)'))
         return texts
+
+
+class _TypedSolidPart(_SolidPart):
+    """The same under typed light: shift_per_displacement [Hz/m] of the coupling of film and solid, x a_x, the
+    displacement of a vibration at its largest place (partner along x only, wall_in_time.py). Not typed: the parts of
+    the solid and all sums are nan."""
+
+    def __init__(self, coupling, solver):
+        from .wall_in_time import mode_signs
+        self.coupling, self.mirror_factor, self.name = coupling, solver.mirror_factor, 'shift_per_displacement'
+        self.shift, self.shares, modes = solver.shift_per_displacement, [], solver.solid_modes
+        if solver.static_space.kind == 'outline' and solver.azimuthal_order:
+            self.shift = 0.0                   # light that is even around the axis: exactly
+        count = len(modes.numbers)
+        self.moving, self.photoelastic, self.linewidth = np.zeros((3, count))
+        if self.shift:
+            body = modes.body                  # a planar film (solver_flat.follow_solid): both partners of each mode
+            alone = len(body.numbers)
+            self.moving[:alone] = _TWO_PI * self.shift * mode_signs(solver.solid_face, body.entities, body.shapes) * [
+                modes.largest_displacement(unit) for unit in np.eye(count)[:alone]]
+        self.closed = self.moving
+
+    def changes(self, modes) -> tuple:
+        found = super().changes(modes)
+        return found if self.shift is not None else tuple(np.full_like(part, math.nan) for part in found)
+
+    def row(self, row, film, reference, mode) -> list:
+        row = super().row(row, film, reference, mode)
+        if self.shift is None:
+            names = [name for name, _ in JOINT_COLUMNS]
+            unknown = [names.index(name) - len(names) for name in ('g_om_solid', 'g0_solid')]
+            for place in (4, 5, 8, 9, *unknown):
+                row[place] = math.nan
+        return row
+
+    def messages(self, solver) -> list:
+        if self.shift is not None:
+            return [('info', f"g_om and g0 are of joint modes: the film, and '{solver.solid_name}' by "
+                             f'shift_per_displacement = {self.shift:.6g} Hz/m')]
+        flat = solver.static_space.kind == 'planar'
+        return [('warning', f"'{solver.solid_name}' vibrates under the film, and how far that moves typed light is not "
+                            'known: g0 is left empty, g0_film is the part of the film alone. '
+                            + ('Type shift_per_displacement in the coupling solid_superfluid_motion (0: not at all)'
+                               if flat else 'A light model (optical_physics) has both parts'))]
 
 
 def _mouth_motion(solver, samples, modes) -> np.ndarray:

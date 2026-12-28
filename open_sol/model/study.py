@@ -1155,7 +1155,8 @@ def not_solved_text(key, exc) -> str:
 def _collected_feature_results(session, emit, reported):
     """_feature_results without the timing."""
     results = {}
-    for physics, feature in _result_features(session, RESULT_KINDS):
+    tables = [(physics, name) for physics, name, kind in session.automatic_results() if kind == 'table']
+    for physics, feature in _result_features(session, RESULT_KINDS) + tables:
         key = f'{physics}.{feature}'
         try:
             results[key] = session.feature_result(physics, feature)

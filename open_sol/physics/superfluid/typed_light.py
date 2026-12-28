@@ -8,8 +8,9 @@ place of a solved light model, for every film family (host numpy)."""
 # place of vacuum lowers a resonance.
 #
 # Not known, hence refused: the field inside the solid and beside its faces (helium in corners, full holes, light that
-# is turned around the axis), its change with the solid (a vibrating wall), the open-cavity form. Nothing is estimated
-# for the thickness of the film or sharp edges: the numbers are taken as those of the film as it is.
+# is turned around the axis), the open-cavity form. What a vibrating solid does to it is typed beside it
+# (optomechanics._TypedSolidPart). Nothing is estimated for the thickness of the film or sharp edges: the numbers are
+# taken as those of the film as it is.
 #
 # A 1D model is a strip `width_across` wide, whose matrices are per metre across: samples.mirror_factor (whole / drawn)
 # carries the width, so masses and photons count the strip; G is that of the strip.
@@ -58,8 +59,7 @@ class TypedResonance:
         if solver is not self.solver:
             raise ValueError(f"{self.label} belongs to the film '{self.solver.name}', not to '{solver.name}'")
         for found, what in ((solver.holes is not None or solver.filled is not None, 'holes full of helium'),
-                            (solver.corner_helium() is not None, 'helium in inner corners'),
-                            (solver.wall_motion is not None, 'a vibrating solid under the film')):
+                            (solver.corner_helium() is not None, 'helium in inner corners')):
             if found:
                 raise ValueError(f'{self.label} does not go with {what}: how that moves the light follows from the '
                                  'solved field only. Use a light model (optical_physics), or leave it out')

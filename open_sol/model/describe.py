@@ -2216,7 +2216,8 @@ def _topic_groups(registry):
         *[(name, [name]) for name in shared_names],
         ('each physics type name', [physics_type.name for physics_type in physics_types]),
         ('`<physics>.<feature>`', [f'{physics_type.name}.{feature.name}' for physics_type in physics_types
-                                   for feature in physics_type.features if feature.name not in shared_names]),
+                                   for feature in (*physics_type.features, *physics_type.automatic_results)
+                                   if feature.name not in shared_names]),
         ('each coupling type name', [coupling_type.name
                                      for coupling_type in _sorted_by_name(registry.coupling_types())]),
         ('each study type name', [study_type.name for study_type in _sorted_by_name(registry.study_types())]),
@@ -2835,8 +2836,10 @@ def _physics_entry(physics_type, shared_features):
         'scalar_outputs': physics_type.scalar_outputs_help or None,
         'source_slots': [{'name': slot, 'unit': unit, 'meaning': meaning}
                          for slot, (unit, meaning) in physics_type.source_slots.items()],
-        'features': {feature.name: _feature_entry(feature) for feature in physics_type.features
-                     if feature.name not in shared_names},
+        'features': {**{feature.name: _feature_entry(feature) for feature in physics_type.features
+                        if feature.name not in shared_names},
+                     **{result.name: {**_feature_entry(result), 'automatic': True}
+                        for result in physics_type.automatic_results}},
     }
 
 
@@ -2897,7 +2900,8 @@ def _results_section(registry, physics_types, shared_features, with_selftests=Tr
             if feature.result_kind in producers and feature.name not in shared_names:
                 producers[feature.result_kind].append(f'{physics_type.name}.{feature.name}')
         for feature in physics_type.automatic_results:
-            producers[feature.result_kind].append(f'{physics_type.name}.{feature.name} (always, no feature needed)')
+            producers[feature.result_kind].append(f"{physics_type.name}.{feature.name} ("
+                                                  f"{'by itself' if feature.listed else 'always'}, no feature needed)")
     return {
         'about': 'The user runs the commands; every command writes report files, which agents read instead of '
                  'terminal output: check.json, summary.json, log.txt and figures/*.png. summary.json has the rows of '
@@ -3242,13 +3246,16 @@ def _solvers_blocks(section):
 def _physics_blocks(entry, shared):
     """Physics type entry (the lead-ins of its fields, slots and outputs are explained once in the spec notes)."""
     name = entry['name']
+    automatic = [key for key, feature in entry['features'].items() if feature.get('automatic')]
+    own = [key for key in entry['features'] if key not in automatic]
     blocks = [[f"## Physics type `{name}` - {entry['label']}"], _text_lines(entry['description'], shared),
               [f"- Default instance name `{entry['default_instance_name']}`; studies "
                f"{_names_text(entry['supported_studies'])} (default {_value_text(entry['default_study'])})",
                f"- Backends {_names_text(entry['backends'])}; mesh kinds {_names_text(entry['grids'])}; refinement "
                f"indicator fields {_names_text(entry['indicator_fields'])}; dispersion poles "
                f"{'used' if entry['uses_dispersion'] else 'not used'}",
-               f"- Features: {_names_text(entry['features'])}, and the features of every physics type"],
+               f"- Features: {_names_text(own)}, and the features of every physics type"
+               + (f"; results without a feature: {_names_text(automatic)}" if automatic else '')],
               ['### Settings (PhysicsSpec.settings)'], _params_lines(entry['settings'], shared),
               ['### Material properties (MaterialSpec.properties)'],
               _params_lines(entry['material_properties'], shared, material=True),
@@ -3264,7 +3271,8 @@ def _physics_blocks(entry, shared):
 
 
 def _feature_blocks(physics_name, entry, shared):
-    facts = [f"Category {entry['category']}", f'selection {_selection_text(entry)}']
+    facts = (['Comes by itself, never a feature of the model'] if entry.get('automatic') else
+             [f"Category {entry['category']}", f'selection {_selection_text(entry)}'])
     if entry['requires_uniform_mesh']:
         facts.append('requires a uniform mesh (see mesh)')
     if entry['grids'] != [TENSOR_MESH]:

@@ -268,6 +268,8 @@ class SuperfluidFilmBase(PhysicsSolver):
         self.quantum_features = []             # definition_quantum.QuantumFeatureRecord of the quantum features
         self.optical_loads = []                # optomechanics.OpticalDeformation: static potentials made by light
         self.typed_lights = {}                 # typed_light.TypedResonance by feature name
+        self.light_coupling = None             # light_coupling.LightCoupling of an eigenfrequency study with light
+        self.shift_per_displacement = None     # [Hz/m] of typed light by the solid below (solver_flat.follow_solid)
         self.light_heating = self.light_drive = None     # light_heating.LightHeating, LightDrive of these features
         self.other_solids = tuple              # () -> heat physics of the model that the film does not follow
         self.warm_solid = None                 # warm_solid.WarmSolid (a light_heating is one) that warms with the waves
