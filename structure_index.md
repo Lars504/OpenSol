@@ -39,15 +39,15 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 1747-1840
 - open_sol/physics/semiconductor/: lines 1842-1914
 - open_sol/physics/species/: lines 1916-1925
-- open_sol/physics/superfluid/: lines 1927-2050
-- open_sol/plane_wave/: lines 2052-2058
-- open_sol/quantum/: lines 2060-2076
-- open_sol/quantum_well/: lines 2078-2085
-- open_sol/rcwa/: lines 2087-2096
-- open_sol/solvers/: lines 2098-2122
-- open_sol/thin_film/: lines 2124-2130
-- open_sol/viz/: lines 2132-2150
-- open_sol/web/: lines 2152-2189
+- open_sol/physics/superfluid/: lines 1927-2051
+- open_sol/plane_wave/: lines 2053-2059
+- open_sol/quantum/: lines 2061-2077
+- open_sol/quantum_well/: lines 2079-2086
+- open_sol/rcwa/: lines 2088-2097
+- open_sol/solvers/: lines 2099-2123
+- open_sol/thin_film/: lines 2125-2131
+- open_sol/viz/: lines 2133-2151
+- open_sol/web/: lines 2153-2190
 
 ## open_sol/
 
@@ -2024,6 +2024,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `volume.py`: BulkPotential: velocity potential of the superfluid helium that fills holes, slots and gaps (real finite elements on the filled mesh elements: tetrahedra, or (r, z) triangles at azimuthal order m) and its join to the film on the free ...
 - `vortex_count.py`: VortexCount: how many vortices a planar superfluid film holds, from the measured splittings of its waves: signal of one quantum per wave, best weights, net number with its error
 - `vortex_drift.py`: Film in motion as its vortices feel it (runs in time): the velocity that waves, light and heat give each vortex, read from the thickness and the velocity potential of the moment by a fit over several elements
+- `vortex_energy.py`: Steps back to the energy: what keeps vortices that move for long on the lines the energy of their flow allows, on flat films and on the faces of solids
 - `vortex_flow.py`: Incompressible flow of point vortices and persistent currents on a superfluid film at rest: FilmEdges (the closed edge lines of a planar film), FilmFlow (its stream function by finite elements, the logarithms at the vortices kept analytic) ...
 - `vortex_flow_charts.py`: ChartFlow: the flow of point vortices and currents on a film over bent faces, for vortices that move: one factor for all places, closed forms in charts (film_charts) near every vortex
 - `vortex_flow_surface.py`: SurfaceFlow: the incompressible flow of point vortices, currents around edge lines and currents around handles on a film over faces of a 3D solid (its stream function by finite elements, the logarithm at each vortex kept analytic)
