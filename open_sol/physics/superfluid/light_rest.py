@@ -37,7 +37,6 @@ import numpy as np
 from ...core.backend import to_host
 from ...core.constants import HBAR
 from ...fem.diffusion import element_means
-from ...model.definition_quantum import noticed_heating
 from ..heat.solver import CAPACITY_MATERIALS
 from ..heat.surface_law import entity_temperature
 from .absorbed_light import absorbed_light, index_weight
@@ -45,6 +44,7 @@ from .evaporation import CLOSED, RESERVOIR, FilmEvaporation, gas_law
 from .helium_data import SPECIFIC_GAS_CONSTANT
 from .solver import MEAN_THICKNESS, VOLUME
 from .thermal import span
+from .warm_solid import apart_text
 
 ALONG_FILM, FROM_GAS = 'film', 'gas'           # helium_supply
 FIXED_AMOUNTS = (MEAN_THICKNESS, VOLUME)
@@ -225,11 +225,9 @@ class LightRest:
         shift = self._index_shift(heating, optical, samples, heat, None if solid_range is None else
                                   solid_range[1] - start)
         self._tell(solver, heating, law, power, film, solid_range, change, shift)
-        if cold is not None and float(np.abs(cold - start).max()) > noticed_heating(start):
-            self.messages.append(('warning', (
-                f"{heating.label}: heat '{heat.name}' has {span(float(cold.min()), float(cold.max()))} K under the "
-                f'film without this light, the temperature setting of the film is {start:.4g} K: hold the clamp of the '
-                'solid at the temperature of the setting')))
+        text = '' if cold is None else apart_text(heat, cold, start, ' without this light')
+        if text:
+            self.messages.append(('warning', f'{heating.label}: {text}'))
 
     def _take(self, solver, film, lifted) -> None:
         space = solver.static_space

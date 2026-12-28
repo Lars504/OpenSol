@@ -348,8 +348,11 @@ def _check_time(results_by_name):
     checks, linear = SubChecks(), _in_light()
     step, expected = _TWO_PI / linear['omega'].real / _STEPS, linear['omega']
     for name, results in results_by_name.items():
-        for record in results.session.physics[_PHYSICS].time_stepper.conservation_records():
-            checks.add_error(f"{name}_{record['check']}", record['residual'], 1e-8)
+        balances = {record['check']: record['residual'] for record in results.summary()['conservation']['checks']}
+        checks.add(f'{name}_balances', set(balances) == {'film_energy_balance', 'film_heat_balance',
+                                                         'solid_heat_balance', 'film_volume_balance'}, sorted(balances))
+        for check, residual in balances.items():
+            checks.add_error(f'{name}_{check}', residual, 1e-8)
 
     # the growing wave: s[i + 1] + b s[i] + c s[i - 1] = const
     shift = results_by_name['small'].result(_PHYSICS, 'laser')['series']['resonance_shift'][(_RISE + 2) * _STEPS:]

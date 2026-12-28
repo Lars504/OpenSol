@@ -109,6 +109,14 @@ class LightShares:
         return (0.0 * value if self.no_pull is None else value - energy(self.no_pull),
                 value - energy(self.no_heat))
 
+    @staticmethod
+    def _pull_remedy(solver) -> str:
+        if solver.vortices is None or not solver.vortices.outline:
+            return 'Add light_pattern with as many photons'
+        if solver.light_heating.coupling.typed_light is None:
+            return 'Add optical_deformation with as many photons'
+        return 'optical_deformation adds it, but needs a light model that is solved instead of typed light'
+
     def note(self, solver) -> str:
         """How much each moves D, and whether the heat works with the pull or against it."""
         weights, cold = solver.static_space.load(1.0), self.no_heat
@@ -120,7 +128,7 @@ class LightShares:
                 f'(thickness {span(self.thickness / cold[0] - 1.0)}, superfluid fraction {span(fraction)})')
         if self.no_pull is None:
             missing = '' if solver.light_heating is None else (
-                ': the film has the heat of the light without its pull. Add optical_deformation with as many photons')
+                ': the film has the heat of the light without its pull. ' + self._pull_remedy(solver))
             return f'{text}. No light pulls on this film{missing}'
         pull, heat = self.mass - self.no_pull[1], self.mass - cold[1]
         pull, heat = (own - float(weights @ own / weights.sum()) for own in (pull, heat))

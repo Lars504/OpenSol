@@ -1006,19 +1006,26 @@ class OpticalDeformation:
         if (light.optical_physics, light.optical_mode) != (self.optical_physics, self.optical_mode):
             return [('info', f"{pull}, but not their heat: {heating.label} knows that of the light of '{light.name}' "
                              'only')]
-        steady = heating.steady_photons
-        if steady and abs(photons - steady) <= SAME_PHOTONS * steady:
-            return []
-        rise = abs(photons - steady) * max((force.heating_per_photon for force in heating.forces), default=math.nan)
-        noticed = rise > noticed_heating(solver.film_heat.start)
-        if steady:
-            return [('warning' if noticed else 'info', (
-                f'{pull}, but the heat of {steady:.4g} (steady_photons of {heating.label})'
-                + (f', a difference of about {rise:.2g} K' if math.isfinite(rise) else '')
-                + ': one light has one photon number, so give both the same'))]
+        return pull_without_heat(solver, pull, photons)
+
+
+def pull_without_heat(solver, pull, photons) -> list:
+    """[(level, text)] where the film at rest has the `pull` (text) of `photons`, but solver.light_heating the heat of
+    another number."""
+    heating = solver.light_heating
+    steady = heating.steady_photons
+    if steady and abs(photons - steady) <= SAME_PHOTONS * steady:
+        return []
+    rise = abs(photons - steady) * max((force.heating_per_photon for force in heating.forces), default=math.nan)
+    noticed = rise > noticed_heating(solver.film_heat.start)
+    if steady:
         return [('warning' if noticed else 'info', (
-            f'{pull}, but not their heat' + (f', which would warm it by up to {rise:.2g} K' if math.isfinite(rise) else '')
-            + f': give {heating.label} steady_photons {photons:.4g}'))]
+            f'{pull}, but the heat of {steady:.4g} (steady_photons of {heating.label})'
+            + (f', a difference of about {rise:.2g} K' if math.isfinite(rise) else '')
+            + ': one light has one photon number, so give both the same'))]
+    return [('warning' if noticed else 'info', (
+        f'{pull}, but not their heat' + (f', which would warm it by up to {rise:.2g} K' if math.isfinite(rise) else '')
+        + f': give {heating.label} steady_photons {photons:.4g}'))]
 
 
 class DarkFilm:

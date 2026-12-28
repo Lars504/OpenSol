@@ -1387,7 +1387,8 @@ _RESULTS_NOTES = (
         'that did not converge keeps status completed (partial for a sweep with failed values) and says so in '
         'message; its derived values and results are those of the last iteration.',
         'conservation (null when the run did not finish) {status ok | warning | failed | none (nothing checked) | '
-        'error (the checks raised; error text), checks [{check, physics, source (feature, "solver" or "terminals"), '
+        'error (the checks raised: error text; or one record is broken: skipped says why), '
+        'checks [{check, physics, source (feature, "solver" or "terminals"), '
         'label, residual (relative, >= 0), warn_above, fail_above (null: never fails), status ok | warning | failed, '
         'terms {name: value}, note}], skipped [{check, physics, source, reason}]}: cheap balances of every run '
         '(model.conservation CHECKS): em_power_balance (em_fdfd_ez / _hz, worst driven solve: source power '

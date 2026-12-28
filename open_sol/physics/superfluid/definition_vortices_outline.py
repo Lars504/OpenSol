@@ -140,6 +140,11 @@ def _curve_result(session, solver, values, feature_spec, options):
 # ---- validation ----
 def _validate_single(vctx, physics_spec, feature_spec, values):
     issues = _validate_vortex(vctx, physics_spec, feature_spec, values)
+    if vctx.study_type == TIME_DEPENDENT_STUDY:
+        issues.append(Issue('info', feature_path(physics_spec, feature_spec), (
+            'stays where it is in a time_dependent run of a round film, which is even around the axis. All it does '
+            'there is to thin the film at rest by the pressure of its flow averaged around the axis: waves even '
+            'around the axis run across that flow')))
     if values['angles'] is not None and all(isinstance(name, str) for name in feature_spec.selection or ()):
         count = len(vctx.objects(feature_spec.selection)) + len(values['positions'] or ())
         try:
@@ -216,7 +221,8 @@ AXISYMMETRIC_FEATURES = (
         description='One quantised vortex at every place, on any coated face. quantum_number > 0 turns '
                     'counter-clockwise seen against the outward normal: on the underside, seen from above, clockwise. '
                     'For the waves it counts as its flow averaged around the axis, which is all of it in the first '
-                    'order of a splitting (waves of one azimuthal_order; as spread_vortices at one radius). '
+                    'order of a splitting (waves of one azimuthal_order; as spread_vortices at one radius). In a '
+                    'time_dependent run it stays where it is. '
                     'vortex_table, flow_table, vortex_motion and trap_table take the whole flow, over rims and side to '
                     'the post or poles. On a body coated all round the quanta must add up to 0. Not with '
                     f'spread_vortices or corner_helium. {_ON_A_SOLID}',

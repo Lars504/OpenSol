@@ -10,10 +10,41 @@ from dataclasses import replace
 
 import numpy as np
 
+from ...model.definition_quantum import noticed_heating
 from ..heat.harmonic_heat import HarmonicHeat
-from .thermal import SOLID_TEMPERATURE, mode_groups
+from ..heat.surface_law import entity_temperature
+from .thermal import SOLID_TEMPERATURE, mode_groups, span
 
+TEMPERATURE_COUPLING = 'heat_superfluid_temperature'   # = coupling.definitions_superfluid's (not imported)
 SAME_WAVE = 0.5                # overlap below which a wave on the warm solid is another one than that found
+
+
+def apart_text(heat, temperature, start, when='') -> str:
+    """'' or what is wrong where the solid of a heat physics has other temperatures [K] under the film than `start`, the
+    setting of the film; when: for a state of the solid that is not the present one."""
+    temperature = temperature[~np.isnan(temperature)]
+    if not (temperature.size and float(np.abs(temperature - start).max()) > noticed_heating(start)):
+        return ''
+    found = span(float(temperature.min()), float(temperature.max()))
+    return (f"heat '{heat.name}' has {found} K under the film{when}, the temperature setting of the film is "
+            f'{start:.4g} K: hold the clamp of the solid at the temperature of the setting')
+
+
+def apart_solids(solver) -> list:
+    """[(name, apart_text)] of every heat physics of the model (solver.other_solids) that nothing makes the film
+    follow."""
+    if solver.film_heat is None or solver.light_heating is not None and solver.light_heating.photons_at_rest:
+        return []                              # light_rest tells it of the solid before the light
+    found = []
+    for heat in solver.other_solids():
+        if heat.domain.mesh is solver.domain.mesh:
+            text = apart_text(heat, entity_temperature(heat)[solver.static_space.dof_entities], solver.film_heat.start)
+            if text:
+                follow = '' if solver.time_stepper is not None else (             # refused in time
+                    f', or let the film follow with the coupling {TEMPERATURE_COUPLING}')
+                found.append((heat.name, f'{text}{follow}. Here the film and its waves are those at the setting all '
+                                         'the same'))
+    return found
 
 
 class WarmSolid:

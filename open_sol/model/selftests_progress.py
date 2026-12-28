@@ -278,7 +278,21 @@ def _check_result_warnings(_results_by_name):
     _run_text_checks(checks.add)
     _build_memory_checks(checks.add)
     _start_point_checks(checks.add)
+    _broken_record_checks(checks.add)
     return checks.result()
+
+
+def _broken_record_checks(add):
+    """A solver record of an unknown name is an error of its own: the record beside it is judged."""
+    from types import SimpleNamespace
+
+    from .conservation import conservation_messages, conservation_record
+    records = [{'check': 'no such balance', 'residual': 0.0}, {'check': 'heat_balance', 'residual': 0.01}]
+    solver = SimpleNamespace(conservation_records=lambda: records)
+    record = conservation_record(SimpleNamespace(closed=False, physics={'film': solver}), None, {})
+    warned, failed, broken = conservation_messages(record)
+    add('broken_record', record['status'] == 'error' and [entry['check'] for entry in record['checks']] == [
+        'heat_balance'] and len(warned) == len(broken) == 1 and not failed and 'no such balance' in broken[0], record)
 
 
 def _raised(read, *arguments):
@@ -386,7 +400,8 @@ PROGRESS_SELFTEST_CASES = (
                     'about a scalar output missing only before the first step, and warns once of one that is missing '
                     'later or never comes, of a wrong name and of a division by zero. Made-up failures of a sweep '
                     'become one error text each with the values they cost, study events print as short lines, and '
-                    'numpy scalars in a table become plain numbers. error = number of failed '
+                    'numpy scalars in a table become plain numbers. A balance of an unknown name is an error '
+                    'and the one beside it is still judged. error = number of failed '
                     'sub-checks, tolerance 0.',
         specs=no_runs,
         check=_check_result_warnings,

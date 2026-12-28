@@ -63,6 +63,7 @@ _ENDS = {'plane': (0.0, 0.0), 'plane_linear': (0.0, 0.0), 'cylinder': (0.0, _SID
 
 def _check(results_by_name):
     from ..physics.superfluid.helium_data import entropy_integral
+    from ..physics.superfluid.warm_solid import apart_solids
     checks = SubChecks()
     lift = entropy_integral(_WARM) - entropy_integral(_COLD)
     checks.add_relative('phonon_entropy', lift, 1.73 * (_WARM ** 4 - _COLD ** 4), 0.05)
@@ -75,6 +76,9 @@ def _check(results_by_name):
         checks.add_bound(f'{name}_thicker_where_warm', thick / thin, 1.03, at_least=True)
         film = results_by_name[name].session.physics[_FILM]                         # the waves: the mean, its helium
         checks.add_relative(f'{name}_waves', film.film_heat.temperature, 0.5 * (_COLD + _WARM), _TOLERANCE)
+        film.other_solids = lambda name=name: [results_by_name[name].session.physics[_HEAT]]       # as if not coupled
+        said = apart_solids(film)
+        checks.add(f'{name}_solid_apart', len(said) == 1 and 'under the film' in said[0][1], said)
         checks.add(f'{name}_helium', film.helium.temperature == film.film_heat.temperature, film.helium.temperature)
     return checks.result()
 

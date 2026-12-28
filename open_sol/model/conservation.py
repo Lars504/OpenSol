@@ -43,6 +43,8 @@ CHECKS = {
                                         'the largest volume that moved)'),
     'film_heat_balance': (1e-6, 1e-3, 'heat absorbed by a superfluid film = stored + passed on to the solid + taken by '
                                       'evaporation + turned into flow (time_dependent study with absorbed_power)'),
+    'solid_heat_balance': (1e-6, 1e-3, 'heat absorbed by the solid under a superfluid film + heat from the film = '
+                                       'stored + passed on to its cold places (time_dependent study with light)'),
     'ray_energy_balance': (1e-9, 1e-6, 'emitted ray energy = wall + air absorption + escaped + leaked + remaining + '
                                        'dropped (ray acoustics)'),
     'species_balance': (1e-6, 1e-3, 'change of the dissolved and surface-bound amount = inflow + production (species '
@@ -75,13 +77,15 @@ _CONTACT_FEATURES = frozenset({'ohmic_contact', 'schottky_contact'})   # drift_d
 _TERMINAL_COLUMNS = ('current', 'charge')
 _CARRIER_COLUMNS = ('electron_current', 'hole_current')   # drift_diffusion contact parts of 'current'
 _RAISED_REASON = 'check raised '   # start of the skipped reason of a check that raised (conservation_messages warns)
+_BROKEN_REASON = 'broken record: '   # the same of a record that cannot be judged (an error: a bug of the program)
 
 
 def conservation_record(session, spec, results, sweep_results=()) -> dict:
-    """summary.json 'conservation' {status: ok | warning | failed | none, checks [record], skipped [{check, physics,
-    source, reason}]} of a run: the solver hooks of the live session (None: none) and the result dicts `results`
+    """summary.json 'conservation' {status: ok | warning | failed | error | none, checks [record], skipped [{check,
+    physics, source, reason}]} of a run: the solver hooks of the live session (None: none), the result dicts `results`
     ({'physics.feature': host result}) and `sweep_results` ([{key: result} per sweep value]). A check that raises is
-    a skipped entry with its error text (one broken check must not cost the report)."""
+    a skipped entry with its error text (one broken check must not cost the report); so is a record that cannot be
+    judged, such as one of an unknown name, and the status is then 'error' unless a check failed."""
     records, skipped = [], []
     if session is not None and not session.closed:
         for name, solver in session.physics.items():
@@ -95,19 +99,30 @@ def conservation_record(session, spec, results, sweep_results=()) -> dict:
             if entries:
                 _collect(records, skipped, 'results', label, 'results',
                          lambda entries=entries, label=label: _result_records(spec, entries, label))
-    judged = [_judged(record) for record in records]
+    judged, broken = [], False
+    for record in records:
+        try:
+            judged.append(_judged(record))
+        except (KeyError, TypeError, ValueError) as exc:           # that one only: the others stay checked
+            broken = True
+            skipped.append({'check': str(record.get('check')), 'physics': record['physics'], 'source': record['source'],
+                            'reason': f'{_BROKEN_REASON}{type(exc).__name__}: {exc}'})
     statuses = {record['status'] for record in judged}
-    status = ('failed' if 'failed' in statuses else 'warning' if 'warning' in statuses
+    status = ('failed' if 'failed' in statuses else 'error' if broken else 'warning' if 'warning' in statuses
               else 'ok' if judged else 'none')
     return {'status': status, 'checks': judged, 'skipped': skipped}
 
 
 def conservation_messages(record):
-    """(warning texts, failure texts) of a conservation_record: one line per check above its threshold, and a warning
-    per check that raised (a broken check is never a quiet skip)."""
+    """(warning texts, failure texts, error texts) of a conservation_record: one line per check above its threshold, a
+    warning per check that raised, an error per record that cannot be judged (a broken check is never a quiet skip; an
+    error says nothing about the results)."""
     warnings = [f"conservation checks of {'.'.join(part for part in (entry['physics'], entry['source']) if part)} did "
                 f"not run: {entry['reason']}" for entry in record['skipped']
                 if entry['reason'].startswith(_RAISED_REASON)]
+    errors = [f"conservation check {entry['check']} ({entry['physics']}.{entry['source']}) could not be judged, the "
+              f"others were: {entry['reason'][len(_BROKEN_REASON):]}" for entry in record['skipped']
+              if entry['reason'].startswith(_BROKEN_REASON)]
     failures = []
     for check in record['checks']:
         if check['status'] == 'ok':
@@ -121,7 +136,7 @@ def conservation_messages(record):
         text = (f"conservation check {check['check']} ({where}{', ' + check['label'] if check.get('label') else ''}): "
                 f"{judged} ({CHECKS[check['check']][2]}); terms {_terms_text(check['terms'])}")
         (failures if check['status'] == 'failed' else warnings).append(text)
-    return warnings, failures
+    return warnings, failures, errors
 
 
 def _collect(records, skipped, kind, physics, source, produce):
