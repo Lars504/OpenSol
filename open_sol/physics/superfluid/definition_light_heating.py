@@ -1,28 +1,36 @@
 """Topic 'heat of light' of the superfluid film types: light_heating (absorbed light warms solid and film, and the heat
-pushes the film waves) and light_drive (a modulated laser in a frequency response), their validation."""
+pushes the film waves) and light_drive (a laser in a frequency response or a run in time), their validation."""
 # Runtime: light_heating. The heat physics runs before the film as a background physics of the same study; the columns
 # are written by the optomechanical_coupling whose light heats, where the quantum studies read them
 # (definition_quantum).
 import math
 
-from ...core.constants import TENSOR_MESH
+from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.solver_base import ResultNotSolved
 from ...model.definition_quantum import LIGHT_HEATING_COLUMNS, LIGHT_HEATING_FEATURE, light_is_absorbed
+from ...model.definition_helpers import plain_number
 from ...model.schema import (FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES, TIME_DEPENDENT_STUDY, FeatureType, Issue,
                              Param, feature_path)
 from ..heat.harmonic_heat import cold_library_warning
 from . import definition_optomechanics         # not its FEATURES tuples: definition_topics would find them here
 from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, FILM_GRIDS, FILM_TEMPERATURE_FEATURE,
-                                FILM_TYPE_NAME, EVAPORATION_FEATURE, _validate_drive, enabled, on_vibrating_solid)
+                                FILM_TYPE_NAME, EVAPORATION_FEATURE, LIGHT_DRIVE_FEATURE, _validate_drive, enabled,
+                                on_vibrating_solid)
 from .definition_corners import CORNER_FEATURE
 from .definition_filling import AUTOMATIC, FILLED_FEATURE
 from .definition_thermal import _SOLID_PARAMS, SUBSTRATE_FEATURE
 from .definition_vortices import FLOW_FEATURES, MOTION_FEATURE
 from .light_heating import FILM, SOLID, LightDrive, LightHeating
+from .light_in_time import NO_HEAT, NO_LIGHT_MODEL
 from .optomechanics import FORWARD
 
-LIGHT_DRIVE_FEATURE = 'light_drive'
-SCALARS = {name: f'last driven frequency, {LIGHT_DRIVE_FEATURE}' for name in ('loop_gain_re', 'loop_gain_im')}
+SCALARS = {**{name: f'last driven frequency, {LIGHT_DRIVE_FEATURE}' for name in ('loop_gain_re', 'loop_gain_im')},
+           **{name: f'time-dependent study, {LIGHT_DRIVE_FEATURE}: {text}' for name, text in (
+               ('photon_number', 'photons in the resonance now'),
+               ('resonance_shift', 'shift of the light resonance by the film now, against that of the film at rest at '
+                                   'the start [Hz]'),
+               ('absorbed_power', 'light that turns into heat now [W], whole body'),
+               ('solid_heating', 'largest temperature of the solid now less the temperature setting [K]'))}}
 _LUMPED = ('solid_heat_capacity', 'solid_conductance')
 _TWO_PI = 2.0 * math.pi
 
@@ -65,13 +73,22 @@ def _apply_drive(ctx, solver, feature_spec, values, selection):
         return solver.light_heating
     solver.light_drive = LightDrive(feature_spec.name, heating, values['photon_number'], values['detuning'],
                                     values['modulation'])
+    if solver.time_stepper is not None:
+        from .definition_nonlinear import _film_heat
+        from .light_in_time import LaserPower, LightInTime
+        solver.light_drive.in_time = light = LightInTime(solver.light_drive, heating, LaserPower(
+            values['switch_on'], values['rise_time'], values['modulation'], values['modulation_frequency']))
+        solver.time_stepper.include(heating().name if solver.light_heating is not None else '')
+        solver.time_stepper.set_light(feature_spec.name, light, _film_heat)
     return solver.light_drive
 
 
 def _drive_result(session, solver, drive, feature_spec, options):
-    if not drive.rows:
-        raise ResultNotSolved(f'not solved yet: {drive.label} needs a {FREQUENCY_RESPONSE_STUDY} study')
-    return drive.result()
+    found = drive if drive.in_time is None else drive.in_time
+    if not found.rows:
+        raise ResultNotSolved(f'not solved yet: {drive.label} needs a {FREQUENCY_RESPONSE_STUDY} or a '
+                              f'{TIME_DEPENDENT_STUDY} study')
+    return found.result()
 
 
 # ---- validation ----
@@ -101,9 +118,9 @@ def _validate_heating(vctx, physics_spec, feature_spec, values):
                         f'({count} there: name one in coupling)' if count else '(add one)'))
     if values['absorption_rate'] == 0.0:                       # no heat: nothing below matters
         return issues + [Issue('error', path, text) for text in texts]
-    if vctx.study_type == TIME_DEPENDENT_STUDY:
-        texts.append('light that pushes a film in time by its heat is not available yet: use an optomechanics, '
-                     'quantum_noise or frequency_response study')
+    if vctx.study_type == TIME_DEPENDENT_STUDY and not enabled(physics_spec, LIGHT_DRIVE_FEATURE):
+        issues.append(Issue('info', path, f'has no effect in this study without a {LIGHT_DRIVE_FEATURE}, the laser '
+                                          'that gives the light'))
     if not enabled(physics_spec, FILM_TEMPERATURE_FEATURE):
         texts.append(f"add a '{FILM_TEMPERATURE_FEATURE}' feature: heat acts on the film by its temperature")
     declared = (definition_optomechanics.FLAT_FEATURES if physics_spec.type == FILM_TYPE_NAME else
@@ -179,12 +196,16 @@ def _solid_texts(vctx, physics_spec, values) -> list:
     mesh = vctx.mesh
     if mesh is not None and mesh.kind == TENSOR_MESH:
         return ['heat_physics needs triangles or tetrahedra']
+    if mesh is not None and mesh.kind == TETRAHEDRON_MESH and vctx.study_type == TIME_DEPENDENT_STUDY:
+        return ['a run in time does not solve the heat of a 3D solid: give solid_heat_capacity and solid_conductance '
+                'instead of heat_physics']
     return []
 
 
 def _validate_light_drive(vctx, physics_spec, feature_spec, values):
     path = feature_path(physics_spec, feature_spec)
-    if vctx.study_type != FREQUENCY_RESPONSE_STUDY:
+    in_time = vctx.study_type == TIME_DEPENDENT_STUDY
+    if not in_time and vctx.study_type != FREQUENCY_RESPONSE_STUDY:
         extra = ' (there a cavity_drive on the light model drives)' if vctx.study_type in OPTOMECHANICAL_STUDIES else ''
         return [Issue(entry.level, path, entry.message + extra)
                 for entry in _validate_drive(vctx, physics_spec, feature_spec, values)]
@@ -196,15 +217,45 @@ def _validate_light_drive(vctx, physics_spec, feature_spec, values):
     else:
         coupling = _coupling_spec(physics_spec, (heating[0].params or {}).get('coupling'))
         if coupling is not None and not (coupling.params or {}).get('typed_resonance'):
-            texts.append('this study does not solve light: give the resonance by its numbers (a '
-                         f"typed_optical_resonance, named in typed_resonance of '{coupling.name}')")
+            texts.append(f"{NO_LIGHT_MODEL} ('{coupling.name}')")
     if enabled(physics_spec, CORNER_FEATURE):
         texts.append(f'not with {CORNER_FEATURE}: typed light does not know its field there')
     if on_vibrating_solid(vctx, physics_spec):
         texts.append('not on a film whose solid vibrates: remove one of the two')
+    if in_time:
+        return ([Issue('error', path, text) for text in texts]
+                + _in_time_issues(vctx, physics_spec, values, heating, path))
     if values['modulation'] == 0.0 and len(enabled(physics_spec, 'pressure_drive', 'heat_drive')) == 0:
         texts.append('modulation 0 and no other drive: nothing oscillates. Give a modulation, or add a pressure_drive')
     return [Issue('error', path, text) for text in texts]
+
+
+def _in_time_issues(vctx, physics_spec, values, heating, path) -> list:
+    """What a run in time needs of the laser, and the speed of the light as far as the drawing tells."""
+    from .definition_estimates import expected_automatic_step
+    from .light_in_time import slow_light_text
+    from .nonlinear import STEPS_PER_PERIOD
+    issues = []
+    if values['modulation'] > 1.0:
+        issues.append(Issue('error', path, 'a modulation above 1 would make the power of the laser negative for part '
+                                           'of the time'))
+    if values['modulation'] and values['modulation_frequency'] is None:
+        issues.append(Issue('error', path, 'a run in time needs the modulation_frequency of the modulation'))
+    coupling = _coupling_spec(physics_spec, (heating[0].params or {}).get('coupling')) if heating else None
+    light = None if coupling is None else (coupling.params or {}).get('typed_resonance')
+    light = next((entry for entry in physics_spec.features
+                  if light and entry.name == str(light).rpartition('.')[2]), None)
+    linewidth = None if light is None else plain_number((light.params or {}).get('linewidth'), vctx.parameters)
+    settings = vctx.values(vctx.registry.physics_type(physics_spec.type).settings, physics_spec.settings)
+    if linewidth and settings is not None and vctx.mesh is not None:
+        step = max(expected_automatic_step(settings, vctx.mesh, vctx, physics_spec), settings['time_step'] or 0.0)
+        text = slow_light_text(float(linewidth), 1.0 / (STEPS_PER_PERIOD * step))      # 0 Hz: a film not known before
+        if text:                                               # smallest elements here, the mean in the run: no refusal
+            issues.append(Issue('warning', path, f'{text}. The run refuses this if the mesh is so fine on most of the '
+                                                 'film'))
+    if heating and (heating[0].params or {}).get('absorption_rate') == 0.0:
+        issues.append(Issue('info', path, NO_HEAT))
+    return issues
 
 
 _COLUMN_NAMES = ', '.join(name for name, _ in LIGHT_HEATING_COLUMNS)
@@ -266,33 +317,56 @@ FEATURES = (
             'warming is reported, not put into the waves: they are those at the temperature of the setting. Needs '
             f'film_temperature and {SUBSTRATE_FEATURE}, whose conductance is the boundary between solid and film. In a '
             f'frequency_response study add a {LIGHT_DRIVE_FEATURE}. Waves of azimuthal order >= 1 get no net push from '
-            'light that runs around the axis. Not with vortices, holes full of helium, a vibrating solid, scattering '
-            'counter_propagating or runs in time.'),
+            'light that runs around the axis. Not with vortices, holes full of helium, a vibrating solid or scattering '
+            f'counter_propagating. In a time_dependent study the {LIGHT_DRIVE_FEATURE} heats film and solid step '
+            'by step (heat_physics of an axisymmetric model or a solid of one temperature), steady warming included.'),
         apply=_apply_heating, validate=_validate_heating, grids=FILM_GRIDS),
     FeatureType(
         LIGHT_DRIVE_FEATURE, 'Laser that drives the film', 'source', None, result_kind='xy',
         params=(
             Param('photon_number', 'float', None, label='Photons in the resonance', unit='1', min=0.0,
-                  min_exclusive=True, help='Mean number at the given detuning.',
+                  min_exclusive=True, help='Mean number at the given detuning. In a run in time: with the film at rest '
+                                           'and cold; it changes as the film moves the resonance under the laser.',
                   tip='Mean number of photons the laser keeps in the resonance.'),
             Param('detuning', 'float', None, label='Detuning', unit='1',
                   help='Laser minus resonance in linewidths, > 0: laser above (blue). -0.5 and 0.5 are the steepest '
-                       'points of the line.',
+                       'points of the line. In a run in time: from the resonance of the film at rest without light, '
+                       'the laser stays there.',
                   tip='How far the laser is from the resonance, in linewidths.\n\n0.5: half a linewidth above it.'),
             Param('modulation', 'float', 0.0, label='Modulation of the power', unit='1', min=0.0,
                   help='Relative peak amplitude m of the laser power, 1 + m cos(omega t), at the frequencies of the '
                        'study; results are linear in it. 0: constant laser, with another drive on the film.',
                   tip='How strongly the laser power is modulated.\n\n0: constant; then something else must drive the '
-                      'film.')),
+                      'film.'),
+            Param('modulation_frequency', 'float', None, label='Modulation frequency', unit='Hz', min=0.0,
+                  min_exclusive=True, optional=True,
+                  help='Of a time_dependent study: power x (1 + m sin(2 pi f (t - switch_on))), m = modulation up to '
+                       '1. A frequency_response study takes its own frequencies.',
+                  tip='How fast the laser power goes up and down in a run in time.'),
+            Param('switch_on', 'float', 0.0, label='Switch the laser on at', unit='s', min=0.0,
+                  help='Of a time_dependent study: no light before this time.',
+                  tip='When the laser starts in a run in time.'),
+            Param('rise_time', 'float', 0.0, label='Rise time', unit='s', min=0.0,
+                  help='Of a time_dependent study: from switch_on on the power rises as sin^2 over this time. 0: at '
+                       'once, which itself starts waves. Several periods of the wave of interest start it gently.',
+                  tip='How long the laser takes to reach full power in a run in time.\n\n0: at once.')),
         summary='A laser near the light resonance: film waves change the light, the light pushes and warms the film, '
                 'and this loop damps the waves or lets them grow.',
         description=(
-            f'For frequency_response studies, with {LIGHT_HEATING_FEATURE} and typed light. Every drive of the film is '
+            f'With {LIGHT_HEATING_FEATURE} and typed light. Frequency_response studies: every drive of the film is '
             'answered with the light in the loop: radiation pressure and heat of the absorbed light follow the shift '
             'of the resonance by the film, through the linewidth of the light. Series vs frequency [Hz]: '
             'photon_modulation (relative change of the photon number), resonance_shift [Hz], loop_gain (light and film '
             'once around; 1: a wave that keeps itself going), solid_heating [K], the largest temperature change in the '
             'solid. Scalars loop_gain_re and loop_gain_im belong to the last frequency. A warning names a wave that '
-            'grows by itself: the steady response does not exist then.'),
+            'grows by itself: the steady response does not exist then. '
+            'Time_dependent studies: the film moves the resonance, the number of photons follows at once (refused '
+            'for a linewidth below 20 x the fastest wave of the run), radiation pressure and heat act on the moving '
+            'film, and film and solid warm, so a wave that feeds itself grows until it swings steadily, and one '
+            'that is cooled dies out. Series vs time [s]: photon_number, resonance_shift [Hz] against the film at '
+            'rest at the start, absorbed_power [W] of the whole body, solid_heating [K], the largest in the solid; '
+            'scalars of these names hold the last values. The notes of the result tell the photon number from which '
+            'a wave grows and the swing it should reach. An initial_mode near that swing saves the time of growing. '
+            'The balances are in the conservation checks.'),
         apply=_apply_drive, result=_drive_result, validate=_validate_light_drive, grids=FILM_GRIDS),
 )

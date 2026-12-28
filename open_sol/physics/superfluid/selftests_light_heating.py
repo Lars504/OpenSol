@@ -1,21 +1,27 @@
 """Self-tests of light that heats a superfluid film (light_heating): a strip whose light warms the film itself against
-the 3 x 3 matrix of a plane wave, and one on a solid of one temperature against its own driven response."""
+the 3 x 3 matrix of a plane wave, one on a solid of one temperature against its own driven response, and a wave that
+grows in the light over time."""
 # Strip of selftests_thermal, light 1 + cos(k x), k = 2 pi / L, so light, heat and waves have the parts 1 and cos(k x)
 # alone. With d/dt x = M x + b per photon, x = (phi, eta, theta), mu = hbar G / (rho A) and q = P / A on the area A, G
 # the shift of the whole film per thickness, P = hbar omega_L kappa_abs:
 #   b_rp = -mu (1, K / rho, L* K / C),  b_q = (0, 0, q / C),  zeta = l . b_q / l . b_rp  (l: left vector of M)
 #   d omega_c per photon = G (eta_0 + eta_k / 2),  eta = [(j omega - M)^-1 (b_rp + b_q)]_eta at wavenumber 0 and k.
 # Steady, no net evaporation: theta = q / (G_s + gas) + q cos(k x) / (G_s + gas + kappa d k^2 + K (L* + T0 s)^2 / T0).
+#
+# In time, no evaporation (K = 0), light at once: H(omega) = G eta_k / 2 with b_rp + b_q times n = n_m / (1 + (2 D /
+# kappa)^2), D = Delta - n H(0). The wave is the root of 1 = n chi H, chi = 2 D / ((kappa / 2)^2 + D^2), and the run
+# has it at (2 / a) tan(omega a / 2). Steady swing: quantum_seam.oscillation_in_prompt_light (light without delay).
+# The solid under all of the film has one temperature: it only warms, to n P / K in the end.
 import math
 
 import numpy as np
 
 from ...core.constants import HBAR
-from ...model.schema import FREQUENCY_RESPONSE_STUDY, OPTOMECHANICS_STUDY, SelfTestCase
+from ...model.schema import FREQUENCY_RESPONSE_STUDY, OPTOMECHANICS_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks
 from ...model.spec import FeatureSpec, GeometrySpec, StudySpec
 from .selftests_thermal import (_CAPACITY, _ENTROPY, _LENGTH, _LOSSES, _PHYSICS, _RHO, _TEMPERATURE, _THICKNESS,
-                                _coefficients, _matrix, _model_spec, _wave, _wavenumber)
+                                _Liquid, _coefficients, _matrix, _model_spec, _wave, _wavenumber)
 
 _TWO_PI = 2.0 * math.pi
 _CELLS, _ACROSS, _OPTICAL, _SHIFT = 40, 3e-6, 1.934e14, -3.0e18
@@ -134,6 +140,92 @@ def _check(results_by_name):
     return checks.result()
 
 
+# ---- superfluid_film_light_in_time: 0.8 K, laser above the resonance
+_COOL, _STEPS, _PERIODS = 0.8, 20, 20
+_CONTACT, _BRIGHT = 100.0, 0.8                                               # G_s, n_m / 2: 1.5 x the onset
+_IN_TIME = {'surface_share': 0.5, 'surface_heat_to': 'film', 'absorption_rate': _ABSORPTION,
+            'solid_heat_capacity': 1e-14, 'solid_conductance': 1e-8}
+_RISE = 8                                                                    # periods in which the laser gets bright
+_RUNS = {'small': 1e-16, 'steady': 5e-11}                                    # height of the wave at the start [m]
+
+
+def _in_light() -> dict:
+    """The linear film in the light (header): wave 'omega', 'shift' at rest, photons 'n', detuning 'D', H 'response'."""
+    from . import helium_data
+    from .light_in_time import steady_shift
+    k, liquid = _wavenumber(2), _Liquid(_COOL, *(float(getattr(helium_data, name)(_COOL)) for name in (
+        'entropy', 'specific_heat', 'surface_heat_capacity')))
+    matrix, area = _matrix(k, _coefficients(conductance=_CONTACT), liquid), _LENGTH * _ACROSS
+    source = np.array([-HBAR * _TWO_PI * _SHIFT / (_RHO * area), 0.0, _IN_TIME['surface_share'] * HBAR * _TWO_PI ** 2
+                       * _OPTICAL * _ABSORPTION / (area * liquid.capacity)])
+
+    def response(omega):
+        return _TWO_PI * _SHIFT * 0.5 * np.linalg.solve(1j * omega * np.eye(3) - matrix, source)[1]
+    kappa = _TWO_PI * _LINEWIDTH
+    shift = steady_shift(response(0.0).real, 2.0 * _BRIGHT, kappa, _DETUNING * kappa)
+    detuning = _DETUNING * kappa - shift
+    photons = 2.0 * _BRIGHT / (1.0 + (2.0 * detuning / kappa) ** 2)
+    slope = photons * 2.0 * detuning / ((0.5 * kappa) ** 2 + detuning ** 2)
+    # 1 = slope H: the light is one more term of the film matrix
+    values = -1j * np.linalg.eigvals(matrix + slope * np.outer(source, [0.0, _TWO_PI * _SHIFT * 0.5, 0.0]))
+    return {'omega': complex(values[np.argmax(values.real)]), 'shift': shift, 'n': photons, 'D': detuning,
+            'response': response}
+
+
+def _time_specs():
+    specs, period = {}, _TWO_PI / _in_light()['omega'].real
+    for name, height in _RUNS.items():
+        spec = _strip(f'light that lets a {name} wave grow', 2, _IN_TIME)
+        film = spec.physics[0]
+        by_type = {feature.type: feature for feature in film.features}
+        by_type['film_temperature'].params = {}
+        by_type['substrate_conductance'].params = {'conductance': _CONTACT}
+        film.features = [feature for feature in film.features if feature.type not in ('evaporation', 'loss_table')]
+        film.features += [
+            FeatureSpec('laser', 'light_drive', params={'photon_number': _BRIGHT, 'detuning': _DETUNING,
+                                                        'rise_time': _RISE * period if name == 'small' else 0.0}),
+            FeatureSpec('start', 'initial_mode', params={'amplitude': height})]
+        film.settings.update(temperature=_COOL, target_frequency=1.0 / period, time_step=period / _STEPS)
+        spec.meshes[0].dx = _LENGTH / 20
+        spec.study = StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _PERIODS * period, 'n_snapshots': 1})
+        specs[name] = spec
+    return specs
+
+
+def _check_time(results_by_name):
+    from ...model.quantum_seam import oscillation_in_prompt_light
+    checks, linear = SubChecks(), _in_light()
+    step, expected = _TWO_PI / linear['omega'].real / _STEPS, linear['omega']
+    for name, results in results_by_name.items():
+        for record in results.session.physics[_PHYSICS].time_stepper.conservation_records():
+            checks.add_error(f"{name}_{record['check']}", record['residual'], 1e-8)
+
+    # the growing wave: s[i + 1] + b s[i] + c s[i - 1] = const
+    shift = results_by_name['small'].result(_PHYSICS, 'laser')['series']['resonance_shift'][(_RISE + 2) * _STEPS:]
+    terms = np.linalg.lstsq(np.column_stack([shift[1:-1], shift[:-2], np.ones(len(shift) - 2)]), shift[2:],
+                            rcond=None)[0]
+    root = max(np.roots([1.0, -terms[0], -terms[1]]), key=lambda value: value.imag)
+    omega = 2.0 / step * np.tan(-0.5j * np.log(root))
+    checks.add('grows', omega.imag < 0.0, omega.imag)
+    checks.add_error('wave_in_light', abs(omega - expected) / abs(expected.imag), 0.03, found=[omega.real, omega.imag],
+                     expected=[expected.real, expected.imag])
+    checks.add_relative('growth', omega.imag, expected.imag, 0.005)
+    checks.add_relative('steady_shift', terms[2] / (1.0 - terms[0] - terms[1]), linear['shift'] / _TWO_PI, 0.005)
+
+    # the steady swing
+    series = results_by_name['steady'].result(_PHYSICS, 'laser')['series']
+    amplitude, omega, photons = oscillation_in_prompt_light(
+        linear['response'], _TWO_PI * _LINEWIDTH, linear['D'], linear['n'], linear['omega'],
+        linear['response'](0.0).real)
+    last = slice(-round(6 * _TWO_PI / omega / step), None)
+    checks.add_relative('swing', math.sqrt(2.0) * float(np.std(series['resonance_shift'][last])),
+                        amplitude / _TWO_PI, 0.015)
+    checks.add_relative('mean_photons', float(series['photon_number'][last].mean()), photons, 0.005)
+    checks.add_relative('solid_heating', float(series['solid_heating'][last].mean()), float(
+        series['absorbed_power'][last].mean()) / _IN_TIME['solid_conductance'], 0.01)
+    return checks.result()
+
+
 LIGHT_HEATING_CASES = (
     SelfTestCase(
         'superfluid_film_light_heating', 'Superfluid film: heat of the absorbed light (1D)',
@@ -143,4 +235,12 @@ LIGHT_HEATING_CASES = (
         'film: the force in the table is that of the driven response. absorption_rate 0 leaves every older column of '
         'the table bit for bit.',
         _specs, _check, backends=('cpu',)),
+    SelfTestCase(
+        'superfluid_film_light_in_time', 'Superfluid film: a wave that light lets grow (1D, in time)',
+        'Typed light 1 + cos(2 pi x / L) warms a strip at 0.8 K and the solid under it, laser half a linewidth above '
+        'the resonance. A small wave: frequency, growth rate and steady shift against the plane wave with the light as '
+        'one more term, at the frequency that the midpoint rule gives. A high wave: steady swing and mean photon '
+        'number against the balance of one oscillation (quantum.oscillation, light without delay). '
+        'Balances of energy and of heat in film and solid.',
+        _time_specs, _check_time, backends=('cpu',)),
 )

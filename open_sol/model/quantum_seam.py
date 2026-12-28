@@ -77,6 +77,7 @@ _TWO_PI = 2.0 * math.pi
 _OPTICAL = 'optical'                           # = quantum.optomechanics.OPTICAL_MODE
 _BATHS = {'brownian': 'brownian', 'rotating_wave': 'lindblad'}   # MechanicalModeData -> quantum.MechanicalMode bath
 _ROUNDOFF = 1e-12                              # relative slack of a rate sum (ports within kappa)
+_PROMPT = 1e4                                  # oscillation_in_prompt_light
 _BUDGET_SLACK = 1e-3                           # x kappa, = resonance_budget.LOSS_BUDGET_TOLERANCE
 
 
@@ -477,6 +478,16 @@ def heat_onset(kappa, omega, gamma, g0, heat_in_phase, heat_delayed) -> float:
     resonance, > 0 on the blue side (laser above it), < 0 on the red one, inf where the light has no effect (rates and
     frequencies in rad/s; first order in the light)."""
     return quantum.signed_onset_photon_number(g0, kappa, omega, gamma, quantum.heat_number(heat_in_phase, heat_delayed))
+
+
+def oscillation_in_prompt_light(response, kappa, detuning, photons, start, static=0.0) -> tuple:
+    """(amplitude of the resonance, omega of the wave [rad/s], mean photon number) of the steady self-oscillation where
+    the light follows the vibration without delay, as in a run in time; amplitude 0: it does not grow. Arguments as in
+    quantum.oscillation, response in exp(+j omega t). RuntimeError where the balance is not found."""
+    # every number of the light (kappa, detuning, shifts) times _PROMPT takes its delay out: omega / kappa -> 0
+    steady = quantum.oscillation(lambda omega: _PROMPT * response(omega), _PROMPT * kappa, _PROMPT * detuning, photons,
+                                 start, static=_PROMPT * static)
+    return steady.amplitude / _PROMPT, steady.omega, steady.photons
 
 
 def heat_absorption_rate(optical, waves) -> float:

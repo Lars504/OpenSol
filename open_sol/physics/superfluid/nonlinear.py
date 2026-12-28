@@ -26,7 +26,8 @@ Host numpy, scipy inside functions."""
 # the first line gains -a int J w. Tested as above:
 #   E1 - E0 = -int V_dr (rho delta + a J) - Gamma int p (rho delta + a J) - a int J (mu' - V_T),   int rho delta = -a int J:
 # work of the drives on the flow (-div of it is rho delta + a J), loss, and what the helium that left had in energy. A
-# typed temperature gives V_T as a drive, a solved one with J from the iterate. The mobile mass is then `share` x m(h),
+# typed temperature gives V_T as a drive, a solved one with J from the iterate. Light (set_light) adds a potential to
+# V_dr that follows delta (light_in_time.LightInTime). The mobile mass is then `share` x m(h),
 # share = rho_s(T) / rho_s(T0), one value per point and step; where it changes, m |v0 + grad phi|^2 / 2 turns to heat.
 #
 # Why implicit. The kinetic energy m(h) |grad phi|^2 / 2 couples h and phi, so H does not split into parts with explicit
@@ -322,6 +323,7 @@ class FilmTimeStepper:
         self._drives, self._initial = {}, {}  # name -> f
         self._drive_steps = {}                # name -> longest step [s] that follows the drive
         self._make_heat = self._heat = self._share = None
+        self.light = None                     # light_in_time.LightInTime of a light_drive
         self.temperature_change = None        # (n_dofs,) T - T0 [K] now, averaged around every film point; None: no heat
         self.largest_warming = 0.0            # [K] now
         self._included = set()
@@ -343,6 +345,15 @@ class FilmTimeStepper:
         if self._make_heat is not None:
             raise ValueError(f'{self.solver.label}: a film has one temperature')
         self._make_heat = make
+
+    def set_light(self, name, light, make_heat) -> None:
+        """light: light_in_time.LightInTime; make_heat: as in set_heat, for a film with a temperature that nothing but
+        the light heats."""
+        if self.light is not None:
+            raise ValueError(f'{self.solver.label}: a film has one light_drive')
+        self.light, self._light_heat = light, make_heat
+        self._drive_steps[name] = light.power.longest_step
+        self.add_record(light)
 
     def add_initial(self, name, state) -> None:
         """state(solver, space) -> (eta [m], phi [m^2/s]) dof arrays added to the film at rest at the start."""
@@ -426,8 +437,15 @@ class FilmTimeStepper:
         flux = space.stiffness(self._mobile.values(local)[0]).diagonal()
         self._ratio = math.sqrt(float(restoring.mean()) / float(flux.mean()))                    # phi per eta
         self._floor = AMPLITUDE_FLOOR * profile.minimum
-        if self._make_heat is not None:
-            self._heat = self._make_heat(solver, space)
+        make_heat = self._make_heat
+        if self.light is not None:
+            self.light.build(self)
+            if make_heat is None and solver.film_heat is not None and solver.film_heat.name is not None:
+                make_heat = self._light_heat
+        if make_heat is not None:
+            self._heat = make_heat(solver, space)
+        if self.light is not None:
+            self.light.expect()
         self._layer = 1.0 / float(atomic_layers(1.0, self.density))
         place, width = _numbering(space)
         self._system = _Band(space, place, width) if width <= BAND_LIMIT else _Sparse(space, solver.linear_solver)
@@ -461,6 +479,8 @@ class FilmTimeStepper:
         self._peak = float(np.abs(eta).max())
         self._spreads = (self._spread(eta), self._spread(phi))                                   # largest RMS so far
         self._start_thickness = self._rest.thickness + eta
+        if self.light is not None:
+            self.light.begin(self._rest)
         self.energy = self._energies()
         self.start_energy = self._energy_scale = self.energy['total']
         self.work = self.loss = 0.0           # [J] done by the drives and moving rest states, lost to damping; so far
@@ -632,6 +652,13 @@ class FilmTimeStepper:
                 total = part if total is None else total + part
         return None if total is None else self.density * total
 
+    def _with_light(self, drive, start, delta):
+        """rho V [Pa] of the drives and of the light for a change delta of the thickness."""
+        if self.light is None:
+            return drive
+        push = self.density * self.light.photons_for(start.eta, delta) * self.light.potential
+        return push if drive is None else drive + push
+
     def _try_step(self, time, span) -> tuple:
         """Solve one step and take it: ('', error estimate or None), or (what went wrong, None) with nothing changed."""
         start, drive, heat = self._now, self._drive(time + 0.5 * span), self._heat
@@ -640,6 +667,8 @@ class FilmTimeStepper:
             share = heat.prepare(time, span)
             start, converted = self._with_share(share)
             heat.begin(start.thickness, converted)
+        if self.light is not None:
+            self.light.prepare(time, span, self._rest)
         delta, mean = self._predicted(time, span)
         guess = (delta.copy(), mean.copy()) if self.time_tolerance else None
         limit = NEWTON_TOLERANCE * max(self._peak, self._floor)
@@ -699,7 +728,7 @@ class FilmTimeStepper:
         local = start.local + space.values_at_quadrature(delta)
         if self._too_thin(start.eta + delta, local):
             return None
-        thickness = rest.local + local
+        thickness, drive = rest.local + local, self._with_light(drive, start, delta)
         slope = space.gradients_at_quadrature(mean)
         end_slope = 2.0 * slope - start.slope
         mobile, mobile_slope = self._mobile.values(thickness)
@@ -782,6 +811,9 @@ class FilmTimeStepper:
             if error is not None and error > self.time_tolerance:
                 return (f'the error of a step stays above time_tolerance ({error:.2g} against {self.time_tolerance:.2g}): '
                         'raise time_tolerance, or refine the mesh if the wave front is steep'), None
+        drive = self._with_light(drive, start, delta)
+        if self.light is not None:
+            self.light.book(span)
         self._share, converted = turned
         self._now = self._state(eta, start.phi + phi_change)
         self._rates = self._rates[-1:] + [(time + 0.5 * span, delta / span, phi_change / span)]
@@ -924,6 +956,7 @@ class FilmTimeStepper:
                      'carried_off': -self._carried}
             records.append({'check': 'film_heat_balance', 'terms': terms,
                             'residual': abs(sum(terms.values())) / self._heat.turned_over})
+            records += self._heat.conservation_records()
         if self.space.held.any():
             return records + [{'check': 'film_volume_balance', 'skipped': 'helium passes the held edge'}]
         moved, gone = max(self._moved, self._floor * self.space.area), self.evaporated / self.density
@@ -943,7 +976,8 @@ class FilmTimeStepper:
             return None
         return {'rest': self._rest, 'now': (self._now.eta, self._now.phi), 'rates': list(self._rates),
                 'ledger': {name: getattr(self, name) for name in self._LEDGER},
-                'heat': None if self._heat is None else self._heat.state()}
+                'heat': None if self._heat is None else self._heat.state(),
+                'light': None if self.light is None else self.light.state()}
 
     def restore_solution(self, state) -> None:
         if state is None:
@@ -955,6 +989,8 @@ class FilmTimeStepper:
         self._now = self._state(*state['now'])
         if self._heat is not None:
             self._heat.restore(state['heat'])
+        if self.light is not None:
+            self.light.restore(state['light'])
 
 
 # ---- records ----

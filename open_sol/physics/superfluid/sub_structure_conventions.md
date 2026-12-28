@@ -81,11 +81,17 @@ objects and every registration point are in the header of `solver.py`. Here is o
   temperature and the entropy of a step belong together (header), never replace one of them by -int s dT.
 - The superfluid share rho_s(T) / rho_s(T0) is constant within a step; the kinetic energy it frees between two steps is
   `converted` (energy balance) and heats the film. Friction, release and pair speeds of vortices do not follow T.
-- Evaporation in time (`evaporation.GasExchange`) needs a `heat_signal`; the gas is a
+- Evaporation in time (`evaporation.GasExchange`) needs a `heat_signal` or light that heats; the gas is a
   reservoir at the pressure of the film at rest. mu' of the film counts everything but pressure signals and damping. Work,
   loss and what the gas took are each booked with J: change one and the energy balance (kept to 1e-9) breaks.
 - Splitting the heat exchange off a time step is wrong while the step is longer than the exchange (ns above 0.6 K): Q of
   small waves came out 20 times too low.
+- Light (`light_in_time`) and the solid it warms are solved inside the Newton iterates of a step, with the mean of the
+  Lorentzian along the step: photons or solid temperatures of the last step instead feed or damp waves by omega a / 2 of
+  the optical spring, more than the real heat does. All parts stay midpoint rules, so compare a run with linear theory
+  at (2 / a) tan(omega a / 2): the two agree to 1e-3 of the light's part, whatever the step.
+- A jump of `substrate_conductance` inside a film: run and linear film differ by O(cell), not O(cell^2) (4 % of the
+  growth by light at 20 cells per wavelength). Self-tests take one conductance and a pattern in the light.
 
 ## Temperature and evaporation (`thermal`, `evaporation`; couplings: `coupling/definitions_superfluid.py`)
 - The heat capacity per area is rho d c + `helium_data.surface_heat_capacity`, in `thermal` as in `heating`: change both.
@@ -325,7 +331,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
   `helium_data.superfluid_fraction`), helium-3. Bulk helium as an acoustic medium is the job of pressure_acoustics.
 - Film fields across different meshes, mode search in a band (one target at a time), GPU assembly, reduced frequency
   sweeps (`ReducedSweepSolver`), expressions of coupled fields in the pressures of a feature.
-- Heat of absorbed light: runs in time, a vibrating solid (its expansion too), corners, full holes, vortices,
+- Heat of absorbed light: in time a light model that is solved (typed light only), light that lags (linewidth below 20
+  x the wave), a 3D heat physics; a vibrating solid (its expansion too), corners, full holes, vortices,
   counter-propagating light (heat with a pattern around the axis: the heat physics solves order 0 alone), the steady
   warming in the working point, ballistic phonons (only a warning), light that heats in planar films with a heat
   physics.
@@ -336,8 +343,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Film temperature: gas in a small closed cell (its pressure couples all points: a dense row), waves in the gas and
   its drift, a solid thinner than the depth its heat reaches or with ballistic phonons, helium properties that vary
   along the film, viscous flow of the normal fluid, entropy that a growing surface draws in (curved or stretching
-  walls). In time: conduction along the film, a solid that warms, a gas other than a reservoir,
-  heat from `linear_damping`, vortex friction and speeds that follow T.
+  walls). In time: conduction along the film, a solid that warms without light, a gas other than a
+  reservoir, heat from `linear_damping`, vortex friction and speeds that follow T.
 - Steady evaporation: flow resistance and conduction of the gas, a dry spot above the critical velocity, use in a
   study of waves (stationary only).
 - Light: one solve kept for a sweep of the helium, the film as a layer, light solved again on the deformed film, a

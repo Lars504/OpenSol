@@ -162,6 +162,10 @@ class SolvedHeat:
     def names(self) -> str:
         return self.power.names
 
+    @property
+    def remedy(self) -> str:
+        return f'Lower absorbed_power, stretch the pulse or widen the spot. {OF_THE_FILM}'
+
     def _take(self, theta) -> None:
         self._theta, self._now = theta, self._entropies(theta)
 
@@ -193,8 +197,7 @@ class SolvedHeat:
         entropy = self._entropies.entropy + 0.5 * (s0 + s1)                                                       # sbar
         gained = density * entropy * (thickness - self._height) + rise                                            # DS
         warm = self.start + mean
-        loss = self.conductance * mean * (warm + self.start) * (warm ** 2 + self.start ** 2) / (4.0 * self.start ** 3)
-        loss_slope = self.conductance * (warm / self.start) ** 3
+        loss, loss_slope = self._loss(mean)
         flux = flux_by_potential = flux_slope = loss_by_potential = taken = 0.0
         if self.gas is not None:
             flux, flux_slope, flux_by_potential, taken, slope, loss_by_potential = self.gas.exchange(mean, change)
@@ -208,8 +211,14 @@ class SolvedHeat:
                 'by_potential': self._span * loss_by_potential, 'mean_slope': mean_slope,
                 'mean_by_height': mean_by_height, 'entropy': entropy, 'heat': 0.5 * (a0 + a1), 'capacity': c1}
 
-    def react(self, thickness, change) -> Reaction:
-        """Solve theta1 for a thickness (m, q) at the end and mu' of the step."""
+    def _loss(self, mean) -> tuple:
+        """(q_s, its slope by Th) into the solid at the temperature change Th of the step."""
+        warm = self.start + mean
+        loss = self.conductance * mean * (warm + self.start) * (warm ** 2 + self.start ** 2) / (4.0 * self.start ** 3)
+        return loss, self.conductance * (warm / self.start) ** 3
+
+    def _settle(self, thickness, change) -> tuple:
+        """(theta1, its `_balance`) for a thickness (m, q) at the end and mu' of the step."""
         theta = self._guess
         for _ in range(_ROUNDS):
             with np.errstate(over='ignore', invalid='ignore'):                    # a wild iterate: told below
@@ -226,6 +235,11 @@ class SolvedHeat:
             size = math.inf
         if not math.isfinite(size):
             raise RuntimeError('the temperature of the film does not converge')
+        return theta, point
+
+    def react(self, thickness, change) -> Reaction:
+        """The step for a thickness (m, q) at the end and mu', theta1 solved for."""
+        theta, point = self._settle(thickness, change)
         self._guess, self._point = theta, point
         by_height, by_potential = -point['by_height'] / point['slope'], -point['by_potential'] / point['slope']  # of theta1
         slope = 0.5 * (theta - point['mean']) * point['capacity'] - point['mean_slope'] * point['entropy']
@@ -248,8 +262,8 @@ class SolvedHeat:
             kept = '' if self.gas is not None or np.any(self.conductance) else (
                 ' Without an evaporation or substrate_conductance feature the film keeps all heat: add them.')
             raise ValueError(f'{self.solver.label}: {self.names}: the film gets warmer than {helium_data.T_MAX:g} K near '
-                             f'({where}) m at t = {self._time + self._span:.4g} s, there it is no superfluid any more. Lower '
-                             f'absorbed_power, stretch the pulse or widen the spot. {OF_THE_FILM}.{kept}')
+                             f'({where}) m at t = {self._time + self._span:.4g} s, there it is no superfluid any more. '
+                             f'{self.remedy}.{kept}')
         before = self._warmth(self._height, self._now)
         self._rates = [(theta - self._theta) / self._span]
         self._theta, self._now = theta, point['values']
@@ -270,6 +284,10 @@ class SolvedHeat:
     def change(self, solver, space, time) -> np.ndarray:
         """theta [K] at the quadrature points now."""
         return self._theta
+
+    def conservation_records(self) -> list:
+        """Balances beside film_heat_balance."""
+        return []
 
     def state(self):
         return self._theta, self.absorbed, self.to_solid, self.stored, self.turned_over, list(self._rates)

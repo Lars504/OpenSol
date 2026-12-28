@@ -15,7 +15,8 @@ from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, fea
 from ..acoustics.signals import SIGNAL_KINDS, Signal
 from .definition_common import (_LOAD_PARAMS, _PART_PARAM, DAMPING_FEATURE, EIGEN_STUDIES, EVAPORATION_FEATURE,
                                 FILM_FEATURE, FILM_GRIDS, FILM_TEMPERATURE_FEATURE, FILM_TYPE_NAME, HELD_EDGE_FEATURE,
-                                _expected_film, at_points, enabled, helium_state, point_row, study_values)
+                                LIGHT_DRIVE_FEATURE, _expected_film, at_points, enabled, helium_state, point_row,
+                                study_values)
 from .definition_vortices import FLOW_FEATURES, MOTION_FEATURE
 
 SIGNAL_FEATURE, WARMING_FEATURE = 'pressure_signal', 'heat_signal'
@@ -26,7 +27,7 @@ ENERGY_HISTORY_FEATURE, SHIFT_FEATURE = 'energy_history', 'mode_nonlinearity'
 STUDIES = (TIME_DEPENDENT_STUDY,)
 NOT_ON_SURFACES = (PROFILE_HISTORY_FEATURE,)
 # what sets the film moving in a run in time
-_MOVING = (SIGNAL_FEATURE, WARMING_FEATURE, INITIAL_FEATURE, MODE_FEATURE, MOTION_FEATURE)
+_MOVING = (SIGNAL_FEATURE, WARMING_FEATURE, INITIAL_FEATURE, MODE_FEATURE, MOTION_FEATURE, LIGHT_DRIVE_FEATURE)
 
 _IN_TIME = 'time-dependent study, '
 SCALARS = {
@@ -42,8 +43,10 @@ SCALARS = {
                                    'warms the film must bring it',
     'converted_energy': _IN_TIME + 'flow energy that turned to heat where the superfluid fraction fell (heat_signal) [J]',
     'largest_warming': _IN_TIME + 'largest temperature of the film now less the temperature setting [K]',
-    'absorbed_heat': _IN_TIME + 'heat that the absorbed_power of heat_signals brought since the start [J]',
-    'heat_to_solid': _IN_TIME + 'part of it that went on into the solid (substrate_conductance) [J]',
+    'absorbed_heat': _IN_TIME + 'heat that the absorbed_power of heat_signals and the light of a light_drive brought '
+                                'into the film since the start [J]',
+    'heat_to_solid': _IN_TIME + 'part of it that went on into the solid (substrate_conductance) [J]; < 0: a solid that '
+                                'light warms heats the film',
     'stored_heat': _IN_TIME + 'heat in the film now less that at the start [J]; 0 for a typed temperature_change'}
 
 SETTINGS = (
@@ -101,6 +104,8 @@ def _apply_signal(axes):
 
 _ONE_KIND = (f'type either {CHANGE} (the temperature is known) or {POWER} (it is solved): exactly one of the two')
 _MIXED = f'all heat_signals of a film must give the same: {CHANGE} or {POWER}'
+TYPED_AND_LIGHT = (f'a heat_signal types the temperature of the film ({CHANGE}), which the light of the '
+                   f'{LIGHT_DRIVE_FEATURE} warms: give {POWER} instead')
 
 
 def _heat_kind(values):
@@ -110,18 +115,25 @@ def _heat_kind(values):
 
 
 def _film_heat(solver, space):
-    """heating.TypedHeat or SolvedHeat of all heat_signals with the evaporation and the solid of the other features."""
+    """heating.TypedHeat or SolvedHeat of all heat_signals with the evaporation and the solid of the other features;
+    light_in_time.LightHeat with a light_drive."""
     from .evaporation import GasExchange
     from .heating import SolvedHeat, TypedHeat
     from .warming import FilmPower
-    heat, power = solver.film_heat, solver.film_heat.warming
+    heat, light = solver.film_heat, solver.time_stepper.light
+    power = heat.warming if heat.warming is not None or light is None else FilmPower(heat.temperature, 0.0)
     gas = None if heat.vapour is None else GasExchange(space.component_of_element, solver.profile.chemical_potential,
                                                        heat.vapour, heat.temperature)
     if not isinstance(power, FilmPower):
+        if light is not None and light.heats:
+            raise ValueError(f'{solver.label}: {TYPED_AND_LIGHT}')
         power.evaporates = gas is not None
         return TypedHeat(power, gas)
     conductance = sum(value * solver.elements_in(mask)[:, None] for mask, value, _ in heat.conductances)
     power.vapour, power.conductance = heat.vapour, conductance
+    if light is not None:
+        from .light_in_time import LightHeat
+        return LightHeat(solver, space, power, gas, conductance, light)
     return SolvedHeat(solver, space, power, gas, conductance)
 
 
@@ -408,8 +420,8 @@ def validate(vctx, physics_spec, values) -> list:
                                            'orders around the axis. Use the planar film type for waves around a disk'))
     if not enabled(physics_spec, *_MOVING):
         issues.append(Issue('warning', path, 'nothing sets the film moving: add a '
-                                             f'{SIGNAL_FEATURE}, {WARMING_FEATURE}, {INITIAL_FEATURE} or '
-                                             f'{MODE_FEATURE} feature'))
+                                             f'{SIGNAL_FEATURE}, {WARMING_FEATURE}, {INITIAL_FEATURE}, '
+                                             f'{MODE_FEATURE} or {LIGHT_DRIVE_FEATURE} feature'))
     return issues
 
 
