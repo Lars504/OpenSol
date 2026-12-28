@@ -1,5 +1,6 @@
 """The physics type 'superfluid_film_3d': a superfluid film on the free faces of solid objects in a 3D model on a
 tetrahedron mesh (solver_surface), with its surface results (export, moving surface)."""
+import math
 from dataclasses import replace
 
 import numpy as np
@@ -7,6 +8,7 @@ import numpy as np
 from ...core.constants import FACES_3D, TETRAHEDRON_MESH
 from ...core.mirror import mirror_faces
 from ...core.solver_base import ResultNotSolved
+from ...fem.film_edges import MOST
 from ...model.definition_helpers import (EXPORT_CLASH_NOTE, element_order, enabled_feature_entities, on_tetrahedra,
                                          selected_material_data)
 from ...model.definition_periodic import enabled_periodic
@@ -16,13 +18,14 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STA
 from .definition_axisymmetric import UNCOATED_SOLID
 from .definition_common import (COMMON_SETTINGS, EIGEN_STUDIES, EMPTY_MATERIALS, FILM_FEATURE, HELD_EDGE_FEATURE,
                                 LOAD_FEATURES, MATERIAL_PROPERTIES, RESULT_FEATURES, SOLVER_ROLES, SURFACE_TYPE_NAME,
-                                coated_area, contact_issues, enabled, factor_size_issues, film_feature,
-                                film_validation, held_edge_feature, is_solid, scalar_names, scalars_help,
+                                coated_area, contact_issues, enabled, expected_healing_length, factor_size_issues,
+                                film_feature, film_validation, held_edge_feature, is_solid, scalar_names, scalars_help,
                                 solver_settings, substrate_masks, typed_alpha)
 from .definition_estimates import memory_estimate, surface_counts, time_estimate
 from .definition_filling import AUTOMATIC, FILLED_FEATURE
 from .definition_topics import (AUTOMATIC_RESULTS, set_up_topics, topic_features, topic_issues, topic_scalars,
                                 topic_settings, topic_slots, topic_studies)
+from .definition_vortices import moves_vortices
 from .renderer import STATE_FIELD_NAMES, film_field_infos
 from .solver import ALPHA_ARRAY
 
@@ -30,6 +33,8 @@ _GRIDS = (TETRAHEDRON_MESH,)
 SURFACE_FEATURE, MODE_SHAPES_FEATURE = 'film_surface', 'mode_shapes'
 VTK_EXTENSION = '.vtk'
 ALL_FACES, BY_DIRECTION = 'all', 'direction'
+# kinds of objects without sharp edges, or of which only the mesh knows them
+_NO_SHARP_EDGE = ('sphere', 'cad_solid', 'sheet', 'union', 'intersection', 'difference', 'array')
 _FACING = (('coated_faces', (BY_DIRECTION,)),)
 
 _UP_DIRECTION = Param(
@@ -231,6 +236,21 @@ def _film_solids(spec, physics_spec) -> list:
     return [([name for name in names if name != 'all'], solid) for names, solid in painted]
 
 
+def _film_edges(spec, physics_spec, values, parameters):
+    """PhysicsType.film_edges: one healing length, in steps of 2^(1/4) so that a sweep does not give each point a mesh
+    of its own; even elements where vortices move."""
+    films = enabled(physics_spec, FILM_FEATURE)
+    if all(feature.params.get('coated_faces', ALL_FACES) != ALL_FACES for feature in films):
+        return None                                        # films that end at the edges of their faces
+    try:
+        length = expected_healing_length(spec, physics_spec, values, parameters)
+    except (ValueError, KeyError, TypeError):              # reported by validate
+        return None
+    if length is None:
+        return None
+    return 2.0 ** (math.floor(4.0 * math.log2(length)) / 4.0), moves_vortices(physics_spec)
+
+
 def _periodic_text(spec) -> str:
     """The first periodic boundary of any physics of the model ('' without one)."""
     for physics_spec in spec.physics:
@@ -244,6 +264,23 @@ def _periodic_text(spec) -> str:
     return ''
 
 
+def _coarse_edges(vctx, physics_spec, values, path) -> list:
+    """Info where a volume mesh is too coarse for the film at sharp edges; the run measures it."""
+    edges, sizing = _film_edges(vctx.spec, physics_spec, values, vctx.parameters), vctx.mesh.sizing
+    if edges is None:
+        return []
+    length = expected_healing_length(vctx.spec, physics_spec, values, vctx.parameters)
+    names = {name for _, entities in enabled_feature_entities(vctx, physics_spec, (FILM_FEATURE,)) for name in entities
+             if name in vctx.shapes and vctx.shapes[name].kind not in _NO_SHARP_EDGE}
+    coarse = sorted(name for name in names if length < min(
+        sizes.get(name, sizing.h_max) for sizes in (sizing.object_sizes, sizing.surface_sizes, sizing.edge_sizes)))
+    return [Issue('info', path, (
+        f"surface tension thins the film within about {length:.2g} m of sharp edges (wall_curvature), and the elements "
+        f"of {', '.join(map(repr, coarse))} are larger: thickness and waves near the edges will be off, the run says by "
+        f"how much. Remedies: a refinement along the edges (where 'edges', {length:.2g} m, mesher gmsh), film_only when "
+        'nothing but the film is on this mesh, or wall_curvature off if the edges do not matter'))] if coarse else []
+
+
 def _film_mesh_issues(vctx, physics_spec, values, path) -> list:
     """What a mesh of the faces alone (MeshSpec.film_only) holds, and what cannot run on it; where it would do."""
     mesh, spec = vctx.mesh, vctx.spec
@@ -251,11 +288,20 @@ def _film_mesh_issues(vctx, physics_spec, values, path) -> list:
         needed = (values['hole_filling'] == AUTOMATIC or enabled(physics_spec, FILLED_FEATURE) or mesh.sizing.sweep_axis
                   or len(spec.physics_on(mesh.name)) > 1 or any(shape.kind == 'sheet' for shape in vctx.shapes.values())
                   or any(physics_spec.name in (coupling.source, coupling.target) for coupling in spec.couplings))
-        return [] if needed or mesh.sizing.mesher != 'gmsh' else [Issue('info', path, (
+        issues = _coarse_edges(vctx, physics_spec, values, path)
+        return issues if needed or mesh.sizing.mesher != 'gmsh' else [*issues, Issue('info', path, (
             f"nothing here needs the tetrahedra of mesh '{mesh.name}': with film_only it is made of triangles on the "
             'faces of the solids alone, which follows round faces exactly and costs little at thin rounded rims'))]
     issues = [Issue('info', path, f"mesh '{mesh.name}' has {mesh.film_triangles:,} triangles on the faces of the "
                                   'solids and no tetrahedra (film_only)')]
+    if mesh.sizing.film_edges is not None:
+        size, even = mesh.sizing.film_edges
+        issues.append(Issue('info', path, (
+            f'elements beside sharp edges of the coated solids are {size:.2g} m wide, about the length over which '
+            'surface tension thins the film there (wall_curvature)' + (
+                f", and as long, as moving vortices need them (longer where that takes more than {MOST:,} triangles)"
+                if even else ', and long along the edge')
+            + ". A refinement with where 'edges' (mesher gmsh) sets another size")))
     if values['hole_filling'] == AUTOMATIC or enabled(physics_spec, FILLED_FEATURE):
         issues.append(Issue('error', path, 'helium that fills holes needs tetrahedra in the holes: switch film_only of '
                                            f"mesh '{mesh.name}' off, or let no hole fill (hole_filling 'drawn', no "
@@ -360,4 +406,5 @@ SURFACE_FILM = PhysicsType(
     resonance_window_grids=_GRIDS,
     mesh_method=_mesh_method,
     film_solids=_film_solids,
+    film_edges=_film_edges,
 )

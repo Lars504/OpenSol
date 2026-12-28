@@ -89,6 +89,8 @@ header; its conventions often stand in the comment block right below the imports
   elements meet at angles that the solid does not have, and moving vortices feel these.
 - `narrow_nodes` asks for what `vortex_flow_charts` needs around a vortex; make only the largest flagged elements finer
   (`_finer`), refining all of them makes five times the triangles.
+- `film_edges.refine_edges` cuts the finished triangles beside sharp edges, before `skin_mesh`. New middle nodes come
+  from the bent parent, so the faces stay as they were; new nodes on both sides of a side must be the same ones.
 
 ## Elements and geometry (`elements.py`, `elements3d.py`)
 - Geometry order: 1 = affine (the domain is the node polygon), 2 = P2 map on elements with a curved edge. Defaults:

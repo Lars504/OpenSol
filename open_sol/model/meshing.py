@@ -198,6 +198,8 @@ class TriangleSizing:
     boundary_layers: tuple = ()
     # tetrahedra with MeshSpec.film_only: (object names, a film may lie on them) in painting order; () = a volume mesh
     film_solids: tuple = ()
+    # with film_solids: (size [m], even) of fem.film_edges beside sharp edges, None without (PhysicsType.film_edges)
+    film_edges: tuple | None = None
 
 
 @dataclass
@@ -1234,7 +1236,7 @@ def _explicit_refinements(spec, mesh_spec, parameters, shapes, places=('inside',
     outside places (default 'inside': tensor meshes, triangles, builtin tetrahedra)."""
     refinements = []
     for index, refinement in enumerate(mesh_spec.refinements):
-        if refinement.automatic and mesh_spec.mode == 'auto':   # filled-in auto sizes: auto mode computes its own
+        if refinement.automatic and mesh_spec.mode != 'nonuniform':   # filled-in auto sizes: auto mode computes its own
             continue
         label = f"mesh '{mesh_spec.name}' refinement {index + 1} ({refinement.object})"
         if refinement.object not in shapes:
@@ -1760,7 +1762,7 @@ def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters,
     h_max = mesh['dx'] if auto is None else auto.base_dx
     refinements = []
     places = REFINEMENT_PLACES if three_d and not (graded_builtin or swept) else ('inside',)   # gmsh fields (D3)
-    if mesh['mode'] == 'nonuniform' or (auto is not None and auto.rule != 'uniform_flow'):
+    if mesh['mode'] == 'nonuniform' or mesh['film_only'] is True or (auto is not None and auto.rule != 'uniform_flow'):
         refinements = ([] if auto is None else auto.refinements) + _explicit_refinements(spec, mesh_spec, parameters,
                                                                                         shapes, places)
     object_sizes, surface_sizes, refined_edges = {}, {}, []
@@ -1819,7 +1821,7 @@ def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters,
                                               periodic_axes, mirror_axes))
     if mesh['film_only'] is True:
         return replace(sizing, film_solids=_film_solids(spec, label, on_mesh, registry, shapes, sizing, three_d, swept),
-                       axis_edges=())
+                       film_edges=_film_edges(spec, mesh_spec, on_mesh, parameters, registry), axis_edges=())
     if swept:   # the z layers: graded_window_edges z (object faces snapped) + the PML shell
         edges = layer_edges(spec, mesh_spec, parameters, shapes, sizing)
         sizing = replace(sizing, sweep_axis='z', layer_edges=edges,
@@ -1849,6 +1851,21 @@ def _film_solids(spec, label, on_mesh, registry, shapes, sizing, three_d, swept)
     painted = [(tuple(names), bool(solid)) for physics in on_mesh
                for names, solid in registry.physics_type(physics.type).film_solids(spec, physics)]
     return tuple(painted) or (((), False),)
+
+
+def _film_edges(spec, mesh_spec, on_mesh, parameters, registry):
+    """TriangleSizing.film_edges of a film_only mesh: the smallest size and the stricter layout any physics asks for. A
+    typed refinement along edges replaces it."""
+    if any(refinement.where == 'edges' and not refinement.automatic for refinement in mesh_spec.refinements):
+        return None
+    asked = []
+    for physics in on_mesh:
+        physics_type = registry.physics_type(physics.type)
+        if physics_type.film_edges is not None:
+            asked.append(physics_type.film_edges(spec, physics, physics_settings(physics_type, physics, parameters),
+                                                 parameters))
+    asked = [entry for entry in asked if entry is not None]
+    return (min(size for size, _ in asked), any(even for _, even in asked)) if asked else None
 
 
 def _sized_faces(spec, mesh_spec, parameters, shapes, h_max) -> tuple:

@@ -321,7 +321,10 @@ Masks and paint order:
 ## Tetrahedron meshes (MeshSpec kind 'tetrahedra'; `tetrahedral_meshing`)
 - `film_only`: `film_mesh` makes it for the check and the run alike (exact counts, kept in memory by `element_mesh_key`);
   a new mesh option must join `_film_solids`' refusals or `film_mesh`, never be ignored. Object sizes for
-  `mesh_objects.misfits` are the volumes the faces enclose.
+  `mesh_objects.misfits` are the volumes the faces enclose. Typed refinements act there in every mode (nothing graded
+  has to stay uniform); on other uniform meshes they are ignored with a warning.
+- `PhysicsType.film_edges` asks for small elements beside sharp edges of a `film_only` mesh; they join the mesh's key
+  through the sizing. Volume meshes have no such thing: a check message there, never another mesh.
 - `element_membership` is the one inclusion rule of the builder's object masks and of the mesh's `object_faces`.
 - `mesh.shell_shares` say how much of an object the absorbing layer holds behind the window: elements there are not
   fitted to an object that ends at the window, so a thin one is lost or doubled (`make_domain` warns).

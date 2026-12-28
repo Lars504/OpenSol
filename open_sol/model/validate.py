@@ -1428,9 +1428,11 @@ class _Validator:
         sized_kind = None if mesh_spec.kind == TETRAHEDRON_MESH and (mesh_spec.mesher == 'builtin'
                                                                  or mesh_spec.sweep_axis == 'z') else element_kind
         if mesh_spec.refinements:
-            if mesh_spec.mode == 'uniform':
-                self.info(path, 'refinements are ignored in uniform mode (used in nonuniform and auto modes)')
-            else:   # meshing applies explicit refinements in nonuniform and auto mode
+            typed = any(not refinement.automatic for refinement in mesh_spec.refinements)
+            if mesh_spec.mode == 'uniform' and not (typed and mesh_spec.film_only is True):
+                (self.warning if typed else self.info)(
+                    path, "refinements are ignored in uniform mode: choose mode 'nonuniform', or remove them")
+            else:   # meshing applies explicit refinements in nonuniform and auto mode, and on film_only meshes
                 for index, refinement in enumerate(mesh_spec.refinements):
                     self._check_refinement(path, index, refinement, sized_kind)
         if mesh_spec.axes and mesh_spec.mode == 'uniform' and sized_kind is None:   # meshing checks axis entries

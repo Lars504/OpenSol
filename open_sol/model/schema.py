@@ -477,6 +477,9 @@ class PhysicsType:
     # objects, False, they are empty; the type runs on meshes of faces alone (MeshSpec.film_only); None = it needs the
     # volume
     film_solids: Callable | None = None
+    # (spec, physics_spec, settings_values, parameters) -> (size [m], even: bool) of the elements beside sharp convex
+    # edges on such a mesh (fem.film_edges), or None; CPU, never raises
+    film_edges: Callable | None = None
     # eigenfrequency search values the type's solver serves ('targets' / 'band': solver_hooks MultiShiftEigenSolver);
     # the study's validate refuses the others
     eigen_searches: tuple = ('nearest',)
@@ -2140,11 +2143,14 @@ MESH_PARAMS = (
               'filled holes need the mesh of the volume. Needs Gmsh, except for disks, posts and balls on one axis.',
           help='Tetrahedra: no tetrahedra, only second-order triangles on the faces of the drawn solids, their middle '
                'nodes on the exact faces (whatever geometry_order says). All physics on this mesh must be '
-               'superfluid_film_3d without filled volumes. Elements: dx and the refinements; at most 30 degrees of '
-               'bend per element, 12 or more around every closed edge line; narrow bent faces (rounded rims) get rows '
-               'of long elements, 3 across a quarter turn; smaller elements around holes, necks and bridges, as moving '
-               'vortices need them. Cylinders and spheres on one axis inside the window need no gmsh (mesher '
-               "'builtin' works); everything else needs mesher 'gmsh'. Sheets, periodic faces and sweep_axis are "
+               'superfluid_film_3d without filled volumes. Elements: dx and the refinements (in every mode); at most 30 '
+               'degrees of bend per element, 12 or more around every closed edge line; narrow bent faces (rounded rims) '
+               'get rows of long elements, 3 across a quarter turn; smaller elements around holes, necks and bridges, as '
+               'moving vortices need them. Beside sharp edges, where surface tension thins the film (wall_curvature), '
+               'rows of elements one healing length wide and long along the edge; as short along it with a '
+               "vortex_motion; a refinement with where 'edges' replaces them. Cylinders and spheres on one axis inside "
+               "the window need no gmsh (mesher 'builtin' works); everything else needs mesher 'gmsh'. Sheets, periodic "
+               'faces and sweep_axis are '
                'refused. The check gives the number of triangles.'),
 )
 

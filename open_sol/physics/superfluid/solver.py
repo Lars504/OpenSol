@@ -79,6 +79,7 @@ FEW_ELEMENTS = {1: 10.0, 2: 4.0}           # elements per wavelength below which
 _NEAR_TARGET = 0.1                         # targets of film and solid this close (relative) are the same place
 LOST_ELEMENTS = 2.0                        # below: no wave of that length on the mesh
 QUIET_ENERGY = 1e-3                        # energy per area / its largest, below which a wave needs no fine mesh there
+RESOLVED_EDGE, RESOLVED_VORTEX = 1.1, 1.5  # elements at a convex edge, x the healing length: across it; along it
 RESOLVED_HEALING = 1.0                     # elements longer than this x the healing length blur a thickness step
 SUPERFLUID_BULK = 0.99                     # smallest rho_s / rho of helium in filled volumes with vibrating walls
 FIRST_SOUND_SPEED = 238.0                  # [m/s] of bulk helium at low temperature
@@ -1144,14 +1145,39 @@ class SuperfluidFilmBase(PhysicsSolver):
                                        f'{profile.healing_length:.3g} m, elements there are up to {size:.3g} m long. '
                                        'The shape of the step is blurred (thickness and volume away from it are right); '
                                        'refine the mesh at the change to resolve it')
-        edges = self.edge_force
-        if edges is not None:
-            size = float(self.element_sizes[edges.element].max())
-            if size > 2.0 * RESOLVED_HEALING * profile.healing_length:              # one shared dof carries the edge
-                self.warn_once('edges', f'surface tension thins the film to {profile.minimum:.2g} m along the convex '
-                                        f'edges, within about {profile.healing_length:.2g} m; elements there are up to '
-                                        f'{size:.2g} m long, so frequencies and splittings can be off by some percent. '
-                                        'Refine the mesh at the edges')
+        if self.edge_force is not None:
+            self._check_edges(profile)
+
+    def _check_edges(self, profile) -> None:
+        """A warning where the elements at convex edges are longer than the film there needs."""
+        elements, healing = np.unique(self.edge_force.element), profile.healing_length
+        along = across = self.element_sizes[elements]
+        surface = self.static_space.kind == 'surface'
+        if surface:                                            # rows of long elements beside an edge resolve the film
+            across = 2.0 * self.static_space.element_areas[elements] / along
+        wide, long, vortices = float(across.max()), float(along.max()), self.vortices is not None
+        ridge = wide > RESOLVED_EDGE * healing
+        moving = surface and vortices and self.vortices.motion is not None
+        if not ridge and not (moving and long > RESOLVED_VORTEX * healing):
+            return
+        text = (f'surface tension thins the film to {profile.minimum:.2g} m along the convex edges, within about '
+                f'{healing:.2g} m; elements there are up to ')
+        if ridge:
+            text += (f'{wide:.2g} m wide. The film then has a ridge beside the edge that is not real (about 10 % too '
+                     'thick with elements of 1.5 times that length, 25 % with 5 times), and frequencies and splittings '
+                     'are off by up to some percent. ')
+            text += 'The ridge can hold vortices or turn them back. ' if vortices else ''
+        else:
+            text += (f'{long:.2g} m long along the edge. That is too long for moving vortices: some are held or '
+                     'turned back beside the edge that really go on. ')
+        size = f'{0.95 * healing:.2g} m'
+        if surface:
+            text += (f"Give the coated objects a mesh refinement along their edges (where 'edges', {size}; mesher "
+                     'gmsh, mode nonuniform; long edges take many elements)')
+        else:
+            text += f'Make the elements at the edges {size} long (size_points there)'
+        self.warn_once('edges', f'{text}, draw the edges rounded as real ones are, or switch wall_curvature off if the '
+                                'edges do not matter')
 
     # ---- waves ----
     @property

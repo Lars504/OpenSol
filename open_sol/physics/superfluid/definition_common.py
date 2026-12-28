@@ -3,6 +3,7 @@ them, the features of the film itself (coating, held edges, loads, damping, prob
 # A topic adds a module definition_<topic>.py with FEATURES (a FeatureType tuple for every film type), registers with the
 # solver in its apply callbacks (solver header: registration points) and is listed in definition_topics.TOPICS.
 import math
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -1025,6 +1026,26 @@ def _expected_film(vctx, physics_spec, values):
         return float(law.equilibrium_thickness(deficit)), law
     except ValueError:                         # refused at its setting
         return None
+
+
+def expected_healing_length(spec, physics_spec, values, parameters):
+    """Healing length [m] of the film that the settings promise, over which it thins at a sharp edge; None where the
+    film does not feel edges or its thickness is not known before a run."""
+    from .laws import healing_length
+    if not (values['surface_tension'] and values['wall_curvature']):
+        return None
+    model = SimpleNamespace(spec=spec, parameters=parameters)
+    if values['filling'] == VOLUME:
+        alpha, area = _expected_alpha(model, physics_spec), coated_area(spec, physics_spec, parameters)
+        found = (float(values['volume']) / area, VanDerWaals(alpha, values['retardation_length'])) if (
+            alpha and alpha > 0.0 and area > 0.0 and values['volume']) else None
+    else:
+        found = _expected_film(model, physics_spec, values)
+    if found is None or not 0.0 < found[0] < math.inf:
+        return None
+    helium = helium_state(values)
+    length = float(healing_length(found[0], found[1], helium.surface_tension, helium.density))
+    return length if 0.0 < length < math.inf else None
 
 
 def _film_box(vctx, physics_spec):
