@@ -75,7 +75,7 @@ from .nonlinear import STEPS_PER_PERIOD, signal_step
 from .vortex_flow import turned
 
 AT_ONCE = 20.0                 # linewidth [Hz] / fastest frequency of the run from which light follows at once
-RAMP_STEPS = 20                # steps in rise_time
+RAMP_STEPS = 20                # steps in rise_time, and in fall_time
 _TWO_PI = 2.0 * math.pi
 _SOLVED = 1e-12                # error left in theta and Theta / the largest of them
 _REFRESH = 0.1                 # rounds that shrink less than this ask for a new factor of the solid
@@ -101,10 +101,14 @@ def mean_photons(first, change) -> float:
 
 class LaserPower:
     """P(t) of the header: 0 before `start` [s], up in `rise` [s] as sin^2, times 1 + modulation sin(2 pi frequency (t -
-    start)) (frequency None: constant)."""
+    start)) (frequency None: constant); from `end` [s] on (None: never) down to 0 in `fall` [s] as cos^2."""
 
-    def __init__(self, start=0.0, rise=0.0, modulation=0.0, frequency=None):
+    def __init__(self, start=0.0, rise=0.0, modulation=0.0, frequency=None, end=None, fall=0.0):
         self.start, self.rise = float(start), float(rise)
+        self.end, self.fall = math.inf if end is None else float(end), float(fall)
+        text = pulse_text(self.start, self.rise, end, self.fall)
+        if text:
+            raise ValueError(f'laser power in time: {text}')
         if not (self.start >= 0.0 and self.rise >= 0.0 and 0.0 <= modulation <= 1.0):
             raise ValueError('laser power in time: start and rise must be >= 0, the modulation between 0 and 1, got '
                              f'{start!r} s, {rise!r} s, {modulation!r}')
@@ -114,12 +118,12 @@ class LaserPower:
 
     @property
     def constant(self) -> bool:
-        return not (self.start or self.rise or self._signal)
+        return not (self.start or self.rise or self._signal or self.end < math.inf)
 
     @property
     def longest_step(self) -> float:
         """[s] a step that still follows it."""
-        return min(self.rise / RAMP_STEPS if self.rise else math.inf,
+        return min(*(ramp / RAMP_STEPS if ramp else math.inf for ramp in (self.rise, self.fall)),
                    math.inf if self._signal is None else signal_step(self._signal))
 
     def __call__(self, time):
@@ -128,13 +132,18 @@ class LaserPower:
         power = (since >= 0.0) * 1.0
         if self.rise:
             power = np.sin(0.5 * math.pi * np.clip(since / self.rise, 0.0, 1.0)) ** 2
+        if self.end < math.inf:
+            over = np.asarray(time, dtype=np.float64) - self.end
+            falling = np.cos(0.5 * math.pi * np.clip(over / self.fall, 0.0, 1.0)) ** 2 if self.fall else 1.0
+            power = power * falling * (over < self.fall)
         return power if self._signal is None else power * (1.0 + self._signal.value(since))
 
     def mean(self, time, span) -> float:
-        """Over [time, time + span]: Gauss points on both sides of the switch-on and of the end of the rise."""
+        """Over [time, time + span]: Gauss points on both sides of the ends of the rise and of the fall."""
         if self.constant:
             return 1.0
-        ends = sorted({time, time + span, *(moment for moment in (self.start, self.start + self.rise)
+        ends = sorted({time, time + span, *(moment for moment in (self.start, self.start + self.rise, self.end,
+                                                                   self.end + self.fall)
                                             if time < moment < time + span)})
         nodes, weights = np.polynomial.legendre.leggauss(4)
         return float(sum((last - first) * (0.5 * weights @ self(0.5 * (first + last) + 0.5 * (last - first) * nodes))
@@ -371,6 +380,16 @@ IN_THE_RUN = ('the steady heating by the light is part of this run: temperature,
               'tension stay as at the temperature of the setting')
 NO_HEAT = ('no light turns into heat (absorption_rate 0): light that follows at once then only shifts the frequencies, '
            'it can neither damp a wave nor let it grow')
+
+
+def pulse_text(start, rise, end, fall) -> str:
+    """What is wrong with a laser that is on from `start` to `end` [s] (None: for ever); '' where nothing is."""
+    if end is None:
+        return 'fall_time needs switch_off, the time at which the laser starts to go off' if fall else ''
+    if not (fall >= 0.0 and end > start and end >= start + rise):
+        return (f'it goes off at switch_off {end:.4g} s (fall_time {fall:.4g} s, >= 0), before it is fully on at '
+                f'switch_on + rise_time = {start + rise:.4g} s')
+    return ''
 
 
 def slow_light_text(linewidth, fastest) -> str:
