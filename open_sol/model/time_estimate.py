@@ -134,6 +134,11 @@ class TimeContext:
         return meshing.MemoryContext(self.spec, self.physics_spec, self.parameters, self.registry,
                                      ()).mesh_material_arrays()
 
+    def mean_index_power(self, wavelength, power) -> float:
+        """meshing.mean_index_power of the materials as the physics reads them on its own mesh."""
+        return meshing.mean_index_power(self.spec, self.registry.physics_type(self.physics_spec.type), self.mesh,
+                                        self.parameters, wavelength, power)
+
     def selection_cells(self, entities, shapes) -> int:
         """As meshing.MemoryContext.selection_cells (meshing.selection_cells on the physics' own mesh)."""
         return meshing.selection_cells(self.spec, entities, shapes, self.mesh)

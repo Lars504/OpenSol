@@ -39,15 +39,15 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 1740-1833
 - open_sol/physics/semiconductor/: lines 1835-1907
 - open_sol/physics/species/: lines 1909-1918
-- open_sol/physics/superfluid/: lines 1920-2027
-- open_sol/plane_wave/: lines 2029-2035
-- open_sol/quantum/: lines 2037-2053
-- open_sol/quantum_well/: lines 2055-2062
-- open_sol/rcwa/: lines 2064-2073
-- open_sol/solvers/: lines 2075-2099
-- open_sol/thin_film/: lines 2101-2107
-- open_sol/viz/: lines 2109-2127
-- open_sol/web/: lines 2129-2166
+- open_sol/physics/superfluid/: lines 1920-2028
+- open_sol/plane_wave/: lines 2030-2036
+- open_sol/quantum/: lines 2038-2054
+- open_sol/quantum_well/: lines 2056-2063
+- open_sol/rcwa/: lines 2065-2074
+- open_sol/solvers/: lines 2076-2100
+- open_sol/thin_film/: lines 2102-2108
+- open_sol/viz/: lines 2110-2128
+- open_sol/web/: lines 2130-2167
 
 ## open_sol/
 
@@ -1930,7 +1930,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_axisymmetric.py`: The physics type 'superfluid_film_axisymmetric': a superfluid film on the outline of solids of revolution drawn in the (r, z) plane, at one azimuthal order (solver_outline).
 - `definition_common.py`: What the definitions of all superfluid film types share: type names, settings, the helium and filling objects made of them, the features of the film itself (coating, held edges, loads, damping, probes, tables) and their validation.
 - `definition_corners.py`: Helium that gathers in the inner corners of the coated solid (corners.py), in the film types on a drawn solid ((r, z) outlines, 3D): the feature that includes it, its table, and what does not go together with it.
-- `definition_driven.py`: The feature response_tensor of the superfluid film types on a drawn solid ((r, z) outlines, 3D): how far a vibrating solid moves along one direction per force along another, with its film and the flow in it (driven_wall.py).
+- `definition_driven.py`: The feature response_tensor of the superfluid film types (3D and (r, z): on a drawn solid; planar: on its face): how far a vibrating solid moves along one direction per force along another, with its film and the flow in it (driven_wall.py).
 - `definition_estimates.py`: Memory and run-time estimates of the superfluid film types and the solve methods built on them, counted from static_profile (Newton on n film points), linear and modes (pencil of 2 n unknowns, 3 n with a film temperature).
 - `definition_filling.py`: Helium that fills holes, slots and gaps, in the film types that have a volume mesh ((r, z) outlines, 3D): the feature that says which objects are full, holes that fill and empty by themselves, the curvature energy of films on bent walls, ...
 - `definition_film_view.py`: The automatic result 'film_view' of every film type: what a picture of the solved film needs (film_view.py).
@@ -1944,9 +1944,10 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_vortex_count.py`: The feature vortex_count of planar superfluid films: the number of vortices from measured splittings, and which waves tell it best.
 - `definition_vortices.py`: The vortex features of the superfluid film types: vortices, random clusters, persistent currents, pins that hold vortices, their tables, the splitting of waves that run with and against the flow, and the motion of vortices.
 - `definition_vortices_3d.py`: The vortex features of the 3D superfluid film type: vortices and persistent currents on the surface of a solid, their tables and the splitting of the waves that run with and against the flow.
-- `definition_vortices_outline.py`: The features for single vortices on the film of a round body (axisymmetric film type): vortex, vortex_motion, trap_table and vortex_energy_curve.
+- `definition_vortices_outline.py`: The features for single vortices on the film of a round body (axisymmetric film type): vortex, vortex_motion, trap_table, vortex_energy_curve; and earlier_vortices, those that a run on a flat film left.
 - `driven_wall.py`: DrivenWall: a vibrating solid and the superfluid film on it, driven together at one frequency after another (a frequency_response study with the coupling solid_superfluid_motion), and ResponseTensor: how far the body moves along one ...
 - `evaporation.py`: Steady evaporation of a superfluid film that a warm solid heats: the heat the film takes from the solid at every place as a law q(T) for a heat physics (heat.surface_law), the mass that evaporates, and the superflow that brings it back; ...
+- `face_motion.py`: SolidFace: a planar film (seen from above) on the flat upper face of a solid drawn as an axisymmetric section (r, z): what the vibrations of azimuthal order m of that solid are in the plane of the film
 - `filling.py`: Helium that fills holes, slots and gaps: when an open hole fills and a filled one empties (closed forms), the filled volumes of a model with their free surfaces ("mouths"), the check that these lie flush in the coated faces, and the walls ...
 - `film_view.py`: The picture of a solved film: core.film_scene.FilmScene of any film solver (strip, plane, outline, faces of a 3D solid) with its thickness, waves, stored states of a run in time, flow, vortices, helium in corners and holes, and the solid
 - `heating.py`: The temperature of a superfluid film in a run in time: typed (TypedHeat) or solved from absorbed power (SolvedHeat), with evaporation and the superfluid fraction that follow it; a quick look at a pulse before the run
@@ -2016,12 +2017,12 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `vortex_pairs.py`: Pairs of opposite vortices that appear inside a planar superfluid film where the flow is faster than a given speed: where, how far apart and how many (PairNucleation)
 - `vortex_pinning.py`: Pinning of point vortices on a superfluid film: sites of a smooth potential that hold one vortex each (PinSites), a rough surface that holds slow vortices anywhere (SurfacePinning), the rules by which a vortex is caught and torn off ...
 - `vortex_signal.py`: SplittingResponse: the first-order splitting of the waves of a planar superfluid film as a function of the place of the vortices, from one solve per pair of waves instead of one flow per place
-- `vortex_start.py`: The vortices and hole currents that one run leaves and another one starts from: the text of the file a vortex_motion writes into its run folder, how it is read and checked, and how it is laid onto a film with another mesh
+- `vortex_start.py`: The vortices and hole currents that one run leaves and another one starts from: the text of the file a vortex_motion writes into its run folder, how it is read and checked, and how it is laid onto a flat film with another mesh, onto the ...
 - `vortex_traps.py`: VortexTraps: where the uneven thickness of a planar superfluid film at rest holds a vortex, how firmly and for how long: the energy of one vortex over the film, its minima, the passes out of them, escape by heat
 - `vortices.py`: FilmVortices: the vortices and persistent currents of one superfluid film solver
 - `vortices_outline.py`: OutlineVortices: single vortices, currents and spread vortices of a film on an outline (axisymmetric film type); their motion over the round body and the rings that hold them (OutlineTraps).
 - `vortices_surface.py`: SurfaceVortices: the vortices and persistent currents of a superfluid film on a 3D solid: where they sit, their flow (vortex_flow_surface) and what it does to the waves (vortices.FilmVortices)
-- `wall_flow.py`: wall_flow: what a steady flow of the film (vortices, persistent currents) adds to the joint waves of film and vibrating wall: matrices for linear.LinearFilm.add_background_flow, on outlines and surfaces
+- `wall_flow.py`: wall_flow: what a steady flow of the film (vortices, persistent currents) adds to the joint waves of film and vibrating wall: matrices for linear.LinearFilm.add_background_flow, on outlines, surfaces and planes
 - `wall_motion.py`: WallMotion: the vibrations of the solid that carries a superfluid film, as terms of the film's linear system (the moving wall of linear.LinearFilm.add_wall_motion), from the modes a mechanics solver found
 - `warm_solid.py`: The solid under a film as a further field of the film waves: a heat physics of the same study gives its conduction, heat capacity and cold places, so it warms and cools with each wave (host numpy)
 - `warming.py`: What the heat_signals of a superfluid film give a run in time: FilmWarming, a typed temperature with the thermomechanical potential -int s dT that drives the film, or FilmPower, absorbed power (heating solves the temperature); and what ...

@@ -28,7 +28,7 @@ from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZAT
                                          eigen_factorization, eigen_role, eigen_search, eigen_search_counts,
                                          element_order, evaluates_to, harmonic_frequency_items, host_direct_back_end,
                                          merged_materials, on_triangles, possible_material_names,
-                                         scalar_harmonic_build_items, optional_material_param,
+                                         scalar_harmonic_build_items, kept_resonance_count, optional_material_param,
                                          reduced_sweep_memory_items, reports_model_checks, resolved_back_end,
                                          selected_material_data, study_frequencies,
                                          validate_points_inside)
@@ -2173,16 +2173,15 @@ def _squeeze_film_time(settings_values, mesh, context):
     if not films:
         return None
     unknowns = float(_film_unknowns(mesh))
-    solves = float(films) * eigen_search_counts(context)[1]   # per film and kept resonance
     lu = (te.HostLU(unknowns, dimensions=2, complex=True, scale=_FILM_LU_TIME_SCALE),
           te.HostSolve(unknowns, dimensions=2, complex=True, scale=_FILM_LU_TIME_SCALE))
     return te.TimeEstimate((
         te.TimeItem(_FILM_SETUP_ITEM, 'setup', float(films), 'exact',
                     (te.HostStream(_FILM_ENTRIES_PER_DOF * unknowns * (COMPLEX128_BYTES + _INT64_BYTES)),
                      te.PythonCalls(_FILM_SETUP_CALLS))),
-        te.TimeItem(_FILM_SOLVES_ITEM, 'solve', solves, 'bounded',
-                    lu + (te.HostStream(_FILM_ENTRIES_PER_DOF * unknowns * COMPLEX128_BYTES),
-                          te.PythonCalls(_FILM_PYTHON_CALLS)))))
+        te.TimeItem(_FILM_SOLVES_ITEM, 'solve', **kept_resonance_count(context, float(films)),
+                    ops=lu + (te.HostStream(_FILM_ENTRIES_PER_DOF * unknowns * COMPLEX128_BYTES),
+                              te.PythonCalls(_FILM_PYTHON_CALLS)))))
 
 
 def _squeeze_film_memory(values, n_selected_cells, mesh):

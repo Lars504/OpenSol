@@ -1517,9 +1517,31 @@ def mesh_material_types(spec, registry, mesh) -> list:
     return types
 
 
-def _material_index(material, parameters, present_types, wavelength):
-    """Largest |sqrt(eps(omega) mu_r)| (>= 1) over the present types' permittivity arrays at the vacuum wavelength:
-    background (owning property, else first Drude eps_inf, else 1) - j sigma_e/(omega eps0) + used poles' chi(omega)."""
+def mean_index_power(spec, physics_type, mesh, parameters, wavelength, power) -> float:
+    """Window mean of Re(n)^power (n: _material_index of the type at the wavelength, >= 1), for a guess of the mode
+    density: every selection counts with its bounding box, overlaps add up; a material that does not evaluate counts as
+    1 (reported by validate)."""
+    shapes = resolve_geometry(spec, parameters, errors={})
+    base, parts = 1.0, []
+    for material in spec.materials:
+        try:
+            index = _material_index(material, parameters, [physics_type], wavelength, part=lambda n: n.real)
+            entities = expand_entities(spec, material.selection)
+        except (ValueError, TypeError, KeyError):
+            continue
+        if 'all' in entities:
+            base = max(base, index ** power)
+        else:
+            parts += [(index ** power, min(selection_cells(spec, [name], shapes, mesh) / mesh.n_cells, 1.0))
+                      for name in entities]
+    mean = base + sum(share * (value - base) for value, share in parts)
+    return min(max(mean, 1.0), max([base] + [value for value, _ in parts]))
+
+
+def _material_index(material, parameters, present_types, wavelength, part=abs):
+    """Largest part(sqrt(eps(omega) mu_r)) (>= 1; part: abs or the real part) over the present types' permittivity
+    arrays at the vacuum wavelength: background (owning property, else first Drude eps_inf, else 1) - j
+    sigma_e/(omega eps0) + used poles' chi(omega)."""
     from ..physics.em.definition_common import background_permittivity, make_pole
     try:
         properties, dispersion = effective_material_data(material.library, material.properties, material.dispersion)
@@ -1546,7 +1568,7 @@ def _material_index(material, parameters, present_types, wavelength):
             background = _index_value(material, label, background_permittivity(
                 properties, dispersion, physics_type.material_properties, array), parameters)
             permittivity = complex(complex_permittivity(background, sigma_e, poles_with_masks, omega))
-            index = max(index, abs(cmath.sqrt(permittivity * mu_r)))
+            index = max(index, part(cmath.sqrt(permittivity * mu_r)))
     return index
 
 

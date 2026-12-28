@@ -27,7 +27,7 @@ from .definition_common import (BOTH_GRIDS, BOX_CELLS, DEFAULT_WAVELENGTH, EIGEN
                                 FOCUSED_BEAM_APERTURE_TEXT, FOCUSED_BEAM_FEATURE, FOCUSED_BEAM_LABEL,
                                 FOCUSED_BEAM_SCAN_TEXT, FREQUENCY_DOMAIN_STUDY, HOST_DIRECT_NAMES, N_ANGLES_PARAM,
                                 OPTOMECHANICAL_STUDIES, POINT_SOURCE_SIGN, SPAN_CELLS, _effective_material,
-                                _window_axes, axisymmetric_modes_below,
+                                _window_axes, closed_modes_below,
                                 all_solved_wavelengths, apply_component_point_source, apply_focused_beam,
                                 apply_far_field, apply_field_probe, apply_flux_monitor, apply_pec, apply_resonance_table,
                                 brillouin_drive_time_items, brillouin_scan_solves, focused_beam_power_param,
@@ -1049,7 +1049,7 @@ def _time_estimate(settings_values, mesh, context):
                                context.solver_work('eigen', product_ops=scaled_ops(
                                    factor_solve_ops(unknowns, block, nnz, shifted.values.get('precision', 'mixed')),
                                    2.0), **common)))
-        modes_below = axisymmetric_modes_below(settings_values, mesh)
+        modes_below = closed_modes_below(settings_values, mesh)
         if eigen_factorization(context.solvers) in CUDSS_FACTORIZATIONS:   # squared Cayley: complex128 basis
             single_basis = search_single_basis(eigen_factorization(context.solvers), unknowns, True, True,
                                                spectral_map='squared_cayley')
@@ -1144,7 +1144,7 @@ def _triangle_time_estimate(settings_values, mesh, context):
     listed = settings_values.get('azimuthal_orders') or ()
     return fem_resonance_time_estimate(settings_values, mesh, context, 'FEM BOR assembly',
                                        FEM_BOR_ASSEMBLY_BYTES_PER_ENTRY, FEM_BOR_ASSEMBLY_CALLS,
-                                       resonance_eigenpairs(context), axisymmetric_modes_below(settings_values, mesh),
+                                       resonance_eigenpairs(context), closed_modes_below(settings_values, mesh),
                                        n_orders=float(max(len(listed), 1)),
                                        basis_per_wanted=FEM_BOR_ARNOLDI_BASIS_PER_WANTED)
 

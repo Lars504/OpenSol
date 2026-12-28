@@ -16,7 +16,7 @@ from .definition_common import (BOTH_GRIDS, CPML_BC_HELP, DEFAULT_WAVELENGTH, EI
                                 FREQUENCY_DOMAIN_STUDY, PERIODIC_BC_HELP, POINT_SOURCE_SIGN, SPAN_CELLS, _window_axes,
                                 all_solved_wavelengths, apply_component_point_source, apply_field_probe,
                                 apply_flux_monitor, apply_pec, apply_resonance_table, boundary_settings_params,
-                                cross_section_modes_below, eigen_backend_kwargs, eigen_only_feature_issues,
+                                closed_modes_below, eigen_backend_kwargs, eigen_only_feature_issues,
                                 em_material_params, em_unset_values,
                                 fem_resonance_time_estimate, fem_size_issues, first_solved_wavelength,
                                 host_matrix_back_end_issues, make_validate_physics, mesh_kind, missing_source_issues,
@@ -408,7 +408,7 @@ def _time_estimate(settings_values, mesh, context):
                                                    single_basis=single_basis, symmetric=symmetric, **host)))
         assembly = te.TimeItem(CONICAL_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact', assembly_ops)
         return te.combine((te.TimeEstimate((assembly,)), cayley_search_time(
-            context, search, eigenpairs, cross_section_modes_below(settings_values, mesh))))
+            context, search, eigenpairs, closed_modes_below(settings_values, mesh))))
     points = float(context.count('harmonic_points', 1)) if context.study.type == FREQUENCY_DOMAIN_STUDY else 1.0
     solves, kind, limit = context.static_solves()
     assembly = te.TimeItem(CONICAL_ASSEMBLY_ITEM, 'solve', points * solves, kind, assembly_ops,
@@ -432,7 +432,7 @@ def _triangle_time_estimate(settings_values, mesh, context):
     return fem_resonance_time_estimate(settings_values, mesh, context, FEM_CONICAL_ASSEMBLY_ITEM,
                                        FEM_CONICAL_ASSEMBLY_BYTES_PER_ENTRY, FEM_CONICAL_ASSEMBLY_CALLS,
                                        resonance_eigenpairs(context, optical=False),
-                                       cross_section_modes_below(settings_values, mesh))
+                                       closed_modes_below(settings_values, mesh))
 
 
 EM_FDFD_CONICAL = PhysicsType(

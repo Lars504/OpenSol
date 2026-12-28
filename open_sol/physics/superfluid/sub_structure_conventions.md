@@ -242,6 +242,10 @@ objects and every registration point are in the header of `solver.py`. Here is o
   one per step makes the number a matter of the steps. In a run in time only the ends of the film's steps are seen.
 - What a run leaves for the next one (`vortex_start`): numbers of holes, edges and sites depend on mesh and feature
   order, so a file compares places. A new state of a vortex that the motion needs belongs into that file.
+- On a round or 3D body `earlier_vortices` lays that flat state onto one level face (`_lay_start` of `vortices_outline`,
+  `vortices_surface`), then the ways of drawn vortices go on: no flow of its own. The flat film ends at its rim, the
+  body's goes on: every current of the flat run needs an edge or bore here that it runs around, else it is refused, never
+  dropped. `axis_position` is a point of the flat drawing: on the axis, in 3D at x = y = 0.
 - A thickness step narrower than an element makes the drift within about two elements of it wrong (20 % seen): keep
   vortices and sites four elements away, or refine there.
 - Pairs of the splitting table on a plane come from the coupling of a rigid turn, never from frequencies alone: high
@@ -370,6 +374,12 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Modes near the band belong in the basis of the solid, given motions are kept orthogonal to it. What is left out is
   judged after its projection on the basis, else roundoff near a mode looks like a missing part.
 
+- Film seen from above on the face of an axisymmetric solid (`face_motion`): both drawings lie in one mesh, joined
+  by radius and angle, never by element or node. A mode of order m >= 1 is two standing partners, cos and sin, with
+  shapes sqrt(2) x those of the travelling wave; the fields and probes of the solid show the first (cos, along +x). The
+  plane is lifted (`space.LiftedPlane`, `on_wall`), so the formulas of 3D faces serve. The film has no material of its
+  own: its law waits for `follow_solid` (`beside_solid`).
+
 ## Pictures (`film_view`; print and page: viz sub file)
 - The scene is made when the result is asked for; during a run only `FilmStates` records.
 - Making it must not change the solver: flows come from `FilmFlow.solve` with the factor at hand, and `n_solves` is
@@ -384,7 +394,9 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Vibrating solid: a flow with film temperature, full holes, corners or mirror planes, vortices that move against
   the wall, light that travels around a 3D solid, damping or temperature of the film with full holes, normal or
   compressible helium in holes, change of the attraction by bending, joint modes at 0 Hz, bath temperature from a heat
-  physics, a solid deformed by the light under the film, planar and 1D films.
+  physics, a solid deformed by the light under the film, 1D films.
+- Film seen from above on a solid: helium on rim and underside, runs in time, light (features, optomechanics,
+  quantum_noise), solids that are not axisymmetric, faces that are not flat.
 - Inner corners: vortices and currents in 3D (the corner's current is a jump of the stream function) and over a
   vibrating solid, runs in time, `mode_nonlinearity`; own evaporation and heat to the wall; a strain that
   opens the corner; light solved again with this helium; corners between a coated and a bare face; planar and 1D

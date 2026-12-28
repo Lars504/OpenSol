@@ -16,13 +16,16 @@ UP_DIRECTIONS = (OUT_OF_PLANE, 'x', 'y')      # what gravity points against
 
 class FlatFilmPhysics(SuperfluidFilmBase):
     """A flat film; up_direction: out_of_plane (a horizontal surface, one height) or an axis of the drawing (a wall);
-    empty: (material name, bool per element) of the vacuum and gases of the model, which do not cut the film (a warning)."""
+    empty: (material name, bool per element) of the vacuum and gases of the model, which do not cut the film (warning);
+    beside_solid: on empty space, beside the section of the vibrating solid it lies on (follow_solid)."""
 
-    def __init__(self, domain, *, up_direction=OUT_OF_PLANE, empty=(), **settings):
+    film_ends_at_edge = False      # the setting of that name
+
+    def __init__(self, domain, *, up_direction=OUT_OF_PLANE, empty=(), beside_solid=False, **settings):
         if up_direction not in UP_DIRECTIONS:
             raise ValueError(f"superfluid film: up_direction must be {', '.join(UP_DIRECTIONS)}, got {up_direction!r}")
         self.up_direction = up_direction
-        self._empty = tuple(empty)
+        self._empty, self.beside_solid = () if beside_solid else tuple(empty), bool(beside_solid)
         super().__init__(domain, **settings)
 
     def _height(self, points):
@@ -74,6 +77,37 @@ class PlanarFilmPhysics(FlatFilmPhysics):
 
     def _held_dofs(self, space) -> np.ndarray:
         return held_edge_dofs(self, space, self._held)
+
+    # ---- on a vibrating solid drawn as a section beside it ----
+    def follow_solid(self, physics_name, physics=None, face_height=None, axis=None) -> None:
+        """face_height, axis: as height and axis of face_motion.SolidFace."""
+        super().follow_solid(physics_name, physics)
+        self._face_place = face_height, axis
+        self._checked_solid(self._physics)
+
+    def _match_solid(self, solid) -> None:
+        from .face_motion import SolidFace
+        if not getattr(solid, 'axisymmetric', False):
+            raise ValueError(f"{self.label}: the solid '{self.solid_name}' under a film seen from above must be "
+                             'axisymmetric')
+        elements = np.asarray(solid.solid_elements, dtype=bool)
+        both = elements[self.static_space.element_entities]
+        if both.any():
+            raise ValueError(f"{self.label}: {int(both.sum())} mesh elements of the film are part of the solid "
+                             f"'{self.solid_name}'. The film is a view from above: draw it beside the section of the "
+                             'solid, as an object without a material')
+        self.solid_face = SolidFace(self.static_space, self.mesh, elements, solid.azimuthal_order, self.solid_name,
+                                    *self._face_place)
+        self.law                               # as finalize
+
+    def wall_notes(self) -> list:
+        return ([] if self.solid_face is None or self.solid_modes is None else
+                self.solid_face.notes(self.solid_modes.squares, self.film_ends_at_edge))
+
+    def gravity_vector(self) -> np.ndarray:
+        """(3,): the solid also moves across the plane."""
+        axes = (*UP_DIRECTIONS[1:], OUT_OF_PLANE)
+        return self.gravity * np.array([axis == self.up_direction for axis in axes], dtype=np.float64)
 
     def field_dofs(self, name):
         """P0 DofMap of the state arrays (the transfer contract)."""

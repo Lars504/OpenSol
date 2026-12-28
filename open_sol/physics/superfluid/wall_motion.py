@@ -45,6 +45,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .linear import MovingWall
+from .space import on_wall
 
 REAL_SHAPE = 1e-3              # largest imaginary part of a damped mode's shape (against its real part) taken as real
 ORTHOGONAL = 2.0 * REAL_SHAPE  # largest overlap of two modes of different frequency
@@ -72,6 +73,10 @@ class SolidModes:
     def frequencies(self) -> np.ndarray:
         """(k,) [Hz], real part."""
         return np.sqrt(self.squares.astype(np.complex128)).real / (2.0 * math.pi)
+
+    def largest_displacement(self, amplitudes) -> float:
+        """Largest |u| [m] anywhere in the solid at amplitudes a."""
+        return float(np.linalg.norm(self.shapes @ amplitudes, axis=1).max())
 
     def at_entities(self, mesh, entities) -> tuple:
         """((n, components, k) displacement at mesh entities, (n,) bool: they belong to the solid); 0 off it. A linear
@@ -210,7 +215,7 @@ class WallMotion:
 
     def largest_displacement(self, mode) -> float:
         """Largest |u| [m] anywhere in the solid in a FilmMode, also away from the film."""
-        return float(np.linalg.norm(self.modes.shapes @ mode.extra['solid'], axis=1).max())
+        return self.modes.largest_displacement(mode.extra['solid'])
 
     def normal_displacement(self, mode) -> np.ndarray:
         """(m, q) displacement w [m] of the wall along its normal in a FilmMode."""
@@ -306,7 +311,7 @@ def moving_wall(film, shapes, solid_mass, stiffness, gravity=None, bulk=None) ->
     """MovingWall of the module header for a LinearFilm: shapes (n_dofs, components, k) of the wall at the film's dofs, (x, y,
     z) or (r, z, phi), solid_mass and stiffness (k, k) of the modes; gravity (components,) [m/s^2] against the weight; bulk:
     (BulkPotential, its boundary_space(), shapes (n, components, k) at the dofs of that space) of filled volumes."""
-    space, density = film.space, film.density
+    space, density = on_wall(film.space)[0], film.density
     count, shapes = np.shape(solid_mass)[0], np.asarray(shapes, dtype=np.float64)
     depth, flowing, sigma = film.thickness, film.superfluid_density * film.thickness, film.surface_tension
     lean = 0.5 * density * depth ** 2

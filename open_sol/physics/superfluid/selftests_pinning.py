@@ -338,7 +338,7 @@ def _check_start(checks, flow, disk) -> None:
     import tempfile
     from pathlib import Path
 
-    from .vortex_motion import VortexArray, VortexMotion
+    from .vortex_motion import VortexArray, VortexHistory, VortexMotion
     from .vortex_start import held_states, left_text, place_start, read_start
     def refused(name, words, call) -> None:
         try:
@@ -349,13 +349,17 @@ def _check_start(checks, flow, disk) -> None:
             checks.add(name, False, 'accepted')
     time = 5e-5
     first, whole = (_array([8e-6, -9e-6j, -12e-6j], [1, 1, -1], [3]) for _ in range(2))
+    history = VortexHistory(3)
+    history.record(0.0, first, flow, _CORE)
     VortexMotion(friction=0.05).advance(whole, flow, 0.0, 2.0 * time)
     VortexMotion(friction=0.05).advance(first, flow, 0.0, time)
+    history.record(time, first, flow, _CORE)
     first.numbers, first.origins = first.numbers + 4, np.array([-1, flow.edges.holes[0], -1])
     summary = {'status': 'completed', 'files': {'exports': ['path.vortices.json']}}
     with tempfile.TemporaryDirectory() as folder:
         file = Path(folder) / 'path.vortices.json'
-        file.write_text(left_text(first, flow.edges, None, time, title='first'), encoding='utf-8')
+        file.write_text(left_text(first, flow.edges, None, time, title='first', temperature=0.5, history=history),
+                        encoding='utf-8')
 
         for name, words, change in (('stopped_run', "ended as 'cancelled'", {'status': 'cancelled'}),
                                     ('sweep', 'a sweep', {'sweep': {'values': [1.0]}})):
@@ -364,7 +368,14 @@ def _check_start(checks, flow, disk) -> None:
             refused(f'{name}_file', words, lambda: read_start(str(file)))
         (Path(folder) / 'summary.json').write_text(json.dumps(summary), encoding='utf-8')
         start = read_start(folder)
+        early = read_start(folder, 0.2 * time)
+        checks.add('earlier_instant', early.state['time'] == 0.0 and np.array_equal(
+            early.positions, np.array(_typed([8e-6, -9e-6j, -12e-6j]))) and early.quanta.tolist() == [1, 1, -1]
+            and [edge['quanta'] for edge in early.state['edges']] == [edge['quanta'] for edge in start.state['edges']],
+            early.positions.tolist())
+        refused('time_beyond_the_run', 'recorded its vortices from 0', lambda: read_start(folder, 2.0 * time))
         file.write_text(start.copy_text(), encoding='utf-8')
+        refused('time_of_a_copy', 'the copy a run kept', lambda: read_start(str(file), 0.2 * time))
         (Path(folder) / 'summary.json').unlink()
         checks.add('copy_needs_no_summary', read_start(str(file)).source == start.source, start.source)
     holes, places = place_start(start, flow.edges, 'film')

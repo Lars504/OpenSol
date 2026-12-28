@@ -1,8 +1,10 @@
 """The features for single vortices on the film of a round body (axisymmetric film type): vortex, vortex_motion,
-trap_table and vortex_energy_curve."""
+trap_table, vortex_energy_curve; and earlier_vortices, those that a run on a flat film left."""
 # Runtime: vortices_outline.OutlineVortices, OutlineTraps (physics: vortex_outline, vortex_outline_motion). The features
 # have the names, columns and series of their planar relatives (definition_vortices, definition_light) wherever the
 # meaning is the same.
+from functools import partial
+
 import numpy as np
 
 from ...core.constants import TRIANGLE_MESH
@@ -14,8 +16,9 @@ from .definition_filling import FILLED_FEATURE
 from .definition_light import HEAT_HELP, PATTERN_FEATURE, TRAP_FEATURE
 from .definition_vortices import (_CORE_RADIUS, _ON_A_SOLID, _PART, _QUANTUM_NUMBER, CLOCKWISE, CLUSTER_FEATURE,
                                   COUNTER_CLOCKWISE, MAKING_SPEEDS, MAX_TRACKS, MOTION_FEATURE, PIN_FEATURE,
-                                  SPREAD_FEATURE, START_FEATURE, SURFACE_PIN_FEATURE, VORTEX_FEATURE, _places,
-                                  _require_solved, _table, _validate_vortex, _vortices)
+                                  SPREAD_FEATURE, START_FEATURE, SURFACE_PIN_FEATURE, VORTEX_FEATURE,
+                                  _START_COLUMNS, _START_FROM, _START_TIME, _apply_start, _places, _require_solved,
+                                  _table, _validate_start, _validate_vortex, _vortices, body_start_result)
 
 CURVE_FEATURE = 'vortex_energy_curve'
 OWN_COLUMNS = (('film_part', '1'), ('distance', 'm'), ('edge_radius', 'm'))        # behind vortex_traps.COLUMNS
@@ -26,8 +29,8 @@ _NOT_ROUND = {
     PIN_FEATURE: 'one site that holds a vortex is not round: use superfluid_film. The rims of the body hold vortices '
                  f'without it ({TRAP_FEATURE} lists them)',
     SURFACE_PIN_FEATURE: 'a rough surface that holds vortices is known on flat films only: use superfluid_film',
-    START_FEATURE: 'what an earlier run left is kept for flat films only (superfluid_film)',
     CLUSTER_FEATURE: f'scatters vortices over a flat film: give a {VORTEX_FEATURE} feature positions and angles'}
+START_COLUMNS = (*_START_COLUMNS, ('earlier_x', 'm'), ('earlier_y', 'm'))
 AXISYMMETRIC_SCALARS = {'trap_depth': 'energy a vortex needs to leave the deepest trap [J], 0 without one (with a '
                                       'trap_table)'}
 
@@ -180,6 +183,11 @@ def validate(vctx, physics_spec, values) -> list:
                     '(superfluid_film)')
               for feature in enabled(physics_spec, MOTION_FEATURE) if isinstance(feature.params, dict)
               for name in (*MAKING_SPEEDS, 'edge_nucleation') if feature.params.get(name)]
+    if starts := enabled(physics_spec, START_FEATURE):
+        from .vortices_outline import ONLY_RADII
+        wrong += [Issue('error', feature_path(physics_spec, feature),
+                        f"does not go with '{starts[0].name}': {ONLY_RADII}")
+                  for feature in enabled(physics_spec, MOTION_FEATURE)]
     if not own:
         return wrong
     from .vortices_outline import NOT_IN_CORNERS, NOT_IN_VOLUMES, NOT_WITH_SPREAD
@@ -204,7 +212,34 @@ _ESTIMATE = ('At a sharp rim this rests on about 2 nm of helium (some 6 atomic l
              'core and the superfluid fraction of the whole film: an estimate. Draw the rounding of your rim, none is '
              'assumed: a radius of 20 nm (3 nm of film) takes about 5 % off the depth and half off the escape_speed, a '
              'wider one more of both')
+AXIS_POSITION = Param(
+    'axis_position', 'float_list', None, label='Axis in the flat drawing', unit='m', optional=True,
+    help='x, y of the point of the flat drawing that lies on the axis of this model. It has to be the middle of that '
+         'round film (to 1 % of its radius). Empty: that middle is taken, the notes give it.',
+    tip='Where the axis of the round body lies in the drawing of the earlier run.\n\nEmpty: in the middle of its film.')
 AXISYMMETRIC_FEATURES = (
+    FeatureType(
+        START_FEATURE, 'Vortices of an earlier run', 'domain_condition', None, result_kind='table',
+        params=(_START_FROM, _START_TIME, AXIS_POSITION,
+                Param('face_height', 'float', None, label='Height of the face', unit='m', optional=True,
+                      help='y of the level face of this body that was drawn flat. It has to look up. Empty: the '
+                           'highest one, the notes give it.',
+                      tip='Which flat face of the body the earlier film lies on.\n\nEmpty: the highest one.')),
+        summary='Lays the vortices that a run on a flat film left behind onto the top of a round body.',
+        description='For vortices made or moved in time on superfluid_film and then detected by the waves or '
+                    f'vibrations of the whole body, whose film goes on around the rim. Each vortex becomes '
+                    f'{SPREAD_FEATURE} at its distance from the axis, a current around a hole in the middle a '
+                    'persistent_current. A wave of one '
+                    'azimuthal order is split by both alike in first order; the angle of a vortex is not used '
+                    '(superfluid_film_3d keeps it). The vortices stay where they are: for free ones the result holds '
+                    'for one instant. An error: a flat film that is not round, a face of another size (5 %), another '
+                    'temperature (1 %) or mean thickness (5 %), a vortex beside the face, a current with nothing to '
+                    'run around here. No vortex left is a result: a note says so. Columns as on a flat film, x the '
+                    'distance from the axis, y the height, then earlier_x and earlier_y in the flat drawing; number '
+                    f'as in vortex_table. Not together with other vortices or currents, or {MOTION_FEATURE}. Notes: '
+                    'axis and face, what is lost, which current goes on over the rim. The run keeps a copy, '
+                    f'<feature>.start.json. {_ON_A_SOLID}',
+        apply=_apply_start, result=partial(body_start_result, START_COLUMNS), validate=_validate_start, grids=_GRIDS),
     FeatureType(
         VORTEX_FEATURE, 'Vortex', 'domain_condition', 'point', object_kinds=('point',), min_entities=0,
         params=(_QUANTUM_NUMBER,

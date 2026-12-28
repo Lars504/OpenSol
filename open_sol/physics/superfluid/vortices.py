@@ -81,6 +81,7 @@ S. Forstner et al., New J. Phys. 21, 053029 (2019)). Host numpy, scipy inside fu
 import math
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -89,6 +90,7 @@ from ...model.definition_quantum import noticed_heating
 from .crests import mode_crests
 from .laws import CIRCULATION_QUANTUM, NoFiniteFilm, third_sound_speed
 from .modes import MULTIPLET_TOLERANCE, solve_film_modes
+from .space import on_wall
 from .static_profile import solve_static_profile
 from .vortex_drift import FilmNow, FlowDivergence, PlaceFit
 from .vortex_flow import FilmEdges, FilmFlow, RingFlow, turned
@@ -97,7 +99,7 @@ from .vortex_motion import VortexArray, VortexHistory
 from .vortex_orbits import OrbitLog
 from .vortex_pinning import FREE, PIN_FORCE, Pinning, PinSites, SurfacePinning, step_depth, wall_barrier
 from .vortex_signal import MATCH_WEIGHT, SplittingResponse, pair_sizes
-from .vortex_start import held_states, left_text, place_start
+from .vortex_start import film_mismatch, film_note, held_states, left_text, place_start
 from .wall_flow import wall_flow
 
 CORE_RADIUS = 1e-10            # [m] "approximately 1 A": G. W. Rayfield, F. Reif, Phys. Rev. 136 (1964) A1194 (vortex rings
@@ -190,7 +192,11 @@ class FilmVortices:
         self._marked_holes = []                    # (feature, points in holes, quanta)
         self._sites, self._surface = [], None      # _Site, SurfacePinning: what vortex_pinning.Pinning is made of
         self._start = None                         # (feature, vortex_start.VortexStart): instead of all others
+        self._where = {}                           # where on a round or 3D body its film lies (set_start)
         self.start_notes, self.start_holes = [], {}          # what differs here; number there of every hole
+        self.start_warnings = []
+        self._start_face = None                    # film elements on which it lies (None: all)
+        self._film_note = None                     # what the earlier film has otherwise, on a planar one
         self._rings = []                           # (feature, quanta, radii | None, part)
         self.edges = self.flow = self.rings = None
         self.present = None                        # VortexArray now; `initial` as placed
@@ -201,7 +207,7 @@ class FilmVortices:
         self._pin_sites = None                     # PinSites of the film at rest now (None: no sites)
         self._resting = False                      # inside the static solve without the flow
         self._sense = 1.0                          # -1 while the waves of the reversed flow are solved
-        self.response = None                       # SplittingResponse of the last `splitting`: planar films with a row
+        self.response = None                     # SplittingResponse of the last `splitting`: planar films, wall at rest
         self._solution = self._velocity = None     # FlowSolution of `present` and its velocity
         self._rest_thickness = self._rest_edges = None
         solver.set_background_velocity(_NAME, lambda owner, space: self.velocity(space))
@@ -245,12 +251,14 @@ class FilmVortices:
             raise ValueError(f"{self.label}: only one surface_pinning feature per film; disable '{name}' or the other one")
         self._surface = SurfacePinning(critical_velocity, mean_free_path)
 
-    def set_start(self, name, start) -> None:
-        """Begin with the vortices and hole currents of a vortex_start.VortexStart instead of placed ones."""
+    def set_start(self, name, start, **where) -> None:
+        """Begin with the vortices and hole currents of a vortex_start.VortexStart instead of placed ones. where, on a
+        body: axis_position (x, y) [m] in the flat drawing, face_height [m] of the face, edge_distance [m] (3D); None:
+        the rules of the subclass."""
         if self._start is not None:
             raise ValueError(f"{self.label}: only one earlier_vortices feature per film; disable '{name}' or the other "
                              'one')
-        self._start = name, start
+        self._start, self._where = (name, start), where
 
     @property
     def has_pins(self) -> bool:
@@ -453,6 +461,7 @@ class FilmVortices:
         fraction = np.broadcast_to(local_helium(solver, quadrature=True).superfluid_fraction(local), local.shape)
         self._speeds = third_sound_speed(local, solver.law, fraction)
         self.mass_at_quadrature = helium.density * fraction * local                             # D (m, q)
+        self._compare_films()
         if self.outline:
             return
         density = film_mass(solver, thickness)
@@ -469,6 +478,28 @@ class FilmVortices:
         self.flow = self._new_flow(density)
         if self.has_pins:
             self._set_pins()
+
+    def mean_thickness(self, elements=None) -> float:
+        """[m] over the film, or some of its elements, at rest without the flow."""
+        space, chosen = self.solver.static_space, slice(None) if elements is None else elements
+        weights = space.weights[chosen]
+        return float((weights * space.values_at_quadrature(self._rest_thickness)[chosen]).sum() / weights.sum())
+
+    def _compare_films(self) -> None:
+        """Helium and thickness against the earlier run: a note on a planar film, else ValueError."""
+        if self._start is None:
+            return
+        name, start = self._start
+        text = film_mismatch(start, float(self.solver.helium.temperature), self.mean_thickness(self._start_face))
+        if text and self.solver.static_space.kind != 'planar':
+            raise ValueError(f"{self.label}: '{name}' brings vortices of another film than '{start.state['title']}': "
+                             f'{text}. Give both models the same temperature and helium')
+        self._film_note = [f'this film is not as that of the earlier run: {text}'] if text else film_note(start)
+
+    @property
+    def start_texts(self) -> list:
+        """Notes on what the earlier run brings."""
+        return [*self.start_notes, *(self._film_note or ())]
 
     def _new_flow(self, density):
         """Flow solver of the present film; density: D at its dofs."""
@@ -872,7 +903,8 @@ class FilmVortices:
 
     def left_text(self, vortices, time, **run) -> str:
         """Text of the file (vortex_start.py) for a VortexArray of this film at a time [s]."""
-        return left_text(vortices, self.edges, self._pin_sites, time, **run)
+        return left_text(vortices, self.edges, self._pin_sites, time, thickness=self.mean_thickness(),
+                         temperature=float(self.solver.helium.temperature), **run)
 
     # time participant of the film's time stepper (solver header)
     def advance(self, solver, state, t, dt) -> None:
@@ -1022,7 +1054,7 @@ class FilmVortices:
             crests = mode_crests(solver, eta[:rest.space.n_dofs] * np.sqrt(weights) @ running)
             self.pair_crests = {number: (math.nan if order is None else order, share)
                                 for number, order, share in zip(numbers, crests.orders, crests.shares)}
-            if isinstance(self.flow, FilmFlow):
+            if isinstance(self.flow, FilmFlow) and rest.wall is None:          # it knows the waves of the film alone
                 mobile = rest.density * mobile_fractions(solver.helium, rest.thickness)[0]
                 self.response = SplittingResponse(self.flow, mobile / self.flow.root ** 2, phi, eta, scale, omega,
                                                   running_pairs, self._cores)
@@ -1096,6 +1128,12 @@ class FilmVortices:
         """eta^H N phi^, the part of P (header "Splitting") without a wall, with the helium in corners."""
         carried = self._coupling_matrix(rest, velocity)
         return eta[:carried.shape[0]].conj().T @ (carried @ phi[:rest.space.n_dofs])
+
+    def _solid_turns(self, rest, modes) -> list:
+        """The part of the vibrating solid in H_ab of the rigid rotation: that of faces in 3D, about z."""
+        from .vortices_surface import SurfaceVortices
+        lifted = SimpleNamespace(space=on_wall(rest.space)[0], wall=rest.wall)
+        return SurfaceVortices._solid_turns(self, lifted, modes)[2:]
 
     def _wall_coupling(self, rest, velocity, phi, eta, omega) -> np.ndarray:
         """P - T omega (header "Splitting") on a vibrating wall."""

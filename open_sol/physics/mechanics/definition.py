@@ -20,7 +20,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_
                                          axisymmetric_issues, azimuthal_order_issues, azimuthal_order_of,
                                          cg_solver_issues, coupling_target, cudss_external, eigen_factorization,
                                          eigen_role, element_order,
-                                         eigen_search_counts,
+                                         eigen_search_counts, kept_resonance_count,
                                          evaluates_to, frequency_sweep_counts, geometry_param, host_direct_back_end,
                                          is_axisymmetric,
                                          linear_solver_direct, linear_solver_mixed, linear_solver_precision,
@@ -2269,14 +2269,14 @@ def _fem_time_estimate(settings_values, mesh, context):
         bloch = complex_bloch_pencil_2d(settings_values)   # complex Hermitian: Lanczos on complex values
         if not complex_pencil:
             scales = dict(scales, applications_per_basis=LANCZOS_APPLICATIONS_PER_BASIS)
-        shift_work, resonances = eigen_search_counts(context)   # one shift-invert per shift of the search
+        shift_work, _ = eigen_search_counts(context)   # one shift-invert per shift of the search
         # guided: + dK / dk_z of the group velocities (+ its loss part)
         slopes = 1.0 + float(bool(loss)) if _guided_triangles(settings_values, study) else 0.0
         items = (te.TimeItem(STIFFNESS_ASSEMBLY_ITEM, 'assembly', (2.0 if pml else 1.0) + slopes, 'exact',
                              assembly_ops),
                  te.TimeItem(CONSISTENT_MASS_ITEM, 'assembly', 1.0, 'exact', assembly_ops),
                  *_fem_pencil_items(entries, assembly_ops, loss, complex_pencil),
-                 te.TimeItem(MODE_OUTPUTS_ITEM, 'resonance', resonances, 'bounded', io_ops))
+                 te.TimeItem(MODE_OUTPUTS_ITEM, 'resonance', ops=io_ops, **kept_resonance_count(context)))
         overlaps = ('optomechanical overlap tables',) if study in OPTOMECHANICAL_STUDIES else ()
         # ModalPencil._n_wanted: a PML shell asks n_resonances more (its PML modes are filtered out)
         eigenpairs = (n_resonances * (2 if pml else 1) + EXTRA_EIGENVALUES

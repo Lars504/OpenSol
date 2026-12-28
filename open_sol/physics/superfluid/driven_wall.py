@@ -36,6 +36,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .space import on_wall
 from .wall_flow import _outline_terms as _outline_flow
 from .wall_flow import surface_densities
 from .wall_motion import SolidModes, _outline_terms, _surface_terms, solid_dofs
@@ -84,16 +85,16 @@ class WallForce:
     they are read off for unit values."""
 
     def __init__(self, film, velocity=None, mobile_flux=None):
-        space = film.space
+        space, *flow = on_wall(film.space, *(() if velocity is None else (velocity, mobile_flux)))
         if film.corners is not None or film.extended or space.free_surface.any() or len(film.fields) > 2:
             raise ValueError(f'{film.name}: the force on a driven solid is not known with helium in corners or filled '
                              'volumes and with a film temperature')
         if space.kind not in ('outline', 'surface'):
-            raise ValueError(f'{film.name}: the force on a driven solid is known on outlines and on surfaces in 3D '
-                             'only')
+            raise ValueError(f'{film.name}: the force on a driven solid is not known under a film along a line')
         if (film.wall_flow is None) != (velocity is None):
             raise ValueError(f'{film.name}: the flow of the film and that of the force on its wall must be one')
-        self.film, self.velocity, self.mobile_flux = film, velocity, mobile_flux
+        self.film, self.space = film, space
+        self.velocity, self.mobile_flux = flow or (None, None)
         self.round = space.kind == 'outline'
         self._terms = _outline_terms if self.round else _surface_terms
         self._phase = 1j if self.round else 1.0
@@ -119,7 +120,7 @@ class WallForce:
     def loads(self, omega, states, gravity=None) -> list:
         """Per state (linear.FilmResponse) the force on every dof of the film space: complex (n_dofs, 3) [N, or per turn
         of an outline]. gravity: as moving_wall."""
-        film, space = self.film, self.film.space
+        film, space = self.film, self.space
         found = [self._state(omega, state) for state in states]
         result = [np.zeros((space.n_dofs, 3), dtype=np.complex128) for _ in states]
         axes = 1 if self.round else 3
@@ -141,7 +142,7 @@ class WallForce:
 
     def _state(self, omega, response) -> dict:
         """What the force needs of a FilmResponse at the quadrature points."""
-        space, film = self.film.space, self.film
+        space, film = self.space, self.film
         amplitude = response.extra['solid']
         moved = film.wall.shapes @ amplitude
         state = {'p': space.values_at_quadrature(response.phi_amplitude),
@@ -157,12 +158,12 @@ class WallForce:
 
     def _wall_parts(self, moved) -> tuple:
         """(w, tangent components) of a complex motion."""
-        parts = [self._terms(self.film.space, part) for part in (moved.real, moved.imag)]
+        parts = [self._terms(self.space, part) for part in (moved.real, moved.imag)]
         return (parts[0][3] + 1j * parts[1][3], [a + 1j * b for a, b in zip(parts[0][5], parts[1][5])])
 
     def _along(self, field):
         """Gradient at the quadrature points; on an outline only its part along the line (the rest: _outline_terms)."""
-        slope = np.array(self.film.space.gradients_at_quadrature(field), dtype=np.complex128)
+        slope = np.array(self.space.gradients_at_quadrature(field), dtype=np.complex128)
         if self.round:
             slope[..., 1] = 0.0
         return slope
@@ -191,6 +192,7 @@ class WallForce:
 
 def wall_pressure(space, pressure) -> np.ndarray:
     """(n_dofs, 3) force of a pressure (m, q) [Pa] on the free surface of a film, handed on to its wall."""
+    space = on_wall(space)[0]
     normals = space.normals
     return np.stack([-space.load(pressure * normals[..., c]) if c < normals.shape[-1] else np.zeros(space.n_dofs)
                      for c in range(3)], axis=1)
@@ -200,6 +202,7 @@ def wall_pressure(space, pressure) -> np.ndarray:
 class DrivenSolid:
     """A solid_mechanics (axisymmetric) or solid_mechanics_3d solver as the basis of the module header, for angular
     frequencies [lowest, highest]."""
+    partners = 1               # equal standing vibrations that count apart
 
     def __init__(self, solid, name, lowest, highest):
         self.solver, self.name = solid, name
@@ -219,7 +222,7 @@ class DrivenSolid:
         self.components = int(system.components)
         self.dofs = getattr(system, 'full', None) or system.dofs
         self.order = int(getattr(solid, 'azimuthal_order', 0) or 0)
-        self.turns = 2.0 if self.order else 1.0
+        self.turns = 2.0 if self.travelling else 1.0
         self.load, self.held = load, np.asarray(held, dtype=np.float64)
         self.stiffness, self.loss, self.mass = stiffness.tocsr(), operators.loss, operators.mass.tocsr()
         select = (scipy.sparse.identity(len(load), format='csr') if operators.column_map is None else
@@ -236,6 +239,15 @@ class DrivenSolid:
         self.basis, self.given, self.n_modes = np.zeros((len(load), 0)), np.zeros((len(load), 0)), 0
         self.extend([np.asarray(mode.displacement).reshape(-1) for mode in modes.resonances])
         self.n_modes = self.basis.shape[1]
+
+    @property
+    def travelling(self) -> bool:
+        """The film counts one wave that runs around the axis, not two that stand."""
+        return bool(self.order)
+
+    def own(self, values) -> np.ndarray:
+        """The part of a motion or force that the solver of the solid itself holds."""
+        return values
 
     def _modes(self, operators, lowest, highest):
         """All vibration modes in the band and _MARGIN around it, _MOST_MODES at most."""
@@ -330,11 +342,20 @@ class DrivenSolid:
         stiffness, mass = projected(self.stiffness), projected(self.mass)
         if self.loss is not None:
             stiffness = stiffness + 1j * projected(self.loss)
+        entities, shapes, order, elements = self.on_film(vectors)
+        return SolidModes(self.name, np.arange(1, vectors.shape[1] + 1), stiffness.diagonal() / mass.diagonal(),
+                          np.linalg.norm(shapes, axis=1).max(axis=0), mass, entities, shapes, order, elements,
+                          stiffness)
+
+    def _profiles(self, vectors) -> np.ndarray:
+        """(n, 3, k) of motions (.., k) at the used entities."""
         shapes = np.zeros((len(self.used), 3, vectors.shape[1]))
         shapes[:, :self.components] = vectors.reshape(-1, self.components, vectors.shape[1])[self.used]
-        return SolidModes(self.name, np.arange(1, vectors.shape[1] + 1), stiffness.diagonal() / mass.diagonal(),
-                          np.linalg.norm(shapes, axis=1).max(axis=0), mass, self.entities, shapes, self.dofs.order,
-                          self.elements, stiffness)
+        return shapes
+
+    def on_film(self, vectors) -> tuple:
+        """entities, shapes, order and elements of the SolidModes of these motions."""
+        return self.entities, self._profiles(vectors), self.dofs.order, self.elements
 
     def trace(self, space):
         """Sparse (film dofs, used dofs): motion of the film's dofs from that of the solid (SolidModes.at_entities)."""
@@ -403,7 +424,7 @@ class DrivenSolid:
         """(n,) displacements of the held faces when they move by 1 m along a direction, all together."""
         own = np.zeros((self.dofs.n_dofs, self.components), dtype=bool)
         own[self.used] = True
-        held = own & self.holds.reshape(-1, self.components)
+        held = own & self.holds[:own.size].reshape(own.shape)            # a solid of two partners holds both alike
         result = np.zeros(held.shape)
         for component, factor in ({0: 1.0, 2: -1.0} if self.order else {direction: 1.0}).items():
             result[held[:, component], component] = factor
@@ -433,7 +454,7 @@ class ResponseTensor:
     def prepare(self, joint) -> None:
         """Register the drives with a DrivenWall."""
         solid, flowing = joint.solid, joint.flowing
-        self.round = bool(solid.order)
+        self.round = solid.travelling
         directions = self.directions[:1] if self.round else self.directions
         self.readers = [solid.mean(self.read, direction, self.label) for direction in directions]
         self.cases = {}
@@ -518,7 +539,12 @@ class DrivenWall:
 
     def _prepare(self) -> None:
         solver = self.solver
-        self.solid = solid = DrivenSolid(self.solid_solver, solver.solid_name, *self.band)
+        entry = self.solid_solver, solver.solid_name, *self.band
+        if solver.solid_face is None:
+            self.solid = solid = DrivenSolid(*entry)
+        else:
+            from .face_motion import FaceSolid
+            self.solid = solid = FaceSolid(solver.solid_face, *entry)
         self._to_film()
         if solver._drives or solid.load.any() or solid.held.any():
             self.case(solid.load, solid.held, own=True)
@@ -594,7 +620,8 @@ class DrivenWall:
         for tensor in solver.response_tensors:
             tensor.sample(omega, [entry['motion'] for entry in found])
         shown, case = found[0], self.cases[0]            # the model's own drives, or the first direction of a tensor
-        solution = shown['motion'], shown['product'] - shown['force'] - case.load + solid.load
+        solution = tuple(solid.own(values) for values in (
+            shown['motion'], shown['product'] - shown['force'] - case.load + solid.load))
         return {'omega': omega, 'solid': solution, 'film': shown['response']}
 
     def _solve_cases(self, omega) -> list:
@@ -654,6 +681,7 @@ class DrivenWall:
 
     def text(self) -> str:
         solid = self.solid
-        return (f"'{self.solver.solid_name}' moves in {solid.n_modes} vibration modes and "
+        twice = f' ({solid.partners} equal ones of each)' if solid.partners > 1 else ''
+        return (f"'{self.solver.solid_name}' moves in {solid.n_modes} vibration modes{twice} and "
                 f'{solid.basis.shape[1] - solid.n_modes} corrections; at most {self.largest_error:.1g} of '
                 'its motion is left out')

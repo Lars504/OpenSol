@@ -1155,14 +1155,35 @@ def resonance_eigenpairs(context, optical=True) -> int:
 
 def over_shifts(context, estimate):
     """The items of one resonance search times the shifts of the eigenfrequency search 'targets' / 'band' (a band: a
-    guess, from the largest number of resonances)."""
-    shifts = float(context.count('eigen_shifts', 1) or 1)
-    if shifts == 1.0:
+    guess, _band_shifts)."""
+    band = bool(context.count('eigen_band'))
+    shifts = _band_shifts(context) if band else float(context.count('eigen_shifts', 1) or 1)
+    if shifts == 1.0 and not band:
         return estimate
-    kind = {'count_kind': 'guess'} if context.count('eigen_band') else {}
+    kind = {'count_kind': 'guess'} if band else {}
     return replace(estimate, items=tuple(
         replace(item, count=item.count * shifts, limit=None if item.limit is None else item.limit * shifts, **kind)
         for item in estimate.items))
+
+
+def _band_shifts(context) -> float:
+    """Guessed shifts of a band search (fem.resonance_search._cover_band): the modes of the window filled with its mean
+    index in the band (window_modes; an open window's fast decaying ones use up eigenpairs too) over the eigenpairs of
+    a shift, the first in the middle, the next ones overlapping by half of 1 - WINDOW_STEP."""
+    from ...fem.resonance_search import WINDOW_STEP, band_shift_budget
+    study, mesh = context.study.values, context.mesh
+    settings_values = resolve_values(context.registry.physics_type(context.physics_spec.type).settings,
+                                     context.physics_spec.settings, context.parameters)
+    if not 0.0 < float(study['frequency_min']) < float(study['frequency_max']):   # reported by validate
+        return float(context.count('eigen_shifts'))
+    longest, shortest = C0 / float(study['frequency_min']), C0 / float(study['frequency_max'])
+    power = len(window_lengths(mesh))
+    index = context.mean_index_power(math.sqrt(longest * shortest), power) ** (1.0 / power)
+    modes = (window_modes(settings_values, mesh, shortest / index)
+             - window_modes(settings_values, mesh, longest / index))
+    per_shift = float(resonance_eigenpairs(context, optical=False))
+    sides = math.ceil(max(modes / per_shift - 1.0, 0.0) / (1.0 + WINDOW_STEP))
+    return min(1.0 + 2.0 * sides, float(band_shift_budget(study['n_resonances'], study['max_resonances'])))
 
 
 def cayley_search_time(context, search, eigenpairs, modes_below):
@@ -1205,25 +1226,31 @@ def has_absorber(settings_values) -> bool:
     return any(name.startswith('bc_') and value == 'cpml' for name, value in settings_values.items())
 
 
-def cross_section_modes_below(settings_values, mesh) -> float:
-    """Modes of the empty cross-section window below the target wavelength at k_z (Weyl, both polarizations), 0 of an
-    open one (with_low_search)."""
-    if has_absorber(settings_values):
-        return 0.0
-    width, height = window_lengths(mesh)[:2]
-    k_squared = (2.0 * math.pi / float(settings_values['wavelength'])) ** 2 - float(settings_values['k_z']) ** 2
-    return width * height * max(k_squared, 0.0) / (2.0 * math.pi)
+def window_modes(settings_values, mesh, wavelength) -> float:
+    """Modes of the empty window below a wavelength (Weyl): 3D 8 pi V / (3 lambda^3); of an azimuthal order m in a
+    window of radius a and height h: h (k a - m)^2 / (2 pi a), the listed order that has fewest; a cross-section: area
+    (k^2 - k_z^2) / (2 pi), half of it for a 2D model's one polarization."""
+    lengths, k = window_lengths(mesh), 2.0 * math.pi / wavelength
+    if len(lengths) == 3:
+        return 8.0 * math.pi * math.prod(lengths) / (3.0 * wavelength ** 3)
+    width, height = lengths
+    if 'azimuthal_order' in settings_values:
+        order = max(abs(int(m)) for m in settings_values.get('azimuthal_orders') or
+                    (settings_values['azimuthal_order'],))
+        return height * max(k * width - order, 0.0) ** 2 / (2.0 * math.pi * width)
+    domain_map = getattr(mesh, 'domain_map', None)
+    if domain_map is not None and domain_map.mapped:   # height: an angle
+        width *= domain_map.radius_min + 0.5 * width
+    if 'k_z' not in settings_values:
+        return width * height * k ** 2 / (4.0 * math.pi)
+    return width * height * max(k ** 2 - float(settings_values['k_z']) ** 2, 0.0) / (2.0 * math.pi)
 
 
-def axisymmetric_modes_below(settings_values, mesh) -> float:
-    """Modes of the azimuthal order that has fewest in the empty (r, z) window of radius a and height h below the target
-    wavelength: h (k a - m)^2 / (2 pi a) (Weyl, both polarizations), 0 of an open one (with_low_search)."""
+def closed_modes_below(settings_values, mesh) -> float:
+    """window_modes at the target wavelength, 0 of an open window (with_low_search)."""
     if has_absorber(settings_values):
         return 0.0
-    radius, height = window_lengths(mesh)[:2]
-    size = 2.0 * math.pi * radius / float(settings_values['wavelength'])
-    order = max(abs(int(m)) for m in settings_values.get('azimuthal_orders') or (settings_values['azimuthal_order'],))
-    return height * max(size - order, 0.0) ** 2 / (2.0 * math.pi * radius)
+    return window_modes(settings_values, mesh, float(settings_values['wavelength']))
 
 
 def eigen_backend_kwargs(context) -> dict:

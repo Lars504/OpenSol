@@ -30,6 +30,15 @@ flow (vortex_flow_surface) and what it does to the waves (vortices.FilmVortices)
 # couples each to the other as strongly as within itself. Partners are then looked for within a group of EQUAL_MODES
 # first.
 #
+# An earlier run on a flat film (_lay_start). Its film is one level face F of the body, seen from above. The rest of
+# the film
+# falls into pieces that hang on the closed edge lines of F. A piece that hangs on the line of one hole alone carries
+# the
+# current of the hole to the one edge line it has (a hole whose bottom is coated: none, so there is no current); one
+# that
+# also hangs on another line of F (a coated bore) lets the current run around a handle. What ran along the outer edge of
+# the flat film goes on to the other edge lines, by the rule for lines above.
+#
 # Equal waves. A body of high symmetry has more than two waves of one frequency (2 l + 1 on a sphere); with some of them missing
 # the flow between the others gives a wrong splitting. _modes_at_rest takes whole groups only.
 import math
@@ -41,6 +50,7 @@ from .laws import CIRCULATION_QUANTUM
 from .modes import solve_film_modes
 from .surface_loops import SurfaceLoops, place_of
 from .vortex_flow_surface import SurfaceFlow
+from .vortex_start import SAME_FILM, free_note, same_place
 from .vortices import AT_REST, CORE_RADIUS, EXTRA_MODES, MIN_EDGE_CORES, FilmVortices
 from .wall_motion import surface_motion
 
@@ -48,6 +58,8 @@ LEAST_FLOW = 1e-3              # x the largest coupling by the flow: below it tw
 OFF_FILM = 0.25                # x the size of a film element: a vortex typed this far off the film still lies on it
 EQUAL_MODES = 3e-3             # relative distance below which waves may belong together (degree 2 of a sphere, R / 6: 3e-4)
 UNSURE, COARSE = 0.2, 3e-4     # x the drift, x its own flow at the distance of the next edge: errors of a drift above both warn
+LEVEL = 1e-6                   # x the size of the body: nodes that lie in one level face
+CLEAR_OF_EDGES = 0.2           # x the size of a film element: closer to an edge the core of a vortex hangs over it (_cores)
 MODE_TRIES = 4                 # solves at rest, each for half as many modes again
 _AXES = 'xyz'
 
@@ -60,6 +72,7 @@ class SurfaceVortices(FilmVortices):
     def __init__(self, solver):
         super().__init__(solver)
         self.loops = None
+        self.start_rows = []                               # rows of the table of earlier_vortices
 
     def add_vortices(self, name, positions, quanta) -> None:
         self._points.append((name, np.asarray(positions, dtype=np.float64).reshape(-1, 3), np.asarray(quanta, dtype=np.int64)))
@@ -72,9 +85,207 @@ class SurfaceVortices(FilmVortices):
         if self.loops is not None:
             return
         loops = SurfaceLoops(self.solver.static_space, self.label)
+        lines, handles = ({}, {}) if self._start is None else self._lay_start(loops)
         self._place_vortices(loops)
-        self._place_currents(loops)
+        self._place_currents(loops, lines, handles)
+        if self._start is not None:
+            self._tell_start(loops, lines)
         self.loops = loops
+
+    # ---- an earlier run on a flat film ----
+    def _level_face(self, loops, what) -> tuple:
+        """((m,) bool film elements, height [m], +-1: looks up or down) of the level face at face_height (None: the highest
+        that looks up)."""
+        space = loops.space
+        size = float(np.ptp(space.dof_points, axis=0).max())
+        z, up = loops.nodes[:, :, 2], space.normals[..., 2].mean(axis=1)
+        level, heights = np.ptp(z, axis=1) < LEVEL * size, z.mean(axis=1)
+        wanted = self._where.get('face_height')
+        if wanted is None:
+            if not (level & (up > 0.0)).any():
+                raise ValueError(f'{what}: no level face of this body that looks up carries film: the vortices of a flat '
+                                 "film have no place here. Give them by a 'vortex' feature")
+            wanted = heights[level & (up > 0.0)].max()
+        face = level & (np.abs(heights - wanted) < LEVEL * size)
+        if not face.any():
+            raise ValueError(f'{what}: no level face at the height {wanted:.6g} m carries film; there are some at '
+                             f"{', '.join(f'{z:.6g}' for z in np.unique(heights[level].round(12))) or 'none'} m")
+        if (up[face] > 0.0).any() and (up[face] < 0.0).any():
+            raise ValueError(f'{what}: at the height {wanted:.6g} m film looks up and down: an earlier run has one of the '
+                             'two only. Draw the bodies at different heights')
+        return face, float(wanted), 1 if (up[face] > 0.0).all() else -1
+
+    @staticmethod
+    def _face_lines(loops, face) -> list:
+        """Closed lines around the level face `face` (m,) bool: dicts edges, nodes, middle (2,), area [m^2] (> 0: an outer
+        one)."""
+        import scipy.sparse
+        from scipy.sparse.csgraph import connected_components
+        beside = np.where(loops.edge_elements >= 0, face[loops.edge_elements], False)
+        chosen = np.flatnonzero(beside[:, 0] != beside[:, 1])
+        side = np.where(beside[chosen, 0], 0, 1)
+        ends = np.where(loops._left[chosen, side, None] > 0, loops.edges[chosen], loops.edges[chosen, ::-1])     # F on the left
+        graph = scipy.sparse.coo_matrix((np.ones(len(chosen)), (ends[:, 0], ends[:, 1])), shape=(loops.space.n_dofs,) * 2)
+        labels = connected_components(graph, directed=False)[1][ends[:, 0]]
+        middles = loops.nodes[loops.edge_elements[chosen, side], 3 + loops._local[chosen, side]]
+        places, result = loops.space.dof_points, []
+        for label in np.unique(labels):
+            own = np.flatnonzero(labels == label)
+            line = loops._walk(np.stack([places[ends[own, 0]], middles[own], places[ends[own, 1]]], axis=1))[:, :2]
+            origin = line.mean(axis=0)
+            a, b = line - origin, np.roll(line, -1, axis=0) - origin
+            turn = a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]
+            result.append({'edges': chosen[own], 'nodes': np.unique(ends[own]), 'area': 0.5 * float(turn.sum()),
+                           'middle': origin + ((a + b) * turn[:, None]).sum(axis=0) / (3.0 * turn.sum())})
+        return result
+
+    def _lay_start(self, loops) -> tuple:
+        """(lines, handles) of _place_currents for the holes of an earlier flat film; its vortices become _points."""
+        name, start = self._start
+        what, source = f"{self.label}: '{name}'", f"the film of '{start.state['title']}'"
+        if any(own[0] != name for own in self._points):
+            raise ValueError(f'{what} brings the vortices of an earlier run, another feature places some too, which may be the '
+                             'same ones: keep one of the two')
+        space, (face, height, sense) = loops.space, self._level_face(loops, what)
+        nodes = loops.nodes[face][..., :2].reshape(-1, 2)
+        own, flat = np.concatenate([nodes.min(axis=0), nodes.max(axis=0)]), start.state['film']
+        box, area = np.array(flat['box']), float(space.weights[face].sum())
+        middles = 0.5 * (own[:2] + own[2:]), 0.5 * (box[:2] + box[2:])
+        given = self._where.get('axis_position')
+        shift = middles[0] - middles[1] if given is None else -np.asarray(given, dtype=np.float64)
+        size, miss = float(max(own[2:] - own[:2])), box + np.tile(shift, 2) - own
+        if np.abs((box[2:] - box[:2]) - (own[2:] - own[:2])).max() > SAME_FILM * size or abs(flat['area'] - area) > SAME_FILM * area:
+            raise ValueError(f"{what}: {source} covers {flat['area']:.4g} m^2 in a box of {box[2] - box[0]:.4g} x "
+                             f'{box[3] - box[1]:.4g} m, the face at the height {height:.6g} m {area:.4g} m^2 in one of '
+                             f'{own[2] - own[0]:.4g} x {own[3] - own[1]:.4g} m: give both the same shape, or name the '
+                             'face that is meant by face_height')
+        if np.abs(miss).max() > SAME_FILM * size:
+            x, y = middles[1] - middles[0]
+            raise ValueError(f'{what}: axis_position ({given[0]:.6g}, {given[1]:.6g}) m puts {source} up to '
+                             f'{np.abs(miss).max():.3g} m beside the face at the height {height:.6g} m: give the '
+                             f'point of the flat drawing that lies at x = y = 0 of this model, ({x:.6g}, {y:.6g}) m, '
+                             'or leave it empty')
+        points = np.column_stack([start.positions + shift, np.full(len(start.quanta), height)])
+        least = self._where.get('edge_distance')
+        edges, own_part = loops.rims | loops.creases, []
+        for number, point in zip(start.numbers, points):
+            away, element, _, place = loops.locate(point)
+            where = f'{what}: vortex {number} of {source} at {place_of(point)}'
+            if not face[element] or away > OFF_FILM * self.solver.element_sizes[element]:
+                raise ValueError(f'{where} lies outside the face at the height {height:.6g} m: give both models the same shape')
+            own_part.append(int(loops.part_of_element[element]))
+            near = CLEAR_OF_EDGES * float(self.solver.element_sizes[element]) if least is None else float(least)
+            distance = loops.distance_to(place, edges)
+            if distance < near:
+                raise ValueError(f'{where} lies {distance:.3g} m from an edge of the face, nearer than {near:.3g} m'
+                                 + (f' ({CLEAR_OF_EDGES:g} film elements): the waves would feel its core hang over the edge. '
+                                    'Refine the mesh there, or allow it by edge_distance' if least is None else
+                                    ' (edge_distance)'))
+        lines, handles = self._start_currents(loops, face, height, sense, shift, what, source)
+        for part in np.unique(loops.part_of_element[face]).tolist():
+            around = [number for number, line in enumerate(loops.lines) if line['part'] == part]
+            left = sense * int(start.quanta[np.array(own_part, dtype=np.int64) == part].sum())
+            left -= sum(lines[number][1] * loops.axis_of_line(number)[1] for number in around if number in lines)
+            if left and all(number in lines for number in around):
+                raise ValueError(f'{what}: {sense * left:+d} of the quanta along the outer edge of {source} have nothing to run '
+                                 'around here: the film goes on around the rim and closes there. Let it end at a post '
+                                 '(uncoated_solid), or at a face that is not coated')
+        self._points = [(name, points, sense * start.quanta)] if len(points) else []
+        self._start_face, self._laid = np.flatnonzero(face), (points, sense, shift, height)
+        return lines, handles
+
+    def _start_currents(self, loops, face, height, sense, shift, what, source) -> tuple:
+        """(lines, handles) of _place_currents: what carries the current around every hole of the flat film (module header)."""
+        import scipy.sparse
+        from scipy.sparse.csgraph import connected_components
+        lines, handles, found = {}, {}, self._face_lines(loops, face)
+        both = (loops.edge_elements[:, 1] >= 0) & ~face[loops.edge_elements].any(axis=1)
+        pairs = loops.edge_elements[both]
+        graph = scipy.sparse.coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(len(face),) * 2)
+        piece = connected_components(graph, directed=False)[1]
+        behind = []                                                    # the piece that hangs on each line, -1: film ends
+        for line in found:
+            beside = loops.edge_elements[line['edges']]
+            other = np.where(face[beside[:, 0]], beside[:, 1], beside[:, 0])
+            behind.append(-1 if (other < 0).all() else int(piece[other[other >= 0][0]]))
+            if (other < 0).any() and (other >= 0).any():
+                raise ValueError(f"{what}: around ({line['middle'][0]:.6g}, {line['middle'][1]:.6g}) m the face at the height "
+                                 f'{height:.6g} m ends partly at film and partly at bare solid, which no flat film has')
+        holes = [index for index, line in enumerate(found) if sense * line['area'] < 0.0]
+        wanted = [line for line in self._start[1].state['edges'] if line['kind'] == 'hole']
+        if len(holes) != len(wanted):
+            raise ValueError(f'{what}: {source} has {len(wanted)} hole(s), the face at the height {height:.6g} m has '
+                             f'{len(holes)}: give both the same shape')
+        for line in wanted:
+            fits = [index for index in holes
+                    if same_place(line, found[index]['middle'] - shift, abs(found[index]['area']))]
+            at, quanta = f"({line['x']:.6g}, {line['y']:.6g}) m", int(line['quanta'])
+            if len(fits) != 1:
+                raise ValueError(f'{what}: the face has no hole where {source} has one, around {at}: give both the same shape')
+            index, hole = fits[0], f"the hole {line['number']} of {source} at {at}"
+            if behind[index] < 0:
+                ends = [int(loops.line_of_node[found[index]['nodes'][0]])]
+            elif behind.count(behind[index]) > 1:                       # a bore
+                place = np.append(found[index]['middle'], height - sense * 10.0 * LEVEL * float(np.ptp(loops.nodes[..., 2])))
+                around = [section for section in loops.sections(place) if section['axis'] == 2
+                          and (piece[section['loop'][0]] == behind[index]).all()]
+                if not around:
+                    raise RuntimeError(f'{what}: no closed line around {hole}')
+                section = min(around, key=lambda section: section['area'])
+                if loops.goes_around_handle(section['loop'], section['part']):
+                    handles.setdefault(section['part'], []).append((hole, quanta, section))
+                    continue
+                raise ValueError(f'{what}: the film from {hole} goes on to another edge of the face without a bore between: '
+                                 "place the currents by 'persistent_current' features")
+            else:
+                ends = [number for number, own in enumerate(loops.lines)
+                        if piece[loops.edge_elements[own['edges'][0], 0]] == behind[index]]
+            if len(ends) != 1 and quanta:
+                raise ValueError(f'{what}: {quanta:+d} quanta run around {hole}. Here film covers what lies in it and '
+                                 + ('has no edge there: nothing holds such a current. Leave the post or the bottom bare '
+                                    '(uncoated_solid)' if not ends else
+                                    f'ends at {len(ends)} edges: how they share the current is not known'))
+            for number in ends:
+                lines[number] = hole, quanta
+        return lines, handles
+
+    def _tell_start(self, loops, lines) -> None:
+        """Rows and notes of what the earlier run left and where its currents go."""
+        start, (points, sense, shift, height) = self._start[1], self._laid
+        self.start_warnings = []
+        self.start_rows = [('vortex', index + 1, start.numbers[index], *map(float, point), int(self.quanta[index]), row['held'],
+                            row['x'], row['y'])
+                           for index, (point, row) in enumerate(zip(points, start.state['vortices']))]
+        for line in start.state['edges']:
+            if line['kind'] == 'hole' and line['quanta']:
+                self.start_rows.append(('current', None, line['number'], line['x'] + float(shift[0]), line['y'] + float(shift[1]),
+                                        height, line['quanta'], '', line['x'], line['y']))
+        notes = [f"the flat film lies on the face that looks {'up' if sense > 0 else 'down'} at the height {height:.6g} m, "
+                 f'moved by ({shift[0]:.6g}, {shift[1]:.6g}) m'
+                 + ('' if sense > 0 else '; seen from outside, from below, its vortices turn the other way: quantum_number '
+                                         'has the opposite sign')]
+        parts = np.unique(loops.part_of_element[self._start_face])
+        if len(loops.lines):
+            for part in parts.tolist():
+                own = [number for number, line in enumerate(loops.lines) if line['part'] == part and number not in lines]
+                free = self._free_lines[part]
+                if free in own and self.line_quanta[free]:
+                    axis, turn = loops.axis_of_line(free)
+                    notes.append(f"{turn * int(self.line_quanta[free]):+d} quanta, seen from the + side of {_AXES[axis]}, run "
+                                 f"around the edge of the film near {place_of(loops.lines[free]['centre'])}: what the "
+                                 'vortices and holes of the flat film send along its outer edge')
+                if len(own) > 1:
+                    self.start_warnings.append(
+                        f'the film has {len(own)} edges that the flat film did not have: how a current shares itself '
+                        f"among them is not known from that run. The longest, near "
+                        f"{place_of(loops.lines[free]['centre'])}, "
+                        "takes what is left, those without a 'persistent_current' feature have none")
+        if len(self.handles):
+            notes.append(f'{len(self.handles)} loops around handles of the film (holes through the body and arms around them): '
+                         'only the holes of the flat film brought a current')
+        self.start_notes = [*notes, *free_note(start)]
+        for text in self.start_warnings:
+            self.solver.warn_once('currents of an earlier run', text)
 
     def _place_vortices(self, loops) -> None:
         self.quanta = np.concatenate([np.empty(0, dtype=np.int64)] + [quanta for _, _, quanta in self._points])
@@ -101,9 +312,9 @@ class SurfaceVortices(FilmVortices):
                 self._edge_distances.append(rim if math.isfinite(rim) else None)
         self.positions = np.array(places).reshape(-1, 3)
 
-    def _place_currents(self, loops) -> None:
-        """Quanta of every edge line (film on the left) and of every loop around a handle."""
-        lines, handles = {}, {}                                   # number -> (what, quanta); part -> [(what, quanta, section)]
+    def _place_currents(self, loops, lines, handles) -> None:
+        """Quanta of every edge line (film on the left) and of every loop around a handle; lines {number: (what, quanta)}
+        and handles {part: [(what, quanta, section)]}: those known before, completed here."""
         for name, mask, quanta in self._holes:
             what = f"the object of persistent_current '{name}'"
             if not mask.any():
