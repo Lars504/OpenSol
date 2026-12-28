@@ -93,6 +93,7 @@ objects and every registration point are in the header of `solver.py`. Here is o
   Lorentzian along the step: photons or solid temperatures of the last step instead feed or damp waves by omega a / 2 of
   the optical spring, more than the real heat does. All parts stay midpoint rules, so compare a run with linear theory
   at (2 / a) tan(omega a / 2): the two agree to 1e-3 of the light's part, whatever the step.
+  A light that rises or falls bounds the steps of the whole run (`LaserPower.longest_step`), not only of the pulse.
 - Vortices in time: what the film of the moment adds to v0 is in grad phi already, down to the core. A flow solved anew
   on that film (`FilmFlow` with the present thickness) would count it twice. Never read grad phi or the slope of the
   film at a vortex itself: the error there grows on a finer mesh; `vortex_drift.FilmNow` fits over some elements.

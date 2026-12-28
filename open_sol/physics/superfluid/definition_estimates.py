@@ -14,7 +14,8 @@ from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTE
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...fem.diffusion import FEM_FILL_FACTOR, active_dofs, lagrange_entries_per_dof, painted_fraction
 from ...model.definition_helpers import (eigen_factorization, element_order, frequency_sweep_counts,
-                                         linear_solver_cudss, numpy_calls, possible_material_names, resolved_back_end)
+                                         linear_solver_cudss, numpy_calls, plain_number, possible_material_names,
+                                         resolved_back_end)
 from ...model.definition_quantum import LIGHT_HEATING_FEATURE
 from ...model.schema import (FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES, QUANTUM_NOISE_STUDY,
                              TIME_DEPENDENT_STUDY)
@@ -33,6 +34,7 @@ from .definition_vortices import (COUNT_FEATURE, FEATURES as VORTEX_RESULTS, FLO
                                   SWING_FEATURE, VORTEX_TABLE_FEATURE, flow_sources, moves_vortices)
 from .definition_nonlinear import POWER, WARMING_FEATURE
 from .definition_thermal import SUBSTRATE_FEATURE
+from .light_in_time import RAMP_STEPS
 from .modes import APPLICATIONS_PER_BASIS, EXTRA_PAIRS
 from .nonlinear import STEPS_PER_PERIOD, WAVE_ELEMENTS
 from .renderer import STATE_FIELD_NAMES
@@ -313,10 +315,18 @@ def _on_factor(context, size) -> bool:
 
 def _expected_step(settings_values, mesh, context) -> float:
     """[s] time_step, or what nonlinear.FilmTimeStepper.automatic_step gives for the expected film on the smallest elements;
-    inf when that film is not known before the run. A pressure_signal, heat_signal or light_drive may ask for less."""
+    or what the ramps of a light_drive need; inf when that film is not known before the run. A pressure_signal, a
+    heat_signal or the modulation of light may ask for less."""
     if settings_values['time_step'] is not None:
         return float(settings_values['time_step'])
-    return expected_automatic_step(settings_values, mesh, context, context.physics_spec)
+    return min(expected_automatic_step(settings_values, mesh, context, context.physics_spec), _light_step(context))
+
+
+def _light_step(context) -> float:
+    """[s] the longest step that follows rise and fall of a light_drive; inf without."""
+    ramps = [plain_number((feature.params or {}).get(name), context.parameters)
+             for feature in enabled(context.physics_spec, LIGHT_DRIVE_FEATURE) for name in ('rise_time', 'fall_time')]
+    return min((ramp / RAMP_STEPS for ramp in ramps if ramp), default=math.inf)
 
 
 def expected_automatic_step(settings_values, mesh, context, physics_spec) -> float:

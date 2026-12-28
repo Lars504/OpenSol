@@ -87,7 +87,8 @@ def _apply_drive(ctx, solver, feature_spec, values, selection):
         from .definition_nonlinear import _film_heat
         from .light_in_time import LaserPower, LightInTime
         solver.light_drive.in_time = light = LightInTime(solver.light_drive, heating, LaserPower(
-            values['switch_on'], values['rise_time'], values['modulation'], values['modulation_frequency']))
+            values['switch_on'], values['rise_time'], values['modulation'], values['modulation_frequency'],
+            values['switch_off'], values['fall_time']))
         solver.time_stepper.include(heating().name if solver.light_heating is not None else '')
         solver.time_stepper.set_light(feature_spec.name, light, _film_heat)
     return solver.light_drive
@@ -271,12 +272,15 @@ def _validate_light_drive(vctx, physics_spec, feature_spec, values):
 def _in_time_issues(vctx, physics_spec, values, heating, path) -> list:
     """What a run in time needs of the laser, and the speed of the light as far as the drawing tells."""
     from .definition_estimates import expected_automatic_step
-    from .light_in_time import slow_light_text
+    from .light_in_time import pulse_text, slow_light_text
     from .nonlinear import STEPS_PER_PERIOD
     issues = []
     if values['modulation'] > 1.0:
         issues.append(Issue('error', path, 'a modulation above 1 would make the power of the laser negative for part '
                                            'of the time'))
+    text = pulse_text(values['switch_on'], values['rise_time'], values['switch_off'], values['fall_time'])
+    if text:
+        issues.append(Issue('error', path, text))
     if values['modulation'] and values['modulation_frequency'] is None:
         issues.append(Issue('error', path, 'a run in time needs the modulation_frequency of the modulation'))
     coupling = _coupling_spec(physics_spec, (heating[0].params or {}).get('coupling')) if heating else None
@@ -432,7 +436,17 @@ FEATURES = (
             Param('rise_time', 'float', 0.0, label='Rise time', unit='s', min=0.0,
                   help='Of a time_dependent study: from switch_on on the power rises as sin^2 over this time. 0: at '
                        'once, which itself starts waves. Several periods of the wave of interest start it gently.',
-                  tip='How long the laser takes to reach full power in a run in time.\n\n0: at once.')),
+                  tip='How long the laser takes to reach full power in a run in time.\n\n0: at once.'),
+            Param('switch_off', 'float', None, label='Switch the laser off at', unit='s', min=0.0, optional=True,
+                  help='Of a time_dependent study: from this time on the power falls to 0 (fall_time), a modulation '
+                       'with it. Not before switch_on + rise_time. Empty: the laser stays on. The film goes on: its '
+                       'waves ring, the heat flows away.',
+                  tip='When the laser starts to go off in a run in time: a light pulse.\n\nEmpty: it stays on.'),
+            Param('fall_time', 'float', 0.0, label='Fall time', unit='s', min=0.0,
+                  help='Of a time_dependent study: from switch_off on the power falls as cos^2 over this time. 0: at '
+                       'once. The steps of the whole run are at most 1/20 of the shorter one of rise_time and '
+                       'fall_time.',
+                  tip='How long the laser takes to go off in a run in time.\n\n0: at once.')),
         summary='A laser near the light resonance: film waves change the light, the light pushes and warms the film, '
                 'and this loop damps the waves or lets them grow.',
         description=(
@@ -446,7 +460,8 @@ FEATURES = (
             'Time_dependent studies: the film moves the resonance, the number of photons follows at once (refused '
             'for a linewidth below 20 x the fastest wave of the run), radiation pressure and heat act on the moving '
             'film, and film and solid warm, so a wave that feeds itself grows until it swings steadily, and one '
-            'that is cooled dies out. Series vs time [s]: photon_number, resonance_shift [Hz] against the film at '
+            'that is cooled dies out. switch_on and switch_off make a pulse. '
+            'Series vs time [s]: photon_number, resonance_shift [Hz] against the film at '
             'rest at the start, absorbed_power [W] of the whole body, solid_heating [K], the largest in the solid, '
             'with a vortex_motion vortex_shift [Hz], the part of resonance_shift from the dent that moving vortices '
             'carry through the film (none of slowly drying helium; the film shown keeps the dent of the start); '
