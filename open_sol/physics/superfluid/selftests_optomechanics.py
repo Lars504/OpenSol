@@ -1,6 +1,7 @@
 """Self-tests of superfluid films with light: a coated sphere (shift by a uniform film, by the lowest wave, scattering into
 the counter-propagating partner, deformation by stored light), a laser-driven film wave in the quantum_noise study, a
-disk with sharp edges, and a coated slab in 3D with and without a mirror plane; cpu-backend model runs."""
+disk with sharp edges, a coated slab in 3D with and without a mirror plane, and a strip under typed light; cpu-backend
+model runs."""
 # Sphere: radius R, eps_s, resonance TE with l = M = 12 (pec equator). Closed forms of the open sphere:
 #   uniform film of permittivity eps_h: a film of eps_s is a larger sphere, d omega / dR = -omega / R for every resonance
 #   (one length scale); a TE field is all tangential, so eps_h only scales it by (eps_h - 1) / (eps_s - 1).
@@ -22,7 +23,8 @@ from ...model.schema import OPTOMECHANICS_STUDY, QUANTUM_NOISE_STUDY, SelfTestCa
 from ...model.selftest_helpers import SubChecks
 from ...model.spec import (CouplingSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, PhysicsSpec, RefinementSpec,
                            StudySpec)
-from .selftests import (_OUTLINE, _PHYSICS, _TYPED, _column, _film, _mass, _omega, _sphere_omega, _spec, _triangles)
+from .selftests import (_FLAT, _OUTLINE, _PHYSICS, _TYPED, _column, _film, _mass, _omega, _sphere_omega, _spec,
+                        _triangles)
 
 _LIGHT, _COUPLING, _SHIFT, _PUSH, _BATH, _DRIVE, _BUDGET = 'em', 'g0', 'shift', 'push', 'bath', 'drive', 'budget'
 _LINES = 'lines'
@@ -453,7 +455,43 @@ def _check_slab(results_by_name):
     return checks.result()
 
 
+# ---- superfluid_film_typed_light: strip of length L (1D), waves cos(n pi x / L), under light typed with the pattern
+# 1 + cos(2 pi x / L): wave 1 is dark, wave 2 takes int cos (1 + cos) / int (1 + cos) = 1/2 of the uniform shift
+_STRIP, _ACROSS, _TYPED_SHIFT, _TYPED_LIGHT = 10e-6, 3e-6, -3.0e18, 'typed_light'
+
+
+def _typed_specs():
+    light = FeatureSpec(_TYPED_LIGHT, 'typed_optical_resonance', params={
+        'optical_frequency': 1.934e14, 'shift_per_thickness': _TYPED_SHIFT, 'linewidth': 1e9, 'width_across': _ACROSS,
+        'light_profile': f'1 + cos(2*pi*x/{_STRIP:g})'})
+    coupling = FeatureSpec(_COUPLING, 'optomechanical_coupling', params={
+        'typed_resonance': f'{_PHYSICS}.{_TYPED_LIGHT}'})
+    return {'strip': _spec('strip of a film under typed light (1D)', DomainSpec(size_x=_STRIP, size_y=None),
+                           MeshSpec(mode='uniform', dx=_STRIP / 40), _FLAT, {}, [_film('all'), light, coupling],
+                           StudySpec(type=OPTOMECHANICS_STUDY, settings={'n_mechanical_modes': 2}))}
+
+
+def _check_typed(results_by_name):
+    checks, results = SubChecks(), results_by_name['strip']
+    g0, mass = _column(results, 'g0', _COUPLING), _column(results, 'effective_mass', _COUPLING)
+    wavenumber = _TWO_PI / _STRIP
+    expected = _mass(wavenumber, 0.5 * _STRIP * _ACROSS)
+    zero_point = math.sqrt(HBAR / (2.0 * expected * float(_omega(wavenumber))))
+    checks.add_relative('mass_of_the_strip', mass[1], expected, 1e-4)
+    checks.add_relative('rate', abs(g0[1]), 0.5 * abs(_TYPED_SHIFT) * zero_point, 1e-4)
+    checks.add_error('dark_wave', abs(g0[0] / g0[1]), 1e-6)
+    checks.add_relative('uniform_film', results.result(_PHYSICS, _COUPLING)['uniform_g_om'], _TWO_PI * _TYPED_SHIFT,
+                        1e-12)
+    return checks.result()
+
+
 SUPERFLUID_LIGHT_CASES = (
+    SelfTestCase(
+        'superfluid_film_typed_light', 'Superfluid film: waves of a strip under typed light',
+        'A light resonance typed by its frequency, linewidth and shift per film thickness, with the pattern '
+        '1 + cos(2 pi x / L) on a strip (1D): the wave cos(2 pi x / L) shifts it by half the uniform shift per metre, '
+        'the wave cos(pi x / L) not at all; mass and g0 are those of the strip of the typed width.',
+        _typed_specs, _check_typed, max_wall_time=120.0, backends=('cpu',)),
     SelfTestCase(
         'superfluid_film_light_sphere', 'Superfluid film: shift and scattering of light on a sphere',
         f'A sphere (n = 2, whispering-gallery resonances l = m = {_ORDER}, triangles): a uniform film shifts the light like '

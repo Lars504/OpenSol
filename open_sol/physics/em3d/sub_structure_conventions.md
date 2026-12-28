@@ -300,7 +300,8 @@ Reduced sweep (`start_reduced`; solvers sub file "reduced_basis"):
 
 Losses and power balance (fem_absorption3d):
 - The losses use the blocks and rule degree of the assembly. A new volume coefficient or envelope term in `_assemble`
-  must reach `element_losses` too, else the em_power_balance record is no longer exact and warns.
+  must reach `element_losses` too, else the em_power_balance record is no longer exact and warns; the stored energy of
+  resonances (`element_electric_energy`) too.
 - A passive term that dissipates inside the model overrides element_losses. Ports must not: their power leaves.
 - Coupled wavelength scan: setting `omega` marks the solver, `step()` solves again; `state_revision` tells the
   couplings that the shown field changed.

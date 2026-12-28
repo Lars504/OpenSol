@@ -101,7 +101,7 @@ objects and every registration point are in the header of `solver.py`. Here is o
   `thermal.vapour_exchange` (same K and L*). Change both.
 - Only the thickness at rest follows a coupled temperature; the waves use helium at the setting `temperature`.
 
-## Light (`optics*`, `optomechanics`, `sharp_edges`)
+## Light (`optics*`, `optomechanics`, `sharp_edges`, `typed_light`, `absorbed_light`)
 - Study order: background, optical solve, `apply_optical_loads`, film waves. The optical model never contains the film
   (`thickness_error` estimates what that costs, nothing is corrected) and shares its mesh.
 - The helium of filled volumes is the opposite: a material (helium_4) of the optical model, never film.
@@ -122,6 +122,14 @@ objects and every registration point are in the header of `solver.py`. Here is o
   modes), the arcs of `_CornerLight`, metals, corners where edges meet in 3D.
 - A sweep of the helium solves the light again at every value: `SweepSpec.reuse_build` needs `RerunSolver`, which
   neither film nor cavity light is.
+- Typed light has no field: its `SurfaceOpticalSamples` hold squares and an energy chosen so that `pull_density` gives
+  the typed shift. Whatever reads more than that density or the spread along the film (field in the solid, normal part,
+  energy, open form) asks `samples.is_typed` and refuses. Studies take the light of a coupling from
+  `study_optomechanics.coupled_light`, never from `physics[coupling.optical_physics]`.
+- In 1D with typed light `samples.mirror_factor` carries the width of the strip, `solver.mirror_factor` does not: with
+  samples at hand take theirs.
+- `absorbed_light` is per 1 W of the whole body, so its sums over the drawn part are 1 / mirror_factor; volume and
+  surface part are one watt together. The pattern of counter-propagating light keeps the forward norm and has a sign.
 
 ## Vortices, pins, traps (`vortex_*`, `vortices`, `light_pattern`)
 - All sources make one flow, registered once as 'vortex flow'. Read v0 again whenever vortices may have moved.
@@ -296,6 +304,7 @@ objects and every registration point are in the header of `solver.py`. Here is o
   `helium_data.superfluid_fraction`), helium-3. Bulk helium as an acoustic medium is the job of pressure_acoustics.
 - Film fields across different meshes, mode search in a band (one target at a time), GPU assembly, reduced frequency
   sweeps (`ReducedSweepSolver`), expressions of coupled fields in the pressures of a feature.
+- Typed light: field in the solid, turning around an axis, a `cavity_drive`, `optical_deformation`, dkappa / dx.
 - Periodic (Bloch) cells in 3D: the film space has no phase between opposite faces.
 - Mirror parity: odd waves in 3D. A planar half drawing works with a free (even) or `held_edge` (odd) cut line, but
   its effective mass is that of the drawn half; parity sectors of a study do not know the film.

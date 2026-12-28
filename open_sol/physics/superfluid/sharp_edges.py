@@ -285,6 +285,13 @@ def edge_errors(solver, optical, samples) -> EdgeErrors:
                       dofs=np.searchsorted(space.dof_entities, entities), shares=shares)
 
 
+def no_edges(samples) -> EdgeErrors:
+    """EdgeErrors without an edge: of a pull that no solved field gives."""
+    none = np.zeros(0)
+    return EdgeErrors(places=np.zeros((0, samples.points.shape[-1])), sizes=none, exponents=none, missing=none,
+                      near=none, dofs=np.zeros((0, 1), dtype=np.int64), shares=np.ones(1))
+
+
 class _FilmField:
     """The light's samples on the film facets, seen from the ridges."""
 

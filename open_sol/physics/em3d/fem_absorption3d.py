@@ -172,6 +172,25 @@ def element_losses(fem, solutions, omega, labels, terms=(), envelope=False) -> E
                            surface=surface, booked=tuple(booked_labels))
 
 
+def element_electric_energy(fem, coefficients) -> tuple:
+    """(stored, absorbed) float64 (n_elements,) [V^2 m] of the coefficients (n_dofs,) of a resonance at fem.omega:
+    int Re(eps) |E|^2 dV and the losses of element_losses, those of passive boundary terms included, in the unit int
+    -Im(eps) |E|^2 dV: resonance_budget.element_budget takes their sums. 0 outside the window and in PEC."""
+    omega = fem.omega
+    if fem.element_tensors(omega) is not None:
+        raise ValueError('electric energy per element: a material with off-diagonal permittivity or a gyration is not '
+                         'covered: give its diagonal alone')
+    passive = [term for term in fem.boundary_terms if int(term.n_excitations) == 0]
+    losses = element_losses(fem, coefficients, omega, ('resonance',), passive)
+    eps, _, pec = fem.element_materials(omega)
+    counted = ~np.asarray(pec, dtype=bool) & fem.mesh.window_elements()
+    elements, values = _volume_losses(fem, np.asarray(coefficients)[:, None], counted,
+                                      np.ascontiguousarray(np.real(eps), dtype=np.float64), 'mass')
+    stored = np.zeros(fem.mesh.n_elements)
+    stored[elements] = values[:, 0]
+    return stored, losses.power[:, 0] / (0.5 * omega * EPS0)
+
+
 def power_balance_record(losses, solve, pml_active) -> dict:
     """em_power_balance record (model.conservation) of the sources column of a fem_driven3d.DrivenSolve3D and its
     ElementLosses3D: source power (sum of the source powers, 1/2 Re e . conj(g)) = electric + magnetic + surface losses

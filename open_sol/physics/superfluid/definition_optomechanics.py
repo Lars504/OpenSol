@@ -2,7 +2,8 @@
 resonance by film waves), optical_deformation (the film at rest under stored light) and mechanical_bath, their
 validation and their share of the estimates."""
 # Pairs: an axisymmetric film with em_fdfd_bor (triangles), a film in 3D with em_fdfd_3d (tetrahedra), always on one mesh:
-# no feature here declares located_refs, so the generic one-mesh rules hold. A film on a plane has no optical partner.
+# no feature here declares located_refs, so the generic one-mesh rules hold. A film on a plane has no optical partner:
+# its light is typed (definition_typed_light), which every film takes in place of optical_physics.
 import dataclasses
 
 from ...core.constants import FACES, FACES_3D, TRIANGLE_MESH
@@ -14,8 +15,9 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, OPTOMECHANICAL_STUDIES, OPTOM
                              feature_path)
 from ..mechanics.definition_quantum_mech import mechanical_bath_feature
 from ..mechanics.optomechanics_open import OPTICAL_NORMALISATIONS
-from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, FILM_FEATURE, FILM_GRIDS, FILM_TYPE_NAME,
+from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, FILM_FEATURE, FILM_GRIDS,
                                 SURFACE_TYPE_NAME, enabled, study_values)
+from .definition_typed_light import typed_coupling_issues
 from .definition_vortices import ring_flow_features
 from .optomechanics import (COUNTER_PROPAGATING, DEFORMATION_COLUMNS, FILM_COLUMNS, FORWARD, JOINT_COLUMNS, RATE_COLUMN,
                             SCATTERING, TURNED_COLUMNS, FilmOptomechanicalCoupling, OpticalDeformation)
@@ -59,8 +61,16 @@ _MATERIAL_PARAMS = (
                'of the error), the index of the coated solid with em_fdfd_3d (an upper one). It never changes the coupling.',
           tip='Only for the estimate of the thin-film error.\n\nEmpty: a value found from the light itself.'),
 )
+TYPED_PARAM = Param(
+    'typed_resonance', 'ref', None, label='Typed resonance', ref_kind='feature', optional=True,
+    help="'film.feature' key of a typed_optical_resonance on this film, in place of optical_physics: the light is then "
+         "given "
+         'by its frequency, linewidth and shift per film thickness, and nothing is solved for it. Exactly one of the '
+         'two is needed. With it scattering is forward and optical_mode 1.',
+    tip="A 'Typed light resonance' entry of this film, used instead of a light model.")
 _COUPLING_PARAMS = (
-    *_LIGHT_PARAMS,
+    dataclasses.replace(_LIGHT_PARAMS[0], optional=True, help=_LIGHT_PARAMS[0].help + ' Empty with a typed_resonance.'),
+    _LIGHT_PARAMS[1], TYPED_PARAM,
     Param('scattering', 'choice', FORWARD, label='What the film does to the light', choices=SCATTERING,
           choice_labels=((FORWARD, 'Shifts its frequency'), (COUNTER_PROPAGATING, 'Reflects it around the ring')),
           help='forward: a thicker film lowers the frequency of the resonance (dispersive coupling g0). Light that travels '
@@ -106,6 +116,9 @@ _COUPLING_PARAMS = (
                'closed with a note where the open form does not exist.',
           tip='How the light mode is normalised. Automatic suits leaking and closed resonators alike.'),
 )
+# {param: default} of what a film on a plane or a line, whose light is always typed, does not offer
+_NOT_ON_PLANES = {param.name: param.default for param in _COUPLING_PARAMS if param.name in (
+    'optical_physics', 'optical_mode', 'scattering', 'film_wave', 'optical_normalisation')}
 _GIVEN = {kind: (('drive', (kind,)),) for kind in _DRIVES}
 _DEFORMATION_PARAMS = (
     *_LIGHT_PARAMS,
@@ -143,16 +156,26 @@ def _film_permittivity(values) -> float:
 def _apply_coupling(ctx, solver, feature_spec, values, selection):
     point = None
     if values['normalisation'] == 'point':
-        axes = 'xyz' if ctx.spec.dimensions == 3 else 'xy'
+        axes = 'xyz'[:ctx.spec.dimensions]
         point = tuple(float(values[f'reference_{axis}']) for axis in axes)
+    values = {**_NOT_ON_PLANES, **values}
+    typed = values['typed_resonance']
+    if not (typed or values['optical_physics']):
+        raise ValueError(f"{COUPLING_FEATURE} '{feature_spec.name}': {_NO_LIGHT}")
     coupling = FilmOptomechanicalCoupling(
-        feature_spec.name, values['optical_physics'], values['optical_mode'], eps_helium=_film_permittivity(values),
-        eps_ambient=values['ambient_permittivity'], scattering=values['scattering'], film_wave=values['film_wave'],
+        feature_spec.name, typed or values['optical_physics'], values['optical_mode'],
+        eps_helium=_film_permittivity(values), eps_ambient=values['ambient_permittivity'],
+        scattering=values['scattering'], film_wave=values['film_wave'],
         reference_point=point, effective_index=values['effective_index'],
         quality_factor=values['mechanical_quality_factor'], optical_normalisation=values['optical_normalisation'],
-        film_order=solver.azimuthal_order)
+        film_order=solver.azimuthal_order,
+        typed_light=(lambda: solver.typed_lights[typed.rpartition('.')[2]]) if typed else None)
     solver.optomechanical_couplings.append(coupling)
     return coupling
+
+
+_NO_LIGHT = ('needs its light: name an optical_physics (a film on a drawn solid), or in typed_resonance a '
+             'typed_optical_resonance of this film')
 
 
 def _coupling_result(session, solver, coupling, feature_spec, options):
@@ -253,8 +276,14 @@ def _validate_coupling(vctx, physics_spec, feature_spec, values):
                                              'its result will be missing'))
     if values['normalisation'] == 'point' and vctx.spec.dimensions != 3:
         domain = vctx.spec.domain
-        if not (0.0 <= values['reference_x'] <= domain.size_x and 0.0 <= values['reference_y'] <= domain.size_y):
+        if not (0.0 <= values['reference_x'] <= domain.size_x
+                and (domain.size_y is None or 0.0 <= values['reference_y'] <= domain.size_y)):
             issues.append(Issue('error', path, 'the reference point lies outside the drawing'))
+    values = {**_NOT_ON_PLANES, **values}
+    if values['typed_resonance']:
+        return issues + typed_coupling_issues(vctx, physics_spec, values, path)
+    if not values['optical_physics']:
+        return [*issues, Issue('error', path, _NO_LIGHT)]
     counter = values['scattering'] == COUNTER_PROPAGATING
     if counter and physics_spec.type != AXISYMMETRIC_TYPE_NAME:
         issues.append(Issue('error', path, 'scattering counter_propagating needs light that travels around an axis: an '
@@ -376,6 +405,8 @@ _COUPLING = FeatureType(
         'in the peak and the rate comes out too large. Example: 10 nm on a silicon disk of radius 2 um and thickness '
         '0.22 um scatter light of order 13 at 5.2 kHz with sharp edges and at 5.1 kHz with edges rounded by 5 nm; '
         'without wall_curvature at 16 kHz. '
+        'The light may also be typed (typed_resonance): its shift is then taken as it is, thickness_error and '
+        'edge_error are 0, dkappa_dx is not known. '
         "Result 'table', one row per wave, with the columns of the coupling of a solid: frequency, effective_mass, "
         'zero_point_motion, g_om = d omega / d eta at the reference, g0 = g_om x_zpf / 2 pi [Hz], dkappa_dx, g_kappa, '
         'g0_closed; mechanical_mode = resonance_number of the resonance_table (with vortices '
@@ -425,7 +456,7 @@ _DEFORMATION = FeatureType(
 
 _SHIFT_TEXT = ('optomechanics studies, first optomechanical_coupling: change of the {what} by all the helium at rest '
                'against the solid without helium [{unit}]{more}')
-SURFACE_SCALARS = AXISYMMETRIC_SCALARS = {
+FLAT_SCALARS = SURFACE_SCALARS = AXISYMMETRIC_SCALARS = {
     'helium_optical_shift': _SHIFT_TEXT.format(
         what='frequency of the optical resonance', unit='Hz', more=', < 0: lower. First order: the film (pull of the '
         'light x thickness at rest; at the free surface of a full hole the height of its dip), the helium inside '
@@ -439,18 +470,22 @@ SURFACE_SCALARS = AXISYMMETRIC_SCALARS = {
         'is solved again at every value')}
 FEATURES = (MECHANICAL_BATH,)
 AXISYMMETRIC_FEATURES = SURFACE_FEATURES = (_COUPLING, _DEFORMATION)
+_PLANE_COUPLING = dataclasses.replace(
+    _COUPLING, params=tuple(param for param in _COUPLING_PARAMS if param.name not in _NOT_ON_PLANES), grids=FILM_GRIDS,
+    description='On a plane or a line the light is always typed (typed_resonance: a typed_optical_resonance of this '
+                'film; no light model follows the drawn plane). ' + _COUPLING.description)
+FLAT_FEATURES = (_PLANE_COUPLING,)
 AXISYMMETRIC_STUDIES = OPTOMECHANICAL_STUDIES
-SURFACE_STUDIES = (OPTOMECHANICS_STUDY,)       # em_fdfd_3d has no cavity_drive
+FLAT_STUDIES = SURFACE_STUDIES = (OPTOMECHANICS_STUDY,)       # em_fdfd_3d and typed light have no cavity_drive
 
 
 def validate(vctx, physics_spec, values) -> list:
     """One film cannot tell a drive which of two couplings to the same light it means."""
-    if physics_spec.type == FILM_TYPE_NAME:
-        return []
     seen, issues = {}, []
     for feature in enabled(physics_spec, COUPLING_FEATURE):
         params = feature.params if isinstance(feature.params, dict) else {}
-        key = (params.get('optical_physics'), params.get(OPTICAL_MODE_PARAM, 1), params.get('scattering', FORWARD))
+        key = (params.get(TYPED_PARAM.name) or params.get('optical_physics'), params.get(OPTICAL_MODE_PARAM, 1),
+               params.get('scattering', FORWARD))
         if key[0] and key in seen:
             issues.append(Issue('error', feature_path(physics_spec, feature),
                                 f"repeats '{seen[key]}': the same light and scattering; disable one"))

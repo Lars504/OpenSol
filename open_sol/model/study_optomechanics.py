@@ -43,6 +43,8 @@ def optomechanical_roles(physics, selected=(), study_name=STUDY_NAME, extra_opti
             optical.append(name)
     for name in mechanical:
         for coupling in physics[name].optomechanical_couplings:
+            if coupling.typed_light is not None:
+                continue
             if coupling.optical_physics not in physics:
                 raise ValueError(f"{_FEATURE} '{coupling.name}' names the optical physics "
                                  f"'{coupling.optical_physics}', which the model does not have")
@@ -58,13 +60,20 @@ def optomechanical_roles(physics, selected=(), study_name=STUDY_NAME, extra_opti
     return mechanical, [name for name in physics if name in optical], background
 
 
+def coupled_light(physics, coupling):
+    """What an optomechanical_coupling reads its light from: the solved optical physics it names, or its typed light."""
+    typed = coupling.typed_light
+    return physics[coupling.optical_physics] if typed is None else typed
+
+
 def coupled_optical_modes(physics, mechanical) -> dict:
     """{optical physics: optical_mode of the first optomechanical_coupling naming it} (mechanical order, then coupling
     order): the mode each optical solve selects."""
     modes = {}
     for solid in mechanical:
         for coupling in physics[solid].optomechanical_couplings:
-            modes.setdefault(coupling.optical_physics, coupling.optical_mode)
+            if coupling.typed_light is None:
+                modes.setdefault(coupling.optical_physics, coupling.optical_mode)
     return modes
 
 
@@ -77,8 +86,8 @@ def _run_optomechanics(session, values, emit, control, service):
     stage = _background_stage(
         session, background, mechanical + optical, values, emit, control, service,
         ('optomechanics', 'an optomechanics study feeds no optical or mechanical mode back into other physics'),
-        f"Optomechanics study: optical physics {', '.join(optical)}, mechanical physics {', '.join(mechanical)}; "
-        f"background physics {', '.join(background) or 'none'}",
+        f"Optomechanics study: optical physics {', '.join(optical) or 'none (typed light)'}, mechanical physics "
+        f"{', '.join(mechanical)}; background physics {', '.join(background) or 'none'}",
         [OPTICAL_STAGE, MECHANICAL_STAGE])
     status, n_found = stage.status, 0
     if status == 'completed':
@@ -133,7 +142,7 @@ def _absent_couplings(physics, name, solver) -> dict:
     eigen solve did not find; ValueError when that leaves no coupling with light."""
     absent = {}
     for coupling in solver.optomechanical_couplings:
-        solve = getattr(physics[coupling.optical_physics], 'eigen_solve', None)
+        solve = getattr(coupled_light(physics, coupling), 'eigen_solve', None)
         if solve is not None and int(coupling.optical_mode) > len(solve.resonances):
             absent[coupling.name] = (
                 f"optical resonance {coupling.optical_mode} of '{coupling.optical_physics}' was not found, only "
@@ -170,7 +179,7 @@ def solve_mechanical_stage(session, mechanical, values, recorder, live, emit, co
         absent = _absent_couplings(runner.physics, name, solver)
         lit = [coupling for coupling in solver.optomechanical_couplings if coupling.name not in absent]
         for coupling in lit:                               # backward: k_z = 2 Re beta (validation: one per solid)
-            wavenumber = coupling.axial_wavenumber(runner.physics[coupling.optical_physics])
+            wavenumber = coupling.axial_wavenumber(coupled_light(runner.physics, coupling))
             if wavenumber is not None:
                 solver.set_axial_wavenumber(wavenumber)
                 emit(LogEvent('info', f"{name}: backward Brillouin scattering ('{coupling.name}'): guided vibration "
@@ -184,7 +193,7 @@ def solve_mechanical_stage(session, mechanical, values, recorder, live, emit, co
         join_modes(name, solver, runner.physics, emit)
         eigen_solve = solver.solve_eigenfrequencies(values['n_mechanical_modes'])
         _log_eigen_solve(name, eigen_solve, emit)
-        tables = [coupling.evaluate(runner.physics[coupling.optical_physics], solver) for coupling in lit]
+        tables = [coupling.evaluate(coupled_light(runner.physics, coupling), solver) for coupling in lit]
         for coupling in solver.optomechanical_couplings:
             if coupling.name in absent:
                 text = f'{absent[coupling.name]}. Its rows are empty (nan)'
@@ -240,7 +249,8 @@ _DESCRIPTION = (
     'grid: n_optical_resonances 3D resonances, paired with a solid_mechanics_3d on tetrahedra, which may run on its '
     'own mesh); a superfluid_film_axisymmetric or superfluid_film_3d with an optomechanical_coupling is mechanical too: '
     'its waves take the place of the vibrations, with em_fdfd_bor or em_fdfd_3d light on the same mesh, and its '
-    'optical_deformation features act on the film at rest between the optical solves and its own; every other physics '
+    'optical_deformation features act on the film at rest between the optical solves and its own, and any superfluid '
+    'film may type its light (typed_optical_resonance) instead of naming an optical physics; every other physics '
     'runs as a '
     'stationary background physics first (an FDFD physics no feature names too), its couplings into the solved '
     'physics applied once; couplings or material properties reading a solid_mechanics, em_modes or em_fdfd_* physics '

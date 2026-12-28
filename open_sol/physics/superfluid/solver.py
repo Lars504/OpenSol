@@ -261,6 +261,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         self.view_states = None                # film_view.FilmStates of a time-dependent run
         self.quantum_features = []             # definition_quantum.QuantumFeatureRecord of the quantum features
         self.optical_loads = []                # optomechanics.OpticalDeformation: static potentials made by light
+        self.typed_lights = {}                 # typed_light.TypedResonance by feature name
         self.static_space = self.space = None
         self._last_thickness = None            # the next static solve starts from it
         self.mouth_slopes = np.zeros(0)        # of the free surfaces of filled volumes at rest (filling.mouth_slope)

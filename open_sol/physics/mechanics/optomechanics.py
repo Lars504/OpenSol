@@ -643,6 +643,7 @@ def mode_coupling_row(number, overlap, omega_mechanical, displacement, node_shap
 class OptomechanicalCoupling:
     """Runtime of an optomechanical_coupling feature: its settings and the 'table' of the last evaluate (the
     optomechanics study calls it after the optical and the mechanical eigen-solve)."""
+    typed_light = None   # a solid always reads a solved optical physics (superfluid films may type their light)
 
     def __init__(self, name, optical_physics, optical_mode, length, moving_boundary=True, photoelastic=True,
                  reference_point=None, quality_factor=None, scattering='forward', crystal_regions=(),

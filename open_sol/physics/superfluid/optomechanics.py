@@ -80,7 +80,8 @@ from ..mechanics.optomechanics_open import OPTICAL_NORMALISATIONS, finish_table,
 from .optics import (FILM_WAVES, THIN_FILM_ERROR, counter_propagating_coupling, counter_propagating_vacuum_rate,
                      fields_at, filling_shift, forward_pull, light_near_film, optical_chemical_potential, pull_density,
                      sampled_thickness_error, stored_photon_energy, surface_optical_samples)
-from .sharp_edges import edge_errors
+from .sharp_edges import edge_errors, no_edges
+from .typed_light import TypedResonance
 
 FORWARD, COUNTER_PROPAGATING = 'forward', 'counter_propagating'
 SCATTERING = (FORWARD, COUNTER_PROPAGATING)
@@ -144,7 +145,11 @@ def _refuse_painted(solver, behind) -> None:
 def film_samples(solver, optical, number, eps_helium, eps_ambient=None, optical_normalisation='automatic', degree=None,
                  elements=None):
     """optics.SurfaceOpticalSamples of an optical resonance on every element of the film (elements: those), in their order;
-    ValueError when film and light do not share the mesh."""
+    ValueError when film and light do not share the mesh. A typed_light.TypedResonance gives them on the whole film."""
+    if isinstance(optical, TypedResonance):
+        if elements is not None or optical_normalisation == 'open':
+            raise ValueError(f'{optical.label} is no solved field: it has no open-cavity form and only the whole film')
+        return optical.samples(solver, eps_helium, eps_ambient)
     if elements is None:
         _refuse_painted(solver, _behind_helium(solver))
         elements = slice(None)
@@ -180,7 +185,9 @@ def solid_index(solver, optical) -> float:
 
 def thickness_error(solver, optical, samples, effective_index=None) -> float:
     """optics.sampled_thickness_error at the solved thickness (0..1); effective_index None: |M| / (k0 r) of a ring
-    resonance, the solid's largest index in 3D."""
+    resonance, the solid's largest index in 3D; 0 for typed light, whose shift is taken as that of the film as it is."""
+    if effective_index is None and samples.is_typed:
+        return 0.0
     if effective_index is None and samples.azimuthal_order is None:
         effective_index = solid_index(solver, optical)
     thickness = _on_samples(solver, samples, solver.profile.thickness[:, None])[0]
@@ -198,7 +205,7 @@ def _thickness_message(solver, samples, error) -> list:
 
 def _far_message(samples, number) -> list:
     share = light_near_film(samples)
-    if share >= FAR_SHARE:
+    if share >= FAR_SHARE or samples.is_typed:                # typed: definition_typed_light says it before the run
         return []
     return [('warning', f'optical resonance {number} has hardly any light at the film: about {share:.1g} of its energy '
                         'within a wavelength / 2 pi of it. It may belong to metal walls, an absorber or another body: look '
@@ -395,7 +402,9 @@ class FilmOptomechanicalCoupling:
 
     def __init__(self, name, optical_physics, optical_mode, *, eps_helium, eps_ambient=None, scattering=FORWARD,
                  film_wave='travelling', reference_point=None, effective_index=None, quality_factor=None,
-                 optical_normalisation='automatic', film_order=0):
+                 optical_normalisation='automatic', film_order=0, typed_light=None):
+        """typed_light: function without arguments that gives a typed_light.TypedResonance in place of a light model,
+        which optical_physics then only names."""
         if scattering not in SCATTERING:
             raise ValueError(f"scattering must be one of {', '.join(SCATTERING)}, got {scattering!r}")
         if film_wave not in FILM_WAVES:
@@ -409,12 +418,18 @@ class FilmOptomechanicalCoupling:
         self.reference_point = None if reference_point is None else np.asarray(reference_point, dtype=np.float64)
         self.effective_index, self.quality_factor = effective_index, quality_factor
         self.optical_normalisation = optical_normalisation
+        self._typed_light = typed_light
         self.table = None
         self.messages, self.mode_messages = [], []   # (log level, text) of the last evaluate, of its optical mode
 
     @property
     def label(self) -> str:
         return f"optomechanical_coupling '{self.name}'"
+
+    @property
+    def typed_light(self):
+        """typed_light.TypedResonance this coupling reads; None: a solved optical physics."""
+        return None if self._typed_light is None else self._typed_light()
 
     def axial_wavenumber(self, optical):
         """None: a film has no wavenumber to set. The studies call it once the light is solved and before the film is, so
@@ -503,7 +518,7 @@ class FilmOptomechanicalCoupling:
         if solid is not None:
             closed = closed + solid_closed
             opened = None if opened is None else opened + solid_used
-        edges = edge_errors(solver, optical, samples)
+        edges = no_edges(samples) if samples.is_typed else edge_errors(solver, optical, samples)
         motion = edges.on_edges(shapes) * float(self._shifts(samples))
         pulls = closed[:, 0] * (1.0 if self.scattering == FORWARD else 2.0)
         edge_error = edges.relative(motion, pulls)
@@ -522,7 +537,7 @@ class FilmOptomechanicalCoupling:
             'units': [*OPTOMECHANICS_TABLE_UNITS, *(unit for _, unit in extra)], 'rows': rows,
             'optical_physics': self.optical_physics, 'optical_mode': self.optical_mode,
             'optical_frequency': samples.omega / _TWO_PI, 'optical_wavelength': samples.wavelength, 'n_eff': None,
-            'n_group': None, 'length': None, 'mirror_factor': solver.mirror_factor, 'scattering': self.scattering,
+            'n_group': None, 'length': None, 'mirror_factor': samples.mirror_factor, 'scattering': self.scattering,
             'axial_wavenumber': None, 'normalisation': 'max' if self.reference_point is None else 'point',
             'reference': reference_text, 'reference_node': None, 'optical_azimuthal_order': samples.azimuthal_order,
             'mechanical_azimuthal_order': None if samples.azimuthal_order is None else solver.azimuthal_order,
@@ -639,7 +654,7 @@ class FilmOptomechanicalCoupling:
         """One table row; amplitudes are per 1 m of the largest thickness change, the g_om columns per 1 m at the
         reference point."""
         mode, omega = resonance.mode, float(resonance.omega)
-        whole = solver.mirror_factor * self.energy_share
+        whole = samples.mirror_factor * self.energy_share
         zero_point = mode.zero_point_thickness(1.0) / math.sqrt(whole)
         frequency, linewidth = closed if opened is None else opened
         if self.scattering == FORWARD:
@@ -684,6 +699,9 @@ class FilmOptomechanicalCoupling:
         if self.scattering == COUNTER_PROPAGATING:
             notes.append(('info', f'{RATE_COLUMN} is the rate between the two light waves around the axis by one '
                                   f'{self.film_wave} film wave, no frequency shift: the g_om and g0 columns are empty'))
+        if samples.is_typed:
+            notes.append(('info', 'the light is typed: its shift by an even film is taken as it is, '
+                                  'thickness_error and edge_error estimate nothing (0)'))
         if solver.mirror_factor != 1.0:
             notes.append(('info', f'effective masses are of the whole film, {solver.mirror_factor:g} x the drawn part '
                                   '(mirror planes)'))
