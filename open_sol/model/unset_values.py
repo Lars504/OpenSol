@@ -93,13 +93,16 @@ def _names_text(gaps) -> str:
 
 def _library_hint(gaps, params) -> str:
     """Text (with a leading blank) naming the variants in the materials' library families that hold a missing value, a
-    property of `params` (the Params writing its arrays); '' without one."""
-    from ..materials import variants_with   # lazy: open_sol.materials imports physics.em
+    property of `params` (the Params writing its arrays), an absorption with the wavelength it holds at; '' without
+    one."""
+    from ..materials import REGISTRY, variants_with   # lazy: open_sol.materials imports physics.em
 
     found = dict.fromkeys(
-        entry for material, missing in gaps if material.library for param in params
+        f"'{entry}'" + (f' (at {REGISTRY[entry].absorption_wavelength * 1e6:.4g} um)'
+                        if param.name == 'sigma_e' else '')
+        for material, missing in gaps if material.library for param in params
         if not missing or set(param.expands_to) & set(missing)
         for entry in variants_with(material.library, param.name))
     if not found:
         return ''
-    return f" The library has it for {', '.join(map(repr, found))}."
+    return f" The library has it for {', '.join(found)}."

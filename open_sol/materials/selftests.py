@@ -35,7 +35,8 @@ _GROUP_INDEX_REFERENCES = (('silicon_dispersive', 3.59903, 1e-4), ('silica_dispe
 _VARIANT_ABSORPTION = (
     ('silicon_nitride_annealed', 0.02809, 1e-3), ('silicon_nitride_partially_annealed', 0.3684, 1e-3),
     ('silica_thermal_oxide', 7.368e-4, 1e-3), ('pmma_mitsubishi', 27.48, 1e-3),
-    ('lithium_niobate_x_cut_annealed', 0.04605, 1e-3), ('lithium_niobate_x_cut_as_sliced', 0.3454, 1e-3))
+    ('lithium_niobate_x_cut_annealed', 0.04605, 1e-3), ('lithium_niobate_x_cut_as_sliced', 0.3454, 1e-3),
+    ('indium_phosphide_633nm', 6.102e6, 1e-3))
 _PLAIN_ABSORPTION = (
     ('silicon', 4.3e-4, 1e-3), ('silica', 4.605e-5, 1e-3), ('silicon_nitride', 8.09e-3, 2e-3),
     ('lithium_niobate_z_cut', 0.0527, 5e-3), ('gallium_arsenide', 6.5, 1e-3), ('gallium_nitride', 3.914, 2e-3),
