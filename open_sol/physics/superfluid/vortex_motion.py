@@ -46,8 +46,10 @@ removed when opposite vortices meet or one reaches an edge. Host numpy."""
 # in the stages. Each vortex changes its state at most once per step.
 #
 # Time steps: Dormand - Prince 5(4), the error of each vortex measured against its distance to the nearest vortex or
-# edge (POSITION_TOLERANCE x that distance per step), near a site also against Pinning.room. A step that leaves the
-# film is repeated shorter. Every stage is one solve with the same factor. No step is longer than Pinning.step_limit,
+# edge (POSITION_TOLERANCE x that distance per step), near a site also against Pinning.room. Over a film in motion an
+# error of FILM_TOLERANCE x the way that g_i carries the vortex in the step is allowed as well: g_i is read to 1e-3 of
+# itself at best (vortex_drift.py), a finer path would follow the errors of the fit. A step that leaves the film is
+# repeated shorter. Every stage is one solve with the same factor. No step is longer than Pinning.step_limit,
 # which keeps a vortex from jumping over a site.
 import math
 from dataclasses import dataclass
@@ -62,6 +64,7 @@ from .vortex_pairs import (MOST_PAIRS, RELEASE_GROWTH, RELEASE_MARGIN, RELEASE_P
 from .vortex_pinning import FREE, new_ledger, release_distance
 
 POSITION_TOLERANCE = 1e-7      # error of a step / distance to the nearest vortex or edge
+FILM_TOLERANCE = 1e-4          # .. or, over a film in motion, / the way it carries the vortex, which is known to 1e-3
 MAX_STEPS = 200000             # tried steps of one advance
 FIRST_STEP = 0.05              # x distance / speed
 STUCK_STEP = 1e-6              # x distance / speed: a shorter step cannot leave the film
@@ -398,7 +401,10 @@ class VortexMotion:
                 continue
             slopes = np.array([stage.velocity for stage in stages])
             miss = np.linalg.norm(step * np.tensordot(_ERROR, slopes, axes=1), axis=1)
-            error = float((miss / (POSITION_TOLERANCE * room)).max())
+            allowed = POSITION_TOLERANCE * room
+            if isinstance(drive, FilmNow):
+                allowed = np.maximum(allowed, FILM_TOLERANCE * step * np.linalg.norm(now.waves, axis=1))
+            error = float((miss / allowed).max())
             factor = 5.0 if error == 0.0 else min(5.0, max(0.2, 0.9 * error ** -0.2))
             if not math.isfinite(error) or error > 1.0:
                 self.next_step = step * (factor if math.isfinite(error) else 0.2)

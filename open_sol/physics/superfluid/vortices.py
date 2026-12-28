@@ -879,13 +879,13 @@ class FilmVortices:
                     f"{state.time:.3g} s, but {', '.join(fixed)} of vortex_motion stay(s) as typed for {start:.4g} K. "
                     'Friction can follow with a friction_law; the others only by typing them for the warm film'))
         if self._place_fit is None or self._place_fit[0] is not self.edges:
-            self._place_fit = self.edges, PlaceFit(self.edges)
+            self._place_fit = self.edges, PlaceFit(self.edges, self.solver.element_sizes, stepper.space.held)
         space, uneven = self.flow.space, None
         if len(present):
             if self._divergence is None or self._divergence[0] is not self.flow:
                 self._divergence = self.flow, FlowDivergence(space, self.mass_at_quadrature)
             uneven = self._divergence[1].slope(stepper.background_velocity)
-        return FilmNow(self.flow, state.phi, stepper.mobile_change(), self._place_fit[1], self.solver.element_sizes,
+        return FilmNow(self.flow, state.phi, stepper.mobile_change(), self._place_fit[1],
                        (present.positions.copy(), present.quanta.copy(), present.numbers.copy()),
                        np.zeros(space.weights.shape + (2,)) if uneven is None else uneven, motion.core_radius, drag,
                        None if stepper.wall is None else stepper.wall.velocity())
