@@ -615,7 +615,8 @@ def _resonance_table_result(session, solver, point, feature_spec, options):
             'normalisation': normalisation,
             'target_frequency': solve.info['target_frequency'], 'selected_resonance': solver.selected_resonance,
             'azimuthal_order': solver.azimuthal_order, 'crest_axis': '' if crests is None else crests.axis,
-            'warnings': list(solve.info['warnings'])}
+            'warnings': list(solve.info['warnings']),
+            **({'notes': solver.wall_notes()} if solver.wall_notes() else {})}
 
 
 FILM_COLUMNS = (('part', '1'), ('area', 'm^2'), ('volume', 'm^3'), ('thickness_min', 'm'), ('thickness_mean', 'm'),

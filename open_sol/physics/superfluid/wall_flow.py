@@ -1,5 +1,5 @@
 """wall_flow: what a steady flow of the film (vortices, persistent currents) adds to the joint waves of film and
-vibrating wall: matrices for linear.LinearFilm.add_background_flow, on outlines and surfaces. Host numpy."""
+vibrating wall: matrices for linear.LinearFilm.add_background_flow, on outlines, surfaces and planes. Host numpy."""
 # Notation of wall_motion.py; v0 = grad phi0 the flow at rest, R = rho_s d, w = d(rho_s h)/dh, e = surface strain of u
 # (with the motion along the normal). On material points of the wall the Lagrangian of the two fluids (the normal one
 # moves with the wall) is, element area sqrt(g) dA, metric g_ab = delta_ab + 2 e_ab, R(h) = rho_s h,
@@ -40,6 +40,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .space import on_wall
 from .wall_motion import surface_motion
 
 TANGENT_TOLERANCE = 1e-6       # normal part of v0 against the largest speed in the element
@@ -55,7 +56,8 @@ class WallFlow:
 
 def wall_flow(film, velocity, mobile_flux) -> WallFlow:
     """WallFlow of a LinearFilm with a MovingWall; velocity v0 [m/s], mobile_flux w v0 [kg/(m^2 s)]: (m, q, c)."""
-    space, shapes, count = film.space, film.wall.shapes, film.wall.count
+    space, velocity, mobile_flux = on_wall(film.space, velocity, mobile_flux)
+    shapes, count = film.wall.shapes, film.wall.count
     if space.kind == 'outline':
         terms, phase = _outline_terms, 1j
         if np.any(velocity[..., 0]):
@@ -67,7 +69,7 @@ def wall_flow(film, velocity, mobile_flux) -> WallFlow:
             raise ValueError(f'{film.name}: the background flow leaves the surface: its velocity must be tangent to '
                              'the film elements')
     else:
-        raise ValueError(f'{film.name}: a flow over a vibrating solid is known on outlines and on surfaces in 3D only')
+        raise ValueError(f'{film.name}: a flow over a vibrating solid is not known on a film along a line')
     mass = film.superfluid_density * film.thickness                                         # R
     stretched, carried = np.empty((count, space.n_dofs)), np.empty((space.n_dofs, count))
     moved, pushed = [], []               # U_i and weighted Y_j: their product is int U_i . Y_j dA = phase H_ij

@@ -1,16 +1,17 @@
 """Self-tests of a vibrating solid driven together with its superfluid film (driven_wall.py): a gyroscope on springs,
 the force of the helium on a wall of any motion, a disk on a post with a vortex against its joint modes, a shaken
-support, an uneven body in 3D."""
+support, an uneven body in 3D, a disk under a film seen from above (face_motion.py)."""
 import math
 
 import numpy as np
 
+from ...core.constants import TRIANGLE_MESH
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks, no_runs
-from ...model.spec import FeatureSpec, GeometrySpec, MaterialSpec, StudySpec
+from ...model.spec import FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, RefinementSpec, StudySpec
 from .selftests import _ALPHA, _FRACTION, _RHO, _SIGMA
 from .selftests_vortices import CIRCULATION_QUANTUM
-from .selftests_wall_flow import (_DISK, _HIGH, _RING, _SLOW, _TALL, _THICK, _TUNED_3D, _circulating,
+from .selftests_wall_flow import (_DISK, _HIGH, _POST, _RING, _SLOW, _TALL, _THICK, _TUNED_3D, _circulating,
                                   _disk_model, _solid_disk_model, _tilted, _totals)
 from .selftests_wall_motion import _FILM, _SIDES, _SOLID, _WAVES, _film_on, _given_modes, _springs
 
@@ -81,7 +82,7 @@ def _check_force(checks, name, space, velocity, uneven):
                        np.stack([first + second ** 2, second ** 2, 0.4 * first], axis=1)], axis=2)
     if space.kind == 'outline' or np.ptp(space.dof_points[:, 1]) == 0.0:
         shapes = shapes * first[:, None, None]
-    gravity = np.arange(1.0, space.dof_points.shape[1] + 1.0)[::-1] * 1e7
+    gravity = np.arange(1.0, 3.0 if space.kind == 'outline' else 4.0)[::-1] * 1e7
     mass, omega = _RHO * _FILM * space.area, 2.0 * math.pi * 3e7
     bending, inertia = 2.0 * mass * omega ** 2 * np.diag([1.0, 2.0, 3.0]), mass * np.eye(3)
     film.add_wall_motion(moving_wall(film, shapes, inertia, bending, gravity=gravity))
@@ -99,6 +100,7 @@ def _check_force(checks, name, space, velocity, uneven):
 
 def _check_driven_rigid(results_by_name):
     from ...fem.mesh3d import structured_box_mesh
+    from .space import planar_film_space
     from .space_surface import surface_film_space
     checks = SubChecks()
     _check_gyroscope(checks)
@@ -108,6 +110,10 @@ def _check_driven_rigid(results_by_name):
     space = surface_film_space(mesh, np.flatnonzero(mesh.face_elements[:, 1] < 0), np.ones(mesh.n_elements, dtype=bool))
     around = np.cross(space.normals, np.array([0.3, -0.5, 1.0]))
     _check_force(checks, 'surface', space, 3.0 * around, space.points[..., 0] / _SIDES[0])
+    mesh = _ring_mesh()
+    space = planar_film_space(mesh)
+    around = np.stack([-space.points[..., 1], space.points[..., 0]], axis=-1) / _RING[1]
+    _check_force(checks, 'plane', space, 3.0 * around, space.points[..., 1] / _TALL)
     return checks.result()
 
 
@@ -192,6 +198,52 @@ def _check_driven_disk(results_by_name):
     return checks.result()
 
 
+# superfluid_face_disk: the same disk with film on its upper face only. Seen from above (film and vortex in the plane,
+# the solid as a section beside it) and as an outline (vortices spread over the ring through that vortex, the same in
+# first order) the joint modes and their splittings agree; the detuning of the two meshes leaves some Hz. Foot shaken
+# along x: the probe in the section reads the motion along x of the tensor.
+_MIDDLE = 2.4 * _DISK
+
+
+def _from_above():
+    spec = _disk_model(0.5 * _DISK)
+    film, place = spec.physics[0], [_MIDDLE, 1.5 * _DISK]
+    spec.domain.size_x = 3.6 * _DISK
+    spec.geometry.append(GeometrySpec('view', 'circle', {'cx': place[0], 'cy': place[1], 'r': _DISK}))
+    film.type, film.features[0] = 'superfluid_film', FeatureSpec('coating', 'film', ['view'])
+    film.features[1] = FeatureSpec('turning', 'vortex', [], {'positions': [[place[0], place[1] - 0.5 * _DISK]]})
+    for name in ('azimuthal_order', 'wall_curvature'):
+        film.settings.pop(name)
+    spec.meshes = [MeshSpec(name='elements', kind=TRIANGLE_MESH, mode='nonuniform', dx=_DISK / 6.0, refinements=[
+        RefinementSpec(name, 0.5 * _POST) for name in ('disk', 'post')])]
+    spec.study.settings['n_resonances'] = 4
+    return spec
+
+
+def _face_specs():
+    outline, above, shaken = _disk_model(0.5 * _DISK), _from_above(), _from_above()
+    outline.physics[0].features[0].params.update(coat_side=False, coat_underside=False)
+    shaken.geometry.append(GeometrySpec('rim', 'point', {'x': _DISK, 'y': _HIGH + _THICK}))
+    shaken.physics[1].features = [FeatureSpec('foot', 'displacement', ['y_lo'], {'u_x': 1.0, 'u_y': 0.0, 'u_z': -1.0}),
+                                  FeatureSpec(_PROBE, 'frequency_probe', ['rim'])]
+    return {'outline': outline, 'above': above,
+            'shaken': _driven(shaken, [_AWAY], FeatureSpec(_SHAKEN, 'response_tensor', ['disk'],
+                                                           {'drive': 'shaking', 'read_at': 'rim'}))}
+
+
+def _check_face_disk(results_by_name):
+    checks = SubChecks()
+    outline, above = (_totals(results_by_name[name]) for name in ('outline', 'above'))
+    for column, tolerance in (('frequency_at_rest', 2e-4), ('solved_splitting', 1e-2), ('solid_share', 1e-2)):
+        found, expected = np.array(above[column]), np.array(outline[column])
+        checks.add_error(column, float(np.abs(found / expected - 1.0).max()), tolerance, found=found.tolist(),
+                         expected=expected.tolist())
+    shaken = _entries(results_by_name['shaken'], _WAVES, _SHAKEN)['chi_xx']
+    probe = _entries(results_by_name['shaken'], _SOLID, _PROBE)['u_x']
+    checks.add_error('probe', float(np.abs(probe / shaken - 1.0).max()), 1e-5)
+    return checks.result()
+
+
 def _check_uneven_disk(results_by_name):
     checks = SubChecks()
     still, flowing = (_entries(results_by_name[name], _WAVES, _TENSOR) for name in ('still', 'turning'))
@@ -209,7 +261,8 @@ SUPERFLUID_DRIVEN_WALL_CASES = (
         'superfluid_driven_wall_rigid', 'Driven body with a flow around it: gyroscope, force of the helium',
         'A coated ring on springs that tilts under a torque, with a current around it: angle per torque of both senses '
         'against 1 / (I (w0^2 (1 + j eta) - w^2) +- w L_z) (1e-6). The force of a film with flow, friction and weight '
-        'on the nodes of a wall of any motion against the linear system of the film, on an outline and in 3D (1e-9).',
+        'on the nodes of a wall of any motion against the linear system of the film, on an outline, in 3D and on a '
+        'plane (1e-9).',
         no_runs, _check_driven_rigid),
     SelfTestCase(
         'superfluid_driven_disk', 'Driven disk with a vortex: joint modes, shaken foot',
@@ -217,6 +270,12 @@ SUPERFLUID_DRIVEN_WALL_CASES = (
         'joint modes of the eigenfrequency study (2e-7) and lie as far apart as vortex_splitting says (1e-4). Its foot '
         'shaken: a probe of the solid reads the tensor (1e-5).',
         _driven_specs, _check_driven_disk),
+    SelfTestCase(
+        'superfluid_face_disk', 'Disk with a vortex: its film seen from above, the solid as a section',
+        'The disk on a post with film on its upper face alone, as superfluid_film beside the section of the solid and '
+        'as superfluid_film_axisymmetric: joint frequencies (2e-4), splittings by the vortex (1e-2) and energy in the '
+        'solid (1e-2). Its foot shaken: a probe of the solid reads the tensor (1e-5).',
+        _face_specs, _check_face_disk),
     SelfTestCase(
         'superfluid_driven_uneven_disk', 'Driven uneven disk in 3D: motion across the force with and without a vortex',
         'The disk of superfluid_driven_disk in 3D with a heavy piece on one side: chi_xy is not 0 without the vortex, '

@@ -502,3 +502,33 @@ def planar_film_space(mesh, elements=None, order=2, degree=None) -> PlanarFilmSp
     return PlanarFilmSpace(dofs, dof_points=dofs.dof_points(), basis=basis, derivatives=derivatives,
                            weights=geometry.determinant * rule.weights, dual_vectors=geometry.inverse,
                            points=geometry.points, normals=normals, reference_points=rule.points)
+
+
+class LiftedPlane:
+    """A planar film space with vectors, normals and slopes in three components, as the formulas for faces in 3D take
+    them (a wall that also moves across the plane); points are counted from the middle of the film."""
+    kind = 'surface'
+
+    def __init__(self, space):
+        self._space = space
+        middle = [space.integral(space.points[..., axis]) / space.area for axis in (0, 1)]
+        self.points = lifted(space.points - middle)
+
+    def __getattr__(self, name):
+        return getattr(self._space, name)
+
+    def gradients_at_quadrature(self, field) -> np.ndarray:
+        return lifted(self._space.gradients_at_quadrature(field))
+
+    def gradient_load(self, vector) -> np.ndarray:
+        return self._space.gradient_load(vector[..., :2])
+
+
+def lifted(vector) -> np.ndarray:
+    """(.., 3) of vectors (.., 2) in the plane."""
+    return np.concatenate([vector, np.zeros_like(vector[..., :1])], axis=-1)
+
+
+def on_wall(space, *vectors) -> tuple:
+    """(space, *vectors (m, q, c) on it) for the terms of a moving wall: a plane as a LiftedPlane."""
+    return (LiftedPlane(space), *map(lifted, vectors)) if space.kind == 'planar' else (space, *vectors)

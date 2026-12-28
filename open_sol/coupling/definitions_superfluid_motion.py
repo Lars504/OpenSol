@@ -4,22 +4,27 @@ a frequency_response study; discovered and registered by definitions.register.
 
 No slot carries it: the study solves the solid first and hands its modes to the film (schema.CouplingType.joint_modes,
 solver_hooks.JointModeSolver); the terms are in physics/superfluid/wall_motion.py. A driven response is solved by the
-film for both, whichever comes first (physics/superfluid/driven_wall.py, hook harmonic_coupling of the solid)."""
+film for both, whichever comes first (physics/superfluid/driven_wall.py, hook harmonic_coupling of the solid). A film
+seen from above lies on a face of a solid drawn as its section beside it (physics/superfluid/face_motion.py)."""
 from ..core.constants import AZIMUTHAL_ORDER_SETTING, TENSOR_MESH
-from ..model.definition_helpers import is_axisymmetric, mesh_kind_of
+from ..model.definition_helpers import is_axisymmetric, mesh_kind_of, selected_material_data
 from ..model.definition_quantum import QUANTUM_FEATURES, TEMPERATURE_PHYSICS_PARAM
-from ..model.schema import EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES, CouplingType, Issue
+from ..model.geometry import bounding_box, expand_entities
+from ..model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES, CouplingType, Issue,
+                            Param)
 from .index_terms import physics_and_type
 
 MOTION_COUPLING = 'solid_superfluid_motion'
 SOLID, SOLID_3D = 'solid_mechanics', 'solid_mechanics_3d'     # = the names in physics.mechanics.definition* (not imported)
 AXISYMMETRIC_FILM, SURFACE_FILM = 'superfluid_film_axisymmetric', 'superfluid_film_3d'   # = superfluid.definition_common's
-_FILM_OF = {SOLID: AXISYMMETRIC_FILM, SOLID_3D: SURFACE_FILM}
+FLAT_FILM = 'superfluid_film'                                                 # seen from above, on a face of the solid
+_FILMS_OF = {SOLID: (AXISYMMETRIC_FILM, FLAT_FILM), SOLID_3D: (SURFACE_FILM,)}
 JOINT_STUDIES = (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, *OPTOMECHANICAL_STUDIES)
 LIGHT_FEATURE, BATH_FEATURE, DAMPING_FEATURE = 'optomechanical_coupling', 'mechanical_bath', 'linear_damping'
 HEATING_FEATURE = 'light_heating'                                             # of a film, and of a solid
 FILM_TEMPERATURE_FEATURE = 'film_temperature'
-FLOW_FEATURES = ('vortex', 'persistent_current', 'spread_vortices')           # steady flows (superfluid/wall_flow.py)
+# steady flows (superfluid/wall_flow.py)
+FLOW_FEATURES = ('vortex', 'persistent_current', 'spread_vortices', 'vortex_cluster', 'earlier_vortices')
 # damping a solid computes from its solved modes, beside its eigen solve: joint modes do not contain it
 OUTSIDE_DAMPING = ('thermoelastic_damping', 'squeeze_film_damping', 'slide_film_damping')
 # features of a film that describe it at rest, its helium or its results, and those whose terms know a moving wall (linear.py,
@@ -29,7 +34,8 @@ STILL_FEATURES = ('film', 'uncoated_solid', 'filled_volume', 'hole_table', 'stat
                   'film_probe', 'film_profile', 'film_surface', 'mode_shapes', DAMPING_FEATURE,
                   FILM_TEMPERATURE_FEATURE, 'evaporation', 'substrate_conductance', 'loss_table', LIGHT_FEATURE,
                   'optical_deformation', BATH_FEATURE, 'corner_helium', 'corner_table', *FLOW_FEATURES,
-                  'vortex_splitting', 'vortex_table', 'flow_table', 'response_tensor', HEATING_FEATURE)
+                  'vortex_splitting', 'vortex_table', 'flow_table', 'response_tensor', HEATING_FEATURE, 'pin_site',
+                  'surface_pinning', 'pin_table')
 # of these, what a driven response (superfluid/driven_wall.py) does not know, and why; the drives that it knows
 _NOT_DRIVEN = {
     **dict.fromkeys((FILM_TEMPERATURE_FEATURE, 'evaporation', 'substrate_conductance'),
@@ -37,6 +43,23 @@ _NOT_DRIVEN = {
     'filled_volume': 'the push of the helium in full holes', 'corner_helium': 'the push of the helium in corners',
     **dict.fromkeys((LIGHT_FEATURE, 'optical_deformation', BATH_FEATURE, HEATING_FEATURE), 'light and heat baths')}
 DRIVEN_FEATURES = ('pressure_drive',)
+_ELASTIC = ('youngs_modulus', 'c11')                                          # a material with one is part of the solid
+FACE_PARAMS = (
+    Param('face_height', 'float', None, label='Height of the coated face', unit='m', optional=True,
+          help='Only with superfluid_film: z (the y of the drawing) of the flat upper face of the solid that carries '
+               'the film. Empty: the only upper face that reaches under the whole film.',
+          tip='For a film drawn from above: the height of the face it lies on, in the section of the solid.\n\nEmpty: '
+              'found by itself when there is only one.'),
+    Param('axis_x', 'float', None, label='Axis of the solid, x', unit='m', optional=True,
+          help='Only with superfluid_film: where the axis of the solid (the left side of its section) passes through '
+               'the film seen from above, x in the drawing; with axis_y. Empty: the centre of the film, which must be '
+               'round then.',
+          tip='For a film drawn from above: x of the point on the axis of the solid.\n\nEmpty: the centre of the '
+              'round film.'),
+    Param('axis_y', 'float', None, label='Axis of the solid, y', unit='m', optional=True,
+          help='As axis_x, y in the drawing.',
+          tip='For a film drawn from above: y of the point on the axis of the solid.\n\nEmpty: the centre of the '
+              'round film.'))
 
 
 class JointModes:
@@ -56,7 +79,11 @@ class JointModes:
 
 
 def _create_motion(ctx, coupling_spec, values, every):
-    ctx.sim.physics[coupling_spec.target].follow_solid(coupling_spec.source, ctx.sim.physics)
+    place = {}
+    if next(spec.type for spec in ctx.spec.physics if spec.name == coupling_spec.target) == FLAT_FILM:
+        axis = values['axis_x'], values['axis_y']
+        place = {'face_height': values['face_height'], 'axis': None if None in axis else axis}
+    ctx.sim.physics[coupling_spec.target].follow_solid(coupling_spec.source, ctx.sim.physics, **place)
     return JointModes(coupling_spec.name, coupling_spec.source, coupling_spec.target, every)
 
 
@@ -117,6 +144,22 @@ def _light_issues(vctx, path, solid_spec, film_spec) -> list:
     return issues
 
 
+def _no_light_issues(vctx, path, film_spec) -> list:
+    """What needs the light, or the heat, of film and solid in one drawing."""
+    if vctx.study_type in OPTOMECHANICAL_STUDIES:
+        return [Issue('error', path, f'the {vctx.study_type} study needs the light of one drawing on film and solid, '
+                                     f"but '{film_spec.name}' is seen from above and its solid as a section: use "
+                                     f'{AXISYMMETRIC_FILM} on the section, or an {EIGENFREQUENCY_STUDY} study without '
+                                     'light')]
+    refused = [feature for kind in (LIGHT_FEATURE, BATH_FEATURE, HEATING_FEATURE)
+               for feature in _enabled(film_spec, kind)]
+    refused += [feature for feature in _enabled(film_spec, 'substrate_conductance')
+                if (feature.params or {}).get('heat_physics')]
+    return [Issue('error', path, f"'{feature.name}' ({feature.type}) of '{film_spec.name}' knows the film from above, "
+                                 'not the light and the heat in the section of its vibrating solid: remove it, or use '
+                                 f'{AXISYMMETRIC_FILM} on the section') for feature in refused]
+
+
 def _flow_issues(path, film_spec) -> list:
     """What a flow over a vibrating wall does not go with (helium in holes: refused with any flow)."""
     flows = [feature for kind in FLOW_FEATURES for feature in _enabled(film_spec, kind)]
@@ -150,6 +193,52 @@ def _driven_issues(path, film_spec, film) -> list:
                                  f'{EIGENFREQUENCY_STUDY} study')]
 
 
+def _boxes(vctx, names) -> list:
+    """(x0, y0, x1, y1) of the drawn objects among names."""
+    return [bounding_box(name, vctx.shapes) for name in names if name in vctx.shapes]
+
+
+def _face_issues(vctx, path, solid_spec, film_spec, values) -> list:
+    """A film seen from above and the section of its solid, side by side in one drawing: what the drawing alone says
+    (the mesh tells the rest at the build: face_motion.SolidFace)."""
+    issues, coated, solid = [], set(), set()
+    if vctx.spec.dimensions != 2:
+        return [Issue('error', path, f"'{film_spec.name}' is a film along a line: only one seen from above (2D, "
+                                     'triangles) lies on a vibrating solid')]
+    for feature in _enabled(film_spec, 'film'):
+        coated.update(expand_entities(vctx.spec, feature.selection))
+    for material, properties, _ in selected_material_data(vctx.spec, unresolved=True):
+        if properties is None or any(properties.get(name) is not None for name in _ELASTIC):
+            solid.update(expand_entities(vctx.spec, material.selection))
+    part = sorted(coated & solid) or (['all'] if 'all' in coated | solid else [])
+    if part:
+        issues.append(Issue('error', path, f"'{part[0]}' carries the film of '{film_spec.name}' and is part of the "
+                                           f"solid '{solid_spec.name}'. A {FLAT_FILM} is a view from above: draw it as "
+                                           'an object of its own beside the section of the solid and give it no '
+                                           'material. '
+                                           'It takes the van der Waals coefficient of the solid under it'))
+        return issues
+    films, bodies = _boxes(vctx, coated), _boxes(vctx, solid)
+    if not films or not bodies:                                     # reported at the drawing
+        return issues
+    x0, y0, x1, y1 = (pick(side) for pick, side in zip((min, min, max, max), zip(*films)))
+    outer, low, high = max(box[2] for box in bodies), min(box[1] for box in bodies), max(box[3] for box in bodies)
+    if (values['axis_x'] is None) != (values['axis_y'] is None):
+        issues.append(Issue('error', path, 'axis_x and axis_y belong together: give both or none'))
+        return issues
+    x, y = (0.5 * (x0 + x1), 0.5 * (y0 + y1)) if values['axis_x'] is None else (values['axis_x'], values['axis_y'])
+    reach = max(x - x0, x1 - x, y - y0, y1 - y)
+    if reach > outer * (1.0 + 1e-6):
+        issues.append(Issue('error', path, f"the film of '{film_spec.name}' reaches {reach:.4g} m from the axis at "
+                                           f"x = {x:.4g} m, y = {y:.4g} m, but the solid '{solid_spec.name}' ends at "
+                                           f'r = {outer:.4g} m: draw both with one radius, or move axis_x, axis_y'))
+    height = values['face_height']
+    if height is not None and not low < height <= high + 1e-6 * (high - low):
+        issues.append(Issue('error', path, f"face_height {height:.4g} m is not in the section of '{solid_spec.name}', "
+                                           f'which goes from y = {low:.4g} to {high:.4g} m'))
+    return issues
+
+
 def _validate_motion(vctx, coupling_spec, values):
     """Matching types on one element mesh, the same azimuthal order, both solved by a study of JOINT_STUDIES, a target above
     0, partners for the light, no feature of the film that takes its wall as at rest."""
@@ -158,9 +247,10 @@ def _validate_motion(vctx, coupling_spec, values):
     film_spec, film_type = physics_and_type(vctx, coupling_spec.target)
     if solid_type is None or film_type is None:                      # reported by the endpoint checks
         return []
-    if _FILM_OF.get(solid_spec.type) != film_spec.type:
+    if film_spec.type not in _FILMS_OF.get(solid_spec.type, ()):
         return [Issue('error', path, f"'{solid_spec.name}' ({solid_spec.type}) and '{film_spec.name}' ({film_spec.type}) do "
-                                     f'not describe the same body: {SOLID} (axisymmetric) goes with {AXISYMMETRIC_FILM}, '
+                                     f'not describe the same body: {SOLID} (axisymmetric) goes with '
+                                     f'{AXISYMMETRIC_FILM} or, on its upper face, {FLAT_FILM}; '
                                      f'{SOLID_3D} with {SURFACE_FILM}')]
     issues = [Issue('error', path, f"'{solid_spec.name}' runs on a rectangular-cell mesh: this coupling needs one triangle or "
                                    'tetrahedron mesh for both physics')
@@ -190,22 +280,29 @@ def _validate_motion(vctx, coupling_spec, values):
                    for kind, spec in ((solid_type, solid_spec), (film_type, film_spec)))
     if solid is None or film is None:                               # reported at the physics
         return issues
+    flat = film_spec.type == FLAT_FILM
     issues += _solid_issues(path, solid_spec, solid)
     if solid_spec.type == SOLID:
         if not is_axisymmetric(solid):
             issues.append(Issue('error', path, f"'{film_spec.name}' ({film_spec.type}) needs a solid with geometry "
                                                f"'axisymmetric': change it in '{solid_spec.name}'"))
+        elif flat:
+            issues += _face_issues(vctx, path, solid_spec, film_spec, values)
         elif int(solid[AZIMUTHAL_ORDER_SETTING]) != int(film[AZIMUTHAL_ORDER_SETTING]):
             issues.append(Issue('error', path, f"azimuthal_order is {solid[AZIMUTHAL_ORDER_SETTING]} in '{solid_spec.name}' and "
                                                f"{film[AZIMUTHAL_ORDER_SETTING]} in '{film_spec.name}': only waves of the same "
                                                'order move each other'))
+    typed = [] if flat else [param.name for param in FACE_PARAMS if values[param.name] is not None]
+    if typed:
+        issues.append(Issue('error', path, f"{', '.join(typed)} place a film seen from above ({FLAT_FILM}); that of "
+                                           f"'{film_spec.name}' lies on the drawn solid: leave them empty"))
     driven = vctx.study_type == FREQUENCY_RESPONSE_STUDY
     if driven:
         issues += _driven_issues(path, film_spec, film)
     if not driven and not film['target_frequency'] > 0.0:
         issues.append(Issue('error', path, f"set target_frequency of '{film_spec.name}' above 0, near the joint mode wanted "
                                            f"(for one of the solid: its frequency in '{solid_spec.name}')"))
-    issues += _light_issues(vctx, path, solid_spec, film_spec)
+    issues += _no_light_issues(vctx, path, film_spec) if flat else _light_issues(vctx, path, solid_spec, film_spec)
     issues += _flow_issues(path, film_spec)
     damped = _enabled(film_spec, DAMPING_FEATURE) + _enabled(film_spec, FILM_TEMPERATURE_FEATURE)
     if damped and (_enabled(film_spec, 'filled_volume') or film.get('hole_filling') == 'automatic'):
@@ -237,7 +334,8 @@ def _validate_motion(vctx, coupling_spec, values):
 
 
 MOTION_TYPE = CouplingType(
-    MOTION_COUPLING, 'Vibration under the film (solid <-> superfluid film)', (SOLID, SOLID_3D), (AXISYMMETRIC_FILM, SURFACE_FILM),
+    MOTION_COUPLING, 'Vibration under the film (solid <-> superfluid film)', (SOLID, SOLID_3D),
+    (AXISYMMETRIC_FILM, SURFACE_FILM, FLAT_FILM),
     summary='Solves the vibrations of a solid together with the waves of the superfluid helium on it: how much the helium '
             'lowers a mechanical frequency, modes that are part film, part solid, and how the two answer a drive.',
     description='The study (eigenfrequency, optomechanics, quantum_noise) solves the solid first; its modes (n_resonances or '
@@ -252,7 +350,15 @@ MOTION_TYPE = CouplingType(
                 'shift_from_solid and solid_displacement; joint modes are scaled to 1 m of the larger of thickness '
                 'change and wall displacement. solid_mechanics (axisymmetric, triangles, the same azimuthal_order) '
                 'with superfluid_film_axisymmetric; '
-                'solid_mechanics_3d (tetrahedra) with superfluid_film_3d, mirror planes even; one film per solid. Free '
+                'solid_mechanics_3d (tetrahedra) with superfluid_film_3d, mirror planes even; one film per solid. '
+                'Vortices anywhere on a disk: solid_mechanics (axisymmetric, any azimuthal_order) with '
+                'superfluid_film, a film seen from above on the flat upper face of the solid. Both are drawn in one 2D '
+                'model on one '
+                'triangle mesh: the section (r, z) at the left side, beside it the coated face as an object without '
+                'a material (a circle of the radius of the solid). The coupling places the film (face_height, axis_x, '
+                'axis_y). Loads of the solid, cos(azimuthal_order phi), point along x of the view, and its fields show '
+                'that part of the motion. Helium on the rim and the underside and its flow there are left out: about '
+                'half the helium of a thin disk. Not with light. Free '
                 'rigid motions of the solid are left out (the log says so). Damping: Q of the joint modes from loss '
                 'factors of the solid (even damping; not its thermoelastic or gas film damping), linear_damping of the '
                 'film (acts on the superflow relative to the wall; not with full holes) and film_temperature with '
@@ -284,6 +390,7 @@ MOTION_TYPE = CouplingType(
                 'the wall, change of the attraction by bending, strain that opens an inner corner, pressure of a flow '
                 'on the solid (second order in its speed), sound in helium (warning above omega l / c1 = 0.3, error '
                 'above 1) and gas.',
+    params=FACE_PARAMS,
     create=_create_motion,
     validate=_validate_motion,
     joint_modes=True)
