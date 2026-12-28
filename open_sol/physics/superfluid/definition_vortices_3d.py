@@ -432,7 +432,8 @@ SURFACE_FEATURES = (
                     f'With {PIN_FEATURE} or {SURFACE_PIN_FEATURE} also the series pin_energy, '
                     'total_energy, capture_loss [J] (all in energy_balance) and pinned_by_sites, how many of the pinned ones '
                     'a site or the rough surface holds. Key held_at_the_end: numbers of the held ones. '
-                    'On flat mesh faces of a round solid speeds are off by some per cent (a warning): geometry_order 2. '
+                    'On flat mesh faces of a round solid speeds are off by some per cent (a warning): geometry_order 2 '
+                    'or film_only. '
                     'Not included: creep by heat, the sound of a moving vortex.',
         apply=_apply_motion, result=_motion_result, validate=_validate_motion, grids=_GRIDS),
     FeatureType(
@@ -461,7 +462,8 @@ SURFACE_FEATURES = (
                     'held still), edge_distance [m]: straight distance to the nearest edge of the film, velocity_error [m/s]: '
                     'what the mesh leaves open of the velocity (a warning follows where that is a '
                     'large part), with what a corner of the mesh nearby does: flat facets on a round shape '
-                    '(geometry_order 1) meet in tips that drive a vortex the faster the closer it is. Take order 2 there. '
+                    '(geometry_order 1) meet in tips that drive a vortex the faster the closer it is. Take order 2 '
+                    'or film_only. '
                     f'With a {PIN_FEATURE} or {SURFACE_PIN_FEATURE} a last column state: free or pinned. '
                     "Sources 'edge' (every edge of the film) and 'handle' (lines around holes through coated objects and around "
                     'their arms): x, y, z the centre of the line, quantum_number around it, counter-clockwise '

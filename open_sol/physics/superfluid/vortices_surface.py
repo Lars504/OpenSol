@@ -554,6 +554,12 @@ class SurfaceVortices(FilmVortices):
         return rows + [('edge' if loop is None else 'handle', number, *map(float, centre), quanta, _AXES[axis], None, None,
                         None, None, None) for number, centre, axis, quanta, _, loop in self._currents()]
 
+    def _corner_remedy(self) -> str:
+        # bent faces have such corners where an edge line of the solid bends more than their elements follow
+        return ('Make the elements smaller where the edges of the solid bend most' if self.solver.mesh.film_only else
+                'Set geometry_order 2 in the mesh, which bends the faces of round shapes; those from a CAD file stay '
+                'flat: refine the mesh there')
+
     def unsure_speeds(self, core_radius) -> list:
         """Warnings on vortices whose drift the mesh leaves open."""
         speeds, errors = self.solution.vortex_velocities(core_radius)
@@ -566,11 +572,10 @@ class SurfaceVortices(FilmVortices):
             _, away, missing = (float(value[worst]) for value in flow.corner_speeds())
             warnings.append(
                 f'{len(unsure)} vortex(es) lie too near to a corner of the mesh, e.g. vortex {worst + 1}: '
-                f'{away * 1e9:.3g} nm from one where the flat facets of the mesh make a tip of {math.degrees(missing):.2g} '
-                f'degrees that a smooth body does not have. About {false[worst]:.2g} m/s of its {sizes[worst]:.2g} m/s come '
-                'from there and are false (in velocity_error). Set geometry_order 2 in the mesh, which bends the faces of '
-                'round shapes; shapes from a CAD file stay flat: refine the mesh there and keep vortices half an element away '
-                'from its corners')
+                f'{away * 1e9:.3g} nm from one where the elements of the mesh make a tip of '
+                f'{math.degrees(missing):.2g} degrees that a smooth body does not have. About '
+                f'{false[worst]:.2g} m/s of its {sizes[worst]:.2g} m/s come from there and are false (in '
+                f'velocity_error). {self._corner_remedy()}, and keep vortices half an element away from its corners')
         errors = errors - false
         unsure = np.flatnonzero((errors > UNSURE * sizes) & (errors > least))
         if not len(unsure):
@@ -713,12 +718,12 @@ class SurfaceVortices(FilmVortices):
         faces = flow.faces
         tips = np.abs(faces.tips[np.unique(faces.corners)])
         if tips.max(initial=0.0) > FACETS:
-            found.append(f'the faces of the mesh are flat where the solid is round (corners of up to '
-                         f'{math.degrees(tips.max()):.2g} degrees that the solid does not have). What they do to a vortex '
-                         'nearby is spread over the elements around, but speeds are off by some per cent: on a sphere of '
-                         '600 (1800) flat faces by 6 % (3 %) at a typical place and up to 37 % (7 %) at some, with bent ones '
-                         'by up to 0.5 % (0.1 %). Set geometry_order 2 in the mesh; shapes from a CAD file stay flat: refine '
-                         'the mesh until the paths no longer change')
+            found.append('the faces of the mesh do not follow the round solid (corners of up to '
+                         f'{math.degrees(tips.max()):.2g} degrees that it does not have). What they do to a vortex '
+                         'nearby is spread over the elements around, but speeds are off by some per cent: on a sphere '
+                         'of 600 (1800) flat faces by 6 % (3 %) at a typical place and up to 37 % (7 %) at some, '
+                         'with bent ones by up to 0.5 % (0.1 %). '
+                         f'{self._corner_remedy()} until the paths no longer change')
         if self.pairs is not None:
             found += self.pairs.doubts.values()
         balance, scale = history.balance(), max(map(abs, (history.energies[0], *history.losses[-1].values())))

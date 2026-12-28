@@ -2687,7 +2687,7 @@ def _tetrahedron_estimate(spec, mesh_spec, parameters, registry, shapes):
         return TetrahedronMeshEstimate(
             name=mesh_spec.name, sizing=sizing, n_elements=mesh.n_elements, n_nodes=mesh.n_points, n_edges=mesh.n_edges,
             n_faces=mesh.n_faces, dx_min=float(longest.min()),
-            dx_max=sizing.h_max, extent=tuple(np.stack([low, high], axis=1).ravel().tolist()),
+            dx_max=float(longest.max()), extent=tuple(np.stack([low, high], axis=1).ravel().tolist()),
             material_elements={material.name: 0.0 for material in spec.materials}, counts_built=True,
             film_triangles=count)
     sampled = (0, 1, 2)   # axes whose raster cells are not the mesh's

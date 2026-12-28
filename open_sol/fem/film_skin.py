@@ -10,7 +10,8 @@ tetrahedron mesh. By external gmsh runs on the .geo text of fem.gmsh3d, or by tu
 #      3 or 4 sides, and a ring has none. A plane is a rectangle from inside the ring to a little outside it, at the
 #      seam and across;
 #   3  numbers of elements per curve (Transfinite Curve), rows on narrow bent faces (Transfinite Surface), a size on
-#      other bent ones; again with smaller elements around holes, necks and bridges (narrow_nodes).
+#      other bent ones; again with smaller elements around holes, necks and bridges (narrow_nodes) and where an edge
+#      line bends more than elsewhere (_tight_ends).
 # Entity tags are those of the run before as long as only rows after the BooleanFragments row differ.
 import math
 import os
@@ -27,6 +28,7 @@ import numpy as np
 from .mesh3d import build_tetrahedron_mesh, one_sided
 
 TURN = math.pi / 6.0          # an element of a bent face turns by this at most: 3 across a quarter-round rim
+KINK = 0.018                  # rad: two elements of a smooth edge line may meet at (even ones of TURN: 0.009)
 AROUND = 12                   # elements around every closed edge line at least: 4 across a round hole
 NARROW = 2.0                  # rows of long elements where they are more than this longer than wide, else even ones
 CORNER = math.radians(40.0)   # the border of a face turns by more than this at a corner
@@ -214,15 +216,21 @@ def bend_size(mesh, surface) -> float:
     return TURN / steepest if steepest > 0.0 else math.inf
 
 
-def _curve_ways(mesh, curve) -> tuple:
-    """(length, angle it turns by, unit way into its first end, out of its last)."""
+def _element_ways(mesh, curve) -> tuple:
+    """Unit ways (n, 3) into the start and out of the end of every element of a curve."""
     nodes = mesh.nodes[mesh.curves[curve]]
     a, middle, b = nodes[:-2:2], nodes[1::2], nodes[2::2]
     starts, ends = 4.0 * middle - 3.0 * a - b, 3.0 * b + a - 4.0 * middle
     starts /= np.linalg.norm(starts, axis=1, keepdims=True)
     ends /= np.linalg.norm(ends, axis=1, keepdims=True)
+    return starts, ends
+
+
+def _curve_ways(mesh, curve) -> tuple:
+    """(length, angle it turns by, unit way into its first end, out of its last)."""
+    starts, ends = _element_ways(mesh, curve)
     turn = _angles(starts, ends).sum() + _angles(ends[:-1], starts[1:]).sum()
-    length = np.linalg.norm(np.diff(nodes, axis=0), axis=1).sum()
+    length = np.linalg.norm(np.diff(mesh.nodes[mesh.curves[curve]], axis=0), axis=1).sum()
     return float(length), float(turn), starts[0], ends[-1]
 
 
@@ -645,9 +653,14 @@ def skin_with_gmsh(window, solids, h_max, *, solid_volumes, h_min=None, growth=N
         sizes = [(surface, size) for surface, size in sorted(plan.sizes.items()) if size * scale < h_max]
         mesh = run(cuts, sizes, _plan_rows(first, plan, shown), near)
         narrow = narrow_nodes(mesh.nodes, np.concatenate([mesh.triangles[mesh.rows(surface)] for surface in film]))
-        if not len(narrow) or not left:
+        fixed = set(_fixed_curves(first, plan))
+        places, touched = _tight_ends(mesh, film, fixed)
+        if not left or not (len(narrow) or len(places) or touched):
             break
-        places, touched = _finer(mesh, film, narrow, set(_fixed_curves(first, plan)))
+        if len(narrow):
+            more, others = _finer(mesh, film, narrow, fixed)
+            places = np.concatenate([places, more])
+            touched = {curve: max(touched.get(curve, 0), others.get(curve, 0)) for curve in {*touched, *others}}
         near = np.concatenate([near, np.column_stack([places[:, :3] * scale + origin, places[:, 3] * scale])])
         finer.update({curve: max(finer.get(curve, 0), count) for curve, count in touched.items()})
         plan = plan_faces(first, film, finer)
@@ -680,6 +693,34 @@ def _fixed_curves(mesh, plan) -> list:
     in_rows = {curve for surface in plan.rows for curve in mesh.bounds[surface]}
     return [curve for curve, count in sorted(plan.counts.items())
             if curve in in_rows or count != len(mesh.curves[curve]) // 2]
+
+
+def _tight_ends(mesh, film, fixed) -> tuple:
+    """As _finer, for the elements of edge lines that turn by more than TURN, or meet at KINK or more: a line that bends
+    unevenly (an oval) has them though its elements would do on average."""
+    excess = {}
+    for surface in film:
+        for loop in border_loops(mesh, surface):
+            parts = [_element_ways(mesh, curve) for curve, _ in loop]
+            parts = [(starts, ends) if forward else (-ends[::-1], -starts[::-1])
+                     for (starts, ends), (_, forward) in zip(parts, loop)]
+            starts, ends = (np.concatenate(ways) for ways in zip(*parts))
+            turns, kinks = _angles(starts, ends) / TURN, _angles(ends, np.roll(starts, -1, axis=0))
+            kinks = np.maximum(kinks, np.roll(kinks, 1)) / KINK
+            kinks[(turns < 0.25) | (kinks > CORNER / KINK)] = 0.0                       # drawn, not of long elements
+            own = np.maximum(turns, np.minimum(np.sqrt(kinks), 2.0))
+            for (curve, forward), part in zip(loop, np.split(own, np.cumsum([len(ways) for ways, _ in parts])[:-1])):
+                excess[curve] = np.maximum(excess.get(curve, 0.0), part if forward else part[::-1])
+    places, counts = [np.zeros((0, 4))], {}
+    for curve, own in excess.items():
+        steep, nodes = own > 1.05, mesh.curves[curve]
+        nodes = np.stack([nodes[:-2:2], nodes[1::2], nodes[2::2]], axis=1)[steep]
+        if curve in fixed and len(nodes):
+            counts[curve] = math.ceil(len(own) * own.max())
+        elif len(nodes):
+            sizes = np.linalg.norm(mesh.nodes[nodes[:, 2]] - mesh.nodes[nodes[:, 0]], axis=1) / own[steep]
+            places.append(np.column_stack([mesh.nodes[nodes].reshape(-1, 3), np.repeat(sizes, 3)]))
+    return np.concatenate(places), counts
 
 
 def _finer(mesh, film, narrow, fixed) -> tuple:
