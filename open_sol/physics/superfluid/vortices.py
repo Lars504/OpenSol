@@ -886,7 +886,8 @@ class FilmVortices:
             uneven = self._divergence[1].slope(stepper.background_velocity)
         return FilmNow(self.flow, state.phi, stepper.mobile_change(), self._place_fit[1], self.solver.element_sizes,
                        (present.positions.copy(), present.quanta.copy(), present.numbers.copy()),
-                       np.zeros(space.weights.shape + (2,)) if uneven is None else uneven, motion.core_radius, drag)
+                       np.zeros(space.weights.shape + (2,)) if uneven is None else uneven, motion.core_radius, drag,
+                       None if stepper.wall is None else stepper.wall.velocity())
 
     def trajectories(self, duration, samples) -> VortexHistory:
         """History of the vortices over duration [s] on the film at rest, from their initial places."""

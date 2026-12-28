@@ -228,8 +228,8 @@ class LightInTime:
         if solver.corner_helium() is not None:
             raise ValueError(f'{self.label}: the light on helium in inner corners is not known here: leave '
                              'corner_helium out')
-        if solver.wall_motion is not None or solver.solid_name is not None:
-            raise ValueError(f'{self.label}: not on a film whose solid vibrates: remove one of the two')
+        if stepper.wall is not None and stepper.wall.shift is None:
+            raise ValueError(f'{self.label}: {WALL_IN_LIGHT}')
         if heating.turned:
             raise ValueError(f'{self.label}: {TURNED_LIGHT}')
         if heating.heats and heating.rest is not None:
@@ -296,20 +296,25 @@ class LightInTime:
         self._follow(rest)
         self._strength = self.peak * self.power.mean(time, span)
 
-    def photons_for(self, eta, delta) -> float:
-        """n' of a step from eta to eta + delta [m] (n_dofs,)."""
+    def photons_for(self, eta, delta, wall=0.0, wall_change=0.0) -> float:
+        """n' of a step from eta to eta + delta [m] (n_dofs,); wall, wall_change: shift [rad/s] by a moving solid and
+        its change in the step."""
         half = 0.5 * self.kappa
-        first = (self._offset + float(self.light.pull @ eta) - self.detuning) / half
-        self.photons = self._strength * mean_photons(first, float(self.light.pull @ delta) / half)
+        first = (self._offset + float(self.light.pull @ eta) + wall - self.detuning) / half
+        self.photons = self._strength * mean_photons(first, (float(self.light.pull @ delta) + wall_change) / half)
         return self.photons
+
+    def push_per_shift(self) -> float:
+        """[J s] of a step: this times d(shift) / d(amplitude) is the force of the light against that amplitude."""
+        return HBAR * self.photons / self.light.mirror_factor
 
     def book(self, span) -> None:
         self.absorbed += span * self.power_per_photon * self.photons
 
     # ---- what the user sees ----
-    def now(self, eta, time) -> tuple:
+    def now(self, eta, time, wall=0.0) -> tuple:
         """SERIES at a time."""
-        self.shift = self._offset + float(self.light.pull @ eta)
+        self.shift = self._offset + float(self.light.pull @ eta) + wall
         photons = self.peak * float(self.power(time)) / (1.0 + ((self.shift - self.detuning) / (0.5 * self.kappa)) ** 2)
         warmest = 0.0 if self.heat is None or self.heat.solid is None else float(self.heat.solid_rise.max())
         found = photons, self.shift / _TWO_PI, photons * self.power_per_photon, warmest
@@ -318,7 +323,8 @@ class LightInTime:
     def sample(self, stepper, time) -> None:
         """A record of the stepper."""
         self.times.append(time)
-        self.rows.append(self.now(stepper.thickness_change, time))
+        by_wall = () if stepper.wall is None else (float(stepper.wall.pull @ stepper.wall.amplitude),)
+        self.rows.append(self.now(stepper.thickness_change, time, *by_wall))
         self._watch()
 
     def _watch(self) -> None:
@@ -374,6 +380,9 @@ TURNED_LIGHT = ('a run in time does not know light that runs both ways around th
 NO_LIGHT_MODEL = ('this study does not solve light: give the resonance by its numbers, a typed_optical_resonance named '
                   "in 'typed_resonance' of the coupling. An optomechanics study with the light model has them: "
                   'linewidth, and uniform_g_om / (2 pi) as shift_per_thickness')
+WALL_IN_LIGHT = ('how far the vibration of the solid shifts the light is not typed: give shift_per_displacement in the '
+                 'coupling solid_superfluid_motion (0: not at all, as for an even ring of light on a body that swings '
+                 'sideways or tilts)')
 SLOW_LIGHT = 'light follows at once in the run, so the damping or growth by its delay is missing'
 IN_THE_RUN = ('the steady heating by the light is part of this run: temperature, entropy, heat capacity, evaporation '
               'and superfluid share of the film follow it. The solid, substrate_conductance, density and surface '

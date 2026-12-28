@@ -63,6 +63,7 @@ STATIC_FACTOR_ITEM = 'static film thickness (factorisations)'
 _GEOMETRY, _MATRICES = 'film quadrature data (float64)', 'film matrices (CSR, float64)'
 _VECTORS, _STATIC_FACTOR = 'film vectors and shown wave', 'factor of the static film thickness'
 _SHAPES, WALL_ITEM = 'shapes of the vibrating solid (float64)', 'helium on the vibrating solid (shapes, forces)'
+_MODES_IN_TIME = 6                # wall_in_time: guess of the modes of a solid in a run in time, both partners
 _DRIVEN_SHAPES, _DRIVEN_VALUES = 15, 400   # driven_wall: vectors of the solid; values per point and drive for the force
 _LIGHT, LIGHT_ITEM = 'light on the film (samples and coupling)', 'coupling of the film waves to the light'
 _LIGHT_VALUES = 60               # float64 per quadrature point: complex fields, points, weights, sampling rows
@@ -286,6 +287,13 @@ def _driven_solid(context, mesh) -> int:
     return 0
 
 
+def _solid_in_time(context) -> bool:
+    """A run in time steps the solid with this film (wall_in_time)."""
+    return context.spec.study.type == TIME_DEPENDENT_STUDY and any(
+        coupling.enabled and coupling.type == MOTION_COUPLING and coupling.target == context.physics_spec.name
+        for coupling in context.spec.couplings)
+
+
 def _driven_cases(context) -> tuple:
     """(films, with the flow as it is and turned around; drives) of a film on a driven solid."""
     tensors = enabled(context.physics_spec, TENSOR_FEATURE)
@@ -401,6 +409,9 @@ def memory_estimate(settings_values, mesh, context) -> MemoryEstimate:
         if heated > 1:
             names['solid'] = _SOLID_FACTOR
             host.append((_SOLID_FACTOR, int(host_real_lu_bytes(heated, 2))))
+        if _solid_in_time(context):              # shapes, border and, over a flow, their values and slopes
+            host.append((_SHAPES, _MODES_IN_TIME * FLOAT64_BYTES * (10 * size.points + (
+                10 * _QUADRATURE_POINTS[size.order] * size.elements if _flowing(context) else 0))))
         method = _time_method(settings_values, context, size, names)
     else:
         method = SolveMethod((*_static_steps(size, names, context, last=True),), set_up=_set_up(size), **_teaching())
@@ -480,7 +491,8 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
             plan_reused=True, **common, **host))
     elif study == TIME_DEPENDENT_STUDY and not size.on_curve:
         parts.append(context.solver_work(
-            'linear', unknowns=float(size.unknowns), nnz=float(4 * size.entries), value_bytes=8, solves=_STEP_ITERATIONS,
+            'linear', unknowns=float(size.unknowns), nnz=float(4 * size.entries), value_bytes=8,
+            solves=_STEP_ITERATIONS + _STEP_FACTORS * _MODES_IN_TIME * _solid_in_time(context),
             solves_kind='guess', factorizations=_STEP_FACTORS, factorizations_kind='guess', per_step=True,
             factorizations_per_step=True, plan_reused=True, **common, **host))
     else:
@@ -531,6 +543,10 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
                                  (te.HostStream(6.0 * blocks + (90.0 + warm * _HEAT_PASSES) * quadrature + band),
                                   numpy_calls(110 + warm * _HEAT_CALLS)), per_step=True,
                                  counter=('solvers', context.name, 'counters', 'step_iterations')))
+        if _solid_in_time(context):
+            items.append(te.TimeItem(WALL_ITEM, 'iteration', _STEP_ITERATIONS, 'guess', (
+                te.HostStream(40.0 * quadrature + 8.0 * _MODES_IN_TIME * FLOAT64_BYTES * size.points), numpy_calls(70)),
+                per_step=True))
         if enabled(context.physics_spec, SWING_FEATURE):                                         # vortices.response_at
             grid = float(size.unknowns), 2, False
             items.append(te.TimeItem(SWING_ITEM, 'solve', 1.0, 'exact', (
@@ -858,6 +874,21 @@ def _time_method(settings_values, context, size, names) -> SolveMethod:
                  (r'\Theta^{0}, \Theta^{1}, \bar{\Theta}', 'warming of the solid before and after the step, its mean'),
                  ('C_{s}, K_{s}', 'heat capacity of the solid and its conduction to the cold places'),
                  ('P, Q', 'absorbed power per photon, heat that comes from the film'), (r'\Delta t', 'time step'))),)
+    solid = () if not _solid_in_time(context) else (MethodStep(
+        'solid', 'Move the solid within the same step',
+        'The solid moves in its vibration modes, each in two directions, as far as the time step resolves them. Its '
+        'surface carries, tilts and stretches the film; flow and weight of the helium push back, and a vortex on its '
+        'way hands it the momentum that the flow loses. One more solve per mode with each new matrix joins film and '
+        'solid, so that the energy of both together is kept.',
+        terms=('newton',), creates=(_SHAPES,), work=(WALL_ITEM,),
+        equation=(r'\mathbf{M}_{a} \ddot{a} + \frac{d}{dt} \int m \mathbf{V} \cdot \mathbf{U} \, dA'
+                  r' + \mathbf{K}_{a} a + \mathbf{C}^{T} \eta = F'),
+        symbols=(('a', 'amplitudes of the vibration modes'), (r'\mathbf{U}', 'motion of the surface in each mode'),
+                 (r'm, \mathbf{V}',
+                  'moving mass per area and velocity of the superfluid, with the flow of the vortices'),
+                 (r'\mathbf{M}_{a}, \mathbf{K}_{a}', 'mass of the modes with the helium they carry, their stiffness'),
+                 (r'\mathbf{C}^{T} \eta', 'push of the thickness change (surface tension, weight)'),
+                 ('F', 'loads and prescribed motion of the solid'))),)
     solves = () if size.on_curve else direct_solve_steps(
         'linear', resolved_back_end(context.solvers) or 'scipy_splu', symmetric=False, solution=solution,
         factor=(names['factor'],), factorised='when the waves have changed enough')
@@ -872,5 +903,5 @@ def _time_method(settings_values, context, size, names) -> SolveMethod:
         symbols=((r'\theta', 'direction of the swing'), ('m', 'azimuthal order of the solid'),
                  (r'\varphi_{+}, \varphi_{-}', 'phases of the counter-clockwise and the clockwise wave'),
                  ('f_{+}, f_{-}', 'their frequencies'))),)
-    return SolveMethod((*_static_steps(size, names, context), *_flow_steps(context), advance, *light, *solves, *read),
+    return SolveMethod((*_static_steps(size, names, context), *_flow_steps(context), advance, *solid, *light, *solves, *read),
                        set_up=_set_up(size), **_teaching())

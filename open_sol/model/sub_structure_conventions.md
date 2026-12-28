@@ -791,6 +791,10 @@ Masks and paint order:
   and field.
 
 ## Self-test machinery (`selftest_cache`, `selftest_examples`, `selftest_helpers`, `api.selftest_runner`)
+- A case that needs a solver without a model builds the real class on a small `Domain` (`_strip` of the superfluid
+  `selftests_nonlinear`): a hand-made stand-in breaks with every attribute that the code starts to read.
+- Runs at the same time may share a report folder: the cache keeps the entries of all, a report file is that of the run
+  that ended last.
 - `selftest_cache` (reuse rule: root "Self-tests and examples"): code that a case uses only as data built at import time
   is not traced. Its reader joins `_DATA_FOLDER_READERS`, which makes the whole folder a dependency.
 - Gap: a plain class used only through attributes of an instance that was built outside the trace.

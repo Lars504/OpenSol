@@ -117,21 +117,26 @@ def _check_time(results_by_name):
     return checks.result()
 
 
-# ---- the time stepper and the shifts on a strip, without a model
-def _strip(length, cells, tension, fraction, thickness=_THICKNESS):
-    """What FilmTimeStepper and ModeNonlinearity read from a film solver."""
-    from .laws import VanDerWaals
-    from .solver import HeliumState
-    from .space_curve import line_film_space
-    from .static_profile import solve_static_profile
-    space, law = line_film_space(np.linspace(0.0, length, cells + 1)), VanDerWaals(_ALPHA)
-    return SimpleNamespace(
-        label='strip', azimuthal_order=0, order=2, space=space, static_space=space, element_sizes=space.edge_lengths, law=law,
-        helium=HeliumState(0.5, _RHO, tension, lambda h: np.full(np.shape(h), fraction)), counters={}, damping_rates={},
-        profile=solve_static_profile(space, law, _RHO, tension, volume=length * thickness), linear_solver=None,
-        time_participants={}, linear_term_names=(), background_name=None, background_velocity=lambda space: None, _held=[],
-        edge_force=None, edges_at_rest=lambda: None, mirror_factor=1.0, show_later=lambda wave: None,
-        warn_once=lambda key, text: None, elements_in=lambda mask: np.ones(space.n_elements, dtype=bool))
+# ---- the time stepper and the shifts on a strip: the film solver of a 1D model, without a model
+def _strip(length, cells, tension, fraction, terms=()):
+    """LineFilmPhysics on `cells` equal cells, film ends free; terms: names of linear terms that do nothing."""
+    from ...core.constants import FACES
+    from ...core.domain import Domain
+    from ...core.material_grid import MaterialGrid
+    from ...core.mesh import NonUniformGrid2D
+    from .solver import MEAN_THICKNESS, Filling, HeliumState
+    from .solver_flat import LineFilmPhysics
+    grid = NonUniformGrid2D(np.full(cells, length / cells), np.full(1, length / cells), verbose=False)
+    domain = Domain(grid, MaterialGrid(cells, 1, backend='cpu'), size_x=grid.size_x, size_y=grid.size_y,
+                    non_uniform=True, npml_sides=dict.fromkeys(FACES, 0))
+    strip = LineFilmPhysics(domain, filling=Filling(MEAN_THICKNESS, _THICKNESS), wave_study=False, in_time=True,
+                            helium=HeliumState(0.5, _RHO, tension, lambda h: np.full(np.shape(h), fraction)))
+    domain.materials.add_properties(strip.material_schema)
+    strip.add_region('film', np.ones((cells, 1), dtype=bool), alpha=_ALPHA)
+    for name in terms:
+        strip.add_linear_term(name, lambda *given: None)
+    strip.finalize()
+    return strip
 
 
 def _stepper(strip, step, eta, phi):
@@ -168,7 +173,8 @@ def _evaporating(strip, step, change, eta, damping=0.0, push=None, power=None, c
     from .warming import FilmPower, FilmWarming
     warming, strip.damping_rates = (FilmWarming if power is None else FilmPower)(_GAS_START, 1e-3), {'friction': damping}
     lasting, pattern = Signal('gaussian_pulse', 1.0, delay=0.0, width=1.0), change if power is None else power
-    warming.add('heat', SignalPattern(lasting, lambda solver, points: pattern(points[..., 0]), None, [0.0]))
+    warming.add('heat', SignalPattern(lasting, lambda solver, points: pattern(points[..., 0]), strip.region_mask,
+                                      [0.0]))
     stepper = FilmTimeStepper(strip, time_step=step)
 
     def heat(solver, space):
@@ -244,7 +250,6 @@ def _check_solved_heat(checks):
     length = 1e-6
     strip, k, entropy = _strip(length, 20, _SIGMA, _FRACTION), math.pi / length, float(helium_data.entropy(_GAS_START))
     x, rest = strip.space.dof_points[:, 0], float(strip.profile.chemical_potential[0])
-    strip.warn_once = lambda key, text: None
 
     # a tiny wave with the coefficients of the frequency studies
     pattern, height, conductance, step = np.cos(k * x), 1e-13, 2e3, _period(k) / 40.0
@@ -359,7 +364,7 @@ def _check_steep(results_by_name):
         drive = FilmWarming(start, 2e-6)
         for number, change in enumerate(changes):
             drive.add(f'heat {number}', SignalPattern(Signal(**pulse), lambda solver, points, change=change:
-                                                      change * points[..., 0] / 1e-6, None, [0.0]))
+                                                      change * points[..., 0] / 1e-6, strip.region_mask, [0.0]))
         return (drive(strip, space, 1.25e-6),
                 start + sum(changes) * space.points[..., 0] / 1e-6 * math.exp(-0.25))
     potential, warm = warmed(0.4, 0.05, 0.1)
@@ -374,7 +379,7 @@ def _check_steep(results_by_name):
     _check_solved_heat(checks)
     checks.add_raises('ruptured_start', lambda: _stepper(strip, 1e-9, np.full(strip.space.n_dofs, -_THICKNESS),
                                                          np.zeros(strip.space.n_dofs)))
-    strip.linear_term_names = ('something else',)
+    strip = _strip(1e-6, 10, _SIGMA, _FRACTION, terms=('something else',))
     checks.add_raises('unknown_term', lambda: _stepper(strip, 1e-9, np.zeros(strip.space.n_dofs),
                                                        np.zeros(strip.space.n_dofs)))
     return checks.result()

@@ -4,7 +4,9 @@ numbers in place of a light model, and what an optomechanical_coupling that read
 # the coupling (definition_estimates) hold.
 
 from ...core.mirror import mirror_faces
-from ...model.schema import OPTOMECHANICAL_STUDIES, OPTOMECHANICS_STUDY, FeatureType, Issue, Param, feature_path
+from ...model.schema import (OPTOMECHANICAL_STUDIES, OPTOMECHANICS_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue,
+                             Param,
+                             feature_path)
 from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, FILM_GRIDS, FILM_TYPE_NAME,
                                 MOTION_COUPLING, at_points, enabled)
 from .definition_corners import CORNER_FEATURE
@@ -79,8 +81,9 @@ def typed_coupling_issues(vctx, physics_spec, values, path) -> list:
     if parts or settings.get('hole_filling') == AUTOMATIC:
         texts.append('typed light does not know its field beside the faces, so it does not go with helium in inner '
                      f"corners or in holes ({', '.join(parts) or 'hole_filling automatic'}): use a light model, or leave them out")
-    if any(coupling.enabled and coupling.type == MOTION_COUPLING and coupling.target == physics_spec.name
-           for coupling in vctx.spec.couplings):
+    if vctx.study_type != TIME_DEPENDENT_STUDY and any(           # there shift_per_displacement of the coupling says it
+            coupling.enabled and coupling.type == MOTION_COUPLING and coupling.target == physics_spec.name
+            for coupling in vctx.spec.couplings):
         texts.append(f'typed light does not know how a vibrating solid moves it ({MOTION_COUPLING}): use a light model')
     issues = [Issue('error', path, text) for text in texts]
     order = settings.get('azimuthal_order', 0)

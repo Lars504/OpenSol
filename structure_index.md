@@ -8,46 +8,46 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/api/: lines 58-71
 - open_sol/app_state/: lines 73-123
 - open_sol/circuit/: lines 125-138
-- open_sol/core/: lines 140-217
-- open_sol/coupling/: lines 219-295
-- open_sol/fem/: lines 297-410
-- open_sol/gui/: lines 412-448
-- open_sol/io/: lines 450-458
-- open_sol/laser/: lines 460-467
-- open_sol/materials/: lines 469-537
-- open_sol/mesh_study/: lines 539-549
-- open_sol/model/: lines 551-697
-- open_sol/photonic_circuit/: lines 699-718
-- open_sol/photonic_link/: lines 720-734
-- open_sol/physics/: lines 736-740
-- open_sol/physics/acoustics/: lines 742-795
-- open_sol/physics/ale/: lines 797-803
-- open_sol/physics/em/: lines 805-956
-- open_sol/physics/em/solvers/: lines 958-982
-- open_sol/physics/em3d/: lines 984-1081
-- open_sol/physics/eme/: lines 1083-1104
-- open_sol/physics/fluid/: lines 1106-1137
-- open_sol/physics/heat/: lines 1139-1183
-- open_sol/physics/magnetic/: lines 1185-1351
-- open_sol/physics/mechanics/: lines 1353-1631
-- open_sol/physics/membrane/: lines 1633-1659
-- open_sol/physics/migration/: lines 1661-1669
-- open_sol/physics/moisture/: lines 1671-1679
-- open_sol/physics/nlfd/: lines 1681-1714
-- open_sol/physics/particles/: lines 1716-1724
-- open_sol/physics/pde/: lines 1726-1738
-- open_sol/physics/potential/: lines 1740-1833
-- open_sol/physics/semiconductor/: lines 1835-1907
-- open_sol/physics/species/: lines 1909-1918
-- open_sol/physics/superfluid/: lines 1920-2030
-- open_sol/plane_wave/: lines 2032-2038
-- open_sol/quantum/: lines 2040-2056
-- open_sol/quantum_well/: lines 2058-2065
-- open_sol/rcwa/: lines 2067-2076
-- open_sol/solvers/: lines 2078-2102
-- open_sol/thin_film/: lines 2104-2110
-- open_sol/viz/: lines 2112-2130
-- open_sol/web/: lines 2132-2169
+- open_sol/core/: lines 140-218
+- open_sol/coupling/: lines 220-296
+- open_sol/fem/: lines 298-411
+- open_sol/gui/: lines 413-449
+- open_sol/io/: lines 451-459
+- open_sol/laser/: lines 461-468
+- open_sol/materials/: lines 470-538
+- open_sol/mesh_study/: lines 540-550
+- open_sol/model/: lines 552-698
+- open_sol/photonic_circuit/: lines 700-719
+- open_sol/photonic_link/: lines 721-735
+- open_sol/physics/: lines 737-741
+- open_sol/physics/acoustics/: lines 743-796
+- open_sol/physics/ale/: lines 798-804
+- open_sol/physics/em/: lines 806-957
+- open_sol/physics/em/solvers/: lines 959-983
+- open_sol/physics/em3d/: lines 985-1082
+- open_sol/physics/eme/: lines 1084-1105
+- open_sol/physics/fluid/: lines 1107-1138
+- open_sol/physics/heat/: lines 1140-1184
+- open_sol/physics/magnetic/: lines 1186-1352
+- open_sol/physics/mechanics/: lines 1354-1632
+- open_sol/physics/membrane/: lines 1634-1660
+- open_sol/physics/migration/: lines 1662-1670
+- open_sol/physics/moisture/: lines 1672-1680
+- open_sol/physics/nlfd/: lines 1682-1715
+- open_sol/physics/particles/: lines 1717-1725
+- open_sol/physics/pde/: lines 1727-1739
+- open_sol/physics/potential/: lines 1741-1834
+- open_sol/physics/semiconductor/: lines 1836-1908
+- open_sol/physics/species/: lines 1910-1919
+- open_sol/physics/superfluid/: lines 1921-2034
+- open_sol/plane_wave/: lines 2036-2042
+- open_sol/quantum/: lines 2044-2060
+- open_sol/quantum_well/: lines 2062-2069
+- open_sol/rcwa/: lines 2071-2080
+- open_sol/solvers/: lines 2082-2106
+- open_sol/thin_film/: lines 2108-2114
+- open_sol/viz/: lines 2116-2134
+- open_sol/web/: lines 2136-2173
 
 ## open_sol/
 
@@ -199,6 +199,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_superconducting_film.py`: Self-test checks of the superconducting film formulas (CPU, no model run): the Mattis-Bardeen integrals against their low-frequency and low-temperature closed forms, the film impedance against its thin, thick and two-face forms and an ...
 - `sensor_noise.py`: Sensor noise figures on plain numbers (host numpy): noise-equivalent input of a responsivity and a sum of noise terms, its integral over a band, and the variance of averaged readings and the Allan variance by their exact transfer functions.
 - `shape_map.py`: Shape design regions of the optimization study: a polygon outline whose vertices follow a few parameters -> the exact area share of every design cell inside it -> value = v_min + share (v_max - v_min), and the closed-form chain rule of a ...
+- `shared_file.py`: Files that several processes write at once (browser windows, parallel self-tests): own temporary names, a lock beside the file, and the retry that Windows needs while another process has the file open
 - `solve_method.py`: Solve methods: the steps a physics' solve runs through in a study (MethodStep), the memory items each step creates with how long they are held (HeldObject), and the glossary of method names the step texts use (TERMS)
 - `solver_base.py`: PhysicsSolver ABC: the solver contract (prepare, step, dt_limit, state, inject_source) every physics implements. quasi_static_step: the step() skeleton of the quasi-static solvers (dt_limit inf)
 - `sources.py`: Temporal envelopes (GaussianPulse, ContinuousWave, RickerWavelet), their sampled DFT spectra and the soft PointSource / LineSource field injections of the FDTD steppers.
@@ -1946,6 +1947,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_vortices.py`: The vortex features of the superfluid film types: vortices, random clusters, persistent currents, pins that hold vortices, their tables, the splitting of waves that run with and against the flow, and the motion of vortices.
 - `definition_vortices_3d.py`: The vortex features of the 3D superfluid film type: vortices and persistent currents on the surface of a solid, their tables and the splitting of the waves that run with and against the flow.
 - `definition_vortices_outline.py`: The features for single vortices on the film of a round body (axisymmetric film type): vortex, vortex_motion, trap_table, vortex_energy_curve; and earlier_vortices, those that a run on a flat film left.
+- `definition_wall_in_time.py`: The feature solid_motion of a flat film: how the solid under it moves in a run in time (wall_in_time.py).
 - `driven_wall.py`: DrivenWall: a vibrating solid and the superfluid film on it, driven together at one frequency after another (a frequency_response study with the coupling solid_superfluid_motion), and ResponseTensor: how far the body moves along one ...
 - `evaporation.py`: Steady evaporation of a superfluid film that a warm solid heats: the heat the film takes from the solid at every place as a law q(T) for a heat physics (heat.surface_law), the mass that evaporates, and the superflow that brings it back; ...
 - `face_motion.py`: SolidFace: a planar film (seen from above) on the flat upper face of a solid drawn as an axisymmetric section (r, z): what the vibrations of azimuthal order m of that solid are in the plane of the film
@@ -1991,6 +1993,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_vortices_3d.py`: Self-tests of vortices and persistent currents on films over 3D solids: flow on a sphere, on a bowl with an edge and on a ring against closed forms, the splitting of waves on a sphere, a disk on a post against the outline type, refusals.
 - `selftests_vortices_outline.py`: Self-test of single vortices on the film of a round body: energy, speed and motion against exact maps (even film on a disk on a post, sphere), a vortex that drifts to a rim and stays there, one lost to the post, and its rims as traps.
 - `selftests_wall_flow.py`: Self-tests of vortices and currents on a vibrating solid (wall_flow.py): a body that moves as a whole, one that tilts as a gyroscope, a wall that slides under its film, the joint modes of an elastic sphere and of a disk on a post; the same ...
+- `selftests_wall_in_time.py`: Self-tests of a vibrating solid under a flat film in time (wall_in_time.py): bodies that turn about their axis against angular momentum, a film that stays while its floor turns, the push of light, a loss factor; a disk on a post with a ...
 - `selftests_wall_motion.py`: Self-tests of a superfluid film on a vibrating solid (wall_motion.py, coupling solid_superfluid_motion): bodies on springs that carry all their helium along, elastic spheres in (r, z) with a crossing of film and solid, their losses and ...
 - `sharp_edges.py`: What the mesh at sharp edges of the solid misses of the light's pull on a superfluid film: exponent of the field at an edge, its strength from the solved field, the missing part of the pull
 - `solver.py`: SuperfluidFilmBase: the solver every superfluid film type shares (static thickness, third-sound resonances, driven response, shown fields) over a FilmSpace, with the registration points through which features and topic modules extend it
@@ -2025,6 +2028,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `vortices_outline.py`: OutlineVortices: single vortices, currents and spread vortices of a film on an outline (axisymmetric film type); their motion over the round body and the rings that hold them (OutlineTraps).
 - `vortices_surface.py`: SurfaceVortices: the vortices and persistent currents of a superfluid film on a 3D solid: where they sit, their flow (vortex_flow_surface) and what it does to the waves (vortices.FilmVortices)
 - `wall_flow.py`: wall_flow: what a steady flow of the film (vortices, persistent currents) adds to the joint waves of film and vibrating wall: matrices for linear.LinearFilm.add_background_flow, on outlines, surfaces and planes
+- `wall_in_time.py`: WallInTime: the vibrating solid under a flat film in a run in time
 - `wall_motion.py`: WallMotion: the vibrations of the solid that carries a superfluid film, as terms of the film's linear system (the moving wall of linear.LinearFilm.add_wall_motion), from the modes a mechanics solver found
 - `warm_solid.py`: The solid under a film as a further field of the film waves: a heat physics of the same study gives its conduction, heat capacity and cold places, so it warms and cools with each wave (host numpy)
 - `warming.py`: What the heat_signals of a superfluid film give a run in time: FilmWarming, a typed temperature with the thermomechanical potential -int s dT that drives the film, or FilmPower, absorbed power (heating solves the temperature); and what ...

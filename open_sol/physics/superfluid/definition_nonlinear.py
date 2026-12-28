@@ -15,8 +15,8 @@ from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, fea
 from ..acoustics.signals import SIGNAL_KINDS, Signal
 from .definition_common import (_LOAD_PARAMS, _PART_PARAM, DAMPING_FEATURE, EIGEN_STUDIES, EVAPORATION_FEATURE,
                                 FILM_FEATURE, FILM_GRIDS, FILM_TEMPERATURE_FEATURE, FILM_TYPE_NAME, HELD_EDGE_FEATURE,
-                                LIGHT_DRIVE_FEATURE, _expected_film, at_points, enabled, helium_state, point_row,
-                                study_values)
+                                LIGHT_DRIVE_FEATURE, _expected_film, at_points, enabled, helium_state,
+                                on_vibrating_solid, point_row, study_values)
 from .definition_vortices import FLOW_FEATURES, MOTION_FEATURE
 
 SIGNAL_FEATURE, WARMING_FEATURE = 'pressure_signal', 'heat_signal'
@@ -47,7 +47,10 @@ SCALARS = {
                                 'into the film since the start [J]',
     'heat_to_solid': _IN_TIME + 'part of it that went on into the solid (substrate_conductance) [J]; < 0: a solid that '
                                 'light warms heats the film',
-    'stored_heat': _IN_TIME + 'heat in the film now less that at the start [J]; 0 for a typed temperature_change'}
+    'stored_heat': _IN_TIME + 'heat in the film now less that at the start [J]; 0 for a typed temperature_change',
+    'solid_energy': _IN_TIME + 'energy of the solid that vibrates under the film (solid_superfluid_motion) [J], '
+                               'without its helium',
+    'solid_displacement': _IN_TIME + 'largest displacement of it now [m]'}
 
 SETTINGS = (
     Param('time_step', 'float', None, label='Time step', unit='s', min=0.0, min_exclusive=True, optional=True,
@@ -191,7 +194,11 @@ def _apply_initial_mode(ctx, solver, feature_spec, values, selection):
                              'this mesh')
         mode = sorted(modes, key=lambda mode: abs(mode.frequency - solver.target_frequency))[number - 1]
         size = float(values['amplitude']) * turn
-        return np.real(size * mode.eta), np.real(size * mode.velocity_potential)
+        film = np.real(size * mode.eta), np.real(size * mode.velocity_potential)
+        if 'solid' not in mode.extra:
+            return film
+        amplitudes = size * mode.extra['solid']
+        return *film, np.real(amplitudes), np.real(1j * mode.omega * amplitudes)
     solver.time_stepper.add_initial(feature_spec.name, state)
     return None
 
@@ -418,7 +425,7 @@ def validate(vctx, physics_spec, values) -> list:
     if int(values.get('azimuthal_order') or 0):
         issues.append(Issue('error', path, 'a time-dependent study needs azimuthal_order 0: waves of finite height mix the '
                                            'orders around the axis. Use the planar film type for waves around a disk'))
-    if not enabled(physics_spec, *_MOVING):
+    if not enabled(physics_spec, *_MOVING) and not on_vibrating_solid(vctx, physics_spec):
         issues.append(Issue('warning', path, 'nothing sets the film moving: add a '
                                              f'{SIGNAL_FEATURE}, {WARMING_FEATURE}, {INITIAL_FEATURE}, '
                                              f'{MODE_FEATURE} or {LIGHT_DRIVE_FEATURE} feature'))

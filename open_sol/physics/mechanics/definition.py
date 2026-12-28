@@ -22,7 +22,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_
                                          eigen_role, element_order,
                                          eigen_search_counts, kept_resonance_count,
                                          evaluates_to, frequency_sweep_counts, geometry_param, host_direct_back_end,
-                                         is_axisymmetric,
+                                         is_axisymmetric, moves_with_a_film,
                                          linear_solver_direct, linear_solver_mixed, linear_solver_precision,
                                          merged_materials, on_triangles, own_mirror_face_conflicts, point_cells,
                                          reduced_sweep_memory_items,
@@ -87,7 +87,7 @@ from .definition_methods import (CONSISTENT_MASS_ITEM, DRIVE_COLUMNS_ITEM, FULL_
                                  KEPT_HARMONIC_ITEM, LOAD_OUTPUTS_ITEM, LOSS_ASSEMBLY_ITEM, LOSS_SUM_ITEM,
                                  MASS_COPIES_ITEM, MASS_LOSS_ASSEMBLY_ITEM, MODE_OUTPUTS_ITEM, OUTPUTS_ITEM,
                                  PENCIL_RESTRICTION_ITEM, REDUCED_SOLVES_ITEM, STATIC_OUTPUTS_ITEM, STATIC_UPLOAD_ITEM,
-                                 STIFFNESS_ASSEMBLY_ITEM, TANGENT_ITEM,
+                                 STIFFNESS_ASSEMBLY_ITEM, TANGENT_ITEM, UNDER_FILM_STEP,
                                  cg_steps, coupled_solid, direct_static_steps,
                                  drive_step, formulation_of, item_labels, linear_back_end, modal_method,
                                  newton_factorizations, newton_steps, prestress_steps, private_static_steps,
@@ -1056,11 +1056,13 @@ def _azimuthal_issues(vctx, physics_spec, settings_values, path, triangles):
                                            'the rectangular-cell solid solves m = 0 only'))
         return issues
     allowed = MODAL_STUDIES + (FREQUENCY_RESPONSE_STUDY,)
-    if vctx.study_type not in allowed:
+    # a superfluid film on it moves its vibration modes in time (superfluid.wall_in_time)
+    in_time = vctx.study_type == TIME_DEPENDENT_STUDY and moves_with_a_film(vctx, physics_spec)
+    if vctx.study_type not in allowed and not in_time:
         issues.append(Issue('error', path, f"azimuthal_order {order} is solved by the {' / '.join(allowed)} "
                                            f'studies only (the {vctx.study_type} study would need cos(m phi) loads): '
                                            'set it to 0'))
-    if vctx.study_type == FREQUENCY_RESPONSE_STUDY:
+    if vctx.study_type == FREQUENCY_RESPONSE_STUDY or in_time:
         loads = f'azimuthal_order {order}: cos(m phi) loads are not modelled, drive by prescribed displacements'
         issues.extend(Issue('error', feature_path(physics_spec, feature), f'{loads} ({feature.type})')
                       for feature in physics_spec.features
@@ -1678,6 +1680,8 @@ def _fem_method(settings_values, context, parts, viscoelastic_steps, *, eigen, v
     else:
         solve_steps = direct_static_steps(back_end, factor=item_labels(parts['factor']),
                                           solve=item_labels(parts['solve']), refactorised=follows)
+    if study == TIME_DEPENDENT_STUDY and moves_with_a_film(context, context.physics_spec):
+        solve_steps = (*solve_steps, UNDER_FILM_STEP)
     unit_terms = (len(BENDING_TERMS[settings_values.get('bending', 'xy')])
                   if parts['unit_solves'] else 0)
     return static_method(unknowns=vector_dofs, row_entries=entries // max(vector_dofs, 1), solve_steps=solve_steps,

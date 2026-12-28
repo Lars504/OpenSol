@@ -39,6 +39,8 @@ Host numpy, scipy inside functions."""
 # L) x eta (mean diagonals of the linear film), the two equations by the mass diagonal. Lines and outlines: LAPACK band
 # solver after a reverse Cuthill-McKee numbering, both fields of a point side by side; else the film's 'linear' solver.
 # Held dofs keep eta = 0 and phi = 0 (a large reservoir at rest): the energy still balances, the volume does not.
+#
+# A vibrating solid under a flat film (set_solid): wall_in_time.WallInTime; its unknowns are a border of the matrix.
 import math
 from dataclasses import dataclass, replace
 
@@ -62,6 +64,9 @@ DRY_LAYERS = 2.0                  # atomic layers below which a film that evapor
 BAND_LIMIT = 12                   # half bandwidth of one field up to which the band solver is used
 STEPS_PER_PERIOD = 20             # of the automatic time step
 WAVE_ELEMENTS = {1: 16.0, 2: 8.0}  # elements per wavelength of the wave it resolves, by element order
+HEAT_ON_SOLID = ('a run in time over a vibrating solid knows no film temperature yet: remove film_temperature, '
+                 'heat_signal, '
+                 'evaporation and substrate_conductance, or the coupling solid_superfluid_motion')
 _SLOPE_STEP = 1e-4                # relative thickness step of the derivatives of a thickness-dependent rho_s
 _FRACTION_PROBES = np.array([0.5, 0.8, 1.0, 1.25, 2.0])    # x the thickness: does rho_s / rho depend on it?
 
@@ -324,12 +329,14 @@ class FilmTimeStepper:
         self._drive_steps = {}                # name -> longest step [s] that follows the drive
         self._make_heat = self._heat = self._share = None
         self.light = None                     # light_in_time.LightInTime of a light_drive
+        self._make_wall = self.wall = None    # wall_in_time.WallInTime of a vibrating solid
         self.temperature_change = None        # (n_dofs,) T - T0 [K] now, averaged around every film point; None: no heat
         self.largest_warming = 0.0            # [K] now
         self._included = set()
         self._longest = None
         self._system = self._rest = self._now = None
         self._factored, self._contraction = None, FIRST_CONTRACTION
+        self._pushing = None                  # rho V [Pa] with the light of the last iterate
         self.steps = 0
         solver.counters.update(film_steps=0, step_iterations=0, step_factorizations=0, steps_repeated=0)
 
@@ -355,8 +362,15 @@ class FilmTimeStepper:
         self._drive_steps[name] = light.power.longest_step
         self.add_record(light)
 
+    def set_solid(self, make) -> None:
+        """make(stepper) -> wall_in_time.WallInTime, called once at the start: the solid that moves with the film."""
+        if self._make_wall is not None:
+            raise ValueError(f'{self.solver.label}: one vibrating solid under a film')
+        self._make_wall = make
+
     def add_initial(self, name, state) -> None:
-        """state(solver, space) -> (eta [m], phi [m^2/s]) dof arrays added to the film at rest at the start."""
+        """state(solver, space) -> (eta [m], phi [m^2/s]) dof arrays added to the film at rest at the start; with a
+        vibrating solid it may add the amplitudes and rates of its modes."""
         self._register(self._initial, name, state)
 
     def add_record(self, record):
@@ -441,6 +455,10 @@ class FilmTimeStepper:
         self._ratio = math.sqrt(float(restoring.mean()) / float(flux.mean()))                    # phi per eta
         self._floor = AMPLITUDE_FLOOR * profile.minimum
         make_heat = self._make_heat
+        if self._make_wall is not None:
+            if make_heat is not None or solver.film_heat is not None and solver.film_heat.name is not None:
+                raise ValueError(f'{solver.label}: {HEAT_ON_SOLID}')
+            self.wall = self._make_wall(self)
         if self.light is not None:
             self.light.build(self)
             if make_heat is None and solver.film_heat is not None and solver.film_heat.name is not None:
@@ -462,6 +480,8 @@ class FilmTimeStepper:
             return
         self._share = None                    # rho_s(T) / rho_s(T0) (m, q) of the last step, None: 1
         self._rest = self._at_rest(solver.background_velocity(space))
+        if self.wall is not None:
+            self.wall.start(time, self._rest.velocity)
         eta, phi = np.zeros(space.n_dofs), np.zeros(space.n_dofs)
         for name, state in self._initial.items():
             parts = [np.asarray(part, dtype=np.float64) for part in state(solver, space)]
@@ -470,6 +490,8 @@ class FilmTimeStepper:
                     raise ValueError(f"{solver.label}: '{name}' gives an initial {what} that is not finite or not one value "
                                      'per film point')
             eta, phi = eta + parts[0], phi + parts[1]
+            if self.wall is not None and len(parts) > 2:
+                self.wall.add(*parts[2:])
         eta[space.held], phi[space.held] = 0.0, 0.0
         if self._too_thin(eta, space.values_at_quadrature(eta)):
             raise ValueError(f'{solver.label}: the initial thickness change leaves less than {THINNEST:.0%} of the film '
@@ -482,6 +504,7 @@ class FilmTimeStepper:
         self._peak = float(np.abs(eta).max())
         self._spreads = (self._spread(eta), self._spread(phi))                                   # largest RMS so far
         self._start_thickness = self._rest.thickness + eta
+        self._start_amplitude = None if self.wall is None else self.wall.amplitude.copy()
         if self.light is not None:
             self.light.begin(self._rest)
         self.energy = self._energies()
@@ -553,6 +576,8 @@ class FilmTimeStepper:
                     'tension': 0.5 * float(now.eta @ (self.tension @ now.eta))}
         if rest.edges is not None:
             energies['tension'] += rest.edges.energy(now.eta)
+        if self.wall is not None:
+            energies['solid'] = self.wall.energy(now.eta, now.phi)
         energies['total'] = sum(energies.values())
         return energies
 
@@ -566,6 +591,8 @@ class FilmTimeStepper:
         if profile is rest.profile and still:
             return
         before = self._energies()['total']
+        if self.wall is not None and not still:
+            self.wall.follow_flow(velocity, self._now.mobile)
         thickness, phi = rest.thickness + self._now.eta, self._now.phi
         self._rest = self._at_rest(velocity)
         self._now = self._state(thickness - profile.thickness, phi)
@@ -659,7 +686,8 @@ class FilmTimeStepper:
         """rho V [Pa] of the drives and of the light for a change delta of the thickness."""
         if self.light is None:
             return drive
-        push = self.density * self.light.photons_for(start.eta, delta) * self.light.potential
+        by_wall = () if self.wall is None else self.wall.light_shift()
+        push = self.density * self.light.photons_for(start.eta, delta, *by_wall) * self.light.potential
         return push if drive is None else drive + push
 
     def _try_step(self, time, span) -> tuple:
@@ -672,6 +700,9 @@ class FilmTimeStepper:
             heat.begin(start.thickness, converted)
         if self.light is not None:
             self.light.prepare(time, span, self._rest)
+        wall = self.wall
+        if wall is not None:
+            wall.begin(time, span)
         delta, mean = self._predicted(time, span)
         guess = (delta.copy(), mean.copy()) if self.time_tolerance else None
         limit = NEWTON_TOLERANCE * max(self._peak, self._floor)
@@ -694,10 +725,15 @@ class FilmTimeStepper:
                 except RuntimeError as error:
                     return str(error), None
                 counters['step_factorizations'] += 1
+                if wall is not None:
+                    wall.factorize(system, self._row, self._ratio)
                 self._factored, same, fresh = span, True, True
             change = system.solve(self._row * np.stack([point.first, point.second / self._ratio], axis=1))
             counters['step_iterations'] += 1
             size = float(np.abs(change).max())
+            if wall is not None:
+                change, own = wall.correct(change, max(self._peak, self._floor))
+                size = max(float(np.abs(change).max()), own)
             if not math.isfinite(size):
                 self._factored = None
                 return 'the correction is not finite', None
@@ -706,6 +742,8 @@ class FilmTimeStepper:
             if count:
                 rate = size / last if last > 0.0 else 0.0
             roundoff = 64.0 * np.finfo(np.float64).eps * float(np.abs(mean).max()) / self._ratio
+            if wall is not None:                           # it may move the film far in one step
+                roundoff = max(roundoff, 64.0 * np.finfo(np.float64).eps * float(np.abs(delta).max()))
             if size <= roundoff or (rate < LOST_CONTRACTION and size * rate / (1.0 - rate) <= limit):
                 if count and size > roundoff:
                     self._contraction = max(rate, 0.02)
@@ -732,6 +770,7 @@ class FilmTimeStepper:
         if self._too_thin(start.eta + delta, local):
             return None
         thickness, drive = rest.local + local, self._with_light(drive, start, delta)
+        self._pushing = drive
         slope = space.gradients_at_quadrature(mean)
         end_slope = 2.0 * slope - start.slope
         mobile, mobile_slope = self._mobile.values(thickness)
@@ -749,6 +788,12 @@ class FilmTimeStepper:
             flux = flux + (middle - rest.mobile)[..., None] * velocity
             speed = speed + (velocity * slope).sum(axis=-1)
             flow, end_flow = slope + velocity, end_slope + velocity
+        wall, against = self.wall, (flow, end_flow)                         # the flow against the moving wall
+        if wall is not None:
+            moving = wall.along()
+            flux = flux - middle[..., None] * moving
+            speed = speed - (flow * moving).sum(axis=-1)
+            against = flow - moving, end_flow - moving
         force, force_slope = self.solver.law.mean_potential_change(rest.local, start.local, local)
         pressure = quotient * speed + self.density * force
         stiffness = self.density * force_slope
@@ -776,8 +821,13 @@ class FilmTimeStepper:
         if rest.edges is not None:
             pushed, edges = rest.edges.step_force(start.eta, start.eta + delta)
             second += span * pushed
+        if wall is not None:
+            wall.balance(start, delta, mean, middle, mobile, mobile_slope, quotient, flow, end_flow)
+            carried, pressed = wall.press(mean)
+            first += carried
+            second += pressed
         first[space.held], second[space.held] = 0.0, 0.0
-        return _Point(first, second, middle, 0.5 * mobile_slope, flow, end_flow, quotient, stiffness, edges, mass_terms)
+        return _Point(first, second, middle, 0.5 * mobile_slope, *against, quotient, stiffness, edges, mass_terms)
 
     def _blocks(self, point, span) -> np.ndarray:
         """(m, 2n, 2n) scaled element blocks of the Newton matrix, local unknowns 2 i + (0: delta, 1: p / ratio)."""
@@ -814,14 +864,24 @@ class FilmTimeStepper:
             if error is not None and error > self.time_tolerance:
                 return (f'the error of a step stays above time_tolerance ({error:.2g} against {self.time_tolerance:.2g}): '
                         'raise time_tolerance, or refine the mesh if the wave front is steep'), None
-        drive = self._with_light(drive, start, delta)
+        gathered, slip = self.inertia @ delta, mean
+        if self.wall is not None:
+            if self.wall.held:                             # their push is what is left over
+                self._evaluate(start, delta, mean, span, drive)
+            gathered, slip = self.wall.against(gathered, mean)
+        # over a moving solid that of the last round, which the step has solved: a new one closes the energy only to the
+        # last correction
+        drive = self._with_light(drive, start, delta) if self.wall is None else self._pushing
+        if self.wall is not None:
+            work, loss = self.wall.take()
+            self.work, self.loss = self.work + work, self.loss + loss
         if self.light is not None:
             self.light.book(span)
         self._share, converted = turned
         self._now = self._state(eta, start.phi + phi_change)
         self._rates = self._rates[-1:] + [(time + 0.5 * span, delta / span, phi_change / span)]
         if self.damping:
-            self.loss += self.damping * float(mean @ (self.inertia @ delta))
+            self.loss += self.damping * float(slip @ gathered)
         if drive is not None:
             self.work -= float(self.space.integral(drive * (self._now.local - start.local)))
         if converted is not None:
@@ -932,7 +992,8 @@ class FilmTimeStepper:
     @property
     def volume_change(self) -> float:
         """[m^3] since the start (0 up to roundoff without a held edge and evaporation)."""
-        return float(self.areas @ (self.thickness - self._start_thickness))
+        change = float(self.areas @ (self.thickness - self._start_thickness))
+        return change if self.wall is None else change + self.wall.stretched_volume(self._start_amplitude)
 
     def _show(self) -> None:
         if self._heat is not None:
@@ -940,8 +1001,12 @@ class FilmTimeStepper:
             self.temperature_change, self.largest_warming = self.space.nodal_average(warmth), float(warmth.max())
         self.solver.show_later(ShownWave(self._now.eta, -1j * self._now.phi, f't = {self.time:.6g} s',
                                          temperature=self.temperature_change))
+        if self.wall is not None:
+            self.wall.publish(self.time)
 
     def _record(self) -> None:
+        if self.wall is not None:
+            self.wall.history.sample(self, self.time)
         for record in self.records:
             record.sample(self, self.time)
 
@@ -954,7 +1019,9 @@ class FilmTimeStepper:
                 'drive_work': self.work, 'damping_loss': self.loss, 'evaporated_mass': self.evaporated,
                 'evaporation_energy': self.evaporation_energy, 'evaporation_heat': self.evaporation_heat,
                 'converted_energy': self.converted, 'largest_warming': self.largest_warming,
-                **dict(zip(('absorbed_heat', 'heat_to_solid', 'stored_heat'), self.heat_ledger))}
+                **dict(zip(('absorbed_heat', 'heat_to_solid', 'stored_heat'), self.heat_ledger)),
+                **dict(zip(('solid_energy', 'solid_displacement'), (0.0, 0.0) if self.wall is None else
+                           (self.wall.own_energy(), self.wall.largest_displacement())))}
 
     def conservation_records(self) -> list:
         """solver_hooks.ConservationSolver: energy above rest and film volume since the start."""
@@ -988,7 +1055,8 @@ class FilmTimeStepper:
 
     # ---- snapshot solutions ----
     _LEDGER = ('time', 'steps', 'work', 'loss', 'energy', 'start_energy', '_energy_scale', '_moved', '_peak', '_spreads',
-               '_start_thickness', '_level', '_calm', 'evaporated', 'evaporation_energy', 'evaporation_heat', '_gone',
+               '_start_thickness', '_start_amplitude', '_level', '_calm', 'evaporated', 'evaporation_energy',
+               'evaporation_heat', '_gone',
                'converted', 'fountain_work', '_carried', '_share',
                'temperature_change', 'largest_warming')
 
@@ -999,7 +1067,8 @@ class FilmTimeStepper:
         return {'rest': self._rest, 'now': (self._now.eta, self._now.phi), 'rates': list(self._rates),
                 'ledger': {name: getattr(self, name) for name in self._LEDGER},
                 'heat': None if self._heat is None else self._heat.state(),
-                'light': None if self.light is None else self.light.state()}
+                'light': None if self.light is None else self.light.state(),
+                'wall': None if self.wall is None else self.wall.state()}
 
     def restore_solution(self, state) -> None:
         if state is None:
@@ -1011,6 +1080,8 @@ class FilmTimeStepper:
         self._now = self._state(*state['now'])
         if self._heat is not None:
             self._heat.restore(state['heat'])
+        if self.wall is not None:
+            self.wall.restore(state['wall'])
         if self.light is not None:
             self.light.restore(state['light'])
 

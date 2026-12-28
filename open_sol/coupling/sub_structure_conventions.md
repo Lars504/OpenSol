@@ -137,7 +137,8 @@ rules".
 - Electromigration: a solid that is itself coupled is refused in a time_dependent study, because it is read before its
   couplings act.
 - solid_superfluid_motion has no slot and no transfer: `create` calls `follow_solid`, the eigen studies do the rest
-  (`CouplingType.joint_modes`), in a frequency response the film (`superfluid/driven_wall.py`). One film per solid: two
+  (`CouplingType.joint_modes`), in a frequency response and in time the film (`superfluid/driven_wall.py`,
+  `wall_in_time.py`; `MovedByFilm` then transfers nothing). One film per solid: two
   would count the modes of the solid twice.
 - superfluid temperature and species potential take nodal values (`nodal_field()`), not element means: a film lies on
   edges or faces, and a mean would lose the exact Boltzmann state.

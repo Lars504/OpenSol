@@ -4,7 +4,9 @@ Read the first section always, then those of the files you touch (`grep '^#'`). 
 What a format holds is in the module headers and docstrings; for users: `describe('results')`.
 
 ## Writing and reading
-- Write through '<file>.partial' + replace (`_write_atomic`, `_write_npz`, `write_json`, `save_model`). Only
+- Write through a temporary file + replace (`_write_atomic`, `_write_npz`, `write_json`, `save_model`; its name is this
+  writer's own: `core.shared_file.partial_path`). A file that several processes change (self-test cache, settings of the
+  browser windows) is read again and written under `core.shared_file.exclusive_lock`. Only
   `save_results` writes in place: it deletes the old summary.json first and writes the new one last, so a summary.json
   vouches for every file it lists, and `load_results` reads only those.
 - Writers and readers are pairs that list the saved entries by name. A new FieldData attribute, result kind or metadata
