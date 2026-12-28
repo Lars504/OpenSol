@@ -7,16 +7,20 @@ import numpy as np
 from ...core.constants import FACES_3D, TETRAHEDRON_MESH
 from ...core.mirror import mirror_faces
 from ...core.solver_base import ResultNotSolved
-from ...model.definition_helpers import EXPORT_CLASH_NOTE, element_order, enabled_feature_entities, on_tetrahedra
+from ...model.definition_helpers import (EXPORT_CLASH_NOTE, element_order, enabled_feature_entities, on_tetrahedra,
+                                         selected_material_data)
 from ...model.definition_periodic import enabled_periodic
+from ...model.geometry import expand_entities
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, FeatureType, Issue, Param,
                              PhysicsType, feature_path)
 from .definition_axisymmetric import UNCOATED_SOLID
-from .definition_common import (COMMON_SETTINGS, EIGEN_STUDIES, FILM_FEATURE, HELD_EDGE_FEATURE, LOAD_FEATURES,
-                                MATERIAL_PROPERTIES, RESULT_FEATURES, SOLVER_ROLES, SURFACE_TYPE_NAME, coated_area,
-                                contact_issues, factor_size_issues, film_feature, film_validation, held_edge_feature, scalar_names,
-                                scalars_help, solver_settings, substrate_masks, typed_alpha)
+from .definition_common import (COMMON_SETTINGS, EIGEN_STUDIES, EMPTY_MATERIALS, FILM_FEATURE, HELD_EDGE_FEATURE,
+                                LOAD_FEATURES, MATERIAL_PROPERTIES, RESULT_FEATURES, SOLVER_ROLES, SURFACE_TYPE_NAME,
+                                coated_area, contact_issues, enabled, factor_size_issues, film_feature,
+                                film_validation, held_edge_feature, is_solid, scalar_names, scalars_help,
+                                solver_settings, substrate_masks, typed_alpha)
 from .definition_estimates import memory_estimate, surface_counts, time_estimate
+from .definition_filling import AUTOMATIC, FILLED_FEATURE
 from .definition_topics import (AUTOMATIC_RESULTS, set_up_topics, topic_features, topic_issues, topic_scalars,
                                 topic_settings, topic_slots, topic_studies)
 from .renderer import STATE_FIELD_NAMES, film_field_infos
@@ -217,6 +221,16 @@ def _create(ctx, physics_spec, values):
     return set_up_topics(ctx, solver, physics_spec, values)
 
 
+def _film_solids(spec, physics_spec) -> list:
+    """PhysicsType.film_solids: the coated objects, then what the materials say (vacuum and gas: empty)."""
+    from ...materials import base_entry   # inside the function: the library imports physics.em
+    painted = [(expand_entities(spec, feature.selection), True) for feature in enabled(physics_spec, FILM_FEATURE)]
+    for material, properties, _ in selected_material_data(spec):
+        empty = not is_solid(properties) and (base_entry(material.library) or material.name.lower()) in EMPTY_MATERIALS
+        painted.append((expand_entities(spec, material.selection), not empty))
+    return [([name for name in names if name != 'all'], solid) for names, solid in painted]
+
+
 def _periodic_text(spec) -> str:
     """The first periodic boundary of any physics of the model ('' without one)."""
     for physics_spec in spec.physics:
@@ -228,6 +242,25 @@ def _periodic_text(spec) -> str:
         if features:
             return f"the periodic faces of '{physics_spec.name}' (feature '{features[0].name}')"
     return ''
+
+
+def _film_mesh_issues(vctx, physics_spec, values, path) -> list:
+    """What a mesh of the faces alone (MeshSpec.film_only) holds, and what cannot run on it; where it would do."""
+    mesh, spec = vctx.mesh, vctx.spec
+    if not mesh.film_triangles:
+        needed = (values['hole_filling'] == AUTOMATIC or enabled(physics_spec, FILLED_FEATURE) or mesh.sizing.sweep_axis
+                  or len(spec.physics_on(mesh.name)) > 1 or any(shape.kind == 'sheet' for shape in vctx.shapes.values())
+                  or any(physics_spec.name in (coupling.source, coupling.target) for coupling in spec.couplings))
+        return [] if needed or mesh.sizing.mesher != 'gmsh' else [Issue('info', path, (
+            f"nothing here needs the tetrahedra of mesh '{mesh.name}': with film_only it is made of triangles on the "
+            'faces of the solids alone, which follows round faces exactly and costs little at thin rounded rims'))]
+    issues = [Issue('info', path, f"mesh '{mesh.name}' has {mesh.film_triangles:,} triangles on the faces of the "
+                                  'solids and no tetrahedra (film_only)')]
+    if values['hole_filling'] == AUTOMATIC or enabled(physics_spec, FILLED_FEATURE):
+        issues.append(Issue('error', path, 'helium that fills holes needs tetrahedra in the holes: switch film_only of '
+                                           f"mesh '{mesh.name}' off, or let no hole fill (hole_filling 'drawn', no "
+                                           f'{FILLED_FEATURE})'))
+    return issues
 
 
 def _validate(vctx, physics_spec, values):
@@ -255,6 +288,7 @@ def _validate(vctx, physics_spec, values):
         _, points = surface_counts(vctx.mesh, area, element_order(values))
         issues += factor_size_issues(vctx, physics_spec, values, path, points,
                                      f'film area about {area:.3g} m^2 at the smallest element size')
+        issues += _film_mesh_issues(vctx, physics_spec, values, path)
     issues += contact_issues(vctx, physics_spec)
     return issues + topic_issues(vctx, physics_spec, values)
 
@@ -263,6 +297,9 @@ def _mesh_method(spec, physics_spec, settings_values, mesh_kind, parameters):
     if mesh_kind != TETRAHEDRON_MESH:
         return ('Rectangular cells are not supported.', ['A superfluid film in 3D needs a tetrahedron mesh.'])
     order = 'quadratic' if element_order(settings_values) == 2 else 'linear'
+    if spec.mesh_of(physics_spec).film_only is True:
+        return (f'Finite elements ({order}) on second-order triangles that follow the faces of the solids (mesh of the '
+                'faces alone). Refine it until a wavelength holds at least 4 quadratic elements.', [])
     curved = ('Round objects need a mesh of geometry order 2 (Gmsh mesher or swept layers): with order 1 the film lies on '
               'flat facets.')
     return (f'Finite elements ({order}) on the mesh faces of the coated surface: only the element size on that surface '
@@ -321,4 +358,5 @@ SURFACE_FILM = PhysicsType(
     grids=_GRIDS,
     resonance_window_grids=_GRIDS,
     mesh_method=_mesh_method,
+    film_solids=_film_solids,
 )

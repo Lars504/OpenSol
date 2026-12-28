@@ -128,6 +128,9 @@ def meshed_sizes(mesh, spec, shapes, features=()) -> dict:
         return {name: float(sizes[mask].sum()) for name, mask in element_masks(
             shapes, names, mesh.window, mesh.centroids()[window]).items()}
     from .tetrahedral_meshing import element_membership
+    if mesh.film_only:
+        from ..fem.film_skin import enclosed_volume
+        return {name: enclosed_volume(mesh, element_membership(mesh, name, shapes)) for name in names}
     window, volumes = mesh.window_elements(), mesh.volumes()
     known = mesh.object_volumes or {}
     return {name: known[name] if name in known else

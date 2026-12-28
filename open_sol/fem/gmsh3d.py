@@ -925,11 +925,15 @@ def _box_command(tag, low, high):
 
 def geo_text(bounds, window, solids, h_max, h_min, transition, growth=None,
              curvature_elements=CURVATURE_ELEMENTS, periodic_axes=(), sized_faces=(), size_points=None,
-             sized_regions=(), sized_surfaces=(), sheets=(), cad_imports=()) -> str:
+             sized_regions=(), sized_surfaces=(), sheets=(), cad_imports=(), cuts=None, surface_sizes=(),
+             near_points=()) -> str:
     """OpenCASCADE .geo (module header) in coordinates normalised to the longest side of bounds; sized faces as a Max
     of two MathEval fields, size points ((n, 4) [x, y, z, h] [m]) as Ball fields of radius 0, sized regions as Min /
     Max trees (_region_fields), sized surfaces as Max(ramped tree, inverted tree); sheets (fem.sheets3d.Sheet) as plane
-    surfaces and cad_imports (CadImport) as ShapeFromFile volumes plus their far copies, all fragmented with the box."""
+    surfaces and cad_imports (CadImport) as ShapeFromFile volumes plus their far copies, all fragmented with the box.
+    fem.film_skin: cuts (not None): the solids' parts in the box alone, with the plane surfaces that these rows add to
+    cuts[]; surface_sizes [(surface tag, size)]; near_points: as size_points, one distance field per size (sizes rounded
+    down to steps of 15 %), quick for thousands."""
     origin, scale = _frame(bounds)
 
     def unit(point):
@@ -1025,7 +1029,29 @@ def geo_text(bounds, window, solids, h_max, h_min, transition, growth=None,
             inside = _region_fields(sized_surface, True, None, fields, helpers, unit, scale, h_max, slope, None,
                                     ramped=True)
             _combined_field([outside, inside], 'Max', fields, helpers)
-    if has_shell or solids or cad_imports or sheets:
+    for tag, size in surface_sizes:
+        number = len(fields) + 1
+        fields.append([f'Field[{number}] = Constant;', f'Field[{number}].VIn = {_numbers(size / scale)};',
+                       f'Field[{number}].VOut = {_numbers(h_max / scale)};',
+                       f'Field[{number}].SurfacesList = {{{int(tag)}}};', f'Field[{number}].IncludeBoundary = 0;'])
+    near_points = np.asarray(near_points, dtype=np.float64).reshape(-1, 4)
+    steps = np.floor(np.log(near_points[:, 3] / h_max) / np.log(1.15) + 1e-9)
+    for step in np.unique(steps[steps < 0.0]):
+        number, size = len(fields) + 1, h_max * 1.15 ** step
+        ramp = transition if growth is None else (h_max - size) / (float(growth) - 1.0)
+        places = [f'near[] += {{newp}}; Point(newp) = {{{_numbers(*unit(point))}}};'
+                  for point in near_points[steps == step, :3]]
+        fields.append(['near[] = {};', *places, f'Field[{number}] = Distance;',
+                       f'Field[{number}].PointsList = {{near[]}};'])
+        helpers.add(number)
+        fields.append([f'Field[{number + 1}] = Threshold;', f'Field[{number + 1}].InField = {number};',
+                       f'Field[{number + 1}].SizeMin = {_numbers(size / scale)};',
+                       f'Field[{number + 1}].SizeMax = {_numbers(h_max / scale)};', f'Field[{number + 1}].DistMin = 0;',
+                       f'Field[{number + 1}].DistMax = {_numbers(ramp / scale)};'])
+    if cuts is not None:
+        rows += [*cuts, 'parts() = BooleanIntersection{ Volume{tools[]}; Delete; }{ Volume{1}; Delete; };',
+                 f"BooleanFragments{{ Volume{{parts()}}; Delete; }}{{ {'Surface{cuts[]}; Delete; ' if cuts else ''}}}"]
+    elif has_shell or solids or cad_imports or sheets:
         # every fragment is meshed and saved; the solids' parts outside the box are dropped after reading; a sheet
         # surface fragmented with the volumes becomes interior faces they conform to
         tools = ('Volume{tools[]}; ' if has_shell or solids or cad_imports else '') + ('Surface{sheets[]}; ' if sheets

@@ -147,6 +147,7 @@ def _selftest_cases():
     from .selftests_corners import CORNER_CASES
     from .selftests_corners_coupled import COUPLED_CORNER_CASES
     from .selftests_dose import DOSE_CASES
+    from .selftests_film_skin import FILM_SKIN_CASES
     from .selftests_filled import FILLED_CASES
     from .selftests_filling import FILLING_CASES
     from .selftests_light_heating import LIGHT_HEATING_CASES
@@ -166,7 +167,7 @@ def _selftest_cases():
             + PINNING_CASES + SUPERFLUID_LIGHT_CASES + LIGHT_HEATING_CASES + NONLINEAR_FILM_CASES
             + SUPERFLUID_VOLUME_CASES + FILLING_CASES + FILLED_CASES + AUTO_FILLING_CASES + CELL_CASES
             + DOSE_CASES + CORNER_CASES + COUPLED_CORNER_CASES + VIEW_CASES + TRAP_CASES + SURFACE_VORTEX_CASES
-            + OUTLINE_VORTEX_CASES + CHART_FLOW_CASES)
+            + OUTLINE_VORTEX_CASES + CHART_FLOW_CASES + FILM_SKIN_CASES)
 
 
 def register(registry):

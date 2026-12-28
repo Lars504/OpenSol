@@ -1603,9 +1603,11 @@ class _Validator:
         if builtin and mesh_spec.size_points:
             self.error(path, "size_points need mesher 'gmsh' (builtin tetrahedra are graded along whole axes by "
                              'refinements, face_sizes and the per-axis options); remove them or use mesher gmsh')
-        if mesh_spec.mesher == 'gmsh' and not swept:
+        if mesh_spec.mesher == 'gmsh' and not swept and not mesh_spec.film_only:   # that refuses them (film_mesh)
             self._check_unconformed_primitives(path)
-        if not self._check_gmsh_found(path, mesh_spec, ' (bricks split into tetrahedra)') and builtin:
+        note = (' (film_only: cylinders and spheres on one axis)' if mesh_spec.film_only else
+                ' (bricks split into tetrahedra)')
+        if not self._check_gmsh_found(path, mesh_spec, note) and builtin and not mesh_spec.film_only:
             self.info(path, "mesher 'builtin': rectilinear bricks split into 6 tetrahedra each (no slivers at any "
                             'aspect ratio), graded like a tensor mesh along whole axes (refinements with per-axis '
                             'sizes, face_sizes, per-axis options; then flat object faces are element faces, else '

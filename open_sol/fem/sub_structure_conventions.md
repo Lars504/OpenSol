@@ -76,6 +76,18 @@ header; its conventions often stand in the comment block right below the imports
   from `TetrahedronMesh.sheets` by kind, never by searching planes. A new kind joins `core.constants.SHEET_KINDS`.
 - Sheet faces have two elements: a one-sided term (impedance) must choose its side.
 
+## Faces alone (`film_skin.py`; optional gmsh)
+- `TetrahedronMesh.film_only`: one flat loose tetrahedron on each side of every triangle. Faces of the drawing:
+  `drawn_faces` / `film_faces`; every other face, volume and centroid belongs to a loose element.
+- gmsh lays rows only on faces with 3 or 4 sides and `Transfinite` data goes by tags: rows after BooleanFragments may
+  change between the runs, rows before it may not (tags would shift).
+- gmsh's middle nodes INSIDE narrow ring faces lie beside where they belong (elements fold at 10 nm rims):
+  `_middles_in_rows` replaces them. Middles must lie on the shortest way between the corners, not just on the face: else the
+  curvature that the film reads is off by any factor while places and areas are right.
+- A coarse triangle with two edges on one round line folds: no measure of how much a face bends (`bend_size`).
+- `narrow_nodes` asks for what `vortex_flow_charts` needs around a vortex; make only the largest flagged elements finer
+  (`_finer`), refining all of them makes five times the triangles.
+
 ## Elements and geometry (`elements.py`, `elements3d.py`)
 - Geometry order: 1 = affine (the domain is the node polygon), 2 = P2 map on elements with a curved edge. Defaults:
   `lagrange_dofs` P1 -> 1, P0 / P2 -> 2; `nedelec_dofs`: the degree.

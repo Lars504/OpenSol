@@ -319,6 +319,9 @@ Masks and paint order:
 - `mirror_x` / `mirror_y` mesh half the window and reflect it. Material objects that are not symmetric only warn.
 
 ## Tetrahedron meshes (MeshSpec kind 'tetrahedra'; `tetrahedral_meshing`)
+- `film_only`: `film_mesh` makes it for the check and the run alike (exact counts, kept in memory by `element_mesh_key`);
+  a new mesh option must join `_film_solids`' refusals or `film_mesh`, never be ignored. Object sizes for
+  `mesh_objects.misfits` are the volumes the faces enclose.
 - `element_membership` is the one inclusion rule of the builder's object masks and of the mesh's `object_faces`.
 - `mesh.shell_shares` say how much of an object the absorbing layer holds behind the window: elements there are not
   fitted to an object that ends at the window, so a thin one is lost or doubled (`make_domain` warns).
