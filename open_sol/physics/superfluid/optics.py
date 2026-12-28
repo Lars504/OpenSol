@@ -70,6 +70,7 @@ THIN_FILM_ERROR = 0.1        # film_thickness_error above which the thin-film ov
 AMBIENT_TOLERANCE = 1e-2     # relative difference allowed between eps_ambient and the optical model's own ambient
 FILLING_TOLERANCE = 0.2      # x (eps_h - eps_a): how far the optical model may be from either in a filled volume
 PERFECT_CONDUCTOR = 1e8      # permittivity that stands for one at an edge
+TYPED_LIGHT = 'typed'        # mesh_kind of samples without a light model (typed_light)
 FILM_WAVES = ('travelling', 'standing')   # film normalisations of counter_propagating_vacuum_rate
 _TWO_PI = 2.0 * math.pi
 
@@ -79,7 +80,7 @@ class SurfaceOpticalSamples:
     """One optical resonance on the ambient side of k film-bearing facets (edges of a triangle mesh, faces of a
     tetrahedron mesh), q quadrature points each; arrays (k, q, ...) in the order the facets were given."""
     mesh: object                 # TriangleMesh / TetrahedronMesh of the optical physics (facets and elements index it)
-    mesh_kind: str               # core.constants TRIANGLE_MESH (em_fdfd_bor) or TETRAHEDRON_MESH (em_fdfd_3d)
+    mesh_kind: str               # constants: TRIANGLE_MESH (em_fdfd_bor), TETRAHEDRON_MESH (em_fdfd_3d), TYPED_LIGHT
     facets: np.ndarray           # int64 (k,) mesh edges / faces
     elements: np.ndarray         # int64 (k,) the ambient element of each facet
     reference: np.ndarray        # triangles: (q,) edge parameter from the lower to the higher node (fem edge_geometry);
@@ -96,7 +97,7 @@ class SurfaceOpticalSamples:
     q_factor: float              # inf: lossless
     azimuthal_order: int | None = None   # M of exp(-j M phi); None: a 3D standing field
     radius: np.ndarray | None = None     # (k, q) [m] from the axis; None in 3D
-    mirror_factor: float = 1.0   # whole body / drawn part: 2 per model mirror plane
+    mirror_factor: float = 1.0   # whole body / drawn part: 2 per model mirror plane (typed light: x a strip's width)
     open_omega: complex | None = None    # complex omega and open-cavity U; None: that form is not used, open_reason why
     open_energy: complex | None = None
     open_reason: str = ''
@@ -110,6 +111,11 @@ class SurfaceOpticalSamples:
     def kappa(self) -> float:
         """Total energy decay rate omega / Q [rad/s] (0: lossless)."""
         return self.omega / self.q_factor
+
+    @property
+    def is_typed(self) -> bool:
+        """No light model behind it (typed_light): the squares hold the typed pull, no field."""
+        return self.mesh_kind == TYPED_LIGHT
 
     @property
     def is_open(self) -> bool:

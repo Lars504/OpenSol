@@ -346,9 +346,10 @@ def element_means(assembly, coefficients, azimuthal_order) -> tuple:
     return intensity, absorbed
 
 
-def window_electric_energy(assembly, coefficients, azimuthal_order) -> tuple:
-    """(int r sum_c Re(eps_c) |E_c|^2, int r sum_c -Im(eps_c) |E_c|^2) dr dz [V^2 m] of stacked coefficients over the
-    non-PEC elements inside the physical window (no PML): the stored and the absorbed part of the power theorem."""
+def element_electric_energy(assembly, coefficients, azimuthal_order) -> tuple:
+    """(elements (k,), stored (k, 3), absorbed (k, 3), volumes (k,)): int r Re(eps_c) |E_c|^2 and int r -Im(eps_c)
+    |E_c|^2 dr dz [V^2 m] of c = r, phi, z over each non-PEC element inside the physical window (no PML), and int r dr
+    dz [m^3] of the element; the whole ring is 2 pi x each."""
     layout = assembly.layout
     rule = triangle_rule(FEM_BOR_DEGREE)
     eps = np.stack([assembly.materials.component(name) for name in ('r', 'phi', 'z')], axis=-1)
@@ -357,17 +358,27 @@ def window_electric_energy(assembly, coefficients, azimuthal_order) -> tuple:
     # the mesh follows the window edges
     inside = layout.nedelec.elements[(centroid[:, 0] > x0) & (centroid[:, 0] < x1) & (centroid[:, 1] > y0)
                                      & (centroid[:, 1] < y1)]
-    stored = absorbed = 0.0
+    squared, volumes = np.empty((len(inside), 3)), np.empty(len(inside))
     for start in range(0, len(inside), _CHUNK_ELEMENTS):
-        elements = inside[start:start + _CHUNK_ELEMENTS]
+        block = slice(start, start + _CHUNK_ELEMENTS)
+        elements = inside[block]
         reference = np.broadcast_to(rule.points, (len(elements),) + rule.points.shape)
         fields, geometry = _fields_at(layout, coefficients, azimuthal_order, assembly.omega, assembly.mu, elements,
                                       reference)
         weights = rule.weights[None, :] * np.abs(geometry.determinant) * (geometry.points[..., 0] - layout.axis_x)
-        squared = np.stack([(np.abs(fields[name]) ** 2 * weights).sum(axis=1) for name in ('er', 'ephi', 'ez')], axis=-1)
-        stored += float(np.sum(eps[elements].real * squared))
-        absorbed -= float(np.sum(eps[elements].imag * squared))
-    return stored, absorbed
+        squared[block] = np.stack([(np.abs(fields[name]) ** 2 * weights).sum(axis=1) for name in ('er', 'ephi', 'ez')],
+                                  axis=-1)
+        volumes[block] = weights.sum(axis=1)
+    return inside, eps[inside].real * squared, -eps[inside].imag * squared, volumes
+
+
+def window_electric_energy(assembly, coefficients, azimuthal_order) -> tuple:
+    """(int r sum_c Re(eps_c) |E_c|^2, int r sum_c -Im(eps_c) |E_c|^2) dr dz [V^2 m] over the physical window: the sums
+    of element_electric_energy, the stored and the absorbed part of the power theorem."""
+    _, stored, absorbed, _ = element_electric_energy(assembly, coefficients, azimuthal_order)
+    blocks = range(0, len(stored), _CHUNK_ELEMENTS)
+    return tuple(sum(float(np.sum(part[start:start + _CHUNK_ELEMENTS])) for start in blocks)
+                 for part in (stored, absorbed))
 
 
 def nodal_fields(assembly, coefficients, azimuthal_order, nodal_dofs) -> dict:

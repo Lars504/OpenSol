@@ -82,14 +82,19 @@ def tetrahedra_point_fields(optical, number, points, eps_ambient) -> tuple:
     return field, seen
 
 
+def resonance_coefficients(fem, resonance) -> np.ndarray:
+    """Complex128 (n_dofs,) Nedelec coefficients of a resonance (its field: the free dofs), fixed dofs 0."""
+    system = fem.system
+    if system.prolongation is not None:
+        return np.asarray(system.prolongation @ resonance.field, dtype=np.complex128)
+    coefficients = np.zeros(fem.dofs.n_dofs, dtype=np.complex128)
+    coefficients[system.free] = resonance.field
+    return coefficients
+
+
 def _field(fem, resonance, elements, reference, evaluate) -> np.ndarray:
     """Complex Cartesian E (k, q, 3) [V/m] of a resonance at reference points (k, q, 3) of the elements (k,)."""
-    system, dofs = fem.system, fem.dofs
-    if system.prolongation is not None:
-        coefficients = np.asarray(system.prolongation @ resonance.field, dtype=np.complex128)
-    else:
-        coefficients = np.zeros(dofs.n_dofs, dtype=np.complex128)
-        coefficients[system.free] = resonance.field
+    dofs, coefficients = fem.dofs, resonance_coefficients(fem, resonance)
     count = reference.shape[1]
     repeated, flat = np.repeat(elements, count), reference.reshape(-1, 3)
     field = np.empty((len(repeated), 3), dtype=np.complex128)
