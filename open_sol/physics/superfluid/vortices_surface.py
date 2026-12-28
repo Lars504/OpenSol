@@ -692,7 +692,8 @@ class SurfaceVortices(FilmVortices):
         self.pairs = pairs
         mover = SurfaceMotion(flow, motion.friction, motion.transverse, motion.core_radius, motion.capture, pinning=pinning,
                               release_velocity=motion.release_velocity, edge_nucleation=motion.edge_nucleation,
-                              outer=self._outer_lines() if motion.release_velocity is not None else (), pairs=pairs, end=end)
+                              outer=self._outer_lines() if motion.release_velocity is not None else (), pairs=pairs, end=end,
+                              warn=self.solver.warn_once)
         vortices = MovingVortices(flow, flow.locate(self.positions), self.quanta, self.line_quanta, self.handle_quanta,
                                   motion.core_radius, self.held)
         history = SurfaceHistory(len(self.quanta))
@@ -727,6 +728,7 @@ class SurfaceVortices(FilmVortices):
                          f'{self._corner_remedy()} until the paths no longer change')
         if self.pairs is not None:
             found += self.pairs.doubts.values()
+        found += history.doubts.values()
         off = history.mesh_error()
         if off > UNBALANCED:
             found.append(f'the mesh gets {off:.2g} of the energy along the ways wrong (energy_balance, mesh_work_sum): the '

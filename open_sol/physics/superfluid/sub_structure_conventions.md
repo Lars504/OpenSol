@@ -325,6 +325,11 @@ objects and every registration point are in the header of `solver.py`. Here is o
   Check with differences of `energy` a few nm apart. Coarse elements at a sharp edge then cost accuracy, no longer the sign.
 - At a sharp edge the slope of D jumps by [D'], so that of the energy goes as [D'] ln(2 d / a0) with the distance d to
   it: two places 1 nm and 10 nm from an edge differ much, and no difference across an edge means anything.
+- Along a sharp edge under an uneven film the energy goes up and down once per mesh edge (the thickness there does, by 4 %):
+  the mesh holds a vortex on that edge against all but very close others, and halved elements halve the height, not the
+  slope. The run measures and says it (`SurfaceMotion._along_edge`). Across the edge, and when it is reached, is right.
+- A patch is measured in metres first, then in elements of their own size (`FilmFaces.steps`): `film_only` meshes double their
+  size from row to row, and a disk of 5 small elements ends within 2 large ones.
 - `ChartFlow.step` returns what crossed the handle loops: whoever moves vortices adds it to the quanta of the loops, or the
   flow jumps. Charts change only in `settle`, between whole steps; places w of two charts cannot be compared.
 - Moving vortices in 3D (`vortex_motion_surface`; pairs born: `vortex_pairs_surface`) stay on their own smooth face: a

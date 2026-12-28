@@ -45,6 +45,8 @@ class Triangle:
         self.powers = np.array([(i, j) for i in range(order + 1) for j in range(order + 1 - i)])
         self._inverse = np.linalg.inv(self._monomials(self.shares[:, 1], self.shares[:, 2])[0].T)
         self.count = len(self.shares)
+        self._row_of = {own: row for row, own in enumerate(map(tuple, self.powers.tolist()))}
+        self._edge_inverse = np.linalg.inv((np.arange(order + 1)[:, None] / order) ** np.arange(order + 1))
         # nodes of the edges ab, ac, bc: first end, inside, second end
         inner = np.arange(3 * (order - 1)).reshape(3, order - 1) + 3
         self.edge_nodes = np.array([[a, *inner[number], b] for number, (a, b) in enumerate(((0, 1), (0, 2), (1, 2)))])
@@ -69,6 +71,29 @@ class Triangle:
         found = (self._inverse.T @ self._monomials(shares[..., 1].ravel(), shares[..., 2].ravel())).transpose(2, 1, 0)
         found = found.reshape(*shares.shape[:-1], self.count, 3)
         return found[..., 0], found[..., 1:]
+
+    def along(self, t) -> tuple:
+        """(values (.., order + 1), slopes by t) of the functions of the nodes of an edge, in the order of `edge_nodes`, at the
+        share t of it; those of all other nodes are 0 there."""
+        powers = np.asarray(t)[..., None] ** np.arange(self.order + 1)
+        return powers @ self._edge_inverse, (powers[..., :-1] * np.arange(1, self.order + 1)) @ self._edge_inverse[1:]
+
+    def polynomials(self, values) -> np.ndarray:
+        """(m, n) coefficients of the functions with these values (n, count) at the nodes of n elements, for `at`."""
+        return self._inverse @ values.T
+
+    def at(self, polynomials, shares) -> tuple:
+        """((n, p) values, slopes by the second and third barycentric) at shares (n, p, 3); quicker than `read` for a few
+        functions at many places."""
+        b, c, order = shares[..., 1], shares[..., 2], self.order
+        value, by_b, by_c = 0.0, 0.0, 0.0
+        for i in range(order, -1, -1):
+            inner, slope = polynomials[self._row_of[i, order - i]][:, None], 0.0
+            for j in range(order - i - 1, -1, -1):
+                slope = slope * c + inner
+                inner = inner * c + polynomials[self._row_of[i, j]][:, None]
+            by_b, by_c, value = by_b * b + value, by_c * b + slope, value * b + inner
+        return value, by_b, by_c
 
 
 @lru_cache
@@ -177,6 +202,12 @@ class FilmFaces:
         self.ways = scipy.sparse.csr_matrix((lengths[kept], (codes // count, codes % count)), shape=(count, count))
         chords = self.nodes[:, [1, 2, 2]] - self.nodes[:, [0, 0, 1]]
         self.sizes = np.linalg.norm(chords, axis=-1).max(axis=1)
+        # the same ways, long as the elements at their ends are: how many elements of the mesh there it is
+        among = np.maximum(np.bincount(dofs.ravel(), minlength=count), 1)
+        own = np.bincount(dofs.ravel(), np.repeat(self.sizes, dofs.shape[1]), minlength=count) / among
+        self.steps = scipy.sparse.csr_matrix(
+            (0.5 * lengths[kept] * (1.0 / own[codes // count] + 1.0 / own[codes % count]), (codes // count, codes % count)),
+            shape=(count, count))
         self.angles = self._corner_angles()
         self.tips, self.tip_loads, self.tip_line, self.tip_edges = self._tips()
         self.face_numbers = self._smooth_faces()

@@ -49,6 +49,7 @@ from .vortex_flow import UNIFORM_TOLERANCE
 _TWO_PI = 2.0 * math.pi
 SIZE = 5.0                     # radius of a chart x the largest side of the element in its middle, to begin with
 SHRINK, TRIALS = 0.8, 8        # a patch with a hole in it is made smaller by this, one too shallow larger, this often
+WIDER = 4                      # radii tried, counted in elements of whatever size, where these grow outwards
 SMALL = 4.0, 3.0               # radii tried last: beside elements much larger than the own one a small patch can be deeper
 FOLDED = 0.5                   # least share of an element's area in a chart that keeps angles
 DEEP = 2.0                     # elements to the border of its chart below which a vortex is never read
@@ -60,6 +61,7 @@ FIT_ORDER = 8                  # harmonic polynomials there
 INNER, OUTER = 0.6, 0.9        # shares of that reach within which a vortex keeps its chart, and may be read at all
 RULES, STEEP = (3, 4, 6), (1.4, 2.0)   # points per direction of integrals over elements with an uneven D, and the ratios of
 #                                its largest to its least sqrt(D) from which on an element gets the next of them
+KEPT = 1000                    # triangles of cut elements kept per chart (up to 7 kB each)
 BESIDE = 0.15                  # heights of a triangle: a vortex this far beside it counts as within
 CUT_RULE = 4                   # and in the triangles of elements that are cut
 GRADED, LEVELS = 1.2, 10       # triangles nearer to a vortex than this x their size are cut in four there, this often at most
@@ -195,70 +197,87 @@ class _FlowChart:
         """Where the superfluid mass is uneven: root = sqrt(D) at the nodes, and the points of the integrals over the patch."""
         self.root = flow.roots[self.nodes]
         self.where, self.shape = np.searchsorted(self.nodes, dofs), flow.space.shape
+        self.holds = np.zeros(flow.space.count, dtype=bool)
+        self.holds[self.nodes] = True
         self.rules = flow.rules[self.chart.elements]
         self.sizes = np.abs(self.chart.w[self.chart.space.dofs[:, [1, 2, 2]]] - self.chart.w[self.chart.space.dofs[:, [0, 0, 1]]])
         self.sizes, self.centres = self.sizes.max(axis=1), self.chart.w[self.chart.space.dofs[:, :3]].mean(axis=1)
         if flow.uniform:
             return
-        self.points = self.sample(*_gauss_points(self.rules, np.arange(len(dofs))))
+        self.places, self.squares = self.chart.w[self.chart.space.dofs], self.shape.polynomials(self.root[self.where])
+        self.points = _Sample.joined([self.sample(rows, *_gauss_points(int(count), len(rows))) for count in np.unique(self.rules)
+                                      for rows in [np.flatnonzero(self.rules == count)]])
+        self.cuts = _Cuts(self)
+
+    def geometry(self, rows, shares, weights, w=0.0) -> tuple:
+        """At shares (n, p, 3) of the elements `rows` (n,) of the chart, weights (n, p) of sum 1 / 2 per element: (z - w (n, p),
+        their area, 1 / sqrt(D), grad ln sqrt(D) as x + i y, turn), and with turn the gradient of a function is
+        turn[0] x its slope by the third barycentric - turn[1] x that by the second; w: one, or (n,)."""
+        shape = self.chart.space.shape
+        z, by_b, by_c = shape.at(shape.polynomials(self.places[rows] - np.reshape(w, (-1, 1))), shares)
+        size = (by_b.conj() * by_c).imag
+        turn = 1j * by_b / size, 1j * by_c / size
+        root, *slopes = self.shape.at(self.squares[:, rows], shares)
+        over = 1.0 / root
+        return z, np.abs(size) * weights, over, (turn[0] * slopes[1] - turn[1] * slopes[0]) * over, turn
 
     def sample(self, rows, shares, weights) -> '_Sample':
-        """Points at shares (k, 3) of the elements `rows` (k,) of the chart, their weights of sum 1 / 2 per element."""
-        fine, own = self.chart.space.shape.read(shares), self.chart.w[self.chart.space.dofs[rows]]
-        by = np.einsum('kia,ki->ka', fine[1], own)
-        size = (by[:, 0].conj() * by[:, 1]).imag
-        functions, slopes = self.shape.read(shares)
-        slopes = 1j * (by[:, :1] * slopes[..., 1] - by[:, 1:] * slopes[..., 0]) / size[:, None]
-        nodes = self.where[rows]
-        roots = self.root[nodes]
-        over = 1.0 / (functions * roots).sum(axis=1)
-        return _Sample((fine[0] * own).sum(axis=1), np.abs(size) * weights, over, (slopes * roots).sum(axis=1) * over, rows,
-                       nodes, slopes)
+        """The same as points, with the slopes of the functions of all nodes."""
+        z, area, over, lean, turn = self.geometry(rows, shares, weights)
+        slopes = self.shape.read(shares)[1]
+        slopes = turn[0][..., None] * slopes[..., 1] - turn[1][..., None] * slopes[..., 0]
+        rows = np.repeat(rows, shares.shape[1])
+        return _Sample(z.ravel(), area.ravel(), over.ravel(), lean.ravel(), rows, self.where[rows],
+                       slopes.reshape(-1, self.shape.count))
 
     def graded(self, w) -> tuple:
         """(points for integrals over the patch, finer towards the places w (n,), but without the triangles in or beside which
-        these lie; of those (t,): the element, corners (t, 3, 3) in its barycentrics, the place)."""
-        near = (np.abs(self.centres[:, None] - w) < GRADED * self.sizes[:, None]).any(axis=1)
-        at = np.flatnonzero(near)
-        corners, share = np.broadcast_to(np.eye(3), (len(at), 3, 3)), np.ones(len(at))
-        own_w = self.chart.w[self.chart.space.dofs]
+        these lie; of those (t,): the element, corners (t, 3, 3) in its barycentrics, the place, its barycentrics (t, 3))."""
+        if len(self.cuts.rows) > len(self.centres) + KEPT:
+            self.cuts = _Cuts(self)
+        cuts = self.cuts
+        close = np.abs(self.centres[:, None] - w) < GRADED * self.sizes[:, None]
+        at = np.flatnonzero(close.any(axis=1))
         # all places in the barycentrics of all these elements, where they are not far
         spots = np.full((len(at), len(w), 3), -1.0)
-        t, i = np.nonzero(np.abs(self.centres[at][:, None] - w) < GRADED * self.sizes[at][:, None])
+        t, i = np.nonzero(close[at])
         with np.errstate(all='ignore'):
-            found = self._place_in(np.full((len(t), 3), 1.0 / 3.0), own_w[at[t]], w[i])
+            found = self._place_in(np.full((len(t), 3), 1.0 / 3.0), self.places[at[t]], w[i])
         good = np.isfinite(found).all(axis=1)
         spots[t[good], i[good]] = found[good]
-        kept, whose = [], [(np.zeros(0, dtype=np.int64), np.zeros((0, 3, 3)), np.zeros(0, dtype=np.int64))]
+        numbers, kept, rays = at, [], [(np.zeros(0, dtype=np.int64),) * 2]
+        own = np.arange(len(at))
         for level in range(LEVELS + 1):
-            places = np.einsum('kci,ki->kc', self.chart.space.shape.read(corners)[0], own_w[at])
-            size = np.abs(places - np.roll(places, 1, axis=1)).max(axis=1)
-            close = np.abs(places.mean(axis=1)[:, None] - w) < GRADED * size[:, None]
-            depth = np.einsum('kni,kic->knc', spots, np.linalg.inv(corners)).min(axis=2)
+            close = np.abs(cuts.centres[numbers][:, None] - w) < GRADED * cuts.sizes[numbers][:, None]
+            depth = np.einsum('kni,kic->knc', spots[own], cuts.inverse[numbers]).min(axis=2)
             inside = close & (depth > -BESIDE)
             # integrated along rays from a vortex: once no other is near
-            rays = inside.any(axis=1) & ((close.sum(axis=1) == 1) | (level == LEVELS))
-            split = close.any(axis=1) & ~rays & (level < LEVELS)
-            leaf = ~split & ~rays
-            whose.append((at[rays], corners[rays], np.argmax(np.where(inside, depth, -np.inf), axis=1)[rays]))
-            counts = self.rules[at[leaf]] if not level else np.full(int(leaf.sum()), CUT_RULE)
-            kept.append(_gauss_points(counts, at[leaf], corners[leaf], share[leaf]))
+            around = inside.any(axis=1) & ((close.sum(axis=1) == 1) | (level == LEVELS))
+            split = close.any(axis=1) & ~around & (level < LEVELS)
+            leaf = ~split & ~around
+            rays.append((numbers[around], np.argmax(np.where(inside, depth, -np.inf), axis=1)[around]))
+            if level:
+                kept.append(numbers[leaf])
+            else:                                                                # the usual points do
+                whole = np.ones(len(self.centres), dtype=bool)
+                whole[at[~leaf]] = False
             if not split.any():
                 break
-            a, b, c = np.moveaxis(corners[split], 1, 0)
-            ab, bc, ca = 0.5 * (a + b), 0.5 * (b + c), 0.5 * (c + a)
-            corners = np.concatenate([np.stack(own, axis=1) for own in ((a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca))])
-            at, share, spots = np.tile(at[split], 4), np.tile(0.25 * share[split], 4), np.tile(spots[split], (4, 1, 1))
-        kept = [np.concatenate(part) for part in zip(*kept)]
-        fine, own = self.sample(*kept), tuple(np.concatenate(part) for part in zip(*whose))
-        return _Sample.joined([self.points.take(~near[self.points.rows]), fine]), *own
+            numbers, own = cuts.children(numbers[split]).ravel(), np.tile(own[split], 4)
+        numbers, whose = (np.concatenate(part) for part in zip(*rays))
+        points = [self.points.take(whole[self.points.rows])]
+        if kept:
+            points.append(cuts.points(np.concatenate(kept)))
+        rows = cuts.rows[numbers]
+        return points, rows, cuts.corners[numbers], whose, spots[np.searchsorted(at, rows), whose]
 
-    def around(self, rows, corners, w) -> tuple:
-        """(points, (n, p) numbers of them, z - w at them) for integrals over triangles (corners (n, 3, 3) in the elements
-        `rows`) of what is singular as 1 / r or ln r / r at a place w (n,) in or close to each: rays from it, denser where
-        an edge is close. All is reckoned from w, so that differences between places close together are not lost in rounding."""
-        own = self.chart.w[self.chart.space.dofs[rows]] - w[:, None]
-        shares = self._place_in(corners.mean(axis=1), own, 0.0)
+    def around(self, rows, corners, w, shares) -> tuple:
+        """(shares (n, p, 3), weights (n, p)) for integrals over triangles (corners (n, 3, 3) in the elements `rows`) of what is
+        singular as 1 / r or ln r / r at a place w (n,) in or close to each: rays from it, denser where an edge is close; shares
+        (n, 3): where about it is."""
+        # reckoned from w, so that differences between places close together are not lost in rounding
+        own = self.places[rows] - w[:, None]
+        shares = self._place_in(shares, own, 0.0)
         by = np.einsum('nia,ni->na', self.chart.space.shape.read(shares)[1], own)
         ways = corners - shares[:, None]                                                    # to the corners
         flat = ways[..., 1] * by[:, None, 0] + ways[..., 2] * by[:, None, 1]
@@ -282,10 +301,7 @@ class _FlowChart:
         places = shares[:, None, None, None] + t[:, None] * ends[..., None, :]
         weight = area[..., None, None] * spread[..., None] * weights
         weight = weight * np.sign(weight.sum(axis=(1, 2, 3)))[:, None, None, None]
-        count = weight[0].size
-        rows, places = np.repeat(rows, count), places.reshape(-1, 3)
-        apart = (self.chart.space.shape.read(places)[0] * np.repeat(own, count, axis=0)).sum(axis=1)
-        return self.sample(rows, places, weight.ravel()), np.arange(weight.size).reshape(-1, count), apart
+        return places.reshape(len(rows), -1, 3), weight.reshape(len(rows), -1)
 
     def _outside(self, flow) -> None:
         """Rows (nodes) and values of int (1/D) grad N_i . grad (function that is N_r outside the patch, r on the rim)."""
@@ -358,11 +374,12 @@ class _FlowChart:
 
     def _place_in(self, shares, nodes, w) -> np.ndarray:
         """(n, 3) barycentrics of the places w (n,) in elements with nodes (n, i) in the chart, from a guess close by."""
+        shape = self.chart.space.shape
+        polynomials = shape.polynomials(nodes)
         for _ in range(8):
-            values, slopes = self.chart.space.shape.read(shares)
-            by, away = np.einsum('nia,ni->na', slopes, nodes), w - (values * nodes).sum(axis=1)
-            size = (by[:, 0].conj() * by[:, 1]).imag
-            step = np.stack([(away.conj() * by[:, 1]).imag, (by[:, 0].conj() * away).imag], axis=1) / size[:, None]
+            value, by_b, by_c = (part[:, 0] for part in shape.at(polynomials, shares[:, None]))
+            away, size = w - value, (by_b.conj() * by_c).imag
+            step = np.stack([(away.conj() * by_c).imag, (by_b.conj() * away).imag], axis=1) / size[:, None]
             shares = shares + np.stack([-step.sum(axis=1), step[:, 0], step[:, 1]], axis=1)
             if not np.abs(step).max(initial=0.0) > 1e-8:                         # the next is about the square
                 break
@@ -419,13 +436,13 @@ class _FlowChart:
         ends = self.way_ends[:, [0, -1]]
         size = np.abs(ends[:, 1] - ends[:, 0])
         edges = np.flatnonzero(np.abs(ends - w).min(axis=1) < BETWEEN * size)
+        if not len(edges):
+            return edges, np.zeros(0), np.zeros(0)
         t, weights = _towards(ends[edges, 0], ends[edges, 1], w)
-        along, fine = np.stack([1.0 - t, t, np.zeros_like(t)], axis=-1).reshape(-1, 3), self.chart.space.shape
-        edge, slope = (part[:, fine.edge_nodes[0]].reshape(*t.shape, len(fine.edge_nodes[0])) for part in (
-            fine.read(along)[0], fine.read(along)[1][..., 0]))
-        own = self.way_ends[edges][:, None]
-        value, field = self.kernels((own * edge).sum(axis=-1).ravel(), np.array([w]))
-        angle = ((own * slope).sum(axis=-1) * field.reshape(t.shape)).imag * weights
+        edge, slope = self.chart.space.shape.along(t)
+        own = self.way_ends[edges][..., None]
+        value, field = self.kernels((edge @ own).ravel(), np.array([w]))
+        angle = ((slope @ own)[..., 0] * field.reshape(t.shape)).imag * weights
         # onto the points of `way`: the polynomials that are 1 at one of them
         points, sums = gauss_line(self.way.shape[1])
         apart = points[:, None] - points + np.eye(len(points))
@@ -689,14 +706,17 @@ class ChartFlow:
         return np.minimum(apart, apart.T), edge
 
     def _new_chart(self, element, share) -> _FlowChart:
-        """The largest of a few patches around the place that has no hole: wide enough where elements grow outwards."""
+        """The deepest of a few patches around the place that have no hole: a disk on the film, or, where that is not deep since
+        the elements grow outwards, one of so many elements in every direction."""
         from scipy.sparse.csgraph import dijkstra
         dofs, own = self.film.element_dofs, float(self.faces.sizes[element])
-        away = dijkstra(self.faces.ways, directed=False, indices=dofs[element], min_only=True,
-                        limit=SIZE * own / SHRINK ** 4)[dofs].max(axis=1)
+
+        def distances(ways, limit) -> np.ndarray:
+            return dijkstra(ways, directed=False, indices=dofs[element], min_only=True, limit=limit)[dofs].max(axis=1)
+        disk = distances(self.faces.ways, SIZE * own / SHRINK ** 4)
         best, deepest, tried = None, 0.0, set()
 
-        def attempt(size) -> bool:
+        def attempt(size, away=disk) -> bool:
             """Whether the patch of this radius is a chart; `best` is the deepest so far."""
             nonlocal best, deepest
             try:
@@ -711,12 +731,19 @@ class ChartFlow:
                 return False
             return True
         size, too_large = SIZE * own, math.inf
+        attempt(size)
+        if deepest < AIMED:                                          # elements that grow outwards, or a border that meets itself
+            sizes = [SIZE / SHRINK ** number for number in range(WIDER)]
+            away = distances(self.faces.steps, sizes[-1])
+            for wide in sizes:
+                if deepest < AIMED:
+                    attempt(wide, away)
         for _ in range(TRIALS):
+            if deepest >= AIMED:
+                break
             if not attempt(size):
                 too_large = size
             larger = size / SHRINK
-            if deepest >= AIMED:
-                break
             if too_large > larger and best is not None:
                 size = larger
             elif best is None:
@@ -857,18 +884,65 @@ class ChartFlow:
         return result
 
 
-def _gauss_points(counts, rows, corners=None, shares=None) -> tuple:
-    """(elements (k,), barycentrics (k, 3), weights (k,)) of Gauss points, counts (n,) per direction, in triangles of the elements
-    `rows` (n,): corners (n, 3, 3) in barycentrics, shares (n,) of the element's area (None: the whole elements)."""
-    found = [(np.zeros(0, dtype=np.int64), np.zeros((0, 3)), np.zeros(0))]
-    for count in np.unique(counts):
-        own, (points, weights) = np.flatnonzero(counts == count), gauss_triangle(int(count))
-        places = np.tile(points, (len(own), 1))
-        if corners is not None:
-            places = np.einsum('qc,kci->kqi', points, corners[own]).reshape(-1, 3)
-        size = np.ones(len(own)) if shares is None else shares[own]
-        found.append((np.repeat(rows[own], len(weights)), places, np.outer(size, weights).ravel()))
-    return tuple(np.concatenate(part) for part in zip(*found))
+def _gauss_points(count, elements) -> tuple:
+    """(barycentrics (n, p, 3), weights (n, p)) of Gauss points, `count` per direction, in n elements."""
+    points, weights = gauss_triangle(count)
+    return np.broadcast_to(points, (elements, *points.shape)), np.broadcast_to(weights, (elements, len(weights)))
+
+
+class _Cuts:
+    """The elements of a chart cut in four again and again beside vortices, kept with their Gauss points from place to place:
+    triangle k lies in the element rows[k], corners (3, 3) in its barycentrics, share of its area; the first are the
+    elements themselves."""
+
+    def __init__(self, chart):
+        self.chart, count = chart, len(chart.centres)
+        self.rows, self.shares = np.arange(count), np.ones(count)
+        self.corners = np.tile(np.eye(3), (count, 1, 1))
+        self.inverse, self.centres, self.sizes = self.corners.copy(), chart.centres, chart.sizes
+        self.first, self.block = np.full(count, -1), np.full(count, -1)      # number of its first child, of its points
+        self.step = np.full(count, -1)                                       # from a child to the next
+        self.store, self.filled = None, 0                                    # the points of all, blocks of them in use
+
+    def children(self, numbers) -> np.ndarray:
+        """(4, k) numbers of the quarters of the triangles `numbers` (k,), each once."""
+        new = numbers[self.first[numbers] < 0]
+        if len(new):
+            a, b, c = np.moveaxis(self.corners[new], 1, 0)
+            ab, bc, ca = 0.5 * (a + b), 0.5 * (b + c), 0.5 * (c + a)
+            corners = np.concatenate([np.stack(own, axis=1) for own in (
+                (a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca))])
+            rows, space = np.tile(self.rows[new], 4), self.chart.chart.space
+            places = np.einsum('kci,ki->kc', space.shape.read(corners)[0], self.chart.places[rows])
+            count = len(self.rows)
+            self.first[new], self.step[new] = count + np.arange(len(new)), len(new)
+            nothing = np.full(len(rows), -1)
+            for name, more in (('rows', rows), ('shares', np.tile(0.25 * self.shares[new], 4)), ('corners', corners),
+                               ('inverse', np.linalg.inv(corners)), ('centres', places.mean(axis=1)), ('first', nothing),
+                               ('sizes', np.abs(places - np.roll(places, 1, axis=1)).max(axis=1)), ('block', nothing),
+                               ('step', nothing)):
+                setattr(self, name, np.concatenate([getattr(self, name), more]))
+        # child c of the new triangle i has the number count + i + c x len(new)
+        return self.first[numbers] + self.step[numbers] * np.arange(4)[:, None]
+
+    def points(self, numbers) -> '_Sample':
+        """CUT_RULE Gauss points per direction in the triangles `numbers` (k,), each reckoned once."""
+        shares, weights = gauss_triangle(CUT_RULE)
+        new, size = numbers[self.block[numbers] < 0], len(weights)
+        if len(new):
+            more = self.chart.sample(self.rows[new], np.einsum('qc,kci->kqi', shares, self.corners[new]),
+                                     np.outer(self.shares[new], weights))._parts()
+            self.block[new], end = self.filled + np.arange(len(new)), self.filled + len(new)
+            if self.store is None or end * size > len(self.store[0]):
+                old = self.store
+                self.store = [np.empty((2 * end * size, *part.shape[1:]), dtype=part.dtype) for part in more]
+                for part, before in zip(self.store, old or ()):
+                    part[:self.filled * size] = before[:self.filled * size]
+            for part, values in zip(self.store, more):
+                part[self.filled * size:end * size] = values
+            self.filled = end
+        at = (self.block[numbers][:, None] * size + np.arange(size)).ravel()
+        return _Sample(*(part[at] for part in self.store))
 
 
 def _towards(first, last, w) -> tuple:
@@ -1006,19 +1080,19 @@ class _Around(_Even):
         chart = self.chart
         self.value, self.field = chart.kernels(chart.way.ravel(), self.w)                              # on the border
         self.angle = (chart.way_step.ravel()[:, None] * self.field).imag
-        for number in range(self.own, len(self.all)):
-            at, self.value[at, number], self.angle[at, number] = chart.beside_border(self._off_border(chart, self.places, number))
-        points, self.triangles, self.corners, self.owner = chart.graded(self.w)
-        inner, self.numbers, _ = chart.around(self.triangles, self.corners, self.w[self.owner])
-        self.whole = _Sample.joined([points, inner])
-        self.numbers = self.numbers + len(points.z)
+        beside = self._off_border(chart, self.places.take(np.arange(self.own, len(self.all))))
+        for number, w in enumerate(beside, self.own):
+            at, self.value[at, number], self.angle[at, number] = chart.beside_border(w)
+        points, self.triangles, self.corners, self.owner, self.about = chart.graded(self.w)
+        shares, weights = chart.around(self.triangles, self.corners, self.w[self.owner], self.about)
+        self.whole = _Sample.joined([*points, chart.sample(self.triangles, shares, weights)])
+        self.numbers = len(self.whole.z) - weights.size + np.arange(weights.size).reshape(weights.shape)
         self.kernels = chart.kernels(self.whole.z, self.w)
 
     @staticmethod
-    def _off_border(chart, places, row) -> complex:
-        """Place of a vortex in `chart` a little within its element: on the border itself it would be neither in nor out."""
-        shares = places.shares[row]
-        return chart.read_map(places.element[row], shares + WITHIN * (1.0 / 3.0 - shares))[0][0]
+    def _off_border(chart, places) -> np.ndarray:
+        """Places of vortices in `chart` a little within their elements: on the border itself they would be neither in nor out."""
+        return chart.read_map(places.element, places.shares + WITHIN * (1.0 / 3.0 - places.shares))[0]
 
     def load(self) -> np.ndarray:
         """int over the patch of volume_i(N) for every function N at its nodes, summed over its own vortices."""
@@ -1079,26 +1153,28 @@ class _Around(_Even):
             self.spots, self.more = np.concatenate(spots), np.concatenate(pushes)
 
     def _border(self, solution, row, elements) -> tuple:
-        """Along the border of the patch beside these elements around vortex j = row of another chart: (nodes (e, i),
+        """Along the border of the patch beside these elements around vortex j = row of another chart: (nodes on it (e, i),
         int N d(arg_j) c_j / sqrt(D) (e, i), places w (p,) here, c_j d arg_j (p,))."""
         flow, chart, patch = self.flow, self.chart, self.chart.chart.patch
         other = flow.charts[solution.places.chart[row]]
-        w = self._off_border(other, solution.places, row)
-        edges = np.flatnonzero(np.isin(chart.chart.elements[patch.rows], elements) & ~patch.wall)
-        shape, corners = flow.space.shape, np.array([[0, 1], [0, 2], [1, 2]])[patch.edge[edges]]
-        corners = np.where(patch.forward[edges][:, None], corners, corners[:, ::-1])
-        first, last = np.eye(3)[corners[:, 0]], np.eye(3)[corners[:, 1]]
-        own = chart.chart.elements[patch.rows[edges]]
-        t, weights = _towards(other.read_map(own, first)[0], other.read_map(own, last)[0], w)
-        shares = ((1.0 - t[..., None]) * first[:, None] + t[..., None] * last[:, None]).reshape(-1, 3)
-        way, own = np.repeat(last - first, t.shape[1], axis=0)[:, 1:], np.repeat(own, t.shape[1])
-        z, by = other.read_map(own, shares)[:2]
-        field = other.kernels(z, np.array([w]))[1][:, 0]
+        w = self._off_border(other, solution.places.take([row]))[0]
+        here = np.zeros(len(chart.chart.elements), dtype=bool)
+        here[chart.position[elements[chart.position[elements] >= 0]]] = True
+        edges = np.flatnonzero(here[patch.rows] & ~patch.wall)
+        own, side, forward = chart.chart.elements[patch.rows[edges]], patch.edge[edges], patch.forward[edges][:, None]
+        nodes, dofs = (np.where(forward, found, found[:, ::-1]) for found in (
+            shape.edge_nodes[side] for shape in (chart.chart.space.shape, flow.space.shape)))
+        there, here = (one.chart.w[one.chart.space.dofs[one.position[own]][np.arange(len(own))[:, None], nodes]][..., None]
+                       for one in (other, chart))
+        dofs = flow.space.dofs[own[:, None], dofs]
+        t, weights = _towards(there[:, 0, 0], there[:, -1, 0], w)
+        values, slopes = chart.chart.space.shape.along(t)
+        field = other.kernels((values @ there).ravel(), np.array([w]))[1].reshape(t.shape)
         c = CIRCULATION_QUANTUM * solution.quanta[row] * solution.roots[row] / _TWO_PI
-        turning = c * weights.ravel() * ((by * way).sum(axis=1) * field).imag
-        functions, dofs = shape.read(shares)[0], flow.space.dofs[own]
-        return (dofs, functions * (turning / (functions * flow.roots[dofs]).sum(axis=1))[:, None],
-                chart.read_map(own, shares)[0], turning)
+        turning = c * weights * ((slopes @ there)[..., 0] * field).imag
+        functions = flow.space.shape.along(t)[0]
+        over = turning / (functions @ flow.roots[dofs][..., None])[..., 0]
+        return dofs, (over[:, None] @ functions)[:, 0], (values @ here).ravel(), turning.ravel()
 
     def reading(self, core_radius) -> tuple:
         """((m,) d read / d c_i / 2 of the whole energy with k_i fixed, (m,) -kappa n_i x the stream function at the vortices)."""
@@ -1151,7 +1227,7 @@ class _Around(_Even):
             value, field = value.copy(), field.copy()
             value[:, moved], field[:, moved] = self.chart.kernels(points.z, places[moved])
         both, slope = value @ self.strength, field @ self.strength
-        first, second = self._factors(points, both, slope, self.slope, q[:, None])
+        first, second = self._factors((points.area, points.over, points.lean), both, slope, self.slope, q[:, None])
         result = np.empty(self.own, dtype=complex)
         for index, w in enumerate(places):
             mine = self.numbers[self.owner == index].ravel()
@@ -1172,10 +1248,12 @@ class _Around(_Even):
 
     @staticmethod
     def _factors(points, both, slope, rest, q) -> tuple:
-        """What grad S_i (A, as Re (A x field_i)) and S_i (B) are multiplied with in these integrals."""
-        flux, lean = points.over * rest, points.lean
-        return (points.area * (q * (both * lean + flux) - rest),
-                points.area * q * ((slope * lean).real + both * np.abs(lean) ** 2 + (flux.conj() * lean).real))
+        """What grad S_i (A, as Re (A x field_i)) and S_i (B) are multiplied with in these integrals; points: their area,
+        1 / sqrt(D), grad ln sqrt(D)."""
+        area, over, lean = points
+        flux = over * rest
+        return (area * (q * (both * lean + flux) - rest),
+                area * q * ((slope * lean).real + both * np.abs(lean) ** 2 + (flux.conj() * lean).real))
 
     def _off_edges(self, core_radius) -> tuple:
         """(places (m,) at which slopes are read, (m,) distances to the next edge of the element around each, numbers of those
@@ -1197,19 +1275,22 @@ class _Around(_Even):
 
     def _nearest(self, triangles, w, q) -> np.ndarray:
         """(k,) integrals over these triangles with the vortex of each at w[k]."""
-        rows, corners, owner = self.triangles[triangles], self.corners[triangles], self.owner[triangles]
-        points, at, apart = self.chart.around(rows, corners, w)
-        here = np.repeat(np.arange(len(w)), at.shape[1])
-        whose = owner[here]
-        own, own_field = self.chart.kernels(points.z, w[here], apart)
+        chart, rows, owner = self.chart, self.triangles[triangles], self.owner[triangles]
+        shares, weights = chart.around(rows, self.corners[triangles], w, self.about[triangles])
+        apart, *parts, turn = chart.geometry(rows, shares, weights, w)
+        slopes = chart.shape.at(chart.shape.polynomials(self.y[chart.where[rows]]), shares)[1:]
+        rest = (turn[0] * slopes[1] - turn[1] * slopes[0]).ravel()
+        here = np.repeat(np.arange(len(w)), weights.shape[1])
+        whose, z = owner[here], apart.ravel() + w[here]
+        own, own_field = chart.kernels(z, w[here], apart.ravel())
         half = 0.5 * self.strength[whose]
         both, slope = half * own, half * own_field
         if len(self.w) > 1:
-            value, field = self.chart.kernels(points.z, self.w)
+            value, field = chart.kernels(z, self.w)
             c = np.broadcast_to(self.strength, value.shape).copy()
             c[np.arange(len(here)), whose] = 0.0
             both, slope = both + (value * c).sum(axis=1), slope + (field * c).sum(axis=1)
-        a, b = self._factors(points, both, slope, points.slope(self.y), q[whose])
+        a, b = self._factors([part.ravel() for part in parts], both, slope, rest, q[whose])
         return np.bincount(here, (a * own_field).real + b * own, minlength=len(w))
 
 
@@ -1246,7 +1327,7 @@ class ChartSolution:
         element = self.places.element[row]
         beside = own.chart.elements[np.abs(own.centres - self.places.w[row]) < BETWEEN * own.sizes]
         outside = chart.position[beside] < 0
-        touched = np.isin(self.flow.space.dofs[beside[outside]], chart.nodes).any()
+        touched = chart.holds[self.flow.space.dofs[beside[outside]]].any()
         if not touched and (outside.all() or chart.position[element] >= 0) or self.quanta[row] == 0:
             return beside[:0], np.zeros((0, own.shape.count))
         if row not in self._between:

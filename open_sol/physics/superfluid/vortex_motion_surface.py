@@ -19,6 +19,10 @@ edge, a pinning site or a rough surface holds them. Host numpy, scipy inside fun
 # Energy (vortex_energy.py). Where a stretch of the way ends (at a change of chart, or once the energy asks for a step of
 # DRIFT x the room) `_correct` takes the vortices back to it; on a bend they move along it only.
 #
+# Along a sharp edge under an uneven film the energy goes up and down once per mesh edge, since the thickness there does (film
+# of 10 nm on a disk of 3 um: 4 %, 0.15 kappa^2 D / (4 pi)). Edges half as long halve the height, not the slope: the mesh holds
+# a vortex there against all but very close others. `_along_edge` measures it at every capture and says so (`doubts`).
+#
 # Lost are vortices that reach an edge line of the film ('edge') or one of the opposite sense ('pair'). The circulation of
 # the line, counted with the film on its left, falls by the quanta that leave over it and grows by those it releases; one that
 # passes a loop around a handle changes the quanta of that loop (ChartFlow.step).
@@ -29,6 +33,7 @@ edge, a pinning site or a rough surface holds them. Host numpy, scipy inside fun
 # and edges.
 import math
 from copy import copy
+from time import perf_counter
 from types import SimpleNamespace
 
 import numpy as np
@@ -46,11 +51,14 @@ LOSS = 1e-6                    # and of the energy that friction takes, x the en
 LOOSEST = 0.01                 # both are more by 1 / friction on a bend, where the way along it is so much less exact
 FIRST_STEP = 0.02              # x that way, at the speed there
 JACOBIAN_STEP = 2e-3           # x the way to the next vortex or edge
-MAX_STEPS = 50000              # of a run: an hour or so
+MAX_STEPS = 50000              # of a run: hours
+SLOW_STEPS = 500               # as often the pace is looked at: slow are more than SLOW_PACE of these steps per record
+SLOW_PACE = 50
 LOOKS = 9                      # places along a step at which a site is looked for, and again between two of them
 STRAIGHT = 0.125               # x the radius of a site: way between two of these that counts as straight
 STILL = 1e-9                   # x the size of the film: a vortex that would go less than this to the end is at rest
 AWAY = 1e-7                    # elements: beyond a bend
+EDGE_PLACES = 9                # along a mesh edge, at which the energy of a vortex held there is compared
 DRIFT = 1e-4                   # x the way to the next vortex or edge: a step back to the energy that ends a stretch
 KEPT, MOST_BETWEEN = 0.5, 12   # elements between places kept along the ways, and how many within one step
 PATH_LIMIT = 40000             # places kept along the ways of all vortices together
@@ -170,10 +178,10 @@ class _Look:
 class SurfaceMotion:
     """Mover of MovingVortices; the parameters as in vortex_motion.VortexMotion. pinning: a vortex_pinning.Pinning whose sites
     are SurfaceSites (None: no pins); pairs: vortex_pairs_surface.SurfacePairs or None; outer: per edge line whether it is the
-    outer edge of its film part."""
+    outer edge of its film part; warn(key, text): told at once what is in doubt or slow, kept in `doubts` too."""
 
     def __init__(self, flow, friction, transverse, core, capture, *, pinning=None, release_velocity=None,
-                 edge_nucleation=False, outer=(), pairs=None, end=math.inf):
+                 edge_nucleation=False, outer=(), pairs=None, end=math.inf, warn=None):
         self.flow, self.friction, self.transverse, self.core = flow, friction, transverse, core
         self.capture, self.name, self.pinning, self.end = capture, flow.name, pinning, end
         self._sites, self._surface = (None, None) if pinning is None else (pinning.sites, pinning.surface)
@@ -185,6 +193,7 @@ class SurfaceMotion:
                                      'mesh_work_sum', 'mesh_work_largest', 'turnover'), 0.0)
         self._level, self._ready = None, None        # what the energy + losses have to be; the flow at the start of a stretch
         self.steps, self._step, self._length, self.path = 0, None, 0, []
+        self.doubts, self._warn, self._pace = {}, warn, None
         smallest = 2.0 * float(flow.faces.sizes.min())
         if capture > 0.5 * smallest:
             raise ValueError(f'{self.name}: capture_distance {capture:.3g} m is not small against the elements of the film '
@@ -284,11 +293,13 @@ class SurfaceMotion:
 
     def solution_state(self) -> dict:
         return {'losses': dict(self.losses), 'steps': self.steps, 'step': self._step, 'path': list(self.path),
-                'level': self._level, 'pinning': None if self.pinning is None else self.pinning.solution_state()}
+                'doubts': dict(self.doubts), 'level': self._level,
+                'pinning': None if self.pinning is None else self.pinning.solution_state()}
 
     def restore_solution(self, state) -> None:
         self.losses, self.steps, self._step = dict(state['losses']), state['steps'], state['step']
         self.path, self._level, self._ready = list(state['path']), state['level'], None
+        self.doubts, self._pace = dict(state['doubts']), None
         self._length = sum(len(own[1]) + 1 for own in self.path)
         if self.pinning is not None:
             self.pinning.restore_solution(state['pinning'])
@@ -308,10 +319,97 @@ class SurfaceMotion:
                     record(time, vortices, look)
                 return
             now = self._segment(vortices, now, float(times[-1]), left, record)
+            if history is not None:
+                history.doubts = self.doubts
+            self._look_at_pace(vortices, now, (float(times[-1]) - float(times[0])) / (len(times) - 1))
             if self.steps > MAX_STEPS:
-                raise RuntimeError(f'{self.name}: the vortices needed more than {MAX_STEPS} steps (now at {now:.3g} s '
-                                   f'of {self.end:.3g} s): two of them circle closely, or one circles in a narrow place. '
-                                   'Raise capture_distance or shorten the time')
+                raise RuntimeError(f'{self.name}: the vortices needed more than {MAX_STEPS} steps (now at {now:.3g} s'
+                                   f'{f" of {self.end:.3g} s" if math.isfinite(self.end) else ""}): '
+                                   f'{self._slowest(vortices)}. Or shorten the time')
+
+    def _look_at_pace(self, vortices, now, interval) -> None:
+        """Says once per vortex that the run has become slow, which one makes it so and why; interval [s]: of the records."""
+        if self._pace is None:
+            self._pace = self.steps, now, perf_counter()
+        steps, begin, clock = self._pace
+        if self.steps - steps < SLOW_STEPS:
+            return
+        self._pace = self.steps, now, perf_counter()
+        if now - begin < interval * (self.steps - steps) / SLOW_PACE and len(vortices):
+            self._doubt(f'slow {self._least_room(vortices)[0]}', (
+                f'the motion of the vortices is slow: the last {self.steps - steps} steps took {perf_counter() - clock:.0f} s '
+                f'and followed them for {now - begin:.3g} s only, up to {now:.6g} s: {self._slowest(vortices)}. Or stop '
+                'the run here'))
+
+    def _doubt(self, key, text) -> None:
+        if key not in self.doubts:
+            self.doubts[key] = text
+            if self._warn is not None:
+                self._warn(key, text)
+
+    def _least_room(self, vortices) -> tuple:
+        """(number of the vortex that crosses the way to the next vortex, edge line or sharp edge soonest, that way [m], what is
+        there: the number of the other vortex, 'the edge of the film' or 'a sharp edge', its place)."""
+        look = self._look(vortices, vortices.places, vortices.loop_quanta)
+        speeds, points = np.abs(self._rates(vortices, look)[0]), vortices.positions
+        apart, line = self.flow.distances(vortices.places)
+        bend, ends = np.full(len(vortices), np.inf), self.flow.film.dof_points[self.flow.loops.edges[self.flow.loops.creases]]
+        if len(ends):
+            way = ends[:, 1] - ends[:, 0]
+            along = ((points[:, None] - ends[:, 0]) * way).sum(axis=2) / (way ** 2).sum(axis=1)
+            bend = np.linalg.norm(points[:, None] - ends[:, 0] - np.clip(along, 0.0, 1.0)[..., None] * way, axis=2).min(axis=1)
+            bend[vortices.bend >= 0] = np.inf                               # there already
+        ways = np.concatenate([apart, line[:, None], bend[:, None]], axis=1)
+        nearest = ways.argmin(axis=1)
+        room = ways[np.arange(len(ways)), nearest]
+        with np.errstate(divide='ignore', invalid='ignore'):
+            index = int(np.argmin(np.where(speeds > 0.0, room / speeds, np.inf)))
+        what = [*vortices.numbers.tolist(), 'the edge of the film', 'a sharp edge'][nearest[index]]
+        return int(vortices.numbers[index]), float(room[index]), what, points[index]
+
+    def _slowest(self, vortices) -> str:
+        """Which vortex asks for the shortest steps, why, and what helps."""
+        number, room, what, point = self._least_room(vortices)
+        text = f'vortex {number} at {place_of(point)} asks for the shortest steps'
+        if not math.isfinite(room):
+            return f'{text}. Record fewer times (samples)'
+        if isinstance(what, str):
+            return (f'{text}, {room:.2g} m from {what}, and the pull on it changes within that distance. '
+                    + ('Raise capture_distance, at which it is lost there' if what == 'the edge of the film' else
+                       'Once the edge holds it the steps are longer; if it comes to rest beside the edge they stay short'))
+        opposite = vortices.quanta_of[number] * vortices.quanta_of[what] < 0
+        return (f'{text}, {room:.2g} m from vortex {what}: '
+                + ('they are lost once they are capture_distance apart. Raise it' if opposite else
+                   'two of one sense that close circle each other quickly and go on doing so. Draw them as one vortex of '
+                   'more quanta'))
+
+    def _along_edge(self, vortices, index) -> None:
+        """How strongly the mesh alone pulls a vortex to and fro along the sharp edge that holds it: said where another vortex
+        would have to be on the same film, closer than its size, to pull as strongly (module header)."""
+        flow, places = self.flow, vortices.places
+        chart = flow.charts[places.chart[index]]
+        powers = chart.bend_w[np.flatnonzero(chart.bends == vortices.bend[index])[0]] @ chart.bend_powers
+        energies, points, steps = [], [], np.zeros(len(vortices), dtype=complex)
+        for share in np.linspace(0.0, 1.0, EDGE_PLACES):
+            steps[index] = share ** np.arange(len(powers)) @ powers - places.w[index]
+            there, crossed = flow.step(places, steps, vortices.face, vortices.bend)
+            loops = vortices.loop_quanta + np.rint(crossed @ vortices.quanta).astype(np.int64)
+            solution = flow.solve(there, vortices.quanta, CIRCULATION_QUANTUM * vortices.line_quanta, loops)
+            energies.append(solution.energy(self.core))
+            points.append(flow.points(there)[index])
+        ways = np.linalg.norm(np.diff(points, axis=0), axis=1)
+        pulls, at = np.diff(energies) / ways, np.cumsum(ways) - 0.5 * ways
+        wild = float(np.abs(pulls - np.polyval(np.polyfit(at, pulls, 1), at)).max())          # beside a smooth change
+        mass = float(solution.roots[index] ** 2)
+        if wild * self._size > (rival := CIRCULATION_QUANTUM ** 2 * abs(float(vortices.quanta[index])) * mass / (2.0 * math.pi)):
+            self._doubt(f'along an edge {vortices.numbers[index]}', (
+                f'vortex {vortices.numbers[index]} is held by the sharp edge at {place_of(vortices.positions[index])}, and the '
+                'mesh holds it at its place along that edge too: the thickness of the film goes up and down there from element '
+                f'to element ({ways.sum():.2g} m), which pulls it to and fro as strongly as another vortex {rival / wild:.2g} m '
+                'away. Weaker pulls do not move it along the edge, though they would on a real film. When it got to the edge is '
+                'not touched by this; where it is along the edge later, and with that how the other vortices move from then on, '
+                'is not to be trusted. Smaller elements do not help. On a round body the axisymmetric film '
+                '(superfluid_film_axisymmetric) has no such error'))
 
     def _at_rest(self, vortices, span) -> bool:
         if not (vortices.held == FREE).any():                      # what makes vortices did so at the last change
@@ -629,6 +727,8 @@ class SurfaceMotion:
         look = self._look(vortices, vortices.places, vortices.loop_quanta)
         if self._rates(vortices, look)[2][index]:
             vortices.tell(time, 'capture', index, held_by=RIM)
+            if not flow.uniform:
+                self._along_edge(vortices, index)
             return
         across = look.across[np.flatnonzero(look.rows == index)[0]]
         self._leave(vortices, index, (self._drift(look.flow, vortices.quanta)[index] * np.conj(across)).real >= 0.0)
@@ -944,12 +1044,13 @@ class SurfaceHistory:
     vortex that ever was (NaN and FREE while it is not there; earlier entries grow with new vortices; held: RIM_HELD, SURFACE,
     or the site), numbers how many there are, energies of the flow and pin_energies [J], momenta (3,) [kg m^2/s],
     line_quanta (film on the left), loop_quanta, losses {name: [J]}; path: SurfaceMotion.path; lost, events, quanta_of as in
-    MovingVortices, up to the last entry."""
+    MovingVortices, up to the last entry; doubts: as in SurfaceMotion."""
     _OWN = ('times', 'positions', 'held', 'energies', 'pin_energies', 'momenta', 'numbers', 'line_quanta', 'loop_quanta',
             'losses')
 
     def __init__(self, count):
         self.count, self.path, self.lost, self.events, self.quanta_of = int(count), [], [], [], {}
+        self.doubts = {}
         for name in self._OWN:
             setattr(self, name, [])
 
@@ -957,7 +1058,7 @@ class SurfaceHistory:
         other = SurfaceHistory(self.count)
         for name in (*self._OWN, 'path', 'lost', 'events'):
             setattr(other, name, list(getattr(self, name)))
-        other.quanta_of = dict(self.quanta_of)
+        other.quanta_of, other.doubts = dict(self.quanta_of), dict(self.doubts)
         return other
 
     def record(self, time, vortices, look, losses, pin_energy) -> None:
