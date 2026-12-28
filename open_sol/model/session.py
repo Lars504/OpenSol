@@ -384,6 +384,13 @@ class Session:
         named = [physics for physics in order if physics in named]
         return self._physics_view(named[0]) if named else self
 
+    def automatic_results(self) -> list:
+        """[(physics, name, result kind)] of the PhysicsType.automatic_results of this model."""
+        return [(name, automatic.name, automatic.result_kind) for name in self.physics
+                for automatic in self._physics_type(name).automatic_results
+                if (name, automatic.name) not in self.features
+                and (automatic.listed is None or automatic.listed(self.spec, self.spec.physics_by_name(name)))]
+
     # ---- description ----
     def summary(self) -> BuildSummary:
         """BuildSummary of the first mesh (a triangle mesh: nx = elements, ny = 1) plus every mesh's record."""
@@ -397,9 +404,7 @@ class Session:
             result_kind = self._feature_type(physics_name, feature_name).result_kind
             if result_kind is not None:
                 feature_results.append((physics_name, feature_name, result_kind))
-        feature_results += [(name, automatic.name, automatic.result_kind) for name in self.physics
-                            for automatic in self._physics_type(name).automatic_results
-                            if (name, automatic.name) not in self.features]
+        feature_results += self.automatic_results()
         used_bytes = pool_used_bytes()
         baseline_bytes = self.pool_baseline_bytes
         memory = self.build_memory or {}

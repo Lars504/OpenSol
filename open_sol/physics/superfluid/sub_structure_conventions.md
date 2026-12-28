@@ -155,6 +155,14 @@ objects and every registration point are in the header of `solver.py`. Here is o
   the typed shift. Whatever reads more than that density or the spread along the film (field in the solid, normal part,
   energy, open form) asks `samples.is_typed` and refuses. Studies take the light of a coupling from
   `study_optomechanics.coupled_light`, never from `physics[coupling.optical_physics]`.
+- `light_coupling` (automatic result, eigenfrequency studies with light; `definition_light_coupling.sees_light`): made
+  of copies of the couplings, or of default ones, by the same `FilmOptomechanicalCoupling.evaluate`, when it is read.
+  A coupling found by `is` does not know its copy: compare names (`light_heating`). A new part of the pull must go into
+  `evaluate`, then both tables have it.
+- Why light does not see a wave is found in `FilmOptomechanicalCoupling._sight`: a new way to be dark needs its
+  words there. `ValueError`s about light and film end as 'not known' plus a warning in `light_coupling`, never stop it.
+- A vibrating solid under typed light: `_TypedSolidPart` (shift_per_displacement a_x, sign of `wall_in_time.mode_signs`,
+  x partner only). Not typed is nan, not 0; the runs in time refuse instead.
 - In 1D with typed light `samples.mirror_factor` carries the width of the strip, `solver.mirror_factor` does not: with
   samples at hand take theirs.
 - `absorbed_light` adds surface share, typed light and mirror planes to `em3d.absorbed_light.element_heat` (rate, place

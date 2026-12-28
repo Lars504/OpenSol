@@ -71,12 +71,13 @@ FACE_PARAMS = (
               'round film.'),
     Param('shift_per_displacement', 'float', None, label='Shift of the light by the vibration', unit='Hz/m',
           optional=True,
-          help='Only in a time_dependent study with a light_drive, which needs it: shift of the optical resonance per '
+          help='Beside a typed_optical_resonance: in a time_dependent study with a light_drive, which needs it, in an '
+               'eigenfrequency study for g0 of the joint modes (light_coupling). Shift of the optical resonance per '
                'metre of a_x of solid_motion, the displacement of each vibration at its largest place, x partner only '
                '(light on the +x side of the axis does not see the y partner). The light also pushes the solid by it. '
                '0: the vibration does not shift the light, as for an even ring of light on a body that swings '
                'sideways or tilts.',
-          tip='For a laser on the film in a run in time: by how many hertz the resonance of the light moves when the '
+          tip='For light given by its numbers: by how many hertz the resonance of the light moves when the '
               'solid moves by one metre.\n\nType 0 for light that runs evenly around the axis over a body that swings '
               'sideways.'))
 
@@ -180,9 +181,10 @@ def _no_light_issues(vctx, path, film_spec) -> list:
     if vctx.study_type in OPTOMECHANICAL_STUDIES:
         return [Issue('error', path, f'the {vctx.study_type} study needs the light of one drawing on film and solid, '
                                      f"but '{film_spec.name}' is seen from above and its solid as a section: use "
-                                     f'{AXISYMMETRIC_FILM} on the section, or an {EIGENFREQUENCY_STUDY} study without '
-                                     'light')]
-    refused = [feature for kind in (LIGHT_FEATURE, BATH_FEATURE, HEATING_FEATURE)
+                                     f'{AXISYMMETRIC_FILM} on the section, or an {EIGENFREQUENCY_STUDY} study, whose '
+                                     f'result light_coupling has g0 under a {TYPED_LIGHT}')]
+    kinds = (LIGHT_FEATURE,) * (vctx.study_type != EIGENFREQUENCY_STUDY)        # typed light: its result light_coupling
+    refused = [feature for kind in (*kinds, BATH_FEATURE, HEATING_FEATURE)
                for feature in _enabled(film_spec, kind)]
     refused += [feature for feature in _enabled(film_spec, 'substrate_conductance')
                 if (feature.params or {}).get('heat_physics')]
@@ -382,8 +384,15 @@ def _validate_motion(vctx, coupling_spec, values):
         issues += _in_time_issues(vctx, path, solid_spec, film_spec, solid, film, values)
         if film_spec.type != FLAT_FILM:
             return issues
-    elif flat and values['shift_per_displacement'] is not None:
-        issues.append(Issue('info', path, f'shift_per_displacement is read by a {TIME_DEPENDENT_STUDY} study only'))
+    elif flat:
+        light = vctx.study_type == EIGENFREQUENCY_STUDY and bool(_enabled(film_spec, TYPED_LIGHT))
+        if light and values['shift_per_displacement'] is None:
+            issues.append(Issue('warning', path, 'shift_per_displacement is not typed, so g0 of the joint modes stays '
+                                                 'empty (light_coupling shows the part of the film). 0: the vibration '
+                                                 'does not shift the light'))
+        elif not light and values['shift_per_displacement'] is not None:
+            issues.append(Issue('info', path, f'shift_per_displacement is read only beside a {TYPED_LIGHT}, in a '
+                                              f'{TIME_DEPENDENT_STUDY} or {EIGENFREQUENCY_STUDY} study'))
     if not (driven or in_time) and not film['target_frequency'] > 0.0:
         issues.append(Issue('error', path, f"set target_frequency of '{film_spec.name}' above 0, near the joint mode wanted "
                                            f"(for one of the solid: its frequency in '{solid_spec.name}')"))
@@ -413,7 +422,8 @@ def _validate_motion(vctx, coupling_spec, values):
     unknown = [feature for feature in film_spec.features if feature.enabled and feature.type not in STILL_FEATURES
                and not (driven and feature.type in DRIVEN_FEATURES)
                and not (in_time and (feature.type in IN_TIME_FEATURES or feature.type in _NOT_IN_TIME))
-               and not (flat and not driven and feature.type in _FLAT_STILL_FEATURES)]
+               and not (flat and not driven and feature.type in _FLAT_STILL_FEATURES)
+               and not (vctx.study_type == EIGENFREQUENCY_STUDY and feature.type == TYPED_LIGHT)]
     if unknown:
         issues.append(Issue('error', path, 'not known on a vibrating solid yet: '
                             + ', '.join(f"'{feature.name}' ({feature.type})" for feature in unknown)
@@ -445,7 +455,8 @@ MOTION_TYPE = CouplingType(
                 'object without a material (a circle of the radius of the solid). The coupling places the film '
                 '(face_height, axis_x, axis_y). Loads of the solid, cos(azimuthal_order phi), point along x of the '
                 'view, and its fields show that part of the motion. Helium on the rim and the underside and its flow '
-                'there are left out: about half the helium of a thin disk. Not with light. That pair also runs in a '
+                'there are left out: about half the helium of a thin disk. Light only as a typed_optical_resonance, in '
+                'eigenfrequency and time_dependent studies (shift_per_displacement). That pair also runs in a '
                 'time_dependent study: waves of any height, vortices that move, form and leave, and the solid in its '
                 'vibration modes (both partners, so that vortices can turn its swing) move together, step by step; '
                 'solid_motion of the film records it. Drives there: displacements and (azimuthal_order 0) loads of '

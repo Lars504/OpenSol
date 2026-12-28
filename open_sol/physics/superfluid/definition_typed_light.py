@@ -4,9 +4,8 @@ numbers in place of a light model, and what an optomechanical_coupling that read
 # the coupling (definition_estimates) hold.
 
 from ...core.mirror import mirror_faces
-from ...model.schema import (OPTOMECHANICAL_STUDIES, OPTOMECHANICS_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue,
-                             Param,
-                             feature_path)
+from ...model.schema import (EIGENFREQUENCY_STUDY, OPTOMECHANICAL_STUDIES, OPTOMECHANICS_STUDY, TIME_DEPENDENT_STUDY,
+                             FeatureType, Issue, Param, feature_path)
 from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, FILM_GRIDS, FILM_TYPE_NAME,
                                 MOTION_COUPLING, at_points, enabled)
 from .definition_corners import CORNER_FEATURE
@@ -51,8 +50,9 @@ def _validate(vctx, physics_spec, feature_spec, values):
         issues.append(Issue('error', path, 'needs the whole film: the mass of a film on a plane is that of the drawn '
                                            'part. Draw all of it and remove the symmetry'))
     name = f'{physics_spec.name}.{feature_spec.name}'
-    if not any(isinstance(feature.params, dict) and feature.params.get('typed_resonance') == name
-               for feature in enabled(physics_spec, COUPLING_FEATURE)):
+    if vctx.study_type != EIGENFREQUENCY_STUDY and not any(          # there the result light_coupling reads it
+            isinstance(feature.params, dict) and feature.params.get('typed_resonance') == name
+            for feature in enabled(physics_spec, COUPLING_FEATURE)):
         issues.append(Issue('warning', path, f"no {COUPLING_FEATURE} of this film reads it (typed_resonance '{name}')"))
     return issues
 
@@ -81,7 +81,7 @@ def typed_coupling_issues(vctx, physics_spec, values, path) -> list:
     if parts or settings.get('hole_filling') == AUTOMATIC:
         texts.append('typed light does not know its field beside the faces, so it does not go with helium in inner '
                      f"corners or in holes ({', '.join(parts) or 'hole_filling automatic'}): use a light model, or leave them out")
-    if vctx.study_type != TIME_DEPENDENT_STUDY and any(           # there shift_per_displacement of the coupling says it
+    if vctx.study_type not in (TIME_DEPENDENT_STUDY, EIGENFREQUENCY_STUDY) and any(     # there shift_per_displacement
             coupling.enabled and coupling.type == MOTION_COUPLING and coupling.target == physics_spec.name
             for coupling in vctx.spec.couplings):
         texts.append(f'typed light does not know how a vibrating solid moves it ({MOTION_COUPLING}): use a light model')
@@ -126,10 +126,13 @@ FEATURES = (FeatureType(
             "'Optomechanical coupling' of the film.",
     description=(
         f'Stands for a solved light model in an {COUPLING_FEATURE} of the same film (its typed_resonance), in '
-        f'{OPTOMECHANICS_STUDY} studies of every film type. An even change of the thickness shifts the resonance by '
-        'shift_per_thickness, a wave eta by 2 pi shift_per_thickness int light_profile eta dA / int light_profile dA, '
-        'so with the numbers of a light model g0 is the same. Nothing is solved for the light. Taken as light that is '
+        f'{OPTOMECHANICS_STUDY} studies of every film type; an {EIGENFREQUENCY_STUDY} study needs no coupling, its '
+        'result light_coupling says how strongly this light sees each wave. An even change of the thickness '
+        'shifts the resonance by shift_per_thickness, a wave eta by 2 pi shift_per_thickness int '
+        'light_profile eta dA / int light_profile dA, so with the numbers of a light model g0 is the same. Nothing is '
+        'solved for the light. Taken as light that is '
         'even around the axis of an axisymmetric film. Not with quantum_noise (no cavity_drive), scattering '
-        'counter_propagating, optical_deformation, helium in inner corners or holes, or a vibrating solid: these need '
-        'the solved field.'),
+        'counter_propagating, optical_deformation, or helium in inner corners or holes: these need the solved field. A '
+        'vibrating solid moves this light by shift_per_displacement of solid_superfluid_motion (a film seen from '
+        f'above, {EIGENFREQUENCY_STUDY} and {TIME_DEPENDENT_STUDY} studies).'),
     apply=_apply, validate=_validate, grids=FILM_GRIDS),)

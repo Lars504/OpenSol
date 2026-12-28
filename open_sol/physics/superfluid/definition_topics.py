@@ -5,6 +5,7 @@ definition_<topic>.py to every film type."""
 #   FLAT_FEATURES, AXISYMMETRIC_FEATURES, SURFACE_FEATURES   those of 'superfluid_film', 'superfluid_film_axisymmetric' or
 #                               'superfluid_film_3d' alone (the 3D type puts every feature on tetrahedra itself)
 #   NOT_ON_SURFACES             names of its FEATURES that the 3D type leaves out
+#   AUTOMATIC_RESULTS           FeatureTypes of results that need no feature, of every film type
 #   SETTINGS                    Params of every film type; AXISYMMETRIC_SETTINGS, SURFACE_SETTINGS (.. FLAT_) as FEATURES
 #   STUDIES                     study type names it adds to supported_studies of every film type
 #   FLAT_STUDIES, AXISYMMETRIC_STUDIES, SURFACE_STUDIES   those of one film type alone
@@ -16,16 +17,15 @@ definition_<topic>.py to every film type."""
 # Studies that solve modes also belong into definition_common.EIGEN_STUDIES, features that drive the film in a frequency
 # response into definition_common.DRIVE_FEATURES. A topic imports definition_common, never this module.
 from . import (definition_corners, definition_driven, definition_film_view, definition_filling, definition_light,
-               definition_light_heating, definition_nonlinear, definition_optomechanics, definition_swing,
-               definition_thermal,
-               definition_typed_light, definition_vortex_count, definition_vortices, definition_vortices_3d,
-               definition_vortices_outline)
+               definition_light_coupling, definition_light_heating, definition_nonlinear, definition_optomechanics,
+               definition_swing, definition_thermal, definition_typed_light, definition_vortex_count,
+               definition_vortices, definition_vortices_3d, definition_vortices_outline)
 from .definition_common import AXISYMMETRIC_TYPE_NAME, FILM_TYPE_NAME, SURFACE_TYPE_NAME
 
 TOPICS = (definition_optomechanics, definition_thermal, definition_vortices, definition_nonlinear, definition_filling,
           definition_corners, definition_film_view, definition_light, definition_vortices_3d, definition_vortices_outline,
           definition_driven, definition_vortex_count, definition_typed_light, definition_light_heating,
-          definition_swing)
+          definition_swing, definition_light_coupling)
 
 _OWN_FEATURES = {FILM_TYPE_NAME: 'FLAT_FEATURES', AXISYMMETRIC_TYPE_NAME: 'AXISYMMETRIC_FEATURES',
                  SURFACE_TYPE_NAME: 'SURFACE_FEATURES'}
@@ -45,6 +45,9 @@ def topic_features(type_name) -> tuple:
     own = _OWN_FEATURES[type_name]
     left_out = _collected('NOT_ON_SURFACES') if type_name == SURFACE_TYPE_NAME else ()
     return tuple(feature for feature in _collected('FEATURES') if feature.name not in left_out) + _collected(own)
+
+
+AUTOMATIC_RESULTS = _collected('AUTOMATIC_RESULTS')
 
 
 def topic_settings(type_name) -> tuple:

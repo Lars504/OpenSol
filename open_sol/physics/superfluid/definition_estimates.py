@@ -17,8 +17,8 @@ from ...model.definition_helpers import (eigen_factorization, element_order, fre
                                          linear_solver_cudss, numpy_calls, plain_number, possible_material_names,
                                          resolved_back_end)
 from ...model.definition_quantum import LIGHT_HEATING_FEATURE
-from ...model.schema import (FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES, QUANTUM_NOISE_STUDY,
-                             TIME_DEPENDENT_STUDY)
+from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES,
+                             QUANTUM_NOISE_STUDY, TIME_DEPENDENT_STUDY)
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, HOST_DIRECT_FACTORIZATIONS, arnoldi_basis_size
 from ...solvers.host_direct import host_direct_precision, solver_host_bytes, superlu_bytes_scale
 from ...solvers.solve_steps import PencilNotation, direct_solve_steps, frequency_sweep_steps, shift_invert_steps
@@ -32,6 +32,7 @@ from .definition_filling import AUTOMATIC, filled_size
 from .definition_vortices import (COUNT_FEATURE, FEATURES as VORTEX_RESULTS, FLOW_FEATURES, MAKING_SPEEDS, MOTION_FEATURE,
                                   PIN_TABLE_FEATURE, PIN_FEATURE, SPLITTING_FEATURES, SURFACE_PIN_FEATURE,
                                   SWING_FEATURE, VORTEX_TABLE_FEATURE, flow_sources, moves_vortices)
+from .definition_light_coupling import sees_light
 from .definition_nonlinear import POWER, WARMING_FEATURE
 from .definition_thermal import SUBSTRATE_FEATURE
 from .light_in_time import RAMP_STEPS
@@ -305,8 +306,10 @@ def _driven_cases(context) -> tuple:
 
 
 def _coupled(context) -> bool:
-    """The film waves are solved against light (a study that solves both, and a coupling feature on this film)."""
-    return context.spec.study.type in OPTOMECHANICAL_STUDIES and bool(enabled(context.physics_spec, COUPLING_FEATURE))
+    """The film waves are weighed with light (a study that solves both, and a coupling feature on this film; the result
+    light_coupling)."""
+    return (context.spec.study.type in OPTOMECHANICAL_STUDIES and bool(enabled(context.physics_spec, COUPLING_FEATURE))
+            or sees_light(context.spec, context.physics_spec))
 
 
 def _solves_modes(context) -> bool:
@@ -426,7 +429,8 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
     factorisation per frequency on 2 n unknowns, or a few solves per time step."""
     size, study = FilmSize(settings_values, mesh, context), context.study.type
     solves, _, _ = context.static_solves()
-    if _coupled(context) and enabled(context.physics_spec, _OPTICAL_DEFORMATION):
+    if (_coupled(context) and study in OPTOMECHANICAL_STUDIES
+            and enabled(context.physics_spec, _OPTICAL_DEFORMATION)):
         solves += 1                             # without and with the light
     if _flowing(context):
         solves += 1                             # the film without the pressure of the flow
@@ -749,7 +753,10 @@ def _eigen_method(settings_values, context, size, names) -> SolveMethod:
     light = () if not _coupled(context) else (MethodStep(
         'light', 'Weigh each wave with the light on the surface',
         'The solved light is read just outside the coated surface; its strength there times the thickness change of a wave, '
-        'added up over the film, is the change of the light frequency. A deformation by light enters the film at rest first.',
+        'added up over the film, is the change of the light frequency. '
+        + ('Where thicker and thinner places cancel, or the film is still where the light is, the light sees nothing: '
+           'the result light_coupling says which.' if context.spec.study.type == EIGENFREQUENCY_STUDY else
+           'A deformation by light enters the film at rest first.'),
         creates=(_LIGHT,), work=(LIGHT_ITEM,)),)
     turned = _flowing(context) and not _ring_flow(context)
     heat = () if not _light_heats(context) else (MethodStep(

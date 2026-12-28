@@ -84,6 +84,7 @@ class PlanarFilmPhysics(FlatFilmPhysics):
         """face_height, axis: as height and axis of face_motion.SolidFace; shift_per_displacement: shift of
         wall_in_time.WallInTime."""
         super().follow_solid(physics_name, physics)
+        self.shift_per_displacement = shift_per_displacement
         self._face_place = face_height, axis
         solid = self._checked_solid(self._physics)
         if self.time_stepper is not None:

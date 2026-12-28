@@ -297,6 +297,15 @@ def _light(solver) -> tuple:
             if value is not None and math.isfinite(abs(value)):
                 rates.setdefault(int(row[number]), float(abs(value)))
         standing |= table.get('film_wave') == 'standing'
+    if solver.light_coupling is not None and solver.eigen_solve is not None:      # an eigenfrequency study: first light
+        from .optomechanics import RATE_COLUMN
+        table = solver.light_coupling.table()
+        for row in table['rows']:
+            found = dict(zip(table['columns'], row))
+            size = next((abs(value) for value in (found['g0'], found.get(RATE_COLUMN, math.nan))
+                         if math.isfinite(value)), None)
+            if size is not None and found['light'] == table['rows'][0][table['columns'].index('light')]:
+                rates.setdefault(int(found['resonance_number']), float(size))
     return rates, standing
 
 

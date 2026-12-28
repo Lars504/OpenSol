@@ -73,6 +73,17 @@ LEFT_OUT = ('a run in time moves the solid in these modes only: what its loads b
             'also in its stresses and support forces')
 
 
+def mode_signs(face, entities, profiles) -> np.ndarray:
+    """+-1 per vibration (n, 3, k) of the section at mesh `entities`, that a_x counts with: at the rim of the face the
+    larger of outwards and upwards is positive (else the motion around the axis)."""
+    ends = face.mesh.edges[face.edges[-1]]
+    node = ends[np.argmax(face.mesh.points[ends, 0])]
+    rim = profiles[np.searchsorted(entities, node)]                                                          # (3, k)
+    plane = np.where(np.abs(rim[0]) >= np.abs(rim[1]), rim[0], rim[1])
+    value = np.where(np.abs(plane) > 1e-6 * np.abs(profiles).max(axis=(0, 1)), plane, rim[2])
+    return np.where(value < 0.0, -1.0, 1.0)
+
+
 class SolidInTime:
     """The solid of a planar film (solver.solid_face) in its vibration modes up to `highest` [Hz], at least the slowest
     one: columns = modes of partner 1, of partner 2, then given motions."""
@@ -92,7 +103,7 @@ class SolidInTime:
         kept = order[rates[order] <= (1.0 + _MARGIN) * highest]
         kept = kept if len(kept) else order[:1]
         self.missing = count >= _MOST_MODES and len(kept) == count
-        single = single[:, kept] * self._signs(single[:, kept])
+        single = single[:, kept] * mode_signs(film.solid_face, driven.entities, driven._profiles(single[:, kept]))
         driven.basis = np.kron(np.eye(self.partners), single)
         self.count = driven.n_modes = driven.basis.shape[1]
         known = driven.as_modes()
@@ -105,17 +116,6 @@ class SolidInTime:
         self._force = None                     # of a constant load
         self.moves = bool(self.solver._time_followers)
         self.shows_load = driven.own(driven.load)
-
-    def _signs(self, single) -> np.ndarray:
-        """+-1 per mode: at the rim of the face the larger of outwards and upwards is positive (else the motion around
-        the axis)."""
-        face, driven = self.driven.face, self.driven
-        ends = face.mesh.edges[face.edges[-1]]
-        node = ends[np.argmax(face.mesh.points[ends, 0])]
-        rim = driven._profiles(single)[np.searchsorted(driven.entities, node)]                               # (3, k)
-        plane = np.where(np.abs(rim[0]) >= np.abs(rim[1]), rim[0], rim[1])
-        value = np.where(np.abs(plane) > 1e-6 * np.abs(driven._profiles(single)).max(axis=(0, 1)), plane, rim[2])
-        return np.where(value < 0.0, -1.0, 1.0)
 
     def all_modes(self) -> SolidModes:
         return self.driven.as_modes()
