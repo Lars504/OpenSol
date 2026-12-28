@@ -9,6 +9,7 @@ energy of a vortex over uneven film, orbits, escape speed, traps of a ring of li
 #   edge of a disk on flat film:            W0 = e0 D ln((R^2 - r^2) / (R a0))
 # A dark spot V = -v0 (1 - exp(-r^2 / w^2)) has V_k ~ (w^2 / 2) exp(-k^2 w^2 / 4) in int .. J0(k r) k dk.
 import math
+from dataclasses import replace
 from functools import lru_cache
 from types import SimpleNamespace
 
@@ -207,7 +208,42 @@ def _check_trap(results_by_name):
     checks.add_relative('time_held', _cell(results, 'traps', 'time_held') or math.nan, held, 0.25)
 
     _check_energy(checks, results)
+    _check_heat(checks, results.session.physics[_PHYSICS])
     return checks.result()
+
+
+def _check_heat(checks, film) -> None:
+    """The film of the spot warmed so that int s dT = v0 g: heat makes the dip once more, half of W by each. Then the
+    superfluid fraction of the table, evenly warm: W goes with it (the amount of helium is held)."""
+    from .helium_data import entropy_integral, superfluid_fraction
+    from .vortex_flow import FilmFlow
+    space, traps, cold = film.static_space, film.vortex_traps, _TYPED['temperature']
+    places = 0.5 * _BOX + np.array([[0.0, 0.0], [_spot_numbers()['distance'], 0.0]])
+
+    def energies(film_now):
+        flow = FilmFlow(traps.edges(), film_now[1], solver=film.linear_solver)
+        return np.array([flow.solve(place[None], [1], np.zeros(0)).energy(_CORE) for place in places])
+
+    def shares(warm):
+        values = np.full(int(space.dof_entities.max()) + 1, np.nan)
+        values[space.dof_entities] = warm
+        film.film_heat.inject(film, values)
+        found = traps.light_shares()
+        whole = energies((None, found.mass))
+        return whole, *found.of(whole, energies)
+    grid = np.linspace(cold, cold + 0.4, 2001)
+    bright = 1.0 - np.exp(-((space.dof_points - 0.5 * _BOX) ** 2).sum(axis=1) / _SPOT ** 2)
+    _, pull, heat = shares(np.interp(bright * _DIP * _STIFF, entropy_integral(grid) - entropy_integral(cold), grid))
+    radius = np.array([_spot_numbers()['distance']])
+    alone = _UNIT * _FRACTION * _RHO * float((_hankel(radius) - _hankel(np.zeros(1)))[0])
+    checks.add_relative('depth_by_heat', heat[1] - heat[0], alone, 0.1)
+    checks.add_relative('depth_by_pull', pull[1] - pull[0], heat[1] - heat[0], 1e-3)
+    helium = replace(film.helium, superfluid_fraction=lambda h, at=None: superfluid_fraction(
+        cold if at is None else at, h))
+    film.film_heat.helium_at = lambda temperature: helium
+    whole, _, heat = shares(np.full(space.n_dofs, 1.5))
+    fall = float(superfluid_fraction(cold) / superfluid_fraction(1.5))
+    checks.add_error('superfluid_fraction', float(np.abs(1.0 - heat / whole - fall).max()), 1e-6)
 
 
 def _check_energy(checks, results) -> None:
@@ -528,7 +564,8 @@ TRAP_CASES = (
         'A dark spot in the middle of a disk: depth, pass, orbit frequency, settling time and escape speed against '
         'own integrals; the path of a vortex set free in it, reported as held, its turns and how they shrink; time '
         'held against the radial first passage, also in the valley inside '
-        'an even ring of thick film. Energy of a '
+        'an even ring of thick film. The same spot made once more by heat: its share of the depth and that of the '
+        'light, and the energy with a warm superfluid fraction. Energy of a '
         'vortex over a dip of 30 % (exact) and beside a shallow one (first-order integral), the map against exact '
         'solves.',
         _trap_specs, _check_trap),

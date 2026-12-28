@@ -17,7 +17,8 @@ the film at rest through its potential on the surface, and with it guides vortic
 # fall of the field over the film thickness (2 gamma d, a few % at 10 nm), and HEAT, by far the largest: light that is
 # absorbed warms the film, and helium flows to the warm place (fountain effect, thicker there). A microsphere on its
 # stem leads away 4.1e-9 W/K at 0.28 K, 0.24 mK per absorbed pW (arXiv:2208.05660): some nW absorbed are about 1 K. The
-# coupling heat_superfluid_temperature adds it to the film at rest, from the absorbed power given to a heat physics.
+# coupling heat_superfluid_temperature adds it to the film at rest, from the absorbed power given to a heat physics;
+# vortex_light.py tells what each does to a vortex.
 import math
 
 import numpy as np

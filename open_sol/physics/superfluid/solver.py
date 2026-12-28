@@ -89,7 +89,7 @@ _NM = 1e-9
 @dataclass(frozen=True)
 class HeliumState:
     """The liquid at one temperature. superfluid_fraction(h) -> rho_s / rho at the local thickness h [m] (an array),
-    of its shape."""
+    of its shape; superfluid_fraction(h, at=T): that at T [K] of the same shape (a typed one stays as it is)."""
     temperature: float                     # [K]
     density: float                         # [kg/m^3]
     surface_tension: float                 # [N/m], 0: left out
