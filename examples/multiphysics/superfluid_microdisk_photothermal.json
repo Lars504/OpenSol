@@ -1,0 +1,109 @@
+{
+  "title": "Laser light whose heat cools a wave of superfluid helium on a glass disk, or lets it grow (light_heating, cavity_drive)",
+  "description": "Glass absorbs a little of the light that circles in it. The heat reaches the helium film, and warm helium attracts helium: this pushes the waves of the film far more strongly than the light itself. The push comes late, so a laser below the light resonance damps a wave and one above it lets the wave grow.\n\n### Model\n- Drawing: half of a cut through a round object, axis on the left. The silica disk of the example `superfluid_microdisk_g0` on its silicon post, in vacuum.\n- `em`: light with `M_light` = 50 wavelengths per turn. Its `laser` (a cavity_drive) is tried at 15 detunings, from two linewidths below the resonance to two above.\n- `heat`: temperature of the glass. The post is held at `T_cell` = 0.5 K. Conductivity and specific heat of silica glass follow the temperature (fits printed in arXiv:2208.05660, within 6 % and 10 % of their points; valid from 0.12 to 1.05 K).\n- `film`: helium on all faces of the disk, 10 nm thick, in balance with gas at `p_ratio` of the saturated pressure. It exchanges heat with the glass (`contact`) and with the gas (`gas`).\n- `hot` (light_heating): the absorbed light heats the glass inside, where the light is. `steady_photons` is the photon number at the main detuning `det_main`: solid and film are first brought to rest under the steady heat of these photons, and the waves are those of the warm film. The film is taken to go on over the post to a cold place, from which helium flows in: it gets a little thicker where it is warm.\n\n### Assumed, not measured\n\n| Value | Taken | What it changes |\n|---|---|---|\n| `G_film` | 300 T^3 = 37.5 W/(m^2 K) | conductance between glass and helium; published values differ by a factor of 10 to 100. Three times more: onset at 2.3 instead of 4.0 photons, 29,000 instead of 18,200 quanta left. A third: 7.0 photons, 11,800 quanta |\n| `lw_abs` | 5 MHz | part of the linewidth that is absorbed. Twice as much: twice the push, onset at 2.2 photons, 17,500 quanta left |\n| `k_share` | 1 | conductivity of the thin disk over that of bulk glass. Half: onset at 2.2 photons, 25,500 quanta left |\n| `lw_tot`, `lw_ex` | 100, 50 MHz | linewidth of the light, and the part of the coupler |\n\n### Derived values tab\n\n| Value | Meaning |\n|---|---|\n| `N_photons` | photons in the disk at the main detuning |\n| `T_film`, `T_glass` | mean temperature of the film, highest one of the glass [K] |\n| `rise_ratio` | steady warming of the glass over (rise per photon x photons) |\n| `dh_warm` | how much thicker the film is where it is warmest [m] |\n| `f_wave`, `Q_wave`, `g0_wave` | frequency, quality factor and coupling to the light of the wave |\n| `z_phase`, `z_late` | push of the heat over that of the light itself: the part in time with the light, and the part that comes late |\n| `n_bath`, `n_cooled` | quanta in the wave without laser and at the main detuning |\n| `n_absorb`, `n_floor` | quanta that the random absorption of single photons adds; what it leaves however strong the laser is |\n| `damp_heat`, `damp_push`, `loss_wave` | damping by the heat, by radiation pressure, and by the film itself [Hz] |\n| `N_onset`, `P_onset` | photons and power [W] half a linewidth above the resonance from which the wave grows by itself |\n\n### Curves & tables tab\n- `laser`: against the detuning. `heat_damping` is positive below the resonance and negative above it. `occupation` has a gap where the wave grows by itself; there `oscillation_shift` tells how far the steady oscillation moves the light resonance.\n- `g0`: all four waves. The fourth, at 340 kHz, has the opposite sign: the light grows it below the resonance.\n\n### Results (cpu, 13 s)\n\n| Value | Result |\n|---|---|\n| `N_photons` | 62.0 |\n| `T_film`, `T_glass` | 0.5035 K, 0.5071 K |\n| `dh_warm` | 5.4e-12 m |\n| `f_wave`, `Q_wave`, `g0_wave` | 184.3 kHz, 719, 2156 Hz |\n| `z_phase`, `z_late` | 963, 343 |\n| `damp_heat`, `damp_push`, `loss_wave` | 4164 Hz, 0.042 Hz, 256 Hz |\n| `n_bath`, `n_cooled`, `n_floor` | 56,900, 18,200, 15,300 |\n| `N_onset`, `P_onset` | 4.0 photons, 0.32 nW |\n\n- Cooling stops at a third of the thermal quanta: 14,700 of the 18,200 that are left come from the absorption itself.\n- Above the resonance the 5 nW are about 16 times the onset at half a linewidth. The wave grows until it swings the light resonance by 1.9 linewidths to either side; at two linewidths above the resonance it still rests.\n- By hand, with n photons, detuning D, linewidth k, z = `z_phase` - j `z_late` and all rates in Hz (reference columns):\n  - Damping -2 n g0^2 Im[X (1 + z)], X = 2 D / ((k/2 + j f)^2 + D^2), with the opposite sign for this time convention: 3989 Hz (`damp_ref`). The run gives 4 % more, since damping and frequency shift are no longer small against the wave's own numbers; at a tenth of the power they agree.\n  - Quanta (loss x n_bath + n g0^2 |z|^2 / `lw_abs`) / (loss + damping): 17,600 (`n_ref`), 3 % below the run.\n  - Onset: loss x k / (4 g0^2 `z_late`); the log finds 0.321 nW, 1 % less.\n- The steady heat of 62 photons is little here: without `steady_photons` the wave has Q 734 and `z_late` 360.\n\n### Notes\n- The warming holds for the main detuning. At the peak of the scan 124 photons would warm the glass by another 7 mK: the log says so. For numbers at another detuning change `det_main`.\n- The log warns that phonons in the glass fly further than the disk is thick (about 2 um at 0.5 K against 1 um), so the heat does not quite spread by diffusion: the push is good to about a factor of 2, see `k_share`.\n- The conductivity of the post does not matter, since it is held cold. The one typed is low, so that this warning of the log speaks of the glass.\n- A disk whose film ends on it, with no way for helium to flow in, needs `helium_supply` gas in `hot`: the same light then dries the film from 10 to about 2 nm where it is warmest.\n- Mesh: elements a third smaller change all values by less than 0.2 %.",
+  "version": 2,
+  "parameters": [
+    {"name": "R_disk", "expression": "10.27*um", "description": "radius of the silica disk [m]"},
+    {"name": "t_disk", "expression": "1*um", "description": "thickness of the disk [m]"},
+    {"name": "R_post", "expression": "4*um", "description": "radius of the silicon post [m]"},
+    {"name": "z_disk", "expression": "3.2*um", "description": "height of the disk's underside [m]"},
+    {"name": "M_light", "expression": 50, "description": "wavelengths of the light around the disk"},
+    {"name": "lambda_target", "expression": "1.56*um", "description": "wavelength near which the light is searched [m]"},
+    {"name": "h_fine", "expression": "0.15*um", "description": "element size around the light [m]"},
+    {"name": "h_coarse", "expression": "0.4*um", "description": "largest element size [m]"},
+    {"name": "T_cell", "expression": 0.5, "description": "temperature of clamp, gas and helium supply [K]"},
+    {"name": "p_ratio", "expression": 0.9975, "description": "pressure of the helium gas over that of saturation, sets the film thickness"},
+    {"name": "G_film", "expression": "300*T_cell**3", "description": "heat conductance between glass and film at T_cell, assumed [W/(m^2 K)]"},
+    {"name": "k_share", "expression": 1.0, "description": "conductivity of the glass disk over that of bulk glass, assumed"},
+    {"name": "lw_abs", "expression": "5*MHz", "description": "part of the linewidth of the light that is absorbed, assumed [Hz]"},
+    {"name": "lw_ex", "expression": "50*MHz", "description": "part of the linewidth of the light by the coupler, assumed [Hz]"},
+    {"name": "lw_tot", "expression": "100*MHz", "description": "whole linewidth of the light, assumed [Hz]"},
+    {"name": "P_in", "expression": "5e-9", "description": "laser power [W]"},
+    {"name": "det_main", "expression": -0.5, "description": "main detuning, laser minus light resonance, in linewidths"},
+    {"name": "N_steady", "expression": "P_in*lambda_target/(2*pi*hbar_const*c_const)*lw_ex/(2*pi*lw_tot**2*(0.25 + det_main**2))", "description": "photons in the disk at the main detuning"}
+  ],
+  "domain": {"size_x": "R_disk + 2.7*um", "size_y": "7.4*um"},
+  "geometry": [
+    {"name": "post", "kind": "rectangle", "params": {"x0": 0.0, "y0": 0.0, "x1": "R_post", "y1": "z_disk"}},
+    {"name": "disk", "kind": "rectangle", "params": {"x0": 0.0, "y0": "z_disk", "x1": "R_disk", "y1": "z_disk + t_disk"}},
+    {"name": "light_region", "kind": "rectangle", "params": {"x0": "R_disk - 2.8*um", "y0": "z_disk - 0.6*um", "x1": "R_disk + 0.6*um", "y1": "z_disk + t_disk + 0.6*um"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "vacuum", "library": null, "properties": {"eps_r": 1.0}, "dispersion": null, "selection": ["all"]},
+    {"name": "silicon", "library": "silicon", "properties": {"k": 0.0001, "cp": "2.69e-4*T_cell**3", "sigma_e": 0.0}, "dispersion": null, "selection": ["post"]},
+    {"name": "silica", "library": "silica", "properties": {"k": "k_share*(4.88638e-05*heat_T + 0.0212904*heat_T**2 - 0.00436582*heat_T**3 - 0.000101651*heat_T**4)", "cp": "0.00105*heat_T + 0.0018*heat_T**3", "sigma_e": 0.0}, "dispersion": null, "selection": ["disk"]}
+  ],
+  "physics": [
+    {
+      "name": "em",
+      "type": "em_fdfd_bor",
+      "settings": {"azimuthal_order": "M_light", "wavelength": "lambda_target", "discretization": "quadratic", "bc_x_hi": "cpml", "bc_y_lo": "cpml", "bc_y_hi": "cpml", "pml_cells": 5, "pml_kappa_max": 1.0},
+      "features": [
+        {"name": "resonances", "type": "resonance_table", "selection": [], "params": {}, "enabled": true},
+        {"name": "laser", "type": "cavity_drive", "selection": [], "params": {"optical_mode": 1, "linewidth": "lw_tot", "external_linewidth": "lw_ex", "power": "P_in", "detuning": "det_main", "detuning_unit": "linewidth", "detuning_scan": [-2.0, -1.25, -0.8, -0.3, -0.15, -0.05, 0.0, 0.05, 0.15, 0.3, 0.5, 0.8, 1.25, 2.0]}, "enabled": true}
+      ],
+      "every": 1
+    },
+    {
+      "name": "heat",
+      "type": "heat",
+      "settings": {"geometry": "axisymmetric", "T0": "T_cell", "discretization": "quadratic"},
+      "features": [
+        {"name": "clamp", "type": "fixed_temperature_domain", "selection": ["post"], "params": {"temperature": "T_cell"}, "enabled": true}
+      ],
+      "every": 1
+    },
+    {
+      "name": "film",
+      "type": "superfluid_film_axisymmetric",
+      "settings": {"azimuthal_order": 0, "temperature": "T_cell", "filling": "pressure_ratio", "pressure_ratio": "p_ratio", "target_frequency": 180000.0},
+      "features": [
+        {"name": "coating", "type": "film", "selection": ["disk"], "params": {}, "enabled": true},
+        {"name": "g0", "type": "optomechanical_coupling", "selection": [], "params": {"optical_physics": "em", "optical_mode": 1}, "enabled": true},
+        {"name": "warmth", "type": "film_temperature", "selection": [], "params": {}, "enabled": true},
+        {"name": "gas", "type": "evaporation", "selection": [], "params": {}, "enabled": true},
+        {"name": "contact", "type": "substrate_conductance", "selection": ["disk"], "params": {"conductance": "G_film"}, "enabled": true},
+        {"name": "hot", "type": "light_heating", "selection": [], "params": {"absorption_rate": "lw_abs", "heat_physics": "heat", "steady_photons": "N_steady"}, "enabled": true},
+        {"name": "losses", "type": "loss_table", "selection": [], "params": {}, "enabled": true},
+        {"name": "bath", "type": "mechanical_bath", "selection": [], "params": {"first_mode": 1, "n_modes": 1}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "triangles", "kind": "triangles", "mode": "nonuniform", "dx": "h_coarse", "refinements": [{"object": "light_region", "dx": "h_fine"}, {"object": "post", "dx": "0.2*um"}], "size_points": [["R_disk", "z_disk", 3e-08], ["R_disk", "z_disk + t_disk", 3e-08]]}
+  ],
+  "solver_defaults": {"backend": "cpu"},
+  "study": {"type": "quantum_noise", "settings": {"n_mechanical_modes": 4, "n_optical_resonances": 2}, "stored_fields": ["em.e_abs", "heat.T", "film.film_eta_re"], "sweep": null},
+  "derived_values": [
+    {"name": "N_photons", "expression": "photon_number", "selection": [], "operation": "at", "source": "em.laser", "at": "det_main*lw_tot", "reference": "N_steady", "tolerance": 0.02},
+    {"name": "T_film", "expression": "film_temperature", "selection": [], "operation": "at", "source": "film.g0", "at": 0},
+    {"name": "T_glass", "expression": "solid_temperature_max", "selection": [], "operation": "at", "source": "film.g0", "at": 0},
+    {"name": "heat_one", "expression": "heating_per_photon", "selection": [], "operation": "at", "source": "film.g0", "at": 0},
+    {"name": "rise_ratio", "expression": "(T_glass - T_cell)/(heat_one*N_steady)", "selection": [], "operation": "expression", "reference": 1.0, "tolerance": 0.02},
+    {"name": "dh_warm", "expression": "steady_thickness_change_max", "selection": [], "operation": "at", "source": "film.g0", "at": 0},
+    {"name": "f_wave", "expression": "frequency", "selection": [], "operation": "at", "source": "film.g0", "at": 0},
+    {"name": "Q_wave", "expression": "mechanical_quality", "selection": [], "operation": "at", "source": "film.g0", "at": 0},
+    {"name": "g0_wave", "expression": "abs(g0)", "selection": [], "operation": "at", "source": "film.g0", "at": 0},
+    {"name": "z_phase", "expression": "heat_in_phase", "selection": [], "operation": "at", "source": "film.g0", "at": 0},
+    {"name": "z_late", "expression": "heat_delayed", "selection": [], "operation": "at", "source": "film.g0", "at": 0},
+    {"name": "n_bath", "expression": "thermal_occupation", "selection": [], "operation": "at", "source": "film.bath", "at": 0},
+    {"name": "n_cooled", "expression": "occupation", "selection": [], "operation": "at", "source": "film.bath", "at": 0},
+    {"name": "n_absorb", "expression": "absorption_noise_occupation", "selection": [], "operation": "at", "source": "film.bath", "at": 0},
+    {"name": "damp_heat", "expression": "heat_damping", "selection": [], "operation": "at", "source": "film.bath", "at": 0},
+    {"name": "damp_push", "expression": "optical_damping - heat_damping", "selection": [], "operation": "at", "source": "film.bath", "at": 0},
+    {"name": "loss_wave", "expression": "f_wave/Q_wave", "selection": [], "operation": "expression"},
+    {"name": "s_re", "expression": "lw_tot**2*(0.25 + det_main**2) - f_wave**2", "selection": [], "operation": "expression"},
+    {"name": "s_im", "expression": "lw_tot*f_wave", "selection": [], "operation": "expression"},
+    {"name": "damp_ref", "expression": "-4*N_photons*g0_wave**2*det_main*lw_tot*(s_re*z_late + s_im*(1 + z_phase))/(s_re**2 + s_im**2)", "selection": [], "operation": "expression"},
+    {"name": "damp_ratio", "expression": "damp_heat/damp_ref", "selection": [], "operation": "expression", "reference": 1.0, "tolerance": 0.08},
+    {"name": "n_ref", "expression": "(loss_wave*n_bath + N_photons*g0_wave**2*(z_phase**2 + z_late**2)/lw_abs)/(loss_wave + damp_ref)", "selection": [], "operation": "expression"},
+    {"name": "n_ratio", "expression": "n_cooled/n_ref", "selection": [], "operation": "expression", "reference": 1.0, "tolerance": 0.06},
+    {"name": "n_floor", "expression": "lw_tot*(z_phase**2 + z_late**2)/(4*lw_abs*z_late)", "selection": [], "operation": "expression"},
+    {"name": "N_onset", "expression": "loss_wave*lw_tot/(4*g0_wave**2*z_late)", "selection": [], "operation": "expression"},
+    {"name": "P_onset", "expression": "P_in*N_onset/N_photons", "selection": [], "operation": "expression"}
+  ],
+  "analytic_curves": []
+}

@@ -52,6 +52,8 @@ OWN_FREQUENCY_ITEM = 'waves again with the solid at their own frequencies'
 _CONDUCTIVITIES = ('k', 'k_xx', 'k_yy', 'k_zz')
 _WARM_FACTOR = 'factor of a wave with the warming solid'
 WARM_SOLID_ITEM = 'waves again with the temperature of the solid'
+STEADY_LIGHT_ITEM = 'film and solid at rest in the light (heat solves)'
+_STEADY_ROUNDS = 6               # light_rest: heat, k(T) and thickness in turn, more for a large steady heating
 STATIC_ITEM, WAVE_ASSEMBLY_ITEM = 'static film thickness (assembly)', 'film wave matrices'
 STATIC_FACTOR_ITEM = 'static film thickness (factorisations)'
 _GEOMETRY, _MATRICES = 'film quadrature data (float64)', 'film matrices (CSR, float64)'
@@ -188,6 +190,14 @@ def _heated_solid(context, mesh) -> int:
         if params.get('solid_heat_capacity') is not None:
             return int(not turned)
     return 0
+
+
+def _steady_light(context) -> bool:
+    """light_rest: the film at rest is that under steady_photons."""
+    if not (_solves_modes(context) or context.spec.study.type == FREQUENCY_RESPONSE_STUDY):
+        return False
+    heating = [feature.params or {} for feature in enabled(context.physics_spec, LIGHT_HEATING_FEATURE)]
+    return any(params.get('steady_photons') is not None and params.get('absorption_rate') != 0.0 for params in heating)
 
 
 def _heated_factor_bytes(unknowns, heated, mesh) -> int:
@@ -357,6 +367,8 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
         solves += 1                             # the film without the pressure of the flow
     if (context.physics_spec.settings or {}).get('hole_filling') == AUTOMATIC:
         solves *= 2                             # again once holes changed their state
+    if _steady_light(context):
+        solves += _STEADY_ROUNDS
     iterations = solves * _NEWTON_ITERATIONS_GUESS
     blocks = float(size.elements * size.local ** 2 * FLOAT64_BYTES)
     quadrature = float(size.elements * _QUADRATURE_POINTS[size.order] * FLOAT64_BYTES)
@@ -371,6 +383,12 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
         items.append(te.TimeItem(WAVE_ASSEMBLY_ITEM, 'assembly', 1.0, 'exact',
                                  (te.HostStream((12 if size.fields == 2 else 36) * _STREAM_PASSES * blocks
                                                 + 60 * quadrature), numpy_calls(300))))
+    if _steady_light(context) and _heated_solid(context, mesh) > 1:
+        grid = float(_heated_solid(context, mesh)), 3 if mesh.kind == TETRAHEDRON_MESH else 2, False
+        items.append(te.TimeItem(
+            STEADY_LIGHT_ITEM, 'iteration', _STEADY_ROUNDS, 'guess',
+            (te.HostStream(36.0 * _STREAM_PASSES * FLOAT64_BYTES * grid[0]), numpy_calls(300),
+             (2.0, te.HostLU(*grid)), (6.0, te.HostSolve(*grid)))))
     if _coupled(context):
         items.append(te.TimeItem(LIGHT_ITEM, 'assembly', 1.0, 'exact',
                                  (te.HostStream(4.0 * _LIGHT_VALUES * quadrature), numpy_calls(400))))
@@ -576,6 +594,23 @@ def _temperature_steps(size) -> tuple:
                  (r'\rho, \rho_{s}, h, f, \eta, \phi', 'as in the set-up'))),)
 
 
+def _steady_light_step(context) -> tuple:
+    """light_rest.LightRest."""
+    if not _steady_light(context):
+        return ()
+    return (MethodStep(
+        'rest', 'Bring solid and film to rest in the light',
+        'The heat of steady_photons warms the solid and the film. Their temperatures, the conductivity of the solid '
+        'and the thickness of the film are found in turn until none changes any more. The waves take the helium of the '
+        'mean temperature of the film.',
+        work=(STATIC_ITEM, STEADY_LIGHT_ITEM),
+        equation=r'\left. k \frac{\partial T_{s}}{\partial n} \right|_{film} = G \left( T - T_{s} \right), \quad '
+                 r'G \left( T_{s} - T \right) + f = q_{ev}(T)',
+        symbols=(('T_{s}, T', 'temperature of solid and film'), ('k, G', 'conductivity, conductance to the film'),
+                 ('f', 'light absorbed at the surface that goes to the film'),
+                 ('q_{ev}', 'heat that evaporation takes'))),)
+
+
 def _warm_step(names) -> tuple:
     """light_heating.LightHeating.settled."""
     if 'warm' not in names:
@@ -642,8 +677,8 @@ def _eigen_method(settings_values, context, size, names) -> SolveMethod:
                  (r'\kappa_{abs}', 'part of its linewidth that is absorbed'), ('q_{1}', 'heat of one absorbed watt'),
                  ('G_{1}', 'shift of the light per film thickness and area'), ('T_{0}', 'temperature at rest'),
                  (r'\omega, \eta, \vartheta', 'frequency, thickness and temperature change of the wave'))),)
-    return SolveMethod((*_static_steps(size, names, context), *_flow_steps(context), _assemble_step(size),
-                        *_temperature_steps(size), search,
+    return SolveMethod((*_static_steps(size, names, context), *_steady_light_step(context), *_flow_steps(context),
+                        _assemble_step(size), *_temperature_steps(size), search,
                         factorise, iterate, check, *warm, *_warm_step(names), *light, *heat),
                        set_up=_set_up(size), **_teaching())
 
@@ -696,7 +731,8 @@ def _response_method(settings_values, context, size, names) -> SolveMethod:
     fields = MethodStep('fields', 'Write the wave to the mesh',
                         'The thickness change of a shown frequency is the result you plot; probes record every frequency.',
                         creates=(_VECTORS,))
-    return SolveMethod((*_static_steps(size, names, context), *_flow_steps(context), _assemble_step(size),
+    return SolveMethod((*_static_steps(size, names, context), *_steady_light_step(context),
+                        *_flow_steps(context), _assemble_step(size),
                         *_temperature_steps(size), *_joint_steps(context), *steps, *_light_loop_step(context),
                         fields),
                        set_up=_set_up(size), **_teaching())

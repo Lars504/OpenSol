@@ -66,6 +66,13 @@ def gas_law(temperature, vapour, entropy, potential) -> tuple:
     return rate, (latent_heat - potential + temperature * entropy) / thermal - 2.5
 
 
+def warmer_pressure(start, vapour, entropy, temperature) -> float:
+    """p_eq [Pa] of the header at `temperature` [K] over bulk liquid from its values `vapour` and entropy at `start`."""
+    warmer = temperature / start
+    steepness = gas_law(start, vapour, entropy, 0.0)[1]
+    return vapour[1] * warmer ** 2.5 * math.exp(steepness * (1.0 - 1.0 / warmer))
+
+
 class GasExchange:
     """Evaporation and condensation of a film in time (header). part: film part of every element, potential: mu_0 of the
     parts at the start, vapour as in gas_law, temperature: T0 [K]."""
@@ -100,11 +107,13 @@ class FilmEvaporation:
     G are those of the film's features. plate_thickness [m]: planar film on a plate that the heat physics draws in the
     plane; None: the film lies on edges or faces. critical_velocity [m/s] or None."""
 
+    needs_vapour = True                        # a subclass may do without evaporation
+
     def __init__(self, film, gas=CLOSED, *, plate_thickness=None, critical_velocity=None):
         if gas not in GASES:
             raise ValueError(f"{film.label}: the gas is one of {', '.join(GASES)}, got {gas!r}")
         model = film.film_heat
-        if model is None or model.vapour is None or model.entropy is None:
+        if model is None or model.entropy is None or (self.needs_vapour and model.vapour is None):
             raise ValueError(f'{film.label}: the evaporation heat needs a film_temperature and an evaporation feature')
         if film.evaporation is not None:
             raise ValueError(f'{film.label}: a second heat physics takes the evaporation heat of this film; keep one')

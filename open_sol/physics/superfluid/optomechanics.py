@@ -571,6 +571,7 @@ class FilmOptomechanicalCoupling:
             'dispersive': forward}
         if heating is not None:
             table[HEAT_STATED] = True
+            table.update(heating.rest_numbers)
         if corners is not None:
             table['corner_optical_shift'] = gathered
         if solid is not None:
@@ -972,9 +973,17 @@ class DarkFilm:
         self.full = None if solver.holes is None else solver.holes.full.copy()
         held = solver.corner_helium()
         self.corners = None if held is None else (held.lines, held.fillet.area)
+        self._kept = None
+
+    def keep(self, solver) -> None:
+        """The film changes from now on for other reasons than this light: `change` stays that of the present film."""
+        self._kept = None
+        self._kept = self.change(solver), None if self.corners is None else self.corner_change(solver)
 
     def change(self, solver) -> np.ndarray:
         """(n_dofs,) [m] thickness now less this one; 0 where a hole changed its state and only one of both films lies."""
+        if self._kept is not None:
+            return self._kept[0]
         thickness, entities = solver.profile.thickness, solver.static_space.dof_entities
         if entities is self.entities or np.array_equal(entities, self.entities):
             return thickness - self.thickness
@@ -985,6 +994,8 @@ class DarkFilm:
     def corner_change(self, solver) -> np.ndarray:
         """(e, q) [m^2] cross-section of the helium in inner corners now less that without light; 0 on a corner line
         that only one of both films has (a hole changed its state)."""
+        if self._kept is not None and self._kept[1] is not None:
+            return self._kept[1]
         held = solver.corner_helium()
         if self.corners is None:
             return np.zeros(held.fillet.area.shape)
@@ -1006,6 +1017,8 @@ def apply_optical_loads(solver, physics_by_name) -> list:
     the film solved so far -> [(level, text)]."""
     if not solver.optical_loads:
         return []
+    if solver.light_heating is not None:
+        solver.light_heating.forget_rest(solver)
     for load in solver.optical_loads:
         load.reset()
     solver.invalidate()

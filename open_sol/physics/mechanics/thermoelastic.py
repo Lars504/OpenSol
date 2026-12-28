@@ -174,6 +174,16 @@ def thermal_stress(solver) -> tuple:
     return solver.system.dofs, np.where(solid[:, None], np.stack(rows, axis=1), 0.0), solid
 
 
+def largest_expansion(solver) -> tuple:
+    """(largest |alpha| [1/K], extents [m] of the box around it) of the solid of `thermal_stress`."""
+    solid, mesh = thermal_stress(solver)[2], solver.domain.mesh
+    alpha = np.asarray(solver._expansion(), dtype=np.float64)
+    if solver.domain.grid_kind != TETRAHEDRON_MESH:              # three arrays there, columns in 3D
+        alpha = alpha.T
+    corners = (mesh.tets if solver.domain.grid_kind == TETRAHEDRON_MESH else mesh.triangles)[solid]
+    return float(np.abs(alpha[solid]).max()), np.ptp(mesh.points[np.unique(corners)], axis=0)
+
+
 # ---- triangle meshes (the solid map's P1 / P2) ----
 def _triangle_problem(solver):
     """ThermalProblem of a 2D SolidMechanicsFEMPhysics (triangle mesh) after its eigenfrequency solve; the elastic PML

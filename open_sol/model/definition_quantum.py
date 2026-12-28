@@ -435,6 +435,7 @@ LIGHT_HEATING_COLUMNS = (*zip(HEAT_FIELDS, ('1', '1', 'W')), (HEATING_FIELD, 'K'
 _NOTICED_HEATING = 0.01, 1.0              # steady rise above which a result warns: share of the temperature, K
 # key of such a table: True = the model says what this heat does, also that it does nothing (the drive warns otherwise)
 HEAT_STATED = 'heat_stated'
+STEADY_PHOTONS = 'steady_photons'         # key of such a table: photons whose steady heat the modes already have
 
 
 def noticed_heating(temperature) -> float:
@@ -476,8 +477,8 @@ def light_is_absorbed(vctx) -> bool:
 
 def _coupling_rows(solver, physics, wanted) -> dict:
     """{mechanical mode: (m_eff [kg], x_zpf [m], g0 [Hz], {name: value of the HEAT_FIELDS and HEATING_FIELD columns and
-    HEAT_STATED it has})} of the solid's optomechanical_coupling named `wanted` (None: the first whose light was
-    found); {} without one. ValueError for a named coupling that is missing or not solved."""
+    HEAT_STATED, STEADY_PHOTONS it has})} of the solid's optomechanical_coupling named `wanted` (None: the first whose
+    light was found); {} without one. ValueError for a named coupling that is missing or not solved."""
     couplings = list(getattr(solver, 'optomechanical_couplings', ()))
     if wanted is not None:
         coupling = next((coupling for coupling in couplings if coupling.name == wanted), None)
@@ -493,7 +494,7 @@ def _coupling_rows(solver, physics, wanted) -> dict:
     columns = list(coupling.table['columns'])
     index = [columns.index(name) for name in _COUPLING_COLUMNS]
     heat = {name: columns.index(name) for name in (*HEAT_FIELDS, HEATING_FIELD) if name in columns}
-    stated = {HEAT_STATED: True} if coupling.table.get(HEAT_STATED) else {}
+    stated = {name: coupling.table[name] for name in (HEAT_STATED, STEADY_PHOTONS) if coupling.table.get(name)}
     return {int(row[index[0]]): (*(float(row[position]) for position in index[1:]),
                                  {**{name: float(row[position]) for name, position in heat.items()}, **stated})
             for row in coupling.table['rows']}
@@ -504,7 +505,7 @@ def bath_modes(session, records, couplings=None) -> list:
     model.quantum_seam.MechanicalModeData fields: physics, mode, omega [rad/s], gamma = omega / Q [rad/s],
     quality_factor, effective_mass [kg], zero_point_motion [m], g0 [rad/s] (2 pi x the coupling table's g0 [Hz]),
     bath_temperature [K], bath_model, sources ((quality_factor, source), (bath_temperature, source)); HEAT_FIELDS,
-    HEATING_FIELD and HEAT_STATED only where the coupling table has them. The coupling row
+    HEATING_FIELD, HEAT_STATED and STEADY_PHOTONS only where the coupling table has them. The coupling row
     comes from couplings {physics: optomechanical_coupling name} or the solid's first evaluated coupling, matched by
     mechanical_mode; without one effective_mass, zero_point_motion and g0 are NaN (MechanicalModeData refuses them).
     ValueError for an unfilled record or a mode two baths list."""

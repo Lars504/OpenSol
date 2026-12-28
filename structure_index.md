@@ -39,15 +39,15 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 1736-1829
 - open_sol/physics/semiconductor/: lines 1831-1903
 - open_sol/physics/species/: lines 1905-1914
-- open_sol/physics/superfluid/: lines 1916-2018
-- open_sol/plane_wave/: lines 2020-2026
-- open_sol/quantum/: lines 2028-2044
-- open_sol/quantum_well/: lines 2046-2053
-- open_sol/rcwa/: lines 2055-2064
-- open_sol/solvers/: lines 2066-2090
-- open_sol/thin_film/: lines 2092-2098
-- open_sol/viz/: lines 2100-2118
-- open_sol/web/: lines 2120-2157
+- open_sol/physics/superfluid/: lines 1916-2019
+- open_sol/plane_wave/: lines 2021-2027
+- open_sol/quantum/: lines 2029-2045
+- open_sol/quantum_well/: lines 2047-2054
+- open_sol/rcwa/: lines 2056-2065
+- open_sol/solvers/: lines 2067-2091
+- open_sol/thin_film/: lines 2093-2099
+- open_sol/viz/: lines 2101-2119
+- open_sol/web/: lines 2121-2158
 
 ## open_sol/
 
@@ -1952,6 +1952,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `laws.py`: Plain formulas of a superfluid helium-4 film: the van der Waals film potential (optionally retarded) with its derivatives, the same on a bent wall with the curvature energy of the liquid surface (SurfaceLaw), equilibrium thickness, ...
 - `light_heating.py`: Absorbed light that heats the solid and the film and so pushes the film waves ("photothermal back-action"): the solid as a further field of the linear film, the force of the heat on every wave against radiation pressure, the onset of ...
 - `light_pattern.py`: LightPattern: steady light over a flat superfluid film, given as a pattern in the drawing plane
+- `light_rest.py`: The film at rest under the steady heat of absorbed light: temperature of solid and film for a given number of photons, the thickness that goes with it, and the helium data of the waves on it (host numpy).
 - `linear.py`: LinearFilm: small waves of a superfluid film about its static thickness as one system K x = omega B x that later topics extend (background flow, damping, further fields), with the driven response at a frequency and the static response
 - `mode_nonlinearity.py`: How the frequency of a film wave changes with its height, to second order in the amplitude: ModeNonlinearity solves the static and the second-harmonic response a mode drives and gives the shift per squared amplitude and per phonon
 - `modes.py`: Third-sound modes of a LinearFilm: shift-invert eigen solve of its pencil at a target frequency, complete to degenerate partners, and the mode data (effective mass, zero-point thickness, energies, equipartition)
@@ -1970,7 +1971,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_driven_wall.py`: Self-tests of a vibrating solid driven together with its superfluid film (driven_wall.py): a gyroscope on springs, the force of the helium on a wall of any motion, a disk on a post with a vortex against its joint modes, a shaken support, ...
 - `selftests_filled.py`: Self-tests of filled_volume through the models: a plate with one hole full of helium as an outline and in 3D, the open and the filled state of one hole against their limits, refusals, and light that feels the helium in a hole.
 - `selftests_filling.py`: Self-tests of the film on bent walls and on the free surface of filled holes, on the film spaces (no model runs): the wall of a hole up to the thickness at which it fills, waves on it and around a sphere, curvature signs in both spaces, ...
-- `selftests_light_heating.py`: Self-tests of light that heats a superfluid film (light_heating): a strip whose light warms the film itself against the 3 x 3 matrix of a plane wave, and one on a solid of one temperature against its own driven response.
+- `selftests_light_heating.py`: Self-tests of light that heats a superfluid film (light_heating): a strip whose light warms the film itself against the 3 x 3 matrix of a plane wave, one on a solid of one temperature against its own driven response, and the film at rest ...
 - `selftests_nonlinear.py`: Self-tests of superfluid films at finite wave heights: small waves in time, energy and volume, a simple wave, a solitary wave, the frequency shift of a strip against its closed form and against runs in time, and of a disk in two film types.
 - `selftests_optomechanics.py`: Self-tests of superfluid films with light: a coated sphere (shift by a uniform film, by the lowest wave, scattering into the counter-propagating partner, deformation by stored light), a laser-driven film wave in the quantum_noise study, a ...
 - `selftests_pinning.py`: Self-tests of vortex pinning on superfluid films: places of rest, critical flow, capture and the energy balance of pinning sites, release from holes and edges, vortices torn off by waves, rough surfaces, snapshots, marks of holes.

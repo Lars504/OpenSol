@@ -156,7 +156,8 @@ class FilmResonanceSolve:
         info = self.info
         found = ', '.join(resonance.text() for resonance in self.resonances) or 'none'
         return (f"{len(self.resonances)} film resonance(s) nearest {info['target_frequency']:.6g} Hz: {found} "
-                f"({info['n_unknowns']:,} unknowns, {info['operator_applications']} operator applications)")
+                f"({info['n_unknowns']:,} unknowns, {info['operator_applications']} operator applications)"
+                + info.get('at_rest', ''))
 
 
 @dataclass(frozen=True, eq=False)
@@ -212,6 +213,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         if not (math.isfinite(filling.value) and filling.value > 0.0):
             raise ValueError(f'{self.type_text}: {filling.kind} must be > 0, got {filling.value!r}')
         self.helium, self.filling = helium, filling
+        self.cell_temperature = helium.temperature             # [K] of gas and reservoir, also if light warms the film
         self.gravity, self.order = float(gravity), int(order)
         self.retardation_length = retardation_length
         self.target_frequency = float(target_frequency)
@@ -771,10 +773,10 @@ class SuperfluidFilmBase(PhysicsSolver):
                                  f'{value:.4g} m^3: nothing is left for the film. Give more helium or fill fewer holes')
             return {'potential': potential, 'volume': value - self.bulk_volume}
         if kind == PRESSURE_RATIO:
-            return {'potential': potential, 'chemical_potential': -float(pressure_deficit(value,
-                                                                                         self.helium.temperature))}
+            deficit = float(pressure_deficit(value, self.cell_temperature))
+            return {'potential': potential, 'chemical_potential': -deficit}
         if kind == GAS_PRESSURE:
-            deficit = gas_deficit(value, self.helium.temperature)
+            deficit = gas_deficit(value, self.cell_temperature)
             self.helium_amounts = {'helium_chemical_potential': -deficit, 'gas_pressure': value}
             return {'potential': potential, 'chemical_potential': -deficit}
         if kind == HELIUM_DOSE:
@@ -795,7 +797,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         single = float(np.ptp(alpha)) <= 1e-6 * float(alpha.max())
         try:
             state = dose_state(dose, self.filling.value, float(alpha[0]) if single else None, self.retardation_length,
-                               density=helium.density, temperature=helium.temperature, gravity=self.gravity)
+                               density=helium.density, temperature=self.cell_temperature, gravity=self.gravity)
         except ValueError as error:
             raise ValueError(f'{self.label}: {error}') from error
         if not single and dose.area_from == MEASURED_POINT:
@@ -1291,10 +1293,11 @@ class SuperfluidFilmBase(PhysicsSolver):
 
     def solve_eigenfrequencies(self, n_resonances) -> FilmResonanceSolve:
         """The n resonances nearest target_frequency (0: the lowest), nearest first; resonance 1 is shown."""
-        requested = int(n_resonances)
+        requested, notes = int(n_resonances), []
         if self.light_heating is not None:     # searched with the solid at rest, settled below
+            notes += [text for level, text in self.light_heating.rest_state(self) if level == 'warning']
             self.light_heating.take_solid(self, False)
-        film, notes = self.film, []
+        film = self.film
         self.search_report = None if self._eigen_progress is None else SearchReport(self._eigen_progress,
                                                                                     self.wave_searches)
         with warnings.catch_warnings(record=True) as caught:
@@ -1336,6 +1339,10 @@ class SuperfluidFilmBase(PhysicsSolver):
             {'target_frequency': self.target_frequency, 'requested': requested, 'n_unknowns': found.n_unknowns,
              'operator_applications': found.operator_applications, 'converged': found.converged,
              'warnings': notes})
+        warm = {} if self.light_heating is None else self.light_heating.rest_numbers
+        if warm:                               # the only word on it where a study makes no g0 table
+            self.eigen_solve.info['at_rest'] = (f"; steady heat of {warm['steady_photons']:.4g} photons, helium of "
+                                                f"{warm['film_temperature']:.6g} K")
         self.counters['eigen_solves'] += 1
         self.counters['operator_applications'] += found.operator_applications
         for observer in self._mode_observers.values():
@@ -1419,6 +1426,9 @@ class SuperfluidFilmBase(PhysicsSolver):
         if joint is None and not self._drives and self.light_drive is None:
             raise ValueError(f'{self.label}: nothing drives the film (add a pressure_drive or another drive feature)')
         omega = 2.0 * math.pi * float(frequency)
+        for level, text in () if self.light_heating is None else self.light_heating.rest_state(self):
+            if level == 'warning':
+                self.warn_once(('film at rest', text), text)
         if self.film_heat is not None and self.film_heat.at_frequency(omega):      # a term that depends on omega
             self.drop_film()
         if self.light_heating is not None:

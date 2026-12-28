@@ -363,10 +363,14 @@ _FILM_BATH_TEXTS = {
 
 
 def _apply_film_bath(ctx, solver, feature_spec, values, selection):
-    """The solids' bath with the film's own temperature filled in where none is given."""
-    if values['bath_temperature'] is None:
-        values = {**values, 'bath_temperature': float(solver.helium.temperature)}
-    return _SOLID_BATH.apply(ctx, solver, feature_spec, values, selection)
+    """The solids' bath with the film's own temperature filled in where none is given, also that of a film which light
+    warms (light_rest)."""
+    if values['bath_temperature'] is not None:
+        return _SOLID_BATH.apply(ctx, solver, feature_spec, values, selection)
+    runtime = _SOLID_BATH.apply(ctx, solver, feature_spec,
+                                {**values, 'bath_temperature': float(solver.helium.temperature)}, selection)
+    solver.film_heat.laws.append(lambda temperature: runtime.record.values.update(bath_temperature=temperature))
+    return runtime
 
 
 _SOLID_BATH = mechanical_bath_feature(FILM_GRIDS, 'of a superfluid film')

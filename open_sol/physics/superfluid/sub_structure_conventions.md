@@ -155,6 +155,19 @@ objects and every registration point are in the header of `solver.py`. Here is o
   refused there. Its modes are found without heat, only the modes of the list feel it.
 - Columns, the limit of a steady heating worth a warning and its text are shared with vibrating solids
   (`definition_quantum.LIGHT_HEATING_COLUMNS`, `noticed_heating`, `onset_heating`): change them there.
+- `steady_photons` (`light_rest.py`) moves the working point: `rest_state` runs before each solve, `forget_rest` brings
+  the cold film back. `FilmHeatModel.take_rest` then holds the warm state, and only its `laws` / `helium_at` may be
+  asked for helium numbers: a feature that keeps those of the start temperature mixes two films.
+- Two films at rest under light, chosen by `helium_supply`: `film` is fed along itself from a cold place (mu + int s dT
+  that of the filling: thicker where warm), `gas` is isolated and dries until no more evaporates than condenses
+  (thinner, very fast in T). There is no third: a warm film over cold gas without a supply has no steady state.
+- The fed film leaves evaporation unbalanced in `heating_per_photon` (`steady_rise(fed=True)`); without steady_photons
+  the gas is closed, so even heating is not cooled by it. The two numbers differ by far where evaporation cools.
+- The rest state is of order 0 for waves of any order (`static_space`, `new_film(even=True)`, `solid(even=True)`). It
+  solves the heat physics again, so every `HarmonicHeat` is built after it: `LightHeating.solid` checks `is_current`,
+  keep none elsewhere. The modes, stiffness and alpha of a vibrating solid are older than it (its stage runs before).
+- The table of `optical_deformation` counts from the warm film without pull (`DarkFilm.keep`), so heat and pull are not
+  counted twice.
 - `absorption_rate` 0.0 is the statement "no heat" and must never become a default; empty means "from the losses of the
   materials". `HEAT_STATED` goes into the table for both.
 - A solid of one temperature under an evenly coated closed film gets no net heat from a wave: zeta is 0 there.
@@ -333,9 +346,11 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Film fields across different meshes, mode search in a band (one target at a time), GPU assembly, reduced frequency
   sweeps (`ReducedSweepSolver`), expressions of coupled fields in the pressures of a feature.
 - Heat of absorbed light: runs in time, corners, full holes, vortices and flow (the left vector of a wave is another
-  one then), a driven response with a vibrating solid, a solid of one temperature that vibrates, the steady
-  warming in the working point, ballistic phonons (only a warning), light that heats in planar films with a heat
-  physics.
+  one then), a driven response with a vibrating solid, a solid of one temperature that vibrates, ballistic phonons
+  (only a warning), light that heats in planar films with a heat physics. At rest under steady light: helium of the
+  local instead of the mean temperature, a photon number that follows the drive, the T^3 of the conductance, heat along
+  the film, the shift of the optical resonance by the warm solid, a pattern at rest of light from both sides, a
+  vibrating solid that expands and softens (its modes and alpha are those before the light).
 - Typed light: field in the solid, turning around an axis, a `cavity_drive`, `optical_deformation`, dkappa / dx.
 - Periodic (Bloch) cells in 3D: the film space has no phase between opposite faces.
 - Mirror parity: odd waves in 3D. A planar half drawing works with a free (even) or `held_edge` (odd) cut line, but

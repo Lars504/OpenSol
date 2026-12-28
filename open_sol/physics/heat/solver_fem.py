@@ -228,6 +228,11 @@ class FEMHeatMixin:
         self._surface_law = SurfaceLawTerm(self, law)
         self.system.operator_dirty = True
 
+    def detach_surface_law(self) -> None:
+        """Take the law away again: the temperature stays as solved with it, the operator is that of the solid alone."""
+        self._surface_law.detach()
+        self._surface_law = None
+
     def _checked_surface_law(self, transient):
         """The SurfaceLawTerm of this step, None without one."""
         if self._surface_law is None:
