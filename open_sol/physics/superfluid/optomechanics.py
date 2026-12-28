@@ -395,6 +395,14 @@ def relative_splitting(film, mode) -> float:
     return abs(work.imag) / mode.total_energy
 
 
+def _turned_pulls(closed, opened) -> np.ndarray:
+    """(n,) pull of light that is turned around, in the closed form with the size of the table's rate, of `_amplitudes`
+    (opened None: closed cavity): the pattern of the light pulls with twice G (optics.py header)."""
+    even = np.abs(closed[:, 0])
+    used = even if opened is None else np.abs(opened[:, 0])
+    return 2.0 * closed[:, 0] * np.divide(used, even, out=np.ones_like(even), where=even > 0.0)
+
+
 class FilmOptomechanicalCoupling:
     """Runtime of an optomechanical_coupling feature on a film: its settings and the table of the last evaluate. The
     studies read name, optical_physics, optical_mode, axial_wavenumber, evaluate, messages, mode_messages, table,
@@ -542,10 +550,8 @@ class FilmOptomechanicalCoupling:
             if self.scattering == FORWARD:
                 pulls = [pull * rate / even if even else pull
                          for pull, rate, even in zip(closed[:, 0], rates, even_rates)]
-            else:                                      # the pattern of the light pulls with twice G (optics.py header)
-                even = np.abs(closed[:, 0])
-                used = even if opened is None else np.abs(opened[:, 0])
-                pulls = 2.0 * closed[:, 0] * np.divide(used, even, out=np.ones_like(even), where=even > 0.0)
+            else:
+                pulls = _turned_pulls(closed, opened)
             found = heating.rows(solver, optical, samples, pulls, rates, qualities)
             extra += LIGHT_HEATING_COLUMNS
             rows = [row + own for row, own in zip(rows, found)]
@@ -630,16 +636,26 @@ class FilmOptomechanicalCoupling:
         if solver.wall_motion is not None:
             solid = _SolidPart(self, solver, 'open' if samples.is_open else 'closed')
             amplitudes = amplitudes + solid.changes(waves)[1]
-        held = solver.corner_helium()
+        held, changes = solver.corner_helium(), None
         if held is not None:
             corners = _CornerLight(held, optical, self.optical_mode, samples)
-            amplitudes = amplitudes + self._corner_amplitudes(corners, corners.changes(waves), not samples.is_open)
+            changes = corners.changes(waves)
+            amplitudes = amplitudes + self._corner_amplitudes(corners, changes, not samples.is_open)
+        forces = [{}] * len(found)
+        if heat:                                       # never with a wall that moves: refused beside a temperature
+            closed = amplitudes
+            if samples.is_open:
+                closed = self._amplitudes(samples, at_samples, True)
+                closed = closed if held is None else closed + self._corner_amplitudes(corners, changes, True)
+            forces = [dict(zip(HEAT_FIELDS, (force.zeta.real, 0.0 - force.zeta.imag, force.power_per_photon)))
+                      for force in solver.light_heating.opposite_forces(solver, optical, samples, waves,
+                                                                        _turned_pulls(closed, amplitudes))]
         result = []
-        for (mode, share), (coupling, _) in zip(found, amplitudes):
+        for (mode, share), (coupling, _), force in zip(found, amplitudes, forces):
             mass = mode.effective_mass(1.0) * solver.mirror_factor
             rate = float(counter_propagating_vacuum_rate(abs(coupling), mass, mode.omega.real, self.film_wave))
             result.append({'frequency': mode.frequency, 'rate': rate / _TWO_PI,
-                           'quality': self._quality(SimpleNamespace(q_factor=mode.q_factor)), 'share': share})
+                           'quality': self._quality(SimpleNamespace(q_factor=mode.q_factor)), 'share': share, **force})
         return result
 
     def _edge_messages(self, solver, edges, motion, pulls, errors, layer) -> list:

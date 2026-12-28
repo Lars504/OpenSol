@@ -58,6 +58,7 @@ from ...model.definition_quantum import noticed_heating
 from ..acoustics.signals import Signal
 from ..heat.harmonic_heat import LumpedSolid
 from .heating import _NOTHING, _SETTLED, SolvedHeat
+from .light_heating import IN_TIME
 from .nonlinear import STEPS_PER_PERIOD, signal_step
 
 AT_ONCE = 20.0                 # linewidth [Hz] / fastest frequency of the run from which light follows at once
@@ -152,7 +153,7 @@ class LightInTime:
     def build(self, stepper) -> None:
         """The light on this film, with every refusal."""
         solver, heating, drive = stepper.solver, self._heating(), self.drive
-        heating._refuse(solver)
+        heating.refuse(solver, IN_TIME)
         if solver.corner_helium() is not None:
             raise ValueError(f'{self.label}: the light on helium in inner corners is not known here: leave '
                              'corner_helium out')

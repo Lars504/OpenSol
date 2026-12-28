@@ -20,7 +20,7 @@ from .definition_corners import CORNER_FEATURE
 from .definition_filling import AUTOMATIC, FILLED_FEATURE
 from .definition_thermal import _SOLID_PARAMS, SUBSTRATE_FEATURE, heat_physics_texts
 from .definition_vortices import FLOW_FEATURES, MOTION_FEATURE
-from .light_heating import FILM, SOLID, LightDrive, LightHeating
+from .light_heating import FILM, IN_TIME, NOT_IN_A_FLOW, SOLID, LightDrive, LightHeating
 from .light_in_time import NO_HEAT, NO_LIGHT_MODEL, RESTS_COLD, TURNED_LIGHT
 from .light_rest import ALONG_FILM, FIXED_AMOUNTS, FROM_GAS, GAS_NEEDS, NO_SOLID, LightRest
 from .optomechanics import FORWARD
@@ -181,8 +181,10 @@ def _validate_heating(vctx, physics_spec, feature_spec, values):
     if on_vibrating_solid(vctx, physics_spec) and any(lumped):
         texts.append('the solid vibrates under the film, and how a solid of one temperature pushes its own vibration '
                      'is not known: name its heat_physics instead of solid_heat_capacity and solid_conductance')
-    if enabled(physics_spec, *FLOW_FEATURES, MOTION_FEATURE):
-        texts.append('not together with vortices or a steady flow of the film: remove one of the two')
+    if vctx.study_type == TIME_DEPENDENT_STUDY and IN_TIME in NOT_IN_A_FLOW and enabled(
+            physics_spec, *FLOW_FEATURES, MOTION_FEATURE):
+        texts.append(f'{NOT_IN_A_FLOW[IN_TIME]} is not known with vortices or a steady flow of the film: remove one of '
+                     'the two')
     if enabled(physics_spec, FILLED_FEATURE) or settings.get('hole_filling') == AUTOMATIC:
         texts.append('not together with holes full of helium: their temperature is not solved')
     if not in_solid and not enabled(physics_spec, EVAPORATION_FEATURE, SUBSTRATE_FEATURE):
@@ -299,6 +301,7 @@ def _in_time_issues(vctx, physics_spec, values, heating, path) -> list:
     return issues
 
 
+_NOT_YET = f'Not with a flow: {" and ".join(NOT_IN_A_FLOW.values())}.' if NOT_IN_A_FLOW else ''
 _COLUMN_NAMES = ', '.join(name for name, _ in LIGHT_HEATING_COLUMNS)
 FEATURES = (
     FeatureType(
@@ -388,7 +391,13 @@ FEATURES = (
             'push in units of that of the same light, for the wave with the light and the one against it alike, and '
             'onset_photon_number counts photons of the driven light wave with the laser at the best detuning '
             '(film_wave travelling). Such waves are short: the solid under the film needs elements below '
-            'radius / order. Not with vortices or holes full of helium.\n\n'
+            'radius / order. Not with holes full of helium.\n\n'
+            'With vortices or a steady flow every wave gets a push of its own, and of light of scattering '
+            'counter_propagating the wave with it and the one against it differ in frequency, damping and push. The '
+            'heat of a spot stays in place while the superfluid flows on; heating_per_photon is that without the flow. '
+            'With steady_photons the flow is that on the warm film, with the superfluid fraction of each place; the '
+            'waves have that of the mean temperature. '
+            f'{_NOT_YET}\n\n'
             f'In a time_dependent study the {LIGHT_DRIVE_FEATURE} heats film and solid step by step (heat_physics of '
             'an axisymmetric model, or a solid of one temperature): the steady warming builds up in the run itself, '
             'from the film at rest without light, so steady_photons is refused there. Not in time: light that runs '

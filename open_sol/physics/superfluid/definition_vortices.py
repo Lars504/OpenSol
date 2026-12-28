@@ -32,6 +32,7 @@ _SIGNS = {COUNTER_CLOCKWISE: 1, CLOCKWISE: -1, MIXED: 0}
 AT_RADIUS, NEVER = 'at_radius', 'never'                        # vortex_motion.capture
 MAKING_SPEEDS = ('release_velocity', 'pair_velocity')          # of vortex_motion: they make vortices
 STRENGTHS = ('depth', 'thickness_change', 'critical_velocity')  # pin_site: exactly one is given
+_NOTICED_SPREAD = 1e-3         # of the superfluid fraction along a warm film, from which vortex_splitting tells it
 MAX_TRACKS = 50                # vortices whose paths, and holes whose quanta, the motion result lists
 _GRIDS = (TRIANGLE_MESH,)
 
@@ -259,11 +260,28 @@ def _splitting_result(session, solver, record, feature_spec, options, columns=_S
         raise ResultNotSolved(f"{SPLITTING_FEATURE} '{feature_spec.name}': not solved yet (run one of the studies "
                               f"{', '.join(EIGEN_STUDIES)})")
     columns = columns + ((SOLID_COLUMNS[0],) if solver.solid_name is not None else ()) + _SOLVED_COLUMNS
+    return _table(columns, record.rows, warnings=list(record.notes), **_splitting_heat_notes(solver))
+
+
+def _splitting_heat_notes(solver) -> dict:
+    """{} or {'notes': [text]} about waves whose temperature changes, and about a film that is warm at rest."""
     heat = solver.film_heat
-    notes = {} if heat is None or heat.name is None else {'notes': [
-        f"first_order_splitting is that of the waves at rest without the heat of '{heat.name}'; solved_splitting "
-        'has it']}
-    return _table(columns, record.rows, warnings=list(record.notes), **notes)
+    if heat is None or heat.name is None:
+        return {}
+    from .vortex_light import is_warmed, local_helium
+    if not is_warmed(solver):
+        return {'notes': [f"first_order_splitting is that of the waves at rest without the heat of '{heat.name}'; "
+                          'solved_splitting has it']}
+    texts = [f'both splittings are those of the film as warm as it rests, {solver.helium.temperature:.6g} K in the '
+             f"mean; first_order_splitting leaves out how the waves change that temperature ('{heat.name}'), "
+             'solved_splitting has it']
+    thickness = solver.profile.thickness
+    spread = float(np.max(np.abs(np.asarray(local_helium(solver).superfluid_fraction(thickness))
+                                 / np.asarray(solver.helium.superfluid_fraction(thickness)) - 1.0)))
+    if spread > _NOTICED_SPREAD:
+        texts.append('the flow has the superfluid fraction of each place, the waves that of the mean temperature, up '
+                     f'to {spread:.2g} of it apart: the splittings are off by a share of no more than about this')
+    return {'notes': texts}
 
 
 def _require_solved(solver, feature_spec) -> None:

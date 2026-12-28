@@ -10,7 +10,9 @@ S. Forstner et al., New J. Phys. 21, 053029 (2019)). Host numpy, scipy inside fu
 # fraction that does not depend on the thickness). The dent of the static film is v0^2 / (2 c3^2) of the thickness: 0.05 %
 # 0.2 um away from a single vortex in a 10 nm film, second order in the flow, the same for both senses of a wave. The flow
 # itself is found on the film without that dent (its effect on v0 is of third order). On a film that heat warms rho_s is
-# that at the temperature of each place (vortex_light.local_helium), for the waves that of their one temperature.
+# that at the temperature of each place (vortex_light.local_helium), for the waves that of their one temperature. For
+# them v0 then has a small divergence, which costs no energy (the two terms of w v0 above are each other's adjoint for
+# any v0), and the splitting is off by less than the largest relative difference of the two rho_s.
 # The vortices do not follow the motion of the wave (they stay put or move by vortex_motion), and the sound that a moving
 # vortex sends out is left out: both are of the order (v0 / c3)^2 too. In a time-dependent run the film at rest, and with
 # it the dent, stays that of the first arrangement; only v0 itself follows the vortices.
@@ -1142,7 +1144,8 @@ class FilmVortices:
             modes = solve_film_modes(solver.new_film(), solver.target_frequency, count,
                                      eigen_solver=solver.eigen_solver, report=solver.search_report,
                                      what='waves against the flow').modes
-            return modes if heat is None else heat.own_frequencies(solver, modes)
+            modes = modes if heat is None else heat.own_frequencies(solver, modes)
+            return modes if solver.warm_solid is None else solver.warm_solid.settled(solver, modes)
 
     @contextmanager
     def reversed(self):
