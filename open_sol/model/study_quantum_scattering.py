@@ -303,6 +303,10 @@ def solve_scattering_drive(run, record, optical, couplings, detunings_of) -> Non
     if np.isnan(numbers['occupation'][0]).any():
         first = waves[int(np.argmin(numbers['optical_damping'][0] + np.array([wave.omega / wave.quality_factor
                                                                               for wave in waves])))]
+        if threshold > float(values['power']):      # the stability test drowns in the rate of the light
+            raise ValueError(f"{label}: {_wave_text(first)} is as good as undamped (Q = {first.quality_factor:.3g}), "
+                             'so it has no steady noise that can be computed. Give the solid a mechanical_loss_factor, '
+                             'or leave the wave out of the mechanical_bath (first_mode, n_modes)')
         raise ValueError(f"{label}: {values['power']:.4g} W is above the threshold of {threshold:.4g} W at a detuning "
                          f'of {rad_to_hz(detunings[0]):.4g} Hz: the light makes {_wave_text(first)} grow by itself '
                          '(Brillouin lasing), where the linear theory of this study ends. Lower the power below the '
