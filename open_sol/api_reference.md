@@ -1048,26 +1048,26 @@ Line ranges in api_reference.md (Read with offset / limit; Grep '^## ' lists the
 - lines 37377-37386: Coupling type `solid_migration_stress` - Start stress (solid mechanics -> electromigration)
 - lines 37388-37395: Coupling type `solid_moving_mesh` - Structure drives mesh (solid mechanics -> moving mesh)
 - lines 37397-37439: Coupling type `solid_semiconductor_stress` - Stress effects in semiconductors (solid mechanics -> drift-diffusion)
-- lines 37441-37494: Coupling type `solid_superfluid_motion` - Vibration under the film (solid <-> superfluid film)
-- lines 37496-37515: Coupling type `superfluid_heat_evaporation` - Evaporation cooling (superfluid film -> heat)
-- lines 37517-37596: Study type `eigenfrequency` - Eigenfrequency
-- lines 37598-37627: Study type `electrostatic_pull_in` - Electrostatic pull-in
-- lines 37629-37677: Study type `frequency_domain` - Frequency domain
-- lines 37679-37766: Study type `frequency_response` - Frequency response
-- lines 37768-37792: Study type `linear_buckling` - Linear buckling
-- lines 37794-37828: Study type `load_path` - Load path (snap-through)
-- lines 37830-37849: Study type `mode_analysis` - Mode analysis
-- lines 37851-37883: Study type `nonlinear_frequency_domain` - Nonlinear frequency domain
-- lines 37885-37968: Study type `optimization` - Optimization
-- lines 37970-37995: Study type `optomechanics` - Optomechanics
-- lines 37997-38045: Study type `periodic_steady_state` - Periodic steady state
-- lines 38047-38070: Study type `port_sweep` - Port sweep
-- lines 38072-38123: Study type `quantum_noise` - Quantum noise
-- lines 38125-38146: Study type `stationary` - Stationary
-- lines 38148-38180: Study type `thermal_noise` - Thermal noise
-- lines 38182-38197: Study type `time_dependent` - Time dependent
-- lines 38199-38276: Templates
-- lines 38278-38571: Results, reports and files
+- lines 37441-37495: Coupling type `solid_superfluid_motion` - Vibration under the film (solid <-> superfluid film)
+- lines 37497-37516: Coupling type `superfluid_heat_evaporation` - Evaporation cooling (superfluid film -> heat)
+- lines 37518-37597: Study type `eigenfrequency` - Eigenfrequency
+- lines 37599-37628: Study type `electrostatic_pull_in` - Electrostatic pull-in
+- lines 37630-37678: Study type `frequency_domain` - Frequency domain
+- lines 37680-37767: Study type `frequency_response` - Frequency response
+- lines 37769-37793: Study type `linear_buckling` - Linear buckling
+- lines 37795-37829: Study type `load_path` - Load path (snap-through)
+- lines 37831-37850: Study type `mode_analysis` - Mode analysis
+- lines 37852-37884: Study type `nonlinear_frequency_domain` - Nonlinear frequency domain
+- lines 37886-37969: Study type `optimization` - Optimization
+- lines 37971-37996: Study type `optomechanics` - Optomechanics
+- lines 37998-38046: Study type `periodic_steady_state` - Periodic steady state
+- lines 38048-38071: Study type `port_sweep` - Port sweep
+- lines 38073-38124: Study type `quantum_noise` - Quantum noise
+- lines 38126-38147: Study type `stationary` - Stationary
+- lines 38149-38181: Study type `thermal_noise` - Thermal noise
+- lines 38183-38198: Study type `time_dependent` - Time dependent
+- lines 38200-38277: Templates
+- lines 38279-38572: Results, reports and files
 
 ## Model spec
 
@@ -37457,7 +37457,8 @@ The study (eigenfrequency, optomechanics, quantum_noise) solves the solid first;
 - Not with light.
 - That pair also runs in a time_dependent study: waves of any height, vortices that move, form and leave, and the solid in its vibration modes (both partners, so that vortices can turn its swing) move together, step by step;
   - solid_motion of the film records it.
-- Drives there: displacements and (azimuthal_order 0) loads of the solid as functions of t, pressure_signal, initial_mode, light_drive (with shift_per_displacement; light that does not heat).
+- Drives there: displacements and (azimuthal_order 0) loads of the solid as functions of t, pressure_signal, initial_mode, light_drive (with shift_per_displacement).
+- The film takes its temperature there: film_temperature, evaporation, substrate_conductance, heat_signal and the heat of the light, also with vortices; the solid does not expand by it.
 - A mechanical_loss_factor keeps its value for joint waves within a tenth of the frequency of the bare mode (to 0.5 %; it falls off far from it).
 - Free rigid motions of the solid are left out (the log says so).
 - Damping: Q of the joint modes from loss factors of the solid (even damping; not its thermoelastic or gas film damping), linear_damping of the film (acts on the superflow relative to the wall; not with full holes) and film_temperature with evaporation and substrate_conductance;
@@ -37476,7 +37477,7 @@ The study (eigenfrequency, optomechanics, quantum_noise) solves the solid first;
 - The solid then needs a support and constant moduli (losses: mechanical_loss_factor), sweep_method direct; not with a heat_physics in substrate_conductance, full holes, corner_helium or light.
 - Heat of the light: the light_heating of the film (with heat_physics) pushes both together, that of the solid is refused.
 - Heat of the film beside a flow: the entropy goes with the wall and the superflow relative to it leaves it behind, evaporation goes by the potential seen from the wall.
-- Refused in all studies: flow with light_heating, full holes, corner_helium or mirror planes; piezoelectric, guided, periodic or absorbing solids.
+- Refused in all studies: flow with light_heating (but in time), full holes, corner_helium or mirror planes; piezoelectric, guided, periodic or absorbing solids.
 - Left out: pressure of the helium at rest on the solid, terms of film thickness / radius of the wall, change of the attraction by bending, strain that opens an inner corner, pressure of a flow on the solid (second order in its speed), sound in helium (warning above omega l / c1 = 0.3, error above 1) and gas.
 
 - Source physics type solid_mechanics or solid_mechanics_3d; target physics type superfluid_film_axisymmetric or superfluid_film_3d or superfluid_film; across meshes: not allowed (one mesh)
