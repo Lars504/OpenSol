@@ -341,22 +341,25 @@ def assemble_stress_load_3d(dofs, stress, elements=None) -> np.ndarray:
     return result
 
 
-def assemble_strain_source_3d(dofs, displacement, beta, elements=None) -> np.ndarray:
+def assemble_strain_source_3d(dofs, displacement, beta, elements=None, load_dofs=None) -> np.ndarray:
     """Scalar vector (n,) of int phi_a (beta . eps(u)) dV on the map's Lagrange basis (the transpose of
     assemble_stress_load_3d of beta theta) for nodal displacement (n, 3) real or complex (a complex vector then), beta
-    (n_elements, 6) Voigt rows per element (engineering shear); thermoelastic damping's strain-rate heat source."""
+    (n_elements, 6) Voigt rows per element (engineering shear); load_dofs: the scalar map of phi_a and of the result on
+    the same mesh (None: dofs); thermoelastic damping's strain-rate heat source."""
     _require_vector(dofs, 'assemble_strain_source_3d')
     mesh = dofs.mesh
     beta = np.asarray(beta, dtype=np.float64)
     displacement = np.asarray(displacement).reshape(-1)
     elements = _element_list(mesh, elements)
-    result = np.zeros(dofs.n_dofs, dtype=np.result_type(displacement, np.float64))
-    for chunk, geometry, rule in rule_chunks_3d(dofs, elements, _rule_degree(2 * dofs.order - 1, None)):
-        values, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
+    onto = dofs if load_dofs is None else load_dofs
+    result = np.zeros(onto.n_dofs, dtype=np.result_type(displacement, np.float64))
+    for chunk, geometry, rule in rule_chunks_3d(dofs, elements, _rule_degree(dofs.order + onto.order - 1, None)):
+        values, _ = lagrange_basis_3d(onto.order, rule.points)
+        _, reference_gradients = lagrange_basis_3d(dofs.order, rule.points)
         operator = strain_operator_3d(piola_vectors_3d(reference_gradients, geometry))
         local_u = displacement[vector_dofs_3d(dofs.element_dofs[chunk])]
         source = np.einsum('mqki,mi,mk->mq', operator, local_u, beta[chunk])
-        scatter_add(result, dofs.element_dofs[chunk], (source * _volume_weights(geometry, rule)) @ values)
+        scatter_add(result, onto.element_dofs[chunk], (source * _volume_weights(geometry, rule)) @ values)
     return result
 
 

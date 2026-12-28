@@ -251,15 +251,18 @@ def assemble_stress_load(dofs, stress, *, axisymmetric=False, weight=None) -> np
     return result
 
 
-def assemble_strain_source(dofs, displacement, beta, *, axisymmetric=False, elements=None) -> np.ndarray:
+def assemble_strain_source(dofs, displacement, beta, *, axisymmetric=False, elements=None,
+                           load_dofs=None) -> np.ndarray:
     """Scalar vector (n,) of int phi_a (beta . eps(u)) dV (x 2 pi r: whole rings) on the map's Lagrange basis: the
     transpose of the thermal stress load (assemble_stress_load of beta theta), for nodal displacement (n, 2) real or
     complex (a complex vector then), beta (n_mesh_elements, k) per element in the Voigt rows (engineering shear);
-    elements: bool per dofs element integrated (None = all). Thermoelastic damping's strain-rate heat source."""
+    elements: bool per dofs element integrated (None = all); load_dofs: the scalar map of phi_a and of the result, on
+    the same mesh and with every element integrated (None: dofs). Thermoelastic damping's strain-rate heat source."""
     beta = np.asarray(beta, dtype=np.float64)
     displacement = np.asarray(displacement).reshape(-1)
-    result = np.zeros(dofs.n_dofs, dtype=np.result_type(displacement, np.float64))
-    for positions, rule in _groups(dofs, axisymmetric, max(2 * dofs.order - 1, 2)):
+    onto = dofs if load_dofs is None else load_dofs
+    result = np.zeros(onto.n_dofs, dtype=np.result_type(displacement, np.float64))
+    for positions, rule in _groups(dofs, axisymmetric, max(dofs.order + onto.order - 1, 2)):
         if elements is not None:
             positions = positions[np.asarray(elements, dtype=bool)[positions]]
             if not positions.size:
@@ -267,8 +270,9 @@ def assemble_strain_source(dofs, displacement, beta, *, axisymmetric=False, elem
         _, operator, weights = _operator_at(dofs, positions, rule, axisymmetric)
         local_u = displacement[vector_dofs(dofs.element_dofs[positions])]               # (m, 2 n)
         source = np.einsum('mqki,mi,mk->mq', operator, local_u, beta[dofs.elements[positions]])
-        local = (source * weights) @ lagrange_basis(dofs.order, rule.points)[0]         # (m, n)
-        scatter_add(result, dofs.element_dofs[positions], local)
+        local = (source * weights) @ lagrange_basis(onto.order, rule.points)[0]         # (m, n)
+        places = positions if load_dofs is None else onto.element_position[dofs.elements[positions]]
+        scatter_add(result, onto.element_dofs[places], local)
     return result
 
 

@@ -167,13 +167,20 @@ def _check_harmonic(results_by_name):
     heat.finalize()
     adrift = HarmonicHeat(heat)
     checks.add_raises('steady_without_a_cold_place', lambda: adrift.solve(0.0, adrift.load(1.0 * everywhere)))
+    ends = mesh.points[mesh.edges]
+    walls = [np.flatnonzero((np.abs(ends[:, :, axis] - place) < 1e-12).all(axis=1))
+             for axis, place in ((1, length), (0, HARMONIC_RADIUS))]
+    # order 1, steady, 1 W/m^3 x cos(phi) in the rod, its wall to a film: theta = c r - r^2 / (3 k), quadratic
+    turned, around = HarmonicHeat(heat, 1), outline_film_space(mesh, walls[1], everywhere, azimuthal_order=1)
+    c, g = HARMONIC_RADIUS / 3.0, HARMONIC_FILM
+    slope = (2.0 * c + g * HARMONIC_RADIUS * c / k) / (k + g * HARMONIC_RADIUS)
+    theta = turned.surface(around) @ turned.solve(0.0, turned.load(1.0 * everywhere), turned.boundary(around, g))
+    checks.add_error('around_the_axis', np.abs(theta / (HARMONIC_RADIUS * (slope - c / k)) - 1.0).max(), 1e-6)
     heat.set_face_bc('y_lo', BCSide('dirichlet', value=HARMONIC_TEMPERATURE))
     checks.add_raises('changed_heat_physics', lambda: adrift.load(1.0 * everywhere), RuntimeError)
     solid = HarmonicHeat(heat)
 
-    ends = mesh.points[mesh.edges]
-    lid, wall = (outline_film_space(mesh, np.flatnonzero((np.abs(ends[:, :, axis] - place) < 1e-12).all(axis=1)),
-                                    everywhere) for axis, place in ((1, length), (0, HARMONIC_RADIUS)))
+    lid, wall = (outline_film_space(mesh, edges, everywhere) for edges in walls)
     area = math.pi * HARMONIC_RADIUS ** 2
     density = everywhere / (area * length)                                                  # 1 W
     load, reads, height = solid.load(density), solid.surface(wall), wall.dof_points[:, 1]
@@ -237,6 +244,7 @@ AXISYMMETRIC_SELFTEST_CASES = (
                      'quadratic triangle cells: the oscillating temperature along the wall (read by a film space), the '
                      'heat into the cold end and into a film of complex conductance on the lid against the closed form '
                      f'with cosh and sinh, tolerance {HARMONIC_TOLERANCE:g}; stored + film + sink = heat to 1e-10; a '
-                     'solid of one temperature; a refusal of steady heat without a cold place. No run.'),
+                     'solid of one temperature; steady heat of azimuthal order 1, whose solution is quadratic; a '
+                     'refusal of steady heat without a cold place. No run.'),
         specs=no_runs, check=_check_harmonic),
 )

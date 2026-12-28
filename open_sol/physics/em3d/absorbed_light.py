@@ -29,7 +29,8 @@ class ElementHeat:
     rate: float               # kappa_abs [rad/s], energy: N photons give N hbar omega rate [W]
     density: np.ndarray       # float64 (n_elements,) [W/m^3] per W
     power: np.ndarray         # float64 (n_elements,) [W] per W: its integrals
-    energy_density: np.ndarray   # float64 (n_elements,) [1/m^3] Re(eps) |e|^2, its integral over the window 1
+    energy_density: np.ndarray   # float64 (n_elements,) [1/m^3] Re(eps) |e|^2 (counter_propagating: as power), over
+    #                              the forward integral over the window
     permittivity: np.ndarray  # float64 (n_elements,) mean Re(eps) where there is light, else 0
     rate_text: str            # where the rate comes from
     place_text: str           # where the place comes from, a further clause of rate_text
@@ -85,7 +86,8 @@ def element_heat(optical, resonance, number, rate=None, counter_propagating=Fals
     power, density, energy, permittivity = (np.zeros(count) for _ in range(4))
     power[elements] = (pattern * signs).sum(axis=1) / total
     density[elements] = power[elements] / volumes
-    energy[elements], permittivity[elements] = stored.sum(axis=1) / float(stored.sum()) / volumes, eps
+    energy[elements] = (stored * signs).sum(axis=1) / float(stored.sum()) / volumes
+    permittivity[elements] = eps
     return ElementHeat(float(rate), density, power, energy, permittivity, text, place, tuple(messages))
 
 

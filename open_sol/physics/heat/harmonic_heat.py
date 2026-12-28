@@ -10,6 +10,13 @@ between the solid and a film on its surface, and HeatForce, what absorbed light 
 # the same temperature with and without the planes, and a total [W] or [J/K] (load.sum(), balance) is of the drawn
 # part: the whole device has 2 per plane times as much.
 #
+# Azimuthal order m >= 1 (azimuthal_order, triangles): theta = amplitude of exp(-+ j m phi), on the assembled triangles
+# of an order-0 heat physics: + int m^2 k_rr / r^2 theta theta* dV (k along phi is that along r, as in fv_diffusion),
+# and theta = 0 on the axis. Loads and film are amplitudes of the same order with the same measure 2 pi r, that of a
+# film space of any order. In depth the ripple falls as exp(-q z), q^2 = (m / r)^2 + j omega rho cp / k, so high orders
+# need elements below r / m under the film (`messages`). The other parts of the ripple always cool it: no cold place
+# needed.
+#
 # Operator. The one of the solved steady state: k at the local steady temperature, radiation with its slope 4 eps sigma
 # T^3. Left out: the change of k (and of a contact resistance R(T)) with theta, a term k'(T) theta grad T of about
 # n x (steady rise / T) of the flux for k ~ T^n; `messages` says when that counts.
@@ -35,6 +42,8 @@ from .thermal_network import ThermalSystem
 KEPT_FACTORS = 4            # frequencies whose factor stays (the oldest goes first)
 KEPT_FACTORS_3D = 2         # tetrahedra: 50,000 quadratic unknowns take 1.3 GB each
 COLD = 5.0                  # [K] below it room-temperature k and cp are wrong by orders of magnitude
+_ON_AXIS = 1e-9             # radius / largest radius of an unknown on the axis
+_SEEN = 0.05                 # x the largest temperature under the film: elements that a wave warms less do not matter
 UNEVEN = 0.01               # steady spread of T / T in the solid above which `messages` names the neglected k'(T)
 
 
@@ -150,19 +159,21 @@ class HarmonicSolid:
         """[m] shortest side of the box around the solid (one temperature: inf)."""
         return math.inf
 
-    def messages(self, omega) -> list:
-        """(level, text) for the user, level 'warning' or 'info', about this solid at omega [rad/s] > 0."""
+    def messages(self, omega, waves=None) -> list:
+        """(level, text) for the user, level 'warning' or 'info', about this solid at omega [rad/s] > 0; waves (n, k):
+        temperatures of k waves, to look where they are warm (azimuthal orders >= 1)."""
         found = [('warning', self.no_sink_text())] if self.regions_without_sink() else []
         return found + self.notes
 
 
 class HarmonicHeat(HarmonicSolid):
     """The solid of a solved heat physics (FEMHeatPhysics, axisymmetric; FEMHeatPhysics3D) in the state of its last
-    steady solve: build it after that solve and again after every further one. Measure and mirror planes: header."""
+    steady solve: build it after that solve and again after every further one; azimuthal_order m >= 1: heat that runs
+    around the axis (triangles). Measure and mirror planes: header."""
 
-    def __init__(self, solver):
+    def __init__(self, solver, azimuthal_order=0):
         _check_solver(solver)
-        self.solver, self._thermal = solver, ThermalSystem(solver)
+        self.solver, self._thermal, self.azimuthal_order = solver, ThermalSystem(solver), int(azimuthal_order)
         self._operator = solver.system._reduced                    # the assembly this solid is made of
         system, measure = solver.system, self._thermal.ring_measure
         capacity, stiffness = self._thermal.capacity(), self._thermal.stiffness()
@@ -176,12 +187,37 @@ class HarmonicHeat(HarmonicSolid):
             self.solid = system.dofs.element_position >= 0
             if system.carriers is not None:                        # insulators under a thin shell
                 self.solid &= ~system.carriers
+        self._kept = self._under_film = None         # unknowns off the axis (order >= 1); a film above it
+        if self.azimuthal_order:
+            ripple = self._around_axis()             # sets _kept
+            capacity, stiffness = (matrix[self._kept][:, self._kept] for matrix in (capacity, stiffness + ripple))
         super().__init__(f"heat '{solver.name}'", capacity * measure, stiffness * measure,
                          self.load(np.where(self.solid, self._heat_capacity, 0.0)))
         if any(layer['law'] is not None for layer in solver._contact_layers):
             self.notes.append(('info', f'{self.name}: the contact resistance that depends on the temperature stays at '
                                        'its steady value'))
         self._note_uneven()
+
+    def _around_axis(self):
+        """The conduction around the axis at order m (header) on the unknowns of ThermalSystem; sets `_kept`."""
+        from ...fem.assembly import assemble_mass
+        system, order = self.solver.system, self.azimuthal_order
+        for found, what in ((self._thermal.tetrahedra, 'tetrahedra'), (system.shells, 'a thin shell'),
+                            (system.stretch is not None, 'an infinite-element layer')):
+            if found:
+                raise ValueError(f"heat '{self.solver.name}': heat that runs around the axis (azimuthal order {order}) "
+                                 f'is not known with {what}')
+        along = self.solver._coefficient_tensor(self.solver.domain.materials)[:, 0, 0]
+        ripple = assemble_mass(system.dofs, lambda points, elements: along[elements][:, None]
+                               * (order / points[..., 0]) ** 2, axisymmetric=True)
+        free, reduction = system._free, system.reduction
+        ripple, radius = ripple[free][:, free], system.dofs.dof_points()[free, 0]
+        on_axis = radius <= _ON_AXIS * float(radius.max())
+        if reduction is not None:
+            chosen = reduction.prolongation()
+            ripple, on_axis = chosen.T @ ripple @ chosen, reduction.any_rows(on_axis)
+        self._kept = np.flatnonzero(~on_axis)
+        return ripple.tocsr()
 
     def _note_uneven(self) -> None:
         temperature = np.asarray(to_host(self.solver.T), dtype=np.float64)[self.solid]
@@ -228,9 +264,36 @@ class HarmonicHeat(HarmonicSolid):
         """(n,) [W] of a heat density [W/m^3] per mesh element. One of integral 1 W over the drawn part (`power`) is a
         unit load, and load @ theta is then the mean of theta over the heat. Heat on held unknowns goes straight into
         the sink and is not in load.sum()."""
-        load = self._assembled(density)[self.solver.system._free]
-        reduction = self.solver.system.reduction
-        return load if reduction is None else reduction.restrict(load)
+        return self._on_unknowns(self._assembled(density))
+
+    def _on_unknowns(self, load) -> np.ndarray:
+        load, reduction = load[self.solver.system._free], self.solver.system.reduction
+        load = load if reduction is None else reduction.restrict(load)
+        return load if self._kept is None else load[self._kept]
+
+    def strain_load(self, dofs, shape, beta) -> np.ndarray:
+        """b (n,) [N/K] of a vibration: int beta : eps(u) phi_i dV of a shape u (n_dofs, components) on the Lagrange map
+        `dofs` of a solid on the mesh of this physics, beta per mesh element (mechanics.thermoelastic.thermal_stress).
+        b @ theta is the force of theta on the vibration, -j omega T0 b x the heat that an amplitude x makes. At
+        azimuthal order m, u = (u_r, u_z, u_phi) with u_phi a quarter wave behind (superfluid.wall_motion)."""
+        from ...fem.elasticity import assemble_strain_source
+        from ...fem.elasticity3d import assemble_strain_source_3d
+        self._check_current()
+        system, strained = self.solver.system, beta.any(axis=1)
+        dark = np.flatnonzero(strained & ~self.solid)
+        if dark.size:
+            mesh = self.solver.domain.mesh
+            raise ValueError(f'{self.name}: {dark.size} elements of the vibrating solid expand but do not conduct heat '
+                             f'({element_places(mesh, dark)}): give them a thermal conductivity')
+        if self._thermal.tetrahedra:
+            return self._on_unknowns(assemble_strain_source_3d(dofs, shape[:, :3], beta, strained, system.full))
+        chosen = {'axisymmetric': True, 'elements': strained[dofs.elements], 'load_dofs': system.dofs}
+        load = assemble_strain_source(dofs, shape[:, :2], beta, **chosen)
+        if self.azimuthal_order:                               # the strain around the axis is (u_r + m u_phi) / r
+            hoop = np.where(np.arange(beta.shape[1]) == 2, beta, 0.0)
+            turned = np.stack([self.azimuthal_order * shape[:, 2], np.zeros(len(shape))], axis=1)
+            load += assemble_strain_source(dofs, turned, hoop, **chosen)
+        return self._on_unknowns(load)                          # whole rings already
 
     def power(self, density) -> float:
         """[W] of a heat density [W/m^3] per mesh element in the drawn part (header)."""
@@ -238,9 +301,9 @@ class HarmonicHeat(HarmonicSolid):
 
     # ---- the film ----
     def surface(self, space):
-        """CSR P (film dofs, n) of an outline film space at azimuthal order 0 or one on faces of tetrahedra, on the mesh
-        of this physics; a linear film needs a linear solid. 0 where the solid is held. A film dof where a contact layer
-        ends has two temperatures under it and takes their mean."""
+        """CSR P (film dofs, n) of an outline film space at the azimuthal order of this solid or one on faces of
+        tetrahedra, on the mesh of this physics; a linear film needs a linear solid. 0 where the solid is held. A film
+        dof where a contact layer ends has two temperatures under it and takes their mean."""
         import scipy.sparse
 
         from ...fem.interface_layers import facet_trace_dofs
@@ -253,9 +316,9 @@ class HarmonicHeat(HarmonicSolid):
         if space.order < system.order:                       # its heat would enter at the corners of the facets alone
             raise ValueError(f'{label}: a linear film on a solid with quadratic elements gets wrong heat flows: set '
                              'the film to quadratic elements, or the solid to linear ones')
-        if space.azimuthal_order:
-            raise ValueError(f'{label}: heat that runs around the axis (azimuthal order {space.azimuthal_order}) is '
-                             'not solved, only that of order 0')
+        if space.azimuthal_order != self.azimuthal_order:
+            raise ValueError(f'{label}: this heat has azimuthal order {self.azimuthal_order}, the film '
+                             f'{space.azimuthal_order}')
         if space.free_surface.any():
             raise ValueError(f'{label}: the helium in filled volumes has no thermal contact to the solid here')
         cold = np.flatnonzero(~self.solid[space.parent_elements])
@@ -279,8 +342,11 @@ class HarmonicHeat(HarmonicSolid):
                                          shape=(system.values.size, free.size))
         if system.reduction is not None:
             chosen = chosen @ system.reduction.prolongation()
+        if self._kept is not None:
+            chosen = chosen.tocsc()[:, self._kept]
         transfer = (transfer @ chosen).tocsr()
         transfer.eliminate_zeros()
+        self._under_film = space.parent_elements, space.element_dofs, transfer
         return transfer
 
     def _note_rims(self, space, traces) -> None:
@@ -309,7 +375,9 @@ class HarmonicHeat(HarmonicSolid):
         corners = (mesh.tets if self._thermal.tetrahedra else mesh.triangles)[self.solid]
         return float(np.ptp(mesh.points[np.unique(corners)], axis=0).min())
 
-    def messages(self, omega) -> list:
+    def messages(self, omega, waves=None) -> list:
+        if self.azimuthal_order:
+            return super().messages(omega) + self._ripple_messages(omega, waves)
         found, depths = super().messages(omega), self.penetration_depths(omega)
         mesh = self.solver.domain.mesh
         sizes = (np.cbrt(6.0 * mesh.volumes()) if self._thermal.tetrahedra else np.sqrt(2.0 * mesh.areas()))[self.solid]
@@ -320,6 +388,31 @@ class HarmonicHeat(HarmonicSolid):
             found.append(('warning', f'{self.name}: {int(coarse.sum())} of {coarse.size} elements of the solid are too '
                                      f'large for that depth (up to {float((sizes / depths).max()):.3g} x): refine '
                                      'the mesh of the solid where it is heated and under the film'))
+        return found
+
+    def _ripple_messages(self, omega, waves) -> list:
+        """messages at order m >= 1: how deep the ripple reaches (header) in the elements under the film, those that
+        `waves` warm, against their size."""
+        if self._under_film is None:
+            return []
+        mesh, order, (chosen, dofs, transfer) = self.solver.domain.mesh, self.azimuthal_order, self._under_film
+        if waves is not None and np.any(waves):                # next to the axis nothing moves at a high order
+            local = np.abs(transfer @ waves)[dofs].max(axis=1)                                   # (elements, waves)
+            chosen = chosen[(local > _SEEN * local.max(axis=0)).any(axis=1)]
+        depths = np.full(self.solid.size, np.inf)
+        depths[self.solid] = self.penetration_depths(omega)
+        around = order / mesh.centroids()[chosen, 0]
+        reach = 1.0 / np.sqrt(around ** 2 + 2j / depths[chosen] ** 2).real
+        sizes = np.sqrt(2.0 * mesh.areas()[chosen])
+        found = [('info', f'{self.name}: at {abs(omega) / (2.0 * math.pi):.4g} Hz and azimuthal order {order} heat '
+                          f'reaches {_range(reach)} m into the solid under the film (1 / e of the temperature)')]
+        coarse = 2.0 * sizes > self.solver.system.order * reach
+        if coarse.any():
+            found.append(('warning', f'{self.name}: {int(coarse.sum())} of {coarse.size} elements under the film are '
+                                     f'too large for that depth (up to {float((sizes / reach).max()):.3g} x): the heat '
+                                     'of waves of this order, their Q and the force of the heat hang on the mesh. '
+                                     'Refine the solid under the film to elements of about '
+                                     f'{float(reach.min()):.2g} m'))
         return found
 
 

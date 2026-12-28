@@ -172,10 +172,10 @@ def _warm_solid(context) -> bool:
 
 def _heated_solid(context, mesh) -> int:
     """Unknowns of the solid that warms with the waves (light_heating: the nodes that conduct in its heat physics; 1 for
-    a solid of one temperature), 0 without one."""
+    a solid of one temperature under waves of order 0), 0 without one."""
     settings = context.physics_spec.settings or {}
-    if context.physics_spec.type == AXISYMMETRIC_TYPE_NAME and settings.get('azimuthal_order', 0) not in (0, '0', None):
-        return 0
+    turned = context.physics_spec.type == AXISYMMETRIC_TYPE_NAME and settings.get('azimuthal_order', 0) not in (
+        0, '0', None)
     for feature in enabled(context.physics_spec, LIGHT_HEATING_FEATURE):
         params = feature.params or {}
         if params.get('absorption_rate') == 0.0:
@@ -186,7 +186,7 @@ def _heated_solid(context, mesh) -> int:
             return active_dofs(nodes, painted_fraction(mesh, possible_material_names(
                 context.spec, lambda properties: any(name in properties for name in _CONDUCTIVITIES))))
         if params.get('solid_heat_capacity') is not None:
-            return 1
+            return int(not turned)
     return 0
 
 

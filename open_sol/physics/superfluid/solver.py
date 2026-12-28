@@ -1129,10 +1129,10 @@ class SuperfluidFilmBase(PhysicsSolver):
             self._driven.release()
         self._film = self._driven = None
 
-    def new_film(self, terms=True):
+    def new_film(self, terms=True, even=False):
         """A fresh LinearFilm about the static thickness, with the helium in filled volumes; terms False: without the
-        registered ones (no flow, no damping)."""
-        profile, space, helium = self.profile, self.space, self.helium
+        registered ones (no flow, no damping); even: of azimuthal order 0 on a solid at rest, whatever the waves are."""
+        profile, space, helium = self.profile, self.static_space if even else self.space, self.helium
         film = film_about(space, profile.thickness, self.law, density=helium.density,
                           superfluid_density=helium.density * self._local()[1],
                           surface_tension=helium.surface_tension, name=self.label)
@@ -1141,10 +1141,11 @@ class SuperfluidFilmBase(PhysicsSolver):
             film.add_restoring_matrix(edges.matrix(space))
         if held is not None:
             self.refuse_corners()
-            film.add_corners(held.terms(helium.density, helium.density * self.bulk_fraction, self.azimuthal_order))
+            film.add_corners(held.terms(helium.density, helium.density * self.bulk_fraction,
+                                        0 if even else self.azimuthal_order))
         if self.filled is not None:
             film.extend_potential(*self.filled.bulk.coupling(space, helium.density * self.bulk_fraction))
-        if self.solid_name is not None:
+        if self.solid_name is not None and not even:
             self._add_wall_motion(film)
         contributors = self._linear_terms.values() if terms else ()
         for contributor in sorted(contributors, key=lambda entry: getattr(entry, 'runs_last', False)):
