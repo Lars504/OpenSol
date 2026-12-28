@@ -11,7 +11,7 @@ TeX subset (app_state.math_markup renders exactly this; anything else is refused
 `+ - = < > ( ) [ ] | , . / ' !`, `^{..}` `_{..}` (or one character), `\frac{a}{b}`, `\sqrt{x}`, `\mathbf{..}`,
 `\mathrm{..}`, `\mathcal{..}`, `\text{..}`, `\hat{x}` `\tilde{x}` `\bar{x}` `\dot{x}` `\ddot{x}` `\vec{x}`,
 `\left( \right)` (also `[ ] | .`), greek letters (`\alpha` .. `\omega`, `\Gamma \Delta \Theta \Lambda \Xi \Pi
-\Sigma \Phi \Psi \Omega`, `\varepsilon \varphi`), `\partial \nabla \cdot \times \sum \prod \int \oint
+\Sigma \Phi \Psi \Omega`, `\varepsilon \vartheta \varphi`), `\partial \nabla \cdot \times \sum \prod \int \oint
 \infty \approx \neq \le \ge \ll \gg \pm \mp \to \leftarrow \Rightarrow \in \propto \cdots \ldots \quad
 \qquad \, \;`, `\\` (new line) and `&` (alignment point)."""
 from dataclasses import dataclass, replace
