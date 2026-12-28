@@ -1,6 +1,6 @@
 """Self-tests of a vibrating solid under a flat film in time (wall_in_time.py): bodies that turn about their axis
 against angular momentum, a film that stays while its floor turns, the push of light, a loss factor; a disk on a post
-with a vortex against its joint modes, and its energy with high waves."""
+with a vortex against its joint modes, at rest beside a moving vortex, and its energy with high waves."""
 import math
 
 import numpy as np
@@ -72,15 +72,20 @@ class _TurningDisk:
 
 def _check_momentum(checks):
     """I dtheta/dt + L_z stays while friction moves a vortex outwards, and while a turning edge releases one."""
+    from .laws import CIRCULATION_QUANTUM
     path = FeatureSpec('path', 'vortex_motion', [], {'friction': 0.5})
     disk = _TurningDisk([_vortex('one', _PLACE), path], 20, 3e-4, 0.01 * _HELIUM)
     history = disk.film.vortices.history
-    start = disk.film.vortices.solution.angular_momentum()
-    found = disk.run(lambda: (disk.motion[1], history.momenta[-1],
+    mass, turns = float(disk.film.vortices.flow.mass_thickness[0]), 0.5 * CIRCULATION_QUANTUM
+
+    def momentum(places):
+        return turns * mass * (_RADIUS ** 2 - ((np.asarray(places) - _MIDDLE) ** 2).sum(axis=-1))
+    start = float(momentum(disk.film.vortices.present.positions[0]))
+    found = disk.run(lambda: (disk.motion[1], momentum(history.positions[-1][0]),
                               history.energies[-1] + history.booked('friction_loss')[-1],
                               disk.stepper.energy['total']))
     turned = disk.inertia * found[1:, 0]                       # each step sees the vortices of the step before
-    checks.add_error('momentum', float(np.abs((turned + found[:-1, 1]) / start - 1.0).max()), 3e-3)
+    checks.add_error('momentum', float(np.abs((turned + found[:-1, 1]) / start - 1.0).max()), 1e-5)
     checks.add_bound('momentum_moved', turned[-1] / start, 0.05, at_least=True)
     energy = found[:-1, 2] + found[1:, 3]
     checks.add_error('energy_of_vortex_and_disk', float(np.ptp(energy) / found[-1, 3]), 0.1)
@@ -221,9 +226,28 @@ def _check_joint_mode(checks):
     checks.add_bound('damped', abs(turned[-1]), 0.99)
 
 
+def _check_still(checks):
+    """A vortex on its way over many elements has no momentum in a direction: it leaves the solid at rest. Its flow at
+    the quadrature points would swing it by 8e-14 m."""
+    steps, step = 60, 2e-6
+    spec = _disk_in_time(steps, FeatureSpec('path', 'vortex_motion', [], {'friction': 0.1}))
+    spec.physics[0].settings['time_step'], spec.study = step, _in_time(steps, step)
+    session = _session(spec)
+    film = session.runner.physics[_WAVES]
+    for number in range(steps):
+        film.time_stepper.step(film, number * step, step)
+    found, places = film.time_stepper.wall.history.arrays(), [row[0] for row in film.vortices.history.positions]
+    crossed = len(np.unique(film.vortices.edges.locate(np.array(places))[0]))
+    session.close()
+    moved = np.abs([found['a_x'], found['a_y']]).max()
+    checks.add_error('at_rest_beside_a_vortex', float(moved), 1e-15)
+    checks.add_bound('elements_crossed', crossed, 10, at_least=True)
+
+
 def _check_disk(results_by_name):
     checks, results = SubChecks(), results_by_name['high']
     _check_joint_mode(checks)
+    _check_still(checks)
     records = {record['check']: record for record in results.summary()['conservation']['checks']}
     checks.add_error('energy_of_high_waves', records['film_energy_balance']['residual'], 1e-10)
     checks.add_error('volume', records['film_volume_balance']['residual'], 1e-10)
@@ -244,6 +268,6 @@ SUPERFLUID_WALL_IN_TIME_CASES = (
     SelfTestCase(
         'superfluid_face_disk_in_time', 'Disk with a vortex in time: joint mode, energy of high waves',
         'A disk on a post under a film seen from above: a joint mode with the flow of a vortex and friction runs as '
-        'its frequency says (1e-6); waves of a sixth of the thickness with a moving vortex, losses and a shaken foot '
-        'keep the balance of energy.',
+        'its frequency says (1e-6); a vortex that moves over many elements leaves the disk at rest; '
+        'waves of a sixth of the thickness with a moving vortex, losses and a shaken foot keep the balance of energy.',
         _high_waves, _check_disk, backends=('cpu',)))

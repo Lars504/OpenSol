@@ -29,8 +29,16 @@ solid_mechanics solver; SolidHistory: the record of its swing. Host numpy."""
 #
 # Vortices that move. v0 changes with their places x_i while h and phi stay, as in nonlinear.py; the third line then
 # holds Ma v + Q with Q_j = int m U_j . v0 dA: the wall gets -dQ_j/dt, and a jump of Q where a vortex is born, leaves or
-# meets another. A disk that turns about its axis has Q = L_z of the flow. The film sees the wall pass: against the wall
-# (its friction, its pins, its release speed) a vortex and the liquid move with u_t less (vortex_drift.FilmNow).
+# meets another. A disk that turns about its axis has Q = L_z of the flow. v0 at the quadrature points would give Q with
+# an error that jumps wherever a vortex enters another element, and every jump would push the solid (more than a swing
+# of 1 pm holds). So with D = rho_s d of the film for which v0 is made and chi_j of the adjoint problem
+#   int (1/D) grad chi_j . grad w dA = int (m/D) (z x U_j) . grad w dA,   on the edge lines like psi of vortex_flow.py:
+#   Q_j = kappa sum_i n_i chi_j(x_i) + sum_h Gamma_h chi_j(hole h),
+# as in vortex_signal.py: smooth in the places, also through births, pairs and vortices that leave. Within a step m
+# changes and v0 does not: there the quadrature serves, and the next jump makes good what it was wrong by, so nothing
+# adds up. G and W stay with the quadrature: errors of about 1 % and 0.1 % of their own, times a. The film sees the
+# wall pass: against the wall (its friction, its pins, its release speed) a vortex and the liquid move with u_t less
+# (vortex_drift.FilmNow).
 # The work of this exchange, v . dQ, is that of the vortices on their way (ledger `work` of vortex_motion.py), to the
 # accuracy of that ledger; here it counts as work done by moving rest states.
 #
@@ -47,6 +55,7 @@ import numpy as np
 
 from .driven_wall import _MARGIN, _MOST_MODES
 from .face_motion import FaceSolid
+from .laws import CIRCULATION_QUANTUM
 from .wall_motion import SolidModes
 
 _TWO_PI = 2.0 * math.pi
@@ -234,6 +243,7 @@ class WallInTime:
         self.loss_rate = np.asarray(single.squares).imag / (_TWO_PI * self.frequency)
         self.largest = np.array([self.modes.largest_displacement(unit) for unit in np.eye(self.count)[:k]])
         self._velocity = None                  # v0 of G and W
+        self._swirl = None                     # _read_swirl of that v0
         self._build()
         self.amplitude, self.rate = np.zeros(self.columns), np.zeros(self.columns)
         self.acceleration, self.strain = np.zeros(self.columns), np.zeros(self.columns)
@@ -285,7 +295,7 @@ class WallInTime:
         self.pull = np.zeros(self.columns)     # s_j of the light [rad/s per amplitude]
         if self.shift:
             self.pull[:len(self.largest)] = _TWO_PI * self.shift * self.largest
-        self._tables = None
+        self._tables = self._plane = None
         self._set_flow(self._velocity)
 
     def _set_flow(self, velocity) -> None:
@@ -330,6 +340,10 @@ class WallInTime:
         self.amplitude[:self.count] += amplitude
         self.rate[:self.count] += rate
         self.strain[:self.count] += 0.5 * (amplitude + rate / self.rates[:self.count])             # z of a steady swing
+
+    def carry(self, velocity, mobile) -> None:
+        """The run starts with this flow and mobile mass (m, q)."""
+        self._swirl = self._read_swirl(velocity, mobile)
 
     def _widen(self) -> None:
         """New given motions got columns."""
@@ -397,12 +411,30 @@ class WallInTime:
     # ---- a step ----
     def follow_flow(self, velocity, mobile) -> None:
         """v0 changed at once, thickness and phi did not: what the flow gains in Q the wall loses (header)."""
-        old = 0.0 if self._velocity is None else self._velocity
-        change = (0.0 if velocity is None else velocity) - old
-        if np.ndim(change):
-            gained, free = self._push(mobile[..., None] * change), self.free
-            self.rate[free] -= np.linalg.solve(self.mass[free][:, free], gained[free])
+        (before, old), free = self._swirl, self.free           # v0 stood while the steps made `mobile` from `old`
+        if self._velocity is not None:
+            before = before + self._push((mobile - old)[..., None] * self._velocity)[free]
+        self._swirl = self._read_swirl(velocity, mobile)
+        self.rate[free] -= np.linalg.solve(self.mass[free][:, free], self._swirl[0] - before)
         self._set_flow(velocity)
+
+    def _read_swirl(self, velocity, mobile) -> tuple:
+        """(Q (count,) of the modes from the places of the vortices for v0 = velocity (header), its m)."""
+        if velocity is None:
+            return np.zeros(self.count), mobile
+        solution = self.stepper.solver.vortices.solution
+        flow, share = solution.flow, mobile / solution.flow.root ** 2                                          # m / D
+        chi = np.stack([flow.adjoint(share[..., None] * flow.turned(own)) for own in self._across()], axis=1)
+        places = flow.interpolate(chi, solution.elements, solution.reference)
+        return (CIRCULATION_QUANTUM * (solution.quanta @ places) + solution.circulations @ chi[flow.hole_points],
+                mobile)
+
+    def _across(self) -> list:
+        """(m, q, 2) motion U in the plane at the quadrature points of every mode."""
+        if self._plane is None:
+            self._plane = [np.stack([self.space.values_at_quadrature(shape[:, mode]) for shape in self.shapes[:2]],
+                                    axis=-1) for mode in range(self.count)]
+        return self._plane
 
     def begin(self, time, span) -> None:
         middle = self.solid.given(time + 0.5 * span)
@@ -547,7 +579,7 @@ class WallInTime:
         self.solid.publish(self.amplitude, self.acceleration, time)
 
     # ---- snapshots ----
-    _KEPT = ('amplitude', 'rate', 'acceleration', 'strain', '_peak', '_started', '_velocity')
+    _KEPT = ('amplitude', 'rate', 'acceleration', 'strain', '_peak', '_started', '_velocity', '_swirl')
 
     def state(self) -> dict:
         return {'means': list(self._means), 'recorded': len(self.history.times),
