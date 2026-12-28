@@ -825,9 +825,9 @@ _CHECKED_SENTENCE = 'Every cell incl. the walls (Appl. Phys. Lett. 87) by open_s
 _CHECKED_LOOKUPS = (   # query, answer, topic among the first three hits
     ('heat.convection.h', 'entry', 'heat.convection.h'),
     ('retardation-length', 'names', 'superfluid_film.retardation_length'),
-    ('superfluid_film_3d.pin_table', 'unknown', 'superfluid_film_axisymmetric.pin_table'),
+    ('superfluid_film_3d.film_profile', 'unknown', 'superfluid_film_axisymmetric.film_profile'),
     ('superfluid_film_axisymmetric.vortex_cluster', 'unknown', 'superfluid_film_axisymmetric.vortex'),
-    ('superfluid_film_3d.pin_site', 'unknown', 'superfluid_film.pin_site'),
+    ('superfluid_film_3d.vortex_count', 'unknown', 'superfluid_film.vortex_count'),
     ('flux_montor', 'unknown', 'em_fdfd_ez.flux_monitor'), ('monitor_flux', 'unknown', 'em_fdfd_ez.flux_monitor'),
     ('vortex trap light', 'search', 'superfluid_film.trap_table'), ('blackbody', 'search', 'heat.radiation.emissivity'),
     ('studies eigenfrequency', 'search', 'eigenfrequency'),
