@@ -85,6 +85,8 @@ header; its conventions often stand in the comment block right below the imports
   `_middles_in_rows` replaces them. Middles must lie on the shortest way between the corners, not just on the face: else the
   curvature that the film reads is off by any factor while places and areas are right.
 - A coarse triangle with two edges on one round line folds: no measure of how much a face bends (`bend_size`).
+- An edge line that bends unevenly (an oval) needs smaller elements at its tight ends (`_tight_ends`): else second-order
+  elements meet at angles that the solid does not have, and moving vortices feel these.
 - `narrow_nodes` asks for what `vortex_flow_charts` needs around a vortex; make only the largest flagged elements finer
   (`_finer`), refining all of them makes five times the triangles.
 

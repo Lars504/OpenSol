@@ -74,17 +74,15 @@ def _outline_specs():
         [disk])}
 
 
-def _rounded_disk(folder) -> str:
-    """Path of a BREP of the disk (file units um, bottom at z = 0) that gmsh writes itself; '' when it cannot."""
+def _drawn(folder, *solid) -> str:
+    """Path of a BREP of a solid (.geo rows, file units um, bottom at z = 0) that gmsh writes; '' when it cannot."""
     import subprocess
     from ...fem.gmsh_io import find_gmsh
-    rows = ['SetFactory("OpenCASCADE");', f'Cylinder(1) = {{0, 0, 0, 0, 0, {_THICK}, {_DISK}}};',
-            f'Fillet{{1}}{{1, 3}}{{{_RIM}}}']
-    with open(os.path.join(folder, 'disk.geo'), 'w', encoding='ascii') as handle:
-        handle.write('\n'.join(rows) + '\n')
-    subprocess.run([find_gmsh(), 'disk.geo', '-0', '-o', 'disk.brep', '-v', '2'], cwd=folder,
+    with open(os.path.join(folder, 'solid.geo'), 'w', encoding='ascii') as handle:
+        handle.write('\n'.join(['SetFactory("OpenCASCADE");', *solid]) + '\n')
+    path = os.path.join(folder, 'solid.brep')
+    subprocess.run([find_gmsh(), 'solid.geo', '-0', '-o', 'solid.brep', '-v', '2'], cwd=folder,
                    capture_output=True, timeout=60)
-    path = os.path.join(folder, 'disk.brep')
     return path if os.path.isfile(path) else ''
 
 
@@ -92,24 +90,32 @@ def _check_rim(results_by_name):
     import tempfile
     from ...fem.film_skin import skin_with_gmsh
     from ...fem.gmsh3d import CadImport
+    from .film_charts import FilmFaces
     from .laws import VanDerWaals
     from .linear import film_about
     from .modes import solve_film_modes
     from .surface_loops import SurfaceLoops
     from .vortex_flow_charts import ChartFlow
+    from .vortices_surface import FACETS
     checks = SubChecks()
     if not results_by_name:
         checks.add('skipped', True, 'gmsh not found (set OPEN_SOL_GMSH or put gmsh on PATH)')
         return checks.result()
     side = 2.6 * _DISK * _UM
-    with tempfile.TemporaryDirectory(prefix='open_sol_film_selftest_') as folder:
-        path = _rounded_disk(folder)
-        if not path:
-            checks.add('cad_file_written', False, 'gmsh did not write the disk')
-            return checks.result()
-        mesh = skin_with_gmsh((0.0, 0.0, 0.0, side, side, 0.5 * side), [], _DISK * _UM / 6.0, growth=1.3,
-                              solid_volumes=lambda _, held: held.any(axis=1),
-                              cad_imports=[CadImport(path, _UM, (0.5 * side, 0.5 * side, 0.2 * side))])
+    meshes = []
+    for solid in ((f'Cylinder(1) = {{0, 0, 0, 0, 0, {_THICK}, {_DISK}}};', f'Fillet{{1}}{{1, 3}}{{{_RIM}}}'),
+                  (f'Disk(1) = {{0, 0, 0, 2, 0.7}}; Extrude{{0, 0, {_THICK}}}{{ Surface{{1}}; }}',)):
+        with tempfile.TemporaryDirectory(prefix='open_sol_film_selftest_') as folder:
+            path = _drawn(folder, *solid)
+            if not path:
+                checks.add('cad_file_written', False, 'gmsh did not write the solid')
+                return checks.result()
+            meshes.append(skin_with_gmsh((0.0, 0.0, 0.0, side, side, 0.5 * side), [], _DISK * _UM / 6.0, growth=1.3,
+                                         solid_volumes=lambda _, held: held.any(axis=1),
+                                         cad_imports=[CadImport(path, _UM, (0.5 * side, 0.5 * side, 0.2 * side))]))
+    mesh, oval = meshes
+    tips = FilmFaces(SurfaceLoops(_film_of(oval), 'the oval')).tips
+    checks.add_error('oval_edges_bent', float(np.abs(tips).max()), FACETS)
     space = _film_of(mesh)
     checks.add_bound('triangles', len(mesh.film_faces), 3000)                                 # a million tetrahedra
     x, y, z = np.moveaxis(space.dof_points / _UM - np.array([0.5, 0.5, 0.2]) * side / _UM, -1, 0)
@@ -139,6 +145,6 @@ FILM_SKIN_CASES = (
         'superfluid_film_3d_rounded_rim', 'Superfluid film 3D: a mesh of the faces alone, rounded rims',
         'A disk of 3 um with rims of 50 nm from a CAD file: under 3000 triangles, their nodes on the rim to 1e-3 of '
         'its radius, the area to 1e-5 and the lowest pair of waves to 1e-4 of the axisymmetric film; a moving vortex '
-        'finds its map at 12 places. Skipped without gmsh.',
+        'finds its map at 12 places. An oval disk: its elements follow the tight ends. Skipped without gmsh.',
         _outline_specs, _check_rim),
 )
