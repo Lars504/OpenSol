@@ -24,6 +24,9 @@ removed when opposite vortices meet or one reaches an edge. Host numpy."""
 # vortices ride on the film as it is and nothing needs a mean over a wave.
 # With a friction_law a is a(T0) law(T) / law(T0) at the film temperature T beside each vortex.
 #
+# Over a film at rest `_correct` keeps H + losses - release_work at its value by small steps back (vortex_energy.py says why).
+# A film in motion takes no such steps: what its waves do to the vortices is known to 1e-3 of itself only.
+#
 # shaking_loss (vortex_pinning.Pinning.shake) is a report outside this sum. Without pins and release no energy is
 # computed at a removal (one more solve): removal_loss is NaN from the first one on.
 #
@@ -58,6 +61,7 @@ import numpy as np
 
 from .laws import CIRCULATION_QUANTUM
 from .vortex_drift import FilmNow
+from .vortex_energy import LARGEST, book, steps_back
 from .vortex_flow import turned
 from .vortex_pairs import (MOST_PAIRS, RELEASE_GROWTH, RELEASE_MARGIN, RELEASE_PULL, RELEASE_REACH, RELEASE_TRIES,
                            PairNucleation)
@@ -69,6 +73,7 @@ MAX_STEPS = 200000             # tried steps of one advance
 FIRST_STEP = 0.05              # x distance / speed
 STUCK_STEP = 1e-6              # x distance / speed: a shorter step cannot leave the film
 RECORD_LIMIT = 4096            # recorded instants: beyond, every second one is dropped and the spacing doubles
+CORRECT_EVERY = 8              # steps between two steps back to the energy
 _NODES = ((), (1 / 5,), (3 / 40, 9 / 40), (44 / 45, -56 / 15, 32 / 9),
           (19372 / 6561, -25360 / 2187, 64448 / 6561, -212 / 729),
           (9017 / 3168, -355 / 33, 46732 / 5247, 49 / 176, -5103 / 18656),
@@ -360,7 +365,7 @@ class VortexMotion:
     def _follow(self, vortices, flow, start, duration, drive, waves, orbits=None) -> _Instant | None:
         """`advance`; the instant at the end (None: not computed, only without pins). waves: velocities (or None) at the
         rim points and at the places of `pairs`."""
-        edges, passed, room = flow.edges, 0.0, None
+        edges, passed, room, level, since, begun = flow.edges, 0.0, None, None, 0, 0.0
         now = self._remove(vortices, flow, drive, start, None)
         if self.tracked:
             now = self._change(vortices, flow, drive, waves, now, start, np.zeros(len(vortices)), duration, first=True)
@@ -375,6 +380,8 @@ class VortexMotion:
                 now = self._here(vortices, flow, drive) if still is None else self._smooth(still, vortices)
             if room is None:
                 room = self._room(vortices, edges) if still is None else np.array([still.room])
+            if level is None and drive is None and still is None:
+                level, since, begun = self._energy(now) + self.ledger['friction_loss'], 0, passed
             first = now.velocity
             speed = float((np.linalg.norm(first, axis=1) / room).max())
             if speed == 0.0:
@@ -434,6 +441,12 @@ class VortexMotion:
             if self.tracked:
                 paths = paths[np.isin(numbers, vortices.numbers)]
                 now = self._change(vortices, flow, drive, waves, now, start + passed, paths, duration - passed)
+            since += 1
+            if level is None or now is not stages[-1]:
+                level = None                                   # what happened has its own entry in the ledger
+            elif since >= CORRECT_EVERY or duration - passed <= 1e-13 * duration:
+                now = self._correct(vortices, flow, now, level, passed - begun)
+                since, begun = 0, passed
         cause = 'two of them circle closely or crawl towards an edge. Raise capture_distance or shorten the time'
         if self.pinning is not None and self.pinning.sites is not None and len(vortices):
             site, distance = self.pinning.sites.nearest(vortices.positions)
@@ -444,6 +457,30 @@ class VortexMotion:
                          'of the site), shorten the time, or take a wider or shallower site')
         raise RuntimeError(f'{self.name}: the vortices needed more than {MAX_STEPS} steps for {duration:.3g} s (now at '
                            f'{passed:.3g} s): {cause}')
+
+    def _correct(self, vortices, flow, now, level, span) -> _Instant:
+        """The free vortices back to where the energy is what friction left of `level`; the instant there, `now` where they
+        stay. span [s]: since the last time."""
+        total, ledger, energy = now.carried, self.ledger, self._energy(now)
+        if self.pinning is not None:
+            total = total + self.pinning.pin_velocity(vortices, now.mass, now.solution.positions)
+        gradient = (CIRCULATION_QUANTUM * vortices.quanta * now.mass * (vortices.held == FREE))[:, None] * turned(total)
+        ledger['turnover'] += span * float((np.linalg.norm(gradient, axis=1) * np.linalg.norm(total, axis=1)).sum())
+        steps, size = steps_back(gradient, energy + ledger['friction_loss'] - level, self._room(vortices, flow.edges))
+        if not POSITION_TOLERANCE < size < LARGEST:
+            return now
+        positions = vortices.positions + steps
+        if self.pinning is not None and self.pinning.sites is not None:
+            sites = self.pinning.sites
+            before, after = (away < sites.radii[site] for site, away in map(sites.nearest, (vortices.positions, positions)))
+            if (before != after).any():
+                return now
+        after = self._instant(vortices, flow, None, positions)
+        if after is None:
+            return now
+        vortices.positions = positions
+        book(ledger, self._energy(after) - energy)
+        return after
 
     # ---- changes between the steps ----
     def _remove(self, vortices, flow, drive, time, now) -> _Instant | None:

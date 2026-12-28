@@ -213,7 +213,7 @@ def _check_sites(results_by_name):
                      values=[float(value) for value in np.asarray(series['energy_balance'])[[0, 1, -1]]], scale=scale)
 
     # places of rest with friction, no capture, on the same flow: loads 0.5 of both senses, 0.9, 1.1
-    from .vortex_motion import VortexMotion
+    from .vortex_motion import CORRECT_EVERY, VortexMotion
     from .vortex_pinning import Pinning, PinSites
     film = _film_flow(results)
     places, quanta = _ORBIT * np.exp(1j * np.radians([0.0, 90.0, 180.0, 270.0])), np.array([1, -1, 1, 1])
@@ -255,9 +255,17 @@ def _check_sites(results_by_name):
         motion = VortexMotion(pinning=pinning)
         motion.advance(vortices, film, 0.0, 20e-6)
         solves.append((film.n_solves - before, motion.steps, vortices.positions))
-    checks.add('no_extra_solves', solves[0][0] == solves[1][0] and (solves[0][0] - 1) % 6 == 0
-               and solves[0][0] <= 1 + 6 * (solves[0][1] + 2), [entry[:2] for entry in solves])
+    checks.add('no_extra_solves', solves[0][0] == solves[1][0] and solves[0][0] <= 1 + 6 * (solves[0][1] + 2)
+               + math.ceil(solves[0][1] / CORRECT_EVERY), [entry[:2] for entry in solves])
     checks.add_error('same_path', float(np.abs(solves[0][2] - solves[1][2]).max()), 0.0)
+
+    # one step back to a given energy, which takes a tenth of a nanometre
+    vortices, motion = _array(places[:1], quanta[:1], [_TURNS_ROUND]), VortexMotion()
+    now = motion.at_rest(vortices, film)
+    level = motion._energy(now) + 1e-10 * CIRCULATION_QUANTUM * now.mass[0] * np.linalg.norm(now.carried)
+    after = motion._correct(vortices, film, now, level, 0.0)
+    checks.add_error('step_back', abs(motion._energy(after) - level) / abs(motion._energy(now) - level), 0.1,
+                     booked=motion.ledger['mesh_work'])
     return checks.result()
 
 

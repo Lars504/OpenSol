@@ -325,11 +325,14 @@ objects and every registration point are in the header of `solver.py`. Here is o
   flow jumps. Charts change only in `settle`, between whole steps; places w of two charts cannot be compared.
 - Moving vortices in 3D (`vortex_motion_surface`; pairs born: `vortex_pairs_surface`) stay on their own smooth face: a
   step ends on a sharp edge, where the speeds of both faces hold a vortex or let it pass, as on an outline. Rounded rims
-  are ordinary film: a vortex at rest there is not `pinned`. The energy balance finds what a wrong chart or a coarse
-  mesh spoils (`vortex_energy_balance`); look there first.
-- Speeds of vortices on bent 3D faces are off by about 1e-4 of themselves, across the way too (an orbit of 2 um drifts 2 nm
-  in 20 ms), hardly less on a finer mesh. A drift by friction a is a x the speed, so its time is off by about 1e-4 / a:
-  0.3 % at a = 0.05, and at a < 1e-3 the mesh decides where a vortex goes. Nothing warns of that yet.
+  are ordinary film: a vortex at rest there is not `pinned`. What a wrong chart or a coarse mesh spoils is
+  in `mesh_work_sum` / `turnover` (`vortex_energy_balance`), no longer in `energy_balance`: look there first.
+- Speeds read from a mesh are off across the way too, always to one side: 1e-4 of the speed on 3D faces, 1e-5 on flat films
+  (0 on a plain disk, whose images are exact). That adds up like friction. The energy read from the mesh does not add up
+  (0.1 to 1 nm of way), so both movers step back to it (`vortex_energy`, `_correct`; only over a film at rest). Whoever adds
+  a force or a loss to a mover adds its energy too, or `_correct` works against it.
+- So a single vortex can be trusted once friction moved it by more than about 1 nm (friction x way), however small friction
+  is. One energy does not say how several vortices share it: there friction has to be larger than some 1e-5 to 1e-4.
 - A run in time of a 3D film with moving vortices has no waves: `still_film.StillFilm` replaces the `FilmTimeStepper`,
   steps from record to record and refuses all that moves or heats the film. The flow in tables and picture is that of
   the start; vortices that moved are in the history only.

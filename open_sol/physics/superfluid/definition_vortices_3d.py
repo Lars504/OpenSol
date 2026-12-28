@@ -15,8 +15,8 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, OPT
 from . import definition_vortices
 from .definition_common import SURFACE_TYPE_NAME, enabled, on_vibrating_solid, study_values
 from .definition_vortices import (_CORE_RADIUS, _ON_A_SOLID, _PIN_COLUMNS, AT_RADIUS, CURRENT_FEATURE, FLOW_TABLE_FEATURE,
-                                  MAX_TRACKS, MOTION_FEATURE, PIN_FEATURE, PIN_TABLE_FEATURE, SOLVED_TEXT,
-                                  SPLITTING_FEATURE, START_FEATURE, SURFACE_PIN_FEATURE, VORTEX_FEATURE,
+                                  MAX_TRACKS, MESH_SERIES, MESH_TEXT, MOTION_FEATURE, PIN_FEATURE, PIN_TABLE_FEATURE,
+                                  SOLVED_TEXT, SPLITTING_FEATURE, START_FEATURE, SURFACE_PIN_FEATURE, VORTEX_FEATURE,
                                   VORTEX_TABLE_FEATURE, _LEDGER_SERIES, _Motion, _START_FROM, _START_TIME,
                                   _apply_hole_current, _apply_splitting, _apply_start, _apply_surface_pinning, _apply_table,
                                   _hole_marks_text, _param, _pin_strength, _require_solved, _table,
@@ -113,6 +113,8 @@ def _motion_result(session, solver, motion, feature_spec, options):
     for index in names[:MAX_TRACKS]:
         for axis, name in enumerate('xyz'):
             series[f'{name}_{index + 1}'], units[f'{name}_{index + 1}'] = places[:, index, axis], 'm'
+    series.update({name: history.booked(name) for name in MESH_SERIES})
+    units.update(dict.fromkeys(MESH_SERIES, 'J'))
     return {'kind': 'xy', 'x': np.array(history.times), 'x_label': 'Time', 'x_unit': 's', 'y_label': 'vortex motion',
             'y_labels': {'1': 'number', 'J': 'energy', 'm': 'place'},
             'series': series, 'series_units': units, 'paths_left_out': max(len(names) - MAX_TRACKS, 0),
@@ -419,10 +421,11 @@ SURFACE_FEATURES = (
                     'edges meet a run stops with an error. The waves of another study feel the vortices where they are '
                     'drawn. Series against x = time [s]: vortices, kinetic_energy [J], '
                     'angular_momentum_x, _y, _z [kg m^2/s], pinned (number held), friction_loss, removal_loss [J], '
-                    'energy_balance (their sum, constant up to numerical errors; summary.json has it as '
+                    'energy_balance (their sum, constant up to numerical errors; summary.json has these as '
                     'vortex_energy_balance), hole_quanta_<k> around line k of the vortex_table where it is not 0 all the time '
                     '(an edge of the film, or a line around a hole or an arm of the solid: it changes by one when a vortex '
-                    f'passes over that line), of the first {MAX_TRACKS} vortices x_<k>, y_<k>, z_<k>. Key events: time, kind '
+                    f'passes over that line), of the first {MAX_TRACKS} vortices x_<k>, y_<k>, z_<k>, '
+                    f'and {MESH_TEXT}Key events: time, kind '
                     '(capture, release: by an edge or pin; pair: two that destroy each other; edge: lost over that edge '
                     'line), vortex, quantum_number and x, y, z just before the change, for the other one of a pair partner, '
                     'partner_quantum_number, partner_x, ..; held_by of capture and release: rim (a sharp edge), site (then '

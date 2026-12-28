@@ -46,7 +46,8 @@ SITE_GAP = 0.5                                 # x the radius, twice the longest
                                                # crossed on a shorter way than half of this may go unnoticed
 SITE_ERROR = 30.0                              # x the error per step (vortex_motion.POSITION_TOLERANCE) in a site
 OVERLAP = 1e-9                                 # of the radii: sites that touch are no overlap
-LEDGER = ('friction_loss', 'work', 'capture_loss', 'removal_loss', 'release_work', 'shaking_loss')
+LEDGER = ('friction_loss', 'work', 'capture_loss', 'removal_loss', 'release_work', 'shaking_loss',
+          'mesh_work', 'mesh_work_sum', 'mesh_work_largest', 'turnover')        # the last four: vortex_energy.py
 _REACH = 2.0 / math.sqrt(3.0)
 
 

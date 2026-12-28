@@ -53,6 +53,7 @@ from ...core.constants import K_B
 from .laws import CIRCULATION_QUANTUM
 from .modes import solve_film_modes
 from .surface_loops import SurfaceLoops, place_of
+from .vortex_energy import friction_doubts
 from .vortex_flow_charts import ChartFlow
 from .vortex_flow_surface import SurfaceFlow
 from .vortex_light import film_temperature, is_warmed, pulling_light
@@ -74,7 +75,7 @@ TURNED = 0.5                   # least cosine between the normals of the film wi
 WIDENS = 1e-3                  # rad: total turn of an edge line towards the film from which on the film widens from it
 FACETS = 0.02                  # rad: largest tip of the mesh away from drawn edges below which its faces count as bent
 THIN_ELEMENT = 10.0            # film thicknesses: length of the elements beside a sharp bend above which a note says so
-UNBALANCED = 1e-2              # of the energy: change of its balance above which a warning says so
+UNBALANCED = 1e-2              # of the energy: errors of the mesh in it (SurfaceHistory.mesh_error) that bring a warning
 _AXES = 'xyz'
 
 
@@ -726,13 +727,12 @@ class SurfaceVortices(FilmVortices):
                          f'{self._corner_remedy()} until the paths no longer change')
         if self.pairs is not None:
             found += self.pairs.doubts.values()
-        balance, scale = history.balance(), max(map(abs, (history.energies[0], *history.losses[-1].values())))
-        off = float(np.ptp(balance)) / scale if scale else 0.0
+        off = history.mesh_error()
         if off > UNBALANCED:
-            found.append(f'energy_balance changes by {off:.2g} of the energy: the elements are too large for how the thickness '
-                         'of the film changes on the way of the vortices (thin at the sharp edges of the solid, above all). '
-                         'Refine the mesh there')
-        return found
+            found.append(f'the mesh gets {off:.2g} of the energy along the ways wrong (energy_balance, mesh_work_sum): the '
+                         'elements are too large for how the thickness of the film changes on the way of the vortices (thin '
+                         'at the sharp edges of the solid, above all). Refine the mesh there')
+        return found + friction_doubts(history, history.losses[-1], self.motion.friction)
 
     def motion_notes(self) -> list:
         loops, notes = self.loops, ['the film is at rest, and the arrows of its flow in the picture are those of the start']

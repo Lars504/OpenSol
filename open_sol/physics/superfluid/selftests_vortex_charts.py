@@ -285,6 +285,10 @@ def _check_motion(results_by_name):
     checks.add_error('disk_balance', np.ptp(history.balance()) / _UNIT, 3e-3)
 
     speed = float(np.linalg.norm(flow.solve(flow.locate(place), [1], [0.0]).vortex_velocities(_CORE)[0]))
+    # without friction it comes back to its circle: the mesh alone would move it by some nm per turn
+    vortices, history = _moved(flow, place, [1], np.linspace(0.0, 6.0 * math.pi * start / speed, 3), 0.0)
+    checks.add_error('orbit_stays', abs(float(np.hypot(*vortices.positions[0, :2])) - start), 0.5e-9,
+                     mesh_work=float(history.booked('mesh_work')[-1] / _UNIT))
     size, deep = 50e-9, 1e-20
     fastest = SurfaceSites(place, [size], [deep]).critical_speed(np.array([0]), np.array([1]), np.array([_MASS]))
     for name, share in (('holds', 1.05), ('lets_go', 0.95)):

@@ -16,6 +16,9 @@ edge, a pinning site or a rough surface holds them. Host numpy, scipy inside fun
 # the rule is an implicit one (Radau). Where three bends meet nothing is known of the flow in reach of the thin film: an
 # error. A rounded edge needs none of this: the thinner film there draws the vortex in, and it comes to rest in its middle.
 #
+# Energy (vortex_energy.py). Where a stretch of the way ends (at a change of chart, or once the energy asks for a step of
+# DRIFT x the room) `_correct` takes the vortices back to it; on a bend they move along it only.
+#
 # Lost are vortices that reach an edge line of the film ('edge') or one of the opposite sense ('pair'). The circulation of
 # the line, counted with the film on its left, falls by the quanta that leave over it and grows by those it releases; one that
 # passes a loop around a handle changes the quanta of that loop (ChartFlow.step).
@@ -32,6 +35,7 @@ import numpy as np
 
 from .laws import CIRCULATION_QUANTUM
 from .surface_loops import place_of
+from .vortex_energy import LARGEST, book, mesh_share, steps_back
 from .vortex_flow_charts import Places
 from .vortex_outline_motion import LEFT_SITE, RIM, ROUGH_SURFACE, SITE
 from .vortex_pairs import RELEASE_GROWTH, RELEASE_MARGIN, RELEASE_PULL, RELEASE_REACH, RELEASE_TRIES
@@ -46,6 +50,7 @@ LOOKS = 9                      # places along a step at which a site is looked f
 STRAIGHT = 0.125               # x the radius of a site: way between two of these that counts as straight
 STILL = 1e-9                   # x the size of the film: a vortex that would go less than this to the end is at rest
 AWAY = 1e-7                    # elements: beyond a bend
+DRIFT = 1e-4                   # x the way to the next vortex or edge: a step back to the energy that ends a stretch
 KEPT, MOST_BETWEEN = 0.5, 12   # elements between places kept along the ways, and how many within one step
 PATH_LIMIT = 40000             # places kept along the ways of all vortices together
 RIM_HELD = -3                  # beside FREE, SURFACE and the sites in records: held by a sharp edge
@@ -175,7 +180,9 @@ class SurfaceMotion:
         self._shedding = [] if release_velocity is None else [
             line for line, own in enumerate(outer) if edge_nucleation or not own]
         self._outer, self._size = list(outer), math.sqrt(flow.film.area)
-        self.losses = dict.fromkeys(('friction_loss', 'capture_loss', 'removal_loss', 'release_work'), 0.0)
+        self.losses = dict.fromkeys(('friction_loss', 'capture_loss', 'removal_loss', 'release_work', 'mesh_work',
+                                     'mesh_work_sum', 'mesh_work_largest', 'turnover'), 0.0)
+        self._level, self._ready = None, None        # what the energy + losses have to be; the flow at the start of a stretch
         self.steps, self._step, self._length, self.path = 0, None, 0, []
         smallest = 2.0 * float(flow.faces.sizes.min())
         if capture > 0.5 * smallest:
@@ -266,6 +273,7 @@ class SurfaceMotion:
             vortices.way = self._ways(len(vortices))
         vortices.places = self.flow.settle(vortices.places)
         self._happen(vortices, time)
+        self._level = self.energy(vortices) + self._taken()
         self._keep(vortices, time)
 
     def record(self, history, vortices, time, look=None) -> None:
@@ -275,11 +283,11 @@ class SurfaceMotion:
 
     def solution_state(self) -> dict:
         return {'losses': dict(self.losses), 'steps': self.steps, 'step': self._step, 'path': list(self.path),
-                'pinning': None if self.pinning is None else self.pinning.solution_state()}
+                'level': self._level, 'pinning': None if self.pinning is None else self.pinning.solution_state()}
 
     def restore_solution(self, state) -> None:
         self.losses, self.steps, self._step = dict(state['losses']), state['steps'], state['step']
-        self.path = list(state['path'])
+        self.path, self._level, self._ready = list(state['path']), state['level'], None
         self._length = sum(len(own[1]) + 1 for own in self.path)
         if self.pinning is not None:
             self.pinning.restore_solution(state['pinning'])
@@ -338,7 +346,8 @@ class SurfaceMotion:
         counted = surface is not None and surface.mean_free_path is not None                  # ways in slow flow
         limit = surface.critical_velocity * np.abs(vortices.quanta) if counted else None
         still = vortices.held != FREE
-        start = self._look(vortices, begin, vortices.loop_quanta)
+        ready, self._ready = self._ready, None
+        start = ready[1] if ready is not None and ready[0] is begin else self._look(vortices, begin, vortices.loop_quanta)
         scale = abs(start.solution.energy(self.core)) or 1.0
         known = [np.zeros(2 * count + count * counted + 1), begin, vortices.loop_quanta, start]
 
@@ -387,7 +396,11 @@ class SurfaceMotion:
             return end
         rule = Radau if on_bend.any() else RK45
         solver = rule(rates, now, known[0].copy(), end, rtol=1e-12, atol=fine, first_step=first)
-        booked, before = self.losses['friction_loss'], now
+        booked, turned, before = self.losses['friction_loss'], self.losses['turnover'], now
+        strength = CIRCULATION_QUANTUM * np.abs(vortices.quanta) * (~still & ~on_bend)
+
+        def turnover(time) -> float:
+            return turned + (time - now) * float(strength @ (start.mass * np.abs(start.flow) ** 2))
 
         def put(y, onto) -> None:
             onto.places, onto.loop_quanta = read(y)
@@ -426,21 +439,86 @@ class SurfaceMotion:
             here = read(y)[0]
             self._keep_between(vortices, lambda time: read((path or solver.dense_output())(time))[0], here, before, at)
             settled = None if stop else flow.settle(here)
-            if not stop and np.array_equal(settled.chart, here.chart):
+            if not stop and np.array_equal(settled.chart, here.chart) and not self._drifted(
+                    vortices, here, look_at(y)[2], booked + scale * float(y[-1])):
                 shown = copy(vortices)
                 put(y, shown)
                 self._keep(shown, at)
                 before = at
                 continue
             put(y, vortices)
-            self.losses['friction_loss'] = booked + scale * float(y[-1])
+            self.losses['friction_loss'], self.losses['turnover'] = booked + scale * float(y[-1]), turnover(at)
             if counted:
                 vortices.way = vortices.way - self._size * y[2 * count:-1]
             if changed or arrival is not None:
                 self._happen(vortices, at)
             vortices.places = flow.settle(vortices.places)
+            self._correct(vortices)
             self._keep(vortices, at)
             return at
+
+    # ---- energy (module header) ----
+    def _taken(self) -> float:
+        """[J] that the energy has lost so far."""
+        losses = self.losses
+        return losses['friction_loss'] + losses['capture_loss'] + losses['removal_loss'] - losses['release_work']
+
+    def _steps_back(self, vortices, places, look, missing) -> tuple:
+        """vortex_energy.steps_back, complex in the charts."""
+        gradient = 1j * CIRCULATION_QUANTUM * vortices.quanta * look.mass * look.flow
+        if len(look.rows):
+            on, across = look.rows, look.across
+            pull = 0.5 * ((look.flow[on] + look.behind) * across.conj()).real
+            gradient[on] = CIRCULATION_QUANTUM * vortices.quanta[on] * look.mass[on] * pull * 1j * across
+        gradient[vortices.held != FREE] = 0.0
+        return steps_back(gradient, missing, self._room(vortices, places))
+
+    def _drifted(self, vortices, places, look, friction_loss) -> bool:
+        """Whether the energy asks for a step back that is worth a new start here; with a vortex on a bend, where the way is an
+        implicit rule, a start costs too much."""
+        if len(look.rows):
+            return False
+        missing = (look.solution.energy(self.core) + self._pin_energy_at(places, vortices) + self._taken()
+                   + friction_loss - self.losses['friction_loss'] - self._level)
+        return DRIFT < self._steps_back(vortices, places, look, missing)[1] < LARGEST
+
+    def _correct(self, vortices) -> None:
+        """The free vortices back to where the energy is what the losses left of it; not where that takes a step that is not
+        tiny, or one over an edge, a bend or the border of a site: it stays in the balance then."""
+        if not len(vortices):
+            return
+        places, loops = vortices.places, vortices.loop_quanta
+        look = self._look(vortices, places, loops)
+        self._ready = places, look
+        energy = look.solution.energy(self.core) + self.pin_energy(vortices)
+        steps, size = self._steps_back(vortices, places, look, energy + self._taken() - self._level)
+        if not TOLERANCE < size < LARGEST:
+            return
+        moved = copy(vortices)
+        try:
+            moved.places, crossed = self.flow.step(places, steps * look.scales, vortices.face, np.where(
+                vortices.held != FREE, -1, vortices.bend))
+            if (moved.places.element < 0).any():
+                return
+            moved.loop_quanta = loops + np.rint(crossed @ vortices.quanta).astype(np.int64)
+            after = self._look(moved, moved.places, moved.loop_quanta)
+        except ValueError:
+            return
+        counted = self._surface is not None and self._surface.mean_free_path is not None
+        if self._change(moved, moved.places, moved.loop_quanta, after, np.zeros(len(vortices) * counted)) > 0.0 or (
+                self._sites is not None and self._entered(moved)):
+            return
+        book(self.losses, after.solution.energy(self.core) + self.pin_energy(moved) - energy)
+        vortices.places, vortices.loop_quanta = moved.places, moved.loop_quanta
+        if len(look.rows):
+            vortices.bend = np.array([self._bend_edge(vortices.places, row, vortices) if bend >= 0 else -1
+                                      for row, bend in enumerate(vortices.bend)], dtype=np.int64)
+        self._ready = vortices.places, after
+
+    def _entered(self, vortices) -> bool:
+        """Whether a vortex that no site holds or draws lies within the radius of one."""
+        site, away = self._sites.nearest(self._marks(vortices.places))
+        return bool(((vortices.inside == FREE) & (away < self._sites.radii[site])).any())
 
     @staticmethod
     def _moment(function, low, high) -> float:
@@ -832,9 +910,12 @@ class SurfaceMotion:
 
     # ---- energies ----
     def pin_energy(self, vortices) -> float:
+        return self._pin_energy_at(vortices.places, vortices)
+
+    def _pin_energy_at(self, places, vortices) -> float:
         if self._sites is None or not len(vortices):
             return 0.0
-        return float(self.pinning.energies(self._marks(vortices.places), vortices.quanta).sum())
+        return float(self.pinning.energies(self._marks(places), vortices.quanta).sum())
 
     def energy(self, vortices) -> float:
         """[J] of the flow and the sites."""
@@ -896,6 +977,14 @@ class SurfaceHistory:
         """(t,) [J] what stays constant."""
         return (np.array(self.energies) + np.array(self.pin_energies) + self.booked('friction_loss')
                 + self.booked('capture_loss') + self.booked('removal_loss') - self.booked('release_work'))
+
+    def mesh_error(self) -> float:
+        """What the mesh got wrong / the energies of the run: the steps back to the energy, and what they left in the
+        balance."""
+        balance, last = self.balance(), self.losses[-1]
+        scale = max(abs(self.energies[0]), *(abs(last[name]) for name in ('friction_loss', 'capture_loss', 'removal_loss',
+                                                                          'release_work')))
+        return mesh_share(last, scale) + (float(np.ptp(balance)) / scale if scale else 0.0)
 
 
 def _middle_functions(shares) -> np.ndarray:
