@@ -319,15 +319,20 @@ objects and every registration point are in the header of `solver.py`. Here is o
   folds, the numbers are wrong by any factor without a sign (`_new_chart` refuses). So they are where a patch meets an
   edge line in one corner only: it does not know that the stream function is constant there (`FilmFaces.off_lines`, which
   gives up with `NoChart` after `OFF_LINES` rounds: call it where that is caught).
-- `ChartFlow`: the slope of an uneven film jumps from element to element, and the drift has it times ln(a0): take it from
-  `mass_at`, never from one element, and never across a sharp edge of the solid, where slopes really jump.
+- `ChartFlow` on an uneven film (`_Around`): the drift is the slope of the energy of the mesh by construction. Whoever changes
+  how D is read, the rule of an integral or a term of the energy changes the matrix, the load, `reading` and `slopes`
+  together: sqrt(D) is one quadratic per element everywhere, and an element has one rule (`rules`) in all of them.
+  Check with differences of `energy` a few nm apart. Coarse elements at a sharp edge then cost accuracy, no longer the sign.
+- At a sharp edge the slope of D jumps by [D'], so that of the energy goes as [D'] ln(2 d / a0) with the distance d to
+  it: two places 1 nm and 10 nm from an edge differ much, and no difference across an edge means anything.
 - `ChartFlow.step` returns what crossed the handle loops: whoever moves vortices adds it to the quanta of the loops, or the
   flow jumps. Charts change only in `settle`, between whole steps; places w of two charts cannot be compared.
 - Moving vortices in 3D (`vortex_motion_surface`; pairs born: `vortex_pairs_surface`) stay on their own smooth face: a
   step ends on a sharp edge, where the speeds of both faces hold a vortex or let it pass, as on an outline. Rounded rims
   are ordinary film: a vortex at rest there is not `pinned`. What a wrong chart or a coarse mesh spoils is
   in `mesh_work_sum` / `turnover` (`vortex_energy_balance`), no longer in `energy_balance`: look there first.
-- Speeds read from a mesh are off across the way too, always to one side: 1e-4 of the speed on 3D faces, 1e-5 on flat films
+- Speeds read from a mesh are off across the way too, always to one side: 1e-4 of the speed on 3D faces (on an uneven film
+  only where the chart changes: the energy jumps by up to 5e-5 kappa^2 D / (4 pi) there), 1e-5 on flat films
   (0 on a plain disk, whose images are exact). That adds up like friction. The energy read from the mesh does not add up
   (0.1 to 1 nm of way), so both movers step back to it (`vortex_energy`, `_correct`; only over a film at rest). Whoever adds
   a force or a loss to a mover adds its energy too, or `_correct` works against it.

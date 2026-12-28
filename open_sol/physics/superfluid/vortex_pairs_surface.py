@@ -62,7 +62,7 @@ class SurfacePairs:
     def find(self, solution, vortices, places) -> tuple:
         """(how far the film is beyond a new pair, relative, <= 0: none; None or (Places of the pair at its middle, twice,
         steps (2,) d w from there to the counter-clockwise and the clockwise vortex, speed there [m/s], element))."""
-        flow, nodal = self.flow, solution._stream()[self.flow.space.dofs]
+        flow, nodal = self.flow, solution.nodal[self.flow.space.dofs]
         for flux, (rows, values) in zip(solution.fluxes, flow.strips):
             nodal[rows] += flux * values
         speed = np.linalg.norm(np.einsum('mci,mi->mc', self._slopes, nodal), axis=1) / self._mass

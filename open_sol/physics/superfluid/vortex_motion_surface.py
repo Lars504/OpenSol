@@ -6,8 +6,8 @@ edge, a pinning site or a rough surface holds them. Host numpy, scipy inside fun
 #
 # Steps. Between two changes of a chart or of what holds a vortex the way is one of scipy's one-step rules (RK45), in the
 # charts the vortices are in, with an error per step against the way to the next vortex or edge. Charts change between whole
-# steps only: the flow there goes on to about 1e-6 of its speed, not exactly. A step that leads out of a chart is taken
-# again, shorter (ChartFlow raises, `rates` answers NaN, the rule halves).
+# steps only: the flow there goes on to 1e-6 of its speed (uneven film: 1e-4), not exactly. A step that leads out of a chart
+# is taken again, shorter (ChartFlow raises, `rates` answers NaN, the rule halves).
 #
 # Sharp bends (vortex_outline_motion.py says why): a vortex is read on its own smooth face, also a little beyond its end; a
 # step ends on the bend exactly. Both sides push towards it: held on it, `kept`, moving only along it with the mean of both
@@ -45,6 +45,7 @@ TOLERANCE = 1e-5               # error of a step x the way to the next vortex, e
 LOSS = 1e-6                    # and of the energy that friction takes, x the energy of the flow
 LOOSEST = 0.01                 # both are more by 1 / friction on a bend, where the way along it is so much less exact
 FIRST_STEP = 0.02              # x that way, at the speed there
+JACOBIAN_STEP = 2e-3           # x the way to the next vortex or edge
 MAX_STEPS = 50000              # of a run: an hour or so
 LOOKS = 9                      # places along a step at which a site is looked for, and again between two of them
 STRAIGHT = 0.125               # x the radius of a site: way between two of these that counts as straight
@@ -376,6 +377,19 @@ class SurfaceMotion:
             ways = np.abs(velocity) * (passing < REPIN * limit) if counted else np.zeros(0)
             return np.concatenate([steps.real, steps.imag, ways / self._size, [power / scale]])
 
+        def slopes(time, y) -> np.ndarray:
+            """d rates / d y for the implicit rule, over a way in which the flow of the mesh is smooth."""
+            here, result = rates(time, y), np.zeros((len(y), len(y)))
+            for column in np.flatnonzero(np.tile(~still, 2)):
+                step = JACOBIAN_STEP * room[column % count]
+                for ahead in (step, -step):                                         # the other way where a chart ends
+                    there = y.copy()
+                    there[column] += ahead
+                    result[:, column] = (rates(time, there) - here) / ahead
+                    if np.isfinite(result[:, column]).all():
+                        break
+            return result
+
         def changes(y) -> float:
             try:
                 places, loops, look = look_at(y)
@@ -394,8 +408,9 @@ class SurfaceMotion:
         first = min(first if self._step is None else self._step, end - now)
         if not now + first > now:
             return end
-        rule = Radau if on_bend.any() else RK45
-        solver = rule(rates, now, known[0].copy(), end, rtol=1e-12, atol=fine, first_step=first)
+        # atol says all; Radau solves its equations to 10 x 2.2e-16 / rtol of it
+        rule, more = (Radau, {'jac': slopes, 'rtol': 1e-13}) if on_bend.any() else (RK45, {'rtol': 1e-12})
+        solver = rule(rates, now, known[0].copy(), end, atol=fine, first_step=first, **more)
         booked, turned, before = self.losses['friction_loss'], self.losses['turnover'], now
         strength = CIRCULATION_QUANTUM * np.abs(vortices.quanta) * (~still & ~on_bend)
 
