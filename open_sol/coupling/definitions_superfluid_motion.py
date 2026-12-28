@@ -36,6 +36,8 @@ STILL_FEATURES = ('film', 'uncoated_solid', 'filled_volume', 'hole_table', 'stat
                   'optical_deformation', BATH_FEATURE, 'corner_helium', 'corner_table', *FLOW_FEATURES,
                   'vortex_splitting', 'vortex_table', 'flow_table', 'response_tensor', HEATING_FEATURE, 'pin_site',
                   'surface_pinning', 'pin_table')
+# of a film seen from above, in an eigenfrequency study: read from its joint modes (vortex_signal.py, swing.py)
+_FLAT_STILL_FEATURES = ('vortex_motion', 'vortex_count', 'swing', 'swing_table')
 # of these, what a driven response (superfluid/driven_wall.py) does not know, and why; the drives that it knows
 _NOT_DRIVEN = {
     **dict.fromkeys((FILM_TEMPERATURE_FEATURE, 'evaporation', 'substrate_conductance'),
@@ -325,7 +327,8 @@ def _validate_motion(vctx, coupling_spec, values):
                             + f" of '{solid_spec.name}' is found for its own modes afterwards: Q of the joint modes "
                             'leaves it out and is too high by it (losses of the material: mechanical_loss_factor)'))
     unknown = [feature for feature in film_spec.features if feature.enabled and feature.type not in STILL_FEATURES
-               and not (driven and feature.type in DRIVEN_FEATURES)]
+               and not (driven and feature.type in DRIVEN_FEATURES)
+               and not (flat and not driven and feature.type in _FLAT_STILL_FEATURES)]
     if unknown:
         issues.append(Issue('error', path, 'not known on a vibrating solid yet: '
                             + ', '.join(f"'{feature.name}' ({feature.type})" for feature in unknown)
@@ -375,7 +378,9 @@ MOTION_TYPE = CouplingType(
                 'light solve nor press on the solid. Flow (persistent_current, spread_vortices around an axis; vortex, '
                 'persistent_current in 3D): vortices stay where '
                 'they are on the moving wall, the flow is felt by the film, by the wall that pushes and stretches it '
-                'and by the solid as a gyroscope; vortex_splitting lists the joint modes. frequency_response: the '
+                'and by the solid as a gyroscope; vortex_splitting lists the joint modes. With superfluid_film in an '
+                'eigenfrequency study vortex_motion with a duration moves them, swing shows how they turn the '
+                'direction in which the solid swings, vortex_count counts them. frequency_response: the '
                 'drives of the solid (its loads, displacements, base) and a pressure_drive of the film act on both '
                 'together, probes and support results of the solid read the joint motion; the feature response_tensor '
                 'of the film gives the motion along one direction per force along another. The solid then needs a '

@@ -30,7 +30,7 @@ from .laws import dispersion_omega
 from .definition_filling import AUTOMATIC, filled_size
 from .definition_vortices import (COUNT_FEATURE, FEATURES as VORTEX_RESULTS, FLOW_FEATURES, MAKING_SPEEDS, MOTION_FEATURE,
                                   PIN_TABLE_FEATURE, PIN_FEATURE, SPLITTING_FEATURES, SURFACE_PIN_FEATURE,
-                                  VORTEX_TABLE_FEATURE, flow_sources, moves_vortices)
+                                  SWING_FEATURE, VORTEX_TABLE_FEATURE, flow_sources, moves_vortices)
 from .definition_nonlinear import POWER, WARMING_FEATURE
 from .definition_thermal import SUBSTRATE_FEATURE
 from .modes import APPLICATIONS_PER_BASIS, EXTRA_PAIRS
@@ -76,6 +76,7 @@ _FLOW_FACTOR, FLOW_ITEM = 'factor of the vortex flow', 'flow of the vortices and
 _NEAR_ELEMENTS, _NEAR_BYTES = 1500, 1e9     # per vortex of a 3D film: halved elements of the flow, bytes of its logarithm
 _DRIFT_BYTES = 1.3e9             # per vortex of a 3D film listed in a vortex_table: the test functions of its drift
 _EXTRA_MODES = 2                 # = vortices.EXTRA_MODES
+SWING_ITEM, _SWING_WAVES = 'joint waves at rest, to read the swing', 6      # = swing.WAVES_IN_RUN
 _MOTION_SOLVES_GUESS = 3000.0    # 6 per step of the vortex motion, some 500 steps
 _STILL_SOLVES_GUESS = 1500.0     # a single vortex: 500 to 1000 until it leaves or turned once, 2200 into a trap
 
@@ -240,12 +241,15 @@ def _flow_solves(context) -> float:
         count += flow_sources(context.physics_spec, context.spec.source_folder)
     if enabled(context.physics_spec, COUNT_FEATURE) and _solves_modes(context):       # the map of every pair of waves
         count += 0.5 * wanted_resonances(study_values(context.spec, context.registry, context.parameters))
-    if moves_vortices(context.physics_spec):
+    moving, swing = moves_vortices(context.physics_spec), bool(enabled(context.physics_spec, SWING_FEATURE))
+    if moving:
         count += _STILL_SOLVES_GUESS if _smooth_flow(context) else _MOTION_SOLVES_GUESS
-        if (enabled(context.physics_spec, *SPLITTING_FEATURES) and _solves_modes(context)
-                and not _on_solid(context)):                                                     # vortex_signal
-            modes = wanted_resonances(study_values(context.spec, context.registry, context.parameters)) + _EXTRA_MODES
-            count += 0.5 * modes * (modes - 1)
+    if ((moving and enabled(context.physics_spec, *SPLITTING_FEATURES) or swing) and _solves_modes(context)
+            and not _on_solid(context)):                                                         # vortex_signal
+        modes = wanted_resonances(study_values(context.spec, context.registry, context.parameters)) + _EXTRA_MODES
+        count += 0.5 * modes * (modes - 1)
+    if swing and context.spec.study.type == TIME_DEPENDENT_STUDY:
+        count += 0.5 * _SWING_WAVES * (_SWING_WAVES - 1)
     return count
 
 
@@ -517,6 +521,11 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
                                  (te.HostStream(6.0 * blocks + (90.0 + warm * _HEAT_PASSES) * quadrature + band),
                                   numpy_calls(110 + warm * _HEAT_CALLS)), per_step=True,
                                  counter=('solvers', context.name, 'counters', 'step_iterations')))
+        if enabled(context.physics_spec, SWING_FEATURE):                                         # vortices.response_at
+            grid = float(size.unknowns), 2, False
+            items.append(te.TimeItem(SWING_ITEM, 'solve', 1.0, 'exact', (
+                te.HostStream(12.0 * _STREAM_PASSES * blocks + 60.0 * quadrature), numpy_calls(400),
+                te.HostLU(*grid, scale=scale), (4.0 * _SWING_WAVES, te.HostSolve(*grid, scale=scale)))))
         heated = _heated_solid(context, mesh) if _light_in_time(context) else 0
         if heated:                               # light_in_time.LightHeat._settle, beside the temperature of the film
             rounds = _STEP_ITERATIONS * _SOLID_ROUNDS
@@ -842,5 +851,16 @@ def _time_method(settings_values, context, size, names) -> SolveMethod:
     solves = () if size.on_curve else direct_solve_steps(
         'linear', resolved_back_end(context.solvers) or 'scipy_splu', symmetric=False, solution=solution,
         factor=(names['factor'],), factorised='when the waves have changed enough')
-    return SolveMethod((*_static_steps(size, names, context), *_flow_steps(context), advance, *light, *solves),
+    read = () if not enabled(context.physics_spec, SWING_FEATURE) else (MethodStep(
+        'swing', 'Read the swing of the solid',
+        'After the run: the joint waves of film and solid at rest give the lines to look for and the splitting by the '
+        'vortices at their places. Each line is cut out of the recorded motion with a sliding window, as two waves '
+        'that '
+        'run around in opposite senses; half the difference of their phases is the direction of the swing.',
+        work=(SWING_ITEM,), equation=r'm \theta = \frac{1}{2} \left( \varphi_{+} - \varphi_{-} \right), \quad '
+                                     r'm \frac{d \theta}{dt} = \pi \left( f_{+} - f_{-} \right)',
+        symbols=((r'\theta', 'direction of the swing'), ('m', 'azimuthal order of the solid'),
+                 (r'\varphi_{+}, \varphi_{-}', 'phases of the counter-clockwise and the clockwise wave'),
+                 ('f_{+}, f_{-}', 'their frequencies'))),)
+    return SolveMethod((*_static_steps(size, names, context), *_flow_steps(context), advance, *light, *solves, *read),
                        set_up=_set_up(size), **_teaching())
