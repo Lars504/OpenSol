@@ -242,6 +242,10 @@ objects and every registration point are in the header of `solver.py`. Here is o
   one per step makes the number a matter of the steps. In a run in time only the ends of the film's steps are seen.
 - What a run leaves for the next one (`vortex_start`): numbers of holes, edges and sites depend on mesh and feature
   order, so a file compares places. A new state of a vortex that the motion needs belongs into that file.
+- On a round or 3D body `earlier_vortices` lays that flat state onto one level face (`_lay_start` of `vortices_outline`,
+  `vortices_surface`), then the ways of drawn vortices go on: no flow of its own. The flat film ends at its rim, the
+  body's goes on: every current of the flat run needs an edge or bore here that it runs around, else it is refused, never
+  dropped. `axis_position` is a point of the flat drawing: on the axis, in 3D at x = y = 0.
 - A thickness step narrower than an element makes the drift within about two elements of it wrong (20 % seen): keep
   vortices and sites four elements away, or refine there.
 - Pairs of the splitting table on a plane come from the coupling of a rigid turn, never from frequencies alone: high

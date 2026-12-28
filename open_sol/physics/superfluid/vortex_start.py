@@ -1,12 +1,17 @@
 """The vortices and hole currents that one run leaves and another one starts from: the text of the file a vortex_motion
-writes into its run folder, how it is read and checked, and how it is laid onto a film with another mesh. Host numpy."""
+writes into its run folder, how it is read and checked, and how it is laid onto a flat film with another mesh, onto the
+top of a round body or onto a flat face of a 3D one. Host numpy."""
 # File <feature>.vortices.json, all in SI units and places of the drawing [m]:
 #   format, format_version, title, physics, feature, study: of the run that left them;  time [s]: when
-#   film      box [x0, y0, x1, y1], area
+#   film      box [x0, y0, x1, y1], area, temperature [K] of the setting, thickness (its mean, at rest without the flow)
 #   edges     every closed edge line: kind 'hole' | 'outer_edge', x, y (middle), area, for a hole number and quanta
 #   vortices  number, x, y, quantum_number, held 'free' | 'surface' | 'site', site [x, y] of the last, edge: position in
 #             `edges` (from 0) of the line that released it, null for others
-#   taken_from  file, sha256: only in the copy that the run which starts from it keeps (<feature>.start.json)
+#   instants  times, edge_quanta (one number per edge line), vortices (rows number, x, y, quantum_number, held, edge as
+#             above, a site as its position in `sites`), sites; left_out: how many recorded instants are missing between
+#   taken_from  file, sha256;  asked_time: the one wanted of it (absent: the end). Only in the copy that the run which
+#             starts from it keeps (<feature>.start.json), which has no instants
+# Files written before instants, temperature and thickness were added lack them.
 # The numbers of holes, edges and sites follow the mesh and the order of features: only places tell which is which.
 # A file without taken_from counts only beside the summary.json of its run, which says whether the run got to its end.
 # Not in the file: the waves, the energies booked, the state of random numbers, the rests of vortices shaken on sites.
@@ -25,7 +30,10 @@ LEFT_SUFFIX, COPY_SUFFIX = '.vortices.json', '.start.json'
 SUMMARY = 'summary.json'
 HELD_FREE, HELD_SURFACE, HELD_SITE = 'free', 'surface', 'site'
 SAME_AREA, SAME_PLACE = 0.1, 0.1       # relative: areas inside edge lines, places over the radius of such a disk
-SAME_FILM = 0.05                       # relative: area of the film, its box over its own size
+SAME_FILM = 0.05                       # relative: area of the film, its box over its own size; its mean thickness
+SAME_AXIS = 0.01                       # x the radius: axis of a round body from the middle of the flat film
+SAME_TEMPERATURE = 0.01                # relative
+KEPT_ROWS = 20_000                     # vortices of all instants together: beyond, every 2nd, 4th .. instant is kept
 
 
 @dataclass(eq=False)
@@ -46,8 +54,12 @@ class VortexStart:
         around = [edge['quanta'] for edge in state['edges'] if edge['kind'] == 'hole' and edge['quanta']]
         currents = (f'currents around {len(around)} hole(s) with {sum(around):+d} quanta together' if around else
                     'no current around a hole')
+        asked = state.get('asked_time')
+        when = ('' if asked is None or asked == state['time'] else
+                f', the recorded instant nearest to the {asked:.6g} s asked for')
         return (f"{len(self.quanta)} vortices with {int(self.quanta.sum()):+d} quanta together and {currents}, as "
-                f"'{state['title']}' left them after {state['time']:.6g} s ({self.path}, sha256 {self.digest[:12]})")
+                f"'{state['title']}' left them after {state['time']:.6g} s{when} ({self.path}, sha256 "
+                f'{self.digest[:12]})')
 
     def copy_text(self) -> str:
         """Text of the copy a run keeps of its start."""
@@ -59,14 +71,40 @@ class VortexStart:
         return self.taken_from or {'file': self.path, 'sha256': self.digest}
 
 
+class _NoInstant(ValueError):
+    """The time asked for is not in the file."""
+
+
 def _dumped(state) -> str:
     return json.dumps(state, indent=1, allow_nan=False) + '\n'
 
 
 # ---- write ----
-def left_text(vortices, edges, sites, time, **run) -> str:
-    """Text of the file for a VortexArray at a time [s] on the film of FilmEdges; sites: PinSites or None; run: title,
-    physics, feature, study."""
+def _instants(history, edges, sites) -> dict:
+    """Header; history: a VortexHistory."""
+    step, total = 1, sum(history.numbers)
+    while total > KEPT_ROWS * step:
+        step *= 2
+    count = len(history.times)
+    kept = list(range(count - 1, -1, -step))[::-1]                      # the end is one of them
+    holes = [int(hole) for hole in edges.hole_of_loop]
+    states = {FREE: HELD_FREE, SURFACE: HELD_SURFACE}
+    rows = []
+    for index in kept:
+        places, held, quanta = history.positions[index], history.held[index], history.quanta_at(history.times[index])
+        rows.append([[number + 1, *places[number].tolist(), int(quanta[number]),
+                      states.get(int(held[number]), int(held[number])), history.edge_of.get(number + 1)]
+                     for number in np.flatnonzero(np.isfinite(places[:, 0])).tolist()])
+    return {'times': [history.times[index] for index in kept], 'left_out': count - len(kept),
+            'edge_quanta': [[0 if hole < 0 else int(history.hole_quanta[index][hole]) for hole in holes]
+                            for index in kept],
+            'vortices': rows, 'sites': [] if sites is None else sites.positions.tolist()}
+
+
+def left_text(vortices, edges, sites, time, *, temperature=None, thickness=None, history=None, **run) -> str:
+    """Text of the file for a VortexArray at a time [s] on the film of FilmEdges; sites: PinSites or None; temperature
+    [K] and mean thickness [m] of the film; history: the VortexHistory that led there; run: title, physics, feature,
+    study."""
     lines = []
     for loop, (middle, area) in enumerate(zip(edges.loop_middles(), edges.areas)):
         hole = int(edges.hole_of_loop[loop])
@@ -82,9 +120,14 @@ def left_text(vortices, edges, sites, time, **run) -> str:
                      'site': sites.positions[held].tolist() if held >= 0 else None,
                      'edge': None if origin < 0 else origin})
     points = edges.space.dof_points
-    film = {'box': [*points.min(axis=0).tolist(), *points.max(axis=0).tolist()], 'area': float(edges.space.area)}
-    return _dumped({'format': FORMAT, 'format_version': FORMAT_VERSION, **run, 'time': float(time), 'film': film,
+    film = {'box': [*points.min(axis=0).tolist(), *points.max(axis=0).tolist()], 'area': float(edges.space.area),
+            'temperature': temperature, 'thickness': thickness}
+    text = _dumped({'format': FORMAT, 'format_version': FORMAT_VERSION, **run, 'time': float(time), 'film': film,
                     'edges': lines, 'vortices': rows})
+    if history is None:
+        return text
+    kept = json.dumps(_instants(history, edges, sites), separators=(',', ':'), allow_nan=False)       # one line
+    return f'{text.rstrip()[:-1].rstrip()},\n "instants": {kept}\n}}\n'
 
 
 # ---- read ----
@@ -127,8 +170,36 @@ def _file_in(folder) -> str:
     return os.path.join(folder, found[0])
 
 
-def read_start(path) -> VortexStart:
-    """The start in a run folder or file; ValueError that says what is wrong with it."""
+def _state_at(state, time) -> dict:
+    """The content of a file without its instants: at a time [s] of that run (None: as it ended); _NoInstant."""
+    kept, state = state.get('instants'), {name: value for name, value in state.items() if name != 'instants'}
+    if state.get('taken_from') is not None:                      # a copy: made for one time
+        if time == state.get('asked_time') or time in (None, state['time']):
+            return state
+        raise _NoInstant(f"it is the copy a run kept of its start and holds the state after {state['time']:.6g} s "
+                         f"only: leave time empty, or give the folder of '{state['title']}' itself")
+    if time is None or time == state['time']:
+        return state
+    if not kept:
+        raise _NoInstant(f"it holds the end after {state['time']:.6g} s only: an earlier version of the program wrote "
+                         'it. Run that model again, or leave time empty')
+    times = np.array(kept['times'], dtype=np.float64)
+    if not times[0] <= time <= times[-1]:
+        raise _NoInstant(f'that run recorded its vortices from {times[0]:.6g} to {times[-1]:.6g} s, not at '
+                         f'{time:.6g} s: give a time between, or leave it empty for the end')
+    index = int(np.argmin(np.abs(times - time)))
+    rows = [{'number': number, 'x': x, 'y': y, 'quantum_number': quanta,
+             'held': held if isinstance(held, str) else HELD_SITE,
+             'site': None if isinstance(held, str) else kept['sites'][held], 'edge': edge}
+            for number, x, y, quanta, held, edge in kept['vortices'][index]]
+    return {**state, 'time': float(times[index]), 'asked_time': float(time), 'vortices': rows,
+            'edges': [{**line, 'quanta': quanta}
+                      for line, quanta in zip(state['edges'], kept['edge_quanta'][index], strict=True)]}
+
+
+def read_start(path, time=None) -> VortexStart:
+    """The start in a run folder or file, at the recorded instant nearest to a time [s] of that run (None: its end);
+    ValueError that says what is wrong with it."""
     if not os.path.exists(path):
         raise ValueError(f'{path} does not exist: give the folder of an earlier run')
     path = _file_in(path) if os.path.isdir(path) else path
@@ -149,6 +220,7 @@ def read_start(path) -> VortexStart:
         if problem:
             raise ValueError(problem)
     try:
+        state = _state_at(state, None if time is None else float(time))
         rows = state['vortices']
         positions = np.array([[row['x'], row['y']] for row in rows], dtype=np.float64).reshape(-1, 2)
         start = VortexStart(path, hashlib.sha256(data).hexdigest(), state, positions,
@@ -165,12 +237,92 @@ def read_start(path) -> VortexStart:
         if not np.isfinite(positions).all() or not start.quanta.all():
             raise ValueError('a vortex without a place or without quanta')
         float(state['film']['area']), [float(value) for value in state['film']['box']], start.text()
+    except _NoInstant as error:
+        raise ValueError(f'{path}, time {time:.6g} s: {error}' if time is not None else f'{path}: {error}') from None
     except (KeyError, TypeError, ValueError, IndexError) as error:
         raise ValueError(f'{path} is damaged ({type(error).__name__}: {error}): run that model again') from error
     return start
 
 
 # ---- lay onto a film ----
+def film_mismatch(start, temperature, thickness) -> str:
+    """How the film [K, mean m] differs from that of the earlier run; '' where it fits or the file does not say."""
+    film, parts = start.state['film'], []
+    there = film.get('temperature')
+    if there is not None and abs(temperature - there) > SAME_TEMPERATURE * there:
+        parts.append(f'its helium had {there:.6g} K, this one has {temperature:.6g} K')
+    there = film.get('thickness')
+    if there is not None and abs(thickness - there) > SAME_FILM * there:
+        parts.append(f'its film was {there:.4g} m thick on average, this one is {thickness:.4g} m')
+    return ' and '.join(parts)
+
+
+def film_note(start) -> list:
+    """What nobody could compare."""
+    film = start.state['film']
+    missing = [name for name in ('temperature', 'thickness') if film.get(name) is None]
+    return [] if not missing else [f"the file does not say the {' and the '.join(missing)} of its film (an earlier "
+                                   'version of the program wrote it): they were not compared with this model']
+
+
+def free_note(start) -> list:
+    """What holds the vortices, for a model that keeps them where they are; that there are none."""
+    if not len(start.quanta):
+        return ['that run left no vortex' + ('' if any(line['quanta'] for line in start.state['edges']) else
+                                             ' and no current: this film is at rest')]
+    free = sum(row['held'] == HELD_FREE for row in start.state['vortices'])
+    return [f'{free} of {len(start.quanta)} vortices were held by nothing then. Here all stay where they were at that '
+            'instant'] if free else []
+
+
+@dataclass(frozen=True, eq=False)
+class RoundStart:
+    """A flat round film seen from its axis: radii (n,) [m] of its vortices, outer and inner radius [m] (0: no hole),
+    quanta around the hole, axis (2,) [m] in its drawing."""
+    radii: np.ndarray
+    outer: float
+    inner: float
+    hole_quanta: int
+    axis: np.ndarray
+
+
+def round_start(start, axis_position, name) -> RoundStart:
+    """A VortexStart as a round body sees it; axis_position: (x, y) [m] of the axis in the flat drawing (None: the
+    middle of its outer edge). ValueError naming `name` where that film is not round about it."""
+    source, lines = f"the film of '{start.state['title']}'", start.state['edges']
+    rims = [line for line in lines if line['kind'] == 'outer_edge']
+    if len(rims) != 1:
+        raise ValueError(f'{name}: {source} has {len(rims)} separate parts, a round body has one round face: '
+                         'use superfluid_film_3d')
+    middle, outer = np.array([rims[0]['x'], rims[0]['y']]), math.sqrt(rims[0]['area'] / math.pi)
+    box = np.array(start.state['film']['box'])
+    reach = np.abs(np.concatenate([middle - box[:2], box[2:] - middle]) - outer).max()
+    if reach > SAME_FILM * outer:
+        raise ValueError(f'{name}: {source} is not round: its outer edge lies up to {reach:.3g} m off a circle of the '
+                         f'radius {outer:.4g} m with the same area (half a disk counts too: draw the whole one). Use '
+                         'superfluid_film_3d for other shapes')
+    axis = middle if axis_position is None else np.asarray(axis_position, dtype=np.float64)
+    if np.linalg.norm(axis - middle) > SAME_AXIS * outer:
+        raise ValueError(f'{name}: axis_position ({axis[0]:.6g}, {axis[1]:.6g}) m is not the middle of {source}, '
+                         f'({middle[0]:.6g}, {middle[1]:.6g}) m: give that, or leave it empty')
+    holes, inner, quanta = [line for line in lines if line['kind'] == 'hole'], 0.0, 0
+    for line in holes:
+        radius = math.sqrt(line['area'] / math.pi)
+        away = math.hypot(line['x'] - axis[0], line['y'] - axis[1])
+        if len(holes) > 1 or away > SAME_PLACE * radius:
+            raise ValueError(f"{name}: {source} has a hole at ({line['x']:.6g}, {line['y']:.6g}) m, {away:.3g} m from "
+                             'the axis: such a film is not round. Use superfluid_film_3d')
+        inner, quanta = radius, int(line['quanta'])
+    return RoundStart(np.linalg.norm(start.positions - axis, axis=1), outer, inner, quanta, axis)
+
+
+def same_place(line, middle, area) -> bool:
+    """Whether a hole with this middle (2,) and area is the one of a line of the file."""
+    radius = math.sqrt(line['area'] / math.pi)
+    return (math.hypot(line['x'] - middle[0], line['y'] - middle[1]) < SAME_PLACE * radius
+            and abs(area / line['area'] - 1.0) < SAME_AREA)
+
+
 def place_start(start, edges, name) -> tuple:
     """(quanta of the holes (h,), number of the edge line of the film for every line of the file) of a VortexStart on
     FilmEdges; ValueError naming `name` where the film is another one."""

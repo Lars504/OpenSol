@@ -2,15 +2,18 @@
 their tables and the splitting of the waves that run with and against the flow."""
 # Runtime: vortices_surface.SurfaceVortices. The features have the names of their planar relatives (definition_vortices), whose
 # refusals by other topics (filled volumes, corner helium, mode_nonlinearity) therefore hold here too.
+from functools import partial
+
 from ...core.constants import TETRAHEDRON_MESH
 from ...core.mirror import mirror_faces
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICS_STUDY, STATIONARY_STUDY,
                              FeatureType, Issue, Param, feature_path)
 from .definition_common import SURFACE_TYPE_NAME, enabled
 from .definition_vortices import (_CORE_RADIUS, _ON_A_SOLID, CURRENT_FEATURE, FLOW_TABLE_FEATURE, SOLVED_TEXT,
-                                  SPLITTING_FEATURE, VORTEX_FEATURE, VORTEX_TABLE_FEATURE, _apply_hole_current,
-                                  _apply_splitting, _apply_table, _hole_marks_text, _require_solved, _table,
-                                  _validate_quantum_number, _validate_splitting, _vortices)
+                                  SPLITTING_FEATURE, START_FEATURE, VORTEX_FEATURE, VORTEX_TABLE_FEATURE, _START_FROM,
+                                  _START_TIME, _apply_hole_current, _apply_splitting, _apply_start, _apply_table,
+                                  _hole_marks_text, _require_solved, _table, _validate_quantum_number,
+                                  _validate_splitting, _validate_start, _vortices, body_start_result)
 from .definition_vortices import _splitting_result as _planar_splitting_result
 
 STUDIES_WITH_FLOW = (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, OPTOMECHANICS_STUDY)
@@ -22,6 +25,8 @@ _SPLITTING_COLUMNS = (('resonance_at_rest', '1'), ('frequency_at_rest', 'Hz'), (
 _VORTEX_COLUMNS = (('source', '1'), ('number', '1'), *_PLACE, ('quantum_number', '1'), ('axis', '1'),
                    ('velocity_x', 'm/s'), ('velocity_y', 'm/s'), ('velocity_z', 'm/s'), ('edge_distance', 'm'),
                    ('velocity_error', 'm/s'))
+_START_COLUMNS = (('source', '1'), ('number', '1'), ('earlier_number', '1'), *_PLACE, ('quantum_number', '1'),
+                  ('held', '1'), ('earlier_x', 'm'), ('earlier_y', 'm'))
 _FLOW_COLUMNS = (('kinetic_energy', 'J'), *((f'angular_momentum_{axis}', 'kg m^2/s') for axis in 'xyz'),
                  ('largest_speed', 'm/s'), ('largest_speed_over_third_sound', '1'))
 
@@ -73,7 +78,7 @@ def validate(vctx, physics_spec, values) -> list:
     """What the flow on a 3D film does not go with (filled volumes, corner helium, mode_nonlinearity: refused there)."""
     if physics_spec.type != SURFACE_TYPE_NAME:
         return []
-    flows = enabled(physics_spec, VORTEX_FEATURE, CURRENT_FEATURE)
+    flows = enabled(physics_spec, VORTEX_FEATURE, CURRENT_FEATURE, START_FEATURE)
     if not flows:
         return [Issue('info', feature_path(physics_spec, feature), 'the film has no vortex and no persistent current: every '
                                                                    'value will be 0, a splitting has no rows')
@@ -112,6 +117,39 @@ SURFACE_FEATURES = (
                     'runs in time, mirror planes, filled_volume, corner_helium. '
                     f'{_ON_A_SOLID}',
         apply=_apply_vortex, validate=_validate_vortex, grids=_GRIDS),
+    FeatureType(
+        START_FEATURE, 'Vortices of an earlier run', 'domain_condition', None, result_kind='table',
+        params=(_START_FROM, _START_TIME,
+                Param('axis_position', 'float_list', None, label='Origin in the flat drawing', unit='m', optional=True,
+                      help='x, y of the point of the flat drawing that lies at x = y = 0 of this model; x and y point '
+                           'the same way in both. Empty: the middles of the flat film and of the face lie on each '
+                           'other, the notes give the shift.',
+                      tip='Where the point x = y = 0 of this model lies in the drawing of the earlier run.\n\nEmpty: '
+                          'the middles of both films are laid on each other.'),
+                Param('face_height', 'float', None, label='Height of the face', unit='m', optional=True,
+                      help='z of the level face of this body that was drawn flat, seen from above; it may look down. '
+                           'Empty: the highest one that looks up, the notes give it.',
+                      tip='Which flat face of the body the earlier film lies on.\n\nEmpty: the highest one.'),
+                Param('edge_distance', 'float', None, label='Least distance from an edge', unit='m', min=0.0,
+                      optional=True,
+                      help='A vortex nearer to an edge of the face than this is an error. Empty: 0.2 x the size of '
+                           'the film element there, within which its flow is smoothed.',
+                      tip='How close to the rim a vortex may lie.\n\nEmpty: a fifth of a mesh element.')),
+        summary='Lays the vortices that a run on a flat film left behind onto a flat face of a solid.',
+        description='For vortices made or moved in time on superfluid_film and then detected by the waves or '
+                    'vibrations of the whole body, whose film goes on around the rim. Vortices keep their places on '
+                    'the face, currents their holes, coated bores included; the current along the outer edge of the '
+                    'flat film goes on to the '
+                    f'edge of this film (rule and further edges: {CURRENT_FEATURE}, which may be added for those the '
+                    'flat film did not have). The vortices stay where they are: for free ones the result holds for one '
+                    'instant. An error: a face of another shape (5 %), another temperature (1 %) or mean thickness '
+                    '(5 %), a vortex beside the face or too close to its edge, holes that do not fit, a current with '
+                    'nothing to run around here. No vortex left is a result: a note says so. Rows: source (vortex or '
+                    'current), number, earlier_number, x, y, z, quantum_number (vortex: seen from outside), held, '
+                    'earlier_x, earlier_y in the flat drawing. '
+                    f'Not together with {VORTEX_FEATURE}. Notes: face and shift, where the currents go. The run keeps '
+                    f'a copy, <feature>.start.json. {_ON_A_SOLID}',
+        apply=_apply_start, result=partial(body_start_result, _START_COLUMNS), validate=_validate_start, grids=_GRIDS),
     FeatureType(
         CURRENT_FEATURE, 'Persistent current', 'domain_condition', 'domain', min_entities=0, max_entities=1,
         params=(_QUANTUM_NUMBER,
