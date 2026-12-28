@@ -141,7 +141,11 @@ objects and every registration point are in the header of `solver.py`. Here is o
 
 ## Heat of the absorbed light (`light_heating`)
 - The solid is a wave field (`thermal.SOLID_TEMPERATURE`) on its own nodes, not on film dofs: whatever loops over
-  `extra` and expects film dofs must leave it out. A film gets it by `LightHeating.take_solid`, before the solve.
+  `extra` and expects film dofs must leave it out. A film gets it by `WarmSolid.take_solid`, before the solve.
+- `solver.warm_solid` (`warm_solid.WarmSolid`) is the one solid that warms: made by `heat_physics` of
+  `substrate_conductance` (no light needed), or the `light_heating` itself (a subclass) when it heats. Never two.
+- A coupling table without `light_heating` says how large the force left out can be (`heat_left_out`): all heat handed
+  straight to the film, exact for that case, 3 to 20 times too much for heat that comes through the solid.
 - Waves are found with the solid at T0 and then solved again (`FilmHeatModel.settled`, after `own_frequencies`): a
   search on the larger pencil finds the relaxations of the solid instead of waves.
 - The left vector of a wave is the wave itself (no conjugate). It holds while the film equations are symmetric: a new
@@ -366,7 +370,9 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Film temperature: gas in a small closed cell (its pressure couples all points: a dense row), waves in the gas and
   its drift, a solid thinner than the depth its heat reaches or with ballistic phonons, helium properties that vary
   along the film, viscous flow of the normal fluid, entropy that a growing surface draws in (curved or stretching
-  walls). In time: conduction along the film, a solid that warms without light, a gas other than a
+  walls). Holes full of helium: heat in the bulk liquid (its own temperature field and counterflow, ballistic phonons
+  below about 0.6 K, wall conductance, fountain pressure s T in the bulk potential and at the mouth). In time:
+  conduction along the film, a solid that warms without light, a gas other than a
   reservoir, heat from `linear_damping`, vortex friction and speeds that follow T.
 - Steady evaporation: flow resistance and conduction of the gas, a dry spot above the critical velocity, use in a
   study of waves (stationary only).

@@ -41,6 +41,7 @@ LIGHT_DRIVE_FEATURE = 'light_drive'
 DRIVE_FEATURES = ('pressure_drive', HEAT_DRIVE_FEATURE, LIGHT_DRIVE_FEATURE)
 TENSOR_FEATURE = 'response_tensor'
 MOTION_COUPLING = 'solid_superfluid_motion'           # = coupling.definitions_superfluid_motion's (not imported)
+_SOLID_OF = {AXISYMMETRIC_TYPE_NAME: 'solid_mechanics', SURFACE_TYPE_NAME: 'solid_mechanics_3d'}     # that it joins
 BY_TEMPERATURE, TYPED = 'by_temperature', 'typed'
 EIGEN_STUDIES = (EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES)   # studies that solve film modes with the 'eigen' solver
 DEFAULT_THICKNESS = 10e-9
@@ -842,6 +843,37 @@ def on_vibrating_solid(vctx, physics_spec) -> bool:
                for coupling in vctx.spec.couplings)
 
 
+def _beside_solid_issues(vctx, physics_spec, values) -> list:
+    """An info for each solid whose vibrations the study solves beside those of its film, without the coupling that
+    joins them. Waves of different azimuthal order do not move each other: nothing is missing there."""
+    in_time = vctx.study_type == TIME_DEPENDENT_STUDY
+    if (not (in_time or vctx.study_type in (*EIGEN_STUDIES, FREQUENCY_RESPONSE_STUDY))
+            or not solves_waves(vctx, physics_spec) or on_vibrating_solid(vctx, physics_spec)):
+        return []
+    coated = {name for _, entities in enabled_feature_entities(vctx, physics_spec, (FILM_FEATURE,))
+              for name in entities}
+    elastic = any(properties is None or any(properties.get(name) is not None for name in ('youngs_modulus', 'c11'))
+                  for material, properties, _ in selected_material_data(vctx.spec, unresolved=True)
+                  if not coated.isdisjoint((*expand_entities(vctx.spec, material.selection), 'all')))
+    issues = []
+    for solid in vctx.spec.physics if elastic else ():
+        if solid.type != _SOLID_OF.get(physics_spec.type) or not solves_waves(vctx, solid):
+            continue
+        settings = vctx.values(vctx.registry.physics_type(solid.type).settings, solid.settings)
+        if settings is None or physics_spec.type == AXISYMMETRIC_TYPE_NAME and (
+                settings['geometry'] != 'axisymmetric' or settings['azimuthal_order'] != values['azimuthal_order']):
+            continue
+        if in_time and not any(feature.enabled and (feature.params or {}).get('time_integration', 'quasi_static')
+                               != 'quasi_static' for feature in solid.features):
+            continue
+        issues.append(Issue('info', ('physics', physics_spec.name), (
+            f"'{solid.name}' vibrates under this film, but the two are solved apart: the helium does not load the "
+            'solid and the solid does not move the film. ' + (
+                'A run in time cannot join them' if in_time else
+                f"The coupling {MOTION_COUPLING} ('{solid.name}' to '{physics_spec.name}') solves them together"))))
+    return issues
+
+
 def film_fields(physics_spec) -> int:
     """Unknowns per film point in the wave studies: thickness, potential and, with film_temperature, the temperature."""
     return 3 if enabled(physics_spec, FILM_TEMPERATURE_FEATURE) else 2
@@ -890,7 +922,7 @@ def film_validation(vctx, physics_spec, values, order_m=0) -> list:
         issues.append(Issue('error', path, 'nothing drives the film: a frequency response study needs a '
                                            f"{' or '.join(DRIVE_FEATURES)} feature"))
     issues += resolution_issues(vctx, physics_spec, values, path, order_m)
-    return issues
+    return issues + _beside_solid_issues(vctx, physics_spec, values)
 
 
 def factor_size_issues(vctx, physics_spec, values, path, points=None, where='film on every triangle') -> list:

@@ -758,9 +758,11 @@ class OptomechanicalCoupling:
         """The table, with the columns of the light_heating feature of the solid that names this coupling."""
         heating = next((heating for heating in getattr(solid, 'light_heatings', ())
                         if heating.coupling in ('', self.name)), None)      # '': the only coupling (validation)
+        from .photothermal import add_heat, say_heat_left_out
         if heating is not None:
-            from .photothermal import add_heat
             add_heat(self.table, self, heating, optical, solid, data)
+        else:
+            say_heat_left_out(self.table, self, optical)
         return self.table
 
     def opposite_waves(self, optical, solid) -> list:

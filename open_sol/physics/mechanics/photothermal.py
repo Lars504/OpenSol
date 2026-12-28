@@ -43,6 +43,7 @@ from .optomechanics import displacement_resonances
 from .thermoelastic import _RING, _material_values, thermal_problem
 
 OUTSIDE_SHARE = 0.01          # part of the heat outside the solid above which it is a warning
+_LITTLE_HEAT = 0.1            # absorption rate / frequency up to which a table without light_heating says nothing
 _TWO_PI = 2.0 * math.pi
 
 
@@ -191,6 +192,29 @@ def add_heat(table, coupling, heating, optical, solid, data) -> None:
     messages = [(level, f"heat of the light ('{heating.name}'): {text}") for level, text in messages]
     coupling.messages += messages
     table['notes'] += [text for _, text in messages]
+
+
+def say_heat_left_out(table, coupling, optical) -> None:
+    """An info in the table of a solid without light_heating whose light is absorbed, with the size of the force left
+    out. Where heat stays in place for a period, |zeta| = kappa_abs / omega x the Grueneisen number beta / (rho cp),
+    within a factor of 2 (measured: disk of silica or silicon, 20 to 400 MHz)."""
+    from ..em3d.absorbed_light import absorption_rate
+    name = next((name for name in ('g0', 'counter_propagating_rate') if name in table['columns']
+                 and any(abs(row[table['columns'].index(name)]) > 0.0 for row in table['rows'])), None)      # not nan
+    rate = absorption_rate(optical, coupling.optical_mode) if name else None
+    if not rate:                               # nothing couples, nothing absorbs, or not known here
+        return
+    place, column = table['columns'].index(name), table['columns'].index('frequency')
+    row = max(table['rows'], key=lambda row: abs(row[place]) if row[place] == row[place] else 0.0)
+    size = rate / (_TWO_PI * row[column]) if row[column] > 0.0 else math.inf
+    if size > _LITTLE_HEAT:
+        text = (f'the solid absorbs {rate / _TWO_PI:.4g} Hz of the linewidth of the light. The push of that heat is '
+                f'not in this table: at {row[column]:.4g} Hz about {size:.2g} x radiation pressure x the Grueneisen '
+                'number (0.04 for silica, 0.5 for silicon at room temperature). light_heating adds it for solids '
+                'around an axis and 3D solids. For a solid joined to its film it is in the table of the film, with '
+                'the light_heating of the film')
+        coupling.messages.append(('info', text))
+        table['notes'].append(text)
 
 
 def _light_heat(coupling, heating, optical):

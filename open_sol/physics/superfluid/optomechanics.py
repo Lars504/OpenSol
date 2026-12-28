@@ -531,12 +531,11 @@ class FilmOptomechanicalCoupling:
             extra += JOINT_COLUMNS + (() if self.scattering == FORWARD else TURNED_COLUMNS)
             rows = [solid.row(row, film[index, 0], reference, mode)
                     for index, (row, reference, mode) in enumerate(zip(rows, references, modes))]
-        heating = solver.light_heating
+        heating, names = solver.light_heating, (*OPTOMECHANICS_TABLE_COLUMNS, *(name for name, _ in extra))
+        rates, even_rates, qualities = (
+            [row[names.index(name)] for row in rows]
+            for name in ('g0' if self.scattering == FORWARD else RATE_COLUMN, 'g0_closed', 'mechanical_quality'))
         if heating is not None and heating.coupling is self:
-            names = (*OPTOMECHANICS_TABLE_COLUMNS, *(name for name, _ in extra))
-            rates, even_rates, qualities = (
-                [row[names.index(name)] for row in rows]
-                for name in ('g0' if self.scattering == FORWARD else RATE_COLUMN, 'g0_closed', 'mechanical_quality'))
             # the force of the heat is that of the closed form; its ratio is to the rate of the table (open cavities)
             if self.scattering == FORWARD:
                 pulls = [pull * rate / even if even else pull
@@ -550,7 +549,10 @@ class FilmOptomechanicalCoupling:
             rows = [row + own for row, own in zip(rows, found)]
             messages = [*messages, *heating.messages]
         else:
-            heating = None
+            from .light_heating import heat_left_out
+            heating, messages = None, [*messages, *heat_left_out(
+                self, solver, optical, samples, modes, pulls if self.scattering == FORWARD else 2.0 * closed[:, 0],
+                rates)]
         uniform = forward_pull(samples, np.ones(samples.weights.shape))
         forward = self.scattering == FORWARD
         table = {

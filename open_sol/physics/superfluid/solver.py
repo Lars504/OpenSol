@@ -265,6 +265,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         self.optical_loads = []                # optomechanics.OpticalDeformation: static potentials made by light
         self.typed_lights = {}                 # typed_light.TypedResonance by feature name
         self.light_heating = self.light_drive = None     # light_heating.LightHeating, LightDrive of these features
+        self.warm_solid = None                 # warm_solid.WarmSolid (a light_heating is one) that warms with the waves
         self.static_space = self.space = None
         self._last_thickness = None            # the next static solve starts from it
         self.mouth_slopes = np.zeros(0)        # of the free surfaces of filled volumes at rest (filling.mouth_slope)
@@ -1294,9 +1295,10 @@ class SuperfluidFilmBase(PhysicsSolver):
     def solve_eigenfrequencies(self, n_resonances) -> FilmResonanceSolve:
         """The n resonances nearest target_frequency (0: the lowest), nearest first; resonance 1 is shown."""
         requested, notes = int(n_resonances), []
-        if self.light_heating is not None:     # searched with the solid at rest, settled below
+        if self.light_heating is not None:
             notes += [text for level, text in self.light_heating.rest_state(self) if level == 'warning']
-            self.light_heating.take_solid(self, False)
+        if self.warm_solid is not None:        # searched with the solid at rest, settled below
+            self.warm_solid.take_solid(self, False)
         film = self.film
         self.search_report = None if self._eigen_progress is None else SearchReport(self._eigen_progress,
                                                                                     self.wave_searches)
@@ -1312,8 +1314,8 @@ class SuperfluidFilmBase(PhysicsSolver):
             notes.append('the last resonance has a partner at the same frequency that is not in the list: ask for one '
                          'more resonance')
         modes = found.modes if self.film_heat is None else self.film_heat.own_frequencies(self, found.modes)
-        if self.light_heating is not None:
-            modes = self.light_heating.settled(self, modes)
+        if self.warm_solid is not None:
+            modes = self.warm_solid.settled(self, modes)
         modes = sorted(modes, key=lambda mode: abs(mode.frequency - self.target_frequency))
         if self.wall_motion is not None:
             from .wall_motion import compression_texts
@@ -1431,8 +1433,8 @@ class SuperfluidFilmBase(PhysicsSolver):
                 self.warn_once(('film at rest', text), text)
         if self.film_heat is not None and self.film_heat.at_frequency(omega):      # a term that depends on omega
             self.drop_film()
-        if self.light_heating is not None:
-            self.light_heating.take_solid(self, True)
+        if self.warm_solid is not None:
+            self.warm_solid.take_solid(self, True)
         self.response = None                   # a refused one is never shown
         if joint is not None:
             response = joint.film_response(omega)

@@ -91,6 +91,28 @@ def element_heat(optical, resonance, number, rate=None, counter_propagating=Fals
     return ElementHeat(float(rate), density, power, energy, permittivity, text, place, tuple(messages))
 
 
+def absorption_rate(optical, number):
+    """kappa_abs [rad/s] of solved resonance `number` (1-based) by the losses of its materials, as in element_heat: 0.0
+    where nothing absorbs, None where it is not known (typed or other light models, gain)."""
+    from ..em.resonance_budget import element_budget
+    solve, on_triangles = getattr(optical, 'eigen_solve', None), getattr(optical, 'type_label', '') == 'em_fdfd_bor'
+    on_tetrahedra = getattr(optical, 'type_label', '') == 'em_fdfd_3d' and getattr(optical, 'fem', None) is not None
+    if solve is None or not (on_triangles or on_tetrahedra):
+        return None
+    resonance = solve.resonances[number - 1]
+    try:
+        _, stored, absorbed, *_, omega_target = (_bor_elements(optical, resonance, f'resonance {number}')
+                                                 if on_triangles else _tetrahedra(optical, resonance))
+    except ValueError:                         # rectangular cells, magnetic loss: said by light_heating
+        return None
+    if absorbed.min(initial=0.0) < -_GAIN * float(np.abs(stored).max()):
+        return None
+    total = float(absorbed.sum())
+    if not total > 0.0:
+        return 0.0
+    return float(element_budget(resonance.omega, float(stored.sum()), total, omega_target, number)['kappa_absorption'])
+
+
 def resonance_coefficients(fem, resonance) -> np.ndarray:
     """Complex128 (n_dofs,) Nedelec coefficients of a resonance on tetrahedra (its field: the free dofs), fixed dofs
     0."""

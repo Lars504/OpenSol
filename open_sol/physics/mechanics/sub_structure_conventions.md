@@ -876,6 +876,7 @@ discretisations are in the module headers and are not repeated here.
   model by omega before calling a difference an error; on mirrored meshes they agree to round-off.
 - The heat is handed over per element, so light and solid must share the mesh object. The skin of the heat wave is far
   thinner than an element at MHz and above: right for zeta (it is an integral), wrong for a picture of theta.
+- Without the feature `say_heat_left_out` puts the size kappa_abs / omega x Grueneisen number into the table's notes.
 - The solid alone. Under a superfluid film (solid_superfluid_motion) the film's light_heating does it, with
   `thermoelastic.thermal_stress` for the strain; this feature is refused then.
 - Not built: tensor meshes, plane strain, azimuthal_order >= 1, counter-propagating light, heat at the surface.
