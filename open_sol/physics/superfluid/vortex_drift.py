@@ -17,7 +17,9 @@ from the thickness and the velocity potential of the moment by a fit over severa
 # lets no flow through the edge; its image part has the slope -q (ln(2 s / l) + 1) w at x_i, so that
 #   g_i = grad r(x_i) + q ln(a0 / (2 s)) w.
 # No mesh shows an image nearer than an element, so it is taken out too, by the share (1 - s^2 / b^2)^2 (b: reach of the
-# fit below): far off it is smooth, the fit reads it. At the bisector of a sharp corner the nearest edge changes, and
+# fit below): far off it is smooth, the fit reads it. The same with every other vortex j within b of x_i, distance
+# d: its phi_s, with n_j and image, is taken out of the fit where the film had it, by the share (1 - d^2 / b^2)^2, and
+# put in where it is now. At the bisector of a sharp corner the nearest edge changes, and
 # g_i jumps there. Not beside a line with a held_edge: it is open.
 # A slope that stays pulls at a vortex by about -10 q z x g. In a wave of the number k this is about 10 kappa k / (4 pi
 # c3) of the velocity of the liquid: 0.3 % for k = 1e5 1/m on a 10 nm film, more in shorter waves.
@@ -41,7 +43,9 @@ from the thickness and the velocity potential of the moment by a fit over severa
 # Drift by a tilt, a wave and a spot 0.3 R wide against the energy integral on a disk and on a square, rms: 0.4..1 % at
 # h = R / 7, 0.1..0.5 % at R / 14, 0.06..0.3 % at R / 28, also at 0.002 R from the edge (without the image 15..27 %
 # there). Read at the vortex itself it is off by 2..3 % at R / 7 and 7..15 % at R / 30.
-# A second vortex nearer than about an element is not taken out like the image: its share of g_i is read too smooth.
+# Two vortices in the middle part of the disk, 0.05..2 elements apart, against the drift by the film: 0.4..0.9 % (same
+# sense) and 0.6..2 % (opposite) at R / 7, 0.2..0.6 % and 0.3..1.4 % at R / 14, without the neighbour's part 13..39 % at
+# 0.05 elements. That would be up to 0.14 |g| h of the speed kappa / (2 pi d) that they give each other.
 #
 # The dipole e = -v0 . grad phi / c3^2 that the drift makes in the film travels with the vortex: its slope has a zero
 # mean over circles, it does not pull. The velocity g_i moves the vortex and is that of the work in the ledger
@@ -64,6 +68,11 @@ def _powers(places, degree) -> np.ndarray:
     """(n, terms) products of powers of places (n, 2) up to the degree, the constant first."""
     x, y = ([values ** power for power in range(degree + 1)] for values in places.T)
     return np.stack([x[total - own] * y[own] for total in range(degree + 1) for own in range(total + 1)], axis=1)
+
+
+def _share(distances, reach) -> np.ndarray:
+    """1 at 0, falls smoothly to 0 at the reach."""
+    return np.maximum(1.0 - (distances / reach) ** 2, 0.0) ** 2
 
 
 class PlaceFit:
@@ -177,6 +186,9 @@ class FilmNow:
         self._thicker = -np.expm1(-space.values_at_quadrature(change)).ravel()                  # 1 - D_rest / D
         self._uneven = unevenness.reshape(-1, 2)
         self._places, self._quanta, numbers = sources
+        self._places = np.asarray(self._places, dtype=np.float64).reshape(-1, 2)
+        self._quanta = np.asarray(self._quanta, dtype=np.float64)
+        self._mirrors = fit.walls(self._places)[1] if len(self._places) else self._places
         self._row = {int(number): row for row, number in enumerate(numbers)}
 
     def __call__(self, elements, reference) -> np.ndarray:
@@ -186,33 +198,44 @@ class FilmNow:
                 self._slope = self._slope - self._wall
         return self.flow.interpolate(self._slope, elements, reference)
 
-    def _image(self, apart, distance, inwards, slope) -> np.ndarray:
-        """(k, 2) -grad of the image part of phi_s / n at places `apart` (k, 2) from the image; distance s, inwards the
-        unit vector into the film, slope q w / n."""
-        squares, along = (apart ** 2).sum(axis=1)[:, None], np.array([-inwards[1], inwards[0]])
-        return (0.5 * np.log(squares / self._fit.length ** 2) * slope + apart * (apart @ slope)[:, None] / squares
-                + 2.0 * distance * float(along @ slope) * turned(apart) / squares)
+    def _answer(self, points, places, mirrors, direct, image, slope) -> np.ndarray:
+        """(k, 2) sum of the grad phi_s of the header at points (k, 2), slope: kappa w / (4 pi). Vortices at places
+        (j, 2) count with `direct` (j,), their images at `mirrors` (j, 2) with `image` (j,)."""
+        length, tiny = self._fit.length ** 2, np.finfo(np.float64).tiny                 # tiny: beside a factor 0
+        apart, beyond = points[:, None] - places, points[:, None] - mirrors                             # (k, j, 2)
+        squares = np.maximum((apart ** 2).sum(axis=-1), tiny)
+        result = np.multiply.outer(0.5 * np.log(squares / length) @ direct, slope)
+        result += np.einsum('kj,kjd->kd', (apart @ slope) / squares * direct, apart)
+        if image.any():
+            squares = np.maximum((beyond ** 2).sum(axis=-1), tiny)
+            along = turned(places - mirrors) @ slope                                                      # 2 s (w . t)
+            result -= np.multiply.outer(0.5 * np.log(squares / length) @ image, slope)
+            result -= np.einsum('kj,kjd->kd', (beyond @ slope) / squares * image, beyond)
+            result -= np.einsum('kj,kjd->kd', along / squares * image, turned(beyond))
+        return result
 
     def at_vortices(self, positions, quanta, numbers, elements, reference) -> tuple:
         """((n, 2) [m/s] velocity that the film adds to vortices, (n,) friction / that at rest or None)."""
-        velocity, length = np.empty((len(quanta), 2)), self._fit.length
-        distances, mirrors = self._fit.walls(positions)
-        for index, place in enumerate(positions):
+        velocity = np.empty((len(quanta), 2))
+        rows = [self._row.get(int(number)) for number in numbers]        # None: born in this step, the film
+        present = self._places.copy()                                                           # does not know it yet
+        for index, row in enumerate(rows):
+            if row is not None:
+                present[row] = positions[index]
+        walls, mirrors = self._fit.walls(present) if len(present) else (np.empty(0), present)
+        for index, (place, row) in enumerate(zip(positions, rows)):
             near, weights, reach = self._fit.weights(place, self._places)
             slope = turned(weights @ self._steeper[near]) * CIRCULATION_QUANTUM / (4.0 * math.pi)
             read = weights @ self._moving[near] - (weights @ self._thicker[near]) * (weights @ self._uneven[near])
-            inside, row = math.log(self._core / length), self._row.get(int(numbers[index]))
-            if row is not None:                                  # else born in this step: the film does not know it yet
-                apart = self._fit.points[near] - self._places[row]
-                squares = (apart ** 2).sum(axis=1)[:, None]
-                own = 0.5 * np.log(squares / length ** 2) * slope + apart * (apart @ slope)[:, None] / squares
-                inside, wall = inside + 1.0, float(distances[index])
-                beside = max(1.0 - (wall / reach) ** 2, 0.0) ** 2 if wall > 0.0 else 0.0       # share of the image
-                if beside:
-                    own -= beside * self._image(self._fit.points[near] - mirrors[index], wall,
-                                                (place - mirrors[index]) / (2.0 * wall), slope)
-                    inside -= beside * (math.log(2.0 * wall / length) + 1.0)
-                read = read - quanta[index] * (weights @ own)
+            direct = _share(np.linalg.norm(present - place, axis=1), reach) * self._quanta
+            close = np.flatnonzero(direct)
+            if len(close):                               # taken out where the film had them, put in where they are now
+                direct, image = direct[close], direct[close] * _share(walls[close], reach) * (walls[close] > 0.0)
+                there = self._places[close], self._mirrors[close]
+                read = read - weights @ self._answer(self._fit.points[near], *there, direct, image, slope)
+                others = direct if row is None else np.where(close == row, 0.0, direct)
+                read = read + self._answer(place[None], present[close], mirrors[close], others, image, slope)[0]
+            inside = math.log(self._core / self._fit.length) + (row is not None)
             velocity[index] = read + quanta[index] * inside * slope
         if self._wall is not None and len(quanta):
             velocity -= self.flow.interpolate(self._wall, elements, reference)
