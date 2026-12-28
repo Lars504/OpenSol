@@ -283,11 +283,12 @@ class FilmHeat:
         """P Theta of the added fields of a wave; None while the solid stays at T0."""
         return None if self.transfer is None else self.transfer @ extra[SOLID_TEMPERATURE]
 
-    def steady_rise(self, film_load, solid=None, transfer=None, solid_load=None) -> tuple:
+    def steady_rise(self, film_load, solid=None, transfer=None, solid_load=None, fed=False) -> tuple:
         """(theta (n_dofs,), Theta or None) [K] of the film at rest under steady heat [W] into film and solid
         (solid, transfer: as in add_solid). What evaporates condenses at the cold places and flows back without
         friction: d mu is the same on a whole film part and no part gains helium, so evaporation carries K q*^2 / T0 (theta -
-        its mean over the part)."""
+        its mean over the part). fed: what evaporates comes in from elsewhere at d mu = 0, and it carries K q*^2 / T0
+        theta."""
         import scipy.sparse
         from ...solvers.sparse_direct import factorize_host
         space, count = self.film.space, self.film.space.n_dofs
@@ -311,7 +312,7 @@ class FilmHeat:
         weights = self._mass @ ones                          # (dofs, parts): integrals over each part
         pull = np.zeros((len(load), parts))
         pull[:count] = carried @ ones
-        levelled = self._mobility.any()
+        levelled = self._mobility.any() and not fed
         factor = factorize_host(matrix[free][:, free].tocsr(), real=True)
         found = np.zeros((len(load), 1 + parts * levelled))
         for column, values in enumerate([load, *(pull.T if levelled else ())]):
@@ -498,10 +499,16 @@ def mode_losses(heat, mode) -> dict:
 # ---- the thermal side of a film solver ----
 class FilmHeatModel:
     """What the thermal features and a coupled heat physics give a film solver (`solver.film_heat`): filled when the model
-    is built, read when the static thickness and the linear film are. temperature: T0 [K]."""
+    is built, read when the static thickness and the linear film are. temperature [K]: that of the waves; start [K]: T0
+    of the setting, at which the gas and the source of the helium stay. They differ only for a film at rest that light
+    warms (light_rest: take_rest)."""
 
     def __init__(self, temperature):
-        self.temperature = float(temperature)
+        self.temperature = self.start = float(temperature)
+        self.laws = []                         # f(T) of the features: set their values below to those at T [K]
+        self.helium_at = None                  # f(T) -> solver.HeliumState, from the settings
+        self.lifted = None                     # (film parts,) [m^2/s^2] mu of the filling - mu of a film that only the
+                                               # gas supplies (light_rest); None: the film has that of the filling
         self.name = None                       # the film_temperature feature, None: waves at constant temperature
         self.entropy = self.specific_heat = None                 # of the liquid at T0, for the waves
         self.surface_capacity = 0.0            # [J/(m^2 K)] of its surface, 0 beside a typed specific heat
@@ -520,9 +527,33 @@ class FilmHeatModel:
         if self.surface_temperature is None:
             return 0.0
         temperature = space.values_at_quadrature(self.surface_temperature[space.dof_entities])
+        potential = -self._entropy_integral(temperature)
+        return potential if self.lifted is None else potential + self.lifted[space.component_of_element][:, None]
+
+    def _entropy_integral(self, temperature):
+        """int_T0^T s dT' [m^2/s^2]."""
         if self.typed_entropy is not None:
-            return -self.typed_entropy * (temperature - self.temperature)
-        return helium_data.entropy_integral(self.temperature) - helium_data.entropy_integral(temperature)
+            return self.typed_entropy * (temperature - self.start)
+        return helium_data.entropy_integral(temperature) - helium_data.entropy_integral(self.start)
+
+    def take_rest(self, solver, temperature, surface_temperature=None, lifted=None) -> None:
+        """The film at rest at the temperatures surface_temperature [K] (as inject) and its waves with the helium of
+        `temperature` [K]; typed properties stay as they are."""
+        self.temperature = float(temperature)
+        for law in self.laws:
+            law(self.temperature)
+        if self.helium_at is not None:
+            solver.helium = self.helium_at(self.temperature)
+        self.surface_temperature, self.lifted = surface_temperature, lifted
+        solver.invalidate()
+
+    def wave_potential(self, solver):
+        """(film parts,) mu [m^2/s^2] of the film at rest against bulk helium at the temperature of the waves: what its
+        vapour goes by."""
+        potential = solver.profile.chemical_potential
+        if self.lifted is not None:
+            potential = potential - self.lifted
+        return potential if self.temperature == self.start else potential + self._entropy_integral(self.temperature)
 
     def inject(self, solver, values) -> None:
         """T [K] at the mesh nodes, then the mesh edges, NaN where there is none: the temperature the film takes from its
@@ -566,8 +597,7 @@ class FilmHeatModel:
         """The third field on a new linear film: SuperfluidFilmBase.add_linear_term."""
         exchange = None
         if self.vapour is not None:
-            exchange = vapour_exchange(self.temperature, *self.vapour,
-                                       chemical_potential=solver.profile.chemical_potential)
+            exchange = vapour_exchange(self.temperature, *self.vapour, chemical_potential=self.wave_potential(solver))
         conductance = 0.0
         for mask, value, solid in self.conductances:
             conductance = conductance + (value * solver.elements_in(mask) if solid is None else

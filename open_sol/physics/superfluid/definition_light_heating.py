@@ -19,10 +19,12 @@ from .definition_filling import AUTOMATIC, FILLED_FEATURE
 from .definition_thermal import _SOLID_PARAMS, SUBSTRATE_FEATURE
 from .definition_vortices import FLOW_FEATURES, MOTION_FEATURE
 from .light_heating import FILM, SOLID, LightDrive, LightHeating
+from .light_rest import ALONG_FILM, FIXED_AMOUNTS, FROM_GAS, GAS_NEEDS, NO_SOLID, LightRest
 from .optomechanics import FORWARD
 
 LIGHT_DRIVE_FEATURE = 'light_drive'
 SCALARS = {name: f'last driven frequency, {LIGHT_DRIVE_FEATURE}' for name in ('loop_gain_re', 'loop_gain_im')}
+TEMPERATURE_COUPLING = 'heat_superfluid_temperature'            # coupling type (coupling.definitions_superfluid)
 _LUMPED = ('solid_heat_capacity', 'solid_conductance')
 _TWO_PI = 2.0 * math.pi
 
@@ -45,12 +47,16 @@ def _apply_heating(ctx, solver, feature_spec, values, selection):
     if (typed[0] is None) != (typed[1] is None):
         raise ValueError(f"{LIGHT_HEATING_FEATURE} '{feature_spec.name}': {_HALF_A_SOLID}")
     label = f"{LIGHT_HEATING_FEATURE} '{feature_spec.name}'"
+    rest = None if values['steady_photons'] is None else LightRest(
+        values['steady_photons'], values['helium_supply'], lambda: ctx.sim.physics,
+        lambda: [coupling for coupling in ctx.sim.runner.couplings if hasattr(coupling, 'grid_properties')])
     solver.light_heating = heating = LightHeating(
         feature_spec.name, lambda: _coupling_of(solver, values['coupling'], label),
         absorption_rate=None if rate is None else _TWO_PI * rate, surface_share=values['surface_share'],
         surface_heat_to=values['surface_heat_to'],
         heat_solver=(lambda: ctx.sim.physics[values['heat_physics']]) if values['heat_physics'] else None,
-        solid=None if typed[0] is None else tuple(typed), index_per_kelvin=values['index_per_kelvin'])
+        solid=None if typed[0] is None else tuple(typed), index_per_kelvin=values['index_per_kelvin'],
+        rest=rest)
     solver.add_linear_term(feature_spec.name, heating.add_terms)
     return heating
 
@@ -126,8 +132,7 @@ def _validate_heating(vctx, physics_spec, feature_spec, values):
     order = settings.get('azimuthal_order', 0) if physics_spec.type == AXISYMMETRIC_TYPE_NAME else 0
     if in_solid and order in (0, '0', None):
         if not (values['heat_physics'] or any(lumped)):
-            texts.append('light heats the solid, whose temperature is not solved: name its heat_physics, or give '
-                         'solid_heat_capacity and solid_conductance')
+            texts.append(NO_SOLID)
         if not enabled(physics_spec, SUBSTRATE_FEATURE):
             texts.append(f"heat reaches the film from the solid through a '{SUBSTRATE_FEATURE}' feature: add one with "
                          'a measured conductance')
@@ -145,6 +150,7 @@ def _validate_heating(vctx, physics_spec, feature_spec, values):
         texts.append('index_per_kelvin needs the temperature of the solid: name its heat_physics, or give '
                      'solid_heat_capacity and solid_conductance')
     texts += _solid_texts(vctx, physics_spec, values)
+    texts += _steady_texts(vctx, physics_spec, values, settings, in_solid, any(lumped))
     if on_vibrating_solid(vctx, physics_spec):
         texts.append('not yet on a solid that vibrates under the film: the same heat also pushes the solid, by its '
                      'expansion, and the two pushes are not solved together. Disable the coupling of film and solid '
@@ -163,6 +169,25 @@ def _validate_heating(vctx, physics_spec, feature_spec, values):
         if cold:
             issues.append(Issue('warning', path, cold))
     return issues + [Issue('error', path, text) for text in texts]
+
+
+def _steady_texts(vctx, physics_spec, values, settings, in_solid, lumped) -> list:
+    """What is wrong with steady_photons and helium_supply."""
+    if values['steady_photons'] is None:
+        return ['helium_supply needs steady_photons: it says how the film under steady light gets its helium'] if (
+            values['helium_supply'] != ALONG_FILM) else []
+    texts = []
+    resolved = vctx.values(vctx.registry.physics_type(physics_spec.type).settings, settings)
+    if values['helium_supply'] == FROM_GAS and (not enabled(physics_spec, EVAPORATION_FEATURE) or (
+            resolved and resolved['filling'] in FIXED_AMOUNTS)):
+        texts.append(GAS_NEEDS)
+    if in_solid and not (values['heat_physics'] or lumped) and settings.get('azimuthal_order', 0) not in (0, '0', None):
+        texts.append(f'steady_photons: {NO_SOLID}')
+    if any(coupling.enabled and coupling.target == physics_spec.name and coupling.type == TEMPERATURE_COUPLING
+           for coupling in vctx.spec.couplings):
+        texts.append(f'steady_photons gives the film the temperature of its solid itself: disable the coupling '
+                     f'{TEMPERATURE_COUPLING}')
+    return texts
 
 
 def _solid_texts(vctx, physics_spec, values) -> list:
@@ -249,7 +274,25 @@ FEATURES = (
             Param('index_per_kelvin', 'float', 0.0, label='Index change per kelvin', unit='1/K',
                   help='dn/dT of the solids at the temperature of the film: the resonance then follows the temperature '
                        'of the solid too, which feeds the wave back a second time. Needs a light model.',
-                  tip='How much the refractive index of the cold solid changes per kelvin.\n\n0: not at all.')),
+                  tip='How much the refractive index of the cold solid changes per kelvin.\n\n0: not at all.'),
+            Param('steady_photons', 'float', None, label='Photons that heat steadily', unit='1', min=0.0, optional=True,
+                  help='Mean photon number whose steady heat the film at rest has: temperature of solid and film, the '
+                       'thickness that goes with it, and the helium of the waves (superfluid fraction, entropy, heat '
+                       'capacity, evaporation) at the mean temperature of the film. Typed values, also '
+                       'substrate_conductance, stay as typed. A cavity_drive says how many photons it has: type that '
+                       'number. Empty: the film rests at the temperature setting, and the heating is only reported.',
+                  tip='Mean number of photons whose steady heat warms the film before its waves are solved.\n\n'
+                      'Empty: the waves are those of the unheated film.'),
+            Param('helium_supply', 'choice', ALONG_FILM, label='Helium of the warm film',
+                  choices=(ALONG_FILM, FROM_GAS),
+                  choice_labels=((ALONG_FILM, 'Flows in along the film'), (FROM_GAS, 'Only from the gas')),
+                  help='Used with steady_photons. film: the film goes on to a cold place that keeps it at the chemical '
+                       'potential of the filling, and superflow brings what evaporates: it is thicker where it is warm '
+                       '(with a fixed amount of helium, that amount moves to the warm places). gas: an isolated film, '
+                       'which has only what it takes from the gas at the temperature setting: it gets thinner when it '
+                       'is warm; needs evaporation and a filling that fixes the gas.',
+                  tip='Where a warm film gets its helium from: along the film from a cold place, or only from the '
+                      'surrounding gas.')),
         summary='Light absorbed in the solid or at its surface warms the film. Warm helium attracts helium, so this '
                 'heat pushes the film waves, often much more strongly than the pressure of the light, and can start or '
                 'stop them.',
@@ -263,7 +306,10 @@ FEATURES = (
             'photons at half a linewidth beside the resonance from which the wave grows by itself, > 0 for a laser '
             'above the resonance (blue), < 0 below it (red), inf without any effect. The solid under the film warms '
             'with the wave, so frequency and quality factor of the waves are those on a warming solid. The steady '
-            'warming is reported, not put into the waves: they are those at the temperature of the setting. Needs '
+            'warming is reported and not put into the waves, unless steady_photons says for how many photons: then the '
+            'film rests on the solid warmed by them (heat physics with its k(T), or the solid of one temperature), and '
+            'all columns are those of that state; the table also has film_temperature, film_temperature_min and _max, '
+            'solid_temperature_max [K], steady_absorbed_power [W], steady_thickness_change_min and _max [m]. Needs '
             f'film_temperature and {SUBSTRATE_FEATURE}, whose conductance is the boundary between solid and film. In a '
             f'frequency_response study add a {LIGHT_DRIVE_FEATURE}. Waves of azimuthal order >= 1 get no net push from '
             'light that runs around the axis. Not with vortices, holes full of helium, a vibrating solid, scattering '
