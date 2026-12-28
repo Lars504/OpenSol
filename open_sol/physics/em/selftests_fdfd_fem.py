@@ -236,7 +236,7 @@ def _disk_specs():
                       GeometrySpec('disk', 'circle', {'cx': centre, 'cy': centre, 'r': _DISK_RADIUS}),
                       GeometrySpec('metal', 'difference', {'base': 'box', 'subtract': ['disk']})],
             physics=[PhysicsSpec(_PHYSICS, f'em_fdfd_{polarization}', settings=settings, features=[
-                FeatureSpec(_TABLE, 'resonance_table'), FeatureSpec('wall', 'pec_domain', ['metal'])])],
+                FeatureSpec(_TABLE, 'resonance_table', ['metal.disk']), FeatureSpec('wall', 'pec_domain', ['metal'])])],
             meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_DISK_RADIUS / 10.0)],
             study=StudySpec(type=_EIGEN_STUDY, settings={'n_resonances': _DISK_RESONANCES}))
         spec.solver_defaults.backend = 'cpu'
@@ -252,7 +252,8 @@ def _disk_analytic(polarization):
 
 
 def _check_disk(results_by_name):
-    """Every table resonance of both runs matches a disk mode (relative k0), >= n - 1 rows, one snapshot per row."""
+    """Every table resonance of both runs matches a disk mode (relative k0), >= n - 1 rows, one snapshot per row;
+    the selected disk holds all the energy (region_energy_fraction, the last column)."""
     normalized, details = {}, {}
     for polarization in ('ez', 'hz'):
         results = results_by_name[polarization]
@@ -264,6 +265,7 @@ def _check_disk(results_by_name):
         for number, error in enumerate(errors, start=1):
             normalized[f'{polarization} resonance {number}'] = error / _DISK_TOLERANCE
         normalized[f'{polarization} row count'] = 0.0 if len(rows) >= _DISK_RESONANCES - 1 else math.inf
+        normalized[f'{polarization} region'] = max(abs(row[-1] - 1.0) for row in rows) / 1e-9
         normalized[f'{polarization} snapshots'] = 0.0 if len(labels) == len(rows) else math.inf
         details[polarization] = {'computed_k0': float_list(computed), 'relative_errors': float_list(errors),
                                  'snapshot_labels': list(labels)}
@@ -531,9 +533,9 @@ FDFD_FEM_SELFTESTS = (
             f'10, quadratic, eigenfrequency study ({_DISK_RESONANCES} resonances near {_DISK_TARGET * 1e6:g} um). '
             'Expected: every resonance_table row matches k0 a = a zero of J_n (ez) or J_n\' (hz), n <= '
             f'{_DISK_MAX_ORDER}, within {_DISK_TOLERANCE:g} relative, at least '
-            f'{_DISK_RESONANCES - 1} rows, one snapshot per row. Pins create on triangles, element PEC masks (E_z = 0 '
-            'on the closure, natural H_z on the curved isoparametric outline), resonance table and fem_field '
-            'snapshots.'),
+            f'{_DISK_RESONANCES - 1} rows, one snapshot per row, all energy in the selected disk. Pins create on '
+            'triangles, element PEC masks (E_z = 0 on the closure, natural H_z on the curved isoparametric outline), '
+            'resonance table and fem_field snapshots.'),
         specs=_disk_specs,
         check=_check_disk),
     SelfTestCase(

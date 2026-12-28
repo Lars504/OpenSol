@@ -385,7 +385,9 @@ Capture rules: root file, core sub file "Step graphs". What each graph holds: he
 - Polar (r, phi) grids: `definition_polar` holds the model rules, by allow-lists (`POLAR_FEATURES`, `POLAR_STUDIES`,
   `POLAR_COUPLINGS`): a new feature is refused there until it is proven on metric cells. A new solver method that
   assumes Cartesian cells calls `_require_cartesian`. bloch_ky is the azimuthal order m. Closed forms are
-  semi-discrete: order nu = (2 / dphi) sin(m dphi / 2).
+  semi-discrete: order nu = (2 / dphi) sin(m dphi / 2). Totals and mode_area are those of the drawn sector (told).
+- One sector of a ring is a polar grid with subpixel smoothing, not triangles: the mesher, the absorbing ring and
+  many readers take the window of an element mesh for an axis-parallel rectangle.
 
 ### Eigenfrequency (`eigenfrequency`, shared by 2D FDFD, BOR, conical, em_fdfd_3d, FEM)
 Maps, filters, widenings and polish: its header.

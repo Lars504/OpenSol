@@ -308,8 +308,6 @@ class FDFDPhysics(FocusedBeamDrive, HarmonicEMShell, PhysicsSolver):
     def set_subpixel_smoothing(self, geometry):
         """Average the current eps (background + undamped poles at the assembly's omega) on the interface locations of
         `geometry` (core.interface_geometry) in every assembly and in the port lines; None switches it off."""
-        if geometry is not None:
-            self._require_cartesian('subpixel smoothing')
         self.subpixel_smoothing = None if geometry is None else SubpixelSmoothing(
             geometry, self.polarization, self.dispersive_regions)
         self._mark_system_dirty()

@@ -159,7 +159,8 @@ _SPEC_FIELD_HELP = {
         'cells two materials share, E_z and the component along the interface see the mean eps, the component '
         'across it the harmonic mean, from fill fraction and normal sampled once at build (64 x 4 and 4 x 64 per '
         'cell); reapplied after every eps change, so thermo-optic and other eps couplings keep working. Honoured by '
-        'em_fdtd_ez / _hz, em_fdfd_ez / _hz, em_modes and em_fdtd_3d outside an optimization study (mode ports '
+        'em_fdtd_ez / _hz, em_fdfd_ez / _hz (polar grids too, where a dented rim, or a circle whose radius falls '
+        'inside a cell, is a staircase without it), em_modes and em_fdtd_3d outside an optimization study (mode ports '
         'included); every other physics ignores it (validation info). em_fdtd_3d: exact for vertical walls of z '
         'prisms, tapers and spheres smoothed per layer (staircased along z), prism tops / bottoms sampled at 16 '
         'heights per half cell; the face eps cost 2 bytes per cell; its setting interface_tensor adds the '
@@ -231,7 +232,8 @@ _SPEC_FIELD_HELP = {
         "phi, y = r sin phi about the origin (planar per unit z, every physics with geometry 'planar'); spherical = "
         '(r, theta) cells of the meridional half plane, x = r sin theta the distance to the rotation axis y, y = r '
         "cos theta (every physics with geometry 'axisymmetric', whole shells). Circles about the origin, annuli, "
-        'spheres, shells and cones (theta = const) are conformal; other shapes staircase on the cell centres. Outer '
+        'spheres, shells and cones (theta = const) are conformal; other shapes staircase on the cell centres '
+        '(em_fdfd_ez / _hz: their permittivity is averaged with solver_defaults.subpixel_smoothing). Outer '
         'faces: x_lo / x_hi = the inner / outer arc (r = 0: no area), y_lo / y_hi = the rays at angle_min / '
         'angle_min + size_y (spherical theta = 0 / pi: the axis, no area); insulated by default (a full 2 pi disk '
         'keeps a cut unless angle_wrap joins them). Only types whose coordinate_grids include polar (heat, '

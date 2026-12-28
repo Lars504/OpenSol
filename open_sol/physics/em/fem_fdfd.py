@@ -130,7 +130,7 @@ class FEMFDFDLayout:
 
     def region_rows(self, element_mask) -> np.ndarray:
         """Bool per unknown: it stands for a dof of an element in element_mask (bool per mesh element)."""
-        rows = element_region_rows(self.dofs, slice(None), element_mask)
+        rows = element_region_rows(self.dofs, np.arange(self.dofs.n_dofs), element_mask)
         if self.prolongation is None:
             return rows[self.free]
         return abs(self.prolongation).T @ rows.astype(np.float64) > 0.0
