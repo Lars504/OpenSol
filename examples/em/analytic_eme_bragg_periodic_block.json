@@ -34,9 +34,9 @@
   ],
   "selections": [],
   "materials": [
-    {"name": "low_index", "library": null, "properties": {"eps_r": "n_A**2"}, "dispersion": null,
+    {"name": "low_index", "library": null, "properties": {"eps_r": "n_A**2", "sigma_e": 0.0}, "dispersion": null,
      "selection": ["layer_A"]},
-    {"name": "high_index", "library": null, "properties": {"eps_r": "n_B**2"}, "dispersion": null,
+    {"name": "high_index", "library": null, "properties": {"eps_r": "n_B**2", "sigma_e": 0.0}, "dispersion": null,
      "selection": ["layer_B"]}
   ],
   "physics": [

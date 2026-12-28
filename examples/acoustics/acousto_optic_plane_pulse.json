@@ -11,6 +11,7 @@
     {"name": "cS_glass", "expression": 3760.0, "description": "shear (S) sound speed of silica [m/s]; not excited by a normal traction"},
     {"name": "eps_glass", "expression": 2.085, "description": "relative permittivity of silica at 1.55 um (n0 = 1.444)"},
     {"name": "n_glass", "expression": "sqrt(eps_glass)", "description": "unperturbed refractive index n0, the reference the photoelastic dn is added to"},
+    {"name": "alpha_glass", "expression": "4.6e-05", "description": "absorption of silica [1/m]: at most 4.6e-5 at 1.55 um (0.2 dB/km), bulk fibre glass (arXiv:2111.00105); deposited films absorb far more"},
     {"name": "p11_glass", "expression": 0.121, "description": "photoelastic coefficient p11"},
     {"name": "p12_glass", "expression": 0.270, "description": "photoelastic coefficient p12 (the only one an x strain gives eps_zz)"},
     {"name": "lambda0", "expression": "1550*nm", "description": "vacuum wavelength of the FDFD solves [m]"},
@@ -39,7 +40,7 @@
   "materials": [
     {"name": "silica", "library": null,
      "properties": {"eps_r": "eps_glass", "rho": "rho_glass", "sound_speed": "cL_glass", "shear_speed": "cS_glass",
-                    "photoelastic_p11": "p11_glass", "photoelastic_p12": "p12_glass"},
+                    "photoelastic_p11": "p11_glass", "photoelastic_p12": "p12_glass", "sigma_e": "eps0_const*c_const*n_glass*alpha_glass"},
      "dispersion": null, "selection": ["all"]}
   ],
   "physics": [

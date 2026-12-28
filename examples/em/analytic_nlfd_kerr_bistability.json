@@ -29,7 +29,7 @@
   "selections": [],
   "materials": [
     {"name": "vacuum", "library": null, "properties": {"eps_r": 1.0}, "dispersion": null, "selection": ["all"]},
-    {"name": "mirror", "library": null, "properties": {"eps_r": "eps_mirror"}, "dispersion": null,
+    {"name": "mirror", "library": null, "properties": {"eps_r": "eps_mirror", "sigma_e": 0.0}, "dispersion": null,
      "selection": ["front_mirror", "back_mirror"]}
   ],
   "physics": [

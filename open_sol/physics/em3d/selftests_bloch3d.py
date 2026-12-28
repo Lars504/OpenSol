@@ -252,7 +252,7 @@ def photonic_crystal_slab_bands_spec():
                                                   'z0': _SLAB_Z[0], 'z1': _SLAB_Z[1]}),
                   GeometrySpec('source_point', 'point', {'x': 0.11e-6, 'y': 0.06e-6, 'z': mid_plane}),
                   GeometrySpec('monitor_point', 'point', {'x': 0.38e-6, 'y': 0.09e-6, 'z': mid_plane})],
-        materials=[MaterialSpec('slab', properties={'eps_r': _SLAB_EPS}, selection=['slab']),
+        materials=[MaterialSpec('slab', properties={'eps_r': _SLAB_EPS, 'sigma_e': 0.0}, selection=['slab']),
                    MaterialSpec('air_hole', properties={'eps_r': 1.0}, selection=['hole'])],   # later wins
         physics=[PhysicsSpec(_PHYSICS_NAME, _PHYSICS_TYPE,
                              settings={**periodic, 'pml_cells': 12, 'bloch_kx': 'k_fraction * 2 * pi / a'},

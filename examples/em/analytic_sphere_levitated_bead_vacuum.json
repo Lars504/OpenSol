@@ -26,7 +26,7 @@
   "selections": [],
   "materials": [
     {"name": "vacuum", "library": null, "properties": {"eps_r": 1.0}, "dispersion": null, "selection": ["all"]},
-    {"name": "silica", "library": null, "properties": {"eps_r": "n_silica**2"}, "dispersion": null, "selection": ["bead"]}
+    {"name": "silica", "library": null, "properties": {"eps_r": "n_silica**2", "sigma_e": 0.0}, "dispersion": null, "selection": ["bead"]}
   ],
   "physics": [
     {

@@ -4,6 +4,7 @@
   "version": 2,
   "parameters": [
     {"name": "n_si", "expression": 3.48, "description": "refractive index of silicon"},
+    {"name": "alpha_si", "expression": 0.00043, "description": "absorption of silicon [1/m]: 4.3e-4 at 1.55 um, the lowest measured in bulk crystal (float zone, arXiv:2001.11173); doping and surfaces add far more"},
     {"name": "w_beam", "expression": "529*nm", "description": "beam width, along y [m]"},
     {"name": "t_beam", "expression": "220*nm", "description": "beam thickness, along z [m]"},
     {"name": "a_mir", "expression": "436*nm", "description": "cell length in the mirror [m]"},
@@ -62,7 +63,7 @@
      "properties": {"eps_r": "n_si**2", "rho": 2329.0,
                     "c11": 165.6e9, "c22": 165.6e9, "c33": 165.6e9, "c12": 63.9e9, "c13": 63.9e9, "c23": 63.9e9,
                     "c44": 79.5e9, "c55": 79.5e9, "c66": 79.5e9,
-                    "photoelastic_p11": -0.094, "photoelastic_p12": 0.017, "photoelastic_p44": -0.051},
+                    "photoelastic_p11": -0.094, "photoelastic_p12": 0.017, "photoelastic_p44": -0.051, "sigma_e": "eps0_const*c_const*n_si*alpha_si"},
      "dispersion": null, "selection": ["beam"]},
     {"name": "air_holes", "library": null, "properties": {"eps_r": 1.0}, "dispersion": null,
      "selection": ["hole0", "hole1", "hole2", "hole3", "hole4", "hole5", "hole6", "hole7", "hole8", "hole9", "hole10",

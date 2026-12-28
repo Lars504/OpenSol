@@ -18,7 +18,7 @@
   ],
   "selections": [],
   "materials": [
-    {"name": "dielectric", "library": null, "properties": {"eps_r": "eps_cylinder"}, "dispersion": null,
+    {"name": "dielectric", "library": null, "properties": {"eps_r": "eps_cylinder", "sigma_e": 0.0}, "dispersion": null,
      "selection": ["cylinder"]}
   ],
   "physics": [

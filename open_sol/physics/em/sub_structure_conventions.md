@@ -37,6 +37,10 @@ of the files you touch (`grep '^#'`). The EM loss protocol and the thermo-optic 
   `materials.outer_medium_value`, never the raw complex value. thin_film and rcwa have a rule of their own. A loss
   tangent up to `LOSSLESS_TANGENT` (transparent library materials) passes silently; a test "lossless?" compares with
   it, never with 0.
+- Loss tangents up to it do not make an eigenproblem complex: cross-section modes (`faint_loss`, `with_faint_loss`) and
+  the band sweep (`BlochPencil.faint_loss`) solve the lossless problem and add the loss by
+  `faint_loss.first_order_shifts`. A new term of either operator with its own imaginary part (PML, Bloch phase,
+  gyration) joins the test that decides this. Resonance searches do not need it (measured: no slower with the loss).
 - Report a refusal once. What validation judged, the apply passes on as `reported_elsewhere()`; the solver's default is
   the ModelCheck of the domain (scripts). A check that validation can only preview (focused-beam media) is an error
   there, and the solve reports it again as a warning.
@@ -508,7 +512,7 @@ Tensor meshes only. The 2D and BOR beams share `FocusedBeamSource`, their physic
 - `CrossSectionMaterials.in_plane` (turned crystals) is set by the em_fdtd_3d ports only, and works without bend,
   conformal cuts or line blocks.
 - Estimators cannot see the materials: a changed count, basis or real-operator test of the solve also changes
-  `mode_eigen_count`, `mode_default_basis`, `memory_estimates.real_cross_section_operator` and, for the operator's
+  `mode_eigen_count`, `mode_default_basis`, `memory_estimates.real_cross_section_solve` and, for the operator's
   entries, `cross_section_row_entries` (em_modes and em_eme_3d).
 - Degenerate pairs (fibre HE11) come back as arbitrary, non-orthogonal combinations: separate them with mirrors.
 - Group-index and dispersion steps: the time recipe and the memory estimate follow `group_targeted`, and a line-block

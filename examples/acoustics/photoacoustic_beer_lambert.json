@@ -46,7 +46,7 @@
   "selections": [],
   "materials": [
     {"name": "fluid", "library": null,
-     "properties": {"eps_r": "eps_fl", "rho": "rho_fl", "sound_speed": "c_fl", "gruneisen": "G_fl"},
+     "properties": {"eps_r": "eps_fl", "rho": "rho_fl", "sound_speed": "c_fl", "gruneisen": "G_fl", "sigma_e": 0.0},
      "dispersion": null, "selection": ["all"]},
     {"name": "absorbing_fluid", "library": null,
      "properties": {"eps_r": "eps_fl", "sigma_e": "sigma_abs", "rho": "rho_fl", "sound_speed": "c_fl",

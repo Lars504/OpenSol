@@ -24,6 +24,11 @@ numpy / scipy; the full solves run on the solver's eigen solver (SuperLU, cuDSS,
 # (V: dual volumes, half on the normal E of an antisymmetric plane). Without loss and PML (measured, not guessed from
 # settings) diag(V) L and diag(V) M go to solve_bands as a Hermitian pencil, else L and M as a general one.
 #
+# Faint loss. Transparent materials (loss tangents up to LOSSLESS_TANGENT, no PML) leave a small anti-Hermitian part.
+# The pencil then holds the Hermitian part, H = (V A + (V A)^H) / 2 and Re M, and faint_loss adds the rest N = V A - H
+# and Im M to each band by first-order perturbation, with L = k_t^2 M - A and the left vector u:
+#     d lambda = [j (k_t^2 - lambda) u^H V Im M u - u^H N u] / (u^H V Re M u).
+#
 # k = 2 pi m / L. The widths are float32, so the meshed period differs from the model's by ~1e-7 and k = 2 pi / a misses
 # the zone centre by a phase of that size: enough for a lowest band of tiny omega that the full solve drops as static.
 # Phases within PHASE_SNAP of 2 pi m are therefore set to it (omega moves by ~1e-7 of c0 / L at most).
@@ -54,6 +59,8 @@ import numpy as np
 
 from ...core.constants import C0
 from ...solvers.bloch_basis import BlochBands, solve_bands
+from .faint_loss import first_order_shifts
+from .materials import LOSSLESS_TANGENT
 from .eigenfrequency import (PML_RESONANCE_FRACTION, REGION_COLUMN, STATIC_RELATIVE_K2, _PencilMass, q_factor_of,
                              solve_resonances)
 
@@ -108,7 +115,8 @@ def live_block(operator, live):
 class BlochPencil:
     """L(k) u = lambda M u, lambda = (omega / c0)^2, of a solver's n live unknowns at any Bloch vector k (d,) [rad/m]
     (module header): `mass` (n,) complex, `volumes` (n,) relative dual volumes, `positions` (n, d) [m], `target`
-    lambda_t, `hermitian` (measured). `at` and `full_solve` share one matrix: a new k costs the wrap entries only."""
+    lambda_t, `hermitian` (measured; a faint loss is split off: `loss`, None without one). `at` and `full_solve`
+    share one matrix: a new k costs the wrap entries only."""
 
     def __init__(self, operator, mass, volumes, omega, *, cells, positions, grid_shape, periodic, periods, phases,
                  energy_weights, in_window, has_pml, search, field_of=None):
@@ -142,11 +150,12 @@ class BlochPencil:
 
         self.matrix = operator.tocsr().astype(np.complex128)   # a copy: its wrap entries are rewritten per k
         self.matrix.sum_duplicates()   # canonical now, so that no later sort moves its entries
-        self._wrap_entries, self._windings = self._entry_windings(np.asarray(cells), grid_shape)
-        self._wrap_values = self.matrix.data[self._wrap_entries] * np.exp(
-            1j * (self._windings @ self._assembled_phases))   # at k = 0 (along the axes that are not fixed)
+        self.hermitian, self.loss = self._is_hermitian(), None
+        lossy = None if self.hermitian or self.has_pml else self._split_faint_loss()
+        self._wrap_entries, self._windings, self._wrap_values = self._wraps(self.matrix, np.asarray(cells), grid_shape)
+        if lossy is not None:
+            self.loss = (lossy, *self._wraps(lossy, np.asarray(cells), grid_shape))
         self._phases = None   # of the wrap entries now in the matrix
-        self.hermitian = self._is_hermitian()
         self._shifted_mass = (self.target * self.mass)[:, None]
         self._product = _PencilMass(diagonal=None, matrix=self.matrix)   # threaded above a size, on views of the matrix
         blocks = self._product._row_blocks
@@ -154,9 +163,14 @@ class BlochPencil:
             raise RuntimeError('BlochPencil: the row blocks of the matrix product are copies: they would keep the wrap '
                                'phases of the first Bloch vector')
 
-    def _entry_windings(self, cells, grid_shape):
+    def _wraps(self, matrix, cells, grid_shape):
+        """(entries (m,) of the data of a CSR matrix at the assembled Bloch vector that cross the end of a periodic
+        axis, their windings w (m, d) float64, their values at k = 0 along the axes that are not fixed)."""
+        entries, windings = self._entry_windings(matrix, cells, grid_shape)
+        return entries, windings, matrix.data[entries] * np.exp(1j * (windings @ self._assembled_phases))
+
+    def _entry_windings(self, matrix, cells, grid_shape):
         """(entries (m,) of matrix.data that cross the end of a periodic axis, windings w (m, d) float64)."""
-        matrix = self.matrix
         rows = np.repeat(np.arange(self.n_unknowns), np.diff(matrix.indptr))
         windings = np.zeros((matrix.nnz, self.dimensions), dtype=np.int8)
         for axis, count in enumerate(grid_shape):
@@ -182,6 +196,38 @@ class BlochPencil:
         remainder = weighted - weighted.conj().T.tocsr()
         sizes, deviations = (np.asarray(abs(part).sum(axis=1)).ravel() for part in (weighted, remainder))
         return bool(np.all(deviations <= ASYMMETRY * sizes))
+
+    def _split_faint_loss(self):
+        """The CSR anti-Hermitian part N of diag(V) A when it and Im M are a faint loss (module header): the matrix, the
+        mass and `hermitian` then are those of the lossless pencil and `mass_loss` (n,) is V Im M; None otherwise."""
+        if np.any(np.abs(self.mass.imag) > LOSSLESS_TANGENT * self.mass.real):   # also a negative Re M
+            return None
+        scale = scipy_diagonal(self.volumes)
+        weighted = (scale @ self.matrix).tocsr()
+        adjoint = weighted.conj().T.tocsr()
+        hermitian, rest = (0.5 * (weighted + adjoint)).tocsr(), (0.5 * (weighted - adjoint)).tocsr()
+        sizes, deviations = (np.asarray(abs(part).sum(axis=1)).ravel() for part in (weighted, rest))
+        if np.any(deviations > LOSSLESS_TANGENT * sizes):
+            return None
+        self.matrix = (scipy_diagonal(1.0 / self.volumes) @ hermitian).tocsr()
+        self.matrix.sum_duplicates()
+        rest.sum_duplicates()
+        self.mass_loss, self.mass = self.volumes * self.mass.imag, self.mass.real.astype(np.complex128)
+        self.hermitian = True
+        return rest
+
+    def faint_loss(self, wave_vector, eigenvalues, vectors):
+        """The (m,) lambda with the split-off loss, to first order, of the bands with the real lambda and vectors (n, m)
+        at one Bloch vector; the eigenvalues themselves without such a loss. nan stays nan."""
+        if self.loss is None or not np.isfinite(eigenvalues).all():
+            return eigenvalues
+        matrix, entries, windings, values = self.loss
+        phases = np.asarray(wave_vector, dtype=np.float64) * self.periods
+        matrix.data[entries] = values * np.exp(-1j * (windings @ phases))
+        values, left = np.asarray(eigenvalues).real, vectors.conj().T
+        change = 1j * (left @ (self.mass_loss[:, None] * vectors)) * (self.target - values) - left @ (matrix @ vectors)
+        shifts, _ = first_order_shifts(values, left @ (self.band_mass()[:, None] * vectors), change)
+        return values + shifts
 
     def checked_wave_vectors(self, wave_vectors):
         """(nk, d) float64 [rad/m] of real Bloch vectors, phases next to 2 pi m set to it (module header); ValueError
@@ -272,6 +318,12 @@ class BlochPencil:
             vector = vector / vector[np.argmax(np.abs(vector))]
             fields.append(vector if self.field_of is None else self.field_of(vector))
         return np.stack(fields)
+
+
+def scipy_diagonal(values):
+    """Sparse CSR diagonal matrix of values (n,)."""
+    import scipy.sparse
+    return scipy.sparse.diags(values, 0, format='csr')
 
 
 @dataclass(frozen=True, eq=False)
@@ -438,8 +490,12 @@ def bloch_band_sweep(solver, wave_vectors, n_bands, *, per_period=False, toleran
     warnings = full_solves.warning_texts() + list(bands.warnings)
     warnings += _static_warnings(pencil, wave_vectors, bands.eigenvalues)
     pml_shares, region_shares, share_warnings = _band_shares(pencil, bands, step)
+    eigenvalues = bands.eigenvalues.astype(np.complex128)
+    if pencil.loss is not None:
+        for index, wave_vector in enumerate(wave_vectors):
+            eigenvalues[index] = pencil.faint_loss(wave_vector, eigenvalues[index], bands.vectors(index))
     return BlochBandSweep(
-        wave_vectors=wave_vectors, omega=C0 * np.sqrt(bands.eigenvalues.astype(np.complex128)),
+        wave_vectors=wave_vectors, omega=C0 * np.sqrt(eigenvalues),
         residuals=bands.residuals, exact=bands.exact, converged=bands.converged, warnings=warnings + share_warnings,
         hermitian=pencil.hermitian, tolerance=float(tolerance), basis_size=bands.basis_size,
         exact_seconds=full_solves.seconds, reduced_seconds=time.perf_counter() - started - full_solves.seconds,

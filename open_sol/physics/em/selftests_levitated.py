@@ -155,7 +155,7 @@ def _bead_specs():
         domain=_half_disc_domain(_MODEL_OUTER),
         geometry=[GeometrySpec('bead', 'circle', {'cx': 0.0, 'cy': 0.0, 'r': _MODEL_RADIUS})],
         materials=[MaterialSpec('vacuum', properties={'eps_r': 1.0}, selection=['all']),
-                   MaterialSpec('silica', properties={'eps_r': _N_SILICA ** 2}, selection=['bead'])],
+                   MaterialSpec('silica', properties={'eps_r': _N_SILICA ** 2, 'sigma_e': 0.0}, selection=['bead'])],
         physics=[PhysicsSpec(_PHYSICS, 'em_fdfd_sphere',
                              settings={'multipole_orders': [float(order) for order in range(1, _MODEL_ORDERS + 1)]},
                              features=[FeatureSpec('wave', 'plane_wave', [], {'amplitude': 1.0}),
@@ -290,7 +290,8 @@ LEVITATED_BEAD_DESCRIPTION = (
     f'vacuum at {_WAVELENGTH * 1e6:g} um, multipole orders 1..{_MODEL_ORDERS}, held by an optical_trap of an NA 0.9 '
     f"vacuum objective ({_MODEL_TRAP['power']:g} W); levitated_bead table per axis: trap frequency, zero-point "
     f"motion, photon recoil and gas heating ({_MODEL_BEAD['gas_pressure']:g} Pa air), backward detection efficiency "
-    '(NA 0.9), measurement rate, equilibrium, conditional and cold-damping feedback occupations.')
+    '(NA 0.9), measurement rate, equilibrium, conditional and cold-damping feedback occupations. Loss left out: '
+    'sigma_e of the bead is 0, as no absorption measured at this wavelength was at hand.')
 
 
 def levitated_silica_bead_spec():

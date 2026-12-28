@@ -39,7 +39,7 @@
   "selections": [],
   "materials": [
     {"name": "glass", "library": null,
-     "properties": {"eps_r": "n_slab**2", "youngs_modulus": 1e10, "poisson_ratio": 0.2},
+     "properties": {"eps_r": "n_slab**2", "youngs_modulus": 1e10, "poisson_ratio": 0.2, "sigma_e": 0.0},
      "dispersion": null, "selection": ["slab"]}
   ],
   "physics": [

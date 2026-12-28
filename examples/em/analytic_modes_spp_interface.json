@@ -44,7 +44,7 @@
   ],
   "selections": [],
   "materials": [
-    {"name": "glass", "library": null, "properties": {"eps_r": "eps_d"}, "dispersion": null, "selection": ["all"]},
+    {"name": "glass", "library": null, "properties": {"eps_r": "eps_d", "sigma_e": 0.0}, "dispersion": null, "selection": ["all"]},
     {"name": "drude_metal", "library": null, "properties": {},
      "dispersion": [{"model": "drude", "omega_p": "wp_metal", "gamma": "gamma_metal", "eps_inf": "eps_inf_metal"}],
      "selection": ["metal"]}

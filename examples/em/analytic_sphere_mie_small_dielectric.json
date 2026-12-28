@@ -138,7 +138,8 @@
       "name": "sphere_material",
       "library": null,
       "properties": {
-        "eps_r": "eps_s"
+        "eps_r": "eps_s",
+        "sigma_e": 0.0
       },
       "dispersion": null,
       "selection": [

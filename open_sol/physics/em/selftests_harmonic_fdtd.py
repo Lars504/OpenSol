@@ -110,7 +110,8 @@ def cylinder_harmonic_fdtd_spec():
         domain=DomainSpec(size_x=_TEMPLATE_DOMAIN, size_y=_TEMPLATE_DOMAIN),
         geometry=[GeometrySpec('cylinder', 'circle', {'cx': centre, 'cy': centre, 'r': 'r_cyl'}),
                   GeometrySpec('tfsf_box', 'rectangle', {'x0': lo, 'y0': lo, 'x1': hi, 'y1': hi})],
-        materials=[MaterialSpec('dielectric', properties={'eps_r': _CYLINDER_EPS_R}, selection=['cylinder'])],
+        materials=[MaterialSpec('dielectric', properties={'eps_r': _CYLINDER_EPS_R, 'sigma_e': 0.0},
+                                selection=['cylinder'])],
         physics=[PhysicsSpec(_PHYSICS_NAME, 'em_fdtd_ez', features=[
             FeatureSpec('plane_wave', 'plane_wave_tfsf', ['tfsf_box'],
                         {'waveform': 'gaussian', 'wavelength': _WAVELENGTH, 'bandwidth': _BANDWIDTH,

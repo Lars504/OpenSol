@@ -28,8 +28,8 @@ from ...core.shape_map import ShapeRegion3D
 from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
 from ..em.adjoint import EpsSensitivity
 from ..em.boundaries import BoundaryConfig
-from ..em.cross_section_modes import (CrossSectionMaterials, mode_point_materials, prepare_cross_section_modes,
-                                      solve_cross_section_modes)
+from ..em.cross_section_modes import (CrossSectionMaterials, factor_operator, mode_point_materials,
+                                      prepare_cross_section_modes, solve_cross_section_modes)
 from ..em.materials import DrudePole, LorentzPole, register_em_arrays
 from .adjoint import (PeriodicAdjointFields, amplitude_pairs, cross_section_gradient, objective_cotangents,
                       point_products_to_cells, section_amplitude_pairs)
@@ -559,9 +559,8 @@ class EMEPhysics3D(EMEBase):
                 continue
             problem = prepare_cross_section_modes(self._cell_widths, self.cross_section_config, self._pml_dx, materials,
                                                   omega, n_eff_guess=self.n_eff_guess, bend=bend)
-            real_operator = not np.any(problem.operator.data.imag)
-            factor = self.eigen_solver.factorize_host(problem.operator.real if real_operator else problem.operator,
-                                                      real=real_operator)
+            operator, real_operator = factor_operator(problem)   # a faint loss moves the gradient by its tangent
+            factor = self.eigen_solver.factorize_host(operator, real=real_operator)
             self.host_factor_bytes = max(self.host_factor_bytes or 0, int(factor.host_bytes or 0))
             products, solves = end_products(modes, problem, factor, list(ends.values()))
             del factor, problem   # before the next section's

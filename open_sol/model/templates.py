@@ -16,7 +16,8 @@ def _dielectric_cylinder():
                   GeometrySpec('source_point', 'point', {'x': 0.8e-6, 'y': 2e-6}),
                   GeometrySpec('probe_point', 'point', {'x': 3.0e-6, 'y': 2e-6}),
                   GeometrySpec('flux_line', 'line', {'x0': 3.4e-6, 'y0': 0.5e-6, 'x1': 3.4e-6, 'y1': 3.5e-6})],
-        materials=[MaterialSpec('glass', properties={'eps_r': 2.25}, selection=['cylinder'])],
+        # sigma_e = eps0 c0 n alpha, alpha 0.16 1/m: N-BK7 at 546 nm (SCHOTT catalogue, refractiveindex.info)
+        materials=[MaterialSpec('glass', properties={'eps_r': 2.25, 'sigma_e': 6.4e-4}, selection=['cylinder'])],
         physics=[PhysicsSpec('em', 'em_fdtd_ez', features=[
             FeatureSpec('source', 'point_source', ['source_point'],
                         {'waveform': 'gaussian', 'wavelength': 'lambda0', 'bandwidth': 0.5, 'current': 1e-3}),
@@ -60,7 +61,7 @@ def _joule_heating():
         geometry=[GeometrySpec('disk', 'circle', {'cx': 1e-6, 'cy': 1e-6, 'r': 'r_disk'}),
                   GeometrySpec('beam_line', 'line', {'x0': 0.2e-6, 'y0': 0.4e-6, 'x1': 1.8e-6, 'y1': 0.4e-6}),
                   GeometrySpec('disk_center', 'point', {'x': 1e-6, 'y': 1e-6})],
-        materials=[MaterialSpec('substrate', library='silica', selection=['all']),
+        materials=[MaterialSpec('substrate', library='silica', properties={'sigma_e': 0.0}, selection=['all']),
                    MaterialSpec('gold', library='gold', selection=['disk'])],
         physics=[PhysicsSpec('em', 'em_fdtd_ez', settings={'track_absorption': True}, features=[
                      FeatureSpec('beam', 'gaussian_beam', ['beam_line'],
@@ -120,7 +121,8 @@ def _nonlinear_conduction():
 BUILTIN_TEMPLATES = {entry.key: entry for entry in (
     TemplateEntry(
         'dielectric_cylinder', 'Dielectric cylinder',
-        'EM: a 550 nm gaussian point source scatters off a glass cylinder; field probe and transmitted flux spectrum.',
+        'EM: a 550 nm gaussian point source scatters off a glass cylinder; field probe and transmitted flux spectrum. '
+        'The glass absorbs 0.16 1/m, as SCHOTT N-BK7 does at 546 nm (catalogue value).',
         _dielectric_cylinder, builtin=True,
         summary='Light pulse from a point source at 550 nm scattering off a glass cylinder. Field at a probe point '
                 'and transmitted power spectrum.'),
@@ -134,7 +136,8 @@ BUILTIN_TEMPLATES = {entry.key: entry for entry in (
     TemplateEntry(
         'joule_heating', 'Joule heating',
         'EM + heat: a CW gaussian beam heats a gold disk in silica; Joule and thermo-optic couplings, '
-        '293.15 K walls.',
+        '293.15 K walls. Only the gold absorbs: the loss of the silica is left out (sigma_e 0), as its library value '
+        'was measured at 1.55 um and not at this wavelength.',
         _joule_heating, builtin=True,
         summary='Continuous 532 nm laser beam heating a gold disk in silica, in time. The absorbed light heats the '
                 'disk, and the temperature changes the refractive index in return.'),

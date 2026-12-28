@@ -105,7 +105,7 @@ def disk_resonator_spec():
         geometry=[GeometrySpec('disk', 'circle', {'cx': 2e-6, 'cy': 2e-6, 'r': 1e-6}),
                   GeometrySpec('source_point', 'point', {'x': 2.81e-6, 'y': 2.01e-6}),
                   GeometrySpec('probe_point', 'point', {'x': 1.45e-6, 'y': 2.57e-6})],
-        materials=[MaterialSpec('silicon_disk', properties={'eps_r': 12.11}, selection=['disk'])],
+        materials=[MaterialSpec('silicon_disk', library='silicon', properties={'eps_r': 12.11}, selection=['disk'])],
         physics=[PhysicsSpec(_PHYSICS_NAME, _PHYSICS_TYPE, features=[
             FeatureSpec('source', 'point_source', ['source_point'],
                         {'waveform': 'gaussian', 'wavelength': 1.55e-6, 'bandwidth': 0.2, 'current': 1e-3}),

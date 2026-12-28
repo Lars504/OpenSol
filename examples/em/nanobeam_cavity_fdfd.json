@@ -21,37 +21,15 @@
   "domain": {"size_x": "Lx", "size_y": "Ly"},
   "geometry": [
     {"name": "beam", "kind": "rectangle", "params": {"x0": 0.0, "y0": "y_mid - w_beam/2", "x1": "Lx", "y1": "y_mid + w_beam/2"}},
-    {"name": "hole_r0", "kind": "circle", "params": {"cx": "x_first + 0*a_lat", "cy": "y_mid", "r": "r_hole"}},
-    {"name": "hole_r1", "kind": "circle", "params": {"cx": "x_first + 1*a_lat", "cy": "y_mid", "r": "r_hole"}},
-    {"name": "hole_r2", "kind": "circle", "params": {"cx": "x_first + 2*a_lat", "cy": "y_mid", "r": "r_hole"}},
-    {"name": "hole_r3", "kind": "circle", "params": {"cx": "x_first + 3*a_lat", "cy": "y_mid", "r": "r_hole"}},
-    {"name": "hole_r4", "kind": "circle", "params": {"cx": "x_first + 4*a_lat", "cy": "y_mid", "r": "r_hole"}},
-    {"name": "hole_r5", "kind": "circle", "params": {"cx": "x_first + 5*a_lat", "cy": "y_mid", "r": "r_hole"}},
-    {"name": "hole_r6", "kind": "circle", "params": {"cx": "x_first + 6*a_lat", "cy": "y_mid", "r": "r_hole"}},
-    {"name": "hole_r7", "kind": "circle", "params": {"cx": "x_first + 7*a_lat", "cy": "y_mid", "r": "r_hole"}},
-    {"name": "hole_r8", "kind": "circle", "params": {"cx": "x_first + 8*a_lat", "cy": "y_mid", "r": "r_hole"}},
-    {"name": "hole_r9", "kind": "circle", "params": {"cx": "x_first + 9*a_lat", "cy": "y_mid", "r": "r_hole"}},
-    {"name": "hole_r10", "kind": "circle", "params": {"cx": "x_first + 10*a_lat", "cy": "y_mid", "r": "r_hole"}},
-    {"name": "hole_r11", "kind": "circle", "params": {"cx": "x_first + 11*a_lat", "cy": "y_mid", "r": "r_hole"}},
-    {"name": "hole_l0", "kind": "circle", "params": {"cx": "Lx - x_first - 0*a_lat", "cy": "y_mid", "r": "r_hole"}},
-    {"name": "hole_l1", "kind": "circle", "params": {"cx": "Lx - x_first - 1*a_lat", "cy": "y_mid", "r": "r_hole"}},
-    {"name": "hole_l2", "kind": "circle", "params": {"cx": "Lx - x_first - 2*a_lat", "cy": "y_mid", "r": "r_hole"}},
-    {"name": "hole_l3", "kind": "circle", "params": {"cx": "Lx - x_first - 3*a_lat", "cy": "y_mid", "r": "r_hole"}},
-    {"name": "hole_l4", "kind": "circle", "params": {"cx": "Lx - x_first - 4*a_lat", "cy": "y_mid", "r": "r_hole"}},
-    {"name": "hole_l5", "kind": "circle", "params": {"cx": "Lx - x_first - 5*a_lat", "cy": "y_mid", "r": "r_hole"}},
-    {"name": "hole_l6", "kind": "circle", "params": {"cx": "Lx - x_first - 6*a_lat", "cy": "y_mid", "r": "r_hole"}},
-    {"name": "hole_l7", "kind": "circle", "params": {"cx": "Lx - x_first - 7*a_lat", "cy": "y_mid", "r": "r_hole"}},
-    {"name": "hole_l8", "kind": "circle", "params": {"cx": "Lx - x_first - 8*a_lat", "cy": "y_mid", "r": "r_hole"}},
-    {"name": "hole_l9", "kind": "circle", "params": {"cx": "Lx - x_first - 9*a_lat", "cy": "y_mid", "r": "r_hole"}},
-    {"name": "hole_l10", "kind": "circle", "params": {"cx": "Lx - x_first - 10*a_lat", "cy": "y_mid", "r": "r_hole"}},
-    {"name": "hole_l11", "kind": "circle", "params": {"cx": "Lx - x_first - 11*a_lat", "cy": "y_mid", "r": "r_hole"}},
-    {"name": "nanobeam", "kind": "difference", "params": {"base": "beam", "subtract": [
-      "hole_r0", "hole_r1", "hole_r2", "hole_r3", "hole_r4", "hole_r5", "hole_r6", "hole_r7", "hole_r8", "hole_r9", "hole_r10", "hole_r11",
-      "hole_l0", "hole_l1", "hole_l2", "hole_l3", "hole_l4", "hole_l5", "hole_l6", "hole_l7", "hole_l8", "hole_l9", "hole_l10", "hole_l11"]}}
+    {"name": "hole_right", "kind": "circle", "params": {"cx": "x_first", "cy": "y_mid", "r": "r_hole"}},
+    {"name": "holes_right", "kind": "array", "params": {"base": "hole_right", "nx": 12, "ny": 1, "pitch_x": "a_lat"}},
+    {"name": "hole_left", "kind": "circle", "params": {"cx": "Lx - x_first - L_mirror", "cy": "y_mid", "r": "r_hole"}},
+    {"name": "holes_left", "kind": "array", "params": {"base": "hole_left", "nx": 12, "ny": 1, "pitch_x": "a_lat"}},
+    {"name": "nanobeam", "kind": "difference", "params": {"base": "beam", "subtract": ["holes_right", "holes_left"]}}
   ],
   "selections": [],
   "materials": [
-    {"name": "beam_material", "library": null, "properties": {"eps_r": "eps_beam"}, "dispersion": null,
+    {"name": "beam_material", "library": null, "properties": {"eps_r": "eps_beam", "sigma_e": 0.0}, "dispersion": null,
      "selection": ["nanobeam"]}
   ],
   "physics": [

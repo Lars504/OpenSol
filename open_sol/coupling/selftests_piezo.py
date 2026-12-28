@@ -831,7 +831,9 @@ _AOM_WAVELENGTH = 1.55e-6
 _AOM_EM_EVERY = 100                         # acoustic steps per optical re-solve (~0.34 ns, ~4 per SAW period)
 _AOM_DURATION = 20e-9
 _AOM_VOLTAGE = 5.0                          # V, IDT drive amplitude (parameter V_drive)
-_LN_OPTICAL = {'eps_r': 4.889, 'eps_xx': 4.571}   # n_o^2 (E_y, E_z), n_e^2 (E_x: crystal Z along model x)
+# n_o^2 (E_y, E_z), n_e^2 (E_x: crystal Z along model x); eps0 c0 n_o alpha, alpha 0.053 1/m at 1.55 um (at most, bulk
+# crystal, arXiv:1707.02028)
+_LN_OPTICAL = {'eps_r': 4.889, 'eps_xx': 4.571, 'sigma_e': 3.11e-4}
 TFLN_AOM_DESCRIPTION = (
     'Elastic_waves + electrostatics + EM FDFD (H_z), time_dependent, in the sagittal plane: a 3-pair interdigital '
     f'transducer (period {_AOM_PERIOD * 1e6:g} um, terminals at +V_drive / -V_drive, cw at f = '
@@ -847,7 +849,8 @@ TFLN_AOM_DESCRIPTION = (
     'the surface vy probe, then adjust the finger geometry and the frequency. Derived values: '
     'through_fraction and converted_fraction (mode 2) of the last solve. Not modelled: metal of the fingers in the '
     'optics (vacuum there), eps_xy in the port modes (they follow the strained diagonal eps of their line), acoustic '
-    'and optical loss. Cost: ~6000 acoustic steps, each with an electrostatics solve, and ~60 sparse direct solves.')
+    'loss, optical loss beyond the bulk absorption (at most 0.053 1/m in the film, arXiv:1707.02028). '
+    'Cost: ~6000 acoustic steps, each with an electrostatics solve, and ~60 sparse direct solves.')
 TFLN_AOM_SUMMARY = ('Acousto-optic modulator: an interdigital transducer on a thin lithium niobate film launches a '
                     'surface acoustic wave whose strain and electric field form a moving grating for the light guided '
                     'in the film, converting part of it into the next guided mode. The optics is solved again every '
@@ -876,8 +879,7 @@ def tfln_acousto_optic_modulator_spec():
         parameters=[ParameterSpec('V_drive', _AOM_VOLTAGE, 'IDT drive amplitude [V]')],
         domain=DomainSpec(size_x=size_x, size_y=size_y),
         geometry=geometry,
-        materials=[MaterialSpec('silica_substrate', library='silica', properties={'sigma_e': 0.0},
-                                selection=['substrate']),
+        materials=[MaterialSpec('silica_substrate', library='silica', selection=['substrate']),
                    MaterialSpec('y_cut_lithium_niobate', properties=dict(_LN_OPTICAL), dispersion=[
                        {'model': 'crystal', 'crystal': 'lithium_niobate', 'euler_deg': [0.0, 90.0, 90.0],
                         'plane': 'sagittal'}], selection=['film'])],

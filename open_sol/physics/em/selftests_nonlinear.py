@@ -371,7 +371,7 @@ def nonlinear_silicon_slab_spec():
                   GeometrySpec('slab', 'rectangle', {'x0': 3e-6, 'y0': 0.0, 'x1': 5e-6, 'y1': size_y}),
                   vertical_line('flux_line', 6.5e-6, 0.0, size_y),
                   GeometrySpec('probe_point', 'point', {'x': 6.01e-6, 'y': 0.05e-6})],
-        materials=[MaterialSpec('silicon', properties={'eps_r': 12.1}, selection=['slab'])],
+        materials=[MaterialSpec('silicon', library='silicon', properties={'eps_r': 12.1}, selection=['slab'])],
         physics=[PhysicsSpec(_PHYSICS_NAME, 'em_fdtd_ez', settings=dict(PERIODIC_Y), features=[
             FeatureSpec('source', 'line_source', ['source_line'],
                         {'waveform': 'gaussian', 'wavelength': 1.55e-6, 'bandwidth': 0.1, 'amplitude': 1e9}),

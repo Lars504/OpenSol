@@ -166,7 +166,8 @@
       "name": "silica",
       "library": null,
       "properties": {
-        "eps_r": "eps_sio2"
+        "eps_r": "eps_sio2",
+        "sigma_e": 0.0
       },
       "dispersion": null,
       "selection": [
@@ -177,7 +178,8 @@
       "name": "silicon",
       "library": null,
       "properties": {
-        "eps_r": "eps_si"
+        "eps_r": "eps_si",
+        "sigma_e": 0.0
       },
       "dispersion": null,
       "selection": [

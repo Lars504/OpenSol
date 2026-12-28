@@ -14,6 +14,9 @@
     {"name": "n_si", "expression": "3.476", "description": "refractive index of silicon at 1.55 um"},
     {"name": "n_ox", "expression": "1.444", "description": "refractive index of the buried oxide at 1.55 um"},
     {"name": "n_clad", "expression": "1.444", "description": "refractive index above the film and in the grooves (assumed: oxide; 1.0 for air)"},
+    {"name": "alpha_si", "expression": "0.00043", "description": "absorption of silicon [1/m]: 4.3e-4 at 1.55 um, the lowest measured in bulk crystal (float zone, arXiv:2001.11173); doping and surfaces add far more"},
+    {"name": "alpha_ox", "expression": "4.6e-05", "description": "absorption of silica [1/m]: at most 4.6e-5 at 1.55 um (0.2 dB/km), bulk fibre glass (arXiv:2111.00105); deposited films absorb far more"},
+    {"name": "alpha_clad", "expression": "4.6e-05", "description": "absorption above the film and in the grooves [1/m]: that of silica, see alpha_ox (0 for air)"},
     {"name": "h_fibre", "expression": "1*um", "description": "height of the plane 'up', where the fibre ends, above the film [m] (assumed)"},
     {"name": "cone_angle", "expression": "10", "description": "tilt of the cone of 'pattern' from the vertical [deg]; hand estimate"},
     {"name": "cone_na", "expression": "0.14", "description": "numerical aperture of that cone (assumed, about a standard fibre)"},
@@ -42,10 +45,10 @@
   ],
   "selections": [],
   "materials": [
-    {"name": "buried_oxide", "library": null, "properties": {"eps_r": "n_ox**2"}, "dispersion": null, "selection": ["all"]},
-    {"name": "cladding", "library": null, "properties": {"eps_r": "n_clad**2"}, "dispersion": null, "selection": ["top_box"]},
-    {"name": "silicon", "library": null, "properties": {"eps_r": "n_si**2"}, "dispersion": null, "selection": ["wafer_box", "film_box"]},
-    {"name": "groove_filling", "library": null, "properties": {"eps_r": "n_clad**2"}, "dispersion": null, "selection": ["grooves"]}
+    {"name": "buried_oxide", "library": null, "properties": {"eps_r": "n_ox**2", "sigma_e": "eps0_const*c_const*n_ox*alpha_ox"}, "dispersion": null, "selection": ["all"]},
+    {"name": "cladding", "library": null, "properties": {"eps_r": "n_clad**2", "sigma_e": "eps0_const*c_const*n_clad*alpha_clad"}, "dispersion": null, "selection": ["top_box"]},
+    {"name": "silicon", "library": null, "properties": {"eps_r": "n_si**2", "sigma_e": "eps0_const*c_const*n_si*alpha_si"}, "dispersion": null, "selection": ["wafer_box", "film_box"]},
+    {"name": "groove_filling", "library": null, "properties": {"eps_r": "n_clad**2", "sigma_e": "eps0_const*c_const*n_clad*alpha_clad"}, "dispersion": null, "selection": ["grooves"]}
   ],
   "physics": [
     {

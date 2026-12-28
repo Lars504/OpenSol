@@ -65,8 +65,8 @@
   ],
   "selections": [],
   "materials": [
-    {"name": "silica", "library": null, "properties": {"eps_r": "eps_sio2"}, "dispersion": null, "selection": ["all"]},
-    {"name": "silicon", "library": null, "properties": {"eps_r": "eps_si"}, "dispersion": null, "selection": ["slab"]}
+    {"name": "silica", "library": null, "properties": {"eps_r": "eps_sio2", "sigma_e": 0.0}, "dispersion": null, "selection": ["all"]},
+    {"name": "silicon", "library": null, "properties": {"eps_r": "eps_si", "sigma_e": 0.0}, "dispersion": null, "selection": ["slab"]}
   ],
   "physics": [
     {
