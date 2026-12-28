@@ -39,15 +39,15 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 1748-1841
 - open_sol/physics/semiconductor/: lines 1843-1915
 - open_sol/physics/species/: lines 1917-1926
-- open_sol/physics/superfluid/: lines 1928-2053
-- open_sol/plane_wave/: lines 2055-2061
-- open_sol/quantum/: lines 2063-2079
-- open_sol/quantum_well/: lines 2081-2088
-- open_sol/rcwa/: lines 2090-2099
-- open_sol/solvers/: lines 2101-2125
-- open_sol/thin_film/: lines 2127-2133
-- open_sol/viz/: lines 2135-2153
-- open_sol/web/: lines 2155-2192
+- open_sol/physics/superfluid/: lines 1928-2054
+- open_sol/plane_wave/: lines 2056-2062
+- open_sol/quantum/: lines 2064-2080
+- open_sol/quantum_well/: lines 2082-2089
+- open_sol/rcwa/: lines 2091-2100
+- open_sol/solvers/: lines 2102-2126
+- open_sol/thin_film/: lines 2128-2134
+- open_sol/viz/: lines 2136-2154
+- open_sol/web/: lines 2156-2193
 
 ## open_sol/
 
@@ -2024,6 +2024,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `typed_light.py`: An optical resonance typed by its numbers (frequency, shift per film thickness, linewidth, pattern on the film) in place of a solved light model, for every film family (host numpy).
 - `volume.py`: BulkPotential: velocity potential of the superfluid helium that fills holes, slots and gaps (real finite elements on the filled mesh elements: tetrahedra, or (r, z) triangles at azimuthal order m) and its join to the film on the free ...
 - `vortex_count.py`: VortexCount: how many vortices a planar superfluid film holds, from the measured splittings of its waves: signal of one quantum per wave, best weights, net number with its error
+- `vortex_crease.py`: CreaseRipple: what the mesh alone adds to the energy of a vortex that a sharp edge holds
 - `vortex_drift.py`: Film in motion as its vortices feel it (runs in time): the velocity that waves, light and heat give each vortex, read from the thickness and the velocity potential of the moment by a fit over several elements
 - `vortex_energy.py`: Steps back to the energy: what keeps vortices that move for long on the lines the energy of their flow allows, on flat films and on the faces of solids
 - `vortex_flow.py`: Incompressible flow of point vortices and persistent currents on a superfluid film at rest: FilmEdges (the closed edge lines of a planar film), FilmFlow (its stream function by finite elements, the logarithms at the vortices kept analytic) ...
