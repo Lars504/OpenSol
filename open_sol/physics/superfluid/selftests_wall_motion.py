@@ -805,7 +805,7 @@ def _add_turned(checks, results_by_name):
 # no crests into that of two, and with it pull and heat of the light by the same factor sqrt(6): zeta and Q are equal,
 # one with forward light and heat of order 0, one with light turned around and heat and strain of order 2. (Only the
 # cold core and the mesh know the axis.)
-_HEATED, _EXPANSION, _KAPITZA = 0.5, 1e-3, 30.0          # [K], [1/K] far too large: 2 / 3 of zeta, [W/(m^2 K)]
+_HEATED, _EXPANSION, _CONTACT = 0.5, 1e-3, 30.0          # [K], [1/K] far too large: 2 / 3 of zeta, [W/(m^2 K)]
 
 
 def _heated_model(order):
@@ -819,7 +819,7 @@ def _heated_model(order):
         'helium_properties': 'by_temperature', 'temperature': _HEATED}
     film.features[1].params.pop('mechanical_quality_factor')
     film.features += [FeatureSpec('warm', 'film_temperature'), FeatureSpec('gas', 'evaporation'),
-                      FeatureSpec('boundary', 'substrate_conductance', coated, {'conductance': _KAPITZA}),
+                      FeatureSpec('boundary', 'substrate_conductance', coated, {'conductance': _CONTACT}),
                       FeatureSpec('loss', 'loss_table'),
                       FeatureSpec('hot', 'light_heating', params={'heat_physics': 'heat', 'absorption_rate': 1e7})]
     spec.physics.insert(0, PhysicsSpec(

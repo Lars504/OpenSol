@@ -808,7 +808,7 @@ def _check_linear_band(results_by_name):
 # t_0 = int (1 - r^2 / R^2) dr over the ring's radii, and the force on the outer ring along +z is
 # -pi L mu0 sum kappa a_n1 a_n2 S_n T_n sin(kappa (c_2 - c_1)) per period.
 _CB_GAUSS = 24            # points over a ring's radii (exact to round-off for its orders' exponentials)
-_CB_NODES = (9, 12)       # segments of the mover / stator edge of the block check (no mesh)
+_CB_SEGMENTS = (9, 12)    # segments of the mover / stator edge of the block check (no mesh)
 _CB_POINTS = (16, 24)     # radial Gauss x axial points of its volume energy (exact for products of its 4 orders)
 _CB_EXACT_TOLERANCE = 1e-10
 _CB_FORCE_TOLERANCE = 2e-2    # of the largest force, P1 on the 0.5 mm mesh (A / r varies within the elements)
@@ -877,7 +877,7 @@ def _check_cylindrical_band(_):
     axial = _LB_LENGTH * (np.arange(_CB_POINTS[1]) + 0.5) / _CB_POINTS[1]
     points = np.column_stack([np.repeat(radius, axial.size), np.tile(axial, radius.size)])
     volume = np.repeat(weight * radius, axial.size) * _LB_LENGTH / axial.size   # r dr dz
-    counts = [count + 1 for count in _CB_NODES]
+    counts = [count + 1 for count in _CB_SEGMENTS]
     dofs = np.arange(sum(counts))
     values = np.cos(1.7 * dofs) + 0.4 * dofs / dofs.size   # no symmetry, a different mean on either edge
     theta = 0.7

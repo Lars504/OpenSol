@@ -732,7 +732,7 @@ _SHEET_LOSS_TOLERANCE = 1e-6   # sheet_loss and surface_loss_energy against the 
 _IMPEDANCE_LENGTH = 1e-3       # m: impedance_boundary on x_lo (the conductor beyond the window), air to x_hi
 _IMPEDANCE_DT, _IMPEDANCE_STEPS = 1e-6, 200   # s, steps: 1 / (2 pi dt) = 159 kHz, 1 / (2 pi duration) = 796 Hz
 _IMPEDANCE_BAND = (100.0, 1e6)   # Hz, the fit band (DEFAULT_POLES branches over 4 decades)
-_IMPEDANCE_PROBE = 0.125e-3    # m: A = a_lo - mu0 H0 x in the air
+_STEP_PROBE = 0.125e-3         # m: A = a_lo - mu0 H0 x in the air
 _IMPEDANCE_FROM_STEP = 20      # samples from t = 20 dt on against the half space (scheme error ~ 1 / (8 n))
 _IMPEDANCE_EXACT_TOLERANCE = 3e-2   # FEM against -2 (H0 / kappa) sqrt(t / pi): the fit (~1 %) and the scheme
 _IMPEDANCE_FIT_TOLERANCE = 2e-2     # the fit's continuous step response against 2 sqrt(t / pi) at the same times
@@ -839,7 +839,7 @@ def _check_sheet_step(results_by_name):
 def _impedance_step_specs():
     """Per scheme: impedance_boundary (copper, the fit band _IMPEDANCE_BAND, default branches) on x_lo, the field
     step on x_hi; A_z probe near x_lo."""
-    point = GeometrySpec('wall_point', 'point', {'x': _IMPEDANCE_PROBE, 'y': 0.5 * _STEP_HEIGHT})
+    point = GeometrySpec('wall_point', 'point', {'x': _STEP_PROBE, 'y': 0.5 * _STEP_HEIGHT})
     features = [FeatureSpec('wall', 'impedance_boundary', ['x_lo'],
                             {'conductivity': _COPPER, 'relative_permeability': 1.0, 'f_min': _IMPEDANCE_BAND[0],
                              'f_max': _IMPEDANCE_BAND[1]}),
@@ -865,7 +865,7 @@ def _check_impedance_step(results_by_name):
     exact = half_space_step_response(times)
     checks.add_error('fit_step_response', _max_relative(fitted_step_response(fit, times), exact),
                      _IMPEDANCE_FIT_TOLERANCE)
-    offset = MU0 * _STEP_FIELD * _IMPEDANCE_PROBE
+    offset = MU0 * _STEP_FIELD * _STEP_PROBE
     for scheme, results in results_by_name.items():
         replay = replay_step_response(fit, kappa, _STEP_FIELD, _IMPEDANCE_DT, _IMPEDANCE_STEPS, scheme)
         steps, measured = _probe_series(results, 'near_wall', _IMPEDANCE_DT, _IMPEDANCE_STEPS)
