@@ -34,6 +34,13 @@ solid_mechanics solver; SolidHistory: the record of its swing. Host numpy."""
 # The work of this exchange, v . dQ, is that of the vortices on their way (ledger `work` of vortex_motion.py), to the
 # accuracy of that ledger; here it counts as work done by moving rest states.
 #
+# Heat (heating.py). b_j [kg/m^2] with int b_j w dA = B_s,j for every w is the helium that the stretch of mode j takes
+# up. It comes as superflow without entropy, so sum b_j s_j warms the film (`gathered`), and the third line gains -int
+# V_T b_j dA (`feel`): with s theta = -V_T these are the two terms of thermal.py "Moving wall". Evaporation takes mu'
+# with the friction against the wall. Superfluid that turns normal comes to rest on the wall and leaves it its
+# momentum: where the mobile mass falls by dm, the wall gets dm V and the heat is dm (V^2 / 2 - V . u_t)
+# (`slow_down`); the mass of this new normal fluid stays out of Ma. The heat does not expand the solid.
+#
 # Given displacements g(t) of held faces: the shapes of driven_wall.DrivenSolid.add_given with known amplitudes, at the
 # ends of a step; their velocity from both ends and the middle of it. Loads: at the middle. The answer of the solid that
 # is no mode in the run (static correction of DrivenSolid) is left out: as an unknown it would be a very stiff spring.
@@ -285,7 +292,7 @@ class WallInTime:
         self.pull = np.zeros(self.columns)     # s_j of the light [rad/s per amplitude]
         if self.shift:
             self.pull[:len(self.largest)] = _TWO_PI * self.shift * self.largest
-        self._tables = None
+        self._tables = self._taken_up = None
         self._set_flow(self._velocity)
 
     def _set_flow(self, velocity) -> None:
@@ -394,6 +401,66 @@ class WallInTime:
         """(k,) int U . density dA for two components (m, q, 2)."""
         return sum(shape.T @ self.space.load(density[..., c]) for c, shape in enumerate(self.shapes[:2]))
 
+    # ---- heat ----
+    @property
+    def taken_up(self) -> tuple:
+        """b_j of the header at the dofs (n_dofs, k) and at the quadrature points (k, m, q)."""
+        if self._taken_up is None:
+            from ...solvers.sparse_direct import SparseDirectSolver
+            space = self.space
+            factor = SparseDirectSolver(backend='cpu').factorize_host(space.mass(1.0), real=True, symmetric=True)
+            nodal = np.column_stack([factor.solve_host(column) for column in self.stretched.T])
+            self._taken_up = nodal, np.array([space.values_at_quadrature(column) for column in nodal.T])
+        return self._taken_up
+
+    def gathered(self) -> np.ndarray:
+        """(m, q) [kg/m^2] of helium that the stretch of the wall takes up in the step, of this iterate."""
+        return self.span * np.tensordot(self.mean, self.taken_up[1], 1)
+
+    def slip(self, mean) -> np.ndarray:
+        """The potential p of the flow against the wall, as far as linear_damping asks."""
+        return mean - self.potential @ self.mean if self.damping else mean
+
+    def slow_down(self, less, flow) -> np.ndarray:
+        """Superfluid (`less` [kg/m^2], flow V) that turns normal at the start of the step hands its momentum to the
+        wall; [J/m^2] that its kinetic energy leaves for the heat less."""
+        momentum, free = less[..., None] * flow, self.free
+        gained = self._push(momentum)
+        jump = np.zeros(self.columns)
+        jump[free] = np.linalg.solve(self.mass[free][:, free], gained[free])
+        self._first, middle = self.rate + jump, self.rate + 0.5 * jump
+        self._kick -= float(gained[~free] @ self.rate[~free])                  # what the hold of given motions gives
+        return sum(momentum[..., c] * self.space.values_at_quadrature(shape @ middle)
+                   for c, shape in enumerate(self.shapes[:2]))
+
+    def feel(self, reaction, fountain) -> None:
+        """The heat in the third line, after `balance`: V_T of the reaction, or the typed one."""
+        push = fountain if reaction.push is None else reaction.push
+        if np.ndim(push):
+            self.miss += self.span * (self.taken_up[0].T @ self.space.load(push))
+        self._reaction = reaction
+
+    def _warm_border(self) -> tuple:
+        """What the heat adds to the border: columns of the two lines of the film, rows (by delta, by p), corner."""
+        space, span, reaction, (nodal, local) = self.space, self.span, self._reaction, self.taken_up
+        damping, density = self.damping, self.stepper.density
+        slips = None if not damping else [space.values_at_quadrature(column) for column in self.potential.T]
+
+        def by_rate(by_stretch, by_potential):             # (m, q) per column: sigma = a b_j, d mu' = Gamma P_j
+            parts = [span * by_stretch * own if by_stretch is not None else 0.0 for own in local]
+            if damping and by_potential is not None:
+                parts = [part + damping * by_potential * slip for part, slip in zip(parts, slips)]
+            return parts
+
+        def loads(parts):
+            return np.column_stack([space.load(np.broadcast_to(part, space.weights.shape)) for part in parts])
+        flux = loads(by_rate(reaction.flux_by_stretch, reaction.flux_by_potential))
+        push = loads(by_rate(reaction.push_by_stretch, reaction.push_by_potential))
+        rows = [np.zeros_like(nodal.T) if value is None else factor * loads(value * own for own in local).T
+                for value, factor in ((reaction.push_by_height, span),
+                                      (reaction.push_by_potential, -(2.0 + span * damping)))]
+        return span * flux, span * density * push, *rows, span * nodal.T @ push
+
     # ---- a step ----
     def follow_flow(self, velocity, mobile) -> None:
         """v0 changed at once, thickness and phi did not: what the flow gains in Q the wall loses (header)."""
@@ -421,6 +488,7 @@ class WallInTime:
             before = float(self.rate @ self.mass @ self.rate)
             self.rate[held] = (4.0 * middle - 3.0 * first - end) / span
             self._kick = 0.5 * (float(self.rate @ self.mass @ self.rate) - before)
+        self._first = self.rate                                # `slow_down` may change it
         self._end = end, (3.0 * end - 4.0 * middle + first) / span
         self.mean = self.rate.copy()                                                                                 # s
         if len(self._means) == 2:
@@ -448,8 +516,8 @@ class WallInTime:
         span, change = self.span, 2.0 * (mean - start.phi)
         momentum = middle[..., None] * 2.0 * (self.space.gradients_at_quadrature(mean) - start.slope)
         momentum += (mobile - start.mobile)[..., None] * flow
-        gain = 2.0 * (self.mean - self.rate)
-        gain[~self.free] = self._end[1] - self.rate[~self.free]
+        gain = 2.0 * (self.mean - self._first)
+        gain[~self.free] = self._end[1] - self._first[~self.free]
         reach = self.amplitude + 0.5 * span * self.mean
         miss = (self.mass @ gain + self.stretched.T @ change + self._push(momentum)
                 + span * (self.lifted.T @ (start.eta + 0.5 * delta) + self.stiffness @ reach - self.force))
@@ -462,7 +530,7 @@ class WallInTime:
         light = self.stepper.light
         if light is not None:
             miss += span * light.push_per_shift() * self.pull
-        self._gain, self.miss = gain, miss
+        self._gain, self.miss, self._reaction = gain, miss, None
         self._point = middle, mobile_slope, quotient, flow, end_flow
 
     def factorize(self, system, row, ratio) -> None:
@@ -491,6 +559,10 @@ class WallInTime:
             second = second - span * self.damping * (self.stepper.inertia @ self.potential[:, free])
             by_mean = by_mean + span * self.damping * kept.T
             corner = corner - span * self.damping * (self.stretched.T @ self.potential)
+        if self._reaction is not None:
+            parts = self._warm_border()
+            first, second = first + parts[0][:, free], second + parts[1][:, free]
+            by_delta, by_mean, corner = by_delta + parts[2][free], by_mean + parts[3][free], corner + parts[4]
         self._rows = np.stack([by_delta, ratio * by_mean], axis=-1).reshape(first.shape[1], -1)             # c (k, 2 n)
         self._columns = np.stack([system.solve(row * np.stack([a, b / ratio], axis=1)).ravel()
                                   for a, b in zip(first.T, second.T)], axis=1)                              # A^-1 b
@@ -516,19 +588,20 @@ class WallInTime:
         of linear_damping."""
         if not self.damping:
             return gathered, mean
-        return gathered + self.span * (self.stretched @ self.mean), mean - self.potential @ self.mean
+        return gathered + self.span * (self.stretched @ self.mean), self.slip(mean)
 
     def take(self) -> tuple:
         """Accept the step: (work done on the solid, its loss) [J]."""
         span, held, mean = self.span, ~self.free, self.mean
         work = self._kick + span * float(self.force @ mean)
-        self._gain[self.free] = 2.0 * (mean - self.rate)[self.free]        # with the last correction
+        first = self._first
+        self._gain[self.free] = 2.0 * (mean - first)[self.free]            # with the last correction
         light = self.stepper.light
         if light is not None:
             work -= span * light.push_per_shift() * float(self.pull @ mean)
-        ends = self.rate + self._gain
+        ends = first + self._gain
         if held.any():                                         # the hold's push, and its part in the kinetic energy
-            lead = 0.5 * (self.rate + ends) - mean
+            lead = 0.5 * (first + ends) - mean
             work += float(mean[held] @ self.miss[held] + lead[held] @ (self.mass @ self._gain)[held])
         loss = 0.0
         if self.lossy:

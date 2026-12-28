@@ -276,7 +276,7 @@ class LightHeating(WarmSolid):
         if solver.filled is not None or solver.holes is not None:
             raise ValueError(f'{self.label}: the push of the heat is not known with holes full of helium. Remove one '
                              'of the two')
-        if self._typed_solid is not None and solver.solid_name is not None:
+        if self._typed_solid is not None and solver.solid_name is not None and solver.time_stepper is None:
             raise ValueError(f'{self.label}: how a solid of one temperature pushes its own vibration is not known: '
                              'name its heat_physics')
 
@@ -506,7 +506,7 @@ class _Light:
     def __init__(self, heating, solver, optical, samples):
         coupling, rate, turned = heating.coupling, heating.absorption_rate, heating.turned
         self.solid = heating.solid(solver) if heating.warms_solid(solver) else None
-        self.transfer = None if self.solid is None else heating.transfer(solver, solver.film.space)
+        self.transfer = None if self.solid is None else heating.transfer(solver, solver.space)
         self.samples, self.mirror_factor, self.heating, self.optical = samples, samples.mirror_factor, heating, optical
         self._sampling = solver.static_space.sampling_matrix(samples.facets, samples.reference)
         self.pull = self._sampling.T @ (samples.weights * pull_density(samples, counter_propagating=turned,

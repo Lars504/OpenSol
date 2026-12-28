@@ -1,6 +1,7 @@
 """Self-tests of a vibrating solid under a flat film in time (wall_in_time.py): bodies that turn about their axis
-against angular momentum, a film that stays while its floor turns, the push of light, a loss factor; a disk on a post
-with a vortex against its joint modes, and its energy with high waves."""
+against angular momentum, a film that stays while its floor turns, the push of light, a loss factor, helium that turns
+normal, a wall that stretches a warm film; a disk on a post with a vortex against its joint modes, and its energy with
+high waves and heat."""
 import math
 
 import numpy as np
@@ -34,16 +35,17 @@ def _turning(points, inertia):
 
 
 class _TurningDisk:
-    """A run of `steps` steps of a film on it: angles, rates [rad/s] after every step. spring: bare frequency [Hz]."""
+    """A run of `steps` steps of a film on it: angles, rates [rad/s] after every step. spring: bare frequency [Hz];
+    shape(points, inertia): another motion of the wall."""
 
     def __init__(self, features, steps, step, inertia, spring=1.0, shift=None, rate=0.0, width=_RADIUS / 8.0,
-                 **settings):
+                 shape=_turning, **settings):
         from .wall_in_time import TypedSolid, WallInTime
         from .wall_motion import SolidModes
         self.session = _session(_spec('a disk that turns', features, _in_time(steps, step), [_circle('disk', _RADIUS)],
                                       width, 'disk', settings={'time_step': step, **settings}))
         self.film = film = self.session.runner.physics[_PHYSICS]
-        self.stepper, shapes = film.time_stepper, _turning(film.static_space.dof_points - _MIDDLE, inertia)
+        self.stepper, shapes = film.time_stepper, shape(film.static_space.dof_points - _MIDDLE, inertia)
         body = TypedSolid(SolidModes(
             'body', np.ones(1, dtype=int), np.array([(2.0 * math.pi * spring) ** 2]),
             np.linalg.norm(shapes, axis=1).max(axis=0), np.eye(1), film.static_space.dof_entities, shapes, 2))
@@ -157,12 +159,70 @@ def _check_loss(checks):
     checks.add_relative('loss_factor', found, expected / (1.0 + (0.5 * omega * disk.step) ** 2), 1e-2)
 
 
+def _heat(**values):
+    return FeatureSpec('heat', 'heat_signal', ['disk'], {'signal': 'gaussian_pulse', 'width': 1e-6, **values})
+
+
+def _check_normal(checks):
+    """A film warmed for a while from 1.3 K by 0.6 K over a disk that turns and a vortex: more than a third of the
+    superfluid turns normal, and superfluid and disk keep their angular momentum and energy."""
+    disk, momenta, mobile = _TurningDisk([_vortex('one', _PLACE), _heat(temperature_change=0.6, delay=1.5e-6)], 6,
+                                         5e-7, 0.05 * _HELIUM, rate=2e4, temperature=1.3), [], []
+    stepper, wall = disk.stepper, disk.stepper.wall
+    stepper.start_energy = stepper._energies()['total']
+
+    def look():
+        now = stepper._now
+        momenta.append(float((wall.mass @ wall.rate + wall.stretched.T @ now.phi
+                              + wall._push(now.mobile[..., None] * stepper._flow(now)))[0]))
+        mobile.append(float(stepper.space.integral(now.mobile)))
+    disk.run(look)
+    checks.add_bound('superfluid_left', min(mobile) / mobile[-1], 0.7)
+    checks.add_error('momentum_of_normal_helium', float(np.ptp(momenta) / abs(momenta[0])), 1e-7)
+    checks.add_error('energy_of_normal_helium', stepper.conservation_records()[0]['residual'], 1e-10)
+
+
+def _stretching(points, inertia):
+    """Grows in the plane and bends upwards."""
+    first, second = points[:, 0], points[:, 1]
+    return np.stack([first + 0.5 * second, second, first ** 2 / _RADIUS], axis=1)[..., None] / math.sqrt(inertia)
+
+
+def _check_stretched(checks):
+    """A wall that stretches a film which evaporates, warms its floor and is damped, against the joint mode with its
+    temperature, Q about 100; without the entropy or the force of the stretch the run would miss it by 7e-4."""
+    from .modes import solve_film_modes
+    from .thermal import TEMPERATURE
+    frequency, step, steps = 2e5, 2.5e-7, 40
+    disk = _TurningDisk([
+        FeatureSpec('warmth', 'film_temperature'), FeatureSpec('gas', 'evaporation'),
+        FeatureSpec('contact', 'substrate_conductance', ['disk'], {'conductance': 1e3}),
+        FeatureSpec('friction', 'linear_damping', [], {'rate': 1e4}), _heat(absorbed_power=1e-40, delay=0.0)],
+        steps, step, 2.0 * _HELIUM, spring=frequency, shape=_stretching, width=_RADIUS / 5.0, temperature=1.2)
+    stepper, film = disk.stepper, disk.film
+    mode = max(solve_film_modes(film.new_film(), 1.84e5, 2).modes, key=lambda mode: mode.solid_share)
+    size, moved, found = 1e-14, 1e-14 * mode.extra['solid'][0], []
+    stepper._now = None
+    stepper.add_initial('joint', lambda solver, space: (
+        (size * mode.eta).real, (size * mode.velocity_potential).real, [moved.real],
+        [(1j * mode.omega * moved).real]))
+    stepper.start(0.0)
+    stepper._heat._take(stepper.space.values_at_quadrature((size * mode.extra[TEMPERATURE]).real))
+    disk.run(lambda: found.append(stepper.wall.amplitude[0]))
+    half = 0.5j * mode.omega * step
+    expected = (((1.0 + half) / (1.0 - half)) ** np.arange(1, steps + 1) * moved).real
+    checks.add_error('stretched_warm_film', float(np.abs(found - expected).max() / np.abs(expected).max()), 1e-5)
+    checks.add_bound('share_of_the_solid', mode.solid_share, 0.4, at_least=True)
+
+
 def _check_rigid(results_by_name):
     checks = SubChecks()
     _check_momentum(checks)
     _check_floor(checks)
     _check_light(checks)
     _check_loss(checks)
+    _check_normal(checks)
+    _check_stretched(checks)
     return checks.result()
 
 
@@ -171,6 +231,7 @@ def _check_rigid(results_by_name):
 # a); its partner of the other sense would drift away by splitting x time. High waves, a moving vortex, losses and a
 # shaken foot: change of energy = work - loss.
 _TINY, _HIGH, _STEP, _DAMPING = 1e-14, 1e-9, 5e-8, 1e5
+_SPOT = 3.6e-6, 3.0e-6                          # [m] of the heat, halfway out
 
 
 def _disk_in_time(steps, *features):
@@ -186,7 +247,13 @@ def _disk_in_time(steps, *features):
 
 def _high_waves():
     spec = _disk_in_time(20, FeatureSpec('wave', 'initial_mode', [], {'amplitude': _HIGH}),
-                         FeatureSpec('path', 'vortex_motion', [], {'friction': 0.1}))
+                         FeatureSpec('path', 'vortex_motion', [], {'friction': 0.1}),
+                         FeatureSpec('warmth', 'film_temperature'), FeatureSpec('gas', 'evaporation'),
+                         FeatureSpec('contact', 'substrate_conductance', ['view'], {'conductance': 20.0}),
+                         FeatureSpec('hot', 'heat_signal', ['view'], {
+                             'absorbed_power': (f'1.5e4 * exp(-((x - {_SPOT[0]!r}) ** 2 + (y - {_SPOT[1]!r}) ** 2) '
+                                                '/ 1.6e-13)'),
+                             'signal': 'gaussian_pulse', 'width': 2e-7, 'delay': 4e-7}))
     spec.materials[0].properties['mechanical_loss_factor'] = 1e-3
     pushed = f'1e-11 * sin({2.0 * math.pi * 1e6!r} * t)'
     spec.physics[1].features = [FeatureSpec('foot', 'displacement', ['y_lo'], {
@@ -226,6 +293,7 @@ def _check_disk(results_by_name):
     _check_joint_mode(checks)
     records = {record['check']: record for record in results.summary()['conservation']['checks']}
     checks.add_error('energy_of_high_waves', records['film_energy_balance']['residual'], 1e-10)
+    checks.add_error('heat_of_high_waves', records['film_heat_balance']['residual'], 1e-10)
     checks.add_error('volume', records['film_volume_balance']['residual'], 1e-10)
     swing = results.result(_WAVES, 'swing')
     shown = np.nanmax(np.asarray(results.field(f'{_SOLID}.u_abs').values))
@@ -239,11 +307,13 @@ SUPERFLUID_WALL_IN_TIME_CASES = (
         'A coated disk free to turn about its axis: friction of a vortex on its way to the edge and one released at '
         'the turning edge hand their angular momentum and energy to it; a film without normal fluid stays in space '
         'with a wave of a tenth of its thickness while the disk turns by 45 degrees; the push of light on a disk on a '
-        'spring; the loss factor of such a spring at the frequency with the helium.',
+        'spring; the loss factor of such a spring at the frequency with the helium; superfluid that turns normal in a '
+        'pulse of heat leaves its angular momentum to the disk; a wall that stretches a warm film which evaporates, '
+        'against their joint mode (1e-5).',
         no_runs, _check_rigid, backends=('cpu',)),
     SelfTestCase(
         'superfluid_face_disk_in_time', 'Disk with a vortex in time: joint mode, energy of high waves',
         'A disk on a post under a film seen from above: a joint mode with the flow of a vortex and friction runs as '
-        'its frequency says (1e-6); waves of a sixth of the thickness with a moving vortex, losses and a shaken foot '
-        'keep the balance of energy.',
+        'its frequency says (1e-6); waves of a sixth of the thickness with a moving vortex, losses, a shaken foot '
+        'and a hot spot that evaporates helium keep the balances of energy, heat and volume.',
         _high_waves, _check_disk, backends=('cpu',)))

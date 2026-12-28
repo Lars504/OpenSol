@@ -18,6 +18,12 @@ inside functions."""
 # entropy: heat goes over at the one temperature T0 + Th. q is the MEAN over the step: a pulse shorter than a step
 # keeps its energy. theta1 is eliminated inside every Newton iterate, so exchange within ns needs no short steps.
 #
+# A wall that stretches (wall_in_time.py) takes up sigma = a b [kg/m^2] in the step, b = the rate at which it needs
+# helium to stay covered at one thickness. The normal fluid goes with the wall, so this helium comes without entropy
+# too and sigma sbar joins DS (`stretched`). The heat in the grown area gains sigma (Abar + T0 sbar), which leaves V_T
+# (rho Dh + sigma) + a (q - q_s - q_e): V_T works on all helium that comes, on the part sigma as a force -V_T on the
+# wall. The growth of the surface with its S_s is left out, as in thermal.py.
+#
 # Superfluid fraction. rho_s(T) / rho_s(T0) of the bulk multiplies the mobile mass m(h) (`share`), typed: at the
 # temperature of the middle of a step, solved: at that of its start, constant within the step. Between steps the energy
 # m |v0 + grad phi|^2 / 2 jumps: superfluid that turned normal stands still, its kinetic energy is heat (`converted`).
@@ -98,6 +104,8 @@ class Reaction:
     push: object = None
     push_by_height: object = None
     push_by_potential: object = None
+    flux_by_stretch: object = None                        # by sigma of the header
+    push_by_stretch: object = None
 
 
 class TypedHeat:
@@ -105,6 +113,7 @@ class TypedHeat:
     (gas: evaporation.GasExchange or None) and the superfluid share."""
     absorbed = to_solid = stored = turned_over = from_vortices = 0.0
     solved = False
+    stretched = None                                      # [kg/m^2] as in SolvedHeat: a typed temperature needs none
 
     def __init__(self, warming, gas):
         self.warming, self.gas, self.start = warming, gas, warming.temperature
@@ -148,6 +157,7 @@ class SolvedHeat:
     or None; conductance (m, 1) or 0: G [W/(m^2 K)]."""
     fountain = 0.0                                        # none of the drives is its V_T
     solved = True
+    stretched = None                                      # (m, q) sigma [kg/m^2] of the header, None: the wall is still
 
     def __init__(self, solver, space, power, gas, conductance):
         self.solver, self.space, self.power, self.gas, self.conductance = solver, space, power, gas, conductance
@@ -201,6 +211,9 @@ class SolvedHeat:
         mean_by_height = np.where(same, 0.0, 0.5 * density * (da - mean * ds) / safe)
         entropy = self._entropies.entropy + 0.5 * (s0 + s1)                                                       # sbar
         gained = density * entropy * (thickness - self._height) + rise                                            # DS
+        capacity = density * thickness * c1 + d1
+        if self.stretched is not None:
+            gained, capacity = gained + self.stretched * entropy, capacity + 0.5 * self.stretched * c1
         warm = self.start + mean
         loss, loss_slope = self._loss(mean)
         flux = flux_by_potential = flux_slope = loss_by_potential = taken = 0.0
@@ -211,7 +224,7 @@ class SolvedHeat:
         return {'theta': theta, 'gained': gained, 'values': (s1, a1, c1, o1, b1, d1), 'mean': mean,
                 'loss': loss, 'taken': taken, 'flux': flux, 'flux_slope': flux_slope, 'flux_by_potential': flux_by_potential,
                 'miss': warm * gained - self._span * (self._heat - loss - taken),
-                'slope': warm * (density * thickness * c1 + d1) + by_mean * mean_slope,
+                'slope': warm * capacity + by_mean * mean_slope, 'warm': warm,
                 'by_height': warm * density * (self._entropies.entropy + s1) + by_mean * mean_by_height,
                 'by_potential': self._span * loss_by_potential, 'mean_slope': mean_slope,
                 'mean_by_height': mean_by_height, 'entropy': entropy, 'heat': 0.5 * (a0 + a1), 'capacity': c1}
@@ -255,6 +268,11 @@ class SolvedHeat:
             reaction.flux = point['flux']
             reaction.flux_by_height = point['flux_slope'] * (point['mean_slope'] * by_height + point['mean_by_height'])
             reaction.flux_by_potential = point['flux_by_potential'] + point['flux_slope'] * point['mean_slope'] * by_potential
+        if self.stretched is not None:
+            by_stretch = -point['warm'] * point['entropy'] / point['slope']
+            reaction.push_by_stretch = slope * by_stretch
+            if self.gas is not None:
+                reaction.flux_by_stretch = point['flux_slope'] * point['mean_slope'] * by_stretch
         return reaction
 
     def book(self, reaction, thickness, change, weights) -> float:
@@ -273,7 +291,8 @@ class SolvedHeat:
         self._rates = [(theta - self._theta) / self._span]
         self._theta, self._now = theta, point['values']
         areas = weights / self._span
-        gained = areas * (self._warmth(thickness, self._now) - before + self.start * point['gained'])
+        gained = self._warmth(thickness, self._now) - before + self.start * point['gained']
+        gained = areas * (gained if self.stretched is None else gained + self.stretched * point['heat'])
         self.stored += float(gained.sum())
         self.turned_over += float(np.abs(gained).sum() + (weights * (np.abs(self._power) + np.abs(point['loss'])
                                                                      + np.abs(point['taken']))).sum())

@@ -134,7 +134,7 @@ def pulse_notes(start, times, power, expected, density, vapour, conductance) -> 
     the film there, vapour as in evaporation.gas_law, None: no evaporation feature, conductance [W/(m^2 K)]."""
     from .heating import OF_THE_FILM, expected_pulse
     thickness, law = expected
-    if not power.max() > 0.0:
+    if not (power.max() > 0.0 and times[-1] > times[0]):                       # a pulse after the end of the run
         return []
 
     def look(vapour):

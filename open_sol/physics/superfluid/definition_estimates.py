@@ -410,8 +410,9 @@ def memory_estimate(settings_values, mesh, context) -> MemoryEstimate:
             names['solid'] = _SOLID_FACTOR
             host.append((_SOLID_FACTOR, int(host_real_lu_bytes(heated, 2))))
         if _solid_in_time(context):              # shapes, border and, over a flow, their values and slopes
-            host.append((_SHAPES, _MODES_IN_TIME * FLOAT64_BYTES * (10 * size.points + (
-                10 * _QUADRATURE_POINTS[size.order] * size.elements if _flowing(context) else 0))))
+            values = 10 * _flowing(context) + bool(_solves_temperature(context))                 # and what it takes up
+            host.append((_SHAPES, _MODES_IN_TIME * FLOAT64_BYTES * (
+                10 * size.points + values * _QUADRATURE_POINTS[size.order] * size.elements)))
         method = _time_method(settings_values, context, size, names)
     else:
         method = SolveMethod((*_static_steps(size, names, context, last=True),), set_up=_set_up(size), **_teaching())

@@ -50,12 +50,10 @@ DRIVEN_FEATURES = ('pressure_drive',)
 # the same of a run in time (superfluid/wall_in_time.py)
 TYPED_LIGHT, LIGHT_DRIVE = 'typed_optical_resonance', 'light_drive'
 _NOT_IN_TIME = {
-    **dict.fromkeys((FILM_TEMPERATURE_FEATURE, 'evaporation', 'substrate_conductance', 'heat_signal'),
-                    'heat of the film'),
     'filled_volume': 'the push of the helium in full holes', 'corner_helium': 'the push of the helium in corners',
     'held_edge': 'a reservoir at the edge', 'optical_deformation': 'light at rest', BATH_FEATURE: 'a heat bath'}
-IN_TIME_FEATURES = ('pressure_signal', 'initial_thickness', 'initial_mode', 'thickness_history', 'energy_history',
-                    'vortex_motion', 'solid_motion', 'swing', 'swing_table', LIGHT_DRIVE, TYPED_LIGHT)
+IN_TIME_FEATURES = ('pressure_signal', 'heat_signal', 'initial_thickness', 'initial_mode', 'thickness_history',
+                    'energy_history', 'vortex_motion', 'solid_motion', 'swing', 'swing_table', LIGHT_DRIVE, TYPED_LIGHT)
 _ELASTIC = ('youngs_modulus', 'c11')                                          # a material with one is part of the solid
 FACE_PARAMS = (
     Param('face_height', 'float', None, label='Height of the coated face', unit='m', optional=True,
@@ -244,12 +242,11 @@ def _in_time_issues(vctx, path, solid_spec, film_spec, solid, film, values) -> l
         listed = ', '.join(f"'{name}' ({text})" for name, text in reasons.items())
         texts.append(f"{listed} of '{film_spec.name}' is not known on a vibrating solid in time: remove it, or disable "
                      'the coupling')
-    warming = [feature.name for feature in _enabled(film_spec, HEATING_FEATURE)
-               if (feature.params or {}).get('absorption_rate') not in (0, 0.0)]
-    if warming:
-        texts.append(f"'{warming[0]}' ({HEATING_FEATURE}) of '{film_spec.name}': light that heats is not known on a "
-                     'vibrating solid in time yet. Set absorption_rate to 0 (pressure of the light only), or disable '
-                     'the coupling')
+    texts += [f"heat_physics of '{feature.name}' ({feature.type}) of '{film_spec.name}': the section of the vibrating "
+              'solid does not warm in this run. Leave it empty; solid_heat_capacity and solid_conductance of '
+              f'{HEATING_FEATURE} give the solid one temperature'
+              for kind in (HEATING_FEATURE, 'substrate_conductance') for feature in _enabled(film_spec, kind)
+              if (feature.params or {}).get('heat_physics')]
     lasers = _enabled(film_spec, LIGHT_DRIVE)
     if lasers and values['shift_per_displacement'] is None:
         texts.append(f"'{lasers[0].name}' ({LIGHT_DRIVE}) needs shift_per_displacement: how far the vibration of the "
@@ -391,7 +388,7 @@ def _validate_motion(vctx, coupling_spec, values):
                                            f"(for one of the solid: its frequency in '{solid_spec.name}')"))
     if not in_time:
         issues += _no_light_issues(vctx, path, film_spec) if flat else _light_issues(vctx, path, solid_spec, film_spec)
-    issues += _flow_issues(path, film_spec)
+        issues += _flow_issues(path, film_spec)
     damped = _enabled(film_spec, DAMPING_FEATURE) + _enabled(film_spec, FILM_TEMPERATURE_FEATURE)
     if damped and (_enabled(film_spec, 'filled_volume') or film.get('hole_filling') == 'automatic'):
         issues.append(Issue('error', path, f"'{damped[0].name}' ({damped[0].type}) of '{film_spec.name}' acts on the flow against "
@@ -452,7 +449,9 @@ MOTION_TYPE = CouplingType(
                 'vibration modes (both partners, so that vortices can turn its swing) move together, step by step; '
                 'solid_motion of the film records it. Drives there: displacements and (azimuthal_order 0) loads of '
                 'the solid as functions of t, pressure_signal, initial_mode, light_drive (with '
-                'shift_per_displacement; light that does not heat). '
+                'shift_per_displacement). The film takes its temperature there: film_temperature, evaporation, '
+                'substrate_conductance, heat_signal and the heat of the light, also with vortices; the solid does not '
+                'expand by it. '
                 'A mechanical_loss_factor keeps its value for joint waves within a tenth of the frequency of the bare '
                 'mode (to 0.5 %; it falls off far from it). Free '
                 'rigid motions of the solid are left out (the log says so). Damping: Q of the joint modes from loss '
@@ -480,7 +479,8 @@ MOTION_TYPE = CouplingType(
                 'film_temperature, evaporation, full holes, corner_helium or light. Heat of the light: the '
                 'light_heating of the film (with heat_physics) pushes both together, that of the solid is refused. '
                 'Refused in all studies: flow with '
-                'film_temperature, evaporation, full holes, corner_helium or mirror planes; piezoelectric, guided, '
+                'film_temperature or evaporation (but in time), full holes, corner_helium or mirror planes; '
+                'piezoelectric, guided, '
                 'periodic or absorbing solids. Left out: pressure of the helium at rest on the solid, terms of film '
                 'thickness / radius of the wall, change of the attraction by bending, strain that opens an inner '
                 'corner, pressure of a flow on the solid (second order in its speed), sound in helium (warning above '

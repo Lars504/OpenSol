@@ -149,6 +149,7 @@ def _validate_heating(vctx, physics_spec, feature_spec, values):
         texts.append(_HALF_A_SOLID)
     if any(lumped) and values['heat_physics']:
         texts.append('the solid is given twice: leave heat_physics empty, or solid_heat_capacity and solid_conductance')
+    vibrates = on_vibrating_solid(vctx, physics_spec) and vctx.study_type != TIME_DEPENDENT_STUDY
     in_solid = values['surface_share'] < 1.0 or values['surface_heat_to'] == SOLID
     order = settings.get('azimuthal_order', 0) if physics_spec.type == AXISYMMETRIC_TYPE_NAME else 0
     turned = light.get('scattering', FORWARD) != FORWARD       # light both ways pushes waves of order 2 M
@@ -158,7 +159,7 @@ def _validate_heating(vctx, physics_spec, feature_spec, values):
                          'the film wave has, which a solid of one temperature does not have: name its heat_physics '
                          'instead of solid_heat_capacity and solid_conductance')
         elif not (values['heat_physics'] or any(lumped)):
-            texts.append(NO_SOLID if not (turned or on_vibrating_solid(vctx, physics_spec)) else
+            texts.append(NO_SOLID if not (turned or vibrates) else
                          'light heats the solid, whose temperature is not solved: name its heat_physics')
         if not enabled(physics_spec, SUBSTRATE_FEATURE):
             texts.append(f"heat reaches the film from the solid through a '{SUBSTRATE_FEATURE}' feature: add one with "
@@ -178,7 +179,7 @@ def _validate_heating(vctx, physics_spec, feature_spec, values):
                      'solid_heat_capacity and solid_conductance')
     texts += _solid_texts(vctx, physics_spec, values)
     texts += _steady_texts(vctx, physics_spec, values, settings, in_solid and not turned, any(lumped))
-    if on_vibrating_solid(vctx, physics_spec) and any(lumped):
+    if vibrates and any(lumped):
         texts.append('the solid vibrates under the film, and how a solid of one temperature pushes its own vibration '
                      'is not known: name its heat_physics instead of solid_heat_capacity and solid_conductance')
     if enabled(physics_spec, FILLED_FEATURE) or settings.get('hole_filling') == AUTOMATIC:

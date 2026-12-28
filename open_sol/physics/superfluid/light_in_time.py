@@ -261,6 +261,8 @@ class LightInTime:
         if solver.vortices is not None and solver.vortices.motion is not None:
             self._flow = FlowShift(solver, light.pull)
         self.notes = [*(text for level, text in light.messages if level != 'warning'), light.source_text]
+        if stepper.wall is not None and heating.heats:
+            self.notes.append('the heat acts on the film alone: that it expands the vibrating solid is left out')
         self.warnings = [text for level, text in light.messages if level == 'warning']
 
     def _check_speed(self, stepper) -> None:

@@ -388,6 +388,10 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Vortices hand the wall their momentum through jumps of v0 (`follow_flow`): whatever changes v0 (motion, birth,
   removal, holes) is covered, a new source of flow needs nothing. Vortices and rims see the flow against the wall
   (`FilmNow(wall=...)`). The wall answers one step later than the vortices moved: compare sums with that lag.
+- Heat over that wall (`heating` header, `WallInTime.gathered`, `feel`): the helium that a stretching wall takes up
+  brings no entropy, and V_T works on it as a force on the wall. Both belong together: one alone breaks the heat
+  balance. A new coefficient of a `Reaction` needs its place in `WallInTime._warm_border` too (else only more rounds).
+  Superfluid that turns normal hands the wall its momentum (`slow_down`), at the start of the step that takes it.
 - A loss factor in time is a spring with a dashpot tuned to the bare mode, not a friction: a friction is wrong by the
   distance of a joint line from the bare mode (6 % of a line width at 6 %).
 - In time the solid moves in its modes only. Its record for others is `wall.history` (`SolidHistory`), a_x and a_y at the
@@ -412,12 +416,15 @@ objects and every registration point are in the header of `solver.py`. Here is o
 ## Not built (seams)
 - Vibrating solid, driven: heat, evaporation, full holes, corners, light, potentials per mass, reduced sweeps, a free
   body, viscoelastic or mixed solids and PML, a force on a face or along another axis than two of the drawing.
-- Vibrating solid in time: films of (r, z) and 3D, any heat of the film, `held_edge`, `time_tolerance`, cos(m phi) loads
-  at m >= 1, what a load bends beyond the modes, light shifted by given displacements or by the y partner.
-- Vibrating solid: a flow with film temperature, full holes, corners or mirror planes, vortices that move against
-  the wall but for a flat film in time, light that travels around a 3D solid, damping or temperature of the film with
-  full holes, normal or compressible helium in holes, change of the attraction by bending, joint modes at 0 Hz, bath temperature from a heat
-  physics, a solid deformed by the light under the film, 1D films.
+- Vibrating solid in time: films of (r, z) and 3D, a heat physics of its section and its expansion by heat (a solid of
+  one temperature warms and stays in shape), the entropy of the surface that a stretch adds, `held_edge`,
+  `time_tolerance`, cos(m phi) loads at m >= 1, what a load bends beyond the modes, light shifted by given
+  displacements or by the y partner.
+- Vibrating solid: a flow with film temperature (but for a flat film in time), full holes, corners or mirror planes,
+  vortices that move against the wall but for a flat film in time, light that travels around a 3D solid, damping or
+  temperature of the film with full holes, normal or compressible helium in holes, change of the attraction by
+  bending, joint modes at 0 Hz, bath temperature from a heat physics, a solid deformed by the light under the film, 1D
+  films.
 - Film seen from above on a solid: helium on rim and underside, light (features, optomechanics,
   quantum_noise; in time typed light with `shift_per_displacement`), solids that are not
   axisymmetric, faces that are not flat.
@@ -434,15 +441,15 @@ objects and every registration point are in the header of `solver.py`. Here is o
   `helium_data.superfluid_fraction`), helium-3. Bulk helium as an acoustic medium is the job of pressure_acoustics.
 - Film fields across different meshes, mode search in a band (one target at a time), GPU assembly, reduced frequency
   sweeps (`ReducedSweepSolver`), expressions of coupled fields in the pressures of a feature.
-- Heat of absorbed light: in time a light model that is solved (typed light only), light that lags (linewidth below 20 x
-  the wave), a 3D heat physics, light from both sides, a vibrating solid, a start from the film warmed by
-  `steady_photons`; with vortices or a flow a vibrating solid, in time also vortices that move on outlines (still ones
-  thin the film at rest), any flow on 3D films, and waves that the moving dent of a vortex makes; in general corners,
-  full holes, a driven response with a vibrating solid, a solid of one temperature that vibrates, ballistic phonons
-  (only a warning), light that heats in planar films with a heat physics. At rest under steady light: helium of the
-  local instead of the mean temperature in the waves, a photon number that follows the drive, heat along the film, light
-  solved again on the warm solid (its shift is told), a pattern at rest of light from both sides, a vibrating solid that
-  expands and softens (its modes and alpha are those before the light).
+- Heat of absorbed light: in time a light model that is solved (typed light only), light that lags (linewidth below 20
+  x the wave), a 3D heat physics, light from both sides, a start from the film warmed by `steady_photons`; with
+  vortices or a flow a vibrating solid (in time a flat film has it), in time also vortices that move on outlines
+  (still ones thin the film at rest), any flow on 3D films, and waves that the moving dent of a vortex makes; in
+  general corners, full holes, a driven response with a vibrating solid, a solid of one temperature that vibrates,
+  ballistic phonons (only a warning), light that heats in planar films with a heat physics. At rest under steady
+  light: helium of the local instead of the mean temperature in the waves, a photon number that follows the drive,
+  heat along the film, light solved again on the warm solid (its shift is told), a pattern at rest of light from both
+  sides, a vibrating solid that expands and softens (its modes and alpha are those before the light).
 - Typed light: field in the solid, turning around an axis, a `cavity_drive`, `optical_deformation`, dkappa / dx.
 - Periodic (Bloch) cells in 3D: the film space has no phase between opposite faces.
 - Mirror parity: odd waves in 3D. A planar half drawing works with a free (even) or `held_edge` (odd) cut line, but
