@@ -10,7 +10,7 @@ from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
 from ...fem.diffusion3d import FEM_FILL_FACTOR_3D
 from ...model.definition_helpers import (coupling_target, eigen_factorization, eigen_search_counts, element_order,
-                                         linear_solver_cudss, numpy_calls)
+                                         kept_resonance_count, linear_solver_cudss, numpy_calls)
 from ...model.expressions import compile_expression
 from ...model.geometry import resolve_geometry
 from ...model.schema import EIGENFREQUENCY_STUDY, resolve_values
@@ -159,10 +159,10 @@ def pde_time_estimate(settings_values, mesh, context):
     if context.study.type == EIGENFREQUENCY_STUDY:
         from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, LANCZOS_APPLICATIONS_PER_BASIS
         host = {} if eigen_factorization(context.solvers) in CUDSS_FACTORIZATIONS else {'backend': 'cpu'}
-        shift_work, resonances = eigen_search_counts(context)
+        shift_work, _ = eigen_search_counts(context)
         items = (te.TimeItem(RESIDUAL_ITEM, 'assembly', 1.0, 'exact', residual_ops),
                  te.TimeItem(PENCIL_ITEM, 'assembly', 2.0, 'exact', jacobian_ops),
-                 te.TimeItem(STATE_ITEM, 'resonance', resonances, 'bounded', state_ops))
+                 te.TimeItem(STATE_ITEM, 'resonance', ops=state_ops, **kept_resonance_count(context)))
         return te.combine((te.TimeEstimate(items), context.solver_work(
             'eigen', eigenpairs=int(context.count('eigenpairs', 1) or 1),
             applications_per_basis=LANCZOS_APPLICATIONS_PER_BASIS, **system, **shift_work, **host)))

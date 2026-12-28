@@ -53,6 +53,11 @@ def solve_resonances_at_targets(solve_at, target_frequencies, n_per_target, same
     return HarmonicResonanceSolve(resonances=merged_resonances(candidates, same), info=info)
 
 
+def band_shift_budget(n_per_slice, max_resonances) -> int:
+    """Most shifts of a band march."""
+    return BAND_SHIFTS_PER_SLICE * math.ceil(max_resonances / n_per_slice) + MAX_GAP_SHIFTS
+
+
 def solve_resonances_in_band(solve_at, f_lo, f_hi, n_per_slice, max_resonances, count_below=None, covered=None,
                              frequency_text=None, same=None):
     """HarmonicResonanceSolve of the resonances with f_lo <= Re f < f_hi [Hz] (at most max_resonances, the lowest;
@@ -92,7 +97,7 @@ def solve_resonances_in_band(solve_at, f_lo, f_hi, n_per_slice, max_resonances, 
                             '(max_resonances)')
         return kept[:max_resonances]
 
-    budget = BAND_SHIFTS_PER_SLICE * math.ceil(max_resonances / n_per_slice) + MAX_GAP_SHIFTS
+    budget = band_shift_budget(n_per_slice, max_resonances)
     if covered is not None:
         def window(omega_shift):
             shift(omega_shift)

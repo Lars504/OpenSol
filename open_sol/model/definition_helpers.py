@@ -751,6 +751,15 @@ def eigen_search_counts(context) -> tuple:
     return {'solves': shifts, 'factorizations': factorizations, 'factorizations_kind': kind}, resonances
 
 
+def kept_resonance_count(context, each=1.0) -> dict:
+    """TimeItem count / count_kind / limit of `each` units of work per kept resonance: at most the resonances asked
+    for; a band: a guess below max_resonances."""
+    count, limit = each * eigen_search_counts(context)[1], context.count('resonances_limit')
+    if limit is None:
+        return {'count': count, 'count_kind': 'bounded'}
+    return {'count': count, 'count_kind': 'guess', 'limit': each * float(limit)}
+
+
 # reduced frequency sweeps (fem.reduced_harmonic): complex128 bytes per unknown and basis vector of building the model
 # (orthogonalisation twice, one product per pencil term, sketch) and of one V y of a published field; uncalibrated
 _REDUCED_BUILD_PASSES = 8

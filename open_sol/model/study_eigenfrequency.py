@@ -30,7 +30,9 @@ _SOLVED_TYPES_TEXT = ('em_fdfd_ez, em_fdfd_hz, em_fdfd_bor, em_fdfd_conical, em_
 SEARCH_CHOICES = ('nearest', 'targets', 'band')   # setting search (PhysicsType.eigen_searches lists a type's)
 _TARGETS_SEARCH = (('search', ('targets',)),)     # visible_if
 _BAND_SEARCH = (('search', ('band',)),)
-# run-time estimate of a band: shifts ~ resonances per slice of half-overlapping trusted windows (B1 march), guess
+# run-time estimate of a band without a mode density (optics has one, em.definition_common.over_shifts): a band chosen
+# to hold a few times n_resonances, searched in half-overlapping trusted windows (B1 march), a guess
+_BAND_SLICES = 3
 _BAND_SHIFTS_PER_SLICE = 2.0
 _BAND_COUNT_FACTORIZATIONS = 2      # inertia counts at the band edges (symmetric pencils)
 
@@ -355,8 +357,8 @@ _DESCRIPTION = (
 
 def _time_counts(values):
     """Run-time estimate counts (StudyType.time_counts): eigenpairs per shift, shift solves (eigen_shifts) and inertia
-    count factorisations (band), resonances kept (a band: max_resonances, an upper bound), the background iteration
-    limit (definition_helpers.eigen_search_counts reads them)."""
+    count factorisations, resonances kept and their upper bound max_resonances (band: guesses; definition_helpers.
+    eigen_search_counts and kept_resonance_count read them), the background iteration limit."""
     n_resonances = int(values['n_resonances'])
     counts = {'eigenpairs': n_resonances, 'eigen_shifts': 1, 'resonances': n_resonances,
               'fixed_point_limit': int(values['max_iterations'])}
@@ -366,8 +368,10 @@ def _time_counts(values):
         counts.update(eigen_shifts=shifts, resonances=n_resonances * shifts)
     elif search == 'band':
         bound = int(values['max_resonances'])
-        counts.update(eigen_shifts=int(math.ceil(_BAND_SHIFTS_PER_SLICE * bound / n_resonances)),
-                      eigen_count_factorizations=_BAND_COUNT_FACTORIZATIONS, eigen_band=1, resonances=bound)
+        found = min(_BAND_SLICES * n_resonances, bound)
+        counts.update(eigen_shifts=int(math.ceil(_BAND_SHIFTS_PER_SLICE * found / n_resonances)),
+                      eigen_count_factorizations=_BAND_COUNT_FACTORIZATIONS, eigen_band=1, resonances=found,
+                      resonances_limit=bound)
     return counts
 
 
