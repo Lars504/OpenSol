@@ -363,7 +363,7 @@ def _check_run(results_by_name):
         checks.add_relative(name, solid['series'][name][-1], outline['series'][name][-1], 1e-3)
     balance = np.asarray(solid['series']['energy_balance'])
     checks.add_error('balance', float(np.ptp(balance) / balance[0]), 1e-5)
-    checks.add('no_warnings', not solid['warnings'], solid['warnings'])
+    checks.add('no_warnings', not (solid['warnings'] or outline['warnings']), solid['warnings'] or outline['warnings'])
     return checks.result()
 
 

@@ -314,7 +314,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Vortices that move on a 3D film: `vortex_flow_charts.ChartFlow` (one factor, any place), on patches laid flat
   (`film_charts`). Read a vortex only through its chart, two or more elements inside its border: closer, or in a map that
   folds, the numbers are wrong by any factor without a sign (`_new_chart` refuses). So they are where a patch meets an
-  edge line in one corner only: it does not know that the stream function is constant there (`FilmFaces.off_lines`).
+  edge line in one corner only: it does not know that the stream function is constant there (`FilmFaces.off_lines`, which
+  gives up with `NoChart` after `OFF_LINES` rounds: call it where that is caught).
 - `ChartFlow`: the slope of an uneven film jumps from element to element, and the drift has it times ln(a0): take it from
   `mass_at`, never from one element, and never across a sharp edge of the solid, where slopes really jump.
 - `ChartFlow.step` returns what crossed the handle loops: whoever moves vortices adds it to the quanta of the loops, or the
@@ -323,6 +324,9 @@ objects and every registration point are in the header of `solver.py`. Here is o
   step ends on a sharp edge, where the speeds of both faces hold a vortex or let it pass, as on an outline. Rounded rims
   are ordinary film: a vortex at rest there is not `pinned`. The energy balance finds what a wrong chart or a coarse
   mesh spoils (`vortex_energy_balance`); look there first.
+- Speeds of vortices on bent 3D faces are off by about 1e-4 of themselves, across the way too (an orbit of 2 um drifts 2 nm
+  in 20 ms), hardly less on a finer mesh. A drift by friction a is a x the speed, so its time is off by about 1e-4 / a:
+  0.3 % at a = 0.05, and at a < 1e-3 the mesh decides where a vortex goes. Nothing warns of that yet.
 - A run in time of a 3D film with moving vortices has no waves: `still_film.StillFilm` replaces the `FilmTimeStepper`,
   steps from record to record and refuses all that moves or heats the film. The flow in tables and picture is that of
   the start; vortices that moved are in the history only.

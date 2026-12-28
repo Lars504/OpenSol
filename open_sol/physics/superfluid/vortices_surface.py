@@ -714,9 +714,10 @@ class SurfaceVortices(FilmVortices):
         tips = np.abs(faces.tips[np.unique(faces.corners)])
         if tips.max(initial=0.0) > FACETS:
             found.append(f'the faces of the mesh are flat where the solid is round (corners of up to '
-                         f'{math.degrees(tips.max()):.2g} degrees that the solid does not have). What they do to a vortex nearby is spread over the elements '
-                         'around, but speeds are off by some per cent: on a sphere of 600 (1800) flat faces by up to 13 % (8 %), '
-                         'by 0.1 % with bent ones. Set geometry_order 2 in the mesh; shapes from a CAD file stay flat: refine '
+                         f'{math.degrees(tips.max()):.2g} degrees that the solid does not have). What they do to a vortex '
+                         'nearby is spread over the elements around, but speeds are off by some per cent: on a sphere of '
+                         '600 (1800) flat faces by 6 % (3 %) at a typical place and up to 37 % (7 %) at some, with bent ones '
+                         'by up to 0.5 % (0.1 %). Set geometry_order 2 in the mesh; shapes from a CAD file stay flat: refine '
                          'the mesh until the paths no longer change')
         if self.pairs is not None:
             found += self.pairs.doubts.values()

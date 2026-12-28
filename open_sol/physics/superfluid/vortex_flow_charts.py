@@ -594,18 +594,18 @@ class ChartFlow:
         away = dijkstra(self.faces.ways, directed=False, indices=dofs[element], min_only=True,
                         limit=size / SHRINK ** 4)[dofs].max(axis=1)
         for _ in range(TRIALS):
-            elements = self.faces.off_lines(np.flatnonzero(away <= size), element)
-            if last is None or len(elements) != last:
-                last = len(elements)
-                try:
+            try:
+                elements = self.faces.off_lines(np.flatnonzero(away <= size), element)
+                if last is None or len(elements) != last:
+                    last = len(elements)
                     chart = _FlowChart(self, elements, element, share)
                     depth = chart.depth(chart.middle)[0] if chart.chart.shares_kept().min() > FOLDED else 0.0
                     if depth > deepest:
                         best, deepest = chart, depth
                     if depth >= AIMED:
                         break
-                except NoChart:
-                    too_large = size
+            except NoChart:
+                too_large = size
             larger = size / SHRINK
             if too_large > larger and best is not None:
                 size = larger

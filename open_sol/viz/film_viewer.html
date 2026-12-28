@@ -1438,9 +1438,16 @@ function surfaceHeight(p) {                  // drawn height of the film, as it 
 const lifted = (p, n, I, high) => { const q = plus(SOLID ? nodesAt(p).reduce((sum, [at, share]) => plus(sum, swayAt(at), share), p) : p, n, (high === undefined ? surfaceHeight(p) : high) + 0.004 * sizeShown()); return q.map((v, c) => v * I.a[c] + I.b[c]); };
 const facing = (p, n, I) => { const w = n.map((v, c) => v * I.a[c]), eye = cam.target.map((t, i) => t + cam.dist * eyeDir()[i]);
   return dot(w, norm(sub(eye, p.map((v, c) => v * I.a[c] + I.b[c] - center[c])))); };
-const overFaces = (v) => DATA.kind === 'surface' && v.moves;
+const overFaces = (v) => (DATA.kind === 'surface' || TURN) && v.moves;
+function profileNormal(p) {                   // out of a turned film at a point of it: between the ends of the nearest piece of its section
+  const r = Math.hypot(p[0], p[1]); let best = Infinity, n = null;
+  for (let t = 0; t < T; t++) { if (film.mouth[t]) continue;
+    const i = film.C[2 * t], j = film.C[2 * t + 1], a = [film.P[3 * i], film.P[3 * i + 2]], d = [film.P[3 * j] - a[0], film.P[3 * j + 2] - a[1]];
+    const w = clamp(((r - a[0]) * d[0] + (p[2] - a[1]) * d[1]) / (d[0] * d[0] + d[1] * d[1] || 1), 0, 1), off = Math.hypot(r - a[0] - w * d[0], p[2] - a[1] - w * d[1]);
+    if (off < best) { best = off; n = plus(point(STRAIGHT_LIFT, i).map((v) => (1 - w) * v), point(STRAIGHT_LIFT, j), w); } }
+  return r > 0 ? [n[0] * p[0] / r, n[0] * p[1] / r, n[2]] : [0, 0, n[2]]; }
 function normalOf(v, p) {                     // out of the film at a place of a vortex: that of its start, but for one that moved over the faces of a solid
-  if (!overFaces(v)) return v.normal; const n = nodesAt(p).reduce((sum, [at, share]) => plus(sum, point(film.L, at), share), [0, 0, 0]); return Math.hypot(...n) > 1e-6 ? norm(n) : v.normal; }
+  if (!overFaces(v)) return v.normal; const n = TURN ? profileNormal(p) : nodesAt(p).reduce((sum, [at, share]) => plus(sum, point(film.L, at), share), [0, 0, 0]); return Math.hypot(...n) > 1e-6 ? norm(n) : v.normal; }
 function wayNormals(v) { if (!v.wayNormals) v.wayNormals = v.path.map((p) => finitePoint(p) ? normalOf(v, p) : v.normal); return v.wayNormals; }
 function frameOf(n) { const e1 = norm(Math.abs(n[0]) < 0.9 ? cross(n, [1, 0, 0]) : cross(n, [0, 1, 0])); return [e1, cross(n, e1)]; }
 function strokeLine(points, colour, width) { const c = actx; if (points.length < 2) return;

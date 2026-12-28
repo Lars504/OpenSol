@@ -161,6 +161,8 @@ canvas cell edges).
 - A solid under a film seen from above is a `FilmBody` with `whole`: a surface in 3D, never extruded. With
   `solid_shapes` it, the film and all marks on it move (`swayAt`, attributes 8 and 9 of the shader; `_swayed` in
   film_figure): drawn as much enlarged as the wave, less where it would leave the picture, which the texts say.
+- A vortex that moved over a solid has another normal at every place (`normalOf`; `profileNormal` for turned films): with
+  that of its start, ways on the underside are drawn on top or left out.
 - A path whose vortex is no longer there ends in a cross (`goneFrom`, `_gone_mark`), with its entry in the legend.
 - Colours that are read as values get little shine (`uShow` > 0): a highlight looks like another value.
 - In a close look, what is sized by `SIZE` follows `sizeShown()`.
