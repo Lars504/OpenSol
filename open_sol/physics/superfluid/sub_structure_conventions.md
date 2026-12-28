@@ -259,6 +259,9 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - On a plane the outer edge is a wall for vortices: every result about their place, energy or drift carries
   `definition_vortices.rim_notes`, which `film_ends_at_edge` silences.
 - The stream function uses the thickness without the dent of its own flow (one extra static solve).
+- D = rho_s d of a vortex (flow, energy, pins) is `vortex_light.film_mass`, rho_s at the temperature of each place;
+  waves take `solver.helium` of one temperature. `LightShares` solves the film at rest again without the pull of
+  light or without heat: every new static potential made by light belongs into `pulling_light`.
 - The field `vortex_energy` is an estimate, corrected at some places by a SMOOTH surface: a membrane through them has
   a dent at every place, deeper than a trap. The numbers of `trap_table` come from exact solves.
 - One standing ring of light holds nothing on its dark spots, they are saddles towards the rim. Traps lie just inside
@@ -400,8 +403,9 @@ objects and every registration point are in the header of `solver.py`. Here is o
   (`wave_splitting` is a number that the user gives) or together with light from both sides, a noisy laser, quadratures, anything above the threshold,
   `feedback_cooling` of film waves, `quantum_noise` in 3D (em_fdfd_3d has no cavity_drive), an optical solve for
   planar films, the pull per photon against the radius as a table from the axisymmetric type.
-- Light that holds vortices: light that changes in time, its own heat (only through a coupled heat physics), light
-  solved again on the dented film, traps of several vortices together, traps on 3D faces, random paths by
+- Light that holds vortices: light that changes in time, heat of a `light_pattern` without a heat physics, light
+  solved again on the dented film, the superflow that feeds evaporation in the energy of a vortex (it has sources; only
+  told), traps of several vortices together, traps on 3D faces, random paths by
   heat (the times are rates).
 - Convex edges: corners where three creases meet, walls that change the angle of an edge as they vibrate, 45 degree
   chamfers on 3D meshes of flat facets (`convex_edges`).

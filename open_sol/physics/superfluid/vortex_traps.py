@@ -2,8 +2,8 @@
 long: the energy of one vortex over the film, its minima, the passes out of them, escape by heat. Host numpy."""
 # Energy. W(x) = energy of the flow with one vortex of quantum n = +-1 at x less that without it, hole currents kept
 # (vortex_flow.py "Kinetic energy"); D = rho_s d of the film at rest with everything that shapes it (light, substrate,
-# gravity, fountain pressure of a coupled heat physics), other free vortices left out. On a nearly flat film, e0 =
-# kappa^2 / (4 pi):
+# gravity, fountain pressure and rho_s(T) of heat: vortex_light.py), other free vortices left out. On a nearly flat
+# film, e0 = kappa^2 / (4 pi):
 #   W ~ e0 D ln(c / a0),   c the conformal radius of the film ((R^2 - r^2) / R on a disk),
 # and a ripple dD exp(j k x) adds e0 dD [ln(2 / (k a0)) - gamma_E] (int dD v^2 / 2 over the flow kappa / (2 pi r)
 # outside the core): the logarithm ends at the length of the pattern. The force -(rho_s kappa^2 / 4 pi) ln(l / a0) grad
@@ -79,6 +79,7 @@ import numpy as np
 from ...core.constants import K_B
 from .laws import CIRCULATION_QUANTUM
 from .vortex_flow import FilmEdges, FilmFlow, turned
+from .vortex_light import SHARE_COLUMNS, LightShares, film_mass, film_temperature, is_warmed, return_flow_texts
 from .vortex_orbits import powers, smooth_energy, spread_points
 
 SAMPLES = 50                   # places of exact solves behind the map
@@ -517,14 +518,6 @@ class _Basins:
         return heights
 
 
-def film_temperature(solver) -> np.ndarray:
-    """(n_dofs,) T [K] of the film: that of the solid below when a heat physics is coupled, else the typed one."""
-    entities, injected = solver.static_space.dof_entities, solver.film_heat.surface_temperature
-    if injected is None:
-        return np.full(len(entities), float(solver.helium.temperature))
-    return np.asarray(injected[entities], dtype=np.float64)
-
-
 @dataclass(eq=False)
 class _Analysis:
     """Traps of one sense, deepest first, with the map (n_dofs,) [J], remarks (notes) and what may be wrong
@@ -534,6 +527,7 @@ class _Analysis:
     on_map: np.ndarray = None      # (k, 6) x, y, W of every minimum and of its pass [m, J] on the map, deepest first
     notes: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
+    missed: bool = False           # a deep trap of the map is not in the list (a warning names it)
 
 
 class VortexTraps:
@@ -548,6 +542,7 @@ class VortexTraps:
         self._friction, self._transverse = friction, transverse_friction
         self.largest_number = int(largest_number)
         self._own = self._found = None         # (profile, flow), (profile, {sense: _Analysis})
+        self._shares = None                    # (profile, LightShares)
         solver.vortex_traps = self
 
     @property
@@ -573,10 +568,9 @@ class VortexTraps:
         if self._own is None or self._own[0] is not profile:
             if self._own is not None:
                 self._own[1].release()
-            helium, thickness = solver.helium, profile.thickness
-            density = helium.density * np.asarray(helium.superfluid_fraction(thickness)) * thickness
             edges = FilmEdges(solver.static_space, solver.label)
-            self._own = profile, FilmFlow(edges, density, solver=solver.linear_solver, name=solver.label)
+            self._own = profile, FilmFlow(edges, film_mass(solver, profile.thickness), solver=solver.linear_solver,
+                                          name=solver.label)
         flow = self._own[1]
         return flow, np.zeros(len(flow.edges.holes)), profile.thickness
 
@@ -604,10 +598,40 @@ class VortexTraps:
         """[J] barrier of the deepest trap, 0 without one."""
         return max((trap.barrier for found in self.analyses().values() for trap in found.traps), default=0.0)
 
+    def light_shares(self) -> LightShares | None:
+        """What pull and heat of light do to the film; None on a film that no heat warms."""
+        solver, profile = self.solver, self.solver.profile
+        if not is_warmed(solver):
+            return None
+        if self._shares is None or self._shares[0] is not profile:
+            self._shares = profile, LightShares(solver, self._flow()[2])
+        return self._shares[1]
+
+    def _depths_by(self, shares) -> list:
+        """[(depth_by_pull, depth_by_heat)] of all traps, in the order of `table`."""
+        flow, circulations, _ = self._flow()
+        traps = [(sense or 1, trap) for sense, found in self.analyses().items() for trap in found.traps]
+
+        def depths(film):
+            other = FilmFlow(flow.edges, film[1], solver=self.solver.linear_solver, name=self.solver.label)
+            try:
+                return np.array([other.solve(trap.outlet[None], [sense], circulations).energy(self.core)
+                                 - other.solve(trap.place[None], [sense], circulations).energy(self.core)
+                                 for sense, trap in traps])
+            finally:
+                other.release()
+        # W at the two places with the film as it is, not the depth of the table: that of a ring is read between rays
+        return list(zip(*shares.of(depths((None, flow.mass_thickness)), depths))) if traps else []
+
+    @property
+    def extra_columns(self) -> tuple:
+        """Columns that `table` adds at the end."""
+        return SHARE_COLUMNS if is_warmed(self.solver) else ()
+
     def table(self) -> tuple:
-        """(rows of COLUMNS, notes, warnings)."""
+        """(rows of COLUMNS and `extra_columns`, notes, warnings)."""
         friction, transverse = self.friction()
-        rows, notes, warnings = [], [], []
+        rows, notes, warnings, shares = [], [], [], self.light_shares()
         for sense, found in self.analyses().items():
             notes += [text for text in found.notes if text not in notes]
             warnings += [text for text in found.warnings if text not in warnings]
@@ -628,7 +652,14 @@ class VortexTraps:
                              trap.steepest / (CIRCULATION_QUANTUM * trap.mass), settling, delta, held, least, regime,
                              'ring' if ring else 'point',
                              float(trap.valley.lengths.sum()) / (2.0 * math.pi) if ring else None])
-        if not rows:
+        if shares is not None:
+            rows = [[*row, *map(float, own)] for row, own in zip(rows, self._depths_by(shares))]
+            told = return_flow_texts(self.solver, [
+                (None if trap.valley is not None else trap.place, trap.outlet,
+                 trap.steepest / (CIRCULATION_QUANTUM * trap.mass))
+                for found in self.analyses().values() for trap in found.traps])
+            notes, warnings = [*notes, shares.note(self.solver), *told[0]], [*warnings, *told[1]]
+        if not rows and not any(found.missed for found in self.analyses().values()):
             notes.append('the film holds no trap: nowhere does the energy of a vortex have a minimum (it falls '
                          'towards every edge: a dip of the thickness must outdo that pull)')
         if rows and friction is None:
@@ -1038,7 +1069,7 @@ class _Search:
         limit = self.owner.largest_number
         if len(entries) > limit:
             self.notes.append(f'{len(entries)} traps found, the {limit} deepest are listed (largest_number)')
-        found, lost = [], dict.fromkeys(('minimum', 'pass', 'place of its own'), 0)
+        found, lost, missed = [], dict.fromkeys(('minimum', 'pass', 'place of its own'), 0), False
         for *_, own in entries[:limit]:
             if own not in names:
                 trap = self._trap(values, basins, own)
@@ -1046,6 +1077,15 @@ class _Search:
                                                   for other in found if other.valley is None):
                     trap = 'place of its own'
                 if not isinstance(trap, Trap):
+                    depth, point = float(values[basins.passes[own][0]]) - basins.lowest[own], basins.point[own]
+                    deep = depth >= max(SHALLOW * K_B * self.temperature[point], 10.0 * noise)
+                    if deep and trap != 'place of its own':
+                        x, y = self.space.dof_points[point]
+                        missed = True
+                        self.warnings.append(
+                            f'a trap near ({x:.4g}, {y:.4g}) m, about {depth:.2g} J deep on the map, is missing here: '
+                            f'exact solves do not find its {trap}. Refine the mesh there')
+                        continue
                     lost[trap] += 1
                     continue
                 if own in member and trap.barrier < member[own].shallow(names[member[own]]):
@@ -1072,7 +1112,7 @@ class _Search:
                                   'takes to leave the ring. Other traps listed on that bottom have the depth to the next one there')
         self._warn(found)
         self._tell_rough(found)
-        return _Analysis(found, values, on_map, self.notes, self.warnings)
+        return _Analysis(found, values, on_map, self.notes, self.warnings, missed)
 
     def _trap(self, values, basins, label) -> Trap | str:
         """The refined trap, or what the exact solves do not find."""

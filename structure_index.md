@@ -39,15 +39,15 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 1736-1829
 - open_sol/physics/semiconductor/: lines 1831-1903
 - open_sol/physics/species/: lines 1905-1914
-- open_sol/physics/superfluid/: lines 1916-2021
-- open_sol/plane_wave/: lines 2023-2029
-- open_sol/quantum/: lines 2031-2047
-- open_sol/quantum_well/: lines 2049-2056
-- open_sol/rcwa/: lines 2058-2067
-- open_sol/solvers/: lines 2069-2093
-- open_sol/thin_film/: lines 2095-2101
-- open_sol/viz/: lines 2103-2121
-- open_sol/web/: lines 2123-2160
+- open_sol/physics/superfluid/: lines 1916-2022
+- open_sol/plane_wave/: lines 2024-2030
+- open_sol/quantum/: lines 2032-2048
+- open_sol/quantum_well/: lines 2050-2057
+- open_sol/rcwa/: lines 2059-2068
+- open_sol/solvers/: lines 2070-2094
+- open_sol/thin_film/: lines 2096-2102
+- open_sol/viz/: lines 2104-2122
+- open_sol/web/: lines 2124-2161
 
 ## open_sol/
 
@@ -2003,6 +2003,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `vortex_count.py`: VortexCount: how many vortices a planar superfluid film holds, from the measured splittings of its waves: signal of one quantum per wave, best weights, net number with its error
 - `vortex_flow.py`: Incompressible flow of point vortices and persistent currents on a superfluid film at rest: FilmEdges (the closed edge lines of a planar film), FilmFlow (its stream function by finite elements, the logarithms at the vortices kept analytic) ...
 - `vortex_flow_surface.py`: SurfaceFlow: the incompressible flow of point vortices, currents around edge lines and currents around handles on a film over faces of a 3D solid (its stream function by finite elements, the logarithm at each vortex kept analytic)
+- `vortex_light.py`: What light and heat do to the vortices of a film at rest: rho_s d at the temperature of every place, and how much of the energy of a vortex comes from the pull of the light, how much from the heat
 - `vortex_motion.py`: Motion of point vortices on a planar superfluid film: carried by the local superfluid velocity, slowed by mutual friction with the resting normal fluid, held by pins, released by holes and edges, born in pairs where the flow is fast, ...
 - `vortex_orbits.py`: Vortices that circle in a trap on a film at rest: OrbitLog finds their turns, since when they are held, how fast they circle and how the orbit shrinks; StillFlow is the velocity of a single one as a smooth function of its place
 - `vortex_outline.py`: RoundFilm: energy and velocity of single vortices anywhere on the film of a round body (top, rim, side, underside), from one line equation per order around the axis, and the rings of the body that hold a vortex

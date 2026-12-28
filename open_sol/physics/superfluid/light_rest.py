@@ -18,6 +18,10 @@ photons, the thickness that goes with it, and the helium data of the waves on it
 #         The shift enters as a static potential (FilmHeatModel.lifted): the chemical potential of the profile stays
 #         that of the filling.
 # Waves have one temperature: the helium of the mean T_w of the film over its area. The thickness follows T(x).
+# A steady flow (vortices, persistent currents) is found again in every round on rho_s(T(x)) d(x) of the film without
+# its pressure (vortices.py), which thins the film once: -alpha / h^3 + V + (w / rho) v0^2 / 2 - int s dT = mu_0.
+# Without friction it makes no heat, and none is taken from T(x) by it: superflow carries no entropy. The superflow
+# that feeds the evaporation is not in v0: its size is told (vortex_light.py).
 #
 # The resonance of the light moves with the index n of the warmer solid, first order in dn/dT:
 #   d omega = -omega int weight (dn/dT) (T_s - T_s without this light) dV,   weight: absorbed_light.index_weight
@@ -98,6 +102,8 @@ class LightRest:
         self.photons, self.supply = float(photons), supply
         self._physics, self._coupled, self._index_terms = physics, coupled_materials, index_terms
         self.messages, self.numbers = [], {}   # (level, text); for the coupling table
+        self.returning = None                  # ((m,) speeds [m/s] of the superflow that feeds the evaporation, whether
+        #                                        nothing of it is missing) of a film with vortices or traps
         self._made_of = self._left = None      # light and heat solve it belongs to; heat solves when it was done
         self._cold_rise = None                 # (mesh elements,) T - heat.T0 [K] of the solid without this light
 
@@ -107,7 +113,7 @@ class LightRest:
 
     def forget(self, solver) -> None:
         """The film at rest without the heat."""
-        self._made_of, self.messages, self.numbers = None, [], {}
+        self._made_of, self.messages, self.numbers, self.returning = None, [], {}, None
         heat = solver.film_heat
         if heat is not None and (heat.surface_temperature is not None or heat.temperature != heat.start):
             heat.take_rest(solver, heat.start)
@@ -172,7 +178,7 @@ class LightRest:
             heat.Q_ext = source + heat.xp.asarray(np.broadcast_to(density, source.shape), dtype=source.dtype)
             heat.attach_surface_law(law)
         try:
-            for _ in range(_ROUNDS):
+            for count in range(_ROUNDS):
                 law.inject(potential)
                 if heat is not None:
                     heat.step()
@@ -194,7 +200,10 @@ class LightRest:
                     potential = solver.profile.chemical_potential.copy()
                 step = float(np.abs(film - old).max())
                 moved = float(np.abs(potential - last).max()) / (SPECIFIC_GAS_CONSTANT * start)
-                if step <= _SETTLED[0] * float(np.abs(film - start).max()) + _SETTLED[1] * start and moved <= 1e-9:
+                # the scatter of T is larger in mu of a film that dries far
+                least = 1e-9 if lifted is None or count < _ROUNDS // 2 else (
+                    _SETTLED[0] * float(np.abs(lifted).max()) / (SPECIFIC_GAS_CONSTANT * start) + 1e-9)
+                if step <= _SETTLED[0] * float(np.abs(film - start).max()) + _SETTLED[1] * start and moved <= least:
                     break
             else:
                 raise RuntimeError(f'{heating.label}: solid, film and {self.photons:.4g} photons find no steady state '
@@ -211,6 +220,8 @@ class LightRest:
         elif lumped is not None:
             solid_range = (float(beneath[0]),) * 2
         change = solver.profile.thickness - before
+        if law.vapour is not None and (solver.vortices is not None or solver.vortex_traps is not None):
+            self.returning = law.return_speeds(), law.is_whole()
         shift = self._index_shift(heating, optical, samples, heat, None if solid_range is None else
                                   solid_range[1] - start)
         self._tell(solver, heating, law, power, film, solid_range, change, shift)

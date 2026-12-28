@@ -9,7 +9,8 @@ S. Forstner et al., New J. Phys. 21, 053029 (2019)). Host numpy, scipy inside fu
 # (energy density rho_s h |v_s|^2 / 2, so its derivative by h at fixed v_s is w |v_s|^2 / 2; w' = 0 for a superfluid
 # fraction that does not depend on the thickness). The dent of the static film is v0^2 / (2 c3^2) of the thickness: 0.05 %
 # 0.2 um away from a single vortex in a 10 nm film, second order in the flow, the same for both senses of a wave. The flow
-# itself is found on the film without that dent (its effect on v0 is of third order).
+# itself is found on the film without that dent (its effect on v0 is of third order). On a film that heat warms rho_s is
+# that at the temperature of each place (vortex_light.local_helium), for the waves that of their one temperature.
 # The vortices do not follow the motion of the wave (they stay put or move by vortex_motion), and the sound that a moving
 # vortex sends out is left out: both are of the order (v0 / c3)^2 too. In a time-dependent run the film at rest, and with
 # it the dent, stays that of the first arrangement; only v0 itself follows the vortices.
@@ -87,6 +88,7 @@ from .laws import CIRCULATION_QUANTUM, third_sound_speed
 from .modes import MULTIPLET_TOLERANCE, solve_film_modes
 from .static_profile import solve_static_profile
 from .vortex_flow import FilmEdges, FilmFlow, RingFlow, turned
+from .vortex_light import film_mass, film_temperature, is_warmed, local_helium
 from .vortex_motion import VortexArray, VortexHistory
 from .vortex_orbits import OrbitLog
 from .vortex_pinning import FREE, PIN_FORCE, Pinning, PinSites, SurfacePinning, step_depth, wall_barrier
@@ -437,12 +439,12 @@ class FilmVortices:
         self._rest_edges = None if edges is None else edges.at_rest(thickness, profile.chemical_potential,
                                                                     potential, helium.density)
         local = space.values_at_quadrature(thickness)
-        fraction = np.broadcast_to(helium.superfluid_fraction(local), local.shape)
+        fraction = np.broadcast_to(local_helium(solver, quadrature=True).superfluid_fraction(local), local.shape)
         self._speeds = third_sound_speed(local, solver.law, fraction)
         self.mass_at_quadrature = helium.density * fraction * local                             # D (m, q)
         if self.outline:
             return
-        density = helium.density * np.asarray(helium.superfluid_fraction(thickness)) * thickness
+        density = film_mass(solver, thickness)
         if self.flow is not None:
             if np.allclose(density, self._density, rtol=1e-12, atol=0.0):
                 return
@@ -467,7 +469,7 @@ class FilmVortices:
         self._pin_sites = self._sites_on_film() if self._sites else None
         motion = self.motion
         if motion is not None and motion.pinning is not None:
-            motion.pinning.sites = self._pin_sites
+            motion.pinning.sites, motion.pinning.temperature = self._pin_sites, self.solver.helium.temperature
             return
         if motion is not None:
             motion.pinning = Pinning(self._pin_sites, self._surface, capture=self._capture,
@@ -615,7 +617,7 @@ class FilmVortices:
             self.solver.warn_once('fast flow', f'the background flow reaches {mach:.2g} of the speed of third sound: the '
                                                'film is thinner there and first-order splittings are rough')
         local = space.values_at_quadrature(self._rest_thickness)
-        return 0.5 * mobile_fractions(self.solver.helium, local)[0] * square
+        return 0.5 * mobile_fractions(local_helium(self.solver, quadrature=True), local)[0] * square
 
     def _check_cores(self, space) -> None:
         """The solid-body cores are small against the film."""
@@ -651,7 +653,7 @@ class FilmVortices:
                                   (helium.surface_tension, space.stiffness()))
         if self._rest_edges is not None:
             restoring = space.combine((1.0, restoring), (1.0, self._rest_edges.matrix()))
-        mobile = helium.density * mobile_fractions(helium, local)[0]
+        mobile = helium.density * mobile_fractions(local_helium(solver, quadrature=True), local)[0]
         softened = space.mass(mobile ** 2 * square / self.mass_at_quadrature)
         largest = eigsh(softened.tocsc(), k=1, M=restoring.tocsc(), which='LA', v0=np.ones(space.n_dofs),
                         return_eigenvectors=False)
@@ -751,9 +753,10 @@ class FilmVortices:
         if self.outline:
             raise ValueError(f'{self.label}: pins exist on planar films only')
         present, solution, rows = self.present, self.solution, []
-        heat = K_B * self.solver.helium.temperature
+        warm = film_temperature(self.solver)
 
-        def over_heat(energy):
+        def over_heat(energy, temperature):
+            heat = K_B * float(temperature)
             return None if heat == 0.0 else float(energy) / heat
         if self._sites:
             pins, numbers = self._pin_sites, np.arange(len(self._sites))
@@ -771,16 +774,20 @@ class FilmVortices:
             limits, orbits = pins.critical_speed(numbers, quanta, mass), pins.orbit_rate(numbers, quanta, mass)
             offsets = np.linalg.norm(pins.rest_offset(numbers, quanta, mass, velocity), axis=1)
             barriers = pins.barrier(numbers, quanta, mass, speeds)
+            hot = np.full(len(self._sites), self.solver.helium.temperature)
+            if is_warmed(self.solver):
+                hot = self.flow.interpolate(warm, *self.edges.locate(np.array([site.position for site in self._sites])))
             for index, site in enumerate(self._sites):
                 own, attracts = bool(taken[index]), pins.depths[index] > 0.0
                 rows.append(('site', index + 1, site.feature, *map(float, site.position), site.radius,
-                             float(pins.depths[index]), over_heat(pins.depths[index]),
+                             float(pins.depths[index]), over_heat(pins.depths[index], hot[index]),
                              float(limits[index]) if attracts else None,
                              float(orbits[index]) / (2.0 * math.pi) if attracts else None,
                              int(present.numbers[holder[index]]) if own else None, int(quanta[index]) if own else 0,
                              float(speeds[index]) if own else None,
                              float(speeds[index] / limits[index]) if own else None, float(offsets[index]) if own else None,
-                             float(barriers[index]) if attracts else None, over_heat(barriers[index]) if attracts else None))
+                             float(barriers[index]) if attracts else None,
+                             over_heat(barriers[index], hot[index]) if attracts else None))
         edges, space = self.edges, self.edges.space
         speeds, points, _ = solution.rim_speeds()
         part = space.component_of_dof[space.element_dofs[solution.elements, 0]]                 # of every vortex
@@ -793,7 +800,7 @@ class FilmVortices:
             barrier = wall_barrier(self.flow.mass_thickness[nearest], speeds[loop], core_radius)
             rows.append(('hole' if hole >= 0 else 'outer_edge', (hole if hole >= 0 else int(own)) + 1, None,
                          *map(float, points[loop]), None, None, None, None, None, None, int(quanta), float(speeds[loop]),
-                         None, None, float(barrier), over_heat(barrier)))
+                         None, None, float(barrier), over_heat(barrier, warm[nearest])))
         return rows
 
     # ---- motion ----
