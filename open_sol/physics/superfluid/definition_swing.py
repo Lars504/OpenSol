@@ -37,7 +37,10 @@ def _reading(solver, feature_spec):
 
 def _swing_result(session, solver, swing, feature_spec, options):
     reading = _reading(solver, feature_spec)
+    angles = 'direction and phase' if any(name.startswith('phase') for name in reading.series) else (
+        'direction of the swing')
     return {'kind': 'xy', 'x': reading.times, 'x_label': 'Time', 'x_unit': 's', 'y_label': 'swing of the solid',
+            'y_labels': {'deg': angles, '1': 'ellipse: short / long axis'},
             'series': {name: values for name, (_, values) in reading.series.items()},
             'series_units': {name: unit for name, (unit, _) in reading.series.items()},
             'notes': reading.notes, 'warnings': reading.warnings}

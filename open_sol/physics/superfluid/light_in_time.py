@@ -348,6 +348,7 @@ class LightInTime:
         """'xy' result vs time [s]."""
         columns, named = np.array(self.rows).T, SERIES if self._flow is None else (*SERIES, FLOW_SERIES)
         return {'kind': 'xy', 'x': np.array(self.times), 'x_label': 'Time', 'x_unit': 's', 'y_label': 'light',
+                'y_labels': {'1': 'photons', 'Hz': 'shift of the resonance'},
                 'series': {name: column for (name, _), column in zip(named, columns)}, 'series_units': dict(named),
                 'photon_number': self.drive.photon_number, 'detuning_linewidths': self.drive.detuning,
                 'warnings': list(self.warnings), 'notes': [*self.notes, IN_THE_RUN if self.heats else NO_HEAT]}

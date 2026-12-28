@@ -8,14 +8,15 @@ import numpy as np
 from ..core.wavelengths import wavelength_label
 from .common import color_limits, length_unit, normalised_db, time_unit
 from .visualization import (_STYLE, WAVELENGTH_UNIT, _ascii_unit, _blank, _contour_color, _draw_far_field_panel,
-                            _draw_flux_panel, _draw_map, _draw_timeseries, _extent_length_unit, _field_label, _new_figure, _with_unit,
+                            _draw_flux_panel, _draw_map, _draw_timeseries, _extent_length_unit, _new_figure, _with_unit,
                             dft_map_edges, field_data_axes, field_data_edges)
 
 # result kind -> figure size (inches); xy: one unit panel (+3 inches per further panel); table: minimum (rows add height)
 _RESULT_FIGURE_SIZES = {'timeseries': (10, 4), 'flux_spectrum': (9, 4), 'dft_fields': _STYLE['figsize_single'],
-                        'far_field': (8, 6.5), 'xy': (9, 4), 'table': (10, 2.5)}
+                        'far_field': (8, 6.5), 'xy': (9, 4), 'table': (10, 1.5)}
 _MAX_FAR_FIELD_CURVES = 6
 _MAX_TABLE_FIGURE_ROWS = 30
+_MOST_INSIDE = 6              # curves: the legend of more goes beside the panel, not over it
 # ASCII SI prefixes by power of ten; only units in _PREFIXABLE_UNITS get one (kg, rad, ppm, K, dB, ... keep scale 1)
 _SI_PREFIXES = {-24: 'y', -21: 'z', -18: 'a', -15: 'f', -12: 'p', -9: 'n', -6: 'u', -3: 'm', 0: '', 3: 'k', 6: 'M',
                 9: 'G', 12: 'T', 15: 'P', 18: 'E', 21: 'Z', 24: 'Y'}
@@ -80,15 +81,18 @@ def save_field_figure(field_data, path, title='', show_mesh=False, contours=0, v
     axes = field_data_axes(field_data)
     extent = tuple(float(edge) for edge in field_data.extent)
     mesh = getattr(field_data, 'mesh', '')
-    parts = [info.label] + [text for text in (field_data.time_label, f'mesh {mesh}' if show_mesh and mesh else '')
-                            if text]
+    named = f'mesh {mesh}' if show_mesh and mesh else ''
+    parts = [info.label] + [text for text in (_time_text(field_data.time_label), named) if text]
     if np.ndim(field_data.values) == 2 and np.shape(field_data.values)[1] == 1:   # a 1D model: a curve, not a sliver
         return _save_field_curve(field_data, path, title or '  |  '.join(parts))
-    fig = _new_figure(_STYLE['figsize_single'])
+    fig, (value_scale, unit) = _new_figure(_STYLE['figsize_single']), (1.0, info.unit)
+    limits = color_limits(field_data.values, info.signed)
+    if unit == 'm' and 0.0 < np.abs(limits).max() < 1e-3:                      # a film in nm
+        value_scale, unit = _ascii_unit(length_unit(float(np.abs(limits).max())))
     _draw_map(fig.subplots(), field_data.values, extent, _ascii_unit(_extent_length_unit(extent)), info.cmap,
-              color_limits(field_data.values, info.signed), _field_label(info), title or '  |  '.join(parts),
+              limits, _with_unit(info.label, unit), title or '  |  '.join(parts),
               *field_data_edges(field_data), triangulation=getattr(field_data, 'triangulation', None),
-              contours=contours, axes=axes)
+              contours=contours, axes=axes, value_scale=value_scale)
     if vectors is not None:
         ax = fig.axes[0]
         drawn = _draw_vectors(ax, vectors, extent, _extent_length_unit(extent)[0], vector_style,
@@ -96,6 +100,15 @@ def save_field_figure(field_data, path, title='', show_mesh=False, contours=0, v
         if drawn and vector_label:
             ax.set_title(f'{ax.get_title()}  |  {vector_style} of {vector_label}')
     return _save_png(fig, path)
+
+
+def _time_text(label):
+    """A time label 't = 1.35e-05 s' as 't = 13.5 us'; any other as it is."""
+    found = re.fullmatch(r't = (\S+) s', label or '')
+    if not found or not float(found[1]) > 0.0:
+        return label
+    scale, unit = _ascii_unit(time_unit(float(found[1])))
+    return f't = {float(found[1]) / scale:.6g} {unit}'
 
 
 def _save_field_curve(field_data, path, title):
@@ -151,10 +164,13 @@ def save_result_figure(result, path, title='', freq_index=None, curves=(), pictu
         return _save_png(fig, path)
     fig = _new_figure(_figure_size(result, kind))
     if kind == 'timeseries':
-        ax = fig.add_subplot()
+        ax, values, y_scale = fig.add_subplot(), np.asarray(result['values']), 1.0
+        if np.issubdtype(values.dtype, np.floating):
+            y_scale, unit = _axis_scale(values, result.get('unit', ''))
+            result = {**result, 'values': values / y_scale, 'unit': unit}
         t_scale = _draw_timeseries(ax, result, title or f"Probe {result.get('component', '')}", ascii_text=True)
         if t_scale is not None:   # 1.0 on the 1-based iteration axis: curves of `iteration`
-            _draw_curves(ax, curves, t_scale, '#2166AC')
+            _draw_curves(ax, curves, t_scale, '#2166AC', y_scale)
     elif kind == 'flux_spectrum':
         ax = fig.add_subplot()
         wavelength_scale = _draw_flux_panel(ax, [result], title or 'Flux spectrum')
@@ -195,15 +211,18 @@ def save_line_profile_figure(distance, values, label, unit, path, title='', curv
 
 def xy_series_groups(result):
     """[(unit, series names, y label)] of an xy result, one per distinct series unit in series order; the first is
-    labelled y_label, the others by the leading '_'-separated words their names share (else 'Value'). Result key
-    series_apart: names that get a group of their own beside others of their unit (far smaller values)."""
+    labelled y_label, the others by the leading '_'-separated words their names share (else 'Value'). Result keys
+    y_labels {unit: label} go before both; series_apart: names that get a group of their own beside others of their
+    unit (far smaller values)."""
+    labels = result.get('y_labels') or {}
     series_units, apart = result.get('series_units') or {}, result.get('series_apart') or ()
     names_by_unit = {}
     for name in result['series']:
         names_by_unit.setdefault((series_units.get(name, ''), name if name in apart else ''), []).append(name)
     groups = []
     for index, ((unit, _), names) in enumerate(names_by_unit.items()):
-        label = (result.get('y_label') if index == 0 else '') or _shared_leading_words(names) or 'Value'
+        label = labels.get(unit) or (result.get('y_label') if index == 0 else '') or _shared_leading_words(
+            names) or 'Value'
         groups.append((unit, names, label))
     return groups
 
@@ -288,15 +307,15 @@ def _draw_xy(fig, result, title, curves=()):
     x_label = result.get('x_label') or 'x'
     x_scale, x_unit = _axis_scale(x, result.get('x_unit', ''), x_label)
     own_x = {name: np.asarray(values, dtype=np.float64) for name, values in (result.get('series_x') or {}).items()}
-    marker_style = '-o' if x.size <= 60 else '-'
+    marker = 'o' if x.size <= 60 else ''
     axes = fig.subplots(len(groups), 1, sharex=True, squeeze=False)[:, 0]
     series_places = {}   # series name -> (axes, line colour, value scale)
     for ax, (unit, names, label) in zip(axes, groups):
         panel_values = {name: np.asarray(result['series'][name], dtype=np.float64) for name in names}
         y_scale, y_unit = _axis_scale(np.concatenate(list(panel_values.values())), unit, label)
-        for name, values in panel_values.items():
-            (line,) = ax.plot(own_x.get(name, x) / x_scale, values / y_scale, marker_style, markersize=3,
-                              linewidth=1.2, label=name)
+        for name, values, dashes in zip(names, panel_values.values(), _dashes(panel_values, own_x)):
+            (line,) = ax.plot(own_x.get(name, x) / x_scale, values / y_scale, linestyle=dashes, marker=marker,
+                              markersize=3, linewidth=1.2, label=name)
             series_places[name] = (ax, line.get_color(), y_scale)
         ax.set_ylabel(_with_unit(label, y_unit))
         ax.grid(True, alpha=0.2)
@@ -312,6 +331,22 @@ def _draw_xy(fig, result, title, curves=()):
         _legend(ax)
     axes[-1].set_xlabel(_with_unit(x_label, x_unit))
     axes[0].set_title(title or result.get('y_label', ''))
+
+
+def _dashes(curves, own_x):
+    """Line styles of the curves {name: values} of a panel: one that lies on an earlier one is dashed, so that both
+    are seen, on two or more dotted."""
+    finite = np.concatenate([values[np.isfinite(values)] for values in curves.values()])
+    near, styles, drawn = 0.01 * float(np.ptp(finite)) if finite.size else 0.0, [], []
+    for name, values in curves.items():
+        if name in own_x:
+            styles.append('-')
+            continue
+        with np.errstate(invalid='ignore'):
+            hidden = sum(bool(np.all(np.nan_to_num(np.abs(values - other)) <= near)) for other in drawn)
+        styles.append(('-', (0, (4, 3)))[hidden] if hidden < 2 else (0, (1, 2 + hidden)))
+        drawn.append(values)
+    return styles
 
 
 def _draw_curves(ax, curves, abscissa_scale, color, value_scale=1.0):
@@ -330,7 +365,8 @@ def _legend(ax):
     a valid curve / series name); unlabelled lines carry matplotlib's '_child<n>' and stay out."""
     lines = [line for line in ax.get_lines() if not _UNLABELLED.fullmatch(str(line.get_label()))]
     if lines:
-        ax.legend(handles=lines, labels=[line.get_label() for line in lines], fontsize=7)
+        beside = {'loc': 'upper left', 'bbox_to_anchor': (1.0, 1.0)} if len(lines) > _MOST_INSIDE else {}
+        ax.legend(handles=lines, labels=[line.get_label() for line in lines], fontsize=7, **beside)
 
 
 def _draw_table(ax, result, title):
@@ -346,13 +382,21 @@ def _draw_table(ax, result, title):
     if not columns or not rows:
         _blank(ax, f"no rows (columns: {', '.join(columns) or 'none'})")
         return
-    table = ax.table(cellText=table_row_texts(result, _MAX_TABLE_FIGURE_ROWS),
-                     colLabels=[_with_unit(column, unit) for column, unit in zip(columns, units)],
-                     loc='upper center', cellLoc='center')
+    texts = table_row_texts(result, _MAX_TABLE_FIGURE_ROWS)
+    headers = [_with_unit(column, unit) for column, unit in zip(columns, units)]
+    if _on_its_side(result):
+        table = ax.table(cellText=[list(row) for row in zip(headers, *texts)], loc='upper center', cellLoc='left')
+    else:
+        table = ax.table(cellText=texts, colLabels=headers, loc='upper center', cellLoc='center')
     table.auto_set_font_size(False)
     table.set_fontsize(8)
     table.auto_set_column_width(list(range(len(columns))))
     table.scale(1.0, 1.3)
+
+
+def _on_its_side(result):
+    """Whether a table with many columns and few rows is drawn with its columns as lines."""
+    return len(result['columns']) > 8 and 0 < len(result['rows']) <= 6
 
 
 # ---- helpers ----
@@ -370,7 +414,8 @@ def _figure_size(result, kind):
     if kind == 'xy':
         return width, height + 3.0 * max(0, len(xy_series_groups(result)) - 1)
     if kind == 'table':
-        return width, max(height, 1.2 + 0.3 * (min(len(result['rows']), _MAX_TABLE_FIGURE_ROWS) + 1))
+        lines = len(result['columns']) - 1 if _on_its_side(result) else len(result['rows'])
+        return width, max(height, 1.2 + 0.3 * (min(lines, _MAX_TABLE_FIGURE_ROWS) + 1))
     return width, height
 
 

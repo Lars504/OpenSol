@@ -93,11 +93,12 @@ def _cell_normals(positions, cells):
 def _body(body, scale):
     """Page entry of a FilmBody; a large 3D surface is thinned like the film."""
     positions, cells, edges = body.positions, np.asarray(body.cells), np.asarray(body.edges).reshape(-1, 2)
-    if cells.shape[1] == 3 and len(positions) > MAX_FILM_NODES:
+    if cells.shape[1] == 3 and len(positions) > MAX_FILM_NODES and not body.whole:
         kept, cells, _ = _thinned(positions, cells, _cell_normals(positions, cells), MAX_FILM_NODES)
         positions, edges = positions[kept], edges[:0]                          # the page finds the sharp edges again
     return {'name': body.name, 'material': body.material, 'color': body.color, 'helium': body.kind == 'helium',
-            'coated': bool(body.coated), 'corners': int(cells.shape[1]), 'positions': _b64(positions / scale, '<f4'),
+            'coated': bool(body.coated), 'whole': bool(body.whole), 'corners': int(cells.shape[1]),
+            'positions': _b64(positions / scale, '<f4'),
             'cells': _b64(cells, '<u4'), 'edges': _b64(edges, '<u4')}
 
 
@@ -189,7 +190,7 @@ def film_page_data(scene, title=None, subtitle='', figure=None) -> dict:
                  'corners': int(cells.shape[1]), 'normals': _b64(scene.normals[nodes], '<f4'),
                  'thickness': _b64(scene.thickness[nodes], '<f4'),
                  'mouth': _b64(np.asarray(scene.free_surface)[kept_cells], '<u1')},
-        'bodies': [_body(body, scale) for body in scene.bodies],
+        'bodies': [_body(body, scale) for body in scene.bodies], 'solid': _solid(scene, nodes),
         'mirrors': [{'axis': 'xyz'[mirror.axis], 'position': float(mirror.position) / scale, 'sign': 1}
                     for mirror in scene.mirrors],
         'flow': None if scene.flow is None else _b64(scene.flow[nodes], '<f4'),
@@ -214,6 +215,11 @@ def film_page_data(scene, title=None, subtitle='', figure=None) -> dict:
     if count < len(scene.waves):
         notes.append(f'The page holds the first {count} of {len(scene.waves)} waves.')
     data['waves'] = [_wave(wave, nodes) for wave in scene.waves[:count]]
+    if data['solid'] is not None:
+        sizes = _solid_sizes(scene)
+        for entry, wave in zip(data['waves'], scene.waves):
+            moved = np.asarray(wave.solid_amplitudes) * sizes
+            entry['solid'] = [moved.real.tolist(), moved.imag.tolist()]
     return data
 
 
@@ -296,6 +302,21 @@ def _vortex(vortex, scene, scale):
     return entry
 
 
+def _solid_sizes(scene) -> np.ndarray:
+    """(s,) largest displacement of every solid_shapes per unit amplitude."""
+    return np.maximum(np.linalg.norm(scene.solid_shapes, axis=2).max(axis=1), 1e-300)
+
+
+def _solid(scene, nodes):
+    """The vibrations of a solid that moves with the film, each with the largest displacement 1: 'shapes' (modes, film
+    nodes and then nodes of the whole bodies, 3); None where it does not move."""
+    if scene.solid_shapes is None:
+        return None
+    shapes = np.asarray(scene.solid_shapes, dtype=np.float64) / _solid_sizes(scene)[:, None, None]
+    kept = np.concatenate([nodes, np.arange(len(scene.positions), shapes.shape[1])])
+    return {'modes': len(shapes), 'shapes': _scaled(shapes[:, kept])}
+
+
 def _wave(wave, nodes):
     eta = np.asarray(wave.eta)[nodes]
     parts = _scaled(np.stack([eta.real, eta.imag], axis=1).astype(np.float64))
@@ -341,7 +362,8 @@ def _snapshots(scene, nodes, room, notes):
     kept = _spread(len(snapshots.times), room, each, notes, 'the film')
     change = np.asarray(snapshots.thickness, dtype=np.float64)[kept][:, nodes] - np.asarray(scene.thickness)[nodes]
     entry = {'times': [float(time) for time in np.asarray(snapshots.times)[kept]], 'change': _scaled(change),
-             'velocity': None, 'temperature': None}
+             'velocity': None, 'temperature': None, 'solid': None if scene.solid_shapes is None else
+             (np.asarray(snapshots.solid_amplitudes)[kept] * _solid_sizes(scene)).tolist()}
     if moving:
         entry['velocity'] = _scaled(np.asarray(snapshots.velocity, dtype=np.float64)[kept][:, nodes])
     if warm:

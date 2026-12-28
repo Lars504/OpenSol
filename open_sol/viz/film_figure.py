@@ -6,6 +6,7 @@ faces in 3D as lit surfaces (film_render)."""
 # caption.
 import math
 import textwrap
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +29,7 @@ AROUND = 144                   # directions of a turned outline, at least 14 per
 FILM_SHARE = {'planar': 0.10, 'outline': 0.05, 'surface': 0.05}     # drawn thickness / size of the body
 GAP_SHARE = 0.4                # and at most this share of the free space over the film
 WAVE_SHARE = 0.7               # drawn peak of a wave / thinnest film
+SWAY_SHARE = 0.10              # x the size of the film: the farthest that a solid is drawn to swing
 EVEN = 2e-3                    # relative spread below which a thickness counts as the same everywhere
 _FACTORS = (1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0)
 INK, MUTED, FAINT = '#1f1f1d', '#63625d', '#b9b7af'
@@ -465,7 +467,9 @@ def _solid_surfaces(scene) -> list:
         points, cells = np.asarray(body.positions), np.asarray(body.cells)
         if body.kind == 'helium' and scene.kind != 'outline':
             continue                                                            # seen through its mouths only
-        if scene.kind == 'planar':
+        if body.whole:
+            cells = _uncovered(scene, points, cells)
+        elif scene.kind == 'planar':
             total, depth = len(points), 0.018 * scene.size()
             a, b = np.asarray(body.edges).T
             points = np.concatenate([points, points - [0.0, 0.0, depth]])
@@ -480,6 +484,40 @@ def _solid_surfaces(scene) -> list:
             cells = _uncovered(scene, points, cells)
         result.append(Surface(*_mirrored(scene, points, cells), color=_rgb(body.color)))
     return result
+
+
+def _swing(scene, amplitudes) -> float:
+    """Largest displacement [m] over a period of a solid that moves with complex amplitudes (s,)."""
+    moved = np.tensordot(amplitudes, scene.solid_shapes, 1)
+    real, imaginary = (moved.real ** 2).sum(axis=1), (moved.imag ** 2).sum(axis=1)
+    mixed = (moved.real * moved.imag).sum(axis=1)
+    return float(np.sqrt(0.5 * (real + imaginary) + np.hypot(0.5 * (real - imaginary), mixed)).max())
+
+
+def _sway(scene, largest, peak, lift) -> tuple:
+    """(factor, sentence) of the displacements of a solid, `largest` [m] at most: drawn as the changes of the film,
+    `peak` [m] at most, unless it would leave the picture."""
+    if not largest:
+        return 0.0, ''
+    factor = min(lift, SWAY_SHARE * scene.size() / largest)
+    return factor, (f' The solid moves too, up to {largest / peak:.2g} times as far as the film gets thicker or thinner'
+                    + ('.' if factor == lift else f', drawn {largest * factor / (peak * lift):.2g} times as far.'))
+
+
+def _swayed(scene, amplitudes, factor):
+    """The scene with its solid, film and vortices displaced: factor x what the real amplitudes (s,) give."""
+    from scipy.spatial import cKDTree
+    moved, first, bodies = factor * np.tensordot(amplitudes, scene.solid_shapes, 1), len(scene.positions), []
+    for body in scene.bodies:
+        if body.whole:
+            bodies.append(replace(body, positions=body.positions + moved[first:first + len(body.positions)]))
+            first += len(body.positions)
+        else:
+            bodies.append(body)
+    tree = cKDTree(scene.positions)
+    vortices = [replace(own, position=own.position + moved[tree.query(own.position)[1]])
+                if np.isfinite(own.position).all() else own for own in scene.vortices]
+    return replace(scene, positions=scene.positions + moved[:len(scene.positions)], bodies=bodies, vortices=vortices)
 
 
 # ---- views ----
@@ -777,7 +815,7 @@ def _corner_text(sheet, scene) -> str:
 
 
 def _body_note(scene) -> str:
-    if scene.kind == 'planar':
+    if scene.kind == 'planar' and not any(body.whole for body in scene.bodies):
         return ' The side of the plate is no part of the model.'
     return ''
 
@@ -841,18 +879,23 @@ def _draw_wave(scene, wave):
     if scene.kind != 'outline':
         eta = eta[:1]
     rises = _rises(scene, wave, phase)
-    axes, camera, scale = _show(sheet, scene, scene.thickness + peak * eta, lift, eta, cmap, (-1.0, 1.0), 'wave', rises)
+    moved, swaying = scene, ''
+    if scene.solid_shapes is not None:
+        swing = peak * np.asarray(wave.solid_amplitudes)
+        factor, swaying = _sway(scene, _swing(scene, swing), peak, lift)
+        moved = _swayed(scene, (swing * np.exp(1j * phase)).real, factor)
+    axes, camera, scale = _show(sheet, moved, scene.thickness + peak * eta, lift, eta, cmap, (-1.0, 1.0), 'wave', rises)
     if wave.direction:
         _rim_arrow(axes, camera, scale, scene, lift * thickest, wave.direction)
     if scene.kind == 'planar' and scene.vortices:
-        _vortices_on_wave(axes, camera, scale, scene, scene.thickness + peak * eta[0], lift)
+        _vortices_on_wave(axes, camera, scale, moved, scene.thickness + peak * eta[0], lift)
         _vortex_legend(sheet, scene, marks_only=True)
     largest = max((float(np.abs(own).max()) for own in rises), default=0.0)
     beyond = f'{largest:.3g} x peak' if wave.amplitude is None else _number(largest * wave.amplitude, 'm', 3)
     bar = _bar(sheet, scene, 'wave', cmap, (-1.0, 1.0), 'height\nof wave\n/ its peak', (-1.0, -0.5, 0.0, 0.5, 1.0),
                f'up to {beyond}\nin corners')
     bar.ax.set_yticklabels(['-1', '-0.5', '0', '0.5', '1'])
-    sheet.captions.append(f'Heights drawn x {_times(lift)}. {drawn}'
+    sheet.captions.append(f'Heights drawn x {_times(lift)}. {drawn}{swaying}'
                           + (' Grey: where the film ends.' if scene.kind != 'outline' and len(_rims(scene)) else '')
                           + _body_note(scene) + _corner_text(sheet, scene))
     sheet.captions += mass
@@ -904,12 +947,12 @@ def _arrow(axes, line, color=INK, width=1.6, head=11, zorder=12):
     across = 0.42 * np.array([-along[1], along[0]])
     shaft = np.vstack([line[left > length], base + 0.2 * along])
     wedge = np.stack([line[-1], base + across, base - across])
-    style = {'solid_capstyle': 'butt', 'solid_joinstyle': 'round'}
+    style = {'solid_capstyle': 'butt', 'solid_joinstyle': 'round', 'clip_on': axes.axison}   # cut by a frame only
     axes.plot(*shaft.T, color='white', linewidth=width + 1.8, zorder=zorder, **style)
     axes.add_patch(Polygon(wedge, facecolor='white', edgecolor='white', linewidth=2.0, joinstyle='round',
-                           zorder=zorder))
+                           clip_on=axes.axison, zorder=zorder))
     axes.plot(*shaft.T, color=color, linewidth=width, zorder=zorder + 0.1, **style)
-    axes.add_patch(Polygon(wedge, facecolor=color, edgecolor='none', zorder=zorder + 0.1))
+    axes.add_patch(Polygon(wedge, facecolor=color, edgecolor='none', clip_on=axes.axison, zorder=zorder + 0.1))
 
 
 def _rim_arrow(axes, camera, scale, scene, high, sense):
@@ -926,10 +969,11 @@ def _rim_arrow(axes, camera, scale, scene, high, sense):
     _arrow(axes, camera.project(ring)[:, :2] / scale, width=2.0, head=13)
 
 
-def _vortices_on_wave(axes, camera, scale, scene, height, lift):
-    """Small marks of the vortices on the raised film at heights (n,) [m]; the arrows lie in the film."""
+def _vortices_on_wave(axes, camera, scale, scene, height, lift, size=1.0):
+    """Small marks, `size` x their usual one, of the vortices on the raised film at heights (n,) [m]; the arrows lie in
+    the film."""
     from scipy.spatial import cKDTree
-    ring = 17.0 * _points(axes) * scale
+    ring = 17.0 * size * _points(axes) * scale
     for vortex in scene.vortices:
         if not np.isfinite(vortex.position).all():
             continue
@@ -948,12 +992,15 @@ def _vortices_on_wave(axes, camera, scale, scene, height, lift):
         first /= np.linalg.norm(first)
         turn = place + ring * (np.cos(around)[:, None] * first + np.sin(around)[:, None] * np.cross(up, first))
         _arrow(axes, camera.project(turn)[:, :2] / scale, width=1.2, head=8)
-        _vortex_mark(axes, camera.project(place)[:2] / scale, vortex.quanta)
+        _vortex_mark(axes, camera.project(place)[:2] / scale, vortex.quanta, 14.5 * size)
 
 
 def _vortex_mark(axes, place, quanta, large=14.5):
     axes.plot(*place, marker='o' if quanta > 0 else 's', markersize=large if quanta > 0 else 0.88 * large,
-              color=VORTEX_COLORS[1 if quanta > 0 else -1], markeredgecolor='white', markeredgewidth=1.2, zorder=14)
+              color=VORTEX_COLORS[1 if quanta > 0 else -1], markeredgecolor='white', markeredgewidth=1.2,
+              clip_on=axes.axison, zorder=14)
+    if large < 12.0:                           # no room for the number at a size that can be read
+        return
     axes.text(*place, f'{quanta:+d}', ha='center', va='center_baseline', fontsize=TEXT, weight='bold',
               color=INK, zorder=15)
 
@@ -978,7 +1025,7 @@ def _plan_axes(sheet, scene, place, points, scale, window=None):
     (2,) and half the side of a square part of it instead of the whole film."""
     from matplotlib.collections import LineCollection, PolyCollection
     low, high = points.min(axis=0), points.max(axis=0)
-    middle, half = 0.5 * (low + high), 0.52 * (high - low)
+    middle, half = 0.5 * (low + high), (0.54 if scene.vortices else 0.52) * (high - low)       # room for their marks
     axes = sheet.axes(*place, frame=window is not None)
     if window is not None:
         middle, half = window[0], np.full(2, window[1])
@@ -993,6 +1040,8 @@ def _plan_axes(sheet, scene, place, points, scale, window=None):
                                            linewidths=0.3))
         axes.add_collection(LineCollection(places[body.edges], colors=INK, linewidths=0.9, zorder=4,
                                            capstyle='round'))
+    if any(body.whole for body in scene.bodies):                                # no edges of a cross-section
+        _draw_rim(axes, points, _triangles(scene, scale)[1])
     return axes, float(half.max())
 
 
@@ -1276,7 +1325,7 @@ def _draw_vortices(scene):
     if moving:
         moment = 'end' if any(_at_end(vortex) for vortex in moving) else 'start'
         sheet.captions.append(f'Vortex marks and flow: at the {moment} of the paths.')
-    _notes(sheet, scene, ('vibrates', 'masses', 'velocity of', 'moments'), paths=True)
+    _notes(sheet, scene, ('vibrates', 'masses', 'velocity of', 'moments', 'below'), paths=True)
     return sheet
 
 
@@ -1330,7 +1379,7 @@ def _draw_moving(scene):
             _draw_vortex(axes, vortex, scale, size, place, states.times[index])
         state = _state_text(scene, states.held[index], states.positions[index])
         axes.set_title(f't = {states.times[index] / seconds:.3g} {second}: {state}',
-                       fontsize=TEXT, color=INK, pad=3)
+                       fontsize=TEXT, color=INK, pad=3 if window is not None else 7)
         if window is not None and scene.traps:
             _trap_marks(axes, np.array([trap.position[:2] / scale for trap in scene.traps]))
         if not number:
@@ -1349,7 +1398,7 @@ def _draw_moving(scene):
         sheet.captions.append(f'A window {_number(2.0 * window[1] * scale, "m", 3)} wide round the paths: the frame in '
                               'the small map.')
         sheet.marks += [_trap_key()] * bool(scene.traps)
-    _notes(sheet, scene, ('vibrates', 'masses', 'velocity of', 'moments of the run'), paths=True)
+    _notes(sheet, scene, ('vibrates', 'masses', 'velocity of', 'moments of the run', 'below'), paths=True)
     return sheet
 
 
@@ -1430,6 +1479,14 @@ def _vortex_legend(sheet, scene, marks_only=False):
     sheet.marks = marks
 
 
+def _at_time(scene, time):
+    """The scene with its vortices where they are at a time [s] of the run; NaN: not there."""
+    vortices = [own if own.path is None else
+                replace(own, position=np.asarray(own.path)[np.abs(np.asarray(own.path_times) - time).argmin()])
+                for own in scene.vortices]
+    return replace(scene, vortices=vortices)
+
+
 def _draw_time(scene):
     states = scene.snapshots
     chosen = np.unique(np.linspace(0, len(states.times) - 1, min(MOMENTS, len(states.times))).round().astype(int))
@@ -1463,20 +1520,33 @@ def _draw_time(scene):
                               + (' Only the top of the film is shown: the solid lies at 0.' if near else ''))
         return sheet
     lift, cmap = _lift(scene, thickest), _colormap(WAVE_COLORS)
-    around, solids = len(_azimuths(scene)), _solid_surfaces(scene)
-    pictures = [solids + _film_surfaces(scene, np.tile(scene.thickness + delta, (around, 1)), lift,
-                                        np.tile(delta, (around, 1)), cmap, (-peak, peak), 'wave')
-                for delta in change]
+    marked = scene.kind == 'planar' and bool(scene.vortices)
+    moved = [_at_time(scene, states.times[index]) if marked else scene for index in chosen]
+    around, swaying = len(_azimuths(scene)), ''
+    if scene.solid_shapes is not None:
+        ways = np.asarray(states.solid_amplitudes)
+        factor, swaying = _sway(scene, max(_swing(scene, own) for own in ways), peak, lift)
+        moved = [_swayed(own, ways[index], factor) for own, index in zip(moved, chosen)]
+    solids = _solid_surfaces(scene)
+    pictures = [(solids if own.bodies is scene.bodies else _solid_surfaces(own))
+                + _film_surfaces(own, np.tile(scene.thickness + delta, (around, 1)), lift,
+                                 np.tile(delta, (around, 1)), cmap, (-peak, peak), 'wave')
+                for own, delta in zip(moved, change)]
     camera = _camera(scene)
     window = _seen(camera, [surface for own in pictures for surface in own])
     columns, rows = 2, math.ceil(len(chosen) / 2)
     for number, (surfaces, label) in enumerate(zip(pictures, labels)):
         column, row = number % columns, number // columns
-        place = 0.005 + 0.41 * column, 1.0 - (row + 1) / rows, 0.395, 0.91 / rows
-        axes, _, _ = _show_body(sheet, scene, surfaces, place, camera, bar=number == 0, window=window)
-        axes.text(0.5, 1.0, label, transform=axes.transAxes, ha='center', va='bottom', fontsize=TEXT, color=INK)
+        place = 0.005 + 0.41 * column, 1.0 - (row + 1) / rows, 0.395, (0.85 if marked else 0.91) / rows   # marks: room
+        axes, _, unit_scale = _show_body(sheet, scene, surfaces, place, camera, bar=number == 0, window=window)
+        if marked:
+            _vortices_on_wave(axes, camera, unit_scale, moved[number], scene.thickness + change[number], lift, 0.65)
+        axes.annotate(label, (0.5, 1.0), (0, 8 if marked else 0), xycoords='axes fraction', textcoords='offset points',
+                      ha='center', va='bottom', fontsize=TEXT, color=INK)
     _bar(sheet, scene, 'wave', cmap, (-1e9 * peak, 1e9 * peak), 'change of\nthickness\n(nm)')
-    sheet.captions.append(f'Heights drawn x {_times(lift)}.{_body_note(scene)}')
+    if marked:
+        _vortex_legend(sheet, scene, marks_only=True)
+    sheet.captions.append(f'Heights drawn x {_times(lift)}.{swaying}{_body_note(scene)}')
     _notes(sheet, scene, ('moments',))
     return sheet
 

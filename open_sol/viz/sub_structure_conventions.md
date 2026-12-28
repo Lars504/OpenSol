@@ -158,6 +158,10 @@ canvas cell edges).
 - Trap energies reach the shader through the slot of the flow speed (`setWave`), so no flow is drawn or read there.
   Limits and marks follow film_figure (`TRAP_RANGE`, `BRIGHT`, `SHORT_WAY`): page and PNG must agree. A trap with number
   0 is called an estimate wherever it is named.
+- A solid under a film seen from above is a `FilmBody` with `whole`: a surface in 3D, never extruded. With
+  `solid_shapes` it, the film and all marks on it move (`swayAt`, attributes 8 and 9 of the shader; `_swayed` in
+  film_figure): drawn as much enlarged as the wave, less where it would leave the picture, which the texts say.
+- Colours that are read as values get little shine (`uShow` > 0): a highlight looks like another value.
 - In a close look, what is sized by `SIZE` follows `sizeShown()`.
 - Print widths lay the picture out anew (`printSize`): a new text joins the line counts of `headingRoom` / `footRoom`,
   line widths are px times `pixelRatio`, and WebGL lines are thickened by `eachLine`.

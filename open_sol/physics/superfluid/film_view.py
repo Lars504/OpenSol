@@ -28,11 +28,13 @@ PATH_POINTS = 400              # kept places along the path of one vortex ..
 TURN_POINTS, MOST_POINTS = 8, 4000       # .. more where it circles: per turn, and at most of all vortices together
 ARC_STEP = math.pi / 18.0      # [rad] around the axis between two drawn places on a round body
 WIDEST_TURN = 0.5 * math.pi    # [rad] of a vortex between two drawn places: beyond it no line joins them
+SHORT_STEP = 0.01              # x the size of the model: steps that are joined up to half a turn
 MOVING_BYTES = 24e6            # of the flow while vortices move, kept at
 FEWEST_FLOWS, MOST_FLOWS = 4, 32
 LONGEST_LIFT = 2.0             # length of a lift direction (a corner of three walls: 3^(1/2))
 SAME_FACE = 0.02               # eigenvalue of sum n n^T against the largest: below, the faces are one (16 deg)
 SHARP_EDGE = 30.0              # [deg] turn between two faces of a body that is drawn as an edge
+_AROUND = 96                                 # pieces of a solid of a planar film that is turned around its axis
 SOLID_COLORS = ('#b9b4ab', '#cfc8b8', '#9c978f', '#d9d4ca', '#a8a294')
 HELIUM_COLOR = '#a9cdf5'
 
@@ -195,6 +197,55 @@ def _strip_body(solver, cells) -> dict:
             'cells': np.arange(ends.size, dtype=np.int32).reshape(-1, 2)}
 
 
+def _round_bodies(solver) -> tuple:
+    """([FilmBody], displacement (modes, b, 3) of their nodes or None without modes) of the solid under a planar film
+    that is drawn as a section beside it: turned around its axis, true to scale, down to a film's width below the
+    film."""
+    face, mesh = solver.solid_face, solver.mesh
+    size, pairs, inside = 2.0 * face.film_radius, mesh.edge_elements, face.elements
+    rim = np.flatnonzero(inside[pairs[:, 0]] != (inside[pairs[:, 1]] & (pairs[:, 1] >= 0)))
+    ends = mesh.points[mesh.edges[rim]]                                                                      # (e, 2, 2)
+    rim = rim[(ends[..., 0] > 1e-9 * size).any(axis=1) & (ends[..., 1] >= face.height - size).all(axis=1)]
+    owner = np.where(inside[pairs[rim, 0]], pairs[rim, 0], pairs[rim, 1])
+    azimuths, bodies, shapes = 2.0 * math.pi * np.arange(_AROUND) / _AROUND, [], []
+    for number, (name, mask, _) in enumerate(solver.view_materials):
+        edges, nodes, segments, count = mesh.edges[rim[mask[owner]]].astype(np.int64), [], [], 0
+        while len(edges):
+            line, used, closed = _walk(edges)
+            edges = np.delete(edges, used, axis=0)
+            line = line[_plain_line(mesh.points[line], size / 40.0)]
+            nodes.append(line)
+            segments.append(count + np.stack([np.arange(len(line) - 1), np.arange(1, len(line))], axis=1))
+            count += len(line)
+        if not count:
+            continue
+        nodes, segments = np.concatenate(nodes), np.concatenate(segments)
+        places, steps = mesh.points[nodes], np.arange(_AROUND)[:, None]
+        round_ = np.stack([face.axis[0] + places[:, 0] * np.cos(azimuths)[:, None],
+                           face.axis[1] + places[:, 0] * np.sin(azimuths)[:, None],
+                           np.broadcast_to(places[:, 1] - face.height, (_AROUND, count))], axis=-1)
+        a, b = (steps * count + segments[:, end] for end in (0, 1))
+        c, d = ((steps + 1) % _AROUND * count + segments[:, end] for end in (1, 0))
+        cells = np.concatenate([np.stack([a, b, c], axis=-1), np.stack([a, c, d], axis=-1)]).reshape(-1, 3)
+        bodies.append(FilmBody(name=name, positions=round_.reshape(-1, 3), cells=cells.astype(np.int32), material=name,
+                               color=SOLID_COLORS[number % len(SOLID_COLORS)], whole=True))
+        if getattr(solver.solid_modes, 'body', None) is not None:
+            own = face.shapes_around(solver.solid_modes.body, nodes, azimuths)
+            shapes.append(own.reshape(len(own), -1, 3))
+    return bodies, np.concatenate(shapes, axis=1) if shapes else None
+
+
+def _plain_line(points, longest) -> np.ndarray:
+    """Numbers of the points (n, 2) of a line that keep its corners and pieces of about `longest` [m]."""
+    kept = [0]
+    for at in range(1, len(points) - 1):
+        come, go = points[at] - points[kept[-1]], points[at + 1] - points[at]
+        bend = abs(come[0] * go[1] - come[1] * go[0]) > 0.02 * np.hypot(*come) * np.hypot(*go)
+        if bend or np.hypot(*(points[at + 1] - points[kept[-1]])) > longest:
+            kept.append(at)
+    return np.array([*kept, len(points) - 1])
+
+
 def film_bodies(solver, mirrors) -> list:
     """FilmBody of every material that is a solid or carries the film, and of every full hole."""
     kind = solver.static_space.kind
@@ -274,6 +325,7 @@ def film_waves(solver, notes) -> tuple:
         notes.append(f'The velocity of {max(moving, 0)} of {kept} film waves is kept (large film)')
     rates, standing = _light(solver)
     pattern = 'standing' if standing else 'travelling'
+    drawn_solid = getattr(solver.solid_modes, 'body', None) is not None          # not of a driven solid: no modes
     whole, strip, waves, changes = solver.mirror_factor, space.kind == 'line', [], []
     if driven is not None:
         size = float(np.abs(driven.eta).max())
@@ -293,9 +345,10 @@ def film_waves(solver, notes) -> tuple:
             len(waves) < moving, q_factor=float(quality) if math.isfinite(quality) else None,
             effective_mass=float(mass), g0=rates.get(resonance.number), pattern=pattern,
             amplitude=None if strip else float(mode.zero_point_thickness(peak) / math.sqrt(whole)),
-            amplitude_text='' if strip else 'zero-point motion'))
+            amplitude_text='' if strip else 'zero-point motion',
+            solid_amplitudes=np.asarray(mode.extra['solid']) / peak if drawn_solid else None))
         changes.append(mode.extra['corner'] / peak if 'corner' in mode.extra else None)
-    if any(resonance.mode.solid_share > 0.0 for resonance in resonances):
+    if not drawn_solid and any(resonance.mode.solid_share > 0.0 for resonance in resonances):
         notes.append('The solid vibrates with these waves; its own motion is not drawn')
     if strip and waves:
         notes.append('Effective masses are per metre across the strip')
@@ -312,7 +365,7 @@ class FilmStates:
         self._clear()
 
     def _clear(self) -> None:
-        self.times, self.changes, self.velocity, self.warmth = [], [], [], []
+        self.times, self.changes, self.velocity, self.warmth, self.solid = [], [], [], [], []
         self.stride, self._waiting = 1, 0
 
     def sample(self, stepper, time) -> None:
@@ -326,14 +379,14 @@ class FilmStates:
         most = int(np.clip(MAX_BYTES / (16.0 * len(self.changes[-1])), FEWEST_STATES, MOST_STATES))
         if len(self.times) > most:
             self.stride, self._waiting = 2 * self.stride, 2 * self.stride - 1
-            for kept in (self.times, self.changes, self.velocity, self.warmth):
+            for kept in (self.times, self.changes, self.velocity, self.warmth, self.solid):
                 del kept[1::2]
 
     def _drop(self, time) -> None:
         count = int(np.searchsorted(self.times, time))
         if not count:
             self._clear()
-        for kept in (self.times, self.changes, self.velocity, self.warmth):
+        for kept in (self.times, self.changes, self.velocity, self.warmth, self.solid):
             del kept[count:]
 
     def _add(self, stepper, time) -> None:
@@ -342,6 +395,9 @@ class FilmStates:
         self.velocity.append(self.speeds(stepper).astype(np.float32))
         warmth = stepper.temperature_change
         self.warmth.append(None if warmth is None else warmth.astype(np.float32))
+        wall = stepper.wall
+        given = wall is None or wall.columns > wall.count                       # displacements of the foot: not drawn
+        self.solid.append(None if given else wall.amplitude.copy())
 
     @staticmethod
     def speeds(stepper) -> np.ndarray:
@@ -359,7 +415,8 @@ class FilmStates:
             self._add(stepper, stepper.time)
         changes = np.array(self.changes, dtype=np.float64)
         return FilmSnapshots(np.array(self.times), stepper.solver.profile.thickness + changes, np.array(self.velocity),
-                             None if any(own is None for own in self.warmth) else np.array(self.warmth))
+                             None if any(own is None for own in self.warmth) else np.array(self.warmth),
+                             None if any(own is None for own in self.solid) else np.array(self.solid))
 
 
 # ---- vortices and currents ----
@@ -465,6 +522,10 @@ def _planar_vortices(solver, history, notes) -> tuple:
         moments = _kept_moments(history, turned)
         places, states = _states(history, moments)
         gaps = _gaps(turned[moments])
+        steps = np.linalg.norm(np.diff(places, axis=0, prepend=places[:1]), axis=-1)
+        bends = np.abs(np.diff(turned[moments], axis=0, prepend=turned[moments][:1]))
+        # a line this short hides nothing
+        gaps &= ~((steps < SHORT_STEP * np.ptp(solver.mesh.points, axis=0).max()) & (bends <= math.pi))
         times = np.array(history.times)[moments]
     result, kept, moves, open_ways = [], [], False, []
     for number, quanta in sorted(quanta_of.items()):
@@ -533,7 +594,8 @@ def _turns_of(turns) -> tuple:
                                                                max(own for _, own in turns)))
     who = f'{len(numbers)} vortices' if len(numbers) > 4 else 'Vortex ' + numbers[0] if len(numbers) == 1 else (
         f"Vortices {', '.join(numbers[:-1])} and {numbers[-1]}")
-    return who, 's' * (len(numbers) == 1), f"{low if low == high else f'{low} to {high}'} times"
+    often = 'once' if low == high == '1' else f"{low if low == high else f'{low} to {high}'} times"
+    return who, 's' * (len(numbers) == 1), often
 
 
 def _open_note(turns) -> str:
@@ -796,18 +858,36 @@ def film_scene(solver, title='', vortex_history=None, light_patterns=()) -> Film
         if history is None and stepper is not None:
             history = solver.vortices.history
         vortices, pins, currents, moving = _planar_vortices(solver, history, notes)
+    if solver.solid_face is None:
+        bodies, shapes = film_bodies(solver, mirrors), None
+    else:
+        bodies, shapes = _round_bodies(solver)
+        lowest = min(float(own.positions[:, 2].min()) for own in bodies)
+        if solver.mesh.points[np.unique(solver.mesh.triangles[solver.solid_face.elements]), 1].min() < (
+                solver.solid_face.height + 1.01 * lowest):
+            notes.append(f'The solid goes on below: only its upper {-1e6 * lowest:.3g} um are drawn')
+        if shapes is not None and (waves or snapshots is not None):
+            under = solver.solid_modes.at_entities(solver.mesh, space.dof_entities)[0]
+            shapes = np.concatenate([np.moveaxis(under, 2, 0), shapes], axis=1)
+            if any(wave.solid_amplitudes is None for wave in waves) or (
+                    snapshots is not None and snapshots.solid_amplitudes is None):
+                shapes = None
+        else:
+            shapes = None
+        if shapes is None and (waves or snapshots is not None):
+            notes.append('The solid vibrates too; its own motion is not drawn')
     corners = film_corners(solver, positions, changes)
     traps, vortex_energies = film_traps(solver)
     speeds = np.asarray(solver.sound_speed())[~space.free_surface]
     scene = FilmScene(
         kind=KINDS[kind], positions=positions, cells=cells, free_surface=free,
         normals=lift_directions(solver, positions, mirrors), thickness=solver.profile.thickness,
-        azimuthal_order=int(solver.azimuthal_order), bodies=film_bodies(solver, mirrors), waves=waves,
+        azimuthal_order=int(solver.azimuthal_order), bodies=bodies, waves=waves,
         snapshots=snapshots, flow=flow, moving_flow=moving,
         critical_speed=float(speeds.min()), vortices=vortices, pins=pins,
         currents=currents, traps=traps, vortex_energies=vortex_energies, light=film_light(space, light_patterns),
         light_heating_left_out=bool(light_patterns) and solver.film_heat.surface_temperature is None,
-        corners=corners, mirrors=mirrors, title=title, notes=notes)
+        corners=corners, mirrors=mirrors, solid_shapes=shapes, title=title, notes=notes)
     for wave in scene.waves:
         wave.direction, wave.direction_text = wave_direction(scene, wave)
     return scene

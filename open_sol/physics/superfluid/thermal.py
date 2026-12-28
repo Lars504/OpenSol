@@ -54,7 +54,8 @@ potential of a film at rest on a surface that is not equally warm. Host numpy, s
 # With them dE2/dt is the same sum of squares, J / K = F eta + (C a) / rho + L* theta / T0; a loss factor of the solid adds
 # (1/2) omega a^H Im(Ka) a (channel 'solid'). J takes no momentum from the solid (second order).
 # Background flow v0 (linear.py: N): F eta gains w v0 . grad phi / rho (A eta -> A eta + N phi in J), and j gains w eta v0
-# (L phi -> L phi + N^H eta in the entropy term). The change of rho_s with theta, which needs v0 != 0, is left out.
+# (L phi -> L phi + N^H eta in the entropy term). The change of rho_s with theta, which needs v0 != 0, is left out: at
+# most 4e-5 of a half width with one vortex; it grows with the flow and was not tried for clusters.
 # Flow over a moving wall (wall_flow.py: G, E, W). With H the energy of film, wall and flow and v = a_t,
 #   H_eta = A eta + C a + N phi,   H_phi = L phi + N^H eta + G^H a,   H_a = C^T eta + Ka a + G phi,
 #   rho M eta_t + B v = H_phi - J,   rho M phi_t - E v = -H_eta + s rho M theta,

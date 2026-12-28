@@ -30,10 +30,10 @@ class SolidFace:
         across = space.dof_points[:, :2] - self.axis
         self.radii, self.angles = np.hypot(*across.T), np.arctan2(across[:, 1], across[:, 0])
         self.film_radius = float(self.radii.max())
-        self.mesh = mesh
-        self.height, self.edges, self.radius = self._face(mesh, np.asarray(elements, dtype=bool), height)
+        self.mesh, self.elements = mesh, np.asarray(elements, dtype=bool)
+        self.height, self.edges, self.radius = self._face(mesh, self.elements, height)
         first, second = mesh.edge_elements[self.edges].T
-        self._under = np.where(np.asarray(elements)[first], first, second)             # element below each edge
+        self._under = np.where(self.elements[first], first, second)                     # element below each edge
 
     def _middle(self) -> np.ndarray:
         """The centre of a film with a round outer edge."""
@@ -128,6 +128,19 @@ class SolidFace:
                 (np.concatenate(values), (np.concatenate(rows), np.concatenate(columns))),
                 shape=(3 * len(at), 3 * len(entities))))
         return result
+
+    def shapes_around(self, solid, entities, azimuths) -> np.ndarray:
+        """(modes of FaceModes, azimuths, n, 3) displacement of mesh entities (n,) of the solid, turned to the azimuths
+        [rad]."""
+        profiles = self.partners ** 0.5 * solid.at_entities(self.mesh, entities)[0]                          # (n, 3, k)
+        radial, up, around = np.moveaxis(profiles, 1, 0)[..., None]                                          # (n, k, 1)
+        cosine, sine, parts = np.cos(azimuths), np.sin(azimuths), []
+        for partner in range(self.partners):
+            phase = self.order * azimuths - 0.5 * np.pi * partner
+            even, odd = np.cos(phase), np.sin(phase)
+            parts.append(np.stack([radial * even * cosine - around * odd * sine,
+                                   radial * even * sine + around * odd * cosine, up * even], axis=-1))
+        return np.moveaxis(np.concatenate(parts, axis=1), 0, 2)
 
     def modes(self, solid) -> 'FaceModes':
         """The modes of the solid (wall_motion.SolidModes) as motions of the plane, all of one partner first."""

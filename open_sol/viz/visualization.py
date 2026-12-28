@@ -471,15 +471,18 @@ def _with_unit(name, unit):
 
 
 def _draw_map(ax, values, extent, scale_and_unit, cmap, limits, colorbar_label, title, x_edges=None, y_edges=None,
-              colorbar_size='3%', triangulation=None, contours=0, axes=('x', 'y')):
+              colorbar_size='3%', triangulation=None, contours=0, axes=('x', 'y'), value_scale=1.0):
     """Cell map (_draw_cells; with a FieldData triangulation _draw_triangles instead) with colour bar, labels of the
-    value axes (axes, e.g. ('x', 'z') of a 3D y cut) in the axis length unit (scale, unit) and title."""
+    value axes (axes, e.g. ('x', 'z') of a 3D y cut) in the axis length unit (scale, unit) and title; the colour bar
+    shows value / value_scale."""
     scale, unit = scale_and_unit
     if triangulation is not None:
         mappable = _draw_triangles(ax, triangulation, extent, scale, cmap, *limits, contours=contours)
     else:
         mappable = _draw_cells(ax, values, extent, scale, cmap, *limits, x_edges, y_edges)
-    _colorbar(ax, mappable, colorbar_label, size=colorbar_size)
+    colorbar = _colorbar(ax, mappable, colorbar_label, size=colorbar_size)
+    if value_scale != 1.0:
+        colorbar.ax.yaxis.set_major_formatter(lambda value, _: f'{value / value_scale:g}')
     ax.set_xlabel(f'{axes[0]} ({unit})')
     ax.set_ylabel(f'{axes[1]} ({unit})')
     ax.set_title(title)

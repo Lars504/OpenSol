@@ -110,6 +110,7 @@ def _motion_result(session, solver, motion, feature_spec, options):
     ends = np.array([int(np.flatnonzero(present[:, index])[-1]) for index in names], dtype=np.int64)
     held = [index + 1 for index, end in zip(names, ends) if end == len(history.times) - 1 and history.held[end, index]]
     return {'kind': 'xy', 'x': np.array(history.times), 'x_label': 'Time', 'x_unit': 's', 'y_label': 'vortex motion',
+            'y_labels': {'1': 'number', 'J': 'energy', 'm': 'place'},
             'series': series, 'series_units': units, 'paths_left_out': max(len(names) - MAX_TRACKS, 0),
             'notes': solver.vortices.motion_notes(), 'warnings': solver.vortices.motion_warnings(),
             'lost': [{'time': time, 'where': where, 'vortices': list(numbers)}

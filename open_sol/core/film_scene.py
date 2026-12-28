@@ -54,16 +54,18 @@ class FilmWave:
     amplitude_text: str = ''                     # what that amplitude is: 'driven', 'zero-point motion'
     direction: int = 0                           # +1 runs counter-clockwise seen from +z, -1 clockwise, 0 neither
     direction_text: str = ''                     # wave_direction; '': no statement
+    solid_amplitudes: np.ndarray | None = None   # (k,) complex: of FilmScene.solid_shapes, per metre of amplitude
 
 
 @dataclass
 class FilmSnapshots:
     """Stored states of a run in time: thickness (k, n) [m], velocity (k, n, 3) [m/s] or None, temperature (k, n) [K]:
-    its change from rest, or None."""
+    its change from rest, or None; solid_amplitudes (k, s) of FilmScene.solid_shapes, or None."""
     times: np.ndarray
     thickness: np.ndarray
     velocity: np.ndarray | None = None
     temperature: np.ndarray | None = None
+    solid_amplitudes: np.ndarray | None = None
 
 
 @dataclass
@@ -198,6 +200,7 @@ class FilmBody:
     color: str = '#b9b4ab'
     kind: str = 'solid'                          # 'solid' | 'helium'
     coated: bool = True
+    whole: bool = False                          # of a planar film: its true surface in 3D, no cross-section
 
 
 @dataclass
@@ -232,6 +235,8 @@ class FilmScene:
                                                  # which can undo the traps, and nothing here contains that
     corners: list = field(default_factory=list)
     mirrors: list = field(default_factory=list)
+    solid_shapes: np.ndarray | None = None       # (s, n + b, 3) displacement per unit amplitude of the
+                                                 # vibrations of the solid: film nodes, then those of the `whole` bodies
     title: str = ''
     notes: list = field(default_factory=list)    # sentences a picture must not hide: what is left out or idealised
 
@@ -260,6 +265,13 @@ class FilmScene:
         expect('free_surface', self.free_surface, (len(self.cells),))
         expect('flow', self.flow, (n, 3))
         expect('light', self.light, (n,))
+        if self.solid_shapes is not None:
+            modes, whole = len(self.solid_shapes), sum(len(own.positions) for own in self.bodies if own.whole)
+            expect('solid_shapes', self.solid_shapes, (modes, n + whole, 3))
+            for wave in self.waves:
+                expect(f'solid_amplitudes of wave {wave.number}', wave.solid_amplitudes, (modes,))
+            if self.snapshots is not None:
+                expect('snapshot solid_amplitudes', self.snapshots.solid_amplitudes, (len(self.snapshots.times), modes))
         for energy in self.vortex_energies:
             expect('vortex energy', energy.energy, (n,))
         if not len(self.cells) or self.cells.min() < 0 or self.cells.max() >= n:
@@ -403,6 +415,8 @@ class FilmScene:
             arrays['flow'] = np.asarray(self.flow, dtype=np.float32)
         if self.light is not None:
             arrays['light'] = np.asarray(self.light, dtype=np.float32)
+        if self.solid_shapes is not None:
+            arrays['solid_shapes'] = np.asarray(self.solid_shapes, dtype=np.float32)
         for group, names in _LISTS.items():
             header[group] = [_pack(item, f'{group}_{i}_', names, arrays) for i, item in enumerate(getattr(self, group))]
         if self.snapshots is not None:                # the change alone: a wave of 1 fm is lost in a float32 thickness
@@ -420,7 +434,7 @@ class FilmScene:
         if header.pop('version') != FORMAT_VERSION:
             raise ValueError('film scene: stored by another version of the program; run the model again')
         entries = {name: arrays[name] for name in ('positions', 'cells', 'normals', 'thickness', 'free_surface')}
-        entries.update({name: arrays[name] if name in arrays else None for name in ('flow', 'light')})
+        entries.update({name: arrays[name] if name in arrays else None for name in ('flow', 'light', 'solid_shapes')})
         for group, names in _LISTS.items():
             entries[group] = [_TYPES[group](**item, **_unpack(f'{group}_{i}_', names, arrays))
                               for i, item in enumerate(header.pop(group, []))]
@@ -436,7 +450,7 @@ _PLAIN = ('kind', 'azimuthal_order', 'critical_speed', 'light_heating_left_out',
 _TYPES = {'bodies': FilmBody, 'waves': FilmWave, 'vortices': FilmVortex, 'pins': FilmPin, 'currents': FilmCurrent,
           'corners': FilmCorner, 'mirrors': FilmMirror, 'traps': FilmTrap, 'vortex_energies': FilmVortexEnergy}
 _LISTS = {'bodies': {'positions': np.float64, 'cells': np.int32, 'edges': np.int32},     # array fields: stored type
-          'waves': {'eta': np.complex64, 'velocity': np.complex64},
+          'waves': {'eta': np.complex64, 'velocity': np.complex64, 'solid_amplitudes': np.complex64},
           'vortices': {'position': np.float64, 'normal': np.float64, 'path': np.float64, 'path_times': np.float64,
                        'path_held': np.int32, 'path_gap': np.int32},
           'pins': {'position': np.float64}, 'currents': {'center': np.float64},
@@ -444,7 +458,7 @@ _LISTS = {'bodies': {'positions': np.float64, 'cells': np.int32, 'edges': np.int
                       'rise': np.complex64}, 'mirrors': {},
           'traps': {'position': np.float64, 'pass_position': np.float64}, 'vortex_energies': {'energy': np.float32}}
 _SNAPSHOT_ARRAYS = {'times': np.float64, 'thickness': np.float32, 'velocity': np.float32,
-                    'temperature': np.float32}
+                    'temperature': np.float32, 'solid_amplitudes': np.float64}
 _MOVING_ARRAYS = {'times': np.float64, 'velocity': np.float32, 'positions': np.float64, 'held': np.int32,
                   'current_quanta': np.int32}
 

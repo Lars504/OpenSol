@@ -426,6 +426,7 @@ def _motion_result(session, solver, motion, feature_spec, options):
         notes += orbit_notes(history, held, motion.duration, motion.samples)
         extra['held'] = held
     return {'kind': 'xy', 'x': np.array(history.times), 'x_label': 'Time', 'x_unit': 's', 'y_label': 'vortex motion',
+            'y_labels': {'1': 'number', 'J': 'energy', 'm': 'place'},
             'series': series, 'series_units': units, 'paths_left_out': history.count - shown,
             'notes': notes,
             'lost': [{'time': time, 'where': where, 'vortices': list(numbers)} for time, where, numbers in history.lost],

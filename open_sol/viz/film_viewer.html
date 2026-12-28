@@ -347,6 +347,9 @@ if (DATA.kind === 'strip') {
   film.mouth = new Uint8Array(2 * mouth.length); mouth.forEach((v, i) => { film.mouth[2 * i] = film.mouth[2 * i + 1] = v; });
   for (const B of bodies) { [B.P, B.C] = ribbon(B.P, B.C, -0.5 * WIDTH, 0.5 * WIDTH); B.K = 3; B.E = new Uint32Array(0); }
 }
+// whole bodies (a round solid under a film seen from above) are surfaces in 3D; their nodes move after those of the film
+let nodesBefore = NODES; for (const B of bodies) if (B.whole) { B.first = nodesBefore; nodesBefore += B.P.length / 3; }
+const SOLID = DATA.solid ? { modes: DATA.solid.modes, shapes: scaled(DATA.solid.shapes), nodes: nodesBefore } : null, WHOLE = bodies.some((B) => B.whole);
 const N = film.H.length, T = film.C.length / film.K;
 const SLAB = DATA.kind === 'planar' || DATA.kind === 'strip';
 if (!bodies.some((B) => !B.helium)) {        // no solid given: the coated surface itself
@@ -380,12 +383,13 @@ function crestPhase(w) {                     // the phase at which the wave stan
   return top < 0 ? theta + Math.PI : theta;                  // a crest rather than a trough
 }
 // a run in time: change[k] = thickness at stored time k minus the film at rest [m]
-const RUN = { times: null, change: null, largest: 0, velocity: null, warmth: null, warmest: null };   // warmth: change of the temperature [K]
+const RUN = { times: null, change: null, largest: 0, velocity: null, warmth: null, warmest: null, solid: null };   // warmth: change of the temperature [K]
 if (DATA.snapshots) {
   const S = DATA.snapshots, all = scaled(S.change), v = S.velocity ? scaled(S.velocity) : null;
   RUN.times = S.times;
   const states = (values) => S.times.map((_, k) => widened(values.slice(k * NODES, (k + 1) * NODES)));
   RUN.change = states(all);
+  RUN.solid = S.solid;
   if (S.temperature) { RUN.warmth = states(scaled(S.temperature)); RUN.warmest = RUN.warmth.reduce(([lo, hi], row) => { const [a, b] = minmax(row); return [Math.min(lo, a), Math.max(hi, b)]; }, [0, 0]); }
   for (const row of RUN.change) for (let i = 0; i < N; i++) if (inFilm[i]) RUN.largest = Math.max(RUN.largest, Math.abs(row[i]));
   if (v) RUN.velocity = S.times.map((_, k) => wide3(v.subarray(3 * k * NODES, 3 * (k + 1) * NODES)));
@@ -577,7 +581,7 @@ function dataBounds(mirrored) {
     for (let c = 0; c < 3; c++) { if (p[c] < lo[c]) lo[c] = p[c]; if (p[c] > hi[c]) hi[c] = p[c]; } } };
   take(film.P); for (const B of bodies) take(B.P);
   if (TURN) { const r = hi[0]; lo[0] = lo[1] = -r; hi[0] = hi[1] = r; }
-  if (SLAB) lo[2] -= DEPTH;
+  if (SLAB && !WHOLE) lo[2] -= DEPTH;
   if (!mirrored) return [lo, hi];
   return [[0, 1, 2].map((c) => Math.min(...MIRROR_IMAGES.map((I) => I.a[c] > 0 ? lo[c] + I.b[c] : I.b[c] - hi[c]))),
           [0, 1, 2].map((c) => Math.max(...MIRROR_IMAGES.map((I) => I.a[c] > 0 ? hi[c] + I.b[c] : I.b[c] - lo[c])))];
@@ -654,6 +658,7 @@ precision highp float; precision highp int;
 const VS = SHARED_GLSL + `
 layout(location = 0) in vec3 aPos; layout(location = 1) in vec3 aLift; layout(location = 2) in vec3 aShade; layout(location = 3) in vec3 aFlag;
 layout(location = 4) in vec4 aH; layout(location = 5) in vec4 aW; layout(location = 6) in vec3 aGr; layout(location = 7) in vec3 aGi;
+layout(location = 8) in vec3 aSr; layout(location = 9) in vec3 aSi; uniform float uSway;   // displacement of the solid with its film
 uniform mat4 uView; uniform mat4 uProj; uniform vec3 uCenter; uniform vec3 uMirA; uniform vec3 uMirB;
 uniform int uTurn; uniform float uPhi0; uniform float uDPhi; uniform int uOrder; uniform int uStanding;
 uniform float uLift; uniform float uAmp; uniform float uTheta;
@@ -666,7 +671,7 @@ void main() {
   float drawn = f * now * aW.w; vEta = f * now; vH = aH.x; vSpeed = aW.z; vMouth = aFlag.z;
   vec3 slope = aH.yzw * uLift + uAmp * f * (aGr * c - aGi * s);
   if (uTurn == 1 && uOrder > 0) slope.y += uAmp * (uStanding == 1 ? -m * sin(m * phi) * now : m * (aW.x * s + aW.y * c)) / max(aPos.x, 1e-9);
-  vec3 p = aPos + aLift * (aFlag.y * (aH.x * uLift + uAmp * drawn));
+  vec3 p = aPos + aLift * (aFlag.y * (aH.x * uLift + uAmp * drawn)) + uSway * (aSr * cos(uTheta) - aSi * sin(uTheta));
   vec3 n = aShade;
   if (aFlag.y > 0.5) n -= slope - aShade * dot(slope, aShade);
   float cp = cos(phi), sp = sin(phi);
@@ -736,7 +741,7 @@ void main() {
   float sky = 0.5 + 0.5 * dot(R, up), lamp = smoothstep(0.70, 1.0, dot(R, key)), rim = pow(1.0 - nv, 4.0);
   vec3 col = base * (0.62 + 0.46 * wrap * wrap);                                       // the liquid's own colour
   vec3 mirrored = mix(vec3(0.42, 0.50, 0.60), vec3(0.96, 0.98, 1.0), smoothstep(0.25, 0.95, sky));
-  col = mix(col, mirrored, 0.05 + 0.42 * rim) + vec3(0.16) * lamp + vec3(0.42) * pow(max(dot(N, normalize(key + V)), 0.0), 110.0);
+  col = mix(col, mirrored, 0.05 + 0.42 * rim) + (uShow == 0 ? 1.0 : 0.35) * (vec3(0.16) * lamp + vec3(0.42) * pow(max(dot(N, normalize(key + V)), 0.0), 110.0));   // little shine on colours that are read as values
   col = mix(col, vec3(1.0), foam);
   col = mix(col, vec3(0.03, 0.07, 0.15), core);
   outColor = vec4(col, clamp(alpha + 0.3 * rim + foam + core, 0.0, 1.0));
@@ -781,10 +786,10 @@ class Mesh {
   // heights and waves of that film node (fillHeights, fillWaves); between([node, node2, weight], depth): those between two
   // nodes, with a depth of the helium of its own [m]
   constructor() { this.clear(); }
-  clear() { this.fixed = []; this.nodeOf = []; this.index = []; this.n = 0; this.pairs = null; }
+  clear() { this.fixed = []; this.nodeOf = []; this.solidOf = []; this.index = []; this.n = 0; this.pairs = null; }
   between(v, [, other, weight], depth, rise = null) { (this.pairs = this.pairs || []).push([v, other, weight, depth, rise]); return v; }   // rise: [corner, point of it, place 0 .. 1 along the fillet]
-  add(p, lift, shade, flag, node) { this.fixed.push(p[0], p[1], p[2], lift[0], lift[1], lift[2], shade[0], shade[1], shade[2], flag[0], flag[1], flag[2]);
-    this.nodeOf.push(node); return this.n++; }
+  add(p, lift, shade, flag, node, solid) { this.fixed.push(p[0], p[1], p[2], lift[0], lift[1], lift[2], shade[0], shade[1], shade[2], flag[0], flag[1], flag[2]);
+    this.nodeOf.push(node); this.solidOf.push(solid === undefined ? node : solid); return this.n++; }
   upload(mode) {
     this.mode = mode || gl.TRIANGLES; this.count = this.index.length; this.nodeOf = Int32Array.from(this.nodeOf);
     this.vao = this.vao || gl.createVertexArray(); gl.bindVertexArray(this.vao);
@@ -800,8 +805,16 @@ class Mesh {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.b2); gl.bufferData(gl.ARRAY_BUFFER, this.a2, gl.DYNAMIC_DRAW);
       for (const [k, size, at] of [[5, 4, 0], [6, 3, 16], [7, 3, 28]]) { gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, size, gl.FLOAT, false, 40, at); }
     }
+    if (SOLID && this.n && this.solidOf[0] >= 0) {               // what moves with the solid
+      this.b3 = this.b3 || gl.createBuffer(); this.a3 = new Float32Array(6 * this.n);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.b3); gl.bufferData(gl.ARRAY_BUFFER, this.a3, gl.DYNAMIC_DRAW);
+      for (const k of [8, 9]) { gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, 3, gl.FLOAT, false, 24, 12 * (k - 8)); }
+    }
     gl.bindVertexArray(null); return this;
   }
+  fillSway() { if (!this.b3) return; const a = this.a3;
+    for (let v = 0; v < this.n; v++) { const o = 3 * this.solidOf[v]; for (let c = 0; c < 3; c++) { a[6 * v + c] = sway.re[o + c]; a[6 * v + 3 + c] = sway.im[o + c]; } }
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.b3); gl.bufferSubData(gl.ARRAY_BUFFER, 0, a); }
   fillHeights() { if (!this.b1) return; const a = this.a1;
     for (let v = 0; v < this.n; v++) { const i = this.nodeOf[v]; a[4 * v] = now.H[i];
       a[4 * v + 1] = now.gH[3 * i]; a[4 * v + 2] = now.gH[3 * i + 1]; a[4 * v + 3] = now.gH[3 * i + 2]; }
@@ -827,7 +840,7 @@ let filmMeshes = [], capMeshes = [], solids = [], lines = [];
 let fillets = [];
 
 function buildFilm() {
-  for (const m of [...filmMeshes, ...capMeshes, ...lines.filter((l) => l.film)]) { for (const b of [m.b0, m.b1, m.b2, m.ib]) if (b) gl.deleteBuffer(b); gl.deleteVertexArray(m.vao); }
+  for (const m of [...filmMeshes, ...capMeshes, ...lines.filter((l) => l.film)]) { for (const b of [m.b0, m.b1, m.b2, m.b3, m.ib]) if (b) gl.deleteBuffer(b); gl.deleteVertexArray(m.vao); }
   filmMeshes = []; capMeshes = []; lines = lines.filter((l) => !l.film);
   const shade = cornerNormals(film.C, film.K, cellNormal, cellSizeOf, N), top = new Mesh();
   if (TURN) {
@@ -919,13 +932,13 @@ function buildSolids() {
         for (const i of B.C) section.index.push(i); solids.push(Object.assign(section.upload(), { colour, cap: true, helium: B.helium })); }
       continue;
     }
-    const [P, C] = SLAB ? extruded(B.P, B.C) : [B.P, B.C], [normals, sizes] = faceNormals(P, C);
+    const [P, C] = SLAB && !B.whole ? extruded(B.P, B.C) : [B.P, B.C], solidNode = (i) => SOLID && B.whole ? B.first + i : -1, [normals, sizes] = faceNormals(P, C);
     const shade = cornerNormals(C, 3, normals, sizes, P.length / 3), mesh = new Mesh();
-    for (let q = 0; q < C.length; q++) mesh.index.push(mesh.add(point(P, C[q]), ZERO, point(shade, q), ZERO, -1));
+    for (let q = 0; q < C.length; q++) mesh.index.push(mesh.add(point(P, C[q]), ZERO, point(shade, q), ZERO, -1, solidNode(C[q])));
     if (!B.deep) solids.push(Object.assign(mesh.upload(), { colour, helium: B.helium }));
     if (B.helium) { if (B.deep) deepHole(B, P, C); continue; }
     const E = B.E.length && !SLAB ? B.E : sharpEdges(P, C, normals), edge = new Mesh();
-    for (const i of E) edge.index.push(edge.add(point(P, i), ZERO, UP, ZERO, -1));
+    for (const i of E) edge.index.push(edge.add(point(P, i), ZERO, UP, ZERO, -1, solidNode(i)));
     if (edge.n) lines.push(edge.upload(gl.LINES));
   }
 }
@@ -1061,7 +1074,31 @@ function setWave() {
   if (energy) now.speed.set(energy);                          // the colour's place in the shader; the flow is not shown then
   else if (now.flow && state.show !== 'temperature') for (let i = 0; i < N; i++) now.speed[i] = Math.hypot(now.flow[3 * i], now.flow[3 * i + 1], now.flow[3 * i + 2]);
   for (const m of [...filmMeshes, ...capMeshes, ...fillets, ...lines]) m.fillWaves();
+  setSway();
 }
+// the displacement of the solid and the film on it, in the unit of the wave: per value 1 of the wave arrays
+const sway = { re: null, im: null, reach: 0 };
+function swayParts(parts, out) { out.fill(0); const n = out.length;
+  for (let k = 0; k < SOLID.modes; k++) if (parts[k]) for (let i = 0; i < n; i++) out[i] += parts[k] * SOLID.shapes[k * n + i]; }
+function swayTop(re, im) { let top = 0; for (let i = 0; i < re.length; i += 3) { let a = 0, b = 0, ab = 0;     // the largest swing over a period
+    for (let c = 0; c < 3; c++) { a += re[i + c] ** 2; b += im ? im[i + c] ** 2 : 0; ab += im ? re[i + c] * im[i + c] : 0; }
+    top = Math.max(top, 0.5 * (a + b) + Math.hypot(0.5 * (a - b), ab)); } return Math.sqrt(top); }
+function setSway() {
+  if (!SOLID) return; const size = 3 * SOLID.nodes, unit = 1 / (RUN.largest || 1);
+  if (!sway.re) { sway.re = new Float32Array(size); sway.im = new Float32Array(size); }
+  sway.re.fill(0); sway.im.fill(0); sway.reach = 0;
+  if (movesWave()) { const w = WAVES[state.move]; swayParts(w.solid[0], sway.re); swayParts(w.solid[1], sway.im); sway.reach = w.sway = w.sway || swayTop(sway.re, sway.im); }
+  else if (state.move === 'run' && RUN.solid) {
+    if (RUN.sway === undefined) { RUN.sway = 0; for (const row of RUN.solid) { swayParts(row, sway.re); RUN.sway = Math.max(RUN.sway, unit * swayTop(sway.re)); } }
+    const k = clamp(RUN.times.findIndex((t) => t >= state.time), 1, RUN.times.length - 1) || 1, w = clamp((state.time - RUN.times[k - 1]) / ((RUN.times[k] - RUN.times[k - 1]) || 1), 0, 1);
+    swayParts(RUN.solid[k - 1].map((a, m) => unit * (a + w * (RUN.solid[k][m] - a))), sway.re); sway.reach = RUN.sway; }
+  for (const m of [...filmMeshes, ...solids, ...lines]) m.fillSway();
+}
+function swayScale() {                       // length units drawn for the value 1: as the wave, less where the solid would swing too far for a picture
+  const amp = waveScale().amp; return sway.reach > 0 && amp > 0 ? amp * Math.min(1, 0.12 * SIZE / (amp * sway.reach)) : 0; }
+function swayAt(node) {                      // drawn displacement of a film node now
+  const S = SOLID ? swayScale() : 0; if (!S || !sway.re) return ZERO; const t = movesWave() ? state.theta : 0, c = S * Math.cos(t), s = S * Math.sin(t);
+  return [0, 1, 2].map((q) => c * sway.re[3 * node + q] - s * sway.im[3 * node + q]); }
 
 // ---------- particles that drift with the flow ----------
 const PARTICLES = 620, TRAIL = 15, TRAIL_STEP = 0.045;   // pieces of a trail, seconds of the page between two of them
@@ -1120,6 +1157,7 @@ function onSurface(p, W, standing) {
   for (let k = 0; k < film.K; k++) { const n = film.C[i + k], o = 3 * n, b = p.b[k]; h += b * (now.H[n] * liftUnits() + W * now.bend[n] * (now.re[n] * c - now.im[n] * s));
     x += b * film.P[o]; y += b * film.P[o + 1]; z += b * film.P[o + 2]; lx += b * film.L[o]; ly += b * film.L[o + 1]; lz += b * film.L[o + 2]; }
   x += h * lx; y += h * ly; z += h * lz;
+  if (SOLID) { const u = swayAt(film.C[i]); x += u[0]; y += u[1]; z += u[2]; }
   return TURN ? [x * Math.cos(p.phi), x * Math.sin(p.phi), z] : [x, y, z];
 }
 function flowShown() { return state.show !== 'energy' && state.flow && flowKnown() && !!now.flow; }
@@ -1152,7 +1190,8 @@ function resetCamera() { look = null; flight = null; flowIn(null); cam.az = HOME
 const HULL = (() => {                         // points of the object the fit keeps in the picture, a few hundred
   const out = [], take = (P, dz) => { const n = P.length / 3, step = Math.max(1, Math.floor(n / 240)); for (let i = 0; i < n; i += step) out.push([P[3 * i], P[3 * i + 1], P[3 * i + 2] + dz]);
     for (let c = 0; c < 3; c++) for (const sign of [1, -1]) { let best = 0; for (let i = 0; i < n; i++) if (sign * P[3 * i + c] > sign * P[3 * best + c]) best = i; if (n) out.push([P[3 * best], P[3 * best + 1], P[3 * best + 2] + dz]); } };
-  take(film.P, 0); for (const B of bodies) { take(B.P, 0); if (SLAB) take(B.P, -DEPTH); }
+  take(film.P, 0); for (const B of bodies) { take(B.P, 0); if (SLAB && !B.whole) take(B.P, -DEPTH); }
+  if (SOLID) for (const p of out.slice()) if (p[2] > -0.1 * SIZE) for (const d of [-0.08 * SIZE, 0.08 * SIZE]) out.push([p[0] + d, p[1], p[2]], [p[0], p[1] + d, p[2]]);   // room to swing
   return TURN ? out.flatMap((p) => Array.from({ length: 32 }, (_, k) => [p[0] * Math.cos(k * Math.PI / 16), p[0] * Math.sin(k * Math.PI / 16), p[2]])) : out;
 })();
 // a look at a part of the film { middle, half, trap }: the camera flies there (aimAt, fly) and stays until it is moved by hand
@@ -1277,7 +1316,7 @@ function setUniforms(view, proj) {
   gl.uniformMatrix4fv(u.uView, false, view); gl.uniformMatrix4fv(u.uProj, false, proj); gl.uniform3fv(u.uCenter, center);
   gl.uniform1i(u.uTurn, TURN ? 1 : 0); gl.uniform1f(u.uPhi0, 0); gl.uniform1f(u.uDPhi, 0);
   gl.uniform1i(u.uOrder, movesWave() ? ORDER : 0); gl.uniform1i(u.uStanding, movesWave() && WAVES[state.move].pattern === 'standing' ? 1 : 0);
-  gl.uniform1f(u.uLift, liftUnits()); gl.uniform1f(u.uAmp, W.amp); gl.uniform1f(u.uTheta, movesWave() ? state.theta : 0);
+  gl.uniform1f(u.uLift, liftUnits()); gl.uniform1f(u.uAmp, W.amp); gl.uniform1f(u.uSway, SOLID ? swayScale() : 0); gl.uniform1f(u.uTheta, movesWave() ? state.theta : 0);
   gl.uniform1i(u.uShow, { thickness: 0, wave: 1, speed: 2, energy: 3, temperature: 2 }[state.show]); gl.uniform3fv(u.uBelow, hexRgb(DATA.colors.energy_below)); gl.uniform3fv(u.uStops, nineStops(stops()));
   // colours in units of the upper limit: heights of 1e-15 m are below what the shader's numbers resolve
   const top = Math.max(Math.abs(lo), Math.abs(hi)) || 1;
@@ -1372,13 +1411,30 @@ function numbersAt(x, y) {
 
 // ---------- overlay: vortices, currents, paths, heading, legend, statement, scale bar ----------
 const nodeNear = new WeakMap();
-function surfaceHeight(p) {                  // drawn height of the film, as it stands now, at a point of the solid's surface
-  if (TURN) return filmTop();
+function nodeAt(p) {                         // the film node nearest to a point
   let at = nodeNear.get(p), best = Infinity;
   if (at === undefined) { for (let i = 0; i < N; i++) { if (!inFilm[i]) continue; const d = (film.P[3 * i] - p[0]) ** 2 + (film.P[3 * i + 1] - p[1]) ** 2 + (film.P[3 * i + 2] - p[2]) ** 2; if (d < best) { best = d; at = i; } } nodeNear.set(p, at); }
-  const t = movesWave() ? state.theta : 0; return film.H[at] * liftUnits() + waveScale().amp * now.bend[at] * (now.re[at] * Math.cos(t) - now.im[at] * Math.sin(t));
+  return at;
 }
-const lifted = (p, n, I, high) => { const q = plus(p, n, (high === undefined ? surfaceHeight(p) : high) + 0.004 * sizeShown()); return q.map((v, c) => v * I.a[c] + I.b[c]); };
+const placeOf = new WeakMap(); let cellsOf = null;
+function nodesAt(p) {                        // [[film node, share]] that a point of the solid's surface lies between: of a plane its triangle, else the nearest
+  let found = placeOf.get(p); if (found) return found;
+  const at = nodeAt(p); found = [[at, 1]];
+  if (DATA.kind === 'planar') {
+    if (!cellsOf) { cellsOf = Array.from({ length: N }, () => []); for (let t = 0; t < T; t++) for (let c = 0; c < 3; c++) cellsOf[film.C[3 * t + c]].push(t); }
+    let best = -Infinity;
+    for (const t of cellsOf[at]) { const [a, b, c] = [0, 1, 2].map((k) => film.C[3 * t + k]), X = (i) => film.P[3 * i] - p[0], Y = (i) => film.P[3 * i + 1] - p[1];
+      const parts = [X(b) * Y(c) - X(c) * Y(b), X(c) * Y(a) - X(a) * Y(c), X(a) * Y(b) - X(b) * Y(a)], sum = parts[0] + parts[1] + parts[2], least = Math.min(...parts.map((v) => v / sum));
+      if (least > best) { best = least; const kept = parts.map((v) => Math.max(v / sum, 0)), all = kept[0] + kept[1] + kept[2]; found = [a, b, c].map((i, k) => [i, kept[k] / all]); } }
+  }
+  placeOf.set(p, found); return found;
+}
+function surfaceHeight(p) {                  // drawn height of the film, as it stands now, at a point of the solid's surface
+  if (TURN) return filmTop();
+  const t = movesWave() ? state.theta : 0, c = Math.cos(t), s = Math.sin(t), lift = liftUnits(), amp = waveScale().amp;
+  return nodesAt(p).reduce((sum, [at, share]) => sum + share * (film.H[at] * lift + amp * now.bend[at] * (now.re[at] * c - now.im[at] * s)), 0);
+}
+const lifted = (p, n, I, high) => { const q = plus(SOLID ? nodesAt(p).reduce((sum, [at, share]) => plus(sum, swayAt(at), share), p) : p, n, (high === undefined ? surfaceHeight(p) : high) + 0.004 * sizeShown()); return q.map((v, c) => v * I.a[c] + I.b[c]); };
 const facing = (p, n, I) => { const w = n.map((v, c) => v * I.a[c]), eye = cam.target.map((t, i) => t + cam.dist * eyeDir()[i]);
   return dot(w, norm(sub(eye, p.map((v, c) => v * I.a[c] + I.b[c] - center[c])))); };
 function frameOf(n) { const e1 = norm(Math.abs(n[0]) < 0.9 ? cross(n, [1, 0, 0]) : cross(n, [0, 1, 0])); return [e1, cross(n, e1)]; }
@@ -1498,6 +1554,7 @@ function statement() {
   // what the picture exaggerates, always written into it
   const out = ['Film height ' + times(state.lift)], w = waveScale(), unit = waveUnit();
   if (w.amp > 0) out.push(w.same ? 'change of height ' + times(state.lift) : unit ? (state.move === 'run' ? 'change of height ' : 'wave height ') + times(w.amp * LENGTH_SCALE / unit) : 'wave: shape only, its height is not to scale');
+  if (SOLID && state.solid && swayScale() > 0) out.push(unit ? 'motion of the solid ' + times(swayScale() * LENGTH_SCALE / unit) : 'motion of the solid: shape only');
   if (CORNERS.length) out.push('helium in corners at true size');
   if (state.vortices && VORTICES.length && state.show !== 'speed' && state.show !== 'energy') out.push('whirls are symbols, not to scale');
   return out.join('  ·  ');
@@ -1786,7 +1843,9 @@ function syncNotes() {
   if (VORTICES.length && state.show !== 'speed' && state.show !== 'energy') out.push('A vortex core is about 0.1 nm wide: its whirl is a symbol, turning as the flow does.' + (VORTICES.length > MAX_WHIRLS ? ' Only the first ' + MAX_WHIRLS + ' whirls are drawn; the marks are complete.' : ''));
   if (flowShown()) out.push('Particles follow the flow; fast flow near cores is slowed down for the eye.');
   if (state.flow && CAN.speed && !flowKnown()) out.push('No particles here: the run keeps no flow for the later places of its vortices (Film at rest shows that of the start).');
-  if (SLAB) out.push(DATA.kind === 'strip' ? 'A film in one dimension: its width across and the depth of the solid are free choices of the drawing.' : 'The depth of the solid is a free choice of the drawing.');
+  if (SOLID && sway.reach > 0 && waveScale().amp > 0) { const share = swayScale() / waveScale().amp;
+    out.push('The solid moves too: up to ' + fmt(sway.reach, 2) + ' × as far as the film gets thicker or thinner' + (share < 0.99 ? ', drawn ' + fmt(sway.reach * share, 2) + ' × as far.' : '.')); }
+  if (SLAB && !WHOLE) out.push(DATA.kind === 'strip' ? 'A film in one dimension: its width across and the depth of the solid are free choices of the drawing.' : 'The depth of the solid is a free choice of the drawing.');
   if (TURN) out.push('An axisymmetric film, turned around its axis' + (state.cut > 0 ? ' and cut open by ' + state.cut + '°.' : '.'));
   if (state.mirror) out.push('Shown with its mirror images (' + DATA.mirrors.map((M) => M.axis).join(', ') + ').');
   $('notes').replaceChildren(...[...out, ...DATA.notes].map((text) => item('li', { textContent: text })));
