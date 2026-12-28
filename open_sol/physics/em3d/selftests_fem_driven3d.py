@@ -335,8 +335,10 @@ def _check_current(results_by_name):
 _GUIDE_A, _GUIDE_B, _GUIDE_LENGTH = 0.02, 0.01, 0.04   # PEC guide [m]: broad side y, narrow z, length x
 _GUIDE_FREQUENCY = 10e9                                 # TE10 only (cutoffs 7.5 / 15 GHz)
 _GUIDE_POST = (0.018, 0.006, 0.0, 0.022, 0.010, 0.01, 6.0)   # off-centre full-height dielectric post, eps
-_ADAPTIVE_DELTA_S = 0.02
-_ADAPTIVE_FINAL_DELTA_S = 0.05    # the last level's max |delta S|
+# max |delta S| 1.5e-3, 6.6e-4, 2.1e-4 (levels 1 to 3): met at level 2, after two indicators and two delta S; 1.29 at
+# level 2 when the sign of a port mode depended on the mesh (fem_ports3d header "Phase")
+_ADAPTIVE_DELTA_S = 1e-3
+_ADAPTIVE_FINAL_DELTA_S = 5e-3    # the last level's max |delta S|
 
 
 def _adaptive_specs():
@@ -367,7 +369,7 @@ def _adaptive_specs():
 
 def _check_adaptive(results_by_name):
     """Convergence report: the element count grows, the raw indicator total falls from level 0 to the last level that
-    has one, max |delta S| falls between the first and last level that report it and ends <= 0.05."""
+    has one, max |delta S| falls between the first and last level that report it and ends <= 5e-3."""
     from ...model.selftest_helpers import skip_result
     if not results_by_name:
         return skip_result('gmsh not found (set OPEN_SOL_GMSH or put gmsh on PATH)')
@@ -435,8 +437,8 @@ FEM_DRIVEN_3D_CASES = (
         description='GPU (model layer, gmsh; skipped without gmsh): em_fdfd_3d frequency_domain at 10 GHz on a PEC '
                     'guide (20 x 10 x 40 mm) with an off-centre full-height eps 6 post between two TE10 wave ports, '
                     "adaptation 'adaptive' (fem_indicator3d residual indicator, gmsh size points / background view) "
-                    'with delta_s 0.02 alone, up to 3 levels at growth 1.8: the element count grows, the raw '
-                    'indicator total falls, max |delta S| falls and ends <= 0.05. error = number of '
+                    'with delta_s 1e-3 alone, up to 3 levels at growth 1.8: the element count grows, the raw '
+                    'indicator total falls, max |delta S| falls and ends <= 5e-3. error = number of '
                     'failed sub-checks, tolerance 0.',
         specs=_adaptive_specs,
         check=_check_adaptive,

@@ -98,9 +98,9 @@ from .vortex_light import film_mass, film_temperature, is_warmed, local_helium
 from .vortex_motion import VortexArray, VortexHistory
 from .vortex_orbits import OrbitLog
 from .vortex_pinning import FREE, PIN_FORCE, Pinning, PinSites, SurfacePinning, step_depth, wall_barrier
-from .vortex_signal import MATCH_WEIGHT, SplittingResponse, pair_sizes
+from .vortex_signal import MATCH_WEIGHT, REAL_JOINT_MODE, REAL_MODE, SplittingResponse, most_real, pair_sizes
 from .vortex_start import film_mismatch, film_note, held_states, left_text, place_start
-from .wall_flow import wall_flow
+from .wall_flow import WallWaves, wall_flow
 
 CORE_RADIUS = 1e-10            # [m] "approximately 1 A": G. W. Rayfield, F. Reif, Phys. Rev. 136 (1964) A1194 (vortex rings
                                # in superfluid helium-4)
@@ -207,7 +207,9 @@ class FilmVortices:
         self._pin_sites = None                     # PinSites of the film at rest now (None: no sites)
         self._resting = False                      # inside the static solve without the flow
         self._sense = 1.0                          # -1 while the waves of the reversed flow are solved
-        self.response = None                     # SplittingResponse of the last `splitting`: planar films, wall at rest
+        self.response = None                     # SplittingResponse of the last `splitting`: planar films
+        self.path = None                         # history(solver) of a vortex_motion feature
+        self.swing = None                        # swing.Swing of a swing feature
         self._solution = self._velocity = None     # FlowSolution of `present` and its velocity
         self._rest_thickness = self._rest_edges = None
         solver.set_background_velocity(_NAME, lambda owner, space: self.velocity(space))
@@ -985,18 +987,7 @@ class FilmVortices:
         rest = solver.new_film(terms=False)
         found = self._modes_at_rest(rest, int(eigen_solve.info['requested']))
         modes = sorted(found.modes, key=lambda mode: abs(mode.frequency - solver.target_frequency))
-        phi, eta = (np.stack(parts, axis=1) for parts in zip(*(self._halves(mode) for mode in modes)))
-        omega = np.array([mode.omega.real for mode in modes])
-        weights = 1.0 / np.array([4.0 * mode.total_energy for mode in modes])                   # 1 / x^H K0 x
-        scale = np.sqrt(omega * weights)
-
-        def scaled(product):
-            """sqrt(omega_a omega_b) x_a^H K1 x_b in the scaled basis [rad/s]."""
-            return 1j * (product - product.conj().T) * scale[:, None] * scale
-
-        def coupling(velocity):
-            return scaled(self._film_coupling(rest, velocity, phi, eta) if rest.wall is None else
-                          self._wall_coupling(rest, velocity, phi, eta, omega))
+        phi, eta, omega, weights, scale, scaled, coupling = self._waves_at_rest(rest, modes)
         total = coupling(self.velocity(rest.space))
         sources, parts = [], []
         for source, velocity in self.single_flows():
@@ -1006,9 +997,7 @@ class FilmVortices:
         if self.outline:
             return self._ring_rows(eigen_solve, rest, modes, weights, energies, sources, parts, total)
         rows, notes, running_pairs = [], [], []
-        turns = [scaled(self._film_coupling(rest, flow, phi, eta)) for flow in self._rigid_rotations(rest.space)]
-        if rest.wall is not None:
-            turns = [turn + part for turn, part in zip(turns, self._solid_turns(rest, modes))]
+        turns = self._turns(rest, modes, scaled, phi, eta)
         fraction = float(mobile_fractions(solver.helium, rest.thickness)[0].mean())
         least = LEAST_TURN * fraction
         solved = [(mode.frequency, self._shares(mode, rest, energies, weights), number)
@@ -1055,10 +1044,8 @@ class FilmVortices:
             crests = mode_crests(solver, eta[:rest.space.n_dofs] * np.sqrt(weights) @ running)
             self.pair_crests = {number: (math.nan if order is None else order, share)
                                 for number, order, share in zip(numbers, crests.orders, crests.shares)}
-            if isinstance(self.flow, FilmFlow) and rest.wall is None:          # it knows the waves of the film alone
-                mobile = rest.density * mobile_fractions(solver.helium, rest.thickness)[0]
-                self.response = SplittingResponse(self.flow, mobile / self.flow.root ** 2, phi, eta, scale, omega,
-                                                  running_pairs, self._cores)
+            if isinstance(self.flow, FilmFlow):
+                self._set_response(rest, phi, eta, scale, omega, running_pairs, notes)
         paired = np.zeros(len(omega))
         for _, basis in pairs:
             paired += (basis ** 2).sum(axis=1)
@@ -1085,6 +1072,70 @@ class FilmVortices:
             notes.append('a resonance at the end of the list may have its partner beyond it, such a pair has no row: '
                          'ask the study for one more resonance')
         return rows, notes
+
+    def _waves_at_rest(self, rest, modes) -> tuple:
+        """(phi^, eta, omega, weights 1 / x^H K0 x, scale, scaled(product), coupling(velocity)) of modes at rest (header
+        "Splitting")."""
+        phi, eta = (np.stack(parts, axis=1) for parts in zip(*(self._halves(mode) for mode in modes)))
+        omega = np.array([mode.omega.real for mode in modes])
+        weights = 1.0 / np.array([4.0 * mode.total_energy for mode in modes])
+        scale = np.sqrt(omega * weights)
+
+        def scaled(product):
+            """sqrt(omega_a omega_b) x_a^H K1 x_b in the scaled basis [rad/s]."""
+            return 1j * (product - product.conj().T) * scale[:, None] * scale
+
+        def coupling(velocity):
+            return scaled(self._film_coupling(rest, velocity, phi, eta) if rest.wall is None else
+                          self._wall_coupling(rest, velocity, phi, eta, omega))
+        return phi, eta, omega, weights, scale, scaled, coupling
+
+    def _turns(self, rest, modes, scaled, phi, eta) -> list:
+        """H_ab of the rigid rotations."""
+        turns = [scaled(self._film_coupling(rest, flow, phi, eta)) for flow in self._rigid_rotations(rest.space)]
+        if rest.wall is not None:
+            turns = [turn + part for turn, part in zip(turns, self._solid_turns(rest, modes))]
+        return turns
+
+    def present_flows(self, response) -> np.ndarray:
+        """(1, k, k) H_ab [rad/s] of the flow for the vortices where they are now."""
+        self._require_flow()
+        present = self.present
+        return response.matrices(present.positions[None], present.quanta[None],
+                                 present.hole_quanta[None].astype(np.float64))
+
+    def response_at(self, frequency, count) -> tuple:
+        """(SplittingResponse or None, [solid_share of each of its pairs], notes) of the `count` waves at rest nearest a
+        frequency [Hz], on a plane: for a study that solves no modes."""
+        self._require_flow()
+        solver, kept, notes = self.solver, self.response, []
+        rest = solver.new_film(terms=False)
+        modes = sorted(solve_film_modes(rest, frequency, count, eigen_solver=solver.eigen_solver, what=AT_REST).modes,
+                       key=lambda mode: abs(mode.frequency - frequency))
+        phi, eta, omega, _, scale, scaled, coupling = self._waves_at_rest(rest, modes)
+        turns, total = self._turns(rest, modes, scaled, phi, eta), coupling(self.velocity(rest.space))
+        least = LEAST_TURN * float(mobile_fractions(solver.helium, rest.thickness)[0].mean())
+        pairs = [(first + 1, basis, math.copysign(1.0, (basis.T @ turns[0] @ basis)[0, 1].imag))
+                 for first, basis in self._find_pairs(omega, turns, total, least, notes, slice(None))]
+        self.response = None
+        self._set_response(rest, phi, eta, scale, omega, pairs, notes)
+        found, self.response = self.response, kept
+        shares = [float((basis ** 2).sum(axis=1) @ [mode.solid_share for mode in modes]) / 2.0 for _, basis, _ in pairs]
+        return found, shares, notes
+
+    def _set_response(self, rest, phi, eta, scale, omega, pairs, notes) -> None:
+        """`response` of these modes at rest."""
+        phi, eta, left = most_real(phi, eta)
+        if left > (REAL_MODE if rest.wall is None else REAL_JOINT_MODE):
+            notes.append('no vortex_signal and no splitting along a path: ' + (
+                f'the waves at rest are not real ({left:.2g})' if rest.wall is None else
+                f'with these losses of the solid the joint waves do not stand still in phase ({left:.2g} of them lies '
+                f'a quarter period off, up to {REAL_JOINT_MODE:g} is allowed): it takes a smaller '
+                'mechanical_loss_factor'))
+            return
+        mobile = rest.density * mobile_fractions(self.solver.helium, rest.thickness)[0]
+        self.response = SplittingResponse(self.flow, mobile / self.flow.root ** 2, phi, eta, scale, omega, pairs,
+                                          self._cores, None if rest.wall is None else WallWaves(rest, mobile))
 
     @staticmethod
     def _partner_coupling(turns, total, fraction) -> tuple:

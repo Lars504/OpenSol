@@ -14,11 +14,13 @@ from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTE
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...fem.diffusion import FEM_FILL_FACTOR, active_dofs, lagrange_entries_per_dof, painted_fraction
 from ...model.definition_helpers import (eigen_factorization, element_order, frequency_sweep_counts,
-                                         linear_solver_cudss, numpy_calls, possible_material_names, resolved_back_end)
+                                         linear_solver_cudss, numpy_calls, plain_number, possible_material_names,
+                                         resolved_back_end)
 from ...model.definition_quantum import LIGHT_HEATING_FEATURE
 from ...model.schema import (FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES, QUANTUM_NOISE_STUDY,
                              TIME_DEPENDENT_STUDY)
-from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, arnoldi_basis_size
+from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, HOST_DIRECT_FACTORIZATIONS, arnoldi_basis_size
+from ...solvers.host_direct import host_direct_precision, solver_host_bytes, superlu_bytes_scale
 from ...solvers.solve_steps import PencilNotation, direct_solve_steps, frequency_sweep_steps, shift_invert_steps
 from ...solvers.direct_estimates import time_item_labels
 from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, DAMPING_FEATURES, DRIVE_FEATURES,
@@ -29,9 +31,10 @@ from .laws import dispersion_omega
 from .definition_filling import AUTOMATIC, filled_size
 from .definition_vortices import (COUNT_FEATURE, FEATURES as VORTEX_RESULTS, FLOW_FEATURES, MAKING_SPEEDS, MOTION_FEATURE,
                                   PIN_TABLE_FEATURE, PIN_FEATURE, SPLITTING_FEATURES, SURFACE_PIN_FEATURE,
-                                  VORTEX_TABLE_FEATURE, flow_sources, moves_vortices)
+                                  SWING_FEATURE, VORTEX_TABLE_FEATURE, flow_sources, moves_vortices)
 from .definition_nonlinear import POWER, WARMING_FEATURE
 from .definition_thermal import SUBSTRATE_FEATURE
+from .light_in_time import RAMP_STEPS
 from .modes import APPLICATIONS_PER_BASIS, EXTRA_PAIRS
 from .nonlinear import STEPS_PER_PERIOD, WAVE_ELEMENTS
 from .renderer import STATE_FIELD_NAMES
@@ -76,6 +79,7 @@ _FLOW_FACTOR, FLOW_ITEM = 'factor of the vortex flow', 'flow of the vortices and
 _NEAR_ELEMENTS, _NEAR_BYTES = 1500, 1e9     # per vortex of a 3D film: halved elements of the flow, bytes of its logarithm
 _DRIFT_BYTES = 1.3e9             # per vortex of a 3D film listed in a vortex_table: the test functions of its drift
 _EXTRA_MODES = 2                 # = vortices.EXTRA_MODES
+SWING_ITEM, _SWING_WAVES = 'joint waves at rest, to read the swing', 6      # = swing.WAVES_IN_RUN
 _MOTION_SOLVES_GUESS = 3000.0    # 6 per step of the vortex motion, some 500 steps
 _STILL_SOLVES_GUESS = 1500.0     # a single vortex: 500 to 1000 until it leaves or turned once, 2200 into a trap
 
@@ -140,6 +144,16 @@ def _factor_bytes(size, unknowns, complex_values) -> int:
     if size.on_curve and not size.bulk:
         return int(2 * _CURVE_BAND_ENTRIES * unknowns * (COMPLEX128_BYTES if complex_values else FLOAT64_BYTES))
     return int(FEM_FILL_FACTOR * (host_lu_bytes if complex_values else host_real_lu_bytes)(unknowns))
+
+
+def _pencil_factor_bytes(size, damped, solvers) -> int:
+    """The factor of the wave search on the library that the run takes; MUMPS / PARDISO: with its operator copies."""
+    library, superlu = eigen_factorization(solvers, size.unknowns, not damped), _factor_bytes(size, size.unknowns, damped)
+    if library not in HOST_DIRECT_FACTORIZATIONS:
+        return superlu
+    return int(superlu * superlu_bytes_scale(library, symmetric=not damped, complex_values=damped)) + solver_host_bytes(
+        size.unknowns, size.fields ** 2 * size.entries, complex_values=damped, symmetric=not damped,
+        mixed=host_direct_precision(library) == 'mixed')
 
 
 def _pairs(settings_values, context) -> int:
@@ -230,12 +244,15 @@ def _flow_solves(context) -> float:
         count += flow_sources(context.physics_spec, context.spec.source_folder)
     if enabled(context.physics_spec, COUNT_FEATURE) and _solves_modes(context):       # the map of every pair of waves
         count += 0.5 * wanted_resonances(study_values(context.spec, context.registry, context.parameters))
-    if moves_vortices(context.physics_spec):
+    moving, swing = moves_vortices(context.physics_spec), bool(enabled(context.physics_spec, SWING_FEATURE))
+    if moving:
         count += _STILL_SOLVES_GUESS if _smooth_flow(context) else _MOTION_SOLVES_GUESS
-        if (enabled(context.physics_spec, *SPLITTING_FEATURES) and _solves_modes(context)
-                and not _on_solid(context)):                                                     # vortex_signal
-            modes = wanted_resonances(study_values(context.spec, context.registry, context.parameters)) + _EXTRA_MODES
-            count += 0.5 * modes * (modes - 1)
+    if ((moving and enabled(context.physics_spec, *SPLITTING_FEATURES) or swing) and _solves_modes(context)
+            and not _on_solid(context)):                                                         # vortex_signal
+        modes = wanted_resonances(study_values(context.spec, context.registry, context.parameters)) + _EXTRA_MODES
+        count += 0.5 * modes * (modes - 1)
+    if swing and context.spec.study.type == TIME_DEPENDENT_STUDY:
+        count += 0.5 * _SWING_WAVES * (_SWING_WAVES - 1)
     return count
 
 
@@ -306,10 +323,18 @@ def _on_factor(context, size) -> bool:
 
 def _expected_step(settings_values, mesh, context) -> float:
     """[s] time_step, or what nonlinear.FilmTimeStepper.automatic_step gives for the expected film on the smallest elements;
-    inf when that film is not known before the run. A pressure_signal, heat_signal or light_drive may ask for less."""
+    or what the ramps of a light_drive need; inf when that film is not known before the run. A pressure_signal, a
+    heat_signal or the modulation of light may ask for less."""
     if settings_values['time_step'] is not None:
         return float(settings_values['time_step'])
-    return expected_automatic_step(settings_values, mesh, context, context.physics_spec)
+    return min(expected_automatic_step(settings_values, mesh, context, context.physics_spec), _light_step(context))
+
+
+def _light_step(context) -> float:
+    """[s] the longest step that follows rise and fall of a light_drive; inf without."""
+    ramps = [plain_number((feature.params or {}).get(name), context.parameters)
+             for feature in enabled(context.physics_spec, LIGHT_DRIVE_FEATURE) for name in ('rise_time', 'fall_time')]
+    return min((ramp / RAMP_STEPS for ramp in ramps if ramp), default=math.inf)
 
 
 def expected_automatic_step(settings_values, mesh, context, physics_spec) -> float:
@@ -353,7 +378,7 @@ def memory_estimate(settings_values, mesh, context) -> MemoryEstimate:
         basis = arnoldi_basis_size(pairs, size.unknowns)
         names['factor'] = solver_item('eigen', 'factor of the film pencil')
         names['basis'] = solver_item('eigen', 'basis vectors')
-        host += [(names['factor'], _factor_bytes(size, size.unknowns, damped)),
+        host += [(names['factor'], _pencil_factor_bytes(size, damped, context.solvers)),
                  (names['basis'], (basis + 2 * pairs) * size.unknowns
                   * (COMPLEX128_BYTES if damped else FLOAT64_BYTES))]
         heated = _heated_solid(context, mesh)
@@ -490,6 +515,7 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
             'eigen', unknowns=float(size.unknowns), nnz=float(size.fields ** 2 * size.entries),
             value_bytes=16 if _damped(context) else 8, applications_per_basis=APPLICATIONS_PER_BASIS[size.fields],
             eigenpairs=_pairs(settings_values, context), solves=searches, factorizations=searches,
+            symmetric=not _damped(context),
             **{**common, 'solve_scale': scale * (1.0 if size.on_curve else _FILLED_NODES[size.fields])},
             **({} if cudss else {'backend': 'cpu'})))
         if _warm_solid(context):                 # thermal.own_frequencies
@@ -521,6 +547,11 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
             items.append(te.TimeItem(WALL_ITEM, 'iteration', _STEP_ITERATIONS, 'guess', (
                 te.HostStream(40.0 * quadrature + 8.0 * _MODES_IN_TIME * FLOAT64_BYTES * size.points), numpy_calls(70)),
                 per_step=True))
+        if enabled(context.physics_spec, SWING_FEATURE):                                         # vortices.response_at
+            grid = float(size.unknowns), 2, False
+            items.append(te.TimeItem(SWING_ITEM, 'solve', 1.0, 'exact', (
+                te.HostStream(12.0 * _STREAM_PASSES * blocks + 60.0 * quadrature), numpy_calls(400),
+                te.HostLU(*grid, scale=scale), (4.0 * _SWING_WAVES, te.HostSolve(*grid, scale=scale)))))
         heated = _heated_solid(context, mesh) if _light_in_time(context) else 0
         if heated:                               # light_in_time.LightHeat._settle, beside the temperature of the film
             rounds = _STEP_ITERATIONS * _SOLID_ROUNDS
@@ -701,9 +732,9 @@ def _eigen_method(settings_values, context, size, names) -> SolveMethod:
                  (r'\hat{\phi}, \hat{\eta}', 'potential and thickness change of the wave, a quarter period apart'),
                  (r'\omega', 'angular frequency, 2 pi f')))
     factorise, iterate = shift_invert_steps(
-        'eigen', eigen_factorization(context.solvers), unknowns=size.unknowns, symmetric=not damped,
-        wanted='the waves near the target', n_wanted=names['pairs'], n_basis=names['n_basis'], lanczos=False,
-        tolerance=float(eigen.values.get('tolerance', 0.0)) if eigen else 0.0, factor=(names['factor'],),
+        'eigen', eigen_factorization(context.solvers, size.unknowns, not damped), unknowns=size.unknowns,
+        symmetric=not damped, wanted='the waves near the target', n_wanted=names['pairs'], n_basis=names['n_basis'],
+        lanczos=False, tolerance=float(eigen.values.get('tolerance', 0.0)) if eigen else 0.0, factor=(names['factor'],),
         basis=(names['basis'],), until='check', notation=_NOTATION)
     check = MethodStep(
         'check', 'Combine and check the modes',
@@ -861,5 +892,16 @@ def _time_method(settings_values, context, size, names) -> SolveMethod:
     solves = () if size.on_curve else direct_solve_steps(
         'linear', resolved_back_end(context.solvers) or 'scipy_splu', symmetric=False, solution=solution,
         factor=(names['factor'],), factorised='when the waves have changed enough')
-    return SolveMethod((*_static_steps(size, names, context), *_flow_steps(context), advance, *solid, *light, *solves),
+    read = () if not enabled(context.physics_spec, SWING_FEATURE) else (MethodStep(
+        'swing', 'Read the swing of the solid',
+        'After the run: the joint waves of film and solid at rest give the lines to look for and the splitting by the '
+        'vortices at their places. Each line is cut out of the recorded motion with a sliding window, as two waves '
+        'that '
+        'run around in opposite senses; half the difference of their phases is the direction of the swing.',
+        work=(SWING_ITEM,), equation=r'm \theta = \frac{1}{2} \left( \varphi_{+} - \varphi_{-} \right), \quad '
+                                     r'm \frac{d \theta}{dt} = \pi \left( f_{+} - f_{-} \right)',
+        symbols=((r'\theta', 'direction of the swing'), ('m', 'azimuthal order of the solid'),
+                 (r'\varphi_{+}, \varphi_{-}', 'phases of the counter-clockwise and the clockwise wave'),
+                 ('f_{+}, f_{-}', 'their frequencies'))),)
+    return SolveMethod((*_static_steps(size, names, context), *_flow_steps(context), advance, *solid, *light, *solves, *read),
                        set_up=_set_up(size), **_teaching())

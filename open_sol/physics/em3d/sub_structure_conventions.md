@@ -287,6 +287,8 @@ Factor and columns:
   The estimate must pass the same `symmetric_known` as the solve.
 - Column 0 is the shown one (all volume sources together, if any); S comes from the excitation columns only.
 - `omega` stays the target of the eigen path; the driven system is assembled at its own omega.
+- The sign of a wave-port mode must not depend on the mesh (`fem_ports3d` header "Phase"): max |delta S| compares S over
+  the levels of a mesh refinement, and an edge coefficient has the sign of its edge.
 - `nedelec_unknowns` counts the dofs before those of PEC and conductor elements leave, so models with large conductors
   are booked too high (fem_lossy_waveguide_walls_3d 2.9x).
 - Iterative option nedelec_krylov (solvers sub file "nedelec_krylov"): the runtime is not a SparseDirectSolver, so it

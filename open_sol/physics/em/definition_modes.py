@@ -1039,7 +1039,7 @@ def _time_estimate(settings_values, mesh, context):
     lu_scale, solve_scale = MODE_LU_SCALES[row_entries]   # host factors; a cuDSS one is priced from nnz
     common = dict(unknowns=unknowns, nnz=nnz, value_bytes=16, solves=points * (main + detached),
                   eigenpairs=eigenpairs, factor_scale=lu_scale, solve_scale=solve_scale,
-                  default_basis=default_basis)
+                  default_basis=default_basis, symmetric=False)
     # the line_block path prices its own product_ops
     shifted = context.solvers.get('shifted')
     if shifted is None or shifted.solver_type.name != 'line_block':

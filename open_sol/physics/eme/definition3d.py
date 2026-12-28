@@ -440,7 +440,7 @@ def _time_estimate(settings_values, mesh, context):
                                                              mode_set_bytes, design_slices(context, slices, 'z'))
     n_wanted = max(mode_eigen_count(n_modes, int(unknowns)), 1)   # wide: an upper figure (lossless sections ask n + 6)
     solver_work = dict(unknowns=unknowns, nnz=nnz, value_bytes=COMPLEX128_BYTES, dimensions=2, eigenpairs=n_wanted,
-                       solves_kind='guess', factorizations_kind='guess')
+                       solves_kind='guess', factorizations_kind='guess', symmetric=False)
     eigen = context.solver_work('eigen', solves=mode_solves, factorizations=mode_solves, **solver_work)
     gradient = gradient_time(context, slices, n_modes, unknowns,
                              context.solver_work('eigen', solves=1.0, factorizations=1.0, **solver_work))

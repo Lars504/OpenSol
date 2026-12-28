@@ -28,8 +28,11 @@ power-wave renormalisation of an S matrix to reference impedances."""
 # Normalisation (|b|^2 = power): a propagating mode (|P| >= POWER_FLOOR x int |E||H|) is scaled to P = 1/2 Re int (e x
 # h*) . d dS = 1 W (conjugated: power waves; for a lossless mode e_t and h_t are then real, so N = 2 and S is
 # reciprocal), an evanescent one to |N| / 2 = 1 (its b is a field amplitude, carrying no real power). Phase: with an
-# impedance line the line integral (voltage or current) is real positive, else the largest 3D trace coefficient (lowest
-# dof index among those within PHASE_TIE_RTOL of the largest) is at the first frequency.
+# impedance line the line integral (voltage or current) is real positive, else at the first frequency int e . w dS with
+# w = PHASE_WEIGHTS over the port rectangle (_weighted_field): the same sign on every mesh and on both ends of a guide
+# (max |delta S| of the mesh refinement compares S over meshes; an edge coefficient has the sign of its edge); no
+# parity lets it vanish. Below PHASE_MIN_SHARE of int |e||w| dS the largest 3D trace coefficient (lowest dof index
+# among those within PHASE_TIE_RTOL of the largest) takes its place.
 # Mode tracking: every later frequency solves n_modes + TRACK_EXTRA_MODES candidates and assigns them to the previous
 # frequency's modes by the largest normalised |int e_prev . conj(e) dS| (Hungarian), keeping the previous order (so S
 # rows / columns follow the physical mode through crossings) and, without an impedance line, turning each matched mode
@@ -62,6 +65,9 @@ from .fem_tensor3d import refuse_tensor_face
 
 PORT_FACE_TYPE = 'pmc'        # boundary type a port face needs (natural: the port condition replaces it)
 POWER_FLOOR = 1e-6            # |P| below this share of 1/2 int |e_u h_v| + |e_v h_u| dS: evanescent normalisation
+# w = (c exp(p xi + q eta)) per component (c, p, q), xi and eta in 0 .. 1 over the port: the phase rule
+PHASE_WEIGHTS = ((1.0, 1.0, 0.6), (0.8, 0.6, 1.0))
+PHASE_MIN_SHARE = 1e-6        # a smaller |int e . w| is round-off: the largest trace coefficient fixes the phase
 PHASE_TIE_RTOL = 1e-6         # trace coefficients this close to the largest tie; the lowest dof index wins
 CONSISTENCY_RTOL = 1e-8       # N from the 2D fields vs -u^T t from the 3D trace (the dof map and quadrature agree)
 LINE_SEGMENT_POINTS = 5       # Gauss-Legendre points per sub-interval of an impedance line
@@ -521,7 +527,10 @@ class WavePort3D(DrivenBoundaryTerm3D):
         if not scale_basis > 0.0:
             raise ValueError(f"wave port '{self.label}': a port mode carries no field on the port face")
         line_integral = 0j if self._line_points is None else self._line_integral(layout, mode, mu, omega)
-        reference = line_integral if abs(line_integral) > 0.0 else self._largest_coefficient(trace)
+        reference = line_integral
+        if not abs(reference) > 0.0:
+            reference = (self._weighted_field(e_field, weights, points[..., [u_axis, v_axis]])
+                         or self._largest_coefficient(trace))
         factor = (np.conj(reference) / abs(reference)) / math.sqrt(scale_basis)
         u, trace, line_integral = u * factor, trace * factor, line_integral * factor
         norm, power = norm * factor ** 2, power * abs(factor) ** 2
@@ -537,6 +546,18 @@ class WavePort3D(DrivenBoundaryTerm3D):
         return PortMode(beta=complex(mode.beta), n_eff=complex(mode.n_eff), u=u, trace=trace, norm=complex(norm),
                         power=power, propagating=bool(propagating), impedance=float(impedance),
                         line_integral=complex(line_integral), field=e_field * factor)
+
+    @staticmethod
+    def _weighted_field(e_field, weights, points) -> complex:
+        """int e . w dS of the phase rule (module header) from e, weights and (u, v) at the face rule points; 0 below
+        PHASE_MIN_SHARE."""
+        flat = points.reshape(-1, 2)
+        low, high = flat.min(axis=0), flat.max(axis=0)
+        xi, eta = np.moveaxis((points - low) / (high - low), -1, 0)
+        products = np.stack([scale * np.exp(p * xi + q * eta) * weights * e_field[..., axis]
+                             for axis, (scale, p, q) in enumerate(PHASE_WEIGHTS)])
+        integral = complex(products.sum())
+        return integral if abs(integral) > PHASE_MIN_SHARE * float(np.abs(products).sum()) else 0j
 
     @staticmethod
     def _largest_coefficient(trace) -> complex:

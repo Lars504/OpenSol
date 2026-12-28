@@ -487,6 +487,7 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
         floor = tolerance_floor
         if factorization is None:
             # cuDSS / MUMPS / PARDISO factor the LDL^T of D A (SuperLU: A itself, the symmetrizer unused)
+            eigen_solver.hint_unknowns(operator.shape[0], symmetric=symmetrizer is not None or bool(symmetric))
             symmetrized = symmetrizer is not None and eigen_solver.factorization in LDLT_FACTORIZATIONS
             if symmetrized:
                 row_scale = np.asarray(symmetrizer, dtype=np.complex128).ravel()

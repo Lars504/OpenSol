@@ -274,10 +274,10 @@ SPARSE_DIRECT_PARAMS = (
                'solver refuses more than half the free GPU memory. auto: scipy_splu (cusolver_qr without scipy; '
                'always scipy_splu on the cpu backend, except: with pydiso installed, pardiso for an operator of at '
                'least 1e5 unknowns, decided by the first one the solver factorises, a PARDISO refusal then switching '
-               'it to scipy_splu with a warning; eigen solvers stay SuperLU); on the gpu backend with nvmath-python '
-               'the cuDSS back end that line names per mesh kind (e.g. drift_diffusion: cudss, solid_mechanics_3d on '
-               'tetrahedra: cudss_mixed; none named: scipy_splu; the run summary records the resolved back end); a '
-               'cuDSS refusal (zero pivot, missed accuracy, too '
+               'it to scipy_splu with a warning; eigen solvers: their factorization setting); on the gpu backend with '
+               'nvmath-python the cuDSS back end that line names per mesh kind (e.g. drift_diffusion: cudss, '
+               'solid_mechanics_3d on tetrahedra: cudss_mixed; none named: scipy_splu; the run summary records the '
+               'resolved back end); a cuDSS refusal (zero pivot, missed accuracy, too '
                'little GPU memory) then switches that solver to scipy_splu for the rest of the run with a warning (up '
                'to 2e6 unknowns). The shifted role (thermal noise) always factorises on the host. cudss (GPU backend, '
                'nvmath-python with cuDSS): a double-precision factor (Cholesky for SPD '
@@ -442,10 +442,14 @@ ARPACK_PARAMS = (
           choices=arpack_shift_invert.FACTORIZATIONS,
           choice_labels=tuple((name, _FACTORIZATION_LABELS[name]) for name in arpack_shift_invert.FACTORIZATIONS),
           help="LU of the shifted operator (the choices a role offers: its line under Roles by physics type). auto: "
-               "superlu, except on the gpu backend with nvmath-python the cuDSS factor that line names per mesh kind "
+               "superlu, except: on the cpu backend with pydiso installed, pardiso for a (complex) symmetric operator "
+               f"of at least {arpack_shift_invert.AUTO_EIGEN_MIN_UNKNOWNS:,} unknowns, decided by the first one the "
+               "solver factorises, a PARDISO refusal then switching it to superlu with a warning (em_modes on tensor "
+               "meshes, EME sections and Bloch phases have no symmetric operator: superlu); on the gpu backend with "
+               "nvmath-python the cuDSS factor that line names per mesh kind "
                "(e.g. solid_mechanics_3d on tetrahedra: cudss), where a cuDSS refusal (zero pivot, missed accuracy, "
                "too little GPU memory) switches that solver to superlu for the rest of the run with a warning (up to "
-               "2e6 unknowns; the run summary records the resolved value and eigen_auto_fallbacks). superlu: scipy "
+               "2e6 unknowns; the run summary records the factorization used and eigen_auto_fallbacks). superlu: scipy "
                "SuperLU on the host (both backends). cudss (GPU backend, "
                "nvmath-python with cuDSS): a double-precision device factor (LDL^T where the scaled operator is "
                "complex symmetric: em_fdfd_3d, 2D em_fdfd without Bloch phase, solid_mechanics) outside the cupy pool "
@@ -464,7 +468,9 @@ ARPACK_PARAMS = (
           tip='Which direct solver the eigenvalue search uses for its repeated solves near the target.\n\n'
               '- Automatic: the direct solver on the processor. On the graphics card with nvmath-python installed, '
               'GPU cuDSS takes vibration and membrane modes on finite element meshes, 3D light resonances and '
-              'waveguide modes on rectangular meshes; a model it refuses goes back to the processor.\n'
+              'waveguide modes on rectangular meshes; a model it refuses goes back to the processor. On the processor '
+              'with pydiso installed, Intel PARDISO takes most searches of '
+              f'{arpack_shift_invert.AUTO_EIGEN_MIN_UNKNOWNS:,} unknowns or more.\n'
               '- Direct solver on the processor (SuperLU): works everywhere, limited by computer memory.\n'
               '- GPU cuDSS: often much faster on large 3D models, limited by graphics card memory; needs '
               'nvmath-python.\n'
@@ -472,15 +478,16 @@ ARPACK_PARAMS = (
               'modes on finite element meshes): faster still and half the graphics card memory, with the same '
               'accuracy.\n'
               f'- {_GUI_HOST_LIBRARIES} on the processor: exact factorisation using every processor core, often '
-              'faster than host SuperLU on large models; needs the optional python-mumps or pydiso package; never '
-              'picked by Automatic.'
+              'faster than host SuperLU on large models; needs the optional python-mumps or pydiso package; Automatic '
+              'picks PARDISO only, for larger models on the processor.'
               f'{_HOST_FACTORIZATION_MIXED_TIP}'),
 )
 
 
 def _create_arpack(ctx, request):
     """ArpackShiftInvertSolver of the resolved values; a cuDSS factorization resolved from 'auto'
-    (schema.auto_back_end_values marks it) falls back to host SuperLU when cuDSS refuses an operator (B1b)."""
+    (schema.auto_back_end_values marks it) falls back to host SuperLU when cuDSS refuses an operator (B1b); an 'auto'
+    of the cpu backend decides by the size of its operator (hint_unknowns)."""
     values = request.values
     from_auto = bool(values.get(sparse_direct.AUTO_BACK_END_KEY))
     return arpack_shift_invert.ArpackShiftInvertSolver(
@@ -488,6 +495,7 @@ def _create_arpack(ctx, request):
         factorization=values['factorization'], label=lambda: f"{request.physics_name} {request.role} solver",
         fallback_factorization='superlu' if from_auto else None,
         mixed_min_unknowns=arpack_shift_invert.MIXED_EIGEN_MIN_UNKNOWNS,   # S5c: small cudss_mixed in double
+        auto_by_size=bool(values.get(arpack_shift_invert.AUTO_BY_SIZE_KEY)),
         device_arnoldi=request.backend == 'gpu')   # eigs: device Krylov-Schur around host solves too
 
 

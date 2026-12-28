@@ -1216,7 +1216,7 @@ def buckling_method(base, context, *, unknowns, n_modes, n_basis, stiffened=(), 
     released = {key: replace(steps[key], creates=tuple(replace(held, until='solve') for held in steps[key].creates))
                 for key in ('factorise', 'solve')}
     static = tuple(released.get(step.key, step) for step in base.steps)
-    factorization = eigen_factorization(context.solvers)
+    factorization = eigen_factorization(context.solvers, unknowns)
     ldlt = factorization in LDLT_FACTORIZATIONS
     kind = 'LDL^T' if ldlt else 'LU'
     where = 'on the graphics card' if factorization in CUDSS_FACTORIZATIONS else 'on the processor'

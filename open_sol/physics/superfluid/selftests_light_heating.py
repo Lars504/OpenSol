@@ -297,6 +297,7 @@ _TOUCH, _BRIGHT = 100.0, 0.8                                                 # G
 _IN_TIME = {'surface_share': 0.5, 'surface_heat_to': 'film', 'absorption_rate': _ABSORPTION,
             'solid_heat_capacity': 1e-14, 'solid_conductance': 1e-8}
 _RISE = 8                                                                    # periods in which the laser gets bright
+_OFF = 2                                                                     # periods with the laser off, 'steady' only
 _RUNS = {'small': 1e-16, 'steady': 5e-11}                                    # height of the wave at the start [m]
 
 
@@ -334,11 +335,14 @@ def _time_specs():
         film.features = [feature for feature in film.features if feature.type not in ('evaporation', 'loss_table')]
         film.features += [
             FeatureSpec('laser', 'light_drive', params={'photon_number': _BRIGHT, 'detuning': _DETUNING,
-                                                        'rise_time': _RISE * period if name == 'small' else 0.0}),
+                                                        'rise_time': _RISE * period if name == 'small' else 0.0,
+                                                        **({} if name == 'small' else {
+                                                            'switch_off': _PERIODS * period, 'fall_time': period})}),
             FeatureSpec('start', 'initial_mode', params={'amplitude': height})]
         film.settings.update(temperature=_COOL, target_frequency=1.0 / period, time_step=period / _STEPS)
         spec.meshes[0].dx = _LENGTH / 20
-        spec.study = StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': _PERIODS * period, 'n_snapshots': 1})
+        spec.study = StudySpec(type=TIME_DEPENDENT_STUDY, settings={
+            'duration': (_PERIODS + (0 if name == 'small' else _OFF)) * period, 'n_snapshots': 1})
         specs[name] = spec
     return specs
 
@@ -371,6 +375,12 @@ def _check_time(results_by_name):
     amplitude, omega, photons = oscillation_in_prompt_light(
         linear['response'], _TWO_PI * _LINEWIDTH, linear['D'], linear['n'], linear['omega'],
         linear['response'](0.0).real)
+    dark = -_OFF * _STEPS                      # samples from switch_off on: half the power after half the fall, then 0
+    half = 2.0 * _BRIGHT * 0.5 / (1.0 + (2.0 * (series['resonance_shift'] / _LINEWIDTH - _DETUNING)) ** 2)
+    checks.add_relative('switch_off', float(series['photon_number'][dark + _STEPS // 2 - 1]),
+                        float(half[dark + _STEPS // 2 - 1]), 1e-9)
+    checks.add('dark', not series['photon_number'][dark // 2:].any(), series['photon_number'][dark // 2:].max())
+    series = {name: values[:dark] for name, values in series.items()}
     last = slice(-round(6 * _TWO_PI / omega / step), None)
     checks.add_relative('swing', math.sqrt(2.0) * float(np.std(series['resonance_shift'][last])),
                         amplitude / _TWO_PI, 0.015)

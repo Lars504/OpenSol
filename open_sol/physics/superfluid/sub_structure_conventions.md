@@ -93,6 +93,7 @@ objects and every registration point are in the header of `solver.py`. Here is o
   Lorentzian along the step: photons or solid temperatures of the last step instead feed or damp waves by omega a / 2 of
   the optical spring, more than the real heat does. All parts stay midpoint rules, so compare a run with linear theory
   at (2 / a) tan(omega a / 2): the two agree to 1e-3 of the light's part, whatever the step.
+  A light that rises or falls bounds the steps of the whole run (`LaserPower.longest_step`), not only of the pulse.
 - Vortices in time: what the film of the moment adds to v0 is in grad phi already, down to the core. A flow solved anew
   on that film (`FilmFlow` with the present thickness) would count it twice. Never read grad phi or the slope of the
   film at a vortex itself: the error there grows on a finer mesh; `vortex_drift.FilmNow` fits over some elements.
@@ -231,6 +232,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Over a `duration` vortices move on the film at rest, and the waves of that study are solved with the drawn places;
   splittings elsewhere come from `vortex_signal.SplittingResponse`, never from a flow per place. In a run in time the
   film at rest keeps the dent of the first arrangement.
+- `SplittingResponse` needs real waves at rest. Those of a lossy solid are not quite real (`most_real`); beyond 3 %
+  there is no response and `vortex_splitting` says so, its own rows do not need it.
 - The velocity of a vortex from one solve scatters by about 1 % from place to place: read its derivatives from a fit
   over two elements or more (`vortex_orbits.StillFlow`), never from close differences. Long orbits need a velocity
   that comes from one energy, else they open or shrink.
@@ -389,6 +392,15 @@ objects and every registration point are in the header of `solver.py`. Here is o
   distance of a joint line from the bare mode (6 % of a line width at 6 %).
 - In time the solid moves in its modes only. Its record for others is `wall.history` (`SolidHistory`), a_x and a_y at the
   place of largest motion; `swing` reads it.
+- Swing of that solid (`swing`): m x its direction is half the phase between the counter-clockwise and the clockwise
+  wave, turned by pi x splitting x time. A steady drive holds it at an angle instead: no splitting is read there.
+  Amplitudes are those of one standing partner at its largest place; `effective_mass` of a solved mode counts the
+  largest displacement of a wave that runs around, both partners at once: another mass where the solid moves along r
+  and phi.
+- In a run in time every line of the solid is read through a window as long as 4 / the distance to the next joint line:
+  whatever it is compared with goes through the same window and the same straight line (`SwingRecord.averaged`,
+  `slope`). Frequencies of the run are those of the implicit midpoint (`in_run`, `exact`), never those of a resonance
+  search.
 
 ## Pictures (`film_view`; print and page: viz sub file)
 - The scene is made when the result is asked for; during a run only `FilmStates` records.
@@ -403,11 +415,14 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Vibrating solid in time: films of (r, z) and 3D, any heat of the film, `held_edge`, `time_tolerance`, cos(m phi) loads
   at m >= 1, what a load bends beyond the modes, light shifted by given displacements or by the y partner.
 - Vibrating solid: a flow with film temperature, full holes, corners or mirror planes, vortices that move against
-  the wall but for a flat film in time, light that travels around a 3D solid, damping or temperature of the film with full holes, normal or
-  compressible helium in holes, change of the attraction by bending, joint modes at 0 Hz, bath temperature from a heat
+  the wall but for a flat film in time, light that travels around a 3D solid, damping or temperature of the film with
+  full holes, normal or compressible helium in holes, change of the attraction by bending, joint modes at 0 Hz, bath temperature from a heat
   physics, a solid deformed by the light under the film, 1D films.
 - Film seen from above on a solid: helium on rim and underside, light (features, optomechanics,
-  quantum_noise; in time typed light with `shift_per_displacement`), solids that are not axisymmetric, faces that are not flat.
+  quantum_noise; in time typed light with `shift_per_displacement`), solids that are not
+  axisymmetric, faces that are not flat.
+- `swing`: vortices that feel the swing (over the film at rest they do not), pairs driven off resonance together
+  (`response_tensor` adds them), frequency that depends on the height (only told), several drives.
 - Inner corners: vortices and currents in 3D (the corner's current is a jump of the stream function) and over a
   vibrating solid, runs in time, `mode_nonlinearity`; own evaporation and heat to the wall; a strain that
   opens the corner; light solved again with this helium; corners between a coated and a bare face; planar and 1D
