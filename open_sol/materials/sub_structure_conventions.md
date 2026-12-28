@@ -12,6 +12,10 @@ Sub file of the root `structure_conventions.md` (read that first). Library mater
 - The one exception: an entry named for its wavelength (`water_532nm`, `germanium_4um`: germanium absorbs at 1.55 um)
   holds its optical data at that wavelength. Data for another wavelength or regime (GHz moduli of water) goes into such
   a new entry, never into the plain one (`water`): existing models and examples read the plain entry's values.
+  Absorbing entries of this kind (`indium_phosphide_633nm`, `rutile_extraordinary_350nm`, `in89_ga11_as24_p76_980nm`)
+  take their optical dict from `NkTable.optical_at(wavelength)`, never typed values; their tables hold only rows where
+  the source's k is physical (cut at the gap or where the source sets k = 0), so an nk_fit or table read outside
+  raises.
 - Formula-backed entries (`index_formulas.IndexFormula`: Sellmeier / custom n^2 with source and validity range,
   ValueError outside it): the optical value is `formula.permittivity(wavelength)` evaluated at import, never a typed
   copy, and the entry joins `INDEX_FORMULAS` (materials `__init__`), which the self-test em_library_index_formulas

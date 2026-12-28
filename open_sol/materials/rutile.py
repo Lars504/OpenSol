@@ -1,7 +1,9 @@
-"""Library material RUTILE_Z_CUT: rutile titanium dioxide (TiO2 crystal, uniaxial, optic axis along z) at 1.55 um from
-the DeVore 1951 dispersion formulas (n_o, n_e), with DC data."""
+"""Library materials RUTILE_Z_CUT (rutile TiO2 crystal, uniaxial, optic axis along z, at 1.55 um from the DeVore 1951
+dispersion formulas n_o, n_e, with DC data) and RUTILE_EXTRAORDINARY_350NM (absorbing rutile for light polarised along
+the optic axis, SOPRA n, k table 180-370 nm)."""
 from ._base import Material
 from .index_formulas import IndexFormula
+from .nk_data import RUTILE_EXTRAORDINARY_SOPRA
 
 # J. R. DeVore, "Refractive indices of rutile and sphalerite", J. Opt. Soc. Am. 41, 416 (1951): n^2 = A + B /
 # (lambda^2 - C), lambda [um], room temperature. Measured 0.43-1.53 um; the range is taken to 1.55 um here so the
@@ -27,9 +29,33 @@ RUTILE_Z_CUT = Material(
                 'materials.rutile.RUTILE_ORDINARY_INDEX / _EXTRAORDINARY_INDEX .permittivity(lambda). Thin titania '
                 'films (sputtered, evaporated, ALD) are amorphous or anatase with a lower, process-dependent index '
                 '(about 2.2-2.4 at 1.55 um): this entry is the crystal, not a film; set eps_r for a film. eps_dc '
-                '(across) and eps_dc_zz (along the c axis) are static values. No thermal or elastic data.',
+                '(across) and eps_dc_zz (along the c axis) are static values. No thermal or elastic data. Absorbing '
+                'ultraviolet data: library rutile_extraordinary_350nm.',
     summary='Rutile titanium dioxide crystal at 1550 nm, strongly birefringent: refractive index 2.453 for the '
             'electric field in the plane, 2.709 along z (out of the plane), no loss.\n\n'
             'Titania thin films have a lower index that depends on how they are made: set their permittivity '
             'yourself.',
+)
+
+RUTILE_ULTRAVIOLET_WAVELENGTH = 350e-9   # [m]: the wavelength of the absorbing entry's optical dict
+
+RUTILE_EXTRAORDINARY_350NM = Material(
+    name='rutile_extraordinary_350nm',
+    optical=RUTILE_EXTRAORDINARY_SOPRA.optical_at(RUTILE_ULTRAVIOLET_WAVELENGTH),   # n = 4.477, k = 0.651
+    description='Rutile (TiO2 crystal) above its 3.0 eV gap, absorbing, for the electric field ALONG the optic (c) '
+                'axis only: optical data at 350 nm. An isotropic entry holding the extraordinary n, k: use it only '
+                'where the whole field is polarised along c (E_z with c along z); the ordinary absorption is not held '
+                'here. UNVERIFIED: eps_r and sigma_e (exact at 350 nm only) come from the SOPRA database file TIO2, '
+                'which names neither its measurement, the phase nor the polarisation; rutile, extraordinary ray is '
+                'inferred from its transparent index, which agrees with the DeVore 1951 n_e to about 0.1 %. Check it '
+                'against Jellison et al., Surf. Sci. Spectra 31, 026001 (2024) (both rays, 200-850 nm) before relying '
+                'on its digits. The table (180-370 nm, 10 nm steps) serves an nk_fit entry and refuses longer '
+                'wavelengths: the source sets k = 0 from 380 nm although rutile absorbs up to about 410 nm. No '
+                'thermal, elastic or DC data.',
+    summary='Rutile titanium dioxide for ultraviolet light, which it absorbs, with its optical values at 350 nm. Only '
+            'for light polarised along the optic axis of the crystal; the source of the data is not fully '
+            'documented.\n\n'
+            'For other wavelengths (180 to 370 nm) add a tabulated-data fit pole. Where rutile is transparent use '
+            'rutile_z_cut.',
+    nk_table=RUTILE_EXTRAORDINARY_SOPRA,
 )

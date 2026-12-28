@@ -1,7 +1,12 @@
 """Material (library dataclass: EM poles, optical, thermal, mechanical, electrical and fluid property dicts) and
 NkTable (tabulated n + j k per wavelength for the nk_fit dispersion fit)."""
+import math
 from dataclasses import dataclass
 from typing import Optional
+
+import numpy as np
+
+from ..core.constants import C0, EPS0
 
 
 @dataclass(frozen=True)
@@ -29,6 +34,17 @@ class NkTable:
         rows = sorted(rows)
         return cls(tuple(row[0] * 1e-6 for row in rows), tuple(float(row[1]) for row in rows),
                    tuple(float(row[2]) for row in rows), reference)
+
+    def optical_at(self, wavelength):
+        """Optical dict (eps_r = n^2 - k^2, sigma_e = 2 n k omega eps0 [S/m]) of the linearly interpolated n, k at one
+        vacuum wavelength [m]; ValueError outside the table."""
+        if not self.wavelengths[0] <= wavelength <= self.wavelengths[-1]:
+            raise ValueError(f'wavelength {wavelength * 1e9:.6g} nm is outside the n, k table '
+                             f'({self.wavelengths[0] * 1e9:.6g}-{self.wavelengths[-1] * 1e9:.6g} nm, {self.reference})')
+        n = float(np.interp(wavelength, self.wavelengths, self.n))
+        k = float(np.interp(wavelength, self.wavelengths, self.k))
+        omega = 2.0 * math.pi * C0 / wavelength
+        return dict(eps_r=round(n * n - k * k, 4), sigma_e=round(2.0 * n * k * omega * EPS0, 1))
 
 
 @dataclass(frozen=True)
