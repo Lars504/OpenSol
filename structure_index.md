@@ -39,15 +39,15 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 1736-1829
 - open_sol/physics/semiconductor/: lines 1831-1903
 - open_sol/physics/species/: lines 1905-1914
-- open_sol/physics/superfluid/: lines 1916-2015
-- open_sol/plane_wave/: lines 2017-2023
-- open_sol/quantum/: lines 2025-2041
-- open_sol/quantum_well/: lines 2043-2050
-- open_sol/rcwa/: lines 2052-2061
-- open_sol/solvers/: lines 2063-2087
-- open_sol/thin_film/: lines 2089-2095
-- open_sol/viz/: lines 2097-2115
-- open_sol/web/: lines 2117-2154
+- open_sol/physics/superfluid/: lines 1916-2018
+- open_sol/plane_wave/: lines 2020-2026
+- open_sol/quantum/: lines 2028-2044
+- open_sol/quantum_well/: lines 2046-2053
+- open_sol/rcwa/: lines 2055-2064
+- open_sol/solvers/: lines 2066-2090
+- open_sol/thin_film/: lines 2092-2098
+- open_sol/viz/: lines 2100-2118
+- open_sol/web/: lines 2120-2157
 
 ## open_sol/
 
@@ -1931,6 +1931,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_filling.py`: Helium that fills holes, slots and gaps, in the film types that have a volume mesh ((r, z) outlines, 3D): the feature that says which objects are full, holes that fill and empty by themselves, the curvature energy of films on bent walls, ...
 - `definition_film_view.py`: The automatic result 'film_view' of every film type: what a picture of the solved film needs (film_view.py).
 - `definition_light.py`: Light that traps vortices on flat superfluid films: the features light_pattern (steady light as a pattern) and trap_table (where the film holds a vortex, how firmly and for how long).
+- `definition_light_heating.py`: Topic 'heat of light' of the superfluid film types: light_heating (absorbed light warms solid and film, and the heat pushes the film waves) and light_drive (a modulated laser in a frequency response), their validation.
 - `definition_nonlinear.py`: The superfluid film at finite wave heights: the time-dependent study of the full film (settings, pressure and heat signals, initial states, records) and the table of how the frequency of a wave shifts with its height.
 - `definition_optomechanics.py`: Topic 'light' of the superfluid film types: the features optomechanical_coupling (shift and scattering of an optical resonance by film waves), optical_deformation (the film at rest under stored light) and mechanical_bath, their validation ...
 - `definition_thermal.py`: The temperature of the superfluid film types: features that let a wave change the temperature of the film (entropy, evaporation, heat into the substrate), a heat drive, the loss table, and the slot through which a heat physics sets the ...
@@ -1949,6 +1950,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `helium_data.py`: Bulk properties of liquid helium-4 at saturated vapour pressure against temperature (superfluid fraction, density, entropy, specific heat, latent heat, vapour pressure, surface tension, first sound), numpy in / out.
 - `hole_states.py`: HoleStates: holes that fill and empty by themselves (hole_filling 'automatic')
 - `laws.py`: Plain formulas of a superfluid helium-4 film: the van der Waals film potential (optionally retarded) with its derivatives, the same on a bent wall with the curvature energy of the liquid surface (SurfaceLaw), equilibrium thickness, ...
+- `light_heating.py`: Absorbed light that heats the solid and the film and so pushes the film waves ("photothermal back-action"): the solid as a further field of the linear film, the force of the heat on every wave against radiation pressure, the onset of ...
 - `light_pattern.py`: LightPattern: steady light over a flat superfluid film, given as a pattern in the drawing plane
 - `linear.py`: LinearFilm: small waves of a superfluid film about its static thickness as one system K x = omega B x that later topics extend (background flow, damping, further fields), with the driven response at a frequency and the static response
 - `mode_nonlinearity.py`: How the frequency of a film wave changes with its height, to second order in the amplitude: ModeNonlinearity solves the static and the second-harmonic response a mode drives and gives the shift per squared amplitude and per phonon
@@ -1968,6 +1970,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_driven_wall.py`: Self-tests of a vibrating solid driven together with its superfluid film (driven_wall.py): a gyroscope on springs, the force of the helium on a wall of any motion, a disk on a post with a vortex against its joint modes, a shaken support, ...
 - `selftests_filled.py`: Self-tests of filled_volume through the models: a plate with one hole full of helium as an outline and in 3D, the open and the filled state of one hole against their limits, refusals, and light that feels the helium in a hole.
 - `selftests_filling.py`: Self-tests of the film on bent walls and on the free surface of filled holes, on the film spaces (no model runs): the wall of a hole up to the thickness at which it fills, waves on it and around a sphere, curvature signs in both spaces, ...
+- `selftests_light_heating.py`: Self-tests of light that heats a superfluid film (light_heating): a strip whose light warms the film itself against the 3 x 3 matrix of a plane wave, and one on a solid of one temperature against its own driven response.
 - `selftests_nonlinear.py`: Self-tests of superfluid films at finite wave heights: small waves in time, energy and volume, a simple wave, a solitary wave, the frequency shift of a strip against its closed form and against runs in time, and of a disk in two film types.
 - `selftests_optomechanics.py`: Self-tests of superfluid films with light: a coated sphere (shift by a uniform film, by the lowest wave, scattering into the counter-propagating partner, deformation by stored light), a laser-driven film wave in the quantum_noise study, a ...
 - `selftests_pinning.py`: Self-tests of vortex pinning on superfluid films: places of rest, critical flow, capture and the energy balance of pinning sites, release from holes and edges, vortices torn off by waves, rough surfaces, snapshots, marks of holes.
