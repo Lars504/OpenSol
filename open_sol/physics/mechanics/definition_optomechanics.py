@@ -164,6 +164,7 @@ _DESCRIPTION = (
     'normalisation closed); g0_closed [Hz] = the g0 of the closed-cavity |E|^2 formula for comparison. An EM mirror '
     'face needs a solid roller or symmetry feature on it (odd vibration modes do not couple; a solid symmetry face '
     'needs the optics to mirror it). '
+    'A light_heating feature of the solid adds the push of the absorbed heat as columns at the end. '
     'Field om_integrand (optomechanics and quantum_noise studies): the moving-boundary g_om density of the shown mode '
     '(first coupling) in rad/s/m^3, summing to g_om_moving_boundary. em_fdfd_bor optics (resonance ~ exp(-j m phi) on triangles; solid '
     'axisymmetric on triangles or solid_mechanics_3d on tetrahedra): integrals carry 2 pi r over the window elements '

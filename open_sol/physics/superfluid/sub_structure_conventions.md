@@ -128,7 +128,9 @@ objects and every registration point are in the header of `solver.py`. Here is o
   `study_optomechanics.coupled_light`, never from `physics[coupling.optical_physics]`.
 - In 1D with typed light `samples.mirror_factor` carries the width of the strip, `solver.mirror_factor` does not: with
   samples at hand take theirs.
-- `absorbed_light` is per 1 W of the whole body, so its sums over the drawn part are 1 / mirror_factor; volume and
+- `absorbed_light` adds surface share, typed light and mirror planes to `em3d.absorbed_light.element_heat` (rate, place
+  in the elements, per 1 W of the DRAWN part), which the solids use directly. It is per 1 W of the whole body, so its
+  sums over the drawn part are 1 / mirror_factor; volume and
   surface part are one watt together. The pattern of counter-propagating light keeps the forward norm and has a sign.
 
 ## Heat of the absorbed light (`light_heating`)

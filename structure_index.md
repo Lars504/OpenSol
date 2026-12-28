@@ -24,30 +24,30 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/ale/: lines 795-801
 - open_sol/physics/em/: lines 803-952
 - open_sol/physics/em/solvers/: lines 954-978
-- open_sol/physics/em3d/: lines 980-1076
-- open_sol/physics/eme/: lines 1078-1099
-- open_sol/physics/fluid/: lines 1101-1132
-- open_sol/physics/heat/: lines 1134-1178
-- open_sol/physics/magnetic/: lines 1180-1346
-- open_sol/physics/mechanics/: lines 1348-1624
-- open_sol/physics/membrane/: lines 1626-1652
-- open_sol/physics/migration/: lines 1654-1662
-- open_sol/physics/moisture/: lines 1664-1672
-- open_sol/physics/nlfd/: lines 1674-1707
-- open_sol/physics/particles/: lines 1709-1717
-- open_sol/physics/pde/: lines 1719-1731
-- open_sol/physics/potential/: lines 1733-1826
-- open_sol/physics/semiconductor/: lines 1828-1900
-- open_sol/physics/species/: lines 1902-1911
-- open_sol/physics/superfluid/: lines 1913-2012
-- open_sol/plane_wave/: lines 2014-2020
-- open_sol/quantum/: lines 2022-2038
-- open_sol/quantum_well/: lines 2040-2047
-- open_sol/rcwa/: lines 2049-2058
-- open_sol/solvers/: lines 2060-2084
-- open_sol/thin_film/: lines 2086-2092
-- open_sol/viz/: lines 2094-2112
-- open_sol/web/: lines 2114-2151
+- open_sol/physics/em3d/: lines 980-1077
+- open_sol/physics/eme/: lines 1079-1100
+- open_sol/physics/fluid/: lines 1102-1133
+- open_sol/physics/heat/: lines 1135-1179
+- open_sol/physics/magnetic/: lines 1181-1347
+- open_sol/physics/mechanics/: lines 1349-1627
+- open_sol/physics/membrane/: lines 1629-1655
+- open_sol/physics/migration/: lines 1657-1665
+- open_sol/physics/moisture/: lines 1667-1675
+- open_sol/physics/nlfd/: lines 1677-1710
+- open_sol/physics/particles/: lines 1712-1720
+- open_sol/physics/pde/: lines 1722-1734
+- open_sol/physics/potential/: lines 1736-1829
+- open_sol/physics/semiconductor/: lines 1831-1903
+- open_sol/physics/species/: lines 1905-1914
+- open_sol/physics/superfluid/: lines 1916-2015
+- open_sol/plane_wave/: lines 2017-2023
+- open_sol/quantum/: lines 2025-2041
+- open_sol/quantum_well/: lines 2043-2050
+- open_sol/rcwa/: lines 2052-2061
+- open_sol/solvers/: lines 2063-2087
+- open_sol/thin_film/: lines 2089-2095
+- open_sol/viz/: lines 2097-2115
+- open_sol/web/: lines 2117-2154
 
 ## open_sol/
 
@@ -980,6 +980,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 ## open_sol/physics/em3d/
 
 - `__init__.py`: 3D FDTD (B2, physics type em_fdtd_3d): Yee engine on a core.domain3d.Domain3D, and its frequency-domain eigensolver (em_fdfd_3d: FDFDPhysics3D on the same Yee grid); the model definitions live in definition.py / definition_fdfd3d.py (never ...
+- `absorbed_light.py`: Where the light of one optical resonance turns into heat: the absorbed part of its linewidth and the heat per mesh element of an em_fdfd_bor model on triangles or an em_fdfd_3d model on tetrahedra (host numpy).
 - `boundaries3d.py`: 3D boundary configuration of em_fdtd_3d (six faces: cpml, pec, pmc, periodic with an optional Bloch k, symmetric / antisymmetric mirrors) and its CPML layer rows; the CPML grading layout is physics.em.boundaries.cpml_axis_profiles (one ...
 - `conformal_pec3d.py`: Conformal PEC of em_fdtd_3d (host numpy / scipy, built once at finalize): Dey-Mittra on the H faces, each cut face (the square between four cell centres) takes the free lengths of its four E edges over its free area, floored per face so ...
 - `definition.py`: Model definition of the 3D FDTD physics type 'em_fdtd_3d' (B2): settings, material vocabulary, features (dipole, probe, resonance finder, flux plane / box, DFT layer, PEC), build / result / validation callbacks and the memory estimate (E8).
@@ -1396,6 +1397,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_interface_layer.py`: Features of the element-mesh solids (solid_mechanics, solid_mechanics_3d, nonlinear_solid, nonlinear_solid_3d) on surfaces and interfaces: spring_support (springs and dampers per area to ground), elastic_layer (a thin layer between two ...
 - `definition_iterative_solid.py`: The iterative 'linear' solver of solid_mechanics_3d on tetrahedra (a pcg node with preconditioner multigrid): validation, memory and run-time estimates, solve-method steps (runtime: iterative_solid3d.py over solvers.elastic_multigrid).
 - `definition_laminate.py`: Model-layer pieces of layered sections shared by the plate and shell definitions (laminate.LayerStack): the stack settings, the features layer, thermal_load, layer_stress, bow, layer_charge and (plate) deposition_table, their validation ...
+- `definition_light_heating.py`: Model-layer definition of the light_heating feature of solid_mechanics (triangles, axisymmetric) and solid_mechanics_3d (tetrahedra): the heat of the absorbed light pushes the vibrations by thermal expansion and extends the g0 table ...
 - `definition_line_settlement.py`: Prescribed support displacements of the beam and frame types (runtime: line_settlement.py): their parameters on the supports and the checks of the studies that take them.
 - `definition_line_thermal.py`: Model-layer pieces of the thermal strain of beams and frames (line_thermal.LineTemperature): the feature thermal_load, the expansion property, their validation and the coupling heat_beam_thermal_strain (heat -> beam / frame; registered by ...
 - `definition_load_path.py`: The load_path study of the shell and the frame (load_path.LoadPathFollowing): the equilibrium_path feature with its table and stop condition, validation and the estimate items.
@@ -1469,6 +1471,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `optomechanics_3d.py`: Optomechanical g0 of a 3D solid (solid_mechanics_3d on tetrahedra) against an em_fdfd_3d resonance, on its tetrahedral Nedelec field or its tensor Yee grid: moving-boundary interface samples, the full-tensor photoelastic volume kernels, ...
 - `optomechanics_fem.py`: Optomechanical overlaps on FEM meshes against an axisymmetric (em_fdfd_bor) optical resonance: moving-boundary edge integrals and the cylindrical photoelastic volume integral with 2 pi r weights, and the g0 table of a solved triangles ...
 - `optomechanics_open.py`: Open-cavity (quasi-normal-mode) side of the optomechanical overlaps (host numpy): the unconjugated field products, the norm x^T M x of an optical resonance over its whole computation domain with the absorbing layers, when that form exists, ...
+- `photothermal.py`: Force of the absorbed light on the vibrations of a solid through heat: the light heats the solid, the heat spreads while the solid vibrates, and thermal expansion pushes each mode (host numpy)
 - `piezo.py`: Piezoelectric plane strain (setting piezoelectric of solid_mechanics): a nodal Q1 potential phi on the solid's own nodes, the symmetric coupled operator [[K_uu, K_uphi], [K_phiu, -K_phiphi]], electrodes, the static host SuperLU solve, the ...
 - `piezo_fem3d.py`: Piezoelectric solid_mechanics_3d on tetrahedra (setting piezoelectric): the block-layout coupled operator [[K_uu, K_uphi], [K_uphi^T, -K_phiphi]] with the potential on every window element (void ones dielectric), its massless-potential ...
 - `piezo_triangles.py`: PiezoSolidFEMPhysics: solid_mechanics with piezoelectric on, on a triangle mesh (planar plane strain or axisymmetric): the potential phi beside the displacement of solver_fem, electrodes with loads, static / modal / driven solves with an ...

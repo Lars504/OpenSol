@@ -13,13 +13,13 @@ import numpy as np
 from ..core.constants import HBAR
 from ..core.model_check import model_check_of
 from .definition_quantum import (BACKWARD_POWER_PARAM, CAVITY_DRIVE_FEATURE, FEEDBACK_COOLING_FEATURE, HEAT_FIELDS,
-                                 HEAT_STATED, LIGHT_HEATING_FEATURE, MECHANICAL_BATH_FEATURE, MODE_SPLITTING_PARAM,
-                                 OPTICAL_MODE_PARAM,
+                                 HEATING_FIELD, HEAT_STATED, LIGHT_HEATING_FEATURE, MECHANICAL_BATH_FEATURE,
+                                 MODE_SPLITTING_PARAM, OPTICAL_MODE_PARAM,
                                  QUANTUM_READOUT_FEATURE, SCATTERING_COLUMNS, SCATTERING_HEAT_COLUMNS,
                                  SCATTERING_HEAT_SERIES, SCATTERING_SERIES, SCATTERING_WAVE_SERIES,
                                  SIDEBAND_SERIES, SIDEBAND_SPECTRUM_FEATURE, TRANSDUCER_FEATURE, WAVE_SENSES,
-                                 WAVE_SPLITTING_PARAM, add_power_split, bath_modes, hz_to_rad, mode_series_name,
-                                 rad_to_hz)
+                                 WAVE_SPLITTING_PARAM, add_power_split, bath_modes, heating_warning, hz_to_rad,
+                                 mode_series_name, noticed_heating, rad_to_hz)
 from .schema import Issue, feature_path
 from .study import LogEvent
 
@@ -180,7 +180,8 @@ def _running_waves(run, record, couplings) -> tuple:
                 (False, hz_to_rad(partner['frequency']), quality, partner['rate'],
                  {field: float(partner[field]) for field in heat})):
             waves.append(RunningWaveData(name, number, with_light, omega, own, hz_to_rad(scatter),
-                                         bathed['bath_temperature'], **pushed, heat_stated=stated))
+                                         bathed['bath_temperature'], **pushed, heat_stated=stated,
+                                         heating_per_photon=bathed.get(HEATING_FIELD, 0.0)))
     return waves, notes
 
 
@@ -213,8 +214,23 @@ def heat_left_out(run, optical, waves) -> tuple:
                 f'{LIGHT_HEATING_FEATURE} to the film')
         (infos if rate is None else warnings).append(text)
     if solids:
-        infos.append(f"{light} '{', '.join(solids)}'. The push of that heat on the vibrations is left out")
+        infos.append(f"{light} '{', '.join(solids)}'. The push of that heat on the vibrations is left out. Solids "
+                     f'around an axis and 3D solids on the mesh of the light take it with {LIGHT_HEATING_FEATURE}')
     return warnings, infos
+
+
+def mean_heating_notes(waves, photons, detunings) -> list:
+    """A warning per physics of the `waves` (MechanicalModeData or RunningWaveData) that the photons (n_det,) at the
+    detunings [rad/s] warm steadily by more than noticed_heating of its bath temperature."""
+    notes = []
+    for name in dict.fromkeys(wave.physics for wave in waves):
+        own = [wave for wave in waves if wave.physics == name]
+        temperature, position = min(wave.bath_temperature for wave in own), int(np.argmax(photons))
+        rise = max(wave.heating_per_photon for wave in own) * float(photons[position])
+        if rise > noticed_heating(temperature):            # False for nan
+            notes.append(heating_warning(f'the {float(photons[position]):.3g} photons of this drive (at a detuning of '
+                                         f'{rad_to_hz(detunings[position]):.4g} Hz)', f"'{name}'", rise, temperature))
+    return notes
 
 
 def solve_scattering_drive(run, record, optical, couplings, detunings_of) -> None:
@@ -276,7 +292,8 @@ def solve_scattering_drive(run, record, optical, couplings, detunings_of) -> Non
     if math.isnan(threshold):
         notes.append('threshold_power not found: no steady state leads up to it')
     left_out, infos = heat_left_out(run, optical, waves)
-    notes += left_out
+    notes += left_out + mean_heating_notes(waves, numbers['photon_number'] + numbers['photon_number_backward'],
+                                           detunings)
     record.result = {
         'kind': 'xy', 'x': rad_to_hz(detunings[order]), 'x_label': 'Detuning', 'x_unit': 'Hz', 'y_label': 'Drive',
         'series': series, 'series_units': units, 'main_detuning': rad_to_hz(detunings[0]),

@@ -702,7 +702,8 @@ class OptomechanicalCoupling:
         """Table (and om_integrand densities) of every mode of solid's last eigenfrequency solve against the optical
         mode of `optical` (backward: the solid's guided modes at k_z = 2 Re beta); em_fdfd_3d optics:
         optomechanics_3d.coupling_table_3d, em_fdfd_bor optics or another finite-element solid:
-        optomechanics_fem.axisymmetric_coupling_table (neither has an om_integrand)."""
+        optomechanics_fem.axisymmetric_coupling_table (neither has an om_integrand). A light_heating feature of the
+        solid for this coupling adds what the heat of the light does (photothermal)."""
         self.table = self.integrands = self.turning = None
         self.messages, self.mode_messages = [], []
         data = solid.modal_overlap_data()
@@ -712,12 +713,12 @@ class OptomechanicalCoupling:
         if getattr(optical, 'type_label', None) == FDFD_3D_TYPE:
             from .optomechanics_3d import coupling_table_3d
             self.table = coupling_table_3d(self, optical, solid, data)
-            return self.table
+            return self._heated(optical, solid, data)
         if (getattr(optical, 'polarization', None) == BOR_POLARIZATION
                 or data.get('kind', TENSOR_MESH) != TENSOR_MESH):
             from .optomechanics_fem import axisymmetric_coupling_table
             self.table = axisymmetric_coupling_table(self, optical, solid, data)
-            return self.table
+            return self._heated(optical, solid, data)
         wavenumber = data['axial_wavenumber']
         expected = self.axial_wavenumber(optical)
         if (wavenumber is None) != (expected is None) or (
@@ -753,6 +754,14 @@ class OptomechanicalCoupling:
             'reference_node': None if reference is None else [int(index) for index in reference]}
         return finish_table(self.table, self, overlap, optical)
 
+    def _heated(self, optical, solid, data) -> dict:
+        """The table, with the columns of the light_heating feature of the solid that names this coupling."""
+        heating = next((heating for heating in getattr(solid, 'light_heatings', ())
+                        if heating.coupling in ('', self.name)), None)      # '': the only coupling (validation)
+        if heating is not None:
+            from .photothermal import add_heat
+            add_heat(self.table, self, heating, optical, solid, data)
+        return self.table
 
     def opposite_waves(self, optical, solid) -> list:
         """The partner of every row that runs around the axis the other way (FilmOptomechanicalCoupling.opposite_waves):

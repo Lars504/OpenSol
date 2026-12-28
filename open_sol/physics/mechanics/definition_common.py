@@ -388,16 +388,17 @@ FORMULATION_PARAM = Param(
         'tetrahedron mesh with quadratic elements.')
 
 
-# Thermoelastic damping (feature thermoelastic_damping): heat's conductivity and specific heat (the same names, units
-# and bounds as the heat type's Params: one property per name in a model with heat; arrays OPTIONAL_TED_SCHEMA).
-_TED_READ = 'the solid types read it only in the thermoelastic_damping feature'
+# Thermoelastic damping and heat of light (features thermoelastic_damping, light_heating): heat's conductivity and
+# specific heat (the same names, units and bounds as the heat type's Params: one property per name in a model with heat;
+# arrays OPTIONAL_TED_SCHEMA).
+_TED_READ = 'the solid types read it only in the features thermoelastic_damping and light_heating'
 TED_MATERIAL_PROPERTIES = (
     _material_property('k', 'Thermal conductivity', 'W/(m K)', 0.0,
                        help_text=f'Isotropic thermal conductivity (sets k_xx, k_yy, k_zz); {_TED_READ}. Typical: '
                                  'silicon 130 (library; pure bulk 148), silica 1.38, silicon nitride 10 (library; films '
                                  '2-15).',
                        tip='How well the material conducts heat. Solid mechanics uses it only for thermoelastic '
-                           'damping.\n\nTypical: silicon 130, silica 1.38.'),
+                           'damping and for the heat of absorbed light.\n\nTypical: silicon 130, silica 1.38.'),
     _material_property('k_xx', 'Thermal conductivity along x', 'W/(m K)', 0.0,
                        help_text='Overrides k for this axis.',
                        tip="Thermal conductivity along x. Replaces 'Thermal conductivity' for this direction."),
@@ -412,7 +413,7 @@ TED_MATERIAL_PROPERTIES = (
                        help_text=f'Specific heat capacity (heat capacity rho cp); {_TED_READ}, which needs rho > 0 and '
                                  'cp > 0 in every solid cell. Typical: silicon 700, silica 746, silicon nitride 700.',
                        tip='Heat stored per kilogram and kelvin. Solid mechanics uses it only for thermoelastic '
-                           'damping.\n\nTypical: silicon 700, silica 746.'),
+                           'damping and for the heat of absorbed light.\n\nTypical: silicon 700, silica 746.'),
 )
 
 

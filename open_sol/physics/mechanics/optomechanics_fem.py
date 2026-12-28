@@ -618,17 +618,22 @@ def _real_mode(displacement, components) -> np.ndarray:
     return np.asarray(mode, dtype=np.float64)
 
 
-def coupling_row(number, resonance, overlap, sampler, mass, components, reference, moving_boundary, photoelastic,
-                  mirror_factor=1.0):
-    """OPTOMECHANICS_TABLE_COLUMNS row of one mechanical mode (module header; dn_eff_dx and brillouin_gain NaN); m_eff
-    x mirror_factor (the unfolded body; g_om is a ratio of the drawn-part integrals, unchanged). An overlap with `open`
-    gives g_om and g0 by the open-cavity form, with d kappa / dx."""
+def scaled_mode(number, resonance, components, reference) -> np.ndarray:
+    """Float64 (n_dofs, components) shape of a mechanical mode with |u| = 1 at its peak dof, or at dof `reference`."""
     mode = _real_mode(resonance.displacement, components)
     norms = np.sqrt(np.sum(mode ** 2, axis=1))
     scale = float(np.max(norms)) if reference is None else float(norms[reference])
     if not scale > 0.0:
         raise ValueError(f'mechanical mode {number} does not move the reference dof: choose another reference point')
-    scaled = mode / scale
+    return mode / scale
+
+
+def coupling_row(number, resonance, overlap, sampler, mass, components, reference, moving_boundary, photoelastic,
+                  mirror_factor=1.0):
+    """OPTOMECHANICS_TABLE_COLUMNS row of one mechanical mode (module header; dn_eff_dx and brillouin_gain NaN); m_eff
+    x mirror_factor (the unfolded body; g_om is a ratio of the drawn-part integrals, unchanged). An overlap with `open`
+    gives g_om and g0 by the open-cavity form, with d kappa / dx."""
+    scaled = scaled_mode(number, resonance, components, reference)
     overlaps = (overlap,) if overlap.open is None else (overlap, overlap.open)
     normal_motion = sampler.normal_displacements(scaled) if moving_boundary else None
     moving = [form.moving_boundary(normal_motion) if moving_boundary else 0.0j for form in overlaps]

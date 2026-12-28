@@ -74,6 +74,7 @@ from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALL
 from .definition_frequency_response import ADMITTANCE_FEATURE, FREQUENCY_RESPONSE_STUDY, frequency_response_issues
 from .definition_interface_layer import (SPRING_FEATURE, elastic_layer_feature, spring_held, spring_support_feature,
                                          with_interface_layers)
+from .definition_light_heating import light_heating_feature, light_heating_time
 from .definition_object_surfaces import CUT_TEXT, roller_cut_issues
 from .definition_iterative_solid import (iterative_issues, iterative_memory, iterative_size_issues, iterative_solid,
                                          iterative_steps, iterative_time)
@@ -1489,7 +1490,8 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
         # band_dispersion / kerr_coefficients: their host factors at the first result read (definition_band_kerr)
         band_kerr = band_kerr_time(context, unknowns, eigen_search_counts(context)[1],
                                    bool(_periodic_axes(settings_values)), factor_scale, solve_scale)
-        return te.combine(parts + [item for item in (films, band_kerr) if item is not None])
+        heating = light_heating_time(settings_values, mesh, context)
+        return te.combine(parts + [item for item in (films, band_kerr, heating) if item is not None])
     if context.study.type == FREQUENCY_RESPONSE_STUDY:   # the study's harmonic_factorizations (sweep_method)
         from ...model.definition_helpers import frequency_sweep_counts, reduced_sweep_time_items
         sweep = frequency_sweep_counts(context)
@@ -2617,6 +2619,7 @@ _FEATURES = (
                 grids=(TETRAHEDRON_MESH,)),
     replace(ADMITTANCE_FEATURE, grids=(TETRAHEDRON_MESH,)),
     replace(OPTOMECHANICAL_COUPLING_FEATURE, grids=(TETRAHEDRON_MESH,)),   # em_fdfd_bor / em_fdfd_3d optics
+    light_heating_feature((TETRAHEDRON_MESH,)),
     initial_values_feature((TETRAHEDRON_MESH,), 'xyz'),
     *solid_design_features(TETRAHEDRON_MESH, 3),
     *WAVEGUIDE_PORT_FEATURES,   # elastic waveguide ports of the frequency response (definition_ports3d)

@@ -292,6 +292,99 @@ THERMOELASTIC_3D_CASES = (
 )
 
 
+# ---- light_heating: force of the absorbed light on a bar with one thermal time (photothermal.py) ----
+_BAR_LENGTH = 4.0           # L / h of a round bar of radius h along z: both ends fixed, the side slides
+_BAR_CELLS = 4              # elements over h
+_BAR_CONTRAST = 0.5         # c of the heat (1 + c cos(pi z / L)) / volume
+_BAR_LIGHT = 1.2e15         # rad/s
+_BAR_ABSORPTION = 6e6       # rad/s
+_BAR_RATE = -1e20           # rad/s/m: d omega_c / dx typed
+_BAR_INDEX = (1.5, 1e-5)    # n, dn / dT [1/K]
+_BAR_TOLERANCE = 3e-3
+
+
+def _bar_omega():
+    """Lowest mode u_z = sin(pi z / L): c11 alone, since the side cannot move."""
+    modulus = _YOUNGS_MODULUS * (1.0 - _POISSON_RATIO) / ((1.0 + _POISSON_RATIO) * (1.0 - 2.0 * _POISSON_RATIO))
+    return math.pi / (_BAR_LENGTH * _THICKNESS) * math.sqrt(modulus / _DENSITY)
+
+
+def _bar_specs():
+    """The bar at omega tau = 1, tau = L^2 / (pi^2 D)."""
+    diffusivity = _bar_omega() * (_BAR_LENGTH * _THICKNESS / math.pi) ** 2
+    return {'bar': ModelSpec(
+        title='Self-test: heat of absorbed light on a bar (solid mechanics, axisymmetric)',
+        domain=DomainSpec(size_x=_THICKNESS, size_y=_BAR_LENGTH * _THICKNESS), materials=_material(diffusivity),
+        physics=[PhysicsSpec(_PHYSICS, 'solid_mechanics', settings={'geometry': 'axisymmetric'},
+                             features=[FeatureSpec('ends', 'fixed', ['y_lo', 'y_hi']),
+                                       FeatureSpec('side', 'roller', ['x_hi']), _ted_feature()])],
+        mesh=_mesh(TRIANGLE_MESH, _BAR_CELLS), study=StudySpec(type=_STUDY, settings={'n_resonances': 1}),
+        solver_defaults=cpu_defaults())}
+
+
+def _check_bar(results_by_name):
+    import numpy as np
+
+    from ...core.constants import HBAR
+    from ..em3d.absorbed_light import ElementHeat
+    from .optomechanics_fem import scaled_mode
+    from .photothermal import LightHeating, VibratingSolid, _onset_heating, heat_forces
+    checks, results = SubChecks(), results_by_name['bar']
+    solver = results.session.physics[_PHYSICS]
+    resonance, mesh = solver.eigen_solve.resonances[0], solver.domain.mesh
+    length, omega = _BAR_LENGTH * _THICKNESS, float(resonance.omega)
+    wavenumber, volume = math.pi / length, math.pi * _THICKNESS ** 2 * length
+    checks.add_relative('frequency', omega, _bar_omega(), 1e-3)
+    shape = scaled_mode(1, resonance, solver.system.components, None)
+    shape = shape * np.sign(shape[np.argmax(np.abs(shape[:, 1])), 1])               # u_z > 0 as sin(pi z / L)
+    cosine = np.cos(wavenumber * mesh.points[mesh.triangles].mean(axis=1)[:, 1])
+
+    def light(contrast):
+        density = (1.0 + contrast * cosine) / volume
+        return ElementHeat(_BAR_ABSORPTION, density, density * volume / len(cosine), density,
+                           np.full(len(cosine), _BAR_INDEX[0] ** 2), 'typed', '')
+
+    capacity = _DENSITY * _HEAT_CAPACITY
+    conductivity = _bar_omega() * capacity / wavenumber ** 2
+    beta = _YOUNGS_MODULUS * _EXPANSION / (1.0 - 2.0 * _POISSON_RATIO)
+    insulated = VibratingSolid(solver)
+
+    def closed(frequency):
+        """zeta and the shift of the resonance by the temperature of the mode over g_om."""
+        response = beta * wavenumber / (conductivity * wavenumber ** 2 + 1j * frequency * capacity)
+        overlap = 0.5 * _BAR_CONTRAST * response / _BAR_RATE
+        return (-_BAR_LIGHT * _BAR_ABSORPTION * overlap,
+                1j * frequency * _T0 * _BAR_LIGHT * _BAR_INDEX[1] / _BAR_INDEX[0] * overlap)
+    for name, frequency in (('slow', 1e-3 * omega), ('omega tau 1', omega), ('fast', 1e3 * omega)):
+        mode = [(frequency, _BAR_RATE, shape)]
+        zeta, index = closed(frequency)
+        found = heat_forces(insulated, light(_BAR_CONTRAST), _BAR_LIGHT, mode)[0]
+        checks.add_error(name, abs(found.zeta / zeta - 1.0), _BAR_TOLERANCE, zeta=[zeta.real, zeta.imag])
+    found = heat_forces(insulated, light(_BAR_CONTRAST), _BAR_LIGHT, [(omega, _BAR_RATE, shape)],
+                        index_per_kelvin=_BAR_INDEX[1], temperature=_T0)[0]
+    zeta, index = closed(omega)
+    checks.add_error('with the index', abs((1.0 + found.zeta) / ((1.0 + zeta) * (1.0 + index)) - 1.0), _BAR_TOLERANCE,
+                     index=[index.real, index.imag])
+    checks.add('no cold place', math.isnan(found.heating_per_photon), None)
+    clamped = VibratingSolid(solver, LightHeating('heat', clamps=('ends',)).cold_dofs(solver))
+    power = HBAR * _BAR_LIGHT * _BAR_ABSORPTION
+    even = heat_forces(clamped, light(0.0), _BAR_LIGHT, [(omega, _BAR_RATE, shape)], mirror_factor=2.0)[0]
+    checks.add_relative('power', even.power_per_photon, power, 1e-12)
+    checks.add_relative('steady rise', even.heating_per_photon,
+                        0.5 * power * length ** 2 / (8.0 * conductivity * volume), _BAR_TOLERANCE)
+    reach = 1.0 / even.heating_per_photon                                           # photons that heat by 1 K
+    warned = [len(_onset_heating([math.nan, 9.0 * reach, factor * reach], [even] * 3, temperature))
+              for factor, temperature in ((-0.9, 293.0), (-1.1, 293.0), (0.03, 4.0), (0.05, 4.0))]
+    checks.add('warning of the mean heating', warned == [0, 1, 0, 1], warned)
+    # reciprocity: the temperature of the mode itself, -j omega T0 G b, gives its thermoelastic damping 1 / Q_TED
+    push = insulated.push(shape)
+    lost = omega * _T0 * complex(push @ insulated.solve(omega, push)).real
+    flat = shape.reshape(-1)
+    checks.add_relative('1 / Q_TED', lost / (omega ** 2 * float(flat @ (solver.modal_mass @ flat))),
+                        1.0 / float(_first_row(results)['q_ted']), 1e-6)
+    return checks.result()
+
+
 # ---- optomechanical_coupling quality_from: Q_m of the Brillouin gain per mode from the TED table ----
 _FIXED_QUALITY = 1000.0
 _BRILLOUIN_PHYSICS = 'solid'   # = selftests_brillouin's solid name
@@ -331,6 +424,20 @@ def _check_quality_from(results_by_name):
 
 
 THERMOELASTIC_CASES = _TED_2D_CASES + (
+    SelfTestCase(
+        name='solid_fem_light_heating',
+        label='Solid mechanics, triangle mesh: push of the heat of absorbed light on a bar',
+        description=('Force of the heat of light over radiation pressure (photothermal.heat_forces, the light_heating '
+                     f'feature) on the lowest mode u_z = sin(pi z / L) of a round bar (radius h, L = {_BAR_LENGTH:g} '
+                     'h, fixed ends, sliding side; ' + _MATERIAL_TEXT + '), P2 triangles, with typed light: heat 1 + c '
+                     'cos(pi z / L) in an insulated bar has one thermal time tau = L^2 / (pi^2 D), so zeta = -omega_L '
+                     'kappa_abs beta p (c / 2) / (k p^2 (1 + j omega tau)) / g_om, p = pi / L, at omega tau 1e-3, 1 '
+                     f'and 1e3 (complex, {_BAR_TOLERANCE:g}); the same with an index that follows the temperature of '
+                     'the mode; even heat between cold ends: steady rise P L^2 / (8 k V), half of it with a mirror '
+                     'plane; the warning of the heating at the first onset above 1 K or 1 % of T0; '
+                     'the temperature of the mode against the thermoelastic_damping table (1e-6). measured = '
+                     'error = failed sub-checks.'),
+        specs=_bar_specs, check=_check_bar),
     SelfTestCase(
         name='om_thermoelastic_quality_factor',
         label='Optomechanics: Brillouin gain with the thermoelastic Q of each mode',
