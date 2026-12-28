@@ -12,7 +12,7 @@ which the flow of a vortex has a closed form. Host numpy, scipy inside functions
 # beside a rounded rim takes nothing), that of one on a crease or an edge line along these. Real corners of the solid
 # (`FilmFaces._tips`) stay tips.
 import math
-from functools import cached_property
+from functools import cached_property, lru_cache
 
 import numpy as np
 
@@ -43,32 +43,41 @@ class Triangle:
         self.order, self.lattice = order, _lattice(order)
         self.shares = self.lattice / order
         self.powers = np.array([(i, j) for i in range(order + 1) for j in range(order + 1 - i)])
-        self._inverse = np.linalg.inv(self._monomials(self.shares)[0])
+        self._inverse = np.linalg.inv(self._monomials(self.shares[:, 1], self.shares[:, 2])[0].T)
         self.count = len(self.shares)
         # nodes of the edges ab, ac, bc: first end, inside, second end
         inner = np.arange(3 * (order - 1)).reshape(3, order - 1) + 3
         self.edge_nodes = np.array([[a, *inner[number], b] for number, (a, b) in enumerate(((0, 1), (0, 2), (1, 2)))])
 
-    def _monomials(self, shares) -> tuple:
-        b, c = shares[..., 1, None], shares[..., 2, None]
-        i, j = self.powers.T
-        with np.errstate(divide='ignore', invalid='ignore'):
-            values = b ** i * c ** j
-            by_b = np.where(i > 0, i * b ** np.maximum(i - 1, 0), 0.0) * c ** j
-            by_c = np.where(j > 0, j * c ** np.maximum(j - 1, 0), 0.0) * b ** i
-        return values, by_b, by_c
+    def _monomials(self, b, c) -> np.ndarray:
+        """(3, n, k) b^i c^j and its slopes by b and by c at b, c (k,)."""
+        by_b, by_c, result = [np.ones_like(b)], [np.ones_like(c)], np.zeros((3, len(self.powers), len(b)))
+        for _ in range(self.order):
+            by_b.append(by_b[-1] * b)
+            by_c.append(by_c[-1] * c)
+        for row, (i, j) in enumerate(self.powers.tolist()):
+            np.multiply(by_b[i], by_c[j], out=result[0, row])
+            if i:
+                np.multiply(i * by_b[i - 1], by_c[j], out=result[1, row])
+            if j:
+                np.multiply(by_b[i], j * by_c[j - 1], out=result[2, row])
+        return result
 
     def read(self, shares) -> tuple:
         """(values (.., n), slopes (.., n, 2) by the second and third barycentric) at shares (.., 3)."""
-        values, by_b, by_c = (part @ self._inverse for part in self._monomials(np.asarray(shares, dtype=np.float64)))
-        return values, np.stack([by_b, by_c], axis=-1)
+        shares = np.asarray(shares, dtype=np.float64)
+        found = (self._inverse.T @ self._monomials(shares[..., 1].ravel(), shares[..., 2].ravel())).transpose(2, 1, 0)
+        found = found.reshape(*shares.shape[:-1], self.count, 3)
+        return found[..., 0], found[..., 1:]
 
 
+@lru_cache
 def gauss_line(count) -> tuple:
     points, weights = np.polynomial.legendre.leggauss(count)
     return 0.5 * (points + 1.0), 0.5 * weights
 
 
+@lru_cache
 def gauss_triangle(count) -> tuple:
     """(barycentrics (q, 3), weights (q,) of sum 1 / 2), exact to the degree 2 count - 2."""
     t, w = gauss_line(count)
@@ -86,6 +95,7 @@ class ElementSpace:
 
     def __init__(self, faces, elements, order):
         self.faces, self.elements, self.shape = faces, elements, Triangle(order)
+        self.points_per_direction = order + 1                                   # of `rule`; set before its first use
         inner = order - 1
         corners, own = np.unique(faces.corners[elements], return_inverse=True)
         edges, sides = np.unique(faces.loops.element_edges[elements], return_inverse=True)
@@ -111,7 +121,7 @@ class ElementSpace:
     @cached_property
     def rule(self) -> tuple:
         """(shares (q, 3), weights (q,), metric (m, q, 2, 2), area element (m, q)) for integrals over the elements."""
-        shares, weights = gauss_triangle(self.shape.order + 1)
+        shares, weights = gauss_triangle(self.points_per_direction)
         metric, area = self.faces.metric(self.elements, shares)
         return shares, weights, metric, area
 

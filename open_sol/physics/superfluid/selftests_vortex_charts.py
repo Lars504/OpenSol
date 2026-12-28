@@ -118,6 +118,23 @@ def _check_disk(checks, name, rim):
     return loops
 
 
+def _check_rim(checks, loops):
+    """Two vortices on a film that thins towards the sharp rims of a disk, one in the last elements before a rim: its speed is
+    the slope of the energy, which has no closed form here."""
+    from .vortex_flow_charts import ChartFlow
+    points, step, energy = loops.space.dof_points, 2e-4 * _UM, []
+    away = _DISK - np.hypot(points[:, 0], points[:, 1]) + np.abs(np.abs(points[:, 2] - 0.5 * _THICK) - 0.5 * _THICK)
+    flow = ChartFlow(loops, _MASS * (1.0 - 0.3 * np.exp(-away / (0.3 * _UM))), free_lines=[0])
+    for reach in (-1.0, 1.0, 0.0):
+        radius = _DISK - 0.06 * _UM + reach * step
+        places = flow.locate([[radius * math.cos(0.3), radius * math.sin(0.3), _THICK], [0.0, 1.8 * _UM, _THICK]])
+        found = flow.solve(places, [1, 1], [0.0])
+        energy.append(found.energy(_CORE))
+    drift = found.vortex_velocities(_CORE)[0] @ np.array([math.sin(0.3), -math.cos(0.3), 0.0])
+    force = CIRCULATION_QUANTUM * found.roots[0] ** 2 * drift
+    checks.add_relative('rim_speed', force, (energy[1] - energy[0]) / (2.0 * step), 2e-3)
+
+
 def _cylinder_flow(place, source, bend, height):
     """(stream function / root of D there and its slopes, both for D0 = 1, c = 1) at (x, z) of a vortex at (x, z), its
     own -ln r left out where the two coincide."""
@@ -228,6 +245,7 @@ def _check_flow(results_by_name):
     films = [('disk', _check_disk(checks, 'disk', _RIM), 1), ('sharp_disk', _check_disk(checks, 'sharp_disk', 0.0), 1),
              ('sphere', _check_sphere(checks), 2), ('ring', _check_ring(checks), 0)]
     _check_cylinder(checks)
+    _check_rim(checks, films[1][1])
     # the curvature of the bent triangles, their edges and corners adds up to 2 pi x the Euler number
     for name, loops, euler in films:
         faces = FilmFaces(loops)
@@ -313,9 +331,9 @@ CHART_FLOW_CASES = (
     SelfTestCase(
         'superfluid_film_3d_moving_vortices', 'Superfluid film (3D): flow for vortices that move',
         'One vortex on a disk on a post with round and sharp rims (top, rim, underside, 10 nm from the post) and on an '
-        'uneven film around a cylinder with two edges, a pair on a sphere: energy and speed against '
-        'closed forms. One of a pair goes once around a ring: a quantum passes, and the energy is the work of its speeds. '
-        'Too coarse meshes and too long steps are refused.',
+        'uneven film around a cylinder with two edges, a pair on a sphere: energy and speed against closed forms; '
+        'beside a sharp rim where the film thins, speed against the slope of the energy. One of a pair goes once '
+        'around a ring: a quantum passes, and the energy is the work of its speeds. Too coarse meshes and too long steps are refused.',
         no_runs, _check_flow),
     SelfTestCase(
         'superfluid_film_3d_vortex_motion', 'Superfluid film (3D): vortices that move',
