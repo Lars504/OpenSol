@@ -155,11 +155,14 @@ objects and every registration point are in the header of `solver.py`. Here is o
   that said so has `tells_heat`: the cavity_drive of a quantum study then does not say it again.
 - Waves are found with the solid at T0 and then solved again (`FilmHeatModel.settled`, after `own_frequencies`): a
   search on the larger pencil finds the relaxations of the solid instead of waves.
+- On a film that is warm at rest a flow has rho_s of each place (`vortex_light.local_helium`), the waves that of the
+  mean temperature. Their flow terms stay energy-conserving for any v0; a splitting is off by less than the spread of
+  rho_s (`_splitting_heat_notes`): 0.3 % at a spread of 0.9 % (1 to 1.16 K), 1e-5 at 0.5 to 0.66 K.
 - The left vector of a wave is the wave itself (no conjugate) while the film equations are symmetric, also in a flow
   around the axis of an outline at fixed order m. In a flow on a plane or in 3D it is the wave of the reversed flow
   (`thermal.left_vectors`, `_needs_left_vectors`); the wave itself then gives, almost exactly, the force for -v0. A
   new term that breaks the symmetry otherwise must be refused, or `_needs_left_vectors` must know it.
-- `LightHeating.refuse(solver, use)` says per use (`WAVES`, `REST`, `IN_TIME`) what is not known, validation the same.
+- `LightHeating.refuse(solver, use)` says per use (`WAVES`, `IN_TIME`) what is not known, validation the same.
   The table `NOT_IN_A_FLOW` feeds run, validation and help text: remove an entry there to open a use for flows.
 - `reversed_modes` must treat the partner waves like `solve_eigenfrequencies` does the waves (own frequency, warm
   solid), else splitting and heat of the pair differ by what was left out.

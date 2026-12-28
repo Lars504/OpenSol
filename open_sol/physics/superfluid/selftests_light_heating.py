@@ -1,6 +1,6 @@
 """Self-tests of light that heats a superfluid film (light_heating): a strip whose light warms the film itself against
-the 3 x 3 matrix of a plane wave, one on a solid of one temperature and a disk with a vortex against their own driven
-responses, the film at rest under the steady heat of the light (light_rest) against its balances and a film whose
+the 3 x 3 matrix of a plane wave, one on a solid of one temperature and a warm disk with a vortex against their own
+driven responses, the film at rest under the steady heat of the light (light_rest) against its balances and a film whose
 temperature is typed, and a wave that grows in the light over time."""
 # Strip of selftests_thermal, light 1 + cos(k x), k = 2 pi / L, so light, heat and waves have the parts 1 and cos(k x)
 # alone. With d/dt x = M x + b per photon, x = (phi, eta, theta), mu = hbar G / (rho A) and q = P / A on the area A, G
@@ -21,8 +21,9 @@ from ...core.constants import HBAR, TRIANGLE_MESH
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, OPTOMECHANICS_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import SubChecks
 from ...model.spec import DomainSpec, FeatureSpec, GeometrySpec, MeshSpec, StudySpec
-from .selftests_thermal import (_ALPHA, _CAPACITY, _ENTROPY, _LENGTH, _LOSSES, _PHYSICS, _RHO, _TEMPERATURE, _THICKNESS,
-                                _Liquid, _coefficients, _matrix, _model_spec, _wave, _wavenumber)
+from .selftests_thermal import (_ALPHA, _CAPACITY, _CONDUCTANCE, _ENTROPY, _FRACTION, _LENGTH, _LOSSES, _PHYSICS, _RHO,
+                                _TEMPERATURE, _THICKNESS, _Liquid, _coefficients, _matrix, _model_spec, _wave,
+                                _wavenumber)
 
 _TWO_PI = 2.0 * math.pi
 _CELLS, _ACROSS, _OPTICAL, _SHIFT = 40, 3e-6, 1.934e14, -3.0e18
@@ -31,7 +32,9 @@ _PHOTONS, _DETUNING, _MODULATION = 5.0, 0.5, 0.1
 _TOLERANCE = 1e-5                                     # quadratic cells: (k h)^4 / 1440 = 4e-7, x Q = 75 on resonance
 _HEAT = {'surface_share': 1.0, 'surface_heat_to': 'film', 'absorption_rate': _ABSORPTION}
 _SOLID = {'solid_heat_capacity': 3e-14, 'solid_conductance': 1e-8, 'surface_share': 0.5, 'absorption_rate': _ABSORPTION}
-_DISK, _DISK_WAVE = 5e-6, (1.539e5, 1.21e3)            # radius; its wave [Hz], frequency and width
+_DISK, _DISK_WAVE = 5e-6, (1.539e5, 1.18e3)            # radius; its wave [Hz], frequency and width
+_DISK_WARM = 500.0             # photons whose steady heat the disk has: its halves then differ by 0.2 mK
+_SLOW = 0.02                   # v0^2 / 2 [m^2/s^2] up to which its film is compared: beside the core tension counts
 _AROUND = 2.0 * np.cos(math.pi * (np.arange(9) + 0.5) / 9)         # driven frequencies beside the wave, in half widths
 
 
@@ -60,19 +63,24 @@ def _strip(title, number, heating, frequencies=(), pattern=f'1 + cos({2.0 * math
 
 
 def _disk(title, frequencies=()):
-    """A vortex on a disk, away from the edge of the solid under its left half and from the crests of the light."""
-    spec = _strip(title, 1, _SOLID, frequencies, pattern=f'1 + x / {_DISK!r} + (y / {_DISK!r})**2')
+    """A vortex on a disk warmed by steady light, away from the line in the middle, right of which little heat gets from
+    the solid into the film, and from the crests of the light."""
+    spec = _strip(title, 1, {**_SOLID, 'steady_photons': _DISK_WARM}, frequencies,
+                  pattern=f'1 + x / {_DISK!r} + (y / {_DISK!r})**2')
     spec.domain = DomainSpec(size_x=2.2 * _DISK, size_y=2.2 * _DISK)
     spec.geometry = [GeometrySpec('disk', 'circle', {'cx': 1.1 * _DISK, 'cy': 1.1 * _DISK, 'r': _DISK}),
-                     GeometrySpec('left', 'rectangle', {'x0': 0.0, 'x1': 1.1 * _DISK, 'y0': 0.0, 'y1': 2.2 * _DISK})]
+                     *(GeometrySpec(name, 'rectangle', {'x0': low * _DISK, 'x1': (low + 1.1) * _DISK,
+                                                        'y0': 0.0, 'y1': 2.2 * _DISK})
+                       for name, low in (('left', 0.0), ('right', 1.1)))]
     spec.meshes = [MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=0.2 * _DISK)]
     film = spec.physics[0]
     film.settings['target_frequency'] = _DISK_WAVE[0]
     for name, selection in (('coating', 'disk'), ('contact', 'left')):
         next(entry for entry in film.features if entry.name == name).selection = [selection]
     next(entry for entry in film.features if entry.name == 'lamp').params.pop('width_across')
-    film.features.append(FeatureSpec('vortex', 'vortex', params={
-        'positions': [[1.4 * _DISK, 1.3 * _DISK]], 'quantum_number': 10}))
+    film.features += [
+        FeatureSpec('weak_contact', 'substrate_conductance', ['right'], {'conductance': 0.3 * _CONDUCTANCE}),
+        FeatureSpec('vortex', 'vortex', params={'positions': [[1.4 * _DISK, 1.3 * _DISK]], 'quantum_number': 10})]
     return spec
 
 
@@ -151,6 +159,18 @@ def _check(results_by_name):
         checks.add(f'{name}_matters', abs(ratio) > 10.0, abs(ratio))
         checks.add_error(f'force_from_{name}', abs(found / ratio - 1.0), 3e-4,                       # g0: 1 / Q^2
                          found=[found.real, found.imag])
+
+    # heat and flow in the film at rest, each once: -alpha / h^3 = mu_0 - (rho_s / rho) v0^2 / 2 + s (T - T0)
+    film = results_by_name['flow'].session.physics[_PHYSICS]
+    space, warm = film.static_space, film.film_heat.surface_temperature
+    thickness, warmer = (space.values_at_quadrature(values).ravel() for values in (
+        film.profile.thickness, warm[space.dof_entities] - _TEMPERATURE))
+    kinetic = 0.5 * (film.vortices.velocity(space) ** 2).sum(axis=-1).ravel()
+    slow = kinetic < _SLOW
+    _, thins, thickens = np.linalg.lstsq(np.stack([np.ones(slow.sum()), kinetic[slow], warmer[slow]], axis=1),
+                                         -_ALPHA / thickness[slow] ** 3, rcond=None)[0]
+    checks.add_relative('flow_at_rest', thins, -_FRACTION, 0.01)
+    checks.add_relative('heat_at_rest', thickens, _ENTROPY, 0.01)
 
     # stated: no heat
     plain, stated = (results_by_name[name].result(_PHYSICS, 'g0') for name in ('unheated', 'no_heat'))
@@ -363,8 +383,9 @@ LIGHT_HEATING_CASES = (
         'Typed light 1 + cos(2 pi x / L) on a strip that heats the film: force of the heat on the wave against '
         'radiation pressure, steady heating per photon, and the loop light -> heat -> film -> light at driven '
         'frequencies, all against the 3 x 3 matrix of the plane wave. A solid of one temperature under half of the '
-        'film, also of a disk with a vortex: the force in the table is that of the driven response. absorption_rate 0 '
-        'leaves every older column of the table bit for bit.',
+        'film, also of a disk with a vortex at rest under steady_photons: the force in the table is that of the '
+        'driven response, and heat and flow each shape the film at rest once. absorption_rate 0 leaves every older '
+        'column of the table bit for bit.',
         _specs, _check, backends=('cpu',)),
     SelfTestCase(
         'superfluid_film_steady_light', 'Superfluid film: at rest under the steady heat of light (1D)',

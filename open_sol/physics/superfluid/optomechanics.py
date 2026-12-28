@@ -997,9 +997,9 @@ class OpticalDeformation:
         heating = solver.light_heating
         pull = f'the film at rest has the pull of {photons:.4g} photons'
         if heating is None:
-            from .light_heating import REST, not_with
+            from .light_heating import not_with
             return [('info', f'{pull}, but not the heat they leave where the resonator absorbs light. ' + (
-                not_with(solver, REST) or f'{LIGHT_HEATING_FEATURE} with steady_photons {photons:.4g} adds it'))]
+                not_with(solver) or f'{LIGHT_HEATING_FEATURE} with steady_photons {photons:.4g} adds it'))]
         if not heating.heats:
             return []
         light = heating.coupling

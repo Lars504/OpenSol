@@ -87,9 +87,8 @@ from .thermal import SOLID_TEMPERATURE, TEMPERATURE, left_vectors, mode_groups
 from .warm_solid import WAVES, WarmSolid
 
 SOLID, FILM = 'solid', 'film'                  # surface_heat_to
-REST, IN_TIME = 'rest', 'time'                 # uses of `refuse` besides WAVES: steady_photons, a run in time
+IN_TIME = 'time'                               # use of `refuse` besides WAVES: a run in time
 NOT_IN_A_FLOW = {                              # use -> what is not known with vortices or a steady flow
-    REST: 'the film at rest under steady_photons',
     IN_TIME: 'a run in time with heat of light'}
 _IMAGINARY = 1e-12                             # real part / size of N up to which the wave is its own left vector
 _DARK = 1e-6                   # |w . eta| / (|w| . |eta|) up to which light does not see a wave (round-off)
@@ -228,7 +227,7 @@ class LightHeating(WarmSolid):
         """Bring the film to rest under steady_photons -> [(level, text)]; before each solve, nothing without them."""
         if self.rest is None or not self.heats:
             return []
-        self.refuse(solver, REST)
+        self.refuse(solver)
         if self.rest.settle(solver, self):
             self._light = None                 # its loads are those of the film before
         return self.rest.messages
@@ -265,8 +264,8 @@ class LightHeating(WarmSolid):
         return self._solids[0]
 
     def refuse(self, solver, use=WAVES) -> None:
-        """ValueError for a film in which the heat of light is not known; use: WAVES (modes, table, driven response),
-        REST or IN_TIME. Validation says the same earlier."""
+        """ValueError for a film in which the heat of light is not known; use: WAVES (modes, table, driven response,
+        the film at rest under light) or IN_TIME. Validation says the same earlier."""
         if not self.heats:
             return
         if use in NOT_IN_A_FLOW and solver.vortices is not None:
