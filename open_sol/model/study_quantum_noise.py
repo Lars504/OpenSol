@@ -36,7 +36,7 @@ from .study_optomechanics import (MECHANICAL_STAGE, MODE_COUNT_PARAMS, OPTICAL_S
                                   optomechanical_roles, solve_mechanical_stage, solve_optical_stage)
 from .study_quantum_scattering import (COUNTER_PROPAGATING, heat_left_out, mean_heating_notes, scattering_couplings,
                                        scattering_relation_issues, solve_scattering_drive, solve_sideband_spectrum,
-                                       standing_text, unscattered_drive_problems)
+                                       standing_text, steady_photon_notes, unscattered_drive_problems)
 
 STUDY_NAME = QUANTUM_NOISE_STUDY
 QUANTUM_STAGE = 'Quantum noise'   # progress stage of the quantum stage handlers (only with records they handle)
@@ -277,8 +277,9 @@ def _mode_label(mode) -> str:
 
 HEAT_NOTE = ('the heat of the absorbed light ({:.4g} Hz of the linewidth) also pushes the vibrations: optical_damping, '
              'optical_spring and the occupations are those of radiation pressure and heat together, heat_damping and '
-             'heat_spring are the part of the heat. The steady heating is not in the working point: the detuning '
-             'counts from the resonance as it is under this light')
+             'heat_spring are the part of the heat. {} the detuning counts from the resonance as it is under this '
+             'light')
+_HEATLESS = 'The steady heating is not in the working point:'
 
 
 def _cooling_rows(run, mechanical, numbers, notes):
@@ -353,9 +354,13 @@ def _solve_cavity_drive(run, records):
         notes.append('no vibration mode couples to the driven resonance: the optical mode alone')
     heated = 'heat_damping' in numbers
     if heated:
-        notes += [HEAT_NOTE.format(rad_to_hz(numbers['absorption_rate'])), *numbers['notes']]
+        steady = max(mode.steady_photons for mode in mechanical)
+        notes += [HEAT_NOTE.format(rad_to_hz(numbers['absorption_rate']), _HEATLESS if not steady else (
+            f'The vibrations are those under the steady heat of {steady:.4g} photons;')), *numbers['notes']]
     left_out, infos = heat_left_out(run, optical, mechanical)
     notes += left_out + mean_heating_notes(mechanical, numbers['photon_number'], detunings)
+    for found, texts in zip((notes, infos), steady_photon_notes(mechanical, numbers['photon_number'])):
+        found += texts
     record.result = {
         'kind': 'xy', 'x': rad_to_hz(detunings[order]), 'x_label': 'Detuning', 'x_unit': 'Hz',
         'y_label': 'Drive', 'series': series, 'series_units': units, 'main_detuning': rad_to_hz(detunings[0]),

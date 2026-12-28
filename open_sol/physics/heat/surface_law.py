@@ -42,6 +42,24 @@ def surface_law_unconverged(name, change) -> str:
             'is kept')
 
 
+def entity_temperature(heat) -> np.ndarray:
+    """T [K] of a solved heat physics on triangles or tetrahedra, host float64 (n_points + n_edges,): at the mesh nodes,
+    then on the mesh edges (the P2 coefficient; of linear elements the mean of the two ends). NaN where nothing conducts
+    and on both sides of a contact layer, whose entities have two temperatures."""
+    system, mesh = heat.system, heat.system.mesh
+    dofs, values = heat.nodal_field(heat.T0)
+    elements = np.flatnonzero(system.active) if hasattr(system, 'active') else system.dofs.elements
+    solved = np.unique(dofs.element_dofs[elements])
+    solved = solved[solved < dofs.entity_count]
+    temperature = np.full(mesh.n_points + mesh.n_edges, np.nan)
+    temperature[solved] = values[solved]
+    if dofs.copy_origin is not None:
+        temperature[dofs.copy_origin] = np.nan
+    if dofs.order == 1:
+        temperature[mesh.n_points:] = temperature[mesh.edges].mean(axis=1)
+    return temperature
+
+
 class SurfaceLawTerm:
     """The law on a FEMHeatMixin physics (steady solves)."""
 
@@ -80,6 +98,14 @@ class SurfaceLawTerm:
             return heat.T0 + element_means(heat.system.element_integrals())[0][self.law.entities]
         ids, weights = self._trace()
         return heat.T0 + (weights * heat.system.values[ids]).sum(axis=1) / weights.sum(axis=1)
+
+    def detach(self) -> None:
+        """The heat physics without this term from its next assembly on; its temperature stays."""
+        if self._handle is not None:
+            self._set_condition(np.zeros(len(self.law.entities)), 0.0)
+        if self.law.plate_thickness is not None:
+            self._set_loss(0.0, 0.0)
+        self.heat.system.operator_dirty = True
 
     # ---- the solve ----
     def linearise(self, keep_settled=False) -> float:

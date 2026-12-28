@@ -63,6 +63,8 @@ structure_conventions.md.
   Validation judges a pixel preview; `mesh_patches` still raises at run start for thinner parts.
 - Surface law of a coupled physics (`SurfaceLawTerm`; elements, steady): couplings exist only after finalize, so
   `awaits_surface_law` leaves the first assembly to the first step, and `_has_anchor` counts the law as an anchor.
+- `superfluid.light_rest` borrows a heat physics: it attaches a law, solves, and takes it away (`detach_surface_law`),
+  so T stays that under the light. HarmonicHeat has to be built after it.
 
 ## Phase change (`_solve_phase_change` in solver.py and solver_fem.py)
 - Newton on the enthalpy with step halving. Two simpler ways were dropped: the apparent-capacity chord cycles at large

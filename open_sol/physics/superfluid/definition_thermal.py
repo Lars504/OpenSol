@@ -12,6 +12,7 @@ from .definition_common import (_PHASE_PARAM, EIGEN_STUDIES, EVAPORATION_FEATURE
                                 HEAT_DRIVE_FEATURE, PointProbe, _expected_film, _validate_drive, _validate_probe,
                                 at_points, enabled, helium_state, point_row)
 from .definition_nonlinear import CHANGE, POWER, WARMING_FEATURE
+from .evaporation import warmer_pressure
 from .solver import VOLUME
 from .thermal import CHANNELS, TEMPERATURE, FilmHeatModel, LossRecord, SolidImpedance
 
@@ -35,6 +36,7 @@ SOURCE_SLOTS = {TEMPERATURE: ('K', 'temperature of the solid under the film at r
 def set_up(ctx, solver, physics_spec, values) -> None:
     """The thermal side of the solver: its slot and the static potential it feeds."""
     solver.film_heat = FilmHeatModel(values['temperature'])
+    solver.film_heat.helium_at = lambda temperature: helium_state({**values, 'temperature': temperature})
     solver.add_source_slot(TEMPERATURE, solver.film_heat.inject)
     solver.add_static_potential(_FOUNTAIN, solver.film_heat.fountain_potential)
 
@@ -44,14 +46,18 @@ def _apply_film_temperature(ctx, solver, feature_spec, values, selection):
     heat = solver.film_heat
     if heat.name is not None:
         raise ValueError(f"{solver.label}: '{feature_spec.name}' and '{heat.name}' both add the film temperature: keep one")
-    typed, temperature = values['entropy'], heat.temperature
+    typed = values['entropy']
     heat.name, heat.typed_entropy = feature_spec.name, typed
-    heat.entropy = float(helium_data.entropy(temperature)) if typed is None else float(typed)
-    if values['specific_heat'] is None:
-        heat.specific_heat = float(helium_data.specific_heat(temperature))
-        heat.surface_capacity = float(helium_data.surface_heat_capacity(temperature))
-    else:
-        heat.specific_heat = float(values['specific_heat'])            # all of it: the surface stays 0
+
+    def at(temperature):
+        heat.entropy = float(helium_data.entropy(temperature)) if typed is None else float(typed)
+        if values['specific_heat'] is None:
+            heat.specific_heat = float(helium_data.specific_heat(temperature))
+            heat.surface_capacity = float(helium_data.surface_heat_capacity(temperature))
+        else:
+            heat.specific_heat = float(values['specific_heat'])        # all of it: the surface stays 0
+    at(heat.temperature)
+    heat.laws.append(at)
     heat.conductivity = float(values['thermal_conductivity'])
     solver.add_linear_term(feature_spec.name, heat.add_terms)
     if solver.time_stepper is not None:                                # heating.SolvedHeat has it
@@ -71,7 +77,14 @@ def _apply_evaporation(ctx, solver, feature_spec, values, selection):
     heat = solver.film_heat
     if heat.vapour is not None:
         raise ValueError(f"{solver.label}: '{feature_spec.name}' is a second evaporation feature: keep one")
-    heat.vapour = _vapour(values, heat.temperature)                    # in time: read by definition_nonlinear._film_heat
+    start = heat.vapour = _vapour(values, heat.start)            # in time: read by definition_nonlinear._film_heat
+
+    def at(temperature):
+        heat.vapour = _vapour(values, temperature)
+        if values['vapour_pressure'] is not None:
+            entropy = float(helium_data.entropy(heat.start)) if heat.typed_entropy is None else heat.typed_entropy
+            heat.vapour = (heat.vapour[0], warmer_pressure(heat.start, start, entropy, temperature), heat.vapour[2])
+    heat.laws.append(at)
     solver.invalidate()
     return None
 

@@ -225,12 +225,35 @@ def mean_heating_notes(waves, photons, detunings) -> list:
     notes = []
     for name in dict.fromkeys(wave.physics for wave in waves):
         own = [wave for wave in waves if wave.physics == name]
+        if any(getattr(wave, 'steady_photons', 0.0) for wave in own):            # steady_photon_notes
+            continue
         temperature, position = min(wave.bath_temperature for wave in own), int(np.argmax(photons))
         rise = max(wave.heating_per_photon for wave in own) * float(photons[position])
         if rise > noticed_heating(temperature):            # False for nan
             notes.append(heating_warning(f'the {float(photons[position]):.3g} photons of this drive (at a detuning of '
                                          f'{rad_to_hz(detunings[position]):.4g} Hz)', f"'{name}'", rise, temperature))
     return notes
+
+
+def steady_photon_notes(modes, photons) -> tuple:
+    """(warnings, infos) per physics whose `modes` (MechanicalModeData) already have the steady heat of steady_photons,
+    where the drive has other photon numbers (n_det,), the main detuning first."""
+    warnings, infos = [], []
+    for name in dict.fromkeys(mode.physics for mode in modes if mode.steady_photons):
+        own = [mode for mode in modes if mode.physics == name]
+        steady, rise = own[0].steady_photons, max(mode.heating_per_photon for mode in own)
+        noticed = noticed_heating(min(mode.bath_temperature for mode in own))
+        main, away = float(photons[0]), float(np.abs(np.asarray(photons) - steady).max())
+        text = f"'{name}' has the steady heat of {steady:.4g} photons (steady_photons), but this drive has "
+        if abs(main - steady) * rise > noticed:            # False for nan
+            warnings.append(f'{text}{main:.4g} at the main detuning, which makes it about '
+                            f"{abs(main - steady) * rise:.2g} K {'warmer' if main > steady else 'colder'}: type "
+                            f'steady_photons {main:.4g}')
+        elif away * rise > noticed:
+            infos.append(f'{text}between {float(np.min(photons)):.3g} and {float(np.max(photons)):.3g} over the '
+                         f'detunings: up to {away * rise:.2g} K off, so frequency, damping and force of the heat hold '
+                         'near the main detuning only')
+    return warnings, infos
 
 
 def solve_scattering_drive(run, record, optical, couplings, detunings_of) -> None:
