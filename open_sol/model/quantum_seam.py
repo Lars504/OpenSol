@@ -191,6 +191,7 @@ class MechanicalModeData:
     heat_delayed: float = 0.0    # 1, > 0: the force lags behind the light
     absorbed_power_per_photon: float = 0.0   # W
     heat_stated: bool = False
+    heating_per_photon: float = 0.0          # K, steady rise at the hottest place, nan: not known; for warnings only
 
     def __post_init__(self):
         label = f"mechanical mode {self.mode} of '{self.physics}'"
@@ -621,6 +622,7 @@ class RunningWaveData:
     heat_delayed: float = 0.0
     absorbed_power_per_photon: float = 0.0   # W
     heat_stated: bool = False
+    heating_per_photon: float = 0.0          # K (MechanicalModeData)
 
     def __post_init__(self):
         _check_heat(f"wave {self.mode} of '{self.physics}'", self)

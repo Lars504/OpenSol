@@ -223,6 +223,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         self.modal_mass = None           # host CSR consistent mass of that solve
         self.optomechanical_couplings = []   # optomechanics.OptomechanicalCoupling of the features (optomechanics study)
         self.thermoelastic_dampings = {}   # feature name -> thermoelastic.ThermoelasticDamping (quality_from)
+        self.light_heatings = []           # photothermal.LightHeating of the features (read by the couplings)
         self.electromechanical_couplings = []   # electromechanical.ElectromechanicalCoupling of the features
         self.quantum_features = []   # model.definition_quantum.QuantumFeatureRecord of mechanical_bath (apply order)
         self.duffing_features = []         # duffing.DuffingCoefficients of the duffing_coefficients features

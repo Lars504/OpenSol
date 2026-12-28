@@ -76,6 +76,7 @@ from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALL
 from .definition_fracture import CRACK_FEATURE, crack_facets, crack_feature
 from .definition_interface_layer import (SPRING_FEATURE, elastic_layer_feature, spring_held, spring_support_feature,
                                          with_interface_layers)
+from .definition_light_heating import light_heating_feature, light_heating_time
 from .definition_object_surfaces import CUT_TEXT, roller_cut_issues
 from .definition_material_laws import stress_free_temperature_issues
 from .definition_gas_film import (LINE_SQUEEZE_FILM_FEATURE, SLIDE_FILM, SLIDE_FILM_FEATURE, SQUEEZE_FILM, gas_films,
@@ -2274,7 +2275,9 @@ def _fem_time_estimate(settings_values, mesh, context):
         ordering_kept = getattr(context, 'ordering_kept', False) or bool(
             not host and _static_state_solved(settings_values, context, True) and linear is not None
             and linear.values.get('back_end') in CUDSS_BACK_ENDS)
+        heating = light_heating_time(settings_values, mesh, context)
         return te.combine((te.TimeEstimate(items, not_estimated=overlaps), *prestress(with_loads=True),
+                           *(() if heating is None else (heating,)),
                            context.solver_work('eigen', unknowns=unknowns, nnz=entries,
                                                value_bytes=(2 * FLOAT64_BYTES if complex_pencil or bloch
                                                             else FLOAT64_BYTES),
@@ -2691,6 +2694,7 @@ _FEATURES = (
     *duffing_features((TRIANGLE_MESH,), 'triangle meshes: plane strain, plane stress or axisymmetric at azimuthal_order '
                                          '0'),
     OPTOMECHANICAL_COUPLING_FEATURE,
+    light_heating_feature((TRIANGLE_MESH,)),
     BRILLOUIN_SCATTERING_FEATURE,
     *ELECTRODE_FEATURES_2D,
     ELECTRODE_SIGNAL,
