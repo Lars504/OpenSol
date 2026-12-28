@@ -10,44 +10,44 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/circuit/: lines 125-138
 - open_sol/core/: lines 140-220
 - open_sol/coupling/: lines 222-298
-- open_sol/fem/: lines 300-414
-- open_sol/gui/: lines 416-452
-- open_sol/io/: lines 454-462
-- open_sol/laser/: lines 464-471
-- open_sol/materials/: lines 473-541
-- open_sol/mesh_study/: lines 543-553
-- open_sol/model/: lines 555-703
-- open_sol/photonic_circuit/: lines 705-724
-- open_sol/photonic_link/: lines 726-740
-- open_sol/physics/: lines 742-746
-- open_sol/physics/acoustics/: lines 748-801
-- open_sol/physics/ale/: lines 803-809
-- open_sol/physics/em/: lines 811-963
-- open_sol/physics/em/solvers/: lines 965-989
-- open_sol/physics/em3d/: lines 991-1088
-- open_sol/physics/eme/: lines 1090-1111
-- open_sol/physics/fluid/: lines 1113-1144
-- open_sol/physics/heat/: lines 1146-1190
-- open_sol/physics/magnetic/: lines 1192-1358
-- open_sol/physics/mechanics/: lines 1360-1638
-- open_sol/physics/membrane/: lines 1640-1666
-- open_sol/physics/migration/: lines 1668-1676
-- open_sol/physics/moisture/: lines 1678-1686
-- open_sol/physics/nlfd/: lines 1688-1721
-- open_sol/physics/particles/: lines 1723-1731
-- open_sol/physics/pde/: lines 1733-1745
-- open_sol/physics/potential/: lines 1747-1840
-- open_sol/physics/semiconductor/: lines 1842-1914
-- open_sol/physics/species/: lines 1916-1925
-- open_sol/physics/superfluid/: lines 1927-2051
-- open_sol/plane_wave/: lines 2053-2059
-- open_sol/quantum/: lines 2061-2077
-- open_sol/quantum_well/: lines 2079-2086
-- open_sol/rcwa/: lines 2088-2097
-- open_sol/solvers/: lines 2099-2123
-- open_sol/thin_film/: lines 2125-2131
-- open_sol/viz/: lines 2133-2151
-- open_sol/web/: lines 2153-2190
+- open_sol/fem/: lines 300-415
+- open_sol/gui/: lines 417-453
+- open_sol/io/: lines 455-463
+- open_sol/laser/: lines 465-472
+- open_sol/materials/: lines 474-542
+- open_sol/mesh_study/: lines 544-554
+- open_sol/model/: lines 556-704
+- open_sol/photonic_circuit/: lines 706-725
+- open_sol/photonic_link/: lines 727-741
+- open_sol/physics/: lines 743-747
+- open_sol/physics/acoustics/: lines 749-802
+- open_sol/physics/ale/: lines 804-810
+- open_sol/physics/em/: lines 812-964
+- open_sol/physics/em/solvers/: lines 966-990
+- open_sol/physics/em3d/: lines 992-1089
+- open_sol/physics/eme/: lines 1091-1112
+- open_sol/physics/fluid/: lines 1114-1145
+- open_sol/physics/heat/: lines 1147-1191
+- open_sol/physics/magnetic/: lines 1193-1359
+- open_sol/physics/mechanics/: lines 1361-1639
+- open_sol/physics/membrane/: lines 1641-1667
+- open_sol/physics/migration/: lines 1669-1677
+- open_sol/physics/moisture/: lines 1679-1687
+- open_sol/physics/nlfd/: lines 1689-1722
+- open_sol/physics/particles/: lines 1724-1732
+- open_sol/physics/pde/: lines 1734-1746
+- open_sol/physics/potential/: lines 1748-1841
+- open_sol/physics/semiconductor/: lines 1843-1915
+- open_sol/physics/species/: lines 1917-1926
+- open_sol/physics/superfluid/: lines 1928-2052
+- open_sol/plane_wave/: lines 2054-2060
+- open_sol/quantum/: lines 2062-2078
+- open_sol/quantum_well/: lines 2080-2087
+- open_sol/rcwa/: lines 2089-2098
+- open_sol/solvers/: lines 2100-2124
+- open_sol/thin_film/: lines 2126-2132
+- open_sol/viz/: lines 2134-2152
+- open_sol/web/: lines 2154-2191
 
 ## open_sol/
 
@@ -327,6 +327,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `elements3d.py`: Reference elements on tetrahedra: Lagrange P1 / P2 and Nedelec first kind degree 1 / 2, affine element geometry (covariant Piola for edge elements, contravariant for their curls)
 - `envelope3d.py`: Beam-envelope element blocks of the Nedelec curl-curl on a TetrahedronMesh: the terms the substitution E = A exp(-j k . x) (a constant real wave vector k) adds to the curl-curl blocks, so the slowly varying envelope A is solved on a mesh ...
 - `field_samplers.py`: Field samplers (core.field_lines FieldSampler) on element meshes, at points located on a triangle mesh (the domain's PointLocator, the dof map's geometry order) or a tetrahedron mesh (its kept PointLocator3D): scale x grad u of a Lagrange ...
+- `film_edges.py`: Small elements beside the sharp convex edges of a film mesh (film_skin): its triangles near them are cut, without gmsh
 - `film_integrals.py`: Integrals of a thin gas film on the boundary of a solid: on edges of a triangle solid (P1 / P2, planar per m of depth or whole rings) the matrices of the Reynolds equation along them, its coupling to the normal displacement, its end nodes ...
 - `film_skin.py`: Film meshes without tetrahedra: second-order triangles on the faces of the drawn solids alone, in the data class of a tetrahedron mesh
 - `finite_strain.py`: Total-Lagrangian kernels of the 2D nonlinear solid on triangle meshes (physics/mechanics/nonlinear_solid.py): quadrature-point deformation gradients in the reduced form F = (F_xx, F_xy, F_yx, F_yy, F_zz) (planar: F_zz = 1; axisymmetric (r, ...
