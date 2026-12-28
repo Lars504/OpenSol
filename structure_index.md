@@ -39,15 +39,15 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 1736-1829
 - open_sol/physics/semiconductor/: lines 1831-1903
 - open_sol/physics/species/: lines 1905-1914
-- open_sol/physics/superfluid/: lines 1916-2020
-- open_sol/plane_wave/: lines 2022-2028
-- open_sol/quantum/: lines 2030-2046
-- open_sol/quantum_well/: lines 2048-2055
-- open_sol/rcwa/: lines 2057-2066
-- open_sol/solvers/: lines 2068-2092
-- open_sol/thin_film/: lines 2094-2100
-- open_sol/viz/: lines 2102-2120
-- open_sol/web/: lines 2122-2159
+- open_sol/physics/superfluid/: lines 1916-2021
+- open_sol/plane_wave/: lines 2023-2029
+- open_sol/quantum/: lines 2031-2047
+- open_sol/quantum_well/: lines 2049-2056
+- open_sol/rcwa/: lines 2058-2067
+- open_sol/solvers/: lines 2069-2093
+- open_sol/thin_film/: lines 2095-2101
+- open_sol/viz/: lines 2103-2121
+- open_sol/web/: lines 2123-2160
 
 ## open_sol/
 
@@ -2017,6 +2017,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `vortices_surface.py`: SurfaceVortices: the vortices and persistent currents of a superfluid film on a 3D solid: where they sit, their flow (vortex_flow_surface) and what it does to the waves (vortices.FilmVortices)
 - `wall_flow.py`: wall_flow: what a steady flow of the film (vortices, persistent currents) adds to the joint waves of film and vibrating wall: matrices for linear.LinearFilm.add_background_flow, on outlines and surfaces
 - `wall_motion.py`: WallMotion: the vibrations of the solid that carries a superfluid film, as terms of the film's linear system (the moving wall of linear.LinearFilm.add_wall_motion), from the modes a mechanics solver found
+- `warm_solid.py`: The solid under a film as a further field of the film waves: a heat physics of the same study gives its conduction, heat capacity and cold places, so it warms and cools with each wave (host numpy)
 - `warming.py`: What the heat_signals of a superfluid film give a run in time: FilmWarming, a typed temperature with the thermomechanical potential -int s dT that drives the film, or FilmPower, absorbed power (heating solves the temperature); and what ...
 
 ## open_sol/plane_wave/
