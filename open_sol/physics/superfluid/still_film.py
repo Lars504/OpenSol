@@ -94,9 +94,7 @@ class StillFilm:
         history = None if self.solver.vortices is None else self.solver.vortices.history
         if history is None or len(history.times) < 2:
             return [{'check': 'vortex_energy_balance', 'skipped': 'no time step was taken'}]
-        balance = history.balance()
-        scale = max(abs(history.energies[0]), *(abs(own) for own in history.losses[-1].values()))
-        return [{'check': 'vortex_energy_balance', 'residual': abs(balance[-1] - balance[0]) / scale if scale else 0.0,
+        return [{'check': 'vortex_energy_balance', 'residual': history.mesh_error(),
                  'terms': {'kinetic_energy': history.energies[-1] - history.energies[0],
                            'pin_energy': history.pin_energies[-1] - history.pin_energies[0], **history.losses[-1]}}]
 

@@ -17,6 +17,7 @@ from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, fea
 from .definition_common import (AXISYMMETRIC_TYPE_NAME, CREST_COLUMNS, CREST_TEXT, EIGEN_STUDIES, FILM_TYPE_NAME,
                                 SOLID_COLUMNS, LIGHT_DRIVE_FEATURE, SURFACE_TYPE_NAME, enabled)
 from .laws import CIRCULATION_QUANTUM
+from .vortex_energy import friction_doubts
 
 VORTEX_FEATURE, CLUSTER_FEATURE, CURRENT_FEATURE = 'vortex', 'vortex_cluster', 'persistent_current'
 SPREAD_FEATURE, MOTION_FEATURE, START_FEATURE = 'spread_vortices', 'vortex_motion', 'earlier_vortices'
@@ -258,6 +259,11 @@ _SPLITTING_COLUMNS = (('resonance_at_rest', '1'), ('frequency_at_rest', 'Hz'), (
 _SOLVED_COLUMNS = (('counter_clockwise_resonance', '1'), ('clockwise_resonance', '1'), *CREST_COLUMNS[:2])
 _LEDGER_SERIES = (('friction_loss', 'friction_loss'), ('capture_loss', 'capture_loss'), ('removal_loss', 'removal_loss'),
                   ('release_work', 'release_work'), ('wave_work', 'work'), ('shaking_loss', 'shaking_loss'))
+MESH_SERIES = ('mesh_work', 'mesh_work_sum')
+MESH_TEXT = ('mesh_work [J]: errors of the film mesh push vortices across the flow a little, as friction does; from time '
+             'to time they are put back to where the energy of the flow and the losses say. mesh_work is what that '
+             'changed in the energy, mesh_work_sum the sum of the absolute values. A warning says where this is not small '
+             'against what friction took. ')
 _VORTEX_COLUMNS = (('source', '1'), ('number', '1'), ('x', 'm'), ('y', 'm'), ('quantum_number', '1'),
                    ('velocity_x', 'm/s'), ('velocity_y', 'm/s'), ('edge_distance', 'm'))
 _START_COLUMNS = (('source', '1'), ('number', '1'), ('earlier_number', '1'), ('x', 'm'), ('y', 'm'),
@@ -413,6 +419,11 @@ def _motion_result(session, solver, motion, feature_spec, options):
     for number in range(shown):
         for axis, name in enumerate(('x', 'y')):
             series[f'{name}_{number + 1}'], units[f'{name}_{number + 1}'] = places[:, number, axis], 'm'
+    warnings = []
+    if solver.time_stepper is None:
+        series.update({name: history.booked(name) for name in MESH_SERIES})
+        units.update(dict.fromkeys(MESH_SERIES, 'J'))
+        warnings = friction_doubts(history, history.ledgers[-1], vortices.motion.friction)
     notes = rim_notes(solver, vortices.edges, places[0])
     if vortices.motion.pairs is not None:
         notes += vortices.motion.pairs.doubts.values()
@@ -434,7 +445,7 @@ def _motion_result(session, solver, motion, feature_spec, options):
     return {'kind': 'xy', 'x': np.array(history.times), 'x_label': 'Time', 'x_unit': 's', 'y_label': 'vortex motion',
             'y_labels': {'1': 'number', 'J': 'energy', 'm': 'place'},
             'series': series, 'series_units': units, 'paths_left_out': history.count - shown,
-            'notes': notes,
+            'notes': notes, 'warnings': warnings,
             'lost': [{'time': time, 'where': where, 'vortices': list(numbers)} for time, where, numbers in history.lost],
             **extra}
 
@@ -997,6 +1008,7 @@ FLAT_FEATURES = (
                     'are at each time, for how the signal of a vortex moves. It holds for vortices slow against the '
                     'waves; a wave that rings longer than a turn takes sees the mean over the turn, with sidebands at '
                     'orbit_frequency. '
+                    f'With a duration also the series {MESH_TEXT}'
                     'The outer edge is a wall: vortex_table says what a film that goes on around the rim changes. '
                     f'The file <feature>.vortices.json in the run folder ({EXPORT_CLASH_NOTE}) holds what is left at '
                     f'the end, and the recorded instants before: the feature {START_FEATURE} of another model, flat, '
