@@ -148,8 +148,9 @@ def _library_spec(features):
     first, last = _KERR_SLAB
     spec.geometry.append(GeometrySpec('kerr_slab', 'rectangle', {
         'x0': first * _STRIP_CELL, 'y0': 0.0, 'x1': last * _STRIP_CELL, 'y1': _STRIP_ROWS * _STRIP_CELL}))
-    spec.materials += [MaterialSpec('niobate', library='lithium_niobate_z_cut', selection=['nl_slab']),
-                       MaterialSpec('wafer', library='silicon', selection=['kerr_slab'])]
+    spec.materials += [MaterialSpec('niobate', library='lithium_niobate_z_cut', properties={'sigma_e': 0.0},
+                                    selection=['nl_slab']),
+                       MaterialSpec('wafer', library='silicon', properties={'sigma_e': 0.0}, selection=['kerr_slab'])]
     medium = next(feature for feature in spec.physics[0].features if feature.name == 'nonlinear')
     others = [feature for feature in spec.physics[0].features if feature is not medium]
     spec.physics[0].features = others + [

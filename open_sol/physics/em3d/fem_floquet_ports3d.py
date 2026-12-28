@@ -50,6 +50,7 @@ from ...core.constants import C0, EPS0, MU0
 from ...core.model_check import model_check_of
 from ...fem.mesh3d import plane_slack
 from ...fem.nedelec_faces3d import FACE_CHUNK, face_local_dofs, plane_faces, tangential_traces
+from ..em.materials import LOSSLESS_TANGENT
 from .fem_driven_terms3d import SMALL_LOSS, DrivenBoundaryTerm3D, DrivenMonitor3D, surface_medium
 from .fem_tensor3d import refuse_tensor_face
 
@@ -59,7 +60,6 @@ PERIODIC_AXES = ('x', 'y')     # both pairs of faces must be periodic
 POLARIZATIONS = ('s', 'p')
 RULE_DEGREE = 6                # face rule of the harmonic loads (the largest triangle_face_rule: exp(-j k_t . r))
 MEDIUM_RTOL = 1e-9             # port-face eps / mu: one value (and isotropic) within this share
-LOSSLESS_RTOL = 1e-12          # |Im| / |Re| of the port medium's eps and mu above which it counts lossy
 AREA_RTOL = 1e-9               # port face area vs Lx Ly of the node extent
 GRAZING_RTOL = 1e-6            # |kz| / k below which an order grazes the port (Rayleigh anomaly: refused)
 NORMAL_RTOL = 1e-12            # |k_t| / k below which an order's plane of incidence is the incidence azimuth
@@ -306,7 +306,7 @@ class FloquetPort3D(DrivenBoundaryTerm3D, DrivenMonitor3D):
                          'the port waves use the real parts: order amplitudes and phases are off by about the loss '
                          'ratio |Im| / Re, and the absorption between the structure and the port counts in the '
                          'reported loss', key=('periodic port loss', self.label))
-        elif loss > LOSSLESS_RTOL and not self._loss_reported:
+        elif loss > LOSSLESS_TANGENT and not self._loss_reported:
             self._loss_reported = True
             self._warn(f"periodic port '{self.label}': the port medium is slightly lossy (eps_r {value:.6g}, mu_r "
                        f'{mu:.6g}); the port waves use the real parts, so the order amplitudes are off by about the '

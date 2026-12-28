@@ -1,5 +1,7 @@
 """Self-test cases of the RCWA package (rcwa_*, CPU, no model run): each runs the matching rcwa.selftests check with
 its SubChecks.add (the checks live in rcwa, which imports no model outside its selftests module)."""
+import warnings
+
 from .schema import SelfTestCase
 from .selftest_helpers import SubChecks
 
@@ -9,7 +11,9 @@ def _rcwa_check(name):
     def check(results_by_name):
         from ..rcwa import selftests
         checks = SubChecks()
-        getattr(selftests, name)(checks.add)
+        with warnings.catch_warnings():   # the closed forms are those of lossless media
+            warnings.filterwarnings('ignore', message='.*absorption (given|was measured)')
+            getattr(selftests, name)(checks.add)
         return checks.result()
     check.__name__ = f'_{name}'
     return check
@@ -27,7 +31,8 @@ RCWA_SELFTEST_CASES = (
                     'interface and its Jones matrix; library silicon (12.08) and gold at 1550 nm (-116 - 10.6j within '
                     '5e-3), gold n, k table lossy; refusals of an anisotropic library entry, a lossy superstrate, '
                     'gain, theta = 90 deg and a grazing order (Wood anomaly); a superstrate loss tangent of 5e-4 (up '
-                    'to 1e-3 allowed) gives the real-permittivity amplitudes and warns once. error = number of failed '
+                    'to 1e-3 allowed) gives the real-permittivity amplitudes and warns once; so does a layer of '
+                    'a real permittivity (2.0, not 2.0 + 0j) at two wavelengths. error = number of failed '
                     'sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_rcwa_check('check_rcwa_thin_film'),

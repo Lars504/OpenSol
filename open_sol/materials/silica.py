@@ -1,5 +1,5 @@
-"""Library material SILICA: fused silica at 1.55 um (n = 1.444, lossless, non-dispersive) with thermal, elastic,
-photoelastic, DC and helium film data and its Malitson 1965 formula table; its variant SILICA_THERMAL_OXIDE."""
+"""Library material SILICA: fused silica at 1.55 um (n = 1.444, the loss of fibre glass, non-dispersive) with thermal,
+elastic, photoelastic, DC and helium film data and its Malitson 1965 formula table; its variant SILICA_THERMAL_OXIDE."""
 from ..core.raman import SILICA_RAMAN_FRACTION, SILICA_RAMAN_TIMES
 from ._base import (Material, NonlinearData, RamanData, StrengthData, ThirdOrderData, absorption_conductivity,
                     decibel_per_metre, variant)
@@ -43,16 +43,24 @@ SILICA_NONLINEAR = NonlinearData(chi3=ThirdOrderData(
 # No length was found for silica or calcium fluoride.
 SILICA_ALPHA_VDW = 2.6e-24
 
+# Loss of the silica glass of a telecom fibre [dB/m] at 1.55 um, scattering in the glass included, so its absorption is
+# at most this: Gao et al., Nat. Commun. 13, 3323 (2022), arXiv:2111.00105 ("typically 0.2 dB/km")
+SILICA_FIBRE_LOSS = 2.0e-4
+SILICA_PERMITTIVITY = 2.085   # n = 1.444 at 1.55 um (Malitson 1.44402)
+
 SILICA = Material(
     name='silica',
-    optical=dict(eps_r=2.085),   # n = 1.444 at 1.55 um (Malitson 1.44402)
+    optical=dict(eps_r=SILICA_PERMITTIVITY,
+                 sigma_e=absorption_conductivity(decibel_per_metre(SILICA_FIBRE_LOSS), SILICA_PERMITTIVITY)),
     thermal=dict(k=1.38, rho=2200.0, cp_=746.0, dndT=1.0e-5, alpha=5.5e-7),
     mechanical=dict(youngs_modulus=7.3e10, poisson_ratio=0.17, photoelastic_p11=0.121, photoelastic_p12=0.270),
     electrical=dict(eps_dc=3.9),
     film=dict(alpha_vdw=SILICA_ALPHA_VDW),
-    description='Fused silica (SiO2 glass), n = 1.444 lossless (about 1.46 in the visible), the same at every '
-                'wavelength: silica_dispersive holds the dispersion (group index, spectra, other wavelengths), '
-                'silica_thermal_oxide the absorption of a grown oxide. Its '
+    description='Fused silica (SiO2 glass), n = 1.444 (about 1.46 in the visible), the same at every '
+                'wavelength: silica_dispersive holds the dispersion (group index, spectra, other wavelengths). '
+                'sigma_e: at most 0.2 dB/km (4.6e-5 1/m) at 1.55 um, the loss of the bulk glass in telecom fibres, '
+                'scattering included (arXiv:2111.00105). Films absorb far more: silica_thermal_oxide holds the '
+                'measured value of a grown oxide, deposited oxide holds OH and is worse still. Its '
                 'table (the Malitson 1965 Sellmeier formula, 20 C, 0.21-3.71 um, k = 0) serves an nk_fit entry. '
                 'Elastic data of bulk fused silica (deposited oxide films are often softer, 60-70 GPa). '
                 'alpha_vdw: helium-4 film, Baker et al. 2016. Thermal data: room temperature, wrong near 1 K. For bulk '
@@ -60,10 +68,10 @@ SILICA = Material(
                 f'{polynomial_text(SILICA_GLASS_CONDUCTIVITY)} W/(m K) and cp = '
                 f'{polynomial_text(SILICA_GLASS_SPECIFIC_HEAT)} J/(kg K): fits printed in arXiv:2208.05660, within 6 % '
                 'and 10 % of the measured points (functions in materials.cryogenic_solids).',
-    summary='Fused silica glass at 1550 nm: refractive index 1.444 at every wavelength, no loss, an electrical '
-            'insulator.\n\n'
-            "For group index, spectra or other wavelengths use 'silica_dispersive', for absorption "
-            "'silica_thermal_oxide'.",
+    summary='Fused silica glass at 1550 nm: refractive index 1.444 at every wavelength, with the tiny loss of '
+            'fibre glass, an electrical insulator.\n\n'
+            "For group index, spectra or other wavelengths use 'silica_dispersive', for the higher absorption of a "
+            "film grown on silicon 'silica_thermal_oxide'.",
     nk_table=SILICA_INDEX.nk_table(),
     nonlinear=SILICA_NONLINEAR,
     strength=StrengthData(
@@ -86,7 +94,7 @@ SILICA_THERMAL_OXIDE = variant(
                 'laid to how the surface was cleaned. Water on the surface and OH left in deposited oxide absorb far '
                 'more. The absorption limit of Q is about 8e9. sigma_e gives the same absorption at every wavelength: '
                 'use it near 1.55 um (152 dB/km at the OH peak, 1385 nm). FDTD at single precision cannot hold so '
-                'small a loss (validation warns).',
+                'small a loss: use a resonance or frequency-domain solve where it counts.',
     summary='Silica grown on a silicon wafer by heating it in steam, then annealed: as Silica, with the extremely '
             'small absorption measured at 1550 nm (3.2 decibel per kilometre).\n\n'
             'Deposited oxide films and surfaces with adsorbed water absorb far more.',

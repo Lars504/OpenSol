@@ -15,6 +15,7 @@ core.selftests_circuit) and of its superconducting film formulas (superconductin
 core.selftests_superconducting_film)."""
 import copy
 import math
+import warnings
 
 import numpy as np
 
@@ -394,7 +395,9 @@ def _thin_film_check(name):
     def check(results_by_name):
         from ..thin_film import selftests
         checks = SubChecks()
-        getattr(selftests, name)(checks.add)
+        with warnings.catch_warnings():   # the closed forms are those of lossless media
+            warnings.filterwarnings('ignore', message='.*absorption (given|was measured)')
+            getattr(selftests, name)(checks.add)
         return checks.result()
     check.__name__ = f'_{name}'
     return check
@@ -1088,7 +1091,8 @@ ANALYTIC_SELFTEST_CASES = (
                     "the gold Drude pole at 1.55 um ~ -116 - 10.6j, 'auto' refusing a table covering only part of "
                     'the wavelengths, anisotropic and unknown materials refused) and refusals (gain, absorbing '
                     'ambient, grazing incidence, negative thickness, psi / group delay of incoherent stacks); an '
-                    'ambient with k / n = 7e-5 (up to 1e-3 allowed) gives the real-index amplitudes and warns once. '
+                    'ambient with k / n = 7e-5 (up to 1e-3 allowed) gives the real-index amplitudes and warns once; '
+                    'media without an absorption that holds warn (a real number, silica at 800 nm). '
                     'error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_thin_film_check('check_thin_film_incoherent'),

@@ -6,7 +6,7 @@ from dataclasses import replace
 import numpy as np
 
 from ...core import time_estimate as te
-from ...core.constants import C0, FACE_LABELS, TENSOR_MESH, TRIANGLE_MESH
+from ...core.constants import C0, EPS0, FACE_LABELS, TENSOR_MESH, TRIANGLE_MESH
 from ...core.domain import containing_cell
 from ...core.memory_estimate import window_cell_count
 from ...core.mesh import has_uniform_spacing
@@ -54,7 +54,7 @@ from .resonance_extras import resonance_table_callback
 from .eigenfrequency import resonance_filter_time_item
 from .focused_beam import NORMAL_RANGE
 from ...solvers.line_block import factor_solve_ops
-from .materials import EM_MATERIAL_SCHEMAS
+from .materials import EM_MATERIAL_SCHEMAS, LOSSLESS_TANGENT
 from .memory_estimates import (_bor_entries_per_row, bor_focused_beam_memory_estimate, bor_memory_estimate,
                                pec_memory_estimate, search_single_basis)
 from .solve_methods_fdfd import BOR_ASSEMBLY_ITEM, BOR_FOCUSED_BEAM_ITEM, BOR_PORT_MODES_ITEM
@@ -536,7 +536,6 @@ _FOCUSED_BEAM_SUMMARY = ('Sends a focused light beam along the rotation axis fro
                          'is sent backward. It is the illumination of axisymmetric Brillouin scattering spectra (light '
                          'scattered by sound waves).')
 _ANISOTROPY_PROPERTIES = ('eps_xx', 'eps_yy', 'eps_zz')   # components a focused beam's line medium may not set apart
-_LOSS_PROPERTIES = ('sigma_e', 'sigma_m')
 
 
 def _focused_beam_physics_issues(vctx, physics_spec, path):
@@ -562,9 +561,10 @@ def _focused_beam_physics_issues(vctx, physics_spec, path):
     return issues
 
 
-def _line_medium_messages(vctx, position, span, neighbours):
+def _line_medium_messages(vctx, position, span, neighbours, wavelengths):
     """(level, text) for line-row materials (material preview) with cylindrical anisotropy (refused: the Debye beam
-    is the field of an isotropic medium; with model_check 'warning' the solve reports it) or loss (warning)."""
+    is the field of an isotropic medium; with model_check 'warning' the solve reports it) or loss (warning; a loss
+    tangent up to LOSSLESS_TANGENT at the solved wavelengths [m] is none)."""
     found = _line_material_indices(vctx, 'x', position, span, None, 'ez', neighbours)
     if found is None:
         return []
@@ -592,7 +592,11 @@ def _line_medium_messages(vctx, position, span, neighbours):
             messages.append((REFUSED, f"has material '{material.name}' with {', '.join(anisotropic)} different from "
                                       'eps_r on its rows: the Debye beam is the field of one isotropic medium; keep the '
                                       'line in an isotropic medium', ''))
-        if dispersion or any(differs(value_of(name, 0.0), 0.0) for name in _LOSS_PROPERTIES):
+        # conductivity [S/m] without a noticeable effect at the longest wavelength
+        negligible = (LOSSLESS_TANGENT * 2.0 * math.pi * C0 / max(wavelengths) * EPS0 * abs(eps)
+                      if wavelengths and math.isfinite(eps) else 0.0)
+        if (dispersion or differs(value_of('sigma_m', 0.0), 0.0)
+                or (differs(value_of('sigma_e', 0.0), 0.0) and not abs(value_of('sigma_e', 0.0)) <= negligible)):
             messages.append(('warning', f"has the lossy or dispersive material '{material.name}' on its rows: the "
                                         'beam decays from the line on, power is its value at the line and the Debye '
                                         'field is that of the complex index (a brillouin_scattering normalisation '
@@ -640,7 +644,7 @@ def _focused_beam_line_messages(vctx, physics_spec, line, values, physics_type, 
             neighbours = [0.5 * (z_edges[other] + z_edges[other + 1]) for other in rows if other != row]
             band = (float(z_edges[rows[0]]), float(z_edges[rows[-1] + 1]))
             messages += _focused_beam_row_messages(vctx, physics_spec, 'x', position, (start, end), neighbours, band)
-            messages += _line_medium_messages(vctx, position, (start, end), neighbours)
+            messages += _line_medium_messages(vctx, position, (start, end), neighbours, wavelengths)
     aperture_error, end_messages, complete = _beam_end_messages(vctx, position, (start, end), values, physics_type,
                                                                 wavelengths, values['focus_z'])
     if aperture_error is not None:

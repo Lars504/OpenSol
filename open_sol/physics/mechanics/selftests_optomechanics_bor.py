@@ -68,7 +68,8 @@ def _bor_settings(order, wavelength, z_lo):
 
 
 def _silica(selection):
-    return MaterialSpec('silica', library='silica', properties={'eps_r': _SILICA_INDEX ** 2}, selection=selection)
+    return MaterialSpec('silica', library='silica', properties={'eps_r': _SILICA_INDEX ** 2, 'sigma_e': 0.0},
+                        selection=selection)
 
 
 # ---- B-E6 ----

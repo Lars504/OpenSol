@@ -493,7 +493,7 @@ class InterfaceAveraging3D:
         for cells in itertools.chain(_touching(xp, location, rows, shape, periodic), (cell_a, cell_b)):
             material = ids[cells]
             flags['conductor'] |= material == engine.pec_id
-            flags['conducting material'] |= engine.table_sigma[material] > 0
+            flags['conducting material'] |= engine.table_conducts[material]
             if media:
                 cell_rows = _grid_rows(cells, shape)
                 for name, window, mask in media:

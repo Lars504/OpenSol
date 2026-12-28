@@ -214,7 +214,7 @@ def phase_change_gst_switch_spec():
                   GeometrySpec('substrate', 'rectangle', {'x0': film[1], 'y0': 0.0, 'x1': size_x, 'y1': size_y}),
                   GeometrySpec('film_point', 'point', {'x': 0.5 * (film[0] + film[1]), 'y': 0.5 * size_y})],
         materials=[MaterialSpec('gst', library='gst_225_amorphous', selection=['film']),
-                   MaterialSpec('silica', library='silica', selection=['substrate'])],
+                   MaterialSpec('silica', library='silica', properties={'sigma_e': 0.0}, selection=['substrate'])],
         physics=[PhysicsSpec(_EM, 'em_fdfd_ez', settings={**PERIODIC_Y, 'wavelength': 1.55e-6},
                              features=[FeatureSpec('source', 'line_source', ['source_line'], {'amplitude': 3e6}),
                                        FeatureSpec(_MEDIUM, 'phase_change_medium', ['film'], {})]),

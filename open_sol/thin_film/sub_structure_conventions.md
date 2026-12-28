@@ -30,5 +30,7 @@ rules of `model_check` are in the headers and docstrings, allowed imports in `mo
 ## Library materials (`stack.library_index`)
 - It always runs `effective_material_data`, also for 'table'. Keep that call: it executes materials code, so selftest
   reuse sees the library folder as a dependency (`model.selftest_cache._DATA_FOLDER_READERS`).
+- Media without an absorption that holds warn: a real number, a library entry without one or off its wavelength. A
+  complex number, as `nk(n, 0)` gives, is quiet. Of the ambient only the real part counts, so it never warns of that.
 - Overridden outside a table: n, k of its nearest end, never a switch of the source inside a sweep.
 - Self-tests of library indices name the source: a table added later would change 'auto'.

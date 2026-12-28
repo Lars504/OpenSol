@@ -379,7 +379,7 @@ def _rib_spec(size):
                   GeometrySpec('slab', 'rectangle', {'x0': 0.0, 'y0': box, 'x1': window, 'y1': y_slab}),
                   GeometrySpec('rib', 'polygon', {'points': [(0.0, box), (x_foot, box), (x_foot, y_slab),
                                                              (x_top, y_film), (0.0, y_film)]})],
-        materials=[MaterialSpec('buried_oxide', library='silica', selection=['all']),
+        materials=[MaterialSpec('buried_oxide', library='silica', properties={'sigma_e': 0.0}, selection=['all']),
                    MaterialSpec('top_cladding', properties={'eps_r': 1.0}, selection=['top_region']),
                    MaterialSpec('lithium_niobate_x_cut', properties={'eps_xx': n_e ** 2, 'eps_yy': n_o ** 2,
                                                                      'eps_zz': n_o ** 2}, selection=['slab', 'rib'])],

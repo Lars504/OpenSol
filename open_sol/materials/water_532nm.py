@@ -1,14 +1,19 @@
 """Library material WATER_532NM: liquid water at 532 nm and 20 C with the hypersonic (GHz) elastic, viscous and
 photoelastic data of Brillouin scattering."""
-from ._base import Material
+from ._base import Material, absorption_conductivity
 from .water import WATER
 
+# Absorption of pure water at 532 nm [1/m] (25 C, the values of an instrument maker for its reference water), Table 1 of
+# arXiv:astro-ph/0109005 (2001); Pope and Fry (1997) find 0.045, Kedenburg et al. (2012) 0.063
+WATER_532NM_ABSORPTION = 0.0516
+WATER_532NM_PERMITTIVITY = 1.78223   # n = 1.3350 at 532 nm, 20 C
 
 WATER_532NM = Material(
     name='water_532nm',
     variant_of='water', variant='optical data for green light',
-    # n = 1.3350 at 532 nm, 20 C; the absorption (~4.5e-4 /cm) is left out: lossless
-    optical=dict(eps_r=1.78223, sigma_e=0.0),
+    optical=dict(eps_r=WATER_532NM_PERMITTIVITY,
+                 sigma_e=absorption_conductivity(WATER_532NM_ABSORPTION, WATER_532NM_PERMITTIVITY)),
+    absorption_wavelength=532e-9,
     # library water's (a copy, so the two entries cannot drift; alpha = 0: a liquid region follows its container)
     thermal=dict(WATER.thermal),
     # a compressible viscous liquid: no storage shear; bulk_modulus = rho v^2 (adiabatic, v = 1482.3 m/s);
@@ -22,9 +27,9 @@ WATER_532NM = Material(
     description='Liquid water at 20 C and 0.1 MPa for spontaneous Brillouin scattering (GHz longitudinal phonons). '
                 'Its optical data hold near 532 nm only (library water is the 1.55 um entry). '
                 'Optics: n = 1.3350 +- 2e-4 at 20 C (IAPWS refractive-index formulation, Harvey et al., J. Phys. '
-                'Chem. Ref. Data 27, 761 (1998); Daimon and Masumura, Appl. Opt. 46, 3811 (2007)); the absorption '
-                '(about 4.5e-4 /cm, Pope and Fry, Appl. Opt. 36, 8710 (1997)) is left out, so the medium is lossless '
-                '(probe heating is not modelled). '
+                'Chem. Ref. Data 27, 761 (1998); Daimon and Masumura, Appl. Opt. 46, 3811 (2007)); sigma_e: the '
+                'absorption of pure water at 532 nm, 0.052 1/m (reference water of an instrument maker, '
+                'arXiv:astro-ph/0109005; 0.045 1/m in Pope and Fry, Appl. Opt. 36, 8710 (1997)); impurities add to it. '
                 'Density as library water (IAPWS-95). bulk_modulus is the adiabatic K_S = rho v^2 of the ultrasonic '
                 'sound speed v = 1482.3 m/s (Del Grosso and Mader, J. Acoust. Soc. Am. 52, 1442 (1972); Marczak, J. '
                 'Acoust. Soc. Am. 102, 2776 (1997)); the isothermal static modulus is about 0.7 % lower. At 20 C this '
@@ -50,7 +55,7 @@ WATER_532NM = Material(
                 'a cell without shear stiffness. The model holds no entropy (thermal diffusion) mode: the Rayleigh '
                 'central peak is absent, only the Brillouin doublet is modelled. Validity near 532 nm and 20 C.',
     summary='Liquid water at 532 nanometres and 20 degrees Celsius for Brillouin scattering: refractive index 1.335 '
-            'without absorption, with the sound speed, viscosities and strain-optic coefficient that set its '
+            'with its very small absorption, the sound speed, viscosities and strain-optic coefficient that set its '
             'gigahertz Brillouin spectrum.\n\n'
             'The optical values hold only near 532 nm. Solid mechanics treats it as a liquid: use the Displacement '
             'and pressure formulation in a frequency response study.',

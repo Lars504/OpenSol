@@ -8,6 +8,7 @@ from ...core.design_density import DESIGN_FEATURE_TYPES
 from ...model.definition_helpers import (evaluates_to, plain_number, resolved_stepper_precision,
                                          selected_material_data)
 from ...model.schema import Issue, Param, refusal_issue
+from ..em.materials import loss_is_stepped
 from .fem_tensor3d import SHEAR_ARRAYS, mirror_refusal
 from .tensor_update3d import tensor_box_cells, tensor_values
 
@@ -103,16 +104,19 @@ def fdtd_tensor_issues(vctx, physics_spec, settings_values, path, half_storage, 
     refusal = mirror_refusal(names, {face: settings_values[f'bc_{face}'] for face in FACES_3D})
     if refusal is not None:
         issues.append(refusal_issue(vctx.spec, path, *refusal))
+    dt = getattr(vctx.mesh, 'dt', None)
     for material_name, properties, dispersion, _ in found:
         material_path = ('material', material_name)
-        if dispersion or evaluates_to(properties.get('sigma_e'), vctx.parameters, lambda value: value != 0.0):
+        isotropic = properties.get('eps_r', 1.0)
+        diagonal = [plain_number(isotropic if properties.get(name) is None else properties[name], vctx.parameters)
+                    for name in ('eps_xx', 'eps_yy', 'eps_zz')]
+        smallest = min((value for value in diagonal if value), default=1.0)
+        if dispersion or evaluates_to(properties.get('sigma_e'), vctx.parameters,
+                                      lambda value: value != 0.0 and (not dt or loss_is_stepped(value, smallest, dt))):
             issues.append(Issue('error', material_path,
                                 'em_fdtd_3d steps a material with off-diagonal permittivity without loss only: remove '
                                 'sigma_e and the dispersion poles (also from materials touching it), or use em_fdfd_3d '
                                 'on a tetrahedra mesh'))
-        isotropic = properties.get('eps_r', 1.0)
-        diagonal = [plain_number(isotropic if properties.get(name) is None else properties[name], vctx.parameters)
-                    for name in ('eps_xx', 'eps_yy', 'eps_zz')]
         shear = [0.0 if properties.get(name) is None else plain_number(properties[name], vctx.parameters)
                  for name in SHEAR_ARRAYS]
         if any(value is None for value in diagonal + shear):   # field-dependent: judged by the build

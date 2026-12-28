@@ -158,6 +158,7 @@ class _Validator:
         self.estimates = estimates
         self.issues = []
         self.n_errors = 0
+        self.reported_gaps = {}   # unset material values named so far (unset_values: told once per model)
         inputs = estimates.inputs
         meshes, mesh_errors = dict(estimates.meshes), dict(estimates.mesh_errors)
         default_name = next(iter(meshes), '')
@@ -1083,7 +1084,7 @@ class _Validator:
                                           physics_type.validate, self.vctx, physics, values)
             if physics_type.unset_values:
                 self._delegate_issues(path, 'the check for unset material values', unset_value_issues, self.vctx,
-                                      physics, physics_type, values, self.painted_materials)
+                                      physics, physics_type, values, self.painted_materials, self.reported_gaps)
             if boundary_problem is not None:
                 self.mesh_inputs_ok = False   # the mesh estimate fails on the same problem: report it here only
                 if not any(issue.level == 'error' and issue.path == path

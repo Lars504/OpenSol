@@ -11,6 +11,7 @@ import numpy as np
 
 from ...core.backend import to_host
 from ...core.constants import DTYPE
+from ..em.materials import loss_is_stepped
 from .boundaries3d import mirror_planes
 
 RESERVED_IDS = 4096            # ids kept for the other materials (more distinct ones are re-quantised)
@@ -109,9 +110,10 @@ class DesignIndex3D:
                                   where=region.box_mask[layer])
 
 
-def check_design_cells(materials, region) -> None:
-    """ValueError when a design cell is lossy, magnetic or outside eps >= 1 (the update rewrites eps alone, and the
-    time step must hold for every design)."""
+def check_design_cells(materials, region, dt) -> None:
+    """ValueError when a design cell is lossy (a sigma_e that the update keeps at the time step dt [s]:
+    loss_is_stepped), magnetic or outside eps >= 1 (the update rewrites eps alone, and the time step must hold for every
+    design)."""
     lowest = min(region.map.eps_min, region.map.eps_max)
     if not lowest >= 1.0:
         raise ValueError(f'design region of em_fdtd_3d: eps_min and eps_max must be >= 1 (got {lowest:g}): the time '
@@ -121,6 +123,6 @@ def check_design_cells(materials, region) -> None:
         if name not in materials.property_names():
             continue
         values = np.asarray(to_host(materials.device_array(name, region.box)))[region.host_mask]
-        if np.any(values != DTYPE(neutral)):
+        if np.any(loss_is_stepped(values, lowest, dt) if name == 'sigma_e' else values != DTYPE(neutral)):
             raise ValueError(f'design region of em_fdtd_3d: some design cells are {text}; the design sets their '
                              'permittivity only, so draw it on a lossless, non-magnetic material')

@@ -876,7 +876,8 @@ def tfln_acousto_optic_modulator_spec():
         parameters=[ParameterSpec('V_drive', _AOM_VOLTAGE, 'IDT drive amplitude [V]')],
         domain=DomainSpec(size_x=size_x, size_y=size_y),
         geometry=geometry,
-        materials=[MaterialSpec('silica_substrate', library='silica', selection=['substrate']),
+        materials=[MaterialSpec('silica_substrate', library='silica', properties={'sigma_e': 0.0},
+                                selection=['substrate']),
                    MaterialSpec('y_cut_lithium_niobate', properties=dict(_LN_OPTICAL), dispersion=[
                        {'model': 'crystal', 'crystal': 'lithium_niobate', 'euler_deg': [0.0, 90.0, 90.0],
                         'plane': 'sagittal'}], selection=['film'])],

@@ -49,6 +49,7 @@ import numpy as np
 from ...core.constants import C0, ETA0
 from ...core.mirror import image_sign
 from ...core.model_check import SCRIPT_STRICT
+from ..em.materials import LOSSLESS_TANGENT
 from .boundaries3d import AXES, MIRROR_TYPES_3D
 from .fem_driven_terms3d import SMALL_LOSS
 
@@ -136,7 +137,7 @@ def layer_stack(interfaces, eps_r, mu_r=None, check=SCRIPT_STRICT, what='far fie
                        'conductor', 'no light travels to infinity there, so the pattern and the power on that side are '
                        '0; the other side is not affected', key=f'{what} {side} opaque')
             continue
-        if loss > MERGE_RTOL:
+        if loss > LOSSLESS_TANGENT:
             check.warn(f'{what}: the {side} half space (eps_r {value:.4g}, mu_r {permeability:.4g}) is slightly lossy',
                        'its real part is used, without the absorption on the way out', key=f'{what} {side} loss')
         eps[medium], mu[medium] = value.real, permeability.real

@@ -36,6 +36,7 @@ from ...fem.mesh3d import OUTER_FACES_3D, window_faces
 from ...fem.nedelec_faces3d import region_faces
 from ...fem.quadrature3d import triangle_face_rule
 from ...fem.sampling3d import nedelec_at_reference
+from ..em.materials import LOSSLESS_TANGENT
 from .boundaries3d import AXES, MIRROR_TYPES_3D
 from .fem_driven3d import SOURCES_COLUMN
 from .fem_driven_terms3d import SMALL_LOSS, DrivenMonitor3D, surface_medium
@@ -228,7 +229,7 @@ def background_medium(fem, faces, omega) -> tuple:
                      f'{SMALL_LOSS:g} is accepted); the far field needs a lossless exterior',
                      'the surface radiates into a lossless medium of the real parts: the absorption on the way out is '
                      'left out and the wave impedance is off by about |Im| / (2 Re)', key='far field loss')
-    elif loss > BACKGROUND_RTOL:
+    elif loss > LOSSLESS_TANGENT:
         check.warn(f'far field: the background is slightly lossy (eps_r {eps_b:.6g}, mu_r {mu_b:.6g})',
                    'the far field takes the real parts, without the absorption outside the window',
                    key='far field small loss')

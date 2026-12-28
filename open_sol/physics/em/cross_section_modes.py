@@ -53,6 +53,7 @@ from .boundaries import MIRROR_TYPES, BCType, cpml_axis_profiles
 from ...solvers.arpack_shift_invert import (ArpackShiftInvertSolver, arnoldi_basis_size, device_factor_matvec,
                                             guarded_start_vector, pattern_combination)
 from ...solvers.direct_estimates import size_issue
+from .materials import LOSSLESS_TANGENT
 from .operators import bloch_wrap_phases, pml_stretch, yee_operators
 from .slab_modes import _transverse_wavenumber, peak_cell
 from .yee_grid import face_average, face_partner, lower_face_partner, yee_inverse_spacings
@@ -818,10 +819,14 @@ def prepare_cross_section_modes(cell_widths, boundary_config, pml_dx, materials,
 
 def _lossless_positive(system):
     """True when every eps^-1 of the operator is real >= 0 (0 on PEC) and every mu real > 0: beta^2 of the unstretched
-    operator real and at most k0^2 max(eps mu), below the default shift."""
-    return (all(not np.any(values.imag) and bool(np.all(values.real >= 0.0))
+    operator real and at most k0^2 max(eps mu), below the default shift. A loss tangent up to LOSSLESS_TANGENT (the
+    absorption of transparent materials) moves beta^2 by as little and counts as none here."""
+    def transparent(values):
+        return bool(np.all(np.abs(values.imag) <= LOSSLESS_TANGENT * np.abs(values.real)))
+
+    return (all(transparent(values) and bool(np.all(values.real >= 0.0))
                 for values in (system.inv_exx, system.inv_eyy, system.inv_ezz))
-            and all(not np.any(values.imag) and bool(np.all(values.real > 0.0))
+            and all(transparent(values) and bool(np.all(values.real > 0.0))
                     for values in (system.mu_x, system.mu_y, system.mu_z)))
 
 

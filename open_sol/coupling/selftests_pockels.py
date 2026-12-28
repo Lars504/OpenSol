@@ -198,8 +198,9 @@ def ln_phase_modulator_spec():
         geometry=[rectangle('core', core_x0, 0.0, core_x1, size_y),
                   rectangle('core_section', core_x0, electrode_y0, core_x1, electrode_y1),
                   *electrodes, *(mode_line(name, y) for name, y in _MODULATOR_LINE_Y.items())],
-        materials=[MaterialSpec('cladding', library='silica', selection=['all']),
-                   MaterialSpec('lithium_niobate', library='lithium_niobate_x_cut', selection=['core'])],
+        materials=[MaterialSpec('cladding', library='silica', properties={'sigma_e': 0.0}, selection=['all']),
+                   MaterialSpec('lithium_niobate', library='lithium_niobate_x_cut', properties={'sigma_e': 0.0},
+                                selection=['core'])],
         physics=[PhysicsSpec(_EM, 'em_fdfd_hz', settings={'wavelength': _MODULATOR_WAVELENGTH}, features=[
                      FeatureSpec('source', 'mode_source', ['source_line'],
                                  {'mode_number': 1, 'direction': 'positive', 'power': 1.0, 'phase': 0.0}),

@@ -1,6 +1,6 @@
-"""Library material SILICON: crystalline silicon at 1.55 um (n = 3.476) with thermal, elastic, photoelastic,
-drift-diffusion and helium film data and its Green 2008 n, k table."""
-from ._base import Material, NonlinearData, RamanData, StrengthData, ThirdOrderData
+"""Library material SILICON: crystalline silicon at 1.55 um (n = 3.476, the absorption of the purest crystals) with
+thermal, elastic, photoelastic, drift-diffusion and helium film data and its Green 2008 n, k table."""
+from ._base import Material, NonlinearData, RamanData, StrengthData, ThirdOrderData, absorption_conductivity
 from .nk_data import SILICON_GREEN_2008
 
 SILICON_NONLINEAR = NonlinearData(chi3=ThirdOrderData(
@@ -23,9 +23,16 @@ SILICON_STRENGTH = StrengthData(
                 'deep-etched tensile specimens, far less for ground or sawn dies',
     reference='Chen et al., Silicon strength testing for mesoscale structural applications, MRS Proceedings')
 
+# Lowest absorption measured in bulk silicon at 1.55 um, 4.3e-6 of the power per cm [1/m], float-zone: Degallaix et al.,
+# Opt. Lett. 38, 2047 (2013), as cited by Adhikari et al., arXiv:2001.11173 (2020), section on the test masses (read
+# there, not in the letter). Khalaidovski et al., arXiv:1304.4126 (2013): at most 5e-6 per cm at low intensity.
+SILICON_ABSORPTION = 4.3e-4
+SILICON_PERMITTIVITY = 12.08   # n = 3.476 at 1.55 um
+
 SILICON = Material(
     name='silicon',
-    optical=dict(eps_r=12.08),   # n = 3.476 at 1.55 um
+    optical=dict(eps_r=SILICON_PERMITTIVITY,
+                 sigma_e=absorption_conductivity(SILICON_ABSORPTION, SILICON_PERMITTIVITY)),
     thermal=dict(k=130.0, rho=2329.0, cp_=700.0, dndT=1.8e-4, alpha=2.6e-6),
     # elastic: isotropic (Hill) average of the cubic crystal; photoelastic p11 / p12 / p44 near 1.55 um, cube axes along
     # x, y, z
@@ -41,8 +48,12 @@ SILICON = Material(
                     # exponents at low doping (Jacoboni et al., Solid-State Electron. 20, 77 (1977))
                     varshni_a=4.73e-4, varshni_b=636.0, mobility_n_exponent=2.4, mobility_p_exponent=2.2),
     film=dict(alpha_vdw=3.5e-24),   # helium-4 film, not retarded; source, convention, pair with retardation: silica.py
-    description='Crystalline silicon, n = 3.476 lossless, the same at every wavelength: silicon_dispersive holds the '
-                'dispersion of the transparent range (from 1.2 um: group index, spectra). Real silicon absorbs below '
+    description='Crystalline silicon, n = 3.476, the same at every wavelength: silicon_dispersive holds the '
+                'dispersion of the transparent range (from 1.2 um: group index, spectra). sigma_e: the lowest '
+                'absorption measured in bulk crystal at 1.55 um, 4.3e-4 1/m (float-zone, high resistivity; Degallaix '
+                'et al. 2013 as cited in arXiv:2001.11173). It is a limit no device reaches: doping, light of high '
+                'intensity and above all surfaces add far more (about 800 ppm per pass of a polished surface in '
+                'arXiv:1304.4126), so set sigma_e for your waveguide or wafer. Real silicon absorbs strongly below '
                 '~1.1 um: an nk_fit entry on its table gives dispersive, absorbing silicon (Green 2008, intrinsic, '
                 '300 K, 250-1450 nm, band-to-band only). Intrinsic: no sigma_dc (set it for doped silicon, e.g. 1e4 '
                 'S/m). k: the common engineering value, below the ~148 W/(m K) of pure bulk silicon. Elastic data: an '
@@ -55,8 +66,8 @@ SILICON = Material(
                 '1e23 1/m^3). alpha_vdw: helium-4 film, Baker et al. 2016, without retardation '
                 '(with a retardation length of 23 nm: type 4.05e-24 in the film). Thermal data: room temperature, '
                 'wrong near 1 K (specific heat there: materials.cryogenic_solids).',
-    summary='Crystalline silicon at 1550 nm: refractive index 3.476 at every wavelength and no loss; real silicon '
-            'absorbs below about 1100 nm.\n\n'
+    summary='Crystalline silicon at 1550 nm: refractive index 3.476 at every wavelength, with the tiny '
+            'absorption of the purest crystals; real silicon absorbs strongly below about 1100 nm.\n\n'
             "For group index, ring resonances and spectra above 1200 nm use 'silicon_dispersive'; for absorbing "
             'silicon (250 to 1450 nm) add a tabulated-data fit pole. Undoped: set an electrical conductivity for '
             'doped silicon.',

@@ -12,7 +12,8 @@ AL30_GA70_AS = Material(
     # static permittivity 12.90 - 2.84 x (Ioffe semiconductor database)
     electrical=dict(eps_dc=round(12.90 - 2.84 * AL30_GA70_AS_FRACTION, 2)),
     description='Al(0.3)Ga(0.7)As (30 % AlAs), the usual cladding / barrier alloy of GaAs devices, at 1.55 um, '
-                'lossless (direct gap about 1.83 eV, transparent above about 0.7 um). eps_r from the Afromowitz 1974 '
+                'no measured absorption was found (set sigma_e for your sample); direct gap about 1.83 eV, '
+                'transparent above about 0.7 um. eps_r from the Afromowitz 1974 '
                 'modified single-oscillator model (room temperature; a simple model: at x = 0 it reads 0.2 % above '
                 'the Skauli GaAs formula of library gallium_arsenide, so an index step between this entry and '
                 'gallium_arsenide carries that offset; for a precise step take both layers from the same model or '
@@ -21,5 +22,5 @@ AL30_GA70_AS = Material(
                 'and 50 meV below the gap (refused outside). No table. eps_dc = 12.90 - 2.84 x (Ioffe). No thermal, '
                 'elastic or drift-diffusion data.',
     summary='Aluminium gallium arsenide with 30 % aluminium, the cladding of gallium arsenide lasers and waveguides, '
-            'at 1550 nm: refractive index 3.225, no loss.',
+            'at 1550 nm: refractive index 3.225, its absorption not known here.',
 )

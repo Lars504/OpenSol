@@ -55,9 +55,11 @@ def _materials(wavelength, silicon_objects, silica_objects):
     """MaterialSpecs of the dispersive entries (wavelength None), or the plain ones with their eps at `wavelength`."""
     def material(name, library, selection):
         if wavelength is None:
-            return MaterialSpec(name, library=f'{library}_dispersive', selection=selection)
+            return MaterialSpec(name, library=f'{library}_dispersive', properties={'sigma_e': 0.0},
+                                selection=selection)
         return MaterialSpec(name, library=library, selection=selection,
-                            properties={'eps_r': _plain_permittivity(f'{library}_dispersive', wavelength)})
+                            properties={'eps_r': _plain_permittivity(f'{library}_dispersive', wavelength),
+                                        'sigma_e': 0.0})
     hole = [material('silica_hole', 'silica', silica_objects)] if silica_objects else []
     return [material('silica', 'silica', ['all']), material('silicon', 'silicon', silicon_objects), *hole]
 

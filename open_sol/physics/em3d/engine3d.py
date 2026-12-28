@@ -53,7 +53,7 @@ from ...core.metric import yee_radii
 from ...core.monitors import FieldProbe, FieldProbeRows
 from ...core.step_graphs import StepGraphCache
 from ..em.solvers.fdtd_conformal_kernels import sparse_launch
-from ..em.materials import DrudePole, LorentzPole
+from ..em.materials import DrudePole, LorentzPole, loss_is_stepped
 from ..em.yee_grid import face_shares
 from .boundaries3d import AXES, MIRROR_TYPES_3D, along, cpml_slabs, mirror_planes, pec_wall_layers
 from .design_index3d import DesignIndex3D
@@ -285,9 +285,10 @@ class FDTDEngine3D:
         # life (psi rewritten in place), so no step-graph key part
         self._cpml_args = {1: self._cpml_kernel_args(self.cpml), -1: self._cpml_kernel_args(self.cpml_imag)}
         self.material_id = xp.zeros(self.shape, dtype=np.uint16)
-        # float32 per material id (last id = PEC: eps -1, sigma 0, mu 1, sigma_m 0)
+        # float32 per material id (last id = PEC: eps -1, sigma 0, mu 1, sigma_m 0); table_conducts: bool, whether its
+        # sigma acts in the update (em.materials.loss_is_stepped)
         self.table_eps_x = self.table_eps_y = self.table_eps_z = None
-        self.table_sigma = self.table_mu = self.table_sigma_m = None
+        self.table_sigma = self.table_mu = self.table_sigma_m = self.table_conducts = None
         self.quantisation_errors = {}   # array -> max |value - table value| of the re-quantised arrays (last rebuild)
         self._quantisation_deltas = {}  # array -> bin width of the last re-quantisation (the next rebuild's hint)
         self.pec_regions = []        # [(window slices, cropped bool mask)]
@@ -458,6 +459,8 @@ class FDTDEngine3D:
         self.table_eps_x = with_pec(tables.get('eps_xx', tables['eps_r']), -1.0)
         self.table_eps_y = with_pec(tables.get('eps_yy', tables['eps_r']), -1.0)
         self.table_sigma = with_pec(tables['sigma_e'], 0.0)
+        self.table_conducts = loss_is_stepped(
+            self.table_sigma, xp.minimum(xp.minimum(self.table_eps_x, self.table_eps_y), self.table_eps_z), self.dt)
         self.table_mu = with_pec(tables['mu_r'], 1.0)
         self.table_sigma_m = with_pec(tables.get('sigma_m', xp.zeros(n_ids, dtype=DTYPE)), 0.0)
         pec_id = np.uint16(n_ids)

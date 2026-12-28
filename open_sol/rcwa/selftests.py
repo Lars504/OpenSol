@@ -133,7 +133,8 @@ def check_rcwa_thin_film(add):
         jones, np.diag([bare_reference['s'][0], bare_reference['p'][0]]), 1.0), _EXACT)
     # media
     silicon = library('silicon').permittivity(1.55e-6)
-    _within(add, 'library_silicon', abs(silicon - 12.08), 1e-12)
+    lossy = 12.08 - 1j * math.sqrt(12.08) * 4.3e-4 * 1.55e-6 / (2.0 * math.pi)   # absorption 4.3e-4 1/m
+    _within(add, 'library_silicon', abs(silicon - lossy), 1e-12)
     gold = library('gold').permittivity(1.55e-6)
     _within(add, 'library_gold', abs(gold - (-116.0 - 10.6j)) / abs(-116.0 - 10.6j), _GOLD, value=str(gold))
     gold_table = library('gold', data='table').permittivity(1.55e-6)
@@ -152,6 +153,15 @@ def check_rcwa_thin_film(add):
             np.max(np.abs(lossy.amplitudes_r - lossless.amplitudes_r)), _EXACT)
     add('small_superstrate_loss_warns_once',
         sum('superstrate' in str(entry.message) for entry in caught) == 1)
+    counts = []   # warnings about a missing absorption: a real number, a complex one, air
+    for value in (2.0, 2.0 + 0.0j, 1.0006):
+        layered = Stack(400e-9)
+        layered.add_layer(100e-9, value)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            layered.solve([600e-9, 700e-9], harmonics=5)
+        counts.append(sum('no absorption given' in str(entry.message) for entry in caught))
+    add('missing_absorption_warns_once', counts == [1, 0, 0], value=counts)
     gain = Stack(400e-9)
     gain.add_layer(100e-9, 2.0 + 0.1j)
     add('refuses_gain', raises(lambda: gain.solve(_FILM_WAVELENGTH, harmonics=5)))

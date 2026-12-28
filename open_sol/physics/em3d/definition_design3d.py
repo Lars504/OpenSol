@@ -14,7 +14,7 @@ from ...core.domain import containing_cell
 from ...core.memory_estimate import (BOOL_BYTES, COMPLEX64_BYTES, COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
                                      MemoryEstimate)
 from ...core.shape_map import shape_region_result
-from ...model.definition_helpers import optimization_evaluations, selected_material_data
+from ...model.definition_helpers import optimization_evaluations, plain_number, selected_material_data
 from ...model.definition_shape import (SHAPE_DESCRIPTION, SHAPE_PARAMS, SHAPE_REGION, SHAPE_SUMMARY, model_reach,
                                        shape_outline, validate_shape)
 from ...model.geometry import expand_entities
@@ -24,6 +24,7 @@ from ..em.definition_common import _monitor_wavelengths, _q_accum_referenced, ob
 from ..em.definition_design import _PARAMS as _PLANAR_DESIGN_PARAMS
 from ..em.definition_sparameters import _feature_values
 from ..em.monitors import box_dft_batch_bytes
+from ..em.materials import loss_is_stepped
 from .boundaries3d import AXES
 from .definition_fem_design3d import ADJOINT_OBJECTIVE, DESIGN_REGION, EXTRUDE_AXES
 from .definition_sources3d import _FLOAT32_FIELDS, face_types, nearest_window_edge, port_cell_counts, window_axes
@@ -250,14 +251,17 @@ def design_object_materials(vctx, names):
 
 
 def _material_issues(vctx, path, names) -> list:
-    """The last material drawn on a design object must be lossless, non-magnetic and non-dispersive (the build checks
-    the cells)."""
+    """The last material drawn on a design object must be lossless (a sigma_e without effect at the time step passes,
+    loss_is_stepped), non-magnetic and non-dispersive (the build checks the cells)."""
     issues = []
+    dt = getattr(vctx.mesh, 'dt', None)
     for name, material, properties, dispersion in design_object_materials(vctx, names):
         problems = ['dispersion poles'] if dispersion else []
         problems += [f'{key} = {properties[key]}'
                      for key, neutral in (('sigma_e', 0.0), ('mu_r', 1.0), ('sigma_m', 0.0))
-                     if isinstance(properties.get(key), (int, float)) and properties[key] != neutral]
+                     if isinstance(properties.get(key), (int, float)) and properties[key] != neutral
+                     and not (key == 'sigma_e' and dt and not loss_is_stepped(
+                         properties[key], plain_number(properties.get('eps_r', 1.0), vctx.parameters) or 1.0, dt))]
         if problems:
             issues.append(Issue('error', path, f"design object '{name}' has the material '{material.name}' with "
                                                f"{', '.join(problems)}: the design sets the permittivity only, so draw "

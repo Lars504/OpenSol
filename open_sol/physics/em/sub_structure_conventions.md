@@ -34,7 +34,9 @@ of the files you touch (`grep '^#'`). The EM loss protocol and the thermo-optic 
 
 ### Materials and permittivity names
 - A formula for a lossless outer medium (incidence, exterior, surrounding) takes eps and mu through
-  `materials.outer_medium_value`, never the raw complex value. thin_film and rcwa have a rule of their own.
+  `materials.outer_medium_value`, never the raw complex value. thin_film and rcwa have a rule of their own. A loss
+  tangent up to `LOSSLESS_TANGENT` (transparent library materials) passes silently; a test "lossless?" compares with
+  it, never with 0.
 - Report a refusal once. What validation judged, the apply passes on as `reported_elsewhere()`; the solver's default is
   the ModelCheck of the domain (scripts). A check that validation can only preview (focused-beam media) is an error
   there, and the solve reports it again as a warning.
@@ -136,7 +138,11 @@ Capture rules: root file, core sub file "Step graphs". What each graph holds: he
 
 ### Losses and poles
 - A float32 step drops an absorption with sigma_e dt / (eps0 eps_r) below about 1e-7 (the weak losses of low-loss films
-  and glasses): `definition_common._faint_loss_issues` warns below 6e-7. q_accum takes sigma_e itself and stays right.
+  and glasses): `definition_common._faint_loss_issues` warns below 6e-7 where the run is long enough to lose 1e-3 of its
+  energy. q_accum takes sigma_e itself and stays right. FDTD code that knows lossless cells only asks
+  `materials.loss_is_stepped` (3D: `engine.table_conducts`), not sigma_e > 0, or it refuses library glasses.
+- A missing absorption is a warning in every study (`em_unset_values`), so is a library value used off its wavelength.
+  A typed 0 is quiet. Self-tests of lossless closed forms set `sigma_e: 0` on their library materials.
 - J.E accounting runs only while `engine.enable_q_accum` (`definition_common._q_accum_referenced`). Without
   em_heat_joule its window is the whole run.
 - `last_q_accum` is a host array that an asynchronous copy fills: read it only through `host_last_q_accum()`.
