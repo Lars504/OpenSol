@@ -14,9 +14,10 @@ from ..heat.harmonic_heat import cold_library_warning
 from . import helium_data
 from .definition_common import (_PHASE_PARAM, AXISYMMETRIC_TYPE_NAME, EIGEN_STUDIES, EVAPORATION_FEATURE, FILM_GRIDS,
                                 FILM_TEMPERATURE_FEATURE, FILM_TYPE_NAME, HEAT_DRIVE_FEATURE, LIGHT_DRIVE_FEATURE,
-                                PointProbe, _expected_film, _validate_drive, _validate_probe, at_points, enabled,
-                                helium_state, point_row, solves_waves)
+                                SURFACE_TYPE_NAME, PointProbe, _expected_film, _validate_drive, _validate_probe,
+                                at_points, enabled, helium_state, point_row, solves_waves)
 from .definition_nonlinear import CHANGE, POWER, TYPED_AND_LIGHT, WARMING_FEATURE
+from .definition_vortices import moves_vortices
 from .evaporation import warmer_pressure
 from .solver import VOLUME
 from .thermal import CHANNELS, CONSTANT, CUBIC, TEMPERATURE, FilmHeatModel, LossRecord, SolidImpedance
@@ -270,6 +271,8 @@ def _validate_loss_table(vctx, physics_spec, feature_spec, values):
 
 def _in_time_issues(physics_spec, values) -> list:
     """A time-dependent run: which losses go with a typed and with a solved temperature (heat_signal, light_drive)."""
+    if physics_spec.type == SURFACE_TYPE_NAME and moves_vortices(physics_spec):
+        return []                                      # nothing warms that film: definition_vortices_3d refuses them
     issues, warming, light = [], enabled(physics_spec, WARMING_FEATURE), enabled(physics_spec, LIGHT_DRIVE_FEATURE)
     typed = [feature for feature in warming if feature.params.get(CHANGE) is not None]
     solved = (any(feature.params.get(POWER) is not None for feature in warming)

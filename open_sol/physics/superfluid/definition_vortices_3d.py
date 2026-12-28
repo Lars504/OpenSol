@@ -10,6 +10,7 @@ import numpy as np
 from ...core.constants import TETRAHEDRON_MESH
 from ...core.mirror import mirror_faces
 from ...core.solver_base import ResultNotSolved
+from ...model.definition_helpers import element_order
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICS_STUDY, STATIONARY_STUDY,
                              TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path, resolve_values)
 from . import definition_vortices
@@ -39,11 +40,16 @@ _FLOW_COLUMNS = (('kinetic_energy', 'J'), *((f'angular_momentum_{axis}', 'kg m^2
                  ('largest_speed', 'm/s'), ('largest_speed_over_third_sound', '1'))
 _AT_REST = ('in a run in time with vortices that move on a 3D solid the film itself is at rest, without waves and without light '
             'or heat that change in time (steady light is a light_pattern): ')
-# what would move or warm it, and what records waves
-_NOT_AT_REST = (
-    'pressure_signal', 'heat_signal', 'initial_thickness', 'initial_mode', 'light_drive', 'light_heating',
-    'optical_deformation')
+# what would move it, what would warm it or light it, what follows its temperature, and what records waves
+_NOT_AT_REST = 'pressure_signal', 'initial_thickness', 'initial_mode'
+_LIGHT_AND_HEAT = 'heat_signal', 'light_drive', 'light_heating', 'optical_deformation'
+_TEMPERATURE = (
+    'film_temperature', 'evaporation', 'substrate_conductance', 'heat_drive', 'loss_table', 'temperature_probe')
 _WAVE_RECORDS = 'thickness_history', 'energy_history'
+_STEADY_INSTEAD = ('vortices do move over a film under steady light and heat when the study is not a time_dependent '
+                   f'one: give the {MOTION_FEATURE} a duration. Solved light: an optomechanics study with '
+                   'optical_deformation, its heat by light_heating with steady_photons. Heat of a heat physics: a '
+                   'stationary study with the coupling heat_superfluid_temperature')
 
 
 # ---- apply ----
@@ -204,7 +210,11 @@ def _still_film_issues(vctx, physics_spec, values) -> list:
     """What a run in time over a film at rest leaves out."""
     issues = [Issue('error', feature_path(physics_spec, feature), _AT_REST + 'disable this feature, or the '
                     f'{MOTION_FEATURE}. A flat film has both (superfluid_film)')
-              for feature in enabled(physics_spec, *_NOT_AT_REST)]
+              for feature in enabled(physics_spec, *_NOT_AT_REST, *_LIGHT_AND_HEAT)]
+    issues += [Issue('error', feature_path(physics_spec, feature), _AT_REST + 'nothing warms it. Disable this feature')
+               for feature in enabled(physics_spec, *_TEMPERATURE)]
+    if enabled(physics_spec, *_LIGHT_AND_HEAT, *_TEMPERATURE):
+        issues.append(Issue('info', ('physics', physics_spec.name), _STEADY_INSTEAD))
     issues += [Issue('error', feature_path(physics_spec, feature), _AT_REST + 'there is nothing to record. Disable this '
                      f'feature; {MOTION_FEATURE} has the paths and energies')
                for feature in enabled(physics_spec, *_WAVE_RECORDS)]
@@ -242,6 +252,9 @@ def validate(vctx, physics_spec, values) -> list:
                         f"a flow on a 3D film works in {', '.join(STUDIES_WITH_FLOW)} studies and, with a {MOTION_FEATURE}, in "
                         f'{TIME_DEPENDENT_STUDY} ones (this study: {vctx.study_type}): change the study or disable the feature')
     issues = [Issue('error', feature_path(physics_spec, feature), text) for feature in flows for text in problems]
+    if moving and element_order(values) != 2:
+        issues.append(Issue('error', feature_path(physics_spec, enabled(physics_spec, MOTION_FEATURE)[0]),
+                            "vortices that move on a 3D solid need the setting discretization 'quadratic'"))
     return issues + (_still_film_issues(vctx, physics_spec, values) if in_time and moving else [])
 
 
@@ -415,7 +428,9 @@ SURFACE_FEATURES = (
         description='Point vortices without mass on the film at rest, each moved by the flow of the others, by the uneven film '
                     'and by the shape of the solid, slowed by mutual friction. In a time_dependent study too the film itself '
                     'is at rest: waves, light and heat that change in time and a vibrating solid are refused there. Steady light '
-                    '(light_pattern), and outside of such a study the heat of a coupled heat physics, shape that film: they '
+                    '(light_pattern), and outside of such a study solved light (optical_deformation in an '
+                    'optomechanics study) and the heat of a heat physics or of light_heating with steady_photons, '
+                    'shape that film: they '
                     'hold or drive vortices. With friction a vortex drifts to thin film. A sharp edge of the drawing (30 '
                     'degrees or more) can hold it: it stays part of the result, not lost, and moves along the edge only; on a '
                     'rounded edge it comes to rest where the film is thinnest, which is not counted as held. How firmly a '

@@ -51,6 +51,11 @@ class SurfaceTraps(VortexTraps):
 
     own_columns = (('z', 'm'), ('pass_z', 'm'))
 
+    def check_film(self) -> None:
+        """ValueError for a film that has no energy of one vortex, before anything is solved."""
+        vortices = self.solver.vortices
+        self._refuse(SurfaceLoops(self.solver.static_space, self.solver.label) if vortices is None else vortices.loops)
+
     def _flow(self) -> tuple:
         """(ChartFlow, circulations around the edge lines [m^2/s], thickness (n_dofs,)) of the film at rest."""
         solver, profile, vortices = self.solver, self.solver.profile, self.solver.vortices
@@ -77,7 +82,7 @@ class SurfaceTraps(VortexTraps):
                              'vortex, so traps beside them are not known. Remove or disable filled_volume and corner_helium, '
                              'or this trap_table')
         if loops.space.order != 2:
-            raise ValueError(f'{self.label}: traps on a 3D solid need element_order 2')
+            raise ValueError(f'{self.label}: traps on a 3D solid need the setting discretization \'quadratic\'')
         with_edge = {line['part'] for line in loops.lines}
         closed = [part + 1 for part in range(loops.space.n_components) if part not in with_edge]
         if closed:

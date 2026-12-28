@@ -668,7 +668,8 @@ class SurfaceVortices(FilmVortices):
         if self.motion is None or self.path.duration is None and self.solver.time_stepper is None:
             return
         if space.order != 2:
-            raise ValueError(f'{self.label}: vortices that move on a 3D solid need element_order 2')
+            raise ValueError(f'{self.label}: vortices that move on a 3D solid need the setting discretization '
+                             "'quadratic'")
 
     def _outer_lines(self) -> list:
         """Per edge line whether the film ends there at its outer edge: it does not widen from there (as from a post)."""

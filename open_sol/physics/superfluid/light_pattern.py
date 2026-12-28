@@ -208,7 +208,11 @@ class LightPattern:
         equal, size = self.equal_absorption(), ''
         if math.isfinite(equal):
             size = f': from about {equal:.2g} Hz of absorption on, heat changes the thickness more than this pull does'
+        moving = (in_time and solver.static_space.kind == 'surface' and solver.vortices is not None
+                  and solver.vortices.motion is not None)
         remedy = not_with(solver) or (
+            f'In a stationary study a heat physics with the coupling {TEMPERATURE_COUPLING} adds it, and a '
+            'vortex_motion with a duration moves the vortices there' if moving else
             f'In a run in time {LIGHT_HEATING_FEATURE} with a light_drive has pull and heat of a laser' if in_time else
             f'Your absorbed power in a heat physics with the coupling {TEMPERATURE_COUPLING} adds it'
             + (f', or {LIGHT_HEATING_FEATURE} with steady_photons' + ('' if photons is None else f' {photons:.4g}')
