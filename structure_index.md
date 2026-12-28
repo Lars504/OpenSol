@@ -39,15 +39,15 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 1742-1835
 - open_sol/physics/semiconductor/: lines 1837-1909
 - open_sol/physics/species/: lines 1911-1920
-- open_sol/physics/superfluid/: lines 1922-2037
-- open_sol/plane_wave/: lines 2039-2045
-- open_sol/quantum/: lines 2047-2063
-- open_sol/quantum_well/: lines 2065-2072
-- open_sol/rcwa/: lines 2074-2083
-- open_sol/solvers/: lines 2085-2109
-- open_sol/thin_film/: lines 2111-2117
-- open_sol/viz/: lines 2119-2137
-- open_sol/web/: lines 2139-2176
+- open_sol/physics/superfluid/: lines 1922-2040
+- open_sol/plane_wave/: lines 2042-2048
+- open_sol/quantum/: lines 2050-2066
+- open_sol/quantum_well/: lines 2068-2075
+- open_sol/rcwa/: lines 2077-2086
+- open_sol/solvers/: lines 2088-2112
+- open_sol/thin_film/: lines 2114-2120
+- open_sol/viz/: lines 2122-2140
+- open_sol/web/: lines 2142-2179
 
 ## open_sol/
 
@@ -1954,6 +1954,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `evaporation.py`: Steady evaporation of a superfluid film that a warm solid heats: the heat the film takes from the solid at every place as a law q(T) for a heat physics (heat.surface_law), the mass that evaporates, and the superflow that brings it back; ...
 - `face_motion.py`: SolidFace: a planar film (seen from above) on the flat upper face of a solid drawn as an axisymmetric section (r, z): what the vibrations of azimuthal order m of that solid are in the plane of the film
 - `filling.py`: Helium that fills holes, slots and gaps: when an open hole fills and a filled one empties (closed forms), the filled volumes of a model with their free surfaces ("mouths"), the check that these lie flush in the coated faces, and the walls ...
+- `film_charts.py`: Charts of a film over bent faces: patches of the film mesh laid flat by a conformal map (angles kept, lengths scaled), in which the flow of a vortex has a closed form
 - `film_view.py`: The picture of a solved film: core.film_scene.FilmScene of any film solver (strip, plane, outline, faces of a 3D solid) with its thickness, waves, stored states of a run in time, flow, vortices, helium in corners and holes, and the solid
 - `heating.py`: The temperature of a superfluid film in a run in time: typed (TypedHeat) or solved from absorbed power (SolvedHeat), with evaporation and the superfluid fraction that follow it; a quick look at a pulse before the run
 - `helium_cell.py`: A closed cell with a given amount of helium-4: doses of gas from a known volume at room temperature shared between the films on all walls, the gas and a pool at the bottom; plain formulas for the chemical potential of the film on a sample
@@ -1992,6 +1993,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_traps.py`: Self-tests of light on flat superfluid films and of the vortex traps it makes: thickness under a pattern of light, energy of a vortex over uneven film, orbits, escape speed, traps of a ring of light, escape by heat, refusals.
 - `selftests_view.py`: Self-tests of the picture data of a film (result 'film_view'): places, lift directions, thickness, waves and their turning pattern, states of a run in time, vortices and currents against hand values; storage; depth order of the lit ...
 - `selftests_volume.py`: Self-tests of superfluid helium that fills holes (volume.BulkPotential, LinearFilm.extend_potential): ripples of a well in (r, z) and of a box, a plug between two free surfaces with its driven, damped and turning forms, and a meniscus that ...
+- `selftests_vortex_charts.py`: Self-tests of the flow of moving vortices on films over bent faces (vortex_flow_charts): sphere, cylinder between two edges with uneven film, disk on a post, ring with a hole, against closed forms.
 - `selftests_vortices.py`: Self-tests of vortices and persistent currents on superfluid films: drift, energy and angular momentum against closed forms, a current around a hole, the splitting of waves on a disk (plane and outline), pairs in motion, refusals.
 - `selftests_vortices_3d.py`: Self-tests of vortices and persistent currents on films over 3D solids: flow on a sphere, on a bowl with an edge and on a ring against closed forms, the splitting of waves on a sphere, a disk on a post against the outline type, refusals.
 - `selftests_vortices_outline.py`: Self-test of single vortices on the film of a round body: energy, speed and motion against exact maps (even film on a disk on a post, sphere), a vortex that drifts to a rim and stays there, one lost to the post, and its rims as traps.
@@ -2016,6 +2018,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `vortex_count.py`: VortexCount: how many vortices a planar superfluid film holds, from the measured splittings of its waves: signal of one quantum per wave, best weights, net number with its error
 - `vortex_drift.py`: Film in motion as its vortices feel it (runs in time): the velocity that waves, light and heat give each vortex, read from the thickness and the velocity potential of the moment by a fit over several elements
 - `vortex_flow.py`: Incompressible flow of point vortices and persistent currents on a superfluid film at rest: FilmEdges (the closed edge lines of a planar film), FilmFlow (its stream function by finite elements, the logarithms at the vortices kept analytic) ...
+- `vortex_flow_charts.py`: ChartFlow: the flow of point vortices and currents on a film over bent faces, for vortices that move: one factor for all places, closed forms in charts (film_charts) near every vortex
 - `vortex_flow_surface.py`: SurfaceFlow: the incompressible flow of point vortices, currents around edge lines and currents around handles on a film over faces of a 3D solid (its stream function by finite elements, the logarithm at each vortex kept analytic)
 - `vortex_light.py`: What light and heat do to the vortices of a film at rest: rho_s d at the temperature of every place, and how much of the energy of a vortex comes from the pull of the light, how much from the heat
 - `vortex_motion.py`: Motion of point vortices on a planar superfluid film: carried by the local superfluid velocity, slowed by mutual friction with the resting normal fluid, held by pins, released by holes and edges, born in pairs where the flow is fast, ...
