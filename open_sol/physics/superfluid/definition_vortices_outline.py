@@ -233,9 +233,10 @@ AXISYMMETRIC_FEATURES = (
                     'azimuthal order is split by both alike in first order; the angle of a vortex is not used '
                     '(superfluid_film_3d keeps it). The vortices stay where they are: for free ones the result holds '
                     'for one instant. An error: a flat film that is not round, a face of another size (5 %), another '
-                    'temperature (1 %) or mean thickness (5 %), a vortex beside the face, a current with nothing to '
-                    'run around here. No vortex left is a result: a note says so. Columns as on a flat film, x the '
-                    'distance from the axis, y the height, then earlier_x and earlier_y in the flat drawing; number '
+                    'temperature (1 %) or mean thickness on the face (5 %), a vortex beside the face, a current with '
+                    'nothing to run around here. No vortex left is a result: a note says so. Columns as on a flat '
+                    'film, x the distance from the axis, y the height, then earlier_x and earlier_y in the flat '
+                    'drawing; number '
                     f'as in vortex_table. Not together with other vortices or currents, or {MOTION_FEATURE}. Notes: '
                     'axis and face, what is lost, which current goes on over the rim. The run keeps a copy, '
                     f'<feature>.start.json. {_ON_A_SOLID}',

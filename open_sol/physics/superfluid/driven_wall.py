@@ -4,9 +4,10 @@ one direction per force along another. Host numpy, scipy inside functions."""
 # Notation of linear.py ("Moving wall"), wall_motion.py and wall_flow.py; exp(+j omega t), phi = j p, u the displacement
 # of every node of the solid, A_s = K + j L - omega^2 M its own matrix (L: loss factors). With the loads f on the solid
 #   A_s u = f + F / turns,   F = omega^2 Ma u + omega B^T p - C^T eta - j omega E^H eta - j G p - j omega W u
-#                                - j Gamma B_s^T (p - omega P u) - int p_d n . U dA.
+#                                - j Gamma B_s^T (p - omega P u) + s B_s^T theta - int p_d n . U dA.
 # F: force of the helium on a test displacement U of the wall (Ma: mass of the helium alone, p_d: pressure of a
-# pressure_drive: it acts on the free surface, the incompressible film hands it on to the wall). turns = 2 for waves
+# pressure_drive: it acts on the free surface, the incompressible film hands it on to the wall; theta: temperature
+# change of the film, s its entropy per mass, thermal.py). turns = 2 for waves
 # of order m >= 1, which travel around the axis, while the solver of the solid counts one standing wave; else 1.
 #
 # u = sum of real basis vectors with unknown amplitudes: vibration modes in and around the band, the response to each
@@ -32,11 +33,13 @@ one direction per force along another. Host numpy, scipy inside functions."""
 # Rigid ring on springs that tilts, moment of inertia I, angular momentum L_z of the flow:
 #   chi_+- = 1 / (I (w0^2 - w^2) +- w L_z): on resonance |chi_odd / chi_xx| = splitting / line width while it is < 1.
 import math
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 import numpy as np
 
 from .space import on_wall
+from .thermal import SOLID_TEMPERATURE, TEMPERATURE
 from .wall_flow import _outline_terms as _outline_flow
 from .wall_flow import surface_densities
 from .wall_motion import SolidModes, _outline_terms, _surface_terms, solid_dofs
@@ -80,20 +83,20 @@ class _Components:
 
 
 class WallForce:
-    """F of the module header for a linear.LinearFilm with a MovingWall and maybe a flow and friction, on nodal test
-    functions: the terms of wall_motion.py and wall_flow.py are linear in the value and slope of U at each point, so
-    they are read off for unit values."""
+    """F of the module header for a linear.LinearFilm with a MovingWall and maybe a flow, friction and a temperature
+    (entropy [J/(kg K)]: that of its FilmHeat), on nodal test functions: the terms of wall_motion.py and wall_flow.py
+    are linear in the value and slope of U at each point, so they are read off for unit values."""
 
-    def __init__(self, film, velocity=None, mobile_flux=None):
+    def __init__(self, film, velocity=None, mobile_flux=None, entropy=0.0):
         space, *flow = on_wall(film.space, *(() if velocity is None else (velocity, mobile_flux)))
-        if film.corners is not None or film.extended or space.free_surface.any() or len(film.fields) > 2:
+        if film.corners is not None or film.extended or space.free_surface.any() or SOLID_TEMPERATURE in film.fields:
             raise ValueError(f'{film.name}: the force on a driven solid is not known with helium in corners or filled '
-                             'volumes and with a film temperature')
+                             'volumes and with a solid that warms by a heat physics')
         if space.kind not in ('outline', 'surface'):
             raise ValueError(f'{film.name}: the force on a driven solid is not known under a film along a line')
         if (film.wall_flow is None) != (velocity is None):
             raise ValueError(f'{film.name}: the flow of the film and that of the force on its wall must be one')
-        self.film, self.space = film, space
+        self.film, self.space, self.entropy = film, space, entropy
         self.velocity, self.mobile_flux = flow or (None, None)
         self.round = space.kind == 'outline'
         self._terms = _outline_terms if self.round else _surface_terms
@@ -154,6 +157,9 @@ class WallForce:
         if film.friction is not None:
             slip = response.phi_amplitude - omega * (film.friction[1] @ amplitude)
             state['slip'], state['dslip'] = space.values_at_quadrature(slip), self._along(slip)
+        if TEMPERATURE in response.extra:
+            state['theta'] = space.values_at_quadrature(response.extra[TEMPERATURE])
+            state['dtheta'] = self._along(response.extra[TEMPERATURE])
         return state
 
     def _wall_parts(self, moved) -> tuple:
@@ -180,6 +186,8 @@ class WallForce:
         density -= sigma * ((turned - bend) * state['eta'] + (tilt * state['deta']).sum(axis=-1))
         if film.friction is not None:
             density -= 1j * film.friction[0] * (state['slip'] * stretch + (state['dslip'] * lean).sum(axis=-1))
+        if 'theta' in state:
+            density += self.entropy * (state['theta'] * stretch + (state['dtheta'] * lean).sum(axis=-1))
         if flow is not None:
             pushed, around, crossed, motion, push = flow
             back = np.conj(self._phase)
@@ -582,21 +590,23 @@ class DrivenWall:
         if kept is not None and kept.film is not solver.film:       # a new film at rest
             self.release_film()
         if sense not in self._driven:
-            flow = solver.vortices
+            flow, heat = solver.vortices, solver.film_heat
             if sense == 1:
                 film = solver.film
             else:
-                with flow.reversed():
+                with flow.reversed(), nullcontext() if heat is None else heat.aside():
                     film = solver.new_film()
             solid = self.solid
             shaken = solid.basis.shape[1] + np.arange(solid.given.shape[1])
             self._driven[sense] = DrivenFilm(film, solver.linear_solver, shaken)
             velocity, flux = (None, None) if film.wall_flow is None else flow.carrying(film, sense)
-            self._forces[sense] = WallForce(film, velocity, flux)
+            self._forces[sense] = WallForce(film, velocity, flux, 0.0 if heat is None else heat.entropy)
         return self._driven[sense], self._forces[sense]
 
     def _solve(self, omega) -> dict:
         solver = self.solver
+        if solver.film_heat is not None and solver.film_heat.at_frequency(omega):      # its terms depend on omega
+            solver.drop_film()
         if self.solid is None:
             self._prepare()
         solid, added = self.solid, 0

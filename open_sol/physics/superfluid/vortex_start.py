@@ -245,15 +245,20 @@ def read_start(path, time=None) -> VortexStart:
 
 
 # ---- lay onto a film ----
-def film_mismatch(start, temperature, thickness) -> str:
-    """How the film [K, mean m] differs from that of the earlier run; '' where it fits or the file does not say."""
+def film_mismatch(start, temperature, thickness, whole=None) -> str:
+    """How the film [K, mean m] differs from that of the earlier run; '' where it fits or the file does not say.
+    whole: mean [m] over all of a film whose `thickness` is that of the face on which the flat one lies."""
     film, parts = start.state['film'], []
     there = film.get('temperature')
     if there is not None and abs(temperature - there) > SAME_TEMPERATURE * there:
         parts.append(f'its helium had {there:.6g} K, this one has {temperature:.6g} K')
     there = film.get('thickness')
     if there is not None and abs(thickness - there) > SAME_FILM * there:
-        parts.append(f'its film was {there:.4g} m thick on average, this one is {thickness:.4g} m')
+        here = f'this one is {thickness:.4g} m' if whole is None else (
+            f'on the face of the same shape this one is {thickness:.4g} m. mean_thickness counts the whole surface, '
+            f'{whole:.4g} m here, and a sharp edge is thinner than a face: about {whole * there / thickness:.3g} m '
+            'gives both faces the same')
+        parts.append(f'its film was {there:.4g} m thick on average, {here}')
     return ' and '.join(parts)
 
 

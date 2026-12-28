@@ -178,10 +178,12 @@ def _loss_table_result(session, solver, record, feature_spec, options):
                 for number, frequency, losses in record.modes]
     elif record.driven:
         across, whole = '/m' if session.spec.dimensions == 1 else '', solver.mirror_factor
+        solid = ('solid',) if 'solid' in record.driven[0][3] else ()                            # on a vibrating solid
         units = {'frequency': 'Hz', 'film_energy': f'J{across}', 'thermal_energy': f'J{across}',
-                 **{f'power_{name}': f'W{across}' for name in CHANNELS}, _SURFACE_COLUMN: '1'}
+                 **{f'power_{name}': f'W{across}' for name in CHANNELS}, _SURFACE_COLUMN: '1',
+                 **{f'power_{name}': f'W{across}' for name in solid}}
         rows = [[frequency, whole * film, whole * thermal, *(whole * powers[name] for name in CHANNELS),
-                 record.surface_share]
+                 record.surface_share, *(whole * powers[name] for name in solid)]
                 for frequency, film, thermal, powers in record.driven]
     else:
         raise ResultNotSolved(f"loss_table '{feature_spec.name}': not solved yet (run an eigenfrequency or a frequency "
@@ -539,7 +541,8 @@ FEATURES = (
                     'frequency: film_energy (flow and surface) and thermal_energy (in the heat capacity), means over '
                     'time '
                     '[J], and the mean power lost per channel [W], power_evaporation and so on (T0 x entropy produced), '
-                    'at the given drive, and surface_heat_share. '
+                    'at the given drive, and surface_heat_share; on a vibrating solid film_energy holds its energy '
+                    'too and power_solid is what its loss factor takes. '
                     'Needs a film_temperature feature.',
         apply=_apply_loss_table, result=_loss_table_result, validate=_validate_loss_table, grids=FILM_GRIDS),
 )

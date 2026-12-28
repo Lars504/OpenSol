@@ -55,6 +55,14 @@ potential of a film at rest on a surface that is not equally warm. Host numpy, s
 # (1/2) omega a^H Im(Ka) a (channel 'solid'). J takes no momentum from the solid (second order).
 # Background flow v0 (linear.py: N): F eta gains w v0 . grad phi / rho (A eta -> A eta + N phi in J), and j gains w eta v0
 # (L phi -> L phi + N^H eta in the entropy term). The change of rho_s with theta, which needs v0 != 0, is left out.
+# Flow over a moving wall (wall_flow.py: G, E, W). With H the energy of film, wall and flow and v = a_t,
+#   H_eta = A eta + C a + N phi,   H_phi = L phi + N^H eta + G^H a,   H_a = C^T eta + Ka a + G phi,
+#   rho M eta_t + B v = H_phi - J,   rho M phi_t - E v = -H_eta + s rho M theta,
+#   Ma v_t + B^T phi_t + E^H eta_t + W v = -H_a + s B_s^T theta,
+#   C theta_t = -T0 s (H_phi - B_f v) - L* J - ..,   J / K = (H_eta - E v) / rho + L* theta / T0.
+# New are G^H a (superflow that a stretching wall takes from v0, its entropy stays) and -E v: what evaporates goes by
+# the potential seen from the wall, d mu - v0 . u_t. The force on the solid has no new term. dE2/dt is again the sum of
+# squares above, exactly in this weak form (E and W do no work).
 # The system is unsymmetric (T is not scaled to its conjugate), real without any loss, complex with one.
 #
 # Plane wave exp(j omega t - j k x), F = f + sigma k^2 / rho, r = rho_s / rho:
@@ -256,6 +264,8 @@ class FilmHeat:
             film.add_wall_term('solid_rate', TEMPERATURE, entropy * wall.stretched.T)
         if flow is not None:
             film.add_rate_term(TEMPERATURE, 'eta', -start * entropy * film.grown_flow.conj().T.tocsr())
+            if wall is not None:
+                film.add_wall_term(TEMPERATURE, 'solid', -start * entropy * film.wall_flow.stretched.conj().T)
         if self._mobility.any():
             mobility, heat = self._mobility, self._heat
             for field_name, force in (('eta', film.restoring_matrix), ('phi', flow)):
@@ -266,6 +276,10 @@ class FilmHeat:
                 lifted = mobility[:, None] / film.density * wall.lifted
                 film.add_wall_term('eta', 'solid', -lifted)
                 film.add_wall_term(TEMPERATURE, 'solid', -heat[:, None] * lifted)
+                if flow is not None:
+                    passed = mobility[:, None] / film.density * film.wall_flow.carried
+                    film.add_wall_term('eta', 'solid_rate', passed)
+                    film.add_wall_term(TEMPERATURE, 'solid_rate', heat[:, None] * passed)
             film.add_rate_term('eta', TEMPERATURE, self._rows(self._mass, -mobility * heat / start))
             film.add_rate_term(TEMPERATURE, TEMPERATURE, self._rows(self._mass, -mobility * heat ** 2 / start))
         for matrix in self._conducting.values():
@@ -358,8 +372,11 @@ class FilmHeat:
         return force if self.film.flow is None else force + self.film.flow @ (1j * phi_amplitude)
 
     def _evaporation_force(self, eta, phi_amplitude, temperature, solid=None) -> np.ndarray:
-        """Load of J / K = F eta + L* theta / T0."""
-        return (self._surface_force(eta, phi_amplitude, solid) / self.film.density
+        """Load of J / K = F eta + L* theta / T0, seen from a moving wall."""
+        force = self._surface_force(eta, phi_amplitude, solid)
+        if solid is not None and self.film.wall_flow is not None:
+            force = force - self.film.wall_flow.carried @ (1j * solid[1])
+        return (force / self.film.density
                 + self._heat / self.temperature * (self._mass @ temperature))
 
     def evaporation_load(self, eta, phi_amplitude, temperature, solid=None) -> np.ndarray:
@@ -396,6 +413,8 @@ class FilmHeat:
                      + np.vdot(rate, wall.mass @ rate)).real
             if corner is not None:
                 film += 2.0 * np.vdot(corner, wall.lifted_corners @ amplitude).real
+            if self.film.wall_flow is not None:
+                film += 2.0 * np.vdot(amplitude, self.film.wall_flow.stretched @ potential).real
         return 0.25 * float(film), 0.25 * float(np.vdot(temperature, self.capacity @ temperature).real) / self.temperature
 
     @cached_property
@@ -419,6 +438,12 @@ class FilmHeat:
             across = temperature if beneath is None or name != 'substrate' else temperature - beneath
             powers[name] = 0.5 * float(np.vdot(temperature, matrix @ across).real) / self.temperature
         return powers
+
+    def solid_loss(self, omega, extra) -> float:
+        """[W] time mean that a vibrating solid loses by its loss factor and to the heat of its strain."""
+        amplitude = extra['solid']
+        return (0.5 * omega * float(np.vdot(amplitude, self.film.wall.stiffness.imag @ amplitude).real)
+                + self.expansion_power(extra).real)
 
 
 # ---- the heat of helium in corners on a mesh ----
@@ -507,8 +532,7 @@ def mode_losses(heat, mode) -> dict:
     film, thermal = heat.energy(*fields, corner=mode.extra.get('corner'))
     powers = heat.losses(*fields, beneath=heat.beneath(mode.extra))
     if wall is not None:
-        powers['solid'] = (0.5 * mode.omega.real * float(np.vdot(fields[3][0], wall.stiffness @ fields[3][0]).imag)
-                           + heat.expansion_power(mode.extra).real)
+        powers['solid'] = heat.solid_loss(mode.omega.real, mode.extra)
     total, explained = 2.0 * mode.omega.imag * (film + thermal), sum(powers.values())
     rest, stored = total - explained, mode.omega.real * (film + thermal)
     if abs(rest) <= _REST * (abs(total) + explained) + _NO_LOSS * stored:
@@ -874,7 +898,10 @@ class LossRecord:
 
     def sample(self, solver, response) -> None:
         heat, fields = solver.film_heat.heat, (response.eta, response.phi_amplitude, response.extra[TEMPERATURE])
+        solid = None if heat.film.wall is None else (response.extra['solid'], response.extra['solid_rate'])
         self.surface_share = heat.surface_share
+        powers = heat.losses(*fields, solid, beneath=heat.beneath(response.extra))
+        if solid is not None:
+            powers['solid'] = heat.solid_loss(response.omega, response.extra)
         self.driven.append((response.omega / (2.0 * math.pi),
-                            *heat.energy(*fields, corner=response.extra.get('corner')),
-                            heat.losses(*fields, beneath=heat.beneath(response.extra))))
+                            *heat.energy(*fields, solid, corner=response.extra.get('corner')), powers))

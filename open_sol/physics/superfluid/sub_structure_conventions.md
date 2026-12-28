@@ -361,6 +361,9 @@ objects and every registration point are in the header of `solver.py`. Here is o
   a missing one: test each mode by itself. Its rates (`LinearFilm._wall_rates`) go into the capacity matrix, never as a
   term with v or a force, else false damping appears. An energy of a mode with a flow needs the parts of N and G
   (`modes._mode`).
+- Film temperature over that flow (`thermal` header "Flow over a moving wall"): evaporation goes by the potential seen
+  from the wall (H_eta - E v), entropy by the superflow against it (G^H a). Test: power of the drive = sum of the losses
+  on a wall of any motion; every missing term breaks it. A flow is added before the temperature.
 - On faces in 3D the same matrices are real and the pencil complex. `velocity` must be tangent to the mesh elements, not
   to the ideal surface (else refused), as n x grad_s psi is.
 - Pairs of joint modes in 3D (`vortices_surface`): the sense comes from a pattern that turns with film and solid
@@ -410,11 +413,12 @@ objects and every registration point are in the header of `solver.py`. Here is o
   drawn.
 
 ## Not built (seams)
-- Vibrating solid, driven: heat, evaporation, full holes, corners, light, potentials per mass, reduced sweeps, a free
-  body, viscoelastic or mixed solids and PML, a force on a face or along another axis than two of the drawing.
+- Vibrating solid, driven: a heat physics under the film, full holes, corners, light, `heat_drive`, potentials per
+  mass, reduced sweeps, a free body, viscoelastic or mixed solids and PML, a force on a face or along another axis
+  than two of the drawing.
 - Vibrating solid in time: films of (r, z) and 3D, any heat of the film, `held_edge`, `time_tolerance`, cos(m phi) loads
   at m >= 1, what a load bends beyond the modes, light shifted by given displacements or by the y partner.
-- Vibrating solid: a flow with film temperature, full holes, corners or mirror planes, vortices that move against
+- Vibrating solid: a flow with heat of light, full holes, corners or mirror planes, vortices that move against
   the wall but for a flat film in time, light that travels around a 3D solid, damping or temperature of the film with
   full holes, normal or compressible helium in holes, change of the attraction by bending, joint modes at 0 Hz, bath temperature from a heat
   physics, a solid deformed by the light under the film, 1D films.
