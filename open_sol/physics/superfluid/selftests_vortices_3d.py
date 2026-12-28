@@ -261,7 +261,58 @@ def _check_disk(results_by_name):
     scene = FilmScene.from_arrays(solid.result(_PHYSICS, 'film_view')['scene'])
     checks.add('picture', len(scene.vortices) == 1 and scene.vortices[0].normal[2] > 0.999 and scene.flow is not None,
                len(scene.vortices))
+    _check_laid(checks, *(results.session.physics[_PHYSICS] for results in (solid, outline)))
     return checks.result()
+
+
+def _check_laid(checks, solid, outline) -> None:
+    """Two vortices of an earlier run on a flat disk, laid onto the disk of both models (earlier_vortices), and what is
+    refused; places and edge lines only, nothing is solved."""
+    from types import SimpleNamespace
+
+    from .vortex_start import VortexStart
+    middle, offsets = np.array([5e-6, 7e-6]), np.array([[0.3, 0.4], [-0.6, 0.1]]) * _DISK
+    line = {'number': None, 'x': middle[0], 'y': middle[1], 'quanta': 0}
+
+    def laid(solver, places=offsets, current=None, **where):
+        """The FilmVortices of a solver, placed anew."""
+        nothing = dict.fromkeys(('set_background_velocity', 'add_static_potential', 'add_linear_term'), lambda *_: None)
+        fresh = type(solver.vortices)(SimpleNamespace(
+            label='film', static_space=solver.static_space, element_sizes=solver.element_sizes, **nothing))
+        edges = [{**line, 'kind': 'outer_edge', 'area': math.pi * _DISK ** 2}]
+        if current is not None:
+            edges.append({**line, 'kind': 'hole', 'number': 1, 'quanta': current, 'area': math.pi * _POST ** 2})
+        film = {'box': [*(middle - _DISK), *(middle + _DISK)], 'area': math.pi * _DISK ** 2}
+        rows = [{'held': 'free', 'x': x, 'y': y} for x, y in middle + places]
+        fresh.set_start('left', VortexStart('', '', {'title': 'flat', 'time': 1.0, 'film': film, 'edges': edges,
+                                                     'vortices': rows}, middle + places,
+                                            np.ones(len(places), dtype=np.int64), [4, 7], None), **where)
+        fresh._place()
+        return fresh
+    top, body = laid(outline), laid(solid)
+    checks.add_error('laid_radii', float(np.abs(np.array([radii[0] for _, _, radii, _ in top._rings]) / np.linalg.norm(
+        offsets, axis=1) - 1.0).max()), 1e-12)
+    axis = np.array([_MIDDLE, _MIDDLE])
+    checks.add_error('laid_places', float(np.abs(body.positions - np.column_stack(
+        [axis + offsets, np.full(2, _TOP)])).max()) / _DISK, 1e-6)
+    checks.add('laid_current', (body.line_quanta * body.loops.axis_of_line(0)[1]).tolist() == [2],
+               body.line_quanta.tolist())
+    checks.add('laid_none', len(laid(solid, offsets[:0]).quanta) == len(laid(outline, offsets[:0])._rings) == 0)
+    for name, words, solver, more in (
+            ('outside', 'outside the face', outline, {'places': offsets * 2.1}),
+            ('outside_3d', 'outside the face', solid, {'places': offsets * 2.1}),
+            ('at_the_rim', 'from an edge of the face', solid, {'places': offsets * 1.99}),
+            ('hole', 'the same size', outline, {'current': 1}),
+            ('hole_3d', '1 hole(s)', solid, {'current': 1}),
+            ('axis', 'not the middle', outline, {'axis_position': (0.0, 0.0)}),
+            ('axis_3d', 'beside the face', solid, {'axis_position': (0.0, 0.0)}),
+            ('face', 'no level face', solid, {'face_height': 0.5 * (_TOP + _GROUND)})):
+        try:
+            laid(solver, **more)
+        except ValueError as error:
+            checks.add(f'laid_{name}', words in str(error), str(error))
+        else:
+            checks.add(f'laid_{name}', False, 'accepted')
 
 
 # ---- superfluid_film_3d_vortex_refusals (no runs) ----
@@ -303,7 +354,8 @@ SURFACE_VORTEX_CASES = (
         'superfluid_film_3d_vortices', 'Superfluid film (3D): a vortex on a disk on a post',
         'A vortex halfway out on top splits the lowest waves as the same vortex spread over a ring in the axisymmetric '
         'type, both with the heat of the waves; '
-        'angular momentum, drift against the conformal map of the film, tables, crests around and picture.',
+        'angular momentum, drift against the conformal map of the film, tables, crests around and picture. Vortices '
+        'of an earlier run on a flat disk laid onto both, and what is refused.',
         _disk_specs, _check_disk),
     SelfTestCase(
         'superfluid_film_3d_vortex_refusals', 'Superfluid film (3D): refused flows',

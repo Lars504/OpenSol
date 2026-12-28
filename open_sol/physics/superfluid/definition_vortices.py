@@ -72,11 +72,19 @@ def _apply_pins(ctx, solver, feature_spec, values, selection):
 def _apply_start(ctx, solver, feature_spec, values, selection):
     from .vortex_start import read_start
     try:
-        start = read_start(cad_file_path(values['start_from'], ctx.spec.source_folder))
+        start = read_start(cad_file_path(values['start_from'], ctx.spec.source_folder), values['time'])
+        where = {name: values[name] for name in ('axis_position', 'face_height', 'edge_distance') if name in values}
+        if where and (problem := _axis_problem(values)):
+            raise ValueError(problem)
     except ValueError as error:
         raise ValueError(f"{START_FEATURE} '{feature_spec.name}': {error}") from error
-    _vortices(solver).set_start(feature_spec.name, start)
+    _vortices(solver).set_start(feature_spec.name, start, **where)
     return start
+
+
+def _axis_problem(values) -> str:
+    place = values.get('axis_position')
+    return '' if place is None or len(place) == 2 else f'axis_position needs two numbers, x and y, not {len(place)}'
 
 
 def _strength_text(given) -> str:
@@ -309,8 +317,28 @@ def _vortex_table_result(session, solver, core_radius, feature_spec, options):
     return _table(columns, rows, notes=rim_notes(solver, vortices.edges, vortices.present.positions))
 
 
-def _start_result(session, solver, start, feature_spec, options):
+def _start_table(vortices, start, feature_spec, columns, rows, net_quanta, hole_quanta):
+    """Result of earlier_vortices with these rows, on any film."""
     from .vortex_start import COPY_SUFFIX
+    more = {'warnings': list(vortices.start_warnings)} if vortices.start_warnings else {}
+    return _table(columns, rows, notes=[
+        f'Starts from {start.text()}. Time begins at 0 again; the waves, the energies booked and the state of random '
+        'numbers of that run are not continued.', *vortices.start_texts], **more,
+        taken_from=start.source, start_time=start.state['time'], start_title=start.state['title'],
+        net_quanta=net_quanta, hole_quanta=hole_quanta,
+        export_file=f'{feature_spec.name}{COPY_SUFFIX}', export_text=start.copy_text(), export_param='start_from')
+
+
+def body_start_result(columns, session, solver, start, feature_spec, options):
+    """As _start_result on a round or 3D body."""
+    _require_solved(solver, feature_spec)
+    vortices = solver.vortices
+    vortices._require_flow()
+    return _start_table(vortices, start, feature_spec, columns, vortices.start_rows, int(start.quanta.sum()),
+                        sum(int(line['quanta']) for line in start.state['edges'] if line['kind'] == 'hole'))
+
+
+def _start_result(session, solver, start, feature_spec, options):
     _require_solved(solver, feature_spec)
     vortices = solver.vortices
     begun, state = vortices.initial, start.state
@@ -320,12 +348,8 @@ def _start_result(session, solver, start, feature_spec, options):
     was = vortices.start_holes                                       # number there of every hole here
     rows += [('current', hole + 1, was[hole], *middles[hole].tolist(), int(begun.hole_quanta[hole]), '')
              for hole in np.flatnonzero(begun.hole_quanta).tolist()]
-    return _table(_START_COLUMNS, rows, notes=[
-        f'Starts from {start.text()}. Time begins at 0 again; the waves, the energies booked and the state of random '
-        'numbers of that run are not continued.', *vortices.start_notes],
-        taken_from=start.source, start_time=state['time'], start_title=state['title'],
-        net_quanta=int(begun.quanta.sum()), hole_quanta=int(begun.hole_quanta.sum()),
-        export_file=f'{feature_spec.name}{COPY_SUFFIX}', export_text=start.copy_text(), export_param='start_from')
+    return _start_table(vortices, start, feature_spec, _START_COLUMNS, rows, int(begun.quanta.sum()),
+                        int(begun.hole_quanta.sum()))
 
 
 def _pin_table_result(session, solver, core_radius, feature_spec, options):
@@ -357,7 +381,7 @@ def _motion_result(session, solver, motion, feature_spec, options):
     from .vortex_start import LEFT_SUFFIX
     study, last = session.spec.study.type, vortices.present if history.left is None else history.left
     extra.update(export_file=f'{feature_spec.name}{LEFT_SUFFIX}', export_text=vortices.left_text(
-        last, history.times[-1], title=session.spec.title, physics=solver.label,
+        last, history.times[-1], history=history, title=session.spec.title, physics=solver.label,
         feature=feature_spec.name, study=study))
     if vortices.has_pins or vortices.motion.makes_vortices:
         from .vortex_pinning import FREE
@@ -475,9 +499,12 @@ def _repels(values) -> bool:
 def _validate_start(vctx, physics_spec, feature_spec, values):
     from .vortex_start import read_start
     path = feature_path(physics_spec, feature_spec)
-    others = [feature
-              for feature in enabled(physics_spec, VORTEX_FEATURE, CLUSTER_FEATURE, CURRENT_FEATURE, PIN_FEATURE)
+    placing = (VORTEX_FEATURE, CLUSTER_FEATURE, SPREAD_FEATURE, PIN_FEATURE,
+               *(() if physics_spec.type == SURFACE_TYPE_NAME else (CURRENT_FEATURE,)))      # there: around other edges
+    others = [feature for feature in enabled(physics_spec, *placing)
               if feature.type != PIN_FEATURE or _param(feature, 'occupied_quanta')]
+    if problem := _axis_problem(values):
+        return [Issue('error', path, problem)]
     issues = [Issue('error', feature_path(physics_spec, feature), (
         f"places vortices or currents beside those that '{feature_spec.name}' brings from an earlier run, maybe the "
         'same ones twice: ' + ('set occupied_quanta to 0' if feature.type == PIN_FEATURE else
@@ -488,7 +515,10 @@ def _validate_start(vctx, physics_spec, feature_spec, values):
     if not values['start_from'].strip():
         return [*issues, Issue('error', path, 'start_from is empty: give the folder of an earlier run')]
     try:
-        start = read_start(cad_file_path(values['start_from'], vctx.spec.source_folder))
+        start = read_start(cad_file_path(values['start_from'], vctx.spec.source_folder), values['time'])
+        if physics_spec.type == AXISYMMETRIC_TYPE_NAME:
+            from .vortex_start import round_start
+            round_start(start, values['axis_position'], START_FEATURE)
     except ValueError as error:
         return [*issues, Issue('error', path, str(error))]
     return [*issues, Issue('info', path, f'starts from {start.text()}')]
@@ -626,9 +656,9 @@ def validate(vctx, physics_spec, values) -> list:
     """What the vortex features need from each other and from the settings."""
     if physics_spec.type == SURFACE_TYPE_NAME:             # definition_vortices_3d
         return [Issue('error', feature_path(physics_spec, feature),
-                      'vortices on the faces of a 3D solid stay where they are drawn: motion, new pairs and the '
-                      'vortices of an earlier run are for flat films (superfluid_film)')
-                for feature in enabled(physics_spec, MOTION_FEATURE, START_FEATURE)]
+                      'vortices on the faces of a 3D solid stay where they are drawn: motion and new pairs are for '
+                      f'flat films (superfluid_film), whose run an {START_FEATURE} feature brings here')
+                for feature in enabled(physics_spec, MOTION_FEATURE)]
     issues, moving = [], enabled(physics_spec, MOTION_FEATURE)
     for feature in moving[1:]:
         issues.append(Issue('error', feature_path(physics_spec, feature),
@@ -672,6 +702,18 @@ _POSITIONS = Param('positions', 'table', None, label='Positions', optional=True,
                    tip='Places of the sites, if you do not draw them as points.')
 _ON_A_SOLID = ('On a vibrating solid (coupling solid_superfluid_motion) the flow is tied to the moving wall; not with '
                'film_temperature, evaporation, filled holes or corner_helium.')
+_START_FROM = Param(
+    'start_from', 'str', None, label='Run folder',
+    help='Folder of an earlier run of a model with the same film and a vortex_motion feature, or the '
+         'file <feature>.vortices.json in it (needed when that run moved the vortices of several '
+         'films). Relative to the model file (absolute allowed). The run must have come to its end; '
+         'a sweep is refused.',
+    tip='Where the earlier run is saved.\n\nIts last vortices are where this one begins.')
+_START_TIME = Param(
+    'time', 'float', None, label='Time of that run', unit='s', min=0.0, optional=True,
+    help='Take the vortices and currents of the recorded instant nearest to this time of the earlier run (which one: '
+         'in the notes of the table). Empty: its end. Very long records are thinned to about 20,000 places.',
+    tip='At which moment of the earlier run to take over its vortices.\n\nEmpty: at its end.')
 _CURRENT_TEXT = 'A flow that never stops around a hole of the film: '
 FLAT_FEATURES = (
     FeatureType(
@@ -789,23 +831,21 @@ FLAT_FEATURES = (
         apply=_apply_surface_pinning, grids=_GRIDS),
     FeatureType(
         START_FEATURE, 'Vortices of an earlier run', 'domain_condition', None, result_kind='table',
-        params=(Param('start_from', 'str', None, label='Run folder',
-                      help='Folder of an earlier run of a model with the same film and a vortex_motion feature, or the '
-                           'file <feature>.vortices.json in it (needed when that run moved the vortices of several '
-                           'films). Relative to the model file (absolute allowed). The run must have come to its end; '
-                           'a sweep is refused.',
-                      tip='Where the earlier run is saved.\n\nIts last vortices are where this one begins.'),),
+        params=(_START_FROM, _START_TIME),
         summary='Begins with the vortices and hole currents that an earlier run left behind.',
         description='Takes the places, quanta and holders (pinning site, rough surface) of all vortices and the quanta '
-                    'around the holes from the end of a run with a vortex_motion feature, instead of drawn ones. Works '
-                    f'in every study: with a {MOTION_FEATURE} the motion goes on, without one the waves of a resonance '
-                    f'study feel what was left behind ({SPLITTING_FEATURE}, {VORTEX_TABLE_FEATURE}). The mesh may '
-                    'differ, the drawing must not: holes are found by their middle and area, sites by their place; a '
-                    'hole or a vortex that finds no place on this film is an error, a missing pinning site too once '
-                    f'vortices move. Not together with {VORTEX_FEATURE}, {CLUSTER_FEATURE}, {CURRENT_FEATURE} or '
-                    'occupied sites. Time starts at 0 again. Not continued: waves, booked energies, random numbers. '
+                    'around the holes from the end (or a time) of a run with a vortex_motion feature, instead of drawn '
+                    'ones. The same feature lays them onto a round or a 3D body, to detect them by its vibrations. '
+                    f'Works in every study: with a {MOTION_FEATURE} the motion goes on, without one the waves of a '
+                    f'resonance study feel what was left behind ({SPLITTING_FEATURE}, {VORTEX_TABLE_FEATURE}). The '
+                    'mesh may differ, the drawing must not: holes are found by their middle and area, sites by their '
+                    'place; a hole or a vortex that finds no place on this film is an error, a missing pinning site '
+                    f'too once vortices move. Not together with {VORTEX_FEATURE}, {CLUSTER_FEATURE}, '
+                    f'{CURRENT_FEATURE} or occupied sites. Time starts at 0 again. Not continued: waves, booked '
+                    'energies, random numbers. '
                     'Vortices are numbered anew from 1; rows: source (vortex or current), number, earlier_number, x, '
-                    'y, quantum_number, held (at the end of the earlier run). Further keys: taken_from (file and its '
+                    'y, quantum_number, held (at that time of the earlier run). A film of another temperature or '
+                    'thickness: a note says so. Further keys: taken_from (file and its '
                     'sha256), start_time [s], start_title, net_quanta, hole_quanta. The run keeps a copy, '
                     f'<feature>.start.json ({EXPORT_CLASH_NOTE}), and its own model.json names that copy: it repeats '
                     'the run also after the earlier folder has changed.',
@@ -938,7 +978,8 @@ FLAT_FEATURES = (
                     'orbit_frequency. '
                     'The outer edge is a wall: vortex_table says what a film that goes on around the rim changes. '
                     f'The file <feature>.vortices.json in the run folder ({EXPORT_CLASH_NOTE}) holds what is left at '
-                    f'the end: the feature {START_FEATURE} of another model starts from it. '
+                    f'the end, and the recorded instants before: the feature {START_FEATURE} of another model, flat, '
+                    'round or 3D, starts from it. '
                     'Not included: creep of held vortices by heat, pairs made by heat below pair_velocity, the sound a '
                     'moving vortex sends out.',
         apply=_apply_motion, result=_motion_result, validate=_validate_motion, grids=_GRIDS),
@@ -1066,9 +1107,10 @@ def ring_flow_features(vctx, physics_spec) -> list:
     """Enabled currents and vortices of an axisymmetric film that leave a flow in it: not currents and spread vortices at one
     place whose quanta add up to 0."""
     placed = {}
-    for feature in enabled(physics_spec, VORTEX_FEATURE, CURRENT_FEATURE, SPREAD_FEATURE):
-        if feature.type == VORTEX_FEATURE:
-            placed[feature.name] = [(feature, 1)]
+    for feature in enabled(physics_spec, VORTEX_FEATURE, CURRENT_FEATURE, SPREAD_FEATURE, START_FEATURE):
+        if feature.type in (VORTEX_FEATURE, START_FEATURE):
+            placed[feature.name] = [(feature, 1 if feature.type == VORTEX_FEATURE else
+                                     _started_sources(feature, vctx.spec.source_folder))]
             continue
         declared = next(entry for entry in AXISYMMETRIC_FEATURES if entry.name == feature.type)
         values = vctx.values(declared.params, feature.params)
@@ -1083,7 +1125,7 @@ def ring_flow_features(vctx, physics_spec) -> list:
 def _started_sources(feature, folder) -> int:
     from .vortex_start import read_start
     try:
-        start = read_start(cad_file_path(_param(feature, 'start_from'), folder))
+        start = read_start(cad_file_path(_param(feature, 'start_from'), folder), _param(feature, 'time'))
     except (ValueError, TypeError, AttributeError):                         # validation says so
         return UNREAD_START
     return len(start.quanta) + sum(bool(edge['quanta']) for edge in start.state['edges'])

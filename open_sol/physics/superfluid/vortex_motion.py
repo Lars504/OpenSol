@@ -589,8 +589,8 @@ class VortexHistory:
     """Recorded motion: times [s]; positions (count, 2) and held (count,) of every vortex that ever was (NaN and FREE
     while it is not there; earlier records grow with new vortices), numbers: how many there are; energies [J] of the
     flow, pin_energies [J], momenta [kg m^2/s], hole_quanta (h,), ledgers (VortexMotion.ledger); lost, events and
-    quanta_of as in VortexArray, up to the last record; turned (count,) as OrbitLog.turned, NaN in a run in
-    time. Over a film at rest: holds [vortex_orbits.Hold], smooth (the
+    quanta_of as in VortexArray, up to the last record; edge_of {number: edge line that released it}; turned (count,) as
+    OrbitLog.turned, NaN in a run in time. Over a film at rest: holds [vortex_orbits.Hold], smooth (the
     StillFlow a single vortex was followed on at the end, None: every place was solved), left: the VortexArray at the
     end."""
     _OWN = ('times', 'positions', 'held', 'energies', 'pin_energies', 'momenta', 'numbers', 'hole_quanta', 'ledgers',
@@ -598,7 +598,7 @@ class VortexHistory:
 
     def __init__(self, count):
         self.count, self.stride, self._skipped = int(count), 1, 0
-        self.lost, self.events, self.quanta_of = [], [], {}
+        self.lost, self.events, self.quanta_of, self.edge_of = [], [], {}, {}
         self.holds, self.smooth, self.left = [], None, None
         for name in self._OWN:
             setattr(self, name, [])
@@ -607,6 +607,7 @@ class VortexHistory:
         other = VortexHistory(self.count)
         other.stride, other._skipped, other.lost = self.stride, self._skipped, list(self.lost)
         other.events, other.quanta_of = [dict(event) for event in self.events], dict(self.quanta_of)
+        other.edge_of = dict(self.edge_of)
         for name in self._OWN:                                 # the entries are never changed in place
             setattr(other, name, list(getattr(self, name)))
         return other
@@ -634,6 +635,8 @@ class VortexHistory:
         if motion is None and (vortices.held != FREE).any():
             raise ValueError(f'{flow.name}: a history of pinned vortices needs the VortexMotion with their pins')
         self.lost, self.events, self.quanta_of = vortices.lost, vortices.events, vortices.quanta_of
+        released = vortices.origins >= 0
+        self.edge_of.update(zip(vortices.numbers[released].tolist(), vortices.origins[released].tolist()))
         if self.times and not last:
             self._skipped += 1
             if self._skipped < self.stride:

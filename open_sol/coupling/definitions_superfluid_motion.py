@@ -19,7 +19,7 @@ JOINT_STUDIES = (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, *OPTOMECHANICAL
 LIGHT_FEATURE, BATH_FEATURE, DAMPING_FEATURE = 'optomechanical_coupling', 'mechanical_bath', 'linear_damping'
 HEATING_FEATURE = 'light_heating'                                             # of a film, and of a solid
 FILM_TEMPERATURE_FEATURE = 'film_temperature'
-FLOW_FEATURES = ('vortex', 'persistent_current', 'spread_vortices')           # steady flows (superfluid/wall_flow.py)
+FLOW_FEATURES = ('vortex', 'persistent_current', 'spread_vortices', 'earlier_vortices')    # steady flows (superfluid/wall_flow.py)
 # damping a solid computes from its solved modes, beside its eigen solve: joint modes do not contain it
 OUTSIDE_DAMPING = ('thermoelastic_damping', 'squeeze_film_damping', 'slide_film_damping')
 # features of a film that describe it at rest, its helium or its results, and those whose terms know a moving wall (linear.py,

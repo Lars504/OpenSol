@@ -19,11 +19,15 @@ from .vortex_flow import AXIS_REACH, RingFlow
 from .vortex_light import SHARE_COLUMNS, LightShares, film_mass, film_temperature, is_warmed, return_flow_texts
 from .vortex_outline import LONGEST, RoundFilm
 from .vortex_outline_motion import RoundHistory, RoundMotion, RoundVortices
+from .vortex_start import SAME_FILM, free_note, round_start
 from .vortices import CORE_RADIUS, MIN_EDGE_CORES, FilmVortices
 
 NOT_WITH_SPREAD = ('of spread_vortices only the mean flow around the axis is known, so nobody can say how they move '
                    "the single ones of a 'vortex' feature. For the waves both do the same: use spread_vortices alone "
                    'for those, or place every vortex by a vortex feature')
+ONLY_RADII = ('of the vortices of an earlier run a round body knows the radius only, spread around the axis: nobody '
+              "can say how they move. Remove one of the two, or place every vortex by a 'vortex' feature with its "
+              "angle")
 NOT_IN_CORNERS = ('corner_helium carries flow along inner corners, which the energy and the motion of single vortices '
                   'do not know: leave corner_helium out, or use spread_vortices for the waves alone')
 NOT_IN_VOLUMES = ('the flow of single vortices through filled volumes is not modelled: leave the holes empty')
@@ -31,6 +35,7 @@ NOT_AROUND_A_POLE = ('a persistent_current on a film that reaches the axis is a 
                      "others it would move. Give a 'vortex' feature a place on the axis (x = 0) instead, for a body "
                      'coated all round one of each sense at its two ends')
 OFF_OUTLINE = 1e-3             # x the length of the outline: a place this close to it lies on it
+SAME_HEIGHT = 1e-6             # x the size of the body: ends of film elements that lie on one level face
 THIN = 3e-9                    # [m] a film thinner than this at a vortex: about eight atomic layers
 LONG_ELEMENT = 10.0            # x the film thickness at a sharp rim: elements beyond it bring a warning
 ENERGY_SHARES = ('energy_by_pull', 'energy_by_heat')       # of `profile` on a film that heat warms
@@ -58,6 +63,7 @@ class OutlineVortices(FilmVortices):
         self._ring_flow = None                             # `rings`, also while the vortices are placed
         self._films = None                                 # (static profile, {part: RoundFilm})
         self._light_shares = None                          # (static profile, LightShares)
+        self.start_rows = []                               # rows of the table of earlier_vortices
 
     def add_singles(self, name, places, angles, quanta) -> None:
         self._given.append((name, np.asarray(places, dtype=np.float64).reshape(-1, 2),
@@ -68,6 +74,8 @@ class OutlineVortices(FilmVortices):
         if self.rings is not None:
             return
         rings = self._ring_flow = RingFlow(self.solver.static_space, self.label)
+        if self._start is not None:
+            self._lay_start(rings)
         for name, _, radii, part in self._rings:
             try:
                 if radii is None:
@@ -81,7 +89,109 @@ class OutlineVortices(FilmVortices):
                 self._add_single(rings, name, place, float(angle), quanta)
         self._refuse_neighbours()
         rings.require_balance([quanta for _, quanta, _, _ in self._rings])
+        if self._start is not None:
+            self._check_start(rings)
         self.rings = rings
+
+    # ---- an earlier run on a flat film ----
+    def _level_face(self, rings, what) -> tuple:
+        """(film elements, inner, outer radius [m], height [m]) of the level face that looks up at face_height (None:
+        the highest)."""
+        space = rings.space
+        ends, size = space.dof_points[space.element_dofs[:, :2]], float(np.ptp(space.dof_points, axis=0).max())
+        heights = ends[:, :, 1].mean(axis=1)
+        level = (np.ptp(ends[:, :, 1], axis=1) < SAME_HEIGHT * size) & (space.normals[..., 1].mean(axis=1) > 0.0)
+        if not level.any():
+            raise ValueError(f'{what}: no level face of this body carries film on top: the vortices of a flat film '
+                             "have no place here. Give them by 'spread_vortices' features")
+        wanted = self._where.get('face_height')
+        found = np.flatnonzero(level & (np.abs(heights - (heights[level].max() if wanted is None else wanted))
+                                        < SAME_HEIGHT * size))
+        if not len(found):
+            raise ValueError(f'{what}: no level face that looks up carries film at the height {wanted:.6g} m; there '
+                             f"are some at {', '.join(f'{z:.6g}' for z in np.unique(heights[level].round(12)))} m")
+        radii = ends[found, :, 0] - self._axis
+        inner, outer = max(float(radii.min()), 0.0), float(radii.max())
+        covered = np.abs(np.diff(radii, axis=1)).sum()
+        if covered < (1.0 - SAME_HEIGHT) * (outer - inner) or len(np.unique(rings.part[found])) > 1:
+            raise ValueError(f'{what}: the film at the height {heights[found[0]]:.6g} m is several rings between r = '
+                             f'{inner:.6g} and {outer:.6g} m: a flat film is one. Give the vortices by '
+                             "'spread_vortices' features")
+        return found, inner, outer, float(heights[found[0]])
+
+    def _lay_start(self, rings) -> None:
+        """The vortices of an earlier flat film as rings, its current around a hole as that of the film part."""
+        name, start = self._start
+        what = f"{self.label}: '{name}'"
+        if self._given or any(own[0] != name for own in self._rings):
+            raise ValueError(f'{what} brings the vortices and currents of an earlier run, another feature places some '
+                             'too, which may be the same ones: keep one of the two')
+        flat = round_start(start, self._where.get('axis_position'), what)
+        face, inner, outer, height = self._level_face(rings, what)
+        source = f"the film of '{start.state['title']}'"
+        if max(abs(flat.outer - outer), abs(flat.inner - inner)) > SAME_FILM * outer:
+            raise ValueError(f'{what}: {source} reaches from r = {flat.inner:.6g} to {flat.outer:.6g} m, the face at '
+                             f'the height {height:.6g} m from {inner:.6g} to {outer:.6g} m: give both the same size, '
+                             'or name the face that is meant by face_height')
+        part, total = int(rings.part[face[0]]), int(start.quanta.sum())
+        starts, stops = rings._poles(part)
+        for radius, number in zip(flat.radii.tolist(), start.numbers):
+            if not inner <= radius <= outer:
+                raise ValueError(f'{what}: vortex {number} of {source}, {radius:.6g} m from the axis, lies outside the '
+                                 f'face, r = {inner:.6g} .. {outer:.6g} m: give both models the same size')
+            if rings._on_top(radius, part) not in face:
+                raise ValueError(f'{what}: another face lies above the one at the height {height:.6g} m at r = '
+                                 f'{radius:.6g} m, where vortex {number} shall sit: use superfluid_film_3d')
+        if rings._chains[part].closed and len(flat.radii):
+            raise ValueError(f'{what}: this film closes on itself around the ring: rings of vortices on it are not '
+                             'known here, use superfluid_film_3d')
+        around = f'{flat.hole_quanta:+d} quanta around the hole in the middle of {source}'
+        if stops and flat.hole_quanta:
+            raise ValueError(f'{what}: {around} have nothing to run around here, the film covers the axis on top. '
+                             'Leave the post free (uncoated_solid), as on the flat film')
+        if starts and total + flat.hole_quanta:
+            raise ValueError(f'{what}: {total + flat.hole_quanta:+d} quanta run along the outer edge of {source}. '
+                             'Here the film goes on around the rim and closes below, where they have nothing to run '
+                             'around. Let it end at a post below (uncoated_solid), or at a face that is not coated')
+        laid = [(name, int(quanta), (radius, radius), part + 1)
+                for radius, quanta in zip(flat.radii.tolist(), start.quanta)]
+        if flat.hole_quanta and not starts:                  # with a pole below the vortices leave it by themselves
+            laid.append((name, flat.hole_quanta, None, part + 1))
+        self._rings, self._start_face, self._laid = laid, face, (flat, inner)
+        self.start_rows = [
+            ('vortex', index + 1, start.numbers[index], radius, height, int(start.quanta[index]), row['held'], row['x'],
+             row['y'])
+            for index, (radius, row) in enumerate(zip(flat.radii.tolist(), start.state['vortices']))]
+        if flat.hole_quanta:
+            line = next(line for line in start.state['edges'] if line['kind'] == 'hole')
+            self.start_rows.append(('current', len(laid) if not starts else None, line['number'], None, None,
+                                    flat.hole_quanta, '', line['x'], line['y']))
+        notes = [f'axis at ({flat.axis[0]:.6g}, {flat.axis[1]:.6g}) m of the flat drawing, face at the height '
+                 f'{height:.6g} m']
+        if len(flat.radii):
+            notes.append('each vortex is spread around the axis at its radius: its angle (earlier_x, earlier_y) is not '
+                         'used. The splitting of a wave of one azimuthal order does not depend on it in first order; '
+                         'energies and speeds of the single vortices do')
+        if total + flat.hole_quanta and rings.order[face].min() > 0 and not rings._chains[part].closed:
+            notes.append(f'{total + flat.hole_quanta:+d} quanta run on over the rim and the underside to the end of '
+                         'the film, which the flat film did not have')
+        self.start_notes = [*notes, *free_note(start)]
+
+    def _check_start(self, rings) -> None:
+        """The flow at every radius of the face is that of the flat film: its hole and the vortices inside."""
+        (flat, _), (_, start) = self._laid, self._start
+        found = rings.circulation([quanta for _, quanta, _, _ in self._rings])[self._start_face] / CIRCULATION_QUANTUM
+        radius = rings.space.radius[self._start_face]
+        ends = np.stack([radius.min(axis=1), radius.max(axis=1)], axis=1)          # between quadrature points
+        inside = flat.radii < ends[:, :1]
+        reach = np.ptp(rings.space.dof_points[rings.space.element_dofs[self._start_face, :2], 0], axis=1)
+        middle = ends.mean(axis=1)
+        clear = ~(np.abs(flat.radii - middle[:, None]) <= 0.5 * reach[:, None] * (1.0 + 1e-9)).any(axis=1)
+        wanted = flat.hole_quanta + inside @ start.quanta
+        miss = np.abs(found - wanted[:, None])[clear].max(initial=0.0)
+        if miss > 1e-6:
+            raise RuntimeError(f'{self.label}: the vortices laid on the round film turn it by {miss:.3g} quanta '
+                               'otherwise than on the flat one')
 
     def _add_single(self, rings, name, place, angle, quanta) -> None:
         """Project a place onto the outline and add its mean flow as a source of the rings."""
