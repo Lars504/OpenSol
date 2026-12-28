@@ -661,27 +661,34 @@ def _dent_shift(place, weight) -> float:
     return total / len(angles)
 
 
-def _slope_error(film, middle, away=0.0) -> float:
+def _slope_error(film, middle, away=0.0, pair=0.0) -> float:
     """Relative error of the drift of a vortex at r = away R on a film thicker by e = 5 s + s x / R, against
     kappa / (4 pi) ln(a0 R / (R^2 - r^2)) z x grad e; the still film answers its flow with grad phi. (e and psi
-    harmonic, psi = 0 at the edge: int e |grad psi|^2 dA is e at the vortex x int |grad psi|^2 dA; vortex_drift.py.)"""
+    harmonic, psi = 0 at the edge: int e |grad psi|^2 dA is e at the vortex x int |grad psi|^2 dA; vortex_drift.py.)
+    pair: a vortex of the other sense at the distance d = pair x R < 0.1 R, u the unit vector between them, both beside
+    the middle: it adds -kappa / (4 pi) z x (ln(d / R) - u u .) grad e."""
     from scipy.sparse.linalg import spsolve
     from .vortex_drift import FilmNow, FlowDivergence, PlaceFit
     small, vortices, space = 1e-6, film.vortices, film.static_space
-    place = middle + away * _DISK_R * np.array([[0.6, 0.8]])
+    unit, quanta = np.array([0.6, 0.8]), np.array([1, -1] if pair else [1])
+    place = middle + _DISK_R * np.outer([0.5 * pair, -0.5 * pair] if pair else [away], unit)
+    numbers = np.arange(1, len(quanta) + 1)
     flow, mobile = vortices.flow, vortices.mass_at_quadrature
-    own = flow.solve(place, [1])
+    own = flow.solve(place, quanta)
     still = own.velocity(vortices._cores(own.elements, own.quanta))
     thicker = small * (5.0 + (space.dof_points[:, 0] - middle) / _DISK_R)
     more, phi = np.expm1(space.values_at_quadrature(np.log1p(thicker))), np.zeros(space.n_dofs)
     phi[1:] = spsolve(space.stiffness(mobile * (1.0 + more))[1:, 1:].tocsc(),
                       -space.gradient_load((mobile * more)[..., None] * still)[1:])
     now = FilmNow(flow, phi, np.log1p(thicker), PlaceFit(vortices.edges, film.element_sizes, space.held),
-                  (place, [1], [1]), FlowDivergence(space, mobile).slope(still), _CORE)
-    found = now.at_vortices(place, [1], [1], own.elements, own.reference)[0][0]
+                  (place, quanta, numbers), FlowDivergence(space, mobile).slope(still), _CORE)
+    found = now.at_vortices(place, quanta, numbers, own.elements, own.reference)[0][0]
     room = _DISK_R * (1.0 - away ** 2)
-    pull = CIRCULATION_QUANTUM / (4.0 * math.pi) * math.log(_CORE / room) * small / _DISK_R
-    return float(np.hypot(found[0], found[1] - pull) / abs(pull))
+    along = np.array([math.log(_CORE / room), 0.0])                                                   # grad e: along x
+    if pair:
+        along -= math.log(pair) * np.array([1.0, 0.0]) - unit[0] * unit
+    pull = CIRCULATION_QUANTUM / (4.0 * math.pi) * small / _DISK_R * np.array([-along[1], along[0]])
+    return float(np.linalg.norm(found - pull) / np.linalg.norm(pull))
 
 
 def _check_light(results_by_name):
@@ -706,6 +713,7 @@ def _check_light(results_by_name):
     space, middle = film.static_space, 1.1 * _DISK_R
     checks.add_bound('pull_of_a_slope', _slope_error(film, middle), 5e-3)
     checks.add_bound('pull_beside_the_edge', _slope_error(film, middle, 0.98), 1.5e-2)
+    checks.add_bound('pull_beside_a_vortex', _slope_error(film, middle, pair=0.03), 1.5e-2)
 
     def weight(radius):
         return 1e18 * np.exp(-((radius - 0.7) / 0.5) ** 2)
