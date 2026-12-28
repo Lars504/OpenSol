@@ -143,10 +143,10 @@ SURFACE_FEATURES = (
                     f'edge of this film (rule and further edges: {CURRENT_FEATURE}, which may be added for those the '
                     'flat film did not have). The vortices stay where they are: for free ones the result holds for one '
                     'instant. An error: a face of another shape (5 %), another temperature (1 %) or mean thickness '
-                    '(5 %), a vortex beside the face or too close to its edge, holes that do not fit, a current with '
-                    'nothing to run around here. No vortex left is a result: a note says so. Rows: source (vortex or '
-                    'current), number, earlier_number, x, y, z, quantum_number (vortex: seen from outside), held, '
-                    'earlier_x, earlier_y in the flat drawing. '
+                    'on the face (5 %), a vortex beside the face or too close to its edge, holes that do not fit, '
+                    'a current with nothing to run around here. No vortex left is a result: a note says so. '
+                    'Rows: source (vortex or current), number, earlier_number, x, y, z, quantum_number '
+                    '(vortex: seen from outside), held, earlier_x, earlier_y in the flat drawing. '
                     f'Not together with {VORTEX_FEATURE}. Notes: face and shift, where the currents go. The run keeps '
                     f'a copy, <feature>.start.json. {_ON_A_SOLID}',
         apply=_apply_start, result=partial(body_start_result, _START_COLUMNS), validate=_validate_start, grids=_GRIDS),

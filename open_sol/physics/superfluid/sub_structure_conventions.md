@@ -97,6 +97,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Vortices in time: what the film of the moment adds to v0 is in grad phi already, down to the core. A flow solved anew
   on that film (`FilmFlow` with the present thickness) would count it twice. Never read grad phi or the slope of the
   film at a vortex itself: the error there grows on a finer mesh; `vortex_drift.FilmNow` fits over some elements.
+  Closer to an edge than an element the points that this fit sees change by jumps as the vortex moves: at
+  POSITION_TOLERANCE three of four tries of the mover are repeats there, most of the time of such a run.
 - To check that drift against an energy integral over the film of a run, take the smooth part of the film: the dipole
   that the drift itself makes at the core travels with the vortex and does not pull at it.
 - The dent of moving vortices is in `resonance_shift` (`light_in_time.FlowShift`), not in the film shown nor in the wave
@@ -361,6 +363,9 @@ objects and every registration point are in the header of `solver.py`. Here is o
   a missing one: test each mode by itself. Its rates (`LinearFilm._wall_rates`) go into the capacity matrix, never as a
   term with v or a force, else false damping appears. An energy of a mode with a flow needs the parts of N and G
   (`modes._mode`).
+- Film temperature over that flow (`thermal` header "Flow over a moving wall"): evaporation goes by the potential seen
+  from the wall (H_eta - E v), entropy by the superflow against it (G^H a). Test: power of the drive = sum of the losses
+  on a wall of any motion; every missing term breaks it. A flow is added before the temperature.
 - On faces in 3D the same matrices are real and the pencil complex. `velocity` must be tangent to the mesh elements, not
   to the ideal surface (else refused), as n x grad_s psi is.
 - Pairs of joint modes in 3D (`vortices_surface`): the sense comes from a pattern that turns with film and solid
@@ -385,8 +390,10 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - The same pair in time (`wall_in_time`): one transport term int m(h) V . u_t dA, whose linear part is B_f and G's
   partner; never add those as well. `WallInTime` keeps energy only with the photons, the gain of speed and the given
   motion of the SAME round (`FilmTimeStepper._pushing`, `take`), not with ones evaluated again after the last correction.
-- Vortices hand the wall their momentum through jumps of v0 (`follow_flow`): whatever changes v0 (motion, birth,
-  removal, holes) is covered, a new source of flow needs nothing. Vortices and rims see the flow against the wall
+- Vortices hand the wall their momentum Q through jumps of v0 (`follow_flow`): whatever changes them (motion, birth,
+  removal, holes) is covered. Q comes from adjoint fields read at the vortices (`_read_swirl`), never from v0 at
+  quadrature points: that error jumps from element to element and shakes the solid more than a swing of 1 pm. A source
+  of flow beside vortices and hole currents would have to join there. Vortices and rims see the flow against the wall
   (`FilmNow(wall=...)`). The wall answers one step later than the vortices moved: compare sums with that lag.
 - Heat over that wall (`heating` header, `WallInTime.gathered`, `feel`): the helium that a stretching wall takes up
   brings no entropy, and V_T works on it as a force on the wall. Both belong together: one alone breaks the heat
@@ -414,13 +421,14 @@ objects and every registration point are in the header of `solver.py`. Here is o
   drawn.
 
 ## Not built (seams)
-- Vibrating solid, driven: heat, evaporation, full holes, corners, light, potentials per mass, reduced sweeps, a free
-  body, viscoelastic or mixed solids and PML, a force on a face or along another axis than two of the drawing.
+- Vibrating solid, driven: a heat physics under the film, full holes, corners, light, `heat_drive`, potentials per
+  mass, reduced sweeps, a free body, viscoelastic or mixed solids and PML, a force on a face or along another axis
+  than two of the drawing.
 - Vibrating solid in time: films of (r, z) and 3D, a heat physics of its section and its expansion by heat (a solid of
   one temperature warms and stays in shape), the entropy of the surface that a stretch adds, `held_edge`,
   `time_tolerance`, cos(m phi) loads at m >= 1, what a load bends beyond the modes, light shifted by given
   displacements or by the y partner.
-- Vibrating solid: a flow with film temperature (but for a flat film in time), full holes, corners or mirror planes,
+- Vibrating solid: a flow with heat of light (but for a flat film in time), full holes, corners or mirror planes,
   vortices that move against the wall but for a flat film in time, light that travels around a 3D solid, damping or
   temperature of the film with full holes, normal or compressible helium in holes, change of the attraction by
   bending, joint modes at 0 Hz, bath temperature from a heat physics, a solid deformed by the light under the film, 1D

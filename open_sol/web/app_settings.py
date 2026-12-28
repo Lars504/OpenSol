@@ -15,10 +15,8 @@ it and EXAMPLES_DIR are re-exported here (settings_api, model_view)."""
 import json
 import math
 import os
-import sys
 import tempfile
 import threading
-import time
 from contextlib import contextmanager
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -27,6 +25,7 @@ from ..app_state.defaults import SETTINGS_APPLICATION, SETTINGS_FOLDER
 from ..app_state.examples import EXAMPLES_DIR, ExampleCatalog, examples_menu_tree  # noqa: F401 (re-exported)
 from ..app_state.examples import is_example_file
 from ..core.local_data import local_data_folder
+from ..core.shared_file import exclusive_lock, file_version, retry_on_windows_sharing
 from ..model.expressions import error_message
 from ..viz.curve_figure import PlotStyle
 
@@ -48,8 +47,6 @@ _MAX_LAYOUT_SIZES = 16
 
 _STYLE_FIELDS = {style_field.name: style_field for style_field in fields(PlotStyle)}
 _STYLE_DEFAULTS = PlotStyle().to_dict()
-_REPLACE_RETRIES = 20          # Windows: os.replace / open fail while another process has the file open
-_REPLACE_RETRY_SECONDS = 0.05
 
 
 def default_settings_path() -> Path:
@@ -192,38 +189,6 @@ def _check_kind(kind):
     return kind
 
 
-# ---- inter-process lock ----
-if sys.platform == 'win32':
-    import msvcrt
-
-    def _lock_file(fd):
-        os.lseek(fd, 0, os.SEEK_SET)
-        msvcrt.locking(fd, msvcrt.LK_LOCK, 1)    # retries for ~10 s, then OSError
-
-    def _unlock_file(fd):
-        os.lseek(fd, 0, os.SEEK_SET)
-        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-else:
-    import fcntl
-
-    def _lock_file(fd):
-        fcntl.flock(fd, fcntl.LOCK_EX)
-
-    def _unlock_file(fd):
-        fcntl.flock(fd, fcntl.LOCK_UN)
-
-
-def _retry_on_windows_sharing(operation):
-    """operation(); on Windows a PermissionError (the file is open in another process at that moment) is retried."""
-    for attempt in range(_REPLACE_RETRIES):
-        try:
-            return operation()
-        except PermissionError:
-            if sys.platform != 'win32' or attempt == _REPLACE_RETRIES - 1:
-                raise
-            time.sleep(_REPLACE_RETRY_SECONDS)
-
-
 class AppSettings:
     """The settings of this process (thread-safe): saved keys in the file shared by every browser-GUI process, the
     others in memory. File reads use the parsed file while its (mtime, size, inode) is unchanged, so another window's
@@ -231,7 +196,6 @@ class AppSettings:
 
     def __init__(self, path=None):
         self.path = Path(path) if path is not None else default_settings_path()
-        self._lock_path = self.path.with_name(self.path.name + '.lock')
         self._thread_lock = threading.RLock()
         self._cached = (None, {})          # (file version, parsed object)
         self._process_values = {}          # keys not saved: {key: value} of this process, absent = default
@@ -241,13 +205,11 @@ class AppSettings:
     def _read_file(self) -> dict:
         """The stored object ({} when there is no file); a file that is no JSON object raises (delete or fix it)."""
         with self._thread_lock:
-            try:
-                stat = self.path.stat()
-            except FileNotFoundError:
+            version = file_version(self.path)
+            if version is None:
                 return {}
-            version = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
             if self._cached[0] != version:
-                text = _retry_on_windows_sharing(lambda: self.path.read_text(encoding='utf-8'))
+                text = retry_on_windows_sharing(lambda: self.path.read_text(encoding='utf-8'))
                 try:
                     data = json.loads(text) if text.strip() else {}
                 except ValueError as exc:
@@ -266,7 +228,7 @@ class AppSettings:
                 json.dump(data, file, indent=1, sort_keys=True)
                 file.flush()
                 os.fsync(file.fileno())
-            _retry_on_windows_sharing(lambda: os.replace(temporary, self.path))
+            retry_on_windows_sharing(lambda: os.replace(temporary, self.path))
         except BaseException:
             try:
                 os.unlink(temporary)
@@ -278,16 +240,8 @@ class AppSettings:
     def _locked(self):
         """Thread lock + exclusive lock on <file>.lock (never on the settings file itself: os.replace swaps it)."""
         with self._thread_lock:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            descriptor = os.open(self._lock_path, os.O_RDWR | os.O_CREAT, 0o600)
-            try:
-                _lock_file(descriptor)
-                try:
-                    yield
-                finally:
-                    _unlock_file(descriptor)
-            finally:
-                os.close(descriptor)
+            with exclusive_lock(self.path):
+                yield
 
     # ---- typed access ----
     def _stored(self, data, key):

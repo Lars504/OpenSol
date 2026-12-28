@@ -1,7 +1,7 @@
 """Self-tests of a vibrating solid under a flat film in time (wall_in_time.py): bodies that turn about their axis
 against angular momentum, a film that stays while its floor turns, the push of light, a loss factor, helium that turns
-normal, a wall that stretches a warm film; a disk on a post with a vortex against its joint modes, and its energy with
-high waves and heat."""
+normal, a wall that stretches a warm film; a disk on a post with a vortex against its joint modes, at rest beside a
+moving vortex, and its energy with high waves and heat."""
 import math
 
 import numpy as np
@@ -74,15 +74,20 @@ class _TurningDisk:
 
 def _check_momentum(checks):
     """I dtheta/dt + L_z stays while friction moves a vortex outwards, and while a turning edge releases one."""
+    from .laws import CIRCULATION_QUANTUM
     path = FeatureSpec('path', 'vortex_motion', [], {'friction': 0.5})
     disk = _TurningDisk([_vortex('one', _PLACE), path], 20, 3e-4, 0.01 * _HELIUM)
     history = disk.film.vortices.history
-    start = disk.film.vortices.solution.angular_momentum()
-    found = disk.run(lambda: (disk.motion[1], history.momenta[-1],
+    mass, turns = float(disk.film.vortices.flow.mass_thickness[0]), 0.5 * CIRCULATION_QUANTUM
+
+    def momentum(places):
+        return turns * mass * (_RADIUS ** 2 - ((np.asarray(places) - _MIDDLE) ** 2).sum(axis=-1))
+    start = float(momentum(disk.film.vortices.present.positions[0]))
+    found = disk.run(lambda: (disk.motion[1], momentum(history.positions[-1][0]),
                               history.energies[-1] + history.booked('friction_loss')[-1],
                               disk.stepper.energy['total']))
     turned = disk.inertia * found[1:, 0]                       # each step sees the vortices of the step before
-    checks.add_error('momentum', float(np.abs((turned + found[:-1, 1]) / start - 1.0).max()), 3e-3)
+    checks.add_error('momentum', float(np.abs((turned + found[:-1, 1]) / start - 1.0).max()), 1e-5)
     checks.add_bound('momentum_moved', turned[-1] / start, 0.05, at_least=True)
     energy = found[:-1, 2] + found[1:, 3]
     checks.add_error('energy_of_vortex_and_disk', float(np.ptp(energy) / found[-1, 3]), 0.1)
@@ -227,9 +232,10 @@ def _check_rigid(results_by_name):
 
 
 # ---- superfluid_face_disk_in_time: the disk of superfluid_face_disk with a vortex halfway out. A joint mode with
-# that flow and a friction of the film, at a small height, runs as Re(c exp(j z t)), exp(j z a) = (2 + j w a) / (2 - j w
-# a); its partner of the other sense would drift away by splitting x time. High waves, a moving vortex, losses and a
-# shaken foot: change of energy = work - loss.
+# that flow, a friction of the film and its heat, at a small height, runs as Re(c exp(j z t)), exp(j z a) = (2 + j w
+# a) / (2 - j w a); its partner of the other sense would drift away by splitting x time. The superfluid share that
+# follows the temperature, which the eigen solve leaves out beside a flow, changes the run by 1e-7 only here. High
+# waves, a moving vortex, losses and a shaken foot: change of energy = work - loss.
 _TINY, _HIGH, _STEP, _DAMPING = 1e-14, 1e-9, 5e-8, 1e5
 _SPOT = 3.6e-6, 3.0e-6                          # [m] of the heat, halfway out
 
@@ -261,36 +267,65 @@ def _high_waves():
     return {'high': spec}
 
 
-def _check_joint_mode(checks):
+def _check_joint_modes(checks):
+    """The two waves of the slowest pair, one with the vortex and one against it, on a film that warms, evaporates and
+    gives heat to its floor, against the eigen solve."""
     from .modes import solve_film_modes
-    session, steps = _session(_disk_in_time(60)), 60
-    film, kept = session.runner.physics[_WAVES], []
-
-    def state(solver, space):
-        kept[:] = [min(solve_film_modes(solver.new_film(), solver.target_frequency, 4).modes,
-                       key=lambda mode: mode.omega.real)]
-        mode, moved = kept[0], _TINY * kept[0].extra['solid']
-        return ((_TINY * mode.eta).real, (_TINY * mode.velocity_potential).real, moved.real,
-                (1j * mode.omega * moved).real)
+    from .thermal import TEMPERATURE
+    steps = 40
+    spec = _disk_in_time(steps, FeatureSpec('warmth', 'film_temperature'), FeatureSpec('gas', 'evaporation'),
+                         FeatureSpec('contact', 'substrate_conductance', ['view'], {'conductance': 1e3}),
+                         FeatureSpec('no_heat', 'heat_signal', ['view'], {
+                             'absorbed_power': 1e-40, 'signal': 'gaussian_pulse', 'width': 1e-6, 'delay': 0.0}))
+    spec.physics[0].settings['temperature'] = 0.9
+    session = _session(spec)
+    film = session.runner.physics[_WAVES]
     stepper = film.time_stepper
-    stepper._system = stepper._now = None
-    stepper.add_initial('joint', state)
-    for number in range(steps):
-        stepper.step(film, number * _STEP, _STEP)
-    found = stepper.wall.history.arrays()
+    modes = solve_film_modes(film.new_film(), film.target_frequency, 4).modes
+    pair = sorted(modes, key=lambda mode: mode.omega.real)[:2]
+    for name, mode in zip(('joint_mode', 'joint_mode_against'), pair):
+        moved = _TINY * mode.extra['solid']
+        stepper._system = stepper._now = None
+        stepper._initial = {}
+        stepper.steps = 0
+        stepper.add_initial('joint', lambda solver, space, mode=mode, moved=moved: (
+            (_TINY * mode.eta).real, (_TINY * mode.velocity_potential).real, moved.real,
+            (1j * mode.omega * moved).real))
+        stepper.start(0.0)
+        stepper._heat._take(stepper.space.values_at_quadrature((_TINY * mode.extra[TEMPERATURE]).real))
+        for number in range(steps):
+            stepper.step(film, number * _STEP, _STEP)
+        found, half = stepper.wall.history.arrays(), 0.5j * mode.omega * _STEP
+        turned = ((1.0 + half) / (1.0 - half)) ** np.arange(steps + 1)
+        expected = np.stack([(turned[:, None] * part).real for part in moved.reshape(2, -1) * stepper.wall.largest])
+        miss = np.stack([found['a_x'], found['a_y']]) - expected
+        checks.add_error(name, float(np.abs(miss).max() / np.abs(expected).max()), 1e-6)
+        checks.add_bound(f'{name}_damped', abs(turned[-1]), 0.99)
     session.close()
-    half = 0.5j * kept[0].omega * _STEP
-    turned = ((1.0 + half) / (1.0 - half)) ** np.arange(steps + 1)
-    first, second = (_TINY * kept[0].extra['solid']).reshape(2, -1) * stepper.wall.largest
-    expected = np.stack([(turned[:, None] * part).real for part in (first, second)])
-    miss = np.stack([found['a_x'], found['a_y']]) - expected
-    checks.add_error('joint_mode', float(np.abs(miss).max() / np.abs(expected).max()), 1e-6)
-    checks.add_bound('damped', abs(turned[-1]), 0.99)
+
+
+def _check_still(checks):
+    """A vortex on its way over many elements has no momentum in a direction: it leaves the solid at rest. Its flow at
+    the quadrature points would swing it by 8e-14 m."""
+    steps, step = 60, 2e-6
+    spec = _disk_in_time(steps, FeatureSpec('path', 'vortex_motion', [], {'friction': 0.1}))
+    spec.physics[0].settings['time_step'], spec.study = step, _in_time(steps, step)
+    session = _session(spec)
+    film = session.runner.physics[_WAVES]
+    for number in range(steps):
+        film.time_stepper.step(film, number * step, step)
+    found, places = film.time_stepper.wall.history.arrays(), [row[0] for row in film.vortices.history.positions]
+    crossed = len(np.unique(film.vortices.edges.locate(np.array(places))[0]))
+    session.close()
+    moved = np.abs([found['a_x'], found['a_y']]).max()
+    checks.add_error('at_rest_beside_a_vortex', float(moved), 1e-15)
+    checks.add_bound('elements_crossed', crossed, 10, at_least=True)
 
 
 def _check_disk(results_by_name):
     checks, results = SubChecks(), results_by_name['high']
-    _check_joint_mode(checks)
+    _check_joint_modes(checks)
+    _check_still(checks)
     records = {record['check']: record for record in results.summary()['conservation']['checks']}
     checks.add_error('energy_of_high_waves', records['film_energy_balance']['residual'], 1e-10)
     checks.add_error('heat_of_high_waves', records['film_heat_balance']['residual'], 1e-10)
@@ -313,7 +348,9 @@ SUPERFLUID_WALL_IN_TIME_CASES = (
         no_runs, _check_rigid, backends=('cpu',)),
     SelfTestCase(
         'superfluid_face_disk_in_time', 'Disk with a vortex in time: joint mode, energy of high waves',
-        'A disk on a post under a film seen from above: a joint mode with the flow of a vortex and friction runs as '
-        'its frequency says (1e-6); waves of a sixth of the thickness with a moving vortex, losses, a shaken foot '
-        'and a hot spot that evaporates helium keep the balances of energy, heat and volume.',
+        'A disk on a post under a film seen from above: the joint modes with and against the flow of a vortex, with '
+        'friction, film temperature, evaporation and heat into the disk, run as the eigen solve says (1e-6); a vortex'
+        ' that moves over many elements leaves the disk at rest; waves of a sixth of the thickness with a moving '
+        'vortex, losses, a shaken foot and a hot spot that evaporates helium keep the balances of energy, heat and '
+        'volume.',
         _high_waves, _check_disk, backends=('cpu',)))

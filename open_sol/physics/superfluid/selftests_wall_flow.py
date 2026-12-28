@@ -284,8 +284,9 @@ def _check_flow(results_by_name):
             checks.add_error(f'{name}_{column}', float(np.abs(np.array(rows[column]) / expected - 1.0).max()), 5e-3,
                              found=list(rows[column]), expected=expected)
     changes = {'accepted': ('', lambda film, spec: film.features.append(FeatureSpec('loss', 'linear_damping'))),
-               'warm': ('heat that a flow carries', lambda film, spec: film.features.append(
-                   FeatureSpec('warm', 'film_temperature'))),
+               'warm': ('', lambda film, spec: film.features.append(FeatureSpec('warm', 'film_temperature'))),
+               'warm_light': ('heat of light pushes', lambda film, spec: film.features.append(
+                   FeatureSpec('hot', 'light_heating'))),
                'light': ('moves the light by both', lambda film, spec: setattr(
                    spec.study, 'type', QUANTUM_NOISE_STUDY)),
                'filled': ('inside filled volumes is not modelled', lambda film, spec: film.features.append(
@@ -293,7 +294,9 @@ def _check_flow(results_by_name):
                'corners': ('corners', lambda film, spec: film.features.append(FeatureSpec('feet', 'corner_helium'))),
                'driven': ('', lambda film, spec: _drive(film, spec)),
                'driven_order': ('azimuthal_order 1 only', lambda film, spec: _drive(film, spec, order=2)),
-               'driven_warm': ('heat and evaporation', lambda film, spec: _drive(film, spec, 'evaporation')),
+               'driven_warm': ('push of a solid that warms', lambda film, spec: _drive(film, spec) or film.features
+                               .append(FeatureSpec('contact', 'substrate_conductance', ['sphere'], {
+                                   'heat_physics': 'heat'}))),
                'driven_corners': ('push of the helium in corners', lambda film, spec: _drive(
                    film, spec, 'corner_helium')),
                'driven_potential': ('give a pressure', lambda film, spec: film.features.append(_drive(

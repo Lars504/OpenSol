@@ -66,7 +66,15 @@ def _check_gyroscope(checks):
     checks.add_bound('gyroscope_beyond_roundoff', momentum / inertia / (eta * middle), 1e-2, at_least=True)
 
 
-def _check_force(checks, name, space, velocity, uneven):
+def _warmed(film):
+    """A FilmHeat with every channel, all of the size of the other terms of a wave."""
+    from .thermal import FilmHeat, VapourExchange
+    return FilmHeat(film, 0.5, entropy=30.0, specific_heat=100.0, conductivity=1e-5, conductance=3e3,
+                    exchange=VapourExchange(3e-2, 9.0, 400.0))
+
+
+def _check_force(checks, name, space, velocity, uneven, warm=False):
+    """warm: with the temperature of the film in place of friction, and what the drive gives against the losses."""
     from .driven_wall import WallForce
     from .laws import VanDerWaals
     from .linear import DrivenFilm, LinearFilm
@@ -84,18 +92,27 @@ def _check_force(checks, name, space, velocity, uneven):
         shapes = shapes * first[:, None, None]
     gravity = np.arange(1.0, 3.0 if space.kind == 'outline' else 4.0)[::-1] * 1e7
     mass, omega = _RHO * _FILM * space.area, 2.0 * math.pi * 3e7
-    bending, inertia = 2.0 * mass * omega ** 2 * np.diag([1.0, 2.0, 3.0]), mass * np.eye(3)
+    bending, inertia = 2.0 * mass * omega ** 2 * np.diag([1.0, 2.0, 3.0 + 0.1j * warm]), mass * np.eye(3)
     film.add_wall_motion(moving_wall(film, shapes, inertia, bending, gravity=gravity))
-    film.add_flow_damping(0.3 * omega)
+    if not warm:
+        film.add_flow_damping(0.3 * omega)
     mobile = 1.3 * film.superfluid_density
     film.add_background_flow(velocity, mobile)
-    force = WallForce(film, velocity, mobile[..., None] * velocity)
+    heat = _warmed(film) if warm else None
+    force = WallForce(film, velocity, mobile[..., None] * velocity, heat.entropy if warm else 0.0)
     drive = mass * omega ** 2 * np.array([1.0, 0.5 + 1.0j, -2.0])
     state = DrivenFilm(film).solve(omega, {'solid_rate': drive})
     amplitude = state.extra['solid']
     expected = (bending - omega ** 2 * inertia) @ amplitude - drive
     found = np.einsum('nc,nck->k', force.loads(omega, [state], gravity)[0], shapes)
     checks.add_error(f'{name}_force', float(np.abs(found - expected).max() / np.abs(expected).max()), 1e-9)
+    if warm:
+        solid = amplitude, state.extra['solid_rate']
+        lost = heat.losses(state.eta, state.phi_amplitude, state.extra['temperature'], solid)
+        lost['solid'] = heat.solid_loss(omega, state.extra)
+        given = 0.5 * float(np.vdot(1j * solid[1], drive).real)
+        checks.add_error(f'{name}_power', abs(sum(lost.values()) / given - 1.0), 1e-9, given=given, lost=lost)
+        checks.add_bound(f'{name}_channels', min(lost.values()) / given, 1e-2, at_least=True)
 
 
 def _check_driven_rigid(results_by_name):
@@ -114,6 +131,48 @@ def _check_driven_rigid(results_by_name):
     space = planar_film_space(mesh)
     around = np.stack([-space.points[..., 1], space.points[..., 0]], axis=-1) / _RING[1]
     _check_force(checks, 'plane', space, 3.0 * around, space.points[..., 1] / _TALL)
+    return checks.result()
+
+
+# ---- superfluid_wall_flow_heat (no runs). Temperature, evaporation and heat to the wall beside a flow on a wall that
+# moves in any way (thermal.py "Flow over a moving wall"), on the three kinds of space: force on the nodes as above, and
+# the power of the drive is the sum of all losses. Waves of the ring: heavy body = film at rest with the same flow; the
+# mean of both senses of a slow flow = no flow.
+def _check_flow_heat(results_by_name):
+    from ...fem.mesh3d import structured_box_mesh
+    from .modes import solve_film_modes
+    from .space import planar_film_space
+    from .space_surface import surface_film_space
+    from .wall_motion import WallMotion
+    checks, mesh = SubChecks(), _ring_mesh()
+    ring = _ring_space(mesh)
+    _check_force(checks, 'outline', ring, _circulating(ring, 40.0), ring.points[..., 1] / _TALL, warm=True)
+    box = structured_box_mesh(*(np.linspace(-0.5 * side, 0.5 * side, 3) for side in _SIDES))
+    space = surface_film_space(box, np.flatnonzero(box.face_elements[:, 1] < 0), np.ones(box.n_elements, dtype=bool))
+    around = np.cross(space.normals, np.array([0.3, -0.5, 1.0]))
+    _check_force(checks, 'surface', space, 3.0 * around, space.points[..., 0] / _SIDES[0], warm=True)
+    space = planar_film_space(mesh)
+    around = np.stack([-space.points[..., 1], space.points[..., 0]], axis=-1) / _RING[1]
+    _check_force(checks, 'plane', space, 3.0 * around, space.points[..., 1] / _TALL, warm=True)
+
+    target = solve_film_modes(_film_on(ring, None), 0.0, 1).modes[0].omega.real
+    mass = 600.0 * _RHO * _FILM * ring.area * _RING[1] ** 2
+
+    def wave(quanta, heavier=None):
+        film = _film_on(ring, None)
+        if heavier is not None:
+            motion = WallMotion(ring, _given_modes(mesh, _tilted, 1))
+            film.add_wall_motion(_springs(film, motion, [heavier * mass], [heavier * mass * (0.97 * target) ** 2]))
+        if quanta:
+            film.add_background_flow(_circulating(ring, quanta))
+        _warmed(film)
+        waves = solve_film_modes(film, target / (2.0 * math.pi), 2).modes
+        return min(waves, key=lambda wave: wave.solid_share).omega          # the one that is most of the film
+    still, joint = wave(3.0), wave(3.0, 1e9)
+    checks.add_error('heavy_body', abs(joint / still - 1.0), 1e-7)
+    one, other, none = (wave(quanta, 1.0) for quanta in (0.1, -0.1, 0.0))
+    checks.add_error('without_flow', abs(0.5 * (one + other) - none) / abs(one - other), 1e-3)
+    checks.add_bound('damped', none.imag / none.real, 1e-2, at_least=True)
     return checks.result()
 
 
@@ -244,6 +303,42 @@ def _check_face_disk(results_by_name):
     return checks.result()
 
 
+# ---- superfluid_face_disk_heat: the two disks above with the temperature of the film and heat into the solid beside
+# the vortex: Q by channel of each joint wave. Pushed along x by 1 N at one frequency: the losses are omega |Im
+# chi_xx| / 2.
+def _face_heat_specs():
+    specs = _face_specs()
+    specs.pop('shaken')
+    push = FeatureSpec(_TENSOR, 'response_tensor', ['disk'])
+    specs['pushed'] = _driven(_from_above(), [_JOINT[1]], push)
+    for name, spec in specs.items():
+        plate = ['disk'] if name == 'outline' else ['view']
+        spec.physics[0].features += [FeatureSpec('warmth', 'film_temperature'), FeatureSpec('gas', 'evaporation'),
+                                     FeatureSpec('contact', 'substrate_conductance', plate, {'conductance': 2e4}),
+                                     FeatureSpec('losses', 'loss_table')]
+        spec.physics[0].settings['temperature'] = 0.8                          # evaporation takes a part too
+        spec.materials[0].properties['mechanical_loss_factor'] = 1e-4
+    return specs
+
+
+def _check_face_heat(results_by_name):
+    checks = SubChecks()
+    outline, above, pushed = (results_by_name[name].result(_WAVES, 'losses') for name in ('outline', 'above', 'pushed'))
+    ahead = [int(number) for number in _totals(results_by_name['above'])['counter_clockwise_resonance']]
+    for column in ('q_total', 'q_evaporation', 'q_substrate', 'q_solid'):
+        place = outline['columns'].index(column)             # the outline has the counter-clockwise waves alone
+        found = [above['rows'][number - 1][place] for number in ahead]
+        expected = [row[place] for row in outline['rows']]
+        checks.add_error(column, float(np.abs(np.divide(found, expected) - 1.0).max()), 3e-3, found=found,
+                         expected=expected)
+    row = dict(zip(pushed['columns'], pushed['rows'][0]))
+    chi = _entries(results_by_name['pushed'], _WAVES, _TENSOR)['chi_xx'][0]
+    given = math.pi * row['frequency'] * abs(chi.imag)
+    lost = {name: row[name] for name in row if name.startswith('power_')}
+    checks.add_error('power', abs(sum(lost.values()) / given - 1.0), 1e-6, given=given, lost=lost)
+    return checks.result()
+
+
 def _check_uneven_disk(results_by_name):
     checks = SubChecks()
     still, flowing = (_entries(results_by_name[name], _WAVES, _TENSOR) for name in ('still', 'turning'))
@@ -316,6 +411,13 @@ SUPERFLUID_DRIVEN_WALL_CASES = (
         'plane (1e-9).',
         no_runs, _check_driven_rigid),
     SelfTestCase(
+        'superfluid_wall_flow_heat', 'Flow and film temperature on a moving wall: force, power, limits',
+        'A film with a flow, evaporation, heat to the wall and along the film on a wall of any motion, on an outline, '
+        'in 3D and on a plane: force on the nodes against the linear system and power of the drive against the sum of '
+        'all losses (1e-9). A coated ring: with a heavy body the wave of a solid at rest (1e-7), without a flow the '
+        'mean of both senses (1e-3 of their distance).',
+        no_runs, _check_flow_heat),
+    SelfTestCase(
         'superfluid_driven_disk', 'Driven disk with a vortex: joint modes, shaken foot',
         'A disk on a post with a vortex halfway out: the resonances of its response tensor for both senses are the '
         'joint modes of the eigenfrequency study (2e-7) and lie as far apart as vortex_splitting says (1e-4). Its foot '
@@ -327,6 +429,12 @@ SUPERFLUID_DRIVEN_WALL_CASES = (
         'as superfluid_film_axisymmetric: joint frequencies (2e-4), splittings by the vortex (1e-2) and energy in the '
         'solid (1e-2). Its foot shaken: a probe of the solid reads the tensor (1e-5).',
         _face_specs, _check_face_disk),
+    SelfTestCase(
+        'superfluid_face_disk_heat', 'Disk with a vortex and a film that warms: flat against round film, power',
+        'The two disks of superfluid_face_disk at 0.8 K with film_temperature, evaporation and substrate_conductance: '
+        'Q of the joint waves by evaporation, solid and in all (3e-3). Pushed at one frequency: the losses of the '
+        'table are the work of the force by the response tensor (1e-6).',
+        _face_heat_specs, _check_face_heat),
     SelfTestCase(
         'superfluid_driven_uneven_disk', 'Driven uneven disk in 3D: motion across the force with and without a vortex',
         'The disk of superfluid_driven_disk in 3D with a heavy piece on one side: chi_xy is not 0 without the vortex, '

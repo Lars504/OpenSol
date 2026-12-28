@@ -1,0 +1,367 @@
+{
+  "title": "Light makes a vortex, 1 of 2: the pulse (superfluid_film with light, in time)",
+  "description": "A pulse of light warms a patch near the rim of a small disk. The superfluid film streams to the warm place, fast enough at the rim to release a vortex, and carries it inside. It stays there when the light is off. File 2 of 2 (`superfluid_light_vortex_2_swing`) shows it in the motion of the disk.\n\n### Model\n- A film of 20 nm at 0.3 K on a silica disk of radius `R_disk` = 3 um, seen from above. The film ends at the edge of the disk.\n- `lamp`, `laser`: a typed light resonance with up to `n_photon` = 130 photons for 10 us (rise and fall 2 us each). The film gets thicker where it is warm and shifts the resonance, so only 69 photons get in.\n- `hot`: each photon leaves 8 pW in the film, in a patch 0.8 `R_disk` from the middle (an absorbing defect or a spot from above, not an even ring of light): 0.55 nW at most.\n- `warmth`, `contact`, `gas`: the temperature of the film is solved, with the heat into the solid and evaporation.\n- `path`: where the flow along the edge is faster than `v_edge`, a vortex enters. It then moves with the flow of the moment.\n\n### Result (Curves & tables tab, 36 s on the cpu)\n- Vortices enter at 1.0 and 4.1 us. The first is carried inside and stays 0.66 `R_disk` from the middle; the other stays 26 nm from the edge.\n- `left` lists both. A vortex counts by 1 - (r / `R_disk`)^2 for the angular momentum of the liquid: 0.57 for the inner one, 0.02 for the one at the edge. **So look at the place, not at the number**: how many sit at the edge, and in which sense, changes with small changes of the pulse.\n\n| `n_photon` | inner vortex, r / `R_disk` |\n|---|---|\n| 80 | 0.74 |\n| 117 | 0.67 |\n| 130 | 0.66 |\n| 143 | 0.65 |\n\n### Typed, not derived\n- **`v_edge`**: 0.27 m/s, from the rule of thumb v [cm/s] = d [cm]^(-1/4) for films. Nothing in the program predicts it.\n- **Only the rough edge releases vortices.** Pairs inside the film are off (`pair_velocity` empty). With pairs at the same speed as at the edge a tangle appears and the run does not come to its end in minutes.\n- `alpha_f` and its growth with temperature (T^12), `v_hold` and `G_solid`.\n- All absorbed light warms the film first (`surface_heat_to` = film), not the solid.\n- `v_edge` stays the same in the warm film (a warning says so).\n\n### Notes\n- At the end waves of 10 nm still run through the film. They need milliseconds to fade, far longer than this run, and file 2 starts without them.\n- `d_ret`: in a film of 20 nm the attraction is weaker than 1 / h^3. The value is that of silicon.\n- Such a pulse is realistic in size: vortices were made in films on a silica microtoroid by pulses of light (arXiv:1902.04409).\n\n### Next\nRun it with `python -m open_sol run`: the folder `superfluid_light_vortex_1_pulse_out` beside the file is what file 2 can start from.",
+  "version": 2,
+  "parameters": [
+    {
+      "name": "R_disk",
+      "expression": "3*um",
+      "description": "radius of the disk [m]"
+    },
+    {
+      "name": "x_mid",
+      "expression": "2.4*R_disk",
+      "description": "middle of the disk seen from above, x [m]; the same in both files"
+    },
+    {
+      "name": "y_mid",
+      "expression": "1.2*R_disk",
+      "description": "the same, y [m]"
+    },
+    {
+      "name": "d_film",
+      "expression": "20*nm",
+      "description": "mean thickness of the helium film [m]"
+    },
+    {
+      "name": "T_film",
+      "expression": 0.3,
+      "description": "temperature [K]"
+    },
+    {
+      "name": "d_ret",
+      "expression": "23*nm",
+      "description": "retardation length of the attraction [m]: weaker than 1/h^3 in a thick film"
+    },
+    {
+      "name": "n_photon",
+      "expression": 130.0,
+      "description": "photons in the resonance without detuning [1]"
+    },
+    {
+      "name": "t_rise",
+      "expression": "2e-6",
+      "description": "rise and fall time of the light [s]"
+    },
+    {
+      "name": "t_off",
+      "expression": "10e-6",
+      "description": "the light is switched off from here on [s]"
+    },
+    {
+      "name": "t_run",
+      "expression": "13.5e-6",
+      "description": "length of the run [s]"
+    },
+    {
+      "name": "f_absorbed",
+      "expression": "10*MHz",
+      "description": "absorption rate kappa_abs / (2 pi) [Hz]"
+    },
+    {
+      "name": "x_spot",
+      "expression": "0.8*R_disk",
+      "description": "distance of the absorbing patch from the middle [m]"
+    },
+    {
+      "name": "w_long",
+      "expression": "1.2*um",
+      "description": "half length of the patch, where it absorbs 1/e [m]"
+    },
+    {
+      "name": "w_short",
+      "expression": "0.5*um",
+      "description": "half width of the patch [m]"
+    },
+    {
+      "name": "turn_spot",
+      "expression": "35*pi/180",
+      "description": "angle between the patch and the line from the middle [rad]"
+    },
+    {
+      "name": "G_solid",
+      "expression": 13.5,
+      "description": "heat conductance into the solid at T_film [W/(m^2 K)]; typed"
+    },
+    {
+      "name": "v_edge",
+      "expression": 0.27,
+      "description": "speed that releases vortices at the rough edge [m/s]; typed"
+    },
+    {
+      "name": "v_hold",
+      "expression": 0.002,
+      "description": "speed up to which the surface holds a vortex [m/s]; typed"
+    },
+    {
+      "name": "alpha_f",
+      "expression": "2e-6",
+      "description": "mutual friction at T_film; typed"
+    }
+  ],
+  "domain": {
+    "size_x": "3.6*R_disk",
+    "size_y": "2.4*R_disk",
+    "size_z": null,
+    "coordinates": "cartesian",
+    "radius_min": 0.0,
+    "angle_min": 0.0,
+    "angle_wrap": "none"
+  },
+  "geometry": [
+    {
+      "name": "disk",
+      "kind": "circle",
+      "params": {
+        "cx": "x_mid",
+        "cy": "y_mid",
+        "r": "R_disk"
+      }
+    }
+  ],
+  "selections": [],
+  "materials": [
+    {
+      "name": "silica",
+      "library": "silica",
+      "properties": {},
+      "dispersion": null,
+      "selection": [
+        "disk"
+      ]
+    }
+  ],
+  "physics": [
+    {
+      "name": "film",
+      "type": "superfluid_film",
+      "settings": {
+        "temperature": "T_film",
+        "gravity": 0.0,
+        "mean_thickness": "d_film",
+        "retardation_length": "d_ret",
+        "film_ends_at_edge": true
+      },
+      "features": [
+        {
+          "name": "coating",
+          "type": "film",
+          "selection": [
+            "disk"
+          ],
+          "params": {
+            "alpha_vdw": 2.6e-24
+          },
+          "enabled": true
+        },
+        {
+          "name": "warmth",
+          "type": "film_temperature",
+          "selection": [],
+          "params": {},
+          "enabled": true
+        },
+        {
+          "name": "contact",
+          "type": "substrate_conductance",
+          "selection": [
+            "disk"
+          ],
+          "params": {
+            "conductance": "G_solid",
+            "temperature_law": "cubic"
+          },
+          "enabled": true
+        },
+        {
+          "name": "gas",
+          "type": "evaporation",
+          "selection": [],
+          "params": {},
+          "enabled": true
+        },
+        {
+          "name": "lamp",
+          "type": "typed_optical_resonance",
+          "selection": [],
+          "params": {
+            "optical_frequency": 193400000000000.0,
+            "shift_per_thickness": -1e+18,
+            "linewidth": 20000000000.0,
+            "light_profile": "exp(-((cos(turn_spot)*(x - x_mid - x_spot) + sin(turn_spot)*(y - y_mid))/w_long)**2 - ((cos(turn_spot)*(y - y_mid) - sin(turn_spot)*(x - x_mid - x_spot))/w_short)**2)"
+          },
+          "enabled": true
+        },
+        {
+          "name": "push",
+          "type": "optomechanical_coupling",
+          "selection": [],
+          "params": {
+            "typed_resonance": "film.lamp"
+          },
+          "enabled": true
+        },
+        {
+          "name": "hot",
+          "type": "light_heating",
+          "selection": [],
+          "params": {
+            "absorption_rate": "f_absorbed",
+            "surface_share": 1.0,
+            "surface_heat_to": "film"
+          },
+          "enabled": true
+        },
+        {
+          "name": "laser",
+          "type": "light_drive",
+          "selection": [],
+          "params": {
+            "photon_number": "n_photon",
+            "detuning": 0.0,
+            "rise_time": "t_rise",
+            "switch_off": "t_off",
+            "fall_time": "t_rise"
+          },
+          "enabled": true
+        },
+        {
+          "name": "rough",
+          "type": "surface_pinning",
+          "selection": [],
+          "params": {
+            "critical_velocity": "v_hold"
+          },
+          "enabled": true
+        },
+        {
+          "name": "path",
+          "type": "vortex_motion",
+          "selection": [],
+          "params": {
+            "friction": "alpha_f",
+            "friction_law": "T**12",
+            "release_velocity": "v_edge",
+            "edge_nucleation": true
+          },
+          "enabled": true
+        },
+        {
+          "name": "left",
+          "type": "vortex_table",
+          "selection": [],
+          "params": {},
+          "enabled": true
+        }
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {
+      "name": "triangles",
+      "kind": "triangles",
+      "mode": "uniform",
+      "dx": "R_disk/8",
+      "max_ratio": null,
+      "wavelength_min": null,
+      "points_per_wavelength": null,
+      "refinements": [],
+      "outer_dx": null,
+      "outer_ratio": null,
+      "axes": [],
+      "h_min": null,
+      "curvature_factor": 0.3,
+      "mesher": "builtin",
+      "sweep_axis": "none",
+      "polar_segments": 0,
+      "geometry_order": 1,
+      "pml_layers": 8,
+      "mirror_x": false,
+      "mirror_y": false,
+      "size_points": [],
+      "face_sizes": [],
+      "boundary_layers": []
+    }
+  ],
+  "solvers": [],
+  "solver_defaults": {
+    "backend": "cpu",
+    "precision": "auto",
+    "subpixel_smoothing": false,
+    "conformal_boundaries": false,
+    "memory_check": "error",
+    "model_check": "error"
+  },
+  "study": {
+    "type": "time_dependent",
+    "settings": {
+      "duration": "t_run",
+      "n_snapshots": 30
+    },
+    "stored_fields": [
+      "film.film_thickness",
+      "film.film_temperature_re",
+      "film.film_velocity_abs"
+    ],
+    "sweep": null,
+    "stored_cuts": [],
+    "adaptation": null,
+    "estimation": null,
+    "solved_physics": [],
+    "parameter_study": null
+  },
+  "derived_values": [
+    {
+      "name": "vortices_left",
+      "expression": "vortices",
+      "selection": [],
+      "operation": "last",
+      "source": "film.path",
+      "at": null,
+      "reference": null,
+      "tolerance": null,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": ""
+    },
+    {
+      "name": "net_number",
+      "expression": "net_quanta",
+      "selection": [],
+      "operation": "last",
+      "source": "film.path",
+      "at": null,
+      "reference": null,
+      "tolerance": null,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": ""
+    },
+    {
+      "name": "light_absorbed",
+      "expression": "absorbed_power",
+      "selection": [],
+      "operation": "max",
+      "source": "film.laser",
+      "at": null,
+      "reference": null,
+      "tolerance": null,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": ""
+    }
+  ],
+  "analytic_curves": [],
+  "derived_curves": [],
+  "app": null
+}

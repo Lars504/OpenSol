@@ -438,7 +438,8 @@ def _with_nonfinite_floats(value):
 class SelftestCache:
     """selftest_cache.json: per case / example the record of its last reusable run, its environment, an input
     hash (example model file) and the hashes of the package code units it depended on; reusable while all of them are
-    unchanged. 'wall_times' keeps the last run time of every key whatever its status (progress estimates)."""
+    unchanged. 'wall_times' keeps the last run time of every key whatever its status (progress estimates). Several runs
+    may share the file: `write` takes in what others wrote meanwhile and adds what this one stored or dropped."""
 
     def __init__(self, path, environment):
         self.path = Path(path)
@@ -446,18 +447,32 @@ class SelftestCache:
         package_units()   # the snapshot this run's records are compared and stored against
         self.entries = {section: {} for section in SECTIONS}
         self.wall_times = {section: {} for section in SECTIONS}
-        from ..io.results_io import read_json   # here, not at import: run_all_profilers loads this file on its own
-        if self.path.is_file():
-            try:
-                saved = read_json(self.path)
-            except ValueError:   # a damaged cache file: everything runs and the file is rewritten
-                saved = {}
-            for section in SECTIONS:
-                self.entries[section].update(saved.get(section) or {})
-                self.wall_times[section].update((saved.get('wall_times') or {}).get(section) or {})
+        self._changed = {section: set() for section in SECTIONS}   # keys of `entries` stored or dropped since the read
+        self._timed = {section: set() for section in SECTIONS}
+        self._version = None   # shared_file.file_version of the file that was read
+        self._read()
         # the parsed records (tens of MB of dicts), modules and registry live the whole selftest: out of the cyclic gc,
         # else every release_session gc.collect() walks them (~0.45 s per run); JSON data has no cycles to miss
         gc.freeze()
+
+    def _read(self):
+        """Take in the file, except the keys that this process changed."""
+        from ..core.shared_file import file_version   # here, not at import: run_all_profilers
+        from ..io.results_io import read_json                # loads this file on its own
+        version = file_version(self.path)
+        if version is None or version == self._version:
+            return
+        try:
+            saved = read_json(self.path)
+        except ValueError:   # a damaged cache file: everything runs and the file is rewritten
+            return
+        self._version = version
+        for section in SECTIONS:
+            for own, changed, found in ((self.entries, self._changed, saved.get(section)),
+                                        (self.wall_times, self._timed, (saved.get('wall_times') or {}).get(section))):
+                kept = {key: own[section][key] for key in changed[section] if key in own[section]}
+                own[section] = {**{key: value for key, value in (found or {}).items() if key not in changed[section]},
+                                **kept}
 
     def last_wall_time(self, section, key):
         """Seconds of the key's last run (else of its stored record), None when never timed."""
@@ -468,6 +483,7 @@ class SelftestCache:
 
     def record_wall_time(self, section, key, seconds):
         self.wall_times[section][key] = float(seconds)
+        self._timed[section].add(key)
 
     def reusable_record(self, section, key, input_hash=None):
         """The stored record (marked reused, non-finite numbers back as floats, as in a fresh record) when nothing it
@@ -483,6 +499,7 @@ class SelftestCache:
     def store(self, section, key, record, units, input_hash=None):
         """Keep a record of a REUSABLE_STATUSES status with its units (None: not traced) for reuse; drop the entry
         otherwise."""
+        self._changed[section].add(key)
         if units is None or record.get('status') not in REUSABLE_STATUSES[section]:
             self.entries[section].pop(key, None)
             return
@@ -492,5 +509,10 @@ class SelftestCache:
             'record': record}
 
     def write(self):
+        from ..core.shared_file import exclusive_lock, file_version
         from ..io.results_io import write_json
-        write_json(self.path, {**self.entries, 'wall_times': self.wall_times})
+        with exclusive_lock(self.path):   # from reading again to replacing: no other run writes in between
+            self._read()
+            write_json(self.path, {**self.entries, 'wall_times': self.wall_times})
+            self._version = file_version(self.path)
+        self._changed, self._timed = ({section: set() for section in SECTIONS} for _ in range(2))

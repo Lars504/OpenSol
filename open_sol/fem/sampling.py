@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .elements import (curved_elements, element_geometry, lagrange_basis, lagrange_values, nedelec_basis,
+from .elements import (_inverse_2x2, curved_elements, element_geometry, lagrange_basis, lagrange_values, nedelec_basis,
                        physical_gradients, piola_vectors)
 from .quadrature import triangle_rule
 
@@ -212,16 +212,21 @@ class PointLocator:
         point the map cannot reach ends far outside the reference triangle)."""
         local = start.copy()
         running = np.arange(len(local))   # points whose last step exceeded _NEWTON_STEP_TOLERANCE
+        mesh = self.mesh
+        nodes = np.concatenate([mesh.points[mesh.triangles[elements]],
+                                mesh.midside_points[mesh.element_edges[elements]]], axis=1)              # (k, 6, 2)
         with np.errstate(divide='ignore', invalid='ignore'):
             for _ in range(_NEWTON_STEPS):
-                geometry = element_geometry(self.mesh, elements[running], local[running, None, :], 2, check=False)
-                residual = points[running] - geometry.points[:, 0, :]
-                step = np.einsum('kcd,kd->kc', geometry.inverse[:, 0], residual)
+                values, gradients = lagrange_basis(2, local[running, None, :])
+                residual = points[running] - (values @ nodes[running])[:, 0, :]
+                columns = nodes[running].swapaxes(1, 2) @ gradients[:, 0]                    # x_xi, x_eta (r, 2, 2)
+                determinant = columns[:, 0, 0] * columns[:, 1, 1] - columns[:, 0, 1] * columns[:, 1, 0]
+                step = np.einsum('kcd,kd->kc', _inverse_2x2(columns, determinant[:, None, None]), residual)
                 local[running] = np.clip(local[running] + step, -1.0, 2.0)
                 running = running[np.abs(step).max(axis=1) > _NEWTON_STEP_TOLERANCE]   # NaN steps stop (missed below)
                 if not running.size:
                     break
-            geometry = element_geometry(self.mesh, elements, local[:, None, :], 2, check=False)
+            geometry = element_geometry(mesh, elements, local[:, None, :], 2, check=False)
             size = np.sqrt(np.abs(geometry.determinant[:, 0]))
             missed = ~(np.linalg.norm(points - geometry.points[:, 0, :], axis=1) <= 1e-9 * size)
         local[missed] = np.inf

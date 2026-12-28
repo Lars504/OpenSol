@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..core.shared_file import partial_path, retry_on_windows_sharing
 from ..model.analytic import is_iteration_series, result_curves
 from ..model.spec import ModelSpec
 from ..viz.common import edges_from_centers
@@ -185,18 +186,19 @@ def read_curve_data(path):
 
 # ---- helpers ----
 def _write_text_atomic(path, text):
-    """Write UTF-8 text to '<file>.partial', then os.replace it over `path` (never a half-written file)."""
-    _write_atomic(path, lambda partial_path: partial_path.write_text(text, encoding='utf-8'))
+    """Write UTF-8 text to a temporary file (core.shared_file.partial_path), then put it over `path` (never a
+    half-written file)."""
+    _write_atomic(path, lambda partial: partial.write_text(text, encoding='utf-8'))
 
 
 def _write_atomic(path, write):
-    """write(partial path) to '<file>.partial', then os.replace it over `path` (removed again on any failure)."""
-    partial_path = path.with_name(path.name + '.partial')
+    """write(temporary path of this writer alone), then put it over `path` (removed again on any failure)."""
+    written_path = partial_path(path)
     try:
-        write(partial_path)
-        os.replace(partial_path, path)
+        write(written_path)
+        retry_on_windows_sharing(lambda: os.replace(written_path, path))
     except BaseException:
-        partial_path.unlink(missing_ok=True)
+        written_path.unlink(missing_ok=True)
         raise
 
 
@@ -329,9 +331,8 @@ def _write_csv(path, names, columns, metadata):
             raise ValueError(f"column '{name}' is complex; export .npz")
     table = np.column_stack([np.asarray(column, dtype=np.float64) for column in columns])
     header_lines = _csv_metadata_lines(metadata) + [_csv_row_text(names)]
-    _write_atomic(path, lambda partial_path: np.savetxt(partial_path, table, fmt='%.9g', delimiter=',',
-                                                        header='\n'.join(header_lines), comments='',
-                                                        encoding='utf-8'))
+    _write_atomic(path, lambda partial: np.savetxt(partial, table, fmt='%.9g', delimiter=',',
+                                                   header='\n'.join(header_lines), comments='', encoding='utf-8'))
 
 
 def _write_table_csv(path, columns, rows, metadata):
@@ -340,8 +341,8 @@ def _write_table_csv(path, columns, rows, metadata):
     for index, row in enumerate(rows):
         if len(row) != len(column_names):
             raise ValueError(f'table row {index} has {len(row)} values for {len(column_names)} columns')
-    def write(partial_path):
-        with open(partial_path, 'w', encoding='utf-8', newline='') as handle:
+    def write(partial):
+        with open(partial, 'w', encoding='utf-8', newline='') as handle:
             handle.write(''.join(f'{line}\n' for line in _csv_metadata_lines(metadata)))
             writer = csv.writer(handle, lineterminator='\n')
             writer.writerow(column_names)
@@ -548,14 +549,14 @@ def _csv_cell_text(value):
 
 
 def _write_npz(path, arrays, metadata, atomic=True):
-    """np.savez of the arrays plus 'metadata' (0-d unicode JSON array, loads without pickle) to '<file>.partial',
-    then os.replace over exactly `path` (never a truncated archive; atomic False: written in place, a results
-    directory's summary.json vouches for it); up to _NPZ_BUFFER_BYTES zipped in memory first."""
+    """np.savez of the arrays plus 'metadata' (0-d unicode JSON array, loads without pickle) to a temporary
+    file (partial_path), then put over exactly `path` (never a truncated archive; atomic False: written in place, a
+    results directory's summary.json vouches for it); up to _NPZ_BUFFER_BYTES zipped in memory first."""
     if 'metadata' in arrays:
         raise ValueError("array key 'metadata' clashes with the .npz metadata entry")
     entries = dict(arrays, metadata=np.array(_to_json(metadata)))
     array_bytes = sum(int(getattr(value, 'nbytes', 0)) for value in entries.values())
-    written_path = path.with_name(path.name + '.partial') if atomic else path
+    written_path = partial_path(path) if atomic else path
     try:
         with open(written_path, 'wb') as handle:   # a file object: numpy does not append '.npz' to the name
             if array_bytes <= _NPZ_BUFFER_BYTES:
@@ -565,7 +566,7 @@ def _write_npz(path, arrays, metadata, atomic=True):
             else:
                 np.savez(handle, **entries)
         if atomic:
-            os.replace(written_path, path)
+            retry_on_windows_sharing(lambda: os.replace(written_path, path))
     except BaseException:
         written_path.unlink(missing_ok=True)
         raise

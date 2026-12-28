@@ -707,8 +707,8 @@ _POSITIONS = Param('positions', 'table', None, label='Positions', optional=True,
                    help='One site per row, besides the selected point objects.',
                    tip='Places of the sites, if you do not draw them as points.')
 _ON_A_SOLID = ('On a vibrating solid (coupling solid_superfluid_motion) the flow is tied to the moving wall, and the '
-               'vortices do not feel its vibration in an eigenfrequency study; not with '
-               'film_temperature, evaporation, filled holes or corner_helium.')
+               'vortices do not feel its vibration in an eigenfrequency study; not with light_heating, filled holes or '
+               'corner_helium.')
 _START_FROM = Param(
     'start_from', 'str', None, label='Run folder',
     help='Folder of an earlier run of a model with the same film and a vortex_motion feature, or the '

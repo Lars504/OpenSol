@@ -50,8 +50,8 @@ MOST_WEIGHT = 6.0              # sum of |weights| of a fit
 
 def _powers(places, degree) -> np.ndarray:
     """(n, terms) products of powers of places (n, 2) up to the degree, the constant first."""
-    x, y = places.T
-    return np.stack([x ** (total - own) * y ** own for total in range(degree + 1) for own in range(total + 1)], axis=1)
+    x, y = ([values ** power for power in range(degree + 1)] for values in places.T)
+    return np.stack([x[total - own] * y[own] for total in range(degree + 1) for own in range(total + 1)], axis=1)
 
 
 class PlaceFit:
@@ -74,8 +74,12 @@ class PlaceFit:
         across = to[..., 0] * way[:, 1] - to[..., 1] * way[:, 0]
         with np.errstate(divide='ignore', invalid='ignore'):
             along = (first[:, 0] * way[:, 1] - first[:, 1] * way[:, 0]) / across                # share of the ray
-            beside = (first[:, 0] * to[..., 1] - first[:, 1] * to[..., 0]) / across               # and of the segment
-        return near[~((along > 0.0) & (along < 1.0) & (beside >= 0.0) & (beside <= 1.0)).any(axis=1)]
+        point, line = np.nonzero((along > 0.0) & (along < 1.0))                                   # few of them
+        first, to, across = first[line], to[point, 0], across[point, line]
+        beside = (first[:, 0] * to[:, 1] - first[:, 1] * to[:, 0]) / across                       # and of the segment
+        behind = np.zeros(len(near), dtype=bool)
+        behind[point[(beside >= 0.0) & (beside <= 1.0)]] = True
+        return near[~behind]
 
     def weights(self, place, size, hollow) -> tuple:
         """(points (k,), weights (k,)) for a place (2,) in an element of the size [m]; hollow (n, 2): vortices."""

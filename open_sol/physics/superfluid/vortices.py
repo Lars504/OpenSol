@@ -492,7 +492,8 @@ class FilmVortices:
         if self._start is None:
             return
         name, start = self._start
-        text = film_mismatch(start, float(self.solver.helium.temperature), self.mean_thickness(self._start_face))
+        text = film_mismatch(start, float(self.solver.helium.temperature), self.mean_thickness(self._start_face),
+                             None if self._start_face is None else self.mean_thickness())
         if text and self.solver.static_space.kind != 'planar':
             raise ValueError(f"{self.label}: '{name}' brings vortices of another film than '{start.state['title']}': "
                              f'{text}. Give both models the same temperature and helium')

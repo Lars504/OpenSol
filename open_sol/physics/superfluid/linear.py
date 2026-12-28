@@ -66,8 +66,8 @@ response. Host numpy, scipy inside functions."""
 # support that is moved) loses its two rows and goes to the right-hand side.
 # A film temperature: thermal.py. A background flow (wall_flow.py: G, E, W) adds +G^H a to the equation 'eta' and -G
 # phi to 'solid_rate', and rates: -E a_t on the left of 'phi', E^H eta_t + W a_t on that of 'solid_rate'
-# (_wall_rates). They enter the capacity as jE, -jE^H, -jW: Hermitian, no damping; not with a film temperature or
-# filled volumes.
+# (_wall_rates). They enter the capacity as jE, -jE^H, -jW: Hermitian, no damping; before a film temperature, whose
+# terms hold them, and not with filled volumes.
 #
 # Inner corners (add_corners, corners.py). The helium in them flows and takes up helium along the edge: 'eta' grows by
 # a, the change of its cross-section at the k dofs of the corner lines, phi is the film's own there:
@@ -284,9 +284,6 @@ class LinearFilm:
         square sparse matrix (n, n), n free to differ from the film's n_dofs; held (n,) bool: dofs fixed at 0 (None:
         the space's held dofs when the size is n_dofs, else none). per_mass: its terms hold -per_mass x those of the
         mass balance 'eta' (T0 s of a temperature); the solver takes them out."""
-        if self.wall_flow is not None:
-            raise ValueError(f'{self.name}: over a vibrating solid a flow is not known together with a film '
-                             'temperature')
         if name in self.capacities or name in ('bulk', 'solid', 'solid_rate', 'corner'):       # values to_fields adds
             raise ValueError(f'{self.name}: the linear film already has a field {name!r}')
         if capacity.shape[0] != capacity.shape[1]:
@@ -376,8 +373,8 @@ class LinearFilm:
         (e, q)."""
         velocity = np.asarray(velocity)
         if self.wall is not None and (self.extended or len(self.fields) > 2 or self.flow is not None):
-            raise ValueError(f'{self.name}: over a vibrating solid the flow is given once and as a whole, without '
-                             'filled volumes and a film temperature')
+            raise ValueError(f'{self.name}: over a vibrating solid the flow is given once and as a whole, before a '
+                             'film temperature and without filled volumes')
         if self.corners is not None and (self.wall is not None or self.corners.lines.radius is None):
             raise ValueError(f'{self.name}: with helium in inner corners a background flow is known on outlines at '
                              'rest only')

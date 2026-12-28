@@ -12,6 +12,7 @@ import numpy as np
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.film_scene import FilmScene
 from ..core.renderer import FieldInfo
+from ..core.shared_file import retry_on_windows_sharing
 from ..viz.display_reduce import DisplayReduction
 from ..model.parameter_study import table_rows
 from ..model.session import PLANE_AXES, FieldData, LineProfile, Snapshot
@@ -66,7 +67,7 @@ def json_safe(value):
 
 
 def write_json(path, data, atomic=True):
-    """Write json_safe(data) as ASCII JSON (indent 2) through '<file>.partial' (atomic False: in place); creates the
+    """Write json_safe(data) as ASCII JSON (indent 2) through a '.partial' file (atomic False: in place); creates the
     parent directory."""
     path = Path(path)
     text = json.dumps(json_safe(data), indent=2, ensure_ascii=True, allow_nan=False)
@@ -79,7 +80,7 @@ def write_json(path, data, atomic=True):
 
 def read_json(path):
     """Parsed JSON file (utf-8-sig); the strings 'nan', 'inf' and '-inf' stay strings."""
-    return json.loads(Path(path).read_text(encoding='utf-8-sig'))
+    return json.loads(retry_on_windows_sharing(lambda: Path(path).read_text(encoding='utf-8-sig')))
 
 
 # ---- records ----
