@@ -57,7 +57,9 @@ def _apply_heating(ctx, solver, feature_spec, values, selection):
     label = f"{LIGHT_HEATING_FEATURE} '{feature_spec.name}'"
     rest = None if values['steady_photons'] is None else LightRest(
         values['steady_photons'], values['helium_supply'], lambda: ctx.sim.physics,
-        lambda: [coupling for coupling in ctx.sim.runner.couplings if hasattr(coupling, 'grid_properties')])
+        lambda: [coupling for coupling in ctx.sim.runner.couplings if hasattr(coupling, 'grid_properties')],
+        lambda: [term for coupling in ctx.sim.runner.couplings if getattr(coupling, 'contribution', '') == 'index'
+                 for term in coupling.contributors])
     solver.light_heating = heating = LightHeating(
         feature_spec.name, lambda: _coupling_of(solver, values['coupling'], label),
         absorption_rate=None if rate is None else _TWO_PI * rate, surface_share=values['surface_share'],
@@ -330,14 +332,15 @@ FEATURES = (
                   tip='Heat that leaves the solid through its support per kelvin.'),
             Param('index_per_kelvin', 'float', 0.0, label='Index change per kelvin', unit='1/K',
                   help='dn/dT of the solids at the temperature of the film: the resonance then follows the temperature '
-                       'of the solid too, which feeds the wave back a second time. Needs a light model.',
+                       'of the solid too, which feeds the wave back a second time. With steady_photons the shift by '
+                       'their steady heat is told too (steady_resonance_shift). Needs a light model.',
                   tip='How much the refractive index of the cold solid changes per kelvin.\n\n0: not at all.'),
             Param('steady_photons', 'float', None, label='Photons that heat steadily', unit='1', min=0.0, optional=True,
                   help='Mean photon number whose steady heat the film at rest has: temperature of solid and film, the '
                        'thickness that goes with it, and the helium of the waves (superfluid fraction, entropy, heat '
-                       'capacity, evaporation) at the mean temperature of the film. Typed values, also '
-                       'substrate_conductance, stay as typed. A cavity_drive says how many photons it has: type that '
-                       'number. Empty: the film rests at the temperature setting, and the heating is only reported. Leave '
+                       'capacity, evaporation) at the mean temperature of the film. Typed values stay as typed, '
+                       'substrate_conductance follows its temperature_law. A cavity_drive says how many photons it has: '
+                       'type that number. Empty: the film rests at the temperature setting, and the heating is only reported. Leave '
                        'it empty in a time_dependent study, where film and solid warm in the run itself.',
                   tip='Mean number of photons whose steady heat warms the film before its waves are solved.\n\n'
                       'Empty: the waves are those of the unheated film.'),

@@ -103,6 +103,12 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - A second film with contributors overwrites what `film_heat` keeps for the loss table: build it inside
   `film_heat.aside()` and pass its modes through `own_frequencies` (as `FilmVortices.reversed_modes`).
   `solver.new_film(terms=False)` is the film without contributors.
+- A warm film has ONE temperature for its waves, the area mean, whoever warms it (coupled heat physics or light):
+  `FilmHeatModel.rest_on` is the only way there. `start` stays the setting (gas, source of the helium, G); a law at T0
+  must keep its numbers when it is built (`FilmEvaporation.vapour`), since `film_heat` follows the waves.
+- `temperature_law` cubic: G is typed at the setting, flux G (T^4 - T_s^4) / (4 T0^3) as in every run in time. The waves
+  take the slope at the film on both sides, so the film and its solid stay a symmetric pair.
+- What the log should say about the waves shown goes through `solver.runtime_notes` (info), warnings through the solve.
 - Steady evaporation, runs in time and the waves share one law: `evaporation.gas_law` must keep the small-signal limit of
   `thermal.vapour_exchange` (same K and L*). Change both.
 - Only the thickness at rest follows a coupled temperature; the waves use helium at the setting `temperature`.
@@ -172,6 +178,10 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - The rest state is of order 0 for waves of any order (`static_space`, `new_film(even=True)`, `solid(even=True)`). It
   solves the heat physics again, so every `HarmonicHeat` is built after it: `LightHeating.solid` checks `is_current`,
   keep none elsewhere. The modes, stiffness and alpha of a vibrating solid are older than it (its stage runs before).
+- The light is not solved again on the warm solid: `steady_resonance_shift` is first order in dn/dT (`index_per_kelvin`,
+  else the terms of a `heat_em_thermo_optic` coupling); no detuning contains it.
+- Pull (`optical_deformation`), heat (`steady_photons`) and drive have photon numbers of their own. Nothing equates
+  them; `_heat_messages`, `held_light_notes` and `steady_photon_notes` tell both numbers where they differ.
 - The table of `optical_deformation` counts from the warm film without pull (`DarkFilm.keep`), so heat and pull are not
   counted twice.
 - `absorption_rate` 0.0 is the statement "no heat" and must never become a default; empty means "from the losses of the
@@ -356,8 +366,8 @@ objects and every registration point are in the header of `solver.py`. Here is o
   `steady_photons`; in general corners, full holes, vortices and flow (the left vector of a wave is another
   one then), a driven response with a vibrating solid, a solid of one temperature that vibrates, ballistic phonons
   (only a warning), light that heats in planar films with a heat physics. At rest under steady light: helium of the
-  local instead of the mean temperature, a photon number that follows the drive, the T^3 of the conductance, heat along
-  the film, the shift of the optical resonance by the warm solid, a pattern at rest of light from both sides, a
+  local instead of the mean temperature, a photon number that follows the drive, heat along
+  the film, light solved again on the warm solid (its shift is told), a pattern at rest of light from both sides, a
   vibrating solid that expands and softens (its modes and alpha are those before the light).
 - Typed light: field in the solid, turning around an axis, a `cavity_drive`, `optical_deformation`, dkappa / dx.
 - Periodic (Bloch) cells in 3D: the film space has no phase between opposite faces.

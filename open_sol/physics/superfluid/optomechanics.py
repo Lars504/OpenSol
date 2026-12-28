@@ -75,7 +75,8 @@ from types import SimpleNamespace
 import numpy as np
 
 from ...core.backend import to_host
-from ...model.definition_quantum import HEAT_FIELDS, HEAT_STATED, LIGHT_HEATING_COLUMNS
+from ...model.definition_quantum import (HEAT_FIELDS, HEAT_STATED, LIGHT_HEATING_COLUMNS, LIGHT_HEATING_FEATURE,
+                                         SAME_PHOTONS, noticed_heating)
 from ..mechanics.optomechanics import OPTOMECHANICS_TABLE_COLUMNS, OPTOMECHANICS_TABLE_UNITS
 from ..mechanics.optomechanics_open import OPTICAL_NORMALISATIONS, finish_table, resonance_messages
 from .optics import (FILM_WAVES, THIN_FILM_ERROR, counter_propagating_coupling, counter_propagating_vacuum_rate,
@@ -957,11 +958,47 @@ class OpticalDeformation:
         row = [energy / (HBAR * samples.omega), energy, solver.helium.density * largest, -largest,
                max(float(change.max()), 0.0), max(-float(change.min()), 0.0),
                shift / _TWO_PI, self.error]
+        messages = self._heat_messages(solver, row[0])
         return {'kind': 'table', 'columns': [name for name, _ in DEFORMATION_COLUMNS],
                 'units': [unit for _, unit in DEFORMATION_COLUMNS], 'rows': [row],
                 'optical_physics': self.optical_physics, 'optical_mode': self.optical_mode,
                 'optical_wavelength': samples.wavelength, 'helium_permittivity': samples.eps_helium,
-                'ambient_permittivity': samples.eps_ambient}
+                'ambient_permittivity': samples.eps_ambient,
+                'warnings': [text for level, text in messages if level == 'warning'],
+                'notes': [text for level, text in messages if level == 'info']}
+
+    def held_photons(self) -> float:
+        """Photons whose pull the film at rest has; nan before the light is known."""
+        from ...core.constants import HBAR
+        return (math.nan if self.samples is None else
+                stored_photon_energy(self.samples, **self.drive) / (HBAR * self.samples.omega))
+
+    def _heat_messages(self, solver, photons) -> list:
+        """[(level, text)] whether the film at rest has the heat of these photons as well as their pull."""
+        heating = solver.light_heating
+        pull = f'the film at rest has the pull of {photons:.4g} photons'
+        if heating is None:
+            return [('info', f'{pull}, but not the heat they leave where the resonator absorbs light: '
+                             f'{LIGHT_HEATING_FEATURE} with steady_photons {photons:.4g} adds it')]
+        if not heating.heats:
+            return []
+        light = heating.coupling
+        if (light.optical_physics, light.optical_mode) != (self.optical_physics, self.optical_mode):
+            return [('info', f"{pull}, but not their heat: {heating.label} knows that of the light of '{light.name}' "
+                             'only')]
+        steady = heating.steady_photons
+        if steady and abs(photons - steady) <= SAME_PHOTONS * steady:
+            return []
+        rise = abs(photons - steady) * max((force.heating_per_photon for force in heating.forces), default=math.nan)
+        noticed = rise > noticed_heating(solver.film_heat.start)
+        if steady:
+            return [('warning' if noticed else 'info', (
+                f'{pull}, but the heat of {steady:.4g} (steady_photons of {heating.label})'
+                + (f', a difference of about {rise:.2g} K' if math.isfinite(rise) else '')
+                + ': one light has one photon number, so give both the same'))]
+        return [('warning' if noticed else 'info', (
+            f'{pull}, but not their heat' + (f', which would warm it by up to {rise:.2g} K' if math.isfinite(rise) else '')
+            + f': give {heating.label} steady_photons {photons:.4g}'))]
 
 
 class DarkFilm:

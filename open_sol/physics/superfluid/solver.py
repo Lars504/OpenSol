@@ -621,6 +621,13 @@ class SuperfluidFilmBase(PhysicsSolver):
         if self.time_stepper is None:          # a run in time goes on from the state it shows
             self.shown = None
 
+    @property
+    def runtime_notes(self) -> list:
+        """What the log should say about the waves shown now, nothing before some are solved."""
+        if self.film_heat is None or self.eigen_solve is None and self.response is None:
+            return []
+        return [text for level, text in self.film_heat.rest_messages(self) if level == 'info']
+
     def warn_once(self, key, text) -> None:
         """A run warning (logged by the study), once per key."""
         if key not in self._warned:
@@ -1297,6 +1304,8 @@ class SuperfluidFilmBase(PhysicsSolver):
         if self.light_heating is not None:     # searched with the solid at rest, settled below
             notes += [text for level, text in self.light_heating.rest_state(self) if level == 'warning']
             self.light_heating.take_solid(self, False)
+        if self.film_heat is not None:
+            notes += [text for level, text in self.film_heat.rest_messages(self) if level == 'warning']
         film = self.film
         self.search_report = None if self._eigen_progress is None else SearchReport(self._eigen_progress,
                                                                                     self.wave_searches)
@@ -1427,6 +1436,9 @@ class SuperfluidFilmBase(PhysicsSolver):
             raise ValueError(f'{self.label}: nothing drives the film (add a pressure_drive or another drive feature)')
         omega = 2.0 * math.pi * float(frequency)
         for level, text in () if self.light_heating is None else self.light_heating.rest_state(self):
+            if level == 'warning':
+                self.warn_once(('film at rest', text), text)
+        for level, text in () if self.film_heat is None else self.film_heat.rest_messages(self):
             if level == 'warning':
                 self.warn_once(('film at rest', text), text)
         if self.film_heat is not None and self.film_heat.at_frequency(omega):      # a term that depends on omega

@@ -19,25 +19,35 @@ photons, the thickness that goes with it, and the helium data of the waves on it
 #         that of the filling.
 # Waves have one temperature: the helium of the mean T_w of the film over its area. The thickness follows T(x).
 #
+# The resonance of the light moves with the index n of the warmer solid, first order in dn/dT:
+#   d omega = -omega int weight (dn/dT) (T_s - T_s without this light) dV,   weight: absorbed_light.index_weight
+# dn/dT is index_per_kelvin or that of a coupling heat_em_thermo_optic, evaluated at the cold solid. The light itself is
+# not solved again: its pattern, linewidth and pull on the film stay those of the cold solid.
+#
 # The heat physics is solved again here, with the light and the law of the film, and left with that temperature but
 # without both, as harmonic_heat needs it: k(T) of the warm solid, the film beside it. Its own Q shows no light.
 import math
 
 import numpy as np
 
+from ...core.backend import to_host
 from ...core.constants import HBAR
+from ...fem.diffusion import element_means
 from ...model.definition_quantum import noticed_heating
 from ..heat.solver import CAPACITY_MATERIALS
 from ..heat.surface_law import entity_temperature
-from .absorbed_light import absorbed_light
+from .absorbed_light import absorbed_light, index_weight
 from .evaporation import CLOSED, RESERVOIR, FilmEvaporation, gas_law
 from .helium_data import SPECIFIC_GAS_CONSTANT
 from .solver import MEAN_THICKNESS, VOLUME
+from .thermal import span
 
 ALONG_FILM, FROM_GAS = 'film', 'gas'           # helium_supply
 FIXED_AMOUNTS = (MEAN_THICKNESS, VOLUME)
+_TWO_PI = 2.0 * math.pi
 _ROUNDS = 60                                   # of heat, k(T) and chemical potential
 _SETTLED = 1e-6, 1e-10       # last change of T over the rise (k(T) is single precision) + share of T0
+_INDEX_STEP = 0.01                             # [K] over which dn/dT of a coupling is read
 _LEAST_SLOPE = 1e-9                            # x G: slope of a law that does not depend on T_s
 
 
@@ -52,7 +62,6 @@ class HeldFilm(FilmEvaporation):
         super().__init__(film, gas, plate_thickness=1.0 if film.static_space.kind == 'planar' else None)
         if self.conductance is None and isolated:
             self.conductance = np.zeros(len(self.part))
-        self.vapour, self.entropy = film.film_heat.vapour, film.film_heat.entropy              # at T0, kept
         self._direct, self._below = direct / self.areas, below / self.areas
         self._given = self._direct             # per element, or per dof inside film_temperature
 
@@ -81,15 +90,16 @@ class HeldFilm(FilmEvaporation):
 class LightRest:
     """What light_heating.LightHeating does for steady_photons (header). coupled_materials: function that gives the
     updates of k(T), cp(T) (apply_now(physics), grid_properties, source_fields) of the model, physics: the solvers by
-    name."""
+    name; index_terms: function that gives the CouplingTerms that move an index."""
 
-    def __init__(self, photons, supply, physics, coupled_materials):
+    def __init__(self, photons, supply, physics, coupled_materials, index_terms=tuple):
         if supply not in (ALONG_FILM, FROM_GAS):
             raise ValueError(f'helium_supply is {ALONG_FILM} or {FROM_GAS}, got {supply!r}')
         self.photons, self.supply = float(photons), supply
-        self._physics, self._coupled = physics, coupled_materials
+        self._physics, self._coupled, self._index_terms = physics, coupled_materials, index_terms
         self.messages, self.numbers = [], {}   # (level, text); for the coupling table
         self._made_of = self._left = None      # light and heat solve it belongs to; heat solves when it was done
+        self._cold_rise = None                 # (mesh elements,) T - heat.T0 [K] of the solid without this light
 
     def fed(self, solver) -> bool:
         """What evaporates comes in along the film (header)."""
@@ -156,6 +166,7 @@ class LightRest:
         if heat is not None:
             if heat.system.n_solves != self._left:
                 cold = self._beneath(solver, heat)
+                self._cold_rise = element_means(heat.system.element_integrals())[0]
             density = 0.0 if absorbed.volume is None else power * absorbed.volume
             source = heat.Q_ext
             heat.Q_ext = source + heat.xp.asarray(np.broadcast_to(density, source.shape), dtype=source.dtype)
@@ -200,10 +211,12 @@ class LightRest:
         elif lumped is not None:
             solid_range = (float(beneath[0]),) * 2
         change = solver.profile.thickness - before
-        self._tell(solver, heating, law, power, film, solid_range, change)
+        shift = self._index_shift(heating, optical, samples, heat, None if solid_range is None else
+                                  solid_range[1] - start)
+        self._tell(solver, heating, law, power, film, solid_range, change, shift)
         if cold is not None and float(np.abs(cold - start).max()) > noticed_heating(start):
             self.messages.append(('warning', (
-                f"{heating.label}: heat '{heat.name}' has {_span(float(cold.min()), float(cold.max()))} K under the "
+                f"{heating.label}: heat '{heat.name}' has {span(float(cold.min()), float(cold.max()))} K under the "
                 f'film without this light, the temperature setting of the film is {start:.4g} K: hold the clamp of the '
                 'solid at the temperature of the setting')))
 
@@ -211,9 +224,46 @@ class LightRest:
         space = solver.static_space
         values = np.full(int(space.dof_entities.max()) + 1, np.nan)
         values[space.dof_entities] = film
-        weights = space.load(1.0)
-        mean = float(weights @ film / weights.sum())
-        solver.film_heat.take_rest(solver, mean, values, lifted)
+        solver.film_heat.rest_on(solver, values, lifted)
+
+    def _index_shift(self, heating, optical, samples, heat, warmer) -> tuple:
+        """(shift [Hz] of the light resonance by the index of the warmer solid, nan: not known; the text about it).
+        warmer [K]: of a solid without heat physics, None: no solid."""
+        if warmer is None:
+            return math.nan, ''
+        typed, name = heating.index_per_kelvin, heating.coupling.optical_physics
+        terms = [] if heat is None else [term for term in self._index_terms()
+                                         if term.source == heat.name and term.target == name]
+        if samples.is_typed:
+            return math.nan, ('. Typed light does not tell how much of it is in the solid: the shift of its resonance by '
+                              'the index of the warm solid is not known')
+        if not typed and not terms:
+            return math.nan, ('. The light resonance is that of the cold solid: with index_per_kelvin (dn/dT at this '
+                              'temperature), its shift by the index of the warm solid is told here')
+        from ..heat.harmonic_heat import element_volumes
+        rise = warmer
+        if heat is not None:
+            rise = element_means(heat.system.element_integrals())[0] - self._cold_rise
+        slope, source = typed, 'index_per_kelvin'
+        if not typed:
+            slope = self._coupled_slope(terms, heat, optical)
+            source = f"the coupling '{terms[0].name.partition('.')[0]}'"
+        weight = index_weight(optical, heating.coupling.optical_mode)
+        shift = -samples.omega / _TWO_PI * float(np.sum(
+            weight * slope * rise * element_volumes(optical.domain, samples.azimuthal_order is not None)))
+        return shift, (f'. The index of the warm solid ({source}) shifts the light resonance by {shift:+.4g} Hz, to first '
+                       'order. Pattern and linewidth of the light stay those of the cold solid, and detunings do not '
+                       'contain this shift: count them from the shifted resonance')
+
+    def _coupled_slope(self, terms, heat, optical) -> np.ndarray:
+        """(mesh elements,) dn/dT [1/K] that the couplings give the light at the cold solid, mean of the axes."""
+        cold = heat.xp.asarray(heat.T0 + self._cold_rise, dtype=heat.T.dtype).reshape(heat.T.shape)
+        found = 0.0
+        for term in terms:
+            low, high = (np.array(to_host(term.transform(cold + step, heat, optical)), dtype=np.float64).reshape(-1)
+                         for step in (0.0, _INDEX_STEP))
+            found = found + (high - low) / (_INDEX_STEP * len(terms))
+        return found
 
     def _beneath(self, solver, heat) -> np.ndarray:
         found = entity_temperature(heat)[solver.static_space.dof_entities]
@@ -232,14 +282,14 @@ class LightRest:
                 update.apply_now(self._physics())
 
     # ---- what the user should know ----
-    def _tell(self, solver, heating, law, power, film, solid_range, change) -> None:
+    def _tell(self, solver, heating, law, power, film, solid_range, change, shift) -> None:
         model, start = solver.film_heat, solver.film_heat.start
         mean, low, high = model.temperature, float(film.min()), float(film.max())
         self.numbers = {'steady_photons': self.photons, 'steady_absorbed_power': power, 'film_temperature': mean,
                         'film_temperature_min': low, 'film_temperature_max': high,
                         'solid_temperature_max': math.nan if solid_range is None else solid_range[1],
                         'steady_thickness_change_min': float(change.min()),
-                        'steady_thickness_change_max': float(change.max())}
+                        'steady_thickness_change_max': float(change.max()), 'steady_resonance_shift': shift[0]}
         fixed = solver.filling.kind in FIXED_AMOUNTS
         supply = ('nothing flows in along it: only the gas at the start temperature supplies it, so it is thinner '
                   'where it is warm' if self.supply == FROM_GAS else
@@ -247,26 +297,25 @@ class LightRest:
                   'helium flows in along it from a cold place at the chemical potential of the filling, so it is '
                   'thicker where it is warm. A film that has no such way needs helium_supply gas')
         text = (f'{heating.label}: film at rest and waves are those under {self.photons:.4g} photons, which leave '
-                f'{power:.3g} W as heat: film {_span(low, high)} K (without light {start:.6g} K)'
-                + ('' if solid_range is None else f', solid {_span(*solid_range)} K')
+                f'{power:.3g} W as heat: film {span(low, high)} K (without light {start:.6g} K)'
+                + ('' if solid_range is None else f', solid {span(*solid_range)} K')
                 + f'. The waves take the helium of {mean:.6g} K, the mean over the film. The heat changes the '
-                  f'thickness by {float(change.min()):+.3g} to {float(change.max()):+.3g} m; {supply}')
+                  f'thickness by {float(change.min()):+.3g} to {float(change.max()):+.3g} m; {supply}{shift[1]}')
         if law.conductance is not None and law.conductance.any():
             text += ('. The substrate_conductance is taken as typed, although a Kapitza conductance grows about as '
-                     'T^3: type that of the warm film')
+                     "T^3: set its temperature_law to 'cubic', or type that of the warm film" if law.cubic is None else
+                     f". The substrate_conductance {'of some objects ' if (law.cubic < law.conductance).any() else ''}"
+                     f'grows as T^3 from the typed value at {start:.4g} K; the waves have that at {mean:.6g} K')
         if heating.turned:
             text += ('. The photons are those of the driven light wave: it heats evenly around the axis. The light '
                      'that the film waves turn around, and the pattern that both make together, are not in this heat')
         if model.conductivity:
             text += '. Heat that flows along the film is left out of this steady state'
         self.messages = [('info', text)]
-        away = max(high - mean, mean - low)
-        if away > noticed_heating(mean):
-            self.messages.append(('warning', (
-                f'{heating.label}: the film is {low:.4g} to {high:.4g} K warm, but its waves take the helium of '
-                f'{mean:.4g} K everywhere: the entropy differs by up to about {3.0 * away / mean:.0%} from that, and '
-                'frequency and damping are uncertain accordingly. Fewer photons, or a better conducting solid, make it '
-                'even')))
+        uneven = model.uneven_text(low, high)
+        if uneven:
+            self.messages.append(('warning', f'{heating.label}: {uneven}. Fewer photons, or a better conducting solid, '
+                                             'make it even'))
 
 
 NO_SOLID = ('light heats the solid, whose temperature is not solved: name its heat_physics, or give '
@@ -274,10 +323,6 @@ NO_SOLID = ('light heats the solid, whose temperature is not solved: name its he
 GAS_NEEDS = ('helium_supply gas needs an evaporation feature and a filling that fixes the state of the gas '
              '(pressure_ratio, gas_pressure, helium_dose or reservoir_height): a film with a fixed amount of helium '
              'cannot dry into the gas')
-
-
-def _span(low, high) -> str:
-    return f'{low:.6g}' if high - low <= 1e-6 * high else f'{low:.6g} to {high:.6g}'
 
 
 def _balance_gas(law, solid) -> None:

@@ -108,6 +108,12 @@ potential of a film at rest on a surface that is not equally warm. Host numpy, s
 # Film at rest under a slowly varying temperature T(x) (a heated substrate): mu equal everywhere means -alpha / h^3 + V -
 # int_T0^T s dT' = mu_0, the potential fountain_potential: thicker where it is warm. Mass that evaporates there and
 # condenses at the cold places returns as superflow without friction; its small potential difference is left out.
+# The waves on it have one temperature T_w, the mean of T(x) over the area of the film: T0 above is T_w for them, with the
+# helium and the vapour (in equilibrium with the film) of T_w. A typed property is the same at every temperature.
+#
+# Conductance with T^3 (CUBIC, phonon radiation, heating.py): the flux is G (T^4 - T_s^4) / (4 T0^3), G its slope at the
+# setting T0, so waves on a film at T_w have G (T_w / T0)^3. A solid warmer than the film by a little has (T_s / T0)^3 for
+# its own part; the waves take that of the film for both, else the solid would not feel what the film feels.
 import math
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -115,11 +121,13 @@ from functools import cached_property
 
 import numpy as np
 
+from ...model.definition_quantum import noticed_heating
 from . import helium_data
 from .helium_data import SPECIFIC_GAS_CONSTANT
 
 TEMPERATURE = 'temperature'    # name of the field, its equation and the solver's source slot
 SOLID_TEMPERATURE = 'solid_temperature'        # of FilmHeat.add_solid
+CONSTANT, CUBIC = 'constant', 'cubic'          # law of a substrate_conductance with temperature
 CHANNELS = ('evaporation', 'gas_conduction', 'substrate', 'film_conduction')
 FRACTION_CHANGE = 0.01         # relative change of rho_s over the film's temperatures above which a warning follows
 _REST = 1e-6                   # share of the loss below which what no channel explains counts as roundoff,
@@ -127,6 +135,7 @@ _NO_LOSS = 1e-11               # and the same as a share of omega x energy (1 / 
 _GROUP = 1e-3                  # modes closer than this (relative) are solved together, with G_eff at their mean
 _SETTLED = (1e-3, 1e-10)       # own_frequencies: change of omega against Im omega, against |omega|
 _MAX_ROUNDS = 12
+_SAME = 1e-9                   # relative: a mean temperature this near to the setting is the setting
 CORNER_LOSS, CORNER_SHIFT = 0.05, 1e-3      # part of the loss, of the frequency that hangs on the mesh beside corners:
                                            # above them a warning follows
 
@@ -514,8 +523,8 @@ def mode_losses(heat, mode) -> dict:
 class FilmHeatModel:
     """What the thermal features and a coupled heat physics give a film solver (`solver.film_heat`): filled when the model
     is built, read when the static thickness and the linear film are. temperature [K]: that of the waves; start [K]: T0
-    of the setting, at which the gas and the source of the helium stay. They differ only for a film at rest that light
-    warms (light_rest: take_rest)."""
+    of the setting, at which the gas and the source of the helium stay. They differ for a film at rest that a heat
+    physics (inject) or light (light_rest) warms: rest_on."""
 
     def __init__(self, temperature):
         self.temperature = self.start = float(temperature)
@@ -529,7 +538,8 @@ class FilmHeatModel:
         self.typed_entropy = None              # an entropy typed in the feature; None: the table, for the film at rest too
         self.conductivity = 0.0
         self.vapour = None                     # (latent heat, saturated pressure, accommodation) of an evaporation feature
-        self.conductances = []              # (bool per grid element, G [W/(m^2 K)], SolidImpedance or None: held at T0)
+        # (bool per grid element, G [W/(m^2 K)] at `start`, SolidImpedance or None: held at T0, CONSTANT or CUBIC)
+        self.conductances = []
         self.omega = None                      # [rad/s] G_eff is taken at; None: the target of the solver
         self.surface_temperature = None        # injected T [K] per mesh entity (nodes, then edges)
         self.heat = None                       # FilmHeat of the present linear film
@@ -561,6 +571,41 @@ class FilmHeatModel:
         self.surface_temperature, self.lifted = surface_temperature, lifted
         solver.invalidate()
 
+    def rest_on(self, solver, values, lifted=None) -> None:
+        """take_rest on the temperatures `values` [K] per mesh entity (as inject): the waves take the helium of their
+        mean over the area of the film."""
+        space = solver.static_space
+        weights = space.load(1.0)
+        mean = float(weights @ values[space.dof_entities] / weights.sum())
+        self.take_rest(solver, self.start if abs(mean - self.start) <= _SAME * self.start else mean, values, lifted)
+
+    def uneven_text(self, low, high) -> str:
+        """What waves of one temperature get wrong on a film that is low to high [K] warm; '' where that is little."""
+        mean = self.temperature
+        away = max(high - mean, mean - low)
+        if away <= noticed_heating(mean):
+            return ''
+        return (f'the film is {low:.4g} to {high:.4g} K warm, but its waves take the helium of {mean:.4g} K everywhere: '
+                f'the entropy differs by up to about {3.0 * away / mean:.0%} from that, and frequency and damping are '
+                'uncertain accordingly')
+
+    def rest_messages(self, solver) -> list:
+        """[(level, text)] about the waves of a film that a coupled heat physics warms; light_rest tells its own."""
+        light = solver.light_heating
+        if self.surface_temperature is None or light is not None and light.rest_numbers:
+            return []
+        local = self.surface_temperature[solver.static_space.dof_entities]
+        low, high = float(local.min()), float(local.max())
+        if max(abs(low - self.start), abs(high - self.start), abs(self.temperature - self.start)) <= 1e-6 * self.start:
+            return []
+        found = [('info', f'the heat physics makes the film {span(low, high)} K warm. Its waves have the temperature and '
+                          f'the helium of {self.temperature:.6g} K, the mean over the film, not of the setting '
+                          f'{self.start:.6g} K; typed properties of the helium stay as typed')]
+        text = self.uneven_text(low, high)
+        if text:
+            found.append(('warning', f'{text}. Less heat, or a better conducting solid, makes it even'))
+        return found
+
     def wave_potential(self, solver):
         """(film parts,) mu [m^2/s^2] of the film at rest against bulk helium at the temperature of the waves: what its
         vapour goes by."""
@@ -589,23 +634,19 @@ class FilmHeatModel:
             raise ValueError(f'{solver.label}: the heat physics gives {local.min():.6g} to {local.max():.6g} K on the film; '
                              f'superfluid helium exists below {helium_data.T_MAX:g} K. Set T0 and the held temperatures of '
                              'the heat physics to those of the cold experiment, or lower the heat')
-        self.surface_temperature = values
-        self.check_fraction(solver, local)
-        solver.invalidate()
+        self.rest_on(solver, values)
 
     def check_fraction(self, solver, film) -> None:
-        """A run warning where the superfluid fraction at the temperatures `film` [K] is another than at T0."""
+        """A run warning where the flow that brings evaporated helium back takes another superfluid fraction than that
+        at the temperatures `film` [K]."""
         lowest, highest = float(film.min()), float(film.max())
         fractions = helium_data.superfluid_fraction(np.array([lowest, highest, self.temperature]))
         change = float(np.abs(fractions[:2] / fractions[2] - 1.0).max())
         if change > FRACTION_CHANGE:
             warm = f'{highest:.4g} K' if highest - lowest < 1e-3 else f'between {lowest:.4g} and {highest:.4g} K'
-            follows = ('only the thickness at rest follows' if self.surface_temperature is not None else
-                       'the thickness at rest does not follow either, without the coupling heat_superfluid_temperature')
-            solver.warn_once('film temperature', f'the film is {warm} warm: its superfluid fraction changes by up to '
-                                                 f'{change:.2g} (relative), but waves and flow use the value at '
-                                                 f'{self.temperature:.4g} K everywhere; {follows}. For waves on the '
-                                                 "warm film set the setting 'temperature' of the film to that value")
+            solver.warn_once('film fraction', f'the film is {warm} warm: its superfluid fraction changes by up to '
+                                              f'{change:.2g} (relative), but the return flow uses the value at '
+                                              f'{self.temperature:.4g} K everywhere')
 
     def add_terms(self, solver, film) -> None:
         """The third field on a new linear film: SuperfluidFilmBase.add_linear_term."""
@@ -613,7 +654,9 @@ class FilmHeatModel:
         if self.vapour is not None:
             exchange = vapour_exchange(self.temperature, *self.vapour, chemical_potential=self.wave_potential(solver))
         conductance = 0.0
-        for mask, value, solid in self.conductances:
+        for mask, value, solid, law in self.conductances:
+            if law == CUBIC:
+                value = value * (self.temperature / self.start) ** 3
             conductance = conductance + (value * solver.elements_in(mask) if solid is None else
                                          self._with_solid(solver, mask, value, solid))
         self.heat = FilmHeat(film, self.temperature, entropy=self.entropy, specific_heat=self.specific_heat,
@@ -625,7 +668,7 @@ class FilmHeatModel:
     @property
     def follows_frequency(self) -> bool:
         """Whether the terms of the film depend on omega."""
-        return any(solid is not None for _, _, solid in self.conductances)
+        return any(solid is not None for _, _, solid, _ in self.conductances)
 
     def at_frequency(self, omega) -> bool:
         """Take G_eff at omega [rad/s] from the next linear film on; True when the present one is out of date."""
@@ -726,6 +769,10 @@ def mode_groups(modes) -> list:
         else:
             groups.append([mode])
     return groups
+
+
+def span(low, high) -> str:
+    return f'{low:.6g}' if high - low <= 1e-6 * high else f'{low:.6g} to {high:.6g}'
 
 
 def _smallest_extent(solver, mask) -> float:

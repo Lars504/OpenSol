@@ -21,8 +21,10 @@ back; the same exchange in a run in time (GasExchange). Host numpy."""
 # with T.
 #
 # Solid and film: q = G (T_s - T), G the substrate_conductance (without that feature T = T_s). The heat physics asks for
-# q and dq/dT_s at T_s; T follows from the scalar equation. Above T_MAX and below LOWEST x T0 the law goes on along its
-# tangent: only iterates get there, a solution there is refused.
+# q and dq/dT_s at T_s; T follows from the scalar equation. With a conductance that grows as T^3 (thermal.CUBIC) the
+# flux is G (T_s^4 - T^4) / (4 T0^3) as in a run in time (heating.py), with the slopes G (T_s / T0)^3 and G (T / T0)^3.
+# Above T_MAX and below LOWEST x T0 the law goes on along its tangent: only iterates get there, a solution there is
+# refused.
 #
 # Gas.  'reservoir': the cell keeps p_g = p_0 (x = 1). A film part then loses or gains helium for good, which a
 #   held_edge must bring. 'closed': what evaporates in one place condenses in another. In a steady state no film PART
@@ -45,8 +47,10 @@ import math
 
 import numpy as np
 
+from ...model.definition_quantum import noticed_heating
 from . import helium_data
 from .helium_data import SPECIFIC_GAS_CONSTANT
+from .thermal import CUBIC, span
 
 CLOSED, RESERVOIR = 'closed', 'reservoir'
 GASES = (CLOSED, RESERVOIR)
@@ -104,8 +108,9 @@ class GasExchange:
 
 class FilmEvaporation:
     """The surface law of a film solver (`solver.evaporation`) for a heat physics on its mesh; T0, L, p_sat, beta, s and
-    G are those of the film's features. plate_thickness [m]: planar film on a plate that the heat physics draws in the
-    plane; None: the film lies on edges or faces. critical_velocity [m/s] or None."""
+    G are those of the film's features at the setting T0, also when the waves have another temperature.
+    plate_thickness [m]: planar film on a plate that the heat physics draws in the plane; None: the film lies on edges
+    or faces. critical_velocity [m/s] or None."""
 
     needs_vapour = True                        # a subclass may do without evaporation
 
@@ -123,34 +128,51 @@ class FilmEvaporation:
                              'solid takes none')
         self.film, self.gas = film, gas
         self.plate_thickness, self.critical_velocity = plate_thickness, critical_velocity
-        self.temperature = model.temperature                                                   # T0 [K]
+        self.temperature = model.start                                                         # T0 [K]
+        self.vapour, self.entropy = model.vapour, model.entropy                                # at T0, kept
         self.entities, self.solids = space.element_entities, space.parent_elements
         self.part, self.areas = space.component_of_element, space.element_areas
         self.count = space.n_components
         self.part_areas = np.bincount(self.part, self.areas, minlength=self.count)
-        self.conductance = self._conductance(model)
+        self.conductance, self.cubic = self._conductance(model)
         self._potential = None                 # (parts,) mu_0 a coupling injected; None: ask the film
         self.gas_ratio = np.ones(self.count)   # x of the header
         self._point = None                     # the last linearisation
         self.evaporating = self.heat = self.film_temperatures = None  # J, q, T per film element of the settled solution
         self._flow = None                      # (film profile, J, velocity) of return_flow
 
-    def _conductance(self, model):
-        """(m,) G [W/(m^2 K)] in series between solid and film, None: equally warm."""
+    def _conductance(self, model) -> tuple:
+        """((m,) G [W/(m^2 K)] at T0 in series between solid and film, None: equally warm; (m,) the part of G that grows
+        as T^3, None without one)."""
         if not model.conductances:
-            return None
-        total = sum(value * self.film.elements_in(mask) for mask, value, _ in model.conductances)
+            return None, None
+        total = sum(value * self.film.elements_in(mask) for mask, value, _, _ in model.conductances)
         if not (total > 0.0).all():
             raise ValueError(f'{self.film.label}: substrate_conductance covers a part of the film only, so elsewhere '
                              'no heat would get from the solid into the film: select every coated object')
-        return total
+        cubic = [value * self.film.elements_in(mask) for mask, value, _, law in model.conductances if law == CUBIC]
+        return total, sum(cubic) if cubic else None
+
+    def _radiated(self, temperature) -> tuple:
+        """(T^4 / (4 T0^3) [K], its slope (T / T0)^3); on along its tangent below LOWEST x T0, for iterates only."""
+        inside = np.maximum(temperature, LOWEST * self.temperature)
+        slope = (inside / self.temperature) ** 3
+        return 0.25 * inside * slope + slope * (temperature - inside), slope
+
+    def _into_film(self, solid, film, conductance, cubic) -> tuple:
+        """(heat [W/m^2] from the solid at T_s into the film at T, its slope with T_s, that with -T)."""
+        heat = conductance * (solid - film)
+        if cubic is None:
+            return heat, conductance, conductance
+        (given, by_solid), (taken, by_film) = self._radiated(solid), self._radiated(film)
+        return (heat + cubic * ((given - taken) - (solid - film)), conductance + cubic * (by_solid - 1.0),
+                conductance + cubic * (by_film - 1.0))
 
     # ---- the law ----
     def _coefficients(self) -> tuple:
         """(nu_0 per part, b per part) of the header."""
-        heat = self.film.film_heat
         potential = self.film.profile.chemical_potential if self._potential is None else self._potential
-        return gas_law(self.temperature, heat.vapour, heat.entropy, potential)
+        return gas_law(self.temperature, self.vapour, self.entropy, potential)
 
     def inject(self, potential) -> None:
         """mu_0 [m^2/s^2] per film part."""
@@ -173,15 +195,16 @@ class FilmEvaporation:
         beyond = temperature - inside
         return emitted + slope * beyond, slope, heat + heat_slope * beyond, heat_slope
 
-    def _film_at(self, solid, conductance, *coefficients) -> np.ndarray:
-        """T [K] of the film with G (T_s - T) = q(T): Newton on a rising convex function, from the right after one
-        step."""
+    def _film_at(self, solid, conductance, cubic, *coefficients) -> np.ndarray:
+        """T [K] of the film with G (T_s - T) = q(T), or the law with T^4: Newton on a rising convex function, from the
+        right after one step."""
         temperature = np.array(solid, dtype=np.float64)
         if conductance is None:
             return temperature
         for _ in range(_FILM_ROUNDS):
             _, _, heat, slope = self._exchange(temperature, *coefficients)
-            step = (heat - conductance * (solid - temperature)) / (slope + conductance)
+            given, _, taken = self._into_film(solid, temperature, conductance, cubic)
+            step = (heat - given) / (slope + taken)
             temperature = temperature - step
             if float(np.abs(step).max(initial=0.0)) <= 1e-13 * self.temperature:
                 return temperature
@@ -192,21 +215,24 @@ class FilmEvaporation:
         """(q [W/m^2], dq/dT_s > 0 [W/(m^2 K)]) at T_s [K] per film element, for the present gas."""
         rate, steepness = (values[self.part] for values in self._coefficients())
         coefficients = rate, steepness, self.gas_ratio[self.part]
-        film = self._film_at(solid, self.conductance, *coefficients)
+        film = self._film_at(solid, self.conductance, self.cubic, *coefficients)
         emitted, emitted_slope, heat, slope = self._exchange(film, *coefficients)
-        share = 1.0 if self.conductance is None else self.conductance / (slope + self.conductance)      # dT / dT_s
         gas_heat = SPECIFIC_GAS_CONSTANT * (2.0 + steepness) * self.temperature * rate               # -dq/dx at fixed T
-        warmed = 0.0 if self.conductance is None else gas_heat / (slope + self.conductance)         # dT/dx at fixed T_s
+        share, warmed, kept = 1.0, 0.0, 1.0    # dT/dT_s, dT/dx at fixed T_s, part of gas_heat that the solid gets
+        if self.conductance is not None:
+            _, by_solid, by_film = self._into_film(solid, film, self.conductance, self.cubic)
+            whole = slope + by_film
+            share, warmed, kept = by_solid / whole, gas_heat / whole, by_film / whole
         self._point = {'solid': np.array(solid), 'rate': rate, 'film': film, 'emitted': emitted, 'heat': heat,
                        'by_solid': emitted_slope * share, 'by_gas': emitted_slope * warmed,
-                       'gas_heat': gas_heat * share}
+                       'gas_heat': gas_heat * kept}
         return heat, slope * share
 
     # ---- the closed gas ----
     def inflows(self):
         """(parts, m) heat into the solid per area for 1 more of x of each part, at the last linearisation; None: x is
         given."""
-        if self.gas == RESERVOIR:
+        if self.gas == RESERVOIR or not self._point['rate'].any():                             # or nothing evaporates
             return None
         flows = np.zeros((self.count, len(self.part)))
         flows[self.part, np.arange(len(self.part))] = self._point['gas_heat']
@@ -223,6 +249,7 @@ class FilmEvaporation:
                        - self.gas_ratio[self.part] * point['rate'])
         matrix = np.column_stack([total(point['by_solid'] * response) for response in responses])
         matrix[np.diag_indices(count)] += total(point['by_gas'] - point['rate'])
+        matrix[np.diag_indices(count)] += total(point['rate']) == 0.0                 # no gas over that part: x is kept
         before, change = self.gas_ratio, np.linalg.solve(matrix, -gained)
         self.gas_ratio = np.maximum(before + change, _LEAST_GAS)                               # an iterate only
         return self.gas_ratio - before
@@ -233,7 +260,7 @@ class FilmEvaporation:
         superfluid."""
         rate, steepness = (values[self.part] for values in self._coefficients())
         coefficients = rate, steepness, self.gas_ratio[self.part]
-        film = self._film_at(solid, self.conductance, *coefficients)
+        film = self._film_at(solid, self.conductance, self.cubic, *coefficients)
         lowest, highest = LOWEST * self.temperature, helium_data.T_MAX
         if not (film.min() >= lowest and film.max() <= highest):
             raise ValueError(f'{self.film.label}: with this heat the film would be between {film.min():.4g} and '
@@ -250,7 +277,8 @@ class FilmEvaporation:
             return np.asarray(solid)
         space = self.film.static_space
         rate, steepness = (values[space.component_of_dof] for values in self._coefficients())
-        return self._film_at(solid, space.nodal_average(self.conductance), rate, steepness,
+        cubic = None if self.cubic is None else space.nodal_average(self.cubic)
+        return self._film_at(solid, space.nodal_average(self.conductance), cubic, rate, steepness,
                              self.gas_ratio[space.component_of_dof])
 
     def return_flow(self) -> np.ndarray:
@@ -307,7 +335,7 @@ class FilmEvaporation:
         """Run warnings of the film about the final state."""
         if self.evaporating is None:
             return
-        self.film.film_heat.check_fraction(self.film, self.film_temperatures)
+        self._check_temperatures()
         emitted = np.bincount(self.part, self.areas * np.abs(self.evaporating), minlength=self.count)
         starved = (~self._fed(self.film._held_dofs(self.film.static_space))
                    & (np.abs(self._net_loss()) > _UNFED * emitted))
@@ -322,6 +350,18 @@ class FilmEvaporation:
                                 f'{self.return_speed():.3g} m/s, more than the critical velocity '
                                 f'{self.critical_velocity:.3g} m/s: the film cannot supply it. The warm place dries '
                                 'and gets warmer than computed here')
+
+    def _check_temperatures(self) -> None:
+        """Film and flow at another temperature than the one they are calculated for."""
+        model, start = self.film.film_heat, self.temperature
+        low, high = float(self.film_temperatures.min()), float(self.film_temperatures.max())
+        if model.surface_temperature is not None:              # the waves: FilmHeatModel.rest_messages
+            return model.check_fraction(self.film, self.film_temperatures)
+        if max(high - start, start - low) > noticed_heating(start):
+            self.film.warn_once('film temperature', (
+                f'the heat physics makes the film {span(low, high)} K warm, but its thickness and '
+                f'superfluid fraction are those at the setting, {start:.4g} K. The coupling '
+                'heat_superfluid_temperature, added to this one, lets the film take its own temperature'))
 
     # ---- snapshots ----
     def solution_state(self) -> tuple:

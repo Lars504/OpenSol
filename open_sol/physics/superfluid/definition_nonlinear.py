@@ -129,7 +129,7 @@ def _film_heat(solver, space):
             raise ValueError(f'{solver.label}: {TYPED_AND_LIGHT}')
         power.evaporates = gas is not None
         return TypedHeat(power, gas)
-    conductance = sum(value * solver.elements_in(mask)[:, None] for mask, value, _ in heat.conductances)
+    conductance = sum(value * solver.elements_in(mask)[:, None] for mask, value, _, _ in heat.conductances)
     power.vapour, power.conductance = heat.vapour, conductance
     if light is not None:
         from .light_in_time import LightHeat

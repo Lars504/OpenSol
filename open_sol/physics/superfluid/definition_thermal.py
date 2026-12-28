@@ -15,9 +15,10 @@ from .definition_common import (_PHASE_PARAM, EIGEN_STUDIES, EVAPORATION_FEATURE
 from .definition_nonlinear import CHANGE, POWER, TYPED_AND_LIGHT, WARMING_FEATURE
 from .evaporation import warmer_pressure
 from .solver import VOLUME
-from .thermal import CHANNELS, TEMPERATURE, FilmHeatModel, LossRecord, SolidImpedance
+from .thermal import CHANNELS, CONSTANT, CUBIC, TEMPERATURE, FilmHeatModel, LossRecord, SolidImpedance
 
 SUBSTRATE_FEATURE = 'substrate_conductance'
+LAW_PARAM = 'temperature_law'
 LOSS_TABLE_FEATURE, TEMPERATURE_PROBE_FEATURE = 'loss_table', 'film_temperature_probe'
 _FOUNTAIN = 'temperature of the substrate'     # registration name of the static potential: no feature is called so
 _NEED_TEMPERATURE = (EVAPORATION_FEATURE, SUBSTRATE_FEATURE, HEAT_DRIVE_FEATURE, LOSS_TABLE_FEATURE,
@@ -96,7 +97,8 @@ def _apply_substrate(ctx, solver, feature_spec, values, selection):
     if None in typed and any(value is not None for value in typed):
         raise ValueError(f"{solver.label}: '{feature_spec.name}': {_SOLID_TEXT}")
     solver.film_heat.conductances.append((ctx.domain_mask(selection.entities), float(values['conductance']),
-                                          None if None in typed else SolidImpedance(*map(float, typed))))
+                                          None if None in typed else SolidImpedance(*map(float, typed)),
+                                          values[LAW_PARAM]))
     solver.invalidate()
     return None
 
@@ -372,7 +374,16 @@ FEATURES = (
                   min_exclusive=True, optional=True,
                   help='At the temperature of the film (see conductivity): a crystal has about T^3 of it, a glass '
                        'more.',
-                  tip='Heat needed to warm a kilogram of the cold solid by one kelvin.')),
+                  tip='Heat needed to warm a kilogram of the cold solid by one kelvin.'),
+            Param(LAW_PARAM, 'choice', CONSTANT, label='When the film is warmer', choices=(CONSTANT, CUBIC),
+                  choice_labels=((CONSTANT, 'Conductance stays as typed'), (CUBIC, 'Conductance grows as T^3')),
+                  help='For a film at rest that light (steady_photons) or a heat physics makes warmer than its setting '
+                       'T0. constant: the conductance is G at every temperature. cubic: G is that at T0 and the heat '
+                       'into the solid is G (T^4 - Ts^4) / (4 T0^3) (phonon radiation, the usual law of a Kapitza '
+                       'boundary below 1 K); waves on a film at T then have G (T / T0)^3. A run in time always takes '
+                       'the cubic law. No difference while the film has the temperature of the setting.',
+                  tip='How the conductance changes when light or a heat physics warms the film.\n\nMeasured Kapitza '
+                      'conductances grow about as T^3.')),
         summary='Heat flow between the film and the solid under it (Kapitza resistance), with or without the warming '
                 'of the solid itself.',
         description='Takes G x theta [W/m^2] out of the film on the selected objects; several features on one object '

@@ -3113,19 +3113,21 @@ class _WarningLog:
 
 
 def _tell_solver_warnings(session) -> None:
-    """The runtime_warnings of the solvers that the log of the study does not hold yet."""
+    """The runtime_warnings and runtime_notes of the solvers that the log of the study does not hold yet."""
     if session.warning_log is None:
         return
     for name, solver in session.physics.items():
         for message in list(getattr(solver, 'runtime_warnings', ())):
             session.warning_log.tell_solver(name, message)
+        for note in getattr(solver, 'runtime_notes', ()):              # of the state shown now, never a warning
+            session.warning_log.tell('info', f"physics '{name}'", note)
 
 
 def tell_result_warnings(session, results) -> None:
     """Into the run log, each text once per run_study: the runtime_warnings of the solvers that the study has not
-    logged (added while results were computed), then 'physics.feature: text' of the 'warnings' (what may make a
-    result wrong) and, as info, the 'notes' of {'physics.feature': result dict}. Nothing after a build or during a run,
-    whose results are not final."""
+    logged (added while results were computed) and their runtime_notes, then
+    'physics.feature: text' of the 'warnings' (what may make a result wrong) and, as info, the 'notes' of
+    {'physics.feature': result dict}. Nothing after a build or during a run, whose results are not final."""
     log = session.warning_log
     if log is None or not session.run_finished:
         return
