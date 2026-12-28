@@ -302,7 +302,7 @@ def thermo_optic_heater_spec():
                   mode_line('monitor_line', _HEATER_LINE_X['through']),
                   GeometrySpec('heater_centre', 'point', {'x': probe_x, 'y': probe_y})],
         materials=[MaterialSpec('cladding', library='silica', selection=['all']),
-                   MaterialSpec('core', library='silicon', selection=['waveguide']),
+                   MaterialSpec('core', library='silicon', properties={'sigma_dc': 0.0}, selection=['waveguide']),
                    MaterialSpec('gold_heater', library='gold', properties={'sigma_dc': _GOLD_SIGMA_DC_OF_T},
                                 selection=['heater'])],
         physics=[PhysicsSpec('em', 'em_fdfd_ez', settings={'wavelength': _HEATER_WAVELENGTH}, features=[

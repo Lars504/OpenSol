@@ -292,8 +292,25 @@ def _layer_specs():
             study=StudySpec(type=_EIGEN_STUDY, settings={'n_resonances': 4}))
         spec.solver_defaults.backend = 'cpu'
         specs[polarization] = spec
-    specs['sheet'] = _sheet_spec()
+    specs['sheet'], specs['corner'] = _sheet_spec(), _corner_spec()
     return specs
+
+
+def _corner_spec():
+    """hz eigenfrequency run of a triangular prism in a PEC box, the mesh fine at its three corners."""
+    corners = [(0.4e-6, 0.3e-6), (1.2e-6, 0.3e-6), (0.8e-6, 1.3e-6)]
+    spec = ModelSpec(
+        title='em_fdfd_hz on triangles: mode area with a sharp corner', domain=DomainSpec(size_x=1.6e-6, size_y=1.6e-6),
+        geometry=[GeometrySpec('prism', 'polygon', {'points': corners})],
+        materials=[MaterialSpec('high', properties={'eps_r': 12.0, 'sigma_e': 0.0}, selection=['prism'])],
+        physics=[PhysicsSpec(_PHYSICS, 'em_fdfd_hz', settings={
+            'wavelength': 1.589e-6, **{f'bc_{face}': 'pec' for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi')}},
+                             features=[FeatureSpec(_TABLE, 'resonance_table', params={'mode_volume': True})])],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=100e-9,
+                         size_points=[[x, y, 10e-9] for x, y in corners])],
+        study=StudySpec(type=_EIGEN_STUDY, settings={'n_resonances': 1}))
+    spec.solver_defaults.backend = 'cpu'
+    return spec
 
 
 def _sheet_spec():
@@ -366,7 +383,11 @@ def _check_layers(results_by_name):
         normalized[f'{polarization} row count'] = 0.0 if len(rows) == 4 else math.inf
         details[polarization] = {'computed_k0': float_list(computed)}
     sheet = results_by_name['sheet']
-    row, derived = sheet.result(_PHYSICS, _TABLE)['rows'][0], sheet.summary()['derived']
+    table, derived = sheet.result(_PHYSICS, _TABLE), sheet.summary()['derived']
+    row = table['rows'][0]
+    normalized['no corner warning on the sheet'] = math.inf if table.get('warnings') else 0.0
+    warned = ' '.join(results_by_name['corner'].result(_PHYSICS, _TABLE).get('warnings', ()))
+    normalized['corner warning on the prism'] = 0.0 if 'sharp corner' in warned else math.inf
     *exact, layer_share = _sheet_areas(2.0 * math.pi * float(row[2]) / C0)
     for name, reference in zip(('area', 'area_beside'), exact):
         normalized[f'mode {name}'] = abs(derived[name] / reference - 1.0) / _SHEET_TOLERANCE
@@ -554,7 +575,8 @@ FDFD_FEM_SELFTESTS = (
             'the same) against the closed '
             f'form within {_SHEET_TOLERANCE:g}, equal to the mode_area of the resonance_table; the integral, the '
             'maximum and the integral over the layer against the magnetic energy, to the same tolerance. Pins the '
-            'one-sided reads at an outline where E jumps.'),
+            'one-sided reads at an outline where E jumps. corner: the table of a prism whose largest energy density '
+            'lies at a corner warns, that of the sheet does not.'),
         specs=_layer_specs,
         check=_check_layers),
     SelfTestCase(

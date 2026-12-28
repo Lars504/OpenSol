@@ -952,7 +952,15 @@ MODE_VOLUME_PARAM = Param(
          'period; a polar sector: of the sector). The same number as a derived value of operation \'mode_volume\' of '
          'eps_r * e_intensity (H_z physics: of eps_xx * (ex_re**2 + ex_im**2) + eps_yy * (ey_re**2 + ey_im**2), '
          'for a turned crystal + 2 * eps_xy * (ex_re * ey_re + ex_im * ey_im)). On '
-         'rectangular cells a maximum at a curved outline converges slowly. Needs no solve.',
+         'rectangular cells a maximum at a curved outline converges slowly. At a sharp corner of a dielectric or metal '
+         'the field in the plane (H_z, axisymmetric and 3D physics; not E_z) has no bound: where the maximum lies '
+         'there, the value falls as the mesh or the outline gets finer and means nothing (the table warns on triangle '
+         'meshes; elsewhere compare two meshes). Derived values that hold: operation \'mode_volume\' with a point '
+         'object (point), which divides by the density there, for an emitter at that place; and w1**2 / w2 of the '
+         'integrals w1 of the density and w2 of its square, which corners hardly change (another definition, larger). '
+         'The two '
+         'partners of a degenerate pair come in any mixture, and a standing wave has up to half the mode volume of a '
+         'travelling one. Needs no solve.',
     tip='Lists how tightly each resonance confines the light: the space it fills, as a volume (2D: an area).')
 MODE_NUMBERS_PARAM = Param(
     'mode_numbers', 'bool', False, label='Mode numbers of a round device',
@@ -966,9 +974,11 @@ MODE_NUMBERS_PARAM = Param(
 MODE_CENTRE_PARAM = Param(
     'mode_centre', 'ref', None, label='Centre object', ref_kind='geometry', optional=True,
     visible_if=(('mode_numbers', (True,)),),
-    help="Circle, ellipse or point object at the centre of the mode numbers; empty = the centre shared by all circles "
-         'and ellipses of the model. A polygon needs a point object.',
-    tip='The object that marks the centre of the device. Leave empty when all circles of the model share one centre.')
+    help="Object with a centre (circle, ellipse, polar_curve; a point object marks its own place) at the centre of the "
+         'mode numbers; empty = the centre shared by all circles, ellipses and r(phi) curves of the model. A '
+         'rectangle, polygon, spline or combined object needs a point object.',
+    tip='The object that marks the centre of the device. Leave empty when all circles, ellipses and r(phi) curves of '
+        'the model share one centre.')
 RESONANCE_TABLE_PARAMS = (MIN_Q_FACTOR_PARAM, MODE_VOLUME_PARAM, MODE_NUMBERS_PARAM, MODE_CENTRE_PARAM)
 
 

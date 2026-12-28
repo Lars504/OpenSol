@@ -348,7 +348,7 @@ def fdfd_band_diagram_spec():
                     ParameterSpec('k_fraction', _K_FRACTIONS[-1], 'Bloch kx in units of 2 pi / a (Gamma-X: 0-0.5)')],
         domain=DomainSpec(size_x=_LATTICE, size_y=_LATTICE),
         geometry=[GeometrySpec('rod', 'circle', {'cx': centre, 'cy': centre, 'r': _ROD_RADIUS})],
-        materials=[MaterialSpec('rod', properties={'eps_r': _ROD_EPS_R}, selection=['rod'])],
+        materials=[MaterialSpec('rod', properties={'eps_r': _ROD_EPS_R, 'sigma_e': 0.0}, selection=['rod'])],
         physics=[PhysicsSpec(_PHYSICS_NAME, 'em_fdfd_ez',
                              settings={**periodic, 'bloch_kx': 'k_fraction * 2 * pi / a',
                                        'wavelength': _FDFD_BAND_TARGET_WAVELENGTH},

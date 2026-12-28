@@ -177,10 +177,11 @@ CONTRACTS = (
     Contract('fem_squeeze_film_light', 'fem.squeeze_film imports only fem.mesh at module level (fem.harmonic inside '
              'functions): model.definition_helpers imports its constants', importers=('fem.squeeze_film',),
              scope='module', only=('fem.mesh',)),
-    Contract('model_base', 'model expressions / schema / spec / geometry import only core, each other and '
-             'solvers.roles at module level', scope='module',
-             importers=('model.expressions', 'model.schema', 'model.spec', 'model.geometry'),
-             only=tree('core') + ('model.expressions', 'model.schema', 'model.spec', 'model.geometry', 'solvers.roles')),
+    Contract('model_base', 'model expressions / schema / spec / geometry / curve_chords import only core, each other '
+             'and solvers.roles at module level', scope='module',
+             importers=('model.expressions', 'model.schema', 'model.spec', 'model.geometry', 'model.curve_chords'),
+             only=tree('core') + ('model.expressions', 'model.schema', 'model.spec', 'model.geometry',
+                                  'model.curve_chords', 'solvers.roles')),
     Contract('model_analytic', 'model.analytic imports only model.expressions at module level (GUI-thread safe)',
              importers=('model.analytic',), scope='module', only=('model.expressions',)),
     Contract('model_result_views', 'model.result_views (the result-view data both GUIs share) imports only '

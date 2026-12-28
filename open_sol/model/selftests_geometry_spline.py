@@ -176,8 +176,9 @@ def _three_d_checks(add):
 
 
 def _polar_curve_checks(checks):
-    """r0 (1 + d cos(n phi)): equal steps D of phi give the area N / 2 sin(D) r0^2 (1 + d^2 cos(n D) / 2) exactly, which
-    tends to pi r0^2 (1 + d^2 / 2)."""
+    """r0 (1 + d cos(n phi)) has the area pi r0^2 (1 + d^2 / 2), missed by at most the area reported between curve and
+    chords; the reported distance of steep walls against a dense sampling; corners, jumps and a tolerance."""
+    from .curve_chords import distance_from_chords
     from .geometry import resolve_geometry
 
     def values(text, **more):
@@ -185,14 +186,70 @@ def _polar_curve_checks(checks):
         return resolve_geometry(_spec([('disk', 'polar_curve', params)]),
                                 {'r0': _RADIUS, 'd': 0.02, 'n': 12.0})['disk'].values
 
-    step = 2.0 * math.pi / 360
-    expected = 180.0 * math.sin(step) * _RADIUS ** 2 * (1.0 + 0.5 * 0.02 ** 2 * math.cos(12.0 * step))
-    checks.add_relative('polar_curve_area', _shoelace(values('r0*(1 + d*cos(n*phi))')['points']), expected, _EXACT_RTOL)
-    circle_error = _RADIUS * (1.0 - math.cos(0.5 * step))
+    def radii(shape):
+        return np.hypot(*(np.asarray(shape['points']) - np.array(_CENTRE)).T)
+
+    dented = values('r0*(1 + d*cos(n*phi))')
+    missed = abs(_shoelace(dented['points']) - math.pi * _RADIUS ** 2 * (1.0 + 0.5 * 0.02 ** 2))
+    checks.add('polar_curve_area', missed <= dented['chord_area'] < 1e-3 * _RADIUS ** 2, missed / _RADIUS ** 2)
+    dents = radii(dented).reshape(12, -1)
+    checks.add('polar_curve_equal_dents', np.ptp(dents, axis=0).max() <= 1e-9 * _RADIUS, dents.shape)
+    circle_error = _RADIUS * (1.0 - math.cos(math.pi / 360))
     checks.add_relative('polar_curve_chord_error', values('r0')['chord_error'], circle_error, 1e-9)
+    # steep walls: the reported distance against 2000 points per chord, and far below that of equal steps of phi
+    steep = values('r0*(1 + d*tanh(20*cos(n*phi)))', angle=0.0)
+    vertices = np.asarray(steep['points']) - np.array(_CENTRE)
+    phi = (np.arange(720000) + 0.5) * 2.0 * math.pi / 720000
+    curve = (_RADIUS * (1.0 + 0.02 * np.tanh(20.0 * np.cos(12.0 * phi))))[:, None] * np.column_stack(
+        [np.cos(phi), np.sin(phi)])
+
+    def largest_distance(ends):
+        start = np.searchsorted(np.arctan2(ends[1:, 1], ends[1:, 0]) % (2.0 * math.pi), phi)
+        return float(distance_from_chords(curve, ends[start], np.roll(ends, -1, axis=0)[start]).max())
+
+    checks.add_relative('polar_curve_steep_chord_error', steep['chord_error'], largest_distance(vertices), 1e-2)
+    equal = largest_distance(curve[(np.arange(360) * 2000)])
+    checks.add('polar_curve_steep_gain', steep['chord_error'] < 0.1 * equal, steep['chord_error'] / equal)
+    square = values('r0/max(abs(cos(phi)), abs(sin(phi)))')
+    checks.add_relative('polar_curve_square', _shoelace(square['points']), 4.0 * _RADIUS ** 2, 1e-9)
+    checks.add('polar_curve_square_chords', len(square['points']) == 8, len(square['points']))
+    teeth = values('r0*(1 + d*(cos(n*phi) > 0.5))')   # a third of the turn is raised
+    expected = math.pi * _RADIUS ** 2 * (1.0 + (1.02 ** 2 - 1.0) / 3.0)
+    checks.add_relative('polar_curve_teeth', _shoelace(teeth['points']), expected, 1e-4)
+    loose, close = (values('r0*(1 + d*cos(n*phi))', tolerance=limit) for limit in (1e-9, 1e-10))
+    checks.add('polar_curve_tolerance', 0.3e-9 < loose['chord_error'] <= 1e-9 and close['chord_error'] <= 1e-10
+               and len(loose['points']) < 0.5 * len(close['points']), [len(loose['points']), len(close['points'])])
+    checks.add_raises('polar_curve_refuses_too_close', lambda: values('r0*(1 + d*cos(n*phi))', tolerance=1e-15))
     for name, text in (('jump', 'r0*(1 + d*cos(12.5*phi))'), ('zero', 'r0*cos(phi)'), ('not_finite', 'r0*log(phi)'),
                        ('missed_dents', 'r0*(1 + d*cos(360*phi))'), ('unknown_name', 'r0*x')):
         checks.add_raises(f'polar_curve_refuses_{name}', lambda text=text: values(text))
+
+
+def _chord_tolerance_checks(add):
+    """A spline with a tolerance keeps its points and stays within it with fewer chords than equal ones take; validation
+    warns of coarse chords in a resonance study only, and its remedy ends the warning."""
+    from .schema import EIGENFREQUENCY_STUDY
+    from .validate import validate
+
+    points = [(0.4 * _UM, 0.4 * _UM), (1.6 * _UM, 0.45 * _UM), (1.65 * _UM, 0.5 * _UM), (1.0 * _UM, 1.6 * _UM)]
+    equal = _shapes([('blob', 'spline', {'points': points, 'segments': 64})])['blob'].values
+    placed = _shapes([('blob', 'spline', {'points': points, 'tolerance': equal['chord_error']})])['blob'].values
+    add('spline_tolerance', placed['chord_error'] <= equal['chord_error']
+        and set(points) <= set(placed['points']) and len(placed['points']) < 0.6 * len(equal['points']),
+        len(placed['points']))
+
+    def warnings(segments, study):
+        spec = _spec([('disk', 'polar_curve', {'cx': _CENTRE[0], 'cy': _CENTRE[1], 'segments': segments,
+                                               'r': f'{_RADIUS}*(1 + 0.1*tanh(20*cos(8*phi)))'}),
+                      ('hole', 'circle', {'cx': _CENTRE[0], 'cy': _CENTRE[1], 'r': 0.6 * _RADIUS}),
+                      ('ring', 'difference', {'base': 'disk', 'subtract': ['hole']})])
+        spec.study.type = study
+        return [issue.message for issue in validate(spec) if 'chords of the curve' in issue.message]
+
+    coarse = warnings(80, EIGENFREQUENCY_STUDY)
+    add('resonance_warning', len(coarse) == 1 and "'ring'" in coarse[0] and not warnings(80, 'frequency_domain'), coarse)
+    remedy = int(coarse[0].split('segments ')[1].split()[0]) if coarse else 80
+    add('resonance_warning_remedy', not warnings(remedy, EIGENFREQUENCY_STUDY), remedy)
 
 
 def _check_geometry(results_by_name):
@@ -204,6 +261,7 @@ def _check_geometry(results_by_name):
     _array_checks(add)
     _three_d_checks(add)
     _polar_curve_checks(checks)
+    _chord_tolerance_checks(add)
     return checks.result()
 
 
@@ -247,9 +305,12 @@ GEOMETRY_SPLINE_SELFTEST_CASES = (
             'of the sampled polygon. Refused: 2 points, collinear points, a repeated point, segments 1, an unknown '
             'curve, too many vertices. Array copies move points and control points; a 3D prism holds its mid-height '
             f'centre only between z0 and z1 and a {_TAPER_ANGLE:g} deg taper shrinks the area like a cone. A '
-            'polar_curve r0 (1 + d cos(n phi)) has the area N / 2 sin(D) r0^2 (1 + d^2 cos(n D) / 2) of its N chords '
-            'of D = 2 pi / N exactly, a circle leaves its chords by the sagitta; a jump at 2 pi, r <= 0, infinite r, '
-            'dents between the chords and unknown names are refused. error = failed sub-checks, tolerance 0.'),
+            'polar_curve r0 (1 + d cos(n phi)) has the area pi r0^2 (1 + d^2 / 2) but for at most the area between '
+            'curve and chords, the same chords in every dent, and a circle leaves its chords by the sagitta; steep '
+            'dents leave them by the reported distance, below a tenth of that of equal steps of phi; a square and '
+            'teeth with vertical walls are met exactly; a tolerance is kept, on splines too with fewer chords. '
+            'Validation warns of coarse chords in a resonance study only. A jump at 2 pi, r <= 0, infinite r, dents '
+            'between the chords and unknown names are refused. error = failed sub-checks, tolerance 0.'),
         specs=lambda: {},
         check=_check_geometry,
         max_wall_time=120.0),

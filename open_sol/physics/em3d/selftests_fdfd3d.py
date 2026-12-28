@@ -642,7 +642,7 @@ def pec_box_eigenmodes_spec():
         description=PEC_BOX_EIGENMODES_DESCRIPTION,
         domain=DomainSpec(size_x=_TEMPLATE_SIZE[0], size_y=_TEMPLATE_SIZE[1], size_z=_TEMPLATE_SIZE[2]),
         geometry=[GeometrySpec('cube', 'box', cube)],
-        materials=[MaterialSpec('silicon_cube', properties={'eps_r': 12.0}, selection=['cube'])],
+        materials=[MaterialSpec('silicon_cube', properties={'eps_r': 12.0, 'sigma_e': 0.0}, selection=['cube'])],
         physics=[PhysicsSpec(_PHYSICS_NAME, _PHYSICS_TYPE,
                              settings={**{f'bc_{axis}_{side}': 'pec' for axis in 'xyz' for side in ('lo', 'hi')},
                                        'wavelength': 1.4e-6},
@@ -699,9 +699,10 @@ def nanobeam_mirror_cell_spec():
                                                'z1': 'a'}),
                   GeometrySpec('hole', 'circle', {'cx': 0.0, 'cy': 'a/2', 'r': 'd/2', 'z0': 0.0, 'z1': 'thickness/2',
                                                   'axis': 'y'})],
-        materials=[MaterialSpec('d2o', properties={'eps_r': 'n_d2o**2'}, selection=['all']),
-                   MaterialSpec('silicon', properties={'eps_r': 'n_si**2'}, selection=['beam']),
-                   MaterialSpec('d2o_hole', properties={'eps_r': 'n_d2o**2'}, selection=['hole'])],   # later wins
+        materials=[MaterialSpec('d2o', properties={'eps_r': 'n_d2o**2', 'sigma_e': 0.0}, selection=['all']),
+                   MaterialSpec('silicon', properties={'eps_r': 'n_si**2', 'sigma_e': 0.0}, selection=['beam']),
+                   MaterialSpec('d2o_hole', properties={'eps_r': 'n_d2o**2', 'sigma_e': 0.0},   # later wins
+                                selection=['hole'])],
         physics=[PhysicsSpec(_PHYSICS_NAME, _PHYSICS_TYPE, settings=settings,
                              features=[FeatureSpec(_TABLE, 'resonance_table')])],
         mesh=MeshSpec(mode='uniform', dx='a/16'),
