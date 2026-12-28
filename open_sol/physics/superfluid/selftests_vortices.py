@@ -619,14 +619,14 @@ def _check_paths(results_by_name):
 # ---- superfluid_film_vortex_in_light: a small disk under even light that warms it, a vortex whose friction goes as T^6,
 # and the shift of a resonance at radius r by the dent of its flow: with u = Omega z x r the pressure of the turning flow is
 # rho_s v0^2 / 2 - rho u . v0, and a film without tension answers with y = (w - mean) / (area x rho f), f = 3 alpha / d^4
-_SMALL, _GRIPS, _POWER, _GLOW = 5e-6, 0.05, 6, 2e6                          # R [m], friction, exponent, absorbed [Hz]
+_DISK_R, _GRIPS, _POWER, _GLOW = 5e-6, 0.05, 6, 2e6                          # R [m], friction, exponent, absorbed [Hz]
 
 
 def _light_specs():
-    middle, period = 1.1 * _SMALL, 6.4e-6
+    middle, period = 1.1 * _DISK_R, 6.4e-6
     return {'warm': _spec(
         'a vortex in light', [
-            FeatureSpec('one', 'vortex', [], {'positions': [[middle + 0.5 * _SMALL, middle]]}),
+            FeatureSpec('one', 'vortex', [], {'positions': [[middle + 0.5 * _DISK_R, middle]]}),
             FeatureSpec('path', 'vortex_motion', [], {'friction': _GRIPS, 'friction_law': f'T ** {_POWER}'}),
             FeatureSpec('warmth', 'film_temperature'),
             FeatureSpec('contact', 'substrate_conductance', ['disk'], {'conductance': 30.0}),
@@ -637,25 +637,25 @@ def _light_specs():
                                                      'surface_heat_to': 'film'}),
             FeatureSpec('laser', 'light_drive', [], {'photon_number': 100.0, 'detuning': 0.0})],
         StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': period, 'n_snapshots': 1}),
-        [GeometrySpec('disk', 'circle', {'cx': middle, 'cy': middle, 'r': _SMALL})], _SMALL / 6.0, 'disk',
+        [GeometrySpec('disk', 'circle', {'cx': middle, 'cy': middle, 'r': _DISK_R})], _DISK_R / 6.0, 'disk',
         size=(2.0 * middle, 2.0 * middle), settings={'time_step': period / 20.0, 'temperature': 0.8})}
 
 
 def _dent_shift(place, weight) -> float:
     """[Hz] for w(r / R) [rad/s per m of the whole film], the vortex at `place` [m] from the middle."""
     nodes, weights = np.polynomial.legendre.leggauss(120)
-    area, turns = math.pi * _SMALL ** 2, CIRCULATION_QUANTUM / (2.0 * math.pi * (_SMALL ** 2 - place ** 2))
+    area, turns = math.pi * _DISK_R ** 2, CIRCULATION_QUANTUM / (2.0 * math.pi * (_DISK_R ** 2 - place ** 2))
     even = float((weights * (0.5 * (nodes + 1.0)) * weight(0.5 * (nodes + 1.0))).sum())
-    angles, image, total = 2.0 * math.pi * (np.arange(240) + 0.5) / 240, _SMALL ** 2 / place, 0.0
+    angles, image, total = 2.0 * math.pi * (np.arange(240) + 0.5) / 240, _DISK_R ** 2 / place, 0.0
     for angle in angles:                                                    # rays from the vortex, even in ln(distance)
-        reach = math.sqrt(_SMALL ** 2 - (place * math.sin(angle)) ** 2) - place * math.cos(angle)
+        reach = math.sqrt(_DISK_R ** 2 - (place * math.sin(angle)) ** 2) - place * math.cos(angle)
         width = 0.5 * math.log(reach / _CORE)
         away = _CORE * np.exp(width * (nodes + 1.0))
         x, y = place + away * math.cos(angle), away * math.sin(angle)
         apart = (x - image) ** 2 + y ** 2
         flow = CIRCULATION_QUANTUM / (2.0 * math.pi) * np.stack([
             y / apart - y / away ** 2, (x - place) / away ** 2 - (x - image) / apart])
-        answer = (weight(np.hypot(x, y) / _SMALL) - even) / (area * _RHO * 3.0 * _ALPHA / _THICKNESS ** 4)
+        answer = (weight(np.hypot(x, y) / _DISK_R) - even) / (area * _RHO * 3.0 * _ALPHA / _THICKNESS ** 4)
         pressure = _RHO * (0.5 * _FRACTION * (flow ** 2).sum(axis=0) - turns * (x * flow[1] - y * flow[0]))
         total -= float((weights * width * away ** 2 * answer * pressure).sum())
     return total / len(angles)
@@ -670,14 +670,14 @@ def _slope_error(film, middle) -> float:
     place, flow, mobile = np.array([[middle, middle]]), vortices.flow, vortices.mass_at_quadrature
     own = flow.solve(place, [1])
     still = own.velocity(vortices._cores(own.elements, own.quanta))
-    thicker = small * (5.0 + (space.dof_points[:, 0] - middle) / _SMALL)
+    thicker = small * (5.0 + (space.dof_points[:, 0] - middle) / _DISK_R)
     more, phi = np.expm1(space.values_at_quadrature(np.log1p(thicker))), np.zeros(space.n_dofs)
     phi[1:] = spsolve(space.stiffness(mobile * (1.0 + more))[1:, 1:].tocsc(),
                       -space.gradient_load((mobile * more)[..., None] * still)[1:])
     now = FilmNow(flow, phi, np.log1p(thicker), PlaceFit(vortices.edges), film.element_sizes, (place, [1], [1]),
                   FlowDivergence(space, mobile).slope(still), _CORE)
     found = now.at_vortices(place, [1], [1], own.elements, own.reference)[0][0]
-    pull = CIRCULATION_QUANTUM / (4.0 * math.pi) * math.log(_CORE / _SMALL) * small / _SMALL
+    pull = CIRCULATION_QUANTUM / (4.0 * math.pi) * math.log(_CORE / _DISK_R) * small / _DISK_R
     return float(np.hypot(found[0], found[1] - pull) / abs(pull))
 
 
@@ -700,15 +700,15 @@ def _check_light(results_by_name):
     checks.add_bound('film_warmed', drag / _GRIPS, 1.5, at_least=True)
     checks.add_relative('friction_of_a_warm_film', (loss[-1] - loss[-2]) / step,
                         drag * CIRCULATION_QUANTUM * _MASS * speed ** 2 / (1.0 + drag ** 2), 1e-2)
-    space, middle = film.static_space, 1.1 * _SMALL
+    space, middle = film.static_space, 1.1 * _DISK_R
     checks.add_bound('pull_of_a_slope', _slope_error(film, middle), 5e-3)
 
     def weight(radius):
         return 1e18 * np.exp(-((radius - 0.7) / 0.5) ** 2)
-    shift = FlowShift(film, space.load(weight(np.linalg.norm(space.points - middle, axis=-1) / _SMALL)) / space.area)
+    shift = FlowShift(film, space.load(weight(np.linalg.norm(space.points - middle, axis=-1) / _DISK_R)) / space.area)
     for place in (0.3, 0.6):
-        checks.add_relative(f'dent_at_{place:g}', shift(VortexArray([[middle, middle + place * _SMALL]], [1], [])) / (
-            2.0 * math.pi), _dent_shift(place * _SMALL, weight), 5e-3)
+        checks.add_relative(f'dent_at_{place:g}', shift(VortexArray([[middle, middle + place * _DISK_R]], [1], [])) / (
+            2.0 * math.pi), _dent_shift(place * _DISK_R, weight), 5e-3)
     return checks.result()
 
 

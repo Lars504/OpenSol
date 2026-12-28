@@ -124,6 +124,7 @@ import numpy as np
 from ...model.definition_quantum import noticed_heating
 from . import helium_data
 from .helium_data import SPECIFIC_GAS_CONSTANT
+from .laws import NoFiniteFilm
 
 TEMPERATURE = 'temperature'    # name of the field, its equation and the solver's source slot
 SOLID_TEMPERATURE = 'solid_temperature'        # of FilmHeat.add_solid
@@ -135,6 +136,7 @@ _NO_LOSS = 1e-11               # and the same as a share of omega x energy (1 / 
 _GROUP = 1e-3                  # modes closer than this (relative) are solved together, with G_eff at their mean
 _SETTLED = (1e-3, 1e-10)       # own_frequencies: change of omega against Im omega, against |omega|
 _MAX_ROUNDS = 12
+_LEFT_SETTLED = 1e-9           # left_vectors: relative change of a vector in a round
 _SAME = 1e-9                   # relative: a mean temperature this near to the setting is the setting
 CORNER_LOSS, CORNER_SHIFT = 0.05, 1e-3      # part of the loss, of the frequency that hangs on the mesh beside corners:
                                            # above them a warning follows
@@ -554,6 +556,31 @@ class FilmHeatModel:
         potential = -self._entropy_integral(temperature)
         return potential if self.lifted is None else potential + self.lifted[space.component_of_element][:, None]
 
+    def blame(self, solver, error, amount) -> str:
+        """'' or the sentence that names the heat where the film at rest was not found (error: laws.NoFiniteFilm or a
+        RuntimeError of the iteration) because heat draws in helium without end: over a film part, or at a hot spot.
+        amount: what solver._held_amount gives."""
+        level = amount.get('chemical_potential')
+        if self.surface_temperature is None or level is None:
+            return ''
+        space, wide = solver.static_space, isinstance(error, NoFiniteFilm)
+        left = amount['potential'] - np.broadcast_to(level, (space.n_components,))[space.component_of_element][:, None]
+        without = left - self.fountain_potential(solver, space)                      # both must be > 0 for a flat film
+        if wide:
+            area = space.component_sums(space.load(1.0))
+            left, without = (space.component_sums(space.load(own)) / area for own in (left, without))
+        if not ((left <= 0.0) & (without > 0.0)).any():
+            return ''
+        photons = 0.0 if solver.light_heating is None else solver.light_heating.photons_at_rest
+        warmest = float(self.surface_temperature[space.dof_entities].max())
+        heat, remedy = (f'the {photons:.4g} photons of steady_photons', (
+            'fewer photons, or a solid or substrate_conductance that carries the heat off better. A film that no way '
+            'along the solid leads to a cold place needs helium_supply gas')) if photons else (
+            'the coupled heat physics', 'less heat, or a solid that carries it off better')
+        return (f'. The cause is heat: {heat} would make the film {"" if wide else "at its hottest place "}'
+                f'{warmest:.4g} K warm, against {self.start:.4g} K where its helium comes from. A film that warm draws '
+                f'in helium without end (fountain effect), as this outweighs its height or pressure. Take {remedy}')
+
     def _entropy_integral(self, temperature):
         """int_T0^T s dT' [m^2/s^2]."""
         if self.typed_entropy is not None:
@@ -758,6 +785,39 @@ class FilmHeatModel:
                 return [_mode(system, omega, vector) for omega, vector in zip(omegas, vectors.T)]
         raise RuntimeError(f'{solver.label}: the wave at {group[0].frequency:.6g} Hz does not settle on a frequency '
                            'with the warming of the solid at that frequency; move target_frequency closer to it')
+
+
+def left_vectors(system, group) -> np.ndarray:
+    """(n, k) scaled left vectors l of the FilmModes z in one of `mode_groups` of a FilmSystem: l_i . (K - omega_i B)
+    = 0 and l_i . B z_j = delta_ij (no conjugates). Inverse iteration on the transposed pencil from the conjugate waves,
+    which they are without losses."""
+    from ...solvers.arpack_shift_invert import pattern_combination
+    from ...solvers.sparse_direct import factorize_host
+    waves, omegas = np.column_stack([_scaled(system, mode) for mode in group]), [mode.omega for mode in group]
+    image, back = system.capacity @ waves, system.capacity.T.tocsr()
+
+    def iterated(shift, chosen):
+        """The vectors of the waves `chosen` with one factor beside their frequency; None where that does not settle."""
+        # the pencil itself, solved transposed: factors of its transpose fill up ten times more
+        factor = factorize_host(pattern_combination([system.stiffness, system.capacity],
+                                                    [1.0, -complex(shift) * (1.0 + 1e-6)]))
+        vectors, before = np.conj(waves[:, chosen]), None
+        for _ in range(_MAX_ROUNDS):
+            vectors = factor.solve_host_block(back @ vectors, transpose=True)
+            vectors = vectors @ np.linalg.inv(image[:, chosen].T @ vectors)
+            if before is not None and (np.linalg.norm(vectors - before, axis=0)
+                                       <= _LEFT_SETTLED * np.linalg.norm(vectors, axis=0)).all():
+                return vectors
+            before = vectors
+        return None
+    together = iterated(np.mean(omegas), list(range(len(group))))
+    if together is not None:
+        return together
+    single = [iterated(omega, [number]) for number, omega in enumerate(omegas)]
+    if any(found is None for found in single):
+        raise RuntimeError(f'{system.film.name}: the waves near {group[0].frequency:.6g} Hz lie too close together to '
+                           'tell how light pushes each of them in this flow; ask for another target_frequency')
+    return np.column_stack(single)
 
 
 def mode_groups(modes) -> list:

@@ -57,8 +57,8 @@ from .filling import (FACET_TURN, LARGEST_SLOPE, SMALL_SLOPE, FilledVolumes, Vol
                       cole_saam_limit, cylinder_meniscus_limit, meniscus_limit, mouth_slope, place_text,
                       wall_goes_around)
 from .helium_cell import MEASURED_POINT, dose_state, gas_deficit
-from .laws import (SurfaceLaw, VanDerWaals, WallFills, atomic_layers, crossover_wavelength, dispersion_wavenumber,
-                   healing_length, pressure_deficit, third_sound_speed)
+from .laws import (NoFiniteFilm, SurfaceLaw, VanDerWaals, WallFills, atomic_layers, crossover_wavelength,
+                   dispersion_wavenumber, healing_length, pressure_deficit, third_sound_speed)
 from .linear import DrivenFilm, film_about
 from .modes import SearchReport, solve_film_modes
 from .renderer import STATE_FIELD_NAMES
@@ -89,7 +89,7 @@ _NM = 1e-9
 @dataclass(frozen=True)
 class HeliumState:
     """The liquid at one temperature. superfluid_fraction(h) -> rho_s / rho at the local thickness h [m] (an array),
-    of its shape."""
+    of its shape; superfluid_fraction(h, at=T): that at T [K] of the same shape (a typed one stays as it is)."""
     temperature: float                     # [K]
     density: float                         # [kg/m^3]
     surface_tension: float                 # [N/m], 0: left out
@@ -964,7 +964,12 @@ class SuperfluidFilmBase(PhysicsSolver):
                 profile = solve(start, **amount)
         except WallFills as error:
             raise _passed_on(WallFills(str(error) + self._filling_text(places)), error, amount['potential']) from error
+        except NoFiniteFilm as error:
+            raise NoFiniteFilm(f'{error}{self.heat_to_blame(error, amount)}') from error
         except RuntimeError as error:
+            hot = self.heat_to_blame(error, amount)
+            if hot:
+                raise _passed_on(RuntimeError(f'{error}{hot}'), error, amount['potential']) from error
             steep = ('' if self.filled is None else ', and so does a filled volume whose liquid surface is about to retreat '
                                                     'into it (too little helium)')
             raise _passed_on(RuntimeError(
@@ -976,6 +981,10 @@ class SuperfluidFilmBase(PhysicsSolver):
         self.counters['static_solves'] += 1
         self.counters['newton_iterations'] += profile.iterations
         return profile, slopes, amount['potential']
+
+    def heat_to_blame(self, error, amount) -> str:
+        """FilmHeatModel.blame for a film at rest that was not found."""
+        return '' if self.film_heat is None else self.film_heat.blame(self, error, amount)
 
     # ---- holes that fill and empty ----
     def flat_film(self, element, chemical_potential) -> float:

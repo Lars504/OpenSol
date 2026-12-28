@@ -300,14 +300,14 @@ def helium_state(values) -> HeliumState:
         fraction = float(values['superfluid_fraction'])
         density, tension = float(values['helium_density']), float(values['helium_surface_tension'])
 
-        def superfluid_fraction(thickness):
+        def superfluid_fraction(thickness, at=None):
             return np.full(np.shape(thickness), fraction)
     else:
         density = float(helium_data.density(temperature))
         tension = float(helium_data.surface_tension(temperature))
 
-        def superfluid_fraction(thickness):
-            return helium_data.superfluid_fraction(temperature, thickness)
+        def superfluid_fraction(thickness, at=None):
+            return helium_data.superfluid_fraction(temperature if at is None else at, thickness)
     return HeliumState(temperature, density, tension if values['surface_tension'] else 0.0, superfluid_fraction)
 
 

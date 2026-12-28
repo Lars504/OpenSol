@@ -215,7 +215,7 @@ class LightInTime:
     def build(self, stepper) -> None:
         """The light on this film, with every refusal."""
         solver, heating, drive = stepper.solver, self._heating(), self.drive
-        heating._refuse(solver, in_time=True)
+        heating.refuse(solver)
         if solver.corner_helium() is not None:
             raise ValueError(f'{self.label}: the light on helium in inner corners is not known here: leave '
                              'corner_helium out')

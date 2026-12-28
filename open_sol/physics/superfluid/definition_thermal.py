@@ -16,7 +16,6 @@ from .definition_common import (_PHASE_PARAM, EIGEN_STUDIES, EVAPORATION_FEATURE
                                 _validate_drive, _validate_probe, at_points, enabled, helium_state, point_row,
                                 solves_waves)
 from .definition_nonlinear import CHANGE, POWER, TYPED_AND_LIGHT, WARMING_FEATURE
-from .definition_vortices import FLOW_FEATURES, MOTION_FEATURE
 from .evaporation import warmer_pressure
 from .solver import VOLUME
 from .thermal import CHANNELS, CONSTANT, CUBIC, TEMPERATURE, FilmHeatModel, LossRecord, SolidImpedance
@@ -215,9 +214,6 @@ def _validate_substrate(vctx, physics_spec, feature_spec, values):
     if light:
         texts.append(f"'{light[0].name}' ({LIGHT_HEATING_FEATURE}) heats this solid: name the heat_physics there and "
                      'leave it empty here')
-    if enabled(physics_spec, *FLOW_FEATURES, MOTION_FEATURE):
-        texts.append('a solid that warms with the waves is not known with vortices or a steady flow: leave '
-                     'heat_physics empty')
     texts += heat_physics_texts(vctx, physics_spec, name, 'conductivity, density and specific_heat')
     film = vctx.values(vctx.registry.physics_type(physics_spec.type).settings, physics_spec.settings)
     cold = cold_library_warning(vctx, float(film['temperature'])) if film else ''
@@ -241,8 +237,6 @@ def _still_solid_issues(vctx, physics_spec, values) -> list:
     light = [feature for feature in light if _heats(feature)]
     if in_time:
         remedy = f'In a run in time it warms only by a {LIGHT_DRIVE_FEATURE}, with a {LIGHT_HEATING_FEATURE}'
-    elif enabled(physics_spec, *FLOW_FEATURES, MOTION_FEATURE):
-        remedy = 'With vortices or a steady flow that is not known'
     else:
         remedy = (f"Name it in heat_physics of '{(light or substrate)[0].name}' to let it warm with them; its "
                   f'conductivity, density and specific heat must hold at that temperature (setting of the film: {kelvin})')
@@ -482,7 +476,7 @@ FEATURES = (
                     '(about the wavelength / 2 pi, at most the penetration depth sqrt(2 K / (omega C)); a warning '
                     'when it is thinner) and for heat that diffuses (phonon mean free path shorter than that). With '
                     'heat_physics the solid is the drawn one, of any size: its temperature is one more field of the '
-                    'waves, at their azimuthal order (not with vortices or a flow); on a solid that vibrates too '
+                    'waves, at their azimuthal order; on a solid that vibrates too '
                     '(solid_superfluid_motion) its thermal expansion then joins both, so thermoelastic damping is in '
                     'Q. A very '
                     'large G keeps the film isothermal, a very small one makes it adiabatic; the loss is largest in '

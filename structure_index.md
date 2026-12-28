@@ -39,15 +39,15 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 1736-1829
 - open_sol/physics/semiconductor/: lines 1831-1903
 - open_sol/physics/species/: lines 1905-1914
-- open_sol/physics/superfluid/: lines 1916-2021
-- open_sol/plane_wave/: lines 2023-2029
-- open_sol/quantum/: lines 2031-2047
-- open_sol/quantum_well/: lines 2049-2056
-- open_sol/rcwa/: lines 2058-2067
-- open_sol/solvers/: lines 2069-2093
-- open_sol/thin_film/: lines 2095-2101
-- open_sol/viz/: lines 2103-2121
-- open_sol/web/: lines 2123-2160
+- open_sol/physics/superfluid/: lines 1916-2022
+- open_sol/plane_wave/: lines 2024-2030
+- open_sol/quantum/: lines 2032-2048
+- open_sol/quantum_well/: lines 2050-2057
+- open_sol/rcwa/: lines 2059-2068
+- open_sol/solvers/: lines 2070-2094
+- open_sol/thin_film/: lines 2096-2102
+- open_sol/viz/: lines 2104-2122
+- open_sol/web/: lines 2124-2161
 
 ## open_sol/
 
@@ -1972,7 +1972,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_driven_wall.py`: Self-tests of a vibrating solid driven together with its superfluid film (driven_wall.py): a gyroscope on springs, the force of the helium on a wall of any motion, a disk on a post with a vortex against its joint modes, a shaken support, ...
 - `selftests_filled.py`: Self-tests of filled_volume through the models: a plate with one hole full of helium as an outline and in 3D, the open and the filled state of one hole against their limits, refusals, and light that feels the helium in a hole.
 - `selftests_filling.py`: Self-tests of the film on bent walls and on the free surface of filled holes, on the film spaces (no model runs): the wall of a hole up to the thickness at which it fills, waves on it and around a sphere, curvature signs in both spaces, ...
-- `selftests_light_heating.py`: Self-tests of light that heats a superfluid film (light_heating): a strip whose light warms the film itself against the 3 x 3 matrix of a plane wave, one on a solid of one temperature against its own driven response, the film at rest under ...
+- `selftests_light_heating.py`: Self-tests of light that heats a superfluid film (light_heating): a strip whose light warms the film itself against the 3 x 3 matrix of a plane wave, one on a solid of one temperature and a warm disk with a vortex against their own driven ...
 - `selftests_nonlinear.py`: Self-tests of superfluid films at finite wave heights: small waves in time, energy and volume, a simple wave, a solitary wave, the frequency shift of a strip against its closed form and against runs in time, and of a disk in two film types.
 - `selftests_optomechanics.py`: Self-tests of superfluid films with light: a coated sphere (shift by a uniform film, by the lowest wave, scattering into the counter-propagating partner, deformation by stored light), a laser-driven film wave in the quantum_noise study, a ...
 - `selftests_pinning.py`: Self-tests of vortex pinning on superfluid films: places of rest, critical flow, capture and the energy balance of pinning sites, release from holes and edges, vortices torn off by waves, rough surfaces, snapshots, marks of holes.
@@ -2003,6 +2003,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `vortex_count.py`: VortexCount: how many vortices a planar superfluid film holds, from the measured splittings of its waves: signal of one quantum per wave, best weights, net number with its error
 - `vortex_flow.py`: Incompressible flow of point vortices and persistent currents on a superfluid film at rest: FilmEdges (the closed edge lines of a planar film), FilmFlow (its stream function by finite elements, the logarithms at the vortices kept analytic) ...
 - `vortex_flow_surface.py`: SurfaceFlow: the incompressible flow of point vortices, currents around edge lines and currents around handles on a film over faces of a 3D solid (its stream function by finite elements, the logarithm at each vortex kept analytic)
+- `vortex_light.py`: What light and heat do to the vortices of a film at rest: rho_s d at the temperature of every place, and how much of the energy of a vortex comes from the pull of the light, how much from the heat
 - `vortex_motion.py`: Motion of point vortices on a planar superfluid film: carried by the local superfluid velocity, slowed by mutual friction with the resting normal fluid, held by pins, released by holes and edges, born in pairs where the flow is fast, ...
 - `vortex_orbits.py`: Vortices that circle in a trap on a film at rest: OrbitLog finds their turns, since when they are held, how fast they circle and how the orbit shrinks; StillFlow is the velocity of a single one as a smooth function of its place
 - `vortex_outline.py`: RoundFilm: energy and velocity of single vortices anywhere on the film of a round body (top, rim, side, underside), from one line equation per order around the axis, and the rings of the body that hold a vortex

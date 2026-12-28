@@ -431,6 +431,9 @@ class FilmTimeStepper:
         self.areas = np.asarray(self.inertia @ np.ones(space.n_dofs)) / self.density             # int N_i dA
         self._row = 1.0 / float(self.inertia.diagonal().mean())
         profile = solver.profile
+        if solver.film_heat is not None and solver.film_heat.surface_temperature is not None:
+            raise ValueError(f'{solver.label}: a run in time starts from a film at rest of one temperature, that of '
+                             'the setting: disable steady_photons and the coupling heat_superfluid_temperature')
         self._mobile = _Mobile(helium, profile.volume.sum() / space.area)
         local = space.values_at_quadrature(profile.thickness)
         restoring = space.mass(self.density * solver.law.restoring(local)).diagonal() + self.tension.diagonal()

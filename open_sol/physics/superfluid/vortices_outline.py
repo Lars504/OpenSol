@@ -16,9 +16,9 @@ from .filling import FACET_TURN
 from .laws import CIRCULATION_QUANTUM
 from .space_curve import drawn_bends
 from .vortex_flow import AXIS_REACH, RingFlow
+from .vortex_light import SHARE_COLUMNS, LightShares, film_mass, film_temperature, is_warmed, return_flow_texts
 from .vortex_outline import LONGEST, RoundFilm
 from .vortex_outline_motion import RoundHistory, RoundMotion, RoundVortices
-from .vortex_traps import film_temperature
 from .vortices import CORE_RADIUS, MIN_EDGE_CORES, FilmVortices
 
 NOT_WITH_SPREAD = ('of spread_vortices only the mean flow around the axis is known, so nobody can say how they move '
@@ -33,6 +33,7 @@ NOT_AROUND_A_POLE = ('a persistent_current on a film that reaches the axis is a 
 OFF_OUTLINE = 1e-3             # x the length of the outline: a place this close to it lies on it
 THIN = 3e-9                    # [m] a film thinner than this at a vortex: about eight atomic layers
 LONG_ELEMENT = 10.0            # x the film thickness at a sharp rim: elements beyond it bring a warning
+ENERGY_SHARES = ('energy_by_pull', 'energy_by_heat')       # of `profile` on a film that heat warms
 
 
 @dataclass(frozen=True, eq=False)
@@ -56,6 +57,7 @@ class OutlineVortices(FilmVortices):
         self._given, self.singles = [], {}     # (feature, places, angles, quanta); {number of its ring: _Single}
         self._ring_flow = None                             # `rings`, also while the vortices are placed
         self._films = None                                 # (static profile, {part: RoundFilm})
+        self._light_shares = None                          # (static profile, LightShares)
 
     def add_singles(self, name, places, angles, quanta) -> None:
         self._given.append((name, np.asarray(places, dtype=np.float64).reshape(-1, 2),
@@ -159,15 +161,36 @@ class OutlineVortices(FilmVortices):
         if self._films is None or self._films[0] is not profile:
             self._films = profile, {}
         if part not in self._films[1]:
-            helium, thickness = self.solver.helium, self._rest_thickness
             if not 0 <= part < self.solver.static_space.n_components:
                 raise ValueError(f'{self.label}: film part {part + 1} does not exist (there are '
                                  f'{self.solver.static_space.n_components})')
-            mass = helium.density * np.asarray(helium.superfluid_fraction(thickness)) * thickness
-            self._films[1][part] = RoundFilm(self.solver.static_space, self.rings._chains[part], mass, thickness,
-                                             self._axis,
-                                             self.label)
+            self._films[1][part] = self._round_film(part, self._rest_thickness, film_mass(solver, self._rest_thickness))
         return self._films[1][part]
+
+    def _round_film(self, part, thickness, mass) -> RoundFilm:
+        return RoundFilm(self.solver.static_space, self.rings._chains[part], mass, thickness, self._axis, self.label)
+
+    def light_shares(self) -> LightShares | None:
+        """What pull and heat of light do to the film; None on a film that no heat warms."""
+        self._require_flow()
+        profile = self.solver._profile
+        if not is_warmed(self.solver):
+            return None
+        if self._light_shares is None or self._light_shares[0] is not profile:
+            self._light_shares = profile, LightShares(self.solver, self._rest_thickness)
+        return self._light_shares[1]
+
+    def heat_notes(self) -> list:
+        """What the heat does to the energy of a vortex; [] on a film that none warms."""
+        shares = self.light_shares()
+        return [] if shares is None else [shares.note(self.solver)]
+
+    def energies_by(self, part, u, core_radius, sense) -> tuple:
+        """((k,) [J] by the pull, by the heat of light) of the energy of one vortex at places u of film part `part`."""
+        def energy(film):
+            return self._round_film(part, *film).alone(u, core_radius, self.current(part), sense)[0]
+        shares = self.light_shares()
+        return shares.of(energy((shares.thickness, shares.mass)), energy)
 
     def current(self, part) -> int:
         """Quanta of the persistent currents through a film part (0-based) around its posts."""
@@ -278,8 +301,8 @@ class OutlineVortices(FilmVortices):
     # ---- along the outline ----
     def profile(self, part, core_radius, sense) -> dict:
         """Energy of one vortex and its speed against the distance along film part `part` (0-based): columns distance,
-        energy [J], velocity_around [m/s], circling_frequency [Hz], thickness, x, y [m]; energy less that of the
-        currents alone."""
+        energy [J], velocity_around [m/s], circling_frequency [Hz], thickness, x, y [m], on a warmed film also
+        ENERGY_SHARES [J]; energy less that of the currents alone."""
         film = self.film(part)
         line = film.curve(core_radius, self.current(part), sense)
         knots = np.searchsorted(film.u, line['u'])
@@ -290,14 +313,18 @@ class OutlineVortices(FilmVortices):
         for pole, end in zip(film.poles, (0, -1)):
             if pole:
                 kept[end] = True
+        places = line['u'][kept]
         line = {name: values[kept] for name, values in line.items() if name not in ('u', 'cell')}
         speed = sense * line['slope'] / (CIRCULATION_QUANTUM * line['mass'])
         crease = np.isin(knots[kept], film.crease_knots)
         speed[crease] = 0.0                                                          # held there it does not circle
+        shares = {}
+        if is_warmed(self.solver):
+            shares = dict(zip(ENERGY_SHARES, self.energies_by(part, places, core_radius, sense)))
         r = np.where(line['r'] > AXIS_REACH * line['r'].max(), line['r'], np.inf)
         return {'distance': line['s'], 'energy': line['energy'], 'velocity_around': speed,
                 'circling_frequency': speed / (2.0 * math.pi * r), 'thickness': line['thickness'],
-                'x': line['r'] + self._axis, 'y': line['z']}
+                'x': line['r'] + self._axis, 'y': line['z'], **shares}
 
     def thin_notes(self, part) -> list:
         """What a number near the sharp rims of a film part is worth; none without a sharp convex bend."""
@@ -370,10 +397,23 @@ class OutlineTraps:
         """[J] depth of the deepest trap that has a way out, 0 without one."""
         return max((ring.barrier for *_, found in self.rings() for ring in found if ring.exits), default=0.0)
 
+    @property
+    def extra_columns(self) -> tuple:
+        """Columns that `table` adds at the end."""
+        return SHARE_COLUMNS if is_warmed(self.solver) else ()
+
+    def _depth_by(self, part, ring, sense) -> list:
+        """[J] of the depth of a ring by the pull and by the heat of light."""
+        if not ring.exits:
+            return [None, None]
+        return [float(own[1] - own[0]) for own in self.vortices.energies_by(
+            part, np.array([ring.u, ring.pass_u]), self.core, sense)]
+
     def table(self) -> tuple:
-        """(rows of OUTLINE_COLUMNS, notes, warnings)."""
+        """(rows of COLUMNS, the columns of the outline and `extra_columns`, notes, warnings)."""
         friction, transverse = self.friction()
         rows, notes, warnings, bends = [], [], [], drawn_bends(self.solver.static_space, FACET_TURN)
+        warmed = is_warmed(self.solver)
         for part, sense, film, found in self.rings():
             current, heat_at = self.vortices.current(part), self.vortices.heat(film)
             if found:
@@ -402,11 +442,20 @@ class OutlineTraps:
                              ring.settling_time(friction) if ring.exits or ring.turn is None else None, None,
                              held, held, regime,
                              'point' if ring.point else 'ring', None if ring.point else ring.radius,
-                             part + 1, ring.arc, self._edge_radius(ring, film, bends)])
+                             part + 1, ring.arc, self._edge_radius(ring, film, bends),
+                             *(self._depth_by(part, ring, sense or 1) if warmed else ())])
         if not rows:
             notes.append('the film holds no trap: nowhere does the energy of a vortex have a minimum along the outline')
         if rows and friction is None:
             notes.append('no times: nobody gives the mutual friction (friction here or in a vortex_motion)')
+        if warmed:
+            axis = self.vortices._axis
+            told = return_flow_texts(self.solver, [
+                ((ring.radius + axis, ring.height), (ring.pass_radius + axis, ring.pass_height),
+                 ring.steepest / (CIRCULATION_QUANTUM * ring.mass)) if ring.exits else (None, None, math.inf)
+                for *_, found in self.rings() for ring in found])
+            notes += [*self.vortices.heat_notes(), *told[0]]
+            warnings += told[1]
         if any(all(film.poles) for _, _, film, _ in self.rings()):
             notes.append('The film covers the whole body: one vortex alone has its return flow spread evenly over it')
         return rows, notes, warnings
