@@ -58,8 +58,10 @@ objects and every registration point are in the header of `solver.py`. Here is o
 ## Waves (`linear`, `modes`)
 - Solve modes with `solve_film_modes` only. A plain shift-invert of `FilmSystem` meets a Jordan block at omega = 0,
   and with a further field ARPACK never resolves the relaxations nearest the target (header of `modes.py`).
-- Equations of a further field are scaled in rows (`FilmSystem._pivot_rows`): without it SuperLU pivots off the diagonal
-  and the factors fill up (25 x the entries, 200 x the time). A right-hand side needs the same `_row_scale`.
+- `FilmSystem` changes the rows of a further field: `_combine_rows` adds T0 s x the mass balance
+  (`add_field(per_mass=)`), `_pivot_rows` scales them. Without both SuperLU pivots off the diagonal and the factors fill
+  up (20 x the entries, 200 x the time), first in films without evaporation or conduction. Right-hand sides:
+  `right_hand_side` only.
 - Crests around the film in tables come from the solved shape (`crests`), never from a frequency or a Bessel zero.
 - Matrices of a space share the index arrays of one pattern: never sort, prune or eliminate zeros in place.
 - Degenerate modes (x / y pairs of a disk, equal separate films) come arbitrarily rotated: a test compares their span
