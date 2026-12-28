@@ -24,7 +24,7 @@ from ...fem.object_surfaces import object_facets
 from ...model.definition_gas_film import SQUEEZE_FILM_GAS_STATE_PARAMS
 from ...model.definition_helpers import (CG_ELASTIC_3D_LINEAR_ROLE, DISCRETIZATION_PARAM,
                                          cg_solver_issues, cudss_external, eigen_factorization, eigen_role,
-                                         eigen_search_counts, host_direct_back_end,
+                                         eigen_search_counts, host_direct_back_end, kept_resonance_count,
                                          element_order, linear_solver_mixed, linear_solver_multigrid,
                                          linear_solver_precision, merged_materials, on_tetrahedra,
                                          own_mirror_face_conflicts, point_cells, reduced_sweep_memory_items,
@@ -1488,7 +1488,7 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
                                      pencil_terms=3 if loaded else 2, **shift_work, **factor), *prestress]
         films = _squeeze_film_time(mesh, context)
         # band_dispersion / kerr_coefficients: their host factors at the first result read (definition_band_kerr)
-        band_kerr = band_kerr_time(context, unknowns, eigen_search_counts(context)[1],
+        band_kerr = band_kerr_time(context, unknowns, kept_resonance_count(context),
                                    bool(_periodic_axes(settings_values)), factor_scale, solve_scale)
         heating = light_heating_time(settings_values, mesh, context)
         return te.combine(parts + [item for item in (films, band_kerr, heating) if item is not None])
@@ -1563,12 +1563,11 @@ def _squeeze_film_time(mesh, context):
     if not films:
         return None
     unknowns = float(_squeeze_film_unknowns(mesh))
-    solves = float(films) * eigen_search_counts(context)[1]   # per film and kept resonance
-    item = te.TimeItem(SQUEEZE_FILM_ITEM, 'solve', solves, 'bounded',
-                       (te.HostLU(unknowns, dimensions=2, complex=True, scale=_FILM_LU_TIME_SCALE),
-                        te.HostSolve(unknowns, dimensions=2, complex=True, scale=_FILM_LU_TIME_SCALE),
-                        te.HostStream(_FILM_ENTRIES_PER_DOF * unknowns * (_COMPLEX_BYTES + INT32_BYTES)),
-                        te.PythonCalls(_FILM_PYTHON_CALLS)))
+    item = te.TimeItem(SQUEEZE_FILM_ITEM, 'solve', **kept_resonance_count(context, float(films)),
+                       ops=(te.HostLU(unknowns, dimensions=2, complex=True, scale=_FILM_LU_TIME_SCALE),
+                            te.HostSolve(unknowns, dimensions=2, complex=True, scale=_FILM_LU_TIME_SCALE),
+                            te.HostStream(_FILM_ENTRIES_PER_DOF * unknowns * (_COMPLEX_BYTES + INT32_BYTES)),
+                            te.PythonCalls(_FILM_PYTHON_CALLS)))
     return te.TimeEstimate((item,))
 
 

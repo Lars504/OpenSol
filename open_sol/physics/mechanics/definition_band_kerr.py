@@ -281,7 +281,8 @@ def band_kerr_time(context, unknowns, resonances, periodic, lu_scale, solve_scal
     """TimeEstimate of the enabled band_dispersion / kerr_coefficients features of the solid (evaluated at the first
     result read after the eigenfrequency solve): per resonance one complex host SuperLU of the bordered pencil and 1 +
     DEGENERACY_ITERATIONS solves; per Kerr wavenumber space one host SuperLU (complex in a cell) and a solve per force.
-    lu_scale / solve_scale: the tetrahedra vector stiffness over the 7-point 3D curves; None without such features."""
+    resonances: definition_helpers.kept_resonance_count; lu_scale / solve_scale: the tetrahedra vector stiffness over
+    the 7-point 3D curves; None without such features."""
     from ...model.schema import resolve_values
     from .band_dispersion import DEGENERACY_ITERATIONS
     items = []
@@ -289,8 +290,8 @@ def band_kerr_time(context, unknowns, resonances, periodic, lu_scale, solve_scal
         if not feature.enabled or feature.type not in (BAND_FEATURE, KERR_FEATURE):
             continue
         if feature.type == BAND_FEATURE:
-            items.append(te.TimeItem(BAND_ITEM, 'factorisation', float(resonances), 'bounded',
-                                     (te.HostLU(unknowns, dimensions=3, complex=True, scale=lu_scale),
+            items.append(te.TimeItem(BAND_ITEM, 'factorisation', **resonances,
+                                     ops=(te.HostLU(unknowns, dimensions=3, complex=True, scale=lu_scale),
                                       te.HostSolve(unknowns, dimensions=3, complex=True,
                                                    rhs=1 + DEGENERACY_ITERATIONS, scale=solve_scale))))
             continue
