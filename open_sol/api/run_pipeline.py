@@ -15,6 +15,7 @@ import numpy as np
 from .. import __version__
 from ..core import gpu_memory, host_memory
 from ..core.backend import default_backend_name
+from ..core.picklable_error import PicklableError
 from ..core.renderer import primary_field_info
 from ..core.solver_base import ResultNotApplicable, ResultNotSolved
 from ..io.results_io import LOG_FILE, SUMMARY_FILE, field_digest, json_safe, result_digest, write_json
@@ -44,10 +45,13 @@ _STUDY_SUMMARY_KEYS = ('optimization', 'noise_frequencies', 'n_modes', 'n_resona
                        'wavelength_sweep', 'iteration_history', 'quantum', 'parameter_study', 'resonance_window')
 
 
-class RunError(Exception):
+class RunError(PicklableError, Exception):
     """A run that failed, from run() without out_dir or with raise_on_failure: message, traceback (text), warnings of
     the build and the run before it, errors (each different one once), results (the closed Results of raise_on_failure:
-    summary(), log and what was computed; else None). The text of the exception holds the errors and the warnings."""
+    summary(), log and what was computed; else None). The text of the exception holds the errors and the warnings.
+    Sent from a worker process it keeps all but results, which arrives as None: read the run directory instead."""
+
+    not_sent = ('results',)
 
     def __init__(self, message, traceback_text, warnings=(), errors=(), results=None):
         further = [error for error in errors if error not in message and message not in error]

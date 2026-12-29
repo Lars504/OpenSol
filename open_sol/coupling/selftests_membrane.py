@@ -142,12 +142,12 @@ def _check_strip(results_by_name):
 
 
 # ---- the perforated cell (Mauranyapin E1(a) through the coupling; checked by the Bloch band case): a p = 3 um
-# cell with a centred a = 1 um square hole (phi = 1/9, sharp corners), 80 nm Si3N4 (E 250 GPa, nu 0.22) with sigma0 = 1 GPa
-# equibiaxial initial stress, plane stress, rollers on all four faces (= periodicity at zero macroscopic strain for this
-# mirror-symmetric cell), the hole void for the solid and a hole for the membrane (areal_density 0). The stationary
-# background solve relaxes the stress around the hole; <sigma_ii> = (1 / p^2) int N_ii dA / h over the membrane's
-# coupled tension (holes 0). Reference 0.7186 (Q4 N = 48 / 96 / 192 Richardson, order ~1.07 from the re-entrant
-# corners); P2 triangles at h = p / 30 over-estimate it by ~2e-3 (first order in h), tolerance 1 %.
+# cell with a centred a = 1 um square hole (phi = 1/9, sharp corners), 80 nm Si3N4 (E 250 GPa, nu 0.22) with
+# sigma0 = 1 GPa equibiaxial initial stress, plane stress, periodic at zero macroscopic strain, the hole void for the
+# solid and a hole for the membrane (areal_density 0). The stationary background solve relaxes the stress around the
+# hole; <sigma_ii> = (1 / p^2) int N_ii dA / h over the membrane's coupled tension (holes 0). Reference 0.7186 (Q4
+# N = 48 / 96 / 192 Richardson, order ~1.07 from the re-entrant corners); P2 triangles at h = p / 30 over-estimate it
+# by ~2e-3 (first order in h), tolerance 1 %.
 _CELL_PITCH = 3e-6
 _CELL_HOLE = 1e-6
 _CELL_FILM = 80e-9              # m (coupling thickness param; solid thickness setting empty)
@@ -179,13 +179,9 @@ def _cell_parts():
 # phi)); the lowest band's phase velocity 2 pi f / |k| against c_eff from the same run's tension / density integrals
 # within 0.3 % ((a) <-> (b)), axis vs diagonal within 0.3 %, and c_eff at the axis' smallest k vs the reference
 # 502.6 m/s within 0.5 % (half the static 1 % on <sigma>).
-# Solid periodicity: the 2D solid_mechanics has no periodic / Bloch setting (only solid_mechanics_3d on tetrahedra has),
-# so the solid keeps the rollers on all four faces of the static case. The mesh is meshed mirror_x / mirror_y: the mirror
-# image of each x_lo node is the x_hi node at the same y (the matching side nodes the membrane's periodic axes need), and
-# the discrete roller solution is the mirror-symmetric one, u_n = 0 and zero shear traction on the faces, i.e. the
-# periodic solution at zero mean strain. Its opposite-face roller reactions are equal and opposite, so they cancel
-# against every periodic membrane test function: the discrete equilibrium the homogenised c_eff rests on holds. A plain
-# (non-mirrored) mesh would make the roller state differ from the periodic one at the discretisation level.
+# The solid is periodic along x and y too (its static cell keeps zero mean strain), so both physics pair the same side
+# nodes: the forces across opposite faces are equal and opposite and cancel against every periodic membrane test
+# function, the discrete equilibrium that the homogenised c_eff rests on.
 # Residual errors: the (k p)^2 dispersion of the band (the k^2 extrapolation of the two k is in details) and the element
 # mean N (P0 coefficient) against the linear P2 element stress (quadratic in the small mismatch). Tolerances first
 # estimates.
@@ -202,7 +198,7 @@ def _band_run_name(direction, index):
 
 
 def _band_spec(direction, index):
-    """The perforated cell (mirror_x / mirror_y mesh) with the membrane Bloch-periodic along x and y at |k| =
+    """The perforated cell, the solid periodic, with the membrane Bloch-periodic along x and y at |k| =
     _BAND_KP[index] / p along the direction; derived integrals of the membrane tension components and areal density."""
     unit_x, unit_y = _BAND_DIRECTIONS[direction]
     wavenumber = _BAND_KP[index] / _CELL_PITCH
@@ -212,13 +208,12 @@ def _band_spec(direction, index):
     return ModelSpec(
         title=f'Self-test: perforated film cell Bloch band ({direction}, k p = {_BAND_KP[index]:g})',
         domain=DomainSpec(size_x=_CELL_PITCH, size_y=_CELL_PITCH), geometry=geometry, materials=materials,
-        physics=[PhysicsSpec(_SOLID, _SOLID_TYPE, settings={'out_of_plane': 'plane_stress'},
-                             features=[FeatureSpec('rollers', 'roller', list(_FACES))]),
+        physics=[PhysicsSpec(_SOLID, _SOLID_TYPE, settings={'out_of_plane': 'plane_stress', 'periodic_x': True,
+                                                            'periodic_y': True}),
                  PhysicsSpec(_MEMBRANE, _MEMBRANE_TYPE, settings=membrane_settings,
                              features=[FeatureSpec(_TABLE, 'resonance_table')])],
         couplings=[CouplingSpec(_COUPLING, TENSION_COUPLING, _SOLID, _MEMBRANE, params={'thickness': _CELL_FILM})],
-        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_CELL_MESH_H, mirror_x=True,
-                         mirror_y=True)],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_CELL_MESH_H)],
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
         study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _BAND_MODES}, solved_physics=[_MEMBRANE]),
         derived_values=[DerivedValueSpec('N_xx_integral', f'{_MEMBRANE}_tension_xx', [], 'integral'),
@@ -306,13 +301,11 @@ MEMBRANE_TENSION_CASES = (
         name='membrane_film_tension_cell_bloch_band',
         label='Coupling: relaxed perforated film cell tension and Bloch band vs homogenised c_eff (Mauranyapin E1)',
         description=('A 3 um cell with a centred 1 um square hole (sharp corners), 80 nm Si3N4 film (E 250 GPa, nu '
-                     '0.22, sigma0 = 1 GPa equibiaxial initial stress; hole: areal_density 0) on a mirror_x / mirror_y '
-                     'P2 triangle mesh h = p / 30: the plane-stress solid '
-                     '(no periodic setting in 2D, so mirror rollers on all faces: on the mirror-symmetric mesh the '
-                     'discrete periodic state at zero mean strain) relaxes as background (solved_physics '
-                     "['membrane']), solid_membrane_tension (thickness param 80 nm) writes N = h sigma: <N_ii> / (h "
-                     'sigma0) = int tension_ii dA / (h sigma0 p^2) of the first run against the extrapolated Q4 '
-                     f'reference {_CELL_REFERENCE:g} (mauranyapin2021 E1) within {_CELL_TOLERANCE:g} '
+                     '0.22, sigma0 = 1 GPa equibiaxial initial stress; hole: areal_density 0) on a P2 triangle mesh '
+                     'h = p / 30: the plane-stress solid (periodic_x / _y at zero mean strain) relaxes as background '
+                     "(solved_physics ['membrane']), solid_membrane_tension (thickness param 80 nm) writes N = h sigma: "
+                     '<N_ii> / (h sigma0) = int tension_ii dA / (h sigma0 p^2) of the first run against the extrapolated '
+                     f'Q4 reference {_CELL_REFERENCE:g} (mauranyapin2021 E1) within {_CELL_TOLERANCE:g} '
                      'for xx and yy; and the membrane eigen solve runs on '
                      'the Bloch cell (periodic_x / _y, no clamp, no bending) at |k| p = '
                      f"{', '.join(f'{value:g}' for value in _BAND_KP)} along x and the diagonal: the lowest band "

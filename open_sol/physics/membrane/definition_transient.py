@@ -4,7 +4,8 @@ time_function Param of the loads, the MembraneDynamics of create, the initial_va
 and the memory / run-time estimate additions. Light at import (transient.py is numpy only)."""
 from ...core import time_estimate as te
 from ...core.constants import FACES
-from ...core.memory_estimate import FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, solver_item
+from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES,
+                                     MemoryEstimate, solver_item)
 from ...core.model_check import reported_elsewhere
 from ...model.definition_helpers import (cudss_external, evaluates_to, on_triangles, resolved_back_end,
                                          selected_material_data, uses_time)
@@ -409,13 +410,13 @@ def time_domain(context) -> bool:
 
 
 def transient_memory(dofs, entries, factor_bytes, cudss, device_items, host_items, run_items, stretches=False,
-                     triangles=True) -> MemoryEstimate:
+                     triangles=True, in_plane_factor=0) -> MemoryEstimate:
     """The whole time-domain estimate: the caller's device / host / run items (element state, assembled pencil,
     assembly) + the real K, C, M and effective-matrix copies (host CSR), the effective factor of the 'linear' role
-    (host: half the complex heuristic factor_bytes; cuDSS: outside the pool, real LDL^T), the state and step vectors on
-    the run backend (+ the device K, C, M of a cuDSS run) and the series buffers (a guess: SERIES_INITIAL_ROWS rows of
-    a few outputs); stretches: the operators of stretching.py and on triangles its in-plane factor (2 unknowns per
-    dof)."""
+    (host: the complex factor_bytes with real values, twice; cuDSS: outside the pool, real LDL^T), the state and step
+    vectors on the run backend (+ the device K, C, M of a cuDSS run) and the series buffers (a guess:
+    SERIES_INITIAL_ROWS rows of a few outputs); stretches: the operators of stretching.py and on triangles its in-
+    plane factor (in_plane_factor bytes on the host)."""
     host = list(host_items) + [('time domain: real K, C, M, effective matrix (host CSR)',
                                 _CSR_COPIES * FLOAT64_CSR_ENTRY_BYTES * entries)]
     run = list(run_items) + [('time domain state and step vectors (float64)', _STEP_VECTORS * FLOAT64_BYTES * dofs),
@@ -428,8 +429,8 @@ def transient_memory(dofs, entries, factor_bytes, cudss, device_items, host_item
         factors = ((solver_item('linear', 'time domain effective-matrix cuDSS factor (real)'), dofs, entries,
                     FLOAT64_BYTES, 2, False),)
     else:
-        host.append((solver_item('linear', 'time domain effective-matrix factor (real, host heuristic)'),
-                     factor_bytes // 2))
+        host.append((solver_item('linear', 'time domain effective-matrix and start factors (real)'),
+                     int(2 * factor_bytes * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES)))
     if stretches:
         size = stretching_operator_bytes(dofs, triangles)
         host.append((STRETCHING_OPERATORS, size))
@@ -439,7 +440,7 @@ def transient_memory(dofs, entries, factor_bytes, cudss, device_items, host_item
             factors += ((solver_item('linear', 'in-plane cuDSS factor of the stretched film (real)'), 2 * dofs,
                          4 * entries, FLOAT64_BYTES, 2, False),)
         elif triangles:
-            host.append((solver_item('linear', STRETCHING_FACTOR), 2 * factor_bytes))
+            host.append((solver_item('linear', STRETCHING_FACTOR), in_plane_factor))
     return MemoryEstimate.from_items(tuple(device_items), host_items=tuple(host), run_items=tuple(run),
                                      **cudss_external(factors))
 
