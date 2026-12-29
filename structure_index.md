@@ -16,38 +16,38 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/laser/: lines 467-474
 - open_sol/materials/: lines 476-545
 - open_sol/mesh_study/: lines 547-557
-- open_sol/model/: lines 559-709
-- open_sol/photonic_circuit/: lines 711-730
-- open_sol/photonic_link/: lines 732-746
-- open_sol/physics/: lines 748-752
-- open_sol/physics/acoustics/: lines 754-807
-- open_sol/physics/ale/: lines 809-815
-- open_sol/physics/em/: lines 817-969
-- open_sol/physics/em/solvers/: lines 971-995
-- open_sol/physics/em3d/: lines 997-1094
-- open_sol/physics/eme/: lines 1096-1117
-- open_sol/physics/fluid/: lines 1119-1150
-- open_sol/physics/heat/: lines 1152-1196
-- open_sol/physics/magnetic/: lines 1198-1364
-- open_sol/physics/mechanics/: lines 1366-1644
-- open_sol/physics/membrane/: lines 1646-1681
-- open_sol/physics/migration/: lines 1683-1691
-- open_sol/physics/moisture/: lines 1693-1701
-- open_sol/physics/nlfd/: lines 1703-1736
-- open_sol/physics/particles/: lines 1738-1746
-- open_sol/physics/pde/: lines 1748-1760
-- open_sol/physics/potential/: lines 1762-1855
-- open_sol/physics/semiconductor/: lines 1857-1929
-- open_sol/physics/species/: lines 1931-1940
-- open_sol/physics/superfluid/: lines 1942-2068
-- open_sol/plane_wave/: lines 2070-2076
-- open_sol/quantum/: lines 2078-2094
-- open_sol/quantum_well/: lines 2096-2103
-- open_sol/rcwa/: lines 2105-2114
-- open_sol/solvers/: lines 2116-2140
-- open_sol/thin_film/: lines 2142-2148
-- open_sol/viz/: lines 2150-2168
-- open_sol/web/: lines 2170-2207
+- open_sol/model/: lines 559-710
+- open_sol/photonic_circuit/: lines 712-731
+- open_sol/photonic_link/: lines 733-747
+- open_sol/physics/: lines 749-753
+- open_sol/physics/acoustics/: lines 755-808
+- open_sol/physics/ale/: lines 810-816
+- open_sol/physics/em/: lines 818-970
+- open_sol/physics/em/solvers/: lines 972-996
+- open_sol/physics/em3d/: lines 998-1095
+- open_sol/physics/eme/: lines 1097-1118
+- open_sol/physics/fluid/: lines 1120-1151
+- open_sol/physics/heat/: lines 1153-1197
+- open_sol/physics/magnetic/: lines 1199-1365
+- open_sol/physics/mechanics/: lines 1367-1645
+- open_sol/physics/membrane/: lines 1647-1682
+- open_sol/physics/migration/: lines 1684-1692
+- open_sol/physics/moisture/: lines 1694-1702
+- open_sol/physics/nlfd/: lines 1704-1737
+- open_sol/physics/particles/: lines 1739-1747
+- open_sol/physics/pde/: lines 1749-1761
+- open_sol/physics/potential/: lines 1763-1856
+- open_sol/physics/semiconductor/: lines 1858-1930
+- open_sol/physics/species/: lines 1932-1941
+- open_sol/physics/superfluid/: lines 1943-2069
+- open_sol/plane_wave/: lines 2071-2077
+- open_sol/quantum/: lines 2079-2095
+- open_sol/quantum_well/: lines 2097-2104
+- open_sol/rcwa/: lines 2106-2115
+- open_sol/solvers/: lines 2117-2141
+- open_sol/thin_film/: lines 2143-2149
+- open_sol/viz/: lines 2151-2169
+- open_sol/web/: lines 2171-2208
 
 ## open_sol/
 
@@ -610,6 +610,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `meshing.py`: Mesh planning from a ModelSpec, per mesh (S7.2: ModelSpec.meshes, PhysicsSpec.mesh): merged domain requirements of the physics on a mesh, CPU mesh estimates (no GPU work) and the Domain
 - `narrow_features.py`: Triangles that the builtin 2D mesher adds at narrow places, for the element-count estimate: gaps between outlines (thin plates and films, slots) and outline pieces shorter than the element size, which no size rule asks for.
 - `parameter_study.py`: Parameter study parts that need no model run (StudySpec.parameter_study): the resolved run list of random samples, corners, grids and lists with its checks (shared by validate and model.study_sampling), and the report of the finished runs: ...
+- `periodic_sides.py`: Check of periodic models (validation; CPU, numpy, no mesh): what lies along one side of a periodic / Bloch pair must continue on the other. side_mismatch compares the two sides of a PeriodicCondition through its SymmetryMap (translation, ...
 - `polygon_booleans.py`: Exact polygon booleans by a scanline trapezoid decomposition (host numpy, no package imports): union, intersection and difference of even-odd ring sets as Trapezoids, their boundary loops (outer counter-clockwise, holes clockwise), ...
 - `polygon_offset.py`: Exact lateral offsets of plane regions given as loops (host numpy): every edge moved by one distance with mitred corners, as model.geometry offsets the section of a tapered prism, but for whole regions: shapes that meet merge, details that ...
 - `polygon_spacing.py`: Exact widths, gaps and distances of plane regions given as boundary loops (host numpy, scipy inside a function): where a region, or the space around it, is narrower than a length (`facing_spots`), where two regions come closer to each ...
@@ -665,7 +666,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_subpixel.py`: Self-tests of subpixel smoothing: interface geometry (with the full normals of the 3D interface cells), the averaged eps of the FDTD / FDFD / em_modes / em_fdtd_3d engines and of the mode ports (builds only, on the cpu backend and the gpu, ...
 - `selftests_surrogate.py`: Self-tests of the surrogate models of parameter studies (model.surrogate, surrogate_study, surrogate_search): CPU checks against closed forms, explicit refits and known functions; one case runs a tiny model through api.
 - `selftests_sweep.py`: Sweep self-tests: the absorbing strip of coupling/selftests as a coupled frequency_domain run against its stationary twin, a two-power sweep of it (derived series, kept fields), the warm-started load sweep of a nonlinear tetrahedral string ...
-- `selftests_symmetry_check.py`: Self-test of the symmetry check (symmetry 2.7): validate warns exactly for geometry drawn asymmetrically beyond a mirror plane or the (r, z) axis (2D lo / hi faces, axisymmetric heat, a 3D z mirror)
+- `selftests_symmetry_check.py`: Self-test of the symmetry check (symmetry 2.7): validate warns exactly for geometry drawn asymmetrically beyond a mirror plane or the (r, z) axis (2D lo / hi faces, axisymmetric heat, a 3D z mirror); and of the periodic side check ...
 - `selftests_time.py`: CPU self-tests of the run-time estimate: the quick cpu machine profile (curves, interpolation, round trip; never saved) and the recipes on a synthetic profile (pricing, count spans, study steps, sweeps, the post-run time_check warnings, ...
 - `selftests_unset_values.py`: Self-test of the messages about unset material values (model.unset_values): validate names exactly the materials that leave a value unset which counts, and stays silent for an explicit 0 and for neutral properties
 - `session.py`: A built model on the GPU (worker thread only): field sampling, feature results and derived-value evaluation, each on the mesh of the physics concerned (S7.2); close() releases its GPU data.
