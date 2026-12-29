@@ -156,6 +156,7 @@ class MembraneBase(PhysicsSolver):
                        for name in STATE_FIELD_NAMES + COUPLED_TENSION_SLOTS}
         self.eigen_solve = None          # fem.harmonic_resonances.HarmonicResonanceSolve of the last eigen solve
         self.resonance_region = None     # (bool per element, min_region_fraction) of a resonance_table selection
+        self.steady_states = None        # steady_state_report.SteadyStateReport of the last nonlinear_vibration study
         self.selected_resonance = None   # 1-based resonance shown, None = a driven solve (or nothing)
         self.response_frequency = None   # [Hz] of the shown driven solve
         self.probes = []
@@ -641,6 +642,21 @@ class MembraneBase(PhysicsSolver):
             return
         # device_values: None after a reduced publish (V y on the host)
         self._show_values(np.array(system.publish_fields(), dtype=np.complex128), system.device_values())
+        self._publish()
+
+    # --- nonlinear_vibration study hooks (steady_state_report.py) --------------
+    def solve_steady_states(self, options, progress=None):
+        """SteadyStatesSolver hook: the SteadyStateReport of every steady state (options: the study's params)."""
+        from .steady_state_report import solve_study
+        self.steady_states = solve_study(self, options, progress)
+        return self.steady_states
+
+    def select_steady_state(self, number):
+        """Show row `number` (1-based) of the steady_states table: its complex w, as a driven response."""
+        report = self.steady_states
+        self._show_values(self.system._spread(free_vector=report.solutions[:, number - 1]))
+        self.selected_resonance = None
+        self.response_frequency = float(report.omegas[number - 1]) / (2.0 * math.pi)
         self._publish()
 
     # --- snapshot solutions (solver_hooks.SolutionStateSolver) -----------------

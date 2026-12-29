@@ -594,6 +594,8 @@ Masks and paint order:
 
 ### Studies along a path or a period (`study_buckling`, `study_pull_in`, `study_load_path`, ...)
 - Buckling and load path solve their static state inside the hook: no `_solve_static_states` call.
+- Nonlinear vibration: rows are states, not frequencies; nothing keyed by the frequency (probe and port records, windows,
+  reduced sweeps) may be fed from it. The snapshot number counts pictures, the label names the row of the table.
 - Pull-in: the solid's hook solves the electrostatics itself, so the study takes the names in the curve's `moved` out of
   `recorder.fixed_physics`. A hook that solves a background physics again must report it the same way.
 - Periodic steady state: a type with `steps_in_time` True is not stepped here. `HARMONIC_CHOICES` / `SOLVER_OPTIONS`

@@ -59,8 +59,9 @@ from .definition_helpers import (DISPERSION_SWEEP_FEATURES, MODAL_NONLINEARITY_F
                                  around_resonance)
 from .schema import (EIGENFREQUENCY_STUDY, ELECTROSTATIC_PULL_IN_STUDY, FREQUENCY_DOMAIN_STUDY,
                      FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY, LOAD_PATH_STUDY,
-                     MESH_PARAMS, MODE_ANALYSIS_STUDY, NONLINEAR_STUDY, OPTIMIZATION_STUDY, OPTOMECHANICS_STUDY,
-                     OPTOMECHANICAL_STUDIES, PERIODIC_STEADY_STATE_STUDY, PORT_SWEEP_STUDY, QUANTUM_NOISE_STUDY,
+                     MESH_PARAMS, MODE_ANALYSIS_STUDY, NONLINEAR_STUDY, NONLINEAR_VIBRATION_STUDY, OPTIMIZATION_STUDY,
+                     OPTOMECHANICS_STUDY, OPTOMECHANICAL_STUDIES, PERIODIC_STEADY_STATE_STUDY, PORT_SWEEP_STUDY,
+                     QUANTUM_NOISE_STUDY,
                      STATIONARY_STUDY, THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY, known_physics,
                      resolved_solvers, solver_backend, solver_grid)
 from .time_estimate import BUILD_OWNER_PREFIX, estimation_runs, parameter_study_runs, study_counts
@@ -1994,6 +1995,13 @@ def _study_steps(spec, study_type, counts, run_time, registry):
              'step along the curve of load over displacement: each step solves displacement and load factor together, '
              'so the curve is followed over its peaks, where the structure snaps through. One snapshot per '
              "equilibrium ('path point k: load factor = ..., stable'); the last one stays loaded.", [], _SOLVED_JOBS)]
+    if name == NONLINEAR_VIBRATION_STUDY:
+        return background + [
+            ('Steady states', '',
+             'The linear response and the resonances near the drive give a small set of shapes; on them the curve of all '
+             'steady states is followed through its folds. The states are then put into the full equations on the mesh, '
+             'and what is missing joins the shapes, until every reported state fulfils them. One snapshot per chosen '
+             "state ('steady state k: ...'); the last one stays loaded.", [], _SOLVED_JOBS)]
     if name == PERIODIC_STEADY_STATE_STUDY:
         return background + [
             ('Periodic steady-state solve', 'all harmonics of one period at once',
