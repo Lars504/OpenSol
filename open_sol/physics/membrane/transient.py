@@ -37,14 +37,23 @@ demodulated modal powers in and out). Host numpy; cupy only through the Domain's
 # Stretching (sheet_youngs_modulus, stretching.py): internal force K w + g(w), energy U_4. A step solves the
 # generalised-alpha residual with (1 - af) g(u1) + af g(u0) by a fixed point on the kept effective factor, u1 <- -J^-1
 # (R(0) + (1 - af) g(u1)): converges while (1 - af) |dg/du| << |J| ~ M / (beta dt^2) for resolved motion, and at the
-# share of the added in the total tension for the short waves of the film. On triangles g costs far more than the back
-# substitution (an in-plane solve on twice the unknowns), so the first iterate takes g extrapolated through its last
-# six values (uniform steps; before, and with a changed step: g at the Taylor step of u, v, a; g enters u1 scaled by the
-# contraction, so the noise the high order amplifies does not matter): n back substitutions take n - 1 evaluations of g. The step ends when the estimated error of the new iterate, last change x r / (1 - r), is
-# below STRETCH_TOLERANCE of the film's displacement. r = the contraction, the ratio of two successive changes; it
-# follows the deflection through the period, so the largest of the last four measured, scaled with the amplitude squared
-# and STRETCH_RATIO_SAFETY, lets a step end after two solves; measured again every STRETCH_RATIO_STEPS steps. g and U_4 of the last iterate the force was taken at are kept: they are
-# g(u0) of the next step, no force is evaluated twice.
+# share of the added in the total tension for the short waves of the film. On triangles g costs several times the back
+# substitution (an in-plane solve), so the first iterate takes g extrapolated through its last six values (uniform
+# steps; before, and with a changed step: g at the Taylor step of u, v, a). With a fitted frequency omega the rule is
+# exact for omega, 3 omega and 5 omega, all a film driven at omega has in g: its miss is 1e-5 to 1e-3 of g at 40 steps
+# per period, a quintic's 2e-3 (20 steps: 1e-3 to 6e-3 and 0.1). Such rules amplify the noise of the short waves 50
+# times, so a second one that is exact for less amplifies it 14 times, and each step takes the rule that missed less in
+# the steps before (free vibration that starts with a jump: the second).
+# A step ends when the estimated error of its iterate is below STRETCH_TOLERANCE of the film's displacement: (1) after
+# one solve and the g there, if |g - extrapolated g| x the measured |change of u1| / |change of g| is; (2) after a
+# further solve, if its change x r / (1 - r) is. r = the contraction, the ratio of two successive changes, follows the
+# deflection through the period. Both factors are the largest of the last four measured, x STRETCH_RATIO_SAFETY, r
+# scaled with the amplitude squared too, and are measured again when older than STRETCH_RATIO_STEPS steps (r only when
+# (2) needs it: an old one still says that r < 1 / 2, so a change below the tolerance ends the step). g and U_4 of the
+# last iterate the force was taken at are kept: they are g(u0) of the next step, no force is evaluated twice.
+# The tolerance: errors of definite sign act like a damping. At 1e-9 they change the energy by at most 2e-10 per step
+# (film at its resonance with Q 3e4, 20 to 40 steps per period; free vibration up to 2 % shift: 2e-11), where Q 3e4 loses
+# 5e-6; the steady amplitude and phase at that Q are right to 2e-6. At 1e-8: 2e-9 and 4e-5.
 import cmath
 import math
 from dataclasses import dataclass
@@ -64,13 +73,13 @@ ABSORBING_GRADING_ORDER = 2
 SERIES_INITIAL_ROWS = 4096
 PORT_PROFILE_DEGREE = 10   # Gauss degree of int phi_n(s) v ds per drive edge (P2 v, analytic sine profile)
 _KEPT_FACTORS = 2   # step sizes whose effective-matrix factor is kept (a runner's steps share one size)
-STRETCH_TOLERANCE = 1e-10   # estimated relative error of u1 that ends the stretching fixed point of a step
+STRETCH_TOLERANCE = 1e-9   # estimated relative error of u1 that ends the stretching fixed point of a step
 STRETCH_ITERATIONS = 50
 STRETCH_RATIO_SAFETY = 3.0   # on the contraction carried from earlier steps (module header)
 STRETCH_RATIO_STEPS = 6      # steps between two measurements of it (an odd part of the usual 20-40 per period)
 _RATIOS_KEPT = 4
 _ROUNDING = 1e-14            # relative change that is round-off: converged at any contraction
-_EXTRAPOLATION = (6.0, -15.0, 20.0, -15.0, 6.0, -1.0)   # next value of the quintic through the last six, newest first
+EXTRAPOLATION_VALUES = 6     # of g, for its value at the next step
 NUMERICAL_DAMPING_SHARE = 0.05   # numerical over physical (Rayleigh) damping at the carrier that is warned about
 CARRIER_SPREAD = 1e-4        # relative frequency error left by one step fitted between several carriers, warned above
 PLATE_PORT_CONSEQUENCE = (   # an overridden time-domain port on a plate (validation and build)
@@ -112,6 +121,20 @@ def fitted_step(parameters, omega, dt) -> tuple:
                          'time_step')
     quality = math.inf if gamma == 0.5 else -square.real / square.imag
     return math.sqrt(square.real) / float(omega), quality
+
+
+def extrapolation_weights(omega, dt) -> np.ndarray:
+    """(2 rules, EXTRAPOLATION_VALUES) weights of the last values (newest first) of the stretching force for its next
+    one: exact for motion at omega, 3 omega and 5 omega, and at the first two alone (less noise: the squares of the
+    weights add up to less); without omega (None) a quintic and a cubic in time."""
+    if omega is None:
+        rules = [0.0] * 6, [0.0] * 4
+    else:
+        rules = [[sign * order * omega * dt for order in orders for sign in (1.0, -1.0)] for orders in ((1, 3, 5), (1, 3))]
+    weights = np.zeros((2, EXTRAPOLATION_VALUES))
+    for row, turns in zip(weights, rules):
+        row[:len(turns)] = -np.poly(np.exp(1j * np.array(turns))).real[1:]
+    return weights
 
 
 @dataclass(frozen=True)
@@ -406,11 +429,15 @@ class MembraneStepper:
         self.stretching = stretching   # stretching.StretchingBase on the free dofs or None (linear)
         self.stretch_iterations = 0    # fixed-point iterations of all steps
         self._force = None             # (x, g(x), U_4(x)): the last iterate the stretching force was taken at
-        self._past = []                # [(g, |u|)] before the current state, newest first (uniform steps)
+        self._past = None              # (EXTRAPOLATION_VALUES, n) last values of g, one slot overwritten per step
+        self._past_count = 0           # values since the start or the last change of dt
         self._past_dt = None
-        self._size = 0.0               # |u| of the current state (0: not measured yet)
+        self._sizes = []               # |u| of the last states, newest first
+        self._scores = None            # decaying squared misses of the rules of extrapolation_weights
         self._ratios = []              # [(measured contraction, displacement it was measured at)], newest first
         self._ratio_age = 0            # steps since the newest
+        self._answers = []             # [|change of u1| / |change of g|] measured, newest first
+        self._answer_age = 0
         self._factors = {}             # step size -> effective-matrix factor (at most _KEPT_FACTORS)
         self.n_factorizations = 0
         self.n_steps = 0
@@ -510,10 +537,11 @@ class MembraneStepper:
         self.energies = SeriesBuffer(xp, len(ENERGY_QUANTITIES)) if self.energy_every > 0 else None
         self._work = xp.zeros((), dtype=np.float64)
         self._energy0 = None
-        self._past, self._past_dt, self._size, self._ratios, self._force = [], None, 0.0, [], None
+        self._past, self._past_dt, self._sizes, self._force = None, None, [], None
+        self._ratios, self._answers = [], []
         if self.stretching is not None:
             self.stretching.place(xp)
-            self._force = (self.u, *self.stretching.evaluate(self.u)[:2])
+            self._force = (self.u, *self.stretching.force_energy(self.u))
         self.record()
 
     def release(self) -> None:
@@ -613,17 +641,23 @@ class MembraneStepper:
     def _solve(self, factor, rhs):
         return factor.solve(rhs) if self.device else factor.solve_host(rhs)
 
-    def _predicted_force(self, dt, h):
-        """g(u1) before the first solve of a step: extrapolated through its last values (_EXTRAPOLATION), else g at the
-        Taylor step (shorter history: the start, a new step size)."""
+    def _predicted_forces(self, dt, h):
+        """(rules, n) values expected for g(u1) before the first solve of a step: extrapolated through its last values
+        by each rule of extrapolation_weights, else (a shorter history: the start, a new step size) the one row g at the
+        Taylor step."""
         if self._past_dt != dt:
-            self._past, self._past_dt = [], dt
-        if len(self._past) < len(_EXTRAPOLATION) - 1:
-            return self.stretching.force(self.u + h * self.v + (0.5 * h * h) * self.a)
-        force = _EXTRAPOLATION[0] * self._force[1]
-        for factor, (past, _) in zip(_EXTRAPOLATION[1:], self._past):
-            force += factor * past
-        return force
+            self._past_count, self._past_dt, self._scores = 0, dt, None
+            self._weights = extrapolation_weights(self.fitted_omega, dt)
+            if self._past is None:
+                self._past = self.xp.empty((EXTRAPOLATION_VALUES, self.n))
+        self._past[self._past_count % EXTRAPOLATION_VALUES] = self._force[1]
+        self._past_count += 1
+        if self._past_count < EXTRAPOLATION_VALUES:
+            return self.stretching.force(self.u + h * self.v + (0.5 * h * h) * self.a)[None]
+        slots = (self._past_count - 1 - np.arange(EXTRAPOLATION_VALUES)) % EXTRAPOLATION_VALUES   # newest first
+        weights = np.empty_like(self._weights)
+        weights[:, slots] = self._weights
+        return self.xp.asarray(weights) @ self._past
 
     def _stretch_step(self, factor, residual, dt, h):
         """u1 of the step with the stretching force (module header): fixed point on the kept factor; not converged in
@@ -631,36 +665,56 @@ class MembraneStepper:
         overridden: the last iterate), else ValueError."""
         xp, alpha_f = self.xp, self.alpha_f
         base = residual + alpha_f * self._force[1] if alpha_f else residual
-        x = -self._solve(factor, base + (1.0 - alpha_f) * self._predicted_force(dt, h))
-        self._past = [(self._force[1], self._size), *self._past[:len(_EXTRAPOLATION) - 2]]
-        largest = max(size for _, size in self._past)   # of the last steps: u1 may pass through 0
+        predictions = self._predicted_forces(dt, h)
+        rules = len(predictions)
+        rule = 0 if self._scores is None else int(np.argmin(self._scores))
+        x = -self._solve(factor, base + (1.0 - alpha_f) * predictions[rule])
+        largest = max(self._sizes, default=0.0)   # of the last steps: u1 may pass through 0
+        self._ratio_age += 1
+        self._answer_age += 1
         previous = measured = None
-        for iteration in range(2, STRETCH_ITERATIONS + 1):
-            force, energy, _ = self.stretching.evaluate(x)
+        for solves in range(1, STRETCH_ITERATIONS + 1):
+            force, energy = self.stretching.force_energy(x)
+            self._force = (x, force, energy)
+            if solves == 1:                            # (1) of the module header
+                misses = predictions - force
+                *misses, size = xp.concatenate(((misses * misses).sum(axis=1), (x @ x)[None])).tolist()
+                miss, size = math.sqrt(misses[rule]), math.sqrt(size)
+                if rules > 1:
+                    self._scores = np.array(misses) + (0.0 if self._scores is None else 0.5 * self._scores)
+                if (len(self._answers) == _RATIOS_KEPT and self._answer_age < STRETCH_RATIO_STEPS
+                        and STRETCH_RATIO_SAFETY * max(self._answers) * miss <= STRETCH_TOLERANCE * max(size, largest)):
+                    break
             new = -self._solve(factor, base + (1.0 - alpha_f) * force)
             step = new - x
             change, size = (math.sqrt(float(value)) for value in xp.stack((step @ step, new @ new)).tolist())
-            self._force = (x, force, energy)
             x = new
             scale = max(size, largest)
-            ratio = math.inf
+            if solves == 1 and miss > 0.0:
+                self._answers, self._answer_age = [change / miss, *self._answers[:_RATIOS_KEPT - 1]], 0
             if previous is not None:
                 ratio = change / previous
                 measured = (ratio, scale)
-            elif len(self._ratios) == _RATIOS_KEPT and self._ratio_age < STRETCH_RATIO_STEPS:
+                left = ratio / (1.0 - ratio) if ratio < 1.0 else math.inf
+            elif len(self._ratios) == _RATIOS_KEPT:
                 ratio = STRETCH_RATIO_SAFETY * max(value * max(scale / at, 1.0) ** 2 for value, at in self._ratios)
-            error = change * ratio / (1.0 - ratio) if ratio < 1.0 else math.inf
-            if change <= _ROUNDING * scale or error <= STRETCH_TOLERANCE * scale:
+                left = ratio / (1.0 - ratio) if ratio < 0.5 else math.inf
+                if self._ratio_age >= STRETCH_RATIO_STEPS:   # old: only that it still contracts, by 1 / 2 or better
+                    left = max(left, 1.0)
+            else:
+                left = math.inf
+            if change <= _ROUNDING * scale or change * left <= STRETCH_TOLERANCE * scale:
+                solves += 1
                 break
-            if iteration == STRETCH_ITERATIONS or not math.isfinite(change):
+            if solves + 1 >= STRETCH_ITERATIONS or not math.isfinite(change):
                 self._report_unconverged(change / max(scale, 1e-300))
+                solves += 1
                 break
             previous = change
-        self.stretch_iterations += iteration
-        self._ratio_age += 1
+        self.stretch_iterations += solves
         if measured is not None and measured[1] > 0.0:
             self._ratios, self._ratio_age = [measured, *self._ratios[:_RATIOS_KEPT - 1]], 0
-        self._size = size
+        self._sizes = [size, *self._sizes[:EXTRAPOLATION_VALUES - 2]]
         return x
 
     def _report_unconverged(self, relative) -> None:

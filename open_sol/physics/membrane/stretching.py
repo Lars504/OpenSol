@@ -20,29 +20,43 @@ stiffness of a given N; FilmStretching on triangles (in-plane finite elements), 
 #
 # Quadrature: grad w of a P2 film is linear on a straight element, eps quadratic, so rules of degree 4 are exact for
 # N : eps and for the force. Arrays at the points are (rows, points): rows xx, yy, xy of N and of the strain (g = 2
-# e_xy), x, y of gradients; a line has one row. The gradient operator works on the free dofs of the solved system in
-# system units, so vectors are those of the harmonic pencil. The in-plane matrix is factored once at the first use
-# (release() frees it, the next use factors again); place(xp) moves the operators to the device of the time stepper.
+# e_xy), x, y of gradients; a line has one row. The points lie on the elements whose w stretches the film; the rest of
+# the film (the absorbing ring) is in the in-plane matrix only. Vectors are free dofs of the solved system in system
+# units, those of the harmonic pencil. The in-plane matrix is factored once at the first use (release() frees it, the
+# next use factors again); place(xp) moves the operators to the device of the time stepper.
+#
+# Products on triangles (_Triangles): no assembled operators. Local values are gathered per element, one small matrix
+# shared by all straight elements gives their reference gradient, which is linear, at the three corners, the constant
+# inverse Jacobian turns it, a second shared matrix takes it to the points; loads run the same way back and are summed
+# by one entry per local dof. A tenth of the memory of the CSR gradient and strain operators and several times faster,
+# as the entries of those are read from memory at every product. Curved elements keep a gradient matrix each.
+# force_energy (the time stepper) leaves N out and takes U4 = w . F / 4. (Blocks of elements that stay in the cache: no
+# gain, 2e3 to 2e4 elements.)
+#
+# Film without source carries no in-plane load, and its displacement enters no N at the points: its unknowns are
+# eliminated once (_condensed: the exact Schur complement on the rest), which leaves the in-plane solve, the largest
+# part of a force, to the film that stretches (half the time with a wide absorbing ring). Not where the dense block it
+# leaves on the shared unknowns is larger than the factor entries it saves (_CONDENSED_FILL per unknown, on the low side):
+# a thin ring around the whole film.
 import numpy as np
 
 STRETCHING_DEGREE = 4              # triangle rule: N : eps and N : (grad w x grad v) of P2 fields
 _LINE_DEGREE = 4                   # Gauss rule per cell: w'^2 of a Hermite cubic
+_CONDENSED_FILL = 40               # L + U entries per eliminated in-plane unknown (SuperLU: 80 to 140 at 1e4 to 6e4)
 _RESIDUAL_LIMIT = 1e-6             # relative residual of the first in-plane solve above this: a mechanism, refused
 _RANK_TOLERANCE = 1e-9             # singular values of the holds below this x the largest: a free rigid motion
 
 
 class StretchingBase:
-    """The parts both dimensions share (module header). A subclass sets gradient_operator (host CSR (rows x points, free
-    dofs)), weights (points,) [m^2; a line: m x 1 m], source (points,) 1 where w stretches the film and 0 where the film
-    only carries the tension on, and gives _relaxed(strain) -> N for a real or complex strain (rows, points)."""
+    """The parts both dimensions share (module header). A subclass gives weights (points,) [m^2; a line: m x 1 m],
+    gradient(vector), _integrated(flux), _relaxed(strain) -> N for a real or complex strain (rows, points) and
+    _gradient_matrix() (host CSR (rows x points, free dofs))."""
 
     gradient_rows = 1
 
-    def __init__(self, gradient_operator, weights):
+    def __init__(self, weights):
         self.xp = np
-        self._gradient_host = gradient_operator.tocsr()
         self._weights_host = np.asarray(weights, dtype=np.float64)
-        self._gradient, self._gradient_t = self._gradient_host, self._gradient_host.T.tocsr()
         self.weights = self._weights_host
         self.n_evaluations = 0             # relaxations, one in-plane solve each (complex: up to three)
 
@@ -50,11 +64,6 @@ class StretchingBase:
     def place(self, xp) -> None:
         """Move the operators to the run backend xp of the vectors (numpy or cupy)."""
         self.xp = xp
-        if xp is np:
-            self._gradient, self._gradient_t = self._gradient_host, self._gradient_host.T.tocsr()
-        else:
-            self._gradient, self._gradient_t = (_device_csr(matrix) for matrix in (self._gradient_host,
-                                                                                    self._gradient_host.T))
         self.weights = xp.asarray(self._weights_host)
 
     def release(self) -> None:
@@ -63,7 +72,14 @@ class StretchingBase:
     # ---- fields at the quadrature points ----
     def gradient(self, vector):
         """grad w (rows, points) of free-dof system values, real or complex."""
-        return _product(self._gradient, vector).reshape(self.gradient_rows, -1)
+        raise NotImplementedError
+
+    def _integrated(self, flux):
+        """Free-dof load int flux . grad v, real or complex."""
+        raise NotImplementedError
+
+    def _gradient_matrix(self):
+        raise NotImplementedError
 
     def _products(self, first, second):
         """Rows of the symmetric product first x second in strain rows: (xx, yy, 2 xy), a line: (xx,)."""
@@ -79,10 +95,6 @@ class StretchingBase:
         return self.xp.stack((tension[0] * gradient[0] + tension[2] * gradient[1],
                               tension[2] * gradient[0] + tension[1] * gradient[1]))
 
-    def _integrated(self, flux):
-        """Free-dof load int flux . grad v."""
-        return _product(self._gradient_t, (flux * self.weights).reshape(-1))
-
     def _paired(self, tension, strain):
         """int N : eps (0-d array)."""
         return ((tension * strain).sum(axis=0) * self.weights).sum()
@@ -96,9 +108,13 @@ class StretchingBase:
         tension = self._relaxed(strain)
         return self._integrated(self._flux(tension, gradient)), 0.5 * self._paired(tension, strain), tension
 
+    def force_energy(self, w) -> tuple:
+        """(force, U4) of evaluate, the fast way where N is not wanted."""
+        return self.evaluate(w)[:2]
+
     def force(self, w):
         """Free-dof force of a real deflection (evaluate)."""
-        return self.evaluate(w)[0]
+        return self.force_energy(w)[0]
 
     # ---- one harmonic ----
     def harmonic_tension(self, vector) -> tuple:
@@ -136,7 +152,8 @@ class StretchingBase:
         else:
             inner = scipy.sparse.bmat([[scipy.sparse.diags(tension[0]), scipy.sparse.diags(tension[2])],
                                        [scipy.sparse.diags(tension[2]), scipy.sparse.diags(tension[1])]])
-        return (self._gradient_host.T @ (inner.tocsr() @ self._gradient_host)).tocsr()
+        gradient = self._gradient_matrix()
+        return (gradient.T @ (inner.tocsr() @ gradient)).tocsr()
 
 
 class FilmStretching(StretchingBase):
@@ -159,30 +176,53 @@ class FilmStretching(StretchingBase):
         self.n_factorizations = 0
         film = np.flatnonzero(elements)
         in_plane = lagrange_dofs(dofs.mesh, dofs.order, elements=film, geometry_order=dofs.geometry_order)
-        gradients, strains, weights, order = _point_operators(dofs, in_plane, source)
-        super().__init__(gradients[:, free], weights)
-        rigidity = modulus[order] / (1.0 - poisson[order] ** 2)
-        self._material_host = np.stack((rigidity, poisson[order] * rigidity,
-                                        0.5 * modulus[order] / (1.0 + poisson[order])))
-        self._material = self._material_host
         c11 = np.zeros(dofs.mesh.n_elements)
         c11[film] = modulus[film] / (1.0 - poisson[film] ** 2)
         shear = np.zeros(dofs.mesh.n_elements)
         shear[film] = 0.5 * modulus[film] / (1.0 + poisson[film])
         stiffness = assemble_elastic_stiffness(in_plane, {'c11': c11, 'c22': c11, 'c12': poisson * c11, 'c66': shear})
         basis = _in_plane_basis(in_plane, held, mirrors)
-        self._strain_host = (strains @ basis).tocsr()
-        self._stiffness = (basis.T @ stiffness @ basis).tocsr()
-        self.n_in_plane = int(self._stiffness.shape[0])
-        self._strain, self._strain_t = self._strain_host, self._strain_host.T.tocsr()
+        stiffness = (basis.T @ stiffness @ basis).tocsr()
+        # the unknowns of the elements with source; the others are eliminated (_condensed)
+        loaded = np.zeros(2 * in_plane.n_dofs, dtype=bool)
+        nodes = in_plane.element_dofs[source[in_plane.elements]]
+        loaded[2 * nodes] = loaded[2 * nodes + 1] = True
+        loaded = np.asarray(abs(basis).T @ loaded.astype(np.float64)).ravel() > 0.0
+        border = np.count_nonzero(np.diff(stiffness[~loaded][:, loaded].tocsc().indptr))
+        if border ** 2 > _CONDENSED_FILL * np.count_nonzero(~loaded):
+            loaded[:] = True
+        self._whole = None if loaded.all() else (stiffness, loaded)
+        self._stiffness = stiffness if loaded.all() else None
+        self._elements = _Triangles(dofs, free, in_plane, basis[:, loaded], source,
+                                    np.stack((c11, poisson * c11, shear)))
+        self.n_in_plane = int(np.count_nonzero(loaded))
+        super().__init__(self._elements.weights())
+        self._material_host = self._elements.material()
+        self._material = self._material_host
+        self._gradient_host = None
 
     def place(self, xp) -> None:
         super().place(xp)
         self._material = xp.asarray(self._material_host)
-        if xp is np:
-            self._strain, self._strain_t = self._strain_host, self._strain_host.T.tocsr()
-        else:
-            self._strain, self._strain_t = _device_csr(self._strain_host), _device_csr(self._strain_host.T)
+        self._elements.place(xp)
+
+    def gradient(self, vector):
+        return _by_parts(self._elements.gradient, vector)
+
+    def _integrated(self, flux):
+        return _by_parts(self._elements.load, flux)
+
+    def _gradient_matrix(self):
+        if self._gradient_host is None:
+            self._gradient_host = self._elements.gradient_matrix()
+        return self._gradient_host
+
+    def force_energy(self, w) -> tuple:
+        self.n_evaluations += 1
+        load, kept = self._elements.stretch(w)
+        displacement = self._solve(load) if self.n_in_plane else load
+        force = self._elements.relaxed_force(displacement, kept)
+        return force, 0.25 * (w @ force)
 
     def release(self) -> None:
         factor, self._factor = self._factor, None
@@ -201,12 +241,37 @@ class FilmStretching(StretchingBase):
         stress = self._stress(strain)
         if not self.n_in_plane:            # every in-plane dof held
             return stress
-        load = self._strain_t @ (stress * self.weights).reshape(-1)
-        displacement = self._solve(load)
-        return stress - self._stress((self._strain @ displacement).reshape(3, -1))
+        displacement = self._solve(self._elements.in_plane_load(stress))
+        return stress - self._stress(self._elements.in_plane_strain(displacement))
+
+    def _condensed(self):
+        """In-plane matrix of the unknowns of the film with source, the rest eliminated."""
+        import scipy.sparse
+        stiffness, loaded = self._whole
+        inner, outer = np.flatnonzero(~loaded), np.flatnonzero(loaded)
+        rows = stiffness[inner]
+        coupling = rows[:, outer].tocsc()
+        border = np.flatnonzero(np.diff(coupling.indptr))
+        if not border.size:
+            return stiffness[outer][:, outer].tocsr()
+        coupling = coupling[:, border]
+        factor = self._factorize(rows[:, inner].tocsr())
+        try:
+            columns = coupling.toarray(order='F')
+            answers = np.stack([np.real(factor.solve_host(columns[:, index])) for index in range(border.size)], axis=1)
+        finally:
+            getattr(factor, 'release', lambda: None)()
+        self.n_factorizations += 1
+        change = coupling.T @ answers
+        change = 0.5 * (change + change.T)
+        first, second = np.meshgrid(border, border, indexing='ij')
+        change = scipy.sparse.csr_matrix((change.ravel(), (first.ravel(), second.ravel())), shape=(outer.size,) * 2)
+        return (stiffness[outer][:, outer] - change).tocsr()
 
     def _solve(self, load):
         if self._factor is None:
+            if self._stiffness is None:
+                self._stiffness, self._whole = self._condensed(), None
             self._factor = self._factorize(self._stiffness)
             self.n_factorizations += 1
         if self.xp is np:
@@ -244,7 +309,9 @@ class LineStretching(StretchingBase):
         widths = np.asarray(dofs.widths, dtype=np.float64)[cells]
         points = (np.asarray(dofs.edges)[cells][:, None] + widths[:, None] * nodes[None, :]).ravel()
         operator = line_evaluation_matrix(dofs, points, derivative=1).tocsr() @ scipy.sparse.diags(scale)
-        super().__init__(operator.tocsr()[:, free_full], (widths[:, None] * line_weights[None, :]).ravel())
+        super().__init__((widths[:, None] * line_weights[None, :]).ravel())
+        self._gradient_host = operator.tocsr()[:, free_full].tocsr()
+        self._gradient, self._gradient_t = self._gradient_host, self._gradient_host.T.tocsr()
         piece = np.concatenate([np.full(last - first, index) for index, (first, last, _) in enumerate(pieces)])
         with np.errstate(divide='ignore'):
             compliance = np.bincount(piece, weights=widths * (1.0 - poisson[cells] ** 2) / modulus[cells])
@@ -261,54 +328,243 @@ class LineStretching(StretchingBase):
     def place(self, xp) -> None:
         super().place(xp)
         self._piece, self._piece_stiffness = xp.asarray(self._piece_host), xp.asarray(self._stiffness_host)
-        self._sum = self._sum_host if xp is np else _device_csr(self._sum_host)
+        operators = (self._sum_host, self._gradient_host, self._gradient_host.T.tocsr())
+        self._sum, self._gradient, self._gradient_t = (operators if xp is np
+                                                       else [_device_csr(matrix) for matrix in operators])
+
+    def gradient(self, vector):
+        return _product(self._gradient, vector).reshape(1, -1)
+
+    def _integrated(self, flux):
+        return _product(self._gradient_t, (flux * self.weights).reshape(-1))
+
+    def _gradient_matrix(self):
+        return self._gradient_host
 
     def _relaxed(self, strain):
         self.n_evaluations += 1
         return (self._piece_stiffness * _product(self._sum, strain[0]))[self._piece][None]
 
 
-# ---- assembly ----
-def _point_operators(dofs, in_plane, source) -> tuple:
-    """(gradient CSR (2 points, w dofs), 0 on elements without source; strain CSR (3 points, 2 in-plane dofs, interleaved
-    as fem.elasticity); weights (points,); mesh element of each point) on the elements of the in-plane map."""
-    import scipy.sparse
-    from ...fem.assembly import _element_groups, _lagrange_at, _weights
-    from ...fem.elements import element_geometry
-    degree = STRETCHING_DEGREE if dofs.order == 2 else 2
-    slopes, w_columns, u_columns, weights, elements, sources = [], [], [], [], [], []
-    for positions, rule in _element_groups(in_plane, degree):
-        members = in_plane.elements[positions]
-        geometry = element_geometry(in_plane.mesh, members, rule.points, in_plane.geometry_order)
-        _, gradients = _lagrange_at(in_plane, geometry, rule)      # (m, q, n, 2); w has the same basis there
-        count, n_points = gradients.shape[:2]
-        slopes.append(gradients.reshape(count * n_points, -1, 2))
-        w_columns.append(np.repeat(dofs.element_dofs[dofs.element_position[members]], n_points, axis=0))
-        u_columns.append(np.repeat(in_plane.element_dofs[positions], n_points, axis=0))
-        weights.append(_weights(geometry, rule, False).ravel())
-        elements.append(np.repeat(members, n_points))
-        sources.append(np.repeat(source[members], n_points))
-    slopes, w_columns, u_columns = (np.concatenate(parts) for parts in (slopes, w_columns, u_columns))
-    n_points, n_local = w_columns.shape
-    driven = np.where(np.concatenate(sources), 1.0, 0.0)[:, None]
+# ---- products on triangles ----
+class _Triangles:
+    """The element products of FilmStretching (module header) on the elements of the in-plane map with source: w values
+    are free dofs, in-plane values the unknowns of basis; arrays at the points (rows, points), all points of the straight
+    elements first, point by point. material (3, mesh elements): c11, c12, c33."""
 
-    def csr(columns, values, n_columns):
-        """One row per line of columns / values (rows, entries)."""
-        indptr = np.arange(0, columns.size + 1, columns.shape[1])
-        matrix = scipy.sparse.csr_matrix((values.ravel(), columns.ravel(), indptr), shape=(len(columns), n_columns))
-        matrix.sort_indices()
-        return matrix
-    along_x, along_y = slopes[..., 0], slopes[..., 1]
-    gradient = csr(np.concatenate((w_columns, w_columns)), np.concatenate((along_x * driven, along_y * driven)),
-                   dofs.n_dofs)
-    gradient.eliminate_zeros()
-    size = 2 * in_plane.n_dofs
-    strain = scipy.sparse.vstack((csr(2 * u_columns, along_x, size), csr(2 * u_columns + 1, along_y, size),
-                                  csr(np.concatenate((2 * u_columns, 2 * u_columns + 1), axis=1),
-                                      np.concatenate((along_y, along_x), axis=1), size))).tocsr()
-    return gradient, strain, np.concatenate(weights), np.concatenate(elements)
+    def __init__(self, dofs, free, in_plane, basis, source, material):
+        import scipy.sparse
+        from ...fem.assembly import _element_groups_by_kind
+        degree = STRETCHING_DEGREE if dofs.order == 2 else 2
+        members = {}
+        for positions, rule, curved in _element_groups_by_kind(in_plane, degree, subset=source[in_plane.elements]):
+            members.setdefault(curved, ([], rule))[0].append(positions)
+        self.n_free, self.n_unknowns = len(free), int(basis.shape[1])
+        place = np.full(dofs.n_dofs, self.n_free, dtype=np.int64)        # held dofs read the zero after the vector
+        place[free] = np.arange(self.n_free)
+        self.groups, w_rows, u_rows, u_values = [], [], [], []
+        # one entry at most per local in-plane dof: its unknown and the component of the unknown's direction
+        entries = basis.tocsr()
+        filled = np.diff(entries.indptr) == 1
+        unknown, share = np.full(2 * in_plane.n_dofs, self.n_unknowns, dtype=np.int64), np.zeros(2 * in_plane.n_dofs)
+        unknown[filled], share[filled] = entries.indices, entries.data
+        for parts, rule in members.values():
+            positions = np.concatenate(parts)
+            ids = in_plane.elements[positions]
+            nodes = in_plane.element_dofs[positions].T                                       # (n, m)
+            w_index = place[dofs.element_dofs[dofs.element_position[ids]].T]
+            u_index = np.stack((unknown[2 * nodes], unknown[2 * nodes + 1]))                 # (2, n, m)
+            u_share = np.stack((share[2 * nodes], share[2 * nodes + 1]))
+            self.groups.append(_TriangleGroup(in_plane, ids, rule, material[:, ids], w_index, u_index,
+                                              None if np.all(u_share[u_index < self.n_unknowns] == 1.0) else u_share))
+            w_rows.append(w_index.ravel())
+            u_rows.append(u_index.ravel())
+            u_values.append(u_share.ravel())
+        w_rows, u_rows, u_values = (np.concatenate(parts) for parts in (w_rows, u_rows, u_values))
+
+        def summed(rows, values, n_rows):
+            """CSR (n_rows, local dofs) that adds local loads up."""
+            kept = np.flatnonzero(rows < n_rows)
+            return scipy.sparse.csr_matrix((values[kept], (rows[kept], kept)), shape=(n_rows, rows.size))
+        self._sums_host = (summed(w_rows, np.ones(w_rows.size), self.n_free), summed(u_rows, u_values, self.n_unknowns))
+        self.place(np)
+
+    def place(self, xp) -> None:
+        self.xp = xp
+        self._sum_w, self._sum_u = (self._sums_host if xp is np else [_device_csr(matrix) for matrix in self._sums_host])
+        for group in self.groups:
+            group.place(xp)
+
+    # ---- host arrays of the points ----
+    def weights(self) -> np.ndarray:
+        return np.concatenate([group.point_weights().ravel() for group in self.groups])
+
+    def material(self) -> np.ndarray:
+        return np.concatenate([np.tile(group.material, group.n_points) for group in self.groups], axis=1)
+
+    def gradient_matrix(self):
+        """Host CSR (2 points, free dofs) of gradient()."""
+        import scipy.sparse
+        slopes = [group.point_slopes() for group in self.groups]                    # (2, q, m, n)
+        columns = np.concatenate([np.broadcast_to(group.w_index.T, slope.shape[1:]).reshape(-1, slope.shape[-1])
+                                  for group, slope in zip(self.groups, slopes)])
+        values = np.concatenate([slope[row].reshape(-1, slope.shape[-1]) for row in range(2)
+                                 for slope in slopes])
+        columns = np.concatenate((columns, columns))
+        rows = np.arange(0, columns.size + 1, columns.shape[1])
+        matrix = scipy.sparse.csr_matrix((values.ravel(), columns.ravel(), rows), shape=(len(columns), self.n_free + 1))
+        return matrix[:, :self.n_free].tocsr()
+
+    # ---- whole-film products (real) ----
+    def _extended(self, vector):
+        return self.xp.concatenate((vector, self.xp.zeros(1)))
+
+    def _split(self, values):
+        """(rows, points) as [(rows, q, m)] per group."""
+        start, parts = 0, []
+        for group in self.groups:
+            size = group.n_points * group.n_elements
+            parts.append(values[:, start:start + size].reshape(len(values), group.n_points, group.n_elements))
+            start += size
+        return parts
+
+    def _joined(self, parts):
+        return self.xp.concatenate([part.reshape(len(part), -1) for part in parts], axis=1)
+
+    def gradient(self, vector):
+        vector = self._extended(vector)
+        return self._joined([group.to_points(group.slopes(vector[group.w_at])) for group in self.groups])
+
+    def load(self, flux):
+        loads = [group.slopes_t(group.to_corners(part * group.scale)).reshape(-1)
+                 for group, part in zip(self.groups, self._split(flux))]
+        return self._sum_w @ self.xp.concatenate(loads)
+
+    def in_plane_strain(self, unknowns):
+        unknowns = self._extended(unknowns)
+        return self._joined([group.to_points(group.in_plane_strain(unknowns)) for group in self.groups])
+
+    def in_plane_load(self, stress):
+        loads = [group.in_plane_load(part * group.scale).reshape(-1)
+                 for group, part in zip(self.groups, self._split(stress))]
+        return self._sum_u @ self.xp.concatenate(loads)
+
+    # ---- the two halves of a force ----
+    def stretch(self, w) -> tuple:
+        """(in-plane load of A : eps, what relaxed_force needs again) of a real deflection."""
+        w, kept, loads = self._extended(w), [], []
+        for group in self.groups:
+            slope_x, slope_y = group.to_points(group.slopes(w[group.w_at]))
+            stress = group.stress(0.5 * slope_x * slope_x, 0.5 * slope_y * slope_y, slope_x * slope_y)
+            loads.append(group.in_plane_load(stress).reshape(-1))
+            kept.append((slope_x, slope_y, stress))
+        return self._sum_u @ self.xp.concatenate(loads), kept
+
+    def relaxed_force(self, unknowns, kept):
+        """Free-dof force of N = A : (eps - sym grad u), u the solution of the load of stretch."""
+        unknowns, loads = self._extended(unknowns), []
+        for group, (slope_x, slope_y, stress) in zip(self.groups, kept):
+            stress -= group.to_points(group.stress(*group.in_plane_strain(unknowns)))
+            flux = self.xp.stack((stress[0] * slope_x + stress[2] * slope_y,
+                                  stress[2] * slope_x + stress[1] * slope_y))
+            loads.append(group.slopes_t(group.to_corners(flux)).reshape(-1))
+        return self._sum_w @ self.xp.concatenate(loads)
 
 
+class _TriangleGroup:
+    """Straight or curved elements of _Triangles. Straight: fields linear in the element (gradients, in-plane strains and
+    their loads) as values at its three corners (k = 3), shared small matrices. Curved: the points themselves (k = q), a
+    gradient matrix per element. Arrays end with (k or q, m elements)."""
+
+    def __init__(self, in_plane, elements, rule, material, w_index, u_index, u_share):
+        from ...fem.elements import barycentric, curved_elements, element_geometry, lagrange_basis, physical_gradients
+        geometry = element_geometry(in_plane.mesh, elements, rule.points, in_plane.geometry_order)
+        self.n_points, self.n_elements, self.n_nodes = len(rule.weights), len(elements), len(w_index)
+        self.material = material
+        self.w_index = w_index
+        self.curved = bool(in_plane.geometry_order == 2 and curved_elements(in_plane.mesh, elements[:1])[0])
+        if self.curved:
+            gradients = physical_gradients(lagrange_basis(in_plane.order, rule.points)[1], geometry.inverse)
+            scale = (rule.weights[None, :] * geometry.determinant).T                        # (q, m)
+            tables = {'local': gradients.transpose(0, 3, 1, 2).reshape(self.n_elements, 2 * self.n_points, -1)}
+        else:
+            corners = lagrange_basis(in_plane.order, np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]))[1]   # (3, n, 2)
+            spread = barycentric(rule.points)                                               # (q, 3)
+            scale = geometry.determinant[:, 0]                                              # (m,)
+            inverse = geometry.inverse[:, 0]                                                # rows xi, eta; columns x, y
+            tables = {'local': corners.transpose(2, 0, 1).reshape(6, -1), 'spread': spread,
+                      'collect': spread.T * rule.weights, 'inverse': inverse.transpose(1, 2, 0)}
+        self._rule = rule.weights
+        self._host = {'w_at': w_index, 'u_at': u_index, 'u_share': u_share, 'scale': scale,
+                      'scaled': material[:, None, :] * scale, **tables}
+
+    def place(self, xp) -> None:
+        self.xp = xp
+        for name, value in self._host.items():
+            setattr(self, name, None if value is None else xp.asarray(value))
+
+    def point_weights(self) -> np.ndarray:
+        scale = self._host['scale']
+        return scale if self.curved else self._rule[:, None] * scale
+
+    def point_slopes(self) -> np.ndarray:
+        """(2, q, m, n) physical basis gradients at the points (host)."""
+        local, count = self._host['local'], (2, -1, self.n_nodes)
+        if self.curved:
+            return local.reshape(self.n_elements, *count).transpose(1, 2, 0, 3)
+        reference = np.einsum('qk,dkn->dqn', self._host['spread'], local.reshape(count))
+        return np.einsum('dqn,dcm->cqmn', reference, self._host['inverse'])
+
+    # ---- products ----
+    def slopes(self, local):
+        """Physical gradient (2, ..., k, m) of local values (..., n, m)."""
+        if self.curved:
+            values = self.xp.matmul(self.local, self.xp.moveaxis(local, -1, -2)[..., None])[..., 0]
+            values = self.xp.moveaxis(values, -1, -2)                                       # (..., 2 q, m)
+            return self.xp.stack((values[..., :self.n_points, :], values[..., self.n_points:, :]))
+        reference = self.local @ local                                                      # (..., 6, m)
+        along_xi, along_eta = reference[..., :3, :], reference[..., 3:, :]
+        inverse = self.inverse
+        return self.xp.stack((along_xi * inverse[0, 0] + along_eta * inverse[1, 0],
+                              along_xi * inverse[0, 1] + along_eta * inverse[1, 1]))
+
+    def slopes_t(self, flux):
+        """Transpose of slopes: local loads (..., n, m) of flux (2, ..., k, m)."""
+        if self.curved:
+            stacked = self.xp.moveaxis(self.xp.concatenate((flux[0], flux[1]), axis=-2), -1, -2)[..., None, :]
+            return self.xp.moveaxis(self.xp.matmul(stacked, self.local)[..., 0, :], -1, -2)
+        inverse = self.inverse
+        reference = self.xp.concatenate((flux[0] * inverse[0, 0] + flux[1] * inverse[0, 1],
+                                         flux[0] * inverse[1, 0] + flux[1] * inverse[1, 1]), axis=-2)
+        return self.local.T @ reference
+
+    def to_points(self, values):
+        return values if self.curved else self.spread @ values
+
+    def to_corners(self, values):
+        """Transpose of to_points with the weights of the rule (the Jacobian is in scale / scaled)."""
+        return values if self.curved else self.collect @ values
+
+    def stress(self, along_x, along_y, shear):
+        """A : e x scale of strain rows at the corners or points."""
+        c11, c12, c33 = self.scaled
+        return self.xp.stack((c11 * along_x + c12 * along_y, c12 * along_x + c11 * along_y, c33 * shear))
+
+    def in_plane_strain(self, unknowns):
+        """(3, k, m) strain rows of the in-plane unknowns (with the zero behind them)."""
+        local = unknowns[self.u_at]
+        if self.u_share is not None:
+            local = local * self.u_share
+        slopes = self.slopes(local)                                                   # (d / dx or dy, u or v, k, m)
+        return self.xp.stack((slopes[0, 0], slopes[1, 1], slopes[1, 0] + slopes[0, 1]))
+
+    def in_plane_load(self, stress):
+        """(2, n, m) local loads of a stress x scale (3, q, m)."""
+        along_x, along_y, shear = self.to_corners(stress)
+        return self.slopes_t(self.xp.stack((self.xp.stack((along_x, shear)), self.xp.stack((shear, along_y)))))
+
+
+# ---- in-plane dofs ----
 def _in_plane_basis(in_plane, held, mirrors):
     """CSR (2 in-plane dofs, unknowns) of the admissible in-plane displacements: held edges drop both components, a mirror
     edge its normal one (its tangent stays; two mirror directions at one dof hold it), and rigid motions that no hold
@@ -416,6 +672,13 @@ def _pinned(in_plane, points, fixed, normals, mirrored) -> tuple:
 
 
 # ---- products ----
+def _by_parts(function, values):
+    """A real linear function of real or complex values."""
+    if values.dtype.kind != 'c':
+        return function(values)
+    return function(values.real.copy()) + 1j * function(values.imag.copy())
+
+
 def _product(matrix, vector):
     """Real CSR x real or complex vector (cupy: the parts apart, else cupyx casts the matrix to complex per product)."""
     if isinstance(vector, np.ndarray) or vector.dtype.kind != 'c':
