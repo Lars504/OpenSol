@@ -88,6 +88,33 @@ def _solid_source_3d(fluid, link, periodic):
     return shifted
 
 
+def mirrored_wall_links_3d(fluid, faces, periodic=(False, False, False)):
+    """(int64 flat window cells, int64 link index q, int64 (3, n) link) of the D3Q19 links that cross one of the outer
+    `faces` alone (slip faces on model mirror planes) from a fluid cell of the host bool window mask onto the mirror
+    image of a solid window cell. The step bounces them back halfway (lattice3d face_link): their momentum goes into the
+    image solid, and by symmetry the image fluid gives the drawn solid the same along the plane."""
+    fluid = np.asarray(fluid, dtype=bool)
+    cells, directions = [], []
+    for face in faces:
+        axis = 'xyz'.index(face[0])
+        lo = face.endswith('lo')
+        at_plane = 0 if lo else fluid.shape[axis] - 1
+        layer = fluid.take([at_plane], axis=axis)
+        for q in range(1, N_DIRECTIONS_3D):
+            link = DIRECTIONS_3D[q]
+            if link[axis] != (1 if lo else -1):   # the source n - c_q lies beyond the face
+                continue
+            along = np.where(np.arange(3) == axis, 0, link)
+            position = list(np.nonzero(layer & _solid_source_3d(layer, along, periodic)))
+            position[axis] = position[axis] + at_plane
+            cells.append(np.ravel_multi_index(position, fluid.shape))
+            directions.append(np.full(cells[-1].size, q, dtype=np.int64))
+    if not cells:
+        return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64), np.zeros((3, 0), dtype=np.int64)
+    directions = np.concatenate(directions)
+    return np.concatenate(cells), directions, np.asarray(DIRECTIONS_3D, dtype=np.int64)[directions].T
+
+
 def wall_links_3d(fluid, centres=None, solid=None, periodic_spans=(None, None, None)):
     """D3Q19 wall links of a host bool window fluid mask: (int32 window rows, -1 without a solid link; int32 (n_rows,)
     flat window index (C order, the kernels' n) of each row, ascending; float32 (n_rows, N_LINKS_3D) wall fraction delta

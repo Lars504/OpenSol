@@ -18,13 +18,14 @@ import numpy as np
 from ...core.backend import array_module_of, host_copy, to_host, write_host_into
 from ...core.box_values import BoxValues
 from ...core.constants import DTYPE, FACES_3D
+from ...core.mirror import touch_factor
 from ...core.model_check import model_check_of
 from ...core.monitors import FieldProbe
 from ...core.solver_base import SUB_STEPS, PhysicsSolver
 from .lattice import (BLOCK_SIZE, FACE_KIND_NAMES, FACE_PERIODIC, FACE_PRESSURE, FACE_SLIP, FACE_VELOCITY, FACE_WALL,
                       MAGIC_LAMBDA, force_to_lattice)
-from .bouzidi import HALFWAY, N_LINKS_3D, wall_links_3d
-from .lattice3d import (N_DIRECTIONS_3D, N_FACE_VALUES, N_POROUS_VALUES, VELOCITY_CHECK_BLOCKS_3D,
+from .bouzidi import HALFWAY, N_LINKS_3D, mirrored_wall_links_3d, wall_links_3d
+from .lattice3d import (OPPOSITE_3D, N_DIRECTIONS_3D, N_FACE_VALUES, N_POROUS_VALUES, VELOCITY_CHECK_BLOCKS_3D,
                         equilibrium_directions_3d, step_kernel_3d, to_physical_3d, to_physical_two_phase_3d,
                         velocity_check_3d, wall_force_3d)
 from .rans3d import (C_MU, K_FLOOR, EPS_FLOOR, KE_CFL, KE_MODE_INITIALIZE, KE_MODE_MIXING, KE_MODE_TRANSPORT,
@@ -210,6 +211,7 @@ class FluidPhysics3D(PhysicsSolver):
         # tables (bouzidi.wall_links_3d) of the host fluid mask / periodic spans they were built for, located or
         # halfway (the momentum-exchange force of halfway walls builds them on first use)
         self._locator = None
+        self._mirror_faces = ()   # model mirror planes (set_mirror_faces)
         self.n_wall_links = 0
         self.prepare(domain)
 
@@ -614,10 +616,34 @@ class FluidPhysics3D(PhysicsSolver):
         self._wall_key = None
         self._lattice_dirty = self._solution_dirty = True
 
+    def set_mirror_faces(self, faces) -> None:
+        """Outer faces that are model mirror planes (core.mirror.mirror_faces): the solid force counts every interior
+        solid of the unfolded model (_mirrored_force). Changes no flow."""
+        faces = tuple(faces)
+        bad = [face for face in faces if face not in FACES_3D]
+        if bad:
+            raise ValueError(f"{self.type_label} '{self.name}': mirror faces must be of {FACES_3D}, got {bad}")
+        self._mirror_faces = faces
+
+    def _mirrored_force(self, totals):
+        """Drawn-part lattice force (3,) -> that of all interior solids of the unfolded model, a whole-window total:
+        x 2 per mirror plane along the planes, 0 along a plane normal (every image pulls the other way), whether or not
+        a solid touches a plane. First joins the links from the drawn fluid across a slip face onto the image of a solid
+        next to the plane, which the wall rows do not hold."""
+        if self._mirror_link_cells.size:
+            opposite, cells = self._mirror_link_opposite, self._mirror_link_cells
+            bounce = self._populations[1].reshape(N_DIRECTIONS_3D, -1)[opposite, cells].astype(np.float64)
+            bounce *= self._mass_density.ravel()[cells]
+            totals = totals - 2.0 * to_host((self._mirror_link_vectors * bounce).sum(axis=1))
+        normal = {face_axis(face) for face in self._mirror_faces}
+        factor = touch_factor(self._mirror_faces, self._mirror_faces)
+        return [0.0 if axis in normal else factor * float(total) for axis, total in enumerate(totals)]
+
     def scalars(self) -> dict:
         """Momentum-exchange force on the interior solid cells of the window [N] (solid_force_x, _y, _z: the fluid's
-        pull on every solid cell, of the latest lattice step; outer-face walls not included); empty before the first
-        step and with a phase field (its pressure carries the phase density)."""
+        pull on every solid cell, of the latest lattice step; outer-face walls not included; with model mirror planes
+        of the unfolded model: _mirrored_force); empty before the first step and with a phase field (its pressure
+        carries the phase density)."""
         if not self._force_ready or self._multiphase:
             return {}
         self._wall_tables(located=self._locator is not None)
@@ -629,6 +655,8 @@ class FluidPhysics3D(PhysicsSolver):
                                 self._wall_fraction, self._mass_density, np.int32(self._n_wall_rows), wx, wy, wz,
                                 self._wall_force))
         totals = to_host(self._wall_force.sum(axis=1, dtype=np.float64))
+        if self._mirror_faces:
+            totals = self._mirrored_force(totals)
         scale = self.dx ** 4 / self._lattice_dt ** 2
         return {f'solid_force_{axis}': float(value) * scale for axis, value in zip('xyz', totals)}
 
@@ -847,8 +875,10 @@ class FluidPhysics3D(PhysicsSolver):
             (float(edges[window.start]), float(edges[window.stop]))
             if self.faces[axis_faces[0]].kind == FACE_PERIODIC else None
             for edges, window, axis_faces in zip(self.domain.cell_edges(), self.window, _AXIS_FACES_3D.values()))
+        # the flow mirrors at a slip face only (a wall on the plane stops the links there)
+        slip_planes = tuple(face for face in self._mirror_faces if self.faces[face].kind == FACE_SLIP)
         key = self._wall_key
-        if (key is not None and key[1] == periodic_spans and key[2] == located and np.array_equal(fluid, key[0])):
+        if (key is not None and key[1:] == (periodic_spans, located, slip_planes) and np.array_equal(fluid, key[0])):
             return
         centres = solid = None
         if located:
@@ -867,7 +897,7 @@ class FluidPhysics3D(PhysicsSolver):
                         | (material >= fluid_material.size))
         rows, cells, fractions = wall_links_3d(fluid, centres, solid, periodic_spans)
         xp = self.xp
-        self._wall_key = (fluid, periodic_spans, located)
+        self._wall_key = (fluid, periodic_spans, located, slip_planes)
         self._n_wall_rows = int(cells.size)
         if located:
             self.n_wall_links = int(np.count_nonzero(fractions != HALFWAY))
@@ -876,6 +906,12 @@ class FluidPhysics3D(PhysicsSolver):
         self._wall_fraction = (xp.asarray(fractions) if fractions.size
                                else xp.full(N_LINKS_3D, HALFWAY, dtype=DTYPE))
         self._wall_force = xp.zeros((3, max(1, cells.size)), dtype=DTYPE)
+        if self._mirror_faces:
+            link_cells, directions, vectors = mirrored_wall_links_3d(
+                fluid, slip_planes, tuple(span is not None for span in periodic_spans))
+            self._mirror_link_cells = xp.asarray(link_cells)
+            self._mirror_link_opposite = xp.asarray(np.asarray(OPPOSITE_3D, dtype=np.int64)[directions])
+            self._mirror_link_vectors = xp.asarray(vectors, dtype=np.float64)
 
     def _check_one_fluid(self, nu_max, nu_min):
         """A viscosity model or a phase field needs one fluid material (uniform viscosity and density: the model

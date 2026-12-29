@@ -1,9 +1,11 @@
 """Model-layer definitions of the 'fluid_flow_3d' physics type (D3Q19 lattice Boltzmann on a Domain3D): settings,
 features, validation, estimates and the selftest loader; registered by definition.register."""
 import math
+import re
 
 from ...core.constants import FACES_3D, TENSOR_MESH
 from ...core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, MemoryEstimate, combine
+from ...core.mirror import mirror_faces
 from ...core.monitors import probe_result
 from ...core.solve_method import SolveMethod
 from ...core.time_estimate import (TimeEstimate, diffusion_probe_count, explicit_step_estimate,
@@ -446,6 +448,7 @@ def validate_flow_3d(vctx, physics_spec, settings_values):
     issues.extend(face_conflicts(vctx, physics_spec, _BOUNDARY_FEATURES, path))
     issues.extend(mirror_plane_issues(vctx, physics_spec, face_kinds_3d(vctx.spec, physics_spec), remedy='slip_wall'))
     issues.extend(normal_force_issues(vctx, physics_spec, FLUID_FLOW_3D.feature_type('body_force')))
+    issues.extend(_mirrored_solid_force_issues(vctx, physics_spec, path))
     fluids = fluid_materials(vctx)
     if reports_model_checks(vctx, physics_spec, FLUID_3D_TYPE_NAME):
         if not fluids:
@@ -464,6 +467,32 @@ def validate_flow_3d(vctx, physics_spec, settings_values):
     issues.extend(_multiphase_issues(vctx, physics_spec, settings_values, path, len(fluids)))
     issues.extend(_porous_issues(physics_spec, settings_values))
     issues.extend(_initial_turbulence_issues(vctx, physics_spec, settings_values, path))
+    return issues
+
+
+def _mirrored_solid_force_issues(vctx, physics_spec, path):
+    """What the solid_force_* a derived value reads count in a model with mirror planes: a warning for a component
+    normal to a plane (always 0) and for planes on both faces of an axis (an endless row of images, counted as x 4),
+    else an info."""
+    planes = sorted(mirror_faces(vctx.spec, physics_spec.name))
+    read = sorted({axis for axis in _AXES for derived in vctx.spec.derived_values
+                   if re.search(rf'\b{re.escape(physics_spec.name)}_solid_force_{axis}\b', str(derived.expression))})
+    if not planes or not read:
+        return []
+    names = ', '.join(planes)
+    issues = [Issue('info', path, f'solid_force_* counts every interior solid and its mirror images across {names} (x '
+                                  f'{2 ** len(planes)} the drawn part): a solid that does not touch a plane and its '
+                                  'image are separate bodies')]
+    normal = [f'solid_force_{axis}' for axis in read if any(face[0] == axis for face in planes)]
+    if normal:
+        issues.append(Issue('warning', path, f"{', '.join(normal)} = 0: normal to a mirror plane of the model "
+                                             f'({names}), where the images pull the other way. For the force on one '
+                                             'solid beside the plane draw the full model'))
+    both = [axis for axis in _AXES if {f'{axis}_lo', f'{axis}_hi'} <= set(planes)]
+    if both:
+        issues.append(Issue('warning', path, f"mirror planes on both faces of {', '.join(both)}: the unfolded model "
+                                             'repeats without end, and solid_force_* counts x 2 for each face; divide '
+                                             'it by the images you do not want'))
     return issues
 
 
@@ -648,9 +677,11 @@ def turbulence_memory_items(settings_values):
 
 # ---- physics factory callbacks ----
 def _create_flow(ctx, physics_spec, values):
-    return FluidPhysics3D(ctx.domain, time_mode=_time_mode(ctx, values), relaxation_time=values['relaxation_time'],
+    flow = FluidPhysics3D(ctx.domain, time_mode=_time_mode(ctx, values), relaxation_time=values['relaxation_time'],
                           tolerance=values['tolerance'], max_steps=values['max_steps'], **turbulence_arguments(values),
                           **multiphase_arguments(values))
+    flow.set_mirror_faces(mirror_faces(ctx.spec, physics_spec.name))
+    return flow
 
 
 def _steps_in_time(settings_values):
@@ -876,7 +907,11 @@ def _time_estimate(settings_values, mesh, context):
 _SOLID_FORCE_SCALARS = ('solid_force_x', 'solid_force_y', 'solid_force_z')
 _SCALARS_HELP = ('solid_force_x, solid_force_y, solid_force_z [N]: momentum-exchange force of the fluid on all interior '
                  'solid cells of the window (the latest lattice step; outer-face walls not included; at the drawn '
-                 'walls with conformal_boundaries, else at the halfway walls). Not with a phase field.')
+                 'walls with conformal_boundaries, else at the halfway walls). With model mirror planes (made by '
+                 'another physics, e.g. a heat_fluid symmetry face) the total of the unfolded model, also of solids '
+                 'that do not touch a plane (they and their images are separate bodies): the components along a plane '
+                 'x 2 per plane, the component normal to a plane 0. Mirror planes on both faces of an axis: x 2 '
+                 'for each. Not with a phase field.')
 
 
 def _scalar_outputs(settings_values, physics_spec):
@@ -1073,7 +1108,8 @@ FLUID_FLOW_3D = PhysicsType(
                 'conformal_boundaries: linear interpolated (Bouzidi) bounce-back at the drawn walls, located along '
                 'each link from the geometry once per fluid-mask change; second order on curved walls, also with '
                 'every closure and porous media; outer faces stay halfway); the momentum-exchange force on the '
-                'interior solids is the scalar output solid_force_x / _y / _z (not with a phase field); unreferenced '
+                'interior solids is the scalar output solid_force_x / _y / _z (not with a phase field; with model '
+                'mirror planes that of the unfolded model); unreferenced '
                 'outer faces are fixed '
                 'no-slip walls. Faces: wall (moving along itself), slip_wall, inlet_velocity (uniform or an '
                 'expression of x, y, z), pressure (anti-bounce-back with the TRT shear term at the link midpoint), '
