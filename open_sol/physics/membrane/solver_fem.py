@@ -23,10 +23,10 @@ from ...core.backend import to_host
 from ...core.constants import DTYPE, FACES, TRIANGLE_MESH
 from ...core.harmonic_probe import HarmonicProbeRecord
 from ...core.model_check import model_check_of
-from ...fem.assembly import _to_csr
+from ...fem.assembly import SplitCoefficient, _to_csr
 from ...fem.diffusion import window_face_edges
 from ...fem.dofs import bloch_masters, bloch_prolongation, lagrange_dofs
-from ...fem.elements import lagrange_basis
+from ...fem.elements import element_geometry, lagrange_basis
 from ...fem.harmonic import HarmonicCondition, ScalarHarmonicSystem
 from ...fem.mesh import FACE_BITS, element_places
 from ...fem.outline_fields import OutlineFieldsMixin
@@ -40,7 +40,8 @@ from .port_sparameters import PortScattering, beside_mirror_texts
 from .ports import (HELD_PORT_ADVICE, HELD_PORT_CONSEQUENCE, PORT_UNIFORM_RTOL, MembranePort, ProjectionRecord,
                     folded_mode, guide_tolerance, mode_projector, port_edges, unfolded_modes)
 from .renderer import MEMBRANE_FIELD_INFOS, PHASOR_FIELD_NAMES, shown_label
-from .solver_common import RESONANCE_LABEL, MembraneBase, complex_amplitude, pencil_shift_solver, tension_tensor
+from .solver_common import RESONANCE_LABEL, MembraneBase, complex_amplitude, pencil_shift_solver
+from .tension_field import tension_field
 from .squeeze_film import BLOCH_FILM_CONSEQUENCE
 from .transient import PLATE_PORT_CONSEQUENCE
 
@@ -56,6 +57,7 @@ class MembraneTriangleSystem(ScalarHarmonicSystem):
         super().__init__(mesh, order, linear_solver, pml=pml, label=label)
         self.bending = None                          # (rigidity (n_elements,), poisson (n_elements,)) or None
         self.bending_damping = None                  # viscous beta D (n_elements,) of the damping C, or None
+        self.film_loss_matrix = None                 # L of the last assembly
         self.film_loss = None                        # f(dofs) -> real CSR L of bending_loss.py (j L in K), or None
         self.absorbing_faces = ()                    # time domain: faces whose layer ring is a damping layer
         self.slope_edges = np.zeros(0, dtype=np.int64)
@@ -115,7 +117,8 @@ class MembraneTriangleSystem(ScalarHarmonicSystem):
                 terms['damping'].append(assemble_plate_bending(self.dofs, self.bending_damping, poisson,
                                                                self.slope_edges, stretch=self.pml))
         if self.film_loss is not None:
-            terms['stiffness'].append(1j * self.film_loss(self.dofs))
+            self.film_loss_matrix = self.film_loss(self.dofs)   # kept: the energy of the bending (dilution_factors)
+            terms['stiffness'].append(1j * self.film_loss_matrix)
         if self.ports:   # explicit zeros: the DtN pattern, so the reduced operator's pattern is the same every omega
             rows, cols = [], []
             for port in self.ports:
@@ -538,6 +541,8 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         tensor[:, 0, 1] = tensor[:, 1, 0] = coefficients.tension_xy
         if coefficients.lossy:
             tensor *= (1.0 + 1j * coefficients.loss)[:, None, None]
+        tensor = self._varying_tensor(tensor, coefficients,
+                                      (1.0 + 1j * coefficients.loss) if coefficients.lossy else None)
         active = self._default_elements() & ~coefficients.hole
         if not active.any():
             raise ValueError(f'{self._label()}: every element of the solved region is a hole (no tension, no areal '
@@ -552,9 +557,34 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         self._apply_bending_loss(system, coefficients)
         for port in system.ports:
             self._set_port_medium(port, coefficients)
-        if self.bending:
+        if self.bending and system is self.system:   # not of a masked copy: the projections are those of the film
             for name, (projector, _) in self._projections.items():
                 self._set_plate_projection(name, projector, coefficients)
+
+    def _tension_field(self, material, coupled, hole):
+        mesh = self.domain.mesh
+        origins = mesh.centroids()
+        regions = np.where(self._window, self._material_regions(hole), -1)   # the ring keeps one value per element
+        curved = element_geometry(mesh, np.arange(mesh.n_elements), _CENTROID, 2).points[:, 0]
+        inner = self._inner_edges()
+        middles = mesh.points[mesh.edges[inner].astype(np.int64)].mean(axis=1)
+        return tension_field(mesh.triangles.astype(np.int64), regions, origins,
+                             ((origins, material), (curved, coupled)), mesh.edge_elements[inner], middles)
+
+    def _varying_tensor(self, tensor, coefficients, factor):
+        """The (n_elements, 2, 2) tensor as it is, or with a TensionField a SplitCoefficient of it and the field (x
+        factor per element) on the elements where it varies (with a PML a plain callable, whose stretch comes on top); the
+        rule of the elements, degree 2, keeps the order of the P2 elements."""
+        field = coefficients.tension_field
+        if field is None:
+            return tensor
+
+        def at_points(points, elements):
+            values = field.tensor(points, elements)
+            return values if factor is None else values * factor[elements][:, None, None, None]
+        if self.pml_faces:
+            return at_points
+        return SplitCoefficient(tensor, at_points, field.varying)
 
     def _clamped_edges(self, system) -> np.ndarray:
         """Mesh edges of the clamped faces, outlines and lines (no mirror plane, no outer side of a ring)."""
@@ -569,19 +599,68 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         if not coefficients.bending_lossy:
             system.set_film_loss(None)
             return
-        tensor = tension_tensor(coefficients.tension_xx, coefficients.tension_yy, coefficients.tension_xy)
-        clamped = self._clamped_edges(system)
         if self.bending:
+            tensor, clamped = coefficients.tension_tensor_at(), self._clamped_edges(system)
             solved = self._default_elements() & ~coefficients.hole
             self._judge_layers(*clamped_layer_ratios(self.domain.mesh, solved, coefficients.bending,
                                                      coefficients.bending_loss, tensor, clamped))
             return
-        solved = self._window & ~coefficients.hole
-        kinks = np.unique(np.concatenate([edges for edges, _ in self._edge_conditions]
-                                         + [tension_borders(self.domain.mesh, solved, self._material_tension())]))
-        system.set_film_loss(lambda dofs: assemble_film_bending_loss(
-            dofs, coefficients.film_bending, coefficients.bending_loss, coefficients.poisson, tensor, clamped, kinks,
-            self._refuse_slack_layer))
+        system.set_film_loss(lambda dofs: self._triangle_loss_form(system, dofs, coefficients, coefficients.bending_loss))
+
+    def _film_loss_form(self, system, coefficients, loss, layers=True):
+        return self._triangle_loss_form(system, system.dofs, coefficients, loss, layers)
+
+    def _triangle_loss_form(self, system, dofs, coefficients, loss, layers=True):
+        clamped = kinks = np.zeros(0, dtype=np.int64)
+        tensor = coefficients.tension_tensor_at()
+        if layers:
+            clamped = self._clamped_edges(system)
+            kinks = np.unique(np.concatenate([edges for edges, _ in self._edge_conditions] + [
+                tension_borders(self.domain.mesh, self._window & ~coefficients.hole, tensor,
+                                None if coefficients.tension_field is None else coefficients.tension_field.regions)]))
+        return assemble_film_bending_loss(dofs, coefficients.film_bending, loss, coefficients.poisson, tensor,
+                                          clamped, kinks, self._refuse_slack_layer)
+
+    def _seam_operator(self, system, rigidity):
+        if not (self.bending and self.bloch_wavenumbers):
+            return None
+        dofs = system.dofs
+        return self._free_block(system, sum(
+            assemble_seam_bending(dofs, rigidity, self._read_coefficients().poisson, axis,
+                                  seam_phases(dofs.mesh, axis, self.bloch_wavenumbers), stretch=system.pml).tocsr()
+            for axis in sorted(self.bloch_wavenumbers)))
+
+    def _inner_edges(self) -> np.ndarray:
+        return np.flatnonzero(self.domain.mesh.edge_elements[:, 1] >= 0)
+
+    def _element_sizes_squared(self) -> np.ndarray:
+        return 2.0 * self._element_measures(self.system)
+
+    def _holds_inner_node(self, elements) -> bool:
+        mesh = self.domain.mesh
+        count = int(mesh.triangles.max()) + 1
+        missing = np.bincount(mesh.triangles[~elements].ravel(), minlength=count)
+        missing[mesh.edges[mesh.edge_elements[:, 1] < 0].ravel()] = 1
+        missing[np.bincount(mesh.triangles.ravel(), minlength=count) == 0] = 1
+        return bool((missing == 0).any())
+
+    def _region_width(self, elements) -> float:
+        import scipy.sparse
+        from scipy.sparse.csgraph import connected_components
+        mesh = self.domain.mesh
+        inner = self._inner_edges()
+        pairs = mesh.edge_elements[inner]
+        joined = pairs[elements[pairs].all(axis=1)]
+        _, piece = connected_components(scipy.sparse.csr_matrix(
+            (np.ones(len(joined)), (joined[:, 0], joined[:, 1])), shape=(mesh.n_elements,) * 2), directed=False)
+        lengths = np.linalg.norm(np.diff(mesh.points[mesh.edges.astype(np.int64)], axis=1)[:, 0], axis=1)
+        outline = np.zeros(mesh.n_elements)
+        for side in (0, 1):
+            beside, other = mesh.edge_elements[:, side], mesh.edge_elements[:, 1 - side]
+            rows = np.flatnonzero((beside >= 0) & elements[beside] & ~((other >= 0) & elements[other]))
+            np.add.at(outline, piece[beside[rows]], lengths[rows])
+        areas = np.bincount(piece, self._element_measures(self.system) * elements, mesh.n_elements)
+        return float((4.0 * areas[outline > 0.0] / outline[outline > 0.0]).max(initial=0.0))
 
     def _damping_coefficients(self, coefficients) -> tuple:
         """(mass-type damping coefficient: rho_s alpha per element, plus in the time domain the absorbing layer's
@@ -602,6 +681,7 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
             damping_a[:, 0, 0] = beta * coefficients.tension_xx
             damping_a[:, 1, 1] = beta * coefficients.tension_yy
             damping_a[:, 0, 1] = damping_a[:, 1, 0] = beta * coefficients.tension_xy
+            damping_a = self._varying_tensor(damping_a, coefficients, beta)
         return damping, damping_a
 
     def _absorbing_layer(self, coefficients):
@@ -632,12 +712,10 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         if plate != self._plate_port(port.edges, coefficients):
             raise ValueError(f"{self._label()}: port '{port.name}': bending_stiffness at the port changed between 0 and "
                              '> 0 after the system was built (film and plate ports differ); rebuild the model')
-        normal, transverse = ((coefficients.tension_xx, coefficients.tension_yy) if port.face[0] == 'x'
-                              else (coefficients.tension_yy, coefficients.tension_xx))
-        normal, transverse = normal[elements], transverse[elements]
+        normal, transverse, shear_tension = self._cut_tension(port.edges, elements, port.face, coefficients)
         magnitude = np.abs(normal)
         scale = max(float(magnitude.max()), 1e-300)
-        shear = float(np.max(np.abs(coefficients.tension_xy[elements]) / np.maximum(magnitude, 1e-300 * scale)))
+        shear = float(np.max(np.abs(shear_tension) / np.maximum(magnitude, 1e-300 * scale)))
         tolerance = port.tension_tolerance
         text = (f'shear tension tension_xy reaches {shear:.3g} of the normal tension at the port (the strip modes '
                 'assume principal axes along the face)')
@@ -661,6 +739,13 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         except ValueError as exc:
             raise ValueError(f'{self._label()}: {exc}') from None
 
+    def _cut_tension(self, edges, elements, face, coefficients) -> tuple:
+        """(T_nn, T_ss, T_ns) [N/m] in the middle of each edge of a port cut, in its element."""
+        mesh = self.domain.mesh
+        middles = mesh.points[mesh.edges[edges].astype(np.int64)].mean(axis=1)
+        xx, yy, xy = coefficients.tension_at(middles, elements)
+        return (xx, yy, xy) if face[0] == 'x' else (yy, xx, xy)
+
     def _set_plate_projection(self, name, projector, coefficients) -> None:
         """Plate strip guides of a mode projection (ports.py header): a Hermite strip on its quadrature segments, walls
         by the window face they lie on (else clamped), per position the medium of each segment's midpoint element
@@ -679,14 +764,17 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
                          else 'supported' if face in self._face_supports
                          else 'symmetry' if face in self._face_symmetries else 'free')
         strip = plate_strip(projector.segment_edges, tuple(kinds))
-        normal, transverse = ((coefficients.tension_xx, coefficients.tension_yy) if projector.cross_axis == 1
-                              else (coefficients.tension_yy, coefficients.tension_xx))
-        factor = (1.0 + 1j * coefficients.loss) if coefficients.lossy else 1.0
+        middles = np.empty((*elements.shape, 2))
+        middles[..., 1 - projector.cross_axis] = projector.positions[:, None]
+        middles[..., projector.cross_axis] = 0.5 * (projector.segment_edges[:-1] + projector.segment_edges[1:])
+        xx, yy, _ = coefficients.tension_at(middles, elements)
+        normal, transverse = (xx, yy) if projector.cross_axis == 1 else (yy, xx)
+        factor = (1.0 + 1j * coefficients.loss[elements]) if coefficients.lossy else 1.0
         lossy = coefficients.lossy or coefficients.bending_lossy
         dtype = np.complex128 if lossy else np.float64
         media = np.stack([np.asarray(values, dtype=dtype) for values in (
-            normal * factor, transverse * factor, coefficients.density, coefficients.complex_bending(),
-            coefficients.poisson)])[:, elements]                                   # (5, positions, segments)
+            normal * factor, transverse * factor, coefficients.density[elements],
+            coefficients.complex_bending()[elements], coefficients.poisson[elements])])   # (5, positions, segments)
         rows = np.ascontiguousarray(np.moveaxis(media, 1, 0).reshape(elements.shape[0], -1))
         _, first, inverse = np.unique(rows.view(np.float64) if lossy else rows, axis=0,
                                       return_index=True, return_inverse=True)
@@ -759,6 +847,7 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         solve_at, _ = self._shift_solver(system)
         self.eigen_solve = solve_at(self.target_frequency, n_resonances)
         self.selected_resonance = None
+        self._judge_low_tension(self.eigen_solve)
         self._evaluate_squeeze_films(self.eigen_solve)
         return self.eigen_solve
 
@@ -793,6 +882,7 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         self._port_resonance_counts[1] += int(solve.info['nonlinear_factorizations'])
         self.eigen_solve = solve
         self.selected_resonance = None
+        self._judge_low_tension(solve)
         self._evaluate_squeeze_films(solve)
         return solve
 
@@ -1074,16 +1164,15 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         free_walls = self._free_walls(cross_axis, start, start + width, f"time-domain port '{port.name}'")
         mirror_walls = self._mirror_walls(cross_axis, start, start + width)
         elements = self._port_elements(edges)
-        normal, transverse = ((coefficients.tension_xx, coefficients.tension_yy) if port.face[0] == 'x'
-                              else (coefficients.tension_yy, coefficients.tension_xx))
-        for what, values in (('normal tension', normal[elements]), ('transverse tension', transverse[elements]),
+        normal, transverse, _ = self._cut_tension(edges, elements, port.face, coefficients)
+        for what, values in (('normal tension', normal), ('transverse tension', transverse),
                              ('areal density', coefficients.density[elements])):
             spread = float(np.ptp(values)) / max(float(np.abs(values).max()), 1e-300)
             if spread > port.tension_tolerance:
                 raise ValueError(f"{self._label()}: time-domain port '{port.name}': the {what} varies by {spread:.3g} "
                                  f'along the drive line (above tension_tolerance {port.tension_tolerance:.3g})')
-        port.setup(system.dofs, edges, start, width, free_walls, mirror_walls, float(np.mean(normal[elements])),
-                   float(np.mean(transverse[elements])), float(np.mean(coefficients.density[elements])))
+        port.setup(system.dofs, edges, start, width, free_walls, mirror_walls, float(np.mean(normal)),
+                   float(np.mean(transverse)), float(np.mean(coefficients.density[elements])))
 
     def error_indicator(self):
         """eta^2 per element (float64 (n_elements,)) of the shown solution for mesh refinement: Kelly jumps h_E / T_K
@@ -1099,11 +1188,16 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
             raise ValueError(f'{self._label()}: the error indicator needs a solve')
         mesh = self.domain.mesh
         coefficients = self._read_coefficients()
-        tensor = np.zeros((mesh.n_elements, 2, 2))
-        tensor[:, 0, 0], tensor[:, 1, 1] = coefficients.tension_xx, coefficients.tension_yy
-        tensor[:, 0, 1] = tensor[:, 1, 0] = coefficients.tension_xy
+        tensor = coefficients.tension_tensor_at()
+
+        def normal_flux(sides, side, rows, gradients):
+            """(k, q) n . T grad w at the edge points, in the element on `side` of the rows."""
+            elements = sides.elements[rows, side]
+            values = tensor(sides.points[rows], elements) if callable(tensor) else tensor[elements][:, None]
+            return np.einsum('kqc,kqcd,kqd->kq', sides.normals[rows], np.broadcast_to(
+                values, (*gradients.shape[:2], 2, 2)), gradients)
         solved = self._default_elements() & ~coefficients.hole   # the ring too: its edge with the window is interior
-        diagonal = 0.5 * (tensor[:, 0, 0] + tensor[:, 1, 1])
+        diagonal = 0.5 * (coefficients.tension_xx + coefficients.tension_yy)
         compliance = np.where(diagonal > 0.0, 1.0 / np.where(diagonal > 0.0, diagonal, 1.0), 0.0)
         held = np.zeros(mesh.n_edges, dtype=bool)
         for face in self._face_clamps | self._face_supports:
@@ -1121,11 +1215,11 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
                 continue
             sides = sides.select(keep)
             _, gradients = lagrange_at(self.full_dofs, values, sides.elements[:, 0], sides.reference_points(0))
-            jump = np.einsum('kqc,kcd,kqd->kq', sides.normals, tensor[sides.elements[:, 0]], gradients)
+            jump = normal_flux(sides, 0, np.arange(len(sides.edges)), gradients)
             rows = np.flatnonzero(sides.two_sided)
             if rows.size:
                 _, other = lagrange_at(self.full_dofs, values, sides.elements[rows, 1], sides.reference_points(1, rows))
-                jump[rows] -= np.einsum('kqc,kcd,kqd->kq', sides.normals[rows], tensor[sides.elements[rows, 1]], other)
+                jump[rows] -= normal_flux(sides, 1, rows, other)
             add_edge_terms(eta_squared, sides, np.sum(np.abs(jump) ** 2 * sides.weights, axis=1), compliance)
         return np.where(self._window, eta_squared, 0.0)
 

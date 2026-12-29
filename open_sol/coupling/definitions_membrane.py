@@ -143,8 +143,9 @@ SOLID_MEMBRANE_TENSION = CouplingType(
                 '[N/m] (xx, yy, xy) per element into coupled_tension_xx / _yy / _xy (overwriting), which the membrane '
                 'adds to its material tension (leave that unset when the solid gives the whole prestress; validation '
                 'info otherwise). stress_ij = the total static solid stress (initial_stress + C (strain - thermal '
-                'strain)) at the element centroid (the element mean on straight P1 / P2), so the tension integral is '
-                'exact; void elements (no youngs_modulus) give 0: with areal_density 0 they are holes (free edges), '
+                'strain)) at the element centroid. Between these values the membrane follows a smooth tension inside each '
+                'of its materials (a step of the stress along edges of the mesh, as where the solid material changes, '
+                'stays a step); void elements (no youngs_modulus) give 0: with areal_density 0 they are holes (free edges), '
                 'with areal_density > 0 mass without stiffness. The solid must be planar plane_stress on the '
                 "membrane's mesh (validation errors). eigenfrequency / frequency_response: set "
                 'StudySpec.solved_physics to the membrane only, so the solid runs first as a stationary background '

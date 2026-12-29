@@ -27,6 +27,7 @@ from ...fem.line_fem import (active_dofs, assemble_line_bending, assemble_line_l
 from .bending_loss import assemble_line_bending_loss
 from .renderer import MEMBRANE_FIELD_INFOS, PHASOR_FIELD_NAMES, MembraneLineRenderer
 from .solver_common import MembraneBase, complex_amplitude
+from .tension_field import tension_field
 
 LINE_FACES = ('x_lo', 'x_hi')
 _CLAMPED = HarmonicCondition('dirichlet', 0.0)
@@ -74,7 +75,8 @@ class LineHarmonicSystem(HarmonicSystemBase):
             self.dof_scale[1::2] = 1.0 / float(np.mean(self.dofs.widths))   # unknown h w' (physical = scaled x this)
         self.bending = 0.0
         self.curvature_coupling = 0.0   # c of -int c (u v'' + u'' v) dx (plate nu D k_y^2)
-        self.film_loss = None           # f(dofs) -> real CSR L of bending_loss.py (j L in K), or None
+        self.film_loss_matrix = None    # L of the last assembly
+        self.film_loss = None           # f(dofs, global_ids) -> real CSR L of bending_loss.py (j L in K), or None
         # stiffness-type forms of the damping C (viscous, stiffness-proportional): a, b, bending, coupling as K's
         self.viscous = {'a': 0.0, 'b': 0.0, 'bending': 0.0, 'coupling': 0.0}
         super().__init__(self.dofs.n_dofs, linear_solver, None, 'dirichlet', symmetric, label)
@@ -138,7 +140,8 @@ class LineHarmonicSystem(HarmonicSystemBase):
         stiffness = [restrict(assemble_line_stiffness(dofs, coefficients['a'], elements=active), global_ids)]
         stiffness += self._stiffness_forms(dofs, active, global_ids, 0.0, 0.0, self.bending, self.curvature_coupling)
         if self.film_loss is not None:
-            stiffness.append(1j * restrict(self.film_loss(dofs), global_ids))
+            self.film_loss_matrix = self.film_loss(dofs, global_ids)
+            stiffness.append(1j * self.film_loss_matrix)
         damping = self._stiffness_forms(dofs, active, global_ids, **self.viscous)
         mass = []
         for key, terms in (('b', stiffness), ('damping', damping), ('mass', mass)):
@@ -337,7 +340,9 @@ class MembraneLinePhysics(MembraneBase):
             stiffness = stiffness + 2.0 * (1.0 - coefficients.poisson) * lossy_bending * k_squared
             transverse = transverse + lossy_bending * k_squared ** 2
         damping = coefficients.damping_density() if np.any(coefficients.alpha != 0.0) else 0.0
-        system.set_coefficients(a=stiffness, b=transverse if k_squared != 0.0 else 0.0,
+        system.set_coefficients(a=self._varying(stiffness, 0, factor, coefficients),
+                                b=self._varying(transverse, 1, k_squared * factor, coefficients)
+                                if k_squared != 0.0 else 0.0,
                                 mass=coefficients.density.copy(), damping=damping)
         if self.line_family == 'hermite':
             coupling = coefficients.poisson * bending * k_squared * factor
@@ -348,8 +353,10 @@ class MembraneLinePhysics(MembraneBase):
         if np.any(beta != 0.0):   # beta x every stiffness form (the real parts: the loss factor is not viscous)
             hermite = self.line_family == 'hermite'
             system.set_viscous(
-                a=beta * (coefficients.tension_xx + 2.0 * (1.0 - coefficients.poisson) * bending * k_squared),
-                b=beta * (coefficients.tension_yy * k_squared + bending * k_squared ** 2) if k_squared != 0.0 else 0.0,
+                a=self._varying(beta * (coefficients.tension_xx
+                                        + 2.0 * (1.0 - coefficients.poisson) * bending * k_squared), 0, beta, coefficients),
+                b=self._varying(beta * (coefficients.tension_yy * k_squared + bending * k_squared ** 2), 1,
+                                beta * k_squared, coefficients) if k_squared != 0.0 else 0.0,
                 bending=beta * bending if hermite else 0.0,
                 coupling=beta * coefficients.poisson * bending * k_squared if hermite and k_squared != 0.0 else 0.0)
         else:
@@ -357,25 +364,79 @@ class MembraneLinePhysics(MembraneBase):
         system.set_active(~coefficients.hole)
         self._apply_bending_loss(system, coefficients)
 
+    def _tension_field(self, material, coupled, hole):
+        edges = np.asarray(self.line_dofs.edges, dtype=np.float64)
+        cells = np.arange(len(edges) - 1)
+        centres = 0.5 * (edges[:-1] + edges[1:])[:, None]
+        return tension_field(np.stack([cells, cells + 1], axis=1), self._material_regions(hole), centres,
+                             ((centres, material), (centres, coupled)), np.stack([cells[:-1], cells[1:]], axis=1),
+                             edges[1:-1, None])
+
+    @staticmethod
+    def _varying(values, component, factor, coefficients):
+        """The coefficient per cell as it is, or with a TensionField a callable f(x (m, q), cells (m,)): plus factor x what
+        the tension component (0 xx, 1 yy) differs from its value at the cell centre."""
+        field = coefficients.tension_field
+        if field is None:
+            return values
+        centre = field.values[:, component]
+        factor = np.broadcast_to(np.asarray(factor), centre.shape)
+
+        def at_points(x, cells):
+            change = field.at(x, cells)[..., component] - centre[cells][:, None]
+            return np.asarray(values)[cells][:, None] + factor[cells][:, None] * change
+        return at_points
+
+    def _end_tension(self, coefficients) -> np.ndarray:
+        """(n_cells, 2) T_xx at the lower and upper end of each cell."""
+        if coefficients.tension_field is None:
+            return np.stack([coefficients.tension_xx] * 2, axis=1)
+        edges = np.asarray(self.line_dofs.edges, dtype=np.float64)
+        ends = coefficients.tension_field.at(np.stack([edges[:-1], edges[1:]], axis=1), np.arange(len(edges) - 1))[..., 0]
+        mean = coefficients.tension_xx[:, None]
+        return np.where(mean > 0.0, np.maximum(ends, 1e-9 * mean), ends)
+
     def _apply_bending_loss(self, system, coefficients) -> None:
         """As MembraneFEMPhysics._apply_bending_loss: a plate strip has the loss in its D (the first cells are judged),
         a string or film strip takes the closed-form terms."""
         system.film_loss = None
         if not coefficients.bending_lossy:
             return
-        cells = self._n_elements()
-        ends = {face: (0, 0) if face == 'x_lo' else (cells, cells - 1) for face in self._face_clamps}   # node, cell
-        tension = coefficients.tension_xx
         if self.bending:
-            beside = np.array([cell for _, cell in ends.values()], dtype=np.int64)
+            beside = np.array([0 if face == 'x_lo' else self._n_elements() - 1 for face in self._face_clamps],
+                              dtype=np.int64)
             beside = beside[coefficients.bending[beside] * coefficients.bending_loss[beside] > 0.0]
+            tension = self._end_tension(coefficients).max(axis=1)
             self._judge_layers(beside, self.line_dofs.widths[beside] * np.sqrt(
                 np.maximum(tension[beside], 0.0) / coefficients.bending[beside]))
             return
-        system.film_loss = lambda dofs: assemble_line_bending_loss(
-            dofs, coefficients.film_bending, coefficients.bending_loss, coefficients.poisson, tension,
-            self.axial_wavenumber ** 2, {node for node, _ in ends.values()}, ~coefficients.hole,
-            self._refuse_slack_layer)
+        system.film_loss = lambda dofs, ids: self._line_loss_form(dofs, ids, coefficients, coefficients.bending_loss)
+
+    def _film_loss_form(self, system, coefficients, loss, layers=True):
+        return self._line_loss_form(system.dofs, system.global_ids, coefficients, loss, layers)
+
+    def _line_loss_form(self, dofs, global_ids, coefficients, loss, layers=True):
+        clamped = {0 if face == 'x_lo' else self._n_elements() for face in self._face_clamps} if layers else set()
+        tension = self._end_tension(coefficients)
+        if not layers:   # one value per cell: no kink
+            tension = np.ones_like(tension)
+        return restrict(assemble_line_bending_loss(
+            dofs, coefficients.film_bending, loss, coefficients.poisson, tension, self.axial_wavenumber ** 2,
+            clamped, ~coefficients.hole, self._refuse_slack_layer), global_ids)
+
+    def _slack_tension(self, coefficients) -> np.ndarray:
+        return coefficients.tension_xx   # along y the wave is given (axial_wavenumber): T_yy < 0 shifts it, no more
+
+    def _element_sizes_squared(self) -> np.ndarray:
+        return np.asarray(self.line_dofs.widths, dtype=np.float64) ** 2
+
+    def _holds_inner_node(self, elements) -> bool:
+        return bool((elements[1:] & elements[:-1]).any())
+
+    def _region_width(self, elements) -> float:
+        positions = np.concatenate(([0.0], np.cumsum(np.where(elements, self.line_dofs.widths, 0.0))))
+        steps = np.diff(np.concatenate(([0], elements.astype(np.int8), [0])))
+        return float((positions[np.flatnonzero(steps == -1)] - positions[np.flatnonzero(steps == 1)]).max(initial=0.0))
 
     def _probe_value(self, probe, values) -> complex:
         return complex(evaluate_line(self.line_dofs, values, [probe.location])[0])

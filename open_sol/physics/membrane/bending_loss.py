@@ -19,7 +19,10 @@ Host numpy, scipy inside functions."""
 # balance hold it. No layer, no term (the curvature jumps by a finite amount at most, a loss of higher order in l / L):
 # straight or curved simply supported and free edges, hole outlines, mirror planes, port cuts, Bloch seams, borders of
 # density alone. The corrections left out are of relative order l / L (the layer moves the wall inward by l) and l / R on an
-# edge of radius R; the plate elements hold them. A PML ring takes no term: what reaches it is absorbed there.
+# edge of radius R; the plate elements hold them. Where the tension varies its local value counts (tension_field.py: with
+# one value per element the film kinks at every element border and the inside loss does not converge); where it goes to 0,
+# at the free edge of a relaxed film, l / L is not small whatever the mesh, and MembraneBase._judge_low_tension says so.
+# L is a small part of K only while eta_b (l / h)^2 << 1 on the mesh (FINE_MESH). A PML ring takes no term: what reaches it is absorbed there.
 import numpy as np
 
 from ...fem.assembly import _to_csr
@@ -34,6 +37,11 @@ TENSION_JUMP = 0.01      # relative jump of T_nn between two materials above whi
 # 2: 3 | 2 %, 3: 4 | 6 %, 4.3: 1 | 12 %, 6: 10 | 21 %, 8.5: 18 | 33 %, 14: 50 %
 LAYER_WARN = 3.0
 LAYER_REFUSE = 8.0
+# low tension in a film with a closed-form bending loss: share of the loss there against the measured error of Q (plates):
+# 0.05: 4 %, 0.11: 5 %, 0.26: 10 %, 0.58: 50 %, 0.89: 84 %
+LOW_TENSION = 0.1
+LOW_TENSION_SHARE = 0.15
+FINE_MESH = 5e-3         # eta_b (l / h)^2 above which Q of a film rises: 2.6e-3: 0.2 to 0.9 %, 1e-2: 2 to 9 % too high
 LAYER_CONSEQUENCE = 'every Q factor, loss rate and resonant amplitude that rests on the bending loss is wrong'
 
 
@@ -45,8 +53,11 @@ def _slopes(mesh, sides, side, rows) -> np.ndarray:
 
 
 def normal_tension(sides, tensor, side, rows) -> np.ndarray:
-    """(k, q) T_nn [N/m] at the edge points, of the tension tensor (n_elements, 2, 2) of the element on `side`."""
+    """(k, q) T_nn [N/m] at the edge points, of the tension tensor of the element on `side`: (n_elements, 2, 2) or a
+    callable of points and elements (MembraneCoefficients.tension_tensor_at)."""
     normals = sides.normals[rows]
+    if callable(tensor):
+        return np.einsum('kqc,kqcd,kqd->kq', normals, tensor(sides.points[rows], sides.elements[rows, side]), normals)
     return np.einsum('kqc,kcd,kqd->kq', normals, tensor[sides.elements[rows, side]], normals)
 
 
@@ -61,9 +72,22 @@ def clamped_sides(mesh, edges, inside):
             yield sides, side, rows
 
 
-def tension_borders(mesh, inside, tensor) -> np.ndarray:
-    """Mesh edges between two elements of the bool set across which T_nn of the tension tensor (n_elements, 2, 2) jumps by
-    more than TENSION_JUMP."""
+def tension_borders(mesh, inside, tensor, regions=None) -> np.ndarray:
+    """Mesh edges between two elements of the bool set across which T_nn of the tension tensor (normal_tension) jumps by
+    more than TENSION_JUMP. A tension that varies (callable) jumps at the borders of its regions (tension_field) alone,
+    and there relative to the whole tensor: next to a relaxed edge T_nn is near 0."""
+    if callable(tensor):
+        inner = np.flatnonzero(mesh.edge_elements[:, 1] >= 0)
+        one, other = regions[mesh.edge_elements[inner]].T
+        sides = edge_sides(mesh, inner[one != other], inside, 2, EDGE_DEGREE)
+        rows = np.flatnonzero(sides.two_sided)
+        if not rows.size:
+            return sides.edges[rows]
+        one, other = (normal_tension(sides, tensor, side, rows) for side in (0, 1))
+        jump = np.abs(one - other).max(axis=1)
+        size = np.max([np.sqrt(0.5 * (tensor(sides.points[rows], sides.elements[rows, side]) ** 2).sum(axis=(-2, -1)))
+                       for side in (0, 1)], axis=(0, 2))
+        return sides.edges[rows[jump > TENSION_JUMP * size]]
     pairs = mesh.edge_elements.astype(np.int64)
     edges = np.flatnonzero((pairs[:, 1] >= 0) & inside[pairs[:, 0]] & inside[np.maximum(pairs[:, 1], 0)])
     first, second = tensor[pairs[edges, 0]], tensor[pairs[edges, 1]]
@@ -78,7 +102,7 @@ def tension_borders(mesh, inside, tensor) -> np.ndarray:
 
 def assemble_film_bending_loss(dofs, bending, loss, poisson, tensor, clamped_edges, kink_edges, refuse):
     """Real CSR (n_dofs, n_dofs) in the DofMap's numbering (P2 Lagrange) of the loss form L of the module header: D
-    [N m], eta_b and nu per mesh element (n_elements,), the tension tensor (n_elements, 2, 2) [N/m]; clamped_edges and
+    [N m], eta_b and nu per mesh element (n_elements,), the tension tensor [N/m] (normal_tension); clamped_edges and
     kink_edges mesh edges; refuse(elements) raises where an edge layer would lie in film without a tension across it."""
     mesh = dofs.mesh
     film = (dofs.element_position >= 0) & (mesh.pml_faces == 0) & (bending * loss > 0.0)
@@ -94,6 +118,9 @@ def assemble_film_bending_loss(dofs, bending, loss, poisson, tensor, clamped_edg
         """(k, q) sqrt(D T_nn) [N] on one side."""
         tension = normal_tension(sides, tensor, side, points)
         elements = sides.elements[points, side]
+        if callable(tensor):   # next to a relaxed free edge T_nn -> 0: the reconstruction may pass it by O(h^3)
+            mean = tension.mean(axis=1, keepdims=True)
+            tension = np.where(mean > 0.0, np.maximum(tension, 1e-9 * mean), tension)
         slack = (tension <= 0.0).any(axis=1)
         if slack.any():
             refuse(elements[slack])
@@ -130,7 +157,8 @@ def assemble_film_bending_loss(dofs, bending, loss, poisson, tensor, clamped_edg
 def assemble_line_bending_loss(dofs, bending, loss, poisson, tension, k_squared, clamped_nodes, active, refuse):
     """The loss form L in 1D: real CSR (n_dofs, n_dofs) on Lagrange P2 line elements, per m along y: the strip energy D
     (W''^2 + 2 (1 - nu) k_y^2 W'^2 + k_y^4 W^2 - 2 nu k_y^2 W W'') of the active elements x eta_b, the edge layer at the
-    clamped end nodes and the kinks at inner nodes where the tension T_xx (n_elements,) jumps."""
+    clamped end nodes and the kinks at inner nodes where the tension T_xx, (n_elements, 2) at the lower and upper end of
+    each element, jumps."""
     film = active & (bending * loss > 0.0)
     rows, cols, values = [], [], []
     chosen = np.flatnonzero(film)
@@ -147,10 +175,11 @@ def assemble_line_bending_loss(dofs, bending, loss, poisson, tension, k_squared,
     coupling = _point_blocks(basis, curvature, nu * k_squared * weights)
     _append(rows, cols, values, dofs.element_dofs[chosen], blocks - coupling - np.swapaxes(coupling, 1, 2))
 
-    def layer_stiffness(elements):
-        if (tension[elements] <= 0.0).any():
-            refuse(elements[tension[elements] <= 0.0])
-        return np.sqrt(bending[elements] * tension[elements])
+    def layer_stiffness(elements, at):
+        normal = tension[elements, at]
+        if (normal <= 0.0).any():
+            refuse(elements[normal <= 0.0])
+        return np.sqrt(bending[elements] * normal)
 
     def end_slopes(elements, at) -> np.ndarray:
         table = _reference_table(dofs, np.full((len(elements), 1), float(at)), 1)
@@ -162,12 +191,13 @@ def assemble_line_bending_loss(dofs, bending, loss, poisson, tension, k_squared,
             element = np.array([element])
             slope = end_slopes(element, at)
             _append(rows, cols, values, dofs.element_dofs[element],
-                    _point_blocks(slope, slope, (0.5 * loss[element] * layer_stiffness(element))[:, None]))
+                    _point_blocks(slope, slope, (0.5 * loss[element] * layer_stiffness(element, at))[:, None]))
     stiff = active & (bending > 0.0)
     left = np.flatnonzero(stiff[:-1] & stiff[1:] & (film[:-1] | film[1:])
-                          & (np.abs(np.diff(tension)) > TENSION_JUMP * np.maximum(np.abs(tension[:-1]), np.abs(tension[1:]))))
+                          & (np.abs(tension[1:, 0] - tension[:-1, 1])
+                             > TENSION_JUMP * np.maximum(np.abs(tension[:-1, 1]), np.abs(tension[1:, 0]))))
     if left.size:
-        first, second = layer_stiffness(left), layer_stiffness(left + 1)
+        first, second = layer_stiffness(left, 1), layer_stiffness(left + 1, 0)
         weights = first * second * (loss[left] * second + loss[left + 1] * first) / (2.0 * (first + second) ** 2)
         jump = np.concatenate([end_slopes(left, 1), -end_slopes(left + 1, 0)], axis=-1)
         moments = []
