@@ -19,8 +19,8 @@ def _shape(number, count, other=0, mix=0.0):
 
 def _check(_):
     from .definition_helpers import study_frequencies
-    from .resonance_window import (HERTZ, LINEWIDTHS, RESONANCE_SOURCE, ResponseCheck, judge_lines, open_window,
-                                   range_param, window_params)
+    from .resonance_window import (HERTZ, LINEWIDTHS, RESONANCE_SOURCE, ResponseCheck, detuned_range, judge_lines,
+                                   open_window, range_param, window_params)
     checks, session = SubChecks(), SimpleNamespace(followed_modes={})
     events, settings = [], {param.name: param.default for param in (range_param('x'), *window_params(6))}
     settings.update(n_frequencies=20, log_spacing=False, frequencies=[], window_mode=2)
@@ -57,6 +57,20 @@ def _check(_):
     typed = window((1, 2), (1e3, 2e3), 201, window_width=100.0, **hertz)
     frequencies = study_frequencies(typed.values({**settings, 'window_width': 100.0}))
     checks.add('hertz', (frequencies[0], frequencies[-1], len(frequencies)) == (1950.0, 2050.0, 20), frequencies)
+
+    def detuned(frequencies, detunings, target, q_factor=_Q):
+        events.clear()
+        resonances = [SimpleNamespace(frequency=frequency, q_factor=q_factor) for frequency in frequencies]
+        return detuned_range(SimpleNamespace(followed_modes={}), {**settings, 'window_mode': 1}, 'string',
+                             SimpleNamespace(resonances=resonances, info={'target_frequency': target}),
+                             [_shape(1, 51), _shape(2, 51)], events.append,
+                             lambda number: (q_factor, RESONANCE_SOURCE), detunings).record
+    record = detuned((1e3, 1.02e3), (-1.0, 5.0), 990.0)
+    checks.add('detuned', abs(record['frequency_start'] - 995.0) + abs(record['frequency_stop'] - 1025.0) < 1e-9
+               and record['others'] == [2] and warned('several vibrations'), record)
+    checks.add('split_pair_has_one_frequency', detuned((1e3, 1.0001e3), (2.0, 2.0), 1.00005e3)['mode'] == 1)
+    checks.add_raises('unclear_which', lambda: detuned((1e3, 1.02e3), (2.0, 2.0), 1.0102e3))
+    checks.add_raises('detuning_without_loss', lambda: detuned((1e3, 1.02e3), (2.0, 2.0), 990.0, math.inf))
     # a driven line with its peak inside, then outside, and a drive that does not move the mode
     points, shape, _ = typed.shape
     for name, amplitude, text in (('inside', lambda f: 1.0 / (f - 2000.0 + 2j), ''),
@@ -87,7 +101,8 @@ RESONANCE_WINDOW_SELFTEST_CASES = (
                     'by their shape, with a warning; a pair at one frequency counts together; a shape with 30 % of '
                     'another mode warns; a lost mode, too few modes, linewidths without a loss and a window down to 0'
                     ' Hz are refused; a driven peak or line outside the window, one wider than it and a mode that the'
-                    ' drive does not move are told, a peak inside is not. error = number of failed sub-checks, '
+                    ' drive does not move are told, a peak inside is not. Detunings of nonlinear_vibration: f0 + n f0 '
+                    '/ Q, refused without a loss or when two resonances lie equally far from the target. error = number of failed sub-checks, '
                     'tolerance 0.',
         specs=no_runs,
         check=_check),

@@ -17,11 +17,11 @@ class ResultNotSolved(RuntimeError):
 
 class ResultNotApplicable(ResultNotSolved):
     """The result of a feature that only `studies` (study type names, FeatureType.result_studies) fill, asked for in a
-    run of another study: nothing is missing or wrong."""
+    run of another study: nothing is missing or wrong. effect: what the feature does there ('': nothing to tell)."""
 
-    def __init__(self, message, studies=()):
+    def __init__(self, message, studies=(), effect=''):
         super().__init__(message)
-        self.studies = tuple(studies)
+        self.studies, self.effect = tuple(studies), effect
 
 
 def quasi_static_step(t, dt, re_solve: bool, solve, record_probes) -> None:

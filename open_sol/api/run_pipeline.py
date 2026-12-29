@@ -735,9 +735,9 @@ def _result_digests(session, feature_results, results, stack_dft, collector, uns
     """'physics.feature' -> result_digest (or {'kind', 'error'}, logged as a warning; a GPU OOM raises); the host
     result dicts go into results. A result this study does not solve for (ResultNotSolved) is left out with an info
     line, unless the sweep has told it; so are the results of the `unsolved` physics {name: why}. left_out receives
-    why each key is not in results, not_applicable {key: {'kind', 'filled_by': study types}} of those another study type
-    fills (ResultNotApplicable). dft_fields: stack_dft stacks 'intensity_all' now and takes the maxima from it,
-    else fetches them one frequency at a time."""
+    why each key is not in results, not_applicable {key: {'kind', 'filled_by': study types, 'effect': what the feature
+    does here or ''}} of those another study type fills (ResultNotApplicable). dft_fields: stack_dft stacks
+    'intensity_all' now and takes the maxima from it, else fetches them one frequency at a time."""
     digests = {}
     for physics, feature, kind in feature_results:
         key = f'{physics}.{feature}'
@@ -755,7 +755,7 @@ def _result_digests(session, feature_results, results, stack_dft, collector, uns
         except ResultNotSolved as exc:
             left_out[key] = str(exc)
             if isinstance(exc, ResultNotApplicable):
-                not_applicable[key] = {'kind': kind, 'filled_by': list(exc.studies)}
+                not_applicable[key] = {'kind': kind, 'filled_by': list(exc.studies), 'effect': exc.effect}
             text = not_solved_text(key, exc)
             if not any(text in line for line in collector.lines):
                 collector.add_line('info', f'summary: {text}; it is left out')

@@ -1996,7 +1996,12 @@ def _study_steps(spec, study_type, counts, run_time, registry):
              'so the curve is followed over its peaks, where the structure snaps through. One snapshot per '
              "equilibrium ('path point k: load factor = ..., stable'); the last one stays loaded.", [], _SOLVED_JOBS)]
     if name == NONLINEAR_VIBRATION_STUDY:
-        return background + [
+        settings = spec.study.settings if isinstance(spec.study.settings, dict) else {}
+        search = ([('Resonance for the drive frequency', f"{settings.get('window_modes', 4)} resonances",
+                    'One search finds the resonances of the film, with its ports, by the shift-invert eigenvalue solver; '
+                    'the drive frequency is laid a number of linewidths from the chosen one.', [], ())]
+                  if around_resonance(settings) else [])
+        return background + search + [
             ('Steady states', '',
              'The linear response and the resonances near the drive give a small set of shapes; on them the curve of all '
              'steady states is followed through its folds. The states are then put into the full equations on the mesh, '

@@ -49,7 +49,7 @@ from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from .materials import (ALPHA_ARRAY, BENDING_ARRAY, BETA_ARRAY, COUPLED_TENSION_SLOTS, LOSS_ARRAY, MEMBRANE_PROPERTY_ARRAYS, MEMBRANE_SCHEMA,
                         OPTIONAL_MEMBRANE_SCHEMA, POISSON_ARRAY, REMOVED_MATERIAL_PROPERTIES, SHEET_MODULUS_ARRAY)
 from .definition_sparameters import SPARAMETERS_FEATURE, sparameter_host_items, sparameter_modes
-from .definition_steady_states import (STEADY_STATES_FEATURE, steady_state_issues, steady_state_memory,
+from .definition_steady_states import (PORT_EFFECTS, PROBE_EFFECTS, STEADY_STATES_FEATURE, steady_state_issues, steady_state_memory,
                                        steady_state_work)
 from .definition_transient import (STRETCHING_FACTOR, STRETCHING_OPERATORS, TIME_FUNCTION_PARAM, TRANSIENT_FEATURES,
                                    TRANSIENT_PARAMS, membrane_dynamics, steps_in_time, stretching_operator_bytes,
@@ -2538,7 +2538,7 @@ _FEATURES = (
                             'a two_wave_fit pairs w_re with w_im, a lorentz_fit of w_abs*w_abs gives Q. '
                             'time_dependent: w [m] vs t [s] every step (recorded on the run backend, no host sync).',
                 apply=_apply_probe, result=_probe_result, validate=validate_points_inside, grids=_GRIDS,
-                result_studies=(FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY)),
+                result_studies=(FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY), effect_elsewhere=PROBE_EFFECTS),
     FeatureType('resonance_table', 'Resonance table', 'monitor', 'domain', params=(_MIN_REGION_FRACTION_PARAM,),
                 min_entities=0, result_kind='table',
                 summary="Lists the resonances found by an 'Eigenfrequency' study: frequency, damping and quality "
@@ -2672,7 +2672,7 @@ _FEATURES = (
                             'odd ones; a second run gives the others). Per-port decay rates of a resonance: '
                             'resonance_table; S matrix between all ports: sparameters.',
                 apply=_apply_port, result=_port_feature_result, validate=_validate_port, grids=(TRIANGLE_MESH,),
-                result_studies=(FREQUENCY_RESPONSE_STUDY,)),
+                result_studies=(FREQUENCY_RESPONSE_STUDY,), effect_elsewhere=PORT_EFFECTS),
     FeatureType('mode_projection', 'Mode projection', 'monitor', None, params=_PROJECTION_PARAMS, result_kind='xy',
                 summary='Splits the vibration of a straight guide into its guide modes along the guide, for the '
                         'shown solution and, in a frequency response, for every frequency.',
@@ -2789,11 +2789,12 @@ MEMBRANE = PhysicsType(
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
     dimensions=(1, 2),
-    # 'eigen' also in frequency_response: the modes of sweep_method 'modal'; 'auto' = cudss on triangles (gpu): host
+    # 'eigen' also in frequency_response (the modes of sweep_method 'modal', the window) and nonlinear_vibration (the
+    # resonance the drive frequency is counted from); 'auto' = cudss on triangles (gpu): host
     # SuperLU of a 2D P2 film is far denser than its tensor heuristic (e6 segment: 5.3 GiB, 309 s at 5e5 dofs vs 2 s
     # cuDSS at 2e5 in e7)
     solver_roles={'linear': MEMBRANE_LINEAR_ROLE,
-                  'eigen': eigen_role((EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY),
+                  'eigen': eigen_role((EIGENFREQUENCY_STUDY, *_DRIVEN_STUDIES),
                                       auto_factorizations={TRIANGLE_MESH: 'cudss'})},
     backends=('gpu', 'cpu'),   # host scipy solves either way; state arrays on the Domain's xp
     grids=_GRIDS,
