@@ -86,7 +86,8 @@ _RADIATING_FEATURES = frozenset({'radiation', _S2S_FEATURE})   # T^4 losses: re-
 # a cut face left insulated cannot be told from an insulated surface: said here, no warning
 _CUT_TEXT = (f'{OUTLINE_CUT_TEXT}: a half model whose body reaches the cut needs a Symmetry feature there (of any '
              'physics), an insulated face alone is not enough.')
-_SYMMETRY_FEATURE = 'symmetry'   # core.mirror.MIRROR_FEATURES['heat']: its outer faces are model mirror planes
+# core.mirror.MIRROR_FEATURES['heat'] / ['heat_fluid']: its outer faces are model mirror planes
+_SYMMETRY_FEATURE = 'symmetry'
 CONTACT_LAYER_FEATURE = 'contact_layer'   # thin film / contact resistance (not in heat_fluid)
 _CONTACT_SCALARS = ('heat_flow', 'temperature_jump')   # <feature>_<suffix> scalar outputs (ContactLayer)
 # Peltier heat / heat flow at selected boundaries (triangles, tetrahedra; with the thermoelectric couplings)

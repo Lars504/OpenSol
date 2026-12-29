@@ -1,14 +1,16 @@
 """Physics type heat_fluid (Heat Transfer in Fluids): heat's features, validators and renderer on HeatFluidPhysics
 (solver_fluid.py, tensor meshes) and FEMHeatFluidPhysics[3D] (solver_fluid_fem.py, triangles / tetrahedra), plus the
 velocity feature; registered by definition.register (heat's definition module)."""
-from ...core.constants import FACES_3D, FREE_MESH_KINDS, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ...core.constants import FREE_MESH_KINDS, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, combine, host_lu_bytes
+from ...core.mirror import feature_mirror_faces, mirror_faces
 from ...fem.diffusion import fem_diffusion_estimate
 from ...fem.diffusion3d import fem_diffusion_estimate_3d
 from ...model.definition_helpers import (axisymmetric_issues, enabled_feature_entities, face_conflicts,
-                                         held_object_conflicts, is_axisymmetric, mesh_kind_of,
-                                         own_mirror_face_conflicts)
+                                         held_object_conflicts, is_axisymmetric, mesh_kind_of, mirror_face_issues,
+                                         own_mirror_face_conflicts, plain_number)
 from ...model.definition_diffusion_design import DESIGN_FEATURE, OBJECTIVE_FEATURE
+from ...model.geometry import bounding_box, domain_size_z, z_extent
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_LIMIT_UNKNOWNS
 from . import definition as heat
@@ -71,6 +73,54 @@ def _validate_velocity(vctx, physics_spec, feature_spec, values):
         issues.append(Issue('warning', path, f'a {VELOCITY_COUPLING} coupling into this physics replaces the '
                                              'velocity of every cell at each transfer: this feature only sets the '
                                              'velocity before the first one'))
+    return issues
+
+
+def _reaches_face(vctx, entities, face) -> bool:
+    """Whether a domain selection ('all' or drawn objects, by their bounding box) reaches the outer face."""
+    if 'all' in entities:
+        return True
+    axis, sizes = 'xyz'.index(face[0]), vctx.domain_size
+    if axis == 2:
+        sizes = (*sizes[:2], domain_size_z(vctx.spec, vctx.parameters))
+    margin = 1e-9 * sizes[axis]
+    for name in entities:
+        if name not in vctx.shapes:
+            continue
+        try:
+            if axis == 2:
+                low, high = z_extent(name, vctx.shapes)
+            else:
+                box = bounding_box(name, vctx.shapes)
+                low, high = box[axis], box[axis + 2]
+        except (KeyError, ValueError):   # a failed sub-object (reported by the geometry checks)
+            continue
+        if (low <= margin) if face.endswith('lo') else (high >= sizes[axis] - margin):
+            return True
+    return False
+
+
+def _crossing_velocity_issues(vctx, physics_spec, planes):
+    """Warning per velocity feature with a plain nonzero component normal to a model mirror plane its selection
+    reaches: the mirror image flows the other way, so the plane would be a source or sink of fluid. Expressions of
+    x, y, z are not checked; a velocity coupling replaces the feature."""
+    if not planes or vctx.domain_size is None or any(
+            coupling.enabled and coupling.type == VELOCITY_COUPLING and coupling.target == physics_spec.name
+            for coupling in vctx.spec.couplings):
+        return []
+    issues = []
+    for feature, entities in enabled_feature_entities(vctx, physics_spec, (VELOCITY_FEATURE,)):
+        values = vctx.values(VELOCITY_FEATURE_TYPE.params, feature.params) or {}
+        crossed = [face for face in sorted(planes)
+                   if plain_number(values.get(f'u_{face[0]}'), vctx.parameters) and _reaches_face(vctx, entities, face)]
+        if crossed:
+            components = ', '.join(sorted({f'u_{face[0]}' for face in crossed}))
+            issues.append(Issue('warning', feature_path(physics_spec, feature),
+                                f"{components} blows through the mirror plane {', '.join(crossed)}: the mirror image "
+                                'of the flow runs the other way, so the unfolded model has fluid appearing or '
+                                'vanishing on the plane. No flow crosses a mirror plane: set the component to 0 there '
+                                '(or let it go to 0 at the plane, e.g. with x), or take the face out of the symmetry '
+                                'feature (an outlet needs no feature)'))
     return issues
 
 
@@ -155,9 +205,12 @@ def _validate(vctx, physics_spec, settings_values):
                                            'triangles'))
     issues.extend(heat._cadence_issues(vctx, physics_spec, settings_values or {}, steady, path))
     issues.extend(face_conflicts(vctx, physics_spec, heat._BOUNDARY_FEATURES, path))
-    symmetric = {name for _, entities in enabled_feature_entities(vctx, physics_spec, (heat._SYMMETRY_FEATURE,))
-                 for name in entities if name in FACES_3D}   # heat_fluid is no core.mirror type: nothing unfolds
-    issues.extend(own_mirror_face_conflicts(vctx, physics_spec, heat._FACE_FEATURES, sorted(symmetric)))
+    own_mirrors = feature_mirror_faces(vctx.spec, physics_spec)
+    issues.extend(own_mirror_face_conflicts(vctx, physics_spec, heat._FACE_FEATURES, own_mirrors))
+    planes = mirror_faces(vctx.spec)
+    issues.extend(mirror_face_issues(vctx, physics_spec, heat._FACE_FEATURES, path, heat._MIRROR_FACE_CONSEQUENCE,
+                                     faces=[face for face in planes if face not in own_mirrors]))
+    issues.extend(_crossing_velocity_issues(vctx, physics_spec, planes))
     issues.extend(held_object_conflicts(vctx, physics_spec, heat._HELD_FEATURES, heat._PERIMETER_FEATURES, path))
     if vctx.spec.is_3d:
         issues.extend(heat._three_d_issues(vctx, physics_spec, settings_values, path))

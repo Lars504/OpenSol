@@ -158,8 +158,11 @@ _HOLDS = {'clamped': ('Clamped', 'Holds the selected edges: no deflection, no ro
                                                    'about them.',
                                "w and, on outer faces, the rotation along the face ('hard' support: beta_y on x faces, "
                                'beta_x on y faces); object outlines hold w only.'),
-          'symmetry': ('Symmetry', 'Makes the selected outer faces mirror planes of the plate.',
-                       'the rotation across the face (beta_x on x faces, beta_y on y faces); outer faces only.')}
+          'symmetry': ('Symmetry', 'Supports the selected outer faces as if the plate went on mirrored beyond them; '
+                                   'results stay those of the drawn part.',
+                       'the rotation across the face (beta_x on x faces, beta_y on y faces); outer faces only. No '
+                       'model mirror plane: fields do not unfold; integrals, support forces and energies are those of '
+                       'the drawn part.')}
 _INITIAL_PARAMS = tuple(
     Param(f'{prefix}{name}', 'float', 0.0, label=f'{what}{label}', unit=f'{unit}{per}', field_dependent=True,
           help=f'{what}{label} at t = 0 (may use x, y).', tip=f'{what}{label} the run starts from.')

@@ -246,15 +246,12 @@ def _validate_symmetry(vctx, physics_spec, feature_spec, values):
     return mirror_feature_issues(vctx, physics_spec, feature_spec, _SETTINGS + PHASE_FIELD_SETTINGS)
 
 
-def _mirror_plane_issues(vctx, physics_spec, own_mirrors):
-    """Flow faces on the model's mirror planes that this physics does not make itself (EM bc symmetric /
-    antisymmetric, the symmetry feature of another physics): the even mirror of the flow is a free-slip face there
-    (symmetry or slip_wall); a wall / inlet / pressure face mirrors another structure (warning), a periodic pair through
-    the plane none (error)."""
-    planes = [face for face in mirror_faces(vctx.spec) if face in FACES and face not in own_mirrors]
-    if not planes:
-        return []
-    kinds = _face_kinds_of(vctx.spec, physics_spec)
+def mirror_plane_issues(vctx, physics_spec, kinds, own_mirrors=(), remedy=_SYMMETRY_FEATURE):
+    """Flow faces ({face: kind}, _face_kinds_of / definition3d.face_kinds_3d) on the model's mirror planes that this
+    physics does not make itself (EM bc symmetric / antisymmetric, the symmetry feature of another physics): the even
+    mirror of the flow is a free-slip face there (symmetry or slip_wall; remedy: the feature type the text names); a
+    wall / inlet / pressure face mirrors another structure (warning), a periodic pair through the plane none (error)."""
+    planes = [face for face in mirror_faces(vctx.spec) if face in kinds and face not in own_mirrors]
     path = ('physics', physics_spec.name)
     name = physics_spec.name
     issues = []
@@ -270,15 +267,16 @@ def _mirror_plane_issues(vctx, physics_spec, own_mirrors):
         issues.append(Issue('warning', path, f"{face} is a mirror plane of the model, where the mirror image of the "
                                              'flow needs a free-slip face (no flow through it, no shear), but '
                                              f"'{name}' has {_MIRROR_PLANE_FACE_TEXT[kind]}. Add {face} to a "
-                                             f"symmetry feature of '{name}' for the mirror image of the drawn half"))
+                                             f"{remedy} feature of '{name}' for the mirror image of the drawn half"))
     return issues
 
 
-def _normal_force_issues(vctx, physics_spec):
-    """Warning per body_force feature and per coupling into body_force_<axis> along the normal axis of a model mirror
-    plane: the flow's even mirror images that force component as the opposite one, so a force along the normal that is
-    the same on both sides (gravity, buoyancy from an even temperature) has no mirror symmetry there."""
-    axes = sorted({face[0] for face in mirror_faces(vctx.spec) if face in FACES})
+def normal_force_issues(vctx, physics_spec, body_force):
+    """Warning per body_force feature (body_force: its FeatureType) and per coupling into body_force_<axis> along the
+    normal axis of a model mirror plane: the flow's even mirror images that force component as the opposite one, so a
+    force along the normal that is the same on both sides (gravity, buoyancy from an even temperature) has no mirror
+    symmetry there."""
+    axes = sorted({face[0] for face in mirror_faces(vctx.spec) if vctx.spec.is_3d or face in FACES})
     if not axes:
         return []
     consequence = ('so the unfolded model pushes the mirror image the opposite way (the even mirror of the flow '
@@ -286,7 +284,6 @@ def _normal_force_issues(vctx, physics_spec):
                    'gravity or buoyancy, has no mirror symmetry there. Keep that component zero (odd about the plane), '
                    'or draw the full model across the plane')
     issues = []
-    body_force = LAMINAR_FLOW.feature_type('body_force')
     for feature in physics_spec.features:
         if not feature.enabled or feature.type != 'body_force':
             continue
@@ -439,8 +436,8 @@ def _validate_flow(vctx, physics_spec, settings_values):
     issues.extend(face_conflicts(vctx, physics_spec, _BOUNDARY_FEATURES, path))
     own_mirrors = feature_mirror_faces(vctx.spec, physics_spec)
     issues.extend(own_mirror_face_conflicts(vctx, physics_spec, _BOUNDARY_FEATURES, own_mirrors))
-    issues.extend(_mirror_plane_issues(vctx, physics_spec, own_mirrors))
-    issues.extend(_normal_force_issues(vctx, physics_spec))
+    issues.extend(mirror_plane_issues(vctx, physics_spec, _face_kinds_of(vctx.spec, physics_spec), own_mirrors))
+    issues.extend(normal_force_issues(vctx, physics_spec, LAMINAR_FLOW.feature_type('body_force')))
     fluids = fluid_materials(vctx)
     if _time_mode(vctx, settings_values) == 'transient':
         issues.extend(_wave_step_issues(vctx, fluids, path))

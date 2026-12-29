@@ -86,6 +86,8 @@ structure_conventions.md.
   the system binds the free mask and held values only after `factorize`. heat_balance is skipped.
 - Element meshes: the rows come through the `extra_operator` hook, P1 only. Their sums are 0, so they anchor nothing.
 - Advective form: exact for uniform T, energy is conserved only to div u.
+- Its symmetry face is a model mirror plane like heat's. A flow through that plane has no mirror image
+  (`_crossing_velocity_issues` warns for plain numbers only).
 - The 'velocity' slot is ONE float32 array (n_axes + 1, *cells): the components, then the flowing row (> 0.5 = fluid).
   One array, so that relaxed and Anderson-mixed loops can mix it.
 - heat_fluid leaves out thermal noise, design, the thermal networks, contact_layer and thermoelectric_junction (reasons
