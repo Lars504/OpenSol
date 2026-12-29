@@ -26,8 +26,10 @@ from ..model.spec import ModelSpec, check_nested_specs
 from ..model.templates import make_template
 from ..viz.scene_figure import DEFAULT_VIEW, scene_figure as new_scene_figure
 
-API_REFERENCE_PATH = Path(__file__).resolve().parents[1] / REFERENCE_FILE   # open_sol/api_reference.md
-API_TEMPLATES_PATH = API_REFERENCE_PATH.parent / TEMPLATES_FILE   # template JSON, written beside API_REFERENCE_PATH
+# where describe --update-reference writes a copy of the reference and of the templates: not in git nor in the package,
+# so neither need exist (describe() gives the same texts)
+API_REFERENCE_PATH = Path(__file__).resolve().parents[1] / REFERENCE_FILE
+API_TEMPLATES_PATH = API_REFERENCE_PATH.parent / TEMPLATES_FILE
 
 
 # ---- model files ----

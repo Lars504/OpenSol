@@ -10,8 +10,8 @@ Read the first section always, then those of the files you touch (`grep '^#'`). 
 - A helper that code outside the package needs is public in its submodule and imported from there
   (`common.apply_parameters`, `selftest_runner.variant_specs`), never added to the facade.
 - Code that patches an internal patches the submodule whose globals look it up; patching the facade changes nothing.
-- A new argument in `api/` or `__main__.py` goes into `model/describe.py` by hand, then `describe --update-reference`:
-  the self-test only compares the .md files with describe's own text.
+- A new argument in `api/` or `__main__.py` goes into `model/describe.py` by hand: no
+  self-test sees that it is missing there.
 
 ## run (`run_pipeline.py`)
 - `api.run` blocks and makes the calling thread the GPU thread: never beside a GUI BackendWorker in one process.

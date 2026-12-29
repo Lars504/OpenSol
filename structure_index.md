@@ -1,6 +1,6 @@
 # open_sol module index
 
-Generated from the module docstrings (first sentence each) by `python -m open_sol describe --update-reference`; selftest structure_index_current fails while this file differs. Edit the docstring, never this file. Read the folders you work in by their line range (offset / limit).
+Generated from the module docstrings (first sentence each) by `python -m open_sol describe --update-index`; selftest structure_index_current fails while this file differs. Edit the docstring, never this file. Read the folders you work in by their line range (offset / limit).
 
 ## Contents
 
