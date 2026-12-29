@@ -63,7 +63,7 @@ _SUFFIXES = ('izations', 'isations', 'ization', 'isation', 'ations', 'ation', 'a
              'ised', 'ise', 'ions', 'ion', 'ives', 'ive', 'ally', 'als', 'al', 'ly', 'ers', 'er', 'ors', 'or', 'ed',
              'es', 'e', 's')   # longest first
 _IRREGULAR = {'vortices': 'vortex', 'vertices': 'vertex', 'matrices': 'matrix', 'indices': 'index', 'axes': 'axis',
-              'modes': 'mode', 'modal': 'mode'}
+              'tetrahedra': 'tetrahedron', 'modes': 'mode', 'modal': 'mode'}
 
 
 @dataclass(eq=False)
@@ -147,6 +147,8 @@ def _add_model_entries(found, reference):
                   + (' refractive index permittivity' if item['dispersion'] else ''))
     for model, params in reference['materials']['dispersion_models'].items():
         _add_params(found, f'materials.{model}', params, f'materials dispersion pole model {model}')
+    for kind, item in reference['mesh']['kinds'].items():
+        found.append(Entry(f'mesh.{kind}', 'mesh kind', kind, item['label'], '', 'mesh'))
     _add_params(found, 'mesh', reference['mesh']['params'], 'mesh', 'mesh setting')
     for entry in found[-len(mesh_params):]:
         entry.aliases = (f'MeshSpec.{entry.name}', f'spec.MeshSpec.{entry.name}')
@@ -448,6 +450,11 @@ def _look_up_model(query, registry, brief=False, index=None, search=False):
         named = _named(index, words[0])
         if named:
             return _name_answer(index, query, named, registry, brief)
+    if len(words) == 2 and not search:   # 'mesh triangles' in any order and number is the topic mesh.triangles
+        both = {_stem(word.lower()) for word in words}
+        kind = [entry for entry in index.entries if entry.kind == 'mesh kind' and both == {'mesh', _stem(entry.name)}]
+        if kind:
+            return _name_answer(index, query, kind, registry, brief)
     asked = [word for word in words if word.lower().translate(_BLANKED).strip() not in _MODEL_WORDS]
     if len(asked) < len(words):
         return _look_up_models(index, query, asked, registry, brief)
@@ -583,7 +590,8 @@ def _text_of_lines(topic, lines, heading, brief, owner=None):
 
 def _look_up_models(index, query, asked, registry, brief):
     """look_up of a query that asks for models: the templates and example files with the words asked, both kinds in the
-    list; brief: all that have every word, a line each. Without words the number of models per folder."""
+    list; brief: all that have every word, a line each. No model with any of the words: the search of everything.
+    Without words the number of models per folder."""
     models = [entry for entry in index.entries if entry.kind in _MODEL_KINDS]
     notes = [] if any(entry.kind == 'example' for entry in models) else [_NO_EXAMPLES]
     if _STOP_WORDS.issuperset(' '.join(asked).lower().translate(_BLANKED).split()):
@@ -595,6 +603,10 @@ def _look_up_models(index, query, asked, registry, brief):
     whole = [entry for entry, _ in hits if _has_all(entry, stems)]
     if whole:
         notes.append(f"{_counted(whole)} {'has' if len(whole) == 1 else 'have'} {all_words}.")
+    elif stems and not hits and not is_guess:   # the words are known: what else has them
+        record, text = _look_up_model(words, registry, brief, index, search=True)
+        note = f'No template or example has {all_words}; what else does:'
+        return {**record, 'query': query, 'note': f"{note} {record['note']}".rstrip()}, f'{note}\n\n{text}'
     elif stems and not is_guess:
         notes.append(f'No template or example has {all_words}.')
         others = len(_groups([entry for entry in index.entries if _has_all(entry, stems)]))
@@ -604,7 +616,7 @@ def _look_up_models(index, query, asked, registry, brief):
     if is_guess or not hits:
         return _refuse(index, query, words, stems, hits, notes, registry, _MODEL_KINDS)
     found = whole or [entry for entry, _ in hits]
-    shown = found if brief and whole else _of_both_kinds(found, MAX_HITS)
+    shown = found if brief and whole else _of_both_kinds(found, MAX_HITS) if whole else found[:MAX_HITS]
     sentences = dict(hits)
     listed = [_hit([entry], sentences.get(entry), stems) for entry in shown]
     record = _record(query, 'search', ' '.join(notes), len(found), listed)
@@ -615,7 +627,8 @@ def _look_up_models(index, query, asked, registry, brief):
     rest = (f'All {len(whole)}, one line each: python -m open_sol describe templates {words} --brief; fewer: add '
             'words. ' if whole and len(shown) < len(whole) else '')
     return record, _text([' '.join([f'Search for `{words}` in the templates and example files.', *notes,
-                                    f'{which}, templates first:'])], listed, rest + _how_to_use(shown))
+                                    f"{which}{', templates first' if whole else ''}:"])], listed,
+                         rest + _how_to_use(shown))
 
 
 def _models_overview(query, models, notes):
@@ -849,17 +862,22 @@ def _closest_word(index, word):
 
 
 def _search(index, stems, kinds=()):
-    """[(entry, matching sentence)] of the entries (of these kinds only) holding any of the query stems, best first."""
+    """[(entry, matching sentence)] of the entries (of these kinds only) holding any of the query stems, best first.
+    Where none has every word, the rare words count more, so that a common one in a name does not push out a rare one in
+    a text: among models what an entry's words are worth by their rarity (among these kinds) decides alone."""
+    holders = {stem: [entry for entry in index.by_stem[stem] if not kinds or entry.kind in kinds]
+               for group in stems for stem in group}
+    stems = [known for group in stems if (known := [stem for stem in group if holders[stem]])]
     if not stems:
         return []
-    count = len(index.entries)
-    rarity = {stem: math.log(1.0 + count / len(index.by_stem[stem])) for group in stems for stem in group}
+    count = sum(entry.kind in kinds for entry in index.entries) if kinds else len(index.entries)
+    rarity = {stem: math.log(1.0 + count / len(holders[stem])) for group in stems for stem in group}
     weights = [min(rarity[stem] for stem in group) for group in stems]
     total = sum(weights)
-    scores = []
-    for entry in dict.fromkeys(entry for group in stems for stem in group for entry in index.by_stem[stem]):
-        if kinds and entry.kind not in kinds:
-            continue
+    scores, candidates = [], dict.fromkeys(entry for group in stems for stem in group for entry in holders[stem])
+    any_whole = any(_has_all(entry, stems) for entry in candidates)
+    by_rarity = bool(kinds) and not any_whole
+    for entry in candidates:
         found = score = 0.0
         for group, weight in zip(stems, weights):
             place = max((entry.words.get(stem, 0.0) for stem in group), default=0.0)
@@ -872,19 +890,20 @@ def _search(index, stems, kinds=()):
             score *= 0.8 + 0.4 * asked / len(names)
         # a missing word costs most, less where the whole name was asked for ('refractive index of silicon': silicon)
         exponent = 1.0 if names and asked == len(names) and entry.kind in _NAMED_KINDS else 2.0
+        exponent += 0.0 if any_whole else 1.0
         score *= (found / total) ** exponent * _KIND_WEIGHTS.get(entry.kind, _DEFAULT_KIND_WEIGHT)
         score *= 1.0 - 0.002 * len(entry.topic)   # of equals the plainest: em_fdtd_ez before em_fdfd_nonlinear
-        scores.append((score, entry))
-    scores.sort(key=lambda item: -item[0])
+        scores.append((round(found / total, 6) if by_rarity else 0.0, score, entry))
+    scores.sort(key=lambda item: (-item[0], -item[1]))
     ranked = []
-    for position, (score, entry) in enumerate(scores):
+    for position, (held, score, entry) in enumerate(scores):
         if position < 80:   # words together in one sentence, for those that can still reach the list
             sentence, share = _best_sentence(index, entry, stems, weights, total)
-            ranked.append((score * (1.0 + 0.5 * share), entry, sentence))
+            ranked.append((held, score * (1.0 + 0.5 * share), entry, sentence))
         else:
-            ranked.append((score * 0.5, entry, None))
-    ranked.sort(key=lambda item: -item[0])
-    return [(entry, sentence) for _, entry, sentence in ranked]
+            ranked.append((held, score * 0.5, entry, None))
+    ranked.sort(key=lambda item: (-item[0], -item[1]))
+    return [(entry, sentence) for _, _, entry, sentence in ranked]
 
 
 def _best_sentence(index, entry, stems, weights, total):
@@ -918,8 +937,11 @@ _CHECKED_LOOKUPS = (   # query, answer, topic among the first three hits
     ('studies eigenfrequency', 'search', 'eigenfrequency'),
     ('templates superfluid traceback', 'search', 'templates.superfluid_disk_3d'),   # none has both words: the nearest
     ('templates.superfluid_disk_3d', 'entry', 'templates.superfluid_disk_3d'),
+    ('templates phononic waveguide', 'search', 'templates.solid_bloch_band_diagram'),   # the rarer word first
+    ('templates duffing', 'search', 'solid_mechanics.duffing_response'),   # in no template: what else has it
     ('vortex_motion trap_table', 'topics', 'superfluid_film.trap_table'),
     ('heat superfluid_film.film', 'topics', 'heat'), ('heat fluid_flow', 'search', 'heat_fluid'),
+    ('mesh triangles', 'entry', 'mesh.triangles'),
     ('Results.field', 'entry', 'results.python_api.field'))
 _CHECKED_TOOLS = (    # query, answer, tool among the first two of them
     ('KerrResonator', 'tool', 'open_sol.circuit.KerrResonator'),

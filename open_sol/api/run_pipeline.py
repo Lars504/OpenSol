@@ -45,14 +45,19 @@ _STUDY_SUMMARY_KEYS = ('optimization', 'noise_frequencies', 'n_modes', 'n_resona
 
 
 class RunError(Exception):
-    """run() without out_dir: the study failed after building (message, traceback text, warnings of the build and the
-    run before it: the text of the exception ends with them)."""
+    """A run that failed, from run() without out_dir or with raise_on_failure: message, traceback (text), warnings of
+    the build and the run before it, errors (each different one once), results (the closed Results of raise_on_failure:
+    summary(), log and what was computed; else None). The text of the exception holds the errors and the warnings."""
 
-    def __init__(self, message, traceback_text, warnings=()):
-        super().__init__(message + _warnings_text(warnings))
+    def __init__(self, message, traceback_text, warnings=(), errors=(), results=None):
+        further = [error for error in errors if error not in message and message not in error]
+        super().__init__(message + ''.join(['\nErrors of the run:', *(f'\n- {error}' for error in further)]
+                                           if further else []) + _warnings_text(warnings))
         self.message = message
         self.traceback = traceback_text
         self.warnings = list(warnings)
+        self.errors = list(errors)
+        self.results = results
 
 
 def _warnings_text(messages) -> str:
@@ -62,17 +67,22 @@ def _warnings_text(messages) -> str:
 
 # ---- run ----
 def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, save_arrays=True,
-        parameters=None, backend=None, snapshots=True, html=False) -> 'Results':
-    """Build + run a spec on this thread, blocking (never next to a GUI BackendWorker in one process) -> Results;
-    progress: True prints short lines, those of the running study at most every 2 s (ProgressPrinter to stdout), or
-    callable(event), which gets every event but live frames (str(event) is its short line; the lines of a long build
-    come from a helper thread, one call at a time); parameters {name: expression} and backend ('auto' | 'gpu' | 'cpu':
-    solver_defaults.backend) override the model (kept in model.json); snapshots False stores only the final state
+        parameters=None, backend=None, snapshots=True, html=False, raise_on_failure=False) -> 'Results':
+    """Build + run a spec on this thread, blocking (never next to a GUI BackendWorker in one process) -> Results; spec:
+    a ModelSpec, a dict in the form of the model file, or the path of one; progress: True prints short lines, those of
+    the running study at most every 2 s (ProgressPrinter to stdout), or callable(event), which gets every event but
+    live frames (str(event) is its short line; the lines of a long build come from a helper thread, one call at a
+    time); parameters {name: expression} and backend ('auto' | 'gpu' | 'cpu': solver_defaults.backend) override the
+    model (kept in model.json); snapshots False stores only the final state
     (StudyType.final_state_settings, not kept in model.json). html True
     (<out_dir>/<name>.html) or a path: writes the web page of Results.export_html() while the run is live; an
     eigenfrequency run without a mode_shapes feature gets one (schema.with_gui_run_features, kept in model.json). With
     out_dir it always writes summary.json + log.txt (a failed report write: status 'failed'); without, a failed build
-    re-raises, a failed run raises RunError (no GPU budget: RuntimeError)."""
+    re-raises, a failed run raises RunError (no GPU budget: RuntimeError).
+
+    With out_dir a failed run returns too: look at Results.status before its values ('completed'; 'partial': values of
+    a sweep failed; 'failed'; 'timeout', 'cancelled': stopped). raise_on_failure True raises RunError for 'failed' and
+    'partial' instead, after the report is written, with .errors and the closed .results."""
     if progress is True:
         progress = ProgressPrinter()
     max_wall_time = None if max_wall_time is None else float(max_wall_time)
@@ -143,6 +153,10 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
     if interrupted is not None:
         _after_interrupt(collector, tracker, results, out_dir, written_files)
         raise interrupted
+    if raise_on_failure and results.status in ('failed', 'partial'):
+        results.close()   # nobody else will: the exception keeps its host copies only
+        raise RunError(results.summary().get('message') or f'the run ended {results.status}', outcome.traceback,
+                       collector.warnings, collector.errors, results)
     return results
 
 
@@ -423,7 +437,7 @@ def _raise_failure(session, collector, recorder, message, traceback_text):
         if collector.warnings:
             build_exception.add_note(_warnings_text(collector.warnings).lstrip())
         raise build_exception
-    raise RunError(message, traceback_text, collector.warnings)
+    raise RunError(message, traceback_text, collector.warnings, collector.errors)
 
 
 def _after_interrupt(collector, tracker, results, out_dir, written_files):

@@ -42,6 +42,8 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 - The description of a feature with a result names the series, columns or extra keys as they are spelled in the dict.
 - A new kind of entry in `describe._reference` is found by a search only after an `_add_*` line in
   `describe_search._entries`. `SYNONYMS` holds only words that no text has.
+- Topics `mesh.<kind>` are cut from the mesh chapter: a note of `_mesh_section` names its kinds, a param tells them by
+  its visible_if; what neither says (outer_dx, axes, size_points, ...) is in `describe._MESH_FIELD_KINDS`.
 - The Python tools (`describe_tools`) are read from the `__all__` and docstrings of the scripting packages by `ast`:
   never import them there. They have an index of their own and only add to an answer, so that they cannot displace a model
   feature. A new top-level package with an `__all__` goes into `SCRIPTING_PACKAGES` or `_PROGRAM_PACKAGES`. The first
