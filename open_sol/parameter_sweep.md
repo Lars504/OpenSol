@@ -122,8 +122,7 @@ frequency_domain wavelengths). A coupled solve at one wavelength is the stationa
 - **Progress and log**: the progress message is 'lambda = 1550 nm, iteration 3'. The log gets one line per
   wavelength with its iteration count, plus a warning when a wavelength does not converge (the scan continues).
 - **Help texts to update**: the frequency_domain description, the em_heat_joule description, the FDFD wavelength
-  help (`definition_fdfd.py:34`), and the background-study messages. Then the conventions file, and the user
-  regenerates api_reference.md.
+  help (`definition_fdfd.py:34`), and the background-study messages. Then the conventions file.
 
 ### 4.3 Derived values along the inner axis ("derived series")
 

@@ -14,7 +14,7 @@ from ..core import gpu_memory
 from ..io.model_io import load_model
 from ..io.results_io import NONFINITE_STRINGS, json_safe, read_json, write_json
 from ..model.builder import ESTIMATE_FLOOR_BYTES, estimate_gap, estimate_verdict
-from ..model.describe import REFERENCE_FILE, REGENERATE_COMMAND, TEMPLATES_FILE, reference_files, topic_failures
+from ..model.describe import REGENERATE_COMMAND, reference_files, same_reference, topic_failures
 from ..model.describe_search import lookup_problems
 from ..model.estimates import estimate_model
 from ..model.import_contracts import check as check_import_contracts, rule_text
@@ -36,9 +36,8 @@ BUILTIN_SELFTESTS = ('templates_validate', 'examples_validate', 'api_reference_c
 SELFTEST_REPORT_FILES = {'light': 'selftest_report_light.json', 'heavy': 'selftest_report_heavy.json',
                          'named': 'selftest_report_named.json'}
 EXAMPLES_DIR = Path(__file__).resolve().parents[2] / 'examples'   # repository checkout only (examples/README.md)
-_REGENERATE_REFERENCE = f'regenerate it with: {REGENERATE_COMMAND}'
 CHECK_KEYS = ('measured', 'expected', 'error', 'tolerance', 'details')     # SelfTestCase.check() result
-_MAX_LINE_CHARS = 200                  # api_reference_current: quoted line length; text of one failed check
+_MAX_LINE_CHARS = 200                  # structure_index_current: quoted line length; text of one failed check
 _MAX_NAMED_CHECKS = 5                  # failed checks a case message names (all: the record's details)
 
 
@@ -471,31 +470,22 @@ def _examples_validate_case(registry, record):
 
 
 @_builtin_case('api_reference_current', 'API reference current',
-               f'{REFERENCE_FILE} and {TEMPLATES_FILE} (what agents read) equal the text describe '
-               'generates from the registry, and describe finds a few names, misspelt names and words. error = number '
-               'of differing lines (both files) + look-ups that miss, tolerance 0.')
+               'The full reference and the templates text pass their documentation checks (a missing or extra help '
+               'text, a character outside ASCII), and describe finds a few names, misspelt names and words. A copy '
+               'written into the package folder (describe --update-reference) that is out of date is named, no error. '
+               'error = number of look-ups that miss, tolerance 0.')
 def _api_reference_case(registry, record):
-    """Built-in case: api_reference.md and api_templates.md equal describe's reference_files() texts (line endings,
-    trailing newlines aside), and model.describe_search finds what it should."""
+    """Built-in case: describe's reference_files() can be made (its documentation checks raise), and
+    model.describe_search finds what it should; written copies of the files that differ go to 'out_of_date'."""
     lookups = lookup_problems(registry)
-    details, messages, n_differing = {'lookups': lookups}, list(lookups), len(lookups)
-    for name, text in reference_files(registry).items():
-        path = API_REFERENCE_PATH.parent / name
-        file_details = details[name] = {'path': str(path)}
-        if not path.is_file():
-            file_details['missing'] = True
-            messages.append(f'{name} is missing')
-            n_differing += len(_normalized_lines(text))
-            continue
-        n_file, first = _first_difference(_normalized_lines(path.read_text(encoding='utf-8')), _normalized_lines(text))
-        n_differing += n_file
-        if n_file:
-            file_details.update(n_differing=n_file, **first)
-            messages.append(f"{name} differs from the generated text at line {first['first_line']}: file "
-                            f"{first['file_line']!r}, generated {first['generated_line']!r}")
-    set_outcome(record, n_differing, 0, float(n_differing), 0.0, details)
-    if messages:
-        record['message'] = '; '.join(messages + ([_REGENERATE_REFERENCE] if n_differing > len(lookups) else []))
+    folder = API_REFERENCE_PATH.parent
+    out_of_date = [name for name, text in reference_files(registry).items() if (folder / name).is_file()
+                   and not same_reference((folder / name).read_text(encoding='utf-8'), text)]
+    set_outcome(record, len(lookups), 0, float(len(lookups)), 0.0, {'lookups': lookups, 'out_of_date': out_of_date})
+    note = [f"the written copies {' and '.join(out_of_date)} are out of date: {REGENERATE_COMMAND}, or delete them"
+            ] if out_of_date else []
+    if lookups or note:
+        record['message'] = '; '.join([*lookups, *note])
 
 
 @_builtin_case('describe_topics', 'Describe topics',
@@ -543,7 +533,7 @@ def _structure_index_case(registry, record):
     set_outcome(record, n_differing, 0, float(n_differing), 0.0, details)
     if n_differing:
         record['message'] = (f"{STRUCTURE_INDEX_PATH.name} differs from the generated text at line "
-                             f"{details['first_line']}; {_REGENERATE_REFERENCE}")
+                             f"{details['first_line']}; regenerate it with: python -m open_sol describe --update-index")
 
 
 def _first_difference(saved_lines, generated_lines):

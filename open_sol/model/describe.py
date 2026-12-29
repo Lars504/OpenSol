@@ -4,9 +4,11 @@ import json
 import math
 import numbers
 import re
+import subprocess
 import types
 from dataclasses import MISSING, asdict, fields, is_dataclass
 
+from .. import __version__
 from ..core.constants import FACE_LABELS, FREE_MESH_KINDS, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.renderer import primary_field_info
 from ..materials import REGISTRY as MATERIAL_LIBRARY
@@ -27,10 +29,12 @@ from .schema import (DERIVED_OPERATIONS, FIELD_DERIVED_OPERATIONS, INTERFACE_OPE
                      RESULT_KIND_DOCS, RESULT_KINDS, SELECTION_KINDS, SOLVER_ROLES, get_registry, node_label,
                      restricted_feature_precisions)
 from .spec import _NESTED_FIELDS, OUTER_FACES, RESERVED_ENTITY_NAMES, SPEC_VERSION, MeshSpec, ModelSpec
+from .structure_index import CONVENTIONS_PATH
 from .templates import template_entries, template_model
 
 REGENERATE_COMMAND = 'python -m open_sol describe --update-reference'   # also in api's selftest messages
-REFERENCE_FILE = 'api_reference.md'   # reference_files() keys = the files --update-reference writes beside the package
+_MADE_FROM = 'Made from open_sol'     # start of the line of a written copy that tells its source (same_reference)
+REFERENCE_FILE = 'api_reference.md'   # reference_files() keys = the files --update-reference writes (not in git)
 TEMPLATES_FILE = 'api_templates.md'   # the template JSON (the main file's Templates section is an index)
 _CONTENTS_SPLIT_LINES = 400   # a '## ' section longer than this also lists its '### ' subsections in the contents
 # MeshSpec fields of some mesh kinds only, where no visible_if of MESH_PARAMS says so (validation refuses the others)
@@ -1011,19 +1015,21 @@ def _figure_range(key) -> str:
 _RESULTS_NOTES = (
     ('Command line', (
         'Run the commands from the folder that contains the open_sol package (python -m open_sol ...).',
-        'describe [topic] [--brief | --full] [--search] [--out FILE | --update-reference] [--json]: this reference, or '
-        f'one topic, on stdout or into FILE. A text over {SHORT_VIEW_CHARS // 1000} kB is shown in its short view, one '
-        'line per part, whose first line names the ways to the rest: --full, or describe TOPIC.NAME for one part '
-        '(describe results.summary_json); FILE and --json always get the whole. Without the exact topic: a name inside '
-        'the topics (describe flux_monitor, describe heat.convection.h) shows that entry, or lists the topics that '
+        'describe [topic] [--brief | --full] [--search] [--out FILE | --update-reference | --update-index] [--json]: '
+        f'this reference, or one topic, on stdout or into FILE. A text over {SHORT_VIEW_CHARS // 1000} kB is shown in '
+        'its short view, one line per part, whose first line names the ways to the rest: --full, or describe '
+        'TOPIC.NAME for one part (describe results.summary_json); FILE and --json always get the whole. Without the '
+        'exact topic: a name inside the topics (describe flux_monitor, describe heat.convection.h) shows that entry, '
+        'or lists the topics that '
         'have it; several names (describe heat superfluid_film.trap_table: every word a name, one of them with a _ or '
         'a dot) show each, --search looks for their words instead; words (describe vortex trap light, no quotes '
         'needed) search every name, label, help text, result column, template and example model, best hits '
         'first; what is not found exits with 2 and names the closest. template(s) or example(s) among the words '
         '(describe examples superfluid) searches the templates and example models only, always both; --brief then '
         'lists all that have the words; describe examples alone counts them per folder. --brief: the short view of any '
-        'topic, without a topic one line per topic (as describe alone); --update-reference rewrites '
-        f'{REFERENCE_FILE} and {TEMPLATES_FILE} next to the package (full text only: no topic, no --json).',
+        'topic, without a topic one line per topic (as describe alone); --update-reference writes the full text into '
+        f'{REFERENCE_FILE} and {TEMPLATES_FILE} in the package folder (no topic, no --json); --update-index, in a '
+        'repository checkout: only the module index structure_index.md, within seconds.',
         'template KEY [FILE] [--force]: write the template KEY (see Templates) as a model JSON file, default '
         './KEY.json; an existing file is overwritten only with --force.',
         'check MODEL.json [--out DIR] [--set NAME=EXPR ...] [--backend auto|gpu|cpu] [--max-wall-time S] [--json]: '
@@ -1524,8 +1530,9 @@ _RESULTS_NOTES = (
         'callback is dropped with a warning.',
         'Built-in cases, run first: templates_validate (every template validates without errors), '
         'examples_validate (every examples/**/*.json of a repository checkout loads and validates without errors), '
-        f'api_reference_current ({REFERENCE_FILE} and {TEMPLATES_FILE} equal the text describe generates, and '
-        'describe finds a few names, misspelt names and words), '
+        'api_reference_current (the full reference passes its documentation checks, and describe finds a few names, '
+        f'misspelt names and words; a written copy, {REFERENCE_FILE} or {TEMPLATES_FILE}, that is out of date is '
+        'named and does not fail), '
         'describe_topics (describe answers every topic it lists), '
         'import_contracts (every package import keeps the layering rules of model/import_contracts.py) and '
         'structure_index_current (the repository module index equals the text generated from the module '
@@ -2147,10 +2154,11 @@ _RESULTS_NOTES = (
         'DFT / far-field boxes or fewer n_wavelengths, closing other GPU programs).',
         'A derived value that runs out of GPU memory becomes NaN plus a warning.',
     )),
-    ('Regenerating this reference', (
-        f'After a registry or template change regenerate {REFERENCE_FILE} and {TEMPLATES_FILE} with: '
-        f'{REGENERATE_COMMAND}. selftest (api_reference_current) fails while either file differs from the '
-        'generated text.',
+    ('A copy of this reference in files', (
+        f'{REGENERATE_COMMAND} writes {REFERENCE_FILE} (over 4 MB: read slices by its Contents) and {TEMPLATES_FILE} '
+        '(the model JSON of every template) into the package folder, for reading or searching without this command. '
+        'They are not in the repository and nothing reads them: after a change of the package describe is current, '
+        'the copies only when written again. Their third line names the version and commit they were made from.',
     )),
 )
 
@@ -2219,13 +2227,36 @@ def topic_failures(registry=None) -> dict:
     return failures
 
 
-def reference_files(registry=None) -> dict:
-    """{REFERENCE_FILE: describe(), TEMPLATES_FILE: the template JSON text}: what --update-reference writes and
-    selftest api_reference_current compares."""
+def reference_files(registry=None, source='') -> dict:
+    """{REFERENCE_FILE: describe(), TEMPLATES_FILE: the template JSON text}: what --update-reference writes, source
+    (package_source()) in the line that tells what the copy was made from."""
     registry = get_registry() if registry is None else registry
     reference = _checked_reference(registry)
-    return {REFERENCE_FILE: _reference_file_text(reference, registry),
-            TEMPLATES_FILE: _templates_file_text(reference)}
+    return {REFERENCE_FILE: _reference_file_text(reference, registry, source),
+            TEMPLATES_FILE: _templates_file_text(reference, source)}
+
+
+def package_source() -> str:
+    """', commit 1a2b3c4 of 2026-01-31' of the checkout the package stands in, '' outside one or without git."""
+    if not (CONVENTIONS_PATH.is_file() and (CONVENTIONS_PATH.parent / '.git').exists()):   # .git: not one further up
+        return ''
+
+    def git(*arguments):
+        return subprocess.run(['git', '-C', str(CONVENTIONS_PATH.parent), *arguments], capture_output=True, text=True,
+                              check=True).stdout.strip()
+    try:
+        commit = git('log', '-1', '--format=%h of %cs')
+        changed = git('status', '--porcelain', '--untracked-files=no', '--', 'open_sol')
+    except (OSError, subprocess.CalledProcessError):
+        return ''
+    return f', commit {commit}' + (' with later changes' if changed else '')
+
+
+def same_reference(written, generated) -> bool:
+    """Whether a written copy has the text generated now, apart from the line that tells its source."""
+    def lines(text):
+        return [line for line in text.rstrip().splitlines() if not line.startswith(_MADE_FROM)]
+    return lines(written) == lines(generated)
 
 
 def describe_topics(registry=None) -> list:
@@ -2267,8 +2298,7 @@ def _checked_reference(registry, sections=None):
         reference = _reference(registry, sections)
         problems = _non_ascii_problems(reference, 'describe()')
     if problems:
-        raise RuntimeError('API documentation check failed (fix it, then regenerate api_reference.md with '
-                           f'{REGENERATE_COMMAND}):\n' + '\n'.join(f'- {problem}' for problem in problems))
+        raise RuntimeError('API documentation check failed:\n' + '\n'.join(f'- {problem}' for problem in problems))
     return reference
 
 
@@ -3085,36 +3115,40 @@ def _shared_texts(reference):
     return shared
 
 
-def _reference_file_text(reference, registry):
+def _source_line(source):
+    return (f'{_MADE_FROM} {__version__}{source}. As a file ({REFERENCE_FILE}, {TEMPLATES_FILE}) it is a local copy, '
+            'out of date once the package changes: python -m open_sol describe is always current, '
+            f'{REGENERATE_COMMAND} writes the copies again.')
+
+
+def _reference_file_text(reference, registry, source=''):
     """REFERENCE_FILE text: header, Contents, Shared help texts and the body with the templates as an index."""
     shared = _shared_texts(reference)
     body = _view_blocks(reference, shared, template_index=True)
-    header = _header_blocks(_topic_groups(registry))
+    header = _header_blocks(_topic_groups(registry), source)
     return _markdown(header + _contents_blocks(REFERENCE_FILE, header, body, bool(shared)) + body)
 
 
-def _templates_file_text(reference):
+def _templates_file_text(reference, source=''):
     """TEMPLATES_FILE text: its own header and Contents, then the 'templates' topic text (the JSON per template)."""
     header = [
         ['# open_sol templates'],
-        [f'Regenerate with: {REGENERATE_COMMAND} (writes this file and {REFERENCE_FILE})'],
-        [f"Generated by describe() from the templates (the body below is describe('templates')); selftest fails "
-         f'while this file differs from it. Types, settings and help texts are in {REFERENCE_FILE}, whose '
-         'Templates section lists every template with the physics, feature, coupling, solver and study types it '
-         'uses.'],
+        [_source_line(source)],
+        [f"Generated by describe() from the templates (the body below is describe('templates')). Types, settings and "
+         f'help texts are in {REFERENCE_FILE}, whose Templates section lists every template with the physics, feature, '
+         'coupling, solver and study types it uses.'],
     ]
     body = _view_blocks({'templates': reference['templates']})
     return _markdown(header + _contents_blocks(TEMPLATES_FILE, header, body) + body)
 
 
-def _header_blocks(topic_groups):
+def _header_blocks(topic_groups, source=''):
     rules = ', '.join(text for text, names in topic_groups if names)
     return [
         ['# open_sol API reference'],
-        [f'Regenerate with: {REGENERATE_COMMAND} (also writes {TEMPLATES_FILE})'],
+        [_source_line(source)],
         ['Generated by describe() from the registry, the model spec, the expression vocabulary, the material '
-         f'library and the templates (their model JSON: {TEMPLATES_FILE} beside this file); selftest fails while '
-         'this file differs from it.'],
+         'library and the templates.'],
         ['Workflow: write the closest template (Templates) to a model JSON file with python -m open_sol template KEY '
          'model.json, edit it, run python -m open_sol check model.json (check.json), then python -m open_sol run '
          'model.json --figures (summary.json, log.txt, figures/) or --html (a self-contained interactive web page: '
@@ -3408,9 +3442,9 @@ def _templates_blocks(section):
 def _template_index_blocks(section):
     """REFERENCE_FILE's Templates: one line per template (key, label, description, the types it uses)."""
     return [['## Templates'], [section['about']],
-            [f"Their model JSON is in {TEMPLATES_FILE} beside this file (its Contents gives each template's line "
-             "range; also describe('templates')). One line per template: key - label: description, then the physics "
-             'types it uses (their feature types in parentheses), couplings, solver types and study.'],
+            ['Their model JSON: python -m open_sol template KEY FILE writes the file of one, describe templates.KEY '
+             'prints it (all of them: describe templates --full). One line per template: key - label: description, '
+             'then the physics types it uses (their feature types in parentheses), couplings, solver types and study.'],
             [f"- `{entry['key']}` - {entry['label']}: {entry['description']} Uses {_template_uses(entry['model'])}."
              for entry in section['entries'].values()] or ['none']]
 

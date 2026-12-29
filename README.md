@@ -176,8 +176,10 @@ Never run `api.run` and the GUI's worker in one process: both use the GPU on the
 
 ## Links
 
-- `open_sol/api_reference.md`: the full model reference (= `python -m open_sol describe --full`; types, settings, result
-  kinds, file formats; templates as a one-line index).
-- `open_sol/api_templates.md`: the model JSON of every template (= `python -m open_sol describe templates --full`).
+- The reference (types, settings, result kinds, file formats, templates): `python -m open_sol describe`,
+  `describe TOPIC`, or `describe` and words to search for. It is generated from the code and not in the repository: to
+  read on GitHub without running anything, see the help texts in `open_sol/physics/*/definition*.py` and the models in
+  `examples/`. `python -m open_sol describe --update-reference` writes it as files, `open_sol/api_reference.md` (over
+  4 MB) and `open_sol/api_templates.md` (the model JSON of every template).
 - `examples/README.md`: example scripts and GUI model files.
 - `structure_conventions.md`: code structure, conventions and gotchas for developers.

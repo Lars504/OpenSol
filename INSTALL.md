@@ -73,8 +73,7 @@ Installing is optional: you can also run everything from the repository root wit
 
 ## 5. Check the installation
 
-A quick CPU check: the package imports, and the built-in checks run (every template and example model validates,
-the API reference is current):
+A quick CPU check: the package imports, and every template model validates:
 
 ```bash
 python -m open_sol selftest templates_validate
