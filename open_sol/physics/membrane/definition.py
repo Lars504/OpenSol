@@ -33,9 +33,9 @@ from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZAT
                                          selected_material_data, study_frequencies,
                                          validate_points_inside)
 from ...model.geometry import expand_entities
-from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY, DomainRequirements,
-                             FeatureType, Issue, Param, PhysicsType, SolverRole, UnsetValue, feature_path,
-                             refusal_issue, resolve_values, solver_backend)
+from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, NONLINEAR_VIBRATION_STUDY,
+                             TIME_DEPENDENT_STUDY, DomainRequirements, FeatureType, Issue, Param, PhysicsType, SolverRole,
+                             UnsetValue, feature_path, refusal_issue, resolve_values, solver_backend)
 from ...solvers.arpack_shift_invert import (APPLICATIONS_ITEM, CUDSS_FACTORIZATIONS, DEVICE_PENCIL_MIN_ENTRIES,
                                             FACTORISATIONS_ITEM, MIXED_EIGEN_MIN_UNKNOWNS, arnoldi_basis_bytes,
                                             arnoldi_basis_size)
@@ -49,6 +49,8 @@ from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from .materials import (ALPHA_ARRAY, BENDING_ARRAY, BETA_ARRAY, COUPLED_TENSION_SLOTS, LOSS_ARRAY, MEMBRANE_PROPERTY_ARRAYS, MEMBRANE_SCHEMA,
                         OPTIONAL_MEMBRANE_SCHEMA, POISSON_ARRAY, REMOVED_MATERIAL_PROPERTIES, SHEET_MODULUS_ARRAY)
 from .definition_sparameters import SPARAMETERS_FEATURE, sparameter_host_items, sparameter_modes
+from .definition_steady_states import (STEADY_STATES_FEATURE, steady_state_issues, steady_state_memory,
+                                       steady_state_work)
 from .definition_transient import (STRETCHING_FACTOR, STRETCHING_OPERATORS, TIME_FUNCTION_PARAM, TRANSIENT_FEATURES,
                                    TRANSIENT_PARAMS, membrane_dynamics, steps_in_time, stretching_operator_bytes,
                                    time_domain, time_function, transient_issues, transient_memory,
@@ -72,7 +74,8 @@ _PML_FACE_SETTINGS = tuple(f'pml_{face}' for face in FACES)
 # cusolver_qr refused (the membrane factorises host matrices only); MUMPS / PARDISO factorise the host A(omega) on
 # triangles (LDL^T, analysis reused per frequency); a 1D model keeps the host SuperLU factor (validation refuses cuDSS /
 # MUMPS / PARDISO nodes there; 'auto' stays SuperLU on a line)
-MEMBRANE_LINEAR_ROLE = SolverRole('general', 'sparse_direct', studies=(FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY),
+_DRIVEN_STUDIES = (FREQUENCY_RESPONSE_STUDY, NONLINEAR_VIBRATION_STUDY)   # one harmonic: the same pencil and factor
+MEMBRANE_LINEAR_ROLE = SolverRole('general', 'sparse_direct', studies=(*_DRIVEN_STUDIES, TIME_DEPENDENT_STUDY),
                                   precisions=('double',), setting_choices={'back_end': DIFFUSION_DIRECT_BACK_ENDS},
                                   auto_back_ends={TRIANGLE_MESH: 'cudss_mixed'})
 
@@ -291,7 +294,8 @@ _MATERIAL_PROPERTIES = (
                        'of a film with ports or losses: 32 / 3 of its average over one period) and '
                        'amplitude_frequency_coefficient kappa = 3 k3 / (8 k): f(a) = f0 (1 + kappa a^2) at peak '
                        'amplitude a (Duffing backbone, hardening; the first term only). time_dependent: the full force '
-                       'enters every step. frequency_response stays linear.',
+                       'enters every step. nonlinear_vibration: every steady state under one drive. frequency_response '
+                       'stays linear.',
                        'In-plane stiffness of the film that makes large vibrations stiffen (tension rises with '
                        'stretching): Young modulus times thickness.\n\nSet it on the whole film together with the Poisson '
                        'ratio. Empty keeps the vibration linear.'),
@@ -861,8 +865,8 @@ def _validate_port(vctx, physics_spec, feature_spec, values):
         if values.get('incident_mode') or values.get('incident_modes'):
             issues.append(Issue('warning', path, f"port '{name}': incident modes are ignored in an "
                                                  f'{EIGENFREQUENCY_STUDY} study (the port only absorbs)'))
-    elif vctx.study_type != FREQUENCY_RESPONSE_STUDY:
-        issues.append(Issue('error', path, f"port '{name}' works in a {FREQUENCY_RESPONSE_STUDY} or "
+    elif vctx.study_type not in _DRIVEN_STUDIES:
+        issues.append(Issue('error', path, f"port '{name}' works in a {' / '.join(_DRIVEN_STUDIES)} or "
                                            f'{EIGENFREQUENCY_STUDY} study (this model runs {vctx.study_type})'))
     if _periodic_axes(settings_values):
         issues.append(Issue('error', path, f"port '{name}': ports are not available in a Bloch cell (periodic axes)"))
@@ -1131,7 +1135,7 @@ def _solver_issues(vctx, physics_spec, settings_values, path, one_d) -> list:
     mesh = vctx.mesh
     if mesh is None or mesh.kind != TRIANGLE_MESH:
         return []
-    if vctx.study_type in (FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY):
+    if vctx.study_type in (*_DRIVEN_STUDIES, TIME_DEPENDENT_STUDY):
         if cudss_linear:
             return []
         library = factor_label(host_direct_back_end(solvers))
@@ -1189,6 +1193,8 @@ def _validate_membrane(vctx, physics_spec, settings_values):
     issues.extend(transient_issues(vctx, physics_spec, settings_values, path, pml, _periodic_axes(settings_values),
                                    one_d))
     issues.extend(_stretching_issues(vctx, physics_spec, settings_values, path))
+    issues.extend(steady_state_issues(vctx, physics_spec, settings_values, path,
+                                      _study_values(vctx.spec, vctx.registry, vctx.parameters)))
     issues.extend(_port_eigen_issues(vctx, physics_spec, path))
     return issues
 
@@ -1236,8 +1242,9 @@ def _stretching_issues(vctx, physics_spec, settings_values, path) -> list:
                                            'along the guide is not solved in a 1D cross-section'))
     if vctx.study_type == FREQUENCY_RESPONSE_STUDY:
         issues.append(Issue('info', path, 'sheet_youngs_modulus is read by the eigenfrequency (Duffing columns of the '
-                                          'resonance_table) and time_dependent studies; the frequency_response study '
-                                          'stays linear'))
+                                          'resonance_table), nonlinear_vibration and time_dependent studies; the '
+                                          'frequency_response study stays linear: for the steady states of a strong '
+                                          f'drive run a {NONLINEAR_VIBRATION_STUDY} study'))
     return issues
 
 
@@ -1503,10 +1510,10 @@ def _eigen_tolerance(context) -> float:
 
 
 def _cudss_factor(settings_values, context):
-    """(back end / factorization name, value bytes) of the cuDSS factor the study uses (frequency_response: the
-    'linear' back end, eigenfrequency: the 'eigen' factorization), None for a host SuperLU factor."""
+    """(back end / factorization name, value bytes) of the cuDSS factor the study uses (a driven
+    study: the 'linear' back end, eigenfrequency: the 'eigen' factorization), None for a host SuperLU factor."""
     study = context.spec.study.type
-    if study == FREQUENCY_RESPONSE_STUDY:
+    if study in _DRIVEN_STUDIES:
         back_end = resolved_back_end(context.solvers)
         if back_end not in CUDSS_BACK_ENDS:
             return None
@@ -1524,7 +1531,7 @@ def _host_direct_factor(context, dofs=None):
     (frequency_response: the 'linear' back end, eigenfrequency: the 'eigen' factorization, an 'auto' as the run decides
     it for `dofs` unknowns), else None."""
     study = context.spec.study.type
-    if study == FREQUENCY_RESPONSE_STUDY:
+    if study in _DRIVEN_STUDIES:
         return host_direct_back_end(context.solvers)
     if study == EIGENFREQUENCY_STUDY:
         name = eigen_factorization(context.solvers, dofs)
@@ -1562,7 +1569,7 @@ def _memory_estimate(settings_values, mesh, context):
     host_direct = _host_direct_factor(context, dofs) if triangles and cudss is None else None
     if host_direct is not None:   # MUMPS / PARDISO LDL^T: the SuperLU heuristic x superlu_bytes_scale (uncalibrated)
         label = factor_label(host_direct)
-        complex_values = (_complex_response(settings_values, context) if study == FREQUENCY_RESPONSE_STUDY
+        complex_values = (_complex_response(settings_values, context) if study in _DRIVEN_STUDIES
                           else complex_pencil)
         # S5c mirror (factorization_for): a small *_mixed eigen pencil factors in double
         mixed = host_direct_precision(host_direct) == 'mixed' and not (
@@ -1574,7 +1581,7 @@ def _memory_estimate(settings_values, mesh, context):
                                          'vectors)'),
                        solver_host_bytes(dofs, entries, complex_values=complex_values, mixed=mixed, symmetric=True))]
         names['factor'] += [label for label, _ in host_items]
-        if study == FREQUENCY_RESPONSE_STUDY:   # fem.harmonic's sparse_direct.HostPencil: K, M in their own dtype
+        if study in _DRIVEN_STUDIES:   # fem.harmonic's sparse_direct.HostPencil: K, M in their own dtype
             host_items.append((solver_item(role, f'{label} host pencil terms (K, M values on the free pattern)'),
                                sum(_response_term_bytes(settings_values, context)) * entries))
             names['pencil'].append(host_items[-1][0])
@@ -1587,14 +1594,14 @@ def _memory_estimate(settings_values, mesh, context):
         switched = study == EIGENFREQUENCY_STUDY and name == 'cudss_mixed' and dofs < MIXED_EIGEN_MIN_UNKNOWNS
         mixed = name == 'cudss_mixed' and not switched
         # a real frequency_response factor solves the complex rhs as its two real parts: complex-sized vectors
-        solve_bytes = COMPLEX128_BYTES if study == FREQUENCY_RESPONSE_STUDY else value_bytes
+        solve_bytes = COMPLEX128_BYTES if study in _DRIVEN_STUDIES else value_bytes
         solve_vectors = (solver_item(role, 'cuDSS rhs buffer, row scale and one solve\'s vectors (mixed: the GMRES '
                                            'basis)'),
                          solve_buffer_bytes(dofs, solve_bytes, mixed) + solve_peak_bytes(dofs, solve_bytes, mixed))
         factors = ((solver_item(role, 'cuDSS factor'), dofs, entries, value_bytes, 2, mixed),)
         names['factor'].append(factors[0][0])
         names['solve'].append(solve_vectors[0])
-        if study == FREQUENCY_RESPONSE_STUDY:
+        if study in _DRIVEN_STUDIES:
             # fem.harmonic keeps K, M in their own dtype (_response_term_bytes) as a DevicePencil whose maps /
             # transients hold the factor's planned values (no CSR copies on top: membrane_guide_pml measured) and a
             # direct solve's solution (R6)
@@ -1679,7 +1686,10 @@ def _memory_estimate(settings_values, mesh, context):
             host_items.append(('port resonance refinement: host SuperLU of T(omega) and its CSR / CSC copies '
                                '(complex128)', factor_bytes + 2 * COMPLEX128_CSR_ENTRY_BYTES * entries))
             names['ports'].append(host_items[-1][0])
-    stretches = study == EIGENFREQUENCY_STUDY and context.material_sets(SHEET_MODULUS_ARRAY)
+    if study == NONLINEAR_VIBRATION_STUDY:
+        host_items.extend(steady_state_memory(context, dofs))
+    stretches = (study in (EIGENFREQUENCY_STUDY, NONLINEAR_VIBRATION_STUDY)
+                 and context.material_sets(SHEET_MODULUS_ARRAY))
     if stretches:   # duffing_rows: after the solve (its shift factor released), kept operators, one in-plane factor
         host_items.append((STRETCHING_OPERATORS, stretching_operator_bytes(dofs, triangles)))
         if triangles and cudss is None:
@@ -1711,7 +1721,8 @@ def _memory_estimate(settings_values, mesh, context):
         ((f'element state and coupled slots ({_N_DEVICE_FIELDS} x float32)', _N_DEVICE_FIELDS * FLOAT32_BYTES
           * elements),), host_items=tuple(host_items), run_items=tuple(run_items),
         transient_items=tuple((EIGEN_SOLVE_PHASE, label, size) for label, size in eigen_items),
-        **cudss_external(factors, one_at_a_time=stretches), methods=() if method is None else (method,))
+        **cudss_external(factors, one_at_a_time=stretches and study == EIGENFREQUENCY_STUDY),
+        methods=() if method is None else (method,))
 
 
 # ---- teaching fields of the solve flow (core.solve_method TeX subset): the equation of solver_common's header, the
@@ -2117,6 +2128,10 @@ def _time_estimate(settings_values, mesh, context):
             'eigen', unknowns=unknowns, nnz=nnz, value_bytes=16 if complex_pencil else 8, dimensions=2,
             eigenpairs=(2 * resonances if complex_pencil else resonances) + 4, **shift_work, **scales(cudss)))
             + (() if films is None else (films,)) + (() if ports is None else (ports,)))
+    if study == NONLINEAR_VIBRATION_STUDY:
+        return te.combine((build, *steady_state_work(context, unknowns, nnz, scales,
+                                                     resolved_back_end(context.solvers) in CUDSS_BACK_ENDS, triangles,
+                                                     stretching_operator_bytes(dofs, triangles))))
     if study == FREQUENCY_RESPONSE_STUDY:   # the factorisations are the study's harmonic_factorizations (sweep_method)
         from ...model.definition_helpers import frequency_sweep_counts, reduced_sweep_time_items
         sweep = frequency_sweep_counts(context)
@@ -2699,7 +2714,7 @@ _FEATURES = (
                             'half to each side; a port or PML ring outside the domain takes no share). Extras '
                             'total_energy, time.',
                 apply=_apply_domain_energy, result=_domain_energy_result, grids=_GRIDS),
-) + TRANSIENT_FEATURES + (SPARAMETERS_FEATURE,)
+) + TRANSIENT_FEATURES + (SPARAMETERS_FEATURE, STEADY_STATES_FEATURE)
 
 _FIELD_INFOS = tuple(MEMBRANE_FIELD_INFOS.values())
 _STATE_FIELD_INFOS = tuple(MEMBRANE_FIELD_INFOS[name] for name in STATE_FIELD_NAMES)
@@ -2720,7 +2735,9 @@ _DESCRIPTION = (
     "backend, triangles only, its plan kept over the sweep; back_end 'auto': cudss_mixed there with nvmath-python, "
     'pardiso on the cpu backend with pydiso from 1e5 unknowns, else host SuperLU; ~1e6 unknowns practical, 2e6 '
     'refused, also for MUMPS / PARDISO); one snapshot per '
-    'frequency (study setting snapshots). Fields nodal on triangles, at cell centres in 1D; state() holds w_re / w_im '
+    'frequency (study setting snapshots). nonlinear_vibration: every steady state of a film that stretches '
+    '(sheet_youngs_modulus) over the drive or the frequency, table feature steady_states. '
+    'Fields nodal on triangles, at cell centres in 1D; state() holds w_re / w_im '
     '/ w_abs per element (1D: per cell).')
 
 _SCALARS_HELP = ('time_dependent: kinetic_energy 1/2 v^T M v, strain_energy 1/2 w^T K w, total_energy their sum, '
@@ -2760,7 +2777,8 @@ MEMBRANE = PhysicsType(
     state_fields=_STATE_FIELD_INFOS,
     output_fields=_FIELD_INFOS,
     source_slots=_SLOT_DOCS,
-    supported_studies=(EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY),
+    supported_studies=(EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY,
+                       NONLINEAR_VIBRATION_STUDY),
     default_study={'type': EIGENFREQUENCY_STUDY},
     steps_in_time=steps_in_time,   # time_dependent: dt_limit = time_step
     scalar_outputs=lambda settings_values, physics_spec: MEMBRANE_SCALARS,

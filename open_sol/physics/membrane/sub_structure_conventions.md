@@ -8,7 +8,8 @@ coupling/definitions_magnetic_structures.py (coupled_pressure).
 ## Layout
 - Solvers are host numpy (scipy in fem), the state arrays are on the Domain's xp. The package imports no other physics
   package.
-- `definition_transient.py` holds the model layer of the time domain; `definition.py` wires it in.
+- `definition_transient.py` holds the model layer of the time domain, `definition_steady_states.py` that of the
+  nonlinear_vibration study; `definition.py` wires them in.
 
 ## Systems (`solver_common.py`, `solver_fem.py`, `solver_line.py`)
 - Plate switch = the PRESENCE of the bending_stiffness array: any material sets it, 0 included. Three places test it
@@ -27,7 +28,7 @@ coupling/definitions_magnetic_structures.py (coupled_pressure).
   included: a change to one changes the other. Free-edge flexural modes depend on it.
 - A new damping-type form goes into `_damping_coefficients` (FEM), `_stiffness_forms` (line) and `_viscous` (estimates).
 - Stretching is not a linear coefficient: only `MembraneBase.stretching` reads sheet_youngs_modulus, for the Duffing
-  columns and the time-domain fixed point. frequency_response stays linear. All of it goes through the interface of
+  columns, the time-domain fixed point and the nonlinear_vibration study. frequency_response stays linear. All of it goes through the interface of
   `stretching.py` (free-dof system vectors, N at the quadrature points): `evaluate` for a real deflection,
   `first_harmonic` for a complex amplitude, `tension_stiffness` for the matrix of a given N. One mean strain for the
   whole film is no substitute: separate drums would share it, and no constant fits two shapes.
@@ -66,6 +67,21 @@ coupling/definitions_magnetic_structures.py (coupled_pressure).
   the state only when somebody reads.
 - PML faces are damping rings there, not a PML: they need a width of 1-3 wavelengths, since a strong ring reflects.
 
+## Nonlinear steady states (`steady_states.py`, `solution_curves.py`, `harmonic_reduction.py`, `steady_state_report.py`)
+- The curve is followed on a small basis, never on the mesh; every reported state is then checked in the full equation.
+  A new term of the driven film (load, port, damping) enters `DrivenOperator` (T, dT/domega, load): the check of the
+  mesh residual does not see a term missing there, since both sides use the operator.
+- Two error measures, both needed: at high Q a relative error of W of 1e-4 can still be a linewidth of frequency.
+- Growth rates come from the eigenvalues, a fold from the turning of the curve. The number of growing real eigenvalues
+  must change at a fold and nowhere else; the follower halves its step until it does, or reports a crossing. Do not
+  replace one by the other.
+- Eigenvalues with |lambda| > `SLOW` omega are modes far from the drive with the port terms of the drive frequency: they
+  mean nothing and can look unstable. Filter with `slow_rates` before judging.
+- Shapes are added for states inside the range asked for (and folds) only. States of the way beyond it reach many
+  resonances, and the force tensor costs m^4.
+- One harmonic: with drive levels as incident power over a frequency sweep the factor sits in the load
+  (`drive_scale`), and `port.outputs` takes the incident waves off at factor 1, so scale the solution before.
+
 ## beam_spot_coupling (`beam_spot.py`, triangles only)
 - Its membrane_thickness only feeds the slab reflectivity: the type has no thickness, and nothing checks it against
   areal_density.
@@ -88,6 +104,8 @@ coupling/definitions_magnetic_structures.py (coupled_pressure).
   domain (complex factor, eigen basis) do not apply.
 
 ## Not built
+- nonlinear_vibration: the third harmonic of w (only estimated), a start from a given field or a time-domain end state
+  (the search over sums of known states and random mixtures stands in for it), Bloch cells, parity_sectors.
 - Plate modes in time-domain ports, a nonlinear static start (static_equilibrium with stretching) and periodic vents of
   a squeeze film in a Bloch cell. When model_check overrides the refusal they run as a film port, the linear start and
   a film that ends at the cell edge.

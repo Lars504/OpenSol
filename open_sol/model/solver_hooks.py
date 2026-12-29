@@ -118,6 +118,15 @@ class LoadPathSolver(Protocol):
 
 
 @runtime_checkable
+class SteadyStatesSolver(Protocol):
+    """nonlinear_vibration: solve_steady_states(options, progress) (the study's param dict; progress(fraction, label) may
+    raise to cancel) -> the states with labels() (one text per row), summary(), notes, warnings and pick(which) -> row
+    numbers (which: the study's snapshots choice); then the state of row k (1-based) selected."""
+    def solve_steady_states(self, options, progress=None): ...
+    def select_steady_state(self, number): ...
+
+
+@runtime_checkable
 class PeriodicSteadyStateSolver(Protocol):
     """periodic_steady_state: solve_periodic_steady_state(options) -> an outcome with .labels (one text per stored
     sample of the period) and .summary (log line), from rest (the study's param dict: period, highest_order,

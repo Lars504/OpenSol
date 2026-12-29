@@ -16,8 +16,8 @@ from ..model.field_data import display_data, phase_animates, phasor_partner
 from ..model.geometry import bounding_box, domain_map, expand_entities, resolve_geometry
 from ..model.meshing import physics_settings
 from ..model.scene_3d import build_scene, plane_outlines
-from ..model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY, OPTOMECHANICAL_STUDIES,
-                            get_registry, with_gui_run_features)
+from ..model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY,
+                            NONLINEAR_VIBRATION_STUDY, OPTOMECHANICAL_STUDIES, get_registry, with_gui_run_features)
 from ..viz.field_viewer import (MAX_VOLUME_FRAMES, ViewerFlow, ViewerFrame, ViewerGeometry, ViewerLayer, ViewerMirror,
                                 ViewerMotion, ViewerQuantity, ViewerRevolution, ViewerVectors, ViewerVolume,
                                 layer_from_field, mirror_plane, plan_frames, reduced_volume, snap_to_mirrors,
@@ -31,7 +31,8 @@ from ..viz.page_common import figure_settings
 # oscillate (modes, harmonic responses: the page animates them)
 _MOTION_FIELDS = {'solid_mechanics': (('u', 'v'), ('u_x', 'u_y'), ('u_x_im', 'u_y_im'), 'youngs_modulus'),
                   'membrane': (('n',), ('w_re',), ('w_im',), '')}
-_OSCILLATING_STUDIES = (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, *OPTOMECHANICAL_STUDIES)
+_OSCILLATING_STUDIES = (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, NONLINEAR_VIBRATION_STUDY,
+                        *OPTOMECHANICAL_STUDIES)
 # their displacements have an arbitrary amplitude
 _MODE_STUDIES = (EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES, LINEAR_BUCKLING_STUDY)
 _PAGE_NAMES = {FILM_VIEW_KIND: 'film', 'mode_shapes': 'modes'}   # result kind -> ending of its page's file name
