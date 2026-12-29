@@ -10,8 +10,8 @@ import numpy as np
 
 from .elements3d import LAGRANGE_COUNTS_3D, LOCAL_EDGES, LOCAL_FACES, NEDELEC_COUNTS_3D
 from .dofs import bloch_master_map
-from .mesh import side_members
-from .mesh3d import periodic_node_partners
+from .mesh import pair_entities, side_members
+from .mesh3d import periodic_node_partners, wrapped_node_partners
 
 _LOCAL_EDGE_OF = {pair: index for index, pair in enumerate(LOCAL_EDGES)}
 _FACE_EDGE_TABLE = np.array([[_LOCAL_EDGE_OF[(a, b)], _LOCAL_EDGE_OF[(a, c)], _LOCAL_EDGE_OF[(b, c)]]
@@ -233,43 +233,65 @@ def nedelec_gradient_matrix(dofs):
     return scipy.sparse.csr_matrix((values[first], (rows[first], columns[first])), shape=(dofs.n_dofs, lagrange.n_dofs))
 
 
-def periodic_dof_partners(dofs, node_partners) -> np.ndarray:
+def axis_dof_partners(dofs, axis) -> tuple:
+    """(periodic_dof_partners of an axis of the mesh of a DofMap3D, wrapped (n_dofs,) bool or None): what
+    dofs.bloch_master_map asks of partners_of."""
+    wrapped = wrapped_node_partners(dofs.mesh, axis)
+    return periodic_dof_partners(dofs, periodic_node_partners(dofs.mesh, axis), wrapped, with_wrapped=True)
+
+
+def periodic_dof_partners(dofs, node_partners, wrapped_partners=None, with_wrapped=False):
     """int64 (n_dofs,): the dof of the partner entity of every dof on the hi side (node_partners of
-    fem.mesh3d.periodic_node_partners), -1 elsewhere; ValueError when a partner edge / face is missing or (Nedelec) the
-    pairs do not keep the node order (orientation-reversing pairs would need dof signs; Lagrange dofs have none)."""
+    fem.mesh3d.periodic_node_partners, wrapped_partners of its wrapped_node_partners on a slanted cell), -1 elsewhere;
+    with_wrapped: (that, bool per dof beyond the fold of a slanted cell or None). ValueError when a partner edge / face
+    is missing or (Nedelec) the pairs do not keep the node order (orientation-reversing pairs would need dof signs;
+    Lagrange dofs have none)."""
     mesh = dofs.mesh
     if dofs.family == 'lagrange' and dofs.order == 0:
         raise ValueError('periodic_dof_partners: a P0 map has no face trace')
     node_partners = np.asarray(node_partners, dtype=np.int64)
     hi_nodes = np.flatnonzero(node_partners >= 0)
-    if dofs.family != 'lagrange' and (np.diff(node_partners[hi_nodes]) <= 0).any():
-        raise ValueError('periodic_dof_partners: the periodic node pairs do not keep the node order (the hi side is '
-                         'numbered unlike the lo side), so edge / face dofs would need signs')
     n_points, n_edges = mesh.n_points, mesh.n_edges
     edges = mesh.edges.astype(np.int64)
     edge_keys = edges[:, 0] * n_points + edges[:, 1]
-    hi_edges = np.flatnonzero((node_partners[edges] >= 0).all(axis=1))
-    paired = np.sort(node_partners[edges[hi_edges]], axis=1)   # a no-op when the pairs keep the node order
+    hi_edges, paired, beyond = pair_entities(edges, node_partners, wrapped_partners)
+    # a slanted cell keeps the order within every edge and face (what the signs ask), not across its fold
+    turned = ((np.diff(node_partners[hi_nodes]) <= 0).any() if wrapped_partners is None
+              else (np.diff(paired, axis=1) <= 0).any())
+    if dofs.family != 'lagrange' and turned:
+        raise ValueError('periodic_dof_partners: the periodic node pairs do not keep the node order (the hi side is '
+                         'numbered unlike the lo side), so edge / face dofs would need signs')
+    paired = np.sort(paired, axis=1)   # a no-op when the pairs keep the node order
     edge_partners = _entity_lookup(edge_keys, paired[:, 0] * n_points + paired[:, 1], 'edge')
     partners = np.full(dofs.n_dofs, -1, dtype=np.int64)
+    wrapped = np.zeros(dofs.n_dofs, dtype=bool)
+
+    def result():
+        return (partners, None if wrapped_partners is None else wrapped) if with_wrapped else partners
+
     if dofs.family == 'lagrange':
         partners[hi_nodes] = node_partners[hi_nodes]
+        if wrapped_partners is not None:
+            wrapped[hi_nodes] = wrapped_partners[hi_nodes] == node_partners[hi_nodes]
         if dofs.order == 2:
             partners[n_points + hi_edges] = n_points + edge_partners
-        return partners
+            wrapped[n_points + hi_edges] = beyond
+        return result()
     if dofs.order == 1:
-        partners[hi_edges] = edge_partners
-        return partners
+        partners[hi_edges], wrapped[hi_edges] = edge_partners, beyond
+        return result()
     faces = mesh.faces.astype(np.int64)
     face_keys = _entity_lookup(edge_keys, faces[:, 0] * n_points + faces[:, 1], 'edge') * n_points + faces[:, 2]
-    hi_faces = np.flatnonzero((node_partners[faces] >= 0).all(axis=1))
-    paired = node_partners[faces[hi_faces]]
+    hi_faces, paired, faces_beyond = pair_entities(faces, node_partners, wrapped_partners)
+    if (np.diff(paired, axis=1) <= 0).any():
+        raise ValueError('periodic_dof_partners: the periodic faces do not keep the node order')
     paired_edges = _entity_lookup(edge_keys, paired[:, 0] * n_points + paired[:, 1], 'edge')
     face_partners = _entity_lookup(face_keys, paired_edges * n_points + paired[:, 2], 'face')
     for slot in (0, 1):
         partners[2 * hi_edges + slot] = 2 * edge_partners + slot
         partners[2 * n_edges + 2 * hi_faces + slot] = 2 * n_edges + 2 * face_partners + slot
-    return partners
+        wrapped[2 * hi_edges + slot], wrapped[2 * n_edges + 2 * hi_faces + slot] = beyond, faces_beyond
+    return result()
 
 
 def bloch_masters(dofs, wavenumbers) -> tuple:
@@ -277,7 +299,7 @@ def bloch_masters(dofs, wavenumbers) -> tuple:
     when the mesh sides do not match."""
     bounds = dofs.mesh.bounds
     return bloch_master_map(dofs.n_dofs, [bounds[3 + axis] - bounds[axis] for axis in range(3)], wavenumbers,
-                            lambda axis: periodic_dof_partners(dofs, periodic_node_partners(dofs.mesh, axis)))
+                            lambda axis: axis_dof_partners(dofs, axis), dofs.mesh.periodic_shift)
 
 
 def lagrange_dofs_3d(mesh, order, geometry_order=1) -> DofMap3D:

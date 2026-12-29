@@ -86,7 +86,7 @@ def footprint_sizing(sizing):
         pml_widths={face: float(sizing.pml_widths.get(face) or 0.0) for face in FACES},
         pml_layers=int(sizing.pml_layers), mesher=sizing.mesher,
         periodic_axes=tuple(axis for axis in sizing.periodic_axes if axis in ('x', 'y')),
-        boundary_layers=tuple(sizing.boundary_layers))
+        periodic_shift=sizing.periodic_shift, boundary_layers=tuple(sizing.boundary_layers))
 
 
 def footprint_size_field(triangle_sizing, footprint, edge_sizes):
@@ -164,7 +164,7 @@ def swept_tetrahedra(spec, parameters, shapes, sizing, names, region_of, timings
                          size_field=footprint_size_field(triangle_sizing, footprint, sizing.edge_sizes))
     meshed = time.perf_counter()
     z_edges = np.asarray(sizing.layer_edges, dtype=np.float64)
-    order_key = periodic_order_key(parts['points'], periodic) if periodic else None
+    order_key = periodic_order_key(parts['points'], periodic, sizing.periodic_shift) if periodic else None
     raw = swept_tetrahedron_mesh(parts['points'], parts['triangles'], z_edges,
                                  window=(0.0, 0.0, 0.0, size_x, size_y, size_z), order_key=order_key)
     split = time.perf_counter()

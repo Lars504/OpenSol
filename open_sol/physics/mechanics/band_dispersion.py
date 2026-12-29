@@ -124,8 +124,9 @@ def modal_operators(solver, label, what) -> tuple:
 
 
 def crossings(system, axis) -> tuple:
-    """(n (3 n_dofs,) float64: the periods along `axis` each vector unknown's Bloch image crosses (0 / 1), L [m] the
-    cell period = the node extent along it); ValueError off a periodic axis or for a dof image no period apart."""
+    """(n (3 n_dofs,) float64: the distance along `axis` between each vector unknown and its Bloch master in periods
+    (0 / 1; along x of a slanted cell also shift / L of the y periods crossed), L [m] the cell period = the node extent
+    along it); ValueError off a periodic axis or for a dof image no period apart."""
     bloch = system.bloch
     if bloch is None or not bloch.periodic[axis]:
         raise ValueError(f'axis {AXES[axis]} is not periodic')
@@ -134,7 +135,10 @@ def crossings(system, axis) -> tuple:
     period = float(bounds[3 + axis] - bounds[axis])
     points = full.dof_points()
     offset = (points[:, axis] - points[bloch.master, axis]) / period
-    counts = np.rint(offset)
+    slanted = np.zeros(offset.size)
+    if axis == 0 and bloch.shift:
+        slanted = np.rint((points[:, 1] - points[bloch.master, 1]) / bloch.extents[1]) * (bloch.shift / period)
+    counts = np.rint(offset - slanted) + slanted
     worst = float(np.max(np.abs(offset - counts))) if offset.size else 0.0
     if worst > _CROSSING_TOLERANCE:
         raise ValueError(f'the Bloch images along {AXES[axis]} are no whole periods apart ({worst:.3g} L off)')

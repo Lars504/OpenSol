@@ -6,6 +6,7 @@ import math
 
 import numpy as np
 
+from .mesh import shifted_node_partners
 from .mesh3d import build_tetrahedron_mesh, plane_slack
 
 
@@ -45,10 +46,11 @@ def split_prisms(prisms, keys) -> np.ndarray:
     return np.stack([first, second, third], axis=1).reshape(-1, 4)
 
 
-def periodic_order_key(points_2d, periodic_axes) -> np.ndarray:
+def periodic_order_key(points_2d, periodic_axes, periodic_shift=0.0) -> np.ndarray:
     """int64 (n,) order key of 2D nodes: each node on the hi side of a periodic axis ('x' / 'y') takes the key of its
-    lo-side partner (corners: the lo-lo node), else its own index, so the split picks matching diagonals on both sides;
-    ValueError when the sides' nodes do not match."""
+    lo-side partner (corners: the lo-lo node; y_hi with a periodic_shift [m]: y_lo at x - shift, wrapped), else its own
+    index, so the split picks matching diagonals on both sides; periodic_axes in the order x, y; ValueError when
+    the sides' nodes do not match."""
     from scipy.spatial import cKDTree
     points_2d = np.asarray(points_2d, dtype=np.float64).reshape(-1, 2)
     keys = np.arange(len(points_2d), dtype=np.int64)
@@ -56,6 +58,11 @@ def periodic_order_key(points_2d, periodic_axes) -> np.ndarray:
     slack = plane_slack(np.r_[low, high])
     for name in periodic_axes:
         axis = 'xy'.index(name)
+        if axis == 1 and periodic_shift:
+            inner, wrapped = shifted_node_partners(points_2d, low, high, periodic_shift, slack)
+            partners = np.where(inner >= 0, inner, wrapped)
+            keys = np.where(partners >= 0, keys[partners], keys)
+            continue
         lo_nodes = np.flatnonzero(np.abs(points_2d[:, axis] - low[axis]) <= slack)
         hi_nodes = np.flatnonzero(np.abs(points_2d[:, axis] - high[axis]) <= slack)
         if len(lo_nodes) != len(hi_nodes) or not len(lo_nodes):

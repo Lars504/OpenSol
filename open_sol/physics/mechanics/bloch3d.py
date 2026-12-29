@@ -4,11 +4,13 @@ masters, the bodies the pieces of a solid form across the periodic faces (period
 the gauge of the static solves of a free cell (cell_gauge, 2D too) and the dofs on periodic faces. Host numpy."""
 # fem.dofs3d.bloch_masters (the em3d convention): each hi-side dof stands for its lo-side partner times e^{-j k L} per
 # crossed period, u(x + L) = u(x) e^{-j k L} with exp(+j omega t); the three u components and phi share the scalar
-# dof's master and phase. The test space is the conjugate one, so K_r = P^H K P and M_r = P^H M P: complex Hermitian,
-# real symmetric when every phase is +-1 (k L a multiple of pi). A master is fixed with any dof it stands for (a support
-# on either side). The displacement is tied between solid and solid only (between_solid, called by every assembly): a
-# solid face opposite a void is a free surface of the periodic medium; tied to a dof of no solid element it would be
-# held at 0. The potential, which the void carries too, keeps every tie.
+# dof's master and phase. On a slanted cell (shift != 0, fem.mesh 'slanted cells') the period of axis y is (shift, L_y):
+# BlochCell3D.lattice holds the lattice vectors, extents only their diagonal. The test space is the conjugate one, so
+# K_r = P^H K P and M_r = P^H M P: complex Hermitian, real symmetric when every phase is +-1 (k L a multiple of pi). A
+# master is fixed with any dof it stands for (a support on either side). The displacement is tied between solid and
+# solid only (between_solid, called by every assembly): a solid face opposite a void is a free surface of the periodic
+# medium; tied to a dof of no solid element it would be held at 0. The potential, which the void carries too, keeps
+# every tie.
 # Rigid motions t + w x x of a body, the pieces of the solid joined through the ties: a path through the solid from a
 # point to its own image g away (a winding) asks e^{-j k.g} (t + w x x) = t + w x (x + g) for every x: no motion with a
 # phase != 1, else w x g = 0. A body without a winding (an island, also one cut in two by a face) keeps all of them at
@@ -46,6 +48,14 @@ class BlochCell3D:
     extents: tuple
     face_master: np.ndarray | None = None
     face_phase: np.ndarray | None = None
+    shift: float = 0.0   # x part [m] of the period of axis y (fem.mesh 'slanted cells')
+
+    @property
+    def lattice(self) -> np.ndarray:
+        """(3, 3) [m] the period of each axis as a row (unit vectors off the periodic axes)."""
+        rows = np.diag(np.asarray(self.extents, dtype=np.float64))
+        rows[1, 0] = self.shift
+        return rows
 
     @property
     def potential_ties(self) -> tuple:
@@ -133,7 +143,7 @@ def bloch_cell_3d(dofs, periodic, wavenumbers) -> BlochCell3D:
     bounds = dofs.mesh.bounds
     extents = tuple(float(bounds[3 + axis] - bounds[axis]) if periodic[axis] else 1.0 for axis in range(3))
     return BlochCell3D(master=master, phase=phase, wavenumbers=wavenumbers, periodic=periodic, trivial=trivial,
-                       extents=extents)
+                       extents=extents, shift=dofs.mesh.periodic_shift)
 
 
 # ---- bodies across the periodic faces ----
@@ -163,9 +173,9 @@ def periodic_bodies(pieces, cell, points) -> PeriodicBodies:
     names, compact = np.unique(pieces[inside], return_inverse=True)
     label = np.full(pieces.size, -1, dtype=np.int64)
     label[inside] = compact
-    extents = np.asarray(cell.extents)[:points.shape[1]]
+    lattice = cell.lattice[:points.shape[1], :points.shape[1]]
     moved = np.flatnonzero(cell.master != np.arange(pieces.size))
-    steps = np.rint((points[moved] - points[cell.master[moved]]) / extents).astype(np.int64)
+    steps = np.rint((points[moved] - points[cell.master[moved]]) @ np.linalg.inv(lattice)).astype(np.int64)
     neighbours = [[] for _ in names]
     for piece, other, *step in np.unique(np.column_stack([label[moved], label[cell.master[moved]], steps]),
                                          axis=0).tolist():   # `other` moved by +step continues `piece`
@@ -174,7 +184,7 @@ def periodic_bodies(pieces, cell, points) -> PeriodicBodies:
     body_of = np.full(names.size, -1, dtype=np.int64)
     place = np.zeros((names.size, points.shape[1]), dtype=np.int64)   # periods each piece is moved by
     windings, locked = [], []
-    turns = np.asarray(cell.wavenumbers)[:points.shape[1]] * extents   # k L per axis
+    turns = lattice @ np.asarray(cell.wavenumbers)[:points.shape[1]]   # k.a per period
     for start in range(names.size):
         if body_of[start] >= 0:
             continue
@@ -189,12 +199,12 @@ def periodic_bodies(pieces, cell, points) -> PeriodicBodies:
                 elif (target != place[other]).any():
                     loops.add(tuple((target - place[other]).tolist()))
         found = np.array(sorted(loops), dtype=np.int64).reshape(-1, points.shape[1])
-        windings.append(found * extents)
+        windings.append(found @ lattice)
         locked.append(bool((np.abs(np.exp(-1j * (found @ turns)) - 1.0) > _PHASE_TOLERANCE).any()))
     body = np.full(pieces.size, -1, dtype=np.int64)
     body[inside] = body_of[compact]
     offset = np.zeros(points.shape)
-    offset[inside] = place[compact] * extents
+    offset[inside] = place[compact] @ lattice
     return PeriodicBodies(body=body, offset=offset, windings=windings, locked=np.array(locked, dtype=bool))
 
 

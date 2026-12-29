@@ -14,14 +14,14 @@ AXES_2D = ('x', 'y')
 _RANK_TOLERANCE = 1e-9
 
 
-def _cell(master, phase, periodic, wavenumbers, extents) -> BlochCell3D:
+def _cell(master, phase, periodic, wavenumbers, extents, shift=0.0) -> BlochCell3D:
     """BlochCell3D of 2D masters (phase within 1e-15 of real made real by bloch_master_map; float64 when real)."""
     if not np.any(np.asarray(phase).imag):
         phase = np.ascontiguousarray(np.asarray(phase).real)
     trivial = bool(np.all(phase == 1.0))
     return BlochCell3D(master=master, phase=phase, wavenumbers=(*wavenumbers, 0.0), periodic=(*periodic, False),
                        trivial=trivial, extents=tuple(float(extents[axis]) if axis < 2 and periodic[axis] else 1.0
-                                                      for axis in range(3)))
+                                                      for axis in range(3)), shift=shift)
 
 
 def _checked(periodic, wavenumbers) -> tuple:
@@ -48,7 +48,7 @@ def tensor_bloch_cell(node_shape, extents, periodic, wavenumbers) -> BlochCell3D
             partners[nodes[-1, :]] = nodes[0, :]
         else:
             partners[nodes[:, -1]] = nodes[:, 0]
-        return partners
+        return partners, None
     master, phase = bloch_master_map(nodes.size, tuple(float(value) for value in extents),
                                      {axis: wavenumbers[axis] for axis in range(2) if periodic[axis]}, partners_of)
     return _cell(master, phase, periodic, wavenumbers, extents)
@@ -61,7 +61,8 @@ def triangle_bloch_cell(dofs, periodic, wavenumbers) -> BlochCell3D:
     periodic, wavenumbers = _checked(periodic, wavenumbers)
     master, phase = bloch_masters(dofs, {axis: wavenumbers[axis] for axis in range(2) if periodic[axis]})
     points = dofs.mesh.points
-    return _cell(master, phase, periodic, wavenumbers, points.max(axis=0) - points.min(axis=0))
+    return _cell(master, phase, periodic, wavenumbers, points.max(axis=0) - points.min(axis=0),
+                 dofs.mesh.periodic_shift)
 
 
 def planar_null_basis(held_x, held_y, winds, centre) -> tuple:

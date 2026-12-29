@@ -133,8 +133,12 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 - Periodic sides (`periodic_sides`): a type with a periodic / Bloch pair whose holes or empty materials carry no
   unknowns sets `PhysicsType.solved_materials`, and `pairs_solved_sides=True` when an unknown at the hi side without a
   partner at the lo side stops its build (solids tie solid elements only: False). A pair that is not a plain shift goes
-  to `side_mismatch` as a SymmetryMap with `periodic_axes` (hexagonal cells). CAD solids at a side, 1D and polar domains
-  are not compared.
+  to `side_mismatch` as a SymmetryMap with `periodic_axes`; slanted cells pass the shift. CAD solids at a side, 1D and
+  polar domains are not compared.
+- `periodic_shift` (slanted Bloch cells, `definition_periodic.periodic_shift_param` / `_issues` / `_of`): a type offers
+  it only when every reader of its periods takes the lattice vectors (L_x, 0), (shift, L_y); else it has no such
+  setting, which counts as shift 0, and `_requirements` refuses two shifts on one mesh. A new feature that reads a
+  period of such a type converts or refuses.
 - Memory issues name the solve flow's owners (`meshing.memory_by_owner` of `estimate.peak_items()` / `host_items`) and
   judge that same estimate: a second count of the model's memory drifts from the chart.
 

@@ -53,7 +53,8 @@ def triangulate(spec, parameters, registry=None, mesh=None, *, shapes=None, sizi
     built = build_triangle_mesh(
         points, triangles, curves=parts['curves'], curved_pairs=parts['curved_pairs'], curved_ids=parts['curved_ids'],
         tagged_pairs=parts['line_pairs'], outline_masks=masks, point_tags=parts['point_tags'], region=region,
-        region_names=names, pml_faces=pml_faces, window=window, quality=quality, periodic_axes=periodic_axes)
+        region_names=names, pml_faces=pml_faces, window=window, quality=quality, periodic_axes=periodic_axes,
+        periodic_shift=sizing.periodic_shift)
     if log is not None:
         finished = time.perf_counter()
         log('info', f"mesh '{mesh or ''}': {len(triangles):,} triangles ({len(points):,} nodes, {parts['rounds']} "
@@ -429,7 +430,8 @@ def model_pslg(shapes, window, size_field, sizing, planes=(), periodic_axes=()):
         points.update({(name, f"mirror_{'xy'[axis]}"): tuple(_reflected([xy], axis, plane)[0])
                        for name, xy in list(points.items())})
     return build_pslg(window, size_field, straight=straight, curves=curves, points=points,
-                      curvature_factor=sizing.curvature_factor, h_min=sizing.h_min, periodic_axes=periodic_axes)
+                      curvature_factor=sizing.curvature_factor, h_min=sizing.h_min, periodic_axes=periodic_axes,
+                      periodic_shift=sizing.periodic_shift)
 
 
 def _primitives(name, shapes) -> list:

@@ -16,6 +16,7 @@ from ...model.definition_helpers import (FDFD_LINEAR_ROLE, coupling_target, eige
                                          material_follows_state, merged_materials, optimization_evaluations,
                                          resolved_back_end, selected_material_sets, time_following_values,
                                          validate_points_inside)
+from ...model.definition_periodic import periodic_shift_param, shifted_optics_issues
 from ...model.schema import (OPTIMIZATION_STUDY, STATIONARY_STUDY, THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY,
                              FeatureType, Issue, Param, PhysicsType, coupling_writes, feature_path, known_physics,
                              refusal_issue, solver_backend)
@@ -98,6 +99,7 @@ _BC_HELP = ' '.join((
     'negated for E_z antisymmetric / H_z symmetric. A source in that cell, or an H_z face current on the inner face '
     'of a copied row, radiates nothing. A mirror plane through a symmetric guide halves the unknowns.',
 ))
+_SHIFTED_CELL_FEATURES = ('pec_domain', 'field_probe', 'resonance_table', 'loss_budget')   # local: read no period
 _SETTINGS = boundary_settings_params(_BC_HELP) + (
     Param('wavelength', 'float', DEFAULT_WAVELENGTH, label='Wavelength', unit='m', min=0.0, min_exclusive=True,
           help='Vacuum wavelength lambda0 of a stationary solve (omega = 2 pi C0 / lambda0). The mesh needs >= 10 '
@@ -126,7 +128,9 @@ _SETTINGS = boundary_settings_params(_BC_HELP) + (
                'mesher matches the nodes of opposite sides; bloch_kx / bloch_ky != 0 makes the factorisation a general LU.',
           tip='Order of the finite elements when the mesh is made of triangles: quadratic is far more accurate per '
               'element, linear is cheaper.\n\nUnused on a rectangular-cell mesh.'),
-) + fdfd_bloch_params()
+) + fdfd_bloch_params() + (periodic_shift_param(
+    'Triangles and the eigenfrequency study only, with the features ' + ', '.join(_SHIFTED_CELL_FEATURES) + '.',
+    face_setting=True),)
 
 
 # ---- material vocabulary (definition_common.em_material_params; only the help texts are FDFD-specific) ----
@@ -889,6 +893,8 @@ def _make_validate_physics(slot_arrays):
         issues.extend(direct_solver_issues(vctx, physics_spec, settings_values, path))
         issues.extend(_line_block_solver_issues(vctx, physics_spec, settings_values, path))
         issues.extend(fdfd_bloch_issues(vctx, physics_spec, settings_values))
+        issues.extend(shifted_optics_issues(vctx, physics_spec, settings_values, path, EIGENFREQUENCY_STUDY,
+                                            _SHIFTED_CELL_FEATURES))
         issues.extend(_triangle_issues(vctx, physics_spec, settings_values, path))
         issues.extend(polar_domain_issues(vctx, physics_spec, settings_values, path))
         bloch_axes = bloch_active_axes(settings_values)

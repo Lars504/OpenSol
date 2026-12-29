@@ -19,6 +19,7 @@ import numpy as np
 from ..core.constants import FACES, FACES_3D, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.mirror import mirror_faces
 from ..fem.periodic_constraints import TRANSFORMS, SymmetryMap
+from .definition_helpers import mesh_kind_of
 from .expressions import evaluate_scalar
 from .geometry import (CAD_KIND, GEOMETRY_KINDS, POLYGON_KINDS, UNION_KINDS, axis_parallel_faces, bounding_box,
                        contains_points_3d, expand_entities, plane_axes, z_extent)
@@ -448,6 +449,92 @@ def apply_periodic_conditions(ctx, physics_spec, solver) -> None:
     condition."""
     for condition in periodic_conditions(ctx, physics_spec):
         solver.add_periodic_condition(condition)
+
+
+# ---- slanted Bloch cells (fem.mesh 'slanted cells'): the setting of the types with periodic_x / periodic_y ----
+def periodic_shift_param(limits='', face_setting=False) -> Param:
+    """The 'periodic_shift' setting; limits: what the type refuses with it (added to the help); face_setting: the type's
+    periodic faces are bc_<face> 'periodic', not periodic_<axis>."""
+    return Param(
+        'periodic_shift', 'float', 0.0, label='Shift of periodic y', unit='m',
+        visible_if=(('bc_y_lo', ('periodic',)),) if face_setting else (('periodic_y', (True,)),),
+        help=('Unit cell of a hexagonal or any oblique lattice on the rectangular window Lx x Ly (free meshes, x '
+              'and y both periodic): lattice vectors a1 = (Lx, 0) and a2 = (periodic_shift, Ly), the point '
+              'x on y_hi joins x - shift on y_lo, wrapped by Lx, with u(r + a) = u(r) exp(-j k.a). 0: a rectangular '
+              'lattice; shift and shift + Lx are the same lattice. bloch_kx / bloch_ky stay Cartesian. Hexagonal of '
+              'pitch a: size_x = a, size_y = sqrt(3) / 2 a, periodic_shift = a / 2: one primitive cell, so no folded '
+              'bands. A hole or inclusion at the cell centre is drawn once; one at the corners is drawn at (0, 0), '
+              '(Lx, 0), (shift, Ly) and, where it reaches in, (shift - Lx, Ly) and (shift + Lx, Ly); any other object '
+              'that crosses y_hi needs its copy moved by (-shift, -Ly) or by (Lx - shift, -Ly). Hexagonal zone (k_x, '
+              'k_y): Gamma (0, 0), M (0, 2 pi / (sqrt(3) a)), K (4 pi / (3 a), 0) or, with the same frequencies, (2 pi '
+              '/ (3 a), 2 pi / (sqrt(3) a)), which M meets along the zone edge: path Gamma - M - this K - Gamma. With '
+              'a shift, k_x + 2 pi / Lx alone is another state: the reciprocal vectors are '
+              '(2 pi / Lx, -2 pi shift / (Lx Ly)) and (0, 2 pi / Ly). ' + limits).strip(),
+        tip=('Slides the row of cells above sideways by this length, for a hexagonal or slanted lattice.\n\n0: a '
+             'rectangular lattice. Hexagonal with holes at the distance a: window a wide and 0.866 a high, shift '
+             'a / 2, one hole in the middle.'))
+
+
+def periodic_shift_of(settings_values) -> float:
+    """The periodic_shift setting [m] of a cell with periodic x and y; else 0."""
+    values = settings_values or {}
+    shift = values.get('periodic_shift', 0.0)
+    return float(shift) if isinstance(shift, (int, float)) and _periodic_in_plane(values) else 0.0
+
+
+def _periodic_in_plane(values) -> bool:
+    """x and y periodic by the settings periodic_<axis> or bc_<face>."""
+    return all(values.get(f'periodic_{axis}') or (values.get(f'bc_{axis}_lo') == values.get(f'bc_{axis}_hi')
+                                                  == 'periodic') for axis in 'xy')
+
+
+def shifted_optics_issues(vctx, physics_spec, settings_values, path, study, features) -> list:
+    """Errors of a periodic_shift in an optical type, which has the bands of a slanted cell only: another study than
+    `study`, or an enabled feature outside `features` (sources, ports and far fields read rectangular periods)."""
+    issues = periodic_shift_issues(vctx, physics_spec, settings_values, path)
+    if issues or not periodic_shift_of(settings_values):
+        return issues
+    if vctx.study_type != study:
+        issues.append(Issue('error', path, f'periodic_shift is available in the {study} study only (this model runs '
+                                           f'{vctx.study_type}): use a rectangular cell without a shift'))
+    return issues + [Issue('error', feature_path(physics_spec, feature), f'{feature.type} is not available with a '
+                           f"periodic_shift (only {', '.join(features)}): use a rectangular cell without a shift")
+                     for feature in physics_spec.features if feature.enabled and feature.type not in features]
+
+
+def periodic_shift_issues(vctx, physics_spec, settings_values, path) -> list:
+    """Errors of a nonzero periodic_shift: not finite, one axis not periodic, or a mesh that cannot follow it."""
+    shift = (settings_values or {}).get('periodic_shift', 0.0)
+    if not isinstance(shift, (int, float)) or shift == 0.0:
+        return []
+    if not math.isfinite(shift):
+        return [Issue('error', path, f'periodic_shift must be a finite length [m], got {shift!r}')]
+    if not _periodic_in_plane(settings_values):
+        return [Issue('error', path, f'periodic_shift {shift:.6g} m slants a cell that is periodic along x and y: make '
+                                     'both axes periodic, or set it to 0')]
+    if mesh_kind_of(vctx, physics_spec) not in (TRIANGLE_MESH, TETRAHEDRON_MESH):
+        return [Issue('error', path, 'periodic_shift needs a mesh of triangles (2D) or tetrahedra (3D): the nodes of a '
+                                     'tensor grid do not follow the shifted sides. Change the mesh kind, or use a '
+                                     'doubled rectangular cell without a shift')]
+    return []
+
+
+def lattice_images(point, size, periodic, shift) -> list:
+    """[(side 'x_lo' ..., image point)] of a point (x, y) [m] on periodic sides of the window size (Lx, Ly): the same
+    point of the lattice on the opposite side."""
+    tolerance, images = 1e-9 * max(size), []
+    for index, axis in enumerate('xy'):
+        if axis not in periodic:
+            continue
+        for side, edge, step in (('lo', 0.0, 1.0), ('hi', float(size[index]), -1.0)):
+            if abs(point[index] - edge) > tolerance:
+                continue
+            image = list(point)
+            image[index] = float(size[index]) - edge
+            if index == 1 and shift:
+                image[0] = (point[0] + step * shift) % float(size[0])
+            images.append((f'{axis}_{side}', tuple(image)))
+    return images
 
 
 def periodic_mesh_axes(settings_values, physics_spec) -> tuple:

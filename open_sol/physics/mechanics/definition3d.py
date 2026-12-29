@@ -29,6 +29,7 @@ from ...model.definition_helpers import (CG_ELASTIC_3D_LINEAR_ROLE, DISCRETIZATI
                                          linear_solver_precision, merged_materials, on_tetrahedra,
                                          own_mirror_face_conflicts, point_cells, reduced_sweep_memory_items,
                                          validate_points_inside, validated_linear_precision, held_face_issues)
+from ...model.definition_periodic import periodic_shift_issues, periodic_shift_of, periodic_shift_param
 from ...model.schema import (LINEAR_BUCKLING_STUDY, OPTIMIZATION_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
                              DomainRequirements, FeatureType, Issue, Param, PhysicsType, feature_path, refusal_issue)
 from ...solvers.arpack_shift_invert import (APPLICATIONS_PER_BASIS_GUESS, CUDSS_FACTORIZATIONS,
@@ -330,7 +331,8 @@ def _periodic_params():
               f'gives a band diagram (template {_BAND_TEMPLATE}).'),
         tip=('Phase step of the vibration from one period to the next along this axis, in radians per metre.\n\n0 '
              'means no phase step. Swept, it gives the bands of a phononic crystal.')) for axis in _AXES)
-    return periodic + bloch
+    return (*periodic, *bloch, periodic_shift_param(
+        "Mesher 'builtin' needs equal cells along x that fit the shift; objects there want 'gmsh' or sweep_axis 'z'."))
 
 
 # ---- feature texts ----
@@ -831,6 +833,7 @@ def _bloch_issues(vctx, physics_spec, settings_values, path, tetrahedra):
     issues = [Issue('warning', path, f'bloch_k{axis} = {_bloch_wavenumber(settings_values, axis):.4g} rad/m is '
                                      f'ignored: periodic_{axis} is off')
               for axis in _AXES if axis not in periodic and _bloch_wavenumber(settings_values, axis) != 0.0]
+    issues.extend(periodic_shift_issues(vctx, physics_spec, settings_values, path))
     if not periodic:
         return issues
     names = ', '.join(periodic)
@@ -1168,7 +1171,8 @@ def _domain_requirements(settings_values):
     if faces:
         cells = int(settings_values.get('pml_cells') or DEFAULT_PML_CELLS)
         padding = PMLPadding({face: cells if face in faces else 0 for face in FACES_3D})
-    return DomainRequirements(boundary_config=padding, periodic_axes=_periodic_axes(settings_values))
+    return DomainRequirements(boundary_config=padding, periodic_axes=_periodic_axes(settings_values),
+                              periodic_shift=periodic_shift_of(settings_values))
 
 
 def _mesh_edge_sizes(settings_values, physics_spec) -> tuple:

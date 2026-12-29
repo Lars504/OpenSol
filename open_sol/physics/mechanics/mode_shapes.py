@@ -138,6 +138,7 @@ def mode_shapes_result(solver, shapes) -> dict:
               'bloch_k': np.array(wavenumbers, dtype=np.float64), 'periodic': np.array(periodic, dtype=np.int8),
               'period': bounds[3:] - bounds[:3], 'window': np.array(mesh.window, dtype=np.float64),
               'phase_convention': PHASE_CONVENTION, 'unit': 'm',
+              'periodic_shift': 0.0 if bloch is None else float(bloch.shift),
               'density': solver.mode_surface_density(surface)}
     if shapes.fields == 'displacement':
         return result

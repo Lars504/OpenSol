@@ -3,12 +3,14 @@ bloch_kx / bloch_ky): the settings, their validation rules and the estimator fla
 type (the 3D twins live in definition3d)."""
 from ...core.constants import FACES
 from ...model.definition_helpers import is_axisymmetric
+from ...model.definition_periodic import periodic_shift_issues, periodic_shift_param
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, Issue, Param, feature_path
 from .definition_common import (EIGENFREQUENCY_STUDY, STATIC_CELL_HELP, STATIC_CELL_STUDIES, SUPPORT_FEATURES,
                                 outer_faces, static_cell_issues, support_holders)
 
 AXES_2D = ('x', 'y')
 BAND_TEMPLATE_2D = 'solid_bloch_band_diagram'
+HEXAGONAL_TEMPLATE_2D = 'solid_bloch_hexagonal_bands'
 _ELECTRODE_FEATURES = ('electrode', 'electrode_domain')
 
 
@@ -48,7 +50,7 @@ def periodic_params_2d():
               f'gives a band diagram (template {BAND_TEMPLATE_2D}).'),
         tip=('Phase step of the vibration from one period to the next along this axis, in radians per metre.\n\n0 '
              'means no phase step. Swept, it gives the bands of a phononic crystal.')) for axis in AXES_2D)
-    return periodic + bloch
+    return (*periodic, *bloch, periodic_shift_param('Tensor meshes refuse it.'))
 
 
 def periodic_axes_2d(settings_values) -> tuple:
@@ -102,6 +104,7 @@ def bloch_issues_2d(vctx, physics_spec, settings_values, path, held_components, 
     issues = [Issue('warning', path, f'bloch_k{axis} = {bloch_wavenumber_2d(settings_values, axis):.4g} rad/m is '
                                      f'ignored: periodic_{axis} is off')
               for axis in AXES_2D if axis not in periodic and bloch_wavenumber_2d(settings_values, axis) != 0.0]
+    issues.extend(periodic_shift_issues(vctx, physics_spec, settings_values, path))
     if not periodic:
         return issues
     names = ', '.join(periodic)

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ..fem.mesh import wrapped_shift
 from ..fem.periodic_constraints import SymmetryMap
 from .definition_helpers import mesh_kind_of
 from .definition_periodic import PeriodicCondition, _cut_plane, _extents, spec_window, validation_conditions
@@ -202,13 +203,15 @@ def side_mismatch(shapes, selections, condition, window, *, solved=None, needs_s
         solved_here, solved_there = carries(labels), carries(image_labels)
         if outlines:
             keys = [_object_key(objects, shapes, boxes, coordinates) for coordinates in (inside, image_inside)]
+            wraps = (images - mapped).sum(axis=1)
         outside = _coordinates(points, face, window, -1)
         for name, place in zip(here, places):
             if place is None:
                 continue
             first, shape = place
             rows = slice(first, first + math.prod(shape))
-            if outlines and _outline_differs(*(key[rows].reshape(shape) for key in keys)):
+            if outlines and _outline_differs(*(key[rows].reshape(shape) for key in keys),
+                                             wraps[rows].reshape(shape), tolerance):
                 unmatched.append((name, face))
             if not differs[rows].any():
                 continue
@@ -244,29 +247,36 @@ def _object_key(objects, shapes, boxes, coordinates) -> np.ndarray:
     return key
 
 
-def _outline_differs(key, image_key) -> bool:
-    """Whether an outline (neighbouring samples in different objects) lies on one side only."""
-    return any(((np.diff(key, axis=axis) != 0) != (np.diff(image_key, axis=axis) != 0)).any()
-               for axis in range(key.ndim))
+def _outline_differs(key, image_key, wraps, tolerance) -> bool:
+    """Whether an outline (neighbouring samples in different objects) lies on one side only; wraps [m]: by how much each
+    image was wrapped (images across a wrap are no neighbours: two copies of one object meet there)."""
+    return any((((np.diff(key, axis=axis) != 0) != (np.diff(image_key, axis=axis) != 0))
+                & (np.abs(np.diff(wraps, axis=axis)) <= tolerance)).any() for axis in range(key.ndim))
 
 
 # ---- validation of a model ----
-def _axis_condition(axis, window) -> PeriodicCondition:
-    """The plain periodic pair lo -> hi of an axis 'x' / 'y' / 'z'."""
+def _axis_condition(axis, window, cell_shift=0.0) -> PeriodicCondition:
+    """The plain periodic pair lo -> hi of an axis 'x' / 'y' / 'z'; cell_shift [m]: of a slanted cell, y_lo -> y_hi
+    moves x by it."""
     dimensions = len(window) // 2
     index = 'xyz'.index(axis)
-    shift = tuple(window[dimensions + other] - window[other] if other == index else 0.0 for other in range(dimensions))
+    shift = [window[dimensions + other] - window[other] if other == index else 0.0 for other in range(dimensions)]
+    if axis == 'y' and cell_shift:
+        shift[0] = wrapped_shift(cell_shift, window[dimensions] - window[0])
+    shift = tuple(shift)
     return PeriodicCondition(f'periodic {axis}', f'{axis}_lo', (f'{axis}_hi',), 1.0,
                              SymmetryMap('translation', shift=shift), 1)
 
 
 def _periodic_axes(vctx, physics_spec, physics_type, settings_values, dimensions) -> tuple:
-    """Axes the physics' settings or its periodic face features make periodic (the periodic_condition features: their
-    own conditions)."""
-    axes = set()
+    """(axes the physics' settings or its periodic face features make periodic (the periodic_condition features: their
+    own conditions), the DomainRequirements.periodic_shift [m] of its y pair)."""
+    axes, shift = set(), 0.0
     if physics_type.domain_requirements is not None:
         try:
-            axes.update(physics_type.domain_requirements(settings_values).periodic_axes)
+            requirements = physics_type.domain_requirements(settings_values)
+            axes.update(requirements.periodic_axes)
+            shift = requirements.periodic_shift
         except (ValueError, TypeError):   # reported by the physics' own checks
             pass
     axes.update(axis for axis in 'xyz' if settings_values.get(f'bc_{axis}_lo') == 'periodic'
@@ -278,7 +288,7 @@ def _periodic_axes(vctx, physics_spec, physics_type, settings_values, dimensions
             except (ValueError, TypeError):
                 continue
             axes.update(axis for axis in 'xyz' if {f'{axis}_lo', f'{axis}_hi'} <= faces)
-    return tuple(axis for axis in 'xyz'[:dimensions] if axis in axes)
+    return tuple(axis for axis in 'xyz'[:dimensions] if axis in axes), shift
 
 
 def _length(value, scale) -> str:
@@ -316,8 +326,9 @@ def periodic_side_issues(vctx) -> list:
         kind = mesh_kind_of(vctx, physics_spec)
         if settings_values is None or kind not in (TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH):
             continue
-        axes = _periodic_axes(vctx, physics_spec, physics_type, settings_values, dimensions)
-        conditions = ([_axis_condition(axis, window) for axis in axes] + validation_conditions(vctx, physics_spec))
+        axes, shift = _periodic_axes(vctx, physics_spec, physics_type, settings_values, dimensions)
+        conditions = ([_axis_condition(axis, window, shift) for axis in axes]
+                      + validation_conditions(vctx, physics_spec))
         if not conditions:
             continue
         mesh_spec = spec.find_mesh(physics_spec)

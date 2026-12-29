@@ -41,7 +41,7 @@ import numpy as np
 from ..core.model_check import ERROR, STRICT, reported_elsewhere
 from ..fem.curved3d import curved_mesh, solid_surfaces
 from ..fem.gmsh3d import CadImport, Solid, SizedRegion, mesh_solids_with_gmsh
-from ..fem.mesh3d import interface_faces, shell_columns, shell_shares, structured_box_mesh
+from ..fem.mesh3d import (interface_faces, shell_columns, shell_shares, structured_box_mesh, with_periodic_shift)
 from ..fem.sheets3d import Sheet, sheet_faces
 from .geometry import (CAD_KIND, GEOMETRY_KINDS, POLYGON_KINDS, PRISM_KINDS, SHEET_KIND, _plane_shape,
                        _polygon_crosses_itself, _taper_tan, composite_inputs, contains_points_3d, domain_size,
@@ -113,6 +113,7 @@ def tetrahedralize(spec, parameters, registry=None, mesh=None, *, shapes=None, s
                                       pml_widths=widths, h_min=sizing.h_min, growth=sizing.growth,
                                       curvature_factor=sizing.curvature_factor, region_of=region_of,
                                       region_names=tuple(names), periodic_axes=sizing.periodic_axes,
+                                      periodic_shift=sizing.periodic_shift,
                                       sized_faces=sizing.face_sizes, size_points=sizing.size_points,
                                       sized_regions=sized_regions(shapes, sizing, low, high), timings=timings,
                                       sized_surfaces=sized_surfaces(shapes, sizing, low, high), sheets=sheets,
@@ -127,6 +128,7 @@ def tetrahedralize(spec, parameters, registry=None, mesh=None, *, shapes=None, s
         timings.update(kuhn_split=split - started, region_tags=time.perf_counter() - split)
         if sheets:   # node planes snapped to the sheets (meshing._sheet_snap_faces); a slanted edge is refused here
             built = replace(built, sheets=sheet_faces(built, sheets))
+    built = with_periodic_shift(built, sizing.periodic_shift, sizing.periodic_axes)
     if sizing.geometry_order == 2:   # module header; the builtin Kuhn split is refused by meshing._geometry_order
         curving = time.perf_counter()
         judge = STRICT if model_check_level(spec) == ERROR else reported_elsewhere()   # make_domain: every build

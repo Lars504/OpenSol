@@ -234,6 +234,7 @@ discretisations are in the module headers and are not repeated here.
 - Every assembly narrows the displacement ties to pairs of solid dofs (`between_solid` / `on_solid_map`). Any user of
   the ties takes `system.bloch` after the assembly, never a fresh cell: `bloch_prolongation` holds a dof whose image is
   not free, so a solid face opposite a void would silently be clamped.
+- Period vectors are the rows of `BlochCell3D.lattice`: on a slanted cell (`shift`) y has an x part, `extents` do not.
 - Rigid motions go by body (`periodic_bodies`), not by the phase of the cell: an island keeps all of them at any k.
 - Why the gaps stay: the PCG of tensor statics has no P; the output rows of HarmonicSystem assume no column map
   (piezoelectric triangles put P into the map of the PiezoSystem); generalized plane strain and axisymmetric have no

@@ -28,6 +28,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_
                                          reduced_sweep_memory_items,
                                          reduced_sweep_time_items, shown_field_items, validate_points_inside,
                                          held_face_issues)
+from ...model.definition_periodic import periodic_shift_of
 from ...model.expressions import Expression, ExpressionError
 from ...model.geometry import bounding_box, expand_entities, line_orientation, rasterize
 from ...model.schema import (LINEAR_BUCKLING_STUDY, OPTIMIZATION_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
@@ -42,8 +43,9 @@ from . import (definition3d, definition_beam, definition_frame, definition_nonli
 from .coupling import SOLID_TIMING_TEXT, heat_to_structure
 from .definition_brillouin import (BRILLOUIN_SCATTERING_FEATURE, brillouin_issues, brillouin_memory_items,
                                    brillouin_time_items)
-from .definition_bloch2d import (BAND_TEMPLATE_2D, bloch_issues_2d, complex_bloch_pencil_2d, periodic_axes_2d,
-                                periodic_params_2d, solver_periodic_arguments, trivial_bloch_phase_2d)
+from .definition_bloch2d import (BAND_TEMPLATE_2D, HEXAGONAL_TEMPLATE_2D, bloch_issues_2d, complex_bloch_pencil_2d,
+                                periodic_axes_2d, periodic_params_2d, solver_periodic_arguments,
+                                trivial_bloch_phase_2d)
 from .definition_buckling import (BUCKLING_STUDIES, buckling_issues, buckling_table_feature, with_buckling_memory,
                                   with_buckling_time)
 from .definition_dynamics import (DYNAMICS_PARAMS, SCALARS_HELP, dynamics_issues, dynamics_settings,
@@ -132,7 +134,8 @@ from .modal import EXTRA_EIGENVALUES
 from .renderer import SolidRenderer
 from .selftests import HEATED_WAVEGUIDE_STRESS_DESCRIPTION, HEATED_WAVEGUIDE_STRESS_LABEL, heated_waveguide_stress_spec
 from .selftests_thermoelastic import SILICON_BEAM_TED_DESCRIPTION, SILICON_BEAM_TED_LABEL, silicon_beam_ted_spec
-from .selftests_bloch2d import BAND_DIAGRAM_DESCRIPTION, BAND_DIAGRAM_LABEL, solid_bloch_band_diagram_spec
+from .selftests_bloch2d import (BAND_DIAGRAM_DESCRIPTION, BAND_DIAGRAM_LABEL, HEXAGONAL_BANDS_DESCRIPTION,
+                                HEXAGONAL_BANDS_LABEL, solid_bloch_band_diagram_spec, solid_bloch_hexagonal_bands_spec)
 from .solver import (GENERALIZED_PLANE_STRAIN, OUT_OF_PLANE_CONDITIONS, PLANE_STRAIN, PLANE_STRESS,
                      SolidMechanicsPhysics)
 from .solver_common import SupportRegion
@@ -406,9 +409,10 @@ def _domain_requirements(settings_values):
     faces = _pml_faces(settings_values)
     periodic = periodic_axes_2d(settings_values)
     if not faces:
-        return DomainRequirements(periodic_axes=periodic)
+        return DomainRequirements(periodic_axes=periodic, periodic_shift=periodic_shift_of(settings_values))
     return DomainRequirements(boundary_config=pml_padding(faces, int(settings_values.get('pml_cells')
-                                                                     or DEFAULT_PML_CELLS)), periodic_axes=periodic)
+                                                                     or DEFAULT_PML_CELLS)), periodic_axes=periodic,
+                              periodic_shift=periodic_shift_of(settings_values))
 
 
 # ---- feature texts ----
@@ -3018,7 +3022,7 @@ def register(registry):
     """solid_mechanics, solid_mechanics_3d (definition3d.register: type, template, 3D selftest loader), nonlinear_solid,
     beam, frame, plate and shell (definition_nonlinear_solid / _beam / _frame / _plate / _shell.register: type, selftest
     loader), the heat_solid_thermal_strain coupling (both targets), the 'heated_waveguide_stress',
-    'silicon_beam_thermoelastic_damping' and 'solid_bloch_band_diagram' templates, then the 2D selftest loader (it
+    'silicon_beam_thermoelastic_damping' and 'solid_bloch_*' band diagram templates, then the 2D selftest loader (it
     reads the registered EM types when it runs). The couplings with the EM types and the optomechanics
     templates: coupling/definitions_mechanics.py (registered after every physics package)."""
     registry.register_physics(SOLID_MECHANICS)
@@ -3043,4 +3047,8 @@ def register(registry):
         BAND_TEMPLATE_2D, BAND_DIAGRAM_LABEL, BAND_DIAGRAM_DESCRIPTION, solid_bloch_band_diagram_spec,
         summary='Band diagram of a 2D phononic crystal: one cell of a square lattice of holes in silicon, its in-plane '
                 'vibration frequencies for each wave number along x.')
+    registry.register_template(
+        HEXAGONAL_TEMPLATE_2D, HEXAGONAL_BANDS_LABEL, HEXAGONAL_BANDS_DESCRIPTION, solid_bloch_hexagonal_bands_spec,
+        summary='Band diagram of a hexagonal lattice of holes in silicon from a single unit cell, along the usual path '
+                'through the corners of the hexagon of wave vectors.')
     registry.register_selftests(partial(_selftest_cases, registry))

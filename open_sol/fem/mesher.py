@@ -161,15 +161,17 @@ def _curve_pairs(curves, tolerance) -> list:
 
 
 def build_pslg(window, size_field, *, straight=(), curves=(), points=None, curvature_factor=0.3, h_min=0.0,
-               periodic_axes=()) -> PSLG:
+               periodic_axes=(), periodic_shift=0.0) -> PSLG:
     """PSLG of the window rectangle (edges tagged x_lo / x_hi / y_lo / y_hi) plus straight pieces
     [(x0, y0, x1, y1, tags)], curves [(Curve, tags)] (closed or arc pieces: arcs on one whole curve are merged, their
     ends become vertices, crossings off every arc are ignored) and points {name: (x, y)}: every crossing inserted,
     pieces clipped to the window, each sampled by the size field (curves also h <= curvature_factor x radius);
-    periodic_axes ('x' / 'y'): opposite window sides get matching vertices (periodic_pslg)."""
+    periodic_axes ('x' / 'y'): opposite window sides get matching vertices (periodic_pslg), with periodic_shift [m]
+    y_hi at x those of y_lo at x - periodic_shift."""
     if periodic_axes:
-        return periodic_pslg(build_pslg(window, size_field, straight=straight, curves=curves, points=points,
-                                        curvature_factor=curvature_factor, h_min=h_min), periodic_axes)
+        sides = _shifted_sides(window, periodic_shift)
+        return periodic_pslg(build_pslg(window, size_field, straight=[*sides, *straight], curves=curves, points=points,
+                                        curvature_factor=curvature_factor, h_min=h_min), periodic_axes, periodic_shift)
     x0, y0, x1, y1 = (float(value) for value in window)
     scale = max(x1 - x0, y1 - y0)
     tolerance = MERGE_TOLERANCE * scale
@@ -623,10 +625,21 @@ def _small_angles(vertices, segments) -> tuple:
 
 
 # ---- periodic window sides ----
-def periodic_pslg(pslg, axes) -> PSLG:
+def _shifted_sides(window, shift) -> list:
+    """build_pslg straight pieces that end where a shifted pair of y sides folds (y_lo at x_hi - shift, y_hi at x_lo +
+    shift), so that the partner pieces are sampled alike; [] without a shift."""
+    if not shift:
+        return []
+    x0, y0, x1, y1 = (float(value) for value in window)
+    return [(x0, y0, x1 - shift, y0, ()), (x1 - shift, y0, x1, y0, ()), (x0, y1, x0 + shift, y1, ()),
+            (x0 + shift, y1, x1, y1, ())]
+
+
+def periodic_pslg(pslg, axes, shift=0.0) -> PSLG:
     """PSLG whose window sides of each periodic axis ('x' / 'y') carry matching vertices: every side vertex gets a
     partner at the same position along the opposite side (that side's segment split there, tags / pieces kept;
-    positions within MERGE_TOLERANCE merged onto the lo side's); ValueError for a curved segment along such a side."""
+    positions within MERGE_TOLERANCE merged onto the lo side's); shift [m] in [0, width): the partner of y_hi at x is
+    y_lo at x - shift, wrapped by the width. ValueError for a curved segment along such a side."""
     requested = set(axes)
     if requested - {'x', 'y'}:
         raise ValueError(f"periodic_pslg: axes must be 'x' / 'y', got {sorted(requested)}")
@@ -636,7 +649,8 @@ def periodic_pslg(pslg, axes) -> PSLG:
     segments = pslg.segments.astype(np.int64)
     segment_curve, segment_piece = pslg.segment_curve.astype(np.int64), pslg.segment_piece.astype(np.int64)
     segment_tags = list(pslg.segment_tags)
-    for name in axes:
+    folds = {name: _side_folds(name, pslg.window, shift) for name in axes}
+    for name, (low_end, high_end, offset) in [(name, fold) for name in axes for fold in folds[name]]:
         axis = 'xy'.index(name)
         other = 1 - axis
         side_values = (float(pslg.window[axis]), float(pslg.window[axis + 2]))
@@ -646,8 +660,12 @@ def periodic_pslg(pslg, axes) -> PSLG:
             if (segment_curve[side] >= 0).any():
                 raise ValueError(f'periodic {name}: a circle / ellipse runs along the {face} window side; move it off '
                                  'the side (or make the axis non-periodic)')
+        offsets = (0.0, offset)   # along positions of a side minus those of its partner on the lo side
         nodes = [np.unique(segments[side].ravel()) for side in sides]
-        along = np.concatenate([vertices[nodes[0], other], vertices[nodes[1], other]])
+        nodes = [members[(vertices[members, other] >= low_end + moved - tolerance)
+                         & (vertices[members, other] <= high_end + moved + tolerance)]
+                 for members, moved in zip(nodes, offsets)]
+        along = np.concatenate([vertices[nodes[0], other], vertices[nodes[1], other] - offset])
         owner = np.concatenate([np.zeros(len(nodes[0]), dtype=np.int64), np.ones(len(nodes[1]), dtype=np.int64)])
         node_of = np.concatenate(nodes)
         order = np.lexsort((owner, along))
@@ -660,10 +678,10 @@ def periodic_pslg(pslg, axes) -> PSLG:
                                  f"{'xy'[other]} = {float(along[members[0]]):.6g} m")
             value = float(along[per_side[0][0]] if len(per_side[0]) else along[per_side[1][0]])
             for side in (0, 1):
-                if len(per_side[side]):
-                    vertices[node_of[per_side[side][0]], other] = value
-                else:
-                    inserted[side].append(value)
+                if not len(per_side[side]):
+                    inserted[side].append(value + offsets[side])
+                elif not offset or abs(along[per_side[side][0]] - value) > 1e-5 * tolerance:   # corners stay exact
+                    vertices[node_of[per_side[side][0]], other] = value + offsets[side]
         for side in (0, 1):
             if not inserted[side]:
                 continue
@@ -693,16 +711,26 @@ def periodic_pslg(pslg, axes) -> PSLG:
                 segment_tags += [segment_tags[index] for index in extra]
     return replace(pslg, vertices=vertices, segments=segments.astype(np.int32),
                    segment_curve=segment_curve.astype(np.int32), segment_tags=tuple(segment_tags),
-                   segment_piece=segment_piece.astype(np.int32), periodic_axes=axes)
+                   segment_piece=segment_piece.astype(np.int32), periodic_axes=axes, periodic_shift=float(shift))
 
 
-def _periodic_pairs(points, segments, axes, extent, tolerance) -> tuple:
-    """(partner (m,) int64 segment on the opposite side or -1, side_axis (m,) int64 or -1, side_value (m,) float64) of
-    the window-side segments of the periodic axes in normalised coordinates; ValueError when the sides do not match."""
+def _side_folds(name, window, shift) -> list:
+    """[(low, high, offset)] of a periodic axis: its lo side from low to high joins the hi side at + offset (all along
+    the side; more than one piece only between y sides with a shift)."""
+    if name == 'x' or not shift:
+        return [(-math.inf, math.inf, 0.0)]
+    x_low, x_high = float(window[0]), float(window[2])
+    return [(x_low, x_high - shift, shift), (x_high - shift, x_high, shift - (x_high - x_low))]
+
+
+def _periodic_pairs(points, segments, axes, extent, tolerance, shift=0.0) -> tuple:
+    """(partner (m,) int64 segment on the opposite side or -1, side_axis (m,) int64 or -1, side_value (m,) float64,
+    side_offset (m,) float64: along position minus that of the lo-side partner) of the window-side segments of the
+    periodic axes in normalised coordinates (shift: periodic_pslg); ValueError when the sides do not match."""
     n_segments = len(segments)
     partner = np.full(n_segments, -1, dtype=np.int64)
     side_axis = np.full(n_segments, -1, dtype=np.int64)
-    side_value = np.zeros(n_segments)
+    side_value, side_offset = np.zeros(n_segments), np.zeros(n_segments)
     ends = points[segments]   # (m, 2 nodes, 2 coordinates)
     for name in axes:
         axis = 'xy'.index(name)
@@ -711,6 +739,9 @@ def _periodic_pairs(points, segments, axes, extent, tolerance) -> tuple:
         for value in (0.0, float(extent[axis])):
             on_side = np.flatnonzero(np.all(np.abs(ends[:, :, axis] - value) <= tolerance, axis=1))
             span = np.sort(ends[on_side][:, :, other], axis=1)
+            if shift and axis == 1 and value:
+                side_offset[on_side] = np.where(span.mean(axis=1) < shift, shift - float(extent[0]), shift)
+                span = span - side_offset[on_side][:, None]
             order = np.argsort(span[:, 0], kind='stable')
             sides.append(on_side[order])
             ranges.append(span[order])
@@ -719,7 +750,7 @@ def _periodic_pairs(points, segments, axes, extent, tolerance) -> tuple:
             raise ValueError(f'periodic {name}: the {name}_lo and {name}_hi window sides are split differently '
                              f'({len(sides[0])} / {len(sides[1])} segments); build the PSLG with periodic_axes')
         partner[sides[0]], partner[sides[1]] = sides[1], sides[0]
-    return partner, side_axis, side_value
+    return partner, side_axis, side_value, side_offset
 
 
 # ---- refinement ----
@@ -754,8 +785,8 @@ def mesh_pslg(pslg, size_field, *, h_min, min_angle=MIN_ANGLE, smoothing_passes=
     state = _RefineState(points, segments, origin_segment, acute, vertex_piece, pslg, scale, origin, extent,
                          h_min / scale, math.radians(min_angle), sizes, layers)
     if pslg.periodic_axes:
-        state.partner, state.side_axis, state.side_value = _periodic_pairs(points, segments, pslg.periodic_axes,
-                                                                           extent, MERGE_TOLERANCE)
+        state.partner, state.side_axis, state.side_value, state.side_offset = _periodic_pairs(
+            points, segments, pslg.periodic_axes, extent, MERGE_TOLERANCE, pslg.periodic_shift / scale)
     for rounds in range(1, MAX_ROUNDS + 1):
         if not state.round():
             break
@@ -789,7 +820,8 @@ class _RefineState:
         self.scale, self.origin, self.extent = scale, origin, extent
         self.h_min, self.sin_min_angle, self.sizes = h_min, math.sin(min_angle), sizes
         self.triangles = None
-        self.partner = self.side_axis = self.side_value = None   # periodic window-side segments (_periodic_pairs)
+        # periodic window-side segments (_periodic_pairs)
+        self.partner = self.side_axis = self.side_value = self.side_offset = None
         self._triangulated = 0   # nodes in self.triangles
         self._size_keys, self._size_values = np.zeros(0, dtype=np.int64), np.zeros(0)   # last round's edge sizes
         self._circles = None   # (centres, radii) of self.triangles from a local update, else None (computed on use)
@@ -1020,6 +1052,9 @@ class _RefineState:
         swap = shell[b] & ~shell[a]
         master, slave = np.where(swap, b, a), np.where(swap, a, b)
         new_points[slave] = new_points[master]
+        if self.pslg.periodic_shift:
+            new_points[slave, 1 - self.side_axis[which[slave]]] += (self.side_offset[which[slave]]
+                                                                    - self.side_offset[which[master]])
         for rows in (master, slave):   # the across coordinate exactly on the row's own side
             new_points[rows, self.side_axis[which[rows]]] = self.side_value[which[rows]]
         return a, b
@@ -1031,11 +1066,12 @@ class _RefineState:
         self.partner = np.concatenate([self.partner, np.full(n_new, -1, dtype=np.int64)])
         self.side_axis = np.concatenate([self.side_axis, self.side_axis[which]])
         self.side_value = np.concatenate([self.side_value, self.side_value[which]])
+        self.side_offset = np.concatenate([self.side_offset, self.side_offset[which]])
         a, b = pairs
         if not len(a):
             return
         other = 1 - self.side_axis[which[a]]
-        along_first_a = self.points[first[a], other]
+        along_first_a = self.points[first[a], other] - self.side_offset[which[a]] + self.side_offset[which[b]]
         same = (np.abs(along_first_a - self.points[first[b], other])
                 <= np.abs(along_first_a - self.points[second[b], other]))
         keep_a, keep_b = which[a], which[b]          # (first, new) halves
