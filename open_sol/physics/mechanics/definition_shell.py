@@ -282,12 +282,14 @@ _HOLDS = {'fixed': ('Fixed', 'Clamps the selected edges: no displacement, no rot
                     'all six dofs (u_X, u_Y, u_Z, theta_X, theta_Y, theta_Z) on every node of the selected edges.'),
           'pinned': ('Pinned', 'Holds the selected edges in place but lets the shell rotate about them.',
                      'the three displacements u_X, u_Y, u_Z on every node of the selected edges (rotations free).'),
-          'symmetry': ('Symmetry', 'Makes the selected outer faces mirror planes of the shell.',
+          'symmetry': ('Symmetry', 'Supports the selected outer faces as if the shell went on mirrored beyond them; '
+                                   'results stay those of the drawn part.',
                        'the displacement along the mirror-plane normal and the two rotations about axes in the plane, '
                        'on every node of the selected outer faces. The plane contains the face edge and the surface '
                        'normal; its normal must be a global axis X, Y or Z there (flat: x faces X, y faces Y; '
                        'cylinder: y faces Y, the x face at x = 0 X, at x = pi R / 2 Z; sphere: the x face at x = 0 X, '
-                       'at x = pi R / 2 Z, the equator y = 0 Y), else the run stops.'),
+                       'at x = pi R / 2 Z, the equator y = 0 Y), else the run stops. No model mirror plane: fields do '
+                       'not unfold; integrals, support forces and energies are those of the drawn part.'),
           'constraint': ('Prescribed constraint', 'Holds chosen global displacements and rotations on the selected '
                                                   'edges.',
                          'the ticked global dofs at zero on every node of the selected edges (e.g. a rigid diaphragm: '

@@ -127,6 +127,8 @@ A new accepted sync joins this list.
   `MIRROR_FEATURES`. magnetic_insulation and perfect_magnetic_conductor never are: they also stand for a far boundary or
   ideal iron.
 - A new mirror feature validates by `definition_helpers.mirror_feature_issues` and `own_mirror_face_conflicts`.
+- A feature named symmetry / antisymmetry joins `MIRROR_FEATURES`, or its type states in `UNMIRRORED_SYMMETRY_TYPES` why
+  its results count the drawn part only. Registration raises otherwise (`mirror_table_problem`).
 - A face that a physics does not set itself unfolds even, so its own condition there must be insulated
   (`mirror_face_issues` warns). `FACE_FEATURE_SIGNS` types take the sign of their own face feature.
 - Totals take `mirror_faces`, displays `unfold_faces`. The latter adds the rotation axis of `AXIS_UNFOLD_TYPES`, which

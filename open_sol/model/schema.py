@@ -17,6 +17,7 @@ from ..core.constants import (FREE_MESH_KINDS,   # element mesh kinds (sized by 
                               TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH)
 from ..core.mesh import has_uniform_spacing
 from ..core.metric import GRIDS
+from ..core.mirror import mirror_table_problem
 from ..core.model_check import ERROR as MODEL_CHECK_ERROR, MODEL_CHECKS, refusal_text
 from ..core.renderer import FieldInfo
 from ..core.backend import cupy_installed, gpu_available
@@ -1203,9 +1204,13 @@ class Registry:
 
     def register_physics(self, physics_type):
         """Add a PhysicsType; ValueError when a material property disagrees with a same-named registered one, an
-        ignored_material_properties name is no earlier type's material property (or one it reads itself), or a
-        SolverRole names an unregistered (or unfitting) default solver type."""
+        ignored_material_properties name is no earlier type's material property (or one it reads itself), a
+        SolverRole names an unregistered (or unfitting) default solver type, or its symmetry / antisymmetry features
+        disagree with core.mirror (mirror_table_problem)."""
         if isinstance(physics_type, PhysicsType):
+            problem = mirror_table_problem(physics_type.name, [feature.name for feature in physics_type.features])
+            if problem:
+                raise ValueError(f"PhysicsType '{physics_type.name}' {problem}")
             for registered_type in self._physics.values():
                 _require_matching_material_properties(registered_type, physics_type)
             known = {prop.name for registered_type in self._physics.values()

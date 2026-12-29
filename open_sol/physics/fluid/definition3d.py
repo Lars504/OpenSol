@@ -14,8 +14,8 @@ from ...model.geometry import expand_entities
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              SolverRole, feature_path)
 from .definition import (FLUID_MATERIAL_PROPERTIES, FLUID_UNSET_VALUES, KE_UPDATE_NUMPY_CALLS, fluid_materials,
-                         lattice_flow_method,
-                         numpy_twin_step)
+                         lattice_flow_method, mirror_plane_issues, normal_force_issues, numpy_twin_step)
+from .definition_phase import mirrored_gravity_issues
 from .lattice3d import HOST_CELL_BLOCK, N_DIRECTIONS_3D
 from .renderer import FluidRenderer3D
 from .solver import FLUID_SCHEMA, MACH_WARNING, march_steps_estimate, steady_march_steps
@@ -444,6 +444,8 @@ def validate_flow_3d(vctx, physics_spec, settings_values):
                                            "same time-dependent study: use time_mode 'stationary'"))
     issues.extend(_mesh_issues(vctx, path))
     issues.extend(face_conflicts(vctx, physics_spec, _BOUNDARY_FEATURES, path))
+    issues.extend(mirror_plane_issues(vctx, physics_spec, face_kinds_3d(vctx.spec, physics_spec), remedy='slip_wall'))
+    issues.extend(normal_force_issues(vctx, physics_spec, FLUID_FLOW_3D.feature_type('body_force')))
     fluids = fluid_materials(vctx)
     if reports_model_checks(vctx, physics_spec, FLUID_3D_TYPE_NAME):
         if not fluids:
@@ -550,6 +552,7 @@ def _multiphase_issues(vctx, physics_spec, settings_values, path, n_fluids):
                 if settings_values.get(name, plain) != plain]
     if closures:
         issues.append(Issue('error', path, f"multiphase 'phase_field' takes no {' / '.join(closures)} (pick one)"))
+    issues.extend(mirrored_gravity_issues(vctx, path, gravity))
     if n_fluids > 1:
         issues.append(Issue('error', path, f"multiphase 'phase_field' needs one fluid material (the first fluid; the "
                                            f'second is set by second_viscosity), got {n_fluids}'))
@@ -913,7 +916,8 @@ SLIP_FEATURE_3D = FeatureType(
     'slip_wall', 'Slip wall (symmetry)', 'boundary_condition', 'boundary', **_FACE_ONLY,
     summary='Wall without friction on the selected domain faces: no flow through it, free flow along it.',
     description='Free slip (specular reflection of the populations): zero normal velocity and shear stress. Not a '
-                'model mirror plane (results do not unfold).',
+                'model mirror plane (results do not unfold), but the face the flow needs on one that another physics '
+                'makes (a heat_fluid symmetry face; validation warns).',
     apply=_apply_slip)
 INLET_FEATURE_3D = FeatureType(
     'inlet_velocity', 'Velocity inlet', 'boundary_condition', 'boundary', **_FACE_ONLY,

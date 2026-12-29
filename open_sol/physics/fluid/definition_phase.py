@@ -1,7 +1,6 @@
 """Model-layer pieces of the laminar_flow two-fluid phase field (multiphase 'phase_field', solver_phase): its settings,
 the initial_phase feature, validation issues, solver arguments and the estimate items; definition.py wires them into
 LAMINAR_FLOW (this module never imports definition: it imports this one)."""
-from ...core.constants import FACES
 from ...core.memory_estimate import FLOAT32_BYTES, MemoryEstimate, window_cell_count
 from ...core.mirror import mirror_faces
 from ...model.definition_helpers import plain_number, resolved_stepper_precision
@@ -108,6 +107,16 @@ INITIAL_PHASE_FEATURE = FeatureType(
     apply=_apply_initial_phase, memory_estimate=_initial_phase_memory)
 
 
+def mirrored_gravity_issues(vctx, path, names):
+    """Warning for the nonzero gravity settings `names` (gravity_x, ...) normal to a model mirror plane."""
+    normal_axes = sorted({face[0] for face in mirror_faces(vctx.spec)} & {name[-1] for name in names})
+    if not normal_axes:
+        return []
+    return [Issue('warning', path, f"gravity along {' / '.join(normal_axes)} is normal to a mirror plane of the model: "
+                                   'the even mirror image of the flow feels the opposite gravity there; draw the full '
+                                   'model across the plane or keep that component 0')]
+
+
 def phase_field_issues(vctx, physics_spec, settings_values, path, n_fluids, time_mode):
     """Issues of the multiphase settings: without the phase field an initial_phase feature or gravity is an error;
     with it: transient only (time_mode: definition._time_mode), one fluid material, no pressure faces, no
@@ -143,12 +152,8 @@ def phase_field_issues(vctx, physics_spec, settings_values, path, n_fluids, time
     if resolved_stepper_precision(vctx.solvers(physics_spec)) == 'half_storage':
         issues.append(Issue('error', path, "multiphase 'phase_field' runs single-precision populations only: use a "
                                            'single-precision stepper solver (no half_storage)'))
-    normal_axes = sorted({face[0] for face in mirror_faces(vctx.spec) if face in FACES}
-                         & {name[-1] for name, value in gravity.items() if value not in (0.0, None)})
-    if normal_axes:
-        issues.append(Issue('warning', path, f"gravity along {' / '.join(normal_axes)} is normal to a mirror plane of "
-                                             'the model: the even mirror image of the flow feels the opposite gravity '
-                                             'there; draw the full model across the plane or keep that component 0'))
+    issues.extend(mirrored_gravity_issues(vctx, path, [name for name, value in gravity.items()
+                                                       if value not in (0.0, None)]))
     if not phase_features:
         issues.append(Issue('info', path, "multiphase 'phase_field' without an initial_phase feature: the material "
                                           'fluid fills the domain (no interface)'))

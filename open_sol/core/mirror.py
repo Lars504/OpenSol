@@ -63,7 +63,7 @@ MIRROR_FEATURES = {'membrane': {'symmetry': 1, 'antisymmetry': -1},
                       for type_name in ('magnetic_fields_ac_3d', 'magnetic_fields_transient_3d',
                                         'magnetostrictive_vibration_3d')},
                    **{type_name: {'symmetry': 1} for type_name in (
-                       'heat', 'electric_currents', 'electrostatics', 'electric_currents_ac',
+                       'heat', 'heat_fluid', 'electric_currents', 'electrostatics', 'electric_currents_ac',
                        'electric_currents_transient', 'drift_diffusion', 'magnetostatics',
                        'magnetic_fields_ac', 'magnetic_fields_transient', 'magnetic_fields_h_transient',
                        'magnetic_fields_h_transient_3d', 'magnetic_fields_h_ac', 'magnetic_fields_h_ac_3d',
@@ -74,6 +74,10 @@ MIRROR_FEATURES = {'membrane': {'symmetry': 1, 'antisymmetry': -1},
                    'thermoviscous_acoustics': {'symmetry': 1},   # slip, adiabatic
                    'magnetostatics_3d': {'symmetry': -1},
                    'magnetostrictive_vibration': {'symmetry': 1}}
+# Types whose symmetry feature only holds dofs of the drawn part and makes no model mirror plane, with the reason
+UNMIRRORED_SYMMETRY_TYPES = {
+    'plate': 'its fields declare no parity, its support forces, energies and film flows are those of the drawn part',
+    'shell': 'the drawing is the developed surface: the image across an edge in (x, y) is not the image in X, Y, Z'}
 # Types whose bc_<face> has a 'symmetric' choice but no 'antisymmetric' one (elastic_waves: the slip wall, an even
 # mirror; the staggered layout has no odd face): own_mirror_faces reads the face, sector_specs refuses it
 EVEN_ONLY_BC_TYPES = frozenset({'elastic_waves'})
@@ -83,7 +87,7 @@ EVEN_ONLY_BC_TYPES = frozenset({'elastic_waves'})
 # r, z and (r, z) vectors (u_r, E_r, q_r flip as normal components); -1: the magnetic A_phi formulations and the H
 # formulation (A_phi / J_phi / E_phi flip as out-of-plane polar_z, B_r / H_r flip, B_z / H_z keep as axial components). Not the BOR EM types: E_phi with
 # E_r and E_z needs both signs at once. Add a type only once every renderer field's FieldInfo.parity is right under it.
-AXIS_UNFOLD_TYPES = {'heat': 1, 'electric_currents': 1, 'electrostatics': 1, 'drift_diffusion': 1,
+AXIS_UNFOLD_TYPES = {'heat': 1, 'heat_fluid': 1, 'electric_currents': 1, 'electrostatics': 1, 'drift_diffusion': 1,
                      'solid_mechanics': 1, 'nonlinear_solid': 1, 'elastic_waves': 1, 'pressure_acoustics': 1,
                      'pressure_acoustics_transient': 1, 'magnetostatics': -1, 'magnetic_fields_ac': -1,
                      'magnetic_fields_transient': -1, 'magnetic_fields_h_transient': -1,
@@ -95,6 +99,25 @@ TURNING_FRAME_TYPES = frozenset({'superfluid_film_axisymmetric'})
 # Feature params every parity-sector copy sets ({type: {feature type: {param: value}}}): a membrane port then drives
 # an incident mode of a guide ending on a mirror plane in the sector of its parity only, at twice its amplitude
 SECTOR_FEATURE_PARAMS = {'membrane': {'port': {'sector_drive': True}}}
+
+
+def mirror_table_problem(type_name, feature_names):
+    """Problem text when the features of a physics type called ...symmetry (symmetry, antisymmetry) are not the ones
+    MIRROR_FEATURES lists for it (its results would not unfold, its totals not count the image), else None.
+    UNMIRRORED_SYMMETRY_TYPES are exempt. Registry.register_physics raises it."""
+    present = {name for name in feature_names if name.endswith('symmetry')}
+    listed = set(MIRROR_FEATURES.get(type_name, ()))
+    if type_name in UNMIRRORED_SYMMETRY_TYPES:
+        if present and not listed:
+            return None
+        return ('is in core.mirror.UNMIRRORED_SYMMETRY_TYPES, which holds only types with a symmetry feature that '
+                'MIRROR_FEATURES does not list')
+    if present == listed:
+        return None
+    return (f"has the mirror features {', '.join(sorted(present)) or 'none'}, but core.mirror.MIRROR_FEATURES lists "
+            f"{', '.join(sorted(listed)) or 'none'} for it: enter each with its plane sign (every signed field then "
+            'needs a FieldInfo.parity, every total its touch_factor), or state in UNMIRRORED_SYMMETRY_TYPES why its '
+            'results do not count the mirror image')
 
 
 def own_mirror_faces(physics_spec) -> dict:
