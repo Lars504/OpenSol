@@ -121,6 +121,14 @@ def _validate_tension(vctx, coupling_spec, values):
                                           'this coupling cannot read its static state: set the study solved_physics to '
                                           f"['{membrane_spec.name}'] (the solid then runs as a stationary background "
                                           'physics first)'))
+    alone = [f'periodic_{name}' for name in 'xy'
+             if membrane_settings.get(f'periodic_{name}') and not solid_settings.get(f'periodic_{name}')]
+    if alone:
+        issues.append(Issue('info', path, f"membrane '{membrane_spec.name}' is a Bloch cell ({', '.join(alone)}) but solid "
+                                          f"'{solid_spec.name}' is not periodic there: on rollers its stress is that of the "
+                                          'crystal only when the cell is mirror-symmetric about its middle; else set '
+                                          f"{', '.join(alone)} on the solid too (the run warns when the tension does not "
+                                          'continue)'))
     issues.extend(_material_tension_issues(vctx, path, membrane_spec.name))
     return issues
 

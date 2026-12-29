@@ -9,6 +9,8 @@ inside functions."""
 # same region (few neighbours: two rings). T_e is kept: what is shown and reported stays the written value. Neighbours
 # differ by O(h^3) at their common edge, so w'' converges with O(h). A field averaged at the nodes was worse: its element
 # means move (frequencies off by O(h^2)) and T_nn at a relaxed edge is off by O(h^2) of one sign.
+# At the sides of a Bloch cell the patches stay one-sided: with the neighbours across the seam the loss of relaxed cells
+# (cut through holes or not) changed by up to 2 % at a / 10, 1 % at a / 20 and 0.3 % at a / 40, without coming closer to that of the plate.
 # Coupled tension comes from the centroid of the curved element (the reference point 1/3, 1/3), material expressions from
 # that of the straight one: two sample points, two reconstructions, summed.
 # Regions: one per material. A step of the tension inside one material shows as neighbours that disagree at their common

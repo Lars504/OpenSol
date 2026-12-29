@@ -245,11 +245,12 @@ _TENSION_HELP = (
     'tension slots add to it. Wave speed c = sqrt(T / areal_density). An element with no tension and no areal_density '
     'is a hole (not solved, its outline a free edge). Compressive (negative) values give no restoring force: '
     'modes that buckle (negative stiffness, with or without loss) and those with Re omega <= 0 are dropped. A film '
-    'without bending_stiffness that is compressed over an area has no valid modes and is refused; a plate gets a '
+    'without bending_stiffness that is compressed on more than a tenth of its area has no valid modes and is refused (less: a warning); a plate gets a '
     'warning where the compressed area is wider than pi sqrt(D / |T|). A tension that varies in space (an expression of '
     'x and y, a coupled stress) is read at the element centres and solved as a second-order polynomial per element '
     'through the values of the neighbours of the same material; it jumps at material borders only (draw a step as an '
-    'object with its own material). PML ring: one value per element.')
+    'object with its own material). PML ring: one value per element. Bloch cell: a tension that does not continue across '
+    'the periodic sides gives a warning; the solid of a coupled tension must be periodic there too.')
 _MATERIAL_PROPERTIES = (
     _material_property('tension', 'Tension', 'N/m', None, _TENSION_HELP,
                        'Pulling force per width of the film: film stress times thickness.\n\n'
@@ -1088,7 +1089,7 @@ def _material_issues(vctx, physics_spec, path, one_d):
             issues.append(Issue('info', material_path,
                                 f"material '{material.name}' sets a compressive {', '.join(compressive)} < 0: the "
                                 'membrane has no restoring force there: a film without bending_stiffness is refused where '
-                                'the total tension is compressive over an area'))
+                                'the total tension is compressive on more than a tenth of it'))
         if one_d and evaluates_to(properties.get('tension_xy'), parameters, lambda value: value != 0.0):
             issues.append(Issue('warning', material_path, f"material '{material.name}' sets tension_xy, which a 1D "
                                                           'membrane ignores'))

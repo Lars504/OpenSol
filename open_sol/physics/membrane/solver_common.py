@@ -43,8 +43,17 @@ DISCRETIZATIONS = {'quadratic': 2, 'linear': 1}   # setting discretization -> La
 # sharp hole corners 0.4 % of the mean tension on 6 % of the film, stress along one axis 25 % on 70 %.
 SLACK_TENSION = 1e-3     # x mean tension: smaller compression counts as none
 SLACK_SHARE = 0.05       # of the film: compressed without a node surrounded by compressed elements
+# The modes of the rest of the film survive a small compressed area. Modes 1 to 6 of cells with round and square holes and
+# uneven stress, film against plate (area, lowest / mean tension): up to 8.6 %, 4 %: each still there within 4 %, most 2 % (the lowest
+# three within 0.7 %), with at most one false mode among them, from 3 % on; 17 to 26 %, 2 %: there within 2 %, but up to 7
+# false modes among them; 18 to 57 %, 14 to 69 %: nothing left to recognise.
+SLACK_REFUSE = 0.10      # of the film: a film compressed on more is refused, below there is a warning
 UNRESOLVED_ELEMENTS = 10  # beside unresolved steps: a sharp corner of a relaxed film gives 12 or more, round holes up to 6
 SLACK_CONSEQUENCE = 'modes, motion and loss near the compressed film are mesh noise and change with every mesh'
+CORNER_ADVICE = 'round the corners'
+SEAM_JUMP = 0.03         # rms jump of T n across a periodic pair / mean tension: relaxed periodic cells, a / 8: 0.014 at most,
+#                          a / 20: 0.012, a / 40: 0.005 (cut through holes or not); cells whose solid was on rollers: 0.08 to 0.36
+LISTED_MODES = 6         # in the warning of _judge_low_tension
 RESONANCE_LABEL = 'membrane'                      # names the resonances in the eigen-solve summary
 
 
@@ -239,6 +248,7 @@ class MembraneBase(PhysicsSolver):
         self._time_step_text = ''        # what the log says about the fitted time step (_fit_time_step)
         self._dilution = None            # (eigen solve, factors) of dilution_factors
         self._low_tension_told = False
+        self._unresolved_text = ''       # places of _check_unresolved_tension that _warn_film_loss has not told yet
         self._material_index = None      # material number per element (_material_numbers)
         self._material_names = []
         self._region_systems = {}        # domain_energy: mask key -> (system, region stiffness, region mass)
@@ -489,8 +499,9 @@ class MembraneBase(PhysicsSolver):
 
     def _check_slack_film(self, coefficients) -> None:
         """Judge the tension at rest before a solve (every study): a film without bending that is compressed over an area
-        is refused (its shortest waves grow fastest: no mode, no motion converges with the mesh); a plate is warned about
-        when the compressed area is wider than it can hold flat."""
+        of more than SLACK_REFUSE is refused (its shortest waves grow fastest: no mode, no motion converges with the
+        mesh), a smaller one warned about; a plate is warned about when the compressed area is wider than it can hold
+        flat."""
         lowest = self._slack_tension(coefficients)
         film = self._solved_elements() & self._stretch_window() & ~coefficients.hole
         if not film.any() or not (lowest[film] < 0.0).any():
@@ -511,6 +522,12 @@ class MembraneBase(PhysicsSolver):
             names = ', '.join(f"'{name}'" for name in self._materials_of(elements))
             text = (f"the film{f' (material {names})' if names else ''} is compressed at rest on {100.0 * share:.3g} % of "
                     f'the film area, down to {float(lowest[worst]):.4g} N/m {self._element_places(np.array([worst]))}')
+            if not bends and share <= SLACK_REFUSE:
+                model_check_of(self.domain).warn(
+                    f'{self._label()}: {text}', 'modes and motion near it may be mesh noise, and false modes can stand '
+                    f'between the right ones: {CORNER_ADVICE} of the holes, raise the tension there, or use '
+                    f'{BENDING_ARRAY} (a plate)', key=(self.name, 'slack film'))
+                continue
             if not bends:
                 model_check_of(self.domain).refuse(
                     f'{self._label()}: {text}. Without bending such a film has no valid mode or motion: it wrinkles as '
@@ -541,10 +558,17 @@ class MembraneBase(PhysicsSolver):
                 'of the step as an object of its own', key=(self.name, 'tension step'))
         if field.unresolved.size < UNRESOLVED_ELEMENTS:
             return
+        text = f'the tension changes faster than the mesh can follow {self._places_text(field.unresolved)}'
+        if not self.bending:
+            self._unresolved_text = text   # told after the solve, with the modes concerned (_warn_film_loss)
+            return
         model_check_of(self.domain).warn(
-            f'{self._label()}: {BENDING_LOSS_ARRAY}: the tension changes faster than the mesh can follow '
-            f'{self._places_text(field.unresolved)}', 'the bending loss there does not converge with the mesh at a sharp '
-            'corner of a relaxed film, round the corner; elsewhere, refine the mesh', key=(self.name, 'unresolved tension'))
+            f'{self._label()}: {BENDING_LOSS_ARRAY}: {text}', 'the bending loss of modes that bend there does not converge '
+            f'with the mesh at the sharp corner of a hole: {CORNER_ADVICE}; elsewhere, refine the mesh',
+            key=(self.name, 'unresolved tension'))
+
+    def _check_periodic_tension(self, coefficients) -> None:
+        """Bloch cells: warn when the tension of a material does not continue across a periodic pair of sides."""
 
     def _check_fine_film_mesh(self, coefficients) -> None:
         """Warn where the film's elements are so small against sqrt(D / T) that the loss form is no small part of the
@@ -617,6 +641,7 @@ class MembraneBase(PhysicsSolver):
             self._check_slack_film(coefficients)
             self._check_unresolved_tension(coefficients)
             self._check_fine_film_mesh(coefficients)
+            self._check_periodic_tension(coefficients)
             self._apply_coefficients(self.system, coefficients)
             self._coefficients_applied = True
         self.system.ensure_assembled()   # here, not lazily inside the first solve: the build timer holds it
@@ -847,6 +872,7 @@ class MembraneBase(PhysicsSolver):
             self._judge_low_tension(None, 2.0 * math.pi * frequency)
         else:
             self._power_balance.skip(NO_FIELD_REASON)
+            self._warn_film_loss([], None)
         for probe in self.probes:
             probe.record.record(frequency, complex(system.linear_output(
                 ('probe', probe.name), lambda values, probe=probe: self._probe_value(probe, values))))
@@ -905,6 +931,7 @@ class MembraneBase(PhysicsSolver):
         """SteadyStatesSolver hook: the SteadyStateReport of every steady state (options: the study's params)."""
         from .steady_state_report import solve_study
         self.steady_states = solve_study(self, options, progress)
+        self._warn_film_loss([], None)
         return self.steady_states
 
     def select_steady_state(self, number):
@@ -1360,7 +1387,7 @@ class MembraneBase(PhysicsSolver):
         lossy = coefficients.film_bending * coefficients.bending_loss
         strength = coefficients.film_bending * coefficients.density
         inside = (lossy > 0.0) & self._solved_elements() & self._stretch_window() & ~coefficients.hole
-        worst, total = (LOW_TENSION_SHARE, None, None), None
+        found, place, total = [], None, None
         for omega, field in states:
             low = inside & ((lowest <= 0.0) | (LOW_TENSION * lowest ** 2 < strength * omega ** 2))
             if not low.any():
@@ -1373,17 +1400,34 @@ class MembraneBase(PhysicsSolver):
                                                                  layers=False))
             lost = float(np.real(np.vdot(vector, total @ vector)))
             share = float(np.real(np.vdot(vector, part @ vector))) / lost if lost > 0.0 else 0.0
-            if share > worst[0]:
-                worst = (share, omega, np.flatnonzero(low)[np.argmin(lowest[low])])
-        if worst[1] is None:
+            if share > LOW_TENSION_SHARE:
+                found.append((omega / (2.0 * math.pi), share))
+                place = np.flatnonzero(low)[np.argmin(lowest[low])]
+        self._warn_film_loss(found, place, None if solve is None else len(states))
+
+    def _warn_film_loss(self, found, place, count=None) -> None:
+        """One warning about the closed-form loss of a film where it fails: found [(frequency [Hz], share of its bending loss
+        in film of low tension)] of the count resonances (None: a driven frequency), the element of the lowest tension,
+        and the sharp corners of _check_unresolved_tension."""
+        corners, self._unresolved_text = self._unresolved_text, ''
+        if not found and not corners:
             return
-        self._low_tension_told = True
-        model_check_of(self.domain).warn(
-            f'{self._label()}: {BENDING_LOSS_ARRAY}: at {worst[1] / (2.0 * math.pi):.6g} Hz {100.0 * worst[0]:.3g} % of the '
-            f'bending loss lies in film whose tension is too low to be solved without bending, lowest '
-            f'{self._places_text(np.array([worst[2]]))}',
-            f'the loss there is unreliable, usually too high, by up to about that share; {BENDING_ARRAY} (a plate) in '
-            f'place of {FILM_BENDING_ARRAY} solves it', key=(self.name, 'low tension'))
+        told, advice = [], f'use {BENDING_ARRAY} (a plate) in place of {FILM_BENDING_ARRAY}'
+        if found:
+            self._low_tension_told = True
+            modes = ', '.join(f'{frequency:.6g} Hz ({100.0 * share:.0f} %)' for frequency, share in found[:LISTED_MODES])
+            more = f' and {len(found) - LISTED_MODES} more' if len(found) > LISTED_MODES else ''
+            who = 'the motion at' if count is None else f'{len(found)} of {count} resonances,'
+            told.append(f'{who} {modes}{more}, lose the share in brackets in film whose tension is too low to be solved '
+                        f'without bending, lowest {self._places_text(np.array([place]))}')
+        if corners:
+            told.append(corners)
+            result = ('at the sharp corners of relaxed holes the Q factor of a film comes out far too low, and falls further '
+                      f'as the mesh is refined: {CORNER_ADVICE}, or {advice} (elsewhere, refine the mesh)')
+        else:
+            result = f'their bending loss is unreliable, usually too high by up to about that share: {advice}'
+        model_check_of(self.domain).warn(f"{self._label()}: {BENDING_LOSS_ARRAY}: {'; '.join(told)}", result,
+                                         key=(self.name, 'film loss'))
 
     # --- geometric nonlinearity (tension from stretching) --------------------------------------
     def _stretching_moduli(self):

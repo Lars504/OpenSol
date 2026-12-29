@@ -24,8 +24,8 @@ coupling/definitions_magnetic_structures.py (coupled_pressure).
   loss, cuts, seams, indicators) takes `MembraneCoefficients.tension_at` / `tension_tensor_at`; the arrays alone are for
   pictures, summaries and tests of sign. `tension_field` is None where every material holds one tension: that path must
   stay free of callables (speed, bit-identical results).
-- `_ready_system` judges the resting tension before every study (`_check_slack_film`): a film compressed over an area is
-  refused. A model that needs such a film sets bending_stiffness.
+- `_ready_system` judges the resting tension before every study (`_check_slack_film`): a film compressed over a
+  large area is refused. A model that needs such a film sets bending_stiffness.
 - `lossy` means loss_factor alone (the dtype of T and of film port guides); a test for "K is complex" also asks
   `bending_lossy`, in the estimates `_complex_stiffness`.
 - A new method that adds a condition, load or port calls `_discard_system`: the next solve rebuilds. A changed

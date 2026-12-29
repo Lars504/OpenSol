@@ -33,14 +33,15 @@ from ...fem.outline_fields import OutlineFieldsMixin
 from ...fem.pml import DEFAULT_PML_REFLECTION, pml_ring
 from ...fem.renderer import FEMFieldRenderer
 from .bending_fem import assemble_plate_bending, assemble_seam_bending, seam_phases
-from .bending_loss import assemble_film_bending_loss, clamped_layer_ratios, tension_borders
+from .bending_loss import TENSION_JUMP, assemble_film_bending_loss, clamped_layer_ratios, seam_part, tension_borders
 from .guide_modes import link_twin_guides
 from .plate_ports import PlatePort
 from .port_sparameters import PortScattering, beside_mirror_texts
 from .ports import (HELD_PORT_ADVICE, HELD_PORT_CONSEQUENCE, PORT_UNIFORM_RTOL, MembranePort, ProjectionRecord,
                     folded_mode, guide_tolerance, mode_projector, port_edges, unfolded_modes)
 from .renderer import MEMBRANE_FIELD_INFOS, PHASOR_FIELD_NAMES, shown_label
-from .solver_common import RESONANCE_LABEL, MembraneBase, complex_amplitude, pencil_shift_solver
+from .materials import COUPLED_TENSION_SLOTS
+from .solver_common import RESONANCE_LABEL, SEAM_JUMP, MembraneBase, complex_amplitude, pencil_shift_solver
 from .tension_field import tension_field
 from .squeeze_film import BLOCH_FILM_CONSEQUENCE
 from .transient import PLATE_PORT_CONSEQUENCE
@@ -241,6 +242,7 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         self._ports = []
         self._port_records = {}     # name -> (amplitude record, power record)
         self._scattering = None     # port_sparameters.PortScattering of an sparameters feature
+        self._seams = None          # (coefficients, SeamPart per periodic axis) of _seam_parts
         self._projections = {}      # mode_projection name -> (ModeProjector, ProjectionRecord per driven frequency)
         self._port_resonance_counts = [0, 0]   # residual inverse iterations, factorisations (port_resonances.py)
         self._pressure = np.zeros(mesh.n_elements, dtype=np.complex128)   # [Pa] per window element
@@ -619,7 +621,66 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
                 tension_borders(self.domain.mesh, self._window & ~coefficients.hole, tensor,
                                 None if coefficients.tension_field is None else coefficients.tension_field.regions)]))
         return assemble_film_bending_loss(dofs, coefficients.film_bending, loss, coefficients.poisson, tensor,
-                                          clamped, kinks, self._refuse_slack_layer)
+                                          clamped, kinks, self._refuse_slack_layer,
+                                          self._seam_kinks(coefficients, tensor) if layers else ())
+
+    def _seam_parts(self, coefficients) -> dict:
+        """{periodic axis: bending_loss.SeamPart of its film} (kept with the coefficients)."""
+        if self._seams is None or self._seams[0] is not coefficients:
+            film = self._default_elements() & ~coefficients.hole
+            self._seams = (coefficients, {axis: seam_part(self.domain.mesh, axis, film, self.bloch_wavenumbers)
+                                          for axis in sorted(self.bloch_wavenumbers)})
+        return self._seams[1]
+
+    def _torn_seam(self, coefficients, axis):
+        """(rms jump of T n / mean tension, largest, its edge row) across a periodic pair of sides where one material lies
+        on both, when the rms is above SEAM_JUMP; None: the tension continues."""
+        part, numbers = self._seam_parts(coefficients)[axis], self._material_numbers()
+        rows = np.flatnonzero(numbers[part.hi.elements[:, 0]] == numbers[part.lo.elements[:, 0]])
+        if coefficients.tension_field is None or not rows.size:   # one tension per material
+            return None
+        film = self._default_elements() & ~coefficients.hole
+        highest = coefficients.tension_xx + coefficients.tension_yy - coefficients.lowest_tension()
+        mean = float(np.average(np.abs(highest)[film], weights=self._element_measures(self.system)[film]))
+        hi, lo, _ = part.tension(coefficients.tension_tensor_at())
+        jumps = np.linalg.norm((hi - lo)[rows].mean(axis=1), axis=1) / max(mean, 1e-300)
+        rms = math.sqrt(float(np.average(jumps ** 2, weights=part.hi.lengths[rows])))
+        return (rms, float(jumps.max()), int(rows[np.argmax(jumps)])) if rms > SEAM_JUMP else None
+
+    def _check_periodic_tension(self, coefficients) -> None:
+        for axis in self.bloch_wavenumbers:
+            torn = self._torn_seam(coefficients, axis)
+            if torn is None:
+                continue
+            rms, largest, row = torn
+            name, x_y = 'xy'[axis], self._seam_parts(coefficients)[axis].hi.points[row].mean(axis=0)
+            coupled = any(np.any(self._host_array(self.fields[slot]) != 0.0) for slot in COUPLED_TENSION_SLOTS)
+            model_check_of(self.domain).warn(
+                f'{self._label()}: the tension does not continue across the periodic sides {name}_lo and {name}_hi: the '
+                f'force per width across them differs by {100.0 * rms:.0f} % of the mean tension (rms), most near '
+                f'({x_y[0]:.4g}, {x_y[1]:.4g}) m, {100.0 * largest:.0f} %',
+                'the frequencies and the bending loss are those of a film with this jump in its tension, not of the crystal. '
+                + (f'Usual cause: the solid that gives the tension must be periodic too (periodic_{name}), not held by '
+                   'rollers or free there' if coupled else 'Use an expression that takes the same value on both sides'),
+                key=(self.name, 'periodic tension', axis))
+
+    def _seam_kinks(self, coefficients, tensor) -> list:
+        """The seam edges where the film kinks: T_nn jumps by more than TENSION_JUMP of the tension there, between two
+        materials or where the tension of one does not continue at all (_torn_seam: else it is what the mesh leaves)."""
+        found, numbers = [], self._material_numbers()
+        for axis, part in self._seam_parts(coefficients).items():
+            other = numbers[part.hi.elements[:, 0]] != numbers[part.lo.elements[:, 0]]
+            if not other.any() and self._torn_seam(coefficients, axis) is None:
+                continue
+            stiff = np.minimum(coefficients.film_bending[part.hi.elements[:, 0]],
+                               coefficients.film_bending[part.lo.elements[:, 0]]) > 0.0
+            hi, lo, size = part.tension(tensor)
+            jump = np.abs(np.einsum('kqc,kqc->kq', hi - lo, part.hi.normals)).max(axis=1)
+            rows = np.flatnonzero(stiff & (jump > TENSION_JUMP * size)
+                                  & (other | (self._torn_seam(coefficients, axis) is not None)))
+            if rows.size:
+                found.append(part.select(rows))
+        return found
 
     def _seam_operator(self, system, rigidity):
         if not (self.bending and self.bloch_wavenumbers):
