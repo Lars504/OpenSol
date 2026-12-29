@@ -87,7 +87,7 @@ class EffectiveCell:
         self.condition = PERIODIC if not axes else open_faces
         self.shown, self.amount = COMPONENT_NAMES.index(shown), float(amount)
         system = solver.system
-        system.rigid_motions_allowed = True   # the cell's free motions are pinned (system_fem3d._gauge_columns)
+        system.rigid_motions_allowed = True   # the cell's free motions are pinned (bloch3d.CellGauge)
         self._hold = np.zeros_like(system.held)
         if self.condition == UNIFORM_DISPLACEMENT:
             faces = np.concatenate([system.face_faces(face) for face in self._open_faces()])
@@ -195,7 +195,7 @@ class EffectiveCell:
     def _fluctuations(self, loads) -> np.ndarray:
         """(3 n, 6) w_I of the unit strains on one factor of the periodic cell (at most 9 back substitutions)."""
         system = self.solver.system
-        prolongation = system._periodic_layout()[0]
+        prolongation = system.periodic_layout()[0]
         reduced = np.abs(prolongation.T @ loads).max(axis=0)
         result = np.zeros_like(loads)
         for column in np.flatnonzero(reduced > _BALANCED * np.abs(loads).max()):

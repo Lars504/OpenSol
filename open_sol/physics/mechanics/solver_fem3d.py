@@ -7,7 +7,7 @@ the 'eigen' role: SuperLU or cuDSS LDL^T of K - sigma M). Setting piezoelectric:
 electrodes, the static coupled solve (piezo_fem3d + piezo.PiezoSystem on the 'linear' runtime) and the short / open
 circuit modes of the coupled pencil (the 'eigen' role). Frequency response (elastic or piezoelectric, with losses): one
 complex symmetric factor per frequency by the 'linear' runtime (frequency_response.HarmonicSystem). Periodic axes (Bloch
-/ Floquet unit cells, eigenfrequency only): the complex Hermitian pencil P^H K P of bloch3d, complex modes. PML faces
+/ Floquet unit cells): the complex Hermitian pencil P^H K P of bloch3d, complex modes; static states at phase 1. PML faces
 (elastic or piezoelectric): the mesh's shell stretched (pml3d) at 2 pi target_frequency, complex symmetric pencil,
 radiation Q in the eigenfrequency study, the same stretch for every frequency of a response. Boundary terms
 (driven_terms3d.ElasticBoundaryTerm3D, e.g. the waveguide ports of ports_fem3d) add excitation columns to every
@@ -76,8 +76,8 @@ from .fatigue import FATIGUE_FIELDS, fatigue_field, record_fatigue, reset_fatigu
 from .modal_superposition import MODAL_FIELDS, modal_field, shown_modal_fields
 from .safety import SAFETY_FIELDS, StressSamples, checked_fields, shown_field
 from .solid_design import shown_design_fields
-from .solver_common import (MATERIAL_STATE_ARRAYS, FEMSolidCommon, HarmonicOperators, _copy_or_none,
-                            host_array as _host, mixed_harmonic_operators)
+from .solver_common import (MATERIAL_STATE_ARRAYS, PHASE_ONE_TEXT, FEMSolidCommon, HarmonicOperators,
+                            _copy_or_none, host_array as _host, mixed_harmonic_operators)
 from .stiffness3d import (check_positive_definite_3d, element_stiffness_3d, harmonic_matrix_pair_3d, stress_3d,
                           thermal_stress_3d, unit_modulus_matrix_3d)
 from .stress_measures import STRESS_COMPONENTS_3D, STRESS_MEASURES_3D, measure_field, solid_measure
@@ -264,8 +264,9 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
                 self.system.bloch = bloch_cell_3d(self.system.full, self.periodic, self.bloch_k)
             except ValueError as exc:
                 raise ValueError(f'{self._label()}: {exc}') from None
-        # modes about a target > 0 or a frequency response (free body, free Bloch cell): free rigid motions counted,
-        # static solves refused (the create passes free_body by the study; scripts: target > 0)
+        self.system.warn = self._warn_cell_load
+        # modes about a target > 0, a frequency response or a static periodic cell: free rigid motions counted (the
+        # create passes free_body by the study; scripts: target > 0); static solves of a free body refused
         self.system.rigid_motions_allowed = (self.target_frequency > 0.0 if self._free_body is None
                                              else self._free_body)
         n_elements = domain.n_elements
@@ -341,7 +342,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         seconds = self._assembly_seconds
         self.finalize_notes = [f"assembly {sum(seconds.values()):.3g} s: "
                                + ', '.join(f'{part} {value:.2f} s' for part, value in seconds.items())]
-        if self.system.n_rigid_motions and self.effective_cell is None:
+        if self.system.n_rigid_motions and self.system.bloch is None:
             self.finalize_notes.append(f'{self.system.n_rigid_motions} free rigid motion(s) (free body): the '
                                        'eigenfrequency study drops their 0 Hz modes; static solves are refused')
         quality = self.domain.mesh.quality
@@ -426,10 +427,14 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         if self._dynamic_step(t, dt):
             return
         system = self.system
-        if (system.bloch is not None or self.pml_faces) and self.effective_cell is None:
-            what = 'periodic axes (Bloch cells)' if system.bloch is not None else 'an elastic PML'
-            raise ValueError(f'{self._label()}: {what} is solved by the eigenfrequency study only (its static state '
+        refused = ('an elastic PML' if self.pml_faces else
+                   'periodic axes with a bloch_k != 0 (a Bloch cell)' if any(self.bloch_k) and any(self.periodic) else '')
+        if refused:
+            raise ValueError(f'{self._label()}: {refused} is solved by the eigenfrequency study only (its static state '
                              'relaxes the prestress of the pencils), not by stationary / time_dependent steps')
+        if self.geometric_nonlinearity and system.bloch is not None:
+            raise ValueError(f'{self._label()}: geometric_nonlinearity has no static solve of a periodic cell (K_r = '
+                             'P^T K P has no Newton tangent): turn it off')
         quasi_static_step(t, dt, system.operator_dirty or self._loads_dirty or system.n_solves == 0, self._static_solve,
                           self._record_probes)
 
@@ -444,8 +449,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
 
     def _static_refused(self) -> str:
         """Why the solid has no static state ('' when it has one): free rigid motions outside a Bloch cell (call after
-        an assembly). A Bloch cell relaxes on its phase-1 periodic cell with gauge pins on its free rigid motions, an
-        elastic PML with the shell as a clamped elastic continuation (system_fem3d)."""
+        an assembly). A Bloch cell has one at phase 1 (bloch3d header), an elastic PML with the shell as a clamped
+        elastic continuation (system_fem3d)."""
         if self.system.n_rigid_motions and self.system.bloch is None:
             return f'a free body ({self.system.n_rigid_motions} free rigid motions)'
         return ''
@@ -467,8 +472,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         self._refuse_mixed('a static solve')
         if system.operator_dirty:
             self._assemble()
-        if system.bloch is None:
-            self._refuse_free_body('a static solve')
+        self._refuse_free_body('a static solve')
         nonlinear = self.geometric_nonlinearity and not self._linear_static_only()
         if self.electrostatic_bias is not None:
             system.accept_solution(*self.electrostatic_bias.solve_static())
@@ -528,17 +532,6 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
                                                          free=self.system.free, device=self.system.device_tangent)
         return self._tangent_assembler
 
-    def _refuse_free_body(self, what):
-        """ValueError for `what` (a static solve) while the last assembly left rigid motions free (allowed for the
-        vibration modes about a target > 0 and the frequency response at f > 0 only)."""
-        count = self.system.n_rigid_motions
-        if count:
-            raise ValueError(f'{self._label()}: {count} rigid motion(s) of the solid are free (supports missing; '
-                             'allowed only for the vibration modes of an eigenfrequency study with target_frequency > '
-                             f'0, which drops their 0 Hz modes, and for a frequency response), so {what} is not '
-                             'available: add Fixed, Roller or Displacement supports or a Fixed (domain) region that '
-                             'stop every rigid motion')
-
     # --- prestress (stress stiffening) -------------------------
 
     def solve_static_state(self, with_loads=True) -> str:
@@ -546,7 +539,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         joins every later pencil until the next assembly / material / input change; with_loads: every load (the step's
         static solve, shown afterwards), else the initial stress and thermal strain alone with every hold at 0 (a
         frequency response, whose loads are its drive; dT is static, never a drive). A free body: the initial stress
-        alone, unrelaxed. A Bloch cell: relaxed on the phase-1 periodic cell (gauge pins on its free rigid motions); an
+        alone, unrelaxed. A Bloch cell: relaxed at phase 1, free rigid motions included (bloch3d header); an
         elastic PML: the shell solved as a clamped elastic continuation, its K_sigma stretched as its K. Geometric
         nonlinearity: the pencil stiffness is the tangent K_T of the nonlinear static state instead (a Bloch cell or a
         PML: K + K_sigma of the linear static state). An electrostatic transducer: its biased equilibrium
@@ -602,7 +595,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
                     'are the drive)')
         if not refused:
             if system.bloch is not None:
-                text += '; relaxed on the periodic cell at phase 1 (k = 0, gauge pins on its free rigid motions)'
+                text += PHASE_ONE_TEXT
             elif system.pml is not None:
                 text += '; the PML shell solved as a clamped elastic continuation, its K_sigma stretched as its K'
             if linear_only:
@@ -1915,13 +1908,16 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         polarisation = self._pyroelectric_polarisation()
         potential_load = None if polarisation is None else -assemble_lagrange_gradient_load_3d(
             system.full, polarisation, elements=np.flatnonzero(polarisation.any(axis=1)))
+        if system.bloch is not None:
+            self._piezo_system.set_static_cell(system.static_gauge(), system.dead_load,
+                                               system.bloch.at_phase_one().coupled_masters())
         solution, product = self._piezo_system.solve_static(load, system.held_values, self._piezo_counters,
                                                             potential_load)
         n_vector = COMPONENTS * system.n_dofs
         system.accept_solution(solution[:n_vector], load)
         self._potential = solution[n_vector:]
         self._piezo_reaction = (product[:n_vector] - load).reshape(-1, COMPONENTS)
-        self._electrode_values = self._piezo_system.electrode_values(solution, product)
+        self._electrode_values = self._piezo_system.electrode_values(solution, product, static=True)
 
     def _pyroelectric_polarisation(self):
         """Host (n_elements, 3) P = p^S dT [C/m^2] on the window elements (0 elsewhere; cached, read-only), None without
@@ -1973,6 +1969,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         -int B^T sigma0 dV."""
         full = self.system.full
         load = self._external_load() if dead_loads else np.zeros(COMPONENTS * full.n_dofs)
+        if self.system.bloch is not None:
+            self.system.dead_load = load.copy()   # what must balance (bloch3d.CellGauge)
         if self._initial_stress() is not None:
             load += self._initial_stress_force()
         load += assemble_stress_load_3d(full, np.where(self._solid[:, None], self._free_stress(), 0.0),

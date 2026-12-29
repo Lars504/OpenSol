@@ -508,8 +508,8 @@ def _check_mode_shapes(results_by_name):
 # (E 100 GPa, nu 0.3), initial_stress_xx = Sx and _zz = Sz, stress_stiffening. The periodic constraint keeps the in-plane
 # mean strain 0 and the free z faces relax sigma_zz: eps_zz = -Sz / (lambda + 2 mu), so u_x, u_y are uniform (a
 # translation), u_z = eps_zz z + c (exact in P2), and the total stress (Sx + lambda eps_zz, lambda eps_zz, 0) is uniform:
-# K_sigma equals that of the uniform analytic stress to round-off. A body force f_z on the free cell has a net resultant
-# and must raise the unbalanced-load ValueError.
+# K_sigma equals that of the uniform analytic stress to round-off. A body force f_z on the free cell has a net resultant,
+# 1e-4 of the nodal forces of the initial stress, and must raise the unbalanced-load ValueError.
 _RELAX_CELL = (0.4 * UM, 0.4 * UM, 0.2 * UM)
 _RELAX_STEP = 0.1 * UM
 _RELAX_ELASTIC = (100e9, 0.3)

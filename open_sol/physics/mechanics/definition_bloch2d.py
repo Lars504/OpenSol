@@ -3,9 +3,9 @@ bloch_kx / bloch_ky): the settings, their validation rules and the estimator fla
 type (the 3D twins live in definition3d)."""
 from ...core.constants import FACES
 from ...model.definition_helpers import is_axisymmetric
-from ...model.schema import (FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, Issue, Param,
-                             feature_path)
-from .definition_common import (EIGENFREQUENCY_STUDY, SUPPORT_FEATURES, outer_faces, support_holders)
+from ...model.schema import FREQUENCY_RESPONSE_STUDY, Issue, Param, feature_path
+from .definition_common import (EIGENFREQUENCY_STUDY, STATIC_CELL_HELP, STATIC_CELL_STUDIES, SUPPORT_FEATURES,
+                                outer_faces, static_cell_issues, support_holders)
 
 AXES_2D = ('x', 'y')
 BAND_TEMPLATE_2D = 'solid_bloch_band_diagram'
@@ -32,15 +32,14 @@ def periodic_params_2d():
               'charges and loads are those of this cell, the next '
               'period carries them x exp(-j k L) (k = pi / L: alternating polarity; two fingers per cell at k = 0: the '
               'usual IDT); the admittance is that of this cell (harmonic admittance per period); k L a multiple of pi: '
-              'real ties, else a complex LU per frequency, sweep_method direct only. A static triangle cell solves K_r '
-              '= P^T K P (zero mean strain along the axis: one cell of an infinite array; hold it, e.g. Fixed on the '
-              'other axis). Not with axisymmetric, '
-              'generalized plane strain, stress_stiffening, geometric_nonlinearity or (elastic cells) '
-              'frequency_response.'),
+              'real ties, else a complex LU per frequency, sweep_method direct only. ' + STATIC_CELL_HELP + 'Triangles: '
+              'stress_stiffening adds that static state (phase 1, whatever bloch_k is) to the modes, the bands of a '
+              'crystal under built-in stress. Not with axisymmetric, '
+              'generalized plane strain, geometric_nonlinearity or (elastic cells) frequency_response.'),
         tip=(f'Makes the {axis} faces periodic: the model is one cell of an infinite periodic structure, such as a '
              'phononic crystal or one period of a surface acoustic wave device.\n\nFor an eigenfrequency study; '
-             'on a triangle mesh without a phase step also for a stationary study, and for the frequency response of a '
-             'piezoelectric electrode grating.')) for axis in AXES_2D)
+             'on a triangle mesh without a phase step also for a stationary study, where it needs no supports (the cell '
+             'keeps its size), and for the frequency response of a piezoelectric electrode grating.')) for axis in AXES_2D)
     bloch = tuple(Param(
         f'bloch_k{axis}', 'float', 0.0, label=f'Bloch wave vector {axis}', unit='rad/m',
         visible_if=((f'periodic_{axis}', (True,)),),
@@ -79,14 +78,11 @@ def complex_bloch_pencil_2d(settings_values) -> bool:
     return bool(periodic_axes_2d(settings_values)) and not trivial_bloch_phase_2d(settings_values)
 
 
-STATIC_PERIODIC_STUDIES = (STATIONARY_STUDY, TIME_DEPENDENT_STUDY)   # a plain periodic cell on triangles (bloch_k 0)
-
-
 def static_periodic_cell(vctx, settings_values, triangles) -> bool:
     """A plain periodic cell solved statically: triangles, every periodic bloch_k 0, a stationary / time-dependent
-    study (P^T K P of system_fem; the ordinary support rules apply)."""
+    study (P^T K P of system_fem; supports optional)."""
     return bool(triangles and periodic_axes_2d(settings_values) and trivial_bloch_phase_2d(settings_values)
-                and vctx.study_type in STATIC_PERIODIC_STUDIES)
+                and vctx.study_type in STATIC_CELL_STUDIES)
 
 
 def driven_periodic_cell(vctx, settings_values, triangles) -> bool:
@@ -98,10 +94,10 @@ def driven_periodic_cell(vctx, settings_values, triangles) -> bool:
 def bloch_issues_2d(vctx, physics_spec, settings_values, path, held_components, pml_faces, triangles):
     """Periodic axes of the 2D solid: warning per bloch_k on a non-periodic axis (ignored); errors outside the
     eigenfrequency study (a plain periodic cell on triangles also solves stationary / time_dependent, a
-    piezoelectric one frequency_response), for geometry
-    axisymmetric, generalized plane strain, stress_stiffening, geometric
+    piezoelectric one frequency_response), for geometry axisymmetric, generalized plane strain, geometric
     nonlinearity, a PML on a periodic face, per support / electrode on a periodic face and for a cell free to slide
-    with every periodic bloch_k 0 at target_frequency 0 (singular K - 0 M; guided k_z > 0 has no rigid motion)."""
+    with every periodic bloch_k 0 at target_frequency 0 (singular K - 0 M; guided k_z > 0 has no rigid motion); an info
+    on the free directions of a static cell."""
     periodic = periodic_axes_2d(settings_values)
     issues = [Issue('warning', path, f'bloch_k{axis} = {bloch_wavenumber_2d(settings_values, axis):.4g} rad/m is '
                                      f'ignored: periodic_{axis} is off')
@@ -111,24 +107,26 @@ def bloch_issues_2d(vctx, physics_spec, settings_values, path, held_components, 
     names = ', '.join(periodic)
     if not (vctx.study_type == EIGENFREQUENCY_STUDY or static_periodic_cell(vctx, settings_values, triangles)
             or driven_periodic_cell(vctx, settings_values, triangles)):
-        static = (' (a plain periodic cell, every bloch_k 0, on a triangle mesh also solves the stationary / '
-                  'time_dependent study)' if vctx.study_type in STATIC_PERIODIC_STUDIES else
+        other = (' (a plain periodic cell, every bloch_k 0, on a triangle mesh also solves the stationary / '
+                  'time_dependent study)' if vctx.study_type in STATIC_CELL_STUDIES else
                   ' (a piezoelectric cell on a triangle mesh also solves the frequency_response study)'
                   if vctx.study_type == FREQUENCY_RESPONSE_STUDY else '')
         issues.append(Issue('error', path, f'periodic axes ({names}) are solved by the {EIGENFREQUENCY_STUDY} study '
-                                           f'(Bloch bands per k){static}; the {vctx.study_type} study of this periodic '
+                                           f'(Bloch bands per k){other}; the {vctx.study_type} study of this periodic '
                                            'cell is not available: turn periodic_* off'))
     refused = []
     if is_axisymmetric(settings_values):
         refused.append('geometry axisymmetric')
     elif settings_values.get('out_of_plane') == 'generalized_plane_strain':
         refused.append('out_of_plane generalized_plane_strain')
-    for setting in ('stress_stiffening', 'geometric_nonlinearity'):
-        if settings_values.get(setting):
-            refused.append(setting)
+    static = static_periodic_cell(vctx, settings_values, triangles)
+    if settings_values.get('geometric_nonlinearity') and not static:
+        refused.append('geometric_nonlinearity (stress_stiffening adds the linear static state to the modes)')
     if refused:
-        issues.append(Issue('error', path, f"periodic axes ({names}) are not available with {', '.join(refused)} (a "
-                                           'planar Bloch cell without a static prestate): turn those off'))
+        issues.append(Issue('error', path, f"periodic axes ({names}) are not available with {', '.join(refused)}: turn "
+                                           'those off'))
+    if static:
+        issues.extend(static_cell_issues(vctx, physics_spec, settings_values, path, held_components, AXES_2D))
     on_pml = [face for face in pml_faces if face[0] in periodic]
     if on_pml:
         issues.append(Issue('error', path, f"pml on the periodic face(s) {', '.join(on_pml)}: a periodic side is the "

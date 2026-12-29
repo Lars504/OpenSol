@@ -451,9 +451,9 @@ STRESS_STIFFENING_PARAM = Param(
          'coupled input; frequency_response: initial_stress and thermal strain alone, holds at 0, since the loads are '
          'its drive) and adds the lossless geometric stiffness K_sigma = int grad N . sigma grad N dV of its total '
          'stress to K in every pencil (strings and membranes stiffen, compression softens toward buckling). An elastic '
-         'PML solves its ring / shell as a clamped elastic continuation (K_sigma stretched there as K); a tetrahedra '
-         'Bloch cell relaxes on its periodic cell at phase 1 (k = 0; the free rigid motions of a cell without '
-         'supports pinned, its loads must balance). A free body has no static solve: K_sigma of the initial_stress '
+         'PML solves its ring / shell as a clamped elastic continuation (K_sigma stretched there as K); a Bloch cell '
+         'relaxes on its periodic cell at phase 1 (k = 0, mean strain 0 along the periodic axes; without supports '
+         'its loads must balance), whatever bloch_k is. A free body has no static solve: K_sigma of the initial_stress '
          'alone (unrelaxed). Off: loads and initial_stress play no part in the pencil. piezoelectric (triangles only): '
          'the static state is the coupled one, its stress includes -e^T E (eigenfrequency: every voltage and charge; '
          'frequency_response: voltages at 0); the material constants stay the unstressed ones (no third-order '
@@ -483,11 +483,11 @@ GEOMETRIC_NONLINEARITY_PARAMS = (   # solid_mechanics_3d on tetrahedra, solid_me
                'Eigenfrequency linearises about the nonlinear state (K_T, stress stiffening included whatever '
                'stress_stiffening says); frequency_response about the state of the initial stress alone (holds at 0); '
                'both stop with an error when that state did not converge. '
-               'A free body has no static solve: K + K_sigma of the initial stress. A tetrahedra Bloch cell or elastic '
-               'PML keeps the linear static state (K + K_sigma of it: the phased / stretched pencil has no tangent '
-               'form). Not '
-               'with piezoelectric or on a tensor mesh; on triangles not with azimuthal_order >= 1, an elastic PML or '
-               'generalized plane strain.',
+               'A free body has no static solve: K + K_sigma of the initial stress. The modes of a tetrahedra Bloch cell '
+               'or elastic PML keep the linear static state (K + K_sigma of it: the phased / stretched pencil has no '
+               'tangent form). Not '
+               'with piezoelectric or on a tensor mesh, nor in the static solves of a periodic cell; on triangles not '
+               'with azimuthal_order >= 1, an elastic PML, periodic axes or generalized plane strain.',
           tip='On: large deflections and rotations are followed exactly, for example the stiffening of a string or a '
               'membrane under a large transverse load, or a released film that bends.\n\nThe static solve is repeated '
               'a few times (Newton iterations) and costs several times a linear solve. Triangle and tetrahedron meshes '
@@ -797,11 +797,46 @@ def pml_sweep_issues(vctx, settings_values, path, names, default_reflection) -> 
     return issues
 
 
+STATIC_CELL_STUDIES = (STATIONARY_STUDY, TIME_DEPENDENT_STUDY)   # static solves of a periodic cell (every bloch_k 0)
+STATIC_CELL_HELP = (
+    'Stationary (time_dependent without inertia), every bloch_k 0: the static state of the infinite structure. No '
+    'support is needed: the displacement is then fixed only up to a shift (shown with zero mean) and no hold bends the '
+    'stress; loads along a direction that nothing holds must balance over the cell (else an error with the net force). '
+    'The cell keeps its size: the mean strain along the periodic axes is 0, as in a film held by its frame, so a '
+    'uniform thermal or initial stress along them stays; a cell that shrinks as a whole until its mean stress is 0 is '
+    'not built. ')
+
+
+def periodic_axes_of(settings_values) -> tuple:
+    """Axes ('x', 'y', 'z') whose periodic_<axis> setting is on."""
+    return tuple(axis for axis in 'xyz' if (settings_values or {}).get(f'periodic_{axis}'))
+
+
 def free_body_allowed(study_type, settings_values) -> bool:
-    """A free body may be solved (triangles, tetrahedra): the eigenfrequency / optomechanics study at target_frequency >
-    0 (its 0 Hz modes dropped) or the frequency_response study (K - omega^2 M is regular at f > 0)."""
+    """Free rigid motions may be left (triangles, tetrahedra): the eigenfrequency / optomechanics study at
+    target_frequency > 0 (its 0 Hz modes dropped), the frequency_response study (K - omega^2 M is regular at f > 0) and
+    the static solves of a periodic cell (bloch3d.CellGauge)."""
     return bool((study_type in MODAL_STUDIES and settings_values.get('target_frequency'))
-                or study_type == FREQUENCY_RESPONSE_STUDY)
+                or study_type == FREQUENCY_RESPONSE_STUDY
+                or (study_type in STATIC_CELL_STUDIES and periodic_axes_of(settings_values)))
+
+
+def static_cell_issues(vctx, physics_spec, settings_values, path, held_components, axes) -> list:
+    """Static solves of a periodic cell (every bloch_k 0): an info on the free directions of `axes`, an error for
+    geometric_nonlinearity."""
+    issues = []
+    if settings_values.get('geometric_nonlinearity'):
+        issues.append(Issue('error', path, 'geometric_nonlinearity has no static solve of a periodic cell (its Newton '
+                                           'tangent is not tied across the sides): turn it off'))
+    held = {component for _, component in support_holders(vctx, physics_spec, held_components)}
+    free = [axis for axis in axes if axis not in held]
+    if free:
+        issues.append(Issue('info', path, f"no support holds u_{', u_'.join(free)} of the periodic cell: the "
+                                          'displacement is fixed only up to a shift (shown with zero mean, no force '
+                                          f"holds it), stresses are not affected. The loads along {', '.join(free)} "
+                                          'must balance over the cell; the cell keeps its size (mean strain 0 along '
+                                          f"{', '.join(periodic_axes_of(settings_values))})"))
+    return issues
 
 
 def nonlinear_state_infos(vctx, path, static_refused, linear_only='') -> list:

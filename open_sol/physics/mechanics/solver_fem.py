@@ -62,8 +62,8 @@ from .safety import SAFETY_FIELDS, StressSamples, shown_field
 from .solid_design import shown_design_fields
 from .solver import (GENERALIZED_PLANE_STRAIN, GEOMETRIES, OUT_OF_PLANE_CONDITIONS, PLANE_STRAIN, PLANE_STRESS,
                      PhysicsDriveHooks, refuse_reduced_drive_columns)
-from .solver_common import (MATERIAL_STATE_ARRAYS, FEMSolidCommon, HarmonicOperators, _copy_or_none,
-                            host_array as _host, mixed_harmonic_operators)
+from .solver_common import (MATERIAL_STATE_ARRAYS, PHASE_ONE_TEXT, FEMSolidCommon, HarmonicOperators,
+                            _copy_or_none, host_array as _host, mixed_harmonic_operators)
 from .structural_dynamics import DYNAMIC_FIELD_INFOS_2D, DYNAMIC_FIELDS_2D, DynamicSolid
 from .stiffness import (HOOP_NAMES, OPERATOR_NAMES, ElementStiffness, check_plane_stiffness, element_stiffness,
                         elastic_stress, harmonic_stiffness_pair, operator_coefficients, plane_stress_strain,
@@ -214,7 +214,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             raise ValueError('an elastic PML runs in the eigenfrequency and frequency_response studies, which refuse '
                              'generalized plane strain')
         self.pml_reflection = float(pml_reflection)
-        # Bloch / Floquet axes (x, y) and wavenumbers [rad/m]: eigenfrequency modes on P^H K P (bloch2d), planar only
+        # Bloch / Floquet axes (x, y) and wavenumbers [rad/m]: modes on P^H K P (bloch2d), static states at phase 1
+        # (bloch3d header); planar only
         self.periodic = tuple(bool(value) for value in periodic)
         self.bloch_k = tuple(float(value) for value in bloch_k)
         if len(self.periodic) != 2 or len(self.bloch_k) != 2:
@@ -222,9 +223,9 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         if any(self.periodic):
             if self._axisymmetric or self.out_of_plane == GENERALIZED_PLANE_STRAIN:
                 raise ValueError('periodic axes (Bloch cells) need a planar plane-strain or plane-stress solid')
-            if stress_stiffening or geometric_nonlinearity:
-                raise ValueError('periodic axes (Bloch cells) take no stress_stiffening or geometric_nonlinearity '
-                                 '(no periodic static state)')
+            if geometric_nonlinearity:
+                raise ValueError('periodic axes (Bloch cells) take no geometric_nonlinearity (K_r = P^H K P has no '
+                                 'Newton tangent): use stress_stiffening, about the linear static state')
             on_pml = [face for face in self.pml_faces if self.periodic['xy'.index(face[0])]]
             if on_pml:
                 raise ValueError(f'a PML on the periodic face(s) {on_pml}: put it on the other axis')
@@ -314,6 +315,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         self._held_axial = np.zeros(self.system.n_global, dtype=bool)   # full-mesh dofs with u_z (W) held at 0
         self._guided_prestress = None    # StressField (xx, yy, zz, xy) of the static state's guided K_sigma
         self._output_wavenumber = None   # k_z of a shown guided mode (its 6-row strains), None otherwise
+        self.system.warn = self._warn_cell_load
         if any(self.periodic):   # every assembly identifies the periodic sides of its solid map (bloch2d)
             self.system.periodic = (self.periodic, self.bloch_k)
         n_elements = domain.n_elements
@@ -481,8 +483,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
 
     def _static_solve(self):
         """The static solve of every load, prescribed displacement, initial stress and input (assembling first when
-        dirty; an elastic PML ring is an unstretched clamped elastic continuation here); ValueError for a free body and
-        an azimuthal order."""
+        dirty; an elastic PML ring is an unstretched clamped elastic continuation here, a periodic cell takes phase 1);
+        ValueError for a free body and an azimuthal order."""
         system = self.system
         if self.azimuthal_order:
             raise ValueError(f'{self._label()}: azimuthal order {self.azimuthal_order} has no static solve (its loads '
@@ -490,11 +492,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         self._refuse_mixed('a static solve')
         if system.operator_dirty:
             self._assemble()
-        if system.n_rigid_motions:
-            raise ValueError(f'{self._label()}: {system.n_rigid_motions} rigid motion(s) of the solid are free '
-                             '(supports missing; allowed only for the vibration modes about a target_frequency > 0 and '
-                             'for a frequency response), so a static solve is not available: add supports that stop '
-                             'every rigid motion')
+        self._refuse_free_body('a static solve')
         if self.electrostatic_bias is not None:
             system.accept_solution(*self.electrostatic_bias.solve_static())
         elif self.process_steps is not None:
@@ -602,7 +600,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         load (the step's static solve, shown afterwards), else the initial stress and thermal strain alone with every
         hold at 0 (a frequency response, whose loads are its drive; dT is static, never a drive). A free body or an
         azimuthal order m >= 1: the initial stress alone, unrelaxed. An elastic PML ring: the static state with the ring
-        as a clamped elastic continuation, K_sigma of the ring stretched. Geometric nonlinearity: the pencil stiffness
+        as a clamped elastic continuation, K_sigma of the ring stretched. A Bloch cell: relaxed at phase 1, free rigid
+        motions included (bloch3d header). Geometric nonlinearity: the pencil stiffness
         is the tangent K_T of the nonlinear static state instead. An electrostatic transducer: its biased equilibrium
         (electrostatic_bias.solve_static_state)."""
         if self.electrostatic_bias is not None:
@@ -650,6 +649,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
                                  displacement=relaxed.reshape(-1, COMPONENTS), thermal=background.thermal)
             text = ('stress stiffening: K_sigma of the relaxed initial stress and thermal strain (holds at 0, loads '
                     'are the drive)')
+        if not refused and system.bloch is not None:
+            text += PHASE_ONE_TEXT
         if self.guided:   # the guided pencil assembles K_sigma(k_z) itself from the (xx, yy, zz, xy) field
             self._guided_prestress = None if stress is None else self._guided_field(stress)
             geometric = None
@@ -687,10 +688,10 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
 
     def _static_refused(self) -> str:
         """Why the stress-stiffened pencils take the initial stress alone ('' when a static state exists): an azimuthal
-        order m >= 1 or free rigid motions (call after an assembly)."""
+        order m >= 1 or free rigid motions outside a periodic cell (call after an assembly)."""
         if self.azimuthal_order:
             return f'azimuthal order {self.azimuthal_order}'
-        if self.system.n_rigid_motions:
+        if self.system.n_rigid_motions and self.system.bloch is None:
             return f'a free body ({self.system.n_rigid_motions} free rigid motions)'
         return ''
 
@@ -2058,6 +2059,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         dofs = system.dofs
         axisymmetric = self._axisymmetric
         load = self._external_load() if dead_loads else np.zeros(COMPONENTS * dofs.n_dofs)
+        if system.bloch is not None:
+            system.dead_load = load.copy()   # what must balance (bloch3d.CellGauge)
         initial = self._initial_stress()
         if initial is not None:
             load += initial_stress_force(dofs, initial[:, self._stress_rows()], axisymmetric=axisymmetric)

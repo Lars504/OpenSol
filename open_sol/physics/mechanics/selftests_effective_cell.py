@@ -242,7 +242,7 @@ def _rules():
         'piezoelectric': (changed(piezoelectric=True), 'not available with piezoelectric'),
         'modes': (changed(study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 2})),
                   'is solved in a stationary'),
-        'a cell without the feature': (without, 'effective_properties feature')}
+        'a cell without the feature': (without, None)}
 
 
 def _check_model(results_by_name):

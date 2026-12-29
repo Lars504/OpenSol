@@ -43,8 +43,7 @@ from .coupling import SOLID_TIMING_TEXT, heat_to_structure
 from .definition_brillouin import (BRILLOUIN_SCATTERING_FEATURE, brillouin_issues, brillouin_memory_items,
                                    brillouin_time_items)
 from .definition_bloch2d import (BAND_TEMPLATE_2D, bloch_issues_2d, complex_bloch_pencil_2d, periodic_axes_2d,
-                                periodic_params_2d, solver_periodic_arguments, static_periodic_cell,
-                                trivial_bloch_phase_2d)
+                                periodic_params_2d, solver_periodic_arguments, trivial_bloch_phase_2d)
 from .definition_buckling import (BUCKLING_STUDIES, buckling_issues, buckling_table_feature, with_buckling_memory,
                                   with_buckling_time)
 from .definition_dynamics import (DYNAMICS_PARAMS, SCALARS_HELP, dynamics_issues, dynamics_settings,
@@ -71,6 +70,7 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, OUTLINE_SHA
                                 stiffness_follows_state, support_holders, support_result, symmetry_issues,
                                 thermoelastic_damping_feature, union_masks)
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, LINEAR_STATIC_STATE_PHASE,
+                                   PERIODIC_STATIC_ITEM,
                                    eigen_basis_counts, eigen_device_items, eigen_host_direct, factor_fill,
                                    harmonic_pencil_items, host_factor_items, linear_factor_items, pattern_sum_stream,
                                    split_eigen_items, split_linear_items)
@@ -245,7 +245,8 @@ _PIEZOELECTRIC_PARAM = Param(
          'along y): a nodal potential phi (bilinear, on triangles the discretization; every window node; void cells '
          'are dielectric) coupled through the piezo_e* arrays (solid cells), clamped permittivity eps0 eps_dc (every '
          'window cell, unset = 1): T = c S - e^T E, D = e S + eps E, E = -grad phi, div D = 0. Electrode features '
-         'hold phi (connection voltage; at least one, the ground, except in a Bloch cell with bloch_k != 0) or float '
+         'hold phi (connection voltage; at least one, the ground, except in a Bloch cell with bloch_k != 0 '
+         'and no stress_stiffening) or float '
          'with a net charge; '
          'other outer faces are insulating (D . n = 0). The symmetric indefinite coupled operator (3 unknowns '
          "per node) takes on a tensor mesh one host SuperLU (float64, counters piezo_*), not the pcg: ~10^6 dofs at "
@@ -785,8 +786,8 @@ def _support_issues(vctx, physics_spec, path, axial_wavenumber=None, guided_by_s
     """Error without a held u_x or u_y anywhere (rigid translation; none for guided modes at k_z > 0, incl. the
     study-set backward k_z, at k_z = 0 also without a held u_z; axisymmetric: u_y only, the axis holds u_r; free_body
     (triangles, free_body_allowed): an info instead; held_elsewhere: none, a clamped PML ring, an azimuthal order m
-    >= 2 or a Bloch cell (bloch_issues_2d decides) leaves no rigid motion); warning per face component held by several features and per boundary load on a fully
-    held face."""
+    >= 2 or a Bloch cell (bloch_issues_2d decides) leaves no rigid motion); warning per face component held by several
+    features and per boundary load on a fully held face."""
     holders = support_holders(vctx, physics_spec, _held_components)
     held_directions = {component for _, component in holders}
     if axisymmetric:
@@ -853,8 +854,9 @@ def _piezo_issues(vctx, physics_spec, settings_values, path, triangles):
         issues.extend(piezo_optomechanics_issues(vctx, physics_spec, path))
     if vctx.study_type == EIGENFREQUENCY_STUDY and settings_values.get('axial_wavenumber') is not None:
         issues.append(Issue('error', path, 'piezoelectric has no guided (2.5D) modes: leave axial_wavenumber empty'))
-    # a Bloch phase != 1 excludes a constant potential: no ground electrode needed there
-    grounded = not trivial_bloch_phase_2d(settings_values)
+    # a Bloch phase != 1 excludes a constant potential: no ground electrode needed there, but in the static state (phase
+    # 1) of stress_stiffening
+    grounded = not trivial_bloch_phase_2d(settings_values) and not settings_values.get('stress_stiffening')
     for feature in electrodes:
         values = vctx.values(SOLID_MECHANICS.feature_type(feature.type).params, feature.params)
         grounded = grounded or values is None or values['connection'] == 'voltage'
@@ -1162,14 +1164,13 @@ def _validate_solid(vctx, physics_spec, settings_values):
     guided_free = triangles and _guided_triangles(settings_values, vctx.study_type)   # free rigid motions counted
     if order:
         static_refused = f'azimuthal order {order}'
-    elif (free_body or guided_free) and not held and not pml:
+    elif (free_body or guided_free) and not held and not pml and not periodic_axes_2d(settings_values):
         static_refused = 'a free body'
     issues.extend(prestress_issues(vctx, physics_spec, settings_values, path, triangles, refused_zz=refused_zz,
                                    static_refused=static_refused))
     issues.extend(_pml_issues(vctx, physics_spec, settings_values, path, triangles))
     issues.extend(triangle_film_issues(vctx, physics_spec, settings_values))
-    # a Bloch cell's supports are bloch_issues_2d's (a static plain periodic cell keeps the ordinary rules)
-    bloch_cell = bool(periodic_axes_2d(settings_values)) and not static_periodic_cell(vctx, settings_values, triangles)
+    bloch_cell = bool(periodic_axes_2d(settings_values))   # its supports are bloch_issues_2d's
     issues.extend(bloch_issues_2d(vctx, physics_spec, settings_values, path, _held_components,
                                   _pml_faces(settings_values), triangles))
     issues.extend(_azimuthal_issues(vctx, physics_spec, settings_values, path, triangles))
@@ -1419,6 +1420,10 @@ def _fem_memory_estimate(settings_values, mesh, context, shown=()):
                   _fem_output_items(components, complex_shown, scalar_dofs, local, elements), *shown]
     parts['assembled'] += host_items[:4]
     parts['outputs'] += host_items[4:]
+    if periodic_axes_2d(settings_values) and (static or _prestress_solved(settings_values, context,
+                                                                          study == EIGENFREQUENCY_STUDY)):
+        host_items.append((PERIODIC_STATIC_ITEM, 2 * csr_entry_bytes * entries))
+        parts['factor' if static else 'static'].append(host_items[-1])
     if settings_values.get('piezoelectric'):
         coupled, electric = coupled_memory_items(elements, local, scalar_dofs, entries,
                                                  not static and bool(_pml_faces(settings_values)))
@@ -2358,8 +2363,8 @@ def _fem_time_estimate(settings_values, mesh, context):
                            *_reduced_sweep_extra_time(sweep, (_harmonic_host_solve(unknowns, complex_factor,
                                                                                    scale=_FEM_FILL_FACTOR),))))
     per_step, follows, outer_solves, kind, assemblies, assemblies_kind, solves = _static_counts(settings_values, context)
-    items = (te.TimeItem(STIFFNESS_ASSEMBLY_ITEM, 'assembly', assemblies, assemblies_kind, assembly_ops,
-                         per_step=per_step and follows),
+    items = (te.TimeItem(STIFFNESS_ASSEMBLY_ITEM, 'assembly', assemblies, assemblies_kind,
+                         assembly_ops + _periodic_product_ops(settings_values, entries), per_step=per_step and follows),
              te.TimeItem(LOAD_OUTPUTS_ITEM, 'solve', outer_solves, kind, io_ops, per_step=per_step))
     if nonlinear:   # every static solve is a Newton loop: a tangent factor per iteration
         return te.combine((te.TimeEstimate(items), newton(outer_solves, kind, per_step)))
@@ -2389,12 +2394,18 @@ def _fem_pencil_items(entries, assembly_ops, loss, complex_pencil) -> tuple:
 
 def _static_refusal(settings_values, context) -> str:
     """Why solve_static_state has no static solve on triangles (solver_fem._static_refused; '' when it has one): an
-    azimuthal order, or a free body (no enabled support, no PML ring)."""
+    azimuthal order, or a free body (no enabled support, no PML ring, no periodic axes: those relax at phase 1)."""
     order = _azimuthal_order(settings_values)
     if order:
         return f'azimuthal order {order}'
     supported = any(feature.enabled and feature.type in SUPPORT_FEATURES for feature in context.physics_spec.features)
-    return '' if supported or _pml_faces(settings_values) else 'a free body'
+    return ('' if supported or _pml_faces(settings_values) or periodic_axes_2d(settings_values) else 'a free body')
+
+
+def _periodic_product_ops(settings_values, entries) -> tuple:
+    """Ops of K_r = P^T K P of a periodic cell's static solve (system_fem.periodic_layout), two sparse products priced as
+    pattern sums; () without periodic axes."""
+    return (pattern_sum_stream(2, FLOAT64_BYTES, entries),) if periodic_axes_2d(settings_values) else ()
 
 
 def _static_state_solved(settings_values, context, with_loads) -> bool:
@@ -2429,7 +2440,8 @@ def _fem_prestress_time(settings_values, context, unknowns, entries, assembly_op
         csr_entry_bytes = FLOAT64_BYTES + INT32_BYTES
         static_items = [te.TimeItem(STATIC_UPLOAD_ITEM, 'solve', 1.0, 'exact',
                                     (te.HostStream(2 * _RESTRICT_PASSES * csr_entry_bytes * entries),
-                                     te.Transfer(csr_entry_bytes * entries)))]
+                                     te.Transfer(csr_entry_bytes * entries),
+                                     *_periodic_product_ops(settings_values, entries)))]
         if with_loads:
             static_items.append(te.TimeItem(STATIC_OUTPUTS_ITEM, 'solve', 1.0, 'exact', io_ops))
         terms = (len(BENDING_TERMS[settings_values.get('bending', 'xy')])
@@ -2815,7 +2827,9 @@ SOLID_MECHANICS = PhysicsType(
                 'order: twice the phi mean, so ring integrals give totals); not physical in a PML ring. Bloch band '
                 f'diagrams: periodic_x / _y, template {BAND_TEMPLATE_2D}; also piezoelectric (an electrode '
                 'grating of one IDT period gives the SAW stopband edges at the zone edge; on triangles also its '
-                'frequency_response). optimization (triangles, linear static): design_region and adjoint_objective '
+                'frequency_response); on triangles also stationary cells without supports and, by stress_stiffening, '
+                'the bands under their static stress. optimization (triangles, linear static): '
+                'design_region and adjoint_objective '
                 '(stiffest shape under a volume limit, compliant mechanisms, stress peaks). A 3D model '
                 f'(size_z set) uses {SOLID_3D_TYPE_NAME}.',
     settings=(_GEOMETRY_PARAM, AZIMUTHAL_ORDER_PARAM, _OUT_OF_PLANE_PARAM, _THICKNESS_PARAM, _AXIAL_FORCE_PARAM,

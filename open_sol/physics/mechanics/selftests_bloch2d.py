@@ -69,8 +69,11 @@ def _band_error(measured, expected):
 # Runs: tensor (Q1, a / 32), triangles (P2, h a / 8), guided (tensor,
 # axial_wavenumber k_z = 0.4 pi / a: c |(k + G, k_z)| with the transverse line twice), gamma_tensor /
 # gamma_triangles (k = 0, target 0.5 c_T / a: the two free translations counted and dropped, the 4-fold c_T 2 pi / a
-# band, 6 modes asked: with 4 ARPACK may return only 3 copies of the exactly degenerate Q1 band). Tolerances from the
-# measured errors (Q1 ~2.5e-3 at the 6th band, P2 ~1e-4).
+# band, 6 modes asked: with 4 ARPACK may return only 3 copies of the exactly degenerate Q1 band). Runs strained
+# (triangles, plane strain) and strained_plane_stress: stress_stiffening with initial_stress_xx S = 20 GPa and a cooling
+# whose thermal stress T = -E alpha dT / (1 - 2 nu) (plane stress 1 - nu) stays too, as the cell keeps its size (static
+# state u = 0 at phase 1, no supports): rho omega^2 = rho c^2 |q|^2 + (S + T) q_x^2 + T q_y^2 of q = k + G, plane stress
+# c_L^2 = E / ((1 - nu^2) rho). Tolerances from the measured errors (Q1 ~2.5e-3 at the 6th band, P2 ~1e-4).
 _BULK_SIZE = 1.0 * UM
 _BULK_K = (0.3 * math.pi / _BULK_SIZE, 0.17 * math.pi / _BULK_SIZE)
 _BULK_KZ = 0.4 * math.pi / _BULK_SIZE
@@ -79,7 +82,10 @@ _GAMMA_BANDS = 4
 _BULK_RUNS = {   # run: (mesh kind, step, tolerance)
     'tensor': (TENSOR_MESH, _BULK_SIZE / 32.0, 4e-3), 'triangles': (TRIANGLE_MESH, _BULK_SIZE / 8.0, 3e-4),
     'guided': (TENSOR_MESH, _BULK_SIZE / 32.0, 4e-3),
-    'gamma_tensor': (TENSOR_MESH, _BULK_SIZE / 32.0, 4e-3), 'gamma_triangles': (TRIANGLE_MESH, _BULK_SIZE / 8.0, 3e-4)}
+    'gamma_tensor': (TENSOR_MESH, _BULK_SIZE / 32.0, 4e-3), 'gamma_triangles': (TRIANGLE_MESH, _BULK_SIZE / 8.0, 3e-4),
+    'strained': (TRIANGLE_MESH, _BULK_SIZE / 8.0, 3e-4),
+    'strained_plane_stress': (TRIANGLE_MESH, _BULK_SIZE / 8.0, 3e-4)}
+_BULK_STRESS, _BULK_ALPHA, _BULK_COOLING = 20e9, 1e-5, -5000.0   # S [Pa]; linear material: exaggerated, to be seen
 
 
 def _bulk_spec(run):
@@ -92,8 +98,30 @@ def _bulk_spec(run):
         count = _GAMMA_BANDS + 2   # Lanczos may miss a copy of an exactly 4-fold band (Q1 square cells) at n = 4
     if run == 'guided':
         settings['axial_wavenumber'] = _BULK_KZ
+    features, materials = (), None
+    if run.startswith('strained'):
+        settings.update(stress_stiffening=True,
+                        out_of_plane='plane_stress' if run == 'strained_plane_stress' else 'plane_strain')
+        youngs_modulus, poisson_ratio, density = _ISOTROPIC
+        features = (FeatureSpec('cooling', 'temperature_change', ['all'], {'delta_T': _BULK_COOLING}),)
+        materials = [MaterialSpec('medium', selection=['all'], properties=_elastic(
+            youngs_modulus, poisson_ratio, rho=density, alpha=_BULK_ALPHA, initial_stress_xx=_BULK_STRESS))]
     return _cell_spec(f'Self-test: 2D Bloch bulk bands ({run})', (_BULK_SIZE, _BULK_SIZE), kind, step, settings,
-                      count=count)
+                      features, count=count, materials=materials)
+
+
+def _strained_lines(plane_stress):
+    """The _BULK_BANDS lowest folded bands [Hz] of the medium under the stress of the strained runs."""
+    youngs_modulus, poisson_ratio, density = _ISOTROPIC
+    c_l, c_t = _speeds()
+    if plane_stress:
+        c_l = math.sqrt(youngs_modulus / ((1.0 - poisson_ratio ** 2) * density))
+    thermal = (-youngs_modulus * _BULK_ALPHA * _BULK_COOLING / (1.0 - (1.0 if plane_stress else 2.0) * poisson_ratio))
+    step = 2.0 * math.pi / _BULK_SIZE
+    waves = [(_BULK_K[0] + step * i, _BULK_K[1] + step * j) for i in range(-3, 4) for j in range(-3, 4)]
+    return sorted(math.sqrt((speed ** 2 + thermal / density) * (q_x ** 2 + q_y ** 2)
+                            + _BULK_STRESS / density * q_x ** 2) / (2.0 * math.pi)
+                  for q_x, q_y in waves for speed in (c_l, c_t))[:_BULK_BANDS]
 
 
 def _sound_lines(k_x, k_y, k_z=None, count=_BULK_BANDS):
@@ -112,6 +140,8 @@ def _check_bulk(results_by_name):
     for run in results_by_name:
         if run.startswith('gamma'):
             expected = [_speeds()[1] / _BULK_SIZE] * _GAMMA_BANDS
+        elif run.startswith('strained'):
+            expected = _strained_lines(run == 'strained_plane_stress')
         else:
             expected = _sound_lines(*_BULK_K, k_z=_BULK_KZ if run == 'guided' else None)
         errors[run] = _band_error(measured[run], expected)
@@ -343,7 +373,9 @@ def _check_piece(results_by_name):
 # mesh (P2, h 0.25 um, unstructured). Periodicity forces the mean eps_xx = 0, so the homogeneous cell is in uniaxial
 # strain: run load (t_y = -1 MPa on y_hi) u_y = t y / (lambda + 2 mu), F_y of the bottom = t L; run thermal (alpha 1e-5
 # /K, temperature_change 100 K, top free) u_y = alpha dT (3 lambda + 2 mu) / (lambda + 2 mu) y = (5 / 3) alpha dT y at
-# nu 0.25, no reaction. Both linear in y: exact in P2 (probe float32: tolerance 1e-6 relative; reaction 1e-9).
+# nu 0.25, no reaction. Both linear in y: exact in P2 (probe float32: tolerance 1e-6 relative; reaction 1e-9). Run free:
+# the thermal run without the Fixed bottom, stress_xx = -E alpha dT / (1 - nu) (the blocked eps_xx = eps_zz = 0, sigma_yy
+# = 0) everywhere, whatever the gauge pins.
 _STATIC_SIZE = (1.0 * UM, 2.0 * UM)
 _STATIC_PROBE = (0.9 * UM, 1.7 * UM)
 _STATIC_TRACTION = 1e6
@@ -354,8 +386,10 @@ _STATIC_TOLERANCE = {'probe': 1e-6, 'reaction': 1e-9}
 def _static_spec(run):
     youngs_modulus, poisson_ratio, density = _ISOTROPIC
     properties = _elastic(youngs_modulus, poisson_ratio, rho=density, alpha=_STATIC_ALPHA)
-    features = [FeatureSpec('bottom', 'fixed', ['y_lo']),
-                FeatureSpec('probe', 'solid_probe', ['probe_point'], {'component': 'u_y'})]
+    features = [FeatureSpec('probe', 'solid_probe', ['probe_point'],
+                            {'component': 'stress_xx' if run == 'free' else 'u_y'})]
+    if run != 'free':
+        features.append(FeatureSpec('bottom', 'fixed', ['y_lo']))
     if run == 'load':
         features.append(FeatureSpec('press', 'boundary_load', ['y_hi'], {'t_x': 0.0, 't_y': -_STATIC_TRACTION}))
     else:
@@ -375,12 +409,16 @@ def _check_static(results_by_name):
     lame_lambda, mu = _lame(youngs_modulus, poisson_ratio)
     modulus = lame_lambda + 2.0 * mu
     expected = {'load': -_STATIC_TRACTION * _STATIC_PROBE[1] / modulus,
-                'thermal': _STATIC_ALPHA * _STATIC_RISE * (3.0 * lame_lambda + 2.0 * mu) / modulus * _STATIC_PROBE[1]}
+                'thermal': _STATIC_ALPHA * _STATIC_RISE * (3.0 * lame_lambda + 2.0 * mu) / modulus * _STATIC_PROBE[1],
+                'free': -youngs_modulus * _STATIC_ALPHA * _STATIC_RISE / (1.0 - poisson_ratio)}
     errors, tolerances, details = {}, {}, {}
     for run, results in results_by_name.items():
         value = float(results.result(_SOLID, 'probe')['values'][-1])
         errors[f'{run} probe'] = abs(value / expected[run] - 1.0)
         tolerances[f'{run} probe'] = _STATIC_TOLERANCE['probe']
+        if run == 'free':
+            details[run] = {'stress_xx': value, 'stress_xx_expected': expected[run]}
+            continue
         force_y = float(results.result(_SOLID, 'bottom')['F_y'])
         reference = _STATIC_TRACTION * _STATIC_SIZE[0] if run == 'load' else 0.0
         errors[f'{run} reaction'] = abs(force_y - reference) / (_STATIC_TRACTION * _STATIC_SIZE[0])
@@ -392,8 +430,9 @@ def _check_static(results_by_name):
 # ---- solid_bloch_rules_2d: the validation of periodic settings (no run) ----
 # A valid cell (triangles, periodic x, k != 0, fixed bottom) and the same cell at k = 0 in a stationary study have no
 # error; errors for: the stationary study at k != 0 or on the tensor mesh, the frequency_response study, a support on
-# a periodic face, a PML on a periodic face, geometry axisymmetric, stress_stiffening, a free trivial-phase cell at
-# target 0; a warning for bloch_ky with periodic_y off.
+# a periodic face, a PML on a periodic face, geometry axisymmetric, geometric_nonlinearity, a free trivial-phase cell
+# at target 0; none for stress_stiffening or a free stationary cell, which gets an info; a warning for bloch_ky with periodic_y
+# off.
 def _rules_base(kind=TRIANGLE_MESH, **settings):
     values = {'periodic_x': True, 'bloch_kx': _SLAB_K, **settings}
     return _cell_spec('Self-test: 2D Bloch validation', (_SLAB_PERIOD, 2.0 * UM), kind, _SLAB_PERIOD / 4.0, values,
@@ -421,7 +460,13 @@ def _check_rules(_):
     cases['support_on_periodic_face'] = (on_face, 'error', 'periodic face')
     cases['pml_on_periodic_face'] = (_rules_base(pml_x_hi=True, target_frequency=1e9), 'error', 'pml on the periodic')
     cases['axisymmetric'] = (_rules_base(geometry='axisymmetric'), 'error', 'geometry axisymmetric')
-    cases['stress_stiffening'] = (_rules_base(stress_stiffening=True), 'error', 'stress_stiffening')
+    cases['stress_stiffening'] = (_rules_base(stress_stiffening=True), None, None)
+    cases['geometric_nonlinearity'] = (_rules_base(geometric_nonlinearity=True), 'error', 'geometric_nonlinearity')
+    unheld = _rules_base(bloch_kx=0.0)
+    unheld.study = StudySpec(type=STATIONARY_STUDY)
+    unheld.physics[0].features = []
+    cases['stationary_free'] = (unheld, None, None)
+    cases['stationary_free_info'] = (unheld, 'info', 'fixed only up to a shift')
     free = _rules_base(TENSOR_MESH, bloch_kx=0.0)
     free.physics[0].features = [feature for feature in free.physics[0].features if feature.type != 'fixed']
     cases['free_trivial_phase'] = (free, 'error', 'can slide')
@@ -487,7 +532,9 @@ BLOCH_2D_CASES = (
                      'guided (tensor, '
                      'axial_wavenumber 0.4 pi / a: c |(k + G, k_z)|, the transverse line twice), gamma_tensor / '
                      'gamma_triangles (k = 0, target 0.5 c_T / a: the two free translations counted and dropped, the '
-                     '4-fold c_T 2 pi / a band). Pins both periodic identifications (sides, corners), the complex '
+                     '4-fold c_T 2 pi / a band), strained / strained_plane_stress (triangles, stress_stiffening: an '
+                     'initial stress along x and a cooling, both kept by the cell of fixed size, against rho omega^2 = '
+                     'rho c^2 |q|^2 + q . sigma q, q = k + G). Pins both periodic identifications (sides, corners), the complex '
                      'Hermitian pencil, the periodic rigid-mode counts and the guided Bloch pencil. measured = error = '
                      'the worst deviation in tolerance units, tolerance 1.'),
         specs=lambda: {run: _bulk_spec(run) for run in _BULK_RUNS}, check=_check_bulk),
@@ -538,17 +585,19 @@ BLOCH_2D_CASES = (
                      'P), Fixed bottom; isotropic E 100 GPa, nu 0.25. Run load (t_y = -1 MPa on top): u_y = t y / '
                      '(lambda + 2 mu) at the probe and the bottom reaction F_y = t L; run thermal (alpha 1e-5 /K, '
                      'temperature_change 100 K, free top): u_y = alpha dT (3 lambda + 2 mu) / (lambda + 2 mu) y, no '
-                     'reaction. Periodicity forces the mean eps_xx = 0 (free x sides would bulge), and both fields are '
+                     'reaction; run free (thermal without any support): stress_xx = -E alpha dT / (1 - nu). '
+                     'Periodicity forces the mean eps_xx = 0 (free x sides would bulge), and both fields are '
                      f"linear: exact in P2 (probe {_STATIC_TOLERANCE['probe']:g} relative, float32 sample; reaction "
                      f"{_STATIC_TOLERANCE['reaction']:g} of t L). measured = error = the worst deviation in tolerance "
                      'units, tolerance 1.'),
-        specs=lambda: {run: _static_spec(run) for run in ('load', 'thermal')}, check=_check_static),
+        specs=lambda: {run: _static_spec(run) for run in ('load', 'thermal', 'free')}, check=_check_static),
     SelfTestCase(
         name='solid_bloch_rules_2d', label='Solid mechanics 2D: validation of periodic cells',
         description=('model.validate only (no run): a valid periodic cell (triangles, periodic x, k != 0, Fixed bottom) '
                      'and the k = 0 cell in a stationary study have no error; errors for the stationary study at k != 0 '
                      'or on the rectangular-cell mesh, the frequency_response study, a support on a periodic face, a '
-                     'PML on a periodic face, geometry axisymmetric, stress_stiffening and a free cell at bloch_k 0 '
-                     'with target 0; a warning for bloch_ky with periodic_y off. error = failed items, tolerance 1.'),
+                     'PML on a periodic face, geometry axisymmetric, geometric_nonlinearity and a free cell at '
+                     'bloch_k 0 with target 0; no error for stress_stiffening or a stationary cell without supports (an '
+                     'info); a warning for bloch_ky with periodic_y off. error = failed items, tolerance 1.'),
         specs=dict, check=_check_rules),
 )

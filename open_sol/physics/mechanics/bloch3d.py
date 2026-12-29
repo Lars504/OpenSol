@@ -1,7 +1,7 @@
 """Bloch / Floquet unit cells of the tetrahedra solid: the periodic identification of the periodic
 axes on the full-mesh scalar map, its vector / coupled (block layout) masters, the prolongation x = P x_r over the free
-masters, the bodies the pieces of a solid form across the periodic faces (periodic_bodies: which rigid motions stay)
-and the dofs on periodic faces. Host numpy."""
+masters, the bodies the pieces of a solid form across the periodic faces (periodic_bodies: which rigid motions stay),
+the gauge of the static solves of a free cell (cell_gauge, 2D too) and the dofs on periodic faces. Host numpy."""
 # fem.dofs3d.bloch_masters (the em3d convention): each hi-side dof stands for its lo-side partner times e^{-j k L} per
 # crossed period, u(x + L) = u(x) e^{-j k L} with exp(+j omega t); the three u components and phi share the scalar
 # dof's master and phase. The test space is the conjugate one, so K_r = P^H K P and M_r = P^H M P: complex Hermitian,
@@ -15,6 +15,12 @@ and the dofs on periodic faces. Host numpy."""
 # any k. A constant potential is a Bloch state at a trivial phase, so a piezoelectric cell needs a ground electrode only
 # then. The 2D cells (bloch2d) are BlochCell3Ds with z never periodic; P = fem.dofs.bloch_prolongation of
 # vector_masters / coupled_masters.
+#
+# Static state: periodic at phase 1 whatever the phase of the vibration (at_phase_one), the periodic part of u only: the
+# mean strain along the periodic axes is 0 (the cell keeps its size). The rigid motions N (orthonormal columns over the
+# reduced unknowns) that neither supports nor windings stop make K_r singular, K_r N = 0: K_r x = f has a solution only
+# for N^T f = 0, up to N c. CellGauge takes N N^T f out of f (an error where that is a real net load), pins one unknown
+# per motion, whose reaction is then 0, and returns the x with N^T x = 0, so no result knows which unknowns are pinned.
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -72,6 +78,14 @@ class BlochCell3D:
         tied = members[master[members] != members]
         phase[tied] = face_phase[tied] * np.conj(face_phase[master[tied]])
         return replace(self, master=master, phase=phase, face_master=face_master, face_phase=face_phase)
+
+    def at_phase_one(self) -> 'BlochCell3D':
+        """The same ties at phase 1: the cell of the static state."""
+        if self.trivial:
+            return self
+        ones = np.ones(self.master.size)
+        return replace(self, phase=ones, wavenumbers=(0.0, 0.0, 0.0), trivial=True,
+                       face_phase=None if self.face_master is None else ones)
 
     def on_solid_map(self, ids) -> 'BlochCell3D':
         """between_solid of the dofs ids (m,), renumbered to them: the cell of a solid's own dof map."""
@@ -183,3 +197,138 @@ def periodic_bodies(pieces, cell, points) -> PeriodicBodies:
     offset[inside] = place[compact] * extents
     return PeriodicBodies(body=body, offset=offset, windings=windings, locked=np.array(locked, dtype=bool))
 
+
+
+# ---- gauge of the static solves ----
+_PIN_TOLERANCE = 1e-9   # smallest / largest pivot of the rigid motions at the pins
+_BALANCED, _UNBALANCED = 1e-6, 1e-3   # net load / sum of the |dead load| of a region: silent below, an error above
+_LOAD_ROUND_OFF = 1e-10   # of all nodal forces: the forces of a stress (initial, thermal, K u_fix) sum to 0 up to this
+
+
+def rigid_rows(relative, component) -> np.ndarray:
+    """(m, 3 | 6) displacement component of the rigid motions (translations, then the turn about z | w x x) at the
+    points relative (m, 2 | 3) to the centre."""
+    dimensions = relative.shape[1]
+    rows = np.zeros((len(relative), 3 if dimensions == 2 else 6))
+    rows[np.arange(len(relative)), component] = 1.0
+    if dimensions == 2:
+        rows[:, 2] = np.where(component == 0, -relative[:, 1], relative[:, 0])
+    else:
+        rows[:, 3:] = np.cross(relative, np.eye(3)[component])
+    return rows
+
+
+@dataclass(frozen=True, eq=False)
+class CellGauge:
+    """Free rigid motions of a static cell over its reduced unknowns (header), the vector dofs `columns`: motions (n_r, m) CSR
+    with orthonormal columns, pins (m,) int64 unknowns whose hold stops them, region_of (n_r,) index into `where` (text per region; -1: no
+    free motion) and component (n_r,) of each unknown; warn(text) reports a small net load."""
+    columns: np.ndarray
+    motions: object
+    pins: np.ndarray
+    region_of: np.ndarray
+    component: np.ndarray
+    where: tuple
+    label: str
+    warn: object
+
+    def kept(self, free=None) -> np.ndarray:
+        """Bool (n_r,): the unknowns that are solved (free: of these only)."""
+        kept = np.ones(self.motions.shape[0], dtype=bool) if free is None else np.array(free, dtype=bool)
+        kept[self.pins] = False
+        return kept
+
+    def coupled(self, count) -> 'CellGauge':
+        """The gauge over the `count` dofs of a coupled system whose first ones are the vector dofs."""
+        unknowns = self.columns
+        entries = self.motions.tocoo()
+        region_of = np.full(count, -1, dtype=np.int64)
+        region_of[unknowns] = self.region_of
+        component = np.zeros(count, dtype=np.int64)
+        component[unknowns] = self.component
+        motions = type(entries)((entries.data, (unknowns[entries.row], entries.col)),
+                                shape=(count, entries.shape[1])).tocsr()
+        return replace(self, columns=np.arange(count), motions=motions, pins=unknowns[self.pins], region_of=region_of,
+                       component=component)
+
+    def balanced(self, load, magnitude, dead) -> np.ndarray:
+        """The reduced load without its net force and moment along the free motions; magnitude, dead (n_r,) = P^T |f| of
+        the full load f and of its body forces and tractions alone (stress terms balance by themselves and would hide
+        a net load). ValueError where a net load is more than round-off or the quadrature error of a balanced one."""
+        net = self.motions @ (self.motions.T @ load)
+        inside = self.region_of >= 0
+        count = len(self.where)
+        region = self.region_of[inside]
+        excess = (np.bincount(region, np.abs(net[inside]), minlength=count)
+                  - _LOAD_ROUND_OFF * np.bincount(region, magnitude[inside], minlength=count))
+        shares = np.maximum(excess, 0.0) / np.maximum(np.bincount(region, dead[inside], minlength=count), 1e-300)
+        worst = int(np.argmax(shares))
+        if shares[worst] > _BALANCED:
+            here = self.region_of == worst
+            force = [float(net[here & (self.component == axis)].sum()) for axis in range(self.component.max() + 1)]
+            total = float(dead[here].sum())
+            what = (f"net force ({', '.join(f'{value:.4g}' for value in force)})"
+                    if max(map(abs, force)) > 0.01 * shares[worst] * total else 'net moment about a free rotation axis')
+            text = (f'{self.label}: the loads on {self.where[worst]} do not balance: {what}, {shares[worst]:.2g} of the '
+                    f'sum {total:.4g} of their nodal forces (N; 2D without a thickness N/m), along a direction that no '
+                    'support holds')
+            if shares[worst] > _UNBALANCED:
+                raise ValueError(f'{text}, so no static state exists. Balance the body forces and tractions over the '
+                                 'cell, or add a support that takes the net force')
+            self.warn(f'{text}. It is taken out, spread over the nodes of that region: refine the mesh if the loads '
+                      'should balance')
+        return load - net
+
+    def centred(self, solution) -> np.ndarray:
+        """The solution without its part along the free motions (zero nodal mean of the translations)."""
+        return solution - self.motions @ (self.motions.T @ solution)
+
+
+def cell_gauge(regions, cell, columns, components, label, warn):
+    """CellGauge over the reduced unknowns `columns` (vector dof = components x scalar dof + component) of a phase-1
+    cell, None when every region is held. regions: (member scalar dofs, null basis (3 | 6, r) of the free rigid motions
+    at the scaled points (x - centre) / scale, centre, scale, points) of each solid region. The pins lie at up to 2 d +
+    2 extreme nodes of a region, chosen by QR with column pivoting; RuntimeError when they cannot stop its motions."""
+    import scipy.linalg
+    import scipy.sparse
+    column_of = np.full(components * cell.master.size, -1, dtype=np.int64)
+    column_of[columns] = np.arange(columns.size)
+    region_of = np.full(columns.size, -1, dtype=np.int64)
+    blocks, pins, where = [], [], []
+    for members, null_basis, centre, scale, points in regions:
+        count = null_basis.shape[1]
+        if not count:
+            continue
+        nodes = members[cell.master[members] == members]   # nodes standing for themselves
+        dofs = (components * nodes[:, None] + np.arange(components)).reshape(-1)
+        dofs = dofs[column_of[dofs] >= 0]
+        node, component = np.divmod(dofs, components)
+        values = rigid_rows((points[node] - centre) / scale, component) @ null_basis
+        coordinates = points[nodes]
+        total = coordinates.sum(axis=1)
+        picks = np.concatenate([np.argmin(coordinates, axis=0), np.argmax(coordinates, axis=0),
+                                [np.argmin(total), np.argmax(total)]])
+        candidates = np.flatnonzero(np.isin(node, nodes[picks]))
+        if candidates.size >= count:
+            _, triangle, pivots = scipy.linalg.qr(values[candidates].T, mode='economic', pivoting=True)
+            diagonal = np.abs(np.diag(triangle))
+        if candidates.size < count or diagonal[count - 1] <= _PIN_TOLERANCE * diagonal[0]:
+            raise RuntimeError(f'{label}: the {candidates.size} free unknowns at the extreme nodes of a periodic '
+                               f'region do not stop its {count} free rigid motion(s)')
+        unknowns = column_of[dofs]
+        region_of[unknowns] = len(where)
+        pins.append(unknowns[candidates[pivots[:count]]])
+        blocks.append((unknowns, np.linalg.qr(values)[0]))
+        low, high = points[members].min(axis=0), points[members].max(axis=0)
+        where.append('the solid region ' + ', '.join(f'{axis} {low[index]:.4g} .. {high[index]:.4g} m'
+                                                     for index, axis in enumerate(AXES[:points.shape[1]])))
+    if not where:
+        return None
+    starts = np.concatenate([[0], np.cumsum([block.shape[1] for _, block in blocks])])
+    rows = np.concatenate([np.repeat(unknowns, block.shape[1]) for unknowns, block in blocks])
+    cols = np.concatenate([np.tile(start + np.arange(block.shape[1]), block.shape[0])
+                           for start, (_, block) in zip(starts, blocks)])
+    motions = scipy.sparse.csr_matrix((np.concatenate([block.ravel() for _, block in blocks]), (rows, cols)),
+                                      shape=(columns.size, int(starts[-1])))
+    return CellGauge(columns=np.asarray(columns), motions=motions, pins=np.concatenate(pins), region_of=region_of,
+                     component=np.asarray(columns % components), where=tuple(where), label=label, warn=warn)

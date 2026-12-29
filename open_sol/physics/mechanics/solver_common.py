@@ -33,6 +33,7 @@ from .tangent_update import newton_proposer
 from .thermoelastic import gas_inverses
 from .viscoelastic import DISPLACEMENT, MIXED, element_moduli, group_indices, harmonic_parts, parameter_groups
 
+PHASE_ONE_TEXT = '; relaxed on the periodic cell at phase 1 (k = 0, free rigid motions fixed without a force)'
 MATERIAL_STATE_ARRAYS = ('youngs_modulus', 'poisson_ratio')
 # Newton scale floor of the FEM solids: the largest displacement counts at least this fraction of the mesh window
 # extent (a zero solution)
@@ -558,6 +559,21 @@ class FEMSolidCommon(SplitLoads, LinearSurfaceTerms, GasFilmSolver, SolidDesign,
         """ValueError for the mixed formulation outside a frequency response."""
         if self.formulation == MIXED:
             raise ValueError(f'{self._label()}: formulation mixed runs in the frequency_response study only, not {what}')
+
+    def _refuse_free_body(self, what) -> None:
+        """ValueError for `what` (a static solve) while the last assembly left rigid motions free, except in a periodic
+        cell (its gauge: bloch3d.CellGauge)."""
+        count = self.system.n_rigid_motions
+        if count and getattr(self.system, 'bloch', None) is None:
+            raise ValueError(f'{self._label()}: {count} rigid motion(s) of the solid are free (supports missing; '
+                             'allowed only for the vibration modes of an eigenfrequency study with target_frequency > '
+                             f'0, which drops their 0 Hz modes, and for a frequency response), so {what} is not '
+                             'available: add Fixed, Roller or Displacement supports or a Fixed (domain) region that '
+                             'stop every rigid motion')
+
+    def _warn_cell_load(self, text) -> None:
+        """A small net load on a free periodic cell (bloch3d.CellGauge), reported once per build."""
+        model_check_of(self.domain).warn(text, key=(self.name, 'net load of a periodic cell'))
 
     # --- element stiffness and viscoelastic moduli (both kinds) ----------------
     def _relaxed_lame(self):

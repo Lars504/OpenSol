@@ -4,6 +4,8 @@ solid region, one factorisation of K_ff per assembly by the 'linear' sparse_dire
 diffusion_direct.DiffusionDirectSolver, lazily at the first solve), solves, Newton tangent solves (geometric
 nonlinearity), reactions and the consistent mass; an elastic PML ring (stretched pencil operators) and the azimuthal
 order m >= 1 form (three components, K7). numpy at module level, scipy inside functions."""
+import warnings
+
 import numpy as np
 
 from ...core.backend import array_module, sparse_module, to_host
@@ -20,6 +22,13 @@ _RANK_TOLERANCE = 1e-8   # smallest / largest singular value of the held rigid-m
 _FACE_AXES = {'x_lo': (0, 0), 'x_hi': (0, 2), 'y_lo': (1, 1), 'y_hi': (1, 3)}   # face -> (coordinate, window index)
 
 
+def _members(labels, count) -> list:
+    """Dof indices per region 0 .. count - 1 of labels (one sort, not a full-length comparison per region: arrays of
+    many pillars)."""
+    order = np.argsort(labels, kind='stable')
+    return np.split(order, np.cumsum(np.bincount(labels, minlength=count))[:-1])
+
+
 def factor_text(runtime) -> str:
     """'factor ... MiB of host memory (SuperLU) / device memory (cuDSS) in ... s' of a sparse_direct runtime's last
     factorisation (a cuDSS factor leaves host_bytes 0; also after an 'auto' SuperLU fallback the bytes tell)."""
@@ -34,16 +43,18 @@ class DirectElasticSystem:
     """Factor / solve layer of ElasticFEMSystem and ElasticFEMSystem3D: K_ff factorised on demand by the 'linear'
     runtime, Newton tangent factors, static solves and reactions over the flat free mask `free` (c n) and
     fixed_values(); hooks _check_static(), _reaction_mask(dof_mask), _static_matrix() (the real K of static solves: 3D
-    with a PML the unstretched shell continuation) and _periodic_layout() (a phase-1 periodic cell: the static solves
-    on K_r = P^T K P of its masters, gauge columns pinned)."""
+    with a PML the unstretched shell continuation) and periodic_layout() (the phase-1 cell of the static solves on K_r =
+    P^T K P of its masters, the free rigid motions fixed by bloch3d.CellGauge) with _rigid_regions."""
 
     _release_solution = False   # release_factor also drops the free-dof solution vector (3D: device memory)
     _reaction_components = 2    # components a reaction reports (F_x, F_y; 3D F_z too)
-    # largest |reaction| at the gauge pins of a free periodic cell / max |P^T f|: the loads balance
-    GAUGE_BALANCE_TOLERANCE = 1e-6
     interface_split = None      # fem.interface_layers.InterfaceSplit of the doubled interface dofs (split_interfaces)
     all_held_allowed = False    # process_steps: a structure without a free dof may be assembled (never solved)
     constant_held = None        # held_values of the constant loads alone (a linear buckling solve with some)
+    bloch = None                # bloch3d.BlochCell3D of a periodic cell
+    dead_load = None            # the body forces and tractions (c n,) in the next load, set by the solver (None: all)
+    _static_cell = None         # (P, bloch3d.CellGauge or None) of its static solves, per assembly
+    warn = staticmethod(lambda text: warnings.warn(text, RuntimeWarning, stacklevel=2))   # the solver sets its own
     connectors = ()             # rigid_connector.RigidConnector (add_connector): eliminated by `prolongation`
 
     def _split_interfaces(self, facets, elements):
@@ -107,11 +118,34 @@ class DirectElasticSystem:
         """Hook: host real CSR K of the static solves (the operator; 3D with an elastic PML its unstretched twin)."""
         return self.operator
 
-    def _periodic_layout(self):
-        """Hook: (P host real CSR (c n, n_r) over the free dofs, kept bool (n_r,) or None = every column) of a
-        phase-1 periodic static solve (forces on a hi-side dof join its master; columns not kept: the gauge pins of a
-        free cell, held at 0); None = no periodic cell. Rigid connectors: their P."""
-        return None
+    def _scalar_cell(self):
+        """Hook: (phase-1 BlochCell3D of the static solves, held (n, c) on its scalar dofs)."""
+        raise NotImplementedError
+
+    def _rigid_regions(self, held, cell):
+        """Hook: (member scalar dofs, null basis of the free rigid motions, centre, scale, points) per solid region of
+        the periodic `cell` (bloch3d.cell_gauge)."""
+        raise NotImplementedError
+
+    def static_gauge(self):
+        """bloch3d.CellGauge of a periodic cell's static solves, None when every region is held or without a periodic
+        cell."""
+        return None if self.bloch is None else self.periodic_layout()[1]
+
+    def periodic_layout(self):
+        """(P host real CSR (c n, n_r) over the free dofs, CellGauge or None) of a static solve on a periodic cell,
+        built at first use per assembly: phase 1 whatever the phase of the vibration (bloch3d header), forces on a hi
+        side join its master. Rigid connectors: their P. None without either."""
+        if self.bloch is None:
+            return (self.prolongation, None) if self.connectors else None
+        if self._static_cell is None:
+            self._require_assembled()
+            from .bloch3d import cell_gauge
+            cell, held = self._scalar_cell()
+            columns, prolongation = bloch_prolongation(*cell.vector_masters(self.components), self.free)
+            self._static_cell = (prolongation.tocsr(), cell_gauge(self._rigid_regions(held, cell), cell, columns,
+                                                                  self.components, self.label(), self.warn))
+        return self._static_cell
 
     def _operator_missing(self) -> bool:
         """No K of an assembly (3D: neither assembled nor deferred; reading `operator` there would assemble it)."""
@@ -144,7 +178,7 @@ class DirectElasticSystem:
         """The linear solver's K_ff factor (None unless it holds one), detached for a pencil of the same free pattern to
         refactorise as previous= (the caller owns it: releases it when unused); the next solve factorises again. A
         periodic K_r or the unstretched K of a PML continuation is never the pencil's pattern: released."""
-        same_pattern = self._periodic_layout() is None and self._static_matrix() is self.operator
+        same_pattern = self.periodic_layout() is None and self._static_matrix() is self.operator
         factor = self.linear_solver.detach_factor() if self._factor_holds_operator and same_pattern else None
         if factor is None:
             self.release_factor()   # a tangent or nothing: freed as before
@@ -207,22 +241,24 @@ class DirectElasticSystem:
 
     def _static_correction(self, rhs) -> np.ndarray:
         """Flat (c n,) x of K x = rhs with x = 0 on the held dofs: K_ff^-1 rhs_f, or on a periodic cell P x_r with
-        K_r x_r = P^T rhs over the kept columns (gauge pins at 0, their reactions checked: _check_gauge)."""
-        layout = self._periodic_layout()
+        K_r x_r = P^T rhs (free rigid motions: bloch3d.CellGauge, ValueError for loads that do not balance)."""
+        layout = self.periodic_layout()
         solution = np.zeros(self.free.size)
         if layout is None:
             free = np.flatnonzero(self.free)
             solution[free] = self._solve_free(rhs[free])
             return solution
-        prolongation, kept = layout
+        prolongation, gauge = layout
         reduced_rhs = np.asarray(prolongation.T @ rhs, dtype=np.float64)
-        reduced = np.zeros(prolongation.shape[1])
-        if kept is None:
-            reduced[...] = self._solve_periodic(prolongation, None, reduced_rhs)
-        else:
-            reduced[kept] = self._solve_periodic(prolongation, kept, reduced_rhs[kept])
-            self._check_gauge(prolongation, kept, reduced, reduced_rhs)
-        return prolongation @ reduced
+        if gauge is None:
+            return prolongation @ self._solve_periodic(prolongation, None, reduced_rhs)
+        magnitude = prolongation.T @ np.abs(rhs)   # P is 0 / 1 at phase 1
+        dead = magnitude if self.dead_load is None else prolongation.T @ np.abs(self.dead_load)
+        reduced_rhs = gauge.balanced(reduced_rhs, magnitude, dead)
+        kept = gauge.kept()
+        reduced = np.zeros(reduced_rhs.size)
+        reduced[kept] = self._solve_periodic(prolongation, kept, reduced_rhs[kept])
+        return prolongation @ gauge.centred(reduced)
 
     def _solve_periodic(self, prolongation, kept, rhs) -> np.ndarray:
         """Host float64 K_r^-1 rhs of the phase-1 cell (K_r = P_k^T K P_k over the kept columns), factorised once per
@@ -237,23 +273,6 @@ class DirectElasticSystem:
             self._solution = xp.zeros(reduced.shape[0], dtype=np.float64)
         self.linear_solver.solve(xp.asarray(rhs), self._solution, 'rhs')
         return np.array(to_host(self._solution), dtype=np.float64)
-
-    def _check_gauge(self, prolongation, kept, reduced, reduced_rhs) -> None:
-        """ValueError when the gauge pins of a free periodic cell carry a reaction: the loads have a net resultant
-        (or moment about a periodic axis) that no support takes, so the static state does not exist."""
-        pinned = ~kept
-        if not pinned.any():
-            return
-        scale = float(np.abs(reduced_rhs).max()) if reduced_rhs.size else 0.0
-        if not scale > 0.0:
-            return
-        reaction = (prolongation.T @ (self._static_matrix() @ (prolongation @ reduced)) - reduced_rhs)[pinned]
-        share = float(np.abs(reaction).max()) / scale
-        if share > self.GAUGE_BALANCE_TOLERANCE:
-            raise ValueError(f'{self.label()}: the loads on the free periodic cell do not balance (net force or '
-                             f'moment {share:.3g} of the largest nodal load at the {int(pinned.sum())} gauge pin(s) of '
-                             'its free rigid motions): no static state exists. Balance the body forces and tractions '
-                             'over the cell, or add supports')
 
     def _tangent_solution(self, rhs) -> np.ndarray:
         """Host free-dof solution of rhs on the tangent the runtime just factorised (marks the tangent held)."""
@@ -363,7 +382,6 @@ class ElasticFEMSystem(DirectElasticSystem):
         self.pml = None                         # fem.pml.PMLStretch of an elastic PML ring (set by the caller)
         self.periodic = None                     # ((periodic_x, periodic_y), (k_x, k_y)) of a Bloch cell (caller)
         self.bloch = None                        # bloch3d.BlochCell3D of the solid map of the last assembly
-        self._periodic_p = None                  # its real prolongation of a static solve (trivial phase)
         self._axis_ties = None                   # full-mesh ids of the m = 1 axis nodes (u_phi = -u_r there)
         self._solution = None                    # run-backend free-dof solution; None = nothing factorised
         self._factor_holds_operator = False      # the linear solver's factor is K_ff (not a Newton tangent)
@@ -486,7 +504,7 @@ class ElasticFEMSystem(DirectElasticSystem):
             self._check_split_solid(solid)
             self.dofs = split_dof_map(self.dofs, self.interface_split)
         self.bloch = None
-        self._periodic_p = None
+        self._static_cell = None
         if self.periodic is not None:
             from .bloch2d import triangle_bloch_cell
             try:
@@ -524,22 +542,25 @@ class ElasticFEMSystem(DirectElasticSystem):
     def _check_static(self) -> None:
         if self.prolongation is not None and not self.connectors:
             raise RuntimeError(f'{self.label()}: an azimuthal order has no static solve')
-        if self.bloch is not None and not self.bloch.trivial:
-            raise RuntimeError(f'{self.label()}: periodic axes with a bloch_k != 0 (a Bloch phase) have no static '
-                               'solve; a plain periodic cell (every bloch_k 0) has')
 
-    def _periodic_layout(self):
-        """A plain periodic cell (bloch trivial, _check_static): (P, None), the static solves on K_r = P^T K P of the
-        periodic masters (supports required by the rigid-mode check: no gauge). Rigid connectors: their P."""
-        if self.connectors:
-            return self.prolongation, None
-        return None if self.bloch is None else (self._periodic_prolongation(), None)
+    def _scalar_cell(self):
+        return self.bloch.at_phase_one(), self.held[self.dofs.global_ids]
 
-    def _periodic_prolongation(self):
-        """Real host CSR P (c n_dofs, n_r) of a trivial-phase cell over the free dofs (kept until the next assembly)."""
-        if self._periodic_p is None:
-            self._periodic_p = bloch_prolongation(*self.bloch.vector_masters(self.components), self.free)[1].tocsr()
-        return self._periodic_p
+    def _rigid_regions(self, held, cell):
+        """Per solid region of a planar cell: (members, null basis (3, r) of planar_null_basis, centre, scale, points
+        with its pieces moved together)."""
+        from .bloch2d import planar_null_basis
+        from .bloch3d import periodic_bodies
+        if self.surface_terms:
+            raise ValueError(f'{self.label()}: springs and interface layers are not available with periodic axes')
+        points = self.dofs.dof_points()
+        bodies = periodic_bodies(self._regions()[1], cell, points)
+        points = points + bodies.offset
+        for region, members in enumerate(_members(bodies.body, len(bodies.windings))):
+            held_x, held_y = (points[members[held[members, component]]] for component in range(2))
+            basis, centre, scale = planar_null_basis(held_x, held_y, len(bodies.windings[region]) > 0,
+                                                     points[members].mean(axis=0))
+            yield members, basis, centre, scale, points
 
     def _reaction_mask(self, dof_mask) -> np.ndarray:
         return (np.asarray(dof_mask, dtype=bool) & self.held)[self.dofs.global_ids]
@@ -621,21 +642,11 @@ class ElasticFEMSystem(DirectElasticSystem):
         data = np.concatenate([np.ones(free_rows.size), -np.ones(int(tied.sum()))])
         return csr_matrix((data, (rows, cols)), shape=(free.size, int(free.sum())))
 
-    def _check_rigid_modes(self, held):
-        """ValueError for a solid region (elements joined through nodes) whose held dofs leave a rigid motion free:
-        planar the rank of the (1, 0), (0, 1), (-y, x) rows at its held dofs must be 3, axisymmetric it needs a held
-        u_z (u_r strains the hoop); azimuthal order 1: the (U_r, U_z, U_phi) rows of the lateral translation (1, 0, -1)
-        and the tilt (z, -r, -z) need rank 2, order >= 2 has no rigid motion. A Bloch cell (`bloch`): regions join
-        through periodic partners (`bodies`, bloch3d header); one that continues into its own image cannot rotate and
-        keeps no motion where that image has a phase != 1, else its unheld translations. Springs of the surface terms
-        support like holds, bonded layers join their two regions. With rigid_motions_allowed the free motions are
-        counted in n_rigid_motions."""
+    def _regions(self) -> tuple:
+        """(number of solid regions, region (n_dofs,) of each scalar dof): elements joined through shared dofs, bonded
+        layers and connectors."""
         from scipy.sparse import coo_matrix
         from scipy.sparse.csgraph import connected_components
-
-        self.n_rigid_motions = 0
-        if self.azimuthal_order >= 2:
-            return
         dofs = self.dofs
         local = dofs.element_dofs
         first = np.broadcast_to(local[:, :1], local.shape).ravel()   # every element dof joined to its first dof
@@ -648,7 +659,22 @@ class ElasticFEMSystem(DirectElasticSystem):
             first, second = (np.concatenate(parts) for parts in zip((first, second), connector.joined_dofs()))
         graph = coo_matrix((np.ones(first.size, dtype=np.int8), (first, second)),
                            shape=(dofs.n_dofs, dofs.n_dofs))
-        n_regions, labels = connected_components(graph, directed=False)
+        return connected_components(graph, directed=False)
+
+    def _check_rigid_modes(self, held):
+        """ValueError for a solid region (elements joined through nodes) whose held dofs leave a rigid motion free:
+        planar the rank of the (1, 0), (0, 1), (-y, x) rows at its held dofs must be 3, axisymmetric it needs a held
+        u_z (u_r strains the hoop); azimuthal order 1: the (U_r, U_z, U_phi) rows of the lateral translation (1, 0, -1)
+        and the tilt (z, -r, -z) need rank 2, order >= 2 has no rigid motion. A Bloch cell (`bloch`): regions join
+        through periodic partners (`bodies`, bloch3d header); one that continues into its own image cannot rotate and
+        keeps no motion where that image has a phase != 1, else its unheld translations. Springs of the surface terms
+        support like holds, bonded layers join their two regions. With rigid_motions_allowed the free motions are
+        counted in n_rigid_motions."""
+        self.n_rigid_motions = 0
+        if self.azimuthal_order >= 2:
+            return
+        dofs = self.dofs
+        n_regions, labels = self._regions()
         points = dofs.dof_points()
         self.bodies = bodies = None
         if self.bloch is not None:   # a region continues across its periodic sides
@@ -659,9 +685,7 @@ class ElasticFEMSystem(DirectElasticSystem):
         remedy = ('; a free body (free-free) solves only for its vibration modes in an eigenfrequency study with '
                   'target_frequency > 0 (triangle mesh), where its rigid-body modes are dropped, or in a frequency '
                   'response')
-        # dof indices per region (one sort, not a full-length comparison per region: arrays of many pillars)
-        order = np.argsort(labels, kind='stable')
-        groups = np.split(order, np.cumsum(np.bincount(labels, minlength=n_regions))[:-1])
+        groups = _members(labels, n_regions)
         springs = [rows for rows in (term.support_rows() for term in self.surface_terms) if rows is not None]
         if bodies is not None:
             springs = [(anchor, at + bodies.offset[anchor], along) for anchor, at, along in springs]
