@@ -55,6 +55,11 @@ coupling/definitions_magnetic_structures.py (coupled_pressure).
 - Loss rates per port (`port_resonances.port_loss_rates`) are taken from the quadratic form of the drawn part; the
   factor 2 per mirror wall of the port powers does not enter there. The S matrix (`port_sparameters`) is of the whole
   device: in a half model the unit wave has the watts of the unfolded guide.
+- A held port is a dead port (all comes back, Q too high) and closes every power balance, so it is refused on its own:
+  `_validate_port` for face features, `_refuse_held_port` for outlines and lines. A new feature that holds w joins
+  `_edge_conditions` or the face sets, else that check does not see it.
+- `StripPortTerms.power_flow` (check `driven_power_balance`) needs every strip mode and the interference of in- and
+  outgoing waves: in a lossy guide, or below cut-off, the sum of the port powers does not close without it.
 - A new port kind gives its trace map (`StripPortTerms.trace_map`): S reads the guided modes and the outgoing waves
   through it, one solve per mode on the factor of the frequency (`HarmonicSystemBase.solve_loads`).
 

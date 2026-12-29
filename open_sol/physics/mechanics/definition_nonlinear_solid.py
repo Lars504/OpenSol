@@ -16,7 +16,7 @@ from ...fem.object_surfaces import selected_facets
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZATION_PARAM,
                                          cudss_external, element_order, geometry_param, is_axisymmetric,
                                          merged_materials, own_mirror_face_conflicts, selected_material_data,
-                                         uses_time, validate_points_inside)
+                                         uses_time, validate_points_inside, held_face_issues)
 from ...model.expressions import Expression, evaluate_scalar
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              SolverRole, feature_path)
@@ -236,9 +236,12 @@ def _validate_symmetry(vctx, physics_spec, feature_spec, values):
 
 def mirror_rules(vctx, physics_spec, path, faces, axisymmetric=False) -> list:
     """Physics-level rules of the mirror planes of a nonlinear solid (both types): no other face feature on its own
-    symmetry faces, the model's mirror planes held, Rollers cutting an object that is loaded or held."""
+    symmetry faces, no load on a fixed one, the model's mirror planes held, Rollers cutting an object that is loaded
+    or held."""
     own_mirrors = feature_mirror_faces(vctx.spec, physics_spec)
     return [*own_mirror_face_conflicts(vctx, physics_spec, _FACE_FEATURES, own_mirrors),
+            *held_face_issues(vctx, physics_spec, ('fixed',), ('boundary_load', PRESSURE_FEATURE, SPRING_FEATURE),
+                              'the displacement'),
             *model_mirror_issues(vctx, physics_spec, path, faces, axis_held=axisymmetric),
             *roller_cut_issues(vctx, physics_spec, axisymmetric)]
 

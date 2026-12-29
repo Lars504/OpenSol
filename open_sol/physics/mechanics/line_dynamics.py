@@ -18,8 +18,9 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.harmonic_probe import HarmonicProbeRecord
+from ...core.power_balance import DrivenPowerBalance, DrivenPowerRecords
 from ...fem.line_fem import _equilibration, _scaled, pattern_sum, restrict
-from .frequency_response import check_response_residual, resonance_text
+from .frequency_response import check_response_residual, real_quadratic, resonance_text
 
 # parts of the loads, as _external takes them: every load; the drive of a frequency response (mechanical, not constant);
 # what stays static there (constant loads and temperatures)
@@ -65,7 +66,7 @@ def prestressed_stiffness(label, stiffness, geometric, free, sources):
     return total
 
 
-class LineFrequencyResponse:
+class LineFrequencyResponse(DrivenPowerRecords):
     """FrequencyResponseSolver part of BeamPhysics and FramePhysics (module header). The solver gives _external(t,
     part), _prestressed_stiffness(part), _global, held, element_stiffness, element_loss_factors(),
     _check_density(what), _show(..., imaginary, frequency), supports, harmonic_support_forces(support),
@@ -107,6 +108,16 @@ class LineFrequencyResponse:
         for record, _ in self.frequency_probes:
             record.clear()
         self._reactions = {}
+        self._power_balance = DrivenPowerBalance()
+
+    def _add_power_balance(self, response, displacement, frequency) -> None:
+        """The power balance of the driven solution u: the loads' work = structural loss + damping."""
+        omega = 2.0 * math.pi * frequency
+        work = 0.5 * omega * np.conj(displacement) * response.loads
+        lost = {} if response.loss is None else {'material': 0.5 * omega * real_quadratic(response.loss, displacement)}
+        if response.damping is not None:
+            lost['damping'] = 0.5 * omega * omega * real_quadratic(response.damping, displacement)
+        self._power_balance.add(frequency, {'loads': work.imag.sum()}, lost, apparent=np.abs(work).sum())
 
     def solve_frequency_response(self, frequency) -> None:
         """One driven solve at frequency [Hz]: records of the frequency probes and support forces, fields shown."""
@@ -125,6 +136,7 @@ class LineFrequencyResponse:
         check_response_residual(self._label(), frequency, (response.scale * reaction)[free],
                                 (response.scale * response.loads)[free],
                                 ', or use fewer elements where one vibration wave spans more than about 1000')
+        self._add_power_balance(response, displacement, frequency)
         self.n_frequency_solves += 1
         self._solved = True
         self.selected_resonance = self.selected_buckling_mode = None

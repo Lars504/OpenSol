@@ -35,6 +35,7 @@ import numpy as np
 from ...core.backend import to_host
 from ...core.harmonic_probe import HarmonicProbeRecord
 from ...core.model_check import model_check_of
+from ...core.power_balance import DrivenPowerBalance, DrivenPowerRecords
 from ...core.solver_base import quasi_static_step
 from .vibration_system import LinearMagnetoelasticLaw, magnetostrictive_law
 
@@ -115,7 +116,7 @@ class VibrationEigenSolve:
                 f"mechanical), shift-invert ARPACK on the magnetically condensed pencil, {info['eigen_seconds']:.3g} s")
 
 
-class VibrationStudies:
+class VibrationStudies(DrivenPowerRecords):
     """Mixin of both vibration solvers (module header). The class gives type_label / _label(), material_schema, domain,
     `system` (n_vector, n_potential, n_unknowns, elements, set_laws, residual, energy, second_order_sources),
     linear_solver, the study settings (frequency, target_frequency, rayleigh_alpha, rayleigh_beta, nonlinear_tolerance,
@@ -542,6 +543,8 @@ class VibrationStudies:
         omega = 2.0 * math.pi * frequency
         load, held, voltages = self._drive(range(len(self.tones)))
         x, loop_currents = self._solve_harmonic(omega, load, held, voltages)
+        if self._power_balance is not None:   # a frequency_response run
+            self._add_power_balance(frequency, x, load, held, loop_currents)
         blocked = None
         if self.blocked_impedance and any(coil.driven for coil in self.coils):
             # the solved currents as loads: every coil carries the current of x, whatever drives it
@@ -567,8 +570,31 @@ class VibrationStudies:
         self._show(x, omega, f'f = {frequency:.6g} Hz (small signal)')
         return x
 
+    def _add_power_balance(self, frequency, x, load, held_values, currents) -> None:
+        """Work of the mechanical loads and of the coil currents = eddy-current + structural loss + damping."""
+        if np.any(held_values != 0.0):
+            self._power_balance.skip('a prescribed displacement or potential drives the model: the operator keeps no '
+                                     'rows of held unknowns, so their work is not known')
+            return
+        omega = 2.0 * math.pi * frequency
+        free, _, parts = self._operator[:3]
+        solution = x[free]
+        work = 0.5 * omega * np.conj(solution) * np.asarray(load)[free]
+        coils = 0j
+        if currents.size:
+            coils = 0.5 * omega * complex(np.conj(solution) @ (self._linkage_columns(free) @ currents))
+
+        def lost(matrix, factor):
+            return 0.5 * omega * factor * sum(float(part @ (matrix @ part)) for part in (solution.real, solution.imag))
+        self._power_balance.add(
+            frequency, {'loads': work.imag.sum(), 'voltage_coils': coils.imag},
+            {'material': lost(parts[1], 1.0), 'eddy': lost(parts[5], omega),
+             'damping': lost(parts[0], omega * self.rayleigh_beta) + lost(parts[4], omega * self.rayleigh_alpha)},
+            apparent=np.abs(work).sum() + abs(coils))
+
     # --- FrequencyResponseSolver -------------------------------------------------
     def reset_frequency_response(self):
+        self._power_balance = DrivenPowerBalance()
         for coil in self.coils:
             coil.record.clear()
             if coil.current_record is not None:

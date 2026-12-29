@@ -409,6 +409,11 @@ class PiezoSystem:
             self._harmonic, self._harmonic_inputs, self._harmonic_gas = harmonic, (mass, loss), self.gas
         return harmonic
 
+    @property
+    def last_harmonic(self):
+        """The system of the last solve_harmonic, or None."""
+        return self._harmonic
+
     def _count_harmonic(self, harmonic, before, counters) -> None:
         """Private SuperLU factorisations since `before` into piezo_harmonic_* (a runtime counts its own)."""
         if self._runtime is None and harmonic.factorizations > before:

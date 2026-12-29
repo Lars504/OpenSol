@@ -21,9 +21,11 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.harmonic_probe import HarmonicProbeRecord
+from ...core.power_balance import DrivenPowerBalance, DrivenPowerRecords
 from ...core.renderer import FieldInfo
 from ...model.schema import FREQUENCY_RESPONSE_STUDY
-from .frequency_response import FrequencyTerm, HarmonicSystem, check_response_residual, reaction_table, resonance_text
+from .frequency_response import (FrequencyTerm, HarmonicSystem, add_driven_powers, check_response_residual,
+                                 reaction_table, resonance_text)
 from .plate_shell_dynamics import checked_nodes, checked_rayleigh
 
 SWEEP_METHODS = ('direct', 'adaptive', 'modal')
@@ -69,7 +71,7 @@ class _DrivenSystem:
     load: np.ndarray
 
 
-class FrequencyResponse:
+class FrequencyResponse(DrivenPowerRecords):
     """Study hooks (model.solver_hooks FrequencyResponseSolver, ReducedSweepSolver) of a plate / shell solver, which
     gives COMPONENTS-wise dofs (`response_components` per node), mass, supports, held, _free(), rayleigh_settings and
     the hooks _response_operators() -> (K, L or None, f) over every dof (assembled; K with its prestress),
@@ -119,6 +121,7 @@ class FrequencyResponse:
                                                                    label=f'Reaction of {support.name}')
                                   for support in self.supports}
         self._driven = self.reduced_sweep = None
+        self._power_balance = DrivenPowerBalance()
 
     def plan_frequency_response(self, frequencies, options):
         """'direct' -> None; 'adaptive' / 'modal': the reduced model of the band (HarmonicSystem.plan_reduced) -> its
@@ -160,6 +163,7 @@ class FrequencyResponse:
         if system.reduced_model is None:   # a reduced model reports its own residuals
             free = system.free_dofs
             check_response_residual(self._label(), frequency, residual[free], load[free])
+        add_driven_powers(self._power_balance, system, frequency)
         displacement, reaction = driven.scale * solution, residual / driven.scale
         self._record_response(frequency, displacement, reaction)
         self._show_response(displacement, omega, frequency)

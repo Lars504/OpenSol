@@ -28,7 +28,7 @@ from ...model.definition_helpers import (CG_ELASTIC_3D_LINEAR_ROLE, DISCRETIZATI
                                          element_order, linear_solver_mixed, linear_solver_multigrid,
                                          linear_solver_precision, merged_materials, on_tetrahedra,
                                          own_mirror_face_conflicts, point_cells, reduced_sweep_memory_items,
-                                         validate_points_inside, validated_linear_precision)
+                                         validate_points_inside, validated_linear_precision, held_face_issues)
 from ...model.schema import (LINEAR_BUCKLING_STUDY, OPTIMIZATION_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
                              DomainRequirements, FeatureType, Issue, Param, PhysicsType, feature_path, refusal_issue)
 from ...solvers.arpack_shift_invert import (APPLICATIONS_PER_BASIS_GUESS, CUDSS_FACTORIZATIONS,
@@ -1090,6 +1090,8 @@ def _validate_solid_3d_rules(vctx, physics_spec, settings_values, path, tetrahed
     issues.extend(_mirror_issues(vctx, physics_spec))
     own_mirrors = feature_mirror_faces(vctx.spec, physics_spec)   # its symmetry faces (model mirror planes)
     issues.extend(own_mirror_face_conflicts(vctx, physics_spec, _FACE_FEATURES, own_mirrors))
+    issues.extend(held_face_issues(vctx, physics_spec, ('fixed',), (SPRING_FEATURE, _SQUEEZE_FILM, SLIDE_FILM),
+                                   'the displacement'))
     issues.extend(model_mirror_issues(vctx, physics_spec, path, FACES_3D))
     issues.extend(roller_cut_issues(vctx, physics_spec))
     issues.extend(_electrode_edge_issues(vctx, physics_spec, settings_values, path))

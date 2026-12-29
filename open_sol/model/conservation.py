@@ -53,6 +53,10 @@ CHECKS = {
                                        'dropped (ray acoustics)'),
     'species_balance': (1e-6, 1e-3, 'change of the dissolved and surface-bound amount = inflow + production (species '
                                     'transport; steady: the rates)'),
+    # over the apparent power of the loads: what the solver's error leaves, grows with Q on a resonance (there the
+    # response itself is off by as much)
+    'driven_power_balance': (1e-3, 5e-2, 'work of the loads + power the ports bring in = power they take out (every '
+                                         'mode) + absorbed power (frequency_response, nonlinear_vibration)'),
     # PML artefacts give growing modes in passive structures too: a warning, never a failure
     'resonance_q_positive': (1e-6, None, 'passive resonances decay: max over rows of -1/Q (0 when every Q > 0)'),
     # loss_budget tables (physics/em/resonance_budget; warn_above = its LOSS_BUDGET_TOLERANCE): the identity is exact,

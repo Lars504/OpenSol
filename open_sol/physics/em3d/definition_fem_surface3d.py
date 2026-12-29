@@ -22,6 +22,7 @@ from .fem_surface_terms3d import (ACTIVE_SURFACE_CONSEQUENCE, IMPEDANCE_FACE_TYP
 SURFACE_IMPEDANCE = 'surface_impedance'
 SHEET_IMPEDANCE = 'sheet_impedance'
 LUMPED_PORT = 'lumped_port'
+_FACE_PORTS = {WAVE_PORT: 'x_lo', 'periodic_port': 'z_hi'}   # ports on an outer face: default of their face
 TOUCHSTONE = 'touchstone'
 SUPERCONDUCTOR = 'superconductor'
 IMPEDANCE_MODELS = ('conductor', 'impedance', SUPERCONDUCTOR)
@@ -442,6 +443,15 @@ def _validate_surface_impedance(vctx, physics_spec, feature_spec, values):
     settings = _settings(vctx, physics_spec)
     for face in faces:
         issues += _face_type_issues(path, face, settings, 'the impedance surface')
+    for port in physics_spec.features:
+        if not port.enabled or port.type not in _FACE_PORTS:
+            continue
+        port_face = port.params.get('face', _FACE_PORTS[port.type])
+        if port_face in faces and port.params.get('location', 'outer_face') == 'outer_face':
+            issues.append(Issue('warning', path, f"the impedance surface covers the face {port_face} of {port.type} "
+                                                 f"'{port.name}': it lies across the port like a film and "
+                                                 'takes power there, so the S-parameters are those of guide and film '
+                                                 'together. For walls select the side faces or a conductor object'))
     if objects:
         issues.append(Issue('info', path, f"{', '.join(repr(name) for name in objects)} become conductors: their "
                                           'elements leave the model (as pec_domain) and their surface carries Z_s'))

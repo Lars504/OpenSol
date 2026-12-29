@@ -15,7 +15,7 @@ from ...model.definition_helpers import (AXISYMMETRIC, AXISYMMETRIC_SPACE_SETTIN
                                          DISCRETIZATION_PARAM, axisymmetric_issues, cudss_external, element_order,
                                          element_term_ops, geometry_param, is_axisymmetric, numpy_calls, plain_number,
                                          reports_model_checks, resolved_back_end, selected_material_data,
-                                         tetrahedron_term_ops, validate_points_inside)
+                                         tetrahedron_term_ops, validate_points_inside, face_conflicts)
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, SolverRole, feature_path
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from .definition import ELASTIC_WAVES
@@ -396,6 +396,8 @@ def _validate(vctx, physics_spec, settings_values):
     if settings_values['scheme'] == 'newmark' and not scipy_available():
         issues.append(Issue('error', path, 'the newmark scheme factorises with scipy (host SuperLU) or cuDSS on host '
                                            'operators, and scipy is not installed: pip install scipy'))
+    issues.extend(face_conflicts(vctx, physics_spec, ('sound_hard', 'sound_soft', 'prescribed_pressure', 'impedance',
+                                                      'vibrating_boundary'), path))
     issues.extend(_material_issues(vctx, physics_spec, path))
     issues.extend(_resolution_issues(vctx, physics_spec, settings_values, path))
     if is_axisymmetric(settings_values) and not vctx.spec.is_3d:

@@ -9,7 +9,7 @@ from dataclasses import replace
 from .definition_homogenization import impedance_matrix_feature, laminated_core_feature, litz_coil_params
 from ...core import time_estimate as te
 from ...core.constants import C0, EPS0, TENSOR_MESH, TRIANGLE_MESH
-from ...core.mirror import mirror_faces
+from ...core.mirror import feature_mirror_faces, mirror_faces
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
                                      INT64_BYTES, MemoryEstimate, combine, diffusion_system_estimate, host_lu_bytes,
                                      window_cell_count)
@@ -23,7 +23,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZA
                                          is_axisymmetric, linear_solver_cudss, make_point_probe,
                                          material_follows_state, numpy_calls, on_triangles, optional_material_param,
                                          plain_number, reports_model_checks, resolve_values, selected_material_data,
-                                         static_permittivity_param, validate_points_inside)
+                                         static_permittivity_param, validate_points_inside, own_mirror_face_conflicts)
 from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import size_issue
@@ -622,6 +622,8 @@ def displacement_limit_issues(vctx, physics_spec, frequency, type_name, three_d,
 def _validate_ac(vctx, physics_spec, settings_values):
     path = ('physics', physics_spec.name)
     issues = validate_magnetic_common(vctx, physics_spec, settings_values, MAGNETIC_AC_TYPE_NAME)
+    issues.extend(own_mirror_face_conflicts(vctx, physics_spec, _SURFACE_LOSS_FEATURES,
+                                            feature_mirror_faces(vctx.spec, physics_spec)))
     issues.extend(displacement_issues(vctx, physics_spec, settings_values, MAGNETIC_AC_TYPE_NAME, False))
     issues.extend(london_issues(vctx, physics_spec, settings_values, MAGNETIC_AC_TYPE_NAME))
     if settings_values.get(SUPERCONDUCTIVITY_SETTING) and not on_triangles(vctx, physics_spec):

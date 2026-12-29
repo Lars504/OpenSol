@@ -15,6 +15,7 @@ from ...core.constants import DTYPE, FACES
 from ...core.fv_diffusion import edge_extension_views
 from ...core.model_check import model_check_of
 from ...core.monitors import FieldProbe
+from ...core.power_balance import DrivenPowerRecords
 from ...core.solver_base import ResultNotSolved
 from ...fem.dofs import bloch_prolongation
 from ...fem.reduced_outputs import field_policy, wants_fields
@@ -24,7 +25,7 @@ from .bath import tensor_mode_weights, tensor_resonance_quality
 from .guided_modes import (GUIDED_COMPONENTS, check_antiplane_supports, guided_free_dofs, guided_operators,
                            with_group_velocities)
 from .brillouin_drive import BrillouinDrive, CellDriveInputs
-from .frequency_response import FrequencyPoint, HarmonicSystem
+from .frequency_response import FrequencyPoint, HarmonicSystem, add_driven_powers, new_power_balance
 from .materials import (DENSITY_SCHEMA, ELECTROMECHANICAL_ARRAYS, LOSS_ARRAYS, MECHANICAL_SCHEMA, PERMITTIVITY_ARRAYS,
                         PIEZO_ARRAYS, PIEZO_DEFAULTS, PIEZO_OUT_OF_PLANE_ARRAYS, PYROELECTRIC_ARRAYS,
                         SHEAR_PHOTOELASTIC_SCHEMA,
@@ -120,7 +121,7 @@ class PhysicsDriveHooks:
         return counters
 
 
-class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBase):
+class SolidMechanicsPhysics(DrivenPowerRecords, PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBase):
     """2D static elasticity on the physical window (Q1 elements on the cells, displacement on the cell corners,
     block-Jacobi PCG; piezoelectric: + nodal phi, host SuperLU): planar plane strain / stress / generalized plane strain
     or axisymmetric (r, z); outputs at the cell centres, 0 in void cells (phi / E on every window cell), edge-extended
@@ -736,6 +737,7 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
         self._reduced_harmonic, self.reduced_sweep = None, None
         self._field_policy, self._unpublished_frequency, self._unpublished_solution = None, None, None
         self._harmonic_load = None
+        self._power_balance = new_power_balance(self.physics_drives)
         if self._piezo_system is not None:
             self._piezo_system.clear_harmonic_plan()
         for drive in self.physics_drives:   # the bound columns stay (bound before this reset)
@@ -852,6 +854,8 @@ class SolidMechanicsPhysics(PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBa
         fields = wants_fields(self._field_policy, frequency)
         planned = self.reduced_sweep is not None
         solution, product = self._harmonic_solve(omega, fields or not planned)
+        add_driven_powers(self._power_balance, self._piezo_system.last_harmonic if self.piezoelectric
+                          else self._reduced_harmonic or self._harmonic[1], frequency)
         electrodes = self._piezo_system.electrode_values(solution, product) if self.piezoelectric else {}
         self.frequency_points.append(FrequencyPoint(frequency, electrodes))
         if self._drive_columns is not None:   # physics drives: every column's readout on this factor

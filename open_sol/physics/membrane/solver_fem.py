@@ -36,8 +36,8 @@ from .bending_fem import assemble_plate_bending, assemble_seam_bending, seam_pha
 from .guide_modes import link_twin_guides
 from .plate_ports import PlatePort
 from .port_sparameters import PortScattering, beside_mirror_texts
-from .ports import (PORT_UNIFORM_RTOL, MembranePort, ProjectionRecord, folded_mode, guide_tolerance, mode_projector,
-                    port_edges, unfolded_modes)
+from .ports import (HELD_PORT_ADVICE, HELD_PORT_CONSEQUENCE, PORT_UNIFORM_RTOL, MembranePort, ProjectionRecord,
+                    folded_mode, guide_tolerance, mode_projector, port_edges, unfolded_modes)
 from .renderer import MEMBRANE_FIELD_INFOS, PHASOR_FIELD_NAMES, shown_label
 from .solver_common import RESONANCE_LABEL, MembraneBase, complex_amplitude, pencil_shift_solver
 from .squeeze_film import BLOCH_FILM_CONSEQUENCE
@@ -343,10 +343,7 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
                 name, face = port['name'], port['face']
                 if bool(((self.domain.mesh.pml_faces & FACE_BITS[face]) != 0).any()):
                     raise ValueError(f"{self._label()}: port '{name}' on {face}, which has a PML ring")
-                try:
-                    edges, start, width, inner = port_edges(self.domain.mesh, face, active, port['section'])
-                except ValueError as exc:
-                    raise ValueError(f"{self._label()}: port '{name}': {exc}") from None
+                edges, start, width, inner = self._port_span(port, active)
                 cross_axis = 1 if face[0] == 'x' else 0
                 mirror_walls = self._mirror_walls(cross_axis, start, start + width)
                 if self.bending and self._plate_port(edges, coefficients):   # numeric strip modes (plate_ports.py)
@@ -373,6 +370,55 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         if self._scattering is not None:
             self._refuse_ports_beside_mirror(system)
         return system
+
+    def _port_span(self, port, active) -> tuple:
+        """ports.port_edges of a port on the solved elements."""
+        try:
+            return port_edges(self.domain.mesh, port['face'], active, port['section'])
+        except ValueError as exc:
+            raise ValueError(f"{self._label()}: port '{port['name']}': {exc}") from None
+
+    def _check_held_ports(self) -> None:
+        """model_check of the holds on every port (_refuse_held_port), once, at the end of the build."""
+        if not self._ports and not self.time_ports:
+            return
+        active = self._default_elements() & ~self._read_coefficients().hole
+        for port in self._ports:
+            self._refuse_held_port(self._port_span(port, active)[0], port['face'], f"port '{port['name']}'")
+        for port in self.time_ports:
+            edges = port_edges(self.domain.mesh, port.face, active)[0]
+            self._refuse_held_port(edges, port.face, f"time-domain port '{port.name}'", drive_line=True)
+
+    def _refuse_held_port(self, edges, face, what, drive_line=False) -> None:
+        """model_check refusal of a port whose edges are held (w = 0, or a mirror's slope): there it neither drives nor
+        absorbs. The two ends (the side walls of the guide) may be held; a wall that ends between them is a warning.
+        drive_line: the port edges are the window edge before a ring, whose outer side the face conditions hold."""
+        mesh, port_edges_held = self.domain.mesh, np.zeros(len(edges), dtype=bool)
+        if not drive_line and face in self._face_clamps | self._face_supports | self._face_symmetries:
+            port_edges_held[:] = True
+        sets = [held for held, condition in self._edge_conditions if condition.kind == 'dirichlet']
+        sets += self._slope_edge_sets if self.bending else []
+        held = np.concatenate(sets) if sets else np.zeros(0, dtype=np.int64)
+        port_edges_held |= np.isin(edges, held)
+        check = model_check_of(self.domain)
+        tangent = 1 if face[0] == 'x' else 0
+        if port_edges_held.any():
+            along = mesh.points[mesh.edges[edges[port_edges_held]]][:, :, tangent]
+            share = 'all' if port_edges_held.all() else 'part'
+            check.refuse(f"{self._label()}: {what}: {share} of its cross-section on {face} is held ({'xy'[tangent]} = "
+                         f'{along.min():.6g} to {along.max():.6g} m, by a clamped, simply supported or mirror feature '
+                         f'on the face or on an outline or line that runs along it). {HELD_PORT_ADVICE}',
+                         HELD_PORT_CONSEQUENCE)
+            return
+        ends = mesh.points[mesh.edges[edges]][:, :, tangent]
+        inside = np.setdiff1d(mesh.edges[edges], mesh.edges[edges].ravel()[[np.argmin(ends), np.argmax(ends)]])
+        walls = np.intersect1d(inside, mesh.edges[held])
+        if walls.size:
+            places = ', '.join(f'{value:.6g}' for value in sorted(mesh.points[walls, tangent])[:4])
+            check.warn(f"{self._label()}: {what}: a held line or outline ends on its cross-section on {face} at "
+                       f"{'xy'[tangent]} = {places} m", 'the guide beyond the port has no wall there (one wide guide '
+                       'whose modes cross it); for separate guides give each its own port (section_start / '
+                       'section_end)')
 
     def _guide_wall_faces(self, cross_axis, start, end) -> tuple:
         """(window face at start or None, at end or None) of a guide cross-section [start, end] [m] along cross_axis
@@ -784,9 +830,10 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         return spot
 
     def finalize(self) -> None:
-        """MembraneBase.finalize, then the warnings of beam spots that mostly miss the film (the coefficients and holes
-        are known now)."""
+        """MembraneBase.finalize, then the ports that are held and the warnings of beam spots that mostly miss the film
+        (the coefficients and holes are known now)."""
         super().finalize()
+        self._check_held_ports()
         self.finalize_warnings = [text for spot in self.beam_spots for text in spot.film_warnings(self)]
 
     # --- squeeze films (squeeze_film.py) -------------------------------------------------

@@ -13,7 +13,7 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, STATIONARY_STUDY, TIME_DEPEND
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .coefficients import COUPLED_SLOTS, MAX_VARIABLES, VARIABLE_NAMES, time_derivative_names
 from .definition import (_EQUATION_PARAM, _FEATURES, _GRIDS, _SETTINGS, PDE_LINEAR_ROLE, _boundary_entities,
-                         _dimension, _equation_issues, _memory_estimate, _settings)
+                         _dimension, _equation_issues, _memory_estimate, _settings, held_flux_issues)
 from .definition_time import pde_time_estimate
 from .form_solver import FormPDEPhysics
 from .forms import (BOUNDARY_NAMES_TEXT, DOMAIN_NAMES_TEXT, GENERAL_TEXTS, TEST_PREFIX, VALUE_NAMES_TEXT,
@@ -270,7 +270,7 @@ def _make_validate(type_name):
     def validate(vctx, physics_spec, settings_values):
         """Mesh kind, name clashes, a test-function term per variable, multipliers, the time / eigen terms the study
         needs and the back end of a constrained system."""
-        issues = []
+        issues = held_flux_issues(vctx, physics_spec)
         path = ('physics', physics_spec.name)
         mesh_spec = vctx.spec.find_mesh(physics_spec)
         if mesh_spec is not None and mesh_spec.kind not in _GRIDS:

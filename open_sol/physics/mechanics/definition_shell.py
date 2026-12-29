@@ -16,7 +16,7 @@ from ...core.backend import to_host
 from ...core.constants import TRIANGLE_MESH
 from ...core.memory_estimate import FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, host_real_lu_bytes
 from ...core.monitors import probe_result
-from ...model.definition_helpers import validate_points_inside
+from ...model.definition_helpers import validate_points_inside, held_face_issues
 from ...model.expressions import Expression, compile_expression
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY, LOAD_PATH_STUDY,
                              STATIONARY_STUDY, TIME_DEPENDENT_STUDY, DomainRequirements, FeatureType, Issue, Param,
@@ -419,6 +419,7 @@ def _validate(vctx, physics_spec, settings_values):
     vctx = background_context(vctx, physics_spec)
     path = ('physics', physics_spec.name)
     issues = []
+    issues.extend(held_face_issues(vctx, physics_spec, ('fixed',), ('edge_load',), 'the displacement and the rotation'))
     holding = [feature for feature in physics_spec.features if feature.enabled and feature.type in _HOLDING]
     if not holding:
         issues.append(Issue('error', path, 'no fixed, pinned, constraint or symmetry edge, line or point: the '

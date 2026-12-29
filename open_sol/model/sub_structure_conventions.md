@@ -100,6 +100,9 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 - A type's validate runs after the generic checks (unknown keys, visible param values, 'ref' / 'names' targets,
   selection kinds and counts, `requires_uniform_mesh`): do not repeat them. The ValidationContext helpers return None or
   [] for problems reported elsewhere.
+- Two features on one outer face: `face_conflicts` where the later replaces the earlier, `held_face_issues` where both
+  act and a held value makes the load idle (a warning), `own_mirror_face_conflicts` on a mirror plane (an error). A port
+  or absorber under a hold gives wrong results, not idle ones: its physics refuses it.
 - Model-wide material checks run once: `definition_helpers.reports_model_checks` (EM: the first physics of family 'em').
 - A property that a present type drops, though it changes the physics, is declared in
   `PhysicsType.ignored_material_properties`; a type makes no such check of its own (`check_materials` is the one place).

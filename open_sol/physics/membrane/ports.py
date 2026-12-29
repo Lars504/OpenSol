@@ -51,6 +51,10 @@ PROJECTION_SEGMENTS_PER_MODE = 4  # mode_projection: composite Gauss segments ac
 PROJECTION_MIN_SEGMENTS = 16
 PROJECTION_DEGREE = 5            # Gauss degree per segment (3 points)
 CLAMPED_WALLS = (False, False)
+HELD_PORT_ADVICE = ('A port needs a film that can move across the whole guide: hold only the side walls of the guide '
+                    '(the ends of the port), not the port')
+HELD_PORT_CONSEQUENCE = ('nothing moves where the port is held, so it neither drives nor absorbs there: waves come '
+                         'back in full, quality factors come out too high and the port powers mean nothing')
 # guide wall / span matches allow this many window_insets (1e-6 of the longest side): a typed cross_start / cross_end
 # and a sum of many edge lengths still meet the window edge / the span (guide_tolerance)
 GUIDE_TOLERANCE_INSETS = 1e3

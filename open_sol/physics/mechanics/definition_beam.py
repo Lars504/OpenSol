@@ -8,7 +8,7 @@ from ...core import time_estimate as te
 from ...core.constants import FACES, TENSOR_MESH
 from ...core.memory_estimate import FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, window_cell_count
 from ...core.monitors import probe_result
-from ...model.definition_helpers import merged_materials, uses_time, validate_points_inside
+from ...model.definition_helpers import merged_materials, uses_time, validate_points_inside, held_face_issues
 from ...model.expressions import Expression, evaluate_scalar
 from ...model.geometry import expand_entities
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY, STATIONARY_STUDY,
@@ -376,6 +376,7 @@ def _validate(vctx, physics_spec, settings_values):
     if vctx.spec.dimensions != 1:
         issues.append(Issue('error', path, 'a beam runs in a 1D model (DomainSpec size_y null)'))
         return issues
+    issues.extend(held_face_issues(vctx, physics_spec, ('fixed',), ('end_load',), 'the displacement and the rotation'))
     held = _held_components(vctx, physics_spec)
     axial = any(0 in components for components in held.values())
     transverse = (sum(1 in components for components in held.values()) >= 2

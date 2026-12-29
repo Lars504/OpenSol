@@ -11,7 +11,8 @@ from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_E
                                      host_real_lu_bytes, solver_item)
 from ...core.monitors import probe_result
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof, window_face_edges
-from ...model.definition_helpers import DISCRETIZATION_PARAM, element_order, eigen_role, validate_points_inside
+from ...model.definition_helpers import (DISCRETIZATION_PARAM, element_order, eigen_role, validate_points_inside,
+                                         held_face_issues)
 from ...model.expressions import FIELD_COORDINATE_NAMES, ExpressionError, compile_expression, error_message
 from ...model.schema import (EIGENFREQUENCY_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param,
                              PhysicsType, feature_path)
@@ -234,6 +235,13 @@ def _validate_flux(vctx, physics_spec, feature_spec, values):
     return issues
 
 
+def held_flux_issues(vctx, physics_spec) -> list:
+    """Warnings of a flux feature on an outer face where a dirichlet feature holds the variable of its equation."""
+    return held_face_issues(vctx, physics_spec, ('dirichlet',), ('flux',), 'its variable',
+                            same=lambda holder, flux: (holder.params.get('equation', 1)
+                                                       == flux.params.get('equation', 1)))
+
+
 def _validate_initial_values(vctx, physics_spec, feature_spec, values):
     issues, _ = _equation_issues(vctx, physics_spec, feature_spec, values)
     allowed = set(vctx.parameters) | set(FIELD_COORDINATE_NAMES if vctx.spec.is_3d else ('x', 'y'))
@@ -256,7 +264,7 @@ def _validate_probe(vctx, physics_spec, feature_spec, values):
 def _validate(vctx, physics_spec, settings_values):
     """Mesh kind, a coefficients feature per equation, name clashes with parameters, the time / eigen terms the
     study needs."""
-    issues = []
+    issues = held_flux_issues(vctx, physics_spec)
     path = ('physics', physics_spec.name)
     mesh_spec = vctx.spec.find_mesh(physics_spec)
     if mesh_spec is not None and mesh_spec.kind not in _GRIDS:

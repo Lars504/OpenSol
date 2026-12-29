@@ -9,6 +9,7 @@ import math
 import numpy as np
 
 from ...core.constants import C0, TRIANGLE_MESH
+from ...core.power_balance import DRIVEN_POWER_CHECK
 from ...model.schema import EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, SelfTestCase, SelfTestVariant
 from ...model.selftest_helpers import cpu_defaults, float32_value, scaled_worst_result
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
@@ -772,8 +773,35 @@ def _feed_power_errors(results, positions, frequency_series):
                     'average_points': power['average_points']}
 
 
+def _held_port_misses() -> int:
+    """How many of three holds on a port are not refused: a clamped face (validation), an outline over all and over part
+    of the cross-section (build)."""
+    from ...model.builder import ModelError, build
+    from ...model.validate import validate
+    spec = _tunnel_spec('filter')
+    spec.physics[0].features.append(FeatureSpec('hold', 'clamped', ['y_hi']))
+    misses = int(not any(issue.level == 'error' and "'hold' sits on its face y_hi" in issue.message
+                         for issue in validate(spec)))
+    for start, said in ((0.0, 'all of its cross-section'), (0.5 * _TUNNEL_GUIDE, 'part of its cross-section')):
+        spec = _tunnel_spec('filter')
+        spec.geometry.append(GeometrySpec('lid', 'rectangle', {
+            'x0': start, 'y0': 0.0, 'x1': _TUNNEL_GUIDE, 'y1': 0.2 * _TUNNEL_FEED}))
+        spec.physics[0].features.append(FeatureSpec('hold', 'clamped', ['lid']))
+        message = ''
+        try:
+            build(spec, log=lambda level, text: None).close()
+        except (ModelError, ValueError) as error:
+            message = str(error)
+        misses += said not in message
+    return misses
+
+
 def _check_tunnel(results_by_name):
     errors, details = _t11_errors(results_by_name['t11'])
+    balances = [record['residual'] for results in results_by_name.values()
+                for record in results.summary()['conservation']['checks'] if record['check'] == DRIVEN_POWER_CHECK]
+    errors['driven_power_balance'] = max(balances) if len(balances) == len(results_by_name) else math.inf
+    errors['held ports not refused'] = _held_port_misses()
     half = results_by_name['t11_half']
     half_errors, half_details = _t11_errors(half, '_half')
     errors.update(half_errors)
@@ -786,7 +814,8 @@ def _check_tunnel(results_by_name):
     errors['filter_db'] = abs(10.0 * math.log10(max(filtered, 1e-300) / _TUNNEL_CASES['filter'][2]))
     details.update(half_free_walls=walls, filter_t22=filtered,
                    filter_t22_db=10.0 * math.log10(max(filtered, 1e-300)))
-    tolerances = {'filter_db': _TUNNEL_FILTER_DB, 'half_vs_full': _TUNNEL_HALF_TOLERANCE, 'half_free_walls': 0.5}
+    tolerances = {'driven_power_balance': _TUNNEL_BALANCE_TOLERANCE, 'held ports not refused': 0.5,
+                  'filter_db': _TUNNEL_FILTER_DB, 'half_vs_full': _TUNNEL_HALF_TOLERANCE, 'half_free_walls': 0.5}
     for suffix in ('', '_half'):
         tolerances.update({f't11{suffix}': _TUNNEL_T11_TOLERANCE, f'power_balance{suffix}': _TUNNEL_BALANCE_TOLERANCE,
                            f'projection{suffix}': _TUNNEL_PROJECTION_TOLERANCE,
@@ -922,7 +951,9 @@ MEMBRANE_SELFTEST_CASES = (
         f'against the window mean of |a_n|^2 of the record ({_TUNNEL_POWER_TOLERANCE:g}); T(2 -> 2) at 8.1 MHz against 4.50e-8 '
         f'within {_TUNNEL_FILTER_DB:g} dB. The t11 run again as a half model (x_hi a symmetry plane at W1 / 2: free-wall '
         'port and projection profiles sin((n - 1/2) pi s / W)): the same checks, free_walls [False, True] on both ports '
-        f'and the projection, T11 against the full model ({_TUNNEL_HALF_TOLERANCE:g}). h = {_TUNNEL_H * 1e6:g} um quadratic.',
+        f'and the projection, T11 against the full model ({_TUNNEL_HALF_TOLERANCE:g}). Every run: the '
+        f'driven_power_balance record ({_TUNNEL_BALANCE_TOLERANCE:g}). A port whose face is clamped, or covered in all '
+        f'or part by a clamped outline, is refused. h = {_TUNNEL_H * 1e6:g} um quadratic.',
         _tunnel_specs, _check_tunnel),
     SelfTestCase(
         'membrane_emfdfd_rectangle', 'Membrane: clamped rectangle modes and their em_fdfd_ez cross-check',

@@ -534,6 +534,9 @@ class PiezoSolidFEMPhysics(SolidMechanicsFEMPhysics):
         self._response_values = piezo.electrode_values(solution, product)
         return solution, product
 
+    def _driven_harmonic(self):
+        return self._piezo_system.last_harmonic
+
     def solve_frequency_response(self, frequency):
         """SolidMechanicsFEMPhysics.solve_frequency_response on the coupled pencil: loads, prescribed displacements,
         voltages and floating charges are amplitudes at phase 0; the point keeps (V, Q) of every electrode."""

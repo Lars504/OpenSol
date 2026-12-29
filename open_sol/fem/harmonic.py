@@ -868,6 +868,39 @@ class HarmonicSystemBase:
         result[self.global_ids[pencil.fixed]] = residual[pencil.fixed]
         return result
 
+    def power_products(self, omega, solution, load_scale=1.0, extra=None) -> dict:
+        """Terms of Im(u^H A u) = Im(u^H f) at real omega [rad/s] for a system-numbering u, complex symmetric terms only
+        (a time-averaged power up to the caller's factor): 'lossy' = u^H (Im K - omega^2 Im M) u (loss factors, a PML)
+        and 'damping' = omega u^H (Re C) u, both without the reactive part (nothing cancels); 'loads' = Im(u^H f),
+        'held' = Im(u_held^H (A u - f)) and 'apparent' = the sum over the dofs of the magnitudes of the pieces
+        of the two (a scale that holds off resonance too). extra: the system CSR of frequency_terms, complex symmetric,
+        its loss in 'lossy' (None: left out)."""
+        from scipy.sparse import csr_matrix
+        if not self.symmetric:
+            raise ValueError(f'{self.label()}: power_products needs complex symmetric operators')
+        pencil, omega = self.pencil, float(omega)
+        solution = np.asarray(solution, dtype=np.complex128)
+
+        def quadratic(data):   # u^H D u of a real symmetric D
+            if not np.any(data):
+                return 0.0
+            matrix = csr_matrix((data, pencil.indices, pencil.indptr), shape=pencil.shape)
+            return sum(float(part @ (matrix @ part)) for part in (solution.real, solution.imag))
+        lossy = quadratic(np.imag(pencil.stiffness_data) - omega ** 2 * np.imag(pencil.mass_data))
+        if extra is not None:
+            lossy += sum(float(part @ (extra.imag @ part)) for part in (solution.real, solution.imag))
+        load = load_scale * self.load_vector()
+        pieces = np.conj(solution) * load
+        held = np.zeros(0, dtype=np.complex128)
+        if pencil.fixed.size and np.any(solution[pencil.fixed]):
+            reaction = pencil.full(omega) @ solution - load
+            if extra is not None:
+                reaction = reaction + extra @ solution
+            held = np.conj(solution[pencil.fixed]) * reaction[pencil.fixed]
+        return {'lossy': lossy, 'damping': omega * quadratic(np.real(pencil.damping_data)),
+                'loads': float(np.sum(pieces.imag)), 'held': float(np.sum(held.imag)),
+                'apparent': float(np.sum(np.abs(pieces)) + np.sum(np.abs(held)))}
+
     def eigen_pencil(self, region_elements=None, damped=False) -> HarmonicEigenPencil:
         """HarmonicEigenPencil (K, M on the free dofs; Dirichlet held at 0) for fem.harmonic_resonances; region_elements
         (bool per element) marks the rows of a region; a damping term makes the eigenproblem quadratic in omega:

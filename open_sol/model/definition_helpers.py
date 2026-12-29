@@ -128,6 +128,24 @@ def face_conflicts(vctx, physics_spec, boundary_feature_types, path):
             for face, names in owners.items() if len(names) > 1]
 
 
+def held_face_issues(vctx, physics_spec, holding_types, acting_types, what, same=None):
+    """Warning per enabled feature of acting_types (a load, flux, impedance, spring) on an outer face that a feature of
+    holding_types holds: the held value takes it up, so it does nothing. what: the held quantity ('the displacement');
+    same(holder, acting) False: the two act on different unknowns. Where the later feature replaces the earlier one:
+    face_conflicts; a port, whose results would be wrong rather than idle, is refused by its own physics."""
+    holders = [(feature, set(entities) & set(FACES_3D))
+               for feature, entities in enabled_feature_entities(vctx, physics_spec, holding_types)]
+    issues = []
+    for feature, entities in enabled_feature_entities(vctx, physics_spec, acting_types):
+        for holder, faces in holders:
+            shared = sorted(faces & set(entities))
+            if shared and (same is None or same(holder, feature)):
+                issues.append(Issue('warning', feature_path(physics_spec, feature),
+                                    f"{feature.type} '{feature.name}' does nothing on {', '.join(shared)}: "
+                                    f"{holder.type} '{holder.name}' holds {what} there. Keep one of the two on a face"))
+    return issues
+
+
 def mirror_face_issues(vctx, physics_spec, boundary_feature_types, path, consequence, severity='warning',
                        faces=None):
     """One issue per enabled boundary feature of physics_spec setting a face that is a model mirror plane (core.mirror

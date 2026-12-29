@@ -31,7 +31,7 @@ from ...model.definition_helpers import (AXISYMMETRIC, AXISYMMETRIC_SPACE_SETTIN
                                          reports_model_checks, resolved_back_end, scalar_harmonic_build_items,
                                          scalar_harmonic_build_items_3d, selected_material_data,
                                          shell_element_fraction, study_frequencies, study_frequency_band,
-                                         validate_points_inside)
+                                         validate_points_inside, held_face_issues)
 from ...model.expressions import Expression, ExpressionError
 from ...model.geometry import expand_entities, point_z
 from ...model.schema import (FREQUENCY_RESPONSE_STUDY, DomainRequirements, FeatureType, Issue, Param, PhysicsType,
@@ -49,8 +49,8 @@ from .solver_harmonic_fem import (ACOUSTIC_HARMONIC_SCHEMA, BACKGROUND_KINDS, FI
 
 TYPE_NAME = 'pressure_acoustics'       # = selftests_harmonic.TYPE_NAME (selftests never import this)
 INSTANCE_NAME = 'pressure_acoustics'
-_BOUNDARY_FEATURES = ('sound_hard', 'sound_soft', 'prescribed_pressure', 'impedance', 'vibrating_boundary',
-                      'thermoviscous_boundary_layer')
+_WALL_LAYER = 'thermoviscous_boundary_layer'   # adds to the condition of its face; of the others the last one acts
+_BOUNDARY_FEATURES = ('sound_hard', 'sound_soft', 'prescribed_pressure', 'impedance', 'vibrating_boundary', _WALL_LAYER)
 # core.mirror.MIRROR_FEATURES['pressure_acoustics'] (symmetry +1, antisymmetry -1): their outer faces are model mirror
 # planes; symmetry = the sound-hard face (p even), antisymmetry = sound soft (p odd)
 _SYMMETRY, _ANTISYMMETRY = 'symmetry', 'antisymmetry'
@@ -748,12 +748,16 @@ def _point_source_mirror_issues(vctx, physics_spec, planes, coordinates):
 
 
 def _mirror_issues(vctx, physics_spec, settings_values, path):
-    """Mirror planes: a boundary feature on an own symmetry / antisymmetry face (error), two of those on one face
-    (warning: the last wins), boundary features (warning) and PML (error) on the mirror planes of other physics (own
+    """Two boundary features on one face (warning). Mirror planes: a boundary feature on an own symmetry
+    / antisymmetry face (error), two of those on one face (warning: the last wins), boundary features (warning) and
+    PML (error) on the mirror planes of other physics (own
     faces with a PML: _pml_issues), the background wave and point sources against every plane."""
     own = feature_mirror_faces(vctx.spec, physics_spec)
     issues = own_mirror_face_conflicts(vctx, physics_spec, _BOUNDARY_FEATURES, own)
     issues += face_conflicts(vctx, physics_spec, _MIRROR_FEATURE_TYPES, path)
+    issues += face_conflicts(vctx, physics_spec, [kind for kind in _BOUNDARY_FEATURES if kind != _WALL_LAYER], path)
+    issues += held_face_issues(vctx, physics_spec, ('sound_soft', 'prescribed_pressure'), (_WALL_LAYER,),
+                               'the pressure')
     others = [face for face in mirror_faces(vctx.spec) if face not in own]
     issues += mirror_face_issues(vctx, physics_spec, _BOUNDARY_FEATURES, path, _MIRROR_FACE_CONSEQUENCE, faces=others)
     padded = [face for face in others if settings_values.get(f'pml_{face}')]

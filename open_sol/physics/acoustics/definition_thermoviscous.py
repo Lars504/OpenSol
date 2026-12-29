@@ -17,7 +17,7 @@ from ...model.definition_helpers import (AXISYMMETRIC, AXISYMMETRIC_SPACE_SETTIN
                                          frequency_sweep_counts, geometry_param, harmonic_frequency_items,
                                          is_axisymmetric, mirror_feature_issues, numpy_calls, plain_number,
                                          reports_model_checks, resolved_back_end, selected_material_data,
-                                         study_frequency_band, validate_points_inside)
+                                         study_frequency_band, validate_points_inside, face_conflicts, held_face_issues)
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, Param, PhysicsType, SolverRole, feature_path
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from .definition_harmonic import _BULK_VISCOSITY_PARAM, _FLUID_PARAMS, _MATERIAL_PROPERTIES
@@ -204,6 +204,9 @@ def _validate(vctx, physics_spec, settings_values):
     enabled = [feature.type for feature in physics_spec.features if feature.enabled]
     if not any(kind in _DRIVE_FEATURES for kind in enabled):
         issues.append(Issue('warning', path, 'nothing drives the field: add a pressure port or a velocity wall'))
+    issues.extend(face_conflicts(vctx, physics_spec, ('wall', 'slip_wall', 'velocity', 'symmetry'), path))
+    issues.extend(held_face_issues(vctx, physics_spec, ('wall', 'slip_wall', 'velocity', 'symmetry'), ('pressure',),
+                                   'the velocity'))
     issues.extend(_material_issues(vctx, physics_spec, path))
     band = study_frequency_band(vctx.spec, vctx.registry, vctx.parameters)
     issues.extend(_resolution_issues(vctx, settings_values, path, band))
