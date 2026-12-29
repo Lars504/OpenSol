@@ -8,46 +8,46 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/api/: lines 58-71
 - open_sol/app_state/: lines 73-123
 - open_sol/circuit/: lines 125-139
-- open_sol/core/: lines 141-221
-- open_sol/coupling/: lines 223-299
-- open_sol/fem/: lines 301-416
-- open_sol/gui/: lines 418-454
-- open_sol/io/: lines 456-464
-- open_sol/laser/: lines 466-473
-- open_sol/materials/: lines 475-543
-- open_sol/mesh_study/: lines 545-555
-- open_sol/model/: lines 557-707
-- open_sol/photonic_circuit/: lines 709-728
-- open_sol/photonic_link/: lines 730-744
-- open_sol/physics/: lines 746-750
-- open_sol/physics/acoustics/: lines 752-805
-- open_sol/physics/ale/: lines 807-813
-- open_sol/physics/em/: lines 815-967
-- open_sol/physics/em/solvers/: lines 969-993
-- open_sol/physics/em3d/: lines 995-1092
-- open_sol/physics/eme/: lines 1094-1115
-- open_sol/physics/fluid/: lines 1117-1148
-- open_sol/physics/heat/: lines 1150-1194
-- open_sol/physics/magnetic/: lines 1196-1362
-- open_sol/physics/mechanics/: lines 1364-1642
-- open_sol/physics/membrane/: lines 1644-1678
-- open_sol/physics/migration/: lines 1680-1688
-- open_sol/physics/moisture/: lines 1690-1698
-- open_sol/physics/nlfd/: lines 1700-1733
-- open_sol/physics/particles/: lines 1735-1743
-- open_sol/physics/pde/: lines 1745-1757
-- open_sol/physics/potential/: lines 1759-1852
-- open_sol/physics/semiconductor/: lines 1854-1926
-- open_sol/physics/species/: lines 1928-1937
-- open_sol/physics/superfluid/: lines 1939-2065
-- open_sol/plane_wave/: lines 2067-2073
-- open_sol/quantum/: lines 2075-2091
-- open_sol/quantum_well/: lines 2093-2100
-- open_sol/rcwa/: lines 2102-2111
-- open_sol/solvers/: lines 2113-2137
-- open_sol/thin_film/: lines 2139-2145
-- open_sol/viz/: lines 2147-2165
-- open_sol/web/: lines 2167-2204
+- open_sol/core/: lines 141-222
+- open_sol/coupling/: lines 224-300
+- open_sol/fem/: lines 302-417
+- open_sol/gui/: lines 419-455
+- open_sol/io/: lines 457-465
+- open_sol/laser/: lines 467-474
+- open_sol/materials/: lines 476-544
+- open_sol/mesh_study/: lines 546-556
+- open_sol/model/: lines 558-708
+- open_sol/photonic_circuit/: lines 710-729
+- open_sol/photonic_link/: lines 731-745
+- open_sol/physics/: lines 747-751
+- open_sol/physics/acoustics/: lines 753-806
+- open_sol/physics/ale/: lines 808-814
+- open_sol/physics/em/: lines 816-968
+- open_sol/physics/em/solvers/: lines 970-994
+- open_sol/physics/em3d/: lines 996-1093
+- open_sol/physics/eme/: lines 1095-1116
+- open_sol/physics/fluid/: lines 1118-1149
+- open_sol/physics/heat/: lines 1151-1195
+- open_sol/physics/magnetic/: lines 1197-1363
+- open_sol/physics/mechanics/: lines 1365-1643
+- open_sol/physics/membrane/: lines 1645-1679
+- open_sol/physics/migration/: lines 1681-1689
+- open_sol/physics/moisture/: lines 1691-1699
+- open_sol/physics/nlfd/: lines 1701-1734
+- open_sol/physics/particles/: lines 1736-1744
+- open_sol/physics/pde/: lines 1746-1758
+- open_sol/physics/potential/: lines 1760-1853
+- open_sol/physics/semiconductor/: lines 1855-1927
+- open_sol/physics/species/: lines 1929-1938
+- open_sol/physics/superfluid/: lines 1940-2066
+- open_sol/plane_wave/: lines 2068-2074
+- open_sol/quantum/: lines 2076-2092
+- open_sol/quantum_well/: lines 2094-2101
+- open_sol/rcwa/: lines 2103-2112
+- open_sol/solvers/: lines 2114-2138
+- open_sol/thin_film/: lines 2140-2146
+- open_sol/viz/: lines 2148-2166
+- open_sol/web/: lines 2168-2205
 
 ## open_sol/
 
@@ -191,6 +191,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `mma.py`: Method of moving asymptotes (Svanberg, Int
 - `model_check.py`: Refusals of models that could still be computed, and their override. solver_defaults.model_check (a level of MODEL_CHECKS) decides: 'error' raises, 'warning' runs the model and reports what may be wrong with its result.
 - `monitors.py`: FieldProbe: time trace of one field component at one grid cell, buffered on the field's backend, its probe_result dict, and the step-graph sample tables (ProbeRows; FieldProbeRows: every FieldProbe of an engine in one launch).
+- `power_balance.py`: Power balance of the driven solves of a frequency-domain solver: work in = power out + losses, the worst solve kept for the run summary (conservation check driven_power_balance).
 - `raman.py`: Delayed Raman response of a medium in the frequency domain (numpy only): the damped-oscillator spectrum H(Omega) of the two-time model of silica and of a Raman line given by its shift and width.
 - `renderer.py`: FieldInfo (label, unit, colormap, mirror parity of one field component), polar relabelling and the PhysicsRenderer ABC that maps a solver's state to fields over the physical window.
 - `resonance.py`: Harmonic inversion of time-stepped probe signals (the resonance_monitor of every time-stepped physics), host numpy only: mix the band down, Kaiser anti-alias FIR, decimate, matrix pencil -> frequency, decay rate, Q, amplitude and phase per ...
