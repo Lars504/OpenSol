@@ -1220,9 +1220,11 @@ class _Validator:
                             self._delegate_issues(path, f"feature type '{feature_type.name}' validate",
                                                   feature_type.validate, self.vctx, physics, feature, values)
                     if not feature_type.result_applies(self.spec.study, physics.name):
-                        self.info(path, f"the result of '{feature.name}' is filled only by study types "
-                                        f'{feature_type.studies_text()} solving {physics.name}: not applicable in this '
-                                        f'{self.spec.study.type} study')
+                        effect = (feature_type.effect_text(self.spec.study.type)
+                                  if self.spec.study.solves(physics.name) else '')
+                        self.info(path, (f'{effect} Its own result' if effect else f"the result of '{feature.name}'")
+                                  + f' is filled only by study types {feature_type.studies_text()} solving '
+                                    f'{physics.name}: not applicable in this {self.spec.study.type} study')
 
     def _check_physics_refs(self, path, physics, feature_type, raw_values):
         """S7.2: a feature Param naming another physics (ref_kind 'physics') reads it on its own grid, so both physics

@@ -3,25 +3,32 @@ validation and the estimate items."""
 from ...core import time_estimate as te
 from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES
-from ...model.definition_helpers import evaluates_to, selected_material_data
-from ...model.schema import NONLINEAR_VIBRATION_STUDY, FeatureType, Issue, feature_path
+from ...model.definition_helpers import around_resonance, evaluates_to, selected_material_data
+from ...model.schema import EIGENFREQUENCY_STUDY, NONLINEAR_VIBRATION_STUDY, FeatureType, Issue, Param, feature_path
 from .materials import LOSS_ARRAY, SHEET_MODULUS_ARRAY
 
 STEADY_STATES = 'steady_states'
-_RECORDED_PER_FREQUENCY = ('field_probe', 'port')   # features whose values are columns of the table here
+# FeatureType.effect_elsewhere of features whose values are columns of the table here
+PROBE_EFFECTS = (((NONLINEAR_VIBRATION_STUDY,), f'Its amplitude and phase are columns of the {STEADY_STATES} table, one '
+                                                'row per state.'),)
+PORT_EFFECTS = (
+    ((EIGENFREQUENCY_STUDY,), 'The port works in this study: vibration leaves through it, which is part of every Q; '
+                              'waves sent in are ignored.'),
+    ((NONLINEAR_VIBRATION_STUDY,), 'The port works in this study: vibration leaves through it, and its incident modes '
+                                   f'drive the film; power and phase per mode are columns of the {STEADY_STATES} table.'))
 _LOADS = ('pressure_load', 'line_force', 'point_force', 'line_force_line')
 # guesses (one drum: 14 shapes, two: 25): shapes of the basis, solves beside those of the states, rounds of the states
 _SHAPES, _BASE_SOLVES, _SOLVES_PER_STATE = 20, 40, 1.5
 
 
 def _apply(ctx, solver, feature_spec, values, selection):
-    return feature_spec.name
+    return {'all_modes': bool(values['all_port_modes'])}
 
 
-def _result(session, solver, name, feature_spec, options):
+def _result(session, solver, choices, feature_spec, options):
     if solver.steady_states is None:
         raise ValueError(f"steady_states '{feature_spec.name}': not solved yet: run a {NONLINEAR_VIBRATION_STUDY} study")
-    return solver.steady_states.table()
+    return solver.steady_states.table(**choices)
 
 
 def _validate(vctx, physics_spec, feature_spec, values):
@@ -34,6 +41,11 @@ def _validate(vctx, physics_spec, feature_spec, values):
 
 STEADY_STATES_FEATURE = FeatureType(
     STEADY_STATES, 'Steady states', 'monitor', None, result_kind='table',
+    params=(Param('all_port_modes', 'bool', False, label='List port modes without power',
+                  help='Off: port modes below their cut-off in the whole run (they carry no power) have no columns; the '
+                       'extra modes_without_power names them. On: the columns of every mode of every port.',
+                  tip='Also list the port modes that carry no power because the drive frequency is below their '
+                      'cut-off.'),),
     summary="Lists every steady vibration a 'Nonlinear vibration' study finds: size, stability and port powers, and the "
             'drive at which the film switches.',
     description=(
@@ -45,10 +57,14 @@ STEADY_STATES_FEATURE = FeatureType(
         'within a few 1 / |rate|) and growth_offset [Hz] (its beating against the drive; > 0 on an unstable state: '
         'pulsing), largest_displacement [m] (complex amplitude, |w| at its peak), energy [J] (cycle average, stretching '
         'included), per field_probe <name>_abs [m] and <name>_phase [rad], per port and mode <port>_power_<n> [W] '
-        '(outgoing) and <port>_phase_<n> [rad]. Powers and energy of the whole film (x 2 per mirror plane), 1D per m '
+        '(outgoing) and <port>_phase_<n> [rad], modes below cut-off in the whole run left out (extra '
+        'modes_without_power, setting all_port_modes). Drive level 0: the film at rest, phases nan, growth_rate the '
+        'decay of small vibrations. Study setting frequency_range resonance: last column detuning [linewidths f0 / Q '
+        'above the resonance], extras resonance_frequency, resonance_linewidth, resonance_q, resonance_number. Powers and energy of the whole film (x 2 per mirror plane), 1D per m '
         'along y. Order: a curve along its path; with listed drive levels or frequencies by level, then size, the folds '
         'last. Extras: switch_on_level / _power (the drive raised from rest: where branch 1 of curve 1 ends), '
-        'switch_off_level / _power (lowered again: the first lower fold of that curve), nan where the range holds none; fold_levels, fold_powers, fold_frequencies, fold_kinds, '
+        'switch_off_level / _power (lowered again: the first lower fold of that curve), nan where the range holds none (a note of the '
+        'log then says where beyond it the film switches); fold_levels, fold_powers, fold_frequencies, fold_kinds, '
         'fold_curves (every fold in range, refined), pulsing_starts, branch_points, n_curves, third_harmonic_ratio, '
         'largest_field_error, largest_drive_error. Threshold versus a parameter: a derived value with source '
         "'<physics>.<this feature>', expression switch_on_power, operation last."),
@@ -85,15 +101,32 @@ def steady_state_issues(vctx, physics_spec, settings_values, path, study_values)
     if not any(feature.type == STEADY_STATES for feature in enabled):
         issues.append(Issue('warning', path, f"no '{STEADY_STATES}' feature: the states are only shown as fields; add "
                                              'one for the table with drive, stability, probes and port powers'))
-    for feature in enabled:
-        if feature.type in _RECORDED_PER_FREQUENCY:
-            issues.append(Issue('info', feature_path(physics_spec, feature),
-                                f"{feature.type} '{feature.name}': its values are columns of the {STEADY_STATES} table "
-                                'in this study (one row per state); its own result against the frequency stays empty'))
+    if around_resonance(study_values) and study_values.get('window_physics') in ('', None, physics_spec.name):
+        issues.extend(_resonance_issues(vctx, settings_values, path, materials, enabled, bool(ports)))
     if any(feature.type in ('symmetry', 'antisymmetry') for feature in enabled):
         issues.append(Issue('info', path, 'a mirror plane keeps only the states and disturbances of its symmetry: a '
                                           'state called stable can still be unstable against an uneven motion, which '
                                           'only the whole film shows'))
+    return issues
+
+
+def _resonance_issues(vctx, settings_values, path, materials, enabled, with_ports) -> list:
+    """What the search for the resonance the drive frequency is counted from refuses with ports (port_resonances.py)."""
+    if not with_ports:
+        return []
+    instead = "set the study's frequency_range 'start_stop' and type the frequencies"
+    issues = []
+    if not settings_values.get('target_frequency'):
+        issues.append(Issue('error', path, 'the search for the resonance of a film with ports starts at target_frequency: '
+                                           f'set it near the resonance that is meant, or {instead}'))
+    if any(not evaluates_to(properties.get(name), vctx.parameters, lambda value: value == 0.0)
+           for properties in materials for name in ('rayleigh_alpha', 'rayleigh_beta')
+           if properties.get(name) is not None):
+        issues.append(Issue('error', path, 'the search for the resonance of a film with ports takes no rayleigh_alpha / '
+                                           f'rayleigh_beta: use loss_factor, or {instead}'))
+    if any(feature.selection for feature in enabled if feature.type == 'resonance_table'):
+        issues.append(Issue('error', path, 'the search for the resonance of a film with ports takes no resonance_table '
+                                           f'with a region: remove its selection, or {instead}'))
     return issues
 
 

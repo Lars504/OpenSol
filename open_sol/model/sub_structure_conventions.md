@@ -55,8 +55,9 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
   selection. The model holds it on one physics by convention only.
 - A feature whose result only some study types fill declares `FeatureType.result_studies`: validate tells it (info), and
   `Session.feature_result` turns the error of its result callback into `ResultNotApplicable` in the others, with no
-  warning. No text of its own per type. In the listed studies a missing result stays an error, so list every study that
-  fills it (an optimization study counts as filling all).
+  warning. No text of its own per type, except `effect_elsewhere`: a port, load or probe that still acts in a study that
+  does not fill its result says there what it does, else the info reads as if it did nothing. In the listed studies a
+  missing result stays an error, so list every study that fills it (an optimization study counts as filling all).
 
 ## Expressions (`expressions`, `expression_derivatives`)
 - `Expression.evaluate` is silent on invalid values and division by zero: whoever uses the values checks that they are
@@ -576,7 +577,8 @@ Masks and paint order:
   solver's records, never in snapshots.
 - `publish_frequency_response()` runs after every sweep with a solved frequency, also after a cancel, before the 'last'
   snapshot.
-- Window around a resonance (`resonance_window`, `frequency_range` 'resonance'; also quantum_noise): the range is
+- Window around a resonance (`resonance_window`, `frequency_range` 'resonance'; also quantum_noise and, as detunings
+  from it, nonlinear_vibration: `detuned_range`): the range is
   unknown before the run, `study_frequencies` gives [] and `study_frequency_band` None. A check that needs frequencies
   skips it. A type joins by the `ResonanceWindowSolver` hooks and `PhysicsType.resonance_window_grids`; its search must
   use the static state of the drive and leave no resonance behind. `followed_modes` (one dict per run_study, handed to

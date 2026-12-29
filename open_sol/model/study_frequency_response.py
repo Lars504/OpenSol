@@ -122,6 +122,12 @@ def _run_frequency_response(session, values, emit, control, service):
 
 def _resonance_window(session, solved, values, emit_stage, emit, control, service) -> tuple:
     """(ResonanceWindow, status) around the resonance the settings name: one search of its physics before the drive."""
+    return find_window(session, solved, values, emit_stage, emit, control, service, open_window)
+
+
+def find_window(session, solved, values, emit_stage, emit, control, service, opened) -> tuple:
+    """(ResonanceWindow, status) of `opened` (resonance_window.open_window or a function of its arguments) for the
+    resonance the settings name, searched in its physics."""
     runner = session.runner
     joined = {coupling.target for coupling in runner.couplings if getattr(coupling, 'joint_modes', False)}
     able = [name for name in solved if isinstance(runner.physics[name], ResonanceWindowSolver) and name not in joined]
@@ -136,8 +142,8 @@ def _resonance_window(session, solved, values, emit_stage, emit, control, servic
                                                            'frequency window', 'search'))
     solve, shapes, qualities = runner.physics[name].solve_window_resonances(values['window_modes'])
     _log_eigen_solve(name, solve, emit)
-    window = open_window(session, values, name, solve, shapes, emit,
-                         lambda number: (qualities[number - 1], RESONANCE_SOURCE))
+    window = opened(session, values, name, solve, shapes, emit,
+                    lambda number: (qualities[number - 1], RESONANCE_SOURCE))
     emit_stage(_count_progress(runner, 1.0, 1, wall_start, 'frequency window set', 'search'))
     return window, 'completed'
 
@@ -214,11 +220,22 @@ def _validate_frequency_response(vctx, values):
 
 
 def _window_issues(vctx, values):
-    """window_issues with the solved physics that give a resonance on their mesh, and why the others do not."""
+    """window_issues of this study."""
+    issues = window_issues(vctx, values, *window_physics(vctx, STUDY_NAME), values['window_modes'])
+    if values['parity_sectors']:
+        issues.append(Issue('error', ('study',), 'a window around a resonance does not go with parity_sectors: each '
+                                                 'sector has other resonances. Set the symmetry faces of one sector '
+                                                 'instead'))
+    return issues
+
+
+def window_physics(vctx, study_name) -> tuple:
+    """(candidates, refused) of window_issues: the solved physics that give a resonance on their mesh, and why the others
+    do not."""
     driven_with = {coupling.target: coupling.source for coupling in vctx.spec.couplings
                    if coupling.enabled and _joins_modes(vctx, coupling)}
     candidates, refused = {}, {}
-    for physics, physics_type in _study_solved_types(vctx, STUDY_NAME):
+    for physics, physics_type in _study_solved_types(vctx, study_name):
         kind, grids = vctx.spec.mesh_of(physics).kind, physics_type.resonance_window_grids
         if physics.name in driven_with:
             refused[physics.name] = f"it is driven together with '{driven_with[physics.name]}'"
@@ -228,12 +245,7 @@ def _window_issues(vctx, values):
             refused[physics.name] = (f"{physics_type.label} gives this study no resonance"
                                      + (f" on a mesh of kind '{kind}' (it does on {' and '.join(grids)})" if grids
                                         else ''))
-    issues = window_issues(vctx, values, candidates, refused, values['window_modes'])
-    if values['parity_sectors']:
-        issues.append(Issue('error', ('study',), 'a window around a resonance does not go with parity_sectors: each '
-                                                 'sector has other resonances. Set the symmetry faces of one sector '
-                                                 'instead'))
-    return issues
+    return candidates, refused
 
 
 def _joins_modes(vctx, coupling) -> bool:

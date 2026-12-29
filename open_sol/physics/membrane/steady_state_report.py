@@ -6,9 +6,10 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .steady_states import DRIVE, FREQUENCY, THIRD_HARMONIC_LIMIT, solve_steady_states
+from .steady_states import DRIVE, FREQUENCY, THIRD_HARMONIC_LIMIT, SteadyState, solve_steady_states
 
 _TWO_PI = 2.0 * math.pi
+_NO_POWER = 1e-9       # share of the largest port power below which a mode below its cut-off has no column
 _ROUND_SHARE = 60.0   # progress calls after which 63 % of the bar is filled (their number is not known ahead)
 
 
@@ -28,6 +29,7 @@ class SteadyStateReport:
     level_unit: str
     notes: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
+    without_power: tuple = ()    # columns of port modes below their cut-off in the whole run
 
     def summary(self) -> str:
         return self.text
@@ -53,9 +55,12 @@ class SteadyStateReport:
             chosen = plain[-1:] if plain.size else numbers[-1:]
         return [int(number) for number in chosen]
 
-    def table(self) -> dict:
-        return {'kind': 'table', 'columns': list(self.columns), 'units': list(self.units),
-                'rows': [list(row) for row in self.rows], **self.extras}
+    def table(self, all_modes=False) -> dict:
+        """The 'table' result; all_modes: with the port modes that carry no power."""
+        kept = [index for index, name in enumerate(self.columns) if all_modes or name not in self.without_power]
+        return {'kind': 'table', 'columns': [self.columns[index] for index in kept],
+                'units': [self.units[index] for index in kept],
+                'rows': [[row[index] for index in kept] for row in self.rows], **self.extras}
 
 
 def _incident_power(system, omega) -> float:
@@ -90,6 +95,10 @@ def solve_study(physics, options, progress=None) -> SteadyStateReport:
         middle = float(options['frequency'])
         levels = options['drive_levels']
         high = max(levels) if levels else float(options['drive_max'])
+        at_rest = bool(levels) and min(levels) == 0.0
+        levels = [level for level in levels or () if level > 0.0]
+        if not high > 0.0:
+            raise ValueError(f'{physics._label()}: drive_levels holds only 0: there is one state, at rest')
     else:
         levels = options['frequencies']
         low, high = ((min(levels), max(levels)) if levels
@@ -131,6 +140,10 @@ def solve_study(physics, options, progress=None) -> SteadyStateReport:
     result = solve_steady_states(system, stretching, run_options, lambda vector: float(np.max(np.abs(vector) * sizes)),
                                  checkpoint, physics._label())
     physics.n_frequency_solves += result.info['factorizations']
+    if over_drive and at_rest:
+        silent = np.zeros((free.size, 1), dtype=np.complex128)
+        result.states.append(SteadyState(0.0, _TWO_PI * middle, None, 1, 1, rate=result.rest_rate, energy=0.0))
+        result.solutions = np.concatenate((result.solutions, silent), axis=1)
     return _report(physics, system, result, options, sizes)
 
 
@@ -155,6 +168,11 @@ def _report(physics, system, result, options, sizes) -> SteadyStateReport:
         for number in range(1, port.mode_count + 1):
             columns += [f'{port.name}_power_{number}', f'{port.name}_phase_{number}']
             units += ['W', 'rad']
+    resonance = options.get('resonance_window')
+    if resonance is not None:
+        columns.append('detuning')
+        units.append('linewidths')
+    guided = [np.zeros(port.mode_count, dtype=bool) for port in ports]
     unit_powers = {}
     rows = []
     for index, state in enumerate(result.states):
@@ -174,9 +192,11 @@ def _report(physics, system, result, options, sizes) -> SteadyStateReport:
             values = system._spread(free_vector=vector)
             for probe in physics.probes:
                 value = physics._probe_value(probe, values)
-                row += [abs(value), float(np.angle(value))]
+                row += [abs(value), float(np.angle(value)) if value else math.nan]
         if ports:
-            row += _port_values(system, ports, omega, vector, factor)
+            row += _port_values(system, ports, omega, vector, factor, guided)
+        if resonance is not None:
+            row.append((frequency - resonance['frequency']) / resonance['linewidth'])
         rows.append(row)
     order = _table_order(rows, options)
     rows = [[number, *rows[index][1:]] for number, index in enumerate(order, start=1)]
@@ -185,8 +205,20 @@ def _report(physics, system, result, options, sizes) -> SteadyStateReport:
     report = SteadyStateReport(columns, units, rows, np.array([state.fold for state in states]),
                                np.array([state.stable for state in states], dtype=bool), solutions,
                                np.array([state.omega for state in states]), {}, '', level_unit)
-    _add_texts(report, result, over_drive, in_watts, unit_powers)
+    report.without_power = _silent_modes(report, ports, guided)
+    _add_texts(report, result, over_drive, in_watts, unit_powers, options)
     return report
+
+
+def _silent_modes(report, ports, guided) -> tuple:
+    """Column names of the port modes below their cut-off in every row; one that still carries power (loss) stays."""
+    column = {name: index for index, name in enumerate(report.columns)}
+    powers = {(port.name, number): max(abs(row[column[f'{port.name}_power_{number}']]) for row in report.rows)
+              for port in ports for number in range(1, port.mode_count + 1)}
+    least = _NO_POWER * max(powers.values(), default=0.0)
+    return tuple(f'{port.name}_{kind}_{number}' for port, known in zip(ports, guided)
+                 for number in range(1, port.mode_count + 1)
+                 if not known[number - 1] and powers[port.name, number] <= least for kind in ('power', 'phase'))
 
 
 def _as_listed(value, listed) -> float:
@@ -197,14 +229,19 @@ def _as_listed(value, listed) -> float:
     return value
 
 
-def _port_values(system, ports, omega, vector, factor) -> list:
-    """Outgoing power [W] and phase [rad] of every reported mode. The ports take their incident waves off at factor 1:
+def _port_values(system, ports, omega, vector, factor, guided) -> list:
+    """Outgoing power [W] and phase [rad] of every reported mode (at rest 0 and nan); guided (bool per mode of each port)
+    |= above its cut-off here (Re beta^2 > 0). The ports take their incident waves off at factor 1:
     the solution is scaled to it and the powers back."""
     values = []
     solution = np.zeros(system.pencil.shape[0], dtype=np.complex128)
-    solution[system.pencil.free] = vector / factor
-    for port in ports:
+    solution[system.pencil.free] = vector / factor if factor else 0.0
+    for port, known in zip(ports, guided):
         output = port.outputs(omega, solution)
+        known |= (np.asarray(output['beta'], dtype=np.complex128) ** 2).real > 0.0
+        if not factor:
+            values += [0.0, math.nan] * port.mode_count
+            continue
         for power, amplitude in zip(output['power'], output['outgoing']):
             values += [factor ** 2 * float(power), float(np.angle(amplitude))]
     return values
@@ -220,7 +257,26 @@ def _table_order(rows, options) -> list:
             + [index for index, row in enumerate(rows) if row[3]])
 
 
-def _add_texts(report, result, over_drive, in_watts, unit_powers) -> None:
+def _beyond_note(extras, result, shown, unit, high, options) -> str:
+    """Where the film switches above the largest drive level, or why it is not known; '' when nothing is missing."""
+    found = {fold: shown(parameter) for fold, parameter in reversed(result.beyond)}   # the first of each kind
+    missing = [f'{text} near {found[fold]:.5g}{unit}' for fold, name, text in (
+        (1, 'switch_on', 'on (raised from rest)'), (-1, 'switch_off', 'off (lowered again)'))
+        if fold in found and math.isnan(extras[f'{name}_level'])]
+    if missing:
+        return (f"the film switches {' and '.join(missing)}, above the largest drive level {high:.5g}{unit}: not in the "
+                'table (estimate, not checked on the mesh). Raise drive_max or add a level of drive_levels above it to '
+                'get the switching point')
+    if not result.beyond and 1 not in extras['fold_curves']:
+        apart = ('; the other curves found may join it above, where the film then switches on (their switching points are '
+                 'in fold_levels, not in switch_off)' if result.n_curves > 1 else
+                 '; states apart from it are searched for, but can be missed')
+        return (f"the curve from rest does not turn back up to {options['follow_beyond']:.4g} times the largest drive "
+                f'power{apart}. Raise follow_beyond, or the largest drive level, where a switching point is expected')
+    return ''
+
+
+def _add_texts(report, result, over_drive, in_watts, unit_powers, options) -> None:
     """Extras, summary, notes and warnings."""
     column = {name: index for index, name in enumerate(report.columns)}
     folds = [row for row, fold in zip(report.rows, report.folds) if fold]
@@ -247,6 +303,18 @@ def _add_texts(report, result, over_drive, in_watts, unit_powers) -> None:
         for name, row in (('switch_on', on), ('switch_off', off)):
             for kind, source in (('level', 'drive_level'), ('power', 'incident_power')):
                 extras[f'{name}_{kind}'] = math.nan if row is None else row[column[source]]
+        note = _beyond_note(extras, result, shown, unit, max(options['drive_levels'] or (options['drive_max'],)), options)
+        if note:
+            report.notes.append(note)
+    silent = [name.replace('_power_', ' mode ') for name in report.without_power if '_power_' in name]
+    extras['modes_without_power'] = silent
+    if silent:
+        report.notes.append(f"port modes below their cut-off, without power and not listed: {', '.join(silent)} "
+                            '(setting all_port_modes of steady_states lists them)')
+    resonance = options.get('resonance_window')
+    if resonance is not None:
+        extras.update({f'resonance_{name}': resonance[key] for name, key in (
+            ('frequency', 'frequency'), ('linewidth', 'linewidth'), ('q', 'q_factor'), ('number', 'mode'))})
     report.extras = extras
     info = result.info
     n_plain = int(np.count_nonzero(report.folds == 0))

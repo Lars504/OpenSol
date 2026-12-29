@@ -820,7 +820,9 @@ class Results(ResultsPages):
         and log."""
         other_study = (self._data.summary.get('results_not_applicable') or {}).get(key)
         if other_study is not None:
-            return f" (not applicable in this study: filled by {', '.join(other_study['filled_by'])})"
+            effect = other_study.get('effect')   # not in summaries of older runs
+            return (f" (not applicable in this study: filled by {', '.join(other_study['filled_by'])}"
+                    + (f'. {effect}' if effect else '') + ')')
         reason = self._left_out.get(key) or (self._data.summary.get('results') or {}).get(key, {}).get('error')
         if reason is None:
             told = not_solved_text(key, '').rstrip(')')

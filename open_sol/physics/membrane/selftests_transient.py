@@ -266,18 +266,20 @@ def _check_duffing(results_by_name):
 # 3/4 e |a|^2) a = s p / rho_s, e = k3 / m: a cubic in |a|^2 with its folds and, for the amplitude a(t), growth rates ----
 _STEADY_Q = 50.0
 _STEADY_DETUNING = math.sqrt(3.0)          # of omega_1 / Q: twice the smallest with two stable states
-_STEADY_LEVELS = (0.3, 1.0, 3.0)           # 1 = the geometric mean of the two switching drives
+_STEADY_LEVELS = (0.0, 0.3, 1.0, 3.0)      # 1 = the geometric mean of the two switching drives, 0 = at rest
 _STEADY_TOLERANCE = 4e-5                   # amplitudes, phases, drives: the pressure is constant per cell (1e-5)
 _STEADY_GROWTH_TOLERANCE = 1e-4            # of alpha
 
 
 def _steady_numbers() -> dict:
-    """alpha, frequency, the cubic's numbers per frequency (`terms`) and the pressure."""
+    """alpha, frequency, its detuning from the damped resonance [linewidths], the cubic's coefficient, the pressure."""
     omega1, closed = _omega0(), _duffing_closed_form()
     alpha = float32_value(omega1 / _STEADY_Q)
     frequency = omega1 * (1.0 + _STEADY_DETUNING / _STEADY_Q) / (2.0 * math.pi)
     cubic = 0.75 * closed['duffing_k3'] / closed['modal_mass']
-    numbers = {'alpha': alpha, 'frequency': frequency, 'cubic': cubic}
+    damped = math.sqrt(omega1 ** 2 - 0.25 * alpha ** 2)   # omega_1 / Q = alpha: the linewidth
+    numbers = {'alpha': alpha, 'frequency': frequency, 'cubic': cubic,
+               'detuning': (2.0 * math.pi * frequency - damped) / alpha}
     drives = [drive for _, drive in _steady_folds(numbers)]
     numbers['pressure'] = float32_value(math.sqrt(drives[0] * drives[1]) * _AREAL_DENSITY)
     return numbers
@@ -301,9 +303,9 @@ def _steady_states(numbers, level, frequency) -> list:
     -j T' da/dt = -(T a + F - load) linearised, T' = j alpha - 2 omega."""
     linear, cubic = _steady_linear(numbers, frequency), numbers['cubic']
     drive = level * numbers['pressure'] / _AREAL_DENSITY
-    roots = np.roots([cubic ** 2, 2.0 * cubic * linear.real, abs(linear) ** 2, -drive ** 2])
+    roots = np.roots([cubic ** 2, 2.0 * cubic * linear.real, abs(linear) ** 2, -drive ** 2]) if level else [0j]
     states = []
-    for square in sorted(root.real for root in roots if abs(root.imag) < 1e-9 * abs(root)):
+    for square in sorted(root.real for root in roots if abs(root.imag) <= 1e-9 * abs(root)):
         amplitude = drive / (linear + cubic * square)
         flow = 1.0 / (1j * (1j * numbers['alpha'] - 4.0 * math.pi * frequency))
         own, mixed = flow * (linear + 2.0 * cubic * square), flow * cubic * amplitude ** 2
@@ -323,7 +325,8 @@ def _steady_specs():
     return {
         'drive': _string('steady states of a driven string', material, {}, StudySpec(
             type=NONLINEAR_VIBRATION_STUDY,
-            settings={**common, 'frequency': frequency, 'drive_levels': list(_STEADY_LEVELS)}), features),
+            settings={**common, 'frequency_range': 'resonance', 'detuning': numbers['detuning'], 'window_modes': 1,
+                      'drive_levels': list(_STEADY_LEVELS)}), features),
         'frequency': _string('steady states of a driven string over the frequency', material, {}, StudySpec(
             type=NONLINEAR_VIBRATION_STUDY,
             settings={**common, 'sweep': 'frequency', 'frequencies': [0.95 * frequency, frequency, 1.05 * frequency]}),
@@ -332,7 +335,8 @@ def _steady_specs():
 
 def _check_steady(results_by_name):
     numbers = _steady_numbers()
-    errors = dict.fromkeys(('number of states', 'amplitude', 'phase', 'stable', 'growth rate', 'switching drives'), 0.0)
+    errors = dict.fromkeys(('number of states', 'amplitude', 'phase', 'stable', 'growth rate', 'switching drives',
+                            'drive frequency'), 0.0)
     tables = {}
     for name, results in results_by_name.items():
         table = tables[name] = results.result(_PHYSICS, 'states')
@@ -340,19 +344,25 @@ def _check_steady(results_by_name):
         rows = [row for row in rows if not row['fold']]
         expected = [state for level, frequency in sorted({(row['drive_level'], row['frequency']) for row in rows})
                     for state in _steady_states(numbers, level, frequency)]
-        errors['number of states'] += abs(len(rows) - len(expected)) + 3 - len(
-            {(row['drive_level'], row['frequency']) for row in rows})
+        errors['number of states'] += abs(len(rows) - len(expected)) + abs(
+            {'drive': len(_STEADY_LEVELS), 'frequency': 3}[name] - len({(row['drive_level'], row['frequency'])
+                                                                        for row in rows}))
         for row, (amplitude, growth) in zip(rows, expected):
-            found = row[f'{_PROBE}_abs'] * np.exp(1j * row[f'{_PROBE}_phase'])
-            errors['amplitude'] = max(errors['amplitude'], abs(abs(found) / abs(amplitude) - 1.0))
-            errors['phase'] = max(errors['phase'], abs(np.angle(found / amplitude)))
+            if amplitude:
+                found = row[f'{_PROBE}_abs'] * np.exp(1j * row[f'{_PROBE}_phase'])
+                errors['amplitude'] = max(errors['amplitude'], abs(abs(found) / abs(amplitude) - 1.0))
+                errors['phase'] = max(errors['phase'], abs(np.angle(found / amplitude)))
+            else:   # at rest: zeros, no phase
+                errors['number of states'] += row[f'{_PROBE}_abs'] != 0.0 or not math.isnan(row[f'{_PROBE}_phase'])
             errors['stable'] += bool(row['stable']) != (growth < 0.0)
             errors['growth rate'] = max(errors['growth rate'], abs(row['growth_rate'] - growth) / numbers['alpha'])
+    errors['drive frequency'] = abs(tables['drive']['fold_frequencies'][0] / numbers['frequency'] - 1.0) * _STEADY_Q
     expected = [drive * _AREAL_DENSITY / numbers['pressure'] for _, drive in _steady_folds(numbers)]
     measured = [tables['drive']['switch_on_level'], tables['drive']['switch_off_level']]
     errors['switching drives'] = max(abs(value / other - 1.0) for value, other in zip(measured, expected))
     tolerances = {'number of states': 0.5, 'amplitude': _STEADY_TOLERANCE, 'phase': _STEADY_TOLERANCE, 'stable': 0.5,
-                  'growth rate': _STEADY_GROWTH_TOLERANCE, 'switching drives': _STEADY_TOLERANCE}
+                  'growth rate': _STEADY_GROWTH_TOLERANCE, 'switching drives': _STEADY_TOLERANCE,
+                  'drive frequency': _STEADY_TOLERANCE}
     return scaled_worst_result(errors, tolerances, switching_drives=measured, expected_drives=expected)
 
 
@@ -446,7 +456,8 @@ MEMBRANE_TRANSIENT_CASES = (
     SelfTestCase(
         'membrane_string_steady_states', 'Membrane: steady states of a driven string that stretches',
         f'The string of the Duffing test under p sin(pi x / L) with rayleigh_alpha = omega_1 / {_STEADY_Q:g}, '
-        'nonlinear_vibration study at three drive levels and at three frequencies: every state (number, amplitude, phase '
+        'nonlinear_vibration study at rest and three drive levels, the frequency as detuning from the resonance the run '
+        'finds (to its share of the linewidth), and at three typed frequencies: every state (number, amplitude, phase '
         f'to {_STEADY_TOLERANCE:g}, stable or not, growth rate to {_STEADY_GROWTH_TOLERANCE:g} alpha) and both switching '
         'drives against the cubic equation of one harmonic, which the string obeys exactly.',
         _steady_specs, _check_steady),

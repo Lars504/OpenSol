@@ -1,5 +1,6 @@
 """A frequency window around a resonance of the model (study settings frequency_range 'resonance' of frequency_response
-and quantum_noise): the shared Params and their checks, the range from the resonance found, the same vibration followed
+and quantum_noise; nonlinear_vibration: detunings from it, detuned_range): the shared Params and their checks, the range
+from the resonance found, the same vibration followed
 from run to run of a sweep by its shape, and what the driven response tells about the choice."""
 import copy
 import math
@@ -9,8 +10,8 @@ import numpy as np
 
 from ..core.memory_estimate import EIGEN_SOLVE_PHASE, MemoryEstimate
 from .definition_helpers import AROUND_RESONANCE, RANGE_PARAM, START_STOP, around_resonance
-from .schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, Issue, Param, ResolvedSolver, resolve_values,
-                     resolved_solvers)
+from .schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, NONLINEAR_VIBRATION_STUDY, Issue, Param,
+                     ResolvedSolver, resolve_values, resolved_solvers)
 from .study import LogEvent
 
 LINEWIDTHS, HERTZ = 'linewidths', 'hertz'
@@ -23,6 +24,9 @@ PARTNER_DISTANCE = 1e-3     # relative distance of two frequencies whose shapes 
 MAX_Q = 1e11                # above it the imaginary part of a computed frequency is round-off, not a loss
 LEAST_SHARE = 0.01          # share of the driven motion in the shape of the mode below which its peak is not judged
 HALF_POWER = math.sqrt(0.5)
+UNCLEAR_SHARE = 0.1         # two resonances on either side of the target, their distances to it closer than this share of
+                            # their spacing: which one is number 1 is chance (the mesh decides)
+_SEARCH_STUDIES = (FREQUENCY_RESPONSE_STUDY, NONLINEAR_VIBRATION_STUDY)   # studies whose estimates price the search
 
 
 def range_param(what) -> Param:
@@ -43,28 +47,35 @@ def range_param(what) -> Param:
             'choose. It then follows that resonance when a sweep moves it.')
 
 
-def window_params(count=None) -> tuple:
-    """The Params of the window; count: a study that searches the resonances for the window alone takes its number of
-    them from this default (window_modes)."""
+def resonance_params(count=None, used='the window follows') -> tuple:
+    """The Params that name the resonance: physics, number and (count: its default) how many are searched; `used`: what
+    the study does with it."""
     number = () if count is None else (
         Param('window_modes', 'int', count, label='Number of resonances searched', min=1, max=100,
               visible_if=WINDOW_ONLY,
-              help='Resonances of window_physics nearest its target_frequency that are computed for the window, before '
-                   'the drive and in the static state the drive starts from. More of them let a sweep follow the '
+              help=f'Resonances of window_physics nearest its target_frequency that are computed to find the one {used}, '
+                   'before the drive and in the static state the drive starts from. More of them let a sweep follow the '
                    'vibration further.',
-              tip='How many resonances are computed to find the one the window follows, starting closest to the target '
-                  'frequency of that physics.'),)
+              tip=f'How many resonances are computed to find the one {used}, starting closest to the target frequency '
+                  'of that physics.'),)
     return (
         Param('window_physics', 'ref', '', label='Resonance of', ref_kind='physics', optional=True,
               visible_if=WINDOW_ONLY,
-              help='Physics whose resonance the window follows; may stay empty when only one can give it.',
-              tip='The physics whose resonance gives the window. Leave empty when the model has only one.'),
+              help=f'Physics whose resonance {used}; may stay empty when only one can give it.',
+              tip='The physics whose resonance is used. Leave empty when the model has only one.'),
         Param('window_mode', 'int', 1, label='Resonance number', min=1, visible_if=WINDOW_ONLY,
               help='Number as in an eigenfrequency study of the same settings: 1 = nearest target_frequency of the '
                    'physics (0 Hz: the lowest). In a sweep the number at the first value; later values follow the '
                    'vibration.',
               tip="Which resonance: 1 is the one closest to the 'Target frequency' of that physics, 2 the next one."),
-        *number,
+        *number)
+
+
+def window_params(count=None) -> tuple:
+    """The Params of the window; count: a study that searches the resonances for the window alone takes its number of
+    them from this default (window_modes)."""
+    return (
+        *resonance_params(count),
         Param('window_unit', 'choice', LINEWIDTHS, label='Width given in', choices=(LINEWIDTHS, HERTZ),
               choice_labels=((LINEWIDTHS, 'Linewidths'), (HERTZ, 'Hertz')), visible_if=WINDOW_ONLY,
               help='linewidths: multiples of f0 / Q (full width at half maximum), which needs a loss in the model; '
@@ -85,9 +96,9 @@ def window_params(count=None) -> tuple:
 
 
 # ---- validation ----
-def window_issues(vctx, values, candidates, refused, modes) -> list:
-    """Errors of a window's settings and an info naming what it follows. candidates {physics name: PhysicsSpec} that can
-    give the resonance, refused {physics name: why not}, modes: number of resonances the study computes."""
+def window_issues(vctx, values, candidates, refused, modes, what='the frequency window follows') -> list:
+    """Errors of a window's settings and an info naming the resonance (`what` it is for). candidates {physics name:
+    PhysicsSpec} that can give it, refused {physics name: why not}, modes: number of resonances the study computes."""
     if not around_resonance(values):
         return []
     path, issues = ('study',), []
@@ -110,14 +121,14 @@ def window_issues(vctx, values, candidates, refused, modes) -> list:
     if values['window_mode'] > modes:
         issues.append(Issue('error', path, f"window_mode {values['window_mode']} is above the {modes} resonances that "
                                            f'are computed: compute more of them'))
-    if values['window_unit'] == HERTZ and values['window_width'] is None:
+    if values.get('window_unit') == HERTZ and values['window_width'] is None:
         issues.append(Issue('error', path, 'window_width is empty: set the width of the window in Hz'))
     if not issues:
         followed = candidates[name or next(iter(candidates))]
         target = vctx.values(vctx.registry.physics_type(followed.type).settings, followed.settings)
         target = None if target is None else target.get('target_frequency')
         issues.append(Issue('info', path, (
-            f"the frequency window follows resonance {values['window_mode']} of '{followed.name}'"
+            f"{what} resonance {values['window_mode']} of '{followed.name}'"
             + ('' if target is None else f' (counted from its target frequency {float(target):.6g} Hz)')
             + ', found in the run: the range is not known before')))
     return issues
@@ -145,17 +156,9 @@ def open_window(session, values, name, eigen_solve, shapes, emit, quality) -> Re
     the shape followed so far (session.followed_modes, renewed). shapes: solver_hooks mode_shape of each resonance, or
     None. quality(mode number) -> (Q, inf: no loss, its source). ValueError where no window can be given."""
     resonances = list(eigen_solve.resonances)
-    asked = int(values['window_mode'])
-    if asked > len(resonances):
-        raise ValueError(f"the window should follow resonance {asked} of '{name}', but {len(resonances) or 'none'} "
-                         f"{'was' if len(resonances) == 1 else 'were'} found{_list_text(resonances)}. Move the target "
-                         f"frequency of '{name}' near the resonance, or compute more resonances")
-    number, share = _followed(session, name, asked, resonances, shapes, emit)
-    frequency = float(resonances[number - 1].frequency)
-    q_factor, source = quality(number)
-    q_factor = float(q_factor)
-    lossless = not 0.0 < q_factor < MAX_Q
-    linewidth = 0.0 if lossless else frequency / q_factor
+    number, share = _chosen(session, name, values, resonances, shapes, emit)
+    frequency, q_factor, source, linewidth = _line_of(resonances[number - 1], number, quality)
+    lossless = not linewidth
     if values['window_unit'] == HERTZ:
         width = float(values['window_width'])
     elif lossless:
@@ -186,12 +189,83 @@ def open_window(session, values, name, eigen_solve, shapes, emit, quality) -> Re
     if reach is not None and (start < reach[0] or stop > reach[1]):
         emit(LogEvent('info', f'the {len(resonances)} resonances computed cover {max(reach[0], 0.0):.6g} to '
                               f'{reach[1]:.6g} Hz: more of them may lie in the rest of the window'))
+    return ResonanceWindow(start, stop, record, *_remember(session, name, number, resonances, shapes))
+
+
+def detuned_range(session, values, name, eigen_solve, shapes, emit, quality, detunings) -> ResonanceWindow:
+    """As open_window, but the range from detunings = (first, last) [linewidths f0 / Q above the resonance, negative
+    below], equal for one frequency. ValueError also where the choice of the resonance is chance."""
+    resonances = list(eigen_solve.resonances)
+    number, share = _chosen(session, name, values, resonances, shapes, emit)
+    frequency, q_factor, source, linewidth = _line_of(resonances[number - 1], number, quality)
+    if not linewidth:
+        raise ValueError(
+            f"resonance {number} of '{name}' at {frequency:.6g} Hz "
+            + ('grows instead of decaying' if q_factor < 0.0 else 'was found without a loss')
+            + f': no linewidth to count a detuning in. Give the film a loss, or type the frequencies ({RANGE_PARAM} '
+              f"'{START_STOP}')")
+    if share is None:   # in a later run of a sweep the shape decides, not the distance to the target
+        _refuse_chance(name, number, resonances, eigen_solve.info.get('target_frequency'), linewidth)
+    start, stop = (frequency + float(detuning) * linewidth for detuning in detunings)
+    if not start > 0.0:
+        raise ValueError(f"a detuning of {detunings[0]:.6g} linewidths ({linewidth:.6g} Hz) from resonance {number} of "
+                         f"'{name}' at {frequency:.6g} Hz lies below 0 Hz")
+    others = _others(name, number, resonances, min(start, frequency), max(stop, frequency), linewidth, emit,
+                     f'also lie between resonance {number} and the frequencies of the drive: the states can belong to '
+                     f'several vibrations, the detuning is counted from number {number}')
+    record = {'physics': name, 'mode': number, 'frequency': frequency, 'linewidth': linewidth, 'q_factor': q_factor,
+              'loss_from': source, 'frequency_start': start, 'frequency_stop': stop, 'shape_share': share,
+              'others': others, 'detuning_start': float(detunings[0]), 'detuning_stop': float(detunings[1])}
+    span = (f'{start:.9g} Hz, {detunings[0]:+.4g} linewidths from' if start == stop else
+            f'{start:.9g} to {stop:.9g} Hz, {detunings[0]:+.4g} to {detunings[1]:+.4g} linewidths from')
+    emit(LogEvent('info', f"Drive frequency: {span} resonance {number} of '{name}' at {frequency:.9g} Hz, linewidth "
+                          f'{linewidth:.4g} Hz (Q = {q_factor:.4g})'
+                          + ('' if share is None else f'; {share:.0%} of the shape followed so far')))
+    return ResonanceWindow(start, stop, record, *_remember(session, name, number, resonances, shapes))
+
+
+def _chosen(session, name, values, resonances, shapes, emit) -> tuple:
+    """_followed of the number the settings name; ValueError when fewer resonances were found."""
+    asked = int(values['window_mode'])
+    if asked > len(resonances):
+        raise ValueError(f"the window should follow resonance {asked} of '{name}', but {len(resonances) or 'none'} "
+                         f"{'was' if len(resonances) == 1 else 'were'} found{_list_text(resonances)}. Move the target "
+                         f"frequency of '{name}' near the resonance, or compute more resonances")
+    return _followed(session, name, asked, resonances, shapes, emit)
+
+
+def _line_of(resonance, number, quality) -> tuple:
+    """(frequency [Hz], Q, its source, linewidth f / Q [Hz], 0: no loss or growth)."""
+    q_factor, source = quality(number)
+    frequency, q_factor = float(resonance.frequency), float(q_factor)
+    return frequency, q_factor, source, frequency / q_factor if 0.0 < q_factor < MAX_Q else 0.0
+
+
+def _refuse_chance(name, number, resonances, target, linewidth) -> None:
+    """ValueError when a resonance on the other side of the target [Hz] lies about as near it as the chosen one."""
+    if target is None:
+        return
+    chosen = resonances[number - 1].frequency - target
+    for other, resonance in enumerate(resonances, 1):
+        distance = resonance.frequency - target
+        spacing = abs(distance - chosen)
+        if (other != number and distance * chosen <= 0.0 and spacing > UNCLEAR_SHARE * linewidth
+                and abs(abs(distance) - abs(chosen)) < UNCLEAR_SHARE * spacing):
+            raise ValueError(
+                f"unclear which resonance of '{name}' is number {number}: number {number} at "
+                f'{resonances[number - 1].frequency:.9g} Hz and number {other} at {resonance.frequency:.9g} Hz lie about '
+                f'equally far from the target frequency {target:.9g} Hz, so another mesh could swap them. Move the target '
+                f"frequency of '{name}' to the one that is meant")
+
+
+def _remember(session, name, number, resonances, shapes) -> tuple:
+    """(shape, pair) of ResonanceWindow, the shape kept for the next run of a sweep."""
     pair = () if shapes is None else tuple(shapes[index] for index in np.flatnonzero(near_partners(resonances, number)))
     shape = None if shapes is None else shapes[number - 1]
     last = session.followed_modes.get(name)
     session.followed_modes[name] = {   # a split pair comes in any mix of its two shapes: the earlier shape stays
         'mode': number, 'shape': last['shape'] if last is not None and len(pair) > 1 else shape}
-    return ResonanceWindow(start, stop, record, shape, pair)
+    return shape, pair
 
 
 def frequency_of(resonance) -> float:
@@ -284,7 +358,8 @@ def field_overlaps(a, b, weights) -> tuple:
     return float(abs(overlap) ** 2 / (own * other)), overlap / other
 
 
-def _others(name, number, resonances, start, stop, linewidth, emit) -> list:
+def _others(name, number, resonances, start, stop, linewidth, emit,
+            told='also lie in the window: the curve can show several peaks. A narrower window shows one') -> list:
     """[mode numbers] of the other resonances found inside the range, told to the log."""
     own = resonances[number - 1].frequency
     inside = [(other, resonance.frequency) for other, resonance in enumerate(resonances, 1)
@@ -293,7 +368,7 @@ def _others(name, number, resonances, start, stop, linewidth, emit) -> list:
     for level, entries, tail in (
             ('info', [entry for entry in inside if abs(entry[1] - own) <= close], 'lie at nearly the same frequency'),
             ('warning', [entry for entry in inside if abs(entry[1] - own) > close],
-             'also lie in the window: the curve can show several peaks. A narrower window shows one')):
+             told)):
         if entries:
             found = ', '.join(f'{other} ({frequency:.6g} Hz)' for other, frequency in entries)
             emit(LogEvent(level, f"resonances of '{name}' {found} {tail}"))
@@ -395,9 +470,9 @@ class ResponseCheck:
 
 # ---- estimates: the search as the physics' own eigenfrequency study prices it ----
 def _window_search(spec, registry, physics_spec, parameters):
-    """(spec of the search as an eigenfrequency study, its solvers) of the physics the window of a frequency_response
-    follows; None for every other physics and study."""
-    if spec.study.type != FREQUENCY_RESPONSE_STUDY:
+    """(spec of the search as an eigenfrequency study, its solvers) of the physics the window of a study of
+    _SEARCH_STUDIES follows; None for every other physics and study."""
+    if spec.study.type not in _SEARCH_STUDIES:
         return None
     try:
         values = resolve_values(registry.study_type(spec.study.type).params, spec.study.settings or {}, parameters)
@@ -411,7 +486,7 @@ def _window_search(spec, registry, physics_spec, parameters):
     view.study = copy.copy(spec.study)
     view.study.type, view.study.settings = EIGENFREQUENCY_STUDY, {'n_resonances': values['window_modes']}
     solvers = resolved_solvers(view, registry, physics_spec, EIGENFREQUENCY_STUDY, parameters)
-    if not physics_type.solver_roles['eigen'].used_in(FREQUENCY_RESPONSE_STUDY):   # the solver's own host default
+    if not physics_type.solver_roles['eigen'].used_in(spec.study.type):   # the solver's own host default
         arpack = registry.solver_type('arpack_shift_invert')
         solvers['eigen'] = ResolvedSolver(arpack, resolve_values(arpack.params, {}, {}), None)
     return view, solvers

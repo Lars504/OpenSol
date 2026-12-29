@@ -81,6 +81,8 @@ coupling/definitions_magnetic_structures.py (coupled_pressure).
   resonances, and the force tensor costs m^4.
 - One harmonic: with drive levels as incident power over a frequency sweep the factor sits in the load
   (`drive_scale`), and `port.outputs` takes the incident waves off at factor 1, so scale the solution before.
+- `SteadyStateReport` keeps every column; only `table()` drops the port modes without power. Fold numbers from beyond the
+  range (`SteadyStates.beyond`) are not checked on the mesh: they go into notes, never into the table or its extras.
 
 ## beam_spot_coupling (`beam_spot.py`, triangles only)
 - Its membrane_thickness only feeds the slab reflectivity: the type has no thickness, and nothing checks it against
