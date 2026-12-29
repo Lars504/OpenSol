@@ -18,8 +18,9 @@ Read the first section always, then those of the files you touch (`grep '^#'`). 
 - It runs a private copy. `parameters=` and `backend=` reach model.json; live output off and `snapshots=False` do not.
 - With out_dir only argument errors, an unreadable model file and KeyboardInterrupt escape; every other failure is
   status 'failed' with summary.json and log.txt. Without it a failed build re-raises its exception and a failed run
-  raises RunError (its text ends with the warnings before the failure). 'timeout' returns partial results:
-  max_wall_time is checked at study checkpoints only.
+  raises RunError (its text ends with the warnings before the failure). `raise_on_failure` turns status 'failed' and
+  'partial' into RunError after the report, the Results closed: the exception must hold no session. 'timeout' returns
+  partial results: max_wall_time is checked at study checkpoints only.
 - The error of a failed run of a loop goes through `study.lost_run_text`: `study.distinct_errors` reads that ending to
   list each error once with the runs it stopped. The progress events print themselves (`__str__` in `study.py`).
 - A digest that fails is an {'error'} entry plus a warning, the status stays. A result the study does not solve for has

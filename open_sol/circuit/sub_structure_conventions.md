@@ -44,6 +44,9 @@ Equations, sources of the signs, normalisations and schemes are in the module he
 - Compare energies away from folds, or take fold states from the continuation: a double root is only good to about 1e-8,
   although root counting places the fold itself to 1e-14.
 - `max_step` of the continuation is in scaled units (amplitude over the largest linear response, mu in [0, 1]).
+- `KerrResonator.fano_phase` turns the whole lossless background (`_background`), never the resonance term alone: that
+  would break power conservation. It leaves kappa_in alone, so steady states and folds do not know it. A new geometry
+  with two ports takes its background from the same matrix (module header).
 - `KerrResonator.sweep` and `integrate` vectorise independent runs. `network.integrate` is a Python loop (tens of us per
   step): long nonlinear runs of large networks belong to the steady-state and continuation paths.
 - `KerrResonator.evolve` and `state_loss` have a step of their own (exponential, `resonator_dynamics`): `integrate` and

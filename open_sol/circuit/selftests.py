@@ -270,11 +270,13 @@ def _check_duffing(add):
 
 # ---- the resonator in time ----
 def check_circuit_resonator_time(add):
-    """KerrResonator from rows of result tables, two unequal ports, evolve (varying drives, noise) and state_loss."""
+    """KerrResonator from rows of result tables, two unequal ports, a background (fano_phase), evolve (varying
+    drives, noise) and state_loss."""
     import dataclasses
 
     from .network import CircuitNetwork
-    from .resonators import KerrResonator, modal_energy
+    from .resonators import KerrResonator, fit_resonance, modal_energy
+    from .sparameter_network import Circuit, Component, partial_reflector, phase_shifter
     omega0 = 2.0 * math.pi * _FREQUENCY
     left, right, internal = 3e4, 1e4, 2e4
     row = {'resonance_number': 1, 'frequency': _FREQUENCY, 'q_factor': omega0 / (left + right + internal),
@@ -313,6 +315,41 @@ def check_circuit_resonator_time(add):
     waves = drum.outgoing_waves(states['amplitude'], math.sqrt(power))
     _close(add, 'power_balance', sum(np.abs(wave) ** 2 for wave in waves.values()) + internal * states['energy'],
            power, _EXACT, scale=power)
+
+    # a way past the mode: two weak reflectors around a side mode, exact, against the resonator its fitted line gives
+    bare = KerrResonator(omega0, internal, left + right, geometry='side')
+
+    def matrix_of(frequency):
+        found = bare.scattering(2.0 * math.pi * frequency - omega0)
+        return np.moveaxis(np.array([[found['S11'], found['S21']], [found['S21'], found['S11']]]), 2, 0)
+
+    chain, detunings = Circuit(), np.linspace(-6.0, 6.0, 61) * bare.kappa
+    names = ('mirror_1', 'path_1', 'mode', 'path_2', 'mirror_2')
+    for name, part in zip(names, (partial_reflector(0.06), phase_shifter(1.1), Component(('in', 'out'), matrix_of),
+                                  phase_shifter(1.1), partial_reflector(0.06))):
+        chain.add(name, part)
+    for first, second in zip(names, names[1:]):
+        chain.connect(f'{first}.out', f'{second}.in')
+    chain.expose('mirror_1.in', 'left')
+    chain.expose('mirror_2.out', 'right')
+    matrix = chain.solve((omega0 + detunings) / (2.0 * math.pi)).s
+    fit = fit_resonance(omega0 + detunings, np.abs(matrix[:, 1, 0]) ** 2, 'side', fano=True)
+    skewed = KerrResonator(fit['omega0'], fit['kappa_i'], fit['kappa_e'], drum.kerr, 'side',
+                           fano_phase=fit['fano_phase'])
+    found = skewed.scattering(omega0 + detunings - skewed.omega0)
+    _close(add, 'fano_against_circuit', np.abs([found['S11'], found['S21']]),
+           np.abs([matrix[:, 0, 0], matrix[:, 1, 0]]), _FIT, scale=1.0, note=f"fano_phase {fit['fano_phase']:.3f} rad")
+    half = 0.5 * bare.kappa_e
+    turned = KerrResonator(omega0, internal, half, 0.0, 'two_port', half, 0.4 - 0.5 * math.pi).scattering(detunings)
+    _close(add, 'side_is_two_port', dataclasses.replace(bare, fano_phase=0.4).scattering(detunings)['S21'],
+           -np.exp(0.4j) * turned['S21'], _EXACT)
+    for name, mode in (('side', skewed), ('inline', dataclasses.replace(skewed, geometry='inline')),
+                       ('two_port', dataclasses.replace(drum, fano_phase=0.6))):
+        states = mode.steady_state(detuning, power)
+        waves = mode.outgoing_waves(states['amplitude'], math.sqrt(power))
+        left_over = sum(np.abs(wave) ** 2 for wave in waves.values()) + mode.kappa_i * states['energy']
+        _close(add, f'power_balance_{name}_background', left_over[[0, 2]], power, _EXACT, scale=power)
+    _raises(add, 'refuses_reflection_background', lambda: KerrResonator(omega0, internal, left, fano_phase=0.1))
 
     # a drive that jumps, against the closed form; a drive turning its phase = a detuned one
     linear, unit = dataclasses.replace(drum, kerr=0.0), 1.0 / drum.kappa

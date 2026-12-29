@@ -7,7 +7,7 @@ import re
 import types
 from dataclasses import MISSING, asdict, fields, is_dataclass
 
-from ..core.constants import FACE_LABELS, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ..core.constants import FACE_LABELS, FREE_MESH_KINDS, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.renderer import primary_field_info
 from ..materials import REGISTRY as MATERIAL_LIBRARY
 from ..materials import library_order
@@ -23,7 +23,7 @@ from .geometry import GEOMETRY_KINDS
 from .layout_rules import RULES as LAYOUT_RULES
 from .meshing import MAX_AXIS_CELLS, MAX_MESH_CELLS
 from .schema import (DERIVED_OPERATIONS, FIELD_DERIVED_OPERATIONS, INTERFACE_OPERATIONS, INTERFACE_PROJECTIONS,
-                     INTERFACE_VARIABLES, ISSUE_LEVELS, MESH_PARAMS, PARAM_KINDS,
+                     INTERFACE_VARIABLES, ISSUE_LEVELS, MESH_KIND_DEFAULTS, MESH_KINDS, MESH_PARAMS, PARAM_KINDS,
                      RESULT_KIND_DOCS, RESULT_KINDS, SELECTION_KINDS, SOLVER_ROLES, get_registry, node_label,
                      restricted_feature_precisions)
 from .spec import _NESTED_FIELDS, OUTER_FACES, RESERVED_ENTITY_NAMES, SPEC_VERSION, MeshSpec, ModelSpec
@@ -33,6 +33,10 @@ REGENERATE_COMMAND = 'python -m open_sol describe --update-reference'   # also i
 REFERENCE_FILE = 'api_reference.md'   # reference_files() keys = the files --update-reference writes beside the package
 TEMPLATES_FILE = 'api_templates.md'   # the template JSON (the main file's Templates section is an index)
 _CONTENTS_SPLIT_LINES = 400   # a '## ' section longer than this also lists its '### ' subsections in the contents
+# MeshSpec fields of some mesh kinds only, where no visible_if of MESH_PARAMS says so (validation refuses the others)
+_MESH_FIELD_KINDS = {'outer_dx': (TENSOR_MESH, TETRAHEDRON_MESH), 'outer_ratio': (TENSOR_MESH, TETRAHEDRON_MESH),
+                     'axes': (TENSOR_MESH, TETRAHEDRON_MESH), 'size_points': FREE_MESH_KINDS,
+                     'boundary_layers': FREE_MESH_KINDS, 'face_sizes': (TETRAHEDRON_MESH,)}
 _LEADING_TOPICS = ('spec', 'expressions', 'geometry', 'materials', 'mesh', 'solvers')
 _TRAILING_TOPICS = ('templates', 'results')
 SELFTEST_ABOUT = ('selftest checks the program itself, not a model of yours. To check a model: '
@@ -1423,8 +1427,10 @@ _RESULTS_NOTES = (
         'planes every snapshot holds], arrays (one line: how to read the curves and fields of this run as arrays; null '
         'without any), fields {key: field digest}, results {"physics.feature": result digest: of a curve '
         'only min / max, no arrays, or {kind, error: the result '
-        'failed}}, results_not_applicable {"physics.feature": {kind, filled_by [study types]}} (features whose result '
-        'this study type does not fill: no error, no warning), snapshot_times [s], snapshot_labels [text or null per '
+        'failed}}, results_not_applicable {"physics.feature": {kind, filled_by [study types], effect}} (features '
+        'whose result this study type does not fill: no error, no warning; effect: one sentence on what the feature '
+        'still does in this study, e.g. a port in an eigenfrequency study, "" when nothing), snapshot_times '
+        '[s], snapshot_labels [text or null per '
         'snapshot: "lambda = <nm> nm" for frequency_domain, "mode <k>: n_eff = <value>" for mode_analysis, '
         '"resonance <k>: lambda = <nm> nm, Q = '
         '<value>" for eigenfrequency (solid mechanics: "resonance <k>: f = <value> Hz"; optomechanics and '
@@ -1871,7 +1877,8 @@ _RESULTS_NOTES = (
         'run as a CircuitSpec. A run with a value outside the range of its component is counted as failed and named, '
         'never cut. progress(done, total). check_circuit(circuit, with_variation=True) checks without a run.',
         'run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, save_arrays=True, '
-        'parameters=None, backend=None, snapshots=True, html=False) -> Results: '
+        'parameters=None, backend=None, snapshots=True, html=False, raise_on_failure=False) -> Results: '
+        'spec: a ModelSpec, a dict in the form of the model file or the path of one, as for check; '
         'blocking, runs on the calling thread on the model\'s backend (backend \'auto\' | \'gpu\' | \'cpu\' overrides '
         'solver_defaults.backend, kept in model.json); snapshots=False stores only the final state (time_dependent: '
         'output_interval 0, n_snapshots 1; model.json keeps the model\'s values); html=True writes the web '
@@ -1880,7 +1887,9 @@ _RESULTS_NOTES = (
         'first stored field), a path to that '
         'file; listed in summary files.pages, a warning when it could not be written; progress=True prints a short '
         'line per event; progress(event) receives every event except live frames, str(event) is its line. '
-        'With out_dir it always writes summary.json and log.txt and never raises (except KeyboardInterrupt); '
+        'With out_dir it always writes summary.json and log.txt and never raises (except KeyboardInterrupt), so a '
+        "script looks at Results.status first; raise_on_failure=True raises RunError for status 'failed' and "
+        "'partial' (failed sweep values), after the report is written, with .errors and the closed .results; "
         'without out_dir a failed build re-raises its exception (ModelError with .issues), a failed run raises '
         'RunError(message, traceback, warnings) whose text ends with the warnings before the failure, and a '
         'timeout returns normally. progress=True prints to stdout '
@@ -2220,9 +2229,9 @@ def reference_files(registry=None) -> dict:
 
 
 def describe_topics(registry=None) -> list:
-    """Valid topics in reference order: model sections, physics types, '<physics>.<feature>', coupling and study
-    types (each sorted by name), templates, results, selftests; a name shared with a physics type resolves to the
-    physics."""
+    """Valid topics in reference order: model sections, 'mesh.<kind>', physics types, '<physics>.<feature>', coupling
+    and study types (each sorted by name), templates, results, selftests; a name shared with a physics type resolves
+    to the physics."""
     registry = get_registry() if registry is None else registry
     return list(dict.fromkeys(topic for _, names in _topic_groups(registry) for topic in names))
 
@@ -2234,6 +2243,7 @@ def _topic_groups(registry):
     shared_names = [feature.name for feature in registry.shared_features()]
     return [
         *[(topic, [topic]) for topic in _LEADING_TOPICS],
+        ('`mesh.<kind>` of each mesh kind', [f'mesh.{kind}' for kind in MESH_KINDS]),
         *[(name, [name]) for name in shared_names],
         ('each physics type name', [physics_type.name for physics_type in physics_types]),
         ('`<physics>.<feature>`', [f'{physics_type.name}.{feature.name}' for physics_type in physics_types
@@ -2271,7 +2281,9 @@ def _table_problems():
             + _key_problems('FUNCTION_DESCRIPTIONS (model/expressions.py)', FUNCTION_DESCRIPTIONS, FUNCTION_ARITY)
             + _key_problems('CONSTANT_DESCRIPTIONS (model/expressions.py)', CONSTANT_DESCRIPTIONS, BUILTIN_CONSTANTS)
             + _key_problems('_PARAM_KIND_HELP (model/describe.py)', _PARAM_KIND_HELP, PARAM_KINDS)
-            + _key_problems('_SPEC_FIELD_HELP (model/describe.py)', _SPEC_FIELD_HELP, spec_field_keys))
+            + _key_problems('_SPEC_FIELD_HELP (model/describe.py)', _SPEC_FIELD_HELP, spec_field_keys)
+            + [f'_MESH_FIELD_KINDS (model/describe.py) has {name}, which MeshSpec has not'
+               for name in _MESH_FIELD_KINDS if name not in {spec_field.name for spec_field in fields(MeshSpec)}])
 
 
 def _key_problems(table_name, table, documented_keys):
@@ -2340,6 +2352,8 @@ def _topic_sections(registry, topic) -> set:
         return {topic}
     if topic in ('results', _SELFTESTS_TOPIC):
         return {'results', _SELFTESTS_TOPIC}
+    if topic.startswith('mesh.'):
+        return {'mesh'}
     if any(feature.name == topic for feature in registry.shared_features()):
         return {'shared_features', 'results'}
     if any(physics_type.name == topic for physics_type in registry.physics_types()):
@@ -2358,6 +2372,8 @@ def _topic_view(reference, topic):
         return {topic: reference[topic]}
     if topic == _SELFTESTS_TOPIC:
         return {_SELFTESTS_TOPIC: reference['results']['selftests']}
+    if topic.startswith('mesh.'):
+        return {'mesh': reference['mesh']['kinds'][topic.removeprefix('mesh.')]}
     if topic in reference.get('shared_features', {}):
         return {'shared_features': {topic: _with_result_keys(reference['shared_features'][topic], reference)}}
     physics_types = reference.get('physics_types', {})   # absent for a coupling / study topic (_topic_sections)
@@ -2716,62 +2732,97 @@ def _mesh_section(physics_types):
                         for feature in physics_type.features if feature.requires_uniform_mesh]
     on_triangles, on_tetrahedra = ([physics_type.name for physics_type in physics_types if kind in physics_type.grids]
                                    for kind in (TRIANGLE_MESH, TETRAHEDRON_MESH))
+    notes = [   # (the mesh kinds a note is about, its text)
+        (MESH_KINDS,
+         'Per-physics meshes: every mesh spans the same domain; its padding (PML, mirror ghosts) and auto sizes '
+         'come from the physics on it only. One mesh is required for all EM physics, physics joined by a coupling '
+         'whose type does not transfer across meshes, a feature naming another physics, and every physics of a '
+         'thermal_noise, optomechanics, quantum_noise or nonlinear_frequency_domain study (validation errors), '
+         'except a physics a feature reads by point location (optomechanical_coupling naming em_fdfd_3d: the '
+         'optics may run on a tensor grid beside the solid\'s tetrahedra).'
+         ' Cross-mesh '
+         'couplings interpolate fields (linear between cell centres, edge-extended into padding) and move '
+         'densities conservatively (window totals kept); a state-dependent material property reads fields of '
+         'another mesh interpolated. A mesh no physics uses is a warning and is not built. Fields and feature '
+         "results live on their physics' own mesh (FieldData / saved fields name it); a derived value is "
+         'evaluated on the mesh of the first physics (model order) its expression names, the other fields '
+         'interpolated onto it (validate lists them as info).'),
+        ((TRIANGLE_MESH,),
+         'Mesh kind triangles (2D Cartesian models): free triangles following curved boundaries, for the types '
+         f"that declare them ({', '.join(on_triangles) or 'none registered'}; some only in one study, validation "
+         'names the limits). dx = maximum element size, max_ratio = growth rate (null: 1.3), refinements = '
+         'maximum sizes in / along / at their objects, h_min (null: dx / 100), curvature_factor along circle '
+         'and ellipse edges; auto: the wavelength rule with points_per_wavelength (null: 5), else the '
+         'physics-controlled rule; the absorbing ring has pml_layers structured layers.'),
+        ((TETRAHEDRON_MESH,),
+         'Mesh kind tetrahedra (3D Cartesian models): for '
+         f"{', '.join(on_tetrahedra) or 'none registered'} (em_fdfd_3d: its eigenfrequency study, Nedelec edge "
+         'elements by the discretization setting). Sizes as triangles with mesher gmsh, as a tensor mesh with '
+         'builtin; see mesher and sweep_axis. The PML is a '
+         'shell of pml_cells x dx outside every cpml face meshed like the window. Fields are sampled on a uniform '
+         'lattice over the window (cut planes, profiles, volumes); derived values of fields reduce degree-4 '
+         'quadrature points of the window (or selected) elements and their mirror images (not yet: interface '
+         'selections, fields of physics on other meshes).'),
+        ((TENSOR_MESH,),
+         'No physics boundary configuration -> no PML. EM CPML cells (pml_cells per cpml face; dx wide on a '
+         'uniform grid, on a graded one growing by max_ratio from the window edge cell up to the base size) are '
+         'added outside the domain, so the physical domain keeps its size and the grid grows.'),
+        (MESH_KINDS,
+         'Several physics may define the boundary configuration when they agree (equal face types, CPML and Bloch '
+         'settings), else a validation error.'),
+        ((TENSOR_MESH,),
+         'E_z and H_z pec / pmc walls are half a cell apart (E_z pec at the outermost cell centre, H_z pec on its '
+         'inner face); symmetric / antisymmetric mirror planes coincide.'),
+        ((TENSOR_MESH,),
+         'A uniform mesh has ceil(size / dx) cells per axis, so the meshed window (Domain.physical_extent) can be '
+         'one cell larger than size_x / size_y.'),
+        ((TENSOR_MESH,),
+         'nonuniform and auto fall back to a uniform grid when no refinement is finer than the base size, or at '
+         'the finest target when an enabled feature requires a uniform mesh '
+         f"({', '.join(uniform_features) or 'none registered'}); the note in check.json mesh says why."),
+        ((TENSOR_MESH,),
+         'Refinements apply in nonuniform and auto modes only: each refines the columns and rows spanned by its '
+         'object plus margin to its dx; rectangle edges inside the domain become cell edges (no staircase), so a '
+         'gap between two such edges narrower than dx (but >= 0.25 dx) gets cells of its width, which can set the '
+         'time step; auto mode adds one refinement per material object by its refractive index. MeshSpec.axes '
+         'adds a per-axis max_ratio, coordinate bands and custom edges or uniform / geometric / tanh segments '
+         '(replacing that axis, PML padding as usual); outer_dx grows the cells beyond the refined core. The '
+         'RefinementSpec and MeshAxisSpec fields are listed under spec.'),
+        ((TENSOR_MESH,),
+         'Time step with EM: dt = courant_factor * dx / (c * sqrt(2)) on a uniform mesh (3D: c * sqrt(3); graded: '
+         'the limit of the finest cells); the merged courant factor is the smallest declared (default 0.99). '
+         'check.json study shows dt_estimate and n_steps.'),
+    ]
     return {
         'about': 'ModelSpec.meshes sets the cell sizes, one MeshSpec per mesh; each physics runs on one '
                  '(PhysicsSpec.mesh, "" = the first). check.json reports the resulting grids (cells, dx range, dt, '
                  'PML cells) before any GPU work.',
-        'notes': [
-            'Per-physics meshes: every mesh spans the same domain; its padding (PML, mirror ghosts) and auto sizes '
-            'come from the physics on it only. One mesh is required for all EM physics, physics joined by a coupling '
-            'whose type does not transfer across meshes, a feature naming another physics, and every physics of a '
-            'thermal_noise, optomechanics, quantum_noise or nonlinear_frequency_domain study (validation errors), '
-            'except a physics a feature reads by point location (optomechanical_coupling naming em_fdfd_3d: the '
-            'optics may run on a tensor grid beside the solid\'s tetrahedra).'
-            ' Cross-mesh '
-            'couplings interpolate fields (linear between cell centres, edge-extended into padding) and move '
-            'densities conservatively (window totals kept); a state-dependent material property reads fields of '
-            'another mesh interpolated. A mesh no physics uses is a warning and is not built. Fields and feature '
-            "results live on their physics' own mesh (FieldData / saved fields name it); a derived value is "
-            'evaluated on the mesh of the first physics (model order) its expression names, the other fields '
-            'interpolated onto it (validate lists them as info).',
-            'Mesh kind triangles (2D Cartesian models): free triangles following curved boundaries, for the types '
-            f"that declare them ({', '.join(on_triangles) or 'none registered'}; some only in one study, validation "
-            'names the limits). dx = maximum element size, max_ratio = growth rate (null: 1.3), refinements = '
-            'maximum sizes in / along / at their objects, h_min (null: dx / 100), curvature_factor along circle '
-            'and ellipse edges; auto: the wavelength rule with points_per_wavelength (null: 5), else the '
-            'physics-controlled rule; the absorbing ring has pml_layers structured layers.',
-            'Mesh kind tetrahedra (3D Cartesian models): for '
-            f"{', '.join(on_tetrahedra) or 'none registered'} (em_fdfd_3d: its eigenfrequency study, Nedelec edge "
-            "elements by the discretization setting). Sizes as triangles; see mesher and sweep_axis. The PML is a "
-            'shell of pml_cells x dx outside every cpml face meshed like the window. Fields are sampled on a uniform '
-            'lattice over the window (cut planes, profiles, volumes); derived values of fields reduce degree-4 '
-            'quadrature points of the window (or selected) elements and their mirror images (not yet: interface '
-            'selections, fields of physics on other meshes).',
-            'No physics boundary configuration -> no PML. EM CPML cells (pml_cells per cpml face; dx wide on a '
-            'uniform grid, on a graded one growing by max_ratio from the window edge cell up to the base size) are '
-            'added outside the domain, so the physical domain keeps its size and the grid grows.',
-            'Several physics may define the boundary configuration when they agree (equal face types, CPML and Bloch '
-            'settings), else a validation error. E_z and H_z pec / pmc walls are half a cell apart (E_z pec at the '
-            'outermost cell centre, H_z pec on its inner face); symmetric / antisymmetric mirror planes coincide.',
-            'A uniform mesh has ceil(size / dx) cells per axis, so the meshed window (Domain.physical_extent) can be '
-            'one cell larger than size_x / size_y.',
-            'nonuniform and auto fall back to a uniform grid when no refinement is finer than the base size, or at '
-            'the finest target when an enabled feature requires a uniform mesh '
-            f"({', '.join(uniform_features) or 'none registered'}); the note in check.json mesh says why.",
-            'Refinements apply in nonuniform and auto modes only: each refines the columns and rows spanned by its '
-            'object plus margin to its dx; rectangle edges inside the domain become cell edges (no staircase), so a '
-            'gap between two such edges narrower than dx (but >= 0.25 dx) gets cells of its width, which can set the '
-            'time step; auto mode adds one refinement per material object by its refractive index. MeshSpec.axes '
-            'adds a per-axis max_ratio, coordinate bands and custom edges or uniform / geometric / tanh segments '
-            '(replacing that axis, PML padding as usual); outer_dx grows the cells beyond the refined core. The '
-            'RefinementSpec and MeshAxisSpec fields are listed under spec.',
-            'Time step with EM: dt = courant_factor * dx / (c * sqrt(2)) on a uniform mesh (3D: c * sqrt(3); graded: '
-            'the limit of the finest cells); the merged courant factor is the smallest declared (default 0.99). '
-            'check.json study shows dt_estimate and n_steps.',
-        ],
+        'notes': [text for _, text in notes],
         'limits': {'max_cells': MAX_MESH_CELLS, 'max_cells_per_axis': MAX_AXIS_CELLS},
         'params': [_param_entry(param) for param in MESH_PARAMS],
+        'kinds': {kind: {'kind': kind, 'label': label,
+                         'physics_types': [physics_type.name for physics_type in physics_types
+                                           if kind in physics_type.grids],
+                         'null_defaults': dict(MESH_KIND_DEFAULTS[kind]),
+                         'notes': [text for kinds, text in notes if kind in kinds],
+                         'params': [_param_entry(param) for param in _mesh_params_of(kind)],
+                         'fields': [_spec_field_entry(MeshSpec, spec_field) for spec_field in fields(MeshSpec)
+                                    if _mesh_param(MeshSpec, spec_field.name) is None
+                                    and kind in _MESH_FIELD_KINDS.get(spec_field.name, MESH_KINDS)]}
+                  for kind, label in _mesh_param(MeshSpec, 'kind').choice_labels},
     }
+
+
+def _mesh_params_of(kind):
+    """The MESH_PARAMS a mesh of this kind uses: those whose visible_if can hold on it, without the ones that
+    _MESH_FIELD_KINDS gives to others."""
+    params = {param.name: param for param in MESH_PARAMS}
+
+    def applies(param):
+        return not param.visible_if or any(kind in accepted if controller == 'kind' else applies(params[controller])
+                                           for controller, accepted in param.visible_if)
+
+    return [param for param in MESH_PARAMS if applies(param) and kind in _MESH_FIELD_KINDS.get(param.name, MESH_KINDS)]
 
 
 def _solvers_section(registry, physics_types):
@@ -3232,11 +3283,22 @@ def _materials_blocks(section):
 
 
 def _mesh_blocks(section):
+    if 'kind' in section:   # topic mesh.<kind>
+        return [*_mesh_kind_head(section), _bullets(section['notes']), ['### Mesh settings (MeshSpec fields)'],
+                _params_lines(section['params']), ['### Lists (MeshSpec fields)'],
+                [line for entry in section['fields'] for line in _spec_field_lines(entry)]]
     limits = section['limits']
     limit_line = (f"Limits: {limits['max_cells']:,} cells and {limits['max_cells_per_axis']:,} cells per axis, PML "
                   'cells included; a larger mesh fails before any meshing.')
     return [['## Mesh'], [section['about']], _bullets(section['notes'] + [limit_line]),
             ['### Mesh settings (MeshSpec fields)'], _params_lines(section['params'])]
+
+
+def _mesh_kind_head(section):
+    defaults = ', '.join(f'{name} {value:g}' for name, value in section['null_defaults'].items())
+    return [[f"## Mesh kind `{section['kind']}` - {section['label']}"],
+            [f"The settings and notes that apply to it; all kinds: describe mesh. Null stands for {defaults}. Physics "
+             f"types that run on it: {_names_text(section['physics_types'])}."]]
 
 
 def _solvers_blocks(section):

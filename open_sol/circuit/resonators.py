@@ -23,6 +23,20 @@ membrane's resonance table and the solid's Duffing and Kerr tables, and the Lore
 #               its own: kappa_e to the guide that drives,                S11 = -1 + kappa_e chi
 #               kappa_out to the other; kappa = kappa_i +
 #               kappa_e + kappa_out (inline: kappa_e = kappa_out, there written as the halves of one kappa_e)
+# Background (fano_phase theta, side / inline / two_port): with s_out = C s_in + D a, da/dt = .. + D^T s_in, energy
+# conservation and time reversal ask for D^+ D = kappa_1 + kappa_2 and C conj(D) = -D of the lossless reciprocal
+# scattering C of the guide without the mode. Reference planes where D is real, D = v = (sqrt kappa_1, sqrt kappa_2):
+# C v = -v leaves C one angle, C = -(v v^T + exp(-2 j theta) w w^T) / |v|^2 with w = (sqrt kappa_2, -sqrt kappa_1):
+#   inline, two_port  C11 = -1 + (1 - exp(-2 j theta)) kappa_2 / (kappa_1 + kappa_2),
+#                     C21 = (exp(-2 j theta) - 1) sqrt(kappa_1 kappa_2) / (kappa_1 + kappa_2),  S = C + v v^T chi:
+#                     a direct path between the guides, |C21| <= 2 sqrt(kappa_1 kappa_2) / (kappa_1 + kappa_2)
+#   side              the same matrix at theta - pi / 2 with kappa_1 = kappa_2, times -exp(j theta) (planes where C21
+#                     is real): C11 = j sin(theta), C21 = cos(theta), S = C - exp(j theta) (kappa_e / 2) chi, so
+#                     S21 / C21 = 1 - (kappa_e / 2) (1 + j tan(theta)) chi: theta is the fano_phase of fit_resonance.
+# The rates |D|^2 do not depend on theta: neither do kappa_in, the steady states and the fold powers. S11 of inline is
+# a side line too: S11 / C11 = 1 - (kappa_e / 2) (1 + j tan(theta)) chi. A mode beside a guide with unequal rates into
+# its ends needs no second angle but |C11| >= |kappa_1 - kappa_2| / (kappa_1 + kappa_2): two_port at theta - pi / 2,
+# whose S21 / C21 = 1 - ((kappa_1 + kappa_2) / 2) (1 + j tan(theta)) chi.
 # Linear extremes at Delta = 0: reflection |S11|^2 = ((kappa_e - kappa_i) / kappa)^2 (under / over coupling alike),
 # side |S21|^2 = (kappa_i / kappa)^2 and |S11|^2 = (kappa_e / kappa)^2, travelling |S21|^2 = ((kappa_i - kappa_e) /
 # kappa)^2, inline |S21|^2 = (kappa_e / kappa)^2, two_port |S21|^2 = 4 kappa_e kappa_out / kappa^2; every line has FWHM
@@ -75,6 +89,7 @@ GEOMETRIES = ('reflection', 'side', 'travelling', 'inline', 'two_port')
 REGIMES = ('under', 'over')
 _INPUT_FRACTION = {'reflection': 1.0, 'side': 0.5, 'travelling': 1.0, 'inline': 0.5,
                    'two_port': 1.0}   # kappa_in / kappa_e
+_BACKGROUND_GEOMETRIES = ('side', 'inline', 'two_port')   # where the wave has a way past the mode (fano_phase)
 _EXTERNAL_FRACTION = {'reflection': 1.0, 'side': 0.5, 'travelling': 1.0}   # f of rho = -f kappa_e exp(j theta)
 SQRT3 = math.sqrt(3.0)
 ONSET_SCALED_DETUNING = SQRT3                 # d at the onset of bistability
@@ -89,6 +104,7 @@ _AMPLITUDE_COLUMNS = ('amplitude_frequency_coefficient', 'backbone_coefficient',
 _LOSS_SUM_TOLERANCE = 1e-2    # |sum of the loss columns - omega0 / Q| / (omega0 / Q) of a consistent row
 _LOSSLESS = 1e-11             # rate / omega0 that a table's infinite q_factor may stand for
 _NO_LOSS = 1e-6               # a loss rate below this share of the sum is round-off (a small negative one too)
+_NO_DISCRIMINANT = 1e-9       # fit of |S|^2: a discriminant / kappa^2 above minus this is the round-off of 0
 _SIDE_ASYMMETRY = 1e-2        # |rate_1 - rate_2| / sum of the two guide ends that 'side' takes for equal
 
 
@@ -266,13 +282,22 @@ class KerrResonator:
     guides, 'side' beside a guide, 'travelling' a ring, 'inline' between two guides that take equal halves of kappa_e;
     module header for kappa_in and the S-parameters). kappa_e = 0 is a portless mode driven by a
     force (drive rates only). kappa_out [rad/s] belongs to geometry 'two_port' alone: the rate into the second port,
-    where kappa_e is that of the port the drive comes in at (driven from the other side: swap the two)."""
+    where kappa_e is that of the port the drive comes in at (driven from the other side: swap the two).
+
+    fano_phase [rad]: part of the wave takes another way than through the mode, which skews the line (a
+    Fano line); every lossless background conserves power, and the switching powers do not depend on it. 0: none.
+    'side': the guide reflects by itself (sin^2 of the angle, cos^2 passes); it is the 'fano_phase' that
+    fit_resonance(omega, S21, 'side', fano=True) gives. 'inline', 'two_port': a direct path between the guides (of
+    'inline' sin^2 of the angle passes; fit S11 as 'side' for it). A mode beside a guide with unequal rates into its
+    two ends: 'two_port' with the angle of 'side' - pi/2 (the 'side' fit of its S21 gives this angle and, as kappa_e,
+    the sum of the two rates). The other geometries have one way only: 0."""
     omega0: float
     kappa_i: float
     kappa_e: float = 0.0
     kerr: float = 0.0
     geometry: str = 'reflection'
     kappa_out: float = 0.0
+    fano_phase: float = 0.0
 
     def __post_init__(self):
         _positive('omega0', self.omega0)
@@ -287,6 +312,14 @@ class KerrResonator:
         if not math.isfinite(float(self.kerr)):
             raise ValueError(f'KerrResonator: kerr must be finite, got {self.kerr!r}')
         input_rate(self.kappa_e, self.geometry)
+        if not abs(float(self.fano_phase)) <= math.pi:
+            raise ValueError(f'KerrResonator: fano_phase must be an angle in rad within -pi .. pi, got '
+                             f'{self.fano_phase!r}')
+        if self.fano_phase != 0.0 and self.geometry not in _BACKGROUND_GEOMETRIES:
+            raise ValueError(f"KerrResonator: geometry {self.geometry!r} has no second way for the wave: fano_phase "
+                             f"belongs to {', '.join(_BACKGROUND_GEOMETRIES)}")
+        if self.fano_phase != 0.0 and self.kappa_e + self.kappa_out == 0.0:
+            raise ValueError('KerrResonator: fano_phase needs a port (kappa_e or kappa_out > 0)')
 
     @classmethod
     def from_quality(cls, omega0, quality_factor, external_quality=math.inf, kerr=0.0, geometry='reflection'):
@@ -322,8 +355,12 @@ class KerrResonator:
         row has an internal loss already.
 
         kerr is per J of the body that modal_mass is the mass of (a shift_per_energy column counts the whole body). The
-        membrane's table gives that of the whole film; the solid's of the drawn part: of a half or quarter model multiply
-        it by 2 per mirror plane, or energies, powers and thermal noise are those of the drawn part. Planar 2D and 1D models: per J/m."""
+        membrane's table gives that of the whole film; the solid's of the drawn part: of a half or quarter model
+        multiply it by 2 per mirror plane, or energies, powers and thermal noise are those of the drawn part. Planar 2D
+        and 1D models: per J/m.
+
+        The table does not say what the guide does without the mode, so fano_phase is 0: fit it to the S-parameters
+        of a frequency sweep (fit_resonance), then dataclasses.replace(resonator, fano_phase=...)."""
         row = _table_row(row, resonance_number)
         omega0 = 2.0 * math.pi * _positive("the row's frequency [Hz]", _cell(row, 'frequency'))
         ports, internal, total = _row_losses(row, omega0)
@@ -340,7 +377,9 @@ class KerrResonator:
         if geometry == 'side' and kappa_out is not None:
             if abs(kappa_e - kappa_out) > _SIDE_ASYMMETRY * (kappa_e + kappa_out):
                 raise ValueError(f"geometry 'side' radiates equally into both ends of its guide, the row has "
-                                 f"{kappa_e:.6g} and {kappa_out:.6g} rad/s: a drum between two guides is 'two_port'")
+                                 f"{kappa_e:.6g} and {kappa_out:.6g} rad/s: take 'two_port', for a drum "
+                                 "between two guides as it is, for one beside a guide with fano_phase = -pi/2 (the "
+                                 'guide then reflects as little as such rates allow)')
             kappa_e, kappa_out = kappa_e + kappa_out, None
         if (geometry == 'two_port') != (kappa_out is not None):
             raise ValueError(f"geometry {geometry!r} does not fit "
@@ -397,6 +436,15 @@ class KerrResonator:
                 'stable': np.isfinite(energy) & (growth < 0.0),
                 'n_roots': np.where(np.isfinite(energy[..., 1]), 3, 1)}
 
+    def _background(self) -> tuple:
+        """(C11, C21, phase factor of the emitted waves) of the guides without the mode (module header)."""
+        theta = float(self.fano_phase)
+        if self.geometry == 'side':
+            return 1j * math.sin(theta), math.cos(theta), complex(math.cos(theta), math.sin(theta))
+        share = 0.5 if self.geometry == 'inline' else self.kappa_out / ((self.kappa_e + self.kappa_out) or 1.0)
+        turned = 1.0 - complex(math.cos(2.0 * theta), -math.sin(2.0 * theta))
+        return -1.0 + turned * share, -turned * math.sqrt(share * (1.0 - share)), 1.0
+
     def scattering(self, detuning, energy=0.0) -> dict:
         """{'S11'[, 'S21']} of the geometry (S11 at the port the drive comes in) at detunings Delta [rad/s] with
         stored energies n [J] (the Kerr-shifted line; a steady_state 'energy' column per branch), broadcast; reflection
@@ -406,13 +454,15 @@ class KerrResonator:
         ke = self.kappa_e
         if self.geometry == 'reflection':
             return {'S11': -1.0 + ke * chi}
-        if self.geometry == 'side':
-            return {'S11': -0.5 * ke * chi, 'S21': 1.0 - 0.5 * ke * chi}
         if self.geometry == 'travelling':
             return {'S11': np.zeros_like(chi), 'S21': 1.0 - ke * chi}
+        reflected, passed, phase = self._background()
+        if self.geometry == 'side':
+            line = phase * (0.5 * ke * chi)
+            return {'S11': reflected - line, 'S21': passed - line}
         if self.geometry == 'two_port':
-            return {'S11': -1.0 + ke * chi, 'S21': math.sqrt(ke * self.kappa_out) * chi}
-        return {'S11': -1.0 + 0.5 * ke * chi, 'S21': 0.5 * ke * chi}
+            return {'S11': reflected + ke * chi, 'S21': passed + math.sqrt(ke * self.kappa_out) * chi}
+        return {'S11': reflected + 0.5 * ke * chi, 'S21': passed + 0.5 * ke * chi}
 
     def outgoing_waves(self, amplitude, wave) -> dict:
         """{'reflected'[, 'transmitted']} [sqrt(W)]: the waves leaving at the ports (|.|^2 = power) for mode amplitudes
@@ -424,12 +474,13 @@ class KerrResonator:
         emitted = math.sqrt(self.input_rate) * b
         if self.geometry == 'reflection':
             return {'reflected': emitted - s}
-        if self.geometry == 'side':
-            return {'reflected': -emitted, 'transmitted': s - emitted}
         if self.geometry == 'travelling':
             return {'reflected': np.zeros_like(emitted), 'transmitted': s - emitted}
+        reflected, passed, phase = self._background()
+        if self.geometry == 'side':
+            return {'reflected': reflected * s - phase * emitted, 'transmitted': passed * s - phase * emitted}
         second = emitted if self.geometry == 'inline' else math.sqrt(self.kappa_out) * b
-        return {'reflected': emitted - s, 'transmitted': second}
+        return {'reflected': reflected * s + emitted, 'transmitted': passed * s + second}
 
     def bistability_onset(self) -> dict:
         """The cusp: {'detuning' sign(K) sqrt(3) kappa / 2 [rad/s], 'drive_rate' R_c = kappa^3 / (3 sqrt(3) |K|) [W],
@@ -755,8 +806,12 @@ def fit_resonance(omega, response, geometry='side', regime=None, fano=False, del
     plane delay [s]) and fitted as c0 + c1 chi (Fano phase always free); |S|^2 data as B + (A + C (omega - omega0)) /
     ((omega - omega0)^2 + kappa^2 / 4) (C only with fano=True). {'omega0', 'kappa', 'kappa_i', 'kappa_e' [rad/s],
     'background' (c0 complex, or B), 'fano_phase' [rad], 'residual' (rms misfit / rms line), 'geometry'}; kappa_e
-    by the module header's rules. ValueError: |S|^2 of reflection / travelling without regime ('under' / 'over'),
-    inline |S|^2 with fano, or a fitted line outside 0 <= kappa_e <= kappa (wrong geometry, background or delay)."""
+    by the module header's rules. A side line goes on as KerrResonator(fit['omega0'], fit['kappa_i'], fit['kappa_e'],
+    kerr, 'side', fano_phase=fit['fano_phase']): its S21 is normalised to a lossless guide, where |background| =
+    cos(fano_phase); what the data have less is loss on the way. (inline: 'fano_phase' is the phase of the line itself,
+    a reference plane, not KerrResonator's: fit S11 as 'side'.) ValueError: |S|^2 of reflection / travelling without
+    regime ('under' / 'over'), inline |S|^2 with fano, or a fitted line outside 0 <= kappa_e <= kappa (wrong geometry,
+    background or delay)."""
     from scipy.optimize import least_squares
     if geometry not in GEOMETRIES:
         raise ValueError(f"fit_resonance: geometry must be one of {', '.join(GEOMETRIES)}, got {geometry!r}")
@@ -840,6 +895,8 @@ def fit_resonance(omega, response, geometry='side', regime=None, fano=False, del
                 raise ValueError(f'fit_resonance: a {geometry} line needs a positive background level')
             imag = c_true / (2.0 * background)
             disc = kappa * kappa - 4.0 * (imag * imag - a_true / background)
+            if -_NO_DISCRIMINANT * kappa * kappa <= disc < 0.0:   # a lossless side line has 0
+                disc = 0.0
             if disc < 0.0:
                 raise ValueError(f'fit_resonance: the fitted |S|^2 line (depth / width) fits no {geometry} resonator '
                                  '(negative discriminant): wrong geometry or background')
