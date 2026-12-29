@@ -224,10 +224,12 @@ class PiezoSystem:
         self.free = ~(fixed | held_potential | tied)
         # the driven solves' map x = T x_r + fixed and its free columns: G, or G P of a Bloch cell (header)
         self._bloch_phase = None
-        self._drive_map, self._drive_free, self._drive_reduced = self.column_map, self.free, self.reduced
+        self._drive_map, self._drive_free = self.column_map, self.free
+        self._static_map, self._static_reduced = self.column_map, self.reduced   # a Bloch cell: G P at phase 1
+        self._gauge = None          # bloch3d.CellGauge over the coupled dofs of a periodic cell's static solves
+        self._dead_load = None      # and the body forces and tractions of its load (set_static_cell)
         if bloch is not None:
             self._tie_bloch(*bloch)
-        self._free_dofs = np.flatnonzero(self._drive_free)
         self.pencil_operator = operator   # of the modal and harmonic solves (set_pencil)
         self._runtime = runtime
         self._factor = None
@@ -238,8 +240,9 @@ class PiezoSystem:
         self._harmonic_gas = None   # the one _harmonic holds
 
     def _tie_bloch(self, master, phase) -> None:
-        """The driven solves' map G P of the Bloch ties (master, phase) over the coupled dofs; ValueError where a
-        periodic pair is held on one side only or a tied electrode reaches a periodic side."""
+        """The driven solves' map G P of the Bloch ties (master, phase) over the coupled dofs and the static ones' at
+        phase 1; ValueError where a periodic pair is held on one side only or a tied electrode reaches a periodic
+        side."""
         import scipy.sparse
         master = np.asarray(master, dtype=np.int64)
         phase = np.asarray(phase)
@@ -261,13 +264,24 @@ class PiezoSystem:
         self._bloch_phase, self._bloch_master = phase, master
         self._drive_map = (self.column_map @ ties).tocsr()
         self._drive_free = self.free & ~paired
-        self._drive_reduced = None   # G P congruence: made by the first static solve
+        static_ties = scipy.sparse.csr_matrix((np.ones(n_dofs), (identity, master)), shape=(n_dofs, n_dofs))
+        self._static_map = (self.column_map @ static_ties).tocsr()
+        self._static_reduced = None   # its congruence: made by the first static solve
 
-    def _check_periodic_values(self, fixed) -> None:
-        """ValueError when held values contradict the Bloch phase between the two periodic sides."""
+    def set_static_cell(self, gauge, dead_load, bloch=None) -> None:
+        """What the static solves of a periodic cell need: the gauge of its free rigid motions (bloch3d.CellGauge over
+        the vector dofs, which come first here, or None), the body forces and tractions of the load on them (its
+        balance) and, where they were not given at the start, its ties (master, phase)."""
+        self._dead_load = dead_load
+        self._gauge = None if gauge is None else gauge.coupled(int(self.operator.shape[0]))
+        if bloch is not None and self._bloch_phase is None:
+            self._tie_bloch(*bloch)
+
+    def _check_periodic_values(self, fixed, static) -> None:
+        """ValueError when held values contradict the phase between the two periodic sides (static: 1)."""
         if self._bloch_phase is None:
             return
-        jump = np.abs(fixed - self._bloch_phase * fixed[self._bloch_master])
+        jump = np.abs(fixed - (1.0 if static else self._bloch_phase) * fixed[self._bloch_master])
         # exact pairs up to round-off: a voltage or displacement held at the same value on both sides at phase 1
         if jump.max(initial=0.0) > 1e-9 * np.abs(fixed).max(initial=0.0):
             raise ValueError(f'{self._label()}: a voltage or prescribed displacement on the periodic sides differs '
@@ -293,7 +307,8 @@ class PiezoSystem:
 
     @property
     def drive_map(self):
-        """(T host CSR (n, n), bool free columns) of the static and driven solves: x = T x_r + fixed."""
+        """(T host CSR (n, n), bool free columns) of the driven solves (and of the static ones, at phase 1 in a Bloch
+        cell): x = T x_r + fixed."""
         return self._drive_map, self._drive_free
 
     def fixed_and_load(self, load, held_values) -> tuple:
@@ -315,7 +330,7 @@ class PiezoSystem:
         """The static factor of the free reduced operator (None before the first static solve)."""
         return self._factor
 
-    def _fixed_and_load(self, load, held_values):
+    def _fixed_and_load(self, load, held_values, static=False):
         """(fixed values, load) host float64 over every dof: held displacements [m] and voltage electrodes at their
         voltage, the load [N/m 2D, N 3D] on the u rows (inputs over displacement_dofs, flattened in their order)."""
         n_dofs = int(self.operator.shape[0])
@@ -327,7 +342,7 @@ class PiezoSystem:
                 fixed[np.asarray(electrode.dofs, dtype=np.int64)] = float(electrode.voltage)
         full_load = np.zeros(n_dofs, dtype=np.float64)
         full_load[self.displacement_dofs] = np.asarray(load, dtype=np.float64).reshape(-1)
-        self._check_periodic_values(fixed)
+        self._check_periodic_values(fixed, static)
         return fixed, full_load
 
     def _charge_terms(self):
@@ -340,26 +355,32 @@ class PiezoSystem:
         displacement_dofs, voltage electrodes at their voltage, floating ones carrying their charge. potential_load:
         the phi rows' load over potential_dofs (-int grad N . P of a polarisation P), taken out of the returned
         product, whose phi rows then stay int grad N . D (electrode_values). homogeneous: every hold, voltage and
-        charge at 0 (the relaxed prestress of a driven solve)."""
+        charge at 0 (the relaxed prestress of a driven solve). A Bloch cell: at phase 1 (bloch3d header)."""
         if self.loads:
             raise ValueError(f"{self._label()}: electrode '{self.loads[0][0]}' has connection resistive_load, which "
                              'only the eigenfrequency and frequency_response studies solve (at DC the resistor grounds '
                              'it: use connection voltage, 0 V, for a static solve)')
-        if np.iscomplexobj(self._drive_map.data):
-            raise ValueError(f'{self._label()}: a Bloch cell with a phase between its sides has no static solve')
         n_dofs = int(self.operator.shape[0])
-        fixed, full_load = self._fixed_and_load(load, held_values)
+        fixed, full_load = self._fixed_and_load(load, held_values, static=True)
         if homogeneous:
             fixed = np.zeros(n_dofs, dtype=np.float64)
         if potential_load is not None:
             full_load[self.potential_dofs] = potential_load
-        rhs = self._drive_map.T @ (full_load - self.operator @ fixed)
+        forces = full_load - self.operator @ fixed
+        rhs = self._static_map.T @ forces
         for master, value in () if homogeneous else self._charge_terms():
             rhs[master] -= value
+        gauge = self._gauge
+        if gauge is not None:
+            dead = np.zeros(n_dofs)
+            dead[:self._dead_load.size] = np.abs(self._dead_load)
+            to_masters = abs(self._static_map).T
+            rhs = gauge.balanced(rhs, to_masters @ np.abs(forces), to_masters @ dead)
+        free_dofs = np.flatnonzero(self._drive_free if gauge is None else gauge.kept(self._drive_free))
         if self._factor is None:
-            if self._drive_reduced is None:
-                self._drive_reduced = congruence(self._drive_map, self.operator)
-            matrix = self._drive_reduced[self._free_dofs][:, self._free_dofs]
+            if self._static_reduced is None:
+                self._static_reduced = congruence(self._static_map, self.operator)
+            matrix = self._static_reduced[free_dofs][:, free_dofs]
             if self._runtime is None:
                 self._factor = factorize_host(matrix, real=True)
                 counters['piezo_factorizations'] += 1
@@ -368,8 +389,10 @@ class PiezoSystem:
                 self._factor = self._runtime.factorize_host(matrix, real=True, symmetric=True, previous=self._previous)
             self._previous = None
         reduced_solution = np.zeros(n_dofs, dtype=np.float64)
-        reduced_solution[self._free_dofs] = self._factor.solve_host(rhs[self._free_dofs])
-        solution = self._drive_map @ reduced_solution + fixed
+        reduced_solution[free_dofs] = self._factor.solve_host(rhs[free_dofs])
+        if gauge is not None:
+            reduced_solution = gauge.centred(reduced_solution)
+        solution = self._static_map @ reduced_solution + fixed
         counters['piezo_solves'] += 1
         product = self.operator @ solution
         if potential_load is not None:
@@ -443,11 +466,11 @@ class PiezoSystem:
         self._count_harmonic(harmonic, before, counters)
         return info
 
-    def electrode_values(self, solution, product):
+    def electrode_values(self, solution, product, static=False):
         """{electrode name: (V [V], Q [C/m 2D, C 3D])} of a solution x and its product A x (Q = -sum of the phi rows);
-        complex for a harmonic solution."""
+        complex for a harmonic solution. static: a static solve (phase 1 in a Bloch cell)."""
         scalar = complex if np.iscomplexobj(solution) else float
-        if self._bloch_phase is not None:   # the image rows folded back: the charge of one period
+        if self._bloch_phase is not None and not static:   # the image rows folded back: the charge of one period
             product = product * np.conj(self._bloch_phase)
         values = {}
         for electrode in self.electrodes:

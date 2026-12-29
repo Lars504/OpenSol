@@ -236,8 +236,13 @@ discretisations are in the module headers and are not repeated here.
   not free, so a solid face opposite a void would silently be clamped.
 - Rigid motions go by body (`periodic_bodies`), not by the phase of the cell: an island keeps all of them at any k.
 - Why the gaps stay: the PCG of tensor statics has no P; the output rows of HarmonicSystem assume no column map
-  (piezoelectric triangles put P into the map of the PiezoSystem); prestress, generalized plane strain and axisymmetric
-  have no periodic prestate, superposition or axis rule.
+  (piezoelectric triangles put P into the map of the PiezoSystem); generalized plane strain and axisymmetric have no
+  periodic superposition or axis rule, the Newton tangent no ties.
+- Static solves of a periodic cell (2D and 3D share `bloch3d.CellGauge` and `system_fem.periodic_layout`): always at
+  phase 1. Pins carry no force only because the net load is taken out first (`balanced`), so never pin without it. A
+  solver sets `system.dead_load` with each load: a net body force must not hide behind a large initial stress.
+- The mean strain along the periodic axes is 0. A cell that relaxes to zero mean stress is not built: it needs the mean
+  strains as extra unknowns (unit strain loads: effective_cell).
 - A cell with a PML on the other axis gives a pencil that is neither complex symmetric nor Hermitian: general LU.
 - ARPACK can miss copies of an exactly degenerate band (4-fold at Gamma came back 3-fold with n = 4). A case asks for a
   few more modes than it grades, or grades at a k off the symmetry point.
@@ -372,13 +377,13 @@ discretisations are in the module headers and are not repeated here.
 - Elastic PML shell: every harmonic term of the shell is stretched (K, loss, mass, viscoelastic groups with `stretch=`);
   a new one takes the stretch too, or the shell reflects. Mixed + PML stays refused (no stretched form).
 - Static state of a PML or Bloch cell (the prestress of the pencils): use the hooks `_static_matrix()` and
-  `_periodic_layout()` or `_static_correction`, never `operator` (the stretched pencil K) or `_solve_free` directly. Its
+  `periodic_layout()` or `_static_correction`, never `operator` (the stretched pencil K) or `_solve_free` directly. Its
   factor is never handed to a pencil, which has another pattern. geometric_nonlinearity stays linear there: a phased or
   stretched pencil has no tangent form.
-- Not built: stationary / time_dependent steps of a Bloch cell or PML; piezoelectric with periodic axes plus a PML,
+- Not built: stationary / time_dependent steps of a PML; geometric_nonlinearity in those of a periodic cell; piezoelectric with periodic axes plus a PML,
   stress_stiffening, driven Bloch cells or time steps (triangles have them).
 - Free bodies (triangles too): the rigid check counts motions (`n_rigid_motions`) instead of refusing. Static solves
-  then raise (a Bloch cell takes gauge pins), the frequency response does not. Tensor meshes refuse free bodies.
+  then raise (a periodic cell takes its gauge), the frequency response does not. Tensor meshes refuse free bodies.
 - mode_shapes: a new derived quantity belongs on the page (viz mode_player), a new linear field in
   `mode_surface_tensors`. Mirror planes of the page come from its `window`, never from the node bounds. No memory
   estimate, on purpose: it is a fraction of the eigenvectors.

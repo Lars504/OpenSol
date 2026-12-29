@@ -24,6 +24,8 @@ FEM_ASSEMBLY_CALLS = 200
 CSR_REBUILD_PASSES = 5
 
 
+# system_fem.periodic_layout: the prolongation of a periodic cell at phase 1 and its reduced stiffness
+PERIODIC_STATIC_ITEM = 'periodic cell of the static solve: P and K_r = P^T K P (float64 CSR)'
 LINEAR_STATIC_STATE_PHASE = 'static state'   # the 'linear' factor solve_static_state releases before the pencils
 # labels of the linear_factor_items one solve holds (the rest belong to the factor): split_linear_items
 _LINEAR_SOLUTION_ITEM = 'linear free-dof solution vector (float64)'

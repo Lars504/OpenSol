@@ -3,8 +3,8 @@ holds on the full-mesh dof ids, the active dofs of the solid elements, the 6 x 6
 one factorisation of K_ff per assembly by the 'linear' sparse_direct runtime (through
 diffusion_direct.DiffusionDirectSolver, the operator handed over on the run backend), solves, Newton tangent solves
 (geometric nonlinearity), reactions and the consistent mass. Static solves of an elastic PML take the shell as an
-unstretched clamped elastic continuation (`static_operator`), those of a Bloch cell the phase-1 periodic cell with gauge
-pins on its free rigid motions (the relaxed prestress of the pencils). A mesh with curved elements (geometry_order 2)
+unstretched clamped elastic continuation (`static_operator`), those of a Bloch cell the phase-1 periodic cell, its
+free rigid motions fixed by bloch3d.CellGauge. A mesh with curved elements (geometry_order 2)
 takes the isoparametric map with P2 displacements; P1 ones keep the straight elements. numpy at module level, scipy
 inside functions."""
 import math
@@ -16,8 +16,7 @@ from ...fem.dofs3d import lagrange_dofs_3d
 from ...fem.assembly import pattern_sum
 from ...fem.elasticity3d import COMPONENTS, assemble_elastic_mass_3d, assemble_elastic_stiffness_3d
 from ...fem.mesh3d import window_faces
-from ...fem.dofs import bloch_prolongation
-from .bloch3d import bloch_cell_3d, periodic_bodies
+from .bloch3d import periodic_bodies, rigid_rows
 from .pml3d import ring_only_dofs
 from .system3d import RIGID_RANK_TOLERANCE, rigid_motion_text
 from .system_fem import DirectElasticSystem, factor_text
@@ -88,7 +87,6 @@ class ElasticFEMSystem3D(DirectElasticSystem):
         self.pml = None                      # pml3d.ElasticPMLShell3D (set by the caller): shell elements stretched
         self._material = None                # (n_elements, 6, 6) of the last assembly (the caller keeps it unchanged)
         self._static_operator = None         # PML: real unstretched K of the static solves (lazy, per assembly)
-        self._periodic_static = None         # Bloch: (P, kept) of the phase-1 static cell (lazy, per assembly)
         self.prolongation = None             # rigid connectors: CSR x = P x_r of the last assembly (not Bloch cells)
 
     # ---- interfaces ----
@@ -167,7 +165,7 @@ class ElasticFEMSystem3D(DirectElasticSystem):
         surface_terms = tuple(self.surface_terms)
         self._attach_surface_terms(full, self.solid)
         self._material = material
-        self._static_operator = self._periodic_static = None
+        self._static_operator = self._static_cell = None
         started = time.perf_counter()
         pml, solid_elements = self.pml, self.solid
 
@@ -248,57 +246,8 @@ class ElasticFEMSystem3D(DirectElasticSystem):
         from .iterative_solid3d import solve_free
         return solve_free(self, rhs)
 
-    def _periodic_layout(self):
-        """A Bloch cell (any phase): (P, kept) of the phase-1 periodic static cell (the relaxed prestress is periodic:
-        the pencils' phase is that of the vibration, not of the static state), with gauge pins on its free rigid
-        motions (built at first use per assembly)."""
-        if self.bloch is None:   # rigid connectors: x = P x_r, every column kept
-            return (self.prolongation, None) if self.connectors else None
-        if self._periodic_static is None:
-            self._require_assembled()
-            cell = bloch_cell_3d(self.full, self.bloch.periodic, (0.0, 0.0, 0.0)).between_solid(self.active)
-            columns, prolongation = bloch_prolongation(*cell.vector_masters(COMPONENTS), self.free)
-            kept = np.ones(columns.size, dtype=bool)
-            kept[self._gauge_columns(cell, columns)] = False
-            self._periodic_static = (prolongation.tocsr(), kept)
-        return self._periodic_static
-
-    def _gauge_columns(self, cell, columns) -> np.ndarray:
-        """Reduced columns (free vector masters of the phase-1 cell) pinned at 0 to fix the free rigid motions of each
-        solid region: per region r of its free motions (null basis of _rigid_regions) chosen among the free master dofs
-        of up to 8 extreme nodes by QR with column pivoting on the rigid-motion values there; RuntimeError when they
-        cannot fix them."""
-        import scipy.linalg
-        column_of = np.full(COMPONENTS * self.n_dofs, -1, dtype=np.int64)
-        column_of[columns] = np.arange(columns.size)
-        pins = []
-        for members, null_basis, centroid, scale, points in self._rigid_regions(self.held & self.active[:, None], cell):
-            count = null_basis.shape[1]
-            if not count:
-                continue
-            nodes = members[cell.master[members] == members]   # nodes standing for themselves
-            coordinates = points[nodes]
-            picks = [np.argmin(coordinates, axis=0), np.argmax(coordinates, axis=0),
-                     np.array([np.argmin(coordinates.sum(axis=1)), np.argmax(coordinates.sum(axis=1))])]
-            candidates = nodes[np.unique(np.concatenate(picks))]
-            dofs = (COMPONENTS * candidates[:, None] + np.arange(COMPONENTS)).reshape(-1)
-            dofs = dofs[column_of[dofs] >= 0]
-            node, component = np.divmod(dofs, COMPONENTS)
-            relative = (points[node] - centroid) / scale
-            rows = np.zeros((dofs.size, 6))
-            rows[np.arange(dofs.size), component] = 1.0
-            rows[:, 3:] = np.cross(relative, np.eye(3)[component])
-            values = rows @ null_basis   # (dofs, count): the free rigid motions at the candidate dofs
-            if dofs.size < count:
-                raise RuntimeError(f'{self.label()}: {dofs.size} free master dof(s) for the {count} gauge pins of a '
-                                   'free periodic region')
-            _, triangle, pivots = scipy.linalg.qr(values.T, mode='economic', pivoting=True)
-            diagonal = np.abs(np.diag(triangle))
-            if diagonal[count - 1] <= RIGID_RANK_TOLERANCE * diagonal[0]:
-                raise RuntimeError(f'{self.label()}: the extreme nodes of a free periodic region do not fix its '
-                                   f'{count} free rigid motion(s) (pivot ratio {diagonal[count - 1] / diagonal[0]:.3g})')
-            pins.append(column_of[dofs[pivots[:count]]])
-        return np.concatenate(pins) if pins else np.zeros(0, dtype=np.int64)
+    def _scalar_cell(self):
+        return self.bloch.at_phase_one(), self.held & self.active[:, None]
 
     def fixed_values(self) -> np.ndarray:
         """Flat (3 n_dofs,) held values on the held active dofs and prescribed connector motions, 0 elsewhere."""
@@ -400,9 +349,7 @@ class ElasticFEMSystem3D(DirectElasticSystem):
                 yield members, np.eye(6), centroid, scale, points
                 continue
             relative = (points[node] - centroid) / scale
-            rows = np.zeros((node.size, 6))
-            rows[np.arange(node.size), component] = 1.0
-            rows[:, 3:] = np.cross(relative, np.eye(3)[component])   # u_a = t_a + omega . (x x e_a)
+            rows = rigid_rows(relative, component)   # u_a = t_a + omega . (x x e_a)
             for winding in windings:   # w x g = 0, comparable weight
                 turning = np.cross(np.eye(3), winding / np.linalg.norm(winding)).T
                 rows = np.concatenate([rows, math.sqrt(max(node.size, 1)) * np.hstack([np.zeros((3, 3)), turning])])
