@@ -30,24 +30,24 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/heat/: lines 1149-1193
 - open_sol/physics/magnetic/: lines 1195-1361
 - open_sol/physics/mechanics/: lines 1363-1641
-- open_sol/physics/membrane/: lines 1643-1671
-- open_sol/physics/migration/: lines 1673-1681
-- open_sol/physics/moisture/: lines 1683-1691
-- open_sol/physics/nlfd/: lines 1693-1726
-- open_sol/physics/particles/: lines 1728-1736
-- open_sol/physics/pde/: lines 1738-1750
-- open_sol/physics/potential/: lines 1752-1845
-- open_sol/physics/semiconductor/: lines 1847-1919
-- open_sol/physics/species/: lines 1921-1930
-- open_sol/physics/superfluid/: lines 1932-2058
-- open_sol/plane_wave/: lines 2060-2066
-- open_sol/quantum/: lines 2068-2084
-- open_sol/quantum_well/: lines 2086-2093
-- open_sol/rcwa/: lines 2095-2104
-- open_sol/solvers/: lines 2106-2130
-- open_sol/thin_film/: lines 2132-2138
-- open_sol/viz/: lines 2140-2158
-- open_sol/web/: lines 2160-2197
+- open_sol/physics/membrane/: lines 1643-1672
+- open_sol/physics/migration/: lines 1674-1682
+- open_sol/physics/moisture/: lines 1684-1692
+- open_sol/physics/nlfd/: lines 1694-1727
+- open_sol/physics/particles/: lines 1729-1737
+- open_sol/physics/pde/: lines 1739-1751
+- open_sol/physics/potential/: lines 1753-1846
+- open_sol/physics/semiconductor/: lines 1848-1920
+- open_sol/physics/species/: lines 1922-1931
+- open_sol/physics/superfluid/: lines 1933-2059
+- open_sol/plane_wave/: lines 2061-2067
+- open_sol/quantum/: lines 2069-2085
+- open_sol/quantum_well/: lines 2087-2094
+- open_sol/rcwa/: lines 2096-2105
+- open_sol/solvers/: lines 2107-2131
+- open_sol/thin_film/: lines 2133-2139
+- open_sol/viz/: lines 2141-2159
+- open_sol/web/: lines 2161-2198
 
 ## open_sol/
 
@@ -1647,7 +1647,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `bending_fem.py`: Plate bending of the membrane on Lagrange P2 triangles: the C0 interior penalty form of D del^4 w on the isoparametric P2 map (Hessian volume term, normal-moment / slope-jump edge terms, Nitsche slope holds on clamped edges), its fem.pml ...
 - `definition.py`: Model-layer definition of the 'membrane' physics type (a tensioned film, optionally with plate bending, on triangle meshes and in 1D models; settings, tension / areal density / loss / bending vocabulary, clamps, supports, loads, probes, ...
 - `definition_sparameters.py`: Model feature 'sparameters' of the membrane type: the complete S matrix between the guided modes of every port in one frequency_response run (runtime: port_sparameters.py), in the shared core.sparameters format with a Touchstone export; ...
-- `definition_transient.py`: Time domain of the membrane in the model layer (runtime: transient.py, solver_common's time_dependent hooks): the settings (time_integration, time_step, rho_infinity, initial_state, absorbing_reflection), the time_function Param of the ...
+- `definition_transient.py`: Time domain of the membrane in the model layer (runtime: transient.py, solver_common's time_dependent hooks): the settings (time_integration, time_step, rho_infinity, initial_state, absorbing_reflection, fitted_frequency), the ...
 - `guide_modes.py`: Numeric guide modes of the membrane ports: the film strip of a port cross-section (Lagrange on the port's edge nodes, per-element tension / density / loss), its modes at one angular frequency (real, or complex for the resonances with ...
 - `materials.py`: Material vocabulary of the membrane physics (no cupy: the definition imports it): the tension tensor [N/m], the areal density [kg/m^2], the optional in-plane shear tension, loss factor, plate bending stiffness and plate Poisson ratio, the ...
 - `plate_ports.py`: Plate ports of the membrane: numeric strip modes of a straight tensioned Kirchhoff plate guide from the 1D Hermite strip (fem.line_fem) with per-element coefficients, the exact Dirichlet-to-Neumann map of that semi-discrete strip ...
@@ -1668,6 +1668,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `solver_fem.py`: membrane on a triangle mesh (MembraneFEMPhysics): complex Lagrange P1 / P2 w of D (1 + j eta) del^4 w - div(T (1 + j eta) grad w) - rho_s omega^2 w = p on MembraneTriangleSystem (fem.harmonic.ScalarHarmonicSystem + the C0 interior penalty ...
 - `solver_line.py`: membrane in a 1D model (MembraneLinePhysics): complex line elements (fem.line_fem) on the cells of the line for D (1 + j eta) (w'''' - 2 k_y^2 w'' + k_y^4 w) - (T_xx (1 + j eta) w')' + T_yy (1 + j eta) k_y^2 w - rho_s omega^2 w = p (a ...
 - `squeeze_film.py`: Runtime of the membrane feature squeeze_film_damping (MembraneSqueezeFilm): a fem.squeeze_film.SqueezeFilm on the membrane's own TriangleMesh and Lagrange order, restricted to the footprint elements, vented per the vents choice, and the ...
+- `stretching.py`: Geometric nonlinearity of the membrane (tension from stretching): the in-plane displacement relaxed at once for a given deflection w, the tension increase N at the quadrature points, the transverse force, the energy and the transverse ...
 - `transient.py`: Time domain of the membrane (the time_dependent study): generalised-alpha / Newmark steps of M a + C v + K w = f(t) on the free dofs of the harmonic system's real pencil (one factor of the effective matrix per step size, reused every step; ...
 
 ## open_sol/physics/migration/
