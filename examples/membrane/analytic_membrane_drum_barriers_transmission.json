@@ -1,0 +1,137 @@
+{
+  "title": "Phonon drum between two barriers in a silicon nitride strip (membrane transmission resonance, analytic)",
+  "description": "A drum between two barriers in a stretched strip passes sound only near its resonance; longer barriers make the resonance sharper. Checked against the exact solution.\n\n### Model\n- `membrane` frequency response on quadratic triangles: a strip of width `W_strip` = 80 um, clamped along both long sides (`sides`).\n- A strip clamped at its sides carries sound only above its cut-off, c / (2 W): 3.5 MHz on the full film, 6.5 MHz on the light film. At `f_drum` = 4.1 MHz a wave runs along the full film and dies out along the light film, so two pieces of light film are walls.\n- In a row: port `left`, full film, `barrier_left`, the drum, `barrier_right`, full film, port `right`. A wave enters at `left`; its power leaves at both ports.\n- `full_film` is 50 nm of silicon nitride at 1 GPa. `light_film` is the same film thinned to `light_fraction` = 0.3 of its mass and stiffness, a stand-in for a perforated film.\n- `frequency_range` resonance: the study finds the resonance and places the frequencies around it.\n- The sweep lengthens both barriers, `L_barrier` = 75 to 120 um. `L_drum` follows so that the resonance stays at `f_drum`.\n\n### Analytic\nAll films have the same tension, so the sine shape across the strip is kept everywhere and only the direction along the strip is left:\n- wavenumber along the full film: `k = sqrt((2 pi f / c_film)^2 - (pi / W)^2)`\n- decay rate along the light film: `d = sqrt((pi / W)^2 - (2 pi f / c_light)^2)`\n- transmitted share of the power: `T = 1 / (1 + 4 B^2 G^2)`, reflected share 1 - T\n- `B = (d/k + k/d) / 2 * sinh(d L_barrier)`\n- `G = cosh(d L_barrier) cos(k L_drum) + A sinh(d L_barrier) sin(k L_drum)` with `A = (d/k - k/d) / 2`\n\nAt G = 0 the drum passes everything, T = 1; `L_drum` solves this at `f_drum`. The width of the curve there gives `Q_exact` = f B |dG/df| (for a sharp resonance).\n\n### Sweep tab\nEach step of 15 um multiplies Q by about 2.5, close to exp(2 d x 15 um). Half of the loss goes to each port, at the rate pi f / Q.\n\n| Barrier length | Q, model | Q, exact | Loss rate per port |\n|---|---|---|---|\n| 75 um | 307.2 | 307.1 | 41,936 1/s |\n| 90 um | 769.0 | 769.0 | 16,749 1/s |\n| 105 um | 1919.0 | 1919.0 | 6,712 1/s |\n| 120 um | 4782.7 | 4782.8 | 2,693 1/s |\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `f_peak` | centre of a Lorentz curve fitted to T | 2.2e-5 or better |\n| `Q_drum` | centre / width of the fitted curve | 1.3e-4 at Q = 307, 2e-5 or better above |\n| `T_peak` | largest T in the run | 1.5e-4 or better (a frequency next to the peak) |\n\n### Curves & tables tab\n- `right`: `power_fraction_1` is T, dashed `T_exact`.\n- `left`: `power_fraction_1` is the reflected share, dashed `R_exact`. The largest error is 0.0007 at 75 um and 0.011 at 120 um: the mesh moves the resonance by 2 parts in a million, which shows on the sides of a sharp line.\n\n### Notes\n- Changed `f_drum`, `W_strip` or `light_fraction`: keep `f_drum` between the two cut-offs, else the square roots have no real value and the parameters stop with an error.\n- Idealised: both films carry the same tension along and across the strip. Along the strip the balance of forces asks for it; across the strip a real thinned or perforated film pulls less. Holes also lower the stiffness more than the mass.\n- Film loss is left out (`loss_factor` 0): the drum loses its energy only through the ports. To add loss, set `loss_factor` to 1 / Q of the film.\n- Narrow tunnels of full film in place of the light film have no exact solution, but the model is the same: a drum, two weak links and two ports.\n- `film_modulus` and `film_poisson` do not matter for small vibrations. `membrane_drum_bistable_switch` drives the same drum hard, where they do.\n",
+  "version": 2,
+  "solver_defaults": {
+    "backend": "cpu"
+  },
+  "parameters": [
+    {"name": "film_thickness", "expression": "50*nm", "description": "thickness of the silicon nitride film [m]"},
+    {"name": "film_stress", "expression": 1000000000.0, "description": "built-in tensile stress of the film [Pa]; assumed, typical of stoichiometric films (about 1 GPa)"},
+    {"name": "film_density", "expression": 3100.0, "description": "density of silicon nitride [kg/m^3]; material library (silicon_nitride)"},
+    {"name": "film_modulus", "expression": 250000000000.0, "description": "Young's modulus of silicon nitride [Pa]; material library (silicon_nitride)"},
+    {"name": "film_poisson", "expression": 0.23, "description": "Poisson's ratio of silicon nitride; material library (silicon_nitride)"},
+    {"name": "light_fraction", "expression": 0.3, "description": "mass and stiffness of the light film over those of the full film; assumed"},
+    {"name": "W_strip", "expression": "80*um", "description": "width of the strip between its clamped sides [m]"},
+    {"name": "f_drum", "expression": 4100000.0, "description": "wanted resonance of the drum [Hz]; it sets the drum length"},
+    {"name": "L_barrier", "expression": "90*um", "description": "length of each light barrier [m]; swept 75-120 um"},
+    {"name": "L_guide", "expression": "40*um", "description": "length of full film between a port and the next barrier [m]; no effect on the powers"},
+    {"name": "h_mesh", "expression": "W_strip/10", "description": "triangle size [m]"},
+    {"name": "film_tension", "expression": "film_stress*film_thickness", "description": "pulling force per width [N/m]"},
+    {"name": "film_mass", "expression": "film_density*film_thickness", "description": "mass per area of the full film [kg/m^2]"},
+    {"name": "light_mass", "expression": "light_fraction*film_mass", "description": "mass per area of the light film [kg/m^2]"},
+    {"name": "film_stiffness", "expression": "film_modulus*film_thickness", "description": "Young's modulus x thickness of the full film [N/m]"},
+    {"name": "c_film", "expression": "sqrt(film_tension/film_mass)", "description": "wave speed on the full film [m/s]"},
+    {"name": "c_light", "expression": "sqrt(film_tension/light_mass)", "description": "wave speed on the light film [m/s]"},
+    {"name": "k_y", "expression": "pi/W_strip", "description": "wavenumber across the strip of the lowest guide mode [1/m]"},
+    {"name": "k_drum", "expression": "sqrt((2*pi*f_drum/c_film)**2 - k_y**2)", "description": "wavenumber along the full film at f_drum [1/m]"},
+    {"name": "decay", "expression": "sqrt(k_y**2 - (2*pi*f_drum/c_light)**2)", "description": "decay rate along the light film at f_drum [1/m]"},
+    {"name": "L_drum", "expression": "atan2(2*k_drum*decay, (k_drum**2 - decay**2)*tanh(decay*L_barrier))/k_drum", "description": "drum length that puts the resonance at f_drum [m]"},
+    {"name": "x_drum", "expression": "L_guide + L_barrier", "description": "position of the drum's left edge [m]"},
+    {"name": "L_strip", "expression": "2*(L_guide + L_barrier) + L_drum", "description": "length of the strip between the ports [m]"},
+    {"name": "mismatch", "expression": "(decay/k_drum - k_drum/decay)/2", "description": "A in the formula for T at f_drum"},
+    {"name": "slope_k", "expression": "2*pi*f_drum/(c_film**2*k_drum)", "description": "change of k_drum with angular frequency [s/m]"},
+    {"name": "slope_decay", "expression": "-2*pi*f_drum/(c_light**2*decay)", "description": "change of decay with angular frequency [s/m]"},
+    {"name": "slope_mismatch", "expression": "(slope_decay/decay - slope_k/k_drum)*(decay/k_drum + k_drum/decay)/2", "description": "change of mismatch with angular frequency [s]"},
+    {
+      "name": "slope_G",
+      "expression": "sinh(decay*L_barrier)*(slope_decay*L_barrier + mismatch*slope_k*L_drum)*cos(k_drum*L_drum) + (cosh(decay*L_barrier)*(mismatch*slope_decay*L_barrier - slope_k*L_drum) + slope_mismatch*sinh(decay*L_barrier))*sin(k_drum*L_drum)",
+      "description": "change of G in the formula for T with angular frequency at f_drum [s]"
+    },
+    {"name": "Q_exact", "expression": "2*pi*f_drum*(decay/k_drum + k_drum/decay)/2*sinh(decay*L_barrier)*abs(slope_G)", "description": "quality factor from the width of the exact curve"}
+  ],
+  "domain": {
+    "size_x": "L_strip",
+    "size_y": "W_strip"
+  },
+  "geometry": [
+    {"name": "barrier_left", "kind": "rectangle", "params": {"x0": "L_guide", "y0": 0.0, "x1": "x_drum", "y1": "W_strip"}},
+    {"name": "drum", "kind": "rectangle", "params": {"x0": "x_drum", "y0": 0.0, "x1": "x_drum + L_drum", "y1": "W_strip"}},
+    {"name": "barrier_right", "kind": "rectangle", "params": {"x0": "x_drum + L_drum", "y0": 0.0, "x1": "x_drum + L_drum + L_barrier", "y1": "W_strip"}},
+    {"name": "drum_middle", "kind": "point", "params": {"x": "x_drum + L_drum/2", "y": "W_strip/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {
+      "name": "full_film",
+      "library": null,
+      "properties": {
+        "tension": "film_tension",
+        "areal_density": "film_mass",
+        "loss_factor": 0.0,
+        "sheet_youngs_modulus": "film_stiffness",
+        "plate_poisson_ratio": "film_poisson"
+      },
+      "dispersion": null,
+      "selection": ["all"]
+    },
+    {
+      "name": "light_film",
+      "library": null,
+      "properties": {
+        "tension": "film_tension",
+        "areal_density": "light_mass",
+        "loss_factor": 0.0,
+        "sheet_youngs_modulus": "light_fraction*film_stiffness",
+        "plate_poisson_ratio": "film_poisson"
+      },
+      "dispersion": null,
+      "selection": ["barrier_left", "barrier_right"]
+    }
+  ],
+  "physics": [
+    {
+      "name": "film",
+      "type": "membrane",
+      "settings": {
+        "target_frequency": "f_drum"
+      },
+      "features": [
+        {"name": "sides", "type": "clamped", "selection": ["y_lo", "y_hi"], "params": {}, "enabled": true},
+        {"name": "left", "type": "port", "selection": ["x_lo"], "params": {"mode_count": 1, "incident_mode": 1, "amplitude": "1*nm"}, "enabled": true},
+        {"name": "right", "type": "port", "selection": ["x_hi"], "params": {"mode_count": 1}, "enabled": true},
+        {"name": "middle", "type": "field_probe", "selection": ["drum_middle"], "params": {}, "enabled": true}
+      ]
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "mesh", "kind": "triangles", "mode": "uniform", "dx": "h_mesh"}
+  ],
+  "study": {
+    "type": "frequency_response",
+    "settings": {
+      "frequency_range": "resonance",
+      "window_linewidths": 10.0,
+      "window_modes": 1,
+      "n_frequencies": 41,
+      "snapshots": "last"
+    },
+    "stored_fields": [],
+    "sweep": {
+      "parameter": "L_barrier",
+      "values": ["75*um", "90*um", "105*um", "120*um"]
+    }
+  },
+  "derived_values": [
+    {"name": "f_peak", "expression": "power_fraction_1", "selection": [], "operation": "lorentz_fit", "source": "film.right", "fit": "center", "reference": "f_drum", "tolerance": 5e-05},
+    {"name": "Q_drum", "expression": "power_fraction_1", "selection": [], "operation": "lorentz_fit", "source": "film.right", "fit": "q", "reference": "Q_exact", "tolerance": 0.0005},
+    {"name": "T_peak", "expression": "power_fraction_1", "selection": [], "operation": "max", "source": "film.right", "reference": 1.0, "tolerance": 0.0005}
+  ],
+  "analytic_curves": [
+    {
+      "name": "T_exact",
+      "target": "film.right",
+      "series": "power_fraction_1",
+      "expression": "1/(1 + 4*((sqrt(k_y**2 - (2*pi*x/c_light)**2)/sqrt((2*pi*x/c_film)**2 - k_y**2) + sqrt((2*pi*x/c_film)**2 - k_y**2)/sqrt(k_y**2 - (2*pi*x/c_light)**2))/2*sinh(sqrt(k_y**2 - (2*pi*x/c_light)**2)*L_barrier))**2*(cosh(sqrt(k_y**2 - (2*pi*x/c_light)**2)*L_barrier)*cos(sqrt((2*pi*x/c_film)**2 - k_y**2)*L_drum) + (sqrt(k_y**2 - (2*pi*x/c_light)**2)/sqrt((2*pi*x/c_film)**2 - k_y**2) - sqrt((2*pi*x/c_film)**2 - k_y**2)/sqrt(k_y**2 - (2*pi*x/c_light)**2))/2*sinh(sqrt(k_y**2 - (2*pi*x/c_light)**2)*L_barrier)*sin(sqrt((2*pi*x/c_film)**2 - k_y**2)*L_drum))**2)",
+      "tolerance": 0.02
+    },
+    {
+      "name": "R_exact",
+      "target": "film.left",
+      "series": "power_fraction_1",
+      "expression": "1 - 1/(1 + 4*((sqrt(k_y**2 - (2*pi*x/c_light)**2)/sqrt((2*pi*x/c_film)**2 - k_y**2) + sqrt((2*pi*x/c_film)**2 - k_y**2)/sqrt(k_y**2 - (2*pi*x/c_light)**2))/2*sinh(sqrt(k_y**2 - (2*pi*x/c_light)**2)*L_barrier))**2*(cosh(sqrt(k_y**2 - (2*pi*x/c_light)**2)*L_barrier)*cos(sqrt((2*pi*x/c_film)**2 - k_y**2)*L_drum) + (sqrt(k_y**2 - (2*pi*x/c_light)**2)/sqrt((2*pi*x/c_film)**2 - k_y**2) - sqrt((2*pi*x/c_film)**2 - k_y**2)/sqrt(k_y**2 - (2*pi*x/c_light)**2))/2*sinh(sqrt(k_y**2 - (2*pi*x/c_light)**2)*L_barrier)*sin(sqrt((2*pi*x/c_film)**2 - k_y**2)*L_drum))**2)",
+      "tolerance": 0.02
+    }
+  ]
+}
