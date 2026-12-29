@@ -30,24 +30,24 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/heat/: lines 1152-1196
 - open_sol/physics/magnetic/: lines 1198-1364
 - open_sol/physics/mechanics/: lines 1366-1644
-- open_sol/physics/membrane/: lines 1646-1680
-- open_sol/physics/migration/: lines 1682-1690
-- open_sol/physics/moisture/: lines 1692-1700
-- open_sol/physics/nlfd/: lines 1702-1735
-- open_sol/physics/particles/: lines 1737-1745
-- open_sol/physics/pde/: lines 1747-1759
-- open_sol/physics/potential/: lines 1761-1854
-- open_sol/physics/semiconductor/: lines 1856-1928
-- open_sol/physics/species/: lines 1930-1939
-- open_sol/physics/superfluid/: lines 1941-2067
-- open_sol/plane_wave/: lines 2069-2075
-- open_sol/quantum/: lines 2077-2093
-- open_sol/quantum_well/: lines 2095-2102
-- open_sol/rcwa/: lines 2104-2113
-- open_sol/solvers/: lines 2115-2139
-- open_sol/thin_film/: lines 2141-2147
-- open_sol/viz/: lines 2149-2167
-- open_sol/web/: lines 2169-2206
+- open_sol/physics/membrane/: lines 1646-1681
+- open_sol/physics/migration/: lines 1683-1691
+- open_sol/physics/moisture/: lines 1693-1701
+- open_sol/physics/nlfd/: lines 1703-1736
+- open_sol/physics/particles/: lines 1738-1746
+- open_sol/physics/pde/: lines 1748-1760
+- open_sol/physics/potential/: lines 1762-1855
+- open_sol/physics/semiconductor/: lines 1857-1929
+- open_sol/physics/species/: lines 1931-1940
+- open_sol/physics/superfluid/: lines 1942-2068
+- open_sol/plane_wave/: lines 2070-2076
+- open_sol/quantum/: lines 2078-2094
+- open_sol/quantum_well/: lines 2096-2103
+- open_sol/rcwa/: lines 2105-2114
+- open_sol/solvers/: lines 2116-2140
+- open_sol/thin_film/: lines 2142-2148
+- open_sol/viz/: lines 2150-2168
+- open_sol/web/: lines 2170-2207
 
 ## open_sol/
 
@@ -1648,6 +1648,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `__init__.py`: Membrane package: MembraneFEMPhysics (triangle meshes) and MembraneLinePhysics (1D models); the model definition lives in definition.py (never imported here).
 - `beam_spot.py`: Beam-spot optomechanical coupling of membrane vibration modes (membrane in the middle of a Fabry-Perot cavity, beam normal to the film): per resonance of the last eigen-solve the overlap of a Gaussian intensity spot with the mode, the ...
 - `bending_fem.py`: Plate bending of the membrane on Lagrange P2 triangles: the C0 interior penalty form of D del^4 w on the isoparametric P2 map (Hessian volume term, normal-moment / slope-jump edge terms, Nitsche slope holds on clamped edges), its fem.pml ...
+- `bending_loss.py`: Loss of a film's material (bending_loss_factor eta_b), which acts through bending only: the closed-form loss terms of a film without plate elements on triangles and lines, and the check that a plate's mesh resolves the clamped edge layers
 - `definition.py`: Model-layer definition of the 'membrane' physics type (a tensioned film, optionally with plate bending, on triangle meshes and in 1D models; settings, tension / areal density / loss / bending vocabulary, clamps, supports, loads, probes, ...
 - `definition_sparameters.py`: Model feature 'sparameters' of the membrane type: the complete S matrix between the guided modes of every port in one frequency_response run (runtime: port_sparameters.py), in the shared core.sparameters format with a Touchstone export; ...
 - `definition_steady_states.py`: The nonlinear_vibration study of the membrane (steady_state_report.py): the steady_states feature with its table, validation and the estimate items.
