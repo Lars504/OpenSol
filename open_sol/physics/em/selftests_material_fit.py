@@ -104,6 +104,10 @@ _INDEX_REFERENCES = (
     ('magnesium_fluoride_z_cut', 'eps_zz', 589.3e-9, 1.3895, 2e-4, 'MgF2 n_e at the sodium D line'),
     ('rutile_z_cut', 'eps_r', 589.3e-9, 2.613, 5e-3, 'rutile n_omega (mineralogy tables)'),
     ('rutile_z_cut', 'eps_zz', 589.3e-9, 2.909, 5e-3, 'rutile n_epsilon (mineralogy tables)'),
+    ('lithium_tantalate_z_cut', 'eps_r', 1.558e-6, 2.1186, 1e-3, 'LiTaO3 n_o listed by Casson et al. 2004'),
+    ('lithium_tantalate_z_cut', 'eps_zz', 1.558e-6, 2.1224, 1e-3, 'LiTaO3 n_e listed by Casson et al. 2004'),
+    ('lithium_tantalate_z_cut', 'eps_r', 632.8e-9, 2.1763, 1e-3, 'LiTaO3 n_o listed by Casson et al. 2004'),
+    ('lithium_tantalate_z_cut', 'eps_zz', 632.8e-9, 2.1809, 1e-3, 'LiTaO3 n_e listed by Casson et al. 2004'),
     ('aluminum_nitride_z_cut', 'eps_r', 1.55e-6, 2.12, 1e-2, 'AlN n_o of the AlN photonics literature'),
     ('aluminum_nitride_z_cut', 'eps_zz', 1.55e-6, 2.16, 1e-2, 'AlN n_e of the AlN photonics literature'),
     ('gallium_nitride', 'eps_r', 632.8e-9, 2.38, 1e-2, 'GaN n_o at 633 nm'),
@@ -229,7 +233,8 @@ MATERIAL_FIT_SELFTEST_CASES = (
         description='CPU check of the library dispersion formulas (materials.index_formulas, no model run). The '
                     'formula index of each entry in _INDEX_REFERENCES (glass catalogue n_d / n_F / n_C of N-BK7 to '
                     '3e-5, fused silica and CaF2 n_d to 1e-4, BaF2 n_D 3e-4, sapphire and MgF2 n_o / n_e at 589.3 nm '
-                    'to 2e-4, rutile 5e-3, AlN at 1.55 um and GaN at 633 nm 1e-2, GaAs and InP at 1.55 um 5e-3, Ge '
+                    'to 2e-4, rutile 5e-3, LiTaO3 at 633 and 1558 nm 1e-3, AlN at 1.55 um and GaN at 633 nm '
+                    '1e-2, GaAs and InP at 1.55 um 5e-3, Ge '
                     'at 10.6 um 2e-3, PMMA n_d 5e-4) against the reference: measured = the largest |n - n_ref| / '
                     'tolerance. Checked besides (each failure adds 1 to the error): every INDEX_FORMULAS entry holds '
                     f'its formula values (sqrt of eps_r / eps_zz to {_FORMULA_PROPERTY_TOLERANCE:g}) and refuses '
