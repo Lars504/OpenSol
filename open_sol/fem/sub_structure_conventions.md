@@ -164,7 +164,8 @@ Reading fields:
 - Tetrahedra have no copied nodes: `own_values` goes as `own=` into `evaluate_lagrange_3d` / `centroid_values_3d`. A
   new reader of a jumping 3D field passes it (or samples through the renderer), else it mixes the sides.
 - Node means that leave out the empty elements already (the solids): `outline_own_walls = False`, so that a uniform body
-  in a part-filled window reads as before.
+  in a part-filled window reads as before. An element that is empty for a component then has no row of it, also
+  where it is cut for a component of another region (the potential in a gap without stiffness): it reads 0.
 - `dofs.with_own_nodes` copies have no mesh entity: continuous values reach them through `copy_origin`.
 - Node values come from `sampling.node_values` (global ids), never from located nodes.
 - The module-level caches `raster_sampler` / `locator` are for scripts and self-tests, not for Session code.

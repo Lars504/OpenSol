@@ -239,12 +239,13 @@ class OutlineSides:
 
     def places(self, names, held) -> np.ndarray:
         """Int32 (n_elements,): where an element reads a field that jumps with `names`: its row in the values of the
-        elements `held`, _NODE_VALUE: the node means, _EMPTY: 0."""
+        elements `held`, _NODE_VALUE: the node means, _EMPTY: 0. Without own_walls an element that is empty for `names`
+        reads 0 even where `held` has it for a component of another region (the potential in a gap beside a solid)."""
         kept = self._places.get(names)
         if kept is None or kept[0] is not held:
             own = self.own(names)
             places = np.where(own, _EMPTY, _NODE_VALUE).astype(np.int32)
-            rows = np.flatnonzero(own[held])
+            rows = np.flatnonzero((own if self.own_walls else own & ~self.void(names))[held])
             places[held[rows]] = rows
             for others, same in self._places.values():   # one array for equal places: one dof map serves them
                 if others is held and np.array_equal(places, same):
@@ -351,6 +352,10 @@ class OutlineFieldsMixin:
         return sides, places, self._own_rows(component, values) if (places >= 0).any() else np.zeros((0, 1))
 
     def _own_rows(self, component, values) -> np.ndarray:
+        if component not in values:
+            raise RuntimeError(f"internal error: {type(self).__name__} lists '{component}' in outline_jumps but the "
+                               'shown solution keeps no values of it in the elements at the outlines (kept: '
+                               f"{', '.join(values) or 'none'})")
         return values[component]
 
     def one_sided_field(self, component) -> tuple:

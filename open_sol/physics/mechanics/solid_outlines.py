@@ -145,7 +145,7 @@ class SolidOutlines(SolidProbes):
                 values[component] = measure_field(component, dimensions, lambda name: self._own_rows(name, values))
             else:
                 self._ensure_outputs((component,))
-        return values[component]
+        return super()._own_rows(component, values)
 
     def own_values(self, component):
         if component not in MODAL_FIELD_INFOS[2] and component not in MODAL_FIELD_INFOS[3]:
