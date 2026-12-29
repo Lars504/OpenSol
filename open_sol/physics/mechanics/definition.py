@@ -68,7 +68,8 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, OUTLINE_SHA
                                 pml_crossing_issues, pml_sweep_issues, prestress_issues, register_support,
                                 resonance_table_feature, shown_state_count, solid_linear_solver, solid_outline_edges,
                                 solid_scalar_dofs, solid_share, solid_study, static_background,
-                                stiffness_follows_state, support_holders, support_result, symmetry_issues,
+                                stiff_material_names, stiffness_follows_state, support_holders, support_result,
+                                symmetry_issues,
                                 thermoelastic_damping_feature, union_masks)
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, LINEAR_STATIC_STATE_PHASE,
                                    eigen_basis_counts, eigen_device_items, eigen_host_direct, factor_fill,
@@ -2855,6 +2856,7 @@ SOLID_MECHANICS = PhysicsType(
     scalar_outputs=scalar_outputs,
     scalar_outputs_help=SCALARS_HELP,
     domain_requirements=_domain_requirements,   # the elastic PML ring and the periodic sides (triangles)
+    solved_materials=stiff_material_names,
     grids=_BOTH_GRIDS,   # triangles: solver_fem.SolidMechanicsFEMPhysics (create dispatches on the mesh kind)
     eigen_searches=('nearest', 'targets', 'band'),   # modal.MultiShiftModes (piezoelectric: band refused in validate)
 )

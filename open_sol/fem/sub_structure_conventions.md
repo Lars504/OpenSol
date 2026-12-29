@@ -404,6 +404,10 @@ Elastic drives (point stress and edge traction; Brillouin):
   float64 Rayleigh quotient. A general pencil (Bloch) has no such quotient and keeps complex128. The membrane estimate
   mirrors both.
 
+- A buckled mode is judged by its strain energy Re(u^H K u) < 0, never by omega alone (Q < 1/2 also has Re omega^2 < 0).
+  K must be the structure's own: with frozen frequency terms in the pencil pass `strain=`. A physics that knows its
+  compressive part passes `buckling_cause=`; mechanics `modal.py` uses the same helpers.
+
 ## Reduced sweeps (`reduced_harmonic.py`, `reduced_outputs.py`)
 - Loads and held values per frequency go in as `plan_reduced(extra_loads=, held_offsets_of=)`.
 - A `vector_of` must not change while the model lives: a changed background needs a new plan. Nothing checks this.

@@ -34,6 +34,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
+from ...fem.harmonic_resonances import buckling_text, merged_rates, negative_stiffness
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, SINGLE_BASIS_MIN_TOLERANCE, ArpackShiftInvertSolver
 from ...solvers.cudss_factor import release_factor
 from ...solvers.host_direct import HostDirectAccuracyError, factor_label
@@ -60,6 +61,11 @@ EXTRA_EIGENVALUES = 4          # eigenvalues asked beyond n_resonances (ranking 
 # 0 (a loose one, ~1e-6, can return rigid modes at ~1e-3 f_t, above it)
 RIGID_EIGENVALUE_FRACTION = 1e-8
 RIGID_TEXT_HEAD = 'rigid-body mode(s)'   # warning text after the count of dropped rigid-body modes
+# omega^2 below minus this x the largest |omega^2| of its solve: a buckled mode; above it the round-off of a free solid
+BUCKLED_EIGENVALUE_FRACTION = 1e-6
+_BUCKLING_CAUSE = ('a compressive stress beyond the buckling load (a load, thermal strain or initial stress that '
+                   'stress_stiffening or geometric_nonlinearity brings into the stiffness); a linear_buckling study '
+                   'gives the critical load factor')
 _START_VECTOR_SEED = 6         # deterministic Lanczos start vector
 # Matrix-free (3D): an inner CG to relative residual tol leaves a Ritz-residual floor of order tol, so the Lanczos
 # tolerance is at least this factor x the CG tolerance (else ARPACK restarts until max_restarts); restarts are capped
@@ -205,6 +211,7 @@ class ModalPencil:
         self.loads = list(loads or ())
         self.n_dofs = int(stiffness.shape[0])
         self.factor = None
+        self.buckled_rates = []    # per shift the growth rates [1/s] of its buckled modes (_kept_warnings)
         self.shift_pencil = None   # the eigen solver's ShiftPencil (cuDSS: a DevicePencil), kept with the factor
         self.prolongation = None if prolongation is None else prolongation.tocsr()
         if self.prolongation is None:
@@ -305,7 +312,7 @@ class ModalPencil:
                                        RIGID_EIGENVALUE_FRACTION * omega_target ** 2),
                       key=lambda candidate: candidate.distance)[:n_resonances]
         resonances = [self._resonance(candidate) for candidate in kept]
-        self._growing_warning(resonances, warnings)
+        self._kept_warnings(resonances, warnings)
         if len(resonances) < n_resonances:
             warnings.append(_too_few_text(len(resonances), n_resonances, omega_target))
         info = self._info(started, before, n_resonances, omega_target / (2.0 * math.pi), n_wanted,
@@ -409,25 +416,30 @@ class ModalPencil:
     def _candidates(self, eigenvalues, vectors, omega_target, warnings, rigid_floor):
         """[_Candidate] of the usable eigenpairs of one shift: rigid-body (|lambda| <= rigid_floor), non-positive /
         infinite and PML modes dropped with warnings; loaded: omega refined by Newton."""
+        rates = []
+        self.buckled_rates.append(rates)
         if self.kind == 'symmetric':
             values = np.asarray(eigenvalues, dtype=np.float64)
-            usable = _usable_eigenvalues(values, rigid_floor, warnings)
+            usable = _usable_eigenvalues(values, rigid_floor, warnings, rates)
             return [_Candidate(complex(value), complex(math.sqrt(value)), vectors[:, column],
                                abs(math.sqrt(value) - omega_target), norm=self._norm(vectors[:, column]))
                     for column, value in enumerate(values) if usable[column]]
         candidates, n_pml, n_invalid, n_rigid = [], 0, 0, 0
+        buckled_floor = _buckled_floor(np.asarray(eigenvalues), rigid_floor)
         for column, value in enumerate(np.asarray(eigenvalues)):
             if np.isfinite(value) and rigid_floor > 0.0 and abs(value) <= rigid_floor:
                 n_rigid += 1
                 continue
+            if (np.isfinite(value) and value.real < -buckled_floor and not self._mostly_shell(vectors[:, column])
+                    and negative_stiffness(self.stiffness, vectors[:, column])):
+                rates.append(abs(complex(np.sqrt(complex(value))).imag))
+                continue
             if not (np.isfinite(value) and value.real > 0.0):
                 n_invalid += 1
                 continue
-            if self.in_shell is not None:
-                energy = np.abs(vectors[:, column]) ** 2
-                if energy[self.in_shell].sum() > self.energy_share * energy.sum():
-                    n_pml += 1
-                    continue
+            if self._mostly_shell(vectors[:, column]):
+                n_pml += 1
+                continue
             residual = 0.0
             if self.kind == 'loaded':
                 omega, residual = _rayleigh_frequency(self.stiffness, self.mass, self.load_positions, self.load_values,
@@ -444,6 +456,13 @@ class ModalPencil:
             warnings.append(f'{n_invalid} eigenvalue(s) with Re omega^2 <= 0 or infinite dropped')
         return candidates
 
+    def _mostly_shell(self, vector) -> bool:
+        """A PML mode: more than energy_share of |u|^2 in the shell."""
+        if self.in_shell is None:
+            return False
+        energy = np.abs(vector) ** 2
+        return bool(energy[self.in_shell].sum() > self.energy_share * energy.sum())
+
     def _resonance(self, candidate):
         """MechanicalResonance of a candidate (peak-normalised over every dof; Im f only off the 'symmetric' kind)."""
         omega = candidate.omega
@@ -451,8 +470,11 @@ class ModalPencil:
         return _resonance(omega.real, self.spread(candidate.vector), self.components_per_node, self.displacement_dofs,
                           imaginary)
 
-    def _growing_warning(self, resonances, warnings):
-        """Damped kind: warn about kept modes with Im f < 0."""
+    def _kept_warnings(self, resonances, warnings):
+        """Warn once about the buckled modes of every shift; damped kind: about kept modes with Im f < 0."""
+        rates, self.buckled_rates = merged_rates(self.buckled_rates), []
+        if rates:
+            warnings.append(buckling_text(rates, _BUCKLING_CAUSE))
         if self.kind != 'damped':
             return
         growing = sum(resonance.frequency_imag < 0.0 for resonance in resonances)
@@ -581,7 +603,7 @@ def solve_modes_at_shifts(pencil, omega_targets, n_per_shift):
             candidates.extend(found)
         kept = pencil._merged(candidates)
         resonances = [pencil._resonance(candidate) for candidate in kept]
-        pencil._growing_warning(resonances, warnings)
+        pencil._kept_warnings(resonances, warnings)
         info = pencil._info(started, before, n_per_shift * len(targets), math.nan, n_wanted * len(targets),
                             n_converged, warnings, kept)
         info.update(targets=[target / (2.0 * math.pi) for target in targets], shifts=len(targets))
@@ -607,7 +629,7 @@ def solve_band_modes(pencil, f_lo, f_hi, n_per_slice, max_modes):
         search.run()
         kept = search.kept
         resonances = [pencil._resonance(candidate) for candidate in kept]
-        pencil._growing_warning(resonances, search.warnings)
+        pencil._kept_warnings(resonances, search.warnings)
         info = pencil._info(started, before, max_modes, math.nan, search.n_requested, search.n_converged,
                             search.warnings, kept)
         info.update(band=(f_lo, f_hi), expected_count=search.expected, shifts=len(search.shift_frequencies),
@@ -896,17 +918,30 @@ def _ranked_resonances(eigenvalues, vectors, omega_target, n_resonances, spread,
     return resonances
 
 
-def _usable_eigenvalues(values, floor, warnings) -> np.ndarray:
+def _buckled_floor(values, rigid_floor) -> float:
+    """-omega^2 above this is a buckled mode, not round-off (BUCKLED_EIGENVALUE_FRACTION)."""
+    finite = np.abs(values[np.isfinite(values)])
+    return max(rigid_floor, BUCKLED_EIGENVALUE_FRACTION * float(finite.max(initial=0.0)))
+
+
+def _usable_eigenvalues(values, floor, warnings, buckled_rates=None) -> np.ndarray:
     """Bool mask of the real eigenvalues omega^2 > floor (finite); warnings for the dropped rigid-body (|omega^2| <=
-    floor, when floor > 0) and the non-positive ones (symmetric pencils, ModalPencil and the matrix-free ranking)."""
+    floor, when floor > 0) and the non-positive ones (symmetric pencils, ModalPencil and the matrix-free ranking); the
+    growth rates [1/s] of the buckled ones go to the list buckled_rates, None: into a warning."""
     finite = np.isfinite(values)
     rigid = finite & (np.abs(values) <= floor) if floor > 0.0 else np.zeros(values.shape, dtype=bool)
     usable = finite & (values > floor)
     if rigid.any():
         warnings.append(_rigid_warning(int(np.count_nonzero(rigid))))
-    if not (usable | rigid).all():
-        warnings.append(f'{int(np.count_nonzero(~(usable | rigid)))} eigenvalue(s) omega^2 <= 0 dropped (round-off of '
-                        'a nearly free solid: check the supports)')
+    buckled = finite & (values < -_buckled_floor(values, floor))
+    rates = np.sqrt(-values[buckled]).tolist()
+    if buckled_rates is not None:
+        buckled_rates.extend(rates)
+    elif rates:
+        warnings.append(buckling_text(rates, _BUCKLING_CAUSE))
+    if not (usable | rigid | buckled).all():
+        warnings.append(f'{int(np.count_nonzero(~(usable | rigid | buckled)))} eigenvalue(s) omega^2 <= 0 dropped '
+                        '(round-off of a nearly free solid: check the supports)')
     return usable
 
 

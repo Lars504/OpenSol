@@ -1,5 +1,6 @@
 """Self-test of the symmetry check (symmetry 2.7): validate warns exactly for geometry drawn asymmetrically beyond a
-mirror plane or the (r, z) axis (2D lo / hi faces, axisymmetric heat, a 3D z mirror). CPU only (specs() is empty)."""
+mirror plane or the (r, z) axis (2D lo / hi faces, axisymmetric heat, a 3D z mirror); and of the periodic side check
+(model.periodic_sides). CPU only (specs() is empty)."""
 from .schema import SelfTestCase
 from .spec import DomainSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec
 
@@ -69,6 +70,74 @@ def _cases():
     return cases
 
 
+def _circle(name, cx, cy=0.5 * _SIZE[1]):
+    return GeometrySpec(name, 'circle', {'cx': cx, 'cy': cy, 'r': 0.3 * _UM})
+
+
+def _periodic_cases():
+    """(case name, spec, expected {level: sorted objects named with a missing copy, or 'side' without one})."""
+    size_x, size_y = _SIZE
+    film = PhysicsSpec('film', 'membrane', settings={'periodic_x': True, 'periodic_y': True})
+    em = PhysicsSpec('em', 'em_fdfd_ez', settings={**_CPML, 'bc_x_lo': 'periodic', 'bc_x_hi': 'periodic'})
+    corners = [_circle(f'corner_{i}{j}', i * size_x, j * size_y) for i in (0, 1) for j in (0, 1)]
+    left, right = _rectangle('left', -0.1 * _UM, 1.5 * _UM), _rectangle('right', 1.5 * _UM, size_x)
+    cases = [('hole_lo', film, [_circle('hole', 0.0)], {'error': ['hole']}),
+             ('hole_hi', film, [_circle('hole', size_x)], {'error': ['hole']}),
+             ('hole_pair', film, [_circle('hole', 0.0), _circle('copy', size_x)], {}),
+             ('hole_corners', film, corners, {}),
+             ('hole_corner_missing', film, corners[:3], {'error': ['corner_01', 'corner_10']}),
+             ('hole_tangent', film, [_circle('hole', 0.3 * _UM)], {}),
+             ('slot_at_lo', film, [_rectangle('slot', 0.0, _UM)], {'error': ['side']}),   # hi unknowns unpaired
+             ('slot_at_hi', film, [_rectangle('slot', 3.0 * _UM, size_x)], {}),
+             ('inclusion', em, [_circle('core', 0.0)], {'warning': ['core']}),
+             ('layers', em, [left, right], {})]
+    specs = []
+    for name, physics, geometry, expected in cases:
+        spec = _spec_2d(geometry, physics)
+        if physics is film:
+            spec.mesh = MeshSpec(kind='triangles', mode='uniform', dx=4.0 * _CELL)
+            spec.materials[0].properties = {'tension': 50.0, 'areal_density': 1.5e-4}
+            spec.materials[1].properties = {'tension': 0.0, 'areal_density': 0.0}
+        specs.append((name, spec, expected))
+    return specs
+
+
+def _shifted_pair(objects) -> list:
+    """Names side_mismatch finds on y_lo -> y_hi shifted by half the x period (a hexagonal cell), x periodic."""
+    from ..fem.periodic_constraints import SymmetryMap
+    from .definition_periodic import PeriodicCondition
+    from .geometry import resolve_geometry
+    from .periodic_sides import side_mismatch
+    spec = _spec_2d(objects, _em())
+    pair = PeriodicCondition('shifted', 'y_lo', ('y_hi',), 1.0,
+                             SymmetryMap('translation', shift=(0.5 * _SIZE[0], _SIZE[1])), 1)
+    found = side_mismatch(resolve_geometry(spec, {}), [['all'], [item.name for item in objects]], pair,
+                          (0.0, 0.0, *_SIZE), periodic_axes=(0,))
+    return sorted(copy.name for copy in found.copies)
+
+
+def _periodic_failures(registry) -> dict:
+    """{case: {'passed', 'found'}} of the periodic cases."""
+    from .periodic_sides import COPY_MARK
+    from .validate import validate
+    details = {}
+    for name, spec, expected in _periodic_cases():
+        found = {}
+        for issue in validate(spec, registry):
+            if issue.message.startswith('the periodic sides'):
+                parts = issue.message.split(COPY_MARK)[:-1]
+                named = {part.rsplit(" (centre", 1)[0].rsplit("'", 2)[1] for part in parts}
+                found[issue.level] = sorted(set(found.get(issue.level, ())) | (named or {'side'}))
+        details[f'periodic_{name}'] = {'passed': found == expected, 'found': found}
+    centre = 0.5 * _SIZE[0]
+    middle, first, last = _circle('middle', centre, 0.0), _circle('first', 0.0, _SIZE[1]), _circle('last', *_SIZE)
+    for name, objects, expected in (('shifted_pair', [middle, first, last], []),
+                                    ('shifted_missing', [middle, first], ['middle'])):
+        found = _shifted_pair(objects)
+        details[f'periodic_{name}'] = {'passed': found == expected, 'found': found}
+    return details
+
+
 def _check_symmetry(results_by_name):
     """Per case the symmetry warnings (path -> named objects) equal the expected ones; error = failed cases."""
     from .schema import get_registry
@@ -87,6 +156,8 @@ def _check_symmetry(results_by_name):
         details[name] = {'passed': passed, 'found': {'/'.join(path): names for path, names in found.items()}}
         if not passed:
             failed.append(name)
+    details.update(_periodic_failures(registry))
+    failed.extend(name for name, entry in details.items() if name.startswith('periodic_') and not entry['passed'])
     return {'measured': len(failed), 'expected': 0, 'error': float(len(failed)), 'tolerance': 0.0,
             'details': {'failed': failed, 'cases': details}}
 
@@ -102,7 +173,11 @@ SYMMETRY_CHECK_SELFTEST_CASES = (
                     'box across a symmetric z_lo plane (em_fdtd_3d), naming the object; and never for a half drawn '
                     'inside only, objects centred on the plane, a mirrored pair of separate objects, an edge '
                     'extension of a substrate and core a little past the plane, an axis-centred circle and a '
-                    'z-centred box. error = number of failed cases, tolerance 0.',
+                    'z-centred box. The periodic side check (model.periodic_sides): an error for a membrane hole '
+                    'across one periodic side or three of four corners without its copy and for a slot ending at '
+                    'x_lo, a warning for an inclusion of em_fdfd_ez, nothing for pairs, corners, a tangent hole, a '
+                    'slot at x_hi and layers; a pair shifted by half a period. error = number of '
+                    'failed cases, tolerance 0.',
         specs=lambda: {},
         check=_check_symmetry,
         max_wall_time=60.0),

@@ -352,7 +352,7 @@ def _check_harmonic_3d(_):
 # ---- S8: resonances ----
 def _check_resonances(_):
     from .harmonic import HarmonicCondition, ScalarHarmonicSystem
-    from .harmonic_resonances import solve_system_resonances
+    from .harmonic_resonances import solve_damped_resonances, solve_system_resonances
     from .pml import pml_ring
 
     checks, add = _checker()
@@ -385,6 +385,26 @@ def _check_resonances(_):
     exact_q = scale.real / (2.0 * scale.imag)
     add('lossy_q_factor', max((abs(resonance.q_factor / exact_q - 1.0) for resonance in lossy.resonances),
                               default=math.inf), 1e-6)
+    # K -> -K (1 + j eta): every mode buckles, growth rate Im sqrt(-lambda (1 + j eta)) = omega Re sqrt(1 + j eta)
+    buckled = solve_system_resonances(clamped(-_TENSION * (1.0 + 1j * _LOSS_FACTOR)), 0.1 * target, 4)
+    lowest = math.pi * speed * math.hypot(1.0 / length_x, 1.0 / length_y) * scale.real
+    add('buckled_modes_kept', len(buckled.resonances), 0.0)
+    add('buckled_growth_rate', abs(min(buckled.info['buckled_rates'], default=math.inf) / lowest - 1.0), 1e-4)
+    # viscous C = 2 g M: omega = j g +- sqrt(omega_mn^2 - g^2). g between the lowest and the second mode: the lowest
+    # only decays (no resonance), the second has Q < 1/2 and stays (omega^2 near the negative axis, not buckled); with
+    # -K the lowest grows at sqrt(omega_11^2 + g^2) - g
+    eigen = clamped(_TENSION).eigen_pencil()
+    omega_11, omega_21 = (math.pi * speed * math.hypot(m / length_x, 1.0 / length_y) for m in (1, 2))
+    decay = 0.99 * omega_21
+    heavy, unstable = (solve_damped_resonances(sign * eigen.stiffness, 2.0 * decay * eigen.mass, eigen.mass,
+                                               0.25 * omega_21 / math.pi, 4) for sign in (1.0, -1.0))
+    exact = complex(math.sqrt(omega_21 ** 2 - decay ** 2), decay)
+    add('heavily_damped_omega', min((abs(resonance.omega - exact) for resonance in heavy.resonances),
+                                    default=math.inf) / abs(exact), 1e-3)
+    add('heavily_damped_not_buckled', len(heavy.info['buckled_rates']), 0.0)
+    add('damped_buckled_modes_kept', len(unstable.resonances), 0.0)
+    add('damped_growth_rate', abs(min(unstable.info['buckled_rates'], default=math.inf)
+                                  / (math.hypot(omega_11, decay) - decay) - 1.0), 1e-4)
     # impedance-step cavity: x in [0, L1] (a1, m1), [L1, 1.5 L1] (a2, m2), PML beyond; x_lo held. Outgoing beyond L1:
     # tan(k L1) = j r, r = sqrt(a1 m1 / (a2 m2)), so omega_n = (c / L1) (n pi + j atanh(r)) (equal speeds c)
     cavity, ratio = 1.0, 5.0
@@ -587,8 +607,10 @@ HARMONIC_SELFTEST_CASES = (
                     'within 1e-4, real pencil, lossless; with a (1 + 0.02 j) the same omegas x sqrt(1 + 0.02 j) '
                     '(1e-8) and Q (1e-6); an impedance-step strip cavity (r = 0.2 between x = 1 m and a PML-terminated '
                     'outside) gives the leaky omega_n = (c / L) (n pi + j atanh r), n = 2, 3, 4 within 1e-3 and Q_3 = '
-                    '3 pi / (2 atanh r) within 1e-2, PML modes dropped by their energy share. error = number of failed '
-                    'sub-checks, tolerance 0.',
+                    '3 pi / (2 atanh r) within 1e-2, PML modes dropped by their energy share; with a = -(1 + 0.02 j) '
+                    'every mode is dropped as buckled, the lowest at the closed-form growth rate (1e-4), also with '
+                    'viscous damping (the quadratic pencil), where a mode of Q < 1/2 on +a stays and is not called '
+                    'buckled. error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_resonances,
         max_wall_time=120.0),

@@ -55,6 +55,7 @@ from .schema import (ADAPTATION_METHODS, BACKENDS, DERIVED_OPERATIONS, EIGENFREQ
                      subpixel_smoothing_physics, valid_every)
 from .spec import (OUTER_FACES, OUTER_FACES_3D, PART_SEPARATOR, REFINEMENT_PLACES, RESERVED_ENTITY_NAMES, SWEEP_SPACINGS,
                    outer_faces)
+from .periodic_sides import periodic_side_issues
 from .symmetry_check import symmetry_issues
 from .unset_values import unset_value_issues
 from .triangle_meshing import mirror_mismatch
@@ -191,6 +192,7 @@ class _Validator:
         self.check_materials()
         self.check_physics()
         self.check_symmetry()
+        self.check_periodic_sides()
         self.check_features()
         self.check_couplings()
         self.check_meshes(domain_ok)
@@ -277,6 +279,10 @@ class _Validator:
         if self.vctx.domain_map is not None and self.vctx.domain_map.mapped:
             return
         self._delegate_issues(('model',), 'the symmetry check', symmetry_issues, self.vctx)
+
+    def check_periodic_sides(self):
+        """What lies along one side of a periodic pair must continue on the other (model.periodic_sides)."""
+        self._delegate_issues(('model',), 'the periodic side check', periodic_side_issues, self.vctx)
 
     # ---- names (rules of brief 6.3) ----
     def check_names(self):

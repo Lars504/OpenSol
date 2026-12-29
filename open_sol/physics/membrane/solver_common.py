@@ -140,6 +140,7 @@ class MembraneBase(PhysicsSolver):
 
     long_step = ONE_LONG_STEP   # implicit generalised-alpha / Newmark, a factor per step size
     material_masks = ()         # (material name, mask per element) of the build, for refusals that name a material
+    _compressed_materials = ()  # names of the materials set to a compressive tension (buckling_cause)
     damping_check = None        # ModelCheck of a negative loss_factor / Rayleigh damping (None: the domain's)
 
     def _label(self):
@@ -197,11 +198,13 @@ class MembraneBase(PhysicsSolver):
         that joins film without a sheet Young modulus fails here."""
         self._read_coefficients()
         self._check_stretching()
+        self._compressed_materials = self._materials_of(self._compressed_elements()[0])
         self.material_masks = ()   # element masks of the build: not kept for the run
 
     def materials_changed(self, names) -> None:
         if set(names) & (COEFFICIENT_ARRAYS | {SHEET_MODULUS_ARRAY}):
             self._coefficients_dirty = True
+            self._compressed_materials = ()   # read off the masks at finalize, which are gone
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Time domain (dynamics set): one step of dt [s] from t (the stepper built at the first one); else nothing (the
@@ -503,7 +506,7 @@ class MembraneBase(PhysicsSolver):
         system = self._ready_system(2.0 * math.pi * reference)
         self.eigen_solve = solve_system_resonances(system, self.target_frequency, n_resonances,
                                                    eigen_solver=self.eigen_solver, label=RESONANCE_LABEL, damped=True,
-                                                   **self._region_filters())
+                                                   buckling_cause=self.buckling_cause, **self._region_filters())
         self.selected_resonance = None
         return self.eigen_solve
 
@@ -545,7 +548,7 @@ class MembraneBase(PhysicsSolver):
         eigen = system.eigen_pencil(filters.get('region_elements'), damped=True)
         return pencil_shift_solver(eigen.stiffness, eigen.mass, self.eigen_solver, in_window=eigen.in_window,
                                    energy_weights=eigen.energy_weights(), in_region=eigen.in_region,
-                                   field_of=eigen.spread, damping=eigen.damping,
+                                   field_of=eigen.spread, damping=eigen.damping, buckling_cause=self.buckling_cause,
                                    min_region_fraction=filters.get('min_region_fraction', 0.0))
 
     def select_resonance(self, number):
@@ -1094,10 +1097,34 @@ class MembraneBase(PhysicsSolver):
 
     def _places_text(self, elements) -> str:
         """Where these elements lie, with the materials that paint them (material_masks of the definition)."""
-        names = [name for name, mask in self.material_masks
-                 if self._element_values(np.asarray(to_host(mask), dtype=np.float64))[elements].any()]
+        names = self._materials_of(elements)
         quoted = ', '.join(f"'{name}'" for name in names)
         return self._element_places(elements) + (f' (material {quoted})' if names else '')
+
+    def _materials_of(self, elements) -> list:
+        """Names of the materials that paint these elements (bool or indices); [] once the masks are gone."""
+        return [name for name, mask in self.material_masks
+                if self._element_values(np.asarray(to_host(mask), dtype=np.float64))[elements].any()]
+
+    def _compressed_elements(self) -> tuple:
+        """(bool per element with a negative lowest principal tension, those principal values [N/m]) off the holes."""
+        coefficients = self._read_coefficients()
+        lowest = (0.5 * (coefficients.tension_xx + coefficients.tension_yy)
+                  - np.hypot(0.5 * (coefficients.tension_xx - coefficients.tension_yy), coefficients.tension_xy))
+        return (lowest < 0.0) & ~coefficients.hole, lowest
+
+    def buckling_cause(self) -> str:
+        """Which film is compressed, for the warning of dropped buckled modes (fem.harmonic_resonances); '' none."""
+        compressed, lowest = self._compressed_elements()
+        if not compressed.any():
+            return ''
+        names = ', '.join(f"'{name}'" for name in self._compressed_materials)
+        coupled = any(np.any(self._host_array(self.fields[slot]) != 0.0) for slot in COUPLED_TENSION_SLOTS)
+        return ('a compressive tension beyond the buckling load of the film, down to '
+                f'{float(lowest[compressed].min()):.4g} N/m on {int(np.count_nonzero(compressed))} of '
+                f'{np.count_nonzero(~self._read_coefficients().hole)} film elements'
+                + (f' (set compressive: material {names})' if names else '')
+                + (', coupled tension included' if coupled else ''))
 
     def _check_stretching(self) -> None:
         """finalize: refuse what stretching() would refuse after the solve."""

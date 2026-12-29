@@ -237,7 +237,7 @@ _TENSION_HELP = (
     'Isotropic film tension = film stress x thickness (e.g. 1 GPa x 50 nm silicon nitride = 50 N/m); the coupled '
     'tension slots add to it. Wave speed c = sqrt(T / areal_density). An element with no tension and no areal_density '
     'is a hole (not solved, its outline a free edge). Compressive (negative) values give no restoring force: '
-    'resonances with Re omega <= 0 are dropped.')
+    'modes that buckle (negative stiffness, with or without loss) and those with Re omega <= 0 are dropped.')
 _MATERIAL_PROPERTIES = (
     _material_property('tension', 'Tension', 'N/m', None, _TENSION_HELP,
                        'Pulling force per width of the film: film stress times thickness.\n\n'
@@ -1437,11 +1437,16 @@ def _feature_count(context, *types) -> int:
 _FILM_PROPERTIES = ('tension', 'tension_xx', 'tension_yy', 'areal_density', 'bending_stiffness')
 
 
+def _film_materials(spec, settings_values=None) -> list:
+    """Names of the materials with any of _FILM_PROPERTIES (PhysicsType.solved_materials)."""
+    return possible_material_names(spec, lambda properties: any(
+        properties.get(name) not in (None, 0) for name in _FILM_PROPERTIES))
+
+
 def _film_fraction(mesh, context) -> float:
     """Share of a triangle mesh's elements that carry film: an element with none of _FILM_PROPERTIES is a hole, without
     unknowns (a wall object inside the window, the clamped notches of a guide)."""
-    return painted_fraction(mesh, possible_material_names(context.spec, lambda properties: any(
-        properties.get(name) not in (None, 0) for name in _FILM_PROPERTIES)))
+    return painted_fraction(mesh, _film_materials(context.spec))
 
 
 def _triangle_dofs(settings_values, mesh, context) -> int:
@@ -2793,6 +2798,8 @@ MEMBRANE = PhysicsType(
     create=_create,
     validate=_validate_membrane,
     domain_requirements=_domain_requirements,
+    solved_materials=_film_materials,
+    pairs_solved_sides=True,   # solver_fem ties the active dof map (fem.dofs.bloch_masters)
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,
     dimensions=(1, 2),

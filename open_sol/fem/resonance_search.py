@@ -21,7 +21,7 @@ import time
 
 import numpy as np
 
-from .harmonic_resonances import HarmonicResonanceSolve
+from .harmonic_resonances import HarmonicResonanceSolve, buckling_text, merged_rates
 
 MERGE_TOLERANCE = 1e-6         # |omega_i^2 - omega_j^2| <= this x |omega^2|: one cluster of the merge
 DUPLICATE_RESIDUAL = 1e-3      # a cluster field whose part outside the kept ones is below this (relative): a duplicate
@@ -246,6 +246,14 @@ def _combined_info(solves, started, warnings) -> dict:
         info[key] = sum(solve.info.get(key, 0) for solve in solves)
     for key in ('factor_host_bytes', 'factor_device_bytes'):
         info[key] = max((int(solve.info.get(key, 0)) for solve in solves), default=0)
-    combined = list(dict.fromkeys([text for solve in solves for text in solve.info['warnings']] + list(warnings)))
+    texts = [text for solve in solves for text in solve.info['warnings']]
+    buckled = [solve.info for solve in solves if solve.info.get('buckled_rates')]
+    if buckled:   # one text of the distinct buckled modes for those of the shifts
+        rates = merged_rates([entry['buckled_rates'] for entry in buckled])
+        cause = buckled[0]['buckling_cause']
+        own = {buckling_text(entry['buckled_rates'], entry['buckling_cause']) for entry in buckled}
+        texts = [buckling_text(rates, cause)] + [text for text in texts if text not in own]
+        info.update(buckled_rates=rates, buckling_cause=cause)
+    combined = list(dict.fromkeys(texts + list(warnings)))
     info.update(target_frequency=math.nan, seconds=time.perf_counter() - started, warnings=combined)
     return info
