@@ -434,6 +434,9 @@ class PhysicsType:
     # present, user-set or merged from the material's library entry (naming the entry and the opt-out: set it 0 on
     # the material); register_physics checks the names (magnetic types without the magnet law)
     ignored_material_properties: dict = field(default_factory=dict)
+    # material property name this type no longer has -> what to write instead (one clause): check_materials says it
+    # instead of 'unknown material property'
+    removed_material_properties: dict = field(default_factory=dict)
     # UnsetValue of the properties whose quiet default the user should hear of (validation, model.unset_values); the
     # type's own validate says nothing about them
     unset_values: tuple = ()

@@ -21,14 +21,31 @@ demodulated modal powers in and out). Host numpy; cupy only through the Domain's
 # jump of T dw/dn is -2 j beta T A: g_m = -A env(t) sin(omega0 t + phi)); the outward half is absorbed by the layer.
 # a_n(t) = (2 / W) int w phi_n ds on the drive line, outgoing b_n = a_n - incident; P_n = W omega0 Re(T_nn beta_n)
 # |B_n|^2 / 4 x power_factor with B_n the complex envelope of b_n demodulated over one carrier period.
-# Stretching (stretching_stiffness C, Kirchhoff-Carrier / Berger): the in-plane displacement relaxes to one mean strain
-# e = w^T K_1 w / (2 A) (K_1 the unit isotropic tension form on the stretching elements, A their area), the tension
-# rises by dT = int C dA e / A: internal force K w + g(w), g = c (w^T K_1 w) K_1 w, c = int C dA / (2 A^2), energy
-# U_4 = c (w^T K_1 w)^2 / 4. A step solves the generalised-alpha residual with (1 - af) g(u1) + af g(u0) by a fixed
-# point on the kept effective factor (u1 <- -J^-1 (R(0) + (1 - af) g(u1)), from u0; STRETCH_TOLERANCE relative change,
-# STRETCH_ITERATIONS at most, one host sync per iteration): converges while (1 - af) |dg/du| << |J| ~ M / (beta dt^2),
-# i.e. the stretching period stays well above dt. Duffing per mode phi (1 m peak): k3 = 4 U_4(phi) = int C dA G^2 /
-# (2 A^2), G = phi^H K_1 phi; backbone f(a) = f0 (1 + 3 k3 a^2 / (8 k)), k = omega^2 phi^H M phi.
+# Fitted step (a carrier omega_c: the driven time-domain ports, or the setting fitted_frequency): the scheme runs with an
+# inner step h != dt while the clock (loads, records) advances by dt. On exp(j omega t) sampled at x = omega dt every
+# scheme here turns M a + C v + K u into (K_eff(x) / h^2 ...) with S(x) = -(a / u) (E_m / E_f) at h = 1, E_i = (1 - a_i)
+# exp(j x) + a_i: an undamped mode then moves at omega when its own frequency squared is S / h^2, so h = sqrt(Re S(x)) /
+# omega_c puts it right (newmark: h = (2 / omega_c) tan(x / 2), with v = j omega u exact too, so a steady state at the
+# carrier is that of the semi-discrete film, Rayleigh damping, absorbing rings and all; generalized_alpha: its velocity,
+# so its damping, stays off by ~ 1e-5 relative at 40 steps and rho_infinity 0.9). Better than a shifted drive, tan(w' dt
+# / 2) = omega dt / 2: the clock keeps the true carrier, and what varies about it (envelopes, detunings, decay times) is
+# off by sin(x) / x - 1 (-0.4 % at 40 steps per period, -1.6 % at 20) instead of cos^2 (-0.6 %, -2.4 %). Not fitted: the
+# third harmonic of a stretching film (its period is long by ~ (3 x)^2 / 12) and modes far from the carrier.
+# Numerical damping of generalized_alpha at the carrier: Q = -Re S / Im S (~ dt^-3; 1.8e6 at 40, 2.2e5 at 20 steps).
+# Work of the loads: force x displacement, 1/2 (f0 + f1) . (u1 - u0), no dt: the balance of an undamped linear newmark
+# film closes to round-off at every h. Its rate in clock time follows the film's: sin(x) / x of the true power.
+# Stretching (sheet_youngs_modulus, stretching.py): internal force K w + g(w), energy U_4. A step solves the
+# generalised-alpha residual with (1 - af) g(u1) + af g(u0) by a fixed point on the kept effective factor, u1 <- -J^-1
+# (R(0) + (1 - af) g(u1)): converges while (1 - af) |dg/du| << |J| ~ M / (beta dt^2) for resolved motion, and at the
+# share of the added in the total tension for the short waves of the film. On triangles g costs far more than the back
+# substitution (an in-plane solve on twice the unknowns), so the first iterate takes g extrapolated through its last
+# six values (uniform steps; before, and with a changed step: g at the Taylor step of u, v, a; g enters u1 scaled by the
+# contraction, so the noise the high order amplifies does not matter): n back substitutions take n - 1 evaluations of g. The step ends when the estimated error of the new iterate, last change x r / (1 - r), is
+# below STRETCH_TOLERANCE of the film's displacement. r = the contraction, the ratio of two successive changes; it
+# follows the deflection through the period, so the largest of the last four measured, scaled with the amplitude squared
+# and STRETCH_RATIO_SAFETY, lets a step end after two solves; measured again every STRETCH_RATIO_STEPS steps. g and U_4 of the last iterate the force was taken at are kept: they are
+# g(u0) of the next step, no force is evaluated twice.
+import cmath
 import math
 from dataclasses import dataclass
 
@@ -47,8 +64,15 @@ ABSORBING_GRADING_ORDER = 2
 SERIES_INITIAL_ROWS = 4096
 PORT_PROFILE_DEGREE = 10   # Gauss degree of int phi_n(s) v ds per drive edge (P2 v, analytic sine profile)
 _KEPT_FACTORS = 2   # step sizes whose effective-matrix factor is kept (a runner's steps share one size)
-STRETCH_TOLERANCE = 1e-10   # relative change of u1 that ends the stretching fixed point of a step
+STRETCH_TOLERANCE = 1e-10   # estimated relative error of u1 that ends the stretching fixed point of a step
 STRETCH_ITERATIONS = 50
+STRETCH_RATIO_SAFETY = 3.0   # on the contraction carried from earlier steps (module header)
+STRETCH_RATIO_STEPS = 6      # steps between two measurements of it (an odd part of the usual 20-40 per period)
+_RATIOS_KEPT = 4
+_ROUNDING = 1e-14            # relative change that is round-off: converged at any contraction
+_EXTRAPOLATION = (6.0, -15.0, 20.0, -15.0, 6.0, -1.0)   # next value of the quintic through the last six, newest first
+NUMERICAL_DAMPING_SHARE = 0.05   # numerical over physical (Rayleigh) damping at the carrier that is warned about
+CARRIER_SPREAD = 1e-4        # relative frequency error left by one step fitted between several carriers, warned above
 PLATE_PORT_CONSEQUENCE = (   # an overridden time-domain port on a plate (validation and build)
     'the port treats the plate as a film of the same tension: without bending in the guided wavenumbers beta, mode '
     'shapes and drive, the launched and read amplitudes are off by about 2 D beta^2 / T, and the drive line makes '
@@ -70,17 +94,39 @@ def time_parameters(time_integration, rho_infinity) -> tuple:
     return alpha_m, alpha_f, 0.5 - alpha_m + alpha_f, 0.25 * (1.0 - alpha_m + alpha_f) ** 2
 
 
+def fitted_step(parameters, omega, dt) -> tuple:
+    """(inner step h [s], numerical quality factor (inf without numerical damping)) of a scheme (time_parameters) whose
+    clock step is dt and whose undamped mode of angular frequency omega moves exactly at omega (module header); ValueError
+    at omega dt >= pi (fewer than two steps per period)."""
+    alpha_m, alpha_f, gamma, beta = parameters
+    phase = float(omega) * float(dt)
+    if not 0.0 < phase < math.pi:
+        raise ValueError(f'the time step {dt:.6g} s gives fewer than two steps per period of {omega / (2.0 * math.pi):.6g} '
+                         'Hz: reduce time_step')
+    turn = cmath.exp(1j * phase)
+    velocity = ((1.0 - gamma) + gamma * turn) / (turn - 1.0)              # v / a at step 1
+    displacement = (velocity + (0.5 - beta) + beta * turn) / (turn - 1.0)   # u / a
+    square = -((1.0 - alpha_m) * turn + alpha_m) / ((1.0 - alpha_f) * turn + alpha_f) / displacement
+    if not square.real > 0.0:
+        raise ValueError(f'no step of this scheme fits {omega / (2.0 * math.pi):.6g} Hz with {dt:.6g} s steps: reduce '
+                         'time_step')
+    quality = math.inf if gamma == 0.5 else -square.real / square.imag
+    return math.sqrt(square.real) / float(omega), quality
+
+
 @dataclass(frozen=True)
 class MembraneDynamics:
     """Settings of a time_dependent membrane: time_step [s] (dt_limit), scheme, rho_infinity, initial_state (rest,
     initial_values, static_equilibrium), absorbing_reflection of the PML rings used as damping layers, absorbing
-    reference frequency [Hz] (None: the film speed sqrt(T / rho_s) at omega 0)."""
+    reference frequency [Hz] (None: the film speed sqrt(T / rho_s) at omega 0), fitted_frequency [Hz] at which the scheme
+    is made exact (None: the carrier of the driven time-domain ports, without one the plain step)."""
     time_step: float
     time_integration: str = 'generalized_alpha'
     rho_infinity: float = 0.9
     initial_state: str = 'rest'
     absorbing_reflection: float = DEFAULT_ABSORBING_REFLECTION
     absorbing_frequency: float | None = None
+    fitted_frequency: float | None = None
 
     def __post_init__(self):
         if not (math.isfinite(float(self.time_step)) and float(self.time_step) > 0.0):
@@ -91,32 +137,10 @@ class MembraneDynamics:
                              f'{self.initial_state!r}')
         if not 0.0 < float(self.absorbing_reflection) < 1.0:
             raise ValueError(f'membrane absorbing_reflection must lie in (0, 1), got {self.absorbing_reflection!r}')
-        frequency = self.absorbing_frequency
-        if frequency is not None and not (math.isfinite(float(frequency)) and float(frequency) > 0.0):
-            raise ValueError(f'membrane absorbing reference frequency must be None or > 0 Hz, got {frequency!r}')
-
-
-@dataclass(frozen=True, eq=False)
-class Stretching:
-    """Geometric nonlinearity of the stretching film (module header): operator K_1 (free x free host CSR, unit
-    isotropic tension on the stretching elements), stiffness_area int C dA [N m], area A [m^2]."""
-    operator: object
-    stiffness_area: float
-    area: float
-
-    def __post_init__(self):
-        if not (self.area > 0.0 and self.stiffness_area >= 0.0):
-            raise ValueError(f'stretching: area must be > 0 and int C dA >= 0, got {self.area!r}, '
-                             f'{self.stiffness_area!r}')
-
-    @property
-    def coefficient(self) -> float:
-        """c = int C dA / (2 A^2) [N/m^3] of g(w) = c (w^T K_1 w) K_1 w (w in system units, as K_1)."""
-        return self.stiffness_area / (2.0 * self.area * self.area)
-
-    def k3(self, gradient) -> float:
-        """Duffing k3 [N/m^3] of a mode with G = phi^H K_1 phi = gradient (phi at 1 m peak)."""
-        return self.coefficient * float(gradient) ** 2
+        for what, frequency in (('absorbing reference frequency', self.absorbing_frequency),
+                                ('fitted_frequency', self.fitted_frequency)):
+            if frequency is not None and not (math.isfinite(float(frequency)) and float(frequency) > 0.0):
+                raise ValueError(f'membrane {what} must be None or > 0 Hz, got {frequency!r}')
 
 
 def absorbing_profile(window, widths, speed, reflection):
@@ -249,6 +273,7 @@ class TimeDomainPort:
         self.width = self.beta = self.tension_normal = None
         self.power_factor = 1.0
         self.output_slice = None   # columns of the stepper's output rows
+        self.scheme = {}           # result extras: what the time step does at the carrier (solver_common)
 
     def setup(self, dofs, edges, start, width, free_walls, mirror_walls, tension_normal, tension_transverse,
               density) -> None:
@@ -327,7 +352,7 @@ class TimeDomainPort:
         return {'kind': 'xy', 'x': times, 'x_label': 't', 'x_unit': 's', 'series': series, 'series_units': units,
                 'y_label': f'guide modes at {self.name}', 'carrier_frequency': self.omega / (2.0 * math.pi),
                 'width': self.width, 'beta': [[float(value.real), float(value.imag)] for value in self.beta],
-                'power_factor': self.power_factor}
+                'power_factor': self.power_factor, **self.scheme}
 
 
 def _demodulator(times, omega):
@@ -364,11 +389,13 @@ class MembraneStepper:
     factor is a cuDSS one, else on the host."""
 
     def __init__(self, label, dynamics, stiffness, damping, mass, load_columns, load_functions, outputs,
-                 linear_solver, xp, energy_every=0, stretching=None, model_check=STRICT):
+                 linear_solver, xp, energy_every=0, stretching=None, fitted_omega=None, model_check=STRICT):
         self.label = label
         self.model_check = model_check   # overrides: static_equilibrium with stretching, an unconverged fixed point
         self.alpha_m, self.alpha_f, self.gamma, self.beta = time_parameters(dynamics.time_integration,
                                                                             dynamics.rho_infinity)
+        self.fitted_omega = fitted_omega   # angular frequency the scheme is exact at (module header), None: h = dt
+        self._inner = {}                   # clock step -> inner step
         self.linear_solver = linear_solver
         self._host = (stiffness.tocsr(), None if damping is None else damping.tocsr(), mass.tocsr())
         for name, matrix in zip(('stiffness', 'damping', 'mass'), self._host):
@@ -376,12 +403,14 @@ class MembraneStepper:
                 raise ValueError(f'{label}: the time domain needs a real {name} matrix (a loss_factor or a PML stretch '
                                  'is frequency-domain only: use rayleigh_alpha / rayleigh_beta and absorbing rings)')
         self.n = int(stiffness.shape[0])
-        self.stretching = stretching   # Stretching on the free dofs or None (linear)
+        self.stretching = stretching   # stretching.StretchingBase on the free dofs or None (linear)
         self.stretch_iterations = 0    # fixed-point iterations of all steps
-        if stretching is not None and np.iscomplexobj(stretching.operator.data):
-            raise ValueError(f'{label}: the stretching operator must be real in the time domain')
-        self._k1 = None
-        self._g = None                 # g(u) of the current state (stretching)
+        self._force = None             # (x, g(x), U_4(x)): the last iterate the stretching force was taken at
+        self._past = []                # [(g, |u|)] before the current state, newest first (uniform steps)
+        self._past_dt = None
+        self._size = 0.0               # |u| of the current state (0: not measured yet)
+        self._ratios = []              # [(measured contraction, displacement it was measured at)], newest first
+        self._ratio_age = 0            # steps since the newest
         self._factors = {}             # step size -> effective-matrix factor (at most _KEPT_FACTORS)
         self.n_factorizations = 0
         self.n_steps = 0
@@ -412,7 +441,7 @@ class MembraneStepper:
         if initial_state == 'static_equilibrium':
             if self.stretching is not None:
                 self.model_check.refuse(
-                    f'{self.label}: initial_state static_equilibrium with stretching_stiffness: the start is the '
+                    f'{self.label}: initial_state static_equilibrium with sheet_youngs_modulus: the start is the '
                     'linear solve of a nonlinear membrane; start from rest or initial values',
                     'the start deflection K^-1 f(t0) leaves out the stretching and is larger than the true '
                     'equilibrium: the membrane starts off balance and rings about it')
@@ -420,9 +449,8 @@ class MembraneStepper:
                                                      'from rest)')
         rhs = loads0 - stiffness @ u0
         if self.stretching is not None:
-            k1 = self.stretching.operator.tocsr()
-            product = k1 @ u0
-            rhs = rhs - self.stretching.coefficient * float(u0 @ product) * product
+            self.stretching.place(np)
+            rhs = rhs - self.stretching.force(u0)
         if damping is not None:
             rhs = rhs - damping @ v0
         # the mass factor of the start acceleration also tells whether the linear solver factors on the device
@@ -465,14 +493,11 @@ class MembraneStepper:
             self._k = device_matrix(stiffness, symmetric=True, real=True)
             self._m = device_matrix(mass, symmetric=True, real=True)
             self._c = None if damping is None else device_matrix(damping, symmetric=True, real=True)
-            self._k1 = (None if self.stretching is None
-                        else device_matrix(self.stretching.operator.tocsr(), symmetric=True, real=True))
             import cupyx.scipy.sparse
             self._out = (None if self._outputs_host is None or not self._outputs_host.shape[0]
                          else cupyx.scipy.sparse.csr_matrix(self._outputs_host.tocsr()))
         else:
             self._k, self._c, self._m = stiffness, damping, mass
-            self._k1 = None if self.stretching is None else self.stretching.operator.tocsr()
             self._out = (None if self._outputs_host is None or not self._outputs_host.shape[0]
                          else self._outputs_host.tocsr())
         xp = self.xp
@@ -485,13 +510,18 @@ class MembraneStepper:
         self.energies = SeriesBuffer(xp, len(ENERGY_QUANTITIES)) if self.energy_every > 0 else None
         self._work = xp.zeros((), dtype=np.float64)
         self._energy0 = None
-        self._g = None if self.stretching is None else self._stretch_force(self.u)
+        self._past, self._past_dt, self._size, self._ratios, self._force = [], None, 0.0, [], None
+        if self.stretching is not None:
+            self.stretching.place(xp)
+            self._force = (self.u, *self.stretching.evaluate(self.u)[:2])
         self.record()
 
     def release(self) -> None:
         for factor in self._factors.values():
             getattr(factor, 'release', lambda: None)()
         self._factors = {}
+        if self.stretching is not None:
+            self.stretching.release()
 
     # ---- loads ----
     def set_coupled_load(self, values) -> None:
@@ -518,7 +548,20 @@ class MembraneStepper:
         return loads
 
     # ---- stepping ----
+    def inner_step(self, dt) -> float:
+        """The scheme's own step h of a clock step dt (fitted_step; dt without a fitted frequency)."""
+        if self.fitted_omega is None:
+            return dt
+        inner = self._inner.get(dt)
+        if inner is None:
+            if len(self._inner) >= _KEPT_FACTORS:
+                self._inner.clear()
+            inner = self._inner[dt] = fitted_step((self.alpha_m, self.alpha_f, self.gamma, self.beta),
+                                                  self.fitted_omega, dt)[0]
+        return inner
+
     def _effective(self, dt):
+        """Factor of J (module header) for an inner step dt."""
         key = float(dt)
         factor = self._factors.get(key)
         if factor is None:
@@ -540,29 +583,29 @@ class MembraneStepper:
         if not dt > 0.0:
             raise ValueError(f'{self.label}: a time step needs dt > 0, got {dt}')
         alpha_m, alpha_f, gamma, beta = self.alpha_m, self.alpha_f, self.gamma, self.beta
-        c0, c1 = 1.0 / (beta * dt * dt), 0.5 / beta - 1.0
+        h = self.inner_step(dt)
+        c0, c1 = 1.0 / (beta * h * h), 0.5 / beta - 1.0
         u0, v0, a0 = self.u, self.v, self.a
         f0 = self._loads(self.t)
         t1 = self.t + dt
         f1 = self._loads(t1)
-        a_zero = -c0 * (u0 + dt * v0) - c1 * a0
-        v_zero = v0 + dt * ((1.0 - gamma) * a0 + gamma * a_zero)
+        a_zero = -c0 * (u0 + h * v0) - c1 * a0
+        v_zero = v0 + h * ((1.0 - gamma) * a0 + gamma * a_zero)
         residual = self._m @ ((1.0 - alpha_m) * a_zero + alpha_m * a0)
         if alpha_f:
             residual += alpha_f * (self._k @ u0)
         if self._c is not None:
             residual += self._c @ ((1.0 - alpha_f) * v_zero + alpha_f * v0)
         residual -= (1.0 - alpha_f) * f1 + alpha_f * f0 if alpha_f else f1
-        factor = self._effective(dt)
+        factor = self._effective(h)
         if self.stretching is None:
             u1 = -self._solve(factor, residual)
         else:
-            u1 = self._stretch_step(factor, residual, u0)
-        self._work += 0.5 * dt * (f0 @ v0)   # trapezoidal work of the loads over the step (two dots, no sync)
+            u1 = self._stretch_step(factor, residual, dt, h)
+        self._work += 0.5 * ((f0 + f1) @ (u1 - u0))   # force x displacement (one dot, no sync)
         self.u = u1
         self.a = a_zero + c0 * u1
-        self.v = v_zero + (gamma * dt * c0) * u1
-        self._work += 0.5 * dt * (f1 @ self.v)
+        self.v = v_zero + (gamma * h * c0) * u1
         self.t = t1
         self.n_steps += 1
         self.record()
@@ -570,47 +613,73 @@ class MembraneStepper:
     def _solve(self, factor, rhs):
         return factor.solve(rhs) if self.device else factor.solve_host(rhs)
 
-    def _stretch_force(self, u):
-        """g(u) = c (u^T K_1 u) K_1 u (module header; no host sync)."""
-        product = self._k1 @ u
-        return (self.stretching.coefficient * (u @ product)) * product
+    def _predicted_force(self, dt, h):
+        """g(u1) before the first solve of a step: extrapolated through its last values (_EXTRAPOLATION), else g at the
+        Taylor step (shorter history: the start, a new step size)."""
+        if self._past_dt != dt:
+            self._past, self._past_dt = [], dt
+        if len(self._past) < len(_EXTRAPOLATION) - 1:
+            return self.stretching.force(self.u + h * self.v + (0.5 * h * h) * self.a)
+        force = _EXTRAPOLATION[0] * self._force[1]
+        for factor, (past, _) in zip(_EXTRAPOLATION[1:], self._past):
+            force += factor * past
+        return force
 
-    def _stretch_step(self, factor, residual, u0):
-        """u1 of the step with the stretching force (module header): fixed point on the kept factor from u0; not
-        converged in STRETCH_ITERATIONS: a finite iterate through model_check (one report per decade of its relative
-        change; overridden: the last iterate), else ValueError."""
+    def _stretch_step(self, factor, residual, dt, h):
+        """u1 of the step with the stretching force (module header): fixed point on the kept factor; not converged in
+        STRETCH_ITERATIONS: a finite iterate through model_check (one report per decade of its relative change;
+        overridden: the last iterate), else ValueError."""
         xp, alpha_f = self.xp, self.alpha_f
-        base = residual + alpha_f * self._g if alpha_f else residual
-        u1 = u0
-        g1 = self._g
-        for _ in range(STRETCH_ITERATIONS):
-            new = -self._solve(factor, base + (1.0 - alpha_f) * g1)
-            self.stretch_iterations += 1
-            change = float(xp.linalg.norm(new - u1))
-            size = float(xp.linalg.norm(new))
-            u1 = new
-            g1 = self._stretch_force(u1)
-            if change <= STRETCH_TOLERANCE * size or size == 0.0:
-                self._g = g1
-                return u1
-        relative = change / max(size, 1e-300)
+        base = residual + alpha_f * self._force[1] if alpha_f else residual
+        x = -self._solve(factor, base + (1.0 - alpha_f) * self._predicted_force(dt, h))
+        self._past = [(self._force[1], self._size), *self._past[:len(_EXTRAPOLATION) - 2]]
+        largest = max(size for _, size in self._past)   # of the last steps: u1 may pass through 0
+        previous = measured = None
+        for iteration in range(2, STRETCH_ITERATIONS + 1):
+            force, energy, _ = self.stretching.evaluate(x)
+            new = -self._solve(factor, base + (1.0 - alpha_f) * force)
+            step = new - x
+            change, size = (math.sqrt(float(value)) for value in xp.stack((step @ step, new @ new)).tolist())
+            self._force = (x, force, energy)
+            x = new
+            scale = max(size, largest)
+            ratio = math.inf
+            if previous is not None:
+                ratio = change / previous
+                measured = (ratio, scale)
+            elif len(self._ratios) == _RATIOS_KEPT and self._ratio_age < STRETCH_RATIO_STEPS:
+                ratio = STRETCH_RATIO_SAFETY * max(value * max(scale / at, 1.0) ** 2 for value, at in self._ratios)
+            error = change * ratio / (1.0 - ratio) if ratio < 1.0 else math.inf
+            if change <= _ROUNDING * scale or error <= STRETCH_TOLERANCE * scale:
+                break
+            if iteration == STRETCH_ITERATIONS or not math.isfinite(change):
+                self._report_unconverged(change / max(scale, 1e-300))
+                break
+            previous = change
+        self.stretch_iterations += iteration
+        self._ratio_age += 1
+        if measured is not None and measured[1] > 0.0:
+            self._ratios, self._ratio_age = [measured, *self._ratios[:_RATIOS_KEPT - 1]], 0
+        self._size = size
+        return x
+
+    def _report_unconverged(self, relative) -> None:
         text = (f'{self.label}: the stretching fixed point did not converge in {STRETCH_ITERATIONS} iterations at t = '
                 f'{self.t:.6g} s (last relative change {relative:.3g}): the amplitude makes the stretching stiffer '
                 'than the time step resolves; reduce time_step')
-        if not (math.isfinite(relative) and math.isfinite(size)):
+        if not math.isfinite(relative):
             raise ValueError(text)
         self.model_check.refuse(text, 'this step takes the last iterate, so its displacement is off by at least that '
                                 'relative change and the energy balance no longer holds',
                                 key=('stretching', math.floor(math.log10(relative))))
-        self._g = g1
-        return u1
 
     def _strain_energy(self):
-        """1/2 u K u (+ U_4 = c (u K_1 u)^2 / 4 with stretching) as a 0-d array (no sync)."""
+        """1/2 u K u (+ U_4 with stretching: from the last iterate its force was taken at, to second order in the
+        remaining change) as a 0-d array (no sync)."""
         strain = 0.5 * (self.u @ (self._k @ self.u))
         if self.stretching is not None:
-            stretch = self.u @ (self._k1 @ self.u)
-            strain = strain + 0.25 * self.stretching.coefficient * stretch * stretch
+            x, force, energy = self._force
+            strain = strain + energy + force @ (self.u - x)
         return strain
 
     def record(self) -> None:

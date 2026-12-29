@@ -29,7 +29,7 @@ from ...fem.resonance_search import solve_resonances_at_targets, solve_resonance
 from ...fem.reduced_outputs import field_policy, wants_fields
 from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
 from .materials import (ALPHA_ARRAY, BENDING_ARRAY, BETA_ARRAY, COEFFICIENT_ARRAYS, COUPLED_PRESSURE_SLOT,
-                        COUPLED_TENSION_SLOTS, DENSITY_ARRAY, LOSS_ARRAY, MEMBRANE_SCHEMA, POISSON_ARRAY, STRETCH_ARRAY,
+                        COUPLED_TENSION_SLOTS, DENSITY_ARRAY, LOSS_ARRAY, MEMBRANE_SCHEMA, POISSON_ARRAY, SHEET_MODULUS_ARRAY,
                         TENSION_ARRAYS)
 from .renderer import STATE_FIELD_NAMES
 
@@ -138,6 +138,7 @@ class MembraneBase(PhysicsSolver):
         self.prepare(domain)
 
     long_step = ONE_LONG_STEP   # implicit generalised-alpha / Newmark, a factor per step size
+    material_masks = ()         # (material name, mask per element) of the build, for refusals that name a material
     damping_check = None        # ModelCheck of a negative loss_factor / Rayleigh damping (None: the domain's)
 
     def _label(self):
@@ -181,16 +182,22 @@ class MembraneBase(PhysicsSolver):
         self.transient_time = None       # [s] of the shown time-domain state, None outside the time domain
         self._shown_step = None          # stepper.n_steps of the shown state
         self._probe_columns = {}         # probe name -> column of the stepper's output rows
+        self._time_step_text = ''        # what the log says about the fitted time step (_fit_time_step)
         self._region_systems = {}        # domain_energy: mask key -> (system, region stiffness, region mass)
+        self._duffing = None             # (eigen solve, stretching, rows) of duffing_rows
+        self._stretching = None          # (system, stretching.StretchingBase or None) of stretching()
         self._prepare_geometry()
         self._show_values(np.zeros(self._n_full(), dtype=np.complex128))
 
     def finalize(self) -> None:
-        """Read the coefficients once: a negative or non-finite areal density, or a model of holes only, fails here."""
+        """Read the coefficients once: a negative or non-finite areal density, a model of holes only, or stretching film
+        that joins film without a sheet Young modulus fails here."""
         self._read_coefficients()
+        self._check_stretching()
+        self.material_masks = ()   # element masks of the build: not kept for the run
 
     def materials_changed(self, names) -> None:
-        if set(names) & (COEFFICIENT_ARRAYS | {STRETCH_ARRAY}):
+        if set(names) & (COEFFICIENT_ARRAYS | {SHEET_MODULUS_ARRAY}):
             self._coefficients_dirty = True
 
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
@@ -312,8 +319,12 @@ class MembraneBase(PhysicsSolver):
             return None
         pencil = system.pencil
         kind = 'plate (bending + tension)' if self.bending else 'membrane'
-        return (f'host {self._element_text()} {kind}: {pencil.free.size:,} free + {pencil.fixed.size:,} clamped '
+        text = (f'host {self._element_text()} {kind}: {pencil.free.size:,} free + {pencil.fixed.size:,} clamped '
                 f'unknowns, {system.n_assemblies} assemblies, {self.n_frequency_solves} driven solves')
+        stepper = self.stepper
+        if stepper is not None and stepper.stretching is not None and stepper.n_steps:
+            text += f', {stepper.stretch_iterations / stepper.n_steps:.2f} stretching iterations per step'
+        return text + (f'; {self._time_step_text}' if self._time_step_text else '')
 
     def _element_text(self) -> str:
         return f'P{self.order}'
@@ -369,7 +380,7 @@ class MembraneBase(PhysicsSolver):
                                                   bending, poisson, alpha, beta)
         self._coefficients_dirty = False
         self._coefficients_applied = False
-        self._region_systems = {}   # region / stretching operators of the old coefficients
+        self._drop_derived_operators()   # those of the old coefficients
         return self._coefficients
 
     def _ready_system(self, omega_reference):
@@ -401,7 +412,15 @@ class MembraneBase(PhysicsSolver):
         self._release_factor()
         self.system = None
         self._system_key = None
+        self._drop_derived_operators()
+
+    def _drop_derived_operators(self) -> None:
+        """Forget the operators built from the system and its coefficients: the regions of domain_energies and the
+        stretching (its in-plane factor freed)."""
         self._region_systems = {}
+        kept, self._stretching = self._stretching, None
+        if kept is not None and kept[1] is not None:
+            kept[1].release()
 
     def _release_factor(self) -> None:
         """Free the driven factor of the system being replaced (a cuDSS factor lives outside the cupy pool; within one
@@ -743,6 +762,7 @@ class MembraneBase(PhysicsSolver):
         import scipy.sparse
         rows = []
         self._probe_columns = {}
+        fitted_omega = self._fit_time_step()
         for probe in self.probes:
             self._probe_columns[probe.name] = sum(row.shape[0] for row in rows)
             row = scipy.sparse.csr_matrix(self._probe_row(probe))
@@ -763,13 +783,60 @@ class MembraneBase(PhysicsSolver):
         stepper = MembraneStepper(self._label(), self.dynamics, pencil.part('stiffness'),
                                   pencil.part('damping') if pencil.has_damping else None, pencil.part('mass'),
                                   load_columns, functions, outputs, system.linear_solver, self.xp, energy_every=every,
-                                  stretching=self.stretching(system), model_check=model_check_of(self.domain))
+                                  stretching=self.stretching(system), fitted_omega=fitted_omega,
+                                  model_check=model_check_of(self.domain))
         if self._coupled_pressure is not None:
             stepper.set_coupled_load(self._coupled_load(system))
         stepper.start(t, displacement, velocity, self.dynamics.initial_state)
         self.stepper = stepper
         self._sync_shown()
         return stepper
+
+    def _fit_time_step(self):
+        """Angular frequency the time scheme is fitted to (transient.fitted_step): fitted_frequency, else the carrier of
+        the driven time-domain ports (the middle of several), None without either. Fills the ports' result extras and
+        warns of numerical damping that matters beside the Rayleigh damping, and of carriers one step cannot fit."""
+        from .transient import CARRIER_SPREAD, NUMERICAL_DAMPING_SHARE, fitted_step, time_parameters
+        dynamics = self.dynamics
+        carriers = [port.omega for port in self.time_ports if port.incident_mode]
+        if dynamics.fitted_frequency is not None:
+            omega = 2.0 * math.pi * float(dynamics.fitted_frequency)
+        elif carriers:
+            omega = 0.5 * (min(carriers) + max(carriers))
+        else:
+            return None
+        dt = float(dynamics.time_step)
+        parameters = time_parameters(dynamics.time_integration, dynamics.rho_infinity)
+        try:
+            inner, quality = fitted_step(parameters, omega, dt)
+            errors = [fitted_step(parameters, carrier, dt)[0] / inner - 1.0 for carrier in carriers]
+        except ValueError as exc:
+            raise ValueError(f'{self._label()}: {exc}') from None
+        warnings = []
+        worst = max((abs(error) for error in errors), default=0.0)
+        if worst > CARRIER_SPREAD:
+            warnings.append(f'the time step is fitted to {omega / (2.0 * math.pi):.6g} Hz; at the carrier farthest from '
+                            f'it resonances are still displaced by {worst:.2g} of their frequency: use more steps per '
+                            'period, or one run per carrier')
+        coefficients = self._read_coefficients()
+        losses = (coefficients.alpha / omega + coefficients.beta * omega)[~coefficients.hole]
+        losses = losses[losses > 0.0]
+        if losses.size and math.isfinite(quality) and 1.0 / quality > NUMERICAL_DAMPING_SHARE * float(losses.min()):
+            warnings.append(f'{dynamics.time_integration} (rho_infinity {dynamics.rho_infinity:g}) damps by itself: '
+                            f'quality factor {quality:.3g} at {omega / (2.0 * math.pi):.6g} Hz, '
+                            f'{1.0 / (quality * float(losses.min())):.2g} of the weakest rayleigh damping there (quality '
+                            f'factor {1.0 / float(losses.min()):.3g}): newmark has none; or take more steps per period')
+        for text in warnings:
+            model_check_of(self.domain).warn(f'{self._label()}: {text}')
+        self._time_step_text = (f'time step fitted to {omega / (2.0 * math.pi):.6g} Hz (inner step {inner / dt:.6f} of '
+                                f'time_step), numerical quality factor there '
+                                + (f'{quality:.3g}' if math.isfinite(quality) else 'infinite'))
+        for port, error in zip([port for port in self.time_ports if port.incident_mode], errors):
+            port.scheme = {'fitted_step_ratio': inner / dt, 'fitted_frequency': omega / (2.0 * math.pi),
+                           'numerical_q_factor': quality}
+            if warnings:
+                port.scheme['warnings'] = list(warnings)
+        return omega
 
     def _initial_state(self, system) -> tuple:
         """(u0, v0) host float64 on the free dofs of the initial_values (system units)."""
@@ -940,88 +1007,159 @@ class MembraneBase(PhysicsSolver):
         return operators
 
     # --- geometric nonlinearity (tension from stretching) --------------------------------------
-    def stretching(self, system=None):
-        """transient.Stretching of the stretching_stiffness material values C [N/m] (module of materials.py:
-        Kirchhoff-Carrier / Berger) on the system's free dofs, None when no window element has C > 0: K_1 the tension
-        form of unit isotropic tension on those elements (a copy assembled like _region_operators), int C dA, A. Raises
-        on a Bloch cell with C > 0 (validate refuses it too)."""
-        from .transient import Stretching
-        system = self.system if system is None else system
+    def _stretching_moduli(self):
+        """(E h [N/m], nu) host per element, None when no material sets sheet_youngs_modulus."""
         materials = self.domain.materials
-        if system is None or STRETCH_ARRAY not in set(materials.property_names()):
+        present = set(materials.property_names())
+        if SHEET_MODULUS_ARRAY not in present:
             return None
-        stiffness = self._host_array(getattr(materials, STRETCH_ARRAY))
-        if not np.all(np.isfinite(stiffness)) or (stiffness < 0.0).any():
-            raise ValueError(f'{self._label()}: stretching_stiffness must be finite and >= 0 in every element')
-        coefficients = self._read_coefficients()
-        elements = (stiffness > 0.0) & self._stretch_window() & ~coefficients.hole
-        if not elements.any():
+        modulus = self._host_array(getattr(materials, SHEET_MODULUS_ARRAY))
+        if not np.all(np.isfinite(modulus)) or (modulus < 0.0).any():
+            raise ValueError(f'{self._label()}: sheet_youngs_modulus must be finite and >= 0 in every element')
+        if not modulus.any():
             return None
-        if getattr(self, 'bloch_wavenumbers', None):
-            raise ValueError(f'{self._label()}: stretching_stiffness needs a non-periodic membrane (the Berger mean '
-                             'strain of a Bloch mode is not that of one cell)')
-        key = ('stretching', elements.tobytes())
-        cached = self._region_systems.get(key)
-        if cached is not None and cached[0] is system:
-            return cached[1]
-        from dataclasses import replace
-        unit = elements.astype(np.float64)
-        zero = np.zeros_like(unit)
-        masked = replace(coefficients, tension_xx=unit, tension_yy=unit, tension_xy=zero, loss=zero, lossy=False,
-                         bending=zero, alpha=zero, beta=zero)
-        operator = self._masked_stiffness(system, masked)
-        measures = self._element_measures(system)
-        area = float(measures[elements].sum())
-        stretch = Stretching(operator, float((stiffness * measures)[elements].sum()), area)
-        self._region_systems[key] = (system, stretch)
+        if POISSON_ARRAY not in present:
+            raise ValueError(f'{self._label()}: sheet_youngs_modulus needs plate_poisson_ratio (0 for a film that does '
+                             'not contract sideways, or a narrow string)')
+        return modulus, self._read_coefficients().poisson
+
+    def _stretching_elements(self, modulus) -> np.ndarray:
+        """Bool per element of the solved film that stretches; ValueError where it touches film without a sheet Young
+        modulus (that border would act as a free edge)."""
+        solved = self._solved_elements() & ~self._read_coefficients().hole
+        elements = solved & (modulus > 0.0)
+        bare = self._bare_neighbours(elements, solved & ~elements)
+        if bare.size:
+            raise ValueError(
+                f'{self._label()}: the film {self._places_text(bare)} has no sheet_youngs_modulus but joins film that '
+                'stretches: set sheet_youngs_modulus and plate_poisson_ratio on the whole film (guides and frames too: '
+                'the result does not depend on how much of a guide is drawn)')
+        return elements
+
+    def _places_text(self, elements) -> str:
+        """Where these elements lie, with the materials that paint them (material_masks of the definition)."""
+        names = [name for name, mask in self.material_masks
+                 if self._element_values(np.asarray(to_host(mask), dtype=np.float64))[elements].any()]
+        quoted = ', '.join(f"'{name}'" for name in names)
+        return self._element_places(elements) + (f' (material {quoted})' if names else '')
+
+    def _check_stretching(self) -> None:
+        """finalize: refuse what stretching() would refuse after the solve."""
+        moduli = self._stretching_moduli()
+        if moduli is not None:
+            self._stretching_elements(moduli[0])
+
+    def stretching(self, system=None):
+        """stretching.StretchingBase of the sheet Young modulus E h and Poisson ratio of the materials on the free dofs of
+        a system (None: the current one; kept until it or the coefficients change), None when no window film has E h >
+        0. ValueError on a Bloch cell and in a guide along y (axial_wavenumber): validate refuses both too."""
+        system = self.system if system is None else system
+        if system is None or system.pencil is None:
+            return None
+        if self._stretching is not None and self._stretching[0] is system:
+            return self._stretching[1]
+        moduli = self._stretching_moduli()
+        stretch = None
+        if moduli is not None:
+            elements = self._stretching_elements(moduli[0])
+            if (elements & self._stretch_window()).any():
+                stretch = self._new_stretching(system, elements, *moduli)
+        self._stretching = (system, stretch)
         return stretch
 
     def duffing_rows(self) -> list | None:
         """Per resonance of the last eigen solve [modal_mass [kg], duffing_k3 [N/m^3], amplitude_frequency_coefficient
-        [1/m^2]] of the mode at 1 m real peak (as select_resonance; complex modes: Re w^H K_1 w), None without
-        stretching_stiffness."""
+        [1/m^2]] of the mode at 1 m peak (as select_resonance; a complex mode: the average over one period,
+        stretching.py), None without sheet_youngs_modulus. Mass and k3 are those of the whole film: x 2 per mirror plane
+        the film of the mode reaches (_mirror_images), as the port powers."""
         if self.eigen_solve is None or self.system is None or self.system.pencil is None:
             return None
         system = self.system
         stretch = self.stretching(system)
         if stretch is None:
             return None
+        if self._duffing is not None and self._duffing[0] is self.eigen_solve and self._duffing[1] is stretch:
+            return [list(row) for row in self._duffing[2]]
         mass = system.pencil.part('mass')
         scale = np.real(np.asarray(system._physical_values(np.ones(self._n_full(), dtype=np.complex128))))
         ids = system.global_ids[system.pencil.free]
         displacement_dofs = self._displacement_dofs()
+        images = self._mirror_images(system)
         rows = []
-        for resonance in self.eigen_solve.resonances:
-            field = np.asarray(resonance.field, dtype=np.complex128)
-            shown = field[displacement_dofs]
-            peak = shown[int(np.argmax(np.abs(shown)))] if shown.size else 0.0
-            if peak == 0.0:
-                rows.append([math.nan, math.nan, math.nan])
-                continue
-            vector = (field / peak)[ids] / scale[ids]
-            modal_mass = float(np.real(np.vdot(vector, mass @ vector)))
-            gradient = float(np.real(np.vdot(vector, stretch.operator @ vector)))
-            k3 = stretch.k3(gradient)
-            omega = float(np.real(resonance.omega))
-            modal_stiffness = omega * omega * modal_mass
-            rows.append([modal_mass, k3, 3.0 * k3 / (8.0 * modal_stiffness) if modal_stiffness > 0.0 else math.nan])
-        return rows
+        try:
+            for resonance in self.eigen_solve.resonances:
+                field = np.asarray(resonance.field, dtype=np.complex128)
+                shown = field[displacement_dofs]
+                top = int(np.argmax(np.abs(shown))) if shown.size else 0
+                peak = shown[top] if shown.size else 0.0
+                if peak == 0.0:
+                    rows.append([math.nan, math.nan, math.nan])
+                    continue
+                vector = (field / peak)[ids] / scale[ids]
+                whole = 1.0 if images is None else float(images[displacement_dofs][top])
+                modal_mass = whole * float(np.real(np.vdot(vector, mass @ vector)))
+                k3 = whole * stretch.duffing_k3(vector)
+                omega = float(np.real(resonance.omega))
+                modal_stiffness = omega * omega * modal_mass
+                rows.append([modal_mass, k3, 3.0 * k3 / (8.0 * modal_stiffness) if modal_stiffness > 0.0 else math.nan])
+        finally:
+            stretch.release()   # the in-plane factor: the rows are kept
+        self._duffing = (self.eigen_solve, stretch, rows)
+        return [list(row) for row in rows]
 
-    def _masked_stiffness(self, system, coefficients):
-        """Free x free stiffness of a copy of system assembled with these coefficients (same holes, conditions and
-        PML stretch, so the same free numbering; no ports)."""
-        pml = self._pml_of[3] if self._pml_of is not None else None
-        copy = self._new_system(pml, ports=False)
-        self._apply_coefficients(copy, coefficients)
-        copy.ensure_assembled()
-        if not (np.array_equal(copy.global_ids, system.global_ids)
-                and np.array_equal(copy.pencil.free, system.pencil.free)):
-            raise RuntimeError(f'{self._label()}: the masked system has another numbering than the solved one')
-        return copy.pencil.part('stiffness')
+    def mark_odd_mirror_faces(self, faces) -> None:
+        """Outer faces of the antisymmetry feature (held as simply supported): mirror planes; a squeeze film vents
+        there."""
+        self._face_odd_mirrors.update(face for face in faces if face in FACES)
+
+    def mirror_planes(self) -> list:
+        """Outer faces that symmetry / antisymmetry features make mirror planes of the film."""
+        return sorted((self._face_symmetries | self._face_odd_mirrors) - set(getattr(self, 'pml_faces', ())))
+
+    def _mirror_images(self, system):
+        """Per full dof: 2 ** (mirror planes that the connected film it lies on reaches), the drawn part x this = the
+        whole film; None without mirror planes."""
+        planes = self.mirror_planes()
+        if not planes:
+            return None
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+        element_dofs, size = self._film_dofs(system), self._n_full()
+        first = np.repeat(element_dofs[:, 0], element_dofs.shape[1])
+        graph = coo_matrix((np.ones(first.size, dtype=np.int8), (first, element_dofs.ravel())), shape=(size, size))
+        count, part = connected_components(graph, directed=False)
+        images = np.ones(count)
+        for face in planes:
+            images[np.unique(part[self._face_dofs(system, face)])] *= 2.0
+        return images[part]
 
     # --- subclass hooks -------------------------------------------------------------
+    def _film_dofs(self, system) -> np.ndarray:
+        """(solved elements, n) full-numbering dofs that connect the film."""
+        raise NotImplementedError
+
+    def _face_dofs(self, system, face) -> np.ndarray:
+        """Full-numbering dofs on an outer face (those off the film too)."""
+        raise NotImplementedError
+
     def _stretch_window(self) -> np.ndarray:
-        """Bool per element: the elements that may stretch (no PML ring)."""
+        """Bool per element: the elements whose deflection stretches the film (no PML ring)."""
+        raise NotImplementedError
+
+    def _solved_elements(self) -> np.ndarray:
+        """Bool per element: the solved region before holes (a PML ring included)."""
+        return self._stretch_window()
+
+    def _bare_neighbours(self, elements, others) -> np.ndarray:
+        """Indices of `others` (bool per element) that share an edge (1D: a node) with `elements`, held ones left out."""
+        raise NotImplementedError
+
+    def _element_places(self, elements) -> str:
+        """'near (x, y) m ...' of some element indices, for a refusal."""
+        raise NotImplementedError
+
+    def _new_stretching(self, system, elements, modulus, poisson):
+        """stretching.StretchingBase of the stretching film `elements` on the system's free dofs."""
         raise NotImplementedError
 
     def _element_measures(self, system) -> np.ndarray:

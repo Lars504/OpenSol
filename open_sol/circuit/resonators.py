@@ -306,7 +306,7 @@ class KerrResonator:
     @classmethod
     def from_resonance_row(cls, row, input_port=None, output_port=None, geometry=None, kappa_e=None, kappa_out=None,
                            intrinsic_quality=None, resonance_number=None):
-        """From one resonance of a result table: the membrane's resonance_table (needs stretching_stiffness in the
+        """From one resonance of a result table: the membrane's resonance_table (needs sheet_youngs_modulus in the
         model), or the solid's duffing_coefficients or kerr_coefficients. row: {column: value}, or the whole result
         ({'columns', 'rows', ...}, as Results.result gives it) with the resonance_number to take.
 
@@ -321,9 +321,9 @@ class KerrResonator:
         intrinsic_quality is for a model without losses in the film: omega0 / Q_i becomes kappa_i, refused where the
         row has an internal loss already.
 
-        kerr is per J of the body that modal_mass is the mass of (a shift_per_energy column counts the whole body): of a
-        half or quarter model multiply modal_mass by 2 per mirror plane, or energies, powers and thermal noise are those
-        of the drawn part. Planar 2D and 1D models: per J/m."""
+        kerr is per J of the body that modal_mass is the mass of (a shift_per_energy column counts the whole body). The
+        membrane's table gives that of the whole film; the solid's of the drawn part: of a half or quarter model multiply
+        it by 2 per mirror plane, or energies, powers and thermal noise are those of the drawn part. Planar 2D and 1D models: per J/m."""
         row = _table_row(row, resonance_number)
         omega0 = 2.0 * math.pi * _positive("the row's frequency [Hz]", _cell(row, 'frequency'))
         ports, internal, total = _row_losses(row, omega0)
@@ -652,7 +652,7 @@ def _row_kerr(row, omega0) -> float:
     column = next((name for name in _AMPLITUDE_COLUMNS if name in row), None)
     if column is None:
         raise ValueError(f"the row has none of the columns {', '.join(_AMPLITUDE_COLUMNS)}: the membrane's "
-                         "resonance_table has the first when a material sets stretching_stiffness, the solid's "
+                         "resonance_table has the first when a material sets sheet_youngs_modulus, the solid's "
                          "duffing_coefficients and kerr_coefficients the others")
     return kerr_from_coefficient(omega0, _finite_cell(row, column), _finite_cell(row, 'modal_mass'))
 

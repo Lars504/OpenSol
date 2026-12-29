@@ -29,7 +29,8 @@ _MESH_LENGTH = _CELLS * float32_value(_LENGTH / _CELLS)
 _AMPLITUDE = 1e-9                  # m (linear runs)
 _PERIODS = 3.0
 _NEWMARK_STEPS_PER_PERIOD = 40     # newmark run: discrete period pi dt / atan(omega dt / 2) checked exactly
-_DAMPED_STEPS_PER_PERIOD = 200     # damped run: Newmark period / damping errors ~ (omega dt)^2 / 12 ~ 1e-4
+_DAMPED_STEPS_PER_PERIOD = 80      # damped run, the scheme fitted to mode 1: the period is exact, the decay slow by
+_FITTED_WAVE_TOLERANCE = 1e-3      # (omega dt)^2 / 6 ~ 1e-3 of zeta omega t ~ 0.25 (of A; the plain step: 1.3e-2)
 _ZETA = 1e-2                       # mass-proportional damping ratio of mode 1 in the decay run
 _WAVE_TOLERANCE = 1e-5             # of A: probe vs A cos(omega_dt t)
 _ENERGY_TOLERANCE = 1e-5           # relative: total energy vs T A^2 pi^2 / (4 L) (P2 interpolant of the sine)
@@ -40,7 +41,12 @@ _EIGEN_ALPHA_ZETA, _EIGEN_BETA_ZETA = 3e-3, 2e-3
 _EIGEN_TOLERANCE = 1e-6
 # Kirchhoff-Carrier: stretching stiffness C (E A / width); kappa A^2 = 1e-2 at the nonlinear amplitude
 _STRETCHING = float32_value(1e4)   # N/m
+_POISSON = 0.23
 _DUFFING_TOLERANCE = 1e-5          # modal mass, k3, kappa against the closed forms
+# clamped square film, mode 1 (sin sin) at 1 m peak: k3 L^2 / (E h) at nu = 0.23 with the in-plane displacement relaxed
+# (two independent solutions of the in-plane problem, a sine series and bilinear elements)
+_SQUARE_K3, _SQUARE_TOLERANCE = 10.987, 1e-3
+_SQUARE_SIDE, _SQUARE_CELLS = 1.0e-4, 8
 _NONLINEAR_SHIFT = 1e-2            # kappa A^2 of the nonlinear run
 _NONLINEAR_STEPS_PER_PERIOD = 400
 _NONLINEAR_PERIOD_TOLERANCE = 2e-4   # relative period (the shift itself is ~1e-2)
@@ -79,9 +85,9 @@ def _string(title, material, settings, study, features=(), derived=()):
         derived_values=list(derived))
 
 
-def _plucked(title, material, amplitude, steps_per_period, periods=_PERIODS):
+def _plucked(title, material, amplitude, steps_per_period, periods=_PERIODS, **settings):
     dt = 2.0 * math.pi / (_omega0() * steps_per_period)
-    settings = {'time_integration': 'newmark', 'time_step': dt, 'initial_state': 'initial_values'}
+    settings = {'time_integration': 'newmark', 'time_step': dt, 'initial_state': 'initial_values', **settings}
     features = [FeatureSpec('pluck', 'initial_values', ['all'], {'w': _sine(amplitude)}),
                 FeatureSpec(_PROBE, 'field_probe', ['middle']), FeatureSpec('energy', 'energy_monitor')]
     study = StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': periods * steps_per_period * dt})
@@ -127,7 +133,7 @@ def _string_specs():
                     [FeatureSpec(_TABLE, 'resonance_table')])
     return {'free': _plucked('plucked string (newmark)', dict(_FILM), _AMPLITUDE, _NEWMARK_STEPS_PER_PERIOD),
             'damped': _plucked('plucked Rayleigh-damped string', {**_FILM, 'rayleigh_alpha': alpha}, _AMPLITUDE,
-                               _DAMPED_STEPS_PER_PERIOD, periods=4.0),
+                               _DAMPED_STEPS_PER_PERIOD, periods=4.0, fitted_frequency=omega / (2.0 * math.pi)),
             'modes': modes}
 
 
@@ -148,6 +154,10 @@ def _check_string(results_by_name):
     tolerances.update({'free energy': _ENERGY_TOLERANCE, 'free conservation': _CONSERVATION_TOLERANCE})
     # damped: logarithmic decrement of the probe maxima against 2 pi zeta / sqrt(1 - zeta^2)
     times, values = _probe_series(results_by_name['damped'])
+    decay, ringing = _ZETA * omega, omega * math.sqrt(1.0 - _ZETA ** 2)
+    expected = _AMPLITUDE * np.exp(-decay * times) * (np.cos(ringing * times) + decay / ringing * np.sin(ringing * times))
+    errors['fitted damped wave'] = float(np.max(np.abs(values - expected))) / _AMPLITUDE if times.size else math.inf
+    tolerances['fitted damped wave'] = _FITTED_WAVE_TOLERANCE
     peaks = _peaks(times, values)
     if peaks.size >= 3:
         measured = math.log(peaks[0] / peaks[-1]) / (peaks.size - 1)
@@ -187,11 +197,22 @@ def _nonlinear_amplitude() -> float:
 
 
 def _duffing_specs():
-    material = {**_FILM, 'stretching_stiffness': _STRETCHING}
+    material = {**_FILM, 'sheet_youngs_modulus': _STRETCHING * (1.0 - _POISSON ** 2), 'plate_poisson_ratio': _POISSON}
     modes = _string('Kirchhoff-Carrier string modes', material, {'target_frequency': _omega0() / (2.0 * math.pi)},
                     StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1}),
                     [FeatureSpec(_TABLE, 'resonance_table')])
-    return {'modes': modes, 'free': _plucked('large-amplitude Kirchhoff-Carrier string', material,
+    square = ModelSpec(
+        title='Self-test: stretching of a clamped square film (half model)',
+        domain=DomainSpec(size_x=0.5 * _SQUARE_SIDE, size_y=_SQUARE_SIDE),
+        materials=[MaterialSpec('film', properties=material, selection=['all'])],
+        physics=[PhysicsSpec(_PHYSICS, _MEMBRANE_TYPE,
+                             settings={'target_frequency': _wave_speed() / (math.sqrt(2.0) * _SQUARE_SIDE)},
+                             features=[FeatureSpec('edges', 'clamped', ['x_lo', 'y_lo', 'y_hi']),
+                                       FeatureSpec('mirror', 'symmetry', ['x_hi']),   # the row: the whole film
+                                       FeatureSpec(_TABLE, 'resonance_table')])],
+        meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_SQUARE_SIDE / _SQUARE_CELLS)],
+        solver_defaults=cpu_defaults(), study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1}))
+    return {'modes': modes, 'square': square, 'free': _plucked('large-amplitude Kirchhoff-Carrier string', material,
                                              _nonlinear_amplitude(), _NONLINEAR_STEPS_PER_PERIOD)}
 
 
@@ -213,6 +234,14 @@ def _check_duffing(results_by_name):
     for name in ('modal_mass', 'duffing_k3', 'amplitude_frequency_coefficient'):
         errors[name] = abs(float(row.get(name, math.nan)) / closed[name] - 1.0)
         tolerances[name] = _DUFFING_TOLERANCE
+    square = results_by_name['square'].result(_PHYSICS, _TABLE)
+    k3 = float(dict(zip(square['columns'], square['rows'][0]))['duffing_k3'])
+    modulus = _STRETCHING * (1.0 - _POISSON ** 2)
+    square_mass = float(dict(zip(square['columns'], square['rows'][0]))['modal_mass'])
+    errors['square mass'] = abs(square_mass / (0.25 * _AREAL_DENSITY * _SQUARE_SIDE ** 2) - 1.0)
+    tolerances['square mass'] = _SQUARE_TOLERANCE
+    errors['square k3'] = abs(k3 * _SQUARE_SIDE ** 2 / (_SQUARE_K3 * modulus) - 1.0)
+    tolerances['square k3'] = _SQUARE_TOLERANCE
     times, values = _probe_series(results_by_name['free'])
     amplitude = _nonlinear_amplitude()
     dt = 2.0 * math.pi / (_omega0() * _NONLINEAR_STEPS_PER_PERIOD)
@@ -301,17 +330,19 @@ MEMBRANE_TRANSIENT_CASES = (
         f'{_NEWMARK_STEPS_PER_PERIOD} for {_PERIODS:g} periods, the mid probe against A cos(omega_dt t) with the Newmark '
         f'discrete frequency (2 / dt) atan(omega_1 dt / 2) to {_WAVE_TOLERANCE:g} A, the total energy against T A^2 '
         f'pi^2 / (4 L) to {_ENERGY_TOLERANCE:g} and dissipated_energy below {_CONSERVATION_TOLERANCE:g} of it; with '
-        f'rayleigh_alpha = 2 zeta omega_1 (zeta = {_ZETA:g}, T_1 / {_DAMPED_STEPS_PER_PERIOD}) the logarithmic '
-        f'decrement of the probe maxima against 2 pi zeta / sqrt(1 - zeta^2) to {_DECREMENT_TOLERANCE:g}; the '
+        f'rayleigh_alpha = 2 zeta omega_1 (zeta = {_ZETA:g}, T_1 / {_DAMPED_STEPS_PER_PERIOD}, '
+        f'fitted_frequency f_1) the probe against the exact decaying wave to {_FITTED_WAVE_TOLERANCE:g} A and the '
+        f'logarithmic decrement of its maxima against 2 pi zeta / sqrt(1 - zeta^2) to {_DECREMENT_TOLERANCE:g}; the '
         'eigenfrequency study with rayleigh_alpha and rayleigh_beta (the damped quadratic problem): f and Q against '
         f'omega = sqrt(omega_1^2 - c^2 / 4) + j c / 2, c = alpha + beta omega_1^2, to {_EIGEN_TOLERANCE:g} / '
         f'{10.0 * _EIGEN_TOLERANCE:g}.',
         _string_specs, _check_string),
     SelfTestCase(
-        'membrane_string_duffing', 'Membrane: Kirchhoff-Carrier string (Duffing coefficient, nonlinear period)',
-        f'The clamped string with stretching_stiffness C = {_STRETCHING:g} N/m: the resonance_table modal_mass rho_s L / '
+        'membrane_string_duffing', 'Membrane: tension from stretching (Duffing coefficients, nonlinear period)',
+        f'The clamped string with C = E h / (1 - nu^2) = {_STRETCHING:g} N/m: the resonance_table modal_mass rho_s L / '
         '2, duffing_k3 = C pi^4 / (8 L^3) and amplitude_frequency_coefficient 3 C pi^2 / (32 T L^2) to '
-        f'{_DUFFING_TOLERANCE:g}; plucked at A with kappa A^2 = {_NONLINEAR_SHIFT:g} (newmark, T_1 / '
+        f'{_DUFFING_TOLERANCE:g}; half of a clamped square film (triangles, in-plane displacement solved, symmetry plane): duffing_k3 = '
+        f'{_SQUARE_K3:g} E h / L^2 at nu = {_POISSON:g} to {_SQUARE_TOLERANCE:g}; the string plucked at A with kappa A^2 = {_NONLINEAR_SHIFT:g} (newmark, T_1 / '
         f'{_NONLINEAR_STEPS_PER_PERIOD}, stretching fixed point): the period of the mid probe against the exact Duffing '
         f'period 4 K(m) / sqrt(omega_1^2 + e A^2) (x the Newmark lengthening) to {_NONLINEAR_PERIOD_TOLERANCE:g}.',
         _duffing_specs, _check_duffing),
