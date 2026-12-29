@@ -14,40 +14,40 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/gui/: lines 419-455
 - open_sol/io/: lines 457-465
 - open_sol/laser/: lines 467-474
-- open_sol/materials/: lines 476-544
-- open_sol/mesh_study/: lines 546-556
-- open_sol/model/: lines 558-708
-- open_sol/photonic_circuit/: lines 710-729
-- open_sol/photonic_link/: lines 731-745
-- open_sol/physics/: lines 747-751
-- open_sol/physics/acoustics/: lines 753-806
-- open_sol/physics/ale/: lines 808-814
-- open_sol/physics/em/: lines 816-968
-- open_sol/physics/em/solvers/: lines 970-994
-- open_sol/physics/em3d/: lines 996-1093
-- open_sol/physics/eme/: lines 1095-1116
-- open_sol/physics/fluid/: lines 1118-1149
-- open_sol/physics/heat/: lines 1151-1195
-- open_sol/physics/magnetic/: lines 1197-1363
-- open_sol/physics/mechanics/: lines 1365-1643
-- open_sol/physics/membrane/: lines 1645-1679
-- open_sol/physics/migration/: lines 1681-1689
-- open_sol/physics/moisture/: lines 1691-1699
-- open_sol/physics/nlfd/: lines 1701-1734
-- open_sol/physics/particles/: lines 1736-1744
-- open_sol/physics/pde/: lines 1746-1758
-- open_sol/physics/potential/: lines 1760-1853
-- open_sol/physics/semiconductor/: lines 1855-1927
-- open_sol/physics/species/: lines 1929-1938
-- open_sol/physics/superfluid/: lines 1940-2066
-- open_sol/plane_wave/: lines 2068-2074
-- open_sol/quantum/: lines 2076-2092
-- open_sol/quantum_well/: lines 2094-2101
-- open_sol/rcwa/: lines 2103-2112
-- open_sol/solvers/: lines 2114-2138
-- open_sol/thin_film/: lines 2140-2146
-- open_sol/viz/: lines 2148-2166
-- open_sol/web/: lines 2168-2205
+- open_sol/materials/: lines 476-545
+- open_sol/mesh_study/: lines 547-557
+- open_sol/model/: lines 559-709
+- open_sol/photonic_circuit/: lines 711-730
+- open_sol/photonic_link/: lines 732-746
+- open_sol/physics/: lines 748-752
+- open_sol/physics/acoustics/: lines 754-807
+- open_sol/physics/ale/: lines 809-815
+- open_sol/physics/em/: lines 817-969
+- open_sol/physics/em/solvers/: lines 971-995
+- open_sol/physics/em3d/: lines 997-1094
+- open_sol/physics/eme/: lines 1096-1117
+- open_sol/physics/fluid/: lines 1119-1150
+- open_sol/physics/heat/: lines 1152-1196
+- open_sol/physics/magnetic/: lines 1198-1364
+- open_sol/physics/mechanics/: lines 1366-1644
+- open_sol/physics/membrane/: lines 1646-1680
+- open_sol/physics/migration/: lines 1682-1690
+- open_sol/physics/moisture/: lines 1692-1700
+- open_sol/physics/nlfd/: lines 1702-1735
+- open_sol/physics/particles/: lines 1737-1745
+- open_sol/physics/pde/: lines 1747-1759
+- open_sol/physics/potential/: lines 1761-1854
+- open_sol/physics/semiconductor/: lines 1856-1928
+- open_sol/physics/species/: lines 1930-1939
+- open_sol/physics/superfluid/: lines 1941-2067
+- open_sol/plane_wave/: lines 2069-2075
+- open_sol/quantum/: lines 2077-2093
+- open_sol/quantum_well/: lines 2095-2102
+- open_sol/rcwa/: lines 2104-2113
+- open_sol/solvers/: lines 2115-2139
+- open_sol/thin_film/: lines 2141-2147
+- open_sol/viz/: lines 2149-2167
+- open_sol/web/: lines 2169-2206
 
 ## open_sol/
 
@@ -512,6 +512,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `ingaasp.py`: Library materials INGAASP_GAP_1100NM / INGAASP_GAP_1300NM: InGaAsP lattice-matched to InP with its gap at 1.1 / 1.3 um (guiding / confinement layers), transparent at 1.55 um (index_formulas.broberg_ingaasp, any composition), and the band ...
 - `kdp.py`: Library material KDP_Z_CUT_1064NM: potassium dihydrogen phosphate (KDP, class -42m), optic axis along z, at 1.064 um from the Zernike 1964 formulas (n_o, n_e), with its second-order coefficients; optical data only.
 - `lithium_niobate.py`: Library materials LITHIUM_NIOBATE_Z_CUT / _X_CUT: uniaxial lithium niobate films at 1.55 um (n_o / n_e along the optic axis), thermal, elastic and DC data, clamped Pockels coefficients (z cut: for a field along z, 3D models) and the ...
+- `lithium_tantalate.py`: Library materials LITHIUM_TANTALATE_Z_CUT / _X_CUT: uniaxial congruent lithium tantalate films at 1.55 um from the Abedin and Ito 1996 dispersion formulas (n_o, n_e), Pockels coefficients at 1.56 um, clamped permittivity, thermal and ...
 - `magnesium_fluoride.py`: Library material MAGNESIUM_FLUORIDE_Z_CUT: MgF2 crystal (uniaxial, optic axis along z) at 1.55 um from the Dodge 1984 Sellmeier formulas (n_o, n_e); optical data only.
 - `mnzn_ferrite.py`: Library material MNZN_FERRITE: a MnZn power ferrite (initial permeability ~2200) with a representative B-H table at 25 C, its low conductivity and thermal data.
 - `n_bk7.py`: Library material N_BK7: SCHOTT N-BK7 borosilicate crown glass at 1.55 um from the SCHOTT Sellmeier formula (0.3-2.5 um table for nk_fit), with thermal, elastic data and the measured absorption at 1.53 um.
