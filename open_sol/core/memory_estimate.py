@@ -23,6 +23,9 @@ LU_3D_ENTRIES_PER_UNKNOWN_4_3 = 30.0
 # ... of a complex 3D curl-curl system (em_fdfd_3d, 13 entries per row): the same order of growth, a larger constant
 # (uncalibrated guess: compare with the eigen solve's factor_host_bytes in the study log)
 LU_VECTOR_3D_ENTRIES_PER_UNKNOWN_4_3 = 60.0
+# ... of finite elements on triangles (2) / tetrahedra (3): nnz(L + U) = coefficient x n^this under SuperLU's minimum
+# degree ordering, within 15 % over 4e3 .. 6e5 (2D) and 2e3 .. 4.5e4 (3D) unknowns (host_element_lu_bytes)
+LU_ELEMENT_GROWTH = {2: 1.25, 3: 1.6}
 FLOAT64_CSR_ENTRY_BYTES = FLOAT64_BYTES + INT32_BYTES
 # Run phases (transient_items) the studies measure around their hook calls (model.study.measured_phase): an estimator
 # naming one of these must book exactly the arrays of that hook call (eigen solve: solve_eigenfrequencies* /
@@ -414,6 +417,14 @@ def host_real_lu_bytes(n_unknowns, dimensions=2) -> int:
     else:
         entries = LU_ENTRIES_PER_UNKNOWN_LOG2 * n_unknowns * math.log2(n_unknowns)
     return int(entries * FLOAT64_CSR_ENTRY_BYTES)
+
+
+def host_element_lu_bytes(n_unknowns, coefficient, dimensions=2, complex_values=True) -> int:
+    """Host bytes of a SuperLU factor (L + U) of a finite element operator on triangles or tetrahedra: coefficient x
+    n^LU_ELEMENT_GROWTH entries. The coefficient is that of the operator (unknowns per node, reach of its terms,
+    periodic faces), measured by its physics with a margin."""
+    entries = coefficient * max(int(n_unknowns), 2) ** LU_ELEMENT_GROWTH[dimensions]
+    return int(entries * (COMPLEX128_CSR_ENTRY_BYTES if complex_values else FLOAT64_CSR_ENTRY_BYTES))
 
 
 # Window arrays (solve dtype) of the flux post-processing after a solve (DiffusionSystem.flux_at_centres): face flows

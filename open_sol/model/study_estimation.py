@@ -8,6 +8,7 @@ import numpy as np
 
 from ..core.iteration_log import IterationStream, record as iteration_record
 from ..core.model_check import ModelCheck
+from ..core.picklable_error import PicklableError
 from .analytic import split_key
 from .estimation import curve_model, fit_statistics, resolve_estimation, weighted_residuals
 from .expressions import evaluate_parameters
@@ -24,7 +25,7 @@ _ESTIMATION_STREAM = IterationStream(
     'cost = half the sum of the squared weighted misfits', x_label='evaluation', solve_label='estimation')
 
 
-class _Stop(Exception):
+class _Stop(PicklableError, Exception):
     """Ends the search early: reason (estimation.STOP_REASONS) and message."""
 
     def __init__(self, reason, message):
@@ -32,7 +33,7 @@ class _Stop(Exception):
         self.reason = reason
 
 
-class _FirstRunFailed(Exception):
+class _FirstRunFailed(PicklableError, Exception):
     """The first evaluation (the initial point) could not be computed: record = its study._RunFailure."""
 
     def __init__(self, record):

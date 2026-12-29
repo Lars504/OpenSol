@@ -1826,10 +1826,10 @@ class _Validator:
             (over_issue if over else self.warning)(path, text + (override if over else ''))
         if host_close:
             over = verdict.host_over
-            (over_issue if over else self.warning)(path, _host_memory_text(estimate, host_budget)
+            (over_issue if over else self.warning)(path, _host_memory_text(estimate, host_budget, self.spec)
                                                    + (override if over else ''))
         elif host_large:
-            self.warning(path, _host_memory_text(estimate, None))
+            self.warning(path, _host_memory_text(estimate, None, self.spec))
 
     def _check_refinement(self, path, index, refinement, element_kind=None):
         """One mesh refinement; element_kind 'triangles' / 'tetrahedra': a maximum element size (no per-axis sizes,
@@ -2598,7 +2598,8 @@ class _Validator:
                     f'{_memory_steps_text(estimate.peak_items())}); narrow the sweep range or reduce the cell '
                     f'count{pending}'), level
         if self.host_budget is not None and estimate.host > self.host_budget:
-            return f'{_host_memory_text(estimate, self.host_budget)}, or narrow the sweep range{pending}', level
+            text = _host_memory_text(estimate, self.host_budget, self.spec)
+            return f'{text}; or narrow the sweep range{pending}', level
         return None
 
     # ---- derived values and analytic curves ----
@@ -3203,16 +3204,29 @@ def _memory_steps_text(items, count=2):
     return '; '.join(parts)
 
 
-def _host_memory_text(estimate, host_budget):
+def _memory_override_text(spec):
+    """How to run a model that the host memory check refuses; '' where memory_check is 'warning' already."""
+    if memory_check_level(spec) != 'error':
+        return ''
+    text = (", or, when the estimate is known to be high, set memory_check 'warning' in the solver settings "
+            '(solver_defaults; GUI: Override memory warning, on the mesh node)')
+    if model_check_level(spec) == 'warning':
+        return text + ". model_check 'warning' is set, but it does not cover the memory check"
+    return text + '; model_check does not cover it'
+
+
+def _host_memory_text(estimate, host_budget, spec):
     """Issue text of a large host estimate, judged against the available RAM host_budget (None: unknown)."""
     largest = f'held by {_memory_steps_text(estimate.host_items)}'
+    over = host_budget is not None and estimate.host > host_budget
     if host_budget is None:
         judged = ': the CPU factorisation may exhaust the RAM and swap'
     else:
-        verb = 'exceeds' if estimate.host > host_budget else 'is close to'
+        verb = 'exceeds' if over else 'is close to'
         judged = f' {verb} the available RAM {format_bytes(host_budget)}: the CPU factorisation may fail or swap'
     return (f'estimated host memory {format_bytes(estimate.host)} ({largest}; factor fill estimated a priori)'
-            f'{judged}; reduce the cell count, use a GPU linear solver where offered or close other programs')
+            f'{judged}; reduce the cell count, use a GPU linear solver where offered or close other programs'
+            f"{_memory_override_text(spec) if over else ''}")
 
 
 def _name_list(names):

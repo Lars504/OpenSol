@@ -2578,6 +2578,7 @@ def _selftest_cases():
     from .selftests_line import LINE_SELFTEST_CASES
     from .selftests_mesh import MESH_SELFTEST_CASES
     from .selftests_per_mesh import PER_MESH_SELFTEST_CASES   # Session / results per mesh
+    from .selftests_picklable_errors import PICKLABLE_ERROR_SELFTEST_CASES   # every exception class (no model run)
     from .selftests_plane_wave import PLANE_WAVE_SELFTEST_CASES   # the plane_wave package (no model run)
     from .selftests_progress import PROGRESS_SELFTEST_CASES   # run_clock: progress across a pause
     from .selftests_run_compare import RUN_COMPARE_SELFTEST_CASES   # app_state.run_compare (browser Compare runs)
@@ -2606,7 +2607,7 @@ def _selftest_cases():
             *RUN_COMPARE_SELFTEST_CASES, *LITHOGRAPHY_SELFTEST_CASES, *FAB_LAYOUT_SELFTEST_CASES,
             *LAYOUT_IMPORT_SELFTEST_CASES, *LAYOUT_RULES_SELFTEST_CASES,
             *QUANTUM_NOISE_SELFTEST_CASES, *RESONANCE_WINDOW_SELFTEST_CASES, *APP_SELFTEST_CASES,
-            *RCWA_SELFTEST_CASES, *PLANE_WAVE_SELFTEST_CASES)
+            *RCWA_SELFTEST_CASES, *PLANE_WAVE_SELFTEST_CASES, *PICKLABLE_ERROR_SELFTEST_CASES)
 
 
 def register(registry):

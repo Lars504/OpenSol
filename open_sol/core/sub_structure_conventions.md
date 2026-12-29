@@ -54,6 +54,9 @@ A new accepted sync joins this list.
   call.
 - Outside the pool: the cusolver_qr workspace, every cuDSS factor (gpu_external), MUMPS / PARDISO factors (host memory
   that neither numpy nor tracemalloc sees). They need their own estimate items.
+- A host SuperLU factor of finite elements is `host_element_lu_bytes` with a coefficient measured for that operator
+  (walled and periodic): the grid heuristic `host_real_lu_bytes` is already about 3x the 5-point fill, so a factor on
+  top of it counts the margin twice. Compare with a measured peak in one process per case (a reused heap hides it).
 - core cannot price a cuDSS factor: the caller of `diffusion_system_estimate` adds
   `fem.diffusion.cudss_diffusion_estimate(input_copy=False)`.
 - The host factor sizes of `diffusion_system_estimate` are uncalibrated: refit them from host_direct_lu_entries /

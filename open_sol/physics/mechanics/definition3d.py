@@ -11,7 +11,8 @@ from ...core import time_estimate as te
 from ...core.constants import FACES_3D, TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.mirror import feature_mirror_faces, mirror_faces
 from ...core.memory_estimate import (BOOL_BYTES, EIGEN_SOLVE_PHASE, FLOAT32_BYTES, FLOAT64_BYTES,
-                                     FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, MemoryEstimate, combine, host_real_lu_bytes)
+                                     FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, MemoryEstimate, combine,
+                                     host_element_lu_bytes, host_real_lu_bytes)
 from ...fem.curved3d import curved_estimates
 from ...fem.diffusion import lagrange_entries_per_dof
 from ...core.kernels import numba_available
@@ -70,7 +71,8 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 solid_study, static_background, static_cell_issues, stiff_material_names,
                                 stiffness_follows_state,
                                 support_holders,
-                                support_result, symmetry_issues, thermoelastic_damping_feature, union_masks)
+                                support_result, symmetry_issues, thermoelastic_damping_feature, union_masks,
+                                periodic_axes_of)
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, LINEAR_STATIC_STATE_PHASE,
                                    PERIODIC_STATIC_ITEM,
                                    eigen_basis_counts, eigen_device_items, eigen_host_direct, factor_fill,
@@ -145,8 +147,11 @@ _GRIDS = (TENSOR_MESH, TETRAHEDRON_MESH)   # tetrahedra: solver_fem3d.SolidMecha
 _INTERFACE_FEATURES = ('fixed', 'displacement', 'boundary_load')   # also on object interface faces (tetrahedra)
 # tetrahedra: SuperLU fill of the vector P1 / P2 stiffness (3 x 3 node blocks) over the 7-point 3D heuristic at equal
 # unknowns: fem.diffusion3d.FEM_FILL_FACTOR_3D x ~2.1 (9 block entries vs 3^(4/3)); nodal display outputs kept on the
-# host. Uncalibrated: compare summary.json solvers <physics>.roles.linear.counters.host_factor_bytes.
+# host (the nonlinear solid's estimate; the linear solid: _TET_LU_FILL)
 _TET_FILL_FACTOR = {1: 4.0, 2: 6.0}
+# SuperLU entries of the linear solid (core.memory_estimate.host_element_lu_bytes) per order and number of periodic
+# axes: the largest measured + about 10 % (cubes, the worst shape; 2e3 to 4.5e4 unknowns)
+_TET_LU_FILL = {1: (3.3, 11.0, 11.0, 13.0), 2: (4.0, 8.0, 8.0, 12.0)}
 # Host factor / solve seconds of the vector stiffness (and K - sigma M) over the 7-point 3D curves at equal unknowns
 # without a built mesh (else counted: _tetrahedra_factor_scales): a compact body with 3 dofs per node holds (3 dofs)^2
 # (n / 3)^(4/3) / n^(4/3) = 3^(2/3) the fill (solves), its ^1.5 the flops (solid_fem3d_roller_box_modes, 24k dofs:
@@ -764,7 +769,7 @@ def _tetrahedra_issues(vctx, physics_spec, settings_values, path):
     else:
         if iterative_solid(vctx.solvers(physics_spec)):   # no factor, no size limit
             from ...model.schema import solver_backend
-            factor_bytes = _TET_FILL_FACTOR[element_order(settings_values)] * host_real_lu_bytes(unknowns, dimensions=3)
+            factor_bytes = _tet_lu_bytes(settings_values, unknowns)
             return iterative_size_issues(settings_values, mesh, path, unknowns,
                                          _tetrahedra_entries(settings_values, mesh, vctx.spec), factor_bytes,
                                          solver_backend(vctx.spec) == 'gpu')
@@ -1250,6 +1255,12 @@ def _tetrahedra_unknowns(settings_values, mesh, spec) -> int:
     if settings_values.get('piezoelectric'):
         return _tetrahedra_vector_dofs(settings_values, mesh, spec) + _tetrahedra_scalar_dofs(settings_values, mesh)
     return _viscoelastic_counts(settings_values, mesh, spec).unknowns
+
+
+def _tet_lu_bytes(settings_values, unknowns) -> int:
+    """Host bytes of a float64 SuperLU factor of the tetrahedral solid's stiffness (_TET_LU_FILL)."""
+    fill = _TET_LU_FILL[element_order(settings_values)][len(periodic_axes_of(settings_values))]
+    return host_element_lu_bytes(unknowns, fill, dimensions=3, complex_values=False)
 
 
 def _tetrahedra_entries(settings_values, mesh, spec) -> int:
@@ -1795,7 +1806,7 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
         transient_items += passing
         parts[newton_part] += held + passing
     coo_entries = elements * (3 * local) ** 2
-    factor_bytes = int(_TET_FILL_FACTOR[order] * host_real_lu_bytes(displacement_factored, dimensions=3)
+    factor_bytes = int(_tet_lu_bytes(settings_values, displacement_factored)
                        * viscoelastic.fill_scale)   # mixed: the saddle point fills as (dofs per node)^2
     solid_elements = int(round(elements * solid_share(spec, mesh, settings_values)))   # the output elements
     host_items = [('dof maps (P1 / P2, P0)', _INT64_BYTES * (local + 1) * elements),

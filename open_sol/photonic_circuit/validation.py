@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 
 from ..core.constants import C0
 from ..core.model_check import ERROR, ModelCheck
+from ..core.picklable_error import PicklableError
 from ..model.expressions import evaluate_parameters, is_identifier
 from ..model.schema import Issue, check_value, fill_defaults, node_label, param_visible, resolve_values
 from .components import COMPONENT_TYPES, ELECTRICAL, OPTICAL, SETTINGS, PortInfo
@@ -31,7 +32,7 @@ _ONE_RESONANCE = 0.25                    # largest symbol rate over the spacing 
 _LARGEST_BAND = 0.25                     # of the carrier: half width of the simulated spectrum
 
 
-class CircuitError(ValueError):
+class CircuitError(PicklableError, ValueError):
     """A circuit that cannot run. issues: every problem found, errors and warnings."""
 
     def __init__(self, issues):
