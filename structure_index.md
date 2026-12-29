@@ -29,25 +29,25 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/fluid/: lines 1122-1153
 - open_sol/physics/heat/: lines 1155-1199
 - open_sol/physics/magnetic/: lines 1201-1367
-- open_sol/physics/mechanics/: lines 1369-1647
-- open_sol/physics/membrane/: lines 1649-1685
-- open_sol/physics/migration/: lines 1687-1695
-- open_sol/physics/moisture/: lines 1697-1705
-- open_sol/physics/nlfd/: lines 1707-1740
-- open_sol/physics/particles/: lines 1742-1750
-- open_sol/physics/pde/: lines 1752-1764
-- open_sol/physics/potential/: lines 1766-1859
-- open_sol/physics/semiconductor/: lines 1861-1933
-- open_sol/physics/species/: lines 1935-1944
-- open_sol/physics/superfluid/: lines 1946-2072
-- open_sol/plane_wave/: lines 2074-2080
-- open_sol/quantum/: lines 2082-2098
-- open_sol/quantum_well/: lines 2100-2107
-- open_sol/rcwa/: lines 2109-2118
-- open_sol/solvers/: lines 2120-2144
-- open_sol/thin_film/: lines 2146-2152
-- open_sol/viz/: lines 2154-2172
-- open_sol/web/: lines 2174-2211
+- open_sol/physics/mechanics/: lines 1369-1648
+- open_sol/physics/membrane/: lines 1650-1686
+- open_sol/physics/migration/: lines 1688-1696
+- open_sol/physics/moisture/: lines 1698-1706
+- open_sol/physics/nlfd/: lines 1708-1741
+- open_sol/physics/particles/: lines 1743-1751
+- open_sol/physics/pde/: lines 1753-1765
+- open_sol/physics/potential/: lines 1767-1860
+- open_sol/physics/semiconductor/: lines 1862-1934
+- open_sol/physics/species/: lines 1936-1945
+- open_sol/physics/superfluid/: lines 1947-2073
+- open_sol/plane_wave/: lines 2075-2081
+- open_sol/quantum/: lines 2083-2099
+- open_sol/quantum_well/: lines 2101-2108
+- open_sol/rcwa/: lines 2110-2119
+- open_sol/solvers/: lines 2121-2145
+- open_sol/thin_film/: lines 2147-2153
+- open_sol/viz/: lines 2155-2173
+- open_sol/web/: lines 2175-2212
 
 ## open_sol/
 
@@ -1635,6 +1635,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `stress_measures.py`: Stress measures derived from the stress components of a solid: the three principal stresses, the in-plane / space direction of the largest one, the maximum shear and the hydrostatic pressure (display fields, probes, derived values), and ...
 - `structural_dynamics.py`: Linear structural dynamics of the FEM solids (solid_mechanics on triangles, solid_mechanics_3d on tetrahedra) in a time_dependent study: M a + C v + K u = f(t) with the consistent mass of rho (system.mass: the eigenfrequency / ...
 - `structural_modes.py`: Surface mode shapes of the structural types beam, frame, plate and shell (result kind 'mode_shapes'): the display body of their members / mid-surface (tubes, slabs of the plate thickness) and the displacement of every resonance of the last ...
+- `sweep_state.py`: What a FEM solid keeps between the runs of a reused sweep build (model.sweep_reuse): a new Bloch wave vector on the kept assembly (set_bloch_k) and, for the linear solids, the static state while none of its inputs changes
 - `system.py`: 2D linear elasticity on the physical window: bilinear (Q1) elements on the window cells, nodal displacements (u_x, u_y) on the cell corners, constrained dofs eliminated, block-Jacobi PCG
 - `system3d.py`: 3D small-strain linear elasticity on the physical window of a Domain3D: trilinear bricks on the window cells, nodal (u_x, u_y, u_z) on the cell corners, matrix-free stiffness product, constrained dofs eliminated, 3 x 3 block-Jacobi PCG
 - `system_fem.py`: ElasticFEMSystem: the host float64 vector P1 / P2 elasticity of a solid on a triangle mesh: dofs on the solid window elements, holds kept on the full-mesh dof ids (nodes, P2 edge nodes), assembly by fem.elasticity, rigid-mode check per ...
