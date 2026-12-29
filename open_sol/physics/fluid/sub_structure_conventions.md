@@ -43,6 +43,9 @@ not built in the type descriptions. Root file: structure_conventions.md.
 - Quick test of a steady 3D run: without outer walls the force on the interior solids equals the body force on the fluid
   cells. The force (`wall_force_3d`) is taken from the shifted populations, so a solid that touches a non-periodic outer
   face carries another constant than with the full pressure.
+- `solid_force_*` is a whole-window total: with model mirror planes that of all interior solids of the unfolded model
+  (`_mirrored_force`), also of solids off the planes. Links across the slip plane onto the image of a solid are no wall
+  rows; `mirrored_wall_links_3d` adds them (2 to 7 % of a coarse half model). A new scalar output needs the same factor.
 
 ## Device arrays (solver.py, solver_models.py, solver_phase.py)
 - On the gpu per-cell rates, forces and saved velocities exist only while something needs them (stride 0 reads 1-element
