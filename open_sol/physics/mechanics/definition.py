@@ -28,7 +28,8 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_
                                          reduced_sweep_memory_items,
                                          reduced_sweep_time_items, shown_field_items, validate_points_inside,
                                          held_face_issues,
-                                         reused_sweep)
+                                         reused_sweep,
+                                         bloch_memory_settings, static_state_kept)
 from ...model.definition_periodic import periodic_shift_of
 from ...model.expressions import Expression, ExpressionError
 from ...model.geometry import bounding_box, expand_entities, line_orientation, rasterize
@@ -70,7 +71,7 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, OUTLINE_SHA
                                 pyroelectric_solid_issues,
                                 pml_crossing_issues, pml_sweep_issues, prestress_issues, register_support,
                                 resonance_table_feature, shown_state_count, solid_linear_solver, solid_outline_edges,
-                                solid_scalar_dofs, solid_share, solid_study, static_background, static_state_kept,
+                                solid_scalar_dofs, solid_share, solid_study, static_background,
                                 stiff_material_names, stiffness_follows_state, support_holders, support_result,
                                 symmetry_issues,
                                 thermoelastic_damping_feature, union_masks)
@@ -1743,6 +1744,7 @@ def _memory_estimate(settings_values, mesh, context):
     """MechanicsFields2D plus the window ElasticSystem counted from its allocations, per-solve temporaries by phase (a
     triangle mesh: _fem_memory_estimate; a background solid of StudySpec.solved_physics: as stationary)."""
     if mesh.kind == TRIANGLE_MESH:   # the fields kept follow the study that runs, a background solid's too
+        settings_values = bloch_memory_settings(settings_values, context)
         shown = shown_field_items(context, mesh, element_order(settings_values), shown_state_count(context))
         return _fem_memory_estimate(settings_values, mesh, background_context(context, context.physics_spec), shown)
     context = background_context(context, context.physics_spec)
@@ -2403,6 +2405,8 @@ def _fem_time_estimate(settings_values, mesh, context):
                            *_reduced_sweep_extra_time(sweep, (_harmonic_host_solve(unknowns, complex_factor,
                                                                                    scale=_FEM_FILL_FACTOR),))))
     per_step, follows, outer_solves, kind, assemblies, assemblies_kind, solves = _static_counts(settings_values, context)
+    if static_state_kept(context) and not (nonlinear or per_step or context.fixed_point):
+        return te.TimeEstimate(())   # the background solid of a band sweep: solved at the first k
     items = (te.TimeItem(STIFFNESS_ASSEMBLY_ITEM, 'assembly', assemblies, assemblies_kind,
                          assembly_ops + _periodic_product_ops(settings_values, entries), per_step=per_step and follows),
              te.TimeItem(LOAD_OUTPUTS_ITEM, 'solve', outer_solves, kind, io_ops, per_step=per_step))

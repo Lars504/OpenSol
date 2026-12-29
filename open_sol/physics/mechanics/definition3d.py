@@ -29,7 +29,8 @@ from ...model.definition_helpers import (CG_ELASTIC_3D_LINEAR_ROLE, DISCRETIZATI
                                          element_order, linear_solver_mixed, linear_solver_multigrid,
                                          linear_solver_precision, merged_materials, on_tetrahedra,
                                          own_mirror_face_conflicts, point_cells, reduced_sweep_memory_items,
-                                         validate_points_inside, validated_linear_precision, held_face_issues)
+                                         validate_points_inside, validated_linear_precision, held_face_issues,
+                                         bloch_memory_settings, static_state_kept)
 from ...model.definition_periodic import periodic_shift_issues, periodic_shift_of, periodic_shift_param
 from ...model.schema import (LINEAR_BUCKLING_STUDY, OPTIMIZATION_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
                              DomainRequirements, FeatureType, Issue, Param, PhysicsType, feature_path, refusal_issue)
@@ -70,7 +71,7 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 pyroelectric_solid_issues,
                                 pml_crossing_issues, pml_sweep_issues, prestress_issues, register_support,
                                 resonance_table_feature, solid_linear_solver, solid_scalar_dofs, solid_share,
-                                solid_study, static_background, static_cell_issues, static_state_kept,
+                                solid_study, static_background, static_cell_issues,
                                 stiff_material_names,
                                 stiffness_follows_state,
                                 support_holders,
@@ -1566,6 +1567,8 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
     solves, kind, _ = (1.0, 'exact', None) if per_step else context.static_solves()
     if nonlinear:   # every static solve is a Newton loop: a tangent factor per iteration
         return _newton_time(settings_values, mesh, context, unknowns, scales, solves, kind, per_step)
+    if static_state_kept(context) and not (per_step or context.fixed_point):
+        return te.TimeEstimate(())   # the background solid of a band sweep: solved at the first k
     refactor = stiffness_follows_state(context)
     if context.study.type == OPTIMIZATION_STUDY:   # one factor per design (the element passes are not counted)
         evaluations, kind, solves = design_solve_counts(context)
@@ -2125,6 +2128,7 @@ def _zero_hold(value) -> bool:
 def _memory_estimate(settings_values, mesh, context):
     """MechanicsFields3D plus the window ElasticSystem3D counted from its allocations (a tetrahedron mesh:
     _tetrahedra_memory_estimate; a background solid of StudySpec.solved_physics: as stationary)."""
+    settings_values = bloch_memory_settings(settings_values, context)
     context = background_context(context, context.physics_spec)
     if mesh.kind == TETRAHEDRON_MESH:
         return _tetrahedra_memory_estimate(settings_values, mesh, context)

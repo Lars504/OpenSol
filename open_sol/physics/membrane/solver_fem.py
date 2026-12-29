@@ -202,7 +202,7 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
             raise ValueError(f'membrane: pml_reflection must lie in (0, 1), got {pml_reflection!r}')
         self.pml_faces = tuple(face for face in FACES if face in pml_faces)
         self.pml_reflection = float(pml_reflection)
-        self.bloch_wavenumbers = {axis: float(bloch_k[axis]) for axis in (0, 1) if periodic[axis]}
+        self.bloch_wavenumbers = {axis: float(bloch_k[axis]) for axis in (0, 1) if periodic[axis]}   # set_bloch_k
         ringed = [face for face in self.pml_faces if 'xy'.index(face[0]) in self.bloch_wavenumbers]
         if ringed:
             raise ValueError(f"membrane: PML on the periodic face(s) {', '.join(ringed)}")
@@ -911,6 +911,26 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         self._judge_low_tension(self.eigen_solve)
         self._evaluate_squeeze_films(self.eigen_solve)
         return self.eigen_solve
+
+    def set_bloch_k(self, bloch_k) -> None:
+        """New Bloch wave vector (k_x, k_y) [rad/m] for the next eigen solve (a reused sweep build): the prolongation
+        and the plate seams are formed per solve, so the system stays, but for the loss of a film whose kinks at the
+        periodic sides carry the phase."""
+        values = tuple(float(value) for value in bloch_k)
+        if len(values) != 2 or not all(math.isfinite(value) for value in values):
+            raise ValueError(f'{self._label()}: set_bloch_k needs 2 finite wavenumbers [rad/m], got {bloch_k!r}')
+        wavenumbers = {axis: values[axis] for axis in self.bloch_wavenumbers}
+        if wavenumbers == self.bloch_wavenumbers:
+            return
+        self.bloch_wavenumbers = wavenumbers
+        self.eigen_solve = None   # modes of the previous k
+        if self._seams is not None:
+            coefficients, parts = self._seams
+            self._seams = (coefficients, {axis: part.with_phases(self.domain.mesh, axis, wavenumbers)
+                                          for axis, part in parts.items()})
+            if (self.system is not None and self.system.film_loss is not None
+                    and self._seam_kinks(coefficients, coefficients.tension_tensor_at())):
+                self.system.operator_dirty = True
 
     def _multi_shift_solve(self, reference, search):
         """MembraneBase._multi_shift_solve (search targets / band) with squeeze films; refused

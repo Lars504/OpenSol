@@ -108,6 +108,13 @@ coupling/definitions_magnetic_structures.py (coupled_pressure).
 - With less than WARN_SPOT_FRACTION of the power on the film the numbers describe the part that hits, without the
   clipping loss.
 
+## Reused sweep builds (`SweepSpec.reuse_build`)
+- `set_bloch_k` follows bloch_k<axis> and assembles nothing, except the loss of a film that kinks at a periodic side: it
+  carries the phase and sits in the kept K. Anything new that depends on k is made per solve or renewed there.
+- `reset_records` drops what belongs to one run. A warning judged per solve needs `_reruns` in its key, or a later k
+  stays silent.
+- An operator equal at every k (`_bent`) is kept with the system and dropped in `_drop_derived_operators`.
+
 ## Estimates and solve methods (`definition.py`, `definition_transient.py`)
 - Validate a SuperLU estimate on a square area, never on a strip only: thin strips hide the fill. It is a main reason why
   both factor roles resolve 'auto' to cuDSS on triangles.

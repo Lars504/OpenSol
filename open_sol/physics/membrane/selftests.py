@@ -262,9 +262,13 @@ def _iris_modes():
 
 
 def _layers_spec(start):
-    """Bloch cell of a crystal of stripes, tension T and 2.5 T, the stiff one from start x to (start + 1 / 2) x the period."""
+    """Bloch cell of a crystal of stripes, tension T and 2.5 T, the stiff one from start x to (start + 1 / 2) x the
+    period; with the stripe at the periodic side (start 0) the last value of a reused sweep of k_x (one build: the loss
+    of the kinks there is new at every k)."""
     period = _RECTANGLE[1]
     film = {**_FILM, 'film_bending_stiffness': _IRIS_BENDING, 'bending_loss_factor': _IRIS_BENDING_LOSS}
+    swept = start == 0.0
+    k_x = 0.6 * math.pi / period
     return ModelSpec(
         title='Self-test: striped film crystal', domain=DomainSpec(size_x=period, size_y=period),
         geometry=[GeometrySpec('stripe', 'rectangle', {'x0': start * period, 'y0': 0.0, 'x1': (start + 0.5) * period,
@@ -272,10 +276,13 @@ def _layers_spec(start):
         materials=[MaterialSpec('film', properties=film, selection=['all']),
                    MaterialSpec('stiff', properties={**film, 'tension': 2.5 * _TENSION}, selection=['stripe'])],
         physics=[PhysicsSpec(_PHYSICS, _MEMBRANE_TYPE, settings={
-            'periodic_x': True, 'periodic_y': True, 'bloch_kx': 0.6 * math.pi / period, 'bloch_ky': 0.4 * math.pi / period},
+            'periodic_x': True, 'periodic_y': True, 'bloch_kx': f'k_scale * {k_x!r}' if swept else k_x,
+            'bloch_ky': 0.4 * math.pi / period},
             features=[FeatureSpec(_TABLE, 'resonance_table')])],
         meshes=[_triangles(period / 12.0)], solver_defaults=cpu_defaults(),
-        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 2}))
+        parameters=[ParameterSpec('k_scale', 1.0, 'k_x over that of the other run')] if swept else [],
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 2},
+                        sweep=SweepSpec('k_scale', [0.0, 1.0], reuse_build=True) if swept else None))
 
 
 def _iris_specs():
@@ -301,6 +308,7 @@ def _check_iris(results_by_name):
               for run in ('layers_inside', 'layers_seam')]
     errors['seam_q'] = max(abs(cut / whole - 1.0) for whole, cut in zip(*layers, strict=True))
     details['layers_q'] = layers
+    errors['builds_of_the_sweep'] = float(results_by_name['layers_seam'].summary()['sweep']['builds'] - 1)
     tolerances = {'iris_frequency': _IRIS_TOLERANCE, 'graded_frequency': _GRADED_TOLERANCE,
                   'graded_line_frequency': _GRADED_TOLERANCE}
     return scaled_worst_result(errors, {name: tolerances.get(name, 1e-4 if name.endswith('dilution')
@@ -999,7 +1007,8 @@ MEMBRANE_SELFTEST_CASES = (
         f'with bending_loss_factor on film_bending_stiffness against the closed form of the edge layers and the curvature '
         f'({_IRIS_Q_TOLERANCE:g}). The same of a strip whose tension grows as (1 + x / a)^2, on triangles and as a 1D line, '
         'against its exact modes; dilution_factor = Q x bending_loss_factor; Q of a crystal of two tensions, the same '
-        'with their border inside the Bloch cell and on its periodic sides.',
+        'with their border inside the Bloch cell and on its periodic sides (there the last k of a sweep with '
+        'reuse_build).',
         _iris_specs, _check_iris),
     SelfTestCase(
         'membrane_line_dispersion', 'Membrane: 1D strip dispersion with an axial wavenumber',

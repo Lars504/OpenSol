@@ -569,6 +569,30 @@ def reused_sweep(spec):
     return sweep if sweep is not None and sweep.reuse_build is True else None
 
 
+BLOCH_K_SETTINGS = frozenset({'bloch_kx', 'bloch_ky', 'bloch_kz'})
+
+
+def static_state_kept(context) -> bool:
+    """Time estimate of a later value of a reused sweep that changes the Bloch wave vector only: solids and films keep
+    their static state and assembled matrices (mechanics sweep_state, MembraneFEMPhysics.set_bloch_k)."""
+    if not (context.continues_previous and context.live_parameters):
+        return False
+    from .sweep_reuse import reaches_only   # reused sweeps only
+    return reaches_only(context.spec, context.registry, context.live_parameters, BLOCH_K_SETTINGS)
+
+
+def bloch_memory_settings(settings_values, context) -> dict:
+    """settings_values of a memory estimate: a reused sweep of the Bloch wave vector is built (and its memory checked)
+    at its first k alone, and k = 0 has a real pencil: a moving bloch_k that is 0 there counts as one that is not."""
+    if reused_sweep(context.spec) is None:
+        return settings_values
+    raw = context.physics_spec.settings
+    moving = {name: 1.0 for name in BLOCH_K_SETTINGS   # any value != 0: the estimates read only that
+              if settings_values.get(f'periodic_{name[-1]}') and not settings_values.get(name)
+              and isinstance(raw.get(name), str) and referenced_names(raw[name])}
+    return {**settings_values, **moving}
+
+
 def material_follows_sweep(context, property_names) -> bool:
     """Whether a reused sweep build (SweepSpec.reuse_build) repaints one of property_names per sweep value: a spec
     material sets it to an expression of the swept parameter (or one depending on it), so the run re-assembles the

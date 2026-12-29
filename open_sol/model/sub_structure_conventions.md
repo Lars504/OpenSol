@@ -649,6 +649,8 @@ Masks and paint order:
 - A custom build callback accepts and passes on `**options` (`live_parameters`), as api's `_BuildRecorder` does.
 - The build sees only the spec of one value (study.sweep None): an estimator asks `definition_helpers.reused_sweep`,
   never `study.sweep`.
+- The build judges the memory at the first value only: where a later one needs more (the complex pencil of k != 0), the
+  estimator counts that one (`definition_helpers.bloch_memory_settings`).
 - A repainted coefficient of the operator is assembled and set up inside the run: memory estimators book these phases
   when `definition_helpers.material_follows_sweep` says so (potential and heat do; the others still only for
   materials that follow a state).
