@@ -391,6 +391,13 @@ def _check_ended_runs(_results_by_name):
                 compare(f'{label}_live', results, ('ResultNotSolved',), wanted)
             compare(f'{label}_closed', results, ('KeyError',), wanted)
             compare(f'{label}_loaded', api.Results.load(folder), ('KeyError',), wanted)
+        try:   # a run that cannot start: nothing is built
+            api.run(spec, out_dir=folder, backend='cpu', parameters={'unknown': '1'}, raise_on_failure=True)
+            raised = None
+        except api.RunError as error:
+            raised = error
+        checks.add('raise_on_failure', raised is not None and "'unknown'" in str(raised) and len(raised.errors) == 1
+                   and raised.results.summary()['status'] == 'failed', str(raised))
         with api.run(spec, out_dir=folder, backend='cpu', snapshots=False) as results:
             names = results.result_names()
             kinds = [results.result(name)['kind'] for name in names]
@@ -413,6 +420,7 @@ PROGRESS_SELFTEST_CASES = (
                     'time_dependent study gives: result_names() is the same list live, closed and loaded, each entry '
                     'readable. A film between a disk and a post of a material without the data of a solid: check warns, '
                     'the exception of a run that fails in its study or its build repeats it, and the remedy silences it. '
+                    'raise_on_failure turns a run that cannot start into a RunError with its errors and Results. '
                     'error = number of failed sub-checks, tolerance 0.',
         specs=no_runs,
         check=_check_ended_runs,

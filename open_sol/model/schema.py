@@ -281,6 +281,9 @@ class FeatureType:
     # applicable (core.solver_base.ResultNotApplicable, raised by Session.feature_result) and check says so with an info,
     # so the feature's own validate needs no such text. A result the callback does give is always kept.
     result_studies: tuple = ()
+    # ((study types, sentence), ...): what the feature still does in studies outside result_studies, a full sentence in
+    # plain words; without it the texts there read as if the feature did nothing. Only what is true in that study.
+    effect_elsewhere: tuple = ()
 
     def result_applies(self, study, physics_name) -> bool:
         """False when the StudySpec runs another study than result_studies or does not solve the physics; True without
@@ -291,10 +294,18 @@ class FeatureType:
     def studies_text(self) -> str:
         return ' / '.join(self.result_studies)
 
+    def effect_text(self, study_type) -> str:
+        """The sentence of effect_elsewhere for a study type, '' without one."""
+        return next((text for studies, text in self.effect_elsewhere if study_type in studies), '')
+
     def __post_init__(self):
         if not isinstance(self.result_studies, tuple) or (self.result_studies and self.result_kind is None):
             raise ValueError(f"FeatureType '{self.name}': result_studies must be a tuple of study names of a feature "
                              f'with a result, got {self.result_studies!r}')
+        told = [study for studies, _ in self.effect_elsewhere for study in studies]
+        if len(set(told)) < len(told) or set(told) & set(self.result_studies) or (told and not self.result_studies):
+            raise ValueError(f"FeatureType '{self.name}': effect_elsewhere names each study type once, none of "
+                             f'result_studies (which it needs), got {told}')
         if not (isinstance(self.grids, tuple) and self.grids and set(self.grids) <= set(MESH_KINDS)):
             raise ValueError(f"FeatureType '{self.name}': grids must be a non-empty tuple of {', '.join(MESH_KINDS)}, "
                              f'got {self.grids!r}')

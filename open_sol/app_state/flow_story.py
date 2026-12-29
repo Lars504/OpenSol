@@ -42,6 +42,8 @@ PROGRESS_STAGES = {
     'Band diagram': 'Band diagram',
     'Frequency solves': 'Frequency loop',
     'Resonance for the window': 'Resonance for the window',
+    'Resonance for the drive frequency': 'Resonance for the drive frequency',
+    'Steady states': 'Steady states',
     'Optical drives': 'Optical drives',
     'Channel solves': 'Channel solves',
     'Feedback rounds': 'Feedback rounds',

@@ -71,6 +71,9 @@ class SteadyStates:
     crossings: list = field(default_factory=list)     # [(curve, parameter)]
     pulsings: list = field(default_factory=list)
     n_curves: int = 0
+    rest_rate: complex = 0.0      # least damped rate [1/s] of the film at rest, at the reference frequency
+    beyond: list = field(default_factory=list)   # drive: folds of the curve from rest above `high` [(fold, parameter)],
+                                                 # in path order, from the basis alone (not checked on the mesh)
     third_harmonic: float = math.nan
     info: dict = field(default_factory=dict)
     warnings: list = field(default_factory=list)
@@ -149,7 +152,8 @@ class _Run:
 
     def follower(self) -> CurveFollower:
         rates = self.reduction.growth_rates(self.omega, *(np.zeros((self.reduction.size,) * 2),) * 2)
-        slowest = float(-rates[slow_rates(rates, self.omega)].real.max())
+        self.rest_rate = complex(rates[slow_rates(rates, self.omega)][0])
+        slowest = -self.rest_rate.real
         if not slowest > _NO_LOSS * self.omega:
             raise ValueError(f'{self.label}: the film has no loss (slowest decay rate {slowest:.3g} 1/s): a driven film '
                              'then never settles into a steady state. Give it a loss_factor, a port or a PML')
@@ -406,8 +410,11 @@ class _Run:
         if not self.modes_out_of_reach(states):
             warnings.append(f'the stretching shifts the film by up to {self.reach / (2.0 * math.pi):.4g} Hz, as far as '
                             f'{len(self.modes)} resonances lie: a slow growth of one farther off could be missed')
-        result = SteadyStates(self.options['parameter'], states, solutions, n_curves=len(curves), warnings=warnings)
+        result = SteadyStates(self.options['parameter'], states, solutions, n_curves=len(curves), warnings=warnings,
+                              rest_rate=self.rest_rate)
         low, high = self.options['low'], self.options['high']
+        if self.over_drive:
+            result.beyond = [(node.fold, node.parameter) for node in curves[0].folds if node.parameter > high]
         for number, curve in enumerate(curves, start=1):
             result.crossings += [(number, value) for value in curve.crossings if low <= value <= high]
             result.pulsings += [(number, value) for value in curve.pulsings if low <= value <= high]

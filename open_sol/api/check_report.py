@@ -36,13 +36,14 @@ def profile_machine(backend=None, quick=False, progress=print) -> dict:
 # ---- check ----
 def check(spec, out_dir=None, parameters=None, memory_budget=None, host_budget=None, backend=None,
           max_wall_time=None) -> dict:
-    """CPU-only report of a spec (issues, mesh, memory and run-time estimates, time step and step count); out_dir ->
-    <out_dir>/check.json. parameters {name: expression} overrides parameter expressions (an unknown name is an issue
-    at ('parameters',)); memory_budget [bytes] (e.g. a run's summary gpu_budget) adds the GPU memory check,
-    host_budget [bytes] (e.g. core.host_memory.available_bytes(); the CLI passes it) the host RAM check (a budget or
-    direct-solver size limit exceeded on estimated element counts: the triangle / tetrahedron meshes are built first
-    and the report is on their counts, as a build judges); backend ('auto' | 'gpu' | 'cpu') overrides
-    solver_defaults.backend; max_wall_time [s]: a warning when even the shortest estimated run time exceeds it."""
+    """CPU-only report of a spec (a ModelSpec, a dict in the form of the model file, or the path of one): issues, mesh,
+    memory and run-time estimates, time step and step count; out_dir -> <out_dir>/check.json. parameters {name:
+    expression} overrides parameter expressions (an unknown name is an issue at ('parameters',)); memory_budget
+    [bytes] (e.g. a run's summary gpu_budget) adds the GPU memory check, host_budget [bytes] (e.g.
+    core.host_memory.available_bytes(); the CLI passes it) the host RAM check (a budget or direct-solver size limit
+    exceeded on estimated element counts: the triangle / tetrahedron meshes are built first and the report is on
+    their counts, as a build judges); backend ('auto' | 'gpu' | 'cpu') overrides solver_defaults.backend;
+    max_wall_time [s]: a warning when even the shortest estimated run time exceeds it."""
     registry = get_registry()
     meshes, mesh_errors, study, memory, solvers, transfers = {}, {}, None, None, None, []
     time_record = time_missing = None   # the estimate, or why there is none (without a machine profile: the command)

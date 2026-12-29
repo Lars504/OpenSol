@@ -661,9 +661,11 @@ class Session:
             if (feature_type.result_applies(self.spec.study, physics)
                     or not (type(exc) in (ValueError, RuntimeError) or isinstance(exc, ResultNotSolved))):
                 raise
-            raise ResultNotApplicable(f"{feature_type.name} is filled only by study types {feature_type.studies_text()} "
-                                      f'solving {physics}, this one is {self.spec.study.type}',
-                                      feature_type.result_studies) from exc
+            effect = feature_type.effect_text(self.spec.study.type) if self.spec.study.solves(physics) else ''
+            raise ResultNotApplicable(
+                f"{f'{effect} Its own result' if effect else feature_type.name} is filled only by study types "
+                f'{feature_type.studies_text()} solving {physics}, this one is {self.spec.study.type}',
+                feature_type.result_studies, effect) from exc
         if isinstance(result, dict) and result.get('export_file'):
             result = run_export(physics, feature, result, self.features)
         followed = (self._parent or self).followed_resonance

@@ -42,7 +42,8 @@ def _overview_blocks(registry):
                                                              'study_types'})
     chapters = {'spec': 'every field of the model file', 'expressions': 'functions, constants and names of expressions',
                 'geometry': 'object kinds', 'materials': 'library materials and property names',
-                'mesh': 'mesh settings', 'solvers': 'solver types and roles', 'templates': 'model files to start from',
+                'mesh': 'mesh settings; of one kind: mesh.tensor, mesh.triangles, mesh.tetrahedra',
+                'solvers': 'solver types and roles', 'templates': 'model files to start from',
                 'results': 'command line, reports, Python API, result columns', 'selftests': 'every self-test case'}
     blocks = [['# open_sol topics'],
               ['One line per topic; describe <topic> gives its text (a long one: its parts, --full: all), describe '
@@ -151,6 +152,11 @@ def _materials_blocks(section):
 
 
 def _mesh_blocks(section):
+    if 'kind' in section:   # topic mesh.<kind>
+        return [*reference_text._mesh_kind_head(section), ['Notes:', *(_clipped(f'- {line}')
+                                                                       for line in section['notes'])],
+                _params('Mesh settings', section['params']),
+                ['Lists:', *(_clipped(f"- `{entry['name']}`: {entry['help']}") for entry in section['fields'])]]
     return [['## Mesh'], [section['about']], _params('Mesh settings', section['params']),
             _notes('mesh', section)]
 

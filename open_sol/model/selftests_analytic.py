@@ -999,6 +999,8 @@ ANALYTIC_SELFTEST_CASES = (
         description='CPU checks of circuit.resonators / resonator_dynamics (no model run): KerrResonator from a '
                     'resonance_table row (rates of named ports, f = f0 (1 + c a^2), refusals of an unsplit loss, rates '
                     'in Hz, NaN), two unequal ports against a CircuitNetwork (1e-10) and the power balance (1e-12); '
+                    'a side mode between two weak reflectors (a Circuit): the resonator of its fitted Fano line has '
+                    'its |S| (1e-7), with every background conserving power (1e-12); '
                     'ring-up and ring-down of a linear mode against the closed form (1e-12), a drive of turning phase '
                     'against a detuned one and RK4 (1e-4), a pulse that switches the lower state to the upper one; '
                     'mean thermal energy k_B T and the correlation exp(-kappa t / 2 - j Delta t) (2e-2, standard error '
