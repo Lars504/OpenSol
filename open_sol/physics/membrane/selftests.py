@@ -176,6 +176,13 @@ def _check_spline_drum(results_by_name):
 _IRIS_X = 0.4e-3
 _IRIS_MODES = 6
 _IRIS_TOLERANCE = 2e-5
+# Q with bending_loss_factor eta_b on a film of bending stiffness D = T l^2 (bending_loss.py): mode (m, n) of a clamped a x b
+# has 1 / Q = eta_b (2 l (m^2 / a^3 + n^2 / b^3) / S + pi^2 l^2 S), S = (m / a)^2 + (n / b)^2: the edge layers of the frame
+# and of both sides of the wall, and the curvature. l far above that of the nitride film: a third of the loss is inside.
+_IRIS_LAYER = 2e-5                     # m
+_IRIS_BENDING = float32_value(_TENSION * _IRIS_LAYER ** 2)
+_IRIS_BENDING_LOSS = float32_value(1e-3)
+_IRIS_Q_TOLERANCE = 1e-2               # slope and curvature of the P2 film at h = a / 40
 
 
 def _iris_spec():
@@ -184,7 +191,8 @@ def _iris_spec():
         title='Self-test: membrane rectangle split by a clamped line',
         domain=DomainSpec(size_x=size_x, size_y=size_y),
         geometry=[GeometrySpec('iris', 'line', {'x0': _IRIS_X, 'y0': 0.0, 'x1': _IRIS_X, 'y1': size_y})],
-        materials=[MaterialSpec('film', properties=dict(_FILM), selection=['all'])],
+        materials=[MaterialSpec('film', properties={**_FILM, 'film_bending_stiffness': _IRIS_BENDING,
+                                                    'bending_loss_factor': _IRIS_BENDING_LOSS}, selection=['all'])],
         physics=[PhysicsSpec(_PHYSICS, _MEMBRANE_TYPE, features=[
             FeatureSpec('frame', 'clamped', ['x_lo', 'x_hi', 'y_lo', 'y_hi']),
             FeatureSpec('wall', 'clamped_line', ['iris']), FeatureSpec(_TABLE, 'resonance_table')])],
@@ -192,20 +200,31 @@ def _iris_spec():
         study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _IRIS_MODES}))
 
 
-def _iris_frequencies():
-    """The lowest f_mn of the clamped rectangles a1 x b and (a - a1) x b together [Hz]."""
+def _iris_modes():
+    """[(f_mn [Hz], Q)] of the lowest modes of the clamped rectangles a1 x b and (a - a1) x b together."""
     size_x, size_y = _RECTANGLE
-    values = [0.5 * _wave_speed() * math.hypot(m / width, n / size_y)
-              for width in (_IRIS_X, size_x - _IRIS_X) for m in range(1, 9) for n in range(1, 9)]
-    return sorted(values)[:_IRIS_MODES]
+    layer = math.sqrt(_IRIS_BENDING / _TENSION)
+    modes = []
+    for width in (_IRIS_X, size_x - _IRIS_X):
+        for m in range(1, 9):
+            for n in range(1, 9):
+                total = (m / width) ** 2 + (n / size_y) ** 2
+                edges = 2.0 * layer * (m ** 2 / width ** 3 + n ** 2 / size_y ** 3) / total
+                loss = _IRIS_BENDING_LOSS * (edges + (math.pi * layer) ** 2 * total)
+                modes.append((0.5 * _wave_speed() * math.sqrt(total), 1.0 / loss))
+    return sorted(modes)[:_IRIS_MODES]
 
 
 def _check_iris(results_by_name):
-    expected = _iris_frequencies()
+    expected, expected_q = zip(*_iris_modes())
+    rows = sorted(results_by_name['iris'].result(_PHYSICS, _TABLE)['rows'], key=lambda row: float(row[_FREQUENCY_COLUMN]))
     measured = _table_frequencies(results_by_name['iris'], _IRIS_MODES)
-    errors = {'frequency': max(abs(value / reference - 1.0) for value, reference in zip(measured, expected))}
-    return scaled_worst_result(errors, {'frequency': _IRIS_TOLERANCE},
-                               frequency_expected=expected, frequency_measured=measured)
+    measured_q = [float(row[_Q_COLUMN]) for row in rows[:_IRIS_MODES]]
+    errors = {name: max(abs(value / reference - 1.0) for value, reference in zip(values, references))
+              for name, values, references in (('frequency', measured, expected), ('q', measured_q, expected_q))}
+    return scaled_worst_result(errors, {'frequency': _IRIS_TOLERANCE, 'q': _IRIS_Q_TOLERANCE},
+                               frequency_expected=list(expected), frequency_measured=measured,
+                               q_expected=list(expected_q), q_measured=measured_q)
 
 
 # ---- membrane_line_dispersion: a 1D strip of width W clamped at both ends with axial wavenumber k_y; branches
@@ -467,11 +486,15 @@ _PLATE_CELLS = 2000
 _PLATE_TABLE = ((0.0, (3.7149e6, 7.4324e6)), (5e4, (5.7971e6, 8.6646e6)))   # (k_y [rad/m], (f_1, f_2) [Hz])
 _PLATE_TABLE_TOLERANCE = 1e-3
 _PLATE_EXACT_TOLERANCE = 1e-5
+# bending_loss_factor eta_b acts on D alone: D (1 + j eta_b) turns f(D) into f (1 + j eta_b s), s = dln f / dln D of the exact
+# roots, so Q = 1 / (2 eta_b s)
+_PLATE_BENDING_LOSS = float32_value(1e-3)
+_PLATE_Q_TOLERANCE = 1e-4
 
 
 def _plate_strip_specs():
     material = {'tension': _PLATE_TENSION, 'areal_density': _PLATE_AREAL_DENSITY,
-                'bending_stiffness': _PLATE_RIGIDITY}
+                'bending_stiffness': _PLATE_RIGIDITY, 'bending_loss_factor': _PLATE_BENDING_LOSS}
     specs = {}
     for index, (wavenumber, _) in enumerate(_PLATE_TABLE):
         specs[f'ky_{index}'] = ModelSpec(
@@ -486,15 +509,25 @@ def _plate_strip_specs():
 
 
 def _check_plate_strip(results_by_name):
-    errors, details = {'table': 0.0, 'exact': 0.0}, {}
+    errors, details = {'table': 0.0, 'exact': 0.0, 'q': 0.0}, {}
     for index, (wavenumber, table) in enumerate(_PLATE_TABLE):
         measured = _table_frequencies(results_by_name[f'ky_{index}'], 2)
         exact = [_plate_strip_frequency(number, wavenumber, _PLATE_RIGIDITY, _PLATE_TENSION, _PLATE_AREAL_DENSITY,
                                         _PLATE_WIDTH) for number in (1, 2)]
         errors['table'] = max(errors['table'], *(abs(value / reference - 1.0) for value, reference in zip(measured, table)))
         errors['exact'] = max(errors['exact'], *(abs(value / reference - 1.0) for value, reference in zip(measured, exact)))
-        details[f'k_y = {wavenumber:g}'] = {'measured_hz': measured, 'exact_hz': exact, 'table_hz': list(table)}
-    return scaled_worst_result(errors, {'table': _PLATE_TABLE_TOLERANCE, 'exact': _PLATE_EXACT_TOLERANCE}, **details)
+        step = 1e-3
+        softer, stiffer = ([_plate_strip_frequency(number, wavenumber, _PLATE_RIGIDITY * factor, _PLATE_TENSION,
+                                                   _PLATE_AREAL_DENSITY, _PLATE_WIDTH) for number in (1, 2)]
+                           for factor in (1.0 - step, 1.0 + step))
+        exact_q = [2.0 * step / (2.0 * _PLATE_BENDING_LOSS * math.log(high / low)) for low, high in zip(softer, stiffer)]
+        measured_q = _table_frequencies(results_by_name[f'ky_{index}'], 2, column=_Q_COLUMN)
+        errors['q'] = max(errors['q'], *(abs(value / reference - 1.0)
+                                         for value, reference in zip(measured_q, sorted(exact_q))))
+        details[f'k_y = {wavenumber:g}'] = {'measured_hz': measured, 'exact_hz': exact, 'table_hz': list(table),
+                                            'measured_q': measured_q, 'exact_q': sorted(exact_q)}
+    return scaled_worst_result(errors, {'table': _PLATE_TABLE_TOLERANCE, 'exact': _PLATE_EXACT_TOLERANCE,
+                                        'q': _PLATE_Q_TOLERANCE}, **details)
 
 
 # ---- membrane_plate_supported_rectangle: the a x b rectangle simply supported (w = 0, moment free) with D = 2e-6 N m
@@ -882,7 +915,9 @@ MEMBRANE_SELFTEST_CASES = (
         'membrane_line_clamp_strips', 'Membrane: clamped line across a rectangle (two clamped rectangles)',
         f'The clamped template rectangle with a clamped_line from (a1, 0) to (a1, b), a1 = {_IRIS_X * 1e3:g} mm, on '
         f'quadratic triangles h = a / {_RECTANGLE_TEST_DIVISIONS}: the {_IRIS_MODES} lowest frequencies against the '
-        f'f_mn of the clamped rectangles a1 x b and (a - a1) x b together, to {_IRIS_TOLERANCE:g} relative.',
+        f'f_mn of the clamped rectangles a1 x b and (a - a1) x b together, to {_IRIS_TOLERANCE:g} relative, and their Q '
+        f'with bending_loss_factor on film_bending_stiffness against the closed form of the edge layers and the curvature '
+        f'({_IRIS_Q_TOLERANCE:g}).',
         lambda: {'iris': _iris_spec()}, _check_iris),
     SelfTestCase(
         'membrane_line_dispersion', 'Membrane: 1D strip dispersion with an axial wavenumber',
@@ -919,7 +954,8 @@ MEMBRANE_SELFTEST_CASES = (
         f'R-E1B: a 1D strip W = 76 um of 80 nm silicon nitride at 1 GPa (T = 80 N/m, D = E h^3 / 12 (1 - nu^2)), clamped '
         f'(w and w\') at both ends, {_PLATE_CELLS} Hermite cubic cells, k_y = 0 and 5e4 rad/m: f_1, f_2 against the '
         f'romero2019 plan table ({_PLATE_TABLE_TOLERANCE:g}) and the exact clamped plate strip roots '
-        f'({_PLATE_EXACT_TOLERANCE:g}).',
+        f'({_PLATE_EXACT_TOLERANCE:g}), and Q with bending_loss_factor against the dependence of those roots on D '
+        f'({_PLATE_Q_TOLERANCE:g}).',
         _plate_strip_specs, _check_plate_strip),
     SelfTestCase(
         'membrane_plate_supported_rectangle', 'Membrane: simply supported plate rectangle (interior penalty P2)',

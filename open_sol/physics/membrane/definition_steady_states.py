@@ -5,7 +5,7 @@ from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES
 from ...model.definition_helpers import around_resonance, evaluates_to, selected_material_data
 from ...model.schema import EIGENFREQUENCY_STUDY, NONLINEAR_VIBRATION_STUDY, FeatureType, Issue, Param, feature_path
-from .materials import LOSS_ARRAY, SHEET_MODULUS_ARRAY
+from .materials import BENDING_LOSS_ARRAY, LOSS_ARRAY, SHEET_MODULUS_ARRAY
 
 STEADY_STATES = 'steady_states'
 # FeatureType.effect_elsewhere of features whose values are columns of the table here
@@ -94,9 +94,11 @@ def steady_state_issues(vctx, physics_spec, settings_values, path, study_values)
         issues.append(Issue('error', path, 'nothing drives the film: add an incident port mode, a pressure or a force'))
     if not (ports or any(settings_values.get(f'pml_{face}') for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi'))
             or any(not evaluates_to(properties.get(name), vctx.parameters, lambda value: value == 0.0)
-                   for properties in materials for name in (LOSS_ARRAY, 'rayleigh_alpha', 'rayleigh_beta')
+                   for properties in materials for name in (LOSS_ARRAY, BENDING_LOSS_ARRAY, 'rayleigh_alpha',
+                                                            'rayleigh_beta')
                    if properties.get(name) is not None)):
-        issues.append(Issue('error', path, 'the film has no loss (loss_factor, rayleigh damping, a port or an absorbing '
+        issues.append(Issue('error', path, 'the film has no loss (loss_factor, bending_loss_factor, rayleigh '
+                                           'damping, a port or an absorbing '
                                            'layer): a driven film then never settles into a steady state'))
     if not any(feature.type == STEADY_STATES for feature in enabled):
         issues.append(Issue('warning', path, f"no '{STEADY_STATES}' feature: the states are only shown as fields; add "

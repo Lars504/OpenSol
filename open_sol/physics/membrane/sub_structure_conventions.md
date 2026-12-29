@@ -17,6 +17,11 @@ coupling/definitions_magnetic_structures.py (coupled_pressure).
   exception: the estimates take a literal 0 as unset.
 - Real stays real by dtype, never by a flag: lossless coefficients are float64, and the solvers downstream branch on
   that. A new complex term also enters both estimates, `_complex_pencil` and `_response_term_bytes`.
+- Two losses: `loss_factor` on T and D (1 / Q of the film), `bending_loss_factor` on D alone (loss of the material). A film
+  without plate elements takes the second from the closed forms of `bending_loss.py`. A new hold, load or border that
+  kinks the film must enter there, as a clamp or as a kink (`_apply_bending_loss`), else its loss is missing without a sign.
+- `lossy` means loss_factor alone (the dtype of T and of film port guides); a test for "K is complex" also asks
+  `bending_lossy`, in the estimates `_complex_stiffness`.
 - A new method that adds a condition, load or port calls `_discard_system`: the next solve rebuilds. A changed
   coefficient only sets `_coefficients_dirty`: the next solve re-applies it on the kept system.
 - coupled_pressure is a load, not a coefficient. The time stepper keeps it as its own term, outside the time functions

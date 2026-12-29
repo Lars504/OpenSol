@@ -33,13 +33,14 @@ from ...fem.outline_fields import OutlineFieldsMixin
 from ...fem.pml import DEFAULT_PML_REFLECTION, pml_ring
 from ...fem.renderer import FEMFieldRenderer
 from .bending_fem import assemble_plate_bending, assemble_seam_bending, seam_phase
+from .bending_loss import assemble_film_bending_loss, clamped_layer_ratios, tension_borders
 from .guide_modes import link_twin_guides
 from .plate_ports import PlatePort
 from .port_sparameters import PortScattering, beside_mirror_texts
 from .ports import (HELD_PORT_ADVICE, HELD_PORT_CONSEQUENCE, PORT_UNIFORM_RTOL, MembranePort, ProjectionRecord,
                     folded_mode, guide_tolerance, mode_projector, port_edges, unfolded_modes)
 from .renderer import MEMBRANE_FIELD_INFOS, PHASOR_FIELD_NAMES, shown_label
-from .solver_common import RESONANCE_LABEL, MembraneBase, complex_amplitude, pencil_shift_solver
+from .solver_common import RESONANCE_LABEL, MembraneBase, complex_amplitude, pencil_shift_solver, tension_tensor
 from .squeeze_film import BLOCH_FILM_CONSEQUENCE
 from .transient import PLATE_PORT_CONSEQUENCE
 
@@ -55,6 +56,7 @@ class MembraneTriangleSystem(ScalarHarmonicSystem):
         super().__init__(mesh, order, linear_solver, pml=pml, label=label)
         self.bending = None                          # (rigidity (n_elements,), poisson (n_elements,)) or None
         self.bending_damping = None                  # viscous beta D (n_elements,) of the damping C, or None
+        self.film_loss = None                        # f(dofs) -> real CSR L of bending_loss.py (j L in K), or None
         self.absorbing_faces = ()                    # time domain: faces whose layer ring is a damping layer
         self.slope_edges = np.zeros(0, dtype=np.int64)
         self.ports = []                              # MembranePort / PlatePort
@@ -75,6 +77,11 @@ class MembraneTriangleSystem(ScalarHarmonicSystem):
             self.bending_damping = np.asarray(rigidity, dtype=np.float64).copy()
         else:
             self.bending_damping = None
+        self.operator_dirty = True
+
+    def set_film_loss(self, assemble) -> None:
+        """Bending loss of a film without plate elements: assemble(dofs) -> the real loss form L (None: none)."""
+        self.film_loss = assemble
         self.operator_dirty = True
 
     def set_absorbing_faces(self, faces) -> None:
@@ -107,6 +114,8 @@ class MembraneTriangleSystem(ScalarHarmonicSystem):
             if self.bending_damping is not None:   # linear in the rigidity (Nitsche terms included): beta K_bending
                 terms['damping'].append(assemble_plate_bending(self.dofs, self.bending_damping, poisson,
                                                                self.slope_edges, stretch=self.pml))
+        if self.film_loss is not None:
+            terms['stiffness'].append(1j * self.film_loss(self.dofs))
         if self.ports:   # explicit zeros: the DtN pattern, so the reduced operator's pattern is the same every omega
             rows, cols = [], []
             for port in self.ports:
@@ -218,6 +227,7 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         self._edge_conditions = []  # (mesh edges, HarmonicCondition), in apply order
         self._odd_edge_sets = []    # antisymmetry outlines (in _edge_conditions too; the same arrays)
         self._slope_edge_sets = []  # clamped and symmetry outline edges (slope held with bending)
+        self._clamp_edge_sets = []  # clamped outlines and lines alone
         self._symmetry_edge_sets = []   # symmetry outline edges (a squeeze film is sealed there)
         self.beam_spots = []        # beam_spot.BeamSpotCoupling, checked against the film at finalize
         self.squeeze_films = []     # squeeze_film.MembraneSqueezeFilm, evaluated after every eigen solve
@@ -539,11 +549,39 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         if self.bending:
             system.set_bending(coefficients.complex_bending(), coefficients.poisson)
             system.set_bending_damping(coefficients.beta * coefficients.bending if coefficients.viscous else None)
+        self._apply_bending_loss(system, coefficients)
         for port in system.ports:
             self._set_port_medium(port, coefficients)
         if self.bending:
             for name, (projector, _) in self._projections.items():
                 self._set_plate_projection(name, projector, coefficients)
+
+    def _clamped_edges(self, system) -> np.ndarray:
+        """Mesh edges of the clamped faces, outlines and lines (no mirror plane, no outer side of a ring)."""
+        faces = [system.face_entities(face) for face in sorted(self._face_clamps) if face not in self.pml_faces]
+        held = faces + self._clamp_edge_sets
+        return np.unique(np.concatenate(held)) if held else np.zeros(0, dtype=np.int64)
+
+    def _apply_bending_loss(self, system, coefficients) -> None:
+        """Loss of the bending term alone (bending_loss.py): a plate has it in its D, so its mesh is judged against the
+        clamped edge layers; a film takes the closed-form terms of its clamps, kinks (supported lines, line forces,
+        borders of the tension) and curvature."""
+        if not coefficients.bending_lossy:
+            system.set_film_loss(None)
+            return
+        tensor = tension_tensor(coefficients.tension_xx, coefficients.tension_yy, coefficients.tension_xy)
+        clamped = self._clamped_edges(system)
+        if self.bending:
+            solved = self._default_elements() & ~coefficients.hole
+            self._judge_layers(*clamped_layer_ratios(self.domain.mesh, solved, coefficients.bending,
+                                                     coefficients.bending_loss, tensor, clamped))
+            return
+        solved = self._window & ~coefficients.hole
+        kinks = np.unique(np.concatenate([edges for edges, _ in self._edge_conditions]
+                                         + [tension_borders(self.domain.mesh, solved, self._material_tension())]))
+        system.set_film_loss(lambda dofs: assemble_film_bending_loss(
+            dofs, coefficients.film_bending, coefficients.bending_loss, coefficients.poisson, tensor, clamped, kinks,
+            self._refuse_slack_layer))
 
     def _damping_coefficients(self, coefficients) -> tuple:
         """(mass-type damping coefficient: rho_s alpha per element, plus in the time domain the absorbing layer's
@@ -644,12 +682,13 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         normal, transverse = ((coefficients.tension_xx, coefficients.tension_yy) if projector.cross_axis == 1
                               else (coefficients.tension_yy, coefficients.tension_xx))
         factor = (1.0 + 1j * coefficients.loss) if coefficients.lossy else 1.0
-        dtype = np.complex128 if coefficients.lossy else np.float64
+        lossy = coefficients.lossy or coefficients.bending_lossy
+        dtype = np.complex128 if lossy else np.float64
         media = np.stack([np.asarray(values, dtype=dtype) for values in (
             normal * factor, transverse * factor, coefficients.density, coefficients.complex_bending(),
             coefficients.poisson)])[:, elements]                                   # (5, positions, segments)
         rows = np.ascontiguousarray(np.moveaxis(media, 1, 0).reshape(elements.shape[0], -1))
-        _, first, inverse = np.unique(rows.view(np.float64) if coefficients.lossy else rows, axis=0,
+        _, first, inverse = np.unique(rows.view(np.float64) if lossy else rows, axis=0,
                                       return_index=True, return_inverse=True)
         try:
             guides = [plate_guide(strip, *media[:, index]) for index in first]
@@ -923,6 +962,7 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         edges = np.asarray(edges, dtype=np.int64)
         self._edge_conditions.append((edges, _CLAMPED))
         self._slope_edge_sets.append(edges)
+        self._clamp_edge_sets.append(edges)
         self._discard_system()
 
     def support_edges(self, edges, odd_mirror=False) -> None:
