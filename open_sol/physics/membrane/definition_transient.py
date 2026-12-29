@@ -1,6 +1,6 @@
 """Time domain of the membrane in the model layer (runtime: transient.py, solver_common's time_dependent hooks): the
-settings (time_integration, time_step, rho_infinity, initial_state, absorbing_reflection), the time_function Param of
-the loads, the MembraneDynamics of create, the initial_values / energy_monitor / time_domain_port features, validation
+settings (time_integration, time_step, rho_infinity, initial_state, absorbing_reflection, fitted_frequency), the
+time_function Param of the loads, the MembraneDynamics of create, the initial_values / energy_monitor / time_domain_port features, validation
 and the memory / run-time estimate additions. Light at import (transient.py is numpy only)."""
 from ...core import time_estimate as te
 from ...core.constants import FACES
@@ -13,7 +13,7 @@ from ...model.geometry import expand_entities
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path, refusal_issue
 from ...solvers.device_matrices import device_matrix_bytes
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
-from .materials import BENDING_ARRAY, LOSS_ARRAY
+from .materials import BENDING_ARRAY, LOSS_ARRAY, SHEET_MODULUS_ARRAY
 from .transient import (DEFAULT_ABSORBING_REFLECTION, ENERGY_QUANTITIES, ENVELOPES, INITIAL_STATES,
                         PLATE_PORT_CONSEQUENCE, SERIES_INITIAL_ROWS, TIME_INTEGRATIONS, Envelope, MembraneDynamics,
                         TimeDomainPort)
@@ -24,6 +24,10 @@ TIME_PORT_FEATURE = 'time_domain_port'
 LOAD_FEATURES = ('pressure_load', 'line_force', 'line_force_line', 'point_force')   # carry phase and time_function
 _STEP_VECTORS = 12          # free-dof float64 vectors of a step (u, v, a, f0, f1, kinematics, residual, products)
 _STEP_PRODUCTS = 3          # CSR products per step (M, K, C) besides the back substitution
+STRETCH_ITERATIONS_GUESS = 2.7   # solves per step of a stretching film (measured 2.1 to 4.7, by amplitude)
+MIN_FITTED_STEPS = 10       # steps per period of the fitted frequency below which validation warns
+STRETCHING_OPERATORS = 'operators of the stretched film (gradient, strain, in-plane matrix; float64 CSR)'
+STRETCHING_FACTOR = 'in-plane factor of the stretched film (real, host heuristic)'
 _CSR_COPIES = 5             # real K, C, M free blocks, the effective matrix and the mass factor's input (host CSR)
 
 TRANSIENT_PARAMS = (
@@ -39,13 +43,16 @@ TRANSIENT_PARAMS = (
           tip='Which implicit scheme steps the membrane in a time-dependent study.'),
     Param('time_step', 'float', 1e-7, label='Time step', unit='s', min=0.0, min_exclusive=True,
           help='time_dependent study only: the step (dt_limit; another physics with a smaller one sets the step). '
-               'Resolve the shortest period of interest with ~ 20-40 steps (average-acceleration period error ~ (pi f '
-               'dt)^2 / 3). A step that divides the port carrier period makes the port demodulation exact. Changing '
+               'Resolve the shortest period of interest with ~ 20-40 steps. Without a fitted frequency every period '
+               'comes out long by ~ (pi f dt)^2 / 3 (0.2 % at 40 steps); fitted_frequency, or by itself the carrier of a '
+               'driven time_domain_port, removes that where it matters. A step that divides the port carrier period makes the port demodulation exact. Changing '
                'it refactorises.',
           tip='Time step of the membrane dynamics.'),
     Param('rho_infinity', 'float', 0.9, label='Spectral radius at infinity', unit='1', min=0.0, max=1.0,
           help='generalized_alpha rho_infinity: 1 = no numerical damping, 0 = the highest frequencies annihilated in '
-               'one step.',
+               'one step. Well resolved frequencies are damped too, as dt^-3: at 0.9 a numerical quality factor of 1.8e6 '
+               'at 40 steps per period, 2.2e5 at 20. With a fitted frequency the log and the time_domain_port give it '
+               'there, and a warning says when it reaches 5 % of the weakest Rayleigh damping; newmark has none.',
           tip='Numerical damping of the highest frequencies (1 none, 0 strongest).'),
     Param('initial_state', 'choice', INITIAL_STATES[0], label='Initial state', choices=INITIAL_STATES,
           choice_labels=(('rest', 'At rest'), ('initial_values', 'Initial values'),
@@ -53,7 +60,7 @@ TRANSIENT_PARAMS = (
           help='time_dependent study only. rest: w = 0, v = 0. initial_values: w0 and v0 from the initial_values '
                'features (0 elsewhere; held dofs stay 0). static_equilibrium: w0 = K^-1 f(t0) (a release from the '
                'loaded state, e.g. a pressure with time_function where(t > 0, 0, 1)), v0 from the features; with '
-               'stretching_stiffness it is not the equilibrium and needs model_check. The start '
+               'sheet_youngs_modulus it is not the equilibrium and needs model_check. The start '
                'acceleration solves M a0 = f(t0) - K w0 - C v0.',
           tip='How the membrane starts: at rest, from given displacement and velocity, or from its loaded '
               'equilibrium.'),
@@ -66,6 +73,20 @@ TRANSIENT_PARAMS = (
                'modest (1e-2 .. 1e-4) and the ring a fair part of the longest wavelength (more pml_cells).',
           tip='Share of a wave that comes back from the absorbing border in a time-dependent run; smaller absorbs '
               'more but needs a thicker border.'),
+    Param('fitted_frequency', 'float', None, label='Fitted frequency', unit='Hz', min=0.0, min_exclusive=True,
+          optional=True,
+          help='time_dependent study: the frequency at which the time scheme is made exact. Empty: the carrier of the '
+               'driven time_domain_port features (several: the middle of the lowest and highest, with a warning when '
+               'that leaves more than 1e-4 at one of them), without one nothing is fitted. A value here goes before the '
+               'carriers. The scheme then runs with an inner step h (newmark: tan(pi f dt) / (pi f)) while time '
+               'advances by time_step. Exact at f: the frequency of a resonance and, with newmark, the steady state '
+               'driven at f with its damping (generalized_alpha: but for its own small damping), whatever the number of '
+               'steps. Not exact: what is slow against the period (decay and rise times, detuning from f, the power in '
+               'work_done / time) is off by sin(x) / x - 1, x = 2 pi f dt (-0.4 % at 40 steps per period, -1.6 % at '
+               '20), and frequencies far from f, the third harmonic of a stretching film among them, keep an error of '
+               'the order of the plain scheme. The energy balance closes as before.',
+          tip='Frequency at which the time steps reproduce resonances exactly, so that fewer steps per period are '
+              'enough.\n\nEmpty uses the carrier of a driven time-domain port.'),
 )
 
 TIME_FUNCTION_PARAM = Param(
@@ -84,7 +105,8 @@ def membrane_dynamics(spec, physics_name, values):
     reference = values.get('pml_frequency')
     return MembraneDynamics(float(values['time_step']), values['time_integration'], float(values['rho_infinity']),
                             values['initial_state'], float(values['absorbing_reflection']),
-                            None if reference is None else float(reference))
+                            None if reference is None else float(reference),
+                            None if values.get('fitted_frequency') is None else float(values['fitted_frequency']))
 
 
 def steps_in_time(settings_values) -> bool:
@@ -181,9 +203,11 @@ ENERGY_MONITOR_FEATURE_TYPE = FeatureType(
     summary='Records the kinetic, strain and total energy of the membrane, the work of the loads and the energy '
             'dissipated (damping and absorbing borders) over time.',
     description=f"Result 'xy' vs t [s]: {', '.join(ENERGY_QUANTITIES)} [J]: 1/2 v^T M v, 1/2 w^T K w, their sum, "
-                'the trapezoidal work of the loads (port drives included) int f . v dt and work - (total - total at '
-                'the start) (the energy taken by rayleigh damping and the absorbing rings; newmark without damping '
-                'keeps it ~0). time_dependent only; recorded on the run backend without host syncs.',
+                'the work of the loads (port drives included) int f . dw, summed as mean force x displacement per step, '
+                'and work - (total - total at the start) (the energy taken by rayleigh damping and the absorbing rings; '
+                'newmark without damping keeps it at round-off, with sheet_youngs_modulus to second order in the step). '
+                'The energies include the stretching. Work and energies follow the discrete motion: at x = 2 pi f dt '
+                'the work per time is sin(x) / x of the true power (0.4 % low at 40 steps per period). time_dependent only; recorded on the run backend without host syncs.',
     apply=_apply_energy_monitor, result=_energy_result, grids=('triangles', 'tensor'))
 
 TIME_PORT_FEATURE_TYPE = FeatureType(
@@ -237,7 +261,8 @@ TIME_PORT_FEATURE_TYPE = FeatureType(
                 '(b_n = a_n - incident) [m], power_<n> = W omega0 Re(T_nn beta_n) |B_n|^2 / 4 [W] (B_n the complex '
                 'envelope of b_n over the last carrier period: NaN before one period; x 2 per mirror wall), '
                 'energy_out_<n> [J] (cumulative), incident_power [W], incident_energy [J]; extras carrier_frequency, '
-                'width, beta, power_factor. The incident split is exact for a narrow-band envelope (several periods); '
+                'width, beta, power_factor and, of a driven port, fitted_frequency, fitted_step_ratio (inner step / time_step, '
+                'fitted_frequency setting) and numerical_q_factor (what generalized_alpha damps by itself there). The incident split is exact for a narrow-band envelope (several periods); '
                 'a short pulse disperses, so judge balances by the energies. One time-domain port per face; '
                 'frequency-domain ports are refused in the time domain.',
     apply=_apply_time_port, result=_time_port_result, grids=('triangles',))
@@ -303,6 +328,7 @@ def transient_issues(vctx, physics_spec, settings_values, path, pml_faces, perio
             issues.append(Issue('error', feature_path(physics_spec, feature),
                                 f"{feature.type} '{feature.name}': phase {phase:g} deg has no meaning in the time "
                                 'domain: set 0 and shape the load with time_function'))
+    issues.extend(_fitted_step_issues(ports, settings_values, path))
     plate = any(properties.get(BENDING_ARRAY) is not None for _, properties, _ in selected_material_data(vctx.spec))
     port_faces = {}
     for feature in ports:
@@ -341,7 +367,31 @@ def transient_issues(vctx, physics_spec, settings_values, path, pml_faces, perio
     return issues
 
 
+def _fitted_step_issues(ports, settings_values, path) -> list:
+    """An error (fewer than two steps per period) or a warning (fewer than MIN_FITTED_STEPS) at the frequency the scheme
+    is fitted to: fitted_frequency, else each driven port's carrier."""
+    frequency, dt = settings_values.get('fitted_frequency'), settings_values.get('time_step')
+    frequencies = ([frequency] if frequency is not None else
+                   [port.params.get('carrier_frequency', 1e6) for port in ports if port.params.get('incident_mode', 1)])
+    steps = [1.0 / (float(value) * float(dt)) for value in frequencies if _plain(value) and _plain(dt) and value * dt > 0.0]
+    if not steps or min(steps) >= MIN_FITTED_STEPS:
+        return []
+    if min(steps) <= 2.0:
+        return [Issue('error', path, f'time_step gives {min(steps):.3g} steps per period of the fitted or carrier '
+                                     'frequency; the scheme needs more than 2: reduce time_step')]
+    return [Issue('warning', path, f'time_step gives only {min(steps):.3g} steps per period of the fitted or carrier '
+                                   'frequency: resonances there stay in place, but decay and rise times and higher '
+                                   'frequencies are off by many per cent: reduce time_step')]
+
+
 # ---- estimates ----
+def stretching_operator_bytes(dofs, triangles) -> int:
+    """Host CSRs of stretching.py with their transposes (float64): P2 triangles, 6 points per element: gradient 2 x 6 and
+    strain 24 entries per point (dofs / 2 elements), the in-plane matrix on two unknowns per dof; a line: a few."""
+    entries = 2 * (12 + 24) * 6 * dofs // 2 + 2 * 23 * dofs if triangles else 40 * dofs
+    return int(FLOAT64_CSR_ENTRY_BYTES * entries)
+
+
 def time_domain(context) -> bool:
     """The estimated membrane runs a time_dependent study (estimates' context)."""
     physics_spec = getattr(context, 'physics_spec', None)
@@ -349,12 +399,14 @@ def time_domain(context) -> bool:
     return physics_spec is not None and study.type == TIME_DEPENDENT_STUDY and study.solves(physics_spec.name)
 
 
-def transient_memory(dofs, entries, factor_bytes, cudss, device_items, host_items, run_items) -> MemoryEstimate:
+def transient_memory(dofs, entries, factor_bytes, cudss, device_items, host_items, run_items, stretches=False,
+                     triangles=True) -> MemoryEstimate:
     """The whole time-domain estimate: the caller's device / host / run items (element state, assembled pencil,
     assembly) + the real K, C, M and effective-matrix copies (host CSR), the effective factor of the 'linear' role
     (host: half the complex heuristic factor_bytes; cuDSS: outside the pool, real LDL^T), the state and step vectors on
     the run backend (+ the device K, C, M of a cuDSS run) and the series buffers (a guess: SERIES_INITIAL_ROWS rows of
-    a few outputs)."""
+    a few outputs); stretches: the operators of stretching.py and on triangles its in-plane factor (2 unknowns per
+    dof)."""
     host = list(host_items) + [('time domain: real K, C, M, effective matrix (host CSR)',
                                 _CSR_COPIES * FLOAT64_CSR_ENTRY_BYTES * entries)]
     run = list(run_items) + [('time domain state and step vectors (float64)', _STEP_VECTORS * FLOAT64_BYTES * dofs),
@@ -369,15 +421,29 @@ def transient_memory(dofs, entries, factor_bytes, cudss, device_items, host_item
     else:
         host.append((solver_item('linear', 'time domain effective-matrix factor (real, host heuristic)'),
                      factor_bytes // 2))
+    if stretches:
+        size = stretching_operator_bytes(dofs, triangles)
+        host.append((STRETCHING_OPERATORS, size))
+        if cudss:
+            run.append((f'{STRETCHING_OPERATORS} on the device', size))
+        if triangles and cudss:
+            factors += ((solver_item('linear', 'in-plane cuDSS factor of the stretched film (real)'), 2 * dofs,
+                         4 * entries, FLOAT64_BYTES, 2, False),)
+        elif triangles:
+            host.append((solver_item('linear', STRETCHING_FACTOR), 2 * factor_bytes))
     return MemoryEstimate.from_items(tuple(device_items), host_items=tuple(host), run_items=tuple(run),
                                      **cudss_external(factors))
 
 
-def transient_time(build, settings_values, context, dofs, entries, scales) -> te.TimeEstimate:
+def transient_time(build, settings_values, context, dofs, entries, scales, triangles=True) -> te.TimeEstimate:
     """build + per step the K, M, C products and vector updates (device with a cuDSS factor, else host streams) and
     the 'linear' role's back substitution; its effective-matrix and mass factorisations (+ the static start),
-    dt_limit = time_step."""
+    dt_limit = time_step. A stretching film: STRETCH_ITERATIONS_GUESS back substitutions per step, all but one with an
+    evaluation of the force (stretching.py: gradient and strain products, on triangles one in-plane back
+    substitution on two unknowns per dof, factored once)."""
     cudss = resolved_back_end(context.solvers) in CUDSS_BACK_ENDS
+    stretches = context.material_sets(SHEET_MODULUS_ARRAY)
+    solves = STRETCH_ITERATIONS_GUESS if stretches else 1.0
     if cudss:
         ops = (te.Spmv(float(dofs), float(entries) * _STEP_PRODUCTS),
                te.Elementwise(_STEP_VECTORS * FLOAT64_BYTES * dofs, 4 * FLOAT64_BYTES * dofs, launches=12))
@@ -385,9 +451,20 @@ def transient_time(build, settings_values, context, dofs, entries, scales) -> te
         ops = (te.HostStream(_STEP_PRODUCTS * FLOAT64_CSR_ENTRY_BYTES * entries + _STEP_VECTORS * FLOAT64_BYTES * dofs),)
     items = (te.TimeItem('membrane time step: products and vector updates', 'step', 1.0, 'exact', ops,
                          per_step=True),)
+    if stretches:
+        size = float(stretching_operator_bytes(dofs, triangles))
+        products = ((te.Spmv(3.0 * dofs, size / FLOAT64_CSR_ENTRY_BYTES),) if cudss else (te.HostStream(size),))
+        items += (te.TimeItem('stretching force of the film: products', 'step', solves - 1.0, 'guess', products,
+                              per_step=True),)
     factorizations = 3.0 if settings_values.get('initial_state') == 'static_equilibrium' else 2.0
-    return te.combine((build, te.TimeEstimate(items, dt_limit=float(settings_values['time_step'])),
-                       context.solver_work('linear', unknowns=float(dofs), nnz=float(entries),
-                                           value_bytes=FLOAT64_BYTES, dimensions=2, solves=1.0, per_step=True,
-                                           factorizations=factorizations, factorizations_kind='bounded',
-                                           factorizations_per_step=False, device_values=cudss, **scales(cudss))))
+
+    def solver_work(size, nonzeros, factorizations, solves):
+        return context.solver_work('linear', unknowns=float(size), nnz=float(nonzeros), value_bytes=FLOAT64_BYTES,
+                                   dimensions=2, solves=solves, per_step=True, factorizations=factorizations,
+                                   factorizations_kind='bounded', factorizations_per_step=False, device_values=cudss,
+                                   **scales(cudss), **({'solves_kind': 'guess'} if stretches else {}))
+    parts = [build, te.TimeEstimate(items, dt_limit=float(settings_values['time_step'])),
+             solver_work(dofs, entries, factorizations, solves)]
+    if stretches and triangles:
+        parts.append(solver_work(2 * dofs, 4 * entries, 1.0, solves - 1.0))
+    return te.combine(tuple(parts))

@@ -28,7 +28,7 @@ from ...fem.diffusion import window_face_edges
 from ...fem.dofs import bloch_masters, bloch_prolongation, lagrange_dofs
 from ...fem.elements import lagrange_basis
 from ...fem.harmonic import HarmonicCondition, ScalarHarmonicSystem
-from ...fem.mesh import FACE_BITS
+from ...fem.mesh import FACE_BITS, element_places
 from ...fem.outline_fields import OutlineFieldsMixin
 from ...fem.pml import DEFAULT_PML_REFLECTION, pml_ring
 from ...fem.renderer import FEMFieldRenderer
@@ -215,6 +215,7 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         self._face_odd_mirrors = set()   # antisymmetry faces (in _face_supports too; a squeeze film vents there)
         self._face_forces = {}      # face -> complex force per length [N/m]
         self._edge_conditions = []  # (mesh edges, HarmonicCondition), in apply order
+        self._odd_edge_sets = []    # antisymmetry outlines (in _edge_conditions too; the same arrays)
         self._slope_edge_sets = []  # clamped and symmetry outline edges (slope held with bending)
         self._symmetry_edge_sets = []   # symmetry outline edges (a squeeze film is sealed there)
         self.beam_spots = []        # beam_spot.BeamSpotCoupling, checked against the film at finalize
@@ -251,6 +252,54 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
 
     def _element_measures(self, system) -> np.ndarray:
         return np.asarray(self.domain.element_areas(), dtype=np.float64)
+
+    def _solved_elements(self) -> np.ndarray:
+        return self._default_elements()
+
+    def _element_places(self, elements) -> str:
+        return element_places(self.domain.mesh, elements)
+
+    def _bare_neighbours(self, elements, others) -> np.ndarray:
+        mesh = self.domain.mesh
+        pairs = np.asarray(mesh.edge_elements)
+        first, second = pairs[:, 0], pairs[:, 1]
+        inner = (first >= 0) & (second >= 0)
+        for edges, condition in self._edge_conditions:
+            if condition.kind == 'dirichlet':
+                inner[edges] = False
+        found = [other[inner & elements[one] & others[other]] for one, other in ((first, second), (second, first))]
+        return np.unique(np.concatenate(found))
+
+    def _film_dofs(self, system) -> np.ndarray:
+        return self.full_dofs.element_dofs[system.active_elements()]
+
+    def _face_dofs(self, system, face) -> np.ndarray:
+        return np.unique(self.domain.mesh.edges[system.face_entities(face)])
+
+    def _new_stretching(self, system, elements, modulus, poisson):
+        """FilmStretching with the in-plane conditions of the film's edges: held where w is held, at port cuts and on the
+        outer side of an absorbing ring; a mirror face or outline (even or odd: the strain is even for both) holds the
+        normal component only; other edges are free of traction."""
+        from .stretching import FilmStretching
+        held = [system.face_entities(face) for face in self.pml_faces]
+        held += [port.edges for port in system.ports]
+        mirrors = []
+        for face in FACES:
+            if face in self.pml_faces:
+                continue
+            if face in self._face_clamps or face in self._face_supports - self._face_odd_mirrors:
+                held.append(system.face_entities(face))
+            elif face in self._face_odd_mirrors | self._face_symmetries:
+                mirrors.append(system.face_entities(face))
+        odd = {id(edges) for edges in self._odd_edge_sets}
+        held += [edges for edges, condition in self._edge_conditions
+                 if condition.kind == 'dirichlet' and id(edges) not in odd]
+        mirrors += self._odd_edge_sets + self._symmetry_edge_sets
+        solver = self.eigen_solver if self.linear_solver is None and not self._owns_eigen_solver else system.linear_solver
+        return FilmStretching(
+            system.dofs, system.pencil.free, elements, modulus, poisson, self._window,
+            np.concatenate(held) if held else np.zeros(0, dtype=np.int64), mirrors,
+            lambda matrix: solver.factorize_host(matrix, real=True, symmetric=True), label=self._label())
 
     def _default_elements(self) -> np.ndarray:
         """Bool per element of the solved region before holes: every element with a PML, else the window ones."""
@@ -742,10 +791,6 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         self.squeeze_films.append(film)
         return film
 
-    def mark_odd_mirror_faces(self, faces) -> None:
-        """Outer faces of the antisymmetry feature (held as simply supported): a squeeze film vents there."""
-        self._face_odd_mirrors.update(face for face in faces if face in FACES)
-
     def _film_seals(self) -> tuple:
         """(always-sealed mesh edges: window edges of clamped / supported / symmetry faces and symmetry outlines, held
         edges sealed where membrane lies on both sides) of the squeeze films' 'open_edges' vents."""
@@ -825,10 +870,14 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         self._slope_edge_sets.append(edges)
         self._discard_system()
 
-    def support_edges(self, edges) -> None:
+    def support_edges(self, edges, odd_mirror=False) -> None:
         """Hold w = 0 on mesh edges (object outlines, line objects), their slope free (an interior line: the slope
-        stays continuous across it through the interior penalty)."""
-        self._edge_conditions.append((np.asarray(edges, dtype=np.int64), _CLAMPED))
+        stays continuous across it through the interior penalty); odd_mirror: an antisymmetry outline, along which the
+        stretched film may slide."""
+        edges = np.asarray(edges, dtype=np.int64)
+        self._edge_conditions.append((edges, _CLAMPED))
+        if odd_mirror:
+            self._odd_edge_sets.append(edges)
         self._discard_system()
 
     def add_edge_force(self, edges, force, time_function=None) -> None:

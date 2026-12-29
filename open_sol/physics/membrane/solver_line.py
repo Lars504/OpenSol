@@ -234,6 +234,7 @@ class MembraneLinePhysics(MembraneBase):
         self._face_clamps = set()
         self._face_supports = set()  # simply supported ends (w held, slope free)
         self._face_symmetries = set()  # even mirror ends (w' held with bending, w free)
+        self._face_odd_mirrors = set()   # antisymmetry ends (in _face_supports too)
         self._face_forces = {}    # face -> complex force per length along y [N/m]
         self._point_forces = []     # (x, complex force per length along y [N/m])
         self._pressure = np.zeros(self._centres.size, dtype=np.complex128)   # [Pa] per cell
@@ -258,6 +259,35 @@ class MembraneLinePhysics(MembraneBase):
 
     def _stretch_window(self) -> np.ndarray:
         return np.ones(self._n_elements(), dtype=bool)
+
+    def _bare_neighbours(self, elements, others) -> np.ndarray:
+        beside = np.zeros_like(elements)
+        beside[1:] |= elements[:-1]
+        beside[:-1] |= elements[1:]
+        return np.flatnonzero(beside & others)
+
+    def _element_places(self, elements) -> str:
+        return 'near x = ' + ', '.join(f'{self._centres[index]:.4g} m' for index in elements[:3])
+
+    def _film_dofs(self, system) -> np.ndarray:
+        return system.dofs.element_dofs[system.active_elements()]
+
+    def _face_dofs(self, system, face) -> np.ndarray:
+        return end_dofs(system.dofs, face)
+
+    def _new_stretching(self, system, elements, modulus, poisson):
+        """LineStretching of every run of stretching cells: held along x where it ends on a held or mirror end of the
+        line; an end at a hole or on a free end carries no tension increase."""
+        from .stretching import LineStretching
+        if self.axial_wavenumber != 0.0:
+            raise ValueError(f'{self._label()}: sheet_youngs_modulus with an axial_wavenumber: the stretching of a wave '
+                             'along the guide is not solved in a 1D cross-section')
+        kept = self._face_clamps | self._face_supports | self._face_symmetries
+        steps = np.diff(np.concatenate(([0], elements.astype(np.int8), [0])))
+        pieces = [(int(first), int(last), (first == 0 and 'x_lo' in kept) and (last == elements.size and 'x_hi' in kept))
+                  for first, last in zip(np.flatnonzero(steps == 1), np.flatnonzero(steps == -1))]
+        return LineStretching(self.line_dofs, system.global_ids[system.pencil.free], system.dof_scale, modulus, poisson,
+                              pieces)
 
     def _element_measures(self, system) -> np.ndarray:
         """Cell widths [m] x 1 m along y (a 1D model is per m of width)."""

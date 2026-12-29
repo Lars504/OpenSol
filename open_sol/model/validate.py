@@ -681,6 +681,8 @@ class _Validator:
     # ---- materials ----
     def check_materials(self):
         property_params = {param.name: param for _, param in self.registry.material_property_params()}
+        removed = {name: text for physics_type in self.registry.physics_types()
+                   for name, text in physics_type.removed_material_properties.items()}
         present_reads = self._present_material_reads()
         ignored = self._ignored_material_properties()
         merged = merged_materials(self.vctx) if ignored else None
@@ -702,6 +704,9 @@ class _Validator:
             for key, raw in properties.items():
                 param = property_params.get(key)
                 if param is None:
+                    if key in removed:
+                        self.error(path, f'material property {key!r} no longer exists: {removed[key]}')
+                        continue
                     known = ', '.join(property_params) or 'none (no physics type registered)'
                     self.error(path, f"unknown material property {key!r}; known: {known}")
                     continue

@@ -20,13 +20,25 @@ coupling/definitions_magnetic_structures.py (coupled_pressure).
   coefficient only sets `_coefficients_dirty`: the next solve re-applies it on the kept system.
 - coupled_pressure is a load, not a coefficient. The time stepper keeps it as its own term, outside the time functions
   of the features.
-- Masked copy systems (`_region_operators`, `stretching`) keep the free numbering. Clear `_region_systems` wherever the
-  coefficients are read again or the system is discarded, else energies come from the old film.
+- Masked copy systems (`_region_operators`) keep the free numbering. What is derived from a system (they, and the
+  stretching operators) goes through `_drop_derived_operators` wherever the coefficients are read again or the system is
+  discarded, else energies come from the old film and the in-plane factor leaks.
 - The line plate (`solver_line`, k_y != 0) and `plate_ports.PlateStrip` hold the same strip energy, Poisson terms
   included: a change to one changes the other. Free-edge flexural modes depend on it.
 - A new damping-type form goes into `_damping_coefficients` (FEM), `_stiffness_forms` (line) and `_viscous` (estimates).
-- Stretching is not a linear coefficient: only `MembraneBase.stretching` reads stretching_stiffness, for the Duffing
-  columns and the time-domain fixed point. frequency_response stays linear.
+- Stretching is not a linear coefficient: only `MembraneBase.stretching` reads sheet_youngs_modulus, for the Duffing
+  columns and the time-domain fixed point. frequency_response stays linear. All of it goes through the interface of
+  `stretching.py` (free-dof system vectors, N at the quadrature points): `evaluate` for a real deflection,
+  `first_harmonic` for a complex amplitude, `tension_stiffness` for the matrix of a given N. One mean strain for the
+  whole film is no substitute: separate drums would share it, and no constant fits two shapes.
+- A new hold or mirror condition on w also needs its in-plane counterpart in `MembraneFEMPhysics._new_stretching` (held,
+  or normal component only); without one the edge is free of traction, which is quiet and wrong for a hold. An
+  antisymmetry outline is a hold in `_edge_conditions` and must be marked (`support_edges(odd_mirror=True)`).
+- Port powers, modal_mass and duffing_k3 are those of the whole film (x 2 per mirror plane), scalars and domain energies
+  those of the drawn part: a new column of the resonance_table follows the first rule (`_mirror_images`).
+- The time stepper has two steps: the clock's dt (loads, records, extrapolation) and the scheme's own `inner_step(dt)`
+  (kinematics, effective matrix). A new term of the scheme takes the inner one; work is force x displacement, without a
+  dt, else the energy balance opens.
 - `scalars()` reports the fixed names `transient.MEMBRANE_SCALARS` in every study, NaN where undefined: the type's
   `scalar_outputs` cannot see the study.
 

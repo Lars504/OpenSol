@@ -46,10 +46,11 @@ from ...solvers.host_direct import (HOST_DIRECT_BACK_ENDS, double_of, factor_lab
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS, device_pencil_bytes
 from ...solvers.solve_steps import STIFFNESS_MASS_PENCIL, frequency_sweep_steps, shift_invert_steps
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
-from .materials import (ALPHA_ARRAY, BENDING_ARRAY, BETA_ARRAY, STRETCH_ARRAY, COUPLED_TENSION_SLOTS, LOSS_ARRAY, MEMBRANE_PROPERTY_ARRAYS, MEMBRANE_SCHEMA,
-                        OPTIONAL_MEMBRANE_SCHEMA)
-from .definition_transient import (TIME_FUNCTION_PARAM, TRANSIENT_FEATURES, TRANSIENT_PARAMS, membrane_dynamics,
-                                   steps_in_time, time_domain, time_function, transient_issues, transient_memory,
+from .materials import (ALPHA_ARRAY, BENDING_ARRAY, BETA_ARRAY, COUPLED_TENSION_SLOTS, LOSS_ARRAY, MEMBRANE_PROPERTY_ARRAYS, MEMBRANE_SCHEMA,
+                        OPTIONAL_MEMBRANE_SCHEMA, POISSON_ARRAY, REMOVED_MATERIAL_PROPERTIES, SHEET_MODULUS_ARRAY)
+from .definition_transient import (STRETCHING_FACTOR, STRETCHING_OPERATORS, TIME_FUNCTION_PARAM, TRANSIENT_FEATURES,
+                                   TRANSIENT_PARAMS, membrane_dynamics, steps_in_time, stretching_operator_bytes,
+                                   time_domain, time_function, transient_issues, transient_memory,
                                    transient_time)
 from .beam_spot import BEAM_SPOT_COLUMNS, SPOT_RESOLUTION_ELEMENTS, BeamSpotCoupling, beam_spot_host_bytes
 from .bending_fem import CHUNK_ITEMS, EDGE_DEGREE, PLATE_PENALTY
@@ -272,19 +273,27 @@ _MATERIAL_PROPERTIES = (
                        'damping (loss_factor is refused in the time_dependent study).',
                        'Damping proportional to the stiffness: the quality factor of a resonance is about 1 / (2 pi '
                        'f beta).\n\nEmpty means none.', _ACTIVE_FILM_CONSEQUENCE),
-    _material_property('stretching_stiffness', 'Stretching stiffness', 'N/m', 0.0,
-                       'C of the geometric nonlinearity (tension from stretching, Kirchhoff-Carrier / Berger: the '
-                       'in-plane displacement relaxes to a uniform mean strain e = int |grad w|^2 dA / (2 A) over the '
-                       'stretching film A (the window elements with C > 0), the tension rising by dT = int C dA e / A '
-                       'isotropically). E h / (1 - nu) for a biaxially stretched film (250 GPa x 50 nm / 0.77 = 16 '
-                       'kN/m), E h for a strip, E A / width for a string. Unset = 0: linear. eigenfrequency: the '
-                       'resonance_table adds modal_mass, duffing_k3 = int C dA G^2 / (2 A^2) (G = int |grad phi|^2 dA, '
-                       'phi at 1 m peak) and amplitude_frequency_coefficient kappa = 3 k3 / (8 k): f(a) = f0 (1 + '
-                       'kappa a^2) at peak amplitude a (Duffing backbone, hardening). time_dependent: the force -dT K_1 '
-                       'w enters every step (fixed point on the kept factor). frequency_response stays linear.',
+    _material_property('sheet_youngs_modulus', 'Young modulus x thickness', 'N/m', 0.0,
+                       'E h of the geometric nonlinearity (tension from stretching, von Karman membrane), with '
+                       'plate_poisson_ratio (set both): 250 GPa x 50 nm = 12.5 kN/m. The deflection stretches the film by '
+                       '1/2 grad w x grad w, the in-plane displacement relaxes at once (div N = 0, plane stress) and the '
+                       'tension rises by N(x, y). Unset = 0: linear. Set it on the whole film, guides and frames too: '
+                       'film without it that joins film with it is an error (it would act as a free edge), and the '
+                       'length of guide drawn does not matter. In-plane edges: held where w is held (clamped, simply '
+                       'supported, clamped lines), at port cuts and on the outer side of an absorbing ring (the guide '
+                       'goes on there); symmetry and antisymmetry hold the normal component only; other edges and hole '
+                       'outlines are free of traction. A 1D model is a strip that is uniform along y (no strain along y: C '
+                       '= E h / (1 - nu^2) per 1 m of width; a narrow string that may contract: nu = 0): N is constant '
+                       'along each piece between its held ends, a varying C enters as the series average 1 / mean(1 / C), '
+                       'a piece with a free end or hole gains no tension. eigenfrequency: the resonance_table adds '
+                       'modal_mass, duffing_k3 = 4 U4 (U4 the stretching energy of the mode at 1 m peak; a complex mode '
+                       'of a film with ports or losses: 32 / 3 of its average over one period) and '
+                       'amplitude_frequency_coefficient kappa = 3 k3 / (8 k): f(a) = f0 (1 + kappa a^2) at peak '
+                       'amplitude a (Duffing backbone, hardening; the first term only). time_dependent: the full force '
+                       'enters every step. frequency_response stays linear.',
                        'In-plane stiffness of the film that makes large vibrations stiffen (tension rises with '
-                       'stretching): Young modulus times thickness over (1 - Poisson ratio).\n\nEmpty keeps the '
-                       'vibration linear.'),
+                       'stretching): Young modulus times thickness.\n\nSet it on the whole film together with the Poisson '
+                       'ratio. Empty keeps the vibration linear.'),
     _material_property('bending_stiffness', 'Bending stiffness', 'N m', 0.0,
                        'D = E h^3 / (12 (1 - nu^2)) (e.g. 250 GPa, 80 nm, nu 0.23: 1.13e-11 N m), adding D (1 + j '
                        'eta) del^4 w (a tensioned Kirchhoff plate). Set in any material (0 included), it switches the '
@@ -300,8 +309,10 @@ _MATERIAL_PROPERTIES = (
     _material_property('plate_poisson_ratio', 'Plate Poisson ratio', '1', None,
                        'nu of the bending moments M = D [(1 - nu) H(w) + nu tr H(w) I] (triangles; unset = 0): it '
                        'changes only free and simply supported plate edges; D already holds its 1 / (1 - nu^2). 1D '
-                       'models ignore it (exact for clamped and simply supported ends). Must lie in (-1, 0.5].',
-                       'Poisson ratio used in the bending moments of a plate; only matters at free edges.'),
+                       'models ignore it there (exact for clamped and simply supported ends). Also nu of the stretching film: '
+                       'sheet_youngs_modulus needs it set (1D models too); it turns no plate on. Must lie in (-1, 0.5].',
+                       'Poisson ratio of the film: used when large vibrations stretch it, and in the bending moments of a '
+                       'plate (there it only matters at free edges).'),
 )
 
 _SLOT_DOCS = {
@@ -327,23 +338,23 @@ def _apply_clamped(ctx, solver, feature_spec, values, selection):
     return None
 
 
-def _apply_simply_supported(ctx, solver, feature_spec, values, selection):
-    """simply_supported and antisymmetry (the odd mirror: w = 0, slope free)."""
+def _apply_simply_supported(ctx, solver, feature_spec, values, selection, odd_mirror=False):
+    """simply_supported and antisymmetry (odd_mirror: w = 0, slope free)."""
     for face in selection.outer_faces:
         solver.support_face(face)
     if selection.objects:
         if ctx.domain.grid_kind != TRIANGLE_MESH:
             raise ValueError(f"{feature_spec.type} '{feature_spec.name}': a 1D membrane is held at its ends x_lo / "
                              'x_hi only')
-        solver.support_edges(ctx.boundary_edges(selection.objects))
+        solver.support_edges(ctx.boundary_edges(selection.objects), odd_mirror=odd_mirror)
     return None
 
 
 def _apply_antisymmetry(ctx, solver, feature_spec, values, selection):
-    """The odd mirror: the simply_supported hold; on triangles its faces also vent a squeeze film (odd pressure)."""
-    _apply_simply_supported(ctx, solver, feature_spec, values, selection)
-    if ctx.domain.grid_kind == TRIANGLE_MESH:
-        solver.mark_odd_mirror_faces(selection.outer_faces)
+    """The odd mirror: the simply_supported hold, along which a stretched film may slide; its faces are mirror planes
+    and vent a squeeze film (odd pressure)."""
+    _apply_simply_supported(ctx, solver, feature_spec, values, selection, odd_mirror=True)
+    solver.mark_odd_mirror_faces(selection.outer_faces)
     return None
 
 
@@ -646,11 +657,15 @@ def _resonance_table_result(session, solver, monitor, feature_spec, options):
     if solver.eigen_solve is None:
         raise ValueError(f"resonance_table '{feature_spec.name}': not solved yet (run an eigenfrequency study)")
     result = resonance_table(solver.eigen_solve, solver.selected_resonance)
-    duffing = solver.duffing_rows()   # stretching_stiffness set: modal mass, k3, amplitude-frequency coefficient
+    duffing = solver.duffing_rows()   # sheet_youngs_modulus set: modal mass, k3, amplitude-frequency coefficient
     if duffing is not None and len(duffing) == len(result['rows']):
         result['columns'] = result['columns'] + list(_DUFFING_COLUMNS)
         result['units'] = result['units'] + list(_DUFFING_UNITS)
         result['rows'] = [row + extra for row, extra in zip(result['rows'], duffing)]
+        planes = solver.mirror_planes()
+        if planes:
+            result['notes'] = [*result.get('notes', ()), 'modal_mass and duffing_k3 are those of the whole film: x 2 '
+                               f"per mirror plane its film reaches ({', '.join(planes)})"]
     totals = gas_damping_totals(getattr(solver, 'squeeze_films', ()))
     if totals is None or len(totals) != len(result['rows']):
         return result
@@ -1197,19 +1212,31 @@ def _port_eigen_issues(vctx, physics_spec, path) -> list:
 
 
 def _stretching_issues(vctx, physics_spec, settings_values, path) -> list:
-    """stretching_stiffness: an error in a Bloch cell (periodic axes), an info in a frequency_response study (linear
-    there)."""
-    if not any(evaluates_to(properties.get(STRETCH_ARRAY), vctx.parameters, lambda value: value != 0.0)
-               for _, properties, _ in selected_material_data(vctx.spec)):
+    """sheet_youngs_modulus: errors for a material that sets it without plate_poisson_ratio, in a Bloch cell (periodic
+    axes) and in a 1D cross-section of a wave along y; an info in a frequency_response study (linear there)."""
+    issues, stretches = [], False
+    for material, properties, _ in selected_material_data(vctx.spec):
+        if not evaluates_to(properties.get(SHEET_MODULUS_ARRAY), vctx.parameters, lambda value: value != 0.0):
+            continue
+        stretches = True
+        if properties.get(POISSON_ARRAY) is None:
+            issues.append(Issue('error', ('material', material.name),
+                                'sheet_youngs_modulus needs plate_poisson_ratio, which sets the tension along and '
+                                'across the stretch (0 only for a film that does not contract, or a narrow string)'))
+    if not stretches:
         return []
     if _periodic_axes(settings_values):
-        return [Issue('error', path, 'stretching_stiffness (Duffing coefficients, stretching nonlinearity) is not '
-                                     'available in a Bloch cell: the mean strain of a Bloch mode is not one cell\'s')]
+        issues.append(Issue('error', path, 'sheet_youngs_modulus (Duffing coefficients, stretching nonlinearity) is '
+                                           'not available in a Bloch cell: the stretching of a Bloch mode does not '
+                                           'repeat from cell to cell'))
+    if vctx.spec.dimensions == 1 and settings_values.get('axial_wavenumber'):
+        issues.append(Issue('error', path, 'sheet_youngs_modulus with an axial_wavenumber: the stretching of a wave '
+                                           'along the guide is not solved in a 1D cross-section'))
     if vctx.study_type == FREQUENCY_RESPONSE_STUDY:
-        return [Issue('info', path, 'stretching_stiffness is read by the eigenfrequency (Duffing columns of the '
-                                    'resonance_table) and time_dependent studies; the frequency_response study stays '
-                                    'linear')]
-    return []
+        issues.append(Issue('info', path, 'sheet_youngs_modulus is read by the eigenfrequency (Duffing columns of the '
+                                          'resonance_table) and time_dependent studies; the frequency_response study '
+                                          'stays linear'))
+    return issues
 
 
 def _parity_sector_issues(vctx, physics_spec) -> list:
@@ -1315,6 +1342,7 @@ def _create(ctx, physics_spec, values):
     else:
         from .solver_line import MembraneLinePhysics
         solver = MembraneLinePhysics(ctx.domain, axial_wavenumber=values['axial_wavenumber'], **common)
+    solver.material_masks = [(region.name, region.mask) for region in ctx.material_regions if region.mask is not None]
     solver.damping_check = reported_elsewhere()   # the soft ranges of the material params judge negative damping
     return solver
 
@@ -1519,7 +1547,8 @@ def _memory_estimate(settings_values, mesh, context):
               _N_DEVICE_FIELDS * FLOAT32_BYTES * elements),),
             (('pencil CSR copies (complex128)', _HOST_CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
              ('dof vectors (complex128)', _HOST_VECTORS * COMPLEX128_BYTES * dofs),
-             ('assembly COO (transient, complex128)', 3 * COMPLEX128_BYTES * local * local * elements)), ())
+             ('assembly COO (transient, complex128)', 3 * COMPLEX128_BYTES * local * local * elements)), (),
+            stretches=context.material_sets(SHEET_MODULUS_ARRAY), triangles=triangles)
     cudss = _cudss_factor(settings_values, context)
     study = context.spec.study.type
     complex_pencil = _complex_pencil(settings_values, context)
@@ -1648,6 +1677,14 @@ def _memory_estimate(settings_values, mesh, context):
             host_items.append(('port resonance refinement: host SuperLU of T(omega) and its CSR / CSC copies '
                                '(complex128)', factor_bytes + 2 * COMPLEX128_CSR_ENTRY_BYTES * entries))
             names['ports'].append(host_items[-1][0])
+    stretches = study == EIGENFREQUENCY_STUDY and context.material_sets(SHEET_MODULUS_ARRAY)
+    if stretches:   # duffing_rows: after the solve (its shift factor released), kept operators, one in-plane factor
+        host_items.append((STRETCHING_OPERATORS, stretching_operator_bytes(dofs, triangles)))
+        if triangles and cudss is None:
+            host_items.append((solver_item(role, STRETCHING_FACTOR), 2 * factor_bytes))
+        elif triangles:
+            factors += ((solver_item(role, 'in-plane cuDSS factor of the stretched film (real)'), 2 * dofs, 4 * entries,
+                         8, 2, False),)
     reduced = reduced_sweep_memory_items(context, dofs, entries)   # basis, adjoint copies, sketch (+ modal basis)
     host_items.extend(reduced)
     if triangles and solver_backend(context.spec) == 'gpu':
@@ -1668,7 +1705,7 @@ def _memory_estimate(settings_values, mesh, context):
         ((f'element state and coupled slots ({_N_DEVICE_FIELDS} x float32)', _N_DEVICE_FIELDS * FLOAT32_BYTES
           * elements),), host_items=tuple(host_items), run_items=tuple(run_items),
         transient_items=tuple((EIGEN_SOLVE_PHASE, label, size) for label, size in eigen_items),
-        **cudss_external(factors), methods=() if method is None else (method,))
+        **cudss_external(factors, one_at_a_time=stretches), methods=() if method is None else (method,))
 
 
 # ---- teaching fields of the solve flow (core.solve_method TeX subset): the equation of solver_common's header, the
@@ -2050,7 +2087,7 @@ def _time_estimate(settings_values, mesh, context):
         return {'factor_scale': host_factor, 'solve_scale': host_fill, **({} if cudss else {'backend': 'cpu'})}
     study = context.study.type
     if time_domain(context):   # definition_transient: per-step products and back substitution, dt_limit time_step
-        return transient_time(build, settings_values, context, unknowns, nnz, scales)
+        return transient_time(build, settings_values, context, unknowns, nnz, scales, triangles)
     if study == EIGENFREQUENCY_STUDY:
         cudss = eigen_factorization(context.solvers) in CUDSS_FACTORIZATIONS
         complex_pencil = _complex_pencil(settings_values, context)
@@ -2058,7 +2095,14 @@ def _time_estimate(settings_values, mesh, context):
         shift_work, _ = eigen_search_counts(context)   # one shift-invert per shift of the eigenfrequency search
         films = _squeeze_film_time(settings_values, mesh, context)   # squeeze_film_damping features, if any
         ports = _port_resonance_time(settings_values, mesh, context, unknowns, nnz, host_factor, host_fill)
-        return te.combine((build, context.solver_work(
+        stretching = ()
+        if triangles and not cudss and context.material_sets(SHEET_MODULUS_ARRAY):   # duffing_rows (small on cuDSS)
+            solves = (3.0 if complex_pencil else 1.0) * float(context.count('resonances') or resonances)
+            stretching = (te.TimeEstimate((te.TimeItem(
+                'Duffing coefficients: in-plane factor and solves of the stretched film', 'solve', 1.0, 'exact',
+                (te.HostLU(2.0 * unknowns, dimensions=2, scale=host_factor),
+                 te.HostSolve(2.0 * unknowns, dimensions=2, scale=solves * host_fill))),)),)
+        return te.combine((build, *stretching, context.solver_work(
             'eigen', unknowns=unknowns, nnz=nnz, value_bytes=16 if complex_pencil else 8, dimensions=2,
             eigenpairs=(2 * resonances if complex_pencil else resonances) + 4, **shift_work, **scales(cudss)))
             + (() if films is None else (films,)) + (() if ports is None else (ports,)))
@@ -2480,7 +2524,17 @@ _FEATURES = (
                             'enabled films. An optional domain selection adds region_energy_fraction (the share of '
                             '1/2 v^H M v + 1/2 w^H K w of the selected elements, their forms assembled alone) and drops '
                             'resonances below min_region_fraction like PML modes (the search widens). One '
-                            'resonance_table with a selection per physics.',
+                            'resonance_table with a selection per physics. With sheet_youngs_modulus set it appends '
+                            'modal_mass [kg], duffing_k3 [N/m^3] (m q\'\' + k q + k3 q^3 = 0, q the displacement at the '
+                            'peak of the mode) and amplitude_frequency_coefficient [1/m^2] (see that material property). '
+                            'modal_mass and duffing_k3 are those of the whole film, as the port powers: the drawn part x '
+                            '2 per outer face with symmetry or antisymmetry that the film of the mode reaches (a note '
+                            'names them; every parity_sectors run too; two opposite faces count x 4 although the film '
+                            'then repeats without end). Mirror features on object outlines are not counted, and the '
+                            'scalars and domain energies stay those of the drawn part. '
+                            'open_sol.circuit.KerrResonator.from_resonance_row(row, input_port, output_port) turns a row '
+                            'with these columns into a bistable resonator: switching powers, S-parameters, pulses in '
+                            'time, thermal noise (python -m open_sol describe KerrResonator).',
                 apply=_apply_resonance_table, result=_resonance_table_result, validate=_validate_resonance_table,
                 grids=_GRIDS),
     FeatureType('beam_spot_coupling', 'Beam-spot coupling', 'monitor', None, params=_BEAM_SPOT_PARAMS,
@@ -2693,6 +2747,7 @@ MEMBRANE = PhysicsType(
                                       auto_factorizations={TRIANGLE_MESH: 'cudss'})},
     backends=('gpu', 'cpu'),   # host scipy solves either way; state arrays on the Domain's xp
     grids=_GRIDS,
+    removed_material_properties=REMOVED_MATERIAL_PROPERTIES,
     mesh_method=_mesh_method,
     resonance_window_grids=_GRIDS,
     frequency_sweep_methods=('direct', 'adaptive', 'modal'),
