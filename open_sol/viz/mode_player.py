@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from ..core.picklable_error import PicklableError
 from .page_common import OUTER_FACES, figure_rules, figure_settings, render_page, write_page
 
 TEMPLATE_FILE = 'mode_player.html'
@@ -128,7 +129,7 @@ def page_bytes(n_nodes, n_modes, groups=()) -> dict:
     return sizes
 
 
-class ModePageTooLarge(ValueError):
+class ModePageTooLarge(PicklableError, ValueError):
     """The page with every stored group would pass max_bytes: `sizes` {'displacement' | group: bytes} lets the caller
     choose (mode_player_from_results(fields=))."""
 

@@ -8,46 +8,46 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/api/: lines 58-71
 - open_sol/app_state/: lines 73-123
 - open_sol/circuit/: lines 125-139
-- open_sol/core/: lines 141-222
-- open_sol/coupling/: lines 224-300
-- open_sol/fem/: lines 302-417
-- open_sol/gui/: lines 419-455
-- open_sol/io/: lines 457-465
-- open_sol/laser/: lines 467-474
-- open_sol/materials/: lines 476-545
-- open_sol/mesh_study/: lines 547-557
-- open_sol/model/: lines 559-710
-- open_sol/photonic_circuit/: lines 712-731
-- open_sol/photonic_link/: lines 733-747
-- open_sol/physics/: lines 749-753
-- open_sol/physics/acoustics/: lines 755-808
-- open_sol/physics/ale/: lines 810-816
-- open_sol/physics/em/: lines 818-970
-- open_sol/physics/em/solvers/: lines 972-996
-- open_sol/physics/em3d/: lines 998-1095
-- open_sol/physics/eme/: lines 1097-1118
-- open_sol/physics/fluid/: lines 1120-1151
-- open_sol/physics/heat/: lines 1153-1197
-- open_sol/physics/magnetic/: lines 1199-1365
-- open_sol/physics/mechanics/: lines 1367-1645
-- open_sol/physics/membrane/: lines 1647-1682
-- open_sol/physics/migration/: lines 1684-1692
-- open_sol/physics/moisture/: lines 1694-1702
-- open_sol/physics/nlfd/: lines 1704-1737
-- open_sol/physics/particles/: lines 1739-1747
-- open_sol/physics/pde/: lines 1749-1761
-- open_sol/physics/potential/: lines 1763-1856
-- open_sol/physics/semiconductor/: lines 1858-1930
-- open_sol/physics/species/: lines 1932-1941
-- open_sol/physics/superfluid/: lines 1943-2069
-- open_sol/plane_wave/: lines 2071-2077
-- open_sol/quantum/: lines 2079-2095
-- open_sol/quantum_well/: lines 2097-2104
-- open_sol/rcwa/: lines 2106-2115
-- open_sol/solvers/: lines 2117-2141
-- open_sol/thin_film/: lines 2143-2149
-- open_sol/viz/: lines 2151-2169
-- open_sol/web/: lines 2171-2208
+- open_sol/core/: lines 141-223
+- open_sol/coupling/: lines 225-301
+- open_sol/fem/: lines 303-418
+- open_sol/gui/: lines 420-456
+- open_sol/io/: lines 458-466
+- open_sol/laser/: lines 468-475
+- open_sol/materials/: lines 477-546
+- open_sol/mesh_study/: lines 548-558
+- open_sol/model/: lines 560-712
+- open_sol/photonic_circuit/: lines 714-733
+- open_sol/photonic_link/: lines 735-749
+- open_sol/physics/: lines 751-755
+- open_sol/physics/acoustics/: lines 757-810
+- open_sol/physics/ale/: lines 812-818
+- open_sol/physics/em/: lines 820-972
+- open_sol/physics/em/solvers/: lines 974-998
+- open_sol/physics/em3d/: lines 1000-1097
+- open_sol/physics/eme/: lines 1099-1120
+- open_sol/physics/fluid/: lines 1122-1153
+- open_sol/physics/heat/: lines 1155-1199
+- open_sol/physics/magnetic/: lines 1201-1367
+- open_sol/physics/mechanics/: lines 1369-1647
+- open_sol/physics/membrane/: lines 1649-1684
+- open_sol/physics/migration/: lines 1686-1694
+- open_sol/physics/moisture/: lines 1696-1704
+- open_sol/physics/nlfd/: lines 1706-1739
+- open_sol/physics/particles/: lines 1741-1749
+- open_sol/physics/pde/: lines 1751-1763
+- open_sol/physics/potential/: lines 1765-1858
+- open_sol/physics/semiconductor/: lines 1860-1932
+- open_sol/physics/species/: lines 1934-1943
+- open_sol/physics/superfluid/: lines 1945-2071
+- open_sol/plane_wave/: lines 2073-2079
+- open_sol/quantum/: lines 2081-2097
+- open_sol/quantum_well/: lines 2099-2106
+- open_sol/rcwa/: lines 2108-2117
+- open_sol/solvers/: lines 2119-2143
+- open_sol/thin_film/: lines 2145-2151
+- open_sol/viz/: lines 2153-2171
+- open_sol/web/: lines 2173-2210
 
 ## open_sol/
 
@@ -191,6 +191,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `mma.py`: Method of moving asymptotes (Svanberg, Int
 - `model_check.py`: Refusals of models that could still be computed, and their override. solver_defaults.model_check (a level of MODEL_CHECKS) decides: 'error' raises, 'warning' runs the model and reports what may be wrong with its result.
 - `monitors.py`: FieldProbe: time trace of one field component at one grid cell, buffered on the field's backend, its probe_result dict, and the step-graph sample tables (ProbeRows; FieldProbeRows: every FieldProbe of an engine in one launch).
+- `picklable_error.py`: PicklableError: base of the exceptions whose __init__ does not take their args, so that they can be sent between processes
 - `power_balance.py`: Power balance of the driven solves of a frequency-domain solver: work in = power out + losses, the worst solve kept for the run summary (conservation check driven_power_balance).
 - `raman.py`: Delayed Raman response of a medium in the frequency domain (numpy only): the damped-oscillator spectrum H(Omega) of the two-time model of silica and of a Raman line given by its shift and width.
 - `renderer.py`: FieldInfo (label, unit, colormap, mirror parity of one field component), polar relabelling and the PhysicsRenderer ABC that maps a solver's state to fields over the physical window.
@@ -651,6 +652,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_lithography.py`: Self-test of printed shapes (CPU, specs() empty, check({}) directly): the blurred image of polygons and its outline against products of normal distributions, the `printed` geometry kind in 2D and 3D models up to a triangle mesh, and the ...
 - `selftests_mesh.py`: CPU self-tests of the mesh spec: the S7.1 tensor-grid options (anisotropic refinements, coordinate bands, per-axis max_ratio, custom edges / segment profiles (2D and z), outer grading) and the S7.2 / S7.5 / S7.7 spec (named meshes per ...
 - `selftests_per_mesh.py`: Per-physics mesh Session / results self-test (S7.2): the currents strip of coupling/selftests with heat on its own coarse mesh (cpu run): fields and snapshots on their own meshes, derived values per mesh (D3) and across meshes, the D3 ...
+- `selftests_picklable_errors.py`: CPU self-test: every exception class of the package survives pickle (core.picklable_error), so that a worker process can hand it to its pool; registered by study.register.
 - `selftests_plane_wave.py`: Self-test cases of the plane-wave band solver (plane_wave_*, CPU, no model run): each runs the matching plane_wave.selftests check with its SubChecks.add (the checks live in plane_wave, which imports no model outside its selftests module).
 - `selftests_process_stack.py`: Self-test of process stacks (CPU, specs() empty, check({}) directly): a stack written and read back equal, an in-memory layout (a waveguide, an etch layer, a frame with a hole) with films built into a 3D model without files, and the ...
 - `selftests_progress.py`: CPU self-tests of run progress across a pause: study.run_clock leaves out the time a thread waits paused in RunControl.checkpoint (also when cancelled while paused), a paused transient run's Progress wall times and rates count running time ...

@@ -109,8 +109,8 @@ coupling/definitions_magnetic_structures.py (coupled_pressure).
   clipping loss.
 
 ## Estimates and solve methods (`definition.py`, `definition_transient.py`)
-- Validate a SuperLU estimate on an area, never on a strip only: thin strips hide the fill (5e5 dofs of a 2D P2 film:
-  ~99x the estimate). That is why both factor roles resolve 'auto' to cuDSS on triangles.
+- Validate a SuperLU estimate on a square area, never on a strip only: thin strips hide the fill. It is a main reason why
+  both factor roles resolve 'auto' to cuDSS on triangles.
 - Count the unknowns by `_film_fraction`, never by all triangles of the mesh: walls inside the window are meshed, not
   solved, and the count also decides which library 'auto' is priced as.
 - The time of a plate port grows with n^3 of its own face length (`_plate_port_pencils`): no shared size for all ports.

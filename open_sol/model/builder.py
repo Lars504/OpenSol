@@ -15,6 +15,7 @@ from ..core.constants import DTYPE
 from ..core.build_progress import BuildProgress
 from ..core.kernels import axis_first_reduce
 from ..core.model_check import ModelCheck, model_check_of
+from ..core.picklable_error import PicklableError
 from ..coupling.coupling_term import TransferredPhysics, state_revisions
 from ..coupling.material_update import DynamicMaterialUpdate, FieldLawInputs, TimeDependentUpdate
 from ..materials import effective_material_data
@@ -50,7 +51,7 @@ ESTIMATE_FLOOR_BYTES = 100 << 20    # differences below this are not judged (poo
 CHECK_MESHING_STAGE = 'element meshes for the memory check'   # ledger time of the meshes built before the build
 
 
-class ModelError(Exception):
+class ModelError(PicklableError, Exception):
     """The model cannot be built; `issues` holds the errors (Issue with GUI node paths), str() summarises them."""
 
     def __init__(self, issues):
