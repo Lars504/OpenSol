@@ -24,6 +24,7 @@ from ...fem.harmonic import (HarmonicCondition, HarmonicEigenPencil, HarmonicSys
 from ...fem.line_fem import (active_dofs, assemble_line_bending, assemble_line_load, assemble_line_mass,
                              assemble_line_matrix, assemble_line_stiffness, assemble_point_load, dof_points, end_dofs, evaluate_line,
                              line_dofs, line_evaluation_matrix)
+from .bending_loss import assemble_line_bending_loss
 from .renderer import MEMBRANE_FIELD_INFOS, PHASOR_FIELD_NAMES, MembraneLineRenderer
 from .solver_common import MembraneBase, complex_amplitude
 
@@ -73,6 +74,7 @@ class LineHarmonicSystem(HarmonicSystemBase):
             self.dof_scale[1::2] = 1.0 / float(np.mean(self.dofs.widths))   # unknown h w' (physical = scaled x this)
         self.bending = 0.0
         self.curvature_coupling = 0.0   # c of -int c (u v'' + u'' v) dx (plate nu D k_y^2)
+        self.film_loss = None           # f(dofs) -> real CSR L of bending_loss.py (j L in K), or None
         # stiffness-type forms of the damping C (viscous, stiffness-proportional): a, b, bending, coupling as K's
         self.viscous = {'a': 0.0, 'b': 0.0, 'bending': 0.0, 'coupling': 0.0}
         super().__init__(self.dofs.n_dofs, linear_solver, None, 'dirichlet', symmetric, label)
@@ -135,6 +137,8 @@ class LineHarmonicSystem(HarmonicSystemBase):
             raise ValueError(f'{self.label()}: a line takes its viscous stiffness damping through set_viscous')
         stiffness = [restrict(assemble_line_stiffness(dofs, coefficients['a'], elements=active), global_ids)]
         stiffness += self._stiffness_forms(dofs, active, global_ids, 0.0, 0.0, self.bending, self.curvature_coupling)
+        if self.film_loss is not None:
+            stiffness.append(1j * restrict(self.film_loss(dofs), global_ids))
         damping = self._stiffness_forms(dofs, active, global_ids, **self.viscous)
         mass = []
         for key, terms in (('b', stiffness), ('damping', damping), ('mass', mass)):
@@ -328,11 +332,17 @@ class MembraneLinePhysics(MembraneBase):
         bending = coefficients.bending
         stiffness = (coefficients.tension_xx + 2.0 * (1.0 - coefficients.poisson) * bending * k_squared) * factor
         transverse = (coefficients.tension_yy * k_squared + bending * k_squared ** 2) * factor
+        if coefficients.bending_lossy:   # + the loss of the bending alone
+            lossy_bending = 1j * coefficients.bending_loss * bending
+            stiffness = stiffness + 2.0 * (1.0 - coefficients.poisson) * lossy_bending * k_squared
+            transverse = transverse + lossy_bending * k_squared ** 2
         damping = coefficients.damping_density() if np.any(coefficients.alpha != 0.0) else 0.0
         system.set_coefficients(a=stiffness, b=transverse if k_squared != 0.0 else 0.0,
                                 mass=coefficients.density.copy(), damping=damping)
         if self.line_family == 'hermite':
             coupling = coefficients.poisson * bending * k_squared * factor
+            if coefficients.bending_lossy:
+                coupling = coupling + 1j * coefficients.bending_loss * coefficients.poisson * bending * k_squared
             system.set_bending(coefficients.complex_bending(), 0.0 if k_squared == 0.0 else coupling)
         beta = coefficients.beta
         if np.any(beta != 0.0):   # beta x every stiffness form (the real parts: the loss factor is not viscous)
@@ -345,6 +355,27 @@ class MembraneLinePhysics(MembraneBase):
         else:
             system.set_viscous()
         system.set_active(~coefficients.hole)
+        self._apply_bending_loss(system, coefficients)
+
+    def _apply_bending_loss(self, system, coefficients) -> None:
+        """As MembraneFEMPhysics._apply_bending_loss: a plate strip has the loss in its D (the first cells are judged),
+        a string or film strip takes the closed-form terms."""
+        system.film_loss = None
+        if not coefficients.bending_lossy:
+            return
+        cells = self._n_elements()
+        ends = {face: (0, 0) if face == 'x_lo' else (cells, cells - 1) for face in self._face_clamps}   # node, cell
+        tension = coefficients.tension_xx
+        if self.bending:
+            beside = np.array([cell for _, cell in ends.values()], dtype=np.int64)
+            beside = beside[coefficients.bending[beside] * coefficients.bending_loss[beside] > 0.0]
+            self._judge_layers(beside, self.line_dofs.widths[beside] * np.sqrt(
+                np.maximum(tension[beside], 0.0) / coefficients.bending[beside]))
+            return
+        system.film_loss = lambda dofs: assemble_line_bending_loss(
+            dofs, coefficients.film_bending, coefficients.bending_loss, coefficients.poisson, tension,
+            self.axial_wavenumber ** 2, {node for node, _ in ends.values()}, ~coefficients.hole,
+            self._refuse_slack_layer)
 
     def _probe_value(self, probe, values) -> complex:
         return complex(evaluate_line(self.line_dofs, values, [probe.location])[0])

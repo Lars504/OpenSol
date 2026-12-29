@@ -13,7 +13,7 @@ from ...model.geometry import expand_entities
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path, refusal_issue
 from ...solvers.device_matrices import device_matrix_bytes
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
-from .materials import BENDING_ARRAY, LOSS_ARRAY, SHEET_MODULUS_ARRAY
+from .materials import BENDING_ARRAY, BENDING_LOSS_ARRAY, LOSS_ARRAY, SHEET_MODULUS_ARRAY
 from .transient import (DEFAULT_ABSORBING_REFLECTION, ENERGY_QUANTITIES, ENVELOPES, INITIAL_STATES,
                         PLATE_PORT_CONSEQUENCE, SERIES_INITIAL_ROWS, TIME_INTEGRATIONS, Envelope, MembraneDynamics,
                         TimeDomainPort)
@@ -40,7 +40,7 @@ TRANSIENT_PARAMS = (
                'energy conserving), generalized_alpha = Chung-Hulbert (second order, damps the highest frequencies '
                "by rho_infinity). One factorisation of the effective matrix per step size on the 'linear' role, one "
                'back substitution per step (cuDSS on the gpu backend: the state stays on the device). Damping C: '
-               'rayleigh_alpha / rayleigh_beta materials and the absorbing rings; refused: loss_factor (hysteretic), '
+               'rayleigh_alpha / rayleigh_beta materials and the absorbing rings; refused: loss_factor and bending_loss_factor (hysteretic), '
                'ports (use time_domain_port), periodic axes, axial_wavenumber, a load phase.',
           tip='Which implicit scheme steps the membrane in a time-dependent study.'),
     Param('time_step', 'float', 1e-7, label='Time step', unit='s', min=0.0, min_exclusive=True,
@@ -289,7 +289,7 @@ def _plain(value) -> bool:
 
 
 def transient_issues(vctx, physics_spec, settings_values, path, pml_faces, periodic_axes, one_d) -> list:
-    """Errors of the time domain (loss_factor, periodic axes, axial_wavenumber, a load phase, a time-domain port off a
+    """Errors of the time domain (loss_factor, bending_loss_factor, periodic axes, axial_wavenumber, a load phase, a time-domain port off a
     ringed face, on a plate guide unless overridden (core.model_check), initial_values with initial_state rest) and of
     time-domain features in other studies; warnings for a time function outside the time domain."""
     study = vctx.spec.study
@@ -314,11 +314,15 @@ def transient_issues(vctx, physics_spec, settings_values, path, pml_faces, perio
                                     f'{TIME_DEPENDENT_STUDY} study; the {vctx.study_type} study ignores it'))
         return issues
     for _, properties, _ in selected_material_data(vctx.spec):
-        value = properties.get(LOSS_ARRAY)
-        if value is not None and not evaluates_to(value, vctx.parameters, lambda number: number == 0.0):
-            issues.append(Issue('error', path, 'loss_factor has no time-domain form (hysteretic damping is not '
-                                               'causal): use rayleigh_alpha / rayleigh_beta in a time_dependent study'))
-            break
+        for name in (LOSS_ARRAY, BENDING_LOSS_ARRAY):
+            value = properties.get(name)
+            if value is not None and not evaluates_to(value, vctx.parameters, lambda number: number == 0.0):
+                remedy = ('' if name == LOSS_ARRAY else ', at rayleigh_alpha = 2 pi f / Q with the f and Q of the '
+                                                        'resonance that matters, from an eigenfrequency study')
+                issues.append(Issue('error', path, f'{name} has no time-domain form (hysteretic damping is not '
+                                                   'causal): use rayleigh_alpha / rayleigh_beta in a time_dependent '
+                                                   f'study{remedy}'))
+                break
     if periodic_axes:
         issues.append(Issue('error', path, f"periodic axes ({', '.join(periodic_axes)}) are eigenfrequency only"))
     if one_d and settings_values.get('axial_wavenumber'):
