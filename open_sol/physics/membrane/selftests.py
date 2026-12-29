@@ -9,7 +9,6 @@ import math
 import numpy as np
 
 from ...core.constants import C0, TRIANGLE_MESH
-from ...core.power_balance import DRIVEN_POWER_CHECK
 from ...model.schema import EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, SelfTestCase, SelfTestVariant
 from ...model.selftest_helpers import cpu_defaults, float32_value, scaled_worst_result
 from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
@@ -798,6 +797,7 @@ def _held_port_misses() -> int:
 
 def _check_tunnel(results_by_name):
     errors, details = _t11_errors(results_by_name['t11'])
+    from ...core.power_balance import DRIVEN_POWER_CHECK
     balances = [record['residual'] for results in results_by_name.values()
                 for record in results.summary()['conservation']['checks'] if record['check'] == DRIVEN_POWER_CHECK]
     errors['driven_power_balance'] = max(balances) if len(balances) == len(results_by_name) else math.inf
