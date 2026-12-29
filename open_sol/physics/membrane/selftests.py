@@ -183,6 +183,14 @@ _IRIS_LAYER = 2e-5                     # m
 _IRIS_BENDING = float32_value(_TENSION * _IRIS_LAYER ** 2)
 _IRIS_BENDING_LOSS = float32_value(1e-3)
 _IRIS_Q_TOLERANCE = 1e-2               # slope and curvature of the P2 film at h = a / 40
+# The same loss where the tension varies: a strip clamped at both ends, T = T0 xi^2, xi = 1 + (r - 1) x / a, on triangles
+# (modes that do not vary along y) and as a line. (xi^2 w')' + mu w = 0 has w = xi^(-1/2) sin(s ln xi), s = n pi / ln r,
+# omega^2 = (T0 / rho_s) ((r - 1) / a)^2 (s^2 + 1/4). With one tension per
+# element Q is 1 to 3 % off on every mesh.
+_GRADED_RATIO = 2.0
+_GRADED_HEIGHT = _RECTANGLE[0] / 20.0
+_GRADED_MODES = 3
+_GRADED_TOLERANCE = 2e-5
 
 
 def _iris_spec():
@@ -200,6 +208,44 @@ def _iris_spec():
         study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _IRIS_MODES}))
 
 
+def _graded_spec(run):
+    size_x = _RECTANGLE[0]
+    line = run == 'graded_line'
+    film = {**_FILM, 'tension': f'{_TENSION} * (1 + {(_GRADED_RATIO - 1.0) / size_x} * x)**2',
+            'film_bending_stiffness': _IRIS_BENDING, 'bending_loss_factor': _IRIS_BENDING_LOSS}
+    spacing = size_x / _RECTANGLE_TEST_DIVISIONS
+    return ModelSpec(
+        title='Self-test: strip whose tension varies along it',
+        domain=DomainSpec(size_x=size_x, size_y=None if line else _GRADED_HEIGHT),
+        materials=[MaterialSpec('film', properties=film, selection=['all'])],
+        physics=[PhysicsSpec(_PHYSICS, _MEMBRANE_TYPE, features=[
+            FeatureSpec('ends', 'clamped', ['x_lo', 'x_hi']), FeatureSpec(_TABLE, 'resonance_table')])],
+        meshes=[MeshSpec(mode='uniform', dx=spacing) if line else _triangles(spacing)], solver_defaults=cpu_defaults(),
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _GRADED_MODES}))
+
+
+def _graded_modes():
+    """[(f_n [Hz], Q)] of the graded strip."""
+    rate = (_GRADED_RATIO - 1.0) / _RECTANGLE[0]
+    nodes, weights = np.polynomial.legendre.leggauss(60)
+    xi = 1.0 + 0.5 * (nodes + 1.0) * (_GRADED_RATIO - 1.0)
+    weights = 0.5 * weights * (_GRADED_RATIO - 1.0) / rate
+    modes = []
+    for n in range(1, _GRADED_MODES + 1):
+        s = n * math.pi / math.log(_GRADED_RATIO)
+
+        def slope(xi):
+            return rate * xi ** -1.5 * (s * np.cos(s * np.log(xi)) - 0.5 * np.sin(s * np.log(xi)))
+        phase = s * np.log(xi)
+        curvature = rate ** 2 * xi ** -2.5 * ((0.75 - s * s) * np.sin(phase) - 2.0 * s * np.cos(phase))
+        stored = _TENSION * float(weights @ (xi * slope(xi)) ** 2)
+        layers = 0.5 * math.sqrt(_IRIS_BENDING * _TENSION) * sum(end * slope(end) ** 2 for end in (1.0, _GRADED_RATIO))
+        inside = _IRIS_BENDING * float(weights @ curvature ** 2)
+        modes.append((_wave_speed() * rate * math.sqrt(s * s + 0.25) / (2.0 * math.pi),
+                      stored / (_IRIS_BENDING_LOSS * (layers + inside))))
+    return modes
+
+
 def _iris_modes():
     """[(f_mn [Hz], Q)] of the lowest modes of the clamped rectangles a1 x b and (a - a1) x b together."""
     size_x, size_y = _RECTANGLE
@@ -215,16 +261,50 @@ def _iris_modes():
     return sorted(modes)[:_IRIS_MODES]
 
 
+def _layers_spec(start):
+    """Bloch cell of a crystal of stripes, tension T and 2.5 T, the stiff one from start x to (start + 1 / 2) x the period."""
+    period = _RECTANGLE[1]
+    film = {**_FILM, 'film_bending_stiffness': _IRIS_BENDING, 'bending_loss_factor': _IRIS_BENDING_LOSS}
+    return ModelSpec(
+        title='Self-test: striped film crystal', domain=DomainSpec(size_x=period, size_y=period),
+        geometry=[GeometrySpec('stripe', 'rectangle', {'x0': start * period, 'y0': 0.0, 'x1': (start + 0.5) * period,
+                                                       'y1': period})],
+        materials=[MaterialSpec('film', properties=film, selection=['all']),
+                   MaterialSpec('stiff', properties={**film, 'tension': 2.5 * _TENSION}, selection=['stripe'])],
+        physics=[PhysicsSpec(_PHYSICS, _MEMBRANE_TYPE, settings={
+            'periodic_x': True, 'periodic_y': True, 'bloch_kx': 0.6 * math.pi / period, 'bloch_ky': 0.4 * math.pi / period},
+            features=[FeatureSpec(_TABLE, 'resonance_table')])],
+        meshes=[_triangles(period / 12.0)], solver_defaults=cpu_defaults(),
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 2}))
+
+
+def _iris_specs():
+    return {'iris': _iris_spec(), **{run: _graded_spec(run) for run in ('graded', 'graded_line')},
+            'layers_inside': _layers_spec(0.25), 'layers_seam': _layers_spec(0.0)}
+
+
 def _check_iris(results_by_name):
-    expected, expected_q = zip(*_iris_modes())
-    rows = sorted(results_by_name['iris'].result(_PHYSICS, _TABLE)['rows'], key=lambda row: float(row[_FREQUENCY_COLUMN]))
-    measured = _table_frequencies(results_by_name['iris'], _IRIS_MODES)
-    measured_q = [float(row[_Q_COLUMN]) for row in rows[:_IRIS_MODES]]
-    errors = {name: max(abs(value / reference - 1.0) for value, reference in zip(values, references))
-              for name, values, references in (('frequency', measured, expected), ('q', measured_q, expected_q))}
-    return scaled_worst_result(errors, {'frequency': _IRIS_TOLERANCE, 'q': _IRIS_Q_TOLERANCE},
-                               frequency_expected=list(expected), frequency_measured=measured,
-                               q_expected=list(expected_q), q_measured=measured_q)
+    errors, details = {}, {}
+    for run, modes in (('iris', _iris_modes()), ('graded', _graded_modes()), ('graded_line', _graded_modes())):
+        table = results_by_name[run].result(_PHYSICS, _TABLE)
+        rows = sorted(table['rows'], key=lambda row: float(row[_FREQUENCY_COLUMN]))[:len(modes)]
+        dilution = table['columns'].index('dilution_factor')
+        expected, expected_q = zip(*modes)
+        measured = _table_frequencies(results_by_name[run], len(modes))
+        measured_q = [float(row[_Q_COLUMN]) for row in rows]
+        diluted = [float(row[dilution]) / _IRIS_BENDING_LOSS for row in rows]
+        for name, values, references in ((f'{run}_frequency', measured, expected), (f'{run}_q', measured_q, expected_q),
+                                         (f'{run}_dilution', diluted, measured_q)):
+            errors[name] = max(abs(value / reference - 1.0) for value, reference in zip(values, references))
+        details |= {f'{run}_q_expected': list(expected_q), f'{run}_q_measured': measured_q}
+    layers = [[float(row[_Q_COLUMN]) for row in results_by_name[run].result(_PHYSICS, _TABLE)['rows'][:2]]
+              for run in ('layers_inside', 'layers_seam')]
+    errors['seam_q'] = max(abs(cut / whole - 1.0) for whole, cut in zip(*layers, strict=True))
+    details['layers_q'] = layers
+    tolerances = {'iris_frequency': _IRIS_TOLERANCE, 'graded_frequency': _GRADED_TOLERANCE,
+                  'graded_line_frequency': _GRADED_TOLERANCE}
+    return scaled_worst_result(errors, {name: tolerances.get(name, 1e-4 if name.endswith('dilution')
+                                                             else _IRIS_Q_TOLERANCE) for name in errors}, **details)
 
 
 # ---- membrane_line_dispersion: a 1D strip of width W clamped at both ends with axial wavenumber k_y; branches
@@ -917,8 +997,10 @@ MEMBRANE_SELFTEST_CASES = (
         f'quadratic triangles h = a / {_RECTANGLE_TEST_DIVISIONS}: the {_IRIS_MODES} lowest frequencies against the '
         f'f_mn of the clamped rectangles a1 x b and (a - a1) x b together, to {_IRIS_TOLERANCE:g} relative, and their Q '
         f'with bending_loss_factor on film_bending_stiffness against the closed form of the edge layers and the curvature '
-        f'({_IRIS_Q_TOLERANCE:g}).',
-        lambda: {'iris': _iris_spec()}, _check_iris),
+        f'({_IRIS_Q_TOLERANCE:g}). The same of a strip whose tension grows as (1 + x / a)^2, on triangles and as a 1D line, '
+        'against its exact modes; dilution_factor = Q x bending_loss_factor; Q of a crystal of two tensions, the same '
+        'with their border inside the Bloch cell and on its periodic sides.',
+        _iris_specs, _check_iris),
     SelfTestCase(
         'membrane_line_dispersion', 'Membrane: 1D strip dispersion with an axial wavenumber',
         f'A 1D strip of width W clamped at both ends ({_STRIP_CELLS} P2 line cells) with axial_wavenumber k_y = 1.5 pi '

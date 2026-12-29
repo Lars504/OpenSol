@@ -62,7 +62,7 @@ from .definition_transient import (STRETCHING_FACTOR, STRETCHING_OPERATORS, TIME
                                    transient_time)
 from .beam_spot import BEAM_SPOT_COLUMNS, SPOT_RESOLUTION_ELEMENTS, BeamSpotCoupling, beam_spot_host_bytes
 from .bending_fem import CHUNK_ITEMS, EDGE_DEGREE, PLATE_PENALTY
-from .bending_loss import LAYER_REFUSE, LAYER_WARN
+from .bending_loss import LAYER_REFUSE, LAYER_WARN, LOW_TENSION_SHARE
 from .ports import HELD_PORT_ADVICE, HELD_PORT_CONSEQUENCE, PORT_UNIFORM_RTOL, port_result, unfolded_modes
 from .renderer import MEMBRANE_FIELD_INFOS, STATE_FIELD_NAMES, shown_label
 from .selftests import RECTANGLE_DESCRIPTION, RECTANGLE_LABEL, rectangle_modes_spec
@@ -244,7 +244,13 @@ _TENSION_HELP = (
     'Isotropic film tension = film stress x thickness (e.g. 1 GPa x 50 nm silicon nitride = 50 N/m); the coupled '
     'tension slots add to it. Wave speed c = sqrt(T / areal_density). An element with no tension and no areal_density '
     'is a hole (not solved, its outline a free edge). Compressive (negative) values give no restoring force: '
-    'modes that buckle (negative stiffness, with or without loss) and those with Re omega <= 0 are dropped.')
+    'modes that buckle (negative stiffness, with or without loss) and those with Re omega <= 0 are dropped. A film '
+    'without bending_stiffness that is compressed on more than a tenth of its area has no valid modes and is refused (less: a warning); a plate gets a '
+    'warning where the compressed area is wider than pi sqrt(D / |T|). A tension that varies in space (an expression of '
+    'x and y, a coupled stress) is read at the element centres and solved as a second-order polynomial per element '
+    'through the values of the neighbours of the same material; it jumps at material borders only (draw a step as an '
+    'object with its own material). PML ring: one value per element. Bloch cell: a tension that does not continue across '
+    'the periodic sides gives a warning; the solid of a coupled tension must be periodic there too.')
 _MATERIAL_PROPERTIES = (
     _material_property('tension', 'Tension', 'N/m', None, _TENSION_HELP,
                        'Pulling force per width of the film: film stress times thickness.\n\n'
@@ -340,9 +346,16 @@ _MATERIAL_PROPERTIES = (
                        '(eta_b / 2) sqrt(D T_nn) |dw/dn|^2 per length of clamped edge, where the film bends within '
                        'sqrt(D / T_nn) (nearly all of the loss), the like at supported lines, line forces and borders '
                        'where the tension jumps, and eta_b D times the curvature inside; no extra mesh is needed. '
-                       'Error of the loss: a fraction of about 2 l on the square (2 % at 20 um), in general of the order '
-                       'of sqrt(D / T) over the wavelength / 2 pi or over the radius of a curved edge. bending_stiffness: a plate, D (1 + j (eta + eta_b)) from the '
-                       'solved field; its mesh must resolve the clamped edges: first elements higher than '
+                       'Error of the loss: a fraction of about 2 l on the square (2 % at 20 um), in general of the '
+                       'order of sqrt(D / T) over the wavelength / 2 pi or over the radius of a curved edge. Where '
+                       'the tension varies, it is the local T that counts: along the free edge of a relaxed hole '
+                       'T_nn is 0 and the film rule loses its base. Q of cells with round, oval and unevenly '
+                       'stressed holes (50 nm, 1 GPa, cell 100 um) was 3 to 5 % below that of the plate, 10 % for '
+                       'thin ligaments, far more where a straight edge leaves the film nearly slack: above '
+                       f'{100.0 * LOW_TENSION_SHARE:.0f} % of the loss in such film a warning names the place. '
+                       'Elements far smaller than sqrt(D / T) make Q of a film too high (warning). '
+                       'bending_stiffness: a plate, D (1 + j (eta + eta_b)) from the solved field; its mesh must '
+                       'resolve the clamped edges: first elements higher than '
                        f'{LAYER_WARN:g} sqrt(D / T_nn) give a warning, higher than {LAYER_REFUSE:g} an error. In '
                        'every study but time_dependent (hysteretic loss: refused). Left out: loss in a PML ring and '
                        'outside a film port, the kink under a point force (1D: under every inner force), and the loss of the '
@@ -354,14 +367,17 @@ _MATERIAL_PROPERTIES = (
                        'D = E h^3 / (12 (1 - nu^2)) (250 GPa, 50 nm, nu 0.23: 2.75e-12 N m) of a film that is solved '
                        'without bending: read by bending_loss_factor alone, it changes no frequency and turns no plate '
                        'on. Needs discretization quadratic, and tension across every clamped edge (without one there is '
-                       'no thin edge layer: an error). Not together with bending_stiffness anywhere in the model.',
+                       'no thin edge layer: an error). A tension that varies is followed inside the elements; where it is '
+                       'close to 0 the film rule fails (see bending_loss_factor). Not together with bending_stiffness '
+                       'anywhere in the model.',
                        'Bending stiffness that sets how much of the material loss the film feels: Young modulus times '
                        'thickness cubed over 12 (1 - Poisson ratio squared).\n\nIt changes nothing but the loss.'),
 )
 
 _SLOT_DOCS = {
     'coupled_tension_xx': ('N/m', 'Coupled tension N_xx per element (1D: per cell), e.g. the relaxed prestress h '
-                                  'sigma_xx of a solid; added to tension_xx, replaced by each transfer.'),
+                                  'sigma_xx of a solid; added to tension_xx, replaced by each transfer. The film is '
+                                  'solved with a smooth tension through these values inside each material.'),
     'coupled_tension_yy': ('N/m', 'Coupled tension N_yy, as coupled_tension_xx.'),
     'coupled_tension_xy': ('N/m', 'Coupled shear tension N_xy, as coupled_tension_xx (ignored in 1D models).'),
     'coupled_pressure': ('Pa', 'Force per area along +z per element from couplings (currents_sheet_lorentz_force), '
@@ -649,6 +665,7 @@ def _probe_result(session, solver, probe, feature_spec, options):
     return {**harmonic_probe_result(probe.record), 'sector_rule': 'linear'}
 
 
+DILUTION_COLUMN = 'dilution_factor'   # resonance_table column with a bending_loss_factor (dilution_factors)
 LOSS_RATE_COLUMN = 'loss_rate_'   # + port name: resonance_table column [rad/s] of an eigen solve with ports
 INTERNAL_LOSS = 'internal'        # the same for the loss inside the film (loss_factor, PML): no port may take the name
 _DUFFING_COLUMNS = ('modal_mass', 'duffing_k3', 'amplitude_frequency_coefficient')
@@ -709,7 +726,7 @@ def _loss_rate_columns(solve) -> tuple:
 
 def _resonance_table_result(session, solver, monitor, feature_spec, options):
     """fem resonance_table plus the GAS_TABLE_COLUMNS totals of the evaluated squeeze films (triangles) and, with ports,
-    the loss rate through each port and inside the film (_loss_rate_columns)."""
+    the loss rate through each port and inside the film (_loss_rate_columns); with a bending loss DILUTION_COLUMN."""
     if solver.eigen_solve is None:
         raise ValueError(f"resonance_table '{feature_spec.name}': not solved yet (run an eigenfrequency study)")
     result = resonance_table(solver.eigen_solve, solver.selected_resonance)
@@ -732,6 +749,11 @@ def _resonance_table_result(session, solver, monitor, feature_spec, options):
         result['columns'] = result['columns'] + list(names)
         result['units'] = result['units'] + ['rad/s'] * len(names)
         result['rows'] = [row + list(extra) for row, extra in zip(result['rows'], rates, strict=True)]
+    dilution = solver.dilution_factors()
+    if dilution is not None:
+        result['columns'] = result['columns'] + [DILUTION_COLUMN]
+        result['units'] = result['units'] + ['1']
+        result['rows'] = [row + [factor] for row, factor in zip(result['rows'], dilution, strict=True)]
     return result
 
 
@@ -1066,7 +1088,8 @@ def _material_issues(vctx, physics_spec, path, one_d):
         if compressive:
             issues.append(Issue('info', material_path,
                                 f"material '{material.name}' sets a compressive {', '.join(compressive)} < 0: the "
-                                'membrane has no restoring force there (unstable resonances are dropped)'))
+                                'membrane has no restoring force there: a film without bending_stiffness is refused where '
+                                'the total tension is compressive on more than a tenth of it'))
         if one_d and evaluates_to(properties.get('tension_xy'), parameters, lambda value: value != 0.0):
             issues.append(Issue('warning', material_path, f"material '{material.name}' sets tension_xy, which a 1D "
                                                           'membrane ignores'))
@@ -2711,7 +2734,13 @@ _FEATURES = (
                             'port. Of degenerate resonances (one frequency, several shapes) the rates are those '
                             'of the shapes as listed: another combination of them divides over the ports differently. '
                             'A half model gives the rates of the '
-                            'whole device.',
+                            'whole device. '
+                            f'With a bending_loss_factor the last column is {DILUTION_COLUMN}: the elastic energy of the '
+                            'resonance over the bending energy of the film that has this loss (its clamped edge layers '
+                            'included; without the PML ring). It says how many times the tension dilutes the loss: Q of '
+                            f'the bending loss alone = {DILUTION_COLUMN} / bending_loss_factor (several values: their mean '
+                            f'weighted by the bending energy), and 1 / Q = loss_factor + bending_loss_factor / '
+                            f'{DILUTION_COLUMN} + the share of the ports.',
                 apply=_apply_resonance_table, result=_resonance_table_result, validate=_validate_resonance_table,
                 grids=_GRIDS, result_studies=(EIGENFREQUENCY_STUDY,)),
     FeatureType('beam_spot_coupling', 'Beam-spot coupling', 'monitor', None, params=_BEAM_SPOT_PARAMS,

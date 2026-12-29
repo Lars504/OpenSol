@@ -30,24 +30,24 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/heat/: lines 1155-1199
 - open_sol/physics/magnetic/: lines 1201-1367
 - open_sol/physics/mechanics/: lines 1369-1647
-- open_sol/physics/membrane/: lines 1649-1684
-- open_sol/physics/migration/: lines 1686-1694
-- open_sol/physics/moisture/: lines 1696-1704
-- open_sol/physics/nlfd/: lines 1706-1739
-- open_sol/physics/particles/: lines 1741-1749
-- open_sol/physics/pde/: lines 1751-1763
-- open_sol/physics/potential/: lines 1765-1858
-- open_sol/physics/semiconductor/: lines 1860-1932
-- open_sol/physics/species/: lines 1934-1943
-- open_sol/physics/superfluid/: lines 1945-2071
-- open_sol/plane_wave/: lines 2073-2079
-- open_sol/quantum/: lines 2081-2097
-- open_sol/quantum_well/: lines 2099-2106
-- open_sol/rcwa/: lines 2108-2117
-- open_sol/solvers/: lines 2119-2143
-- open_sol/thin_film/: lines 2145-2151
-- open_sol/viz/: lines 2153-2171
-- open_sol/web/: lines 2173-2210
+- open_sol/physics/membrane/: lines 1649-1685
+- open_sol/physics/migration/: lines 1687-1695
+- open_sol/physics/moisture/: lines 1697-1705
+- open_sol/physics/nlfd/: lines 1707-1740
+- open_sol/physics/particles/: lines 1742-1750
+- open_sol/physics/pde/: lines 1752-1764
+- open_sol/physics/potential/: lines 1766-1859
+- open_sol/physics/semiconductor/: lines 1861-1933
+- open_sol/physics/species/: lines 1935-1944
+- open_sol/physics/superfluid/: lines 1946-2072
+- open_sol/plane_wave/: lines 2074-2080
+- open_sol/quantum/: lines 2082-2098
+- open_sol/quantum_well/: lines 2100-2107
+- open_sol/rcwa/: lines 2109-2118
+- open_sol/solvers/: lines 2120-2144
+- open_sol/thin_film/: lines 2146-2152
+- open_sol/viz/: lines 2154-2172
+- open_sol/web/: lines 2174-2211
 
 ## open_sol/
 
@@ -1681,6 +1681,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `steady_state_report.py`: The nonlinear_vibration study of a membrane solver: solve_study(physics, options, progress) runs steady_states.py with the study's settings -> SteadyStateReport (rows, folds, labels, texts, the 'steady_states' table; the free-dof solutions ...
 - `steady_states.py`: Nonlinear steady states of a driven membrane that stretches (nonlinear_vibration study): every state over the drive level or the frequency, stable or not, without time stepping. solve_steady_states(system, stretching, options, peak_of, ...
 - `stretching.py`: Geometric nonlinearity of the membrane (tension from stretching): the in-plane displacement relaxed at once for a given deflection w, the tension increase N at the quadrature points, the transverse force, the energy and the transverse ...
+- `tension_field.py`: Tension of the film inside the elements: a second-order polynomial per element, reconstructed from the one value per element that materials and couplings write, smooth inside a material and free to jump at its border
 - `transient.py`: Time domain of the membrane (the time_dependent study): generalised-alpha / Newmark steps of M a + C v + K w = f(t) on the free dofs of the harmonic system's real pencil (one factor of the effective matrix per step size, reused every step; ...
 
 ## open_sol/physics/migration/
