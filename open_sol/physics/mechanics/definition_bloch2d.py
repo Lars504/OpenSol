@@ -5,7 +5,8 @@ from ...core.constants import FACES
 from ...model.definition_helpers import is_axisymmetric
 from ...model.definition_periodic import periodic_shift_issues, periodic_shift_param
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, Issue, Param, feature_path
-from .definition_common import (EIGENFREQUENCY_STUDY, STATIC_CELL_HELP, STATIC_CELL_STUDIES, SUPPORT_FEATURES,
+from .definition_common import (EIGENFREQUENCY_STUDY, REUSED_SWEEP_HELP, STATIC_CELL_HELP, STATIC_CELL_STUDIES,
+                                SUPPORT_FEATURES,
                                 outer_faces, static_cell_issues, support_holders)
 
 AXES_2D = ('x', 'y')
@@ -43,13 +44,14 @@ def periodic_params_2d():
              'on a triangle mesh without a phase step also for a stationary study, where it needs no supports (the cell '
              'keeps its size), and for the frequency response of a piezoelectric electrode grating.')) for axis in AXES_2D)
     bloch = tuple(Param(
-        f'bloch_k{axis}', 'float', 0.0, label=f'Bloch wave vector {axis}', unit='rad/m',
+        f'bloch_k{axis}', 'float', 0.0, label=f'Bloch wave vector {axis}', unit='rad/m', follows_parameters=True,
         visible_if=((f'periodic_{axis}', (True,)),),
         help=('Bloch wave vector of this axis (its periodic setting on): phase step exp(-j k L) per period L; k and k '
               '+ 2 pi / L are the same state; 0 = plain periodic, pi / L the zone edge. One eigenfrequency study per k '
-              f'gives a band diagram (template {BAND_TEMPLATE_2D}).'),
+              f'gives a band diagram (template {BAND_TEMPLATE_2D}). ' + REUSED_SWEEP_HELP),
         tip=('Phase step of the vibration from one period to the next along this axis, in radians per metre.\n\n0 '
-             'means no phase step. Swept, it gives the bands of a phononic crystal.')) for axis in AXES_2D)
+             'means no phase step. Swept, it gives the bands of a phononic crystal; the sweep option that '
+             'reuses the build then keeps the static state.')) for axis in AXES_2D)
     return (*periodic, *bloch, periodic_shift_param('Tensor meshes refuse it.'))
 
 

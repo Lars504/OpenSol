@@ -37,9 +37,9 @@ SWEEP_KEEP_FIELDS_TIP = ('Keep the stored snapshots of every sweep value, not on
 SWEEP_REUSE_BUILD_LABEL = 'Keep the build between values'
 SWEEP_REUSE_BUILD_TIP = ('Build the model once and only change the loads for each value, which saves the build and the '
                          'meshing of every later value.\n\n'
-                         'Works when the swept parameter changes only loads, prescribed displacements, results or '
-                         'study settings of a solid on a triangle or tetrahedron mesh; any other use is reported as an '
-                         'error. A nonlinear solid starts each value from the previous solution.')
+                         'Works when the swept parameter changes only loads, prescribed displacements, results, '
+                         'study settings or the Bloch wave vector of a solid on a triangle or tetrahedron '
+                         'mesh; any other use is reported as an error. A nonlinear solid starts each value from the previous solution.')
 STUDY_TYPE_TIP = 'Settings that the new study type does not use are dropped'
 STORED_FIELDS_HINT = ('Fields saved at each output time. With none checked, every field is saved; check some to save '
                       'memory.')

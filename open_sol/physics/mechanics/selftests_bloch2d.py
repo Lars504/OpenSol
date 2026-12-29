@@ -5,6 +5,7 @@ rigid modes dropped, guided 2.5D with axial_wavenumber), the Rayleigh wave of a 
 niobate SAW (free and metallised surface), the validation rules and the 'solid_bloch_band_diagram' and
 'solid_bloch_hexagonal_bands' templates; definition registers them."""
 import cmath
+import copy
 import math
 
 import numpy as np
@@ -73,7 +74,8 @@ def _band_error(measured, expected):
 # (triangles, plane strain) and strained_plane_stress: stress_stiffening with initial_stress_xx S = 20 GPa and a cooling
 # whose thermal stress T = -E alpha dT / (1 - 2 nu) (plane stress 1 - nu) stays too, as the cell keeps its size (static
 # state u = 0 at phase 1, no supports): rho omega^2 = rho c^2 |q|^2 + (S + T) q_x^2 + T q_y^2 of q = k + G, plane stress
-# c_L^2 = E / ((1 - nu^2) rho). Tolerances from the measured errors (Q1 ~2.5e-3 at the 6th band, P2 ~1e-4).
+# c_L^2 = E / ((1 - nu^2) rho); strained is the last value of a reused sweep of k from Gamma (0, k / 2, k): one build, the
+# static state of the first value. Tolerances from the measured errors (Q1 ~2.5e-3 at the 6th band, P2 ~1e-4).
 _BULK_SIZE = 1.0 * UM
 _BULK_K = (0.3 * math.pi / _BULK_SIZE, 0.17 * math.pi / _BULK_SIZE)
 _BULK_KZ = 0.4 * math.pi / _BULK_SIZE
@@ -106,8 +108,14 @@ def _bulk_spec(run):
         features = (FeatureSpec('cooling', 'temperature_change', ['all'], {'delta_T': _BULK_COOLING}),)
         materials = [MaterialSpec('medium', selection=['all'], properties=_elastic(
             youngs_modulus, poisson_ratio, rho=density, alpha=_BULK_ALPHA, initial_stress_xx=_BULK_STRESS))]
-    return _cell_spec(f'Self-test: 2D Bloch bulk bands ({run})', (_BULK_SIZE, _BULK_SIZE), kind, step, settings,
+    if run == 'strained':   # target: between the rigid translations of Gamma and the first band
+        settings.update(bloch_kx=f'k_scale * {k_x!r}', bloch_ky=f'k_scale * {k_y!r}', target_frequency=1e6)
+    spec = _cell_spec(f'Self-test: 2D Bloch bulk bands ({run})', (_BULK_SIZE, _BULK_SIZE), kind, step, settings,
                       features, count=count, materials=materials)
+    if run == 'strained':
+        spec.parameters = [ParameterSpec('k_scale', 1.0, 'k over the k of the other runs')]
+        spec.study.sweep = SweepSpec('k_scale', [0.0, 0.5, 1.0], reuse_build=True)
+    return spec
 
 
 def _strained_lines(plane_stress):
@@ -147,6 +155,8 @@ def _check_bulk(results_by_name):
         errors[run] = _band_error(measured[run], expected)
         tolerances[run] = _BULK_RUNS[run][2]
         details[run] = {'measured_Hz': measured[run], 'expected_Hz': list(expected)}
+    builds = results_by_name['strained'].summary()['sweep']['builds']
+    errors['builds of the reused sweep'], tolerances['builds of the reused sweep'] = float(builds - 1), 0.5
     return scaled_worst_result(errors, tolerances, **details)
 
 
@@ -470,6 +480,13 @@ def _check_rules(_):
     free = _rules_base(TENSOR_MESH, bloch_kx=0.0)
     free.physics[0].features = [feature for feature in free.physics[0].features if feature.type != 'fixed']
     cases['free_trivial_phase'] = (free, 'error', 'can slide')
+    swept = _rules_base(TRIANGLE_MESH, bloch_kx='k_scale * 1e6')
+    swept.physics[0].features, swept.parameters = [], [ParameterSpec('k_scale', 1.0, '')]
+    swept.study.sweep = SweepSpec('k_scale', [1.0, 0.0], reuse_build=True)
+    cases['reused_sweep_to_gamma'] = (swept, 'error', 'sweep value 2 (k_scale = 0): physics solid: with every')
+    single = copy.deepcopy(swept)
+    single.study.sweep = SweepSpec('k_scale', [1.0, 0.5])
+    cases['reuse_suggested'] = (single, 'info', 'with reuse_build the model is built')
     cases['ignored_bloch_ky'] = (_rules_base(bloch_ky=1e6), 'warning', 'bloch_ky')
     errors, details = {}, {}
     for name, (spec, level, text) in cases.items():
@@ -519,7 +536,7 @@ def solid_bloch_band_diagram_spec():
                              features=[FeatureSpec(_TABLE, 'resonance_table')])],
         meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=0.1e-6)],
         study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _TEMPLATE_BANDS},
-                        sweep=SweepSpec('k_fraction', list(_TEMPLATE_K_FRACTIONS))))
+                        sweep=SweepSpec('k_fraction', list(_TEMPLATE_K_FRACTIONS), reuse_build=True)))
 
 
 # ---- template 'solid_bloch_hexagonal_bands': one primitive cell of a hexagonal crystal, Gamma-M-K-Gamma ----
@@ -553,7 +570,7 @@ def solid_bloch_hexagonal_bands_spec():
                              features=[FeatureSpec(_TABLE, 'resonance_table')])],
         meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=0.1e-6)],
         study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 6},
-                        sweep=SweepSpec('k_path', list(_HEXAGONAL_K_PATH))))
+                        sweep=SweepSpec('k_path', list(_HEXAGONAL_K_PATH), reuse_build=True)))
 
 
 BLOCH_2D_CASES = (
@@ -568,7 +585,8 @@ BLOCH_2D_CASES = (
                      'gamma_triangles (k = 0, target 0.5 c_T / a: the two free translations counted and dropped, the '
                      '4-fold c_T 2 pi / a band), strained / strained_plane_stress (triangles, stress_stiffening: an '
                      'initial stress along x and a cooling, both kept by the cell of fixed size, against rho omega^2 = '
-                     'rho c^2 |q|^2 + q . sigma q, q = k + G). Pins both periodic identifications (sides, corners), the complex '
+                     'rho c^2 |q|^2 + q . sigma q, q = k + G; strained as the last value of a sweep 0, k / 2, k with '
+                     'reuse_build: one build). Pins both periodic identifications (sides, corners), the complex '
                      'Hermitian pencil, the periodic rigid-mode counts and the guided Bloch pencil. measured = error = '
                      'the worst deviation in tolerance units, tolerance 1.'),
         specs=lambda: {run: _bulk_spec(run) for run in _BULK_RUNS}, check=_check_bulk),
@@ -632,6 +650,7 @@ BLOCH_2D_CASES = (
                      'or on the rectangular-cell mesh, the frequency_response study, a support on a periodic face, a '
                      'PML on a periodic face, geometry axisymmetric, geometric_nonlinearity and a free cell at '
                      'bloch_k 0 with target 0; no error for stress_stiffening or a stationary cell without supports (an '
-                     'info); a warning for bloch_ky with periodic_y off. error = failed items, tolerance 1.'),
+                     'info); an error for a reused sweep that reaches k = 0 with target 0, an info that suggests '
+                     'reuse_build; a warning for bloch_ky with periodic_y off. error = failed items, tolerance 1.'),
         specs=dict, check=_check_rules),
 )

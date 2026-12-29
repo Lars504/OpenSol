@@ -48,9 +48,9 @@ from .schema import (ADAPTATION_METHODS, BACKENDS, DERIVED_OPERATIONS, EIGENFREQ
                      THERMAL_NOISE_STUDY, Issue, ValidationContext, check_value, conformal_boundaries_physics,
                      coupling_role_text, coupling_type_accepts, coupling_writes, default_precision_ignored,
                      effective_coupling_every, with_default_precision, with_node_precision, feature_precision_misfit,
-                     fill_defaults, get_registry, memory_check_level, model_check_level, output_field_names,
+                     fill_defaults, get_registry, memory_check_level, model_check_level, node_label, output_field_names,
                      param_visible, physics_scalar_outputs, reference_names, refusal_issue,
-                     restricted_feature_precisions, short_repr,
+                     resolve_values, restricted_feature_precisions, short_repr,
                      soft_range_problem, solver_backend, solver_grid, solver_misfit, state_field_names,
                      subpixel_smoothing_physics, valid_every)
 from .spec import (OUTER_FACES, OUTER_FACES_3D, PART_SEPARATOR, REFINEMENT_PLACES, RESERVED_ENTITY_NAMES, SWEEP_SPACINGS,
@@ -181,6 +181,7 @@ class _Validator:
         self.scalar_names = set()   # '<physics>_<scalar>' of scalar outputs (check_physics, target_scalar_outputs)
         self.mesh_inputs_ok = True  # False when physics settings / boundary providers (mesh estimate inputs) fail
         self.painted_materials = set()   # names of the materials that fill cells (_check_material_overrides)
+        self._base_errors = {}   # physics name -> _issue_key of its errors at the base values
         self.empty_object_messages = {}   # (mesh name, domain object) -> warning when it selects no cell, else None
 
     def run(self):
@@ -2194,11 +2195,7 @@ class _Validator:
             return
         self.info(path, f'parameter study: {len(resolved.labels):,} runs of the study'
                         + ('' if parameter_study.reuse_build else ', each with its own build'))
-        if parameter_study.reuse_build:
-            from .sweep_reuse import reuse_issues
-            issues, ok = self._call(path, 'the reuse_build check', reuse_issues, self.spec, self.registry)
-            for issue in (issues if ok else ()):
-                self.append(issue)
+        self._check_reuse(path, parameter_study)
         if not self._sweep_base_ok():
             return
         for index in checked_runs(resolved):
@@ -2492,11 +2489,8 @@ class _Validator:
             self.error(path, f'sweep keep_fields must be true or false, got {short_repr(sweep.keep_fields)}')
         if not isinstance(sweep.reuse_build, bool):
             self.error(path, f'sweep reuse_build must be true or false, got {short_repr(sweep.reuse_build)}')
-        elif sweep.reuse_build:
-            from .sweep_reuse import reuse_issues   # only reused sweeps load it
-            issues, ok = self._call(path, 'the reuse_build check', reuse_issues, self.spec, self.registry)
-            for issue in (issues if ok else ()):
-                self.append(issue)
+        else:
+            self._check_reuse(path, sweep)
         if not isinstance(sweep.values, list):
             self.error(path, f'the sweep values must be a list of numbers, got {short_repr(sweep.values)}')
             return
@@ -2556,6 +2550,9 @@ class _Validator:
         if parameter_errors:
             name, message = next(iter(parameter_errors.items()))
             return f"parameter '{name}': {message}", 'error'
+        problem = self._followed_setting_problem(values, parameters)
+        if problem is not None:
+            return problem, 'error'
         reach = getattr(self, '_sweep_reach', None)   # (parameters, reach the build): one answer per validation
         if reach is None or reach[0] != tuple(values):
             from .sweep_reuse import reaches_build
@@ -2600,6 +2597,44 @@ class _Validator:
         if self.host_budget is not None and estimate.host > self.host_budget:
             text = _host_memory_text(estimate, self.host_budget, self.spec)
             return f'{text}; or narrow the sweep range{pending}', level
+        return None
+
+    def _check_reuse(self, path, varied):
+        """reuse_build of a sweep or parameter study: what refuses it, or without it an info where it would serve."""
+        from .sweep_reuse import reuse_issues, reuse_suggestion
+        if varied.reuse_build:
+            issues, ok = self._call(path, 'the reuse_build check', reuse_issues, self.spec, self.registry)
+            for issue in (issues if ok else ()):
+                self.append(issue)
+            return
+        suggestion, ok = self._call(path, 'the reuse_build check', reuse_suggestion, self.spec, self.registry)
+        if ok and suggestion:
+            self.info(path, suggestion)
+
+    def _followed_setting_problem(self, values, parameters):
+        """Reused builds: the first error a physics' validate has at these parameters and not at the base ones, of the
+        physics with a setting that follows the swept parameters (a kept build is validated at the first value only);
+        None without one."""
+        from .sweep_reuse import live_parameter_names, value_names, varied_study
+        if getattr(varied_study(self.spec)[0], 'reuse_build', None) is not True:
+            return None
+        live = live_parameter_names(self.spec, *values)
+        for physics, physics_type, base_values in self.physics_entries:
+            if (base_values is None or physics_type.validate is None
+                    or all(value_names(physics.settings.get(param.name)).isdisjoint(live)
+                           for param in physics_type.settings if param.follows_parameters)):
+                continue
+
+            def errors(context, settings, physics=physics, physics_type=physics_type):
+                with context.on_mesh(self._physics_mesh(physics, physics_type)):
+                    return [issue for issue in physics_type.validate(context, physics, settings) or ()
+                            if issue.level == 'error']
+            if physics.name not in self._base_errors:
+                self._base_errors[physics.name] = {_issue_key(issue) for issue in errors(self.vctx, base_values)}
+            for issue in errors(replace(self.vctx, parameters=parameters),
+                                resolve_values(physics_type.settings, physics.settings, parameters)):
+                if _issue_key(issue) not in self._base_errors[physics.name]:
+                    return f'{node_label(issue.path)}: {issue.message}'
         return None
 
     # ---- derived values and analytic curves ----

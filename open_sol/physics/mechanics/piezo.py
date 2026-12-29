@@ -142,6 +142,13 @@ def polarisation_load(polarisation_x, polarisation_y, dx_elements, dy_elements):
     return load.reshape(-1)
 
 
+def _check_ground(masters, label) -> None:
+    """ValueError without a voltage electrode (masters of _electrode_map: phi undetermined)."""
+    if all(master is not None for master in masters):
+        raise ValueError(f'{label()}: a piezoelectric solve needs at least one electrode with connection voltage (0 V = '
+                         'ground), else the potential has no reference and the system is singular')
+
+
 def _electrode_map(electrodes, n_dofs, potential_dofs, scale, label, require_ground=True):
     """(G host CSR, held phi dofs, tied phi dofs, master dof per electrode (None for voltage ones; floating and
     resistive_load ones are tied)) over n_dofs coupled dofs, every potential dof scaled by s; ValueError for an empty
@@ -171,9 +178,8 @@ def _electrode_map(electrodes, n_dofs, potential_dofs, scale, label, require_gro
             columns[dofs[1:]] = dofs[0]
             tied[dofs[1:]] = True
             masters.append(int(dofs[0]))
-    if require_ground and all(master is not None for master in masters):
-        raise ValueError(f'{label()}: a piezoelectric solve needs at least one electrode with connection voltage (0 V = '
-                         'ground), else the potential has no reference and the system is singular')
+    if require_ground:
+        _check_ground(masters, label)
     column_map = scipy.sparse.csr_matrix((values, (np.arange(n_dofs), columns)), shape=(n_dofs, n_dofs))
     return column_map, held, tied, tuple(masters)
 
@@ -260,13 +266,29 @@ class PiezoSystem:
                 raise ValueError(f"{self._label()}: {electrode.connection} electrode '{electrode.name}' touches a "
                                  'periodic side: a tied potential there would contradict its periodic image (keep it '
                                  'inside the cell, or use connection voltage)')
-        ties = scipy.sparse.csr_matrix((phase, (identity, master)), shape=(n_dofs, n_dofs))
-        self._bloch_phase, self._bloch_master = phase, master
-        self._drive_map = (self.column_map @ ties).tocsr()
+        self._bloch_master = master
+        self._tie_phase(phase)
         self._drive_free = self.free & ~paired
         static_ties = scipy.sparse.csr_matrix((np.ones(n_dofs), (identity, master)), shape=(n_dofs, n_dofs))
         self._static_map = (self.column_map @ static_ties).tocsr()
         self._static_reduced = None   # its congruence: made by the first static solve
+
+    def _tie_phase(self, phase) -> None:
+        import scipy.sparse
+        master = self._bloch_master
+        ties = scipy.sparse.csr_matrix((phase, (np.arange(master.size), master)), shape=(master.size, master.size))
+        self._bloch_phase = phase
+        self._drive_map = (self.column_map @ ties).tocsr()
+
+    def set_bloch_phase(self, phase, require_ground) -> None:
+        """New phases of the kept ties (None: a cell tied only in its prolongation) for the modal and driven solves; the
+        operator, the static solves (phase 1) and the pairing stay. ValueError without a ground electrode where
+        require_ground."""
+        if require_ground:
+            _check_ground(self.masters, self._label)
+        if phase is not None:
+            self._tie_phase(np.asarray(phase))
+        self._harmonic, self._harmonic_inputs = None, (None, None)   # reduced on the old phases
 
     def set_static_cell(self, gauge, dead_load, bloch=None) -> None:
         """What the static solves of a periodic cell need: the gauge of its free rigid motions (bloch3d.CellGauge over

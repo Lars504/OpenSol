@@ -504,10 +504,16 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             system.solve(self._total_load())
             if self.out_of_plane == GENERALIZED_PLANE_STRAIN:
                 self._solve_generalized()
+        self._show_static()
+        self._loads_dirty = False
+
+    def _show_static(self):
         self._shows_mode = self._shows_harmonic = False
         self.selected_resonance = None
         self._write_outputs(green_lagrange=self.geometric_nonlinearity)
-        self._loads_dirty = False
+
+    def _set_cell_phases(self) -> None:
+        self.system.set_bloch_k(self.bloch_k)
 
     # --- geometric nonlinearity (total-Lagrangian Newton) ----
 
@@ -611,6 +617,8 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         system = self.system
         if system.operator_dirty:
             self._assemble()
+        if (kept := self._kept_static(with_loads)) is not None:
+            return kept
         initial = self._initial_stress()
         rows = self._stress_rows()
         refused = self._static_refused()
@@ -660,6 +668,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         else:
             geometric = None if stress is None else system.geometric_stiffness(stress)
         self._prestress = (bool(with_loads), geometric, text, tangent)
+        self._keep_static(with_loads and not refused)
         if not refused:   # the pencil / harmonic factorisations follow: free the static factor (cuDSS: device memory)
             system.release_factor()
         return text
@@ -756,14 +765,16 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         """Write a coupled slot: one value per element (a triangle target of a mesh transfer, or this mesh's own)."""
         if name not in self.source_slots:
             raise ValueError(f"{self._label()} accepts sources {', '.join(self.source_slots)}; got '{name}'")
-        self._ensure_outputs()   # pending outputs belong to the inputs of their solve (the temperature change)
-        self._drop_host_inputs()
         xp = self.domain.xp
         values = xp.asarray(array, dtype=DTYPE).reshape(-1)
         target = self._slot_array(name)
         if values.size != target.size:
             raise ValueError(f"{self._label()}: source '{name}' needs one value per element ({target.size}), got "
                              f'{values.size}')
+        if self.kept_input(target, values):
+            return
+        self._ensure_outputs()   # pending outputs belong to the inputs of their solve (the temperature change)
+        self._drop_host_inputs()
         xp.copyto(target, values)
         self._loads_dirty = True
         self._prestress = None
@@ -907,19 +918,17 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             self._prestress = None
 
     def reset_records(self) -> None:
-        """RerunSolver (reused sweep build): clear the probe and frequency records, drop a kept static state (prestress)
-        and mark the loads dirty, so the next study run solves afresh; the last converged nonlinear state stays the
-        Newton start."""
+        """RerunSolver (reused sweep build): clear the probe and frequency records; the next study run solves the static
+        state afresh, a linear solid keeps it while no input changes (sweep_state); the last converged nonlinear state
+        stays the Newton start."""
         for probe in self.probes:
             probe.clear()
         reset_fatigue(self)
         self.reset_frequency_response()
         self._drive_columns = None   # the next frequency_response run binds its physics drives afresh
-        if self.prestressed:
-            self._prestress = None
         if self.electrostatic_bias is not None:
             self.electrostatic_bias.reset()
-        self._loads_dirty = True
+        self.reset_static()
         self._reset_dynamic_state()   # a rerun starts its dynamics afresh
 
     def add_body_force(self, mask, f_x, f_y) -> None:
@@ -962,7 +971,10 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             if t_x.size != n_edges or t_y.size != n_edges:
                 raise ValueError(f'{self._label()}: a coupled traction needs one value per mesh edge ({n_edges}), '
                                  f'got {t_x.size} / {t_y.size}')
-            self._coupled_traction = (np.asarray(edges, dtype=np.int64), t_x, t_y)
+            traction = (np.asarray(edges, dtype=np.int64), t_x, t_y)
+            if self._coupled_traction is not None and all(map(self.kept_input, self._coupled_traction, traction)):
+                return
+            self._coupled_traction = traction
         self._loads_dirty = True
         if self.prestressed:   # as add_edge_traction
             self._prestress = None
@@ -1099,9 +1111,10 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         if system.n_rigid_motions and lowest_target is not None and lowest_target <= 0.0:
             raise ValueError(f'{self._label()}: {system.n_rigid_motions} rigid motion(s) are free and the target '
                              'frequency is 0, where K - 0 M is singular: set the target > 0 or add supports')
-        self.modal_mass = system.mass(self._solid_density('an eigenfrequency study'))
+        self.modal_mass = self._per_sweep('modal mass', lambda: system.mass(
+            self._solid_density('an eigenfrequency study')))
         stiffness = self._pencil_stiffness(with_loads=self.modal_loads)
-        loss = self._stiffness_loss()
+        loss = self._per_sweep('stiffness loss', self._stiffness_loss)
         components = system.components
         bloch = system.bloch   # periodic sides: x = P x_r of the Bloch masters (planar, so no axis tie beside it)
         prolongation = (system.prolongation if bloch is None

@@ -798,6 +798,9 @@ def pml_sweep_issues(vctx, settings_values, path, names, default_reflection) -> 
 
 
 STATIC_CELL_STUDIES = (STATIONARY_STUDY, TIME_DEPENDENT_STUDY)   # static solves of a periodic cell (every bloch_k 0)
+REUSED_SWEEP_HELP = (
+    'A sweep with reuse_build follows it (triangles and tetrahedra): only the phases change, the assembly and the '
+    'static state of a linear solid are kept.')
 STATIC_CELL_HELP = (
     'Stationary (time_dependent without inertia), every bloch_k 0: the static state of the infinite structure. No '
     'support is needed: the displacement is then fixed only up to a shift (shown with zero mean) and no hold bends the '
@@ -1661,6 +1664,7 @@ def stiffness_follows_state(context):
 
 
 # ---- reused sweep builds (SweepSpec.reuse_build; model.sweep_reuse) ----
+BLOCH_K_SETTINGS = frozenset({'bloch_kx', 'bloch_ky', 'bloch_kz'})
 FOLLOWING_LOAD_NAMES = frozenset({'f_x', 'f_y', 'f_z', 't_x', 't_y', 't_z', 'pressure', 'u_x', 'u_y', 'u_z'})
 
 
@@ -1668,6 +1672,23 @@ def following(params, names=FOLLOWING_LOAD_NAMES):
     """params with follows_parameters set on those named in names (the load / held values a kept sweep build re-sets:
     their apply wires follow_load / follow_held_values on every grid kind)."""
     return tuple(replace(param, follows_parameters=True) if param.name in names else param for param in params)
+
+
+def follow_bloch_k(ctx, solver, physics_spec, values, axes):
+    """Sweep follower of the Bloch wave vector (settings bloch_k<axis>): the solver re-phases its kept cell
+    (sweep_state.SweptSolid.set_bloch_k)."""
+    solver.bloch_follows = ctx.follow_parameters(
+        physics_spec.settings, values, [f'bloch_k{axis}' for axis in axes],
+        lambda *bloch_k: solver.set_bloch_k(bloch_k), solver, f"physics '{physics_spec.name}'")
+
+
+def static_state_kept(context) -> bool:
+    """Time estimate of a later value of a reused sweep that changes the Bloch wave vector only: the linear FEM solid
+    keeps its static state, K, M and loss stiffness (sweep_state)."""
+    if not (context.continues_previous and context.live_parameters):
+        return False
+    from ...model.sweep_reuse import reaches_only   # reused sweeps only
+    return reaches_only(context.spec, context.registry, context.live_parameters, BLOCH_K_SETTINGS)
 
 
 def follow_load(ctx, solver, feature_spec, values, names, add_change):

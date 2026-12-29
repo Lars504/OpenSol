@@ -44,7 +44,8 @@ from . import (definition3d, definition_beam, definition_frame, definition_nonli
 from .coupling import SOLID_TIMING_TEXT, heat_to_structure
 from .definition_brillouin import (BRILLOUIN_SCATTERING_FEATURE, brillouin_issues, brillouin_memory_items,
                                    brillouin_time_items)
-from .definition_bloch2d import (BAND_TEMPLATE_2D, HEXAGONAL_TEMPLATE_2D, bloch_issues_2d, complex_bloch_pencil_2d,
+from .definition_bloch2d import (AXES_2D, BAND_TEMPLATE_2D, HEXAGONAL_TEMPLATE_2D, bloch_issues_2d,
+                                complex_bloch_pencil_2d,
                                 periodic_axes_2d, periodic_params_2d, solver_periodic_arguments,
                                 trivial_bloch_phase_2d)
 from .definition_buckling import (BUCKLING_STUDIES, buckling_issues, buckling_table_feature, with_buckling_memory,
@@ -62,14 +63,14 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, OUTLINE_SHA
                                 TED_MATERIAL_PROPERTIES, VISCOELASTIC_PROPERTIES, apply_body_force,
                                 apply_temperature_change, background_context, displacement_param,
                                 duffing_features, duffing_static_solves, eigen_search_issues,
-                                follow_held_values, follow_load, following, free_body_allowed,
+                                follow_bloch_k, follow_held_values, follow_load, following, free_body_allowed,
                                 frequency_probe_feature, initial_stress_materials, material_issues, materials_setting,
                                 mixed_formulation, modal_kept_count, modal_resonance_count, modal_study_issues,
                                 model_mirror_issues, nonlinear_state_infos, outer_faces, piezo_material_issues,
                                 pyroelectric_solid_issues,
                                 pml_crossing_issues, pml_sweep_issues, prestress_issues, register_support,
                                 resonance_table_feature, shown_state_count, solid_linear_solver, solid_outline_edges,
-                                solid_scalar_dofs, solid_share, solid_study, static_background,
+                                solid_scalar_dofs, solid_share, solid_study, static_background, static_state_kept,
                                 stiff_material_names, stiffness_follows_state, support_holders, support_result,
                                 symmetry_issues,
                                 thermoelastic_damping_feature, union_masks)
@@ -1266,24 +1267,26 @@ def _create_solid(ctx, physics_spec, values):
     if ctx.domain.grid_kind == TRIANGLE_MESH:
         runtimes = ctx.solvers(physics_spec.name)
         solid_type = PiezoSolidFEMPhysics if values['piezoelectric'] else SolidMechanicsFEMPhysics
-        return solid_type(ctx.domain, linear_solver=runtimes.get('linear'),
-                          eigen_solver=runtimes.get('eigen'), target_frequency=values['target_frequency'],
-                          geometry=values['geometry'], out_of_plane=values['out_of_plane'],
-                          thickness=values['thickness'], discretization=values['discretization'],
-                          axial_force=values['axial_force'], bending=values['bending'],
-                          bending_moment_x=values['bending_moment_x'],
-                          bending_moment_y=values['bending_moment_y'],
-                          stress_stiffening=values['stress_stiffening'],
-                          free_body=free_body_allowed(solid_study(ctx.spec, physics_spec.name), values),
-                          azimuthal_order=_azimuthal_order(values), pml_faces=_pml_faces(values),
-                          pml_reflection=values['pml_reflection'],
-                          geometric_nonlinearity=values['geometric_nonlinearity'],
-                          load_steps=values['load_steps'],
-                          nonlinear_tolerance=values['nonlinear_tolerance'],
-                          nonlinear_max_iterations=values['nonlinear_max_iterations'],
-                          tangent_update=values['tangent_update'], formulation=values['formulation'],
-                          dynamics=dynamics_settings(ctx, physics_spec, values),
-                          axial_wavenumber=guided, **solver_periodic_arguments(values))
+        solid = solid_type(ctx.domain, linear_solver=runtimes.get('linear'),
+                           eigen_solver=runtimes.get('eigen'), target_frequency=values['target_frequency'],
+                           geometry=values['geometry'], out_of_plane=values['out_of_plane'],
+                           thickness=values['thickness'], discretization=values['discretization'],
+                           axial_force=values['axial_force'], bending=values['bending'],
+                           bending_moment_x=values['bending_moment_x'],
+                           bending_moment_y=values['bending_moment_y'],
+                           stress_stiffening=values['stress_stiffening'],
+                           free_body=free_body_allowed(solid_study(ctx.spec, physics_spec.name), values),
+                           azimuthal_order=_azimuthal_order(values), pml_faces=_pml_faces(values),
+                           pml_reflection=values['pml_reflection'],
+                           geometric_nonlinearity=values['geometric_nonlinearity'],
+                           load_steps=values['load_steps'],
+                           nonlinear_tolerance=values['nonlinear_tolerance'],
+                           nonlinear_max_iterations=values['nonlinear_max_iterations'],
+                           tangent_update=values['tangent_update'], formulation=values['formulation'],
+                           dynamics=dynamics_settings(ctx, physics_spec, values),
+                           axial_wavenumber=guided, **solver_periodic_arguments(values))
+        follow_bloch_k(ctx, solid, physics_spec, values, AXES_2D)
+        return solid
     return SolidMechanicsPhysics(ctx.domain, linear_solver=solid_linear_solver(ctx, physics_spec),
                                  target_frequency=values['target_frequency'],
                                  eigen_solver=ctx.solvers(physics_spec.name).get('eigen'), axial_wavenumber=guided,
@@ -2317,10 +2320,13 @@ def _fem_time_estimate(settings_values, mesh, context):
         shift_work, _ = eigen_search_counts(context)   # one shift-invert per shift of the search
         # guided: + dK / dk_z of the group velocities (+ its loss part)
         slopes = 1.0 + float(bool(loss)) if _guided_triangles(settings_values, study) else 0.0
-        items = (te.TimeItem(STIFFNESS_ASSEMBLY_ITEM, 'assembly', (2.0 if pml else 1.0) + slopes, 'exact',
-                             assembly_ops),
-                 te.TimeItem(CONSISTENT_MASS_ITEM, 'assembly', 1.0, 'exact', assembly_ops),
-                 *_fem_pencil_items(entries, assembly_ops, loss, complex_pencil),
+        kept = static_state_kept(context)   # K, M, the loss stiffness and the static state of the previous k
+        assemblies = () if kept else (
+            te.TimeItem(STIFFNESS_ASSEMBLY_ITEM, 'assembly', (2.0 if pml else 1.0) + slopes, 'exact', assembly_ops),
+            te.TimeItem(CONSISTENT_MASS_ITEM, 'assembly', 1.0, 'exact', assembly_ops))
+        items = (*assemblies,
+                 *(item for item in _fem_pencil_items(entries, assembly_ops, loss, complex_pencil)
+                   if not (kept and item.label == LOSS_ASSEMBLY_ITEM)),
                  te.TimeItem(MODE_OUTPUTS_ITEM, 'resonance', ops=io_ops, **kept_resonance_count(context)))
         overlaps = ('optomechanical overlap tables',) if study in OPTOMECHANICAL_STUDIES else ()
         # ModalPencil._n_wanted: a PML shell asks n_resonances more (its PML modes are filtered out)
@@ -2333,7 +2339,7 @@ def _fem_time_estimate(settings_values, mesh, context):
             not host and _static_state_solved(settings_values, context, True) and linear is not None
             and linear.values.get('back_end') in CUDSS_BACK_ENDS)
         heating = light_heating_time(settings_values, mesh, context)
-        return te.combine((te.TimeEstimate(items, not_estimated=overlaps), *prestress(with_loads=True),
+        return te.combine((te.TimeEstimate(items, not_estimated=overlaps), *prestress(with_loads=True, kept=kept),
                            *(() if heating is None else (heating,)),
                            context.solver_work('eigen', unknowns=unknowns, nnz=entries,
                                                value_bytes=(2 * FLOAT64_BYTES if complex_pencil or bloch
@@ -2392,7 +2398,8 @@ def _fem_time_estimate(settings_values, mesh, context):
                                    rhs=1.0 if complex_factor else 2.0, solves_kind=sweep['solves_kind'],
                                    factorizations=sweep['factorizations'],
                                    factorizations_kind=sweep['factorizations_kind'], device_values=True, **scales)
-        return te.combine((te.TimeEstimate(items), drives, work, *prestress(with_loads=False),
+        return te.combine((te.TimeEstimate(items), drives, work,
+                           *prestress(with_loads=False, kept=static_state_kept(context)),
                            *_reduced_sweep_extra_time(sweep, (_harmonic_host_solve(unknowns, complex_factor,
                                                                                    scale=_FEM_FILL_FACTOR),))))
     per_step, follows, outer_solves, kind, assemblies, assemblies_kind, solves = _static_counts(settings_values, context)
@@ -2450,13 +2457,15 @@ def _static_state_solved(settings_values, context, with_loads) -> bool:
             and not _static_refusal(settings_values, context))
 
 
-def _fem_prestress_time(settings_values, context, unknowns, entries, assembly_ops, io_ops, with_loads) -> tuple:
+def _fem_prestress_time(settings_values, context, unknowns, entries, assembly_ops, io_ops, with_loads,
+                        kept=False) -> tuple:
     """(TimeEstimate, ...) of solve_static_state before the pencils (stress_stiffening, once; () without it):
     with_loads (modal studies) the static solve of every load, else (frequency_response) the relaxation of an initial
     stress: free-dof restriction and upload, one 'linear' factorisation and back substitution (+ generalized plane
     strain unit solves), loads and outputs (with_loads only); none when an azimuthal order or a free body (no enabled
     support, no PML ring) refuses it. Then the K_sigma assembly (+ the stress at its rule points, priced as a solve's
-    loads and outputs) and the pattern_sum K + K_sigma, when a static state or an initial stress gives a stress."""
+    loads and outputs) and the pattern_sum K + K_sigma, when a static state or an initial stress gives a stress. kept:
+    a later value of a reused band sweep, the sum alone."""
     if not settings_values.get('stress_stiffening'):
         return ()
     initial = any(context.material_sets(name) for name in PRESTRESS_ARRAYS)
@@ -2465,10 +2474,11 @@ def _fem_prestress_time(settings_values, context, unknowns, entries, assembly_op
     if not (solved or initial):
         return ()
     value_bytes = 2 * FLOAT64_BYTES if pml else FLOAT64_BYTES   # an elastic PML stretches K and K_sigma (complex)
-    estimates = [te.TimeEstimate((
-        te.TimeItem(K_SIGMA_ITEM, 'assembly', 1.0, 'exact', assembly_ops + io_ops),
-        te.TimeItem(K_SIGMA_SUM_ITEM, 'assembly', 1.0, 'exact',
-                    (pattern_sum_stream(2, value_bytes, entries),))))]
+    pencil_sum = te.TimeItem(K_SIGMA_SUM_ITEM, 'assembly', 1.0, 'exact', (pattern_sum_stream(2, value_bytes, entries),))
+    if kept:
+        return (te.TimeEstimate((pencil_sum,)),)
+    estimates = [te.TimeEstimate((te.TimeItem(K_SIGMA_ITEM, 'assembly', 1.0, 'exact', assembly_ops + io_ops),
+                                  pencil_sum))]
     if solved:   # the unstretched real K: scipy K[free][:, free], then its CSR to the run backend (system_fem._solve_free)
         csr_entry_bytes = FLOAT64_BYTES + INT32_BYTES
         static_items = [te.TimeItem(STATIC_UPLOAD_ITEM, 'solve', 1.0, 'exact',

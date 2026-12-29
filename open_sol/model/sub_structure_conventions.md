@@ -634,8 +634,11 @@ Masks and paint order:
   that `_material_follows` accepts.
 - The apply (or create) of a flagged value sets the build value first, then calls `BuildContext.follow_parameters`
   (mechanics: `follow_load`, `follow_held_values`). Followers keep host data only.
-- Feature values and settings are not checked against their range per value (materials are): flag only unbounded
-  params, or check the bounds in the setter, whose ValueError fails that value.
+- `follow_parameters` returns whether the value really follows this sweep.
+- Validation: a physics with a following setting that the sweep reaches has its `validate` called at every value
+  (`_followed_setting_problem`). Feature values are not checked against their range per value (materials are): flag
+  only unbounded params, or check the bounds in the setter, whose ValueError fails that value.
+- `check` only suggests reuse_build (`reuse_suggestion`); a run never switches it on.
 - `state_dependent` on a material property promises that the solver reads the array again on `materials_changed`. A
   coupling that keeps such an array names it in `CouplingType.kept_material_arrays`.
 - The build is kept only if every physics is a `RerunSolver`, every live value found a follower (`unfollowed_values`
