@@ -30,24 +30,24 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/heat/: lines 1149-1193
 - open_sol/physics/magnetic/: lines 1195-1361
 - open_sol/physics/mechanics/: lines 1363-1641
-- open_sol/physics/membrane/: lines 1643-1669
-- open_sol/physics/migration/: lines 1671-1679
-- open_sol/physics/moisture/: lines 1681-1689
-- open_sol/physics/nlfd/: lines 1691-1724
-- open_sol/physics/particles/: lines 1726-1734
-- open_sol/physics/pde/: lines 1736-1748
-- open_sol/physics/potential/: lines 1750-1843
-- open_sol/physics/semiconductor/: lines 1845-1917
-- open_sol/physics/species/: lines 1919-1928
-- open_sol/physics/superfluid/: lines 1930-2056
-- open_sol/plane_wave/: lines 2058-2064
-- open_sol/quantum/: lines 2066-2082
-- open_sol/quantum_well/: lines 2084-2091
-- open_sol/rcwa/: lines 2093-2102
-- open_sol/solvers/: lines 2104-2128
-- open_sol/thin_film/: lines 2130-2136
-- open_sol/viz/: lines 2138-2156
-- open_sol/web/: lines 2158-2195
+- open_sol/physics/membrane/: lines 1643-1671
+- open_sol/physics/migration/: lines 1673-1681
+- open_sol/physics/moisture/: lines 1683-1691
+- open_sol/physics/nlfd/: lines 1693-1726
+- open_sol/physics/particles/: lines 1728-1736
+- open_sol/physics/pde/: lines 1738-1750
+- open_sol/physics/potential/: lines 1752-1845
+- open_sol/physics/semiconductor/: lines 1847-1919
+- open_sol/physics/species/: lines 1921-1930
+- open_sol/physics/superfluid/: lines 1932-2058
+- open_sol/plane_wave/: lines 2060-2066
+- open_sol/quantum/: lines 2068-2084
+- open_sol/quantum_well/: lines 2086-2093
+- open_sol/rcwa/: lines 2095-2104
+- open_sol/solvers/: lines 2106-2130
+- open_sol/thin_film/: lines 2132-2138
+- open_sol/viz/: lines 2140-2158
+- open_sol/web/: lines 2160-2197
 
 ## open_sol/
 
@@ -1646,11 +1646,13 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `beam_spot.py`: Beam-spot optomechanical coupling of membrane vibration modes (membrane in the middle of a Fabry-Perot cavity, beam normal to the film): per resonance of the last eigen-solve the overlap of a Gaussian intensity spot with the mode, the ...
 - `bending_fem.py`: Plate bending of the membrane on Lagrange P2 triangles: the C0 interior penalty form of D del^4 w on the isoparametric P2 map (Hessian volume term, normal-moment / slope-jump edge terms, Nitsche slope holds on clamped edges), its fem.pml ...
 - `definition.py`: Model-layer definition of the 'membrane' physics type (a tensioned film, optionally with plate bending, on triangle meshes and in 1D models; settings, tension / areal density / loss / bending vocabulary, clamps, supports, loads, probes, ...
+- `definition_sparameters.py`: Model feature 'sparameters' of the membrane type: the complete S matrix between the guided modes of every port in one frequency_response run (runtime: port_sparameters.py), in the shared core.sparameters format with a Touchstone export; ...
 - `definition_transient.py`: Time domain of the membrane in the model layer (runtime: transient.py, solver_common's time_dependent hooks): the settings (time_integration, time_step, rho_infinity, initial_state, absorbing_reflection), the time_function Param of the ...
 - `guide_modes.py`: Numeric guide modes of the membrane ports: the film strip of a port cross-section (Lagrange on the port's edge nodes, per-element tension / density / loss), its modes at one angular frequency (real, or complex for the resonances with ...
 - `materials.py`: Material vocabulary of the membrane physics (no cupy: the definition imports it): the tension tensor [N/m], the areal density [kg/m^2], the optional in-plane shear tension, loss factor, plate bending stiffness and plate Poisson ratio, the ...
 - `plate_ports.py`: Plate ports of the membrane: numeric strip modes of a straight tensioned Kirchhoff plate guide from the 1D Hermite strip (fem.line_fem) with per-element coefficients, the exact Dirichlet-to-Neumann map of that semi-discrete strip ...
 - `port_resonances.py`: Resonances of a membrane with ports (eigenfrequency study): the nonlinear eigenproblem T(omega) w = (K + Z(omega) - omega^2 M) w = 0 of a MembraneTriangleSystem whose ports add the frequency-dependent Dirichlet-to-Neumann blocks Z, seeded ...
+- `port_sparameters.py`: S-parameters of the membrane ports: every guided mode of every port as one more right-hand side of the factor of a driven frequency, their outgoing amplitudes, the power normalisation and the shared core.sparameters matrix
 - `ports.py`: Membrane ports and mode projections: the port edge scan of an outer face (a whole face or a section of it), the film port on the numeric strip modes of its cut (guide_modes: per-element tension / density / loss, exact Dirichlet-to-Neumann ...
 - `renderer.py`: Membrane field infos (the w phasor as real components (time domain: w(t)) and the time-domain velocity, tension, areal density) and MembraneLineRenderer, the window-shaped (nx, 1) renderer of a 1D membrane; triangle meshes use ...
 - `selftests.py`: Self-tests of the membrane physics against closed forms: rectangle and circular-drum modes on triangles, a rectangle split by a clamped line, the 1D strip dispersion with an axial wavenumber, the lossy string (driven response, Lorentzian ...
