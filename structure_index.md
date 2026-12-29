@@ -16,38 +16,38 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/laser/: lines 466-473
 - open_sol/materials/: lines 475-543
 - open_sol/mesh_study/: lines 545-555
-- open_sol/model/: lines 557-706
-- open_sol/photonic_circuit/: lines 708-727
-- open_sol/photonic_link/: lines 729-743
-- open_sol/physics/: lines 745-749
-- open_sol/physics/acoustics/: lines 751-804
-- open_sol/physics/ale/: lines 806-812
-- open_sol/physics/em/: lines 814-966
-- open_sol/physics/em/solvers/: lines 968-992
-- open_sol/physics/em3d/: lines 994-1091
-- open_sol/physics/eme/: lines 1093-1114
-- open_sol/physics/fluid/: lines 1116-1147
-- open_sol/physics/heat/: lines 1149-1193
-- open_sol/physics/magnetic/: lines 1195-1361
-- open_sol/physics/mechanics/: lines 1363-1641
-- open_sol/physics/membrane/: lines 1643-1672
-- open_sol/physics/migration/: lines 1674-1682
-- open_sol/physics/moisture/: lines 1684-1692
-- open_sol/physics/nlfd/: lines 1694-1727
-- open_sol/physics/particles/: lines 1729-1737
-- open_sol/physics/pde/: lines 1739-1751
-- open_sol/physics/potential/: lines 1753-1846
-- open_sol/physics/semiconductor/: lines 1848-1920
-- open_sol/physics/species/: lines 1922-1931
-- open_sol/physics/superfluid/: lines 1933-2059
-- open_sol/plane_wave/: lines 2061-2067
-- open_sol/quantum/: lines 2069-2085
-- open_sol/quantum_well/: lines 2087-2094
-- open_sol/rcwa/: lines 2096-2105
-- open_sol/solvers/: lines 2107-2131
-- open_sol/thin_film/: lines 2133-2139
-- open_sol/viz/: lines 2141-2159
-- open_sol/web/: lines 2161-2198
+- open_sol/model/: lines 557-707
+- open_sol/photonic_circuit/: lines 709-728
+- open_sol/photonic_link/: lines 730-744
+- open_sol/physics/: lines 746-750
+- open_sol/physics/acoustics/: lines 752-805
+- open_sol/physics/ale/: lines 807-813
+- open_sol/physics/em/: lines 815-967
+- open_sol/physics/em/solvers/: lines 969-993
+- open_sol/physics/em3d/: lines 995-1092
+- open_sol/physics/eme/: lines 1094-1115
+- open_sol/physics/fluid/: lines 1117-1148
+- open_sol/physics/heat/: lines 1150-1194
+- open_sol/physics/magnetic/: lines 1196-1362
+- open_sol/physics/mechanics/: lines 1364-1642
+- open_sol/physics/membrane/: lines 1644-1678
+- open_sol/physics/migration/: lines 1680-1688
+- open_sol/physics/moisture/: lines 1690-1698
+- open_sol/physics/nlfd/: lines 1700-1733
+- open_sol/physics/particles/: lines 1735-1743
+- open_sol/physics/pde/: lines 1745-1757
+- open_sol/physics/potential/: lines 1759-1852
+- open_sol/physics/semiconductor/: lines 1854-1926
+- open_sol/physics/species/: lines 1928-1937
+- open_sol/physics/superfluid/: lines 1939-2065
+- open_sol/plane_wave/: lines 2067-2073
+- open_sol/quantum/: lines 2075-2091
+- open_sol/quantum_well/: lines 2093-2100
+- open_sol/rcwa/: lines 2102-2111
+- open_sol/solvers/: lines 2113-2137
+- open_sol/thin_film/: lines 2139-2145
+- open_sol/viz/: lines 2147-2165
+- open_sol/web/: lines 2167-2204
 
 ## open_sol/
 
@@ -679,6 +679,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `study_frequency_response.py`: The 'frequency_response' StudyType: background physics to a stationary fixed point, then the driven time-harmonic response of every solver with solve_frequency_response (solid_mechanics, beam, frame, membrane, plate, shell, ...
 - `study_load_path.py`: The 'load_path' StudyType: background physics to a stationary fixed point, then per structure with solve_load_path (shell with large_deflection, frame with large_rotation) its equilibria over the load factor of all loads that are not ...
 - `study_nonlinear.py`: The 'nonlinear_frequency_domain' StudyType (NLFD-chi): background physics to a stationary fixed point, then the cascaded chi(n) solve of every solver with solve_nonlinear (em_fdfd_nonlinear), one labelled snapshot per channel.
+- `study_nonlinear_vibration.py`: The 'nonlinear_vibration' StudyType: background physics to a stationary fixed point, then every steady state of a driven film that stretches (solve_steady_states: membrane), over the drive level at one frequency or over the frequency at ...
 - `study_optimization.py`: The 'optimization' StudyType (C7): density topology optimisation of the design_region features of the em_fdfd_* / em_eme / em_eme_3d / em_fdfd_nonlinear / em_fdfd_3d (tetrahedra) / em_fdtd_3d (pulses) and the steady diffusion physics ...
 - `study_optomechanics.py`: The 'optomechanics' StudyType: background physics to a stationary fixed point, the optical eigen-solve named by the optomechanical_coupling features of a solid or a superfluid film (em_modes modes or em_fdfd_ez / _hz / _bor / _3d ...
 - `study_periodic.py`: The 'periodic_steady_state' StudyType: background physics to a stationary fixed point, then per solver with solve_periodic_steady_state (magnetic_fields_transient, 2D: physics/magnetic/periodic_fem.py; magnetic_fields_transient_3d: ...
@@ -1647,8 +1648,10 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `bending_fem.py`: Plate bending of the membrane on Lagrange P2 triangles: the C0 interior penalty form of D del^4 w on the isoparametric P2 map (Hessian volume term, normal-moment / slope-jump edge terms, Nitsche slope holds on clamped edges), its fem.pml ...
 - `definition.py`: Model-layer definition of the 'membrane' physics type (a tensioned film, optionally with plate bending, on triangle meshes and in 1D models; settings, tension / areal density / loss / bending vocabulary, clamps, supports, loads, probes, ...
 - `definition_sparameters.py`: Model feature 'sparameters' of the membrane type: the complete S matrix between the guided modes of every port in one frequency_response run (runtime: port_sparameters.py), in the shared core.sparameters format with a Touchstone export; ...
+- `definition_steady_states.py`: The nonlinear_vibration study of the membrane (steady_state_report.py): the steady_states feature with its table, validation and the estimate items.
 - `definition_transient.py`: Time domain of the membrane in the model layer (runtime: transient.py, solver_common's time_dependent hooks): the settings (time_integration, time_step, rho_infinity, initial_state, absorbing_reflection, fitted_frequency), the ...
 - `guide_modes.py`: Numeric guide modes of the membrane ports: the film strip of a port cross-section (Lagrange on the port's edge nodes, per-element tension / density / loss), its modes at one angular frequency (real, or complex for the resonances with ...
+- `harmonic_reduction.py`: The driven film with stretching (T(omega) W + F1(W) = s f, one harmonic) on a small basis of real shapes: the operator at one frequency or over a band (DrivenOperator), the reduced matrices, the cubic force as a tensor, its exact Jacobian ...
 - `materials.py`: Material vocabulary of the membrane physics (no cupy: the definition imports it): the tension tensor [N/m], the areal density [kg/m^2], the optional in-plane shear tension, loss factor, plate bending stiffness and plate Poisson ratio, the ...
 - `plate_ports.py`: Plate ports of the membrane: numeric strip modes of a straight tensioned Kirchhoff plate guide from the 1D Hermite strip (fem.line_fem) with per-element coefficients, the exact Dirichlet-to-Neumann map of that semi-discrete strip ...
 - `port_resonances.py`: Resonances of a membrane with ports (eigenfrequency study): the nonlinear eigenproblem T(omega) w = (K + Z(omega) - omega^2 M) w = 0 of a MembraneTriangleSystem whose ports add the frequency-dependent Dirichlet-to-Neumann blocks Z, seeded ...
@@ -1664,10 +1667,13 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_reduced_sweep.py`: Self-tests of the membrane frequency_response study with sweep_method adaptive / modal (fem.reduced_harmonic): the lossy 1D string against its closed form with few factorisations, and a clamped rectangle window of eight resonances against ...
 - `selftests_squeeze_film.py`: Self-test of the membrane squeeze_film_damping feature: the clamped drum's (0, 1) mode over a vented gas gap against the closed-form Reynolds pressure, full disc and a half model with a sealed symmetry face.
 - `selftests_transient.py`: Self-tests of the membrane time domain and of the viscous / stretching extensions against closed forms: the plucked 1D string (Newmark period and energy conservation), its Rayleigh-damped decay (logarithmic decrement) and damped ...
+- `solution_curves.py`: Solution curves of a reduced driven film (harmonic_reduction.HarmonicReduction) over the drive level or the angular frequency: pseudo-arclength continuation through the folds with the growth rates of every point (CurveFollower), exact ...
 - `solver_common.py`: Shared part of the membrane solvers (MembraneBase): per-element coefficients of D (1 + j eta) del^4 w - div(T (1 + j eta) grad w) - rho_s omega^2 w = p (material + coupled tension, plate bending, holes), the fem.harmonic system rebuilt per ...
 - `solver_fem.py`: membrane on a triangle mesh (MembraneFEMPhysics): complex Lagrange P1 / P2 w of D (1 + j eta) del^4 w - div(T (1 + j eta) grad w) - rho_s omega^2 w = p on MembraneTriangleSystem (fem.harmonic.ScalarHarmonicSystem + the C0 interior penalty ...
 - `solver_line.py`: membrane in a 1D model (MembraneLinePhysics): complex line elements (fem.line_fem) on the cells of the line for D (1 + j eta) (w'''' - 2 k_y^2 w'' + k_y^4 w) - (T_xx (1 + j eta) w')' + T_yy (1 + j eta) k_y^2 w - rho_s omega^2 w = p (a ...
 - `squeeze_film.py`: Runtime of the membrane feature squeeze_film_damping (MembraneSqueezeFilm): a fem.squeeze_film.SqueezeFilm on the membrane's own TriangleMesh and Lagrange order, restricted to the footprint elements, vented per the vents choice, and the ...
+- `steady_state_report.py`: The nonlinear_vibration study of a membrane solver: solve_study(physics, options, progress) runs steady_states.py with the study's settings -> SteadyStateReport (rows, folds, labels, texts, the 'steady_states' table; the free-dof solutions ...
+- `steady_states.py`: Nonlinear steady states of a driven membrane that stretches (nonlinear_vibration study): every state over the drive level or the frequency, stable or not, without time stepping. solve_steady_states(system, stretching, options, peak_of, ...
 - `stretching.py`: Geometric nonlinearity of the membrane (tension from stretching): the in-plane displacement relaxed at once for a given deflection w, the tension increase N at the quadrature points, the transverse force, the energy and the transverse ...
 - `transient.py`: Time domain of the membrane (the time_dependent study): generalised-alpha / Newmark steps of M a + C v + K w = f(t) on the free dofs of the harmonic system's real pencil (one factor of the effective matrix per step size, reused every step; ...
 
