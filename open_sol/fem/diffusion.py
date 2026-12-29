@@ -789,6 +789,7 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
         self._active_periodic = None   # (DofMap, full classes, their restriction to it) of the last assembly
         self._layer_nodes = None    # mesh nodes inside an infinite-element layer (no point source there)
         self.dofs = None            # DofMap of the active elements (last assembly)
+        self.solved_elements = None   # bool per element of the last assembly: dofs without its shell carriers
         self._face_edges = {}
         self._ring = None
 
@@ -1035,6 +1036,7 @@ class FEMDiffusionSystem(FEMDiffusionSystemCommon):
         if self.require_anchors:
             self._check_anchors(reduced, anchored_rows)
         self.dofs, self._matrix, self._reduced = dofs, matrix, reduced
+        self.solved_elements = solved
         self._free, self._fixed = free, fixed
         self._coupling = coupling
         self._refresh_constant_terms()
@@ -1749,6 +1751,10 @@ class FEMDiffusionPhysicsCommon(PhysicsSolver):
     def nodal_field(self, offset=0.0) -> tuple:
         """(full-mesh Lagrange DofMap, host float64 coefficients + offset) of the unknown."""
         return self.system.full, self.system.values + offset
+
+    def field_elements(self, component):
+        """Bool per element: those the last assembly solved (FieldData.active_triangles); None before one."""
+        return self.system.solved_elements
 
     def element_field(self, array) -> tuple:
         """(P0 DofMap, host float64 per-element values) of a per-element array."""

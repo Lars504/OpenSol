@@ -413,7 +413,8 @@ _FEATURES = (
                 summary='Lists the eigenvalues of an eigenfrequency study.',
                 description=f"Columns {', '.join(EIGENVALUE_COLUMNS)}: lambda nearest eigen_shift first; frequency = "
                             'sqrt(Re lambda) / 2 pi for e_a eigenvalues (NaN for d_a decay rates).',
-                apply=_apply_eigenvalue_table, result=_eigenvalue_table_result, grids=_GRIDS),
+                apply=_apply_eigenvalue_table, result=_eigenvalue_table_result, grids=_GRIDS,
+                result_studies=(EIGENFREQUENCY_STUDY,)),
 )
 
 COEFFICIENT_FORM_PDE = PhysicsType(

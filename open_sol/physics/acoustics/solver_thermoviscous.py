@@ -521,6 +521,10 @@ class ThermoviscousAcousticsPhysics(PhysicsSolver):
             self._dirty = True
 
     # --- display ---------------------------------------------------------------
+    def field_elements(self, component):
+        """Bool per element: the fluid elements (FieldData.active_triangles; None before the space is built)."""
+        return self._active
+
     def fem_field(self, component) -> tuple:
         """(Lagrange DofMap, host float64 coefficients) of a display component: p on the full P1 map, v and T on the
         full P2 map (zeros before a solve; T zeros without thermal coupling), materials per element."""

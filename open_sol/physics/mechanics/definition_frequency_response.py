@@ -71,7 +71,7 @@ ADMITTANCE_FEATURE = FeatureType(
                 'pi f_s C0 load_impedance (kappa_e valid while it is << 1; both NaN per m of depth, kappa_e_warning), '
                 'load_impedance, bvd_units, electrode. Under 6 band points or no peak with a dip above it: fit values '
                 'NaN, fit_warning says why. One resonance per band, resolved with a step well below f_s / Q_s.',
-    apply=_apply_admittance, result=_admittance_result)
+    apply=_apply_admittance, result=_admittance_result, result_studies=(FREQUENCY_RESPONSE_STUDY,))
 
 
 # ---- validation (CPU) ----
@@ -128,10 +128,6 @@ def frequency_response_issues(vctx, physics_spec, settings_values, path, thermal
         if not piezoelectric:
             issues.append(Issue('error', feature_issue_path, 'an admittance needs the piezoelectric setting on (it '
                                                              'reads the charge of an electrode)'))
-        elif vctx.study_type != FREQUENCY_RESPONSE_STUDY:
-            issues.append(Issue('warning', feature_issue_path, f'admittance is filled only by a '
-                                                               f'{FREQUENCY_RESPONSE_STUDY} study (this model runs '
-                                                               f'{vctx.study_type}): its result will be missing'))
         electrode = (feature.params or {}).get('electrode', '') if isinstance(feature.params, dict) else ''
         if piezoelectric and electrode and electrode not in voltage_electrodes:
             issues.append(Issue('error', feature_issue_path, f"admittance electrode '{electrode}' is no enabled "

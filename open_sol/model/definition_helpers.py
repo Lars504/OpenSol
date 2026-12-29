@@ -1437,6 +1437,27 @@ SUBCKT_EXTENSION = '.sub'   # export_file of a matrix feature's subcircuit: '<fe
 # help-text phrase of the run-directory clash rule (run_export), shared by every feature with an export_file
 EXPORT_CLASH_NOTE = ("'<physics>.<feature><ext>' instead when another physics of the run has a feature of the same "
                      "name (a SPICE .sub then also names its subckt <physics>_<feature>)")
+# export Params of every 'sparameters' feature (core.sparameters.sparameter_result)
+SPARAMETER_EXPORT_PARAMS = (
+    Param('export', 'bool', True, label='Write a Touchstone file',
+          tip='Writes the scattering parameters to a Touchstone (.sNp) file in the run folder when every column is '
+              'known.',
+          help="True: '<feature>.s<n>p' in the run directory (summary.json files.exports; "
+               f'{EXPORT_CLASH_NOTE}) when every column of the S matrix is measured; else the result carries '
+               'export_note instead (columns of separate runs: core.sparameters.merge_columns).'),
+    Param('version', 'choice', '2.0', label='Touchstone version', choices=('1.0', '2.0'),
+          visible_if=(('export', (True,)),),
+          tip='Version of the Touchstone file format; 2.0 also records the number of ports and frequencies.',
+          help="1.0 or 2.0; power-normalised (mode port) data are written at the nominal reference 50 ohm, which a "
+               'comment line states (never renormalise them).'),
+    Param('data_format', 'choice', 'RI', label='Number format', choices=('RI', 'MA', 'DB'),
+          choice_labels=(('RI', 'Real / imaginary'), ('MA', 'Magnitude / angle'), ('DB', 'dB / angle')),
+          visible_if=(('export', (True,)),), tip='How the complex S parameters are written.',
+          help='RI, MA (angle in deg) or DB (20 log10 |S|).'),
+    Param('frequency_unit', 'choice', 'GHz', label='Frequency unit', choices=('Hz', 'kHz', 'MHz', 'GHz'),
+          visible_if=(('export', (True,)),), tip='Unit of the frequency column of the file.',
+          help='Frequency unit of the file (the frequencies are written with 16 significant digits).'),
+)
 
 
 def run_export_file(physics, feature, export_file, built_features) -> str:

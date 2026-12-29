@@ -33,6 +33,7 @@ class TriangleAccess(ElementAccess):
     def __init__(self, view):
         super().__init__(view)
         self._display_triangulations = {}   # (id(mesh), order) -> read-only (nodes, triangles) shared by every FieldData
+        self._active_triangles = {}   # as _display_triangulations -> (element mask, read-only bool per triangle)
         self._wall_points = []   # (LocatedPoints, void elements, those of _located_outside), newest last
         self._raster_points = {}   # (n_u, n_v) -> read-only (n_u n_v, 2) pixel centres of field() / display_field()
         self._window_points = {}   # (x centres, y centres bytes) -> read-only window centres of values_on_window
@@ -122,7 +123,7 @@ class TriangleAccess(ElementAccess):
                 self._raster_points.pop(next(iter(self._raster_points)))
         location = self._located_outside(renderer, component, dofs, points)
         values = fem_evaluate(dofs, coefficients, points, location=location).reshape(n_u, n_v)
-        triangulation = None
+        triangulation = active = None
         if dofs.order > 0:   # node values = the coefficients: locating the nodes of a graded mesh took seconds
             dofs, coefficients = self.fem_field(renderer, component, drawn=True)
             key = (id(dofs.mesh), dofs.order)
@@ -134,10 +135,11 @@ class TriangleAccess(ElementAccess):
                 self._display_triangulations[key] = (nodes, triangles)
             triangulation = (*self._display_triangulations[key],
                              np.asarray(node_values(dofs, coefficients), dtype=np.float32))
+            active = self._active_of(renderer, component, dofs, key)
         info = renderer.field_info(component)
         field_data = FieldData(physics, component, np.ascontiguousarray(values, dtype=np.float32),
                                (x_min, x_max, y_min, y_max), info, self.view.time, renderer.time_label(),
-                               mesh=self.domain.mesh_name, triangulation=triangulation)
+                               mesh=self.domain.mesh_name, triangulation=triangulation, active_triangles=active)
         if mode is None:
             return field_data
         reduced, reduction = self._node_reduced(values, dofs, coefficients, triangulation, (n_u, n_v), mode,
@@ -148,6 +150,22 @@ class TriangleAccess(ElementAccess):
         if reduction is None:   # no pixel holds several nodes: the samples are the image
             return field_data
         return replace(field_data, reduction=replace(reduction, mode='nearest'), display=shown)
+
+    def _active_of(self, renderer, component, dofs, key):
+        """FieldData.active_triangles of a display triangulation (kept under its key while the elements stay): the
+        renderer's field_elements within the elements of the field's own dof map; None: not known."""
+        read = getattr(renderer, 'field_elements', None)
+        elements = None if read is None else read(component)
+        covered = np.asarray(dofs.element_position) >= 0
+        if elements is None and covered.all():
+            return None
+        elements = covered if elements is None else covered & np.asarray(elements, dtype=bool)
+        kept = self._active_triangles.get(key)
+        if kept is None or not np.array_equal(kept[0], elements):
+            active = np.tile(elements, 1 if dofs.order == 1 else 4)   # the order of fem.sampling.display_triangulation
+            active.setflags(write=False)
+            kept = self._active_triangles[key] = elements, active
+        return kept[1]
 
     def _node_reduced(self, values, dofs, coefficients, triangulation, shape, mode, signed):
         """(raster combined per pixel with the display nodes inside it (P0: the element centroids, their element

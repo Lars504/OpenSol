@@ -475,7 +475,7 @@ _FEATURES = (
                 summary="Lists the resonances found by an 'Eigenfrequency' study: wavelength, frequency, quality "
                         'factor, multipole order and family.',
                 apply=apply_resonance_table, result=resonance_table_callback(sphere_resonance_table_result),
-                validate=_validate_resonance_table),
+                validate=_validate_resonance_table, result_studies=(EIGENFREQUENCY_STUDY,)),
     FeatureType('optical_trap', 'Optical trap', 'monitor', None, params=_TRAP_PARAMS, result_kind='table',
                 description=_TRAP_DESCRIPTION,
                 summary='Optical tweezers: where a microscope objective focusing through the coverslip holds the '

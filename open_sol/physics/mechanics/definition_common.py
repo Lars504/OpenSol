@@ -1116,15 +1116,6 @@ def _resonance_table_result(session, solver, table, feature_spec, options):
     return modal_table_result(table, solver)
 
 
-def _validate_resonance_table(vctx, physics_spec, feature_spec, values):
-    """Warning outside the studies running solve_eigenfrequencies: the table has no solve to show."""
-    if vctx.study_type in MODAL_STUDIES:
-        return []
-    return [Issue('warning', feature_path(physics_spec, feature_spec),
-                  f"resonance_table is filled only by an {_MODAL_STUDIES_TEXT} study (this "
-                  f"model runs {vctx.study_type}): its result will be missing")]
-
-
 def resonance_table_feature(order_text):
     """The resonance_table FeatureType; order_text says which modes come first (the type's search)."""
     return FeatureType(
@@ -1141,7 +1132,7 @@ def resonance_table_feature(order_text):
                      "Frequency versus a parameter: a derived value with source '<physics>.<this feature>', expression "
                      'frequency, operation at, at = 0 (the first mode).'),
         summary="Lists the vibration frequencies found by an 'Eigenfrequency' study.",
-        apply=_apply_resonance_table, result=_resonance_table_result, validate=_validate_resonance_table)
+        apply=_apply_resonance_table, result=_resonance_table_result, result_studies=MODAL_STUDIES)
 
 
 
@@ -1167,13 +1158,10 @@ def _thermoelastic_damping_result(session, solver, runtime, feature_spec, option
 
 
 def _validate_thermoelastic_damping(vctx, physics_spec, feature_spec, values):
-    """Warning outside the modal studies; errors for the solid variants TED does not model and for solid materials
+    """Errors for the solid variants TED does not model and for solid materials
     with a thermal expansion but no specific heat cp / density rho."""
     path = feature_path(physics_spec, feature_spec)
     issues = []
-    if vctx.study_type not in MODAL_STUDIES:
-        issues.append(Issue('warning', path, f'thermoelastic_damping is evaluated only after an {_MODAL_STUDIES_TEXT} '
-                                             f'study (this model runs {vctx.study_type}): its result will be missing'))
     try:
         settings = resolve_values(vctx.registry.physics_type(physics_spec.type).settings,
                                   physics_spec.settings if isinstance(physics_spec.settings, dict) else {},
@@ -1305,7 +1293,7 @@ def thermoelastic_damping_feature(grids, where_text):
             "source '<physics>.<this feature>', expression q_ted, operation at, at = 0."),
         apply=_apply_thermoelastic_damping, result=_thermoelastic_damping_result,
         validate=_validate_thermoelastic_damping, memory_estimate=_thermoelastic_damping_memory,
-        memory_estimate_context=True, grids=grids)
+        memory_estimate_context=True, grids=grids, result_studies=MODAL_STUDIES)
 
 
 # ---- duffing_coefficients / duffing_response features (both FEM types; physics/mechanics/duffing.py) ----
@@ -1576,14 +1564,9 @@ def _frequency_probe_result(session, solver, record, feature_spec, options):
 
 
 def _validate_frequency_probe(vctx, physics_spec, feature_spec, values):
-    """The point inside the domain; a warning outside the frequency_response study (no frequency is recorded)."""
+    """The point inside the domain."""
     from ...model.definition_helpers import validate_points_inside
-    issues = list(validate_points_inside(vctx, physics_spec, feature_spec, values))
-    if vctx.study_type != FREQUENCY_RESPONSE_STUDY:
-        issues.append(Issue('warning', feature_path(physics_spec, feature_spec),
-                            f'frequency_probe is filled only by a {FREQUENCY_RESPONSE_STUDY} study (this model '
-                            f'runs {vctx.study_type}): its result will be missing'))
-    return issues
+    return validate_points_inside(vctx, physics_spec, feature_spec, values)
 
 
 def frequency_probe_feature(apply, components, grids):
@@ -1597,7 +1580,8 @@ def frequency_probe_feature(apply, components, grids):
                      'at the point per solved frequency (triangles: a node is put there; 0 off the solid). Result '
                      f"'xy' versus frequency [Hz]: {series} (m; phase rad in (-pi, pi]); derived value two_wave_fit "
                      'pairs a _re series with its _im. Restarts with each frequency_response run.'),
-        apply=apply, result=_frequency_probe_result, validate=_validate_frequency_probe, grids=grids)
+        apply=apply, result=_frequency_probe_result, validate=_validate_frequency_probe, grids=grids,
+        result_studies=(FREQUENCY_RESPONSE_STUDY,))
 
 
 def register_support(solver, region):

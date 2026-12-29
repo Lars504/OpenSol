@@ -562,15 +562,11 @@ def _fdfd_3d_pairing_issues(vctx, physics_spec, values, optical, settings, path)
 
 
 def _validate(vctx, physics_spec, feature_spec, values):
-    """Study, optical physics type and settings (em_modes group_index, mode count), the optics / solid pairing, mirror /
+    """Optical physics type and settings (em_modes group_index, mode count), the optics / solid pairing, mirror /
     roller pairing, the reference point inside the domain, the material infos (_material_issues) and the
     subpixel-smoothing note."""
     path = feature_path(physics_spec, feature_spec)
     issues = []
-    if vctx.study_type not in OPTOMECHANICAL_STUDIES:
-        issues.append(Issue('warning', path, 'optomechanical_coupling is filled only by an '
-                                             f"{' or '.join(OPTOMECHANICAL_STUDIES)} study (this model runs "
-                                             f'{vctx.study_type}): its result will be missing'))
     if values['normalisation'] == 'point':
         domain = vctx.spec.domain
         if not (0.0 <= values['reference_x'] <= domain.size_x and 0.0 <= values['reference_y'] <= domain.size_y):
@@ -651,7 +647,8 @@ OPTOMECHANICAL_COUPLING_FEATURE = FeatureType(
             "g0) in an 'Optomechanics' study.",
     apply=_apply, result=_result, validate=_validate,
     grids=(TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH),   # element solids: em_fdfd_bor / em_fdfd_3d optics
-    located_refs=(('optical_physics', (_FDFD_3D_TYPE,)),))   # optomechanics_3d locates the solid at the optical samples
+    located_refs=(('optical_physics', (_FDFD_3D_TYPE,)),),   # optomechanics_3d locates the solid at the optical samples
+    result_studies=OPTOMECHANICAL_STUDIES)
 
 
 def register_optomechanics_templates(registry, em_types):

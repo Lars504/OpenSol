@@ -44,6 +44,10 @@ class FieldData:
                                           # polar / spherical images, triangle rasters): the display image of the
                                           # same state (default reduction) display paths show (display_data); None:
                                           # shown as they are
+    active_triangles: np.ndarray | None = None   # bool (k,) per display triangle: True in the elements that hold the
+                                          # field, False in walls and holes of its physics (node values there: 0, NaN or
+                                          # older ones); None: not known (older saves, no solution, or a physics that
+                                          # does not tell)
     keeps_cells = False   # True: a stored polar / spherical field with its (r, angle) cells (mapped_fields)
 
     @property

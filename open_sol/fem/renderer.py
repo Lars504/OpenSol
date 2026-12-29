@@ -40,6 +40,13 @@ class FEMFieldRenderer(PhysicsRenderer):
         read = getattr(self.physics, 'outline_void', None)
         return None if read is None else read(component)
 
+    def field_elements(self, component):
+        """Bool (n_elements,) mesh elements that hold this field, from the physics' field_elements(component); None:
+        not known (the physics has none, or shows no solution)."""
+        self.field_info(component)
+        read = getattr(self.physics, 'field_elements', None)
+        return None if read is None else read(component)
+
     def device_field(self, component):
         """The fem_field coefficients as a float32 run-backend vector (1D, dof order)."""
         _, coefficients = self.fem_field(component)
