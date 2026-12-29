@@ -24,7 +24,9 @@ TIME_PORT_FEATURE = 'time_domain_port'
 LOAD_FEATURES = ('pressure_load', 'line_force', 'line_force_line', 'point_force')   # carry phase and time_function
 _STEP_VECTORS = 12          # free-dof float64 vectors of a step (u, v, a, f0, f1, kinematics, residual, products)
 _STEP_PRODUCTS = 3          # CSR products per step (M, K, C) besides the back substitution
-STRETCH_ITERATIONS_GUESS = 2.7   # solves per step of a stretching film (measured 2.1 to 4.7, by amplitude)
+STRETCH_SOLVES_GUESS = 2.1   # solves per step of a stretching film (driven 1.2 to 2.8, free vibration to 3.9, by amplitude)
+STRETCH_FORCES_GUESS = 1.2   # evaluations of its force per step (driven 1.0 to 1.8, free vibration to 2.9)
+_FORCE_BYTES_PER_ELEMENT = 3500   # streamed by the products of one evaluation (0.35 us per element at 10 GB/s)
 MIN_FITTED_STEPS = 10       # steps per period of the fitted frequency below which validation warns
 STRETCHING_OPERATORS = 'operators of the stretched film (gradient, strain, in-plane matrix; float64 CSR)'
 STRETCHING_FACTOR = 'in-plane factor of the stretched film (real, host heuristic)'
@@ -386,10 +388,13 @@ def _fitted_step_issues(ports, settings_values, path) -> list:
 
 # ---- estimates ----
 def stretching_operator_bytes(dofs, triangles) -> int:
-    """Host CSRs of stretching.py with their transposes (float64): P2 triangles, 6 points per element: gradient 2 x 6 and
-    strain 24 entries per point (dofs / 2 elements), the in-plane matrix on two unknowns per dof; a line: a few."""
-    entries = 2 * (12 + 24) * 6 * dofs // 2 + 2 * 23 * dofs if triangles else 40 * dofs
-    return int(FLOAT64_CSR_ENTRY_BYTES * entries)
+    """Host arrays of stretching.py: P2 triangles (dofs / 2 elements): 18 local dofs with an index and a CSR entry each, 24
+    values at the points and 14 constants per element, the in-plane matrix on two unknowns per dof (whole and
+    condensed); a line: a few CSR entries."""
+    if not triangles:
+        return int(FLOAT64_CSR_ENTRY_BYTES * 40 * dofs)
+    return int((18 * (8 + FLOAT64_CSR_ENTRY_BYTES) + 38 * FLOAT64_BYTES) * dofs // 2
+               + 2 * FLOAT64_CSR_ENTRY_BYTES * 46 * dofs)
 
 
 def time_domain(context) -> bool:
@@ -438,12 +443,12 @@ def transient_memory(dofs, entries, factor_bytes, cudss, device_items, host_item
 def transient_time(build, settings_values, context, dofs, entries, scales, triangles=True) -> te.TimeEstimate:
     """build + per step the K, M, C products and vector updates (device with a cuDSS factor, else host streams) and
     the 'linear' role's back substitution; its effective-matrix and mass factorisations (+ the static start),
-    dt_limit = time_step. A stretching film: STRETCH_ITERATIONS_GUESS back substitutions per step, all but one with an
-    evaluation of the force (stretching.py: gradient and strain products, on triangles one in-plane back
-    substitution on two unknowns per dof, factored once)."""
+    dt_limit = time_step. A stretching film: STRETCH_SOLVES_GUESS back substitutions and STRETCH_FORCES_GUESS evaluations
+    of the force per step (stretching.py: element products, on triangles one in-plane back substitution on two unknowns
+    per dof, factored once)."""
     cudss = resolved_back_end(context.solvers) in CUDSS_BACK_ENDS
     stretches = context.material_sets(SHEET_MODULUS_ARRAY)
-    solves = STRETCH_ITERATIONS_GUESS if stretches else 1.0
+    solves = STRETCH_SOLVES_GUESS if stretches else 1.0
     if cudss:
         ops = (te.Spmv(float(dofs), float(entries) * _STEP_PRODUCTS),
                te.Elementwise(_STEP_VECTORS * FLOAT64_BYTES * dofs, 4 * FLOAT64_BYTES * dofs, launches=12))
@@ -452,9 +457,9 @@ def transient_time(build, settings_values, context, dofs, entries, scales, trian
     items = (te.TimeItem('membrane time step: products and vector updates', 'step', 1.0, 'exact', ops,
                          per_step=True),)
     if stretches:
-        size = float(stretching_operator_bytes(dofs, triangles))
+        size = _FORCE_BYTES_PER_ELEMENT * dofs / 2.0 if triangles else float(stretching_operator_bytes(dofs, False))
         products = ((te.Spmv(3.0 * dofs, size / FLOAT64_CSR_ENTRY_BYTES),) if cudss else (te.HostStream(size),))
-        items += (te.TimeItem('stretching force of the film: products', 'step', solves - 1.0, 'guess', products,
+        items += (te.TimeItem('stretching force of the film: products', 'step', STRETCH_FORCES_GUESS, 'guess', products,
                               per_step=True),)
     factorizations = 3.0 if settings_values.get('initial_state') == 'static_equilibrium' else 2.0
 
@@ -466,5 +471,5 @@ def transient_time(build, settings_values, context, dofs, entries, scales, trian
     parts = [build, te.TimeEstimate(items, dt_limit=float(settings_values['time_step'])),
              solver_work(dofs, entries, factorizations, solves)]
     if stretches and triangles:
-        parts.append(solver_work(2 * dofs, 4 * entries, 1.0, solves - 1.0))
+        parts.append(solver_work(2 * dofs, 4 * entries, 1.0, STRETCH_FORCES_GUESS))
     return te.combine(tuple(parts))
