@@ -13,7 +13,8 @@ functions."""
 # the membrane stays, with its holes, curved outlines, Bloch masters and probes. Unconjugated (complex symmetric).
 # Bloch seam (periodic axis, phase p = e^{-j k L}): an element A on the hi side sees across the seam the copy of the
 # lo-side partner element B carrying p u_B, so the full-numbering seam matrix holds S_AA, S_AB p, S_BA conj(p), S_BB and
-# its reduction P^H S P is the Galerkin term of the Bloch cell.
+# its reduction P^H S P is the Galerkin term of the Bloch cell. On a slanted cell (mesh.periodic_shift) the edges beyond
+# the fold carry the phase of a2 - a1 (seam_phases).
 # PML (fem.pml stretch s_i(x_i), d/dx_i -> (1 / s_i) d/dx_i, dA -> J dA, J = s_x s_y): the same form in the
 # stretched coordinates, unconjugated (complex symmetric). Stretched Hessian H~_ij = H_ij / (s_i s_j) - delta_ij (s_i' /
 # s_i^3) dw/dx_i, volume int M~(w) : H~(v) J dA with M~ = M of H~; integrating it by parts per element gives the edge
@@ -33,7 +34,8 @@ from ...fem.elements import (REFERENCE_GRADIENTS, curved_elements, folded_text, 
                              physical_gradients)
 from ...fem.harmonic import PML_EXTRA_DEGREE
 from ...fem.indicators import edge_sides
-from ...fem.mesh import PERIODIC_TOLERANCE, edge_keys, periodic_node_partners
+from ...fem.mesh import (PERIODIC_TOLERANCE, edge_keys, pair_entities, periodic_node_partners,
+                         wrapped_node_partners)
 from ...fem.quadrature import CURVED_DEGREE, TRIANGLE_DEGREES, triangle_rule
 
 PLATE_PENALTY = 16.0     # sigma_e x side height / D (> 6 on straight P2 elements)
@@ -372,13 +374,12 @@ def assemble_plate_bending(dofs, rigidity, poisson=0.0, clamped_edges=(), stretc
 
 
 def seam_edge_pairs(mesh, axis, inside) -> tuple:
-    """(hi-side edges, their lo-side partner edges, reversed (k,) bool) of the periodic seam of axis 0 / 1 whose two
-    elements are both in the bool element set inside; reversed: the partner edge runs the other way (lower -> higher
-    node), so its Gauss points come in reverse order."""
-    partners = periodic_node_partners(mesh, axis)
+    """(hi-side edges, their lo-side partner edges, reversed (k,) bool, wrapped (k,) bool) of the periodic seam of axis
+    0 / 1 whose two elements are both in the bool element set inside; reversed: the partner edge runs the other way
+    (lower -> higher node), so its Gauss points come in reverse order; wrapped: beyond the fold of a slanted cell."""
     edges = mesh.edges.astype(np.int64)
-    hi_edges = np.flatnonzero((partners[edges] >= 0).all(axis=1))
-    images = partners[edges[hi_edges]]                       # (k, 2) lo-side nodes of (lower, higher)
+    hi_edges, images, wrapped = pair_entities(edges, periodic_node_partners(mesh, axis),   # images (k, 2): lo-side
+                                              wrapped_node_partners(mesh, axis))           # nodes of (lower, higher)
     keys = edge_keys(edges, mesh.n_points)                   # ascending: edges are numbered by key
     wanted = edge_keys(images, mesh.n_points)
     found = np.minimum(np.searchsorted(keys, wanted), max(len(keys) - 1, 0))
@@ -389,36 +390,43 @@ def seam_edge_pairs(mesh, axis, inside) -> tuple:
     element_hi = mesh.edge_elements[hi_edges, 0].astype(np.int64)
     element_lo = mesh.edge_elements[found, 0].astype(np.int64)
     keep = inside[element_hi] & inside[element_lo]
-    return hi_edges[keep], found[keep].astype(np.int64), reversed_order[keep]
+    return hi_edges[keep], found[keep].astype(np.int64), reversed_order[keep], wrapped[keep]
 
 
-def seam_phase(mesh, axis, wavenumber) -> complex:
-    """e^{-j k L} of the node extent L along axis (as fem.dofs.bloch_masters: a phase within 1e-15 of real is real)."""
-    points = mesh.points
-    extent = float(points[:, axis].max() - points[:, axis].min())
-    step = complex(np.exp(-1j * float(wavenumber) * extent))
-    if abs(step.imag) <= 1e-15:
-        step = complex(np.sign(step.real), 0.0)
-    return step
+def seam_phases(mesh, axis, wavenumbers) -> tuple:
+    """(e^{-j k.a} of the lattice vector a of axis, that of a less the period of axis 0: the wrapped edges of a slanted
+    cell) from the node extents and wavenumbers {axis: k} (as fem.dofs.bloch_masters: a phase within 1e-15 of real is
+    real)."""
+    extents = np.ptp(mesh.points, axis=0)
+    turn, back = float(wavenumbers[axis]) * float(extents[axis]), 0.0
+    if axis == 1 and mesh.periodic_shift:
+        turn += float(wavenumbers[0]) * mesh.periodic_shift
+        back = float(wavenumbers[0]) * float(extents[0])
+    steps = []
+    for angle in (turn, turn - back):
+        step = complex(np.exp(-1j * angle))
+        steps.append(complex(np.sign(step.real), 0.0) if abs(step.imag) <= 1e-15 else step)
+    return tuple(steps)
 
 
-def assemble_seam_bending(dofs, rigidity, poisson, axis, phase, stretch=None):
+def assemble_seam_bending(dofs, rigidity, poisson, axis, phases, stretch=None):
     """Complex CSR (n_dofs, n_dofs) in the DofMap's numbering of the bending edge terms across the periodic seam of
-    axis 0 / 1 with the Bloch step phase = e^{-j k L} (module header); reduce it with the Bloch prolongation P^H S P.
+    axis 0 / 1 with the Bloch steps phases = seam_phases (module header); reduce it with the Bloch prolongation P^H S P.
     stretch: the PMLStretch of rings on the other axis' faces (never on the periodic faces) or None."""
     rigidity, poisson = _check_inputs(dofs, rigidity, poisson)
     mesh = dofs.mesh
     inside = dofs.element_position >= 0
-    hi_edges, lo_edges, reversed_order = seam_edge_pairs(mesh, axis, inside)
+    hi_edges, lo_edges, reversed_order, wrapped = seam_edge_pairs(mesh, axis, inside)
     rows, cols, values = [], [], []
-    phase = complex(phase)
-    factors = np.ones((12, 12), dtype=np.complex128)
-    factors[:6, 6:] = phase            # test A, trial B' = phase u_B
-    factors[6:, :6] = np.conj(phase)   # test B' = conj(phase) v_B
+    factors = np.ones((2, 12, 12), dtype=np.complex128)   # of the plain and the wrapped edges
+    for kind, phase in enumerate(phases):
+        factors[kind, :6, 6:] = phase            # test A, trial B' = phase u_B
+        factors[kind, 6:, :6] = np.conj(phase)   # test B' = conj(phase) v_B
     for start in range(0, len(hi_edges), CHUNK_ITEMS):
         hi = edge_sides(mesh, hi_edges[start:start + CHUNK_ITEMS], inside, 2, EDGE_DEGREE)
         lo = edge_sides(mesh, lo_edges[start:start + CHUNK_ITEMS], inside, 2, EDGE_DEGREE)
         flip = reversed_order[start:start + CHUNK_ITEMS]
+        beyond = wrapped[start:start + CHUNK_ITEMS]
         if len(hi.edges) != len(lo.edges):
             raise ValueError('plate bending: seam edges lost an active side (the cell is not periodic)')
         first, second = hi.elements[:, 0], lo.elements[:, 0]
@@ -430,11 +438,13 @@ def assemble_seam_bending(dofs, rigidity, poisson, axis, phase, stretch=None):
         tolerance = 1e3 * PERIODIC_TOLERANCE * float(np.ptp(mesh.points, axis=0).max())
         other = 1 - axis
         lo_points = np.where(flip[:, None], lo.points[:, ::-1, other], lo.points[:, :, other])
+        if axis == 1 and mesh.periodic_shift:
+            lo_points = lo_points + mesh.periodic_shift - np.where(beyond, np.ptp(mesh.points[:, 0]), 0.0)[:, None]
         if np.abs(lo_points - hi.points[:, :, other]).max(initial=0.0) > tolerance:
             raise ValueError('plate bending: seam Gauss points do not match across the periodic sides')
         penalty = _penalty(mesh, (first, second), hi.lengths, rigidity)
         blocks = edge_blocks([side_a[0], side_b[0]], [side_a[1], side_b[1]], hi.weights, penalty,
-                             penalty_scale(terms_a, hi.normals)) * factors
+                             penalty_scale(terms_a, hi.normals)) * factors[beyond.astype(np.int64)]
         _append(rows, cols, values, np.concatenate([_local_dofs(dofs, first), _local_dofs(dofs, second)], axis=1),
                 blocks)
     return _to_csr(rows, cols, values, (dofs.n_dofs, dofs.n_dofs)).astype(np.complex128)

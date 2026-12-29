@@ -128,6 +128,7 @@ class PSLG:
     small_angles: tuple         # ((x, y, angle_deg), ...) vertices where two segments meet below 60 deg
     acute_vertices: np.ndarray  # int32 indices of those vertices
     periodic_axes: tuple = ()   # 'x' / 'y' whose opposite window sides carry matching vertices (mesher.periodic_pslg)
+    periodic_shift: float = 0.0   # y_hi at x carries the vertices of y_lo at x - this [m] (periodic_pslg)
 
 
 @dataclass(frozen=True, eq=False)
@@ -151,6 +152,7 @@ class TriangleMesh:
     quality: object             # quality.MeshQuality
     digest: str                 # sha256 of points and triangles: the same model gives the same mesh
     periodic_axes: tuple = ()   # 'x' / 'y' meshed with matching opposite window sides (periodic_node_partners)
+    periodic_shift: float = 0.0   # lattice vector (this, height) of a slanted cell [m] (periodic_node_partners)
 
     @property
     def n_points(self) -> int:
@@ -247,10 +249,11 @@ def edge_indices(edges, n_points, pairs) -> np.ndarray:
 
 def build_triangle_mesh(points, triangles, *, curves=(), curved_pairs=None, curved_ids=None, tagged_pairs=None,
                         outline_masks=None, point_tags=None, region=None, region_names=(), pml_faces=None, window,
-                        quality=None, periodic_axes=()) -> TriangleMesh:
+                        quality=None, periodic_axes=(), periodic_shift=0.0) -> TriangleMesh:
     """TriangleMesh from nodes and elements (orientation fixed to ccw): curved_pairs (k, 2) node pairs on curve
     curved_ids. edge_tags: the outer box sides as FACE_BITS names, tagged_pairs {name: (k, 2) node pairs}, and per
-    outline_masks {name: bool per element} the edges where membership changes (outer edges of member elements)."""
+    outline_masks {name: bool per element} the edges where membership changes (outer edges of member elements).
+    periodic_shift [m]: y_hi at x joins y_lo at x - shift (needs both axes periodic)."""
     periodic_axes = tuple(periodic_axes)
     points = np.ascontiguousarray(points, dtype=np.float64)
     triangles = np.array(triangles, dtype=np.int32)
@@ -285,16 +288,105 @@ def build_triangle_mesh(points, triangles, *, curves=(), curved_pairs=None, curv
                         edges=edges, element_edges=element_edges, edge_signs=edge_signs, edge_elements=edge_elements,
                         edge_curve=edge_curve, curves=tuple(curves), midside_points=midside, edge_tags=tags,
                         point_tags=dict(point_tags or {}), pml_faces=pml_faces, window=tuple(window),
-                        quality=quality, digest=mesh_digest(points, triangles), periodic_axes=periodic_axes)
+                        quality=quality, digest=mesh_digest(points, triangles, periodic_shift),
+                        periodic_axes=periodic_axes, periodic_shift=checked_shift(periodic_shift, periodic_axes))
     for name in periodic_axes:   # a mesh declared periodic must be: fail at build, not in the solver
         periodic_node_partners(mesh, 'xy'.index(name))
     return mesh
 
 
+# ---- slanted cells: lattice vectors (Lx, 0) and (s, Ly) on the rectangle ----
+# y_hi at x joins y_lo at x - s, wrapped by Lx: u(x, Ly) = u(x - s, 0) e^{-j k.a2} for x >= s, else u(x - s + Lx, 0)
+# e^{-j k.(a2 - a1)}. The node at x = s is on both parts, and its partners (0, 0) and (Lx, 0) are one node of the
+# lattice: a node takes the first, an edge or face takes one part whole. The shift is a field of the mesh, so that no
+# reader of the pairs can miss it; 0 <= s < Lx.
+def wrapped_shift(shift, width) -> float:
+    """The same lattice with the shift in [0, width) (a multiple of the width, up to 1e-9 of it: 0)."""
+    shift, width = float(shift), float(width)
+    if not math.isfinite(shift):
+        raise ValueError(f'periodic shift must be a finite length [m], got {shift!r}')
+    wrapped = shift % width
+    return 0.0 if min(wrapped, width - wrapped) <= PERIODIC_TOLERANCE * width else wrapped
+
+
+def checked_shift(shift, periodic_axes) -> float:
+    """The shift of a mesh; ValueError without both in-plane axes periodic."""
+    if shift and not {'x', 'y'} <= set(periodic_axes):
+        raise ValueError(f'a periodic shift ({float(shift):.6g} m) joins y_hi to y_lo wrapped along x: it needs x and '
+                         'y both periodic')
+    return float(shift)
+
+
+def shift_folds(shift, width) -> tuple:
+    """((lo x from, to, offset), ...): the parts of y_lo and by how much along x their images on y_hi are moved."""
+    return ((0.0, width - shift, shift), (width - shift, width, shift - width)) if shift else ((0.0, width, 0.0),)
+
+
+def shifted_node_partners(points, low, high, shift, slack) -> tuple:
+    """((n,), (n,)) int64 y_lo partners of the y_hi nodes of the parts x >= shift and x <= shift (-1 elsewhere) of a
+    slanted cell, points (n, 2 | 3) between low and high; ValueError when a part does not match."""
+    from scipy.spatial import cKDTree
+    across = [axis for axis in range(points.shape[1]) if axis != 1]
+    width, parts = float(high[0] - low[0]), []
+    lo_nodes = np.flatnonzero(np.abs(points[:, 1] - low[1]) <= slack)
+    hi_nodes = np.flatnonzero(np.abs(points[:, 1] - high[1]) <= slack)
+    for start, end, offset in shift_folds(shift, width):
+        along = points[:, 0] - low[0]
+        lo = lo_nodes[(along[lo_nodes] >= start - slack) & (along[lo_nodes] <= end + slack)]
+        hi = hi_nodes[(along[hi_nodes] >= start + offset - slack) & (along[hi_nodes] <= end + offset + slack)]
+        partners = np.full(len(points), -1, dtype=np.int64)
+        at = points[hi][:, across]
+        at[:, 0] -= offset
+        distance, nearest = (cKDTree(points[lo][:, across]).query(at) if len(lo) and len(hi)
+                             else (np.full(len(hi), np.inf), np.zeros(len(hi), dtype=np.int64)))
+        bad = int((distance > 2.0 * slack).sum())
+        if bad or len(lo) != len(hi) or len(np.unique(nearest)) != len(hi):
+            raise ValueError(f'periodic y with a shift of {shift:.6g} m: {len(hi)} y_hi nodes against {len(lo)} on '
+                             f'y_lo, {bad} without a partner at x - shift; the mesh is not periodic (mesh it with '
+                             f'periodic_axes and periodic_shift). {PERIODIC_CAUSE}')
+        partners[hi] = lo[nearest]
+        parts.append(partners)
+    return tuple(parts)
+
+
+def pair_entities(entity_nodes, node_partners, wrapped_partners) -> tuple:
+    """(hi (k,) int64 rows of entity_nodes (m, 2 | 3) on the hi side, their partner nodes (k, 2 | 3), wrapped (k,) bool)
+    of periodic edges or faces; wrapped_partners (None: no shift): those of the part x <= shift, a wrapped entity."""
+    partners = node_partners[entity_nodes]
+    if wrapped_partners is None:
+        rows = np.flatnonzero((partners >= 0).all(axis=1))
+        return rows, partners[rows], np.zeros(len(rows), dtype=bool)
+    images = wrapped_partners[entity_nodes]
+    strictly = ((images >= 0) & (images == partners)).any(axis=1)   # beyond the fold: one partner only
+    whole = np.where(strictly[:, None], images, partners)
+    rows = np.flatnonzero((partners >= 0).all(axis=1))
+    if (whole[rows] < 0).any():
+        raise ValueError(f'periodic y with a shift: {int((whole[rows] < 0).any(axis=1).sum())} edges or faces of the '
+                         'y_hi side cross the line x = shift, where its partners fold')
+    return rows, whole[rows], strictly[rows]
+
+
+def wrapped_node_partners(mesh, axis):
+    """The y_lo partners of the y_hi nodes at x <= shift, at x - shift + width (axis 1 of a slanted cell; else None):
+    what an edge or a face there pairs with (pair_entities)."""
+    if axis != 1 or not mesh.periodic_shift:
+        return None
+    points = mesh.points
+    low, high = points.min(axis=0), points.max(axis=0)
+    return shifted_node_partners(points, low, high, mesh.periodic_shift,
+                                 PERIODIC_TOLERANCE * float((high - low).max()))[1]
+
+
 def periodic_node_partners(mesh, axis) -> np.ndarray:
     """Int64 (n_points,): for each node on the hi side of the node extent along axis (0 x / 1 y) the node on the lo
-    side at the same other coordinate, -1 elsewhere; ValueError when the two sides' nodes do not match."""
+    side at the same other coordinate, -1 elsewhere; ValueError when the two sides' nodes do not match. A mesh with a
+    periodic_shift: y_hi at x takes y_lo at x - shift, wrapped into [0, width)."""
     points = mesh.points
+    if axis == 1 and mesh.periodic_shift:
+        low, high = points.min(axis=0), points.max(axis=0)
+        inner, wrapped = shifted_node_partners(points, low, high, mesh.periodic_shift,
+                                               PERIODIC_TOLERANCE * float((high - low).max()))
+        return np.where(inner >= 0, inner, wrapped)
     low, high = points.min(axis=0), points.max(axis=0)
     slack = PERIODIC_TOLERANCE * float((high - low).max())
     lo_nodes = np.flatnonzero(np.abs(points[:, axis] - low[axis]) <= slack)
@@ -330,9 +422,11 @@ def _outer_face_tags(points, edges, edge_elements) -> dict:
     return tags
 
 
-def mesh_digest(points, triangles) -> str:
-    """Sha256 hex of the node coordinates and element nodes."""
+def mesh_digest(points, triangles, periodic_shift=0.0) -> str:
+    """Sha256 hex of the node coordinates, the element nodes and a periodic shift."""
     digest = hashlib.sha256()
     digest.update(np.ascontiguousarray(points, dtype=np.float64).tobytes())
     digest.update(np.ascontiguousarray(triangles, dtype=np.int32).tobytes())
+    if periodic_shift:
+        digest.update(repr(float(periodic_shift)).encode('ascii'))
     return digest.hexdigest()

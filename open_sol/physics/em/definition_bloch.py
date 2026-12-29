@@ -1,6 +1,9 @@
 """Bloch phase of the FDTD types em_fdtd_ez / _hz (A6; the engines step a second, imaginary field set) and of the FDFD
 types em_fdfd_ez / _hz (symmetry 2.2; phased wrap entries of the operator): the bloch_kx / bloch_ky settings, the
 BoundaryConfig with bloch faces when k != 0 and their validation."""
+from dataclasses import replace
+
+from ...model.definition_periodic import periodic_shift_of
 from ...model.schema import Issue, Param, feature_path
 from .definition_polar import on_polar_domain
 from .definition_common import _q_accum_referenced, domain_requirements, quasi_static_domain_requirements
@@ -91,7 +94,8 @@ def fdtd_domain_requirements(settings_values):
 
 def fdfd_domain_requirements(settings_values):
     """quasi_static_domain_requirements with bloch faces and bloch_kx / bloch_ky on the periodic axes whose k != 0."""
-    return _with_bloch_faces(quasi_static_domain_requirements(settings_values), settings_values)
+    return replace(_with_bloch_faces(quasi_static_domain_requirements(settings_values), settings_values),
+                   periodic_shift=periodic_shift_of(settings_values))
 
 
 def _with_bloch_faces(requirements, settings_values):

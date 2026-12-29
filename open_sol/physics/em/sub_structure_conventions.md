@@ -495,6 +495,8 @@ Tensor meshes only. The 2D and BOR beams share `FocusedBeamSource`, their physic
   `layout.reduced` / `reduced_load` / `region_rows`, fields through `layout.coefficients`, never through `free` alone. A
   Bloch phase makes the pencil general (`layout.symmetric` False: LU, no polish); the estimates follow
   `bloch_active_axes`.
+- `periodic_shift` (slanted cell; em_fdfd_ez / _hz on triangles, em_fdfd_3d on builtin tetrahedra): eigenfrequency and
+  the features of `_SHIFTED_CELL_FEATURES` only. Sources, ports, far fields and driven studies read rectangular periods.
 - Mode ports (`fem_fdfd_ports`) act over a strip, not on a line: a monitor reads the very vector its source loads, which
   makes S symmetric to round-off. `TrianglePortLine` is a `PortLine` to mode_ports: a member added there is needed here.
 - `fem_fdfd_budget.element_forms` repeats the assembly's coefficients and quadrature: a new term of the operator goes

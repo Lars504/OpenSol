@@ -49,11 +49,11 @@ from ...core.constants import C0, EPS0, MU0
 from ...core.model_check import model_check_of
 from ...fem.assembly3d import assemble_nedelec_parts_3d, nedelec_blocks_3d
 from ...fem.dofs import bloch_master_map, bloch_prolongation
-from ...fem.dofs3d import (bloch_masters, nedelec_degree_prolongation, nedelec_dofs_3d, nedelec_gradient_matrix,
-                           periodic_dof_partners)
+from ...fem.dofs3d import (axis_dof_partners, bloch_masters, nedelec_degree_prolongation, nedelec_dofs_3d,
+                           nedelec_gradient_matrix)
 from ...fem.elements3d import tetrahedron_geometry
 from ...fem.envelope3d import envelope_blocks_3d
-from ...fem.mesh3d import OUTER_FACES_3D, periodic_node_partners
+from ...fem.mesh3d import OUTER_FACES_3D
 from ...fem.sampling3d import PointLocator3D, evaluate_nedelec_3d
 from ...fem.sheets3d import sheet_dofs
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, ArpackShiftInvertSolver, pattern_combination
@@ -269,7 +269,7 @@ class FEMPhysics3D:
         self.bloch = bloch_identification(self.dofs, boundary_config)   # None without periodic faces
         self._bloch_k = tuple(float(k) if boundary_config.periodic(name) else 0.0
                               for name, k in zip('xyz', boundary_config.bloch_k))   # of self.bloch (set_bloch_k)
-        self._bloch_partners = None     # {axis: fem.dofs3d.periodic_dof_partners}, kept by set_bloch_k
+        self._bloch_partners = None     # {axis: fem.dofs3d.axis_dof_partners}, kept by set_bloch_k
         self.system = None             # FEMSystem3D of the last eigen assembly (at omega)
         self._driven_system = None      # FEMSystem3D of the last driven assembly (at its own omega)
         self.eigen_solve = None
@@ -391,11 +391,12 @@ class FEMPhysics3D:
         if values == self._bloch_k:
             return
         if self._bloch_partners is None:   # the node matching is mesh work: once
-            self._bloch_partners = {axis: periodic_dof_partners(self.dofs, periodic_node_partners(self.mesh, axis))
+            self._bloch_partners = {axis: axis_dof_partners(self.dofs, axis)
                                     for axis in axes}
         bounds = self.mesh.bounds
         master, phase = bloch_master_map(self.dofs.n_dofs, [bounds[3 + axis] - bounds[axis] for axis in range(3)],
-                                         {axis: values[axis] for axis in axes}, self._bloch_partners.__getitem__)
+                                         {axis: values[axis] for axis in axes}, self._bloch_partners.__getitem__,
+                                         self.mesh.periodic_shift)
         self.bloch = BlochIdentification(master=master, phase=phase)
         self._bloch_k = values
         self.invalidate()

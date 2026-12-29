@@ -25,9 +25,9 @@ as fem.gmsh_io), the .msh 4.1 ASCII tetrahedra read back into a TetrahedronMesh.
 # fragment when a PML shell exists, so the window faces are mesh faces. The shell is one volume: a solid that ends at
 # the window has no faces in it and is continued by the tags of its elements. Periodic axes (Bloch cells): after the
 # fragmenting every surface on the hi side of the box is made the translated image of the lo-side surface with the same
-# bounding box (`Periodic Surface ... Translate`, gmsh tutorial t18), so gmsh copies the lo-side surface mesh and
-# fem.mesh3d.periodic_node_partners pairs every node; a lo surface without a hi image (geometry not periodic)
-# leaves the sides unmatched and the pairing raises.
+# bounding box (`Periodic Surface ... Translate`, gmsh tutorial t18; a slanted cell: also shifted along x, the
+# y faces cut at the fold), so gmsh copies the lo-side surface mesh and fem.mesh3d.periodic_node_partners pairs every
+# node; a lo surface without a hi image (geometry not periodic) leaves the sides unmatched and the pairing raises.
 # Composite sizes (D1): a SizedRegion is a field tree over its solids' fields (union Min, intersection Max, difference
 # Max(base, inverted subtracted)); an inverted solid is size outside it, size + slope x depth inside (Min of one
 # MathEval per face), and faces of a subtracted solid at / beyond the base's bounding box are left out of the depth (a
@@ -472,15 +472,16 @@ class CadImport:
 def mesh_solids_with_gmsh(window, solids, h_max, pml_widths=None, h_min=None, transition=None, executable=None,
                           timeout=GMSH_TIMEOUT, growth=None, curvature_factor=None, region_of=None, region_names=None,
                           periodic_axes=(), sized_faces=(), size_points=None, sized_regions=(), disk_cache=None,
-                          timings=None, sized_surfaces=(), sheets=(), cad_imports=()):
+                          timings=None, sized_surfaces=(), sheets=(), cad_imports=(), periodic_shift=0.0):
     """TetrahedronMesh of the window (x0, y0, z0, x1, y1, z1) [m] plus a PML shell of pml_widths {face: width [m]}
     with the solids conforming inside; h_max / h_min [m] (h_min default h_max / 100); size ramp outside a sized solid
     over (h_max - size) / (growth - 1) with a growth, else transition (default 2 h_max); region_of(points (m, 3)) ->
     int32 tags into region_names (default: the solids); periodic_axes ('x' / 'y' / 'z', no PML shell on them): hi-side
-    surfaces meshed as images of the lo side; sized_faces (SizedFace), size_points ((n, 4) [x, y, z, h] [m], each
-    growing like a sized solid) and sized_regions (SizedRegion: composites) refine near planes / points / inside
-    composites, sized_surfaces (SizedRegion) near a region's surface only; disk_cache = cache folder ('' off, None:
-    mesh_cache_folder's default); timings (a dict) gets the seconds of 'gmsh' ('source' gmsh / disk / memory), 'region_tags',
+    surfaces meshed as images of the lo side (y_hi at x of y_lo at x - periodic_shift [m], wrapped); sized_faces
+    (SizedFace), size_points ((n, 4) [x, y, z, h] [m], each growing like a sized solid) and sized_regions (SizedRegion:
+    composites) refine near planes / points / inside composites, sized_surfaces (SizedRegion) near a region's surface
+    only; disk_cache = cache folder ('' off, None: mesh_cache_folder's default); timings (a dict) gets the seconds of
+    'gmsh' ('source' gmsh / disk / memory), 'region_tags',
     'mesh_tables'; sheets (fem.sheets3d.Sheet) are embedded zero-thickness planes (TetrahedronMesh.sheets: their faces,
     checked against the polygon area), cad_imports (CadImport) STEP / IGES / BREP volumes fragmented like the solids
     (TetrahedronMesh.cad_volumes: per element and imported volume, majority per gmsh fragment; region_of decides the
@@ -502,7 +503,8 @@ def mesh_solids_with_gmsh(window, solids, h_max, pml_widths=None, h_min=None, tr
                           else max(int(np.ceil(2.0 * np.pi / float(curvature_factor))), 1))
     n_cad = sum(len(cad_volume_bounds(cad.path, executable, timeout)) for cad in cad_imports)
     geo = geo_text(bounds, window, solids, float(h_max), h_min, transition, growth, curvature_elements, periodic_axes,
-                   sized_faces, size_points, sized_regions, sized_surfaces, sheets, cad_imports)
+                   sized_faces, size_points, sized_regions, sized_surfaces, sheets, cad_imports,
+                   periodic_shift=periodic_shift)
     started = time.perf_counter()
     points, tets, entities, cad_volumes = _cached_gmsh_mesh(executable, geo, bounds, window, timeout, disk_cache,
                                                             timings, n_cad, sheets)
@@ -929,14 +931,15 @@ def _box_command(tag, low, high):
 def geo_text(bounds, window, solids, h_max, h_min, transition, growth=None,
              curvature_elements=CURVATURE_ELEMENTS, periodic_axes=(), sized_faces=(), size_points=None,
              sized_regions=(), sized_surfaces=(), sheets=(), cad_imports=(), cuts=None, surface_sizes=(),
-             near_points=()) -> str:
+             near_points=(), periodic_shift=0.0) -> str:
     """OpenCASCADE .geo (module header) in coordinates normalised to the longest side of bounds; sized faces as a Max
     of two MathEval fields, size points ((n, 4) [x, y, z, h] [m]) as Ball fields of radius 0, sized regions as Min /
     Max trees (_region_fields), sized surfaces as Max(ramped tree, inverted tree); sheets (fem.sheets3d.Sheet) as plane
     surfaces and cad_imports (CadImport) as ShapeFromFile volumes plus their far copies, all fragmented with the box.
     fem.film_skin: cuts (not None): the solids' parts in the box alone, with the plane surfaces that these rows add to
     cuts[]; surface_sizes [(surface tag, size)]; near_points: as size_points, one distance field per size (sizes rounded
-    down to steps of 15 %), quick for thousands."""
+    down to steps of 15 %), quick for thousands. periodic_shift [m]: lines on the y sides cut them where the shifted
+    pair folds (_periodic_rows)."""
     origin, scale = _frame(bounds)
 
     def unit(point):
@@ -1054,11 +1057,14 @@ def geo_text(bounds, window, solids, h_max, h_min, transition, growth=None,
     if cuts is not None:
         rows += [*cuts, 'parts() = BooleanIntersection{ Volume{tools[]}; Delete; }{ Volume{1}; Delete; };',
                  f"BooleanFragments{{ Volume{{parts()}}; Delete; }}{{ {'Surface{cuts[]}; Delete; ' if cuts else ''}}}"]
-    elif has_shell or solids or cad_imports or sheets:
+    elif has_shell or solids or cad_imports or sheets or periodic_shift:
         # every fragment is meshed and saved; the solids' parts outside the box are dropped after reading; a sheet
         # surface fragmented with the volumes becomes interior faces they conform to
         tools = ('Volume{tools[]}; ' if has_shell or solids or cad_imports else '') + ('Surface{sheets[]}; ' if sheets
                                                                                      else '')
+        if periodic_shift:
+            rows += _fold_rows(outer_low, outer_high, periodic_shift / scale)
+            tools += 'Curve{folds[]}; '
         rows.append(f'BooleanFragments{{ Volume{{1}}; Delete; }}{{ {tools}Delete; }}')
     for field_rows in fields:
         rows += field_rows
@@ -1068,7 +1074,7 @@ def geo_text(bounds, window, solids, h_max, h_min, transition, growth=None,
         rows += [f'Field[{minimum}] = Min;', f'Field[{minimum}].FieldsList = {{{sizes}}};',
                  f'Background Field = {minimum};']
     for axis in periodic_axes:
-        rows += _periodic_rows('xyz'.index(axis), outer_low, outer_high)
+        rows += _periodic_rows('xyz'.index(axis), outer_low, outer_high, periodic_shift / scale)
     return '\n'.join(rows) + '\n'
 
 
@@ -1113,11 +1119,31 @@ def _size_view_rows(size_points, bounds, unit, scale, h_max, growth, transition)
     return rows
 
 
-def _periodic_rows(axis, low, high) -> list:
+def _fold_rows(low, high, shift) -> list:
+    """.geo rows of folds[]: the lines along z on y_lo at x_hi - shift and on y_hi at x_lo + shift."""
+    rows = ['folds[] = {};']
+    for name, x, y in (('lo', high[0] - shift, low[1]), ('hi', low[0] + shift, high[1])):
+        rows += [_point_row(f'fold_{name}_0', (x, y, low[2])), _point_row(f'fold_{name}_1', (x, y, high[2])),
+                 f'fold_{name} = newc; Line(fold_{name}) = {{fold_{name}_0, fold_{name}_1}};',
+                 f'folds[] += {{fold_{name}}};']
+    return rows
+
+
+def _periodic_rows(axis, low, high, periodic_shift=0.0) -> list:
     """.geo rows making each surface on the hi side of the box (normalised low / high corners) along axis 0 / 1 / 2
-    the image of the lo-side surface whose bounding box it matches after the translation by the box side."""
+    the image of the lo-side surface whose bounding box it matches after the translation by the box side (y with a
+    periodic_shift: by that side and the shift along x, or the shift less the width beyond the fold)."""
+    if axis == 1 and periodic_shift:
+        width = float(high[0] - low[0])
+        return [row for along in (periodic_shift, periodic_shift - width)
+                for row in _translated_rows(axis, low, high, along)]
+    return _translated_rows(axis, low, high)
+
+
+def _translated_rows(axis, low, high, along_x=0.0) -> list:
+    """_periodic_rows of one translation: the box side along axis and along_x along x."""
     name = 'xyz'[axis]
-    shift = [0.0, 0.0, 0.0]
+    shift = [float(along_x), 0.0, 0.0]
     shift[axis] = float(high[axis] - low[axis])
     slack = _EXTENT_SLACK
     side_high = [float(value) for value in high]

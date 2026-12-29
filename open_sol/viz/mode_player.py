@@ -409,6 +409,8 @@ def mode_player_from_results(results, path, key=None, title=None, subtitle=None,
     if periodic.any():
         spread = np.where(periodic, np.abs(k_all).max(axis=0), -1.0)
         axis = int(np.argmax(spread))
+    lattice_vector = np.diag(period)   # row = the period of an axis; y of a slanted cell also moves along x
+    lattice_vector[1, 0] = float(first.get('periodic_shift', 0.0))
     k_fractions = [float(k[axis] * period[axis] / (2 * math.pi)) if axis is not None else None for k in k_all]
     by_k = axis is not None and len(entries) > 1 and np.ptp(k_fractions) > 1e-12
     by_parameter = not by_k and len(entries) > 1 and all(index is not None for index, _ in entries)
@@ -427,7 +429,7 @@ def mode_player_from_results(results, path, key=None, title=None, subtitle=None,
         xs.append(x)
         rows.append(frequency.tolist())
         rank = np.argsort(np.argsort(np.where(np.isfinite(frequency), frequency, np.inf)))
-        cell_phase = -float(k_all[row][axis] * period[axis]) if axis is not None else 0.0
+        cell_phase = -float(k_all[row] @ lattice_vector[axis]) if axis is not None else 0.0
         for j in range(frequency.size):
             if not math.isfinite(frequency[j]):
                 continue
@@ -458,8 +460,8 @@ def mode_player_from_results(results, path, key=None, title=None, subtitle=None,
     in_plane = np.ptp(first['nodes'][:, 2]) == 0.0 or not any(
         np.any(entry[f'displacement_{part}'][..., 2]) for _, entry in entries for part in ('re', 'im'))
     dimensions = 2 if in_plane else 3
-    lattice = {} if axis is None else {'lattice_period': float(period[axis]),
-                                       'lattice_axis': tuple(float(i == axis) for i in range(3))}
+    lattice = {} if axis is None else {'lattice_period': float(np.linalg.norm(lattice_vector[axis])),
+                                       'lattice_axis': tuple(lattice_vector[axis])}
     return write_mode_player(path, first['nodes'], first['triangles'], modes, bands=bands, title=title,
                              subtitle=subtitle, dimensions=dimensions, default_mode=middle,
                              density=first.get('density'), figure=figure,

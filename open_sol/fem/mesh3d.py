@@ -5,13 +5,13 @@ and gmsh-free: the CPU self-tests).
 Host numpy; coordinates in m."""
 import hashlib
 import itertools
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 
 import numpy as np
 
 from .elements3d import LOCAL_EDGES, LOCAL_FACES
-from .mesh import PERIODIC_CAUSE, one_sided
+from .mesh import PERIODIC_CAUSE, checked_shift, one_sided, shifted_node_partners
 
 OUTER_FACES_3D = ('x_lo', 'x_hi', 'y_lo', 'y_hi', 'z_lo', 'z_hi')
 PLANE_TOLERANCE = 1e-9   # x the longest bounding-box side (plane_slack): nodes this close to a box side lie on it
@@ -70,6 +70,7 @@ class TetrahedronMesh:
     # model.meshing.make_domain warns); None: not computed
     shell_shares: dict | None = None
     object_volumes: dict | None = None   # domain object -> volume [m^3] of its window elements (model.mesh_objects)
+    periodic_shift: float = 0.0   # lattice vector (this, height, 0) of a slanted cell [m] (with_periodic_shift)
     film_only: bool = False   # faces of solids for a film on them; loose elements beside them fill nothing (film_skin)
 
     @property
@@ -329,12 +330,35 @@ def shell_shares(columns, member) -> dict:
     return shares
 
 
+def with_periodic_shift(mesh, shift, periodic_axes):
+    """The mesh as a slanted cell: y_hi at x joins y_lo at x - shift (fem.mesh, 'slanted cells'); ValueError when the
+    sides do not match so."""
+    if not shift:
+        return mesh
+    shifted = replace(mesh, periodic_shift=checked_shift(shift, periodic_axes),
+                      digest=hashlib.sha256(f'{mesh.digest} {float(shift)!r}'.encode('ascii')).hexdigest())
+    periodic_node_partners(shifted, 1)
+    return shifted
+
+
+def wrapped_node_partners(mesh, axis):
+    """fem.mesh.wrapped_node_partners of a tetrahedron mesh."""
+    if axis != 1 or not mesh.periodic_shift:
+        return None
+    low, high = mesh.points.min(axis=0), mesh.points.max(axis=0)
+    return shifted_node_partners(mesh.points, low, high, mesh.periodic_shift, plane_slack(np.r_[low, high]))[1]
+
+
 def periodic_node_partners(mesh, axis) -> np.ndarray:
     """int64 (n_points,): for each node on the hi side of the node extent along axis (0 / 1 / 2) the node on the lo
-    side at the same other two coordinates, -1 elsewhere; ValueError when the two sides' nodes do not match."""
+    side at the same other two coordinates (y_hi of a mesh with a periodic_shift: at x - shift, wrapped), -1 elsewhere;
+    ValueError when the two sides' nodes do not match."""
     from scipy.spatial import cKDTree
     low, high = mesh.points.min(axis=0), mesh.points.max(axis=0)
     slack = plane_slack(np.r_[low, high])
+    if axis == 1 and mesh.periodic_shift:
+        inner, wrapped = shifted_node_partners(mesh.points, low, high, mesh.periodic_shift, slack)
+        return np.where(inner >= 0, inner, wrapped)
     lo_nodes = np.flatnonzero(np.abs(mesh.points[:, axis] - low[axis]) <= slack)
     hi_nodes = np.flatnonzero(np.abs(mesh.points[:, axis] - high[axis]) <= slack)
     others = [other for other in range(3) if other != axis]

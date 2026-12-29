@@ -50,6 +50,10 @@ header; its conventions often stand in the comment block right below the imports
 - Tried and dropped: QJ (loses triangles), scipy incremental `add_points` (2.4x slower), seed lattices and Poisson-disk
   seeds, circumcentre spacing 0.35 R (more nodes) or 0.7 R (no faster).
 - Periodic sides: there is no periodic size field. With a mirror axis only the other axis is paired in the half mesh.
+- Slanted cells: the shift is a property of the mesh (`periodic_shift` [m], 0 <= shift < L_x: y_hi at x is y_lo at
+  x - shift, wrapped by L_x), so `bloch_masters`, `periodic_node_partners` and `pair_entities` know it. The node on the
+  fold x = shift has two partners: pair edges and faces by `pair_entities` with `wrapped_node_partners`, never by the
+  partners of their nodes; beyond the fold the phase is that of a2 - a1.
 - Boundary layers: refinement stays out of the zone. A layered (`exempt`) segment is split only when it is no Delaunay
   edge: near a corner where rows converge it would halve down to below h_min.
 - Zone triangles are never bad: quality report and size-ratio checks skip `layer_elements`. Any new constraint near a

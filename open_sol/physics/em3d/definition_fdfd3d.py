@@ -22,6 +22,7 @@ from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZAT
                                          evaluates_to, host_direct_back_end, linear_solver_cudss, merged_materials,
                                          optimization_evaluations, parkable_material_arrays, plain_number,
                                          resolved_back_end, selected_material_data)
+from ...model.definition_periodic import periodic_shift_of, periodic_shift_param, shifted_optics_issues
 from ...model.schema import (FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY, OPTOMECHANICS_STUDY, DomainRequirements,
                              FeatureType, Issue, Param, PhysicsType, SolverRole, coupling_reads_absorbed_power,
                              refusal_issue, solver_backend)
@@ -162,6 +163,9 @@ def _bloch_params():
         for axis in AXES)
 
 
+_SHIFTED_CELL_FEATURES = ('pec_domain', 'resonance_table')   # local: read no period
+
+
 def _settings():
     """bc_<face> for the six faces, the shared pml_* settings (visible with any cpml face), wavelength (the target) and
     bloch_k<axis>."""
@@ -190,11 +194,19 @@ def _settings():
         help=('Nedelec (first kind) degree on a tetrahedra mesh (ignored on tensor): quadratic (degree 2, 20 '
               'unknowns per element: 2 per edge and face) or linear (one per edge); straight-sided elements (curved '
               'surfaces faceted at the mesh size).'))
-    return faces + pml + (wavelength,) + _bloch_params() + (discretization,)
+    shift = periodic_shift_param(
+        "Tetrahedra of mesher 'builtin' (equal cells along x that fit the shift; objects are followed by whole "
+        'elements) and the eigenfrequency study only, with the features ' + ', '.join(_SHIFTED_CELL_FEATURES) + '.',
+        face_setting=True)
+    return faces + pml + (wavelength,) + _bloch_params() + (discretization, shift)
 
 
 def _domain_requirements(settings_values):
-    return DomainRequirements(boundary_config=_boundary_config(settings_values))
+    config, shift = _boundary_config(settings_values), periodic_shift_of(settings_values)
+    if not shift:   # the builtin split is periodic by itself
+        return DomainRequirements(boundary_config=config)
+    return DomainRequirements(boundary_config=config, periodic_shift=shift,
+                              periodic_axes=tuple(axis for axis in AXES if config.periodic(axis)))
 
 
 # ---- create ----
@@ -883,6 +895,8 @@ def _validate(vctx, physics_spec, settings_values):
             + list(_VALIDATE_EM(vctx, physics_spec, settings_values)) + _ignored_bloch_issues(settings_values, path)
             + _size_issues(vctx, physics_spec, settings_values, path)
             + _tetrahedra_issues(vctx, physics_spec, settings_values, path)
+            + shifted_optics_issues(vctx, physics_spec, settings_values, path, EIGENFREQUENCY_STUDY,
+                                    _SHIFTED_CELL_FEATURES)
             + _cutoff_issues(vctx, physics_spec, settings_values, path)
             + _optimization_issues(vctx, physics_spec, settings_values, path)
             + _tensor_issues(vctx, physics_spec, settings_values, path)

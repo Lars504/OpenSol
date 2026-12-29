@@ -979,7 +979,7 @@ _DESIGN_REGION = with_sheet_checks(replace(   # the em_fdfd_* feature on Nonline
 # Bloch k is per channel (harmonic_channel bloch_kx / bloch_ky of the inputs, the combination of generated channels:
 # solver.channel_boundary_config), so the physics-level FDFD bloch_kx / bloch_ky settings are not offered; nor the
 # triangles-only discretization (em_fdfd_nonlinear runs on tensor meshes).
-_OMITTED_SETTINGS = frozenset({'wavelength', 'bloch_kx', 'bloch_ky', 'discretization'})
+_OMITTED_SETTINGS = frozenset({'wavelength', 'bloch_kx', 'bloch_ky', 'discretization', 'periodic_shift'})
 _PUMP_DEPLETED = (('coupling_mode', ('pump_depleted',)),)
 _NONLINEAR_SETTINGS = (
     Param('coupling_mode', 'choice', 'undepleted', label='Coupling mode', choices=COUPLING_MODES,

@@ -273,12 +273,11 @@ def traction_indicator(dofs, solid, compliance, traction, known, held, split=Non
 def _periodic_edges(mesh, solid, axis) -> tuple:
     """(edges on the high side (k,), their partners on the low side, bool: the partner's nodes run the other way) of a
     periodic axis, pairs with a solid element on both sides only (else each stays a surface of its own)."""
-    from ...fem.mesh import periodic_node_partners
-    partner = periodic_node_partners(mesh, axis)
+    from ...fem.mesh import pair_entities, periodic_node_partners, wrapped_node_partners
     boundary = mesh.boundary_edges()
     ends = mesh.edges[boundary].astype(np.int64)
-    high = boundary[(partner[ends] >= 0).all(axis=1)]
-    images = partner[mesh.edges[high].astype(np.int64)]
+    rows, images, _ = pair_entities(ends, periodic_node_partners(mesh, axis), wrapped_node_partners(mesh, axis))
+    high = boundary[rows]
     n_points = mesh.n_points
     keys = np.min(ends, axis=1) * n_points + np.max(ends, axis=1)
     order = np.argsort(keys)

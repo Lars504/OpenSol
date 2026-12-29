@@ -32,7 +32,7 @@ from ...fem.mesh import FACE_BITS, element_places
 from ...fem.outline_fields import OutlineFieldsMixin
 from ...fem.pml import DEFAULT_PML_REFLECTION, pml_ring
 from ...fem.renderer import FEMFieldRenderer
-from .bending_fem import assemble_plate_bending, assemble_seam_bending, seam_phase
+from .bending_fem import assemble_plate_bending, assemble_seam_bending, seam_phases
 from .bending_loss import assemble_film_bending_loss, clamped_layer_ratios, tension_borders
 from .guide_modes import link_twin_guides
 from .plate_ports import PlatePort
@@ -837,14 +837,14 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         coefficients = self._read_coefficients()
         if self.bending:
             viscous_bending = coefficients.beta * coefficients.bending
-            for axis, wavenumber in sorted(self.bloch_wavenumbers.items()):
-                phase = seam_phase(dofs.mesh, axis, wavenumber)
-                seam = assemble_seam_bending(dofs, coefficients.complex_bending(), coefficients.poisson, axis, phase,
+            for axis in sorted(self.bloch_wavenumbers):
+                phases = seam_phases(dofs.mesh, axis, self.bloch_wavenumbers)
+                seam = assemble_seam_bending(dofs, coefficients.complex_bending(), coefficients.poisson, axis, phases,
                                              stretch=system.pml).tocsr()
                 seam = seam[pencil.free][:, pencil.free]
                 stiffness = stiffness + (seam if np.any(seam.data.imag) else seam.real)
                 if damping is not None and np.any(viscous_bending != 0.0):
-                    seam = assemble_seam_bending(dofs, viscous_bending, coefficients.poisson, axis, phase,
+                    seam = assemble_seam_bending(dofs, viscous_bending, coefficients.poisson, axis, phases,
                                                  stretch=system.pml).tocsr()[pencil.free][:, pencil.free]
                     damping = damping + (seam if np.any(seam.data.imag) else seam.real)
         adjoint = reduce.conj().T.tocsr()

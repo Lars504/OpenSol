@@ -25,6 +25,7 @@ from ..core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, MemoryEstimate, c
                                     solver_item_of)
 from ..core.mesh import SEGMENT_PROFILES, MeshConfig, complete_axis_edges, has_uniform_spacing, segment_widths
 from ..core.model_check import STRICT
+from ..fem.mesh import wrapped_shift
 from ..materials import effective_material_data
 from ..physics.em.dispersion import complex_permittivity
 from ..viz.display_reduce import reduction_temporaries
@@ -198,6 +199,9 @@ class TriangleSizing:
     boundary_layers: tuple = ()
     # tetrahedra with MeshSpec.film_only: (object names, a film may lie on them) in painting order; () = a volume mesh
     film_solids: tuple = ()
+    # DomainRequirements.periodic_shift [m] wrapped into [0, window width): y_hi at x carries the nodes of y_lo at
+    # x - this
+    periodic_shift: float = 0.0
     # with film_solids: (size [m], even) of fem.film_edges beside sharp edges, None without (PhysicsType.film_edges)
     film_edges: tuple | None = None
 
@@ -940,6 +944,9 @@ def _plan(spec, parameters, registry, shapes, mesh_spec):
     size_x, size_y = domain_size(spec, parameters)
     on_mesh = spec.physics_on(mesh_spec.name)
     requirements, courant_dt = _requirements(on_mesh, parameters, registry)
+    if requirements.periodic_shift:
+        raise ValueError(f"mesh '{mesh_spec.name}': periodic_shift needs a mesh of triangles or tetrahedra, whose "
+                         'nodes follow the shifted sides; a tensor grid does not')
     boundary_config = requirements.boundary_config
     sides = (dict(boundary_config.npml_sides) if boundary_config is not None
              else {face: 0 for face in FACES})
@@ -1146,6 +1153,7 @@ def _requirements(physics_specs, parameters, registry):
     take the smallest per object. Physics of unregistered types are skipped (validate reports them)."""
     boundary_config, provider, courant_factor, courant_dt = None, None, None, False
     periodic_axes, edge_sizes = set(), {}
+    shift, shifted = 0.0, None   # of the first physics with periodic axes
     for physics_spec in physics_specs:
         physics_type = _registered_physics_type(registry, physics_spec)
         if physics_type is None:
@@ -1169,15 +1177,24 @@ def _requirements(physics_specs, parameters, registry):
             courant_factor = factor if courant_factor is None else min(courant_factor, factor)
             if physics_type.steps_in_time is not None and physics_type.steps_in_time(settings):
                 courant_dt = True
-        periodic_axes.update(getattr(requirements, 'periodic_axes', ()))
+        own_axes = set(getattr(requirements, 'periodic_axes', ()))
         if physics_type.mesh_periodic_axes is not None:
-            periodic_axes.update(physics_type.mesh_periodic_axes(settings, physics_spec))
+            own_axes.update(physics_type.mesh_periodic_axes(settings, physics_spec))
+        periodic_axes.update(own_axes)
+        if own_axes or any(settings.get(f'bc_{axis}_lo') == 'periodic' for axis in 'xy'):   # tetrahedra EM names none
+            own_shift = float(getattr(requirements, 'periodic_shift', 0.0))
+            if shifted is None:
+                shift, shifted = own_shift, physics_spec.name
+            elif own_shift != shift:
+                raise ValueError(f"physics '{shifted}' and '{physics_spec.name}' join the y sides of one mesh with "
+                                 f'different shifts along x (periodic_shift {shift:.6g} m and {own_shift:.6g} m; one '
+                                 'without that setting has 0): give both the same shift, or a mesh each')
         if physics_type.mesh_edge_sizes is not None:
             for name, size in physics_type.mesh_edge_sizes(settings, physics_spec):
                 edge_sizes[name] = min(edge_sizes.get(name, float('inf')), float(size))
     return (DomainRequirements(boundary_config=boundary_config, courant_factor=courant_factor,
                                periodic_axes=tuple(axis for axis in 'xyz' if axis in periodic_axes),
-                               edge_sizes=tuple(sorted(edge_sizes.items()))), courant_dt)
+                               edge_sizes=tuple(sorted(edge_sizes.items())), periodic_shift=shift), courant_dt)
 
 
 def _registered_physics_type(registry, physics_spec):
@@ -1801,6 +1818,8 @@ def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters,
         if pml_widths.get(f'{axis}_lo') or pml_widths.get(f'{axis}_hi'):
             raise ValueError(f'{label}: periodic {axis} needs no absorbing ring on {axis}_lo / {axis}_hi; '
                              'give those faces a non-absorbing condition')
+    periodic_shift = _mesh_shift(label, requirements, periodic_axes, mirror_axes,
+                                 float(domain_size(spec, parameters)[0]))
     sizing = sizing_class(
         h_max=float(h_max), h_min=h_min, growth=float(mesh['max_ratio']),
         curvature_factor=float(mesh['curvature_factor']), object_sizes=object_sizes,
@@ -1811,7 +1830,7 @@ def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters,
         auto_dx=None if auto is None else float(auto.base_dx),
         auto_refinements=() if auto is None else auto.finer_refinements(), size_points=size_points,
         size_points_digest=hashlib.sha1(size_points.tobytes()).hexdigest() if len(size_points) else '',
-        periodic_axes=periodic_axes,
+        periodic_axes=periodic_axes, periodic_shift=periodic_shift,
         edge_sizes=(_edge_sizes(spec, (*requirements.edge_sizes, *refined_edges), shapes, h_max) if three_d
                     else {}),
         mirror_axes=mirror_axes,
@@ -1835,6 +1854,19 @@ def _element_sizing(sizing_class, faces, kind_text, spec, mesh_spec, parameters,
     axis_edges = tuple(builtin_axis_edges(spec, mesh_spec, parameters, shapes, sizing))
     return replace(sizing, axis_edges=axis_edges,
                    axis_edges_digest=hashlib.sha1(b''.join(edges.tobytes() for edges in axis_edges)).hexdigest())
+
+
+def _mesh_shift(label, requirements, periodic_axes, mirror_axes, width) -> float:
+    """The shift [m] in [0, width) of the pair of y sides of an element mesh."""
+    shift = wrapped_shift(requirements.periodic_shift, width)
+    if not shift:
+        return 0.0
+    if not {'x', 'y'} <= set(periodic_axes):
+        raise ValueError(f'{label}: periodic_shift needs both x and y periodic')
+    if mirror_axes:
+        raise ValueError(f'{label}: periodic_shift slants the cell, which mirror_x / mirror_y cannot mesh; switch them '
+                         'off')
+    return shift
 
 
 def _film_solids(spec, label, on_mesh, registry, shapes, sizing, three_d, swept) -> tuple:
@@ -2457,6 +2489,18 @@ def _equal_window_edges(length, h_max) -> np.ndarray:
     return np.linspace(0.0, float(length), max(1, math.ceil(length / h_max - 1e-9)) + 1)
 
 
+def _shifted_window_edges(length, h_max, shift) -> np.ndarray:
+    """_equal_window_edges with as many more cells as put the shift on a node; ValueError beyond twice as many."""
+    fewest = max(1, math.ceil(length / h_max - 1e-9))
+    counts = np.arange(fewest, max(2 * fewest, fewest + 8) + 1)
+    steps = counts * (shift / length)
+    fits = np.abs(steps - np.round(steps)) <= 1e-9 * counts
+    if not fits.any():
+        raise ValueError(f"mesher 'builtin': no equal cells along x fit both the width {length:.6g} m and the "
+                         f"periodic_shift {shift:.6g} m; use mesher 'gmsh' or sweep_axis 'z'")
+    return np.linspace(0.0, float(length), int(counts[np.argmax(fits)]) + 1)
+
+
 def shell_axis_edges(window_edges, h_max, width_lo, width_hi) -> np.ndarray:
     """Window edges (0 .. length) [m] extended by the PML shell sides (width = cells x h_max) in cells of h_max."""
     window_edges = np.asarray(window_edges, dtype=np.float64)
@@ -2507,7 +2551,10 @@ def graded_window_edges(spec, mesh_spec, parameters, shapes, sizing, axes='xyz',
                              or any(axis_plan.bands or axis_plan.edges is not None
                                     for axis_plan in axis_plans.values())):
         _check_cell_count(*(max(1, math.ceil(lengths[axis] / h_max - 1e-9)) for axis in axes))
-        return {axis: _equal_window_edges(lengths[axis], h_max) for axis in axes}
+        edges = {axis: _equal_window_edges(lengths[axis], h_max) for axis in axes}
+        if sizing.periodic_shift and 'x' in axes:
+            edges['x'] = _shifted_window_edges(lengths['x'], h_max, sizing.periodic_shift)
+        return edges
     mesh_config, intervals = _graded_config(lengths, h_max, float(sizing.growth), mesh, axis_plans, refinements,
                                             shapes)
     for face in sizing.face_sizes:   # the band [c - distance, c + distance] across the face plane, the plane snapped
@@ -2524,7 +2571,15 @@ def graded_window_edges(spec, mesh_spec, parameters, shapes, sizing, axes='xyz',
     _check_cell_count(*(len(axis_plans[axis].edges) - 1 if axis_plans[axis].edges is not None
                         else _snapped_axis_cell_bound(mesh_config, axis, lengths[axis], h_max, intervals[axis], mesh)
                         for axis in axes))
-    return {axis: mesh_config.window_edges(axis) for axis in axes}
+    edges = {axis: mesh_config.window_edges(axis) for axis in axes}
+    if sizing.periodic_shift and 'x' in axes:
+        moved = np.sort((edges['x'][:-1] + sizing.periodic_shift) % lengths['x'])
+        gap = np.abs(moved[:, None] - edges['x'][None]).min(axis=1).max()
+        if gap > 1e-9 * lengths['x']:
+            raise ValueError(f"mesh '{mesh_spec.name}': mesher 'builtin' grades x as a whole, and these x planes do "
+                             f'not map onto themselves by the periodic_shift of {sizing.periodic_shift:.6g} m. Use '
+                             "mesher 'gmsh' or sweep_axis 'z', or equal cells (mode 'uniform' without face sizes)")
+    return edges
 
 
 def tetrahedron_element_density(sizing, shapes, centres, size_z, solids=(), surfaces=()) -> tuple:

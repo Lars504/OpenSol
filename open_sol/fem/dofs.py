@@ -9,7 +9,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from .elements import LAGRANGE_COUNTS, NEDELEC_COUNTS, element_geometry
-from .mesh import PERIODIC_CAUSE, edge_keys, one_sided, periodic_node_partners
+from .mesh import PERIODIC_CAUSE, edge_keys, one_sided, pair_entities, periodic_node_partners, wrapped_node_partners
 
 
 @dataclass(frozen=True, eq=False)
@@ -213,10 +213,18 @@ def nedelec_dofs(mesh, degree, elements=None, geometry_order=None) -> DofMap:
 
 
 # ---- periodic sides and Bloch cells ----
-def periodic_dof_partners(dofs, node_partners) -> np.ndarray:
+def axis_dof_partners(dofs, axis) -> tuple:
+    """(periodic_dof_partners of an axis of the mesh of a triangle DofMap, wrapped (n_dofs,) bool or None): what
+    bloch_master_map asks of partners_of."""
+    wrapped = wrapped_node_partners(dofs.mesh, axis)
+    return periodic_dof_partners(dofs, periodic_node_partners(dofs.mesh, axis), wrapped, with_wrapped=True)
+
+
+def periodic_dof_partners(dofs, node_partners, wrapped_partners=None, with_wrapped=False):
     """Int64 (n_dofs,): the dof of the partner entity of every dof on the hi side (node_partners of
-    fem.mesh.periodic_node_partners), -1 elsewhere; Lagrange P1 / P2 only (their dofs carry no sign); ValueError for a
-    missing partner edge or a partner outside the map's element subset."""
+    fem.mesh.periodic_node_partners, wrapped_partners of wrapped_node_partners on a slanted cell), -1 elsewhere;
+    Lagrange P1 / P2 only (their dofs carry no sign); with_wrapped: (that, bool per dof beyond the fold of a slanted
+    cell or None). ValueError for a missing partner edge or a partner outside the map's element subset."""
     if dofs.family != 'lagrange' or dofs.order == 0:
         raise ValueError('periodic_dof_partners: Lagrange P1 / P2 maps only (P0 has no side trace, Nedelec edge dofs '
                          'would need signs)')
@@ -225,11 +233,15 @@ def periodic_dof_partners(dofs, node_partners) -> np.ndarray:
     node_partners = np.asarray(node_partners, dtype=np.int64)
     entity_partners = np.full(n_points + (mesh.n_edges if dofs.order == 2 else 0), -1, dtype=np.int64)
     entity_partners[:n_points] = node_partners
+    entity_wrapped = np.zeros(len(entity_partners), dtype=bool)
+    if wrapped_partners is not None:
+        entity_wrapped[:n_points] = (wrapped_partners >= 0) & (wrapped_partners == node_partners)
     if dofs.order == 2:
         edges = mesh.edges.astype(np.int64)
-        hi_edges = np.flatnonzero((node_partners[edges] >= 0).all(axis=1))   # edges along the hi side
+        hi_edges, images, beyond = pair_entities(edges, node_partners, wrapped_partners)   # edges along the hi side
         keys = edge_keys(edges, n_points)   # ascending: connectivity numbers edges by key
-        wanted = edge_keys(node_partners[edges[hi_edges]], n_points)
+        wanted = edge_keys(images, n_points)
+        entity_wrapped[n_points + hi_edges] = beyond
         found = np.minimum(np.searchsorted(keys, wanted), max(len(keys) - 1, 0))
         missing = int((keys[found] != wanted).sum()) if len(wanted) else 0
         if missing:
@@ -250,18 +262,32 @@ def periodic_dof_partners(dofs, node_partners) -> np.ndarray:
                          f'alike). {PERIODIC_CAUSE}')
     partners = np.full(dofs.n_dofs, -1, dtype=np.int64)
     partners[on_hi] = position
+    if with_wrapped:
+        return partners, None if wrapped_partners is None else entity_wrapped[ids]
     return partners
 
 
-def bloch_master_map(n_dofs, extents, wavenumbers, partners_of) -> tuple:
+def bloch_master_map(n_dofs, extents, wavenumbers, partners_of, shift=0.0) -> tuple:
     """(master (n_dofs,) int64 = the dof each dof stands for (itself off the hi sides), phase (n_dofs,) complex128 with
     u = phase x u_master) of the Bloch-periodic axes {axis: k [rad/m]}: e^{-j k L} per crossed period (L = extents[axis],
-    the node extent; a phase within 1e-15 of real is made real); partners_of(axis) = the dof partners of that axis
-    (2D and 3D)."""
+    the node extent; a phase within 1e-15 of real is made real); partners_of(axis) = (the dof partners of that axis,
+    None) (2D and 3D). shift [m]: the period of axis 1 is (shift, L_y), and partners_of(1)[1] (n_dofs,) bool the dofs
+    whose partner is a period of axis 0 back (axis_dof_partners): their step is e^{-j (k.a2 - k.a1)}."""
     master = np.arange(n_dofs, dtype=np.int64)
     phase = np.ones(n_dofs, dtype=np.complex128)
     for axis, wavenumber in sorted(wavenumbers.items()):   # an image on another axis' hi side is mapped again there
-        partners = partners_of(axis)
+        partners, wrapped = partners_of(axis)
+        if axis == 1 and shift:
+            if 0 not in wavenumbers or wrapped is None:
+                raise ValueError('bloch_master_map: a shift needs axis 0 periodic and the wrapped dofs of axis 1')
+            turn = float(wavenumber) * float(extents[1]) + float(wavenumbers[0]) * float(shift)
+            crossing = partners[master] >= 0
+            phase[crossing] *= np.exp(-1j * np.where(wrapped[master[crossing]],
+                                                     turn - float(wavenumbers[0]) * float(extents[0]), turn))
+            master[crossing] = partners[master[crossing]]
+            real = np.abs(phase.imag) <= 4e-15
+            phase[real] = np.where(phase.real[real] > 0.0, 1.0, -1.0)
+            continue
         step = np.exp(-1j * float(wavenumber) * float(extents[axis]))
         if abs(step.imag) <= 1e-15:   # k L a multiple of pi: keep the pencil real
             step = complex(np.sign(step.real), 0.0)
@@ -276,7 +302,7 @@ def bloch_masters(dofs, wavenumbers) -> tuple:
     sides do not match."""
     points = dofs.mesh.points
     return bloch_master_map(dofs.n_dofs, points.max(axis=0) - points.min(axis=0), wavenumbers,
-                            lambda axis: periodic_dof_partners(dofs, periodic_node_partners(dofs.mesh, axis)))
+                            lambda axis: axis_dof_partners(dofs, axis), dofs.mesh.periodic_shift)
 
 
 def bloch_prolongation(master, phase, free=None) -> tuple:

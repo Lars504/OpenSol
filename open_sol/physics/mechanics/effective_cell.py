@@ -184,6 +184,7 @@ class EffectiveCell:
         supported = np.zeros(bodies.locked.size, dtype=bool)
         supported[bodies.body[system.held.any(axis=1) & system.active]] = True
         for body in np.flatnonzero(~supported):
+            # skewed on a slanted cell: same rank
             directions = bodies.windings[body] / np.asarray(system.bloch.extents)
             if len(directions) < 2 or np.linalg.matrix_rank(directions) < 2:
                 where = ', '.join(f'{value:.4g}' for value in points[bodies.body == body].mean(axis=0))

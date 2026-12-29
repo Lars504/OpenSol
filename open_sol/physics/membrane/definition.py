@@ -32,6 +32,8 @@ from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZAT
                                          reduced_sweep_memory_items, reports_model_checks, resolved_back_end,
                                          selected_material_data, study_frequencies,
                                          validate_points_inside)
+from ...model.definition_periodic import (lattice_images, periodic_shift_issues, periodic_shift_of,
+                                          periodic_shift_param)
 from ...model.geometry import expand_entities
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, NONLINEAR_VIBRATION_STUDY,
                              TIME_DEPENDENT_STUDY, DomainRequirements, FeatureType, Issue, Param, PhysicsType, SolverRole,
@@ -176,7 +178,7 @@ def _periodic_params():
         tip=('Wave number along this axis: each period vibrates with a phase lag of this value times the period '
              'length.\n\n0: all periods vibrate alike. Swept up to pi over the period, it gives the frequency bands.'))
         for axis in _AXES)
-    return periodic + bloch
+    return (*periodic, *bloch, periodic_shift_param())
 
 
 _SETTINGS = (_DISCRETIZATION_PARAM, _TARGET_FREQUENCY_PARAM, _AXIAL_WAVENUMBER_PARAM, *_pml_params(),
@@ -218,7 +220,8 @@ def _domain_requirements(settings_values):
     if faces:
         cells = int(settings_values.get('pml_cells') or DEFAULT_PML_CELLS)
         padding = MembranePadding({face: cells if face in faces else 0 for face in FACES})
-    return DomainRequirements(boundary_config=padding, periodic_axes=_periodic_axes(settings_values))
+    return DomainRequirements(boundary_config=padding, periodic_axes=_periodic_axes(settings_values),
+                              periodic_shift=periodic_shift_of(settings_values))
 
 
 # ---- material vocabulary ----
@@ -846,7 +849,8 @@ def _validate_line_hold(vctx, physics_spec, feature_spec, values):
     if size is None:
         return []
     path = feature_path(physics_spec, feature_spec)
-    periodic = _periodic_axes(_settings_of(vctx, physics_spec))
+    settings_values = _settings_of(vctx, physics_spec)
+    periodic, shift = _periodic_axes(settings_values), periodic_shift_of(settings_values)
     tolerance = 1e-9 * max(size)
     issues = []
     for name in vctx.objects(feature_spec.selection):
@@ -858,17 +862,10 @@ def _validate_line_hold(vctx, physics_spec, feature_spec, values):
             issues.append(Issue('warning', path, f"{feature_spec.type} '{feature_spec.name}': line '{name}' reaches "
                                                  'beyond the window; only its part inside the window is held'))
         sides = set()
-        for index, axis in enumerate(_AXES):
-            if axis not in periodic:
-                continue
-            for side, edge, image in (('lo', 0.0, float(size[index])), ('hi', float(size[index]), 0.0)):
-                for end in ends:
-                    if abs(end[index] - edge) > tolerance:
-                        continue
-                    imaged = list(end)
-                    imaged[index] = image
-                    if not any(math.dist(imaged, other) <= tolerance for other in ends):   # a line spanning the period
-                        sides.add(f'{axis}_{side}')
+        for end in ends:
+            for side, imaged in lattice_images(end, size, periodic, shift):
+                if not any(math.dist(imaged, other) <= tolerance for other in ends):   # a line spanning the period
+                    sides.add(side)
         if sides:
             issues.append(Issue('warning', path, f"{feature_spec.type} '{feature_spec.name}': line '{name}' ends on the "
                                                  f"periodic side(s) {', '.join(sorted(sides))}: its periodic image is "
@@ -1168,6 +1165,7 @@ def _periodic_issues(vctx, physics_spec, settings_values, path, one_d) -> list:
     issues = [Issue('warning', path, f'bloch_k{axis} = {_bloch_wavenumber(settings_values, axis):.4g} rad/m is ignored: '
                                      f'periodic_{axis} is off')
               for axis in _AXES if axis not in periodic and _bloch_wavenumber(settings_values, axis) != 0.0]
+    issues.extend(periodic_shift_issues(vctx, physics_spec, settings_values, path))
     if not periodic:
         return issues
     names = ', '.join(periodic)
