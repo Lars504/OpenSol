@@ -7,47 +7,47 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/: lines 52-56
 - open_sol/api/: lines 58-71
 - open_sol/app_state/: lines 73-123
-- open_sol/circuit/: lines 125-138
-- open_sol/core/: lines 140-220
-- open_sol/coupling/: lines 222-298
-- open_sol/fem/: lines 300-415
-- open_sol/gui/: lines 417-453
-- open_sol/io/: lines 455-463
-- open_sol/laser/: lines 465-472
-- open_sol/materials/: lines 474-542
-- open_sol/mesh_study/: lines 544-554
-- open_sol/model/: lines 556-704
-- open_sol/photonic_circuit/: lines 706-725
-- open_sol/photonic_link/: lines 727-741
-- open_sol/physics/: lines 743-747
-- open_sol/physics/acoustics/: lines 749-802
-- open_sol/physics/ale/: lines 804-810
-- open_sol/physics/em/: lines 812-964
-- open_sol/physics/em/solvers/: lines 966-990
-- open_sol/physics/em3d/: lines 992-1089
-- open_sol/physics/eme/: lines 1091-1112
-- open_sol/physics/fluid/: lines 1114-1145
-- open_sol/physics/heat/: lines 1147-1191
-- open_sol/physics/magnetic/: lines 1193-1359
-- open_sol/physics/mechanics/: lines 1361-1639
-- open_sol/physics/membrane/: lines 1641-1667
-- open_sol/physics/migration/: lines 1669-1677
-- open_sol/physics/moisture/: lines 1679-1687
-- open_sol/physics/nlfd/: lines 1689-1722
-- open_sol/physics/particles/: lines 1724-1732
-- open_sol/physics/pde/: lines 1734-1746
-- open_sol/physics/potential/: lines 1748-1841
-- open_sol/physics/semiconductor/: lines 1843-1915
-- open_sol/physics/species/: lines 1917-1926
-- open_sol/physics/superfluid/: lines 1928-2054
-- open_sol/plane_wave/: lines 2056-2062
-- open_sol/quantum/: lines 2064-2080
-- open_sol/quantum_well/: lines 2082-2089
-- open_sol/rcwa/: lines 2091-2100
-- open_sol/solvers/: lines 2102-2126
-- open_sol/thin_film/: lines 2128-2134
-- open_sol/viz/: lines 2136-2154
-- open_sol/web/: lines 2156-2193
+- open_sol/circuit/: lines 125-139
+- open_sol/core/: lines 141-221
+- open_sol/coupling/: lines 223-299
+- open_sol/fem/: lines 301-416
+- open_sol/gui/: lines 418-454
+- open_sol/io/: lines 456-464
+- open_sol/laser/: lines 466-473
+- open_sol/materials/: lines 475-543
+- open_sol/mesh_study/: lines 545-555
+- open_sol/model/: lines 557-706
+- open_sol/photonic_circuit/: lines 708-727
+- open_sol/photonic_link/: lines 729-743
+- open_sol/physics/: lines 745-749
+- open_sol/physics/acoustics/: lines 751-804
+- open_sol/physics/ale/: lines 806-812
+- open_sol/physics/em/: lines 814-966
+- open_sol/physics/em/solvers/: lines 968-992
+- open_sol/physics/em3d/: lines 994-1091
+- open_sol/physics/eme/: lines 1093-1114
+- open_sol/physics/fluid/: lines 1116-1147
+- open_sol/physics/heat/: lines 1149-1193
+- open_sol/physics/magnetic/: lines 1195-1361
+- open_sol/physics/mechanics/: lines 1363-1641
+- open_sol/physics/membrane/: lines 1643-1669
+- open_sol/physics/migration/: lines 1671-1679
+- open_sol/physics/moisture/: lines 1681-1689
+- open_sol/physics/nlfd/: lines 1691-1724
+- open_sol/physics/particles/: lines 1726-1734
+- open_sol/physics/pde/: lines 1736-1748
+- open_sol/physics/potential/: lines 1750-1843
+- open_sol/physics/semiconductor/: lines 1845-1917
+- open_sol/physics/species/: lines 1919-1928
+- open_sol/physics/superfluid/: lines 1930-2056
+- open_sol/plane_wave/: lines 2058-2064
+- open_sol/quantum/: lines 2066-2082
+- open_sol/quantum_well/: lines 2084-2091
+- open_sol/rcwa/: lines 2093-2102
+- open_sol/solvers/: lines 2104-2128
+- open_sol/thin_film/: lines 2130-2136
+- open_sol/viz/: lines 2138-2156
+- open_sol/web/: lines 2158-2195
 
 ## open_sol/
 
@@ -130,6 +130,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `lugiato_lefever.py`: Lugiato-Lefever (mean-field) Kerr frequency combs of microrings on plain numbers (host numpy): the driven, damped LLE with a tabulated integrated dispersion D_int(mu), optional Raman response, self-steepening and slow thermal detuning; an ...
 - `network.py`: Networks of coupled Kerr resonators, ports and delay lines on plain numbers (host numpy): the linear S matrix at a frequency array, the nonlinear steady state (Newton) and its pseudo-arclength continuation along drive power or frequency ...
 - `pulse_propagation.py`: Pulses along a guide beyond the nonlinear Schrodinger equation on plain numbers (host numpy): the generalised equation with dispersion of any order or from a table, frequency-dependent loss, delayed Raman response, self-steepening, ...
+- `resonator_dynamics.py`: One Kerr resonator in time: drives and detunings that vary (numbers, samples or functions of time), thermal noise, and the count of states lost to it; behind KerrResonator.evolve and state_loss (host numpy, runs vectorised).
 - `resonators.py`: Classical Kerr (Duffing) resonators in coupled-mode form on plain numbers (host numpy): steady states at a drive frequency and their stability, the bistability onset and hysteresis turning points in closed form, the S-parameters of the ...
 - `selftests.py`: Self-test checks of the circuit package (CPU, no model run) against closed forms: Kerr resonator bistability (onset and hysteresis turning points from root counting, network continuation and time-domain sweeps; the Duffing-table conversion ...
 - `selftests_lle.py`: Self-test checks of circuit.lugiato_lefever (CPU, no model run) against closed forms: the homogeneous steady state (cubic, KerrResonator travelling geometry, thermal equilibrium), modulational instability (threshold f^2 = 1, first ...
@@ -579,6 +580,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `describe.py`: API reference generated from the registry, the spec dataclasses, the expression vocabulary, the material library and the templates: describe() gives markdown text or a JSON-able dict (CPU only, deterministic, ASCII).
 - `describe_brief.py`: Short views of the API reference (describe(topic, brief=True), and what the command shows of a long text): one line per part of a topic, params by name with unit and default, and without a topic every topic in one line.
 - `describe_search.py`: Looking things up in the API reference without its exact topic name: a bare or partial name ('flux_monitor', 'heat.convection.h'), a name spelled otherwise, or words ('vortex trap light'), ranked over names, labels, help texts, result ...
+- `describe_tools.py`: The Python tools of the package for describe: every name that a scripting package exports (its __all__), with signature and docstring, read from the source text: no package is imported and no list of names is kept here.
 - `edge_cells.py`: Cells of a 2D grid that the outline of a drawn object may cross, found from the outlines alone, and the material at the fine samples of such cells: all samples of any other cell share one material, so one of them is enough ...
 - `estimates.py`: One model's CPU estimate sequence (ModelEstimates): parameters and geometry resolved once, the used meshes, the memory estimate fitted to the budgets (plain roles), and the run-time estimates; a stage that raised keeps its message ...
 - `estimation.py`: Parameter estimation parts that need no model run (StudySpec.estimation): the resolved setup and its checks (shared by validate and model.study_estimation), the weighted residuals of targets and measured curves, and fit statistics.
