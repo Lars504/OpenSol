@@ -103,6 +103,7 @@ class FieldRecord:
     plane: tuple | None = None  # 3D models: ('z', cut height [m]) as FieldData.plane; None in 2D
     mesh: str = ''              # model mesh the field lives on (S7.2)
     triangulation: tuple | None = None   # triangle meshes: FieldData.triangulation (nodes, triangles, node values)
+    active_triangles: np.ndarray | None = None   # FieldData.active_triangles
     keeps_cells = False                  # as FieldData.keeps_cells
 
     @property
@@ -118,7 +119,8 @@ class FieldRecord:
         return FieldData(self.physics, self.component, np.array(self.values, dtype=np.float32), extent, self.info,
                          self.time, self.time_label, x_centers=0.5 * (x_edges[:-1] + x_edges[1:]),
                          y_centers=0.5 * (y_edges[:-1] + y_edges[1:]), plane=self.plane, axes=_plane_axes(self.plane),
-                         mesh=self.mesh, triangulation=self.triangulation)
+                         mesh=self.mesh, triangulation=self.triangulation,
+                         active_triangles=self.active_triangles)
 
     def native_cells(self) -> FieldData:
         """The field(native=True) form."""
@@ -137,7 +139,7 @@ class MappedFieldRecord(FieldRecord):
         self.x_edges = np.linspace(extent[0], extent[1], n_u + 1)
         self.y_edges = np.linspace(extent[2], extent[3], n_v + 1)
         self.time, self.time_label, self.plane, self.mesh = stored.time, stored.time_label, stored.plane, stored.mesh
-        self.triangulation = None
+        self.triangulation = self.active_triangles = None
 
     @property
     def values(self):
@@ -333,7 +335,8 @@ def arrays_hint(data, directory):
             break
     for key, record in itertools.islice(data.fields.items(), 1):
         on_mesh = record.triangulation is not None   # values is only an image of it
-        ways.append(f".field('{key}'){'.triangulation (nodes, triangles, node values)' if on_mesh else ''}")
+        ways.append(f".field('{key}')" + ('.triangulation (nodes, triangles, node values; .active_triangles: False in a '
+                                          'hole)' if on_mesh else ''))
         names = names or [f"field/{key}/{'node_values' if on_mesh else 'values'}"]
     if not ways:
         return None
@@ -556,7 +559,8 @@ def _results_arrays(data):
             arrays[prefix + 'y_edges'] = np.asarray(record.y_edges, dtype=np.float64)
         entry.update(info=asdict(record.info), time=record.time, time_label=record.time_label, plane=record.plane,
                      mesh=record.mesh,
-                     triangulation=_triangulation_entry(record.triangulation, prefix, arrays, digests))
+                     triangulation=_triangulation_entry(record.triangulation, prefix, arrays, digests),
+                     active_triangles=_active_entry(record.active_triangles, arrays, digests))
         metadata['fields'][key] = entry
     for key, result in data.results.items():
         metadata['results'][key] = _split_result(result, f'result/{_npz_name_part(key)}/', arrays)
@@ -622,7 +626,8 @@ def _snapshot_field_entries(fields, prefix, arrays, digests):
                         'reduction': None if field_data.reduction is None else field_data.reduction.record(),
                         'display': _display_entry(field_data, f'{prefix}{key}/', arrays),
                         'triangulation': _triangulation_entry(field_data.triangulation, f'{prefix}{key}/', arrays,
-                                                              digests)}
+                                                              digests),
+                        'active_triangles': _active_entry(field_data.active_triangles, arrays, digests)}
     return entries
 
 
@@ -707,6 +712,30 @@ def _triangulation_entry(triangulation, field_prefix, arrays, digests):
         arrays[f'triangulation/{table}/triangles'] = triangles
     arrays[field_prefix + 'node_values'] = one_value(np.asarray(triangulation[2], dtype=np.float32))
     return table
+
+
+def _active_entry(active, arrays, digests):
+    """Metadata of FieldData.active_triangles: the digest of its array 'active_triangles/<digest>', written once per
+    distinct mask (one True where every triangle is active); None: not known."""
+    if active is None:
+        return None
+    digest = digests.get(('active', id(active)))   # the object stays alive during the save
+    if digest is None:
+        flags = np.ascontiguousarray(active, dtype=bool)
+        digest = digests['active', id(active)] = hashlib.sha256(flags.tobytes()).hexdigest()[:16]
+        arrays[f'active_triangles/{digest}'] = flags[:1] if flags.all() else flags
+    return digest
+
+
+def _read_active(field_entries, npz):
+    """FieldData.active_triangles of an _active_entry; None: not known, or a save older than the entry."""
+    digest = field_entries.get('active_triangles')
+    if digest is None:
+        return None
+    active = npz[f'active_triangles/{digest}']
+    if len(active) == 1:   # every triangle
+        active = np.repeat(active, len(npz[f"triangulation/{field_entries['triangulation']}/triangles"]))
+    return active
 
 
 def _read_triangulation(table, field_prefix, npz):
@@ -816,7 +845,8 @@ def _field_record(key, field_entries, npz, grids):
                        npz[prefix + 'x_edges'], npz[prefix + 'y_edges'], FieldInfo(**field_entries['info']),
                        float(field_entries['time']), field_entries['time_label'], _plane(field_entries),
                        mesh=str(field_entries['mesh']),
-                       triangulation=_read_triangulation(field_entries['triangulation'], prefix, npz))
+                       triangulation=_read_triangulation(field_entries['triangulation'], prefix, npz),
+                       active_triangles=_read_active(field_entries, npz))
 
 
 class ResultsArchive:
@@ -908,6 +938,7 @@ def _snapshot_fields(entries, prefix, snapshot_time, npz, array_names, grids):
                             else None),
             mesh=str(field_entries['mesh']),
             triangulation=_read_triangulation(field_entries['triangulation'], field_prefix, npz),
+            active_triangles=_read_active(field_entries, npz),
             reduction=_reduction(field_entries.get('reduction')))   # older saves: none recorded
         display = field_entries.get('display')   # older saves: none (values shown as they are)
         if display is not None:

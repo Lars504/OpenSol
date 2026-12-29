@@ -1422,7 +1422,9 @@ _RESULTS_NOTES = (
         '[[axis, cell-centre position m] of the 3D stored cut '
         'planes every snapshot holds], arrays (one line: how to read the curves and fields of this run as arrays; null '
         'without any), fields {key: field digest}, results {"physics.feature": result digest: of a curve '
-        'only min / max, no arrays, or {kind, error}}, snapshot_times [s], snapshot_labels [text or null per '
+        'only min / max, no arrays, or {kind, error: the result '
+        'failed}}, results_not_applicable {"physics.feature": {kind, filled_by [study types]}} (features whose result '
+        'this study type does not fill: no error, no warning), snapshot_times [s], snapshot_labels [text or null per '
         'snapshot: "lambda = <nm> nm" for frequency_domain, "mode <k>: n_eff = <value>" for mode_analysis, '
         '"resonance <k>: lambda = <nm> nm, Q = '
         '<value>" for eigenfrequency (solid mechanics: "resonance <k>: f = <value> Hz"; optomechanics and '
@@ -1588,7 +1590,10 @@ _RESULTS_NOTES = (
         'values on the mesh are '
         'field/<physics>.<component>/node_values (float32 (n,)) at triangulation/<table>/nodes (float64 (n, 2) m) with '
         'triangulation/<table>/triangles (int32 (k, 3)), <table> = metadata fields[key].triangulation (null: a field '
-        'constant per element). Shorter: Results.field(key).triangulation. At a material outline a node value is the '
+        'constant per element). Shorter: Results.field(key).triangulation. The triangles include walls and holes of the '
+        'physics: active_triangles/<mask> (bool (k,), or one True for all), <mask> = metadata '
+        'fields[key].active_triangles (null or missing: not known), is True where the field is '
+        '(Results.field(key).active_triangles). At a material outline a node value is the '
         'mean of both sides where the field jumps; values keeps the sides apart.',
         'result/<physics>.<feature>/<key> for every numeric array value of >= 1 dimension, and '
         'result/<physics>.<feature>/<key>/<name> for every such array inside a dict value (one level, e.g. the xy '
@@ -1607,7 +1612,7 @@ _RESULTS_NOTES = (
         "metadata: 0-d unicode JSON string (json.loads(str(npz['metadata']))) {format (open_sol.results), version "
         '(2; 1 in older files, which hold images of polar / spherical fields), fields {key: '
         '{physics, component, info {name, label, unit, signed, cmap, primary}, time, time_label, '
-        'plane, mesh, triangulation, shapes, mapped {grid, max_pixels, display (reduction mode)}}}, '
+        'plane, mesh, triangulation, active_triangles, shapes, mapped {grid, max_pixels, display (reduction mode)}}}, '
         'mapped_grids {<grid>: the domain (kind, size_x, size_y, radius_min, angle_min, angle_wrap, line)}, '
         'results {key: non-array entries (table rows included)}, sweep_results [...], '
         'sector_results [...], sector_combined_results {key: ...} (arrays under sector_combined/<key>/), '
@@ -1917,7 +1922,8 @@ _RESULTS_NOTES = (
         "('x', 'z') / ('x', 'y')), live only; default and saved fields the mid-height z cut. Triangle meshes, native "
         'or not: values is an image over the window (NaN outside the mesh); the numbers on the mesh, live and saved: '
         "nodes, triangles, node_values = Results.load(DIR).field('heat.T').triangulation ((n, 2) m, (k, 3), (n,); None "
-        "for a field constant per element). Polar / spherical domains: a containing-cell image over the "
+        "for a field constant per element); integrate only the triangles of .active_triangles (bool (k,): False in walls "
+        "and holes of the physics, None not known). Polar / spherical domains: a containing-cell image over the "
         "sector's box, NaN outside, native_shape set; native=True (live and saved) gives the window cells "
         "instead: axes ('r', 'phi' | 'theta'), x_centers = r in m, y_centers = the "
         'angle in rad, extent (r_min, r_max, angle_min, angle_max), mapped_centres = the drawing-plane (x, y) '

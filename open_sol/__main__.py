@@ -1151,6 +1151,8 @@ def _summary_lines(summary):
     for kind, digests in (('field', summary.get('fields')), ('result', summary.get('results'))):
         for key, digest in (digests or {}).items():
             lines.append(f'{kind} {key}: {_digest_text(digest)}')
+    for key, record in (summary.get('results_not_applicable') or {}).items():
+        lines.append(f"result {key}: not applicable in this study (filled by {' or '.join(record['filled_by'])})")
     warnings, errors = summary.get('warnings') or [], summary.get('errors') or []
     lines.append(f'{len(warnings)} warnings, {len(errors)} errors')
     untold = [text for text in errors if text not in (message or '')]   # the status line has the message

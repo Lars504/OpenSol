@@ -276,8 +276,25 @@ class FeatureType:
     located_refs: tuple = ()
     # listed(spec, physics_spec) -> bool, automatic results only: False leaves it out of the results of such a model
     listed: Callable | None = None
+    # study types whose run fills the result (() = no statement: a missing result is then an error of the run). In a
+    # study outside them `result` may raise "not solved yet": the summary, log, views and GUI then mark the result as not
+    # applicable (core.solver_base.ResultNotApplicable, raised by Session.feature_result) and check says so with an info,
+    # so the feature's own validate needs no such text. A result the callback does give is always kept.
+    result_studies: tuple = ()
+
+    def result_applies(self, study, physics_name) -> bool:
+        """False when the StudySpec runs another study than result_studies or does not solve the physics; True without
+        result_studies and in an optimization (its inner study fills the results)."""
+        return (not self.result_studies or study.type == OPTIMIZATION_STUDY
+                or (study.type in self.result_studies and study.solves(physics_name)))
+
+    def studies_text(self) -> str:
+        return ' / '.join(self.result_studies)
 
     def __post_init__(self):
+        if not isinstance(self.result_studies, tuple) or (self.result_studies and self.result_kind is None):
+            raise ValueError(f"FeatureType '{self.name}': result_studies must be a tuple of study names of a feature "
+                             f'with a result, got {self.result_studies!r}')
         if not (isinstance(self.grids, tuple) and self.grids and set(self.grids) <= set(MESH_KINDS)):
             raise ValueError(f"FeatureType '{self.name}': grids must be a non-empty tuple of {', '.join(MESH_KINDS)}, "
                              f'got {self.grids!r}')

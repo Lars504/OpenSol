@@ -10,6 +10,7 @@ import numpy as np
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.gpu_memory import pool_used_bytes
 from ..core.model_check import model_check_of
+from ..core.solver_base import ResultNotApplicable, ResultNotSolved
 from .analytic import SEGMENT_SAMPLINGS, derived_curve_result, is_curve_source, result_value, split_key
 from .definition_helpers import holds_azimuthal_order, ring_angle_conflict, run_export
 from .expressions import ExpressionError, compile_expression, evaluate_parameters, evaluate_scalar, referenced_names
@@ -637,7 +638,8 @@ class Session:
         mesh view of the physics (session.domain = its mesh's). An 'export_file' is made unique across the run's
         physics here (definition_helpers.run_export: a SPICE .sub's subckt name follows the file), so live, saved and
         loaded results name the written file. Numbers beside the arrays (table rows, extras) are plain, never numpy
-        scalars (result_views.plain_scalars): every result passes here."""
+        scalars (result_views.plain_scalars): every result passes here. ResultNotApplicable for a result the callback
+        does not have because this study does not fill it (FeatureType.result_studies)."""
         self._require_open()
         key = (physics, feature)
         automatic = (self._physics_type(physics).automatic_result(feature)
@@ -652,8 +654,16 @@ class Session:
         if feature_type.result is None:
             raise ValueError(f"feature '{physics}.{feature}' ({feature_type.name}) produces no result")
         feature_spec = self.spec.physics_by_name(physics).feature(feature)
-        result = feature_type.result(self._physics_view(physics), self.physics[physics], self.features[key],
-                                     feature_spec, dict(options))
+        try:
+            result = feature_type.result(self._physics_view(physics), self.physics[physics], self.features[key],
+                                         feature_spec, dict(options))
+        except (ValueError, RuntimeError) as exc:
+            if (feature_type.result_applies(self.spec.study, physics)
+                    or not (type(exc) in (ValueError, RuntimeError) or isinstance(exc, ResultNotSolved))):
+                raise
+            raise ResultNotApplicable(f"{feature_type.name} is filled only by study types {feature_type.studies_text()} "
+                                      f'solving {physics}, this one is {self.spec.study.type}',
+                                      feature_type.result_studies) from exc
         if isinstance(result, dict) and result.get('export_file'):
             result = run_export(physics, feature, result, self.features)
         followed = (self._parent or self).followed_resonance

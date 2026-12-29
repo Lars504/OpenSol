@@ -39,6 +39,11 @@ coupling/definitions_magnetic_structures.py (coupled_pressure).
   profiles (`set_frequency`) are applied after it.
 - In an eigenfrequency study the seed pencil holds Z frozen at the target, so `_complex_pencil` counts ports there; the
   modal pencil of frequency_response has no Z.
+- Loss rates per port (`port_resonances.port_loss_rates`) are taken from the quadratic form of the drawn part; the
+  factor 2 per mirror wall of the port powers does not enter there. The S matrix (`port_sparameters`) is of the whole
+  device: in a half model the unit wave has the watts of the unfolded guide.
+- A new port kind gives its trace map (`StripPortTerms.trace_map`): S reads the guided modes and the outgoing waves
+  through it, one solve per mode on the factor of the frequency (`HarmonicSystemBase.solve_loads`).
 
 ## Time domain (`transient.py`, `MembraneStepper`)
 - Loads are recorded twice: in the frequency-domain system and in `_load_groups` by `_record_load`. A new load method

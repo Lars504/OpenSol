@@ -263,7 +263,8 @@ def _positions(values) -> np.ndarray:
 
 BRILLOUIN_SCATTERING_FEATURE = FeatureType(
     BRILLOUIN_FEATURE, 'Brillouin scattering spectrum', 'monitor', 'domain', params=_PARAMS, result_kind='xy',
-    description=_DESCRIPTION, summary=_SUMMARY, apply=_apply, result=_result, grids=(TENSOR_MESH, TRIANGLE_MESH))
+    description=_DESCRIPTION, summary=_SUMMARY, apply=_apply, result=_result, grids=(TENSOR_MESH, TRIANGLE_MESH),
+    result_studies=(FREQUENCY_RESPONSE_STUDY,))
 
 
 # ---- spec helpers (validation and estimators) ----
@@ -473,10 +474,6 @@ def _feature_issues(vctx, physics_spec, settings_values, feature, values, report
     path = feature_path(physics_spec, feature)
     tensor = mesh_kind_of(vctx, physics_spec) == TENSOR_MESH
     issues = []
-    if vctx.study_type != FREQUENCY_RESPONSE_STUDY:
-        issues.append(Issue('warning', path, f'brillouin_scattering is filled only by a {FREQUENCY_RESPONSE_STUDY} '
-                                             f'study solving {physics_spec.name} (this model runs it in '
-                                             f'{vctx.study_type}): its result will be missing'))
     if not (values['photoelastic'] or values['moving_boundary']):
         issues.append(Issue('error', path, 'photoelastic and moving_boundary are both off: nothing drives the solid; '
                                            'turn one on'))

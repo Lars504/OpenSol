@@ -284,7 +284,8 @@ def _host_field_record(session, physics, component):
     return FieldRecord(physics=physics, component=component, values=field_data.values,
                        x_edges=x_edges, y_edges=y_edges,
                        info=field_data.info, time=field_data.time, time_label=field_data.time_label,
-                       plane=field_data.plane, mesh=field_data.mesh, triangulation=field_data.triangulation)
+                       plane=field_data.plane, mesh=field_data.mesh, triangulation=field_data.triangulation,
+                       active_triangles=field_data.active_triangles)
 
 
 def _dft_max_intensity(session, physics, feature, n_frequencies):

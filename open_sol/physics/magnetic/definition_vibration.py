@@ -279,12 +279,7 @@ def _validate_symmetry(vctx, physics_spec, feature_spec, values):
 
 
 def _validate_mixing(vctx, physics_spec, feature_spec, values):
-    issues = validate_points_inside(vctx, physics_spec, feature_spec, values)
-    if vctx.study_type != STATIONARY_STUDY:
-        issues.append(Issue('warning', feature_path(physics_spec, feature_spec),
-                            f'two_tone_mixing is solved by a {STATIONARY_STUDY} study only (this model runs '
-                            f'{vctx.study_type}): its result will be missing'))
-    return issues
+    return validate_points_inside(vctx, physics_spec, feature_spec, values)
 
 
 def small_signal_params(names_units, what):
@@ -319,7 +314,8 @@ def two_tone_mixing_feature(apply, quantities, grids) -> FeatureType:
                     'the open-circuit one); a voltage-driven coil is closed through its resistance at the '
                     'products, with the current current_<coil> in extra columns (0 at dc). Only '
                     'the material nonlinearity: no geometric nonlinearity, no Maxwell stress in air.',
-        apply=apply, result=_mixing_result, validate=_validate_mixing, grids=grids)
+        apply=apply, result=_mixing_result, validate=_validate_mixing, grids=grids,
+        result_studies=(STATIONARY_STUDY,))
 
 
 _FEATURES = (

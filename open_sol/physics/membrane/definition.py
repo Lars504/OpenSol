@@ -48,6 +48,7 @@ from ...solvers.solve_steps import STIFFNESS_MASS_PENCIL, frequency_sweep_steps,
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from .materials import (ALPHA_ARRAY, BENDING_ARRAY, BETA_ARRAY, STRETCH_ARRAY, COUPLED_TENSION_SLOTS, LOSS_ARRAY, MEMBRANE_PROPERTY_ARRAYS, MEMBRANE_SCHEMA,
                         OPTIONAL_MEMBRANE_SCHEMA)
+from .definition_sparameters import SPARAMETERS_FEATURE, sparameter_host_items, sparameter_modes
 from .definition_transient import (TIME_FUNCTION_PARAM, TRANSIENT_FEATURES, TRANSIENT_PARAMS, membrane_dynamics,
                                    steps_in_time, time_domain, time_function, transient_issues, transient_memory,
                                    transient_time)
@@ -594,6 +595,8 @@ def _probe_result(session, solver, probe, feature_spec, options):
     return {**harmonic_probe_result(probe.record), 'sector_rule': 'linear'}
 
 
+LOSS_RATE_COLUMN = 'loss_rate_'   # + port name: resonance_table column [rad/s] of an eigen solve with ports
+INTERNAL_LOSS = 'internal'        # the same for the loss inside the film (loss_factor, PML): no port may take the name
 _DUFFING_COLUMNS = ('modal_mass', 'duffing_k3', 'amplitude_frequency_coefficient')
 _DUFFING_UNITS = ('kg', 'N/m^3', '1/m^2')
 
@@ -641,8 +644,18 @@ def _domain_energy_result(session, solver, masks, feature_spec, options):
             'time': getattr(solver, 'transient_time', None)}
 
 
+def _loss_rate_columns(solve) -> tuple:
+    """(names, rows [rad/s]) of the loss_rate_* columns of an eigen solve with ports (port_resonances.port_loss_rates),
+    ((), ()) without ports."""
+    record = solve.info.get('port_loss_rates')
+    if record is None:
+        return (), ()
+    return tuple(f'{LOSS_RATE_COLUMN}{name}' for name in (*record['ports'], INTERNAL_LOSS)), record['rates']
+
+
 def _resonance_table_result(session, solver, monitor, feature_spec, options):
-    """fem resonance_table plus the GAS_TABLE_COLUMNS totals of the evaluated squeeze films (triangles)."""
+    """fem resonance_table plus the GAS_TABLE_COLUMNS totals of the evaluated squeeze films (triangles) and, with ports,
+    the loss rate through each port and inside the film (_loss_rate_columns)."""
     if solver.eigen_solve is None:
         raise ValueError(f"resonance_table '{feature_spec.name}': not solved yet (run an eigenfrequency study)")
     result = resonance_table(solver.eigen_solve, solver.selected_resonance)
@@ -652,11 +665,15 @@ def _resonance_table_result(session, solver, monitor, feature_spec, options):
         result['units'] = result['units'] + list(_DUFFING_UNITS)
         result['rows'] = [row + extra for row, extra in zip(result['rows'], duffing)]
     totals = gas_damping_totals(getattr(solver, 'squeeze_films', ()))
-    if totals is None or len(totals) != len(result['rows']):
-        return result
-    result['columns'] = result['columns'] + list(GAS_TABLE_COLUMNS)
-    result['units'] = result['units'] + list(GAS_TABLE_UNITS)
-    result['rows'] = [row + total for row, total in zip(result['rows'], totals)]
+    if totals is not None and len(totals) == len(result['rows']):
+        result['columns'] = result['columns'] + list(GAS_TABLE_COLUMNS)
+        result['units'] = result['units'] + list(GAS_TABLE_UNITS)
+        result['rows'] = [row + total for row, total in zip(result['rows'], totals)]
+    names, rates = _loss_rate_columns(solver.eigen_solve)
+    if names:
+        result['columns'] = result['columns'] + list(names)
+        result['units'] = result['units'] + ['rad/s'] * len(names)
+        result['rows'] = [row + list(extra) for row, extra in zip(result['rows'], rates, strict=True)]
     return result
 
 
@@ -678,13 +695,10 @@ def _beam_spot_memory(values, n_selected_cells, mesh):
 
 def _validate_beam_spot_coupling(vctx, physics_spec, feature_spec, values):
     """Errors with mirror features (symmetry / antisymmetry: the spot would read a mirrored film) or periodic axes;
-    warnings outside the eigenfrequency study and for a waist below SPOT_RESOLUTION_ELEMENTS x the smallest element
+    a warning for a waist below SPOT_RESOLUTION_ELEMENTS x the smallest element
     size of the mesh estimate (the run notes the size at the spot)."""
     path = feature_path(physics_spec, feature_spec)
     issues = []
-    if vctx.study_type != EIGENFREQUENCY_STUDY:
-        issues.append(Issue('warning', path, f'beam_spot_coupling is filled only by an {EIGENFREQUENCY_STUDY} study '
-                                             f'(this model runs {vctx.study_type}): its result will be missing'))
     mesh, waist = vctx.mesh, values.get('waist')
     if (mesh is not None and mesh.kind == TRIANGLE_MESH and isinstance(waist, (int, float))
             and waist < SPOT_RESOLUTION_ELEMENTS * float(mesh.dx_min)):
@@ -832,9 +846,6 @@ def _validate_port(vctx, physics_spec, feature_spec, values):
         if values.get('incident_mode') or values.get('incident_modes'):
             issues.append(Issue('warning', path, f"port '{name}': incident modes are ignored in an "
                                                  f'{EIGENFREQUENCY_STUDY} study (the port only absorbs)'))
-        issues.append(Issue('info', path, f"port '{name}' lets the resonances radiate (complex frequencies, Q); its "
-                                          f'result (mode amplitudes and powers) is recorded only in a '
-                                          f'{FREQUENCY_RESPONSE_STUDY} study'))
     elif vctx.study_type != FREQUENCY_RESPONSE_STUDY:
         issues.append(Issue('error', path, f"port '{name}' works in a {FREQUENCY_RESPONSE_STUDY} or "
                                            f'{EIGENFREQUENCY_STUDY} study (this model runs {vctx.study_type})'))
@@ -938,15 +949,6 @@ def _validate_mode_projection(vctx, physics_spec, feature_spec, values):
     return issues
 
 
-def _validate_probe(vctx, physics_spec, feature_spec, values):
-    issues = validate_points_inside(vctx, physics_spec, feature_spec, values)
-    if vctx.study_type not in (FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY):
-        issues.append(Issue('warning', feature_path(physics_spec, feature_spec),
-                            f"field_probe records only in a {FREQUENCY_RESPONSE_STUDY} or {TIME_DEPENDENT_STUDY} study "
-                            f'(this model runs {vctx.study_type}): its result will be missing'))
-    return issues
-
-
 def _validate_squeeze_film(vctx, physics_spec, feature_spec, values):
     """Warning outside the eigenfrequency study; refused in a Bloch cell (core.model_check overrides it); error for a
     closed incompressible film (vents none); warning beyond the Veijola Knudsen range."""
@@ -964,13 +966,10 @@ def _validate_squeeze_film(vctx, physics_spec, feature_spec, values):
 
 
 def _validate_resonance_table(vctx, physics_spec, feature_spec, values):
-    """Warning outside the eigenfrequency study; errors for min_region_fraction > 0 without a selection and for a
+    """Errors for min_region_fraction > 0 without a selection and for a
     second resonance_table with a selection."""
     path = feature_path(physics_spec, feature_spec)
     issues = []
-    if vctx.study_type != EIGENFREQUENCY_STUDY:
-        issues.append(Issue('warning', path, f'resonance_table is filled only by an {EIGENFREQUENCY_STUDY} study (this '
-                                             f'model runs {vctx.study_type}): its result will be missing'))
     selected = bool(feature_spec.selection)
     if (values.get('min_region_fraction') or 0.0) > 0.0 and not selected:
         issues.append(Issue('error', path, f"resonance_table '{feature_spec.name}': min_region_fraction > 0 needs a "
@@ -1190,6 +1189,9 @@ def _port_eigen_issues(vctx, physics_spec, path) -> list:
         issues.append(Issue('error', path, 'an eigenfrequency study with ports takes no rayleigh_alpha / '
                                            'rayleigh_beta (the port refinement has no damping term j omega C); use '
                                            'loss_factor there'))
+    if any(feature.name == INTERNAL_LOSS for feature in _enabled_features(physics_spec, 'port')):
+        issues.append(Issue('error', path, f"a port named '{INTERNAL_LOSS}' clashes with the resonance_table column "
+                                           f'{LOSS_RATE_COLUMN}{INTERNAL_LOSS} (the loss inside the film): rename it'))
     if any(feature.selection for feature in _enabled_features(physics_spec, 'resonance_table')):
         issues.append(Issue('error', path, 'an eigenfrequency study with ports takes no resonance_table region (the '
                                            'port refinement does not evaluate region_energy_fraction)'))
@@ -1527,7 +1529,7 @@ def _memory_estimate(settings_values, mesh, context):
     run_items, eigen_items, factors = [], [], ()
     # labels by solve step: the factor and the job's copies, one solve's / operator application's vectors, the job's
     # pencil copies (frequency_response), the eigen basis, the port resonance refinement (eigenfrequency with ports)
-    names = {'factor': [], 'solve': [], 'pencil': [], 'basis': [], 'ports': []}
+    names = {'factor': [], 'solve': [], 'pencil': [], 'basis': [], 'ports': [], 'scattering': []}
     host_direct = _host_direct_factor(context, dofs) if triangles and cudss is None else None
     if host_direct is not None:   # MUMPS / PARDISO LDL^T: the SuperLU heuristic x superlu_bytes_scale (uncalibrated)
         label = factor_label(host_direct)
@@ -1648,6 +1650,10 @@ def _memory_estimate(settings_values, mesh, context):
             host_items.append(('port resonance refinement: host SuperLU of T(omega) and its CSR / CSC copies '
                                '(complex128)', factor_bytes + 2 * COMPLEX128_CSR_ENTRY_BYTES * entries))
             names['ports'].append(host_items[-1][0])
+    if triangles and study == FREQUENCY_RESPONSE_STUDY:
+        scattering = sparameter_host_items(context, dofs)
+        host_items.extend(scattering)
+        names['scattering'] = [label for label, _ in scattering]
     reduced = reduced_sweep_memory_items(context, dofs, entries)   # basis, adjoint copies, sketch (+ modal basis)
     host_items.extend(reduced)
     if triangles and solver_backend(context.spec) == 'gpu':
@@ -1882,6 +1888,11 @@ def _response_method(settings_values, mesh, context, names) -> SolveMethod:
         factor=tuple(names['factor']), solve=tuple(names['solve']), reduced=tuple(names['reduced']),
         modes_role='eigen', modes=tuple(names['modes']),
         modes_work=(FACTORISATIONS_ITEM, APPLICATIONS_ITEM) if method == 'modal' else ())
+    if names['scattering']:
+        steps.append(MethodStep(
+            'scattering', 'Send every guide mode in once',
+            'With the same factor, each guided mode of each port is sent in alone; the modes that leave through all '
+            'ports are one column of the scattering matrix.', creates=tuple(names['scattering'])))
     steps.append(MethodStep(
         'fields', 'Write the fields back to the mesh',
         'The displacement of a shown frequency becomes w on the elements: the result you plot. Probes, ports and mode '
@@ -2088,7 +2099,7 @@ def _time_estimate(settings_values, mesh, context):
         parts = [build, te.TimeEstimate((*frequency_items, *port_items, *reduced_sweep_time_items(sweep, unknowns))),
                  context.solver_work(
             'linear', unknowns=unknowns, nnz=nnz, value_bytes=8 if real_factor else 16, dimensions=2,
-            solves=sweep['solves'], rhs=2.0 if real_factor else 1.0,
+            solves=sweep['solves'], rhs=2.0 if real_factor else 1.0 + sparameter_modes(context),
             solves_kind=sweep['solves_kind'], factorizations=sweep['factorizations'],
             factorizations_kind=sweep['factorizations_kind'], device_values=cudss, **scales(cudss))]
         if sweep['eigenpairs']:   # modal basis: one shift-invert of the 'eigen' role at the band centre
@@ -2121,7 +2132,9 @@ def _port_resonance_time(settings_values, mesh, context, unknowns, nnz, factor_s
                      te.HostStream(4.0 * COMPLEX128_CSR_ENTRY_BYTES * nnz),   # K u, M u, T u (+ the T copy)
                      te.DenseFlops(4.0 * strip.flops, host=True), te.PythonCalls(40 * ports)),
                     counter=('solvers', name, 'counters', 'port_resonance_iterations')),
-        te.TimeItem(_PORT_STRIP_ITEM, 'solve', float(ports), 'exact', (strip, te.PythonCalls(60))),
+        # the search's frozen terms, then three frequencies per resonance (port_loss_rates)
+        te.TimeItem(_PORT_STRIP_ITEM, 'solve', ports * (1.0 + 3.0 * resonances), 'guess',
+                    (strip, te.PythonCalls(60))),
     ))
 
 
@@ -2465,24 +2478,37 @@ _FEATURES = (
                             'series w_re, w_im, w_abs [m], w_phase [rad] (a repeated frequency replaces its sample); '
                             'a two_wave_fit pairs w_re with w_im, a lorentz_fit of w_abs*w_abs gives Q. '
                             'time_dependent: w [m] vs t [s] every step (recorded on the run backend, no host sync).',
-                apply=_apply_probe, result=_probe_result, validate=_validate_probe, grids=_GRIDS),
+                apply=_apply_probe, result=_probe_result, validate=validate_points_inside, grids=_GRIDS,
+                result_studies=(FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY)),
     FeatureType('resonance_table', 'Resonance table', 'monitor', 'domain', params=(_MIN_REGION_FRACTION_PARAM,),
                 min_entities=0, result_kind='table',
                 summary="Lists the resonances found by an 'Eigenfrequency' study: frequency, damping and quality "
-                        'factor. With a selection it also lists the share of each mode inside the selected domains '
-                        'and can drop the modes that live elsewhere.',
+                        'factor, and with ports how fast the energy leaves through each of them. With a selection '
+                        'it also lists the share of each mode inside the selected domains and can drop the modes that live elsewhere.',
                 description='Resonances of the last eigenfrequency solve, nearest target_frequency first: columns '
                             'resonance_number, frequency [Hz], frequency_imag [Hz, > 0 decays], q_factor (inf when '
-                            'lossless and without ports: ports radiate), pml_fraction (energy share in the PML); extras target_frequency, '
-                            'selected_resonance. Frequency vs a parameter: a derived value with source '
+                            'lossless and without ports: ports radiate), pml_fraction (energy share in the PML); '
+                            'extras target_frequency, selected_resonance. Frequency vs a parameter: a derived value with source '
                             "'<physics>.<this feature>', expression frequency, operation at, at = 0. With "
                             f"{_SQUEEZE_FILM} features it appends {', '.join(GAS_TABLE_COLUMNS)}: the totals over the "
                             'enabled films. An optional domain selection adds region_energy_fraction (the share of '
                             '1/2 v^H M v + 1/2 w^H K w of the selected elements, their forms assembled alone) and drops '
                             'resonances below min_region_fraction like PML modes (the search widens). One '
-                            'resonance_table with a selection per physics.',
+                            'resonance_table with a selection per physics; with ports a selection is refused (the '
+                            'port refinement does not evaluate region energies). With ports the last columns are the '
+                            f"energy decay rates [rad/s] {LOSS_RATE_COLUMN}<port> through each port (all its guide "
+                            f"modes) and {LOSS_RATE_COLUMN}{INTERNAL_LOSS} (loss_factor and any PML), whose sum is 2 "
+                            'Im(omega) = 2 pi frequency / q_factor: rate = power / energy of the resonance, the '
+                            'evanescent near field outside the ports counted in the energy, so that a port with '
+                            'guided modes only below their cut-off has rate 0. The sum is exact; the shares hold to '
+                            'relative order (1 / q_factor)^2 (a warning names a decay too fast for them, another a '
+                            f"sum that does not close). omega / {LOSS_RATE_COLUMN}<port> is the external Q of that "
+                            'port. Of degenerate resonances (one frequency, several shapes) the rates are those '
+                            'of the shapes as listed: another combination of them divides over the ports differently. '
+                            'A half model gives the rates of the '
+                            'whole device.',
                 apply=_apply_resonance_table, result=_resonance_table_result, validate=_validate_resonance_table,
-                grids=_GRIDS),
+                grids=_GRIDS, result_studies=(EIGENFREQUENCY_STUDY,)),
     FeatureType('beam_spot_coupling', 'Beam-spot coupling', 'monitor', None, params=_BEAM_SPOT_PARAMS,
                 result_kind='table',
                 summary='Estimates the optomechanical coupling of each drum mode to the light of a cavity the '
@@ -2500,7 +2526,8 @@ _FEATURES = (
                              'the fundamental of a rectangle gives m_eff -> m / 4 for w -> 0. A node at the spot: '
                              'm_eff inf, g0 0. Degree 6 quadrature on the window elements without holes.'),
                 apply=_apply_beam_spot_coupling, result=_beam_spot_coupling_result,
-                validate=_validate_beam_spot_coupling, memory_estimate=_beam_spot_memory, grids=(TRIANGLE_MESH,)),
+                validate=_validate_beam_spot_coupling, memory_estimate=_beam_spot_memory, grids=(TRIANGLE_MESH,),
+                result_studies=(EIGENFREQUENCY_STUDY,)),
     FeatureType(_SQUEEZE_FILM, 'Squeeze-film damping', 'monitor', 'domain', params=_SQUEEZE_FILM_PARAMS,
                 result_kind='table',
                 summary='Estimates how much a thin gas layer between the membrane and a fixed wall under or over it '
@@ -2520,7 +2547,7 @@ _FEATURES = (
                              '(model_check overrides it: the film then vents at the cell edges it reaches), a '
                              'footprint reaching a PML ring (build error), 1D models.'),
                 apply=_apply_squeeze_film, result=_squeeze_film_result, validate=_validate_squeeze_film,
-                memory_estimate=_squeeze_film_memory, grids=(TRIANGLE_MESH,)),
+                memory_estimate=_squeeze_film_memory, grids=(TRIANGLE_MESH,), result_studies=(EIGENFREQUENCY_STUDY,)),
     FeatureType('port', 'Port', 'boundary_condition', 'boundary', params=_PORT_PARAMS, max_entities=1,
                 allow_interior=False, result_kind='xy',
                 summary='Ends a straight guide at an outer face (or a section of it) as if it continued forever, and '
@@ -2570,8 +2597,12 @@ _FEATURES = (
                             'power_<n> = (omega / 2) Im(V_n conj(w) + M_n conj(dw/dn)) (lossless: exact balance). Extras '
                             'plate_walls (None for a film port); sector_modes / sector_signs None (a plate port on a '
                             'guide ending on a mirror face is refused under parity_sectors); mirror walls still double '
-                            'the powers.',
-                apply=_apply_port, result=_port_feature_result, validate=_validate_port, grids=(TRIANGLE_MESH,)),
+                            'the powers. A half model works with ports in both studies: with the symmetry feature on '
+                            'the centre line it halves the mesh but holds only the even modes (antisymmetry: only the '
+                            'odd ones; a second run gives the others). Per-port decay rates of a resonance: '
+                            'resonance_table; S matrix between all ports: sparameters.',
+                apply=_apply_port, result=_port_feature_result, validate=_validate_port, grids=(TRIANGLE_MESH,),
+                result_studies=(FREQUENCY_RESPONSE_STUDY,)),
     FeatureType('mode_projection', 'Mode projection', 'monitor', None, params=_PROJECTION_PARAMS, result_kind='xy',
                 summary='Splits the vibration of a straight guide into its guide modes along the guide, for the '
                         'shown solution and, in a frequency response, for every frequency.',
@@ -2613,7 +2644,7 @@ _FEATURES = (
                             'half to each side; a port or PML ring outside the domain takes no share). Extras '
                             'total_energy, time.',
                 apply=_apply_domain_energy, result=_domain_energy_result, grids=_GRIDS),
-) + TRANSIENT_FEATURES
+) + TRANSIENT_FEATURES + (SPARAMETERS_FEATURE,)
 
 _FIELD_INFOS = tuple(MEMBRANE_FIELD_INFOS.values())
 _STATE_FIELD_INFOS = tuple(MEMBRANE_FIELD_INFOS[name] for name in STATE_FIELD_NAMES)

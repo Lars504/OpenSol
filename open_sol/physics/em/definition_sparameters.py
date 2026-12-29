@@ -9,7 +9,7 @@ from functools import partial
 import numpy as np
 
 from ...core.constants import C0, TENSOR_MESH
-from ...model.definition_helpers import EXPORT_CLASH_NOTE
+from ...model.definition_helpers import SPARAMETER_EXPORT_PARAMS as EXPORT_PARAMS
 from ...model.schema import (FREQUENCY_DOMAIN_STUDY, PORT_SWEEP_STUDY, STATIONARY_STUDY, FeatureType, Issue, Param,
                              feature_path, refusal_issue, resolve_values)
 from .definition_bloch import bloch_active_axes
@@ -28,26 +28,6 @@ PULSE_SWEEP, HARMONIC_SWEEP = 'pulse', 'harmonic'
 _SWEEP_STUDIES = {PULSE_SWEEP: (PORT_SWEEP_STUDY,), HARMONIC_SWEEP: (FREQUENCY_DOMAIN_STUDY, STATIONARY_STUDY)}
 _NONLINEAR_MEDIA = ('nonlinear_medium', 'gain_medium')
 
-EXPORT_PARAMS = (
-    Param('export', 'bool', True, label='Write a Touchstone file',
-          tip='Writes the scattering parameters to a Touchstone (.sNp) file in the run folder when every column is '
-              'known.',
-          help="True: '<feature>.s<n>p' in the run directory (summary.json files.exports; "
-               f'{EXPORT_CLASH_NOTE}) when every column of the S matrix is measured; else the result carries '
-               'export_note instead (columns of separate runs: core.sparameters.merge_columns).'),
-    Param('version', 'choice', '2.0', label='Touchstone version', choices=('1.0', '2.0'),
-          visible_if=(('export', (True,)),),
-          tip='Version of the Touchstone file format; 2.0 also records the number of ports and frequencies.',
-          help="1.0 or 2.0; optical (power-normalised) data are written at the nominal reference 50 ohm, which a "
-               'comment line states (never renormalise them).'),
-    Param('data_format', 'choice', 'RI', label='Number format', choices=('RI', 'MA', 'DB'),
-          choice_labels=(('RI', 'Real / imaginary'), ('MA', 'Magnitude / angle'), ('DB', 'dB / angle')),
-          visible_if=(('export', (True,)),), tip='How the complex S parameters are written.',
-          help='RI, MA (angle in deg) or DB (20 log10 |S|).'),
-    Param('frequency_unit', 'choice', 'GHz', label='Frequency unit', choices=('Hz', 'kHz', 'MHz', 'GHz'),
-          visible_if=(('export', (True,)),), tip='Unit of the frequency column of the file.',
-          help='Frequency unit of the file (optical frequencies are written with 16 significant digits).'),
-)
 _COLUMN_PARAMS = (
     Param('ports', 'str', '', label='Ports',
           tip='The mode monitors that are the ports, each with the direction pointing out of the device, for '

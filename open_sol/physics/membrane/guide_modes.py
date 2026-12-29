@@ -289,6 +289,11 @@ class StripPortTerms:
             raise RuntimeError(f"port '{self.name}': medium not set (coefficients not applied yet)")
         return self._guide.matrices()
 
+    @property
+    def trace_map(self) -> np.ndarray:
+        """Pi (strip rows, len(positions)): the strip traces of the FE dofs at `positions` (set at assembly)."""
+        return self._trace_map
+
     def modes(self, omega) -> GuideModes:
         """GuideModes at omega [rad/s] (real or complex; the last one cached, a twin's reused at an equal omega)."""
         if self._guide is None or self._trace_map is None:

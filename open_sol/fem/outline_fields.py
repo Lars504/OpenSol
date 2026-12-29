@@ -383,6 +383,12 @@ class OutlineFieldsMixin:
         names, sides = self._sides_of(component)
         return None if sides is None or not sides.void(names).any() else sides.void(names)
 
+    def field_elements(self, component):
+        """Bool (n_elements,) mesh elements that hold a component of outline_jumps (all but its void ones); None: not
+        known (another component, or no solution shown)."""
+        names, sides = self._sides_of(component)
+        return None if sides is None else ~sides.void(names)
+
     def _sides_of(self, component) -> tuple:
         """(names, OutlineSides) of a component, (None, None) without."""
         names = self.outline_jumps.get(component)

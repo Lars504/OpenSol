@@ -1101,9 +1101,9 @@ def apply_resonance_table(ctx, solver, feature_spec, values, selection):
 
 
 def resonance_table_study_issues(vctx, physics_spec, feature_spec, optomechanics=True):
-    """Warning on a resonance_table where the study does not eigen-solve the physics (optomechanics: the type may be
-    the optical physics of an optomechanics study)."""
-    if eigen_solved(vctx.spec, physics_spec.name):
+    """Warning on a resonance_table in an optomechanics / quantum_noise study that does not eigen-solve the physics
+    (optomechanics: the type may be its optical physics); another study type: FeatureType.result_studies says it."""
+    if eigen_solved(vctx.spec, physics_spec.name) or vctx.study_type not in OPTOMECHANICAL_STUDIES:
         return []
     studies = ' or '.join(OPTOMECHANICAL_STUDIES)
     filled_by = f'an {EIGENFREQUENCY_STUDY} study' + (f' or as the optical physics of an {studies} study'

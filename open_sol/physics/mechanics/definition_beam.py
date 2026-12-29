@@ -212,14 +212,6 @@ def _resonance_table_result(session, solver, table, feature_spec, options):
             'warnings': list(solve.info['warnings'])}
 
 
-def _validate_resonance_table(vctx, physics_spec, feature_spec, values):
-    if vctx.study_type == EIGENFREQUENCY_STUDY:
-        return []
-    return [Issue('warning', feature_path(physics_spec, feature_spec),
-                  f'resonance_table is filled only by an {EIGENFREQUENCY_STUDY} study (this model runs '
-                  f'{vctx.study_type}): its result will be missing')]
-
-
 def resonance_table_feature(grids):
     """The resonance_table FeatureType of a physics whose eigen solve lists resonances with frequency and omega (beam,
     plate: info target_frequency, solver.selected_resonance)."""
@@ -228,7 +220,7 @@ def resonance_table_feature(grids):
                        description="Modes of the last eigenfrequency solve, nearest target_frequency first. Result "
                                    "'table': resonance_number, frequency [Hz], angular_frequency [rad/s].",
                        apply=_apply_resonance_table, result=_resonance_table_result,
-                       validate=_validate_resonance_table, grids=tuple(grids))
+                       result_studies=(EIGENFREQUENCY_STUDY,), grids=tuple(grids))
 
 
 def _mode_shapes_result(session, solver, marker, feature_spec, options):

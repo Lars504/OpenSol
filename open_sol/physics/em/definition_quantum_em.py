@@ -160,11 +160,11 @@ def _modes_result(session, solver, record, feature_spec, options):
 
 
 def _eigen_study_issues(vctx, physics_spec, feature_spec):
-    """Warning when the study does not eigen-solve the physics; info for a mixed eigen factorization (vector
-    accuracy ~1e-6: budget_residual ~1e-6 x 2 Q)."""
+    """Warning when an optomechanics / quantum_noise study does not eigen-solve the physics; info for a mixed eigen
+    factorization (vector accuracy ~1e-6: budget_residual ~1e-6 x 2 Q)."""
     path = feature_path(physics_spec, feature_spec)
     issues = []
-    if not eigen_solved(vctx.spec, physics_spec.name):
+    if vctx.study_type in OPTOMECHANICAL_STUDIES and not eigen_solved(vctx.spec, physics_spec.name):
         issues.append(Issue('warning', path, f"loss_budget is filled only by an {EIGENFREQUENCY_STUDY} study or as the "
                                              f"optical physics of an {' / '.join(OPTOMECHANICAL_STUDIES)} study (this "
                                              f'model runs {vctx.study_type}): its result will be missing'))
@@ -307,7 +307,8 @@ def fdfd_loss_budget_feature():
     return FeatureType(LOSS_BUDGET_FEATURE, 'Loss budget', 'monitor', None, params=_FDFD_LOSS_BUDGET_PARAMS,
                        result_kind='table', description=_FDFD_LOSS_BUDGET_DESCRIPTION,
                        summary=_FDFD_LOSS_BUDGET_SUMMARY, apply=_apply_fdfd_loss_budget, result=_eigen_result,
-                       validate=_validate_fdfd_loss_budget, memory_estimate=_fdfd_loss_budget_memory, grids=BOTH_GRIDS)
+                       validate=_validate_fdfd_loss_budget, memory_estimate=_fdfd_loss_budget_memory, grids=BOTH_GRIDS,
+                       result_studies=(EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES))
 
 
 # ---- loss_budget: em_fdfd_bor ----
@@ -342,7 +343,8 @@ def bor_loss_budget_feature():
                                'absorbed in the materials and light radiated away; the parts add up to the '
                                'linewidth, which the table checks.',
                        apply=_apply_bor_loss_budget, result=_bor_result, validate=_eigen_study_issues_validate,
-                       memory_estimate=_bor_loss_budget_memory, grids=BOTH_GRIDS)
+                       memory_estimate=_bor_loss_budget_memory, grids=BOTH_GRIDS,
+                       result_studies=(EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES))
 
 
 def _eigen_study_issues_validate(vctx, physics_spec, feature_spec, values):
