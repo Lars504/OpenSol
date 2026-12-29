@@ -9,7 +9,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from .elements import LAGRANGE_COUNTS, NEDELEC_COUNTS, element_geometry
-from .mesh import edge_keys, one_sided, periodic_node_partners
+from .mesh import PERIODIC_CAUSE, edge_keys, one_sided, periodic_node_partners
 
 
 @dataclass(frozen=True, eq=False)
@@ -242,8 +242,12 @@ def periodic_dof_partners(dofs, node_partners) -> np.ndarray:
     position = np.minimum(np.searchsorted(ids, partner_ids[on_hi]), max(dofs.n_dofs - 1, 0))
     missing = int((ids[position] != partner_ids[on_hi]).sum()) if len(on_hi) else 0
     if missing:
-        raise ValueError(f'periodic dofs: {missing} hi-side dofs have their partner outside the dof map elements (the '
-                         'element subset does not reach the lo side alike)')
+        entity = int(ids[on_hi[np.argmax(ids[position] != partner_ids[on_hi])]])   # of the first dof without a partner
+        at = (mesh.points[entity] if entity < n_points
+              else mesh.points[mesh.edges[entity - n_points]].mean(axis=0))
+        raise ValueError(f'periodic dofs: {missing} hi-side dofs have their partner outside the dof map elements, the '
+                         f'first at ({at[0]:.6g}, {at[1]:.6g}) m (the element subset does not reach the lo side '
+                         f'alike). {PERIODIC_CAUSE}')
     partners = np.full(dofs.n_dofs, -1, dtype=np.int64)
     partners[on_hi] = position
     return partners

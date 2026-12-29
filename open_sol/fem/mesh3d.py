@@ -11,7 +11,7 @@ from functools import cached_property
 import numpy as np
 
 from .elements3d import LOCAL_EDGES, LOCAL_FACES
-from .mesh import one_sided
+from .mesh import PERIODIC_CAUSE, one_sided
 
 OUTER_FACES_3D = ('x_lo', 'x_hi', 'y_lo', 'y_hi', 'z_lo', 'z_hi')
 PLANE_TOLERANCE = 1e-9   # x the longest bounding-box side (plane_slack): nodes this close to a box side lie on it
@@ -341,11 +341,12 @@ def periodic_node_partners(mesh, axis) -> np.ndarray:
     name = 'xyz'[axis]
     if len(lo_nodes) != len(hi_nodes) or len(lo_nodes) == 0:
         raise ValueError(f'periodic {name}: {len(lo_nodes)} nodes on the {name}_lo side, {len(hi_nodes)} on {name}_hi; '
-                         'the mesh is not periodic (periodic faces need matching sides, e.g. the builtin Kuhn split)')
+                         'the mesh is not periodic (periodic faces need matching sides, e.g. the builtin Kuhn split). '
+                         f'{PERIODIC_CAUSE}')
     distance, nearest = cKDTree(mesh.points[lo_nodes][:, others]).query(mesh.points[hi_nodes][:, others])
     if (distance > slack).any() or len(np.unique(nearest)) != len(hi_nodes):
         raise ValueError(f'periodic {name}: {int((distance > slack).sum())} {name}_hi nodes have no {name}_lo node at '
-                         'the same position; the mesh is not periodic')
+                         f'the same position; the mesh is not periodic. {PERIODIC_CAUSE}')
     partners = np.full(mesh.n_points, -1, dtype=np.int64)
     partners[hi_nodes] = lo_nodes[nearest]
     return partners

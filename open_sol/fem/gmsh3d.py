@@ -79,6 +79,7 @@ import numpy as np
 
 from .gmsh_io import (GMSH_ENVIRONMENT, GMSH_TIMEOUT, PINNED_OUTPUT_OPTIONS, find_gmsh, geo_number, gmsh_errors,
                       node_index, read_msh_blocks)
+from .mesh import PERIODIC_CAUSE
 from .mesh3d import OUTER_FACES_3D, PLANE_TOLERANCE, build_tetrahedron_mesh, region_tags, span_adjugate
 from .sheets3d import SHEET_PLANE_AXES, sheet_faces
 
@@ -823,7 +824,9 @@ def _run_gmsh(executable, geo, timeout) -> tuple:
             except (ValueError, RuntimeError) as exc:   # gmsh may report a .geo error and still exit 0
                 problem = f'unreadable mesh ({exc})'
         if problem is not None:
-            raise RuntimeError(f'mesher gmsh -3: {problem}; gmsh says: {gmsh_errors(completed)}')
+            said = gmsh_errors(completed)
+            raise RuntimeError(f'mesher gmsh -3: {problem}; gmsh says: {said}'
+                               + (f'. {PERIODIC_CAUSE}' if 'periodic correspondence' in said else ''))
     return unit_nodes, tets, entities, completed
 
 

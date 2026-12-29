@@ -788,7 +788,7 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
             raise ValueError(f'{self._label()}: an eigenfrequency study with ports takes no resonance_table region '
                              '(min_region_fraction / region_energy_fraction are not evaluated by the port refinement)')
         solve = solve_port_resonances(system, self.target_frequency, n_resonances, eigen_solver=self.eigen_solver,
-                                      label=RESONANCE_LABEL, physics=self.name)
+                                      label=RESONANCE_LABEL, physics=self.name, buckling_cause=self.buckling_cause)
         self._port_resonance_counts[0] += int(solve.info['nonlinear_iterations'])
         self._port_resonance_counts[1] += int(solve.info['nonlinear_factorizations'])
         self.eigen_solve = solve
@@ -857,6 +857,7 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
             in_region = np.asarray(abs(reduce).T @ eigen.in_region.astype(np.float64) > 0.0).ravel()
         return pencil_shift_solver(
             reduced_stiffness, reduced_mass, self.eigen_solver, pencil=kind, damping=reduced_damping,
+            buckling_cause=self.buckling_cause,
             in_window=system.in_window[columns], in_region=in_region,
             min_region_fraction=filters.get('min_region_fraction', 0.0),
             energy_weights=np.asarray(abs(reduced_mass).sum(axis=1), dtype=np.float64).ravel(),

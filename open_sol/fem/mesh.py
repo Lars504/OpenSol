@@ -7,6 +7,8 @@ from dataclasses import dataclass
 import numpy as np
 
 FACE_BITS = {'x_lo': 1, 'x_hi': 2, 'y_lo': 4, 'y_hi': 8}   # TriangleMesh.pml_faces bits of the PML layer ring
+PERIODIC_CAUSE = ('Usual cause: an object (a hole) drawn across one periodic side without its copy, shifted by the '
+                  'period, on the opposite side')   # ends the errors of sides that do not match
 PERIODIC_TOLERANCE = 1e-9   # x the longest node-extent side: nodes this close to a node-box side lie on it (face tags)
 FULL_TURN = 2.0 * math.pi   # Curve.span of a closed curve
 _NEWTON_STEPS = 40                                         # ellipse nearest-point iterations (quadratic convergence)
@@ -301,13 +303,13 @@ def periodic_node_partners(mesh, axis) -> np.ndarray:
     if len(lo_nodes) != len(hi_nodes) or len(lo_nodes) == 0:
         raise ValueError(f'periodic {name}: {len(lo_nodes)} nodes on the {name}_lo side, {len(hi_nodes)} on '
                          f'{name}_hi; the mesh is not periodic (mesh it with periodic_axes, without an absorbing ring '
-                         'on that axis)')
+                         f'on that axis). {PERIODIC_CAUSE}')
     lo_nodes = lo_nodes[np.argsort(points[lo_nodes, other], kind='stable')]
     hi_nodes = hi_nodes[np.argsort(points[hi_nodes, other], kind='stable')]
     mismatch = np.abs(points[lo_nodes, other] - points[hi_nodes, other]) > slack
     if mismatch.any():
         raise ValueError(f'periodic {name}: {int(mismatch.sum())} {name}_hi nodes have no {name}_lo node at the same '
-                         'position; the mesh is not periodic')
+                         f'position; the mesh is not periodic. {PERIODIC_CAUSE}')
     partners = np.full(len(points), -1, dtype=np.int64)
     partners[hi_nodes] = lo_nodes
     return partners

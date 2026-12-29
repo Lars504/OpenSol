@@ -66,7 +66,8 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 pyroelectric_solid_issues,
                                 pml_crossing_issues, pml_sweep_issues, prestress_issues, register_support,
                                 resonance_table_feature, solid_linear_solver, solid_scalar_dofs, solid_share,
-                                solid_study, static_background, static_cell_issues, stiffness_follows_state,
+                                solid_study, static_background, static_cell_issues, stiff_material_names,
+                                stiffness_follows_state,
                                 support_holders,
                                 support_result, symmetry_issues, thermoelastic_damping_feature, union_masks)
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, LINEAR_STATIC_STATE_PHASE,
@@ -2759,6 +2760,7 @@ SOLID_MECHANICS_3D = PhysicsType(
     backends=('gpu', 'cpu'),   # cpu: numpy twins of the kernels3d RawKernels (Gauss points), numba product
     create=with_constant_settings(with_interface_layers(_create_solid_3d)),
     domain_requirements=_domain_requirements,
+    solved_materials=stiff_material_names,
     mesh_edge_sizes=_mesh_edge_sizes,
     validate=_validate_solid_3d,
     memory_estimate=with_dynamics_memory(with_buckling_memory(_memory_estimate, TETRAHEDRON_MESH, 3),

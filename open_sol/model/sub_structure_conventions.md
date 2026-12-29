@@ -130,6 +130,11 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
     adaptation `max_cells`.
 - `schema.solver_backend` 'auto' says 'gpu' on cupy alone until some thread has asked `gpu_available` (worker start, api
   `_apply_backend`); before that a machine without a device looks like one with.
+- Periodic sides (`periodic_sides`): a type with a periodic / Bloch pair whose holes or empty materials carry no
+  unknowns sets `PhysicsType.solved_materials`, and `pairs_solved_sides=True` when an unknown at the hi side without a
+  partner at the lo side stops its build (solids tie solid elements only: False). A pair that is not a plain shift goes
+  to `side_mismatch` as a SymmetryMap with `periodic_axes` (hexagonal cells). CAD solids at a side, 1D and polar domains
+  are not compared.
 - Memory issues name the solve flow's owners (`meshing.memory_by_owner` of `estimate.peak_items()` / `host_items`) and
   judge that same estimate: a second count of the model's memory drifts from the chart.
 

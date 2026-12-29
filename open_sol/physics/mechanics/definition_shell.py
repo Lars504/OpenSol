@@ -23,7 +23,7 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, LIN
                              PhysicsType, feature_path)
 from .definition_beam import mode_shapes_feature, resonance_table_feature
 from .definition_buckling import buckling_table_feature
-from .definition_common import DENSITY_PARAM, background_context, plain_value, solid_study
+from .definition_common import DENSITY_PARAM, background_context, plain_value, solid_study, stiff_material_names
 from .definition_constant_loads import (CONSTANT_COUPLED, SHELL_CONSTANT_COUPLED_PARAM, SHELL_CONSTANT_LOAD_PARAM,
                                         constant_load_issues, constant_memory_items, constant_time_items,
                                         coupled_drive_issues, force_couplings, response_constant_issues,
@@ -632,6 +632,7 @@ SHELL = PhysicsType(
     backends=('gpu', 'cpu'),   # host numpy / scipy on both
     create=with_constant_settings(_create),
     domain_requirements=_domain_requirements,
+    solved_materials=stiff_material_names,
     validate=_validate,
     memory_estimate=_memory_estimate,
     time_estimate=_time_estimate,

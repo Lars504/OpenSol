@@ -217,7 +217,8 @@ def port_loss_rates(pencil, omega, vector) -> tuple:
     return rates, warnings
 
 
-def solve_port_resonances(system, target_frequency, n_resonances, *, eigen_solver=None, label='', physics=''):
+def solve_port_resonances(system, target_frequency, n_resonances, *, eigen_solver=None, label='', physics='',
+                          buckling_cause=None):
     """HarmonicResonanceSolve of the n_resonances resonances nearest target_frequency [Hz] > 0 of a system with ports
     (module header); info: the seed solve's plus nonlinear_iterations, nonlinear_factorizations, seed_omegas ([Re,
     Im] rad/s), port_loss_rates ({'ports': names, 'rates': per resonance the rates of port_loss_rates}) and warnings for
@@ -236,7 +237,8 @@ def solve_port_resonances(system, target_frequency, n_resonances, *, eigen_solve
         frozen = frozen.real.tocsr()
     seed = solve_harmonic_resonances(frozen, eigen.mass, target_frequency, n_resonances, eigen_solver=eigen_solver,
                                      in_window=eigen.in_window,
-                                     energy_weights=eigen.energy_weights(), field_of=eigen.spread, label=label)
+                                     energy_weights=eigen.energy_weights(), field_of=eigen.spread, label=label,
+                                     strain=eigen.stiffness, buckling_cause=buckling_cause)
     log = active_log()
     stream = IterationStream(f'{physics or "membrane"}/port_resonances', physics,
                              'refining each resonance with the frequency-dependent port terms',
