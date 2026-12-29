@@ -1,6 +1,6 @@
 """Looking things up in the API reference without its exact topic name: a bare or partial name ('flux_monitor',
 'heat.convection.h'), a name spelled otherwise, or words ('vortex trap light'), ranked over names, labels, help texts,
-result columns, templates and example models."""
+result columns, templates and example models; and the Python tools of the package beside them (describe_tools)."""
 import json
 import math
 import re
@@ -14,6 +14,7 @@ from . import describe as reference_text
 EXAMPLES_DIR = Path(__file__).resolve().parents[2] / 'examples'   # repository checkout only (examples/README.md)
 MAX_HITS = 10            # entries a search or a list of owners shows (the record's n_hits counts all)
 MAX_SUGGESTIONS = 5
+MAX_TOOLS = 4            # Python tools shown under the hits of a search
 _MAX_SAME_OWNER = 2      # of them features of the type asked for, when only another type has the feature
 _MAX_ALSO, _MAX_ALSO_NAMED = 3, 12   # further topics of the same name printed per hit of a search / of a name
 _MIN_SENTENCE_CHARS = 30
@@ -386,6 +387,51 @@ def first_sentence(text):
 
 # ---- looking up ----
 def look_up(query, registry, brief=False, index=None, search=False):
+    """_look_up_model with the Python tools of the package (describe_tools) beside what the model features give, whose
+    answers stay as they are: a name written as code that only a tool has shows the tool ('answer' 'tool', 'entry' its
+    record); else the record's 'tools' lists, as hits do, the tools of that name or with all the words, and the text
+    ends with them. 'answer' 'search' without hits when only tools have the words."""
+    from .describe_tools import is_code_name, tool_text   # it builds on this module
+    words = [word for word in re.split(r'[\s,;]+', query.strip().strip('?')) if word]
+    named = {word: _tools_named(word) for word in words} if words and not search else {}
+    if named and all(is_code_name(word) and tools for word, tools in named.items()):
+        if index is None:
+            index = _Index(_entries(reference_text._checked_reference(registry, _SECTIONS)))
+        if not any(_named(index, word) for word in named):
+            found = list(dict.fromkeys(tool for tools in named.values() for tool, _ in tools))
+            short = brief if len(found) == 1 or brief is not None else True
+            record = _record(query, 'tool', '', len(found), [_hit([tool]) for tool in found])
+            record['entry'] = found[0].data if len(found) == 1 else [tool.data for tool in found]
+            return record, '\n'.join(tool_text(tool.name, tool, short) for tool in found)
+    same_name = named[words[0]] if len(words) == 1 and named else []
+    with_tools = _MODEL_WORDS.isdisjoint(word.lower() for word in words)   # else only models are asked for
+    try:
+        record, text = _look_up_model(query, registry, brief, index, search)
+    except reference_text.UnknownTopicError as exc:
+        if exc.record is None or not with_tools:
+            raise
+        tools = same_name or ([] if len(words) == 1 and is_code_name(words[0]) else _tools_with(words))
+        if not tools:
+            tools = _tools_like(words)
+            if not tools:
+                raise
+            exc.record['tools'] = shown = [_hit([tool]) for tool in tools]
+            raise reference_text.UnknownTopicError(f"{exc}\n\n{_tools_block('Python tools close to it:', shown)}",
+                                                   exc.record) from None
+        shown = [_hit([tool], sentence) for tool, sentence in tools]
+        record = {**_record(query, 'search', 'No model feature fits; Python tools do.', 0, []), 'tools': shown}
+        return record, _tools_block(f'No model feature fits `{query}`, but Python tools of the package do:', shown)
+    if with_tools and record['answer'] in ('search', 'names', 'entry'):
+        tools = same_name if record['answer'] != 'search' else _tools_with(words)
+        if record['answer'] == 'search':
+            tools = list({tool: sentence for tool, sentence in [*same_name, *tools]}.items())
+        record['tools'] = shown = [_hit([tool], sentence) for tool, sentence in tools[:MAX_TOOLS]]
+        if shown:
+            text += '\n' + _tools_block('Python tools of the package (for scripts, no model file):', shown)
+    return record, text
+
+
+def _look_up_model(query, registry, brief=False, index=None, search=False):
     """Record of a query that is no topic: {'query', 'answer': 'entry' (hits[0] is what the name means, its dict in
     'entry'), 'names' (several things have the name), 'topics' (each word names something: 'entry' is {word: what it
     names}) or 'search' (words), 'note', 'n_hits', 'hits': [{'topic', 'also' (topics of the same name and label),
@@ -425,6 +471,45 @@ def look_up(query, registry, brief=False, index=None, search=False):
                                          f'{all_words}; ' if n_whole else '')
             + f'the best {len(shown)}:')
     return record, _text([' '.join([*notes, head])], shown, _READ_MORE)
+
+
+def _tools_named(word):
+    """[(tool, None)] of a name of the tools, in the letter case typed or written as code."""
+    from .describe_tools import is_code_name, tool_index
+    word = word.removesuffix('()')
+    found = tool_index().by_name.get(normalized(word), [])
+    last = word.rpartition('.')[2]
+    if any(tool.topic == word for tool in found):
+        found = [tool for tool in found if tool.topic == word]
+    if not is_code_name(word) or any(tool.name == last for tool in found):
+        found = [tool for tool in found if tool.name == last]
+    return [(tool, None) for tool in dict.fromkeys(found)]
+
+
+def _tools_with(words):
+    """[(tool, matching sentence)] of the MAX_TOOLS best tools that have every word; [] where a word is in no text."""
+    from .describe_tools import CONSTANT_KIND, tool_index
+    index = tool_index()
+    stems, _, is_guess, _ = _query_stems(index, words)
+    typed = {word for word in ' '.join(words).lower().translate(_BLANKED).split() if word not in _STOP_WORDS}
+    stems = [known for group in stems if (known := [stem for stem in group if stem in index.by_stem])]   # SYNONYMS
+    if is_guess or not typed or len(stems) < len({_stem(word) for word in typed}):
+        return []
+    return [(tool, sentence) for tool, sentence in _search(index, stems)
+            if tool.kind != CONSTANT_KIND and _has_all(tool, stems)][:MAX_TOOLS]
+
+
+def _tools_like(words):
+    """Tools whose name is a letter or two away from the one word asked for."""
+    from .describe_tools import tool_index
+    if len(words) != 1:
+        return []
+    tools, best = _closest_names(tool_index(), words[0])
+    return tools[:MAX_TOOLS] if best >= 0.85 else []
+
+
+def _tools_block(head, shown):
+    return _text([head], shown, 'Read one: python -m open_sol describe <name>.')
 
 
 _SECTIONS = {'spec', 'expressions', 'geometry', 'materials', 'mesh', 'solvers', 'shared_features', 'physics_types',
@@ -836,13 +921,20 @@ _CHECKED_LOOKUPS = (   # query, answer, topic among the first three hits
     ('vortex_motion trap_table', 'topics', 'superfluid_film.trap_table'),
     ('heat superfluid_film.film', 'topics', 'heat'), ('heat fluid_flow', 'search', 'heat_fluid'),
     ('Results.field', 'entry', 'results.python_api.field'))
+_CHECKED_TOOLS = (    # query, answer, tool among the first two of them
+    ('KerrResonator', 'tool', 'open_sol.circuit.KerrResonator'),
+    ('KerrResonator.steady_state', 'tool', 'open_sol.circuit.KerrResonator.steady_state'),
+    ('kerr resonator', 'search', 'open_sol.circuit.KerrResonator'),
+    ('KerResonator', 'unknown', 'open_sol.circuit.KerrResonator'),
+    ('open_sol.circuit', 'tool', 'open_sol.circuit'))
 _CHECKED_MODELS = ('superfluid_silica_disk', 'superfluid_disk_resonator', 'superfluid_disk_3d')
 
 
 def lookup_problems(registry) -> list:
     """What selftest api_reference_current finds wrong here: a look-up of _CHECKED_LOOKUPS that misses its topic, a
     SYNONYMS word the reference has by now, an equivalent it lacks (example models left out of both), a sentence cut
-    at a dot inside it."""
+    at a dot inside it, a Python tool not found."""
+    from .describe_tools import tool_problems   # it builds on this module
     entries = _entries(reference_text._checked_reference(registry, _SECTIONS))
     index = _Index([entry for entry in entries if entry.kind != 'example'])
     problems = [f'SYNONYMS: the texts have {word!r} now, delete it' for word in SYNONYMS
@@ -859,6 +951,16 @@ def lookup_problems(registry) -> list:
         found = [name for hit in record['hits'][:3] for name in (hit['topic'], *hit['also'])]
         if record['answer'] != answer or topic not in found:
             problems.append(f"describe {query}: answer {record['answer']} with {', '.join(found[:3]) or 'nothing'}, "
+                            f'expected {answer} with {topic}')
+    problems += tool_problems()
+    for query, answer, topic in _CHECKED_TOOLS:
+        try:
+            record, _ = look_up(query, registry, index=index)
+        except reference_text.UnknownTopicError as exc:
+            record = exc.record
+        found = [hit['topic'] for hit in (record['hits'] if answer == 'tool' else record['tools'])[:2]]
+        if record['answer'] != answer or topic not in found:
+            problems.append(f"describe {query}: answer {record['answer']} with the tools {', '.join(found) or 'none'}, "
                             f'expected {answer} with {topic}')
     return problems + _model_lookup_problems(registry, [entry for entry in entries if entry.kind in _MODEL_KINDS])
 
@@ -927,7 +1029,7 @@ def _clipped(text, stems):
 
 
 def _record(query, answer, note, n_hits, hits):
-    return {'query': query, 'answer': answer, 'note': note, 'n_hits': n_hits, 'hits': hits, 'entry': None}
+    return {'query': query, 'answer': answer, 'note': note, 'n_hits': n_hits, 'hits': hits, 'entry': None, 'tools': []}
 
 
 def _kind_of(entry):

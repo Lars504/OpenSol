@@ -52,7 +52,9 @@ def _overview_blocks(registry):
                            ('study_types', 'Study types'), ('shared_features', 'Features of every physics type')):
         blocks += [[f'## {title}'], [_clipped(_item_line(item), _MAX_OVERVIEW_CHARS)
                                       for item in reference[section].values()]]
-    return blocks
+    from .describe_tools import package_lines   # read from the source texts, for this list only
+    return blocks + [['## Python packages on plain numbers (for scripts; describe <package or name>)'],
+                     [_clipped(line, _MAX_OVERVIEW_CHARS) for line in package_lines()]]
 
 
 def _type_blocks(section, content):

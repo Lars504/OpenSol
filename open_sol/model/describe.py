@@ -2154,8 +2154,9 @@ def describe(topic=None, as_dict=False, registry=None, brief=False, search=False
     """Reference markdown text (ASCII, one final newline; the full text = REFERENCE_FILE) or JSON-able dict of every
     topic or one (describe_topics()). Any other text is looked up (describe_search.look_up): a name inside the topics
     ('flux_monitor', 'heat.convection.h'), several names ('heat superfluid_film.trap_table') or words ('vortex trap
-    light'); as_dict then gives the record {'query', 'answer', 'note', 'n_hits', 'hits', 'entry'}. UnknownTopicError
-    when nothing fits, then the documentation checks. brief: a short view as text, of a topic one line per part, without
+    light'); as_dict then gives the record {'query', 'answer', 'note', 'n_hits', 'hits', 'entry', 'tools'}. The Python
+    tools for scripts are found too, by name ('KerrResonator') or words. UnknownTopicError when nothing fits, then the
+    documentation checks. brief: a short view as text, of a topic one line per part, without
     one every topic in one line; None: that only where the whole text is longer than SHORT_VIEW_CHARS (the command).
     search: names are looked for as words too."""
     if brief and as_dict:

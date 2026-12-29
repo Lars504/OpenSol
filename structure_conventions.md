@@ -16,7 +16,8 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
 - `open_sol/api_reference.md`: the `describe()` text, very long: read slices by its Contents, or ask for less:
   `python -m open_sol describe WORDS` searches it, `describe examples WORDS` the templates and example
   models, `describe TOPIC` shows one topic (one over 20 kB as one line per part; `--full`: all of it), `describe
-  TOPIC.NAME` one part, `describe TOPIC TOPIC` each.
+  TOPIC.NAME` one part, `describe TOPIC TOPIC` each. It finds the Python tools for scripts too, though the file does
+  not hold them: `describe KerrResonator`, `describe open_sol.circuit`.
 - `open_sol/core/`: constants (import, never redefine), grids and Domains, MaterialGrid, backends and kernel twins,
   memory, tensor-mesh diffusion, design regions, mirror planes, electrical circuits. Its sub file also for: a kernel, a
   host sync, device memory, mirror planes, polar or 3D tensor grids, run-time operations.
