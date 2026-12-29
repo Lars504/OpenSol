@@ -61,7 +61,8 @@ def _build_parser():
                                                            'name inside one, or a search for words')
     describe_parser.add_argument('topic', nargs='*',
                                  help="one topic, e.g. 'spec', 'em_fdtd_ez', 'em_fdtd_ez.flux_monitor', 'templates'; a "
-                                      "name inside the topics, e.g. 'flux_monitor' or 'heat.convection.h'; several "
+                                      "name inside the topics, e.g. 'flux_monitor' or 'heat.convection.h'; a Python "
+                                      "tool for scripts, e.g. KerrResonator or open_sol.circuit; several "
                                       "names, e.g. heat superfluid_film.trap_table, to see each; or words to "
                                       "search every text for, e.g. vortex trap light (no quotes needed); 'templates' "
                                       "or 'examples' among the words: only templates and example models, both kinds")

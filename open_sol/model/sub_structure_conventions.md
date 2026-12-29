@@ -42,6 +42,10 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 - The description of a feature with a result names the series, columns or extra keys as they are spelled in the dict.
 - A new kind of entry in `describe._reference` is found by a search only after an `_add_*` line in
   `describe_search._entries`. `SYNONYMS` holds only words that no text has.
+- The Python tools (`describe_tools`) are read from the `__all__` and docstrings of the scripting packages by `ast`:
+  never import them there. They have an index of their own and only add to an answer, so that they cannot displace a model
+  feature. A new top-level package with an `__all__` goes into `SCRIPTING_PACKAGES` or `_PROGRAM_PACKAGES`. The first
+  docstring sentence is what a search shows: say there what the tool is for, in the words of a user.
 - In a search 'template(s)' and 'example(s)' are no text to find: either asks for both kinds of models
   (`_MODEL_WORDS`). Other kind words (`_KIND_WORDS`) only rank their kind higher, since they are also ordinary words.
 - `PhysicsType.automatic_results`: the result callback gets runtime and feature_spec None. A model feature of the same
