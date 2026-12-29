@@ -6,7 +6,7 @@ import math
 from ...core import time_estimate as te
 from ...core.constants import FREE_MESH_KINDS, TRIANGLE_MESH
 from ...core.memory_estimate import BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, INT64_BYTES, MemoryEstimate
-from ...model.definition_helpers import validate_points_inside
+from ...model.definition_helpers import validate_points_inside, face_conflicts
 from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from .ray_trace import CHUNK_VALUES
 from .solver_rays import FIELD_INFOS, STATE_NAMES
@@ -127,7 +127,7 @@ def _validate(vctx, physics_spec, settings_values):
     path = ('physics', physics_spec.name)
     if not settings_values:
         return []
-    issues = []
+    issues = face_conflicts(vctx, physics_spec, ('wall', 'open_boundary'), path)
     enabled = [feature for feature in physics_spec.features if feature.enabled]
     if not any(feature.type == 'impulse_source' for feature in enabled):
         issues.append(Issue('error', path, 'no source: add an impulse_source at a point in the fluid'))

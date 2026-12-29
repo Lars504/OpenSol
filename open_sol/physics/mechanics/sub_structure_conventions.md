@@ -174,6 +174,8 @@ discretisations are in the module headers and are not repeated here.
   `wants_fields` frequencies; `publish_frequency_response` shows a last one that was skipped.
 - `terms=()` and `scale_terms=()` stay bit-identical to the plain pencil (a self-test compares the bits): guard every
   new branch of HarmonicSystem by `self._terms`, `self._scale_terms` or `self._functionals`.
+- `HarmonicSystem.driven_powers` (check `driven_power_balance`) reads the inputs of the last whole-field `solve`: a new
+  term of the pencil belongs in `_power_parts`, a new right-hand side in its work.
 - `harmonic_coupling`, `harmonic_parts()`, `transient_coupling` and `show_dynamic_state()` are the only hooks of the
   acoustics' structure couplings, on triangles and tetrahedra alike (the first two also of a driven film,
   `superfluid/driven_wall.py`; a transient_coupling with `whole_solid`, `superfluid/wall_in_time.py`, moves the solid

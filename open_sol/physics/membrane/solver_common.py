@@ -23,6 +23,7 @@ from ...core.backend import host_copy, to_host, write_host_into
 from ...core.constants import DTYPE, FACES
 from ...core.harmonic_probe import HarmonicProbeRecord
 from ...core.model_check import model_check_of
+from ...core.power_balance import NO_FIELD_REASON, DrivenPowerBalance
 from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver
 from ...fem.harmonic_resonances import solve_damped_resonances, solve_harmonic_resonances, solve_system_resonances
 from ...fem.resonance_search import solve_resonances_at_targets, solve_resonances_in_band
@@ -156,6 +157,7 @@ class MembraneBase(PhysicsSolver):
                        for name in STATE_FIELD_NAMES + COUPLED_TENSION_SLOTS}
         self.eigen_solve = None          # fem.harmonic_resonances.HarmonicResonanceSolve of the last eigen solve
         self.resonance_region = None     # (bool per element, min_region_fraction) of a resonance_table selection
+        self._power_balance = DrivenPowerBalance('drawn film (without mirror images)')
         self.steady_states = None        # steady_state_report.SteadyStateReport of the last nonlinear_vibration study
         self.selected_resonance = None   # 1-based resonance shown, None = a driven solve (or nothing)
         self.response_frequency = None   # [Hz] of the shown driven solve
@@ -580,6 +582,7 @@ class MembraneBase(PhysicsSolver):
     def reset_frequency_response(self):
         """Forget the probe / port records, the PML reference and any reduced model of an earlier frequency_response run."""
         self._response_reference = None
+        self._power_balance.clear()
         self.reduced_sweep = None
         self._field_policy, self._unpublished_frequency = None, None
         if self.system is not None:
@@ -624,6 +627,10 @@ class MembraneBase(PhysicsSolver):
         self.response_frequency = frequency
         self.selected_resonance = None
         self.n_frequency_solves += 1
+        if system.fields_current:
+            self._add_power_balance(system, system.solution, frequency)
+        else:
+            self._power_balance.skip(NO_FIELD_REASON)
         for probe in self.probes:
             probe.record.record(frequency, complex(system.linear_output(
                 ('probe', probe.name), lambda values, probe=probe: self._probe_value(probe, values))))
@@ -643,6 +650,39 @@ class MembraneBase(PhysicsSolver):
         # device_values: None after a reduced publish (V y on the host)
         self._show_values(np.array(system.publish_fields(), dtype=np.complex128), system.device_values())
         self._publish()
+
+    # --- power balance (solver_hooks.ConservationSolver) ------------------------
+    def _add_power_balance(self, system, solution, frequency, scale=1.0) -> None:
+        """Balance of one driven solution (system-numbering w at frequency [Hz], loads x `scale`): work of the loads +
+        the ports' incident power (+ interference) = their outgoing power (every strip mode) + losses (loss factor and
+        PML together) + damping (Rayleigh). Stretching stores energy and takes none."""
+        omega = 2.0 * math.pi * float(frequency)
+        products = system.power_products(omega, solution, scale)
+        flows = [port.power_flow(omega, solution, scale) for port in getattr(system, 'ports', ())]
+        incident, interference, outgoing = (sum(flow[name] for flow in flows)
+                                            for name in ('incident', 'interference', 'outgoing'))
+        self._power_balance.add(
+            frequency, {'loads': 0.5 * omega * products['loads'], 'incident': incident, 'interference': interference},
+            {'outgoing': outgoing, 'losses': 0.5 * omega * products['lossy'],
+             'damping': 0.5 * omega * products['damping']}, apparent=0.5 * omega * products['apparent'])
+
+    def conservation_records(self) -> list:
+        """ConservationSolver hook: the power balance of the worst driven frequency (frequency_response) or steady state
+        (nonlinear_vibration); [] when nothing was driven."""
+        if self.steady_states is not None:
+            self._power_balance.clear()
+            report, system = self.steady_states, self.system
+            level = report.columns.index('drive_level')
+            silent = np.zeros(system.pencil.shape[0], dtype=np.complex128)
+            for row, vector, omega in zip(report.rows, report.solutions.T, report.omegas):
+                scale = row[level]
+                if report.level_unit:   # a power [W] of the whole film: the factor on the incident amplitudes
+                    scale = math.sqrt(scale / sum(port.power_factor * port.power_flow(omega, silent)['incident']
+                                                  for port in system.ports))
+                solution = silent.copy()
+                solution[system.pencil.free] = vector
+                self._add_power_balance(system, solution, float(omega) / (2.0 * math.pi), scale)
+        return self._power_balance.records()
 
     # --- nonlinear_vibration study hooks (steady_state_report.py) --------------
     def solve_steady_states(self, options, progress=None):

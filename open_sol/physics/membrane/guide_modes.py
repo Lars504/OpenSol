@@ -346,3 +346,22 @@ class StripPortTerms:
         power = self.power_factor * modes.flux[:self.mode_count] * np.abs(outgoing) ** 2
         return {'beta': modes.beta[:self.mode_count], 'total': total, 'outgoing': outgoing, 'power': power,
                 'incident_power': float(incident_power)}
+
+    def power_flow(self, omega, solution, scale=1.0) -> dict:
+        """Time-averaged powers [W] through the port cut of the drawn film (power_factor not applied) for a
+        system-numbering solution driven at `scale` x the incident amplitudes: 'incident', 'outgoing' (every strip mode,
+        reported or not), 'interference' (into the film, of the two waves together: 0 unless the guide has losses or the
+        incident mode is below its cut-off) and their sum 'net' = incident - outgoing +
+        interference, taken from the mode amplitudes."""
+        import scipy.linalg
+        modes = self.modes(omega)
+        traces = self._trace_map @ np.asarray(solution)[self.positions]
+        incoming, incident = np.zeros((2, traces.size), dtype=np.complex128), 0.0   # traces, weights of the drive
+        for number, amplitude in self.incidents:
+            incoming += scale * amplitude * np.array(modes.incoming(number - 1))
+            incident += modes.inflow(number - 1) * abs(scale * amplitude) ** 2
+        outgoing = scipy.linalg.lu_solve(modes.factor, traces - incoming[0])
+        weights = modes.weights @ outgoing + incoming[1]
+        net = -0.5 * complex(omega).real * float(np.imag(np.sum(weights * np.conj(traces))))
+        leaving = float(np.sum(modes.flux * np.abs(outgoing) ** 2))
+        return {'incident': incident, 'outgoing': leaving, 'interference': net - incident + leaving, 'net': net}

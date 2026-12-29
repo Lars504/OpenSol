@@ -11,6 +11,7 @@ from ...core.backend import array_module, host_copy, ndimage_module, sparse_modu
 from ...core.constants import DTYPE
 from ...core.error_indicators import compliance, face_jump_indicator
 from ...core.model_check import model_check_of
+from ...core.power_balance import DrivenPowerRecords
 from ...core.solver_base import PhysicsSolver, quasi_static_step
 from ...fem.elasticity import GUIDED_COMPONENTS
 from ...fem.reduced_outputs import field_policy
@@ -18,6 +19,7 @@ from ...solvers.pcg import SOLVER_DTYPE_NAMES, PCGSolver
 from .buckling_loads import SplitLoads
 from .duffing import START_FRACTION, fit_mode, sample_mode, solves_per_mode
 from .fields import SWELLING_SLOT
+from .frequency_response import add_driven_powers, new_power_balance
 from .gas_film import GasFilmSolver
 from .interface_solids import LinearSurfaceTerms
 from .materials import (EXPANSION_ARRAYS, LOSS_ARRAYS, MECHANICAL_SCHEMA, PHOTOELASTIC_ARRAYS, SOLVER_PRECISIONS,
@@ -182,7 +184,8 @@ def _copy_or_none(array):
     return None if array is None else np.array(array)
 
 
-class FEMSolidCommon(SplitLoads, LinearSurfaceTerms, GasFilmSolver, SolidDesign, SolidOutlines, HostInputCache):
+class FEMSolidCommon(SplitLoads, LinearSurfaceTerms, GasFilmSolver, SolidDesign, SolidOutlines, HostInputCache,
+                     DrivenPowerRecords):
     """The FEM solids' shared layer (SolidMechanicsFEMPhysics on triangles, SolidMechanicsFEMPhysics3D on tetrahedra):
     records and Newton reporting, element masks / values, the temperature change, density and loss reads, the loads
     flag, and the template methods of both kinds (relaxed Lame pair, viscoelastic moduli and group terms, harmonic
@@ -865,6 +868,15 @@ class FEMSolidCommon(SplitLoads, LinearSurfaceTerms, GasFilmSolver, SolidDesign,
         """ResonanceWindowSolver hook: the complex displacement of the shown response."""
         return self._complex_displacement
 
+    def _add_power_balance(self, system, frequency) -> None:
+        """The power balance of the last driven solve, of a frequency_response.HarmonicSystem (None: solved outside, in
+        a coupled system)."""
+        if system is None:
+            self._power_balance.skip('the solid is solved in one system with a fluid or a film: the power that passes '
+                                     'on is no load of the solid')
+        else:
+            add_driven_powers(self._power_balance, system, frequency)
+
     def reset_frequency_response(self):
         """Forget the FrequencyPoints, frequency probe and support reaction records of an earlier frequency_response run
         (the study calls it first), the plan and field policy and the kept systems' reduced models
@@ -881,6 +893,7 @@ class FEMSolidCommon(SplitLoads, LinearSurfaceTerms, GasFilmSolver, SolidDesign,
         self._record_rows = None
         self._clear_harmonic_plans()
         self._clear_gas_records()
+        self._power_balance = new_power_balance(getattr(self, 'physics_drives', ()))   # triangles only
         if self.electrostatic_bias is not None:
             self.electrostatic_bias.records = []
 

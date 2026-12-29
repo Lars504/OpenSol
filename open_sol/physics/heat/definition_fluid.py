@@ -1,12 +1,13 @@
 """Physics type heat_fluid (Heat Transfer in Fluids): heat's features, validators and renderer on HeatFluidPhysics
 (solver_fluid.py, tensor meshes) and FEMHeatFluidPhysics[3D] (solver_fluid_fem.py, triangles / tetrahedra), plus the
 velocity feature; registered by definition.register (heat's definition module)."""
-from ...core.constants import FREE_MESH_KINDS, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ...core.constants import FACES_3D, FREE_MESH_KINDS, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, combine, host_lu_bytes
 from ...fem.diffusion import fem_diffusion_estimate
 from ...fem.diffusion3d import fem_diffusion_estimate_3d
-from ...model.definition_helpers import (axisymmetric_issues, face_conflicts, held_object_conflicts, is_axisymmetric,
-                                         mesh_kind_of)
+from ...model.definition_helpers import (axisymmetric_issues, enabled_feature_entities, face_conflicts,
+                                         held_object_conflicts, is_axisymmetric, mesh_kind_of,
+                                         own_mirror_face_conflicts)
 from ...model.definition_diffusion_design import DESIGN_FEATURE, OBJECTIVE_FEATURE
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_LIMIT_UNKNOWNS
@@ -154,6 +155,9 @@ def _validate(vctx, physics_spec, settings_values):
                                            'triangles'))
     issues.extend(heat._cadence_issues(vctx, physics_spec, settings_values or {}, steady, path))
     issues.extend(face_conflicts(vctx, physics_spec, heat._BOUNDARY_FEATURES, path))
+    symmetric = {name for _, entities in enabled_feature_entities(vctx, physics_spec, (heat._SYMMETRY_FEATURE,))
+                 for name in entities if name in FACES_3D}   # heat_fluid is no core.mirror type: nothing unfolds
+    issues.extend(own_mirror_face_conflicts(vctx, physics_spec, heat._FACE_FEATURES, sorted(symmetric)))
     issues.extend(held_object_conflicts(vctx, physics_spec, heat._HELD_FEATURES, heat._PERIMETER_FEATURES, path))
     if vctx.spec.is_3d:
         issues.extend(heat._three_d_issues(vctx, physics_spec, settings_values, path))

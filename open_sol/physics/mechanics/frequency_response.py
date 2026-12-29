@@ -22,6 +22,7 @@ from typing import Callable
 import numpy as np
 
 from ...core.backend import array_module_of, to_host
+from ...core.power_balance import NO_FIELD_REASON, DrivenPowerBalance
 from ...fem.assembly import congruence, pattern_sum
 from ...solvers.cudss_factor import CUDSS_REFUSALS, is_cudss_factor
 from ...solvers.host_direct import HOST_DIRECT_REFUSALS
@@ -176,6 +177,8 @@ class HarmonicSystem:
         self._functional_block = None     # (model, conj(W P) V (k, basis), W^H fixed) of the reduced model
         self._factored_omega = None       # omega [rad/s] of the current factor (_factorize)
         self.last_functionals = None      # complex (k,) W^H x of the last solve (with functionals)
+        self._solved = None               # (omega, fixed, load, extra_rhs, free values, x): last whole-field solve
+        self._loss_parts = None           # [(name, omega -> factor, real CSR)] of driven_powers
 
     def _reduced_free(self, matrix):
         if matrix is None:
@@ -369,6 +372,7 @@ class HarmonicSystem:
         set_output_rows rows, 0 elsewhere: no V y). product_at_rows (after set_output_rows): A x exact only at those
         rows, 0 elsewhere, also with fields (no full products per frequency; without row blocks the full A x)."""
         fixed = np.asarray(fixed, dtype=np.complex128)
+        self._solved = None
         if self._planned is not None:
             return self._reduced_solve(omega, fixed, load, extra_rhs, fields, product_at_rows)
         rhs = np.asarray(load, dtype=np.complex128) - self._fixed_product(omega, fixed)
@@ -380,12 +384,60 @@ class HarmonicSystem:
         if not fields and self._direct_rows is not None:
             return self._rows_solve(omega, fixed, rhs[self.free_dofs])
         self._kept = None
-        solution = self._full(self.solve_host(rhs[self.free_dofs]), fixed)
+        free_values = self.solve_host(rhs[self.free_dofs])
+        solution = self._full(free_values, fixed)
+        self._solved = (omega, fixed, load, extra_rhs, free_values, solution)
         if self._functionals is not None:
             self.last_functionals = _adjoint_products(self._functionals, solution)
         if product_at_rows and self._direct_rows is not None:
             return solution, self._rows_product(omega, solution[self._direct_rows[1]])
         return solution, self._product(omega, solution)
+
+    def driven_powers(self):
+        """(power in {name: W}, power out {name: W}, apparent power of the loads [W]) of the last solve when it gave the
+        whole field, else None; read once (it holds that solution): (omega / 2) Im(x^H A x) of the complex symmetric A,
+        the losses from its imaginary parts alone (nothing cancels), the work from the loads, the held values and the
+        floating charges, so the free rows' residual is what stays open. A plane model: per metre."""
+        solved, self._solved = self._solved, None
+        if solved is None:
+            return None
+        omega, fixed, load, extra_rhs, free_values, solution = solved
+        load_work = np.conj(solution) * load
+        held_work = 0j
+        if fixed.any():   # fixed^H A x = (A conj(fixed)) . x (A symmetric); real held values: the kept A fixed
+            applied = self._product(omega, np.conj(fixed)) if fixed.imag.any() else self._fixed_product(omega, fixed)
+            held_work = complex(applied @ solution - np.vdot(fixed, load))
+        reduced_load = np.zeros(self._n_reduced(), dtype=np.complex128)
+        for dof, value in extra_rhs:
+            reduced_load[dof] -= value
+        charge_work = np.conj(free_values) * reduced_load[self.free_dofs]
+        lost = {'material': 0.0, 'layer': 0.0, 'damping': 0.0}
+        for name, factor, matrix in self._power_parts():
+            lost[name] += factor(omega) * real_quadratic(matrix, solution)
+        if self._load is not None:
+            lost['resistor'] = real_quadratic(self._load, free_values) / omega
+        half = 0.5 * omega
+        return ({'loads': half * float(load_work.imag.sum() + charge_work.imag.sum()), 'held': half * held_work.imag},
+                {name: half * value for name, value in lost.items()},
+                half * float(np.abs(load_work).sum() + np.abs(charge_work).sum() + abs(held_work)))
+
+    def _power_parts(self) -> list:
+        """The imaginary part of A(omega) as [(name, omega -> factor, real CSR)]: loss, absorbing layer (complex K, M)
+        and frequency terms; kept."""
+        if self._loss_parts is None:
+            parts = [] if self.loss is None else [('material', lambda omega: 1.0, _real_part(self.loss))]
+            if np.iscomplexobj(self.operator.data):
+                parts.append(('layer', lambda omega: 1.0, self.operator.imag.tocsr()))
+            if np.iscomplexobj(self.mass.data):
+                parts.append(('layer', lambda omega: -omega * omega, self.mass.imag.tocsr()))
+            for term, matrix in zip(self._terms, self._term_matrices):
+                parts.append(('damping', lambda omega, term=term: complex(term.coefficient(omega)).imag,
+                              _real_part(matrix)))
+                if np.iscomplexobj(matrix.data):
+                    parts.append(('damping', lambda omega, term=term: complex(term.coefficient(omega)).real,
+                                  matrix.imag.tocsr()))
+            self._loss_parts = parts
+        return self._loss_parts
 
     def _rows_solve(self, omega, fixed, free_rhs):
         """(x, A x) exact at the direct output rows, 0 elsewhere: the free solution stays where the factor solved it (a
@@ -701,7 +753,9 @@ class HarmonicSystem:
             if self._rows is None:
                 raise RuntimeError('solve(fields=False) needs set_output_rows after plan_reduced')
             return self._rows.evaluate(omega, coordinates)
-        solution = self._full(model.basis @ coordinates, fixed)
+        free_values = model.basis @ coordinates
+        solution = self._full(free_values, fixed)
+        self._solved = (omega, fixed, load, extra_rhs, free_values, solution)
         if product_at_rows and self._rows is not None:
             return solution, self._rows.evaluate(omega, coordinates)[1]
         return solution, self._product(omega, solution)
@@ -717,6 +771,35 @@ def _squared_entries(matrix):
 def _adjoint_products(weights, vector) -> np.ndarray:
     """Complex (k,) W^H x = conj(W conj(x)) of dense weights (k, n) and a vector (n,) (no conjugated copy of W)."""
     return np.conj(weights @ np.conj(np.asarray(vector, dtype=np.complex128)))
+
+
+def real_quadratic(matrix, vector) -> float:
+    """x^H R x of a real symmetric sparse R."""
+    parts = (vector.real, vector.imag) if np.iscomplexobj(vector) else (vector,)
+    return sum(float(part @ (matrix @ part)) for part in map(np.ascontiguousarray, parts))
+
+
+def _real_part(matrix):
+    return matrix.real.tocsr() if np.iscomplexobj(matrix.data) else matrix
+
+
+def new_power_balance(physics_drives=()) -> DrivenPowerBalance:
+    """The DrivenPowerBalance of a new sweep of a solid; physics_drives: what drives it instead of forces."""
+    return DrivenPowerBalance('the drive is a weight function (brillouin_scattering), no force: only the residual has '
+                              'a meaning, not the powers') if physics_drives else DrivenPowerBalance()
+
+
+def add_driven_powers(balance, system, frequency) -> None:
+    """The powers of the last solve of a HarmonicSystem at frequency [Hz] into a core.power_balance.DrivenPowerBalance
+    (or why they are not judged)."""
+    if not hasattr(system, 'driven_powers'):
+        balance.skip('a cell with a complex Bloch phase')
+        return
+    powers = system.driven_powers()
+    if powers is None:
+        balance.skip(NO_FIELD_REASON)
+    else:
+        balance.add(frequency, *powers)
 
 
 def _real_times(matrix, vector):

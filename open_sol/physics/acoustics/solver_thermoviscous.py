@@ -27,6 +27,7 @@ import numpy as np
 from ...core.backend import host_copy, to_host, write_host_into
 from ...core.constants import DTYPE, TRIANGLE_MESH
 from ...core.harmonic_probe import HarmonicProbeRecord
+from ...core.power_balance import DrivenPowerBalance, DrivenPowerRecords
 from ...core.renderer import FieldInfo
 from ...core.solver_base import PhysicsSolver
 from ...fem.diffusion import window_face_edges
@@ -108,7 +109,7 @@ def _number(value, what) -> complex:
     return value
 
 
-class ThermoviscousAcousticsPhysics(PhysicsSolver):
+class ThermoviscousAcousticsPhysics(DrivenPowerRecords, PhysicsSolver):
     """Frequency-domain thermoviscous acoustics on a fem.domain.TriangleDomain (module header): boundaries and probes
     are recorded by the definition callbacks, the pencil and its held values are built at finalize (and after a material
     change) and factorised once per frequency_response frequency."""
@@ -419,6 +420,7 @@ class ThermoviscousAcousticsPhysics(PhysicsSolver):
         for probe in self.frequency_probes:
             probe.record.clear()
         self._field_policy = self._unpublished = None
+        self._power_balance = DrivenPowerBalance()
 
     def plan_frequency_response(self, frequencies, options):
         """ReducedSweepSolver hook: 'direct' only (one numeric factorisation per frequency) -> None, the field policy
@@ -439,7 +441,8 @@ class ThermoviscousAcousticsPhysics(PhysicsSolver):
         if self._dirty or self.harmonic is None:
             self._build()
         omega = 2.0 * math.pi * frequency
-        solution, _ = self.harmonic.solve(omega, self._fixed, self._load)
+        solution, product = self.harmonic.solve(omega, self._fixed, self._load)
+        self._add_power_balance(frequency, solution, product - self._load)
         self.n_frequency_solves += 1
         self._record(frequency, solution)
         if wants_fields(self._field_policy, frequency):
@@ -447,6 +450,24 @@ class ThermoviscousAcousticsPhysics(PhysicsSolver):
             self._unpublished = None
         else:
             self._unpublished = (frequency, solution)
+
+    def _add_power_balance(self, frequency, solution, residual) -> None:
+        """Work of the ports' tractions and of the driven walls = viscous + thermal loss: (1/2) Re of the momentum rows
+        times conj(v) and of the energy rows times -conj(T), in which the pressure terms and the inertia cancel by
+        symmetry (fem.thermoviscous header: the rows of S0); time averages of velocity phasors, no factor omega."""
+        space = self.space
+        velocity, heat = slice(0, space.pressure_offset), slice(space.temperature_offset, None)
+        flow = np.conj(solution[velocity])
+        ports = 0.5 * flow * self._load[velocity]
+        walls = 0.5 * np.conj(self._fixed[velocity]) * residual[velocity]
+        dissipating = solution.copy()
+        dissipating[space.pressure_offset:space.temperature_offset] = 0.0
+        applied = self.harmonic.operator @ dissipating
+        self._power_balance.add(
+            frequency, {'ports': ports.real.sum(), 'walls': walls.real.sum()},
+            {'viscous': 0.5 * float(np.sum(flow * applied[velocity]).real),
+             'thermal': -0.5 * float(np.sum(np.conj(solution[heat]) * applied[heat]).real)},
+            apparent=np.abs(ports).sum() + np.abs(walls).sum())
 
     def publish_frequency_response(self):
         """Show the last solved frequency when the field policy skipped it; release the factor (end of the sweep)."""

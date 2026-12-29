@@ -1400,6 +1400,10 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
             harmonic.set_output_rows(self._harmonic_output_rows())
         return harmonic.solve(omega, self._harmonic_fixed(operators), load, fields=fields, product_at_rows=True)
 
+    def _driven_harmonic(self):
+        """The HarmonicSystem of the last _harmonic_solve; None with a harmonic_coupling."""
+        return None if self.harmonic_coupling is not None else self._harmonic[1]
+
     def harmonic_parts(self) -> tuple:
         """(load, HarmonicOperators, held values, operator) of a driven solve over every unknown, for an external
         monolithic system (harmonic_coupling): A(omega) = operator + j operators.loss - omega^2 operators.mass + sum_k
@@ -1476,6 +1480,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         else:   # solved inside the coupling's monolithic system; kept for a fields-free publish
             solution, product = self.harmonic_coupling.solid_solution(omega, load, operators)
             self._unpublished_solution = None if fields else solution
+        self._add_power_balance(self._driven_harmonic(), frequency)
         self.frequency_points.append(FrequencyPoint(frequency, {}))
         displacement, _ = self._split_harmonic(solution, operators)
         residual, _ = self._split_harmonic(product - load, operators)

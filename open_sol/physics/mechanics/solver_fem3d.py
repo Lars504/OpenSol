@@ -1419,6 +1419,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         else:   # a skipped piezoelectric direct frequency still solves in full (its electrode charges read every phi row)
             solution, product = self._harmonic_solve(omega, load, operators,
                                                      fields or (not planned and self.piezoelectric))
+        self._add_power_balance(None if coupled else self._piezo_system.last_harmonic if self.piezoelectric
+                                else self._harmonic, frequency)
         electrodes = self._piezo_system.electrode_values(solution, product) if self.piezoelectric else {}
         self.frequency_points.append(FrequencyPoint(frequency, electrodes))
         n_vector = COMPONENTS * system.n_dofs

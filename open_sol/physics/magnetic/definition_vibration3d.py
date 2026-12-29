@@ -16,7 +16,8 @@ from ...core.mirror import mirror_faces
 from ...model.definition_bem_exterior import selected_entities
 from ...model.definition_helpers import (DISCRETIZATION_PARAM, DISCRETIZATION_SETTING, element_order,
                                          enabled_feature_entities, evaluates_to, face_conflicts, linear_solver_cudss,
-                                         merged_materials, mirror_feature_issues, validate_points_inside)
+                                         merged_materials, mirror_feature_issues, validate_points_inside,
+                                         held_face_issues)
 from ...model.definition_infinite import infinite_elements_feature_type
 from ...model.geometry import material_paint_order, material_selections
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, FeatureType, Issue,
@@ -412,6 +413,7 @@ def _validate(vctx, physics_spec, settings_values):
     path = ('physics', physics_spec.name)
     enabled = [feature for feature in physics_spec.features if feature.enabled]
     issues = nedelec_mirror_issues(vctx, physics_spec, TYPE_NAME)
+    issues.extend(held_face_issues(vctx, physics_spec, ('fixed',), ('boundary_load',), 'the displacement'))
     if not any(feature.type in _MECHANICAL_HOLDS for feature in enabled):
         issues.append(Issue('error', path, 'no fixed, roller, symmetry or antisymmetry feature: the solid can move as '
                                            'a rigid body (a singular stiffness)'))

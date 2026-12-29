@@ -24,7 +24,7 @@ from ...fem.squeeze_film import GAS_TABLE_COLUMNS, GAS_TABLE_UNITS, gas_damping_
 from ...model.definition_gas_film import (SQUEEZE_FILM_GAS_STATE_PARAMS, film_gas_issues, film_gas_state,
                                           plain_values)
 from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZATION_SETTING,
-                                         KEPT_SOLUTION_BYTES_PER_DOF, cudss_external,
+                                         KEPT_SOLUTION_BYTES_PER_DOF, cudss_external, held_face_issues,
                                          eigen_factorization, eigen_role, eigen_search, eigen_search_counts,
                                          element_order, evaluates_to, harmonic_frequency_items, host_direct_back_end,
                                          merged_materials, on_triangles, possible_material_names,
@@ -57,7 +57,7 @@ from .definition_transient import (STRETCHING_FACTOR, STRETCHING_OPERATORS, TIME
                                    transient_time)
 from .beam_spot import BEAM_SPOT_COLUMNS, SPOT_RESOLUTION_ELEMENTS, BeamSpotCoupling, beam_spot_host_bytes
 from .bending_fem import CHUNK_ITEMS, EDGE_DEGREE, PLATE_PENALTY
-from .ports import PORT_UNIFORM_RTOL, port_result, unfolded_modes
+from .ports import HELD_PORT_ADVICE, HELD_PORT_CONSEQUENCE, PORT_UNIFORM_RTOL, port_result, unfolded_modes
 from .renderer import MEMBRANE_FIELD_INFOS, STATE_FIELD_NAMES, shown_label
 from .selftests import RECTANGLE_DESCRIPTION, RECTANGLE_LABEL, rectangle_modes_spec
 from .solver_common import DISCRETIZATIONS, ResonanceTableMonitor
@@ -886,6 +886,10 @@ def _validate_port(vctx, physics_spec, feature_spec, values):
                                                'itself; turn pml_' + face + ' off'))
         if face[0] in _periodic_axes(settings_values):
             issues.append(Issue('error', path, f"port '{feature_spec.name}' on the periodic face {face}"))
+        issues.extend(refusal_issue(vctx.spec, path, f"port '{name}': {holder.type} '{holder.name}' sits on its face "
+                                                     f'{face}. {HELD_PORT_ADVICE}', HELD_PORT_CONSEQUENCE)
+                      for holder in _enabled_features(physics_spec, *_FACE_HOLDS, 'symmetry')
+                      if face in _outer_faces_of(vctx, holder))
         for other in physics_spec.features:
             if (not other.enabled or other.type != 'port' or other.name == feature_spec.name
                     or face not in _outer_faces_of(vctx, other)):
@@ -1190,6 +1194,7 @@ def _validate_membrane(vctx, physics_spec, settings_values):
     issues.extend(_sweep_issues(vctx, physics_spec, settings_values, path))
     issues.extend(_material_issues(vctx, physics_spec, path, one_d))
     issues.extend(_parity_sector_issues(vctx, physics_spec))
+    issues.extend(held_face_issues(vctx, physics_spec, _FACE_HOLDS, ('line_force',), 'the displacement'))
     issues.extend(transient_issues(vctx, physics_spec, settings_values, path, pml, _periodic_axes(settings_values),
                                    one_d))
     issues.extend(_stretching_issues(vctx, physics_spec, settings_values, path))
@@ -2635,6 +2640,8 @@ _FEATURES = (
                             '/ 2 (a uniform guide: sin(n pi s / W)); every strip mode is absorbed by the exact '
                             'Dirichlet-to-Neumann map of the strip (mode_count sets the reported and incident modes); '
                             'incident_mode m > 0 adds the load of A phi_m entering. T_nn > 0 in every port element; '
+                            'the film must be free on the whole port between its two ends: a clamped, simply supported '
+                            'or mirror face, or a held outline or line along it, is refused (it would reflect all); '
                             'the shear tension_xy is dropped (up to tension_tolerance). A guide wall on a window face '
                             'with the symmetry feature (and no hold) is free (a uniform guide: sin / cos(k_n s), k_n = '
                             '(n - 1/2) pi / W, the modes 2n - 1 of the unfolded guide of width 2 W); symmetry on both '

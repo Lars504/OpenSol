@@ -213,6 +213,13 @@ A new accepted sync joins this list.
   separate.
 - Values may become host numbers at any record: never rely on device arrays in `_rows`.
 
+## Power balance of driven solves (`power_balance`)
+- A `frequency_response` solver mixes in `DrivenPowerRecords`, makes a new `DrivenPowerBalance` in
+  `reset_frequency_response` and adds one balance per solve from products it has; no second solve.
+- Take losses from the imaginary parts of the operator alone. The work of the loads runs over every dof, held ones too,
+  and the held values add their reaction A x - f; leaving a term out fails correct models.
+- A reduced model may carry the frequency loads itself: put them back for the balance.
+
 ## Probe tables (`monitors`)
 - `n_rows` counts every row, `device_rows` only those since the last park: read samples through `column_values`, never
   by absolute index in `_samples`.

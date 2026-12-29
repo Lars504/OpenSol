@@ -15,7 +15,7 @@ from ...core.mirror import mirror_faces
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZATION_PARAM, DISCRETIZATION_SETTING,
                                          MAGNETIC_AC_LINEAR_ROLE, element_order, geometry_param, is_axisymmetric,
                                          mirror_feature_issues, optional_material_param, reports_model_checks,
-                                         selected_material_data, validate_points_inside)
+                                         selected_material_data, validate_points_inside, held_face_issues)
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, FeatureType, Issue,
                              Param, PhysicsType, feature_path)
 from ..mechanics.definition_beam import resonance_table_feature
@@ -411,6 +411,9 @@ def _validate(vctx, physics_spec, settings_values):
     path = ('physics', physics_spec.name)
     issues = []
     enabled = [feature for feature in physics_spec.features if feature.enabled]
+    issues.extend(held_face_issues(vctx, physics_spec, ('fixed',), ('boundary_load',), 'the displacement'))
+    issues.extend(held_face_issues(vctx, physics_spec, ('magnetic_insulation', 'magnetic_potential'),
+                                   ('magnetic_field',), 'the vector potential'))
     if not any(feature.type in _MECHANICAL_HOLDS for feature in enabled):
         issues.append(Issue('error', path, 'no fixed, roller or symmetry feature: the solid can move as a rigid body '
                                            '(a singular stiffness)'))

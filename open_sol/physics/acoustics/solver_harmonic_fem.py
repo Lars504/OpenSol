@@ -31,6 +31,7 @@ from ...core.backend import host_copy, to_host, write_host_into
 from ...core.constants import DTYPE, TRIANGLE_MESH
 from ...core.harmonic_probe import HarmonicProbeRecord, harmonic_probe_result
 from ...core.model_check import model_check_of
+from ...core.power_balance import NO_FIELD_REASON, DrivenPowerBalance, DrivenPowerRecords
 from ...core.renderer import FieldInfo
 from ...core.solver_base import PhysicsSolver
 from ...fem.assembly import (_edge_quadrature, assemble_edge_load, assemble_edge_mass, assemble_edge_stiffness,
@@ -285,7 +286,7 @@ class _BackgroundTerms:
 
 
 # ---- dimension-free physics ----
-class AcousticHarmonicBase(OutlineFieldsMixin, PhysicsSolver):
+class AcousticHarmonicBase(DrivenPowerRecords, OutlineFieldsMixin, PhysicsSolver):
     """Frequency-domain pressure acoustics on an element mesh (module header): boundaries, obstacles, point sources,
     background, probes and surface monitors are recorded by the definition callbacks; the system is built at finalize
     (and after a material change) and solved once per frequency_response frequency. Subclasses supply the mesh-kind
@@ -706,6 +707,7 @@ class AcousticHarmonicBase(OutlineFieldsMixin, PhysicsSolver):
             monitor.mean_record.clear()
             monitor.weighted_record.clear()
         self.reduced_sweep, self._field_policy, self._unpublished_omega = None, None, None
+        self._power_balance = DrivenPowerBalance()
         if self.system is not None:
             self.system.clear_reduced()
         for coupling in self.structure_couplings:   # every reset precedes the study's first solve of any physics
@@ -773,23 +775,47 @@ class AcousticHarmonicBase(OutlineFieldsMixin, PhysicsSolver):
         if fields:
             self._show_solution(frequency, omega)
         self._unpublished_omega = None if fields else omega
+        self._add_power_balance(system, frequency, omega)
         self._record(frequency, omega)
 
+    def _add_power_balance(self, system, frequency, omega) -> None:
+        """Power balance of the last driven solve: work of the sources and held pressures = losses in the fluid (complex
+        medium, loss features, PML) + at the impedance walls. With a background wave the sources are what drives the
+        scattered field, and the powers those of that field."""
+        if self.structure_couplings:
+            self._power_balance.skip('the fluid is solved in one system with a solid (structure_coupling): the power '
+                                     'the solid passes on is no load of the fluid')
+            return
+        if not system.fields_current:
+            self._power_balance.skip(NO_FIELD_REASON)
+            return
+        reduced = system.reduced_model is not None
+        if reduced:   # the model carries the frequency loads itself (plan_frequency_response)
+            system.set_frequency_load(self._driven_load(omega))
+        products = system.power_products(omega, system.solution, extra=system.frequency_terms(omega)[0])
+        if reduced:
+            system.set_frequency_load(None)
+        factor = self._ring() / (2.0 * omega)   # P = Im(p^H f) / (2 omega)
+        self._power_balance.add(frequency, {'sources': factor * products['loads'], 'held': factor * products['held']},
+                                {'losses': factor * products['lossy'], 'walls': factor * products['damping']},
+                                apparent=factor * products['apparent'])
+
     def _set_direct_load(self, omega) -> None:
-        """The system's frequency load ((j omega)^power loads + the background's) and held offsets (-p_b) of a direct
-        solve at omega [rad/s]."""
+        """The system's frequency load (_driven_load) and held offsets (-p_b) of a direct solve at omega [rad/s]."""
+        self.system.set_frequency_load(self._driven_load(omega))
+        self.system.set_held_offsets(None if self._background_terms is None else -self._background_nodal_at(omega))
+
+    def _driven_load(self, omega) -> np.ndarray:
+        """The (j omega)^power loads + the background's at omega [rad/s] (full numbering)."""
         load = np.zeros(self.full.n_dofs, dtype=np.complex128)
         for vector, power in self._frequency_loads:
             load += (1j * omega) ** power * vector
-        offsets = None
         if self._background_terms is not None:
             background_nodal, background_load = self._background_at(omega)
             load += background_load
             if self._losses is not None:   # the loss operator on p_b (total-field form, module header)
                 load -= self._losses.full_product(omega, background_nodal)
-            offsets = -background_nodal
-        self.system.set_frequency_load(load)
-        self.system.set_held_offsets(offsets)
+        return load
 
     def publish_frequency_response(self):
         """ReducedSweepSolver hook: show the last solved frequency when the field policy skipped it (direct values, or

@@ -26,7 +26,8 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_
                                          linear_solver_direct, linear_solver_mixed, linear_solver_precision,
                                          merged_materials, on_triangles, own_mirror_face_conflicts, point_cells,
                                          reduced_sweep_memory_items,
-                                         reduced_sweep_time_items, shown_field_items, validate_points_inside)
+                                         reduced_sweep_time_items, shown_field_items, validate_points_inside,
+                                         held_face_issues)
 from ...model.expressions import Expression, ExpressionError
 from ...model.geometry import bounding_box, expand_entities, line_orientation, rasterize
 from ...model.schema import (LINEAR_BUCKLING_STUDY, OPTIMIZATION_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
@@ -1206,6 +1207,8 @@ def _validate_solid(vctx, physics_spec, settings_values):
                                   held_elsewhere=order >= 2 or pml or bloch_cell))
     own_mirrors = feature_mirror_faces(vctx.spec, physics_spec)   # its symmetry faces (model mirror planes)
     issues.extend(own_mirror_face_conflicts(vctx, physics_spec, _FACE_FEATURES, own_mirrors))
+    issues.extend(held_face_issues(vctx, physics_spec, ('fixed',), (SPRING_FEATURE, SQUEEZE_FILM, SLIDE_FILM),
+                                   'the displacement'))
     issues.extend(_segment_plane_issues(vctx, physics_spec, own_mirrors))
     # a brillouin_scattering drive reports its unheld mirror planes itself (an error): those take no warning here
     drive_planes = set()
