@@ -1011,6 +1011,10 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
 
     lagrange_field = fem_field   # tetrahedra (fem.renderer3d.LagrangeSampleRenderer)
 
+    def field_elements(self, component) -> np.ndarray:
+        """Bool per element: the elements the equations hold in (FieldData.active_triangles)."""
+        return self.space.active
+
     def _record_probes(self, time, replace_same_time=False) -> None:
         space = self.space
         for probe, variable, kind, location in self.probes:

@@ -562,6 +562,21 @@ class HarmonicSystemBase:
                 self._factorize(omega, extra)
         raise AssertionError('unreachable')
 
+    def solve_loads(self, loads) -> np.ndarray:
+        """Complex (n_system, k) solutions of k further system loads (n_system, k) at last_omega on the factor the last
+        direct solve kept (one block solve; held dofs 0; `values` stay). RuntimeError without that factor."""
+        if self.last_omega is None or self._factor is None or self.operator_dirty or self._reduced is not None:
+            raise RuntimeError(f'{self.label()}: solve_loads needs the factor of a direct solve of this operator')
+        from ..solvers.cudss_factor import CudssAccuracyError
+        from ..solvers.host_direct import HostDirectAccuracyError
+        free = self.pencil.free
+        solution = np.zeros(np.shape(loads), dtype=np.complex128)
+        try:
+            solution[free] = self._factor.solve_host_block(np.asarray(loads)[free])
+        except (CudssAccuracyError, HostDirectAccuracyError) as exc:
+            raise self._accuracy_error(exc, self.last_omega) from None
+        return solution
+
     def _keep_device_values(self, free_device, fixed_value) -> None:
         """device_values of the last direct solve: the cupy free-dof solution and the held values scattered into the
         full numbering on the device (index arrays uploaded once per assembly); none when a subclass transforms

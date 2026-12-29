@@ -5,11 +5,12 @@ Equations, sources of the signs, normalisations and schemes are in the module he
 
 ## Units
 - rad/s for every frequency and rate. Exceptions in Hz: an argument named `frequency` (the column of a result table,
-  converted once in `KerrResonator.from_duffing`) and all of `sparameter_network`.
+  converted once in `KerrResonator.from_duffing / from_resonance_row`) and all of `sparameter_network`.
 - |a|^2 = stored energy [J], |s|^2 = power [W]. Planar 2D tables give energies, powers and drive rates per m and Kerr
   per (J/m): nothing checks that per-depth and whole-body numbers are not mixed.
 - kappa is the energy decay rate (FWHM). The drive enters through kappa_in, which is kappa_e / 2 for the side and inline
-  geometries: take it from the coupler of the solved structure, never assume 'reflection'.
+  geometries: take it from the coupler of the solved structure, never assume 'reflection'. Two unequal ports are
+  'two_port' (kappa_e in, kappa_out out); its kappa has three terms, so read `kappa`, never kappa_i + kappa_e.
 - The drive rate R = kappa_in P [W] is shared by port drives and modal forces (R = F^2 / (8 m)); a portless
   KerrResonator takes drive rates only.
 
@@ -24,7 +25,10 @@ Equations, sources of the signs, normalisations and schemes are in the module he
 - The time domain runs in the frame rotating at the carrier, and outputs are envelopes in it.
 
 ## Inputs from mechanics results
-- duffing_coefficients rows -> `KerrResonator.from_duffing`; a frequency_response S table of a waveguide_port ->
+- Rows of the membrane's resonance_table, of duffing_coefficients and kerr_coefficients ->
+  `KerrResonator.from_resonance_row`, which finds the columns by name (`_AMPLITUDE_COLUMNS`, `LOSS_PREFIX`): a renamed
+  column is an edit there. It never guesses which part of omega0 / Q goes into a port.
+- A frequency_response S table of a waveguide_port ->
   `fit_resonance`, `line_from_s21`; band_dispersion -> `guide_line`, `propagate`.
 - kerr_coefficients of travelling modes: `gamma_nls` already has the wavenumber sign. Pass it to `propagate` and the
   soliton numbers unchanged: `wavenumber_kerr(frequency_gamma=)` would flip it. `shift_per_energy` of a cell goes
@@ -33,7 +37,7 @@ Equations, sources of the signs, normalisations and schemes are in the module he
   planes; `kerr_from_coefficient` with modal_mass does not.
 - Cross rows (partner j != i) give the cross-phase gamma of channel i per power of channel j.
 
-## Resonators and networks (resonators, network)
+## Resonators and networks (resonators, resonator_dynamics, network)
 - Overrides go through `model_check`: gain, frequencies outside a tabulated component, an RK4 step beyond the stability
   bound. Not raised but marked: NaN fold values and middle roots where they do not exist, 'stable' None for a network
   with delay lines (integrate in time to decide).
@@ -42,6 +46,10 @@ Equations, sources of the signs, normalisations and schemes are in the module he
 - `max_step` of the continuation is in scaled units (amplitude over the largest linear response, mu in [0, 1]).
 - `KerrResonator.sweep` and `integrate` vectorise independent runs. `network.integrate` is a Python loop (tens of us per
   step): long nonlinear runs of large networks belong to the steady-state and continuation paths.
+- `KerrResonator.evolve` and `state_loss` have a step of their own (exponential, `resonator_dynamics`): `integrate` and
+  `sweep` stay plain RK4. Their thermal kicks have the variance k_B T tanh(kappa h / 2), not kappa k_B T h / 2: only
+  that is exact at any step h, so a change of the splitting needs a new variance.
+- Thermal noise is classical, <|b|^2> = k_B T, refused above hbar omega0 = k_B T; quantum noise is open_sol.quantum's.
 - The delayed history is interpolated linearly at the stage times (second order in dt; exact for a constant state):
   checks against the frequency domain compare settled states.
 

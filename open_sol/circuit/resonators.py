@@ -1,7 +1,8 @@
 """Classical Kerr (Duffing) resonators in coupled-mode form on plain numbers (host numpy): steady states at a drive
 frequency and their stability, the bistability onset and hysteresis turning points in closed form, the S-parameters of
-the reflection / side-coupled / travelling-wave / in-line geometries, a fixed-step RK4 integrator with quasi-static
-drive sweeps, conversions from the solid's Duffing and Kerr tables, and the Lorentzian / Fano fit of a resonance line
+the reflection / side-coupled / travelling-wave / in-line / two-port geometries, a fixed-step RK4 integrator with
+quasi-static drive sweeps, drives that vary in time and thermal noise (resonator_dynamics), conversions from the
+membrane's resonance table and the solid's Duffing and Kerr tables, and the Lorentzian / Fano fit of a resonance line
 (omega0, kappa_i, kappa_e)."""
 # Convention exp(+j omega t) (as the mechanics frequency_response study). Angular frequencies and rates in rad/s; an
 # argument named `frequency` is in Hz (a result table's column) and converted once. Mode amplitude a with |a|^2 =
@@ -18,9 +19,14 @@ drive sweeps, conversions from the solid's Duffing and Kerr tables, and the Lore
 #               forward direction only (its counter-propagating twin stays dark)
 #   inline      two-port: the mode between two guides,      kappa_e / 2, S21 = (kappa_e / 2) chi,
 #               kappa_e / 2 into each                                    S11 = -1 + (kappa_e / 2) chi
+#   two_port    the mode between two guides with rates of    kappa_e,     S21 = sqrt(kappa_e kappa_out) chi,
+#               its own: kappa_e to the guide that drives,                S11 = -1 + kappa_e chi
+#               kappa_out to the other; kappa = kappa_i +
+#               kappa_e + kappa_out (inline: kappa_e = kappa_out, there written as the halves of one kappa_e)
 # Linear extremes at Delta = 0: reflection |S11|^2 = ((kappa_e - kappa_i) / kappa)^2 (under / over coupling alike),
 # side |S21|^2 = (kappa_i / kappa)^2 and |S11|^2 = (kappa_e / kappa)^2, travelling |S21|^2 = ((kappa_i - kappa_e) /
-# kappa)^2, inline |S21|^2 = (kappa_e / kappa)^2; every line has FWHM kappa (|S|^2 is a Lorentzian of width kappa).
+# kappa)^2, inline |S21|^2 = (kappa_e / kappa)^2, two_port |S21|^2 = 4 kappa_e kappa_out / kappa^2; every line has FWHM
+# kappa (|S|^2 is a Lorentzian of width kappa).
 # Steady state at the drive s_in = S exp(j omega t) (S real > 0), Delta = omega - omega0 (drive minus cold resonance),
 # a = A exp(j omega t), n = |A|^2, drive rate R = kappa_in |S|^2 [W]:
 #   n [(Delta - K n)^2 + kappa^2 / 4] = R,   A = sqrt(R) / (j (Delta - K n) + kappa / 2)
@@ -51,8 +57,10 @@ drive sweeps, conversions from the solid's Duffing and Kerr tables, and the Lore
 # (omega - omega0)) / ((omega - omega0)^2 + kappa^2 / 4) (C = 0 without Fano), B = |c0|^2, Im rho = C / (2 B),
 # Re rho^2 + kappa Re rho + Im rho^2 - A / B = 0: side takes kappa_e <= kappa, reflection / travelling need the coupling
 # regime (under: kappa_e < kappa_i), inline kappa_e = 2 sqrt(A) (no Fano from |S|^2).
-# Solid result tables that feed these: duffing_coefficients (frequency [Hz], modal_mass,
-# backbone_coefficient) -> kerr_from_coefficient / KerrResonator.from_duffing; kerr_coefficients (kerr_coefficient
+# Result tables that feed these: the membrane's resonance_table (frequency, q_factor, modal_mass [kg],
+# amplitude_frequency_coefficient [1/m^2] = kappa_b; with ports loss_rate_<port> and loss_rate_internal [rad/s], sum
+# omega0 / Q) -> KerrResonator.from_resonance_row; the solid's duffing_coefficients (frequency [Hz], modal_mass,
+# backbone_coefficient) -> from_resonance_row / from_duffing; kerr_coefficients (kerr_coefficient
 # [1/m^2] with the same peak-1-m normalisation, or shift_per_energy [rad/s per J] = K directly); damped modes'
 # quality factor -> decay_rate; a waveguide_port feature's S table of the frequency_response study (one complex S per
 # (port:mode) channel pair) -> fit_resonance (frequency [Hz] x 2 pi).
@@ -63,9 +71,10 @@ import numpy as np
 
 from ..core.model_check import SCRIPT_STRICT
 
-GEOMETRIES = ('reflection', 'side', 'travelling', 'inline')
+GEOMETRIES = ('reflection', 'side', 'travelling', 'inline', 'two_port')
 REGIMES = ('under', 'over')
-_INPUT_FRACTION = {'reflection': 1.0, 'side': 0.5, 'travelling': 1.0, 'inline': 0.5}   # kappa_in / kappa_e
+_INPUT_FRACTION = {'reflection': 1.0, 'side': 0.5, 'travelling': 1.0, 'inline': 0.5,
+                   'two_port': 1.0}   # kappa_in / kappa_e
 _EXTERNAL_FRACTION = {'reflection': 1.0, 'side': 0.5, 'travelling': 1.0}   # f of rho = -f kappa_e exp(j theta)
 SQRT3 = math.sqrt(3.0)
 ONSET_SCALED_DETUNING = SQRT3                 # d at the onset of bistability
@@ -75,6 +84,12 @@ RK4_STABILITY = 2.5           # largest |rate| x dt accepted (RK4 is stable to ~
 _ROOT_TOLERANCE = 1e-7        # |Im u| / (1 + |u|) of a real root of a scaled cubic / quartic
 _SETTLE_CHUNK = 4.0           # sweep: time between settling checks, in units of 1 / (kappa / 2)
 _SETTLE_LIMIT = 4e4           # sweep: default longest settling time per point, in units of 1 / kappa
+LOSS_PREFIX, INTERNAL_LOSS = 'loss_rate_', 'loss_rate_internal'   # columns of a resonance table with ports [rad/s]
+_AMPLITUDE_COLUMNS = ('amplitude_frequency_coefficient', 'backbone_coefficient', 'kerr_coefficient')   # c [1/m^2]
+_LOSS_SUM_TOLERANCE = 1e-2    # |sum of the loss columns - omega0 / Q| / (omega0 / Q) of a consistent row
+_LOSSLESS = 1e-11             # rate / omega0 that a table's infinite q_factor may stand for
+_NO_LOSS = 1e-6               # a loss rate below this share of the sum is round-off (a small negative one too)
+_SIDE_ASYMMETRY = 1e-2        # |rate_1 - rate_2| / sum of the two guide ends that 'side' takes for equal
 
 
 # ---- checks ----
@@ -243,20 +258,31 @@ def fold_scaled_detunings(power) -> tuple:
 # ---- the resonator ----
 @dataclass(frozen=True)
 class KerrResonator:
-    """One Kerr mode: omega0 [rad/s], kappa_i / kappa_e [rad/s] (energy rates), kerr K [rad/s per J] and the port
-    geometry (GEOMETRIES; module header for kappa_in and the S-parameters). kappa_e = 0 is a portless mode driven by a
-    force (drive rates only)."""
+    """One Kerr (Duffing) mode with its ports, e.g. a drum that stiffens when it stretches, between waveguides: its two
+    stable states (bistability), S-parameters, pulses and switching in time, thermal noise.
+
+    From a model's result: from_resonance_row. By numbers: omega0 [rad/s], kappa_i / kappa_e [rad/s] (energy decay
+    rates), kerr K [rad/s per J] and the port geometry (GEOMETRIES: 'reflection' one port, 'two_port' between two
+    guides, 'side' beside a guide, 'travelling' a ring, 'inline' between two guides that take equal halves of kappa_e;
+    module header for kappa_in and the S-parameters). kappa_e = 0 is a portless mode driven by a
+    force (drive rates only). kappa_out [rad/s] belongs to geometry 'two_port' alone: the rate into the second port,
+    where kappa_e is that of the port the drive comes in at (driven from the other side: swap the two)."""
     omega0: float
     kappa_i: float
     kappa_e: float = 0.0
     kerr: float = 0.0
     geometry: str = 'reflection'
+    kappa_out: float = 0.0
 
     def __post_init__(self):
         _positive('omega0', self.omega0)
         _nonnegative('kappa_i', self.kappa_i)
         _nonnegative('kappa_e', self.kappa_e)
-        if not self.kappa_i + self.kappa_e > 0.0:
+        _nonnegative('kappa_out', self.kappa_out)
+        if self.kappa_out > 0.0 and self.geometry != 'two_port':
+            raise ValueError(f"KerrResonator: kappa_out is the second port of geometry 'two_port', not of "
+                             f'{self.geometry!r}')
+        if not self.kappa > 0.0:
             raise ValueError('KerrResonator: kappa_i + kappa_e must be > 0 (an undamped mode has no steady state)')
         if not math.isfinite(float(self.kerr)):
             raise ValueError(f'KerrResonator: kerr must be finite, got {self.kerr!r}')
@@ -277,9 +303,55 @@ class KerrResonator:
         return cls(omega0, decay_rate(omega0, quality_factor), float(kappa_e),
                    kerr_from_coefficient(omega0, backbone_coefficient, modal_mass), geometry)
 
+    @classmethod
+    def from_resonance_row(cls, row, input_port=None, output_port=None, geometry=None, kappa_e=None, kappa_out=None,
+                           intrinsic_quality=None, resonance_number=None):
+        """From one resonance of a result table: the membrane's resonance_table (needs sheet_youngs_modulus in the
+        model), or the solid's duffing_coefficients or kerr_coefficients. row: {column: value}, or the whole result
+        ({'columns', 'rows', ...}, as Results.result gives it) with the resonance_number to take.
+
+        Loss rates, by what the row has:
+        - loss_rate_<port> columns: name the input_port (the drive comes in there; optional with one port only) and,
+          for a drum between two guides, the output_port: geometry 'two_port' with the rate of each. Losses into ports
+          not named count as kappa_i with loss_rate_internal. geometry 'side' (a drum beside a guide whose two ends are
+          the ports) needs both ends to take equal rates.
+        - a finite q_factor only: the table does not say which part of omega0 / Q goes into ports, so give kappa_e (0:
+          none of it) and for a second port kappa_out [rad/s]; the rest is kappa_i.
+        - no loss (q_factor infinite or no such column): give intrinsic_quality, and kappa_e / kappa_out of ports.
+        intrinsic_quality is for a model without losses in the film: omega0 / Q_i becomes kappa_i, refused where the
+        row has an internal loss already.
+
+        kerr is per J of the body that modal_mass is the mass of (a shift_per_energy column counts the whole body). The
+        membrane's table gives that of the whole film; the solid's of the drawn part: of a half or quarter model multiply
+        it by 2 per mirror plane, or energies, powers and thermal noise are those of the drawn part. Planar 2D and 1D models: per J/m."""
+        row = _table_row(row, resonance_number)
+        omega0 = 2.0 * math.pi * _positive("the row's frequency [Hz]", _cell(row, 'frequency'))
+        ports, internal, total = _row_losses(row, omega0)
+        kappa_i, kappa_e, kappa_out = _split_losses(ports, internal, total, omega0, input_port, output_port, kappa_e,
+                                                    kappa_out, intrinsic_quality)
+        if ports and geometry == 'inline':
+            raise ValueError("the row has the rate of each port: take geometry 'two_port' ('inline' is its case of "
+                             'equal rates)')
+        if ports and geometry == 'side' and output_port is None:
+            raise ValueError("geometry 'side' counts the rates into both ends of its guide: name input_port and "
+                             'output_port')
+        if geometry is None:
+            geometry = 'two_port' if kappa_out is not None else 'reflection'
+        if geometry == 'side' and kappa_out is not None:
+            if abs(kappa_e - kappa_out) > _SIDE_ASYMMETRY * (kappa_e + kappa_out):
+                raise ValueError(f"geometry 'side' radiates equally into both ends of its guide, the row has "
+                                 f"{kappa_e:.6g} and {kappa_out:.6g} rad/s: a drum between two guides is 'two_port'")
+            kappa_e, kappa_out = kappa_e + kappa_out, None
+        if (geometry == 'two_port') != (kappa_out is not None):
+            raise ValueError(f"geometry {geometry!r} does not fit "
+                             f"{'two ports' if kappa_out is not None else 'one port'}: one port is 'reflection' (or "
+                             "'travelling'), two are 'two_port' (a drum between two guides) or 'side' (beside one "
+                             "guide)")
+        return cls(omega0, kappa_i, kappa_e, _row_kerr(row, omega0), geometry, 0.0 if kappa_out is None else kappa_out)
+
     @property
     def kappa(self) -> float:
-        return self.kappa_i + self.kappa_e
+        return self.kappa_i + self.kappa_e + self.kappa_out
 
     @property
     def input_rate(self) -> float:
@@ -326,8 +398,9 @@ class KerrResonator:
                 'n_roots': np.where(np.isfinite(energy[..., 1]), 3, 1)}
 
     def scattering(self, detuning, energy=0.0) -> dict:
-        """{'S11'[, 'S21']} of the geometry at detunings Delta [rad/s] with stored energies n [J] (the Kerr-shifted
-        line; a steady_state 'energy' column per branch), broadcast; reflection has S11 only."""
+        """{'S11'[, 'S21']} of the geometry (S11 at the port the drive comes in) at detunings Delta [rad/s] with
+        stored energies n [J] (the Kerr-shifted line; a steady_state 'energy' column per branch), broadcast; reflection
+        has S11 only."""
         delta, n = np.broadcast_arrays(_finite_array('detuning', detuning), np.asarray(energy, dtype=np.float64))
         chi = 1.0 / (1j * (delta - self.kerr * n) + 0.5 * self.kappa)
         ke = self.kappa_e
@@ -337,7 +410,26 @@ class KerrResonator:
             return {'S11': -0.5 * ke * chi, 'S21': 1.0 - 0.5 * ke * chi}
         if self.geometry == 'travelling':
             return {'S11': np.zeros_like(chi), 'S21': 1.0 - ke * chi}
+        if self.geometry == 'two_port':
+            return {'S11': -1.0 + ke * chi, 'S21': math.sqrt(ke * self.kappa_out) * chi}
         return {'S11': -1.0 + 0.5 * ke * chi, 'S21': 0.5 * ke * chi}
+
+    def outgoing_waves(self, amplitude, wave) -> dict:
+        """{'reflected'[, 'transmitted']} [sqrt(W)]: the waves leaving at the ports (|.|^2 = power) for mode amplitudes
+        b [sqrt(J)] under an incoming wave s [sqrt(W)] at the input port, both in the frame of the drive, broadcast;
+        settled, they are S11 s and S21 s. {} for a mode without ports."""
+        if self.kappa_e == 0.0 and self.kappa_out == 0.0:
+            return {}
+        b, s = np.broadcast_arrays(np.asarray(amplitude, dtype=np.complex128), np.asarray(wave, dtype=np.complex128))
+        emitted = math.sqrt(self.input_rate) * b
+        if self.geometry == 'reflection':
+            return {'reflected': emitted - s}
+        if self.geometry == 'side':
+            return {'reflected': -emitted, 'transmitted': s - emitted}
+        if self.geometry == 'travelling':
+            return {'reflected': np.zeros_like(emitted), 'transmitted': s - emitted}
+        second = emitted if self.geometry == 'inline' else math.sqrt(self.kappa_out) * b
+        return {'reflected': emitted - s, 'transmitted': second}
 
     def bistability_onset(self) -> dict:
         """The cusp: {'detuning' sign(K) sqrt(3) kappa / 2 [rad/s], 'drive_rate' R_c = kappa^3 / (3 sqrt(3) |K|) [W],
@@ -478,6 +570,166 @@ class KerrResonator:
             settle[index] = count * chunk * dt
         return {'drive_rate': rates, 'energy': energy, 'amplitude': amplitude, 'settle_time': settle}
 
+    def evolve(self, times, power=None, drive_rate=None, wave=None, phase=0.0, detuning=0.0, initial=0.0, runs=None,
+               temperature=0.0, seed=0, max_step=None, model_check=SCRIPT_STRICT) -> dict:
+        """The mode in time under a drive that varies, with thermal noise if asked: pulses, ring-up and ring-down,
+        switching between the two states.
+
+        times (n,) [s], ascending: where the result is given, from the state `initial` [sqrt(J)] at times[0] (a
+        steady_state 'amplitude' starts on a branch). The drive is one of power [W] at the input port, wave [sqrt(W)]
+        there (complex) or drive_rate [W] (a force on the mode itself, F^2 / (8 m): no wave comes in at the ports);
+        phase [rad] turns the first and the last. detuning [rad/s] is that of the drive from omega0; where it varies,
+        amplitudes are in the frame of the drive's running phase. Each of them is a number, an array over times ((n,),
+        or (n, *batch) with one drive per run; straight lines between the samples) or a function of an array of m times
+        that returns (m,) or (m, *batch); it is sampled as finely as its curvature asks, but a pulse that lies wholly
+        between two of the times goes unseen. runs: that many copies as leading axis of the batch.
+
+        temperature [K] > 0 adds the Langevin force of classical equipartition, <|b|^2> = k_B T without a drive, all
+        loss channels at that temperature (else give their mean weighted by the rates); seed: int or numpy Generator.
+        The step follows the Kerr shift; damping and detuning are exact at any step (a linear mode takes one step per
+        interval of times). max_step [s] caps it.
+
+        {'time' (n,), 'amplitude' b, 'energy' |b|^2 [J], 'wave' (the incoming one), 'reflected'[, 'transmitted']:
+        outgoing_waves, without the noise that enters at the ports and is reflected there}, each (n[, runs], *batch)."""
+        from .resonator_dynamics import evolve
+        return evolve(self, times, power, drive_rate, wave, phase, detuning, initial, runs, temperature, seed, max_step,
+                      model_check)
+
+    def state_loss(self, detuning, duration, temperature, power=None, drive_rate=None, branch='upper', runs=1000,
+                   seed=0, model_check=SCRIPT_STRICT) -> dict:
+        """How often thermal noise throws a bistable mode out of its lower or upper state: `runs` runs under a constant
+        drive start on that branch and last `duration` [s]. A run is lost when, left without noise, it would settle
+        on the other branch (looked at every 5 / kappa).
+
+        {'lost': their number, 'runs', 'fraction' and 'fraction_error' (binomial), 'rate' [1/s] and 'rate_error': of
+        losses at a constant rate (0 lost: rate 0, error 1 over the time watched), 'loss_time' (runs,) [s], NaN where
+        the state survived}. Errors are one standard deviation, reliable from about 10 lost runs. The rate is meant for
+        lifetimes long against 1 / kappa: the first few 1 / kappa, before the noise has built up, lose fewer."""
+        from .resonator_dynamics import state_loss
+        return state_loss(self, detuning, duration, temperature, power, drive_rate, branch, runs, seed, model_check)
+
+
+# ---- rows of result tables ----
+def _table_row(row, resonance_number) -> dict:
+    """{column: value} of a row, or of a 'table' result and the resonance_number to take."""
+    if 'rows' not in row:
+        if resonance_number is not None and row.get('resonance_number') != resonance_number:
+            raise ValueError(f"the row is resonance {row.get('resonance_number')}, not {resonance_number}")
+        return dict(row)
+    rows = [dict(zip(row['columns'], values, strict=True)) for values in row['rows']]
+    if resonance_number is not None:
+        rows = [found for found in rows if found.get('resonance_number') == resonance_number
+                and found.get('partner', resonance_number) == resonance_number]
+    if len(rows) != 1:
+        raise ValueError(f'{len(rows)} rows of the table fit: give resonance_number' if resonance_number is None else
+                         f'the table has {len(rows)} rows of resonance {resonance_number}')
+    return rows[0]
+
+
+def _cell(row, column) -> float:
+    if column not in row:
+        raise ValueError(f"the row has no column {column!r}; it has {', '.join(map(str, row))}")
+    return float(row[column])
+
+
+def _finite_cell(row, column) -> float:
+    value = _cell(row, column)
+    if not math.isfinite(value):
+        raise ValueError(f"the row's {column} must be finite, got {value!r}")
+    return value
+
+
+def _row_kerr(row, omega0) -> float:
+    """K [rad/s per J] of a table row."""
+    if row.get('partner', row.get('resonance_number')) != row.get('resonance_number'):
+        raise ValueError(f"the row is the shift of resonance {row['resonance_number']} by resonance {row['partner']} "
+                         '(cross-Kerr): take the row whose partner is the resonance itself')
+    if abs(float(row.get('wavenumber', math.nan))) > 0.0:   # NaN and 0: a resonator
+        raise ValueError('the row is a travelling mode of a periodic cell (energies per unit length): its gamma_nls '
+                         'goes into envelope.propagate')
+    if 'shift_per_energy' in row:   # K itself, of the whole body
+        return _finite_cell(row, 'shift_per_energy')
+    column = next((name for name in _AMPLITUDE_COLUMNS if name in row), None)
+    if column is None:
+        raise ValueError(f"the row has none of the columns {', '.join(_AMPLITUDE_COLUMNS)}: the membrane's "
+                         "resonance_table has the first when a material sets sheet_youngs_modulus, the solid's "
+                         "duffing_coefficients and kerr_coefficients the others")
+    return kerr_from_coefficient(omega0, _finite_cell(row, column), _finite_cell(row, 'modal_mass'))
+
+
+def _row_losses(row, omega0) -> tuple:
+    """({port: rate}, internal rate, total rate) [rad/s] of a row; ports None without loss columns."""
+    quality = float(row.get('q_factor', math.inf))
+    if math.isnan(quality) or quality <= 0.0:
+        raise ValueError(f"the row's q_factor must be > 0, got {quality!r}"
+                         + (' (a growing mode)' if quality < 0.0 else ''))
+    total = omega0 / quality
+    if not any(str(column).startswith(LOSS_PREFIX) for column in row):
+        return None, total, total
+    rates = {column: float(value) for column, value in row.items() if str(column).startswith(LOSS_PREFIX)}
+    found = math.fsum(rates.values())
+    if INTERNAL_LOSS not in rates or not all(math.isfinite(rate) for rate in rates.values()):
+        raise ValueError(f'the loss columns must be finite and hold {INTERNAL_LOSS}, got {rates}')
+    if abs(found - total) > _LOSS_SUM_TOLERANCE * max(total, found) + _LOSSLESS * omega0:
+        raise ValueError(f'the loss columns add up to {found:.6g} rad/s, 2 pi frequency / q_factor is {total:.6g}: '
+                         'they must be energy decay rates in rad/s that share out the whole loss')
+    if min(rates.values()) < -_NO_LOSS * found:
+        raise ValueError(f'negative loss rates in the row (gain): {rates}')
+    rates = {column: max(rate, 0.0) for column, rate in rates.items()}
+    internal = rates.pop(INTERNAL_LOSS)
+    return {column.removeprefix(LOSS_PREFIX): rate for column, rate in rates.items()}, internal, total
+
+
+def _split_losses(ports, internal, total, omega0, input_port, output_port, kappa_e, kappa_out,
+                  intrinsic_quality) -> tuple:
+    """(kappa_i, kappa_e, kappa_out) [rad/s] of from_resonance_row; kappa_out None without a second port."""
+    if ports:
+        names = ', '.join(ports)
+        if kappa_e is not None or kappa_out is not None:
+            raise ValueError(f'the row has the loss rate of each port ({names}): name input_port / output_port, no '
+                             'kappa_e / kappa_out')
+        if input_port is None:
+            if len(ports) > 1 or output_port is not None:
+                raise ValueError(f'name the input_port, one of {names}')
+            input_port = next(iter(ports))
+        for port in (input_port,) if output_port is None else (input_port, output_port):
+            if port not in ports:
+                raise ValueError(f'the row has no port {port!r}; its ports: {names}')
+        if output_port == input_port:
+            raise ValueError(f'input_port and output_port are both {input_port!r}: leave output_port out for one port')
+        kappa_e, kappa_out = ports[input_port], None if output_port is None else ports[output_port]
+        internal += math.fsum(rate for port, rate in ports.items() if port not in (input_port, output_port))
+        own = _intrinsic_rate(internal, total, omega0, intrinsic_quality)
+        return own, kappa_e, kappa_out
+    if input_port is not None or output_port is not None:
+        raise ValueError(f'the row has no {LOSS_PREFIX}<port> columns, so ports have no rates by name: give kappa_e '
+                         '(and kappa_out) in rad/s')
+    if total == 0.0:   # nothing lost in the model: the ports, if any, are the caller's
+        if intrinsic_quality is None:
+            raise ValueError('the row has no loss (q_factor infinite or not in the table): give intrinsic_quality, the '
+                             'Q of the mode without its ports')
+        kappa_out = None if kappa_out is None else _nonnegative('kappa_out', kappa_out)
+        return decay_rate(omega0, intrinsic_quality), _nonnegative('kappa_e', kappa_e or 0.0), kappa_out
+    if ports is None and kappa_e is None:
+        raise ValueError(f'the row has a total loss of {total:.6g} rad/s (2 pi frequency / q_factor) but not which '
+                         'part of it goes into ports: give kappa_e [rad/s] (0 when none does), and kappa_out for a '
+                         'second port, or run the eigenfrequency study with ports for the loss_rate columns')
+    kappa_e = _nonnegative('kappa_e', kappa_e or 0.0)
+    kappa_out = None if kappa_out is None else _nonnegative('kappa_out', kappa_out)
+    rest = total - kappa_e - (kappa_out or 0.0)
+    if rest < -_NO_LOSS * total:
+        raise ValueError(f'kappa_e + kappa_out exceed the whole loss of the row, {total:.6g} rad/s')
+    return _intrinsic_rate(max(rest, 0.0), total, omega0, intrinsic_quality), kappa_e, kappa_out
+
+
+def _intrinsic_rate(internal, total, omega0, intrinsic_quality) -> float:
+    if intrinsic_quality is None:
+        return internal
+    if internal > _NO_LOSS * total:
+        raise ValueError(f'the row has {internal:.6g} rad/s of loss outside the named ports already: '
+                         'intrinsic_quality is for a model without it')
+    return decay_rate(omega0, intrinsic_quality)
+
 
 # ---- line fit ----
 def _guess(x, power):
@@ -508,6 +760,9 @@ def fit_resonance(omega, response, geometry='side', regime=None, fano=False, del
     from scipy.optimize import least_squares
     if geometry not in GEOMETRIES:
         raise ValueError(f"fit_resonance: geometry must be one of {', '.join(GEOMETRIES)}, got {geometry!r}")
+    if geometry == 'two_port':
+        raise ValueError("fit_resonance: S21 of a 'two_port' line holds only the product of its two rates: fit S11 of "
+                         "each port as 'reflection' (kappa_e: the rate of that port, kappa_i: all the rest)")
     w = _finite_array('omega', omega).reshape(-1)
     data = np.asarray(response).reshape(-1)
     if w.size != data.size or w.size < 6:

@@ -1,6 +1,6 @@
 """PhysicsSolver ABC: the solver contract (prepare, step, dt_limit, state, inject_source) every physics implements.
 quasi_static_step: the step() skeleton of the quasi-static solvers (dt_limit inf). ResultNotSolved: a feature result
-the last solve does not define."""
+the last solve does not define; ResultNotApplicable: one that the study type of the run does not fill."""
 import math
 from abc import ABC, abstractmethod
 
@@ -13,6 +13,15 @@ SUB_STEPS = 'sub_steps'        # sub-steps of at most dt_limit() inside: nothing
 class ResultNotSolved(RuntimeError):
     """A feature result the last solve does not define (support reactions while a vibration mode is shown): the result
     views show its text as a note, not as a failure."""
+
+
+class ResultNotApplicable(ResultNotSolved):
+    """The result of a feature that only `studies` (study type names, FeatureType.result_studies) fill, asked for in a
+    run of another study: nothing is missing or wrong."""
+
+    def __init__(self, message, studies=()):
+        super().__init__(message)
+        self.studies = tuple(studies)
 
 
 def quasi_static_step(t, dt, re_solve: bool, solve, record_probes) -> None:

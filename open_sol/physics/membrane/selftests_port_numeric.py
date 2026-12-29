@@ -1,7 +1,7 @@
 """Self-tests of the numeric film ports (guide_modes.py), port sections, the resonances with ports (port_resonances.py)
 and mode projections on plate strip modes: two guides side by side behind ports on sections of one face, a guide of
 two tensions across against a finite-difference strip, a leaky Fabry-Perot cavity against its closed-form complex
-root, and the plate strip of membrane_plate_port_supported projected on its numeric strip modes."""
+root, a drum between two light barriers against its transfer matrix (loss rate per port, S-parameters), and the plate strip of membrane_plate_port_supported projected on its numeric strip modes."""
 import math
 from dataclasses import replace
 
@@ -250,6 +250,115 @@ def _check_cavity(results_by_name):
                                resonances=[[value.real, value.imag] for value in found])
 
 
+# ---- membrane_port_barriers: half a film guide (centre line y = W / 2 a symmetry face) whose density steps along x:
+# guide, barrier, drum, barrier, guide, the barriers of rho_s / 4 (mode 1 below its cut-off there) and unequal lengths,
+# ports 'left' and 'right' at the ends. One tension: mode 1 across stays alone, w'' + beta_i^2 w = 0 per piece with
+# beta_i^2 = rho_i omega^2 / (T (1 + j eta)) - (pi / W)^2, w and w' continuous (_barrier_waves). Eigenfrequency: the
+# complex root of no incoming wave, the two port rates in the ratio of |w|^2 at the two ports, the internal rate omega
+# eta, the sum omega / Q. frequency_response: S11 and S21 beside and on the resonance.
+_BARRIER_RATIO = 0.25                          # rho_barrier / rho_s
+_BARRIER_LENGTHS = (0.25, 0.5, 1.0, 0.75, 0.25)   # / W
+_BARRIER_LOSS = 2e-3                           # loss_factor of the eigenfrequency run
+_BARRIER_H = _GUIDE_WIDTH / 10.0
+_BARRIER_LIMITS = {'omega': 1e-4, 'q': 1e-3, 'port_ratio': 1e-3, 'internal': 1e-3, 'sum': 1e-7, 's_exact': 3e-3,
+                   's_power': 1e-10, 's_reciprocity': 1e-10}
+
+
+def _barrier_waves(omega, loss):
+    """(w, w') at the left and at the right port, for only an outgoing wave of amplitude 1 at the right one."""
+    betas = [np.sqrt(complex(density * omega * omega / (_TENSION * (1.0 + 1j * loss)) - (math.pi / _GUIDE_WIDTH) ** 2))
+             for density in _barrier_densities()]
+    value, slope = 1.0, -1j * betas[-1]
+    last = value, slope
+    for beta, length in zip(betas[::-1], _BARRIER_LENGTHS[::-1]):
+        cosine, sine = np.cos(beta * length * _GUIDE_WIDTH), np.sin(beta * length * _GUIDE_WIDTH)
+        value, slope = value * cosine - slope * sine / beta, value * beta * sine + slope * cosine
+    return (value, slope), last, betas[0]
+
+
+def _barrier_densities():
+    light = float32_value(_BARRIER_RATIO * _AREAL_DENSITY)
+    return _AREAL_DENSITY, light, _AREAL_DENSITY, light, _AREAL_DENSITY
+
+
+def _barrier_root(loss) -> complex:
+    """Complex omega [rad/s] of the drum mode between the barriers (Newton from the drum with hard ends moved out by the
+    decay length of the barriers)."""
+    cut = math.pi / _GUIDE_WIDTH
+
+    def incoming(omega):
+        (value, slope), _, beta = _barrier_waves(omega, loss)
+        return value - slope / (1j * beta)
+    omega = complex(math.sqrt(_TENSION / _AREAL_DENSITY) * math.hypot(cut, 0.75 * cut))
+    for _ in range(60):
+        step = 1e-7 * abs(omega)
+        change = incoming(omega) * 2.0 * step / (incoming(omega + step) - incoming(omega - step))
+        omega -= change
+        if abs(change) <= 1e-13 * abs(omega):
+            return omega
+    raise ValueError(f'port barrier self-test: the closed-form root did not converge (omega {omega:.6g})')
+
+
+def _barrier_frequencies():
+    resonance = _barrier_root(0.0).real / (2.0 * math.pi)
+    return [0.97 * resonance, resonance]
+
+
+def _barrier_spec(loss, settings, study, feature):
+    positions = [0.0, *(float(edge) * _GUIDE_WIDTH for edge in np.cumsum(_BARRIER_LENGTHS))]
+    names = [f'piece{index}' for index in range(len(_BARRIER_LENGTHS))]
+    height = 0.5 * _GUIDE_WIDTH
+    return ModelSpec(
+        title='Self-test: drum between two barriers with ports', domain=DomainSpec(size_x=positions[-1], size_y=height),
+        geometry=[GeometrySpec(name, 'rectangle', {'x0': start, 'y0': 0.0, 'x1': end, 'y1': height})
+                  for name, start, end in zip(names, positions[:-1], positions[1:])],
+        materials=[MaterialSpec(f'film_{name}', selection=[name], properties={
+            'tension': _TENSION, 'areal_density': density, 'loss_factor': loss})
+            for name, density in zip(names, _barrier_densities())],
+        physics=[PhysicsSpec(_PHYSICS, _MEMBRANE_TYPE, settings=settings, features=[
+            FeatureSpec('wall', 'clamped', ['y_lo']), FeatureSpec('centre', 'symmetry', ['y_hi']),
+            _port('left', 'x_lo'), _port('right', 'x_hi'), feature])],
+        meshes=[_triangles(_BARRIER_H)], solver_defaults=cpu_defaults(), study=study)
+
+
+def _barrier_specs():
+    target = _barrier_root(_BARRIER_LOSS).real / (2.0 * math.pi)
+    return {'modes': _barrier_spec(_BARRIER_LOSS, {'target_frequency': 1.02 * target},
+                                   StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1}),
+                                   FeatureSpec(_TABLE, 'resonance_table')),
+            'response': _barrier_spec(0.0, {}, StudySpec(type=FREQUENCY_RESPONSE_STUDY, settings={
+                'frequencies': _barrier_frequencies(), 'snapshots': 'none'}), FeatureSpec('s', 'sparameters'))}
+
+
+def _check_barriers(results_by_name):
+    from .definition import INTERNAL_LOSS, LOSS_RATE_COLUMN
+    table = results_by_name['modes'].result(_PHYSICS, _TABLE)
+    if not table['rows']:
+        raise ValueError('port barrier self-test: no resonance in the table')
+    row = dict(zip(table['columns'], table['rows'][0]))
+    left, right, internal = (float(row[LOSS_RATE_COLUMN + name]) for name in ('left', 'right', INTERNAL_LOSS))
+    omega, root = 2.0 * math.pi * complex(row['frequency'], row['frequency_imag']), _barrier_root(_BARRIER_LOSS)
+    first, last, _ = _barrier_waves(root, _BARRIER_LOSS)
+    ratio = abs(first[0]) ** 2 / abs(last[0]) ** 2
+    errors = {'omega': abs(omega.real / root.real - 1.0), 'q': abs(omega.imag / root.imag - 1.0),
+              'port_ratio': abs(left / right / ratio - 1.0),
+              'internal': abs(internal / (root.real * _BARRIER_LOSS) - 1.0),
+              'sum': abs((left + right + internal) / (2.0 * omega.imag) - 1.0)}
+    network = results_by_name['response'].sparameters(_PHYSICS, 's')
+    checks = results_by_name['response'].result(_PHYSICS, 's')
+    start, end = network.port_index('left:1'), network.port_index('right:1')
+    differences = []
+    for index, frequency in enumerate(network.frequency):
+        (value, slope), _, beta = _barrier_waves(complex(2.0 * math.pi * frequency), 0.0)
+        incident, reflected = 0.5 * (value - slope / (1j * beta)), 0.5 * (value + slope / (1j * beta))
+        differences += [abs(network.s[index, start, start] - reflected / incident),
+                        abs(network.s[index, end, start] - 1.0 / incident)]
+    errors.update(s_exact=max(differences), s_power=float(np.max(np.abs(checks['power_sum'] - 1.0))),
+                  s_reciprocity=float(np.max(checks['reciprocity_residual'])))
+    return scaled_worst_result(errors, _BARRIER_LIMITS, rates=[left, right, internal], port_ratio_reference=ratio,
+                               q_factor=omega.real / (2.0 * omega.imag))
+
+
 # ---- membrane_plate_mode_projection: the run of membrane_plate_port_supported (simply supported plate strip W x W,
 # incident mode 1 crossing unchanged) with a mode_projection along x onto 2 numeric plate strip modes (the 3rd by
 # cut-off is mode 1's bending partner, the same profile): a_1(x) = A exp(-j beta x) with the analytic plate root, a_2
@@ -315,6 +424,14 @@ MEMBRANE_PORT_NUMERIC_CASES = (
         'against the root of beta_1 cos(beta_1 L) + j beta_2 sin(beta_1 L) = 0 (Re f to '
         f'{_CAVITY_REAL_TOLERANCE:g}, Im f to {_CAVITY_IMAG_TOLERANCE:g} relative; Q ~ 3), h = W / 24 quadratic.',
         _cavity_specs, _check_cavity),
+    SelfTestCase(
+        'membrane_port_barriers', 'Membrane: loss rate per port and S-parameters of a drum between two barriers',
+        f'Half a film guide (symmetry on the centre line) with a drum of length W between barriers of '
+        f'{_BARRIER_RATIO:g} rho_s, {_BARRIER_LENGTHS[1]:g} and {_BARRIER_LENGTHS[3]:g} W long, ports at both ends, '
+        f'h = W / 10 quadratic, against the transfer matrix of mode 1: complex frequency, ratio of the loss rates of the '
+        f'ports ({_BARRIER_LIMITS["port_ratio"]:g}), internal rate omega eta, sum omega / Q; S11 and S21 beside and on '
+        f'the resonance ({_BARRIER_LIMITS["s_exact"]:g}), power balance and reciprocity.',
+        _barrier_specs, _check_barriers),
     SelfTestCase(
         'membrane_plate_mode_projection', 'Membrane: mode projection on numeric plate strip modes',
         'The membrane_plate_port_supported run (simply supported plate strip, incident mode 1 crossing unchanged) with a '

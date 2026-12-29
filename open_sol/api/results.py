@@ -179,7 +179,9 @@ class Results(ResultsPages):
         cut). Triangle meshes, native or not, live or saved: values is an image over the window, NaN outside the
         mesh; the numbers on the mesh are in triangulation (None for a field constant per element):
             nodes, triangles, node_values = results.field('heat.T').triangulation   # (n, 2) m, (k, 3), (n,)
-        with the edge midpoints among the nodes at quadratic order, of the drawn part also with unfold. A node on a
+        with the edge midpoints among the nodes at quadratic order, of the drawn part also with unfold. The triangles
+        cover the whole mesh, walls and holes of the physics too: integrate or average only those of .active_triangles
+        (bool (k,), True where the field is; None: not known, as in older saves). A node on a
         material outline has the mean of both sides where the field jumps: derived values and values keep them apart.
         Tetrahedra: samples on the cut plane only. unfold: the field mirrored over the model's x / y mirror faces and
         the rotation axis of an axisymmetric field (core.mirror.unfold_faces / unfold_field; ValueError for a field
@@ -816,6 +818,9 @@ class Results(ResultsPages):
     def _left_out_text(self, key) -> str:
         """' (<why>)' of a result the run built but could not give, '' of any other key; a loaded run: from its summary
         and log."""
+        other_study = (self._data.summary.get('results_not_applicable') or {}).get(key)
+        if other_study is not None:
+            return f" (not applicable in this study: filled by {', '.join(other_study['filled_by'])})"
         reason = self._left_out.get(key) or (self._data.summary.get('results') or {}).get(key, {}).get('error')
         if reason is None:
             told = not_solved_text(key, '').rstrip(')')

@@ -42,6 +42,10 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 - The description of a feature with a result names the series, columns or extra keys as they are spelled in the dict.
 - A new kind of entry in `describe._reference` is found by a search only after an `_add_*` line in
   `describe_search._entries`. `SYNONYMS` holds only words that no text has.
+- The Python tools (`describe_tools`) are read from the `__all__` and docstrings of the scripting packages by `ast`:
+  never import them there. They have an index of their own and only add to an answer, so that they cannot displace a model
+  feature. A new top-level package with an `__all__` goes into `SCRIPTING_PACKAGES` or `_PROGRAM_PACKAGES`. The first
+  docstring sentence is what a search shows: say there what the tool is for, in the words of a user.
 - In a search 'template(s)' and 'example(s)' are no text to find: either asks for both kinds of models
   (`_MODEL_WORDS`). Other kind words (`_KIND_WORDS`) only rank their kind higher, since they are also ordinary words.
 - `PhysicsType.automatic_results`: the result callback gets runtime and feature_spec None. A model feature of the same
@@ -49,6 +53,10 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
   sweeps keep those of kind 'table'. `describe_topics` and the 'features' of `describe` hold them too (key 'automatic').
 - `Registry.register_shared_feature` is for a result computed only from other results of the run: no apply, no
   selection. The model holds it on one physics by convention only.
+- A feature whose result only some study types fill declares `FeatureType.result_studies`: validate tells it (info), and
+  `Session.feature_result` turns the error of its result callback into `ResultNotApplicable` in the others, with no
+  warning. No text of its own per type. In the listed studies a missing result stays an error, so list every study that
+  fills it (an optimization study counts as filling all).
 
 ## Expressions (`expressions`, `expression_derivatives`)
 - `Expression.evaluate` is silent on invalid values and division by zero: whoever uses the values checks that they are
@@ -438,6 +446,9 @@ Masks and paint order:
   `TriangleAccess.fem_field`. Only the display triangulation takes the node means (`drawn=True`): the page needs the
   same nodes for every field and frame. Tetrahedra: `renderer.sample` applies the own values; `lagrange_field` is the
   mixed field.
+- `FieldData.active_triangles` comes from the physics' `field_elements(component)` (OutlineFieldsMixin: its void
+  elements) within the elements of the field's dof map. A new triangle physics that can leave elements out gives one of
+  them; without, the mask is None (not known).
 - `Session.values_at(physics, field, points)` is the public point read on the physics' own mesh.
 - `Session.close()` frees the GPU data without gc and leaves only snapshots, spec, registry and parameters. The
   Simulation it clears is dead.

@@ -22,6 +22,18 @@ scipy inside functions."""
 #  3. Not converged within MAX_ITERATIONS: dropped with an info warning (also a seed converging onto a resonance already
 #     found). Kept resonances are ordered by |omega - omega_t|, energy shares from the lumped |M| weights (pml_fraction:
 #     outside the window), fields in the full numbering scaled to 1 at their peak.
+#  4. Loss rates of every kept resonance (port_loss_rates): from u^H T(omega) u = 0 with k = u^H K u, m = u^H M u, z_p =
+#     u^H Z_p(omega) u. A field w(t) = Re u exp(j omega t) sends the cycle-averaged power P_p = Im(conj(omega) z_p) / 2
+#     through port p (no exp(-2 Im omega t) written) and holds W = (Re k + |omega|^2 Re m) / 4 in the model; K and M lose
+#     P_i = Re omega (Im k - |omega|^2 Im m) / 2 (loss factor; PML). Then P_i + sum P_p = 2 Im omega W: exact, at any Q.
+#     The near field of the evanescent guide modes outside a port decays with the resonance and gives its energy W_p back
+#     through the port, so P_p alone is < 0 at a port that only sees modes below their cut-off. That energy belongs to
+#     the resonance: W_p = Re(z_p - omega dz_p/domega) / 4 at Re omega (propagating modes add nothing), and
+#       rate_p = (P_p + 2 Im omega W_p) / (W + sum W_q),   rate_i = P_i / (W + sum W_q),
+#     whose sum is still exactly 2 Im omega = omega / Q. rate_p is the power radiated at the real frequency Re omega over
+#     the total energy up to terms of relative order (Im omega / Re omega)^2: that difference is the least uncertainty of
+#     a split of a decay so fast, and a warning above RATE_SPLIT_TOLERANCE. Mirror planes: z_p, k and m are all those of
+#     the drawn part, so no factor 2 enters (the power_factor of the port powers is for the unfolded guide's watts).
 # Accuracy: the linear seed alone is off by O(|dZ/domega| |omega - omega_t|); the refined omega solves the semi-discrete
 # problem with the exact strip DtN at its own complex frequency. A resonance near a port mode's cut-off (lambda ~ 0, the
 # branch point) may not converge (warning) or take the other branch.
@@ -42,6 +54,10 @@ MAX_REFACTORIZATIONS = 3        # renewals per resonance
 SECANT_STEPS = 30               # secant steps of the Rayleigh functional
 SECANT_TOLERANCE = 1e-14        # relative omega change of a converged secant
 DUPLICATE_RTOL = 1e-8           # two refined resonances closer than this x |omega| are one
+RATE_CLOSURE_TOLERANCE = 1e-3   # |sum of the loss rates - 2 Im omega| / (2 Im omega) above which a warning says so
+RATE_ROUND_OFF = 1e-11          # the same difference / Re omega that counts as round-off (lossless resonances)
+RATE_SPLIT_TOLERANCE = 0.05     # share of the total rate by which a port's rate may differ from its real-frequency value
+RATE_DERIVATIVE_STEP = 1e-4     # relative frequency step of dz_p / domega (central difference)
 
 
 class PortPencil:
@@ -157,10 +173,55 @@ def _refine(pencil, omega, vector, stream, log) -> tuple:
     return omega, vector, MAX_ITERATIONS, factorizations, residual_norm, False
 
 
+def port_loss_rates(pencil, omega, vector) -> tuple:
+    """(rates [rad/s] (n_ports + 1,) of the energy decay through each port (all its guide modes) and, last, inside the
+    film (loss factor, PML), warnings) of a refined resonance: header step 4; the rates sum to 2 Im omega."""
+    omega = complex(omega)
+    vector = np.asarray(vector, dtype=np.complex128)
+    conjugate = np.conj(vector)
+    eigen = pencil.eigen
+
+    def form(matrix) -> complex:
+        value = complex(conjugate @ _pencil_product(matrix, vector))   # symmetric: a real matrix gives a real form
+        return value if np.iscomplexobj(matrix.data) else complex(value.real)
+
+    def port_forms(at) -> np.ndarray:
+        return np.array([conjugate[free] @ (block @ vector[free]) for block, free in pencil.blocks(at)])
+    stiffness, mass = form(eigen.stiffness), form(eigen.mass)
+    step = RATE_DERIVATIVE_STEP * omega.real
+    below, above = port_forms(omega.real - step), port_forms(omega.real + step)
+    forms = port_forms(omega)   # last: the ports keep their modes at omega
+    outside = 0.25 * np.real(0.5 * (above + below) - omega.real * (above - below) / (2.0 * step))
+    energy = 0.25 * (stiffness.real + abs(omega) ** 2 * mass.real) + float(np.sum(outside))
+    if not energy > 0.0:
+        raise ValueError(f'port resonance at omega = {omega:.6g} rad/s: its energy is {energy:.3g} J, so no loss rate '
+                         'is defined (most of it in a PML?)')
+    decay = 2.0 * omega.imag
+    powers = 0.5 * np.imag(np.conj(omega) * forms) + decay * outside
+    internal = 0.5 * omega.real * (stiffness.imag - abs(omega) ** 2 * mass.imag)
+    rates = np.append(powers, internal) / energy
+    warnings = []
+    frequency = omega.real / (2.0 * math.pi)
+    defect = abs(float(np.sum(rates)) - decay)
+    if not defect <= RATE_CLOSURE_TOLERANCE * abs(decay) + RATE_ROUND_OFF * abs(omega.real):
+        warnings.append(f'port resonance f = {frequency:.6g} Hz: its loss rates add up to {float(np.sum(rates)):.6g} '
+                        f'rad/s, not to 2 Im omega = {decay:.6g} rad/s: the resonance is not converged, do not trust '
+                        'the loss_rate columns')
+    radiated = 0.25 * omega.real * np.imag(above + below) / energy   # at the real frequency
+    change = np.abs(rates[:-1] - radiated)
+    worst = int(np.argmax(change)) if change.size else 0
+    if change.size and change[worst] > RATE_SPLIT_TOLERANCE * abs(decay) + RATE_ROUND_OFF * abs(omega.real):
+        warnings.append(f"port resonance f = {frequency:.6g} Hz: the split of its loss between the ports is known only "
+                        f'to about {change[worst] / abs(decay):.0%} (loss_rate_{pencil.ports[worst][0].name}): it '
+                        'decays within few periods, or a guide mode of a port is close to its cut-off')
+    return rates, warnings
+
+
 def solve_port_resonances(system, target_frequency, n_resonances, *, eigen_solver=None, label='', physics=''):
     """HarmonicResonanceSolve of the n_resonances resonances nearest target_frequency [Hz] > 0 of a system with ports
     (module header); info: the seed solve's plus nonlinear_iterations, nonlinear_factorizations, seed_omegas ([Re,
-    Im] rad/s) and warnings for dropped seeds."""
+    Im] rad/s), port_loss_rates ({'ports': names, 'rates': per resonance the rates of port_loss_rates}) and warnings for
+    dropped seeds."""
     from ...fem.harmonic_resonances import HarmonicResonanceSolve
     target_frequency = float(target_frequency)
     if not (math.isfinite(target_frequency) and target_frequency > 0.0):
@@ -202,14 +263,18 @@ def solve_port_resonances(system, target_frequency, n_resonances, *, eigen_solve
                             f'{omega.real / (2.0 * math.pi):.6g} Hz, found already: dropped')
             continue
         found.append((omega, vector))
-    resonances = []
+    resonances, rates = [], []
     for omega, vector in sorted(found, key=lambda pair: abs(pair[0] - omega_target)):
         energy = np.abs(vector) ** 2 * weights
         total = float(np.sum(energy))
         pml_fraction = 1.0 - float(np.sum(energy[eigen.in_window])) / total if total > 0.0 else 1.0
         resonances.append(_resonance(omega, pml_fraction, math.nan, eigen.spread(vector)))
+        row, notes = port_loss_rates(pencil, omega, vector)
+        rates.append(row.tolist())
+        warnings.extend(notes)
     info = dict(seed.info, warnings=warnings, nonlinear_iterations=iterations,
                 nonlinear_factorizations=factorizations,
+                port_loss_rates={'ports': [port.name for port, _, _ in pencil.ports], 'rates': rates},
                 seed_omegas=[[seeded.omega.real, seeded.omega.imag] for seeded in seed.resonances],
                 nonlinear_seconds=time.perf_counter() - started - seed.info.get('eigen_seconds', 0.0)
                 - seed.info.get('factor_seconds', 0.0),

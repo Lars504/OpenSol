@@ -2,7 +2,8 @@
 and hysteresis turning points from root counting, network continuation and time-domain sweeps; the Duffing-table
 conversion against physics.mechanics.duffing), linear networks (coupler S-parameters, unitarity and reciprocity, a
 delay-line cascade, line fits, time domain vs frequency domain, a Kerr network with a delay line) and envelopes (CW
-signs, loss, the fundamental and second-order solitons, split-step order). The SelfTestCases that run them live in
+signs, loss, the fundamental and second-order solitons, split-step order), and the resonator in time (table rows, two
+ports, varying drives, thermal noise, lost states). The SelfTestCases that run them live in
 model.selftests_analytic, which passes its SubChecks.add."""
 import math
 
@@ -32,6 +33,10 @@ _TIME_DOMAIN = 1e-8     # settled time-domain outputs / modes vs frequency-domai
 _FIT = 1e-7             # line fits of exact synthetic data (lm to round-off, scaled axis)
 _SOLITON = 1e-4         # fundamental soliton over 5 L_D at h = L_D / 200: Strang error ~1.1e-5 of the peak amplitude
 _SPLIT_ORDER = (1.6, 2.4)   # observed order of the split step between h = L_D / 100 and L_D / 200
+_LINEAR_TIME = 1e-12    # a linear mode under straight-line drives: exact at any step
+_KERR_TIME = 1e-4       # Kerr runs in time: step of resonator_dynamics.STEP (1e-6 to 1e-5) and margin
+_EQUIPARTITION = 0.02   # mean energy / k_B T of 8e4 nearly independent samples (standard error 4e-3)
+_LOST_FRACTION, _LOST_ERROR = 0.244, 0.003   # of state_loss's case: 2 x 1e4 runs of the stochastic Heun scheme
 _SECOND_ORDER = 2e-3    # N = 2 soliton back at z0 with h = z0 / 2000 (compressed 4x mid-period), of its peak power
 
 
@@ -261,6 +266,94 @@ def _check_duffing(add):
         _close(add, 'duffing_response_roots', np.nan_to_num(circuit), np.nan_to_num(reference), _CLOSED)
     else:
         add('duffing_response_roots', False, message='the branch patterns (NaN middle roots) differ')
+
+
+# ---- the resonator in time ----
+def check_circuit_resonator_time(add):
+    """KerrResonator from rows of result tables, two unequal ports, evolve (varying drives, noise) and state_loss."""
+    import dataclasses
+
+    from .network import CircuitNetwork
+    from .resonators import KerrResonator, modal_energy
+    omega0 = 2.0 * math.pi * _FREQUENCY
+    left, right, internal = 3e4, 1e4, 2e4
+    row = {'resonance_number': 1, 'frequency': _FREQUENCY, 'q_factor': omega0 / (left + right + internal),
+           'modal_mass': _MODAL_MASS, 'amplitude_frequency_coefficient': _BACKBONE, 'loss_rate_left': left,
+           'loss_rate_right': right, 'loss_rate_internal': internal}
+    drum = KerrResonator.from_resonance_row(row, 'left', 'right')
+    _close(add, 'row_rates', [drum.kappa_e, drum.kappa_out, drum.kappa_i], [left, right, internal], _EXACT)
+    amplitude = 3e-9
+    _close(add, 'row_kerr', drum.kerr * modal_energy(amplitude, _MODAL_MASS, omega0) / omega0,
+           _BACKBONE * amplitude ** 2, _EXACT, note='f = f0 (1 + c a^2)')
+    _close(add, 'row_other_port_is_loss', KerrResonator.from_resonance_row(row, 'left').kappa_i, right + internal,
+           _EXACT)
+    bare = {key: value for key, value in row.items() if not key.startswith('loss_rate')}
+    split = KerrResonator.from_resonance_row({'columns': list(bare), 'rows': [list(bare.values())]}, kappa_e=left,
+                                             kappa_out=right)
+    add('row_split_given', max_relative_error([split.kappa_i, split.kappa], [internal, drum.kappa]) <= _CLOSED)
+    for name, wrong in (('port_unnamed', row), ('unsplit_loss', bare), ('lossless', {**bare, 'q_factor': math.inf}),
+                        ('loss_in_hz', {**row, 'loss_rate_left': left / (2.0 * math.pi)})):
+        _raises(add, f'row_refuses_{name}', lambda wrong=wrong: KerrResonator.from_resonance_row(wrong))
+    _raises(add, 'row_refuses_nan', lambda: KerrResonator.from_resonance_row({**row, 'modal_mass': math.nan}, 'left'))
+    _raises(add, 'row_refuses_linear', lambda: KerrResonator.from_resonance_row(
+        {key: value for key, value in row.items() if key != 'amplitude_frequency_coefficient'}, 'left'))
+
+    # two unequal ports against the network, and the power balance of both branches
+    detunings = np.linspace(-3.0, 3.0, 13) * drum.kappa
+    network = CircuitNetwork([omega0], internal)
+    network.add_port(0, left, 'left')
+    network.add_port(0, right, 'right')
+    matrix, found = network.s_matrix(omega0 + detunings), drum.scattering(detunings)
+    _close(add, 'two_port_network', [matrix[:, 0, 0], matrix[:, 1, 0]], [found['S11'], found['S21']], _ROUND_OFF_Q)
+    detuning = 1.5 * drum.kappa
+    folds = drum.fold_powers(detuning)
+    power = 0.5 * (folds['up'] + folds['down'])
+    states = drum.steady_state(detuning, power)
+    lower, upper = states['amplitude'][0], states['amplitude'][2]
+    waves = drum.outgoing_waves(states['amplitude'], math.sqrt(power))
+    _close(add, 'power_balance', sum(np.abs(wave) ** 2 for wave in waves.values()) + internal * states['energy'],
+           power, _EXACT, scale=power)
+
+    # a drive that jumps, against the closed form; a drive turning its phase = a detuned one
+    linear, unit = dataclasses.replace(drum, kerr=0.0), 1.0 / drum.kappa
+    times = np.linspace(0.0, 10.0, 6) * unit
+    settled = linear.steady_state(detuning, power)['amplitude'][0]
+    rate = -1j * detuning - 0.5 * drum.kappa
+    _close(add, 'ring_up', linear.evolve(times, power=power, detuning=detuning)['amplitude'],
+           settled * (1.0 - np.exp(rate * times)), _LINEAR_TIME, scale=abs(settled))
+    rung = linear.evolve(times, wave=0.0, detuning=detuning, initial=settled)
+    _close(add, 'ring_down_wave', rung['transmitted'], math.sqrt(right) * settled * np.exp(rate * times), _LINEAR_TIME)
+    turning = drum.evolve(times, power=power, phase=lambda t: detuning * t)['amplitude']
+    detuned = drum.evolve(times, power=power, detuning=detuning)['amplitude']
+    _close(add, 'turning_phase_is_detuning', turning * np.exp(-1j * detuning * times), detuned, _KERR_TIME)
+    _close(add, 'kerr_against_rk4', detuned[1], drum.integrate(detuning, times[1], 2e-3 * unit, power=power),
+           _KERR_TIME)
+
+    # the switch: a pulse takes the lower state to the upper one, where it stays; without it nothing happens
+    times = np.linspace(0.0, 60.0, 61) * unit
+
+    def pulse(t):
+        return power + np.array([0.0, 6.0]) * folds['up'] * np.exp(-(t[:, None] / unit - 6.0) ** 2 / 2.0)
+
+    switched = drum.evolve(times, power=pulse, detuning=detuning, initial=lower)
+    _close(add, 'pulse_switches', switched['amplitude'][-1], [lower, upper], _KERR_TIME)
+
+    # noise: equipartition, correlation, and the loss of the upper state against another scheme
+    boltzmann = 1.380649e-23
+    warm = linear.evolve(np.arange(0.0, 820.0, 2.0) * unit, wave=0.0, detuning=detuning, runs=200, temperature=300.0,
+                         seed=1)['amplitude'][10:]
+    _close(add, 'equipartition', np.mean(np.abs(warm) ** 2), 300.0 * boltzmann, _EQUIPARTITION)
+    correlation = np.mean(warm[1:] * np.conj(warm[:-1])) / (300.0 * boltzmann)
+    _close(add, 'noise_correlation', correlation, np.exp(rate * 2.0 * unit), _EQUIPARTITION, scale=1.0)
+    memory = KerrResonator(omega0, 0.2 * _KAPPA, 0.8 * _KAPPA, kerr=0.03 * _KAPPA / (300.0 * boltzmann))
+    folds = memory.fold_powers(1.5 * _KAPPA)
+    held = folds['down'] + 0.3 * (folds['up'] - folds['down'])
+    loss = memory.state_loss(1.5 * _KAPPA, 60.0 / _KAPPA, 300.0, power=held, runs=2000, seed=7)
+    spread = math.hypot(loss['fraction_error'], _LOST_ERROR)
+    add('state_loss', abs(loss['fraction'] - _LOST_FRACTION) <= 4.0 * spread, value=loss['fraction'],
+        expected=_LOST_FRACTION, tolerance=4.0 * spread)
+    add('state_loss_rare', memory.state_loss(1.5 * _KAPPA, 60.0 / _KAPPA, 30.0, power=held, runs=200)['lost'] == 0)
+    _raises(add, 'refuses_quantum_noise', lambda: linear.evolve(times, wave=0.0, temperature=1e-3))
 
 
 # ---- networks ----

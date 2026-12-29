@@ -991,7 +991,7 @@ def _fdfd_physics_type(polarization):
                     apply=_apply_resonance_table,
                     result=resonance_table_callback(resonance_table_result, _RESONANCE_TABLE_PARAMS),
                     validate=validate_resonance_table, memory_estimate=resonance_region_memory_estimate,
-                    grids=BOTH_GRIDS),
+                    grids=BOTH_GRIDS, result_studies=(EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES)),
         *bloch_band_features(2),
         fdfd_loss_budget_feature(),
         stored_photons_feature(),

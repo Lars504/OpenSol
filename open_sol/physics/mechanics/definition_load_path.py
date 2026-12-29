@@ -22,9 +22,6 @@ def _validate_equilibrium_path(probe_type):
     def validate(vctx, physics_spec, feature_spec, values):
         path = feature_path(physics_spec, feature_spec)
         issues = []
-        if vctx.study_type != LOAD_PATH_STUDY:
-            issues.append(Issue('warning', path, f'{EQUILIBRIUM_PATH} is filled only by a {LOAD_PATH_STUDY} study '
-                                                 f'(this model runs {vctx.study_type}): its result will be missing'))
         if values.get('stop_probe'):
             probes = [f'{physics_spec.name}.{feature.name}' for feature in physics_spec.features
                       if feature.enabled and feature.type == probe_type]
@@ -57,7 +54,8 @@ def equilibrium_path_feature(probe_type, grids, forces) -> FeatureType:
                      'first_limit_load_factor (the snap-through load; nan without one), last_load_factor, ended (why '
                      'the path stops). Snap-through load versus a parameter: a derived value with source '
                      "'<physics>.<this feature>', expression first_limit_load_factor, operation last."),
-        apply=_apply_equilibrium_path, result=_equilibrium_path_result, validate=_validate_equilibrium_path(probe_type))
+        apply=_apply_equilibrium_path, result=_equilibrium_path_result, validate=_validate_equilibrium_path(probe_type),
+        result_studies=(LOAD_PATH_STUDY,))
 
 
 def load_path_issues(vctx, physics_spec, large, setting, probe_type, live_loads) -> list:

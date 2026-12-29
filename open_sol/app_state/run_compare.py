@@ -725,6 +725,7 @@ def field_difference(reference, other):
         base = display_data(other)
         diff_field = dataclasses.replace(
             base, values=difference.astype(np.float32), display=None, reduction=None, triangulation=None,
+            active_triangles=None,
             x_centers=None if first.x_uniform and first.y_uniform else first.x_centers,
             y_centers=None if first.x_uniform and first.y_uniform else first.y_centers, extent=tuple(first.extent))
         note = ('Both triangle-mesh fields are sampled at the same points (one pixel grid): the difference of those '
@@ -739,7 +740,8 @@ def field_difference(reference, other):
         difference = sample_cells(second, u, v) - sample_cells(first, u, v)
         diff_field = dataclasses.replace(
             display_data(other), values=difference.astype(np.float32), extent=extent, x_centers=None, y_centers=None,
-            native_shape=None, display=None, reduction=None, triangulation=None, mapped_centres=None)
+            native_shape=None, display=None, reduction=None, triangulation=None, active_triangles=None,
+            mapped_centres=None)
         note = (f'Different cells: both runs resampled onto a common {u.size} x {v.size} grid over the region they '
                 'share (linear between cell centres).')
         same = False

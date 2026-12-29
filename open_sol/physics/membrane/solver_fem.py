@@ -35,6 +35,7 @@ from ...fem.renderer import FEMFieldRenderer
 from .bending_fem import assemble_plate_bending, assemble_seam_bending, seam_phase
 from .guide_modes import link_twin_guides
 from .plate_ports import PlatePort
+from .port_sparameters import PortScattering, beside_mirror_texts
 from .ports import (PORT_UNIFORM_RTOL, MembranePort, ProjectionRecord, folded_mode, guide_tolerance, mode_projector,
                     port_edges, unfolded_modes)
 from .renderer import MEMBRANE_FIELD_INFOS, PHASOR_FIELD_NAMES, shown_label
@@ -226,6 +227,7 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
         # sector_drive (a parity-sector copy: core.mirror.SECTOR_FEATURE_PARAMS)
         self._ports = []
         self._port_records = {}     # name -> (amplitude record, power record)
+        self._scattering = None     # port_sparameters.PortScattering of an sparameters feature
         self._projections = {}      # mode_projection name -> (ModeProjector, ProjectionRecord per driven frequency)
         self._port_resonance_counts = [0, 0]   # residual inverse iterations, factorisations (port_resonances.py)
         self._pressure = np.zeros(mesh.n_elements, dtype=np.complex128)   # [Pa] per window element
@@ -368,6 +370,8 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
                 projector.set_free_walls(self._free_walls(projector.cross_axis, projector.cross_start, end,
                                                           f"mode_projection '{name}'"))
             projector.mirror_walls = self._mirror_walls(projector.cross_axis, projector.cross_start, end)
+        if self._scattering is not None:
+            self._refuse_ports_beside_mirror(system)
         return system
 
     def _guide_wall_faces(self, cross_axis, start, end) -> tuple:
@@ -847,11 +851,15 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
             values['incident_power'] = complex(incident)
             values['port_incident_power'] = complex(output['incident_power'])   # this port's (sector combination)
             powers.record(frequency, values)
+        if self._scattering is not None:
+            self._scattering.record(frequency, system)
 
     def _reset_records(self) -> None:
         for amplitudes, powers in self._port_records.values():
             amplitudes.clear()
             powers.clear()
+        if self._scattering is not None:
+            self._scattering.clear()
         for _, record in self._projections.values():
             record.clear()
 
@@ -1088,6 +1096,25 @@ class MembraneFEMPhysics(OutlineFieldsMixin, MembraneBase):
                                 + ('incident_power', 'port_incident_power'), unit='W', label=f'mode powers at {name}'))
         self._discard_system()
         return str(name)
+
+    def add_port_scattering(self, name):
+        """The port_sparameters.PortScattering recorded per driven frequency: the S matrix between every guided mode of
+        every port (one more solve per mode). ValueError for a second one."""
+        if self._scattering is not None:
+            raise ValueError(f"{self._label()}: S-parameters '{name}': '{self._scattering.name}' already records the "
+                             'matrix of every port')
+        self._scattering = PortScattering(name)
+        return self._scattering
+
+    def _refuse_ports_beside_mirror(self, system) -> None:
+        """model_check refusal of S-parameters with a port that does not end on every mirror plane of the model (the
+        half model drives its image along)."""
+        mirrors = sorted(self._face_symmetries | self._face_odd_mirrors)
+        beside = [port.name for port in system.ports
+                  if any(face[0] == port.face[0] for face in mirrors)
+                  or sum(wall is not None for wall in port.mirror_walls) < len(mirrors)]
+        if beside:
+            model_check_of(self.domain).refuse(*beside_mirror_texts(beside, mirrors))
 
     def port_records(self, name) -> tuple:
         """(outgoing amplitude record, power record) of port `name`."""

@@ -260,7 +260,7 @@ _FEATURES = (
                         'wavelength, frequency, quality factor and how much of each lies in the absorbing layers.',
                 apply=apply_resonance_table,
                 result=resonance_table_callback(resonance_table_result, (MODE_VOLUME_PARAM,)),
-                validate=_validate_resonance_table, grids=BOTH_GRIDS),
+                validate=_validate_resonance_table, grids=BOTH_GRIDS, result_studies=(EIGENFREQUENCY_STUDY,)),
 )
 
 # ---- type ----

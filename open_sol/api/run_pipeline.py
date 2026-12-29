@@ -16,7 +16,7 @@ from .. import __version__
 from ..core import gpu_memory, host_memory
 from ..core.backend import default_backend_name
 from ..core.renderer import primary_field_info
-from ..core.solver_base import ResultNotSolved
+from ..core.solver_base import ResultNotApplicable, ResultNotSolved
 from ..io.results_io import LOG_FILE, SUMMARY_FILE, field_digest, json_safe, result_digest, write_json
 from ..model.analytic import (built_parameters, curve_error, feature_curve_samples, line_cell_curve_values,
                               parameters_with, sweep_curve_values, sweep_simulated)
@@ -582,9 +582,10 @@ def _run_summary(results, outcome, collector, stack_dft):
         collector.add_line('info', f'summary: {text}; its fields and results are left out, derived values are NaN')
     stored_keys = [key for key in stored_keys if key.partition('.')[0] not in unsolved]
     field_digests = {} if session is None else _field_digests(session, stored_keys, data.fields, collector)
+    not_applicable = {}
     result_digests = ({} if session is None or build_summary is None
                       else _result_digests(session, build_summary.feature_results, data.results, stack_dft,
-                                           collector, unsolved, results._left_out))
+                                           collector, unsolved, results._left_out, not_applicable))
     sweep = study.get('sweep')
     if sweep is not None:
         data.sweep_results = list(sweep['results'])
@@ -660,6 +661,7 @@ def _run_summary(results, outcome, collector, stack_dft):
         'arrays': None,   # how to read them: set by results_io.save_results
         'fields': field_digests,
         'results': result_digests,
+        'results_not_applicable': not_applicable,
         'snapshot_times': [float(snapshot.time) for snapshot in data.snapshots],
         'snapshot_labels': [snapshot.label for snapshot in data.snapshots],
     }
@@ -728,11 +730,13 @@ def _digest_failure(collector, what, exc):
     return text
 
 
-def _result_digests(session, feature_results, results, stack_dft, collector, unsolved, left_out):
+def _result_digests(session, feature_results, results, stack_dft, collector, unsolved, left_out,
+                    not_applicable):
     """'physics.feature' -> result_digest (or {'kind', 'error'}, logged as a warning; a GPU OOM raises); the host
     result dicts go into results. A result this study does not solve for (ResultNotSolved) is left out with an info
     line, unless the sweep has told it; so are the results of the `unsolved` physics {name: why}. left_out receives
-    why each key is not in results. dft_fields: stack_dft stacks 'intensity_all' now and takes the maxima from it,
+    why each key is not in results, not_applicable {key: {'kind', 'filled_by': study types}} of those another study type
+    fills (ResultNotApplicable). dft_fields: stack_dft stacks 'intensity_all' now and takes the maxima from it,
     else fetches them one frequency at a time."""
     digests = {}
     for physics, feature, kind in feature_results:
@@ -750,6 +754,8 @@ def _result_digests(session, feature_results, results, stack_dft, collector, uns
             digests[key] = json_safe(result_digest(result, max_intensity=max_intensity))
         except ResultNotSolved as exc:
             left_out[key] = str(exc)
+            if isinstance(exc, ResultNotApplicable):
+                not_applicable[key] = {'kind': kind, 'filled_by': list(exc.studies)}
             text = not_solved_text(key, exc)
             if not any(text in line for line in collector.lines):
                 collector.add_line('info', f'summary: {text}; it is left out')

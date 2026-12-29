@@ -994,6 +994,20 @@ ANALYTIC_SELFTEST_CASES = (
         check=_circuit_check('check_circuit_bistability'),
         max_wall_time=10.0),
     SelfTestCase(
+        name='circuit_resonator_time',
+        label='Phononic circuits: a Kerr resonator with two ports in time, with thermal noise',
+        description='CPU checks of circuit.resonators / resonator_dynamics (no model run): KerrResonator from a '
+                    'resonance_table row (rates of named ports, f = f0 (1 + c a^2), refusals of an unsplit loss, rates '
+                    'in Hz, NaN), two unequal ports against a CircuitNetwork (1e-10) and the power balance (1e-12); '
+                    'ring-up and ring-down of a linear mode against the closed form (1e-12), a drive of turning phase '
+                    'against a detuned one and RK4 (1e-4), a pulse that switches the lower state to the upper one; '
+                    'mean thermal energy k_B T and the correlation exp(-kappa t / 2 - j Delta t) (2e-2, standard error '
+                    '4e-3); the share of upper states lost in 60 / kappa against 2e4 runs of a stochastic Heun scheme '
+                    '(4 standard errors). error = number of failed sub-checks, tolerance 0.',
+        specs=lambda: {},
+        check=_circuit_check('check_circuit_resonator_time'),
+        max_wall_time=10.0),
+    SelfTestCase(
         name='circuit_network',
         label='Phononic circuits: coupled resonators, ports, delay lines, line fits, time domain',
         description='CPU checks of circuit.network / resonators (no model run): port and even / odd bus couplers '

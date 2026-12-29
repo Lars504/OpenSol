@@ -8,7 +8,7 @@ from ...core.memory_estimate import (FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, Mem
                                      solver_item)
 from ...fem.diffusion import lagrange_entries_per_dof
 from ...model.definition_helpers import element_order
-from ...model.schema import LINEAR_BUCKLING_STUDY, FeatureType, Issue, feature_path
+from ...model.schema import LINEAR_BUCKLING_STUDY, FeatureType, Issue
 from .buckling import BUCKLING_TABLE_COLUMNS, BucklingTable, buckling_table_result
 from .definition_common import background_context, initial_stress_materials, solid_scalar_dofs
 from .definition_constant_loads import (CONSTANT_COUPLED, CONSTANT_INITIAL_STRESS, constant_load_issues,
@@ -85,15 +85,6 @@ def _buckling_table_result(session, solver, table, feature_spec, options):
     return buckling_table_result(solver)
 
 
-def _validate_buckling_table(vctx, physics_spec, feature_spec, values):
-    """Warning outside a linear_buckling study: the table has no solve to show."""
-    if vctx.study_type == LINEAR_BUCKLING_STUDY:
-        return []
-    return [Issue('warning', feature_path(physics_spec, feature_spec),
-                  f'buckling_table is filled only by a {LINEAR_BUCKLING_STUDY} study (this model runs '
-                  f'{vctx.study_type}): its result will be missing')]
-
-
 def buckling_table_feature(grids):
     """The buckling_table FeatureType on `grids` (the FEM meshes of the type)."""
     return FeatureType(
@@ -106,7 +97,7 @@ def buckling_table_feature(grids):
                      "parameter: a derived value with source '<physics>.<this feature>', expression load_factor, "
                      'operation at, at = 0 (the first mode).'),
         summary="Lists the critical load factors found by a 'Linear buckling' study.",
-        apply=_apply_buckling_table, result=_buckling_table_result, validate=_validate_buckling_table)
+        apply=_apply_buckling_table, result=_buckling_table_result, result_studies=(LINEAR_BUCKLING_STUDY,))
 
 
 # ---- estimates ----

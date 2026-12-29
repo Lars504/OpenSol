@@ -61,7 +61,8 @@ def _build_parser():
                                                            'name inside one, or a search for words')
     describe_parser.add_argument('topic', nargs='*',
                                  help="one topic, e.g. 'spec', 'em_fdtd_ez', 'em_fdtd_ez.flux_monitor', 'templates'; a "
-                                      "name inside the topics, e.g. 'flux_monitor' or 'heat.convection.h'; several "
+                                      "name inside the topics, e.g. 'flux_monitor' or 'heat.convection.h'; a Python "
+                                      "tool for scripts, e.g. KerrResonator or open_sol.circuit; several "
                                       "names, e.g. heat superfluid_film.trap_table, to see each; or words to "
                                       "search every text for, e.g. vortex trap light (no quotes needed); 'templates' "
                                       "or 'examples' among the words: only templates and example models, both kinds")
@@ -1150,6 +1151,8 @@ def _summary_lines(summary):
     for kind, digests in (('field', summary.get('fields')), ('result', summary.get('results'))):
         for key, digest in (digests or {}).items():
             lines.append(f'{kind} {key}: {_digest_text(digest)}')
+    for key, record in (summary.get('results_not_applicable') or {}).items():
+        lines.append(f"result {key}: not applicable in this study (filled by {' or '.join(record['filled_by'])})")
     warnings, errors = summary.get('warnings') or [], summary.get('errors') or []
     lines.append(f'{len(warnings)} warnings, {len(errors)} errors')
     untold = [text for text in errors if text not in (message or '')]   # the status line has the message
