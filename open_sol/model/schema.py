@@ -151,7 +151,7 @@ class Param:
     min: float | None = None
     max: float | None = None
     choices: tuple = ()
-    help: str = ''                   # full text for agents (describe -> api_reference.md)
+    help: str = ''                   # full text for agents (describe)
     tip: str = ''                    # GUI tooltip: '\n\n' between paragraphs, '- ' list lines; '' -> help
     choice_labels: tuple = ()        # ((choice, GUI drop-down text), ...); a missing choice shows str(choice)
     field_dependent: bool = False    # float may reference x, y (z in 3D models)

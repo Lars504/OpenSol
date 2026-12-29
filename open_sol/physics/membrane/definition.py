@@ -46,7 +46,8 @@ from ...solvers.host_direct import (HOST_DIRECT_BACK_ENDS, double_of, factor_lab
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS, device_pencil_bytes
 from ...solvers.solve_steps import STIFFNESS_MASS_PENCIL, frequency_sweep_steps, shift_invert_steps
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
-from .materials import (ALPHA_ARRAY, BENDING_ARRAY, BETA_ARRAY, COUPLED_TENSION_SLOTS, LOSS_ARRAY, MEMBRANE_PROPERTY_ARRAYS, MEMBRANE_SCHEMA,
+from .materials import (ALPHA_ARRAY, BENDING_ARRAY, BENDING_LOSS_ARRAY, BETA_ARRAY, COUPLED_TENSION_SLOTS, FILM_BENDING_ARRAY,
+                        LOSS_ARRAY, MEMBRANE_PROPERTY_ARRAYS, MEMBRANE_SCHEMA,
                         OPTIONAL_MEMBRANE_SCHEMA, POISSON_ARRAY, REMOVED_MATERIAL_PROPERTIES, SHEET_MODULUS_ARRAY)
 from .definition_sparameters import SPARAMETERS_FEATURE, sparameter_host_items, sparameter_modes
 from .definition_steady_states import (PORT_EFFECTS, PROBE_EFFECTS, STEADY_STATES_FEATURE, steady_state_issues, steady_state_memory,
@@ -57,6 +58,7 @@ from .definition_transient import (STRETCHING_FACTOR, STRETCHING_OPERATORS, TIME
                                    transient_time)
 from .beam_spot import BEAM_SPOT_COLUMNS, SPOT_RESOLUTION_ELEMENTS, BeamSpotCoupling, beam_spot_host_bytes
 from .bending_fem import CHUNK_ITEMS, EDGE_DEGREE, PLATE_PENALTY
+from .bending_loss import LAYER_REFUSE, LAYER_WARN
 from .ports import HELD_PORT_ADVICE, HELD_PORT_CONSEQUENCE, PORT_UNIFORM_RTOL, port_result, unfolded_modes
 from .renderer import MEMBRANE_FIELD_INFOS, STATE_FIELD_NAMES, shown_label
 from .selftests import RECTANGLE_DESCRIPTION, RECTANGLE_LABEL, rectangle_modes_spec
@@ -259,10 +261,14 @@ _MATERIAL_PROPERTIES = (
                        'Mass per area of the film: density times thickness.\n\n'
                        'Typical: 1.55e-4 kg/m^2 for 50 nm of silicon nitride.'),
     _material_property('loss_factor', 'Loss factor', '1', 0.0,
-                       'Structural loss eta: T becomes T (1 + j eta), so Q = 1 / eta (exactly Re s / (2 Im s), s = '
-                       'sqrt(1 + j eta)). Unset = 0 (array allocated only when set). Typical 1e-6 to 1e-3.',
-                       'Internal damping of the film; the quality factor of a resonance is about 1 over it.\n\n'
-                       'Empty means no loss.', _ACTIVE_FILM_CONSEQUENCE),
+                       'Loss of the film as a whole, 1 / Q as measured on it: T (and D of a plate) becomes T (1 + j eta), '
+                       'so Q = 1 / eta (exactly Re s / (2 Im s), s = sqrt(1 + j eta)). Unset = 0 (array allocated only '
+                       'when set). Typical 1e-6 to 1e-3. Not the loss factor of the material: a tensioned film loses '
+                       'only what its bending loses, far less than its material alone would. Enter that one as '
+                       'bending_loss_factor; both set: the two losses add.',
+                       'Loss of the film as a whole: 1 over the quality factor measured on it.\n\n'
+                       'The loss of the material itself goes into the bending loss factor. Empty means no loss.',
+                       _ACTIVE_FILM_CONSEQUENCE),
     _material_property('rayleigh_alpha', 'Mass damping (alpha)', '1/s', 0.0,
                        'Viscous mass-proportional damping: adds j omega alpha rho_s w (C = alpha M), a modal Q = omega '
                        '/ alpha (low modes damped most, e.g. gas drag). Unset = 0. Variable in space (per material); '
@@ -318,6 +324,34 @@ _MATERIAL_PROPERTIES = (
                        'sheet_youngs_modulus needs it set (1D models too); it turns no plate on. Must lie in (-1, 0.5].',
                        'Poisson ratio of the film: used when large vibrations stretch it, and in the bending moments of a '
                        'plate (there it only matters at free edges).'),
+    _material_property('bending_loss_factor', 'Bending loss factor', '1', 0.0,
+                       'Loss factor eta_b of the material itself (what a stress-free piece would show), acting on the '
+                       'bending term alone; the tension stores energy without loss, so Q is far above 1 / eta_b '
+                       '(dissipation dilution). A clamped square of side L, mode (1, 1): 1 / Q = eta_b (2 l + 2 pi^2 '
+                       'l^2), l = sqrt(D / T) / L: Q = 38 / eta_b for 50 nm silicon nitride at 1 GPa and L = 20 um, 2100 '
+                       '/ eta_b at 1 mm. Which loss to enter: a Q measured on the film: loss_factor = 1 / Q; a loss '
+                       'factor of the material: this one. Both set: they add. It needs one bending stiffness in the same '
+                       'material. film_bending_stiffness: the film stays a film, and the loss comes from closed forms: '
+                       '(eta_b / 2) sqrt(D T_nn) |dw/dn|^2 per length of clamped edge, where the film bends within '
+                       'sqrt(D / T_nn) (nearly all of the loss), the like at supported lines, line forces and borders '
+                       'where the tension jumps, and eta_b D times the curvature inside; no extra mesh is needed. '
+                       'Error of the loss: a fraction of about 2 l on the square (2 % at 20 um), in general of the order '
+                       'of sqrt(D / T) over the wavelength / 2 pi or over the radius of a curved edge. bending_stiffness: a plate, D (1 + j (eta + eta_b)) from the '
+                       'solved field; its mesh must resolve the clamped edges: first elements higher than '
+                       f'{LAYER_WARN:g} sqrt(D / T_nn) give a warning, higher than {LAYER_REFUSE:g} an error. In '
+                       'every study but time_dependent (hysteretic loss: refused). Left out: loss in a PML ring and '
+                       'outside a film port, the kink under a point force (1D: under every inner force), and the loss of the '
+                       'stretching itself at large amplitude (nonlinear_vibration: the resting tension sets the edge layer).',
+                       'Loss factor of the material itself. It acts only where the film bends, so the quality factor of '
+                       'a tensioned film is much higher than 1 over it.\n\nNeeds a bending stiffness: of a film or of a '
+                       'plate. Empty means none.', _ACTIVE_FILM_CONSEQUENCE),
+    _material_property('film_bending_stiffness', 'Bending stiffness of a film (loss only)', 'N m', 0.0,
+                       'D = E h^3 / (12 (1 - nu^2)) (250 GPa, 50 nm, nu 0.23: 2.75e-12 N m) of a film that is solved '
+                       'without bending: read by bending_loss_factor alone, it changes no frequency and turns no plate '
+                       'on. Needs discretization quadratic, and tension across every clamped edge (without one there is '
+                       'no thin edge layer: an error). Not together with bending_stiffness anywhere in the model.',
+                       'Bending stiffness that sets how much of the material loss the film feels: Young modulus times '
+                       'thickness cubed over 12 (1 - Poisson ratio squared).\n\nIt changes nothing but the loss.'),
 )
 
 _SLOT_DOCS = {
@@ -1094,6 +1128,39 @@ def _bending_issues(vctx, physics_spec, settings_values, path, one_d) -> list:
     return issues
 
 
+def _bending_loss_issues(vctx, settings_values) -> list:
+    """bending_loss_factor: errors without a bending stiffness in the same material, with the film's and the plate's
+    stiffness in one model, off quadratic elements; a warning for a film stiffness that no loss reads."""
+    issues, parameters = [], vctx.parameters
+    plates, films = _materials_setting(vctx, BENDING_ARRAY), _materials_setting(vctx, FILM_BENDING_ARRAY)
+    for material, properties, _ in selected_material_data(vctx.spec):
+        path = ('material', material.name)
+
+        def nonzero(name, properties=properties):
+            return evaluates_to(properties.get(name), parameters, lambda value: value != 0.0)
+        if nonzero(BENDING_LOSS_ARRAY):
+            if properties.get(BENDING_ARRAY) is None and properties.get(FILM_BENDING_ARRAY) is None:
+                issues.append(Issue('error', path, f'{BENDING_LOSS_ARRAY} needs the bending stiffness E h^3 / (12 (1 - '
+                                                   f'nu^2)) it acts on: set {FILM_BENDING_ARRAY} (the film stays a '
+                                                   f'film) or {BENDING_ARRAY} (a plate, whose mesh must resolve the '
+                                                   'clamped edges). A Q measured on the film belongs in loss_factor = '
+                                                   '1 / Q'))
+            elif not plates and settings_values.get(DISCRETIZATION_SETTING) == 'linear':
+                issues.append(Issue('error', path, f'{BENDING_LOSS_ARRAY} needs discretization quadratic (the curvature '
+                                                   'of the film)'))
+        elif nonzero(FILM_BENDING_ARRAY) and properties.get(BENDING_LOSS_ARRAY) is None:
+            issues.append(Issue('warning', path, f'{FILM_BENDING_ARRAY} is read by {BENDING_LOSS_ARRAY} alone, which '
+                                                 'this material does not set: the film neither bends nor loses anything '
+                                                 'by it. Set the loss factor of the material, or bending_stiffness for a '
+                                                 'plate'))
+    if plates and films:
+        issues.append(Issue('error', ('material', films[0]),
+                            f"{FILM_BENDING_ARRAY} (material(s) {', '.join(films)}) and {BENDING_ARRAY} "
+                            f"({', '.join(plates)}) in one model: with {BENDING_ARRAY} the whole film is a plate, whose "
+                            'bending is solved; use one of the two in every material'))
+    return issues
+
+
 def _periodic_issues(vctx, physics_spec, settings_values, path, one_d) -> list:
     """Bloch cells: warning per bloch_k on a non-periodic axis; errors in 1D / off triangles, outside the eigenfrequency
     study, with a PML on a periodic axis, and for a free cell at target_frequency 0 with every bloch_k 0."""
@@ -1189,6 +1256,8 @@ def _validate_membrane(vctx, physics_spec, settings_values):
         issues.append(Issue('error', path, 'a PML needs a reference frequency in an eigenfrequency study: set '
                                            'target_frequency > 0 (or pml_frequency)'))
     issues.extend(_bending_issues(vctx, physics_spec, settings_values, path, one_d))
+    if reports_model_checks(vctx, physics_spec, MEMBRANE_TYPE_NAME):
+        issues.extend(_bending_loss_issues(vctx, settings_values))
     issues.extend(_periodic_issues(vctx, physics_spec, settings_values, path, one_d))
     issues.extend(_solver_issues(vctx, physics_spec, settings_values, path, one_d))
     issues.extend(_sweep_issues(vctx, physics_spec, settings_values, path))
@@ -1337,6 +1406,10 @@ def _sweep_issues(vctx, physics_spec, settings_values, path) -> list:
         issues.append(Issue('warning', path, "sweep_method 'modal' with a loss_factor that differs between materials "
                                              '(or depends on position): the modes do not decouple the loss, so the '
                                              "modal result is approximate; check the logged residual or use 'adaptive'"))
+    if _materials_setting(vctx, BENDING_LOSS_ARRAY):
+        issues.append(Issue('warning', path, f"sweep_method 'modal' with {BENDING_LOSS_ARRAY}: the loss sits at the "
+                                             'clamped edges, so the modes do not decouple it; check the logged residual '
+                                             "or use 'adaptive'"))
     return issues
 
 
@@ -1417,7 +1490,7 @@ def _port_strip_flops(settings_values, mesh, context) -> float:
     if _plate(context):
         pencils = _plate_port_pencils(mesh, context) or [4.0 * math.sqrt(float(mesh.n_nodes))]
         return (PLATE_STRIP_EIG_FLOPS + PLATE_STRIP_DTN_FLOPS) * sum(pencil ** 3 for pencil in pencils) / len(pencils)
-    eig = PLATE_STRIP_EIG_FLOPS if context.material_sets(LOSS_ARRAY) else FILM_STRIP_EIG_FLOPS
+    eig = PLATE_STRIP_EIG_FLOPS if context.material_sets(LOSS_ARRAY) else FILM_STRIP_EIG_FLOPS   # a film's guide: T
     size = element_order(settings_values) * math.sqrt(float(mesh.n_nodes))
     return (eig + PLATE_STRIP_DTN_FLOPS) * size ** 3
 
@@ -1426,6 +1499,11 @@ def _plate(context) -> bool:
     """A selected material sets bending_stiffness (the plate elements). Estimates only: a literal 0 counts as unset
     here, while the solver (MembraneBase.prepare) and validation (_materials_setting) switch on any value."""
     return bool(context.material_sets(BENDING_ARRAY))
+
+
+def _complex_stiffness(context) -> bool:
+    """A loss that makes K complex: loss_factor or bending_loss_factor."""
+    return bool(context.material_sets(LOSS_ARRAY) or context.material_sets(BENDING_LOSS_ARRAY))
 
 
 def _feature_count(context, *types) -> int:
@@ -1493,7 +1571,7 @@ def _complex_pencil(settings_values, context) -> bool:
     eigen solve's factor complex."""
     bloch = any(_bloch_wavenumber(settings_values, axis) != 0.0 for axis in _periodic_axes(settings_values))
     ports = context.spec.study.type == EIGENFREQUENCY_STUDY and bool(_feature_count(context, 'port'))
-    return (bool(_pml_faces(settings_values)) or bloch or ports or bool(context.material_sets('loss_factor'))
+    return (bool(_pml_faces(settings_values)) or bloch or ports or _complex_stiffness(context)
             or _viscous(context))
 
 
@@ -1501,7 +1579,7 @@ def _response_term_bytes(settings_values, context) -> tuple:
     """Value bytes of fem.harmonic's frequency_response pencil terms (K, M, + C with rayleigh damping) in their own
     dtype: K complex with a loss factor or a PML stretch, M and C only with a PML."""
     pml = bool(_pml_faces(settings_values))
-    terms = (COMPLEX128_BYTES if pml or context.material_sets(LOSS_ARRAY) else 8, COMPLEX128_BYTES if pml else 8)
+    terms = (COMPLEX128_BYTES if pml or _complex_stiffness(context) else 8, COMPLEX128_BYTES if pml else 8)
     return terms + ((COMPLEX128_BYTES if pml else 8,) if _viscous(context) else ())
 
 
@@ -1740,7 +1818,9 @@ def _memory_estimate(settings_values, mesh, context):
 _LOSSY = r'\left( 1 + \mathrm{j} \eta \right)'
 _MEMBRANE_SYMBOLS = (('w', 'out-of-plane displacement (complex amplitude of exp(j omega t))'),
                      ('T', 'tension of the film [N/m] (stress times thickness; a coupled solid can add to it)'),
-                     (r'\rho_{s}', 'mass per area [kg/m^2]'), (r'\eta', 'loss factor'),
+                     (r'\rho_{s}', 'mass per area [kg/m^2]'),
+                     (r'\eta', 'loss factor (a bending loss factor adds to it in the bending term, or as edge terms of a '
+                               'film)'),
                      (r'\omega', 'angular frequency, 2 pi f'), ('p', 'pressure on the film [Pa]'))
 _BENDING_SYMBOLS = (('D', 'bending stiffness of a plate, E h^3 / 12 (1 - nu^2)'),)
 
@@ -2069,7 +2149,7 @@ def _build_items(settings_values, mesh, context, nnz) -> tuple:
     items = list(scalar_harmonic_build_items(
         mesh, order, elements=film * int(mesh.n_elements), dofs=_triangle_dofs(settings_values, mesh, context),
         stored_entries=nnz,
-        pml=bool(_pml_faces(settings_values)), complex_stiffness=bool(context.material_sets(LOSS_ARRAY)),
+        pml=bool(_pml_faces(settings_values)), complex_stiffness=_complex_stiffness(context),
         extra_stiffness_parts=int(plate) + int(bool(_feature_count(context, 'port'))), counter=assemblies,
         seconds_counter=seconds))
     if plate:   # bending_fem element blocks; interior edges <= mesh edges, 12 x 12 blocks of both sides' P2 dofs
@@ -2147,7 +2227,7 @@ def _time_estimate(settings_values, mesh, context):
         sweep = frequency_sweep_counts(context)
         cudss = resolved_back_end(context.solvers) in CUDSS_BACK_ENDS
         pml = bool(_pml_faces(settings_values)) and triangles
-        stiffness_bytes = 16 if pml or context.material_sets(LOSS_ARRAY) else 8
+        stiffness_bytes = 16 if pml or _complex_stiffness(context) else 8
         # ports add their DtN block per frequency (frequency_terms): on a DevicePencil at slots mapped once
         # (factorize_pencil extra=, a few entries), else with the reduced operator by pattern_sum on the host
         ports = _feature_count(context, 'port')
@@ -2460,7 +2540,8 @@ _FEATURES = (
                 description='w = 0 on the selected outer faces (window edge) and object outlines (triangles; 1D: the '
                             'ends x_lo / x_hi); with a bending_stiffness also dw/dn = 0 (1D: w\' = 0; triangles: '
                             'weakly, Nitsche, on each side of an outline). Unheld edges are free (zero transverse force '
-                            'and moment). A clamp beats a line force on the same face; not on a periodic face. Line '
+                            'and moment). With bending_loss_factor most of the loss sits here. '
+                            'A clamp beats a line force on the same face; not on a periodic face. Line '
                             'objects: clamped_line.',
                 apply=_apply_clamped, validate=_validate_boundary_feature, grids=_GRIDS),
     FeatureType('clamped_line', 'Clamped line', 'boundary_condition', 'line', object_kinds=('line',),
@@ -2577,7 +2658,7 @@ _FEATURES = (
                             'time, thermal noise (python -m open_sol describe KerrResonator). '
                             'With ports the last columns are the '
                             f"energy decay rates [rad/s] {LOSS_RATE_COLUMN}<port> through each port (all its guide "
-                            f"modes) and {LOSS_RATE_COLUMN}{INTERNAL_LOSS} (loss_factor and any PML), whose sum is 2 "
+                            f"modes) and {LOSS_RATE_COLUMN}{INTERNAL_LOSS} (loss_factor, bending_loss_factor, any PML), whose sum is 2 "
                             'Im(omega) = 2 pi frequency / q_factor: rate = power / energy of the resonance, the '
                             'evanescent near field outside the ports counted in the energy, so that a port with '
                             'guided modes only below their cut-off has rate 0. The sum is exact; the shares hold to '
@@ -2735,7 +2816,9 @@ _DESCRIPTION = (
     'Tensioned film, optionally with plate bending (a tensioned Kirchhoff plate), time-harmonic (exp(+j omega t)): D '
     '(1 + j eta) del^4 w - div(T (1 + j eta) grad w) - rho_s omega^2 w = p, w the out-of-plane displacement [m], T the '
     'tension tensor [[tension_xx, tension_xy], [tension_xy, tension_yy]] (material + coupled_tension_* slots), D = '
-    'bending_stiffness, rho_s = areal_density, eta = loss_factor, p the pressure load. Waves travel at c = sqrt(T / '
+    'bending_stiffness, rho_s = areal_density, eta = loss_factor (bending_loss_factor adds to it in the '
+    'bending term, or as closed-form edge and curvature terms of a film without plate elements), p the '
+    'pressure load. Waves travel at c = sqrt(T / '
     'rho_s). 2D models on triangles (complex Lagrange P2 / P1; with D the C0 interior penalty plate form on P2, clamps '
     'holding dw/dn = 0 weakly); 1D models on line elements over the cells (Hermite cubic with D): a string / plate '
     'strip, or the cross-section of a guide along y with axial_wavenumber. An element with no tension, areal_density or '
@@ -2764,7 +2847,7 @@ _UNSET_VALUES = (UnsetValue(
     'loss', ('loss_factor',),
     'the film is not damped there, so the Q factor and the amplitude at a resonance leave it out',
     'Set loss_factor (about 1 / Q of the film); 0 says that no loss is meant.',
-    instead=('rayleigh_alpha', 'rayleigh_beta'),
+    instead=('rayleigh_alpha', 'rayleigh_beta', 'bending_loss_factor'),
     level=lambda vctx, physics_spec, settings_values: '' if vctx.study_type == TIME_DEPENDENT_STUDY else 'warning',
     concerns=lambda vctx, material, properties, poles: evaluates_to(
         properties.get('areal_density'), vctx.parameters, lambda value: value > 0.0)),)

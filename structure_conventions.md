@@ -13,11 +13,12 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
 
 - `open_sol/simulation.py`: `Simulation`, the scripting API. `open_sol/__main__.py`: the CLI over `api/`.
 - `open_sol/api/`: headless entry points: run, check, describe, selftest, Results, apps, fab layouts, circuits.
-- `open_sol/api_reference.md`: the `describe()` text, very long: read slices by its Contents, or ask for less:
-  `python -m open_sol describe WORDS` searches it, `describe examples WORDS` the templates and example
-  models, `describe TOPIC` shows one topic (one over 20 kB as one line per part; `--full`: all of it), `describe
-  TOPIC.NAME` one part, `describe TOPIC TOPIC` each. It finds the Python tools for scripts too, though the file does
-  not hold them: `describe KerrResonator`, `describe open_sol.circuit`.
+- The reference of every type, setting, result, file format and command is a command, not a file (CPU only, seconds):
+  `python -m open_sol describe` lists the topics, `describe WORDS` searches, `describe examples WORDS` the templates
+  and example models, `describe TOPIC` shows one topic (one over 20 kB as one line per part; `--full`: all of it),
+  `describe TOPIC.NAME` one part, `describe TOPIC TOPIC` each. It finds the Python tools for scripts too:
+  `describe KerrResonator`, `describe open_sol.circuit`. To grep the whole text, `describe --update-reference` writes
+  `open_sol/api_reference.md` and `api_templates.md`: local copies outside git, current only when just written.
 - `open_sol/core/`: constants (import, never redefine), grids and Domains, MaterialGrid, backends and kernel twins,
   memory, tensor-mesh diffusion, design regions, mirror planes, electrical circuits. Its sub file also for: a kernel, a
   host sync, device memory, mirror planes, polar or 3D tensor grids, run-time operations.
@@ -65,10 +66,10 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
 - A new allocation changes the memory estimate, a new amount of work the run-time estimate, in the same edit
   ("Estimates mirror the solver").
 - cupy, scipy and every optional package are imported as "Import rules" says: open_sol must import without them.
-- A changed help text, registry entry, template or library value outdates `api_reference.md` and `api_templates.md`; a
-  new, moved or removed module or a changed first docstring sentence outdates `structure_index.md`. All three are
-  written by `python -m open_sol describe --update-reference` (in the repository root), never by hand; self-tests fail
-  while they differ. Every module starts with a docstring whose first sentence says what it holds.
+- A new, moved or removed module or a changed first docstring sentence outdates `structure_index.md`: write it with
+  `python -m open_sol describe --update-index` (in the repository root), never by hand; self-test
+  structure_index_current fails while it differs. Every module starts with a docstring whose first sentence says what
+  it holds. Help texts, registry entries, templates and library values need no generated file.
 - A gotcha that a user can meet belongs in a help text or a validation message, not in these files.
 - Texts state tolerances and settings as they are: no 'not yet run' or 'first estimate'.
 - `ruff check --select F open_sol tools_profilers examples` stays clean; a false F821 or a re-export (F401) gets a

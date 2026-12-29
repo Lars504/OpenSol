@@ -34,7 +34,7 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 - Repeated help texts stay identical word for word: consecutive params then share one entry, and the reference prints a
   long text once.
 - The command shows a text over `describe.SHORT_VIEW_CHARS` in its short view (`describe_brief`), which has to stay
-  below that itself; Python `describe(topic)`, `--json`, `--out` and the reference files always give the whole.
+  below that itself; Python `describe(topic)`, `--json`, `--out` and `--update-reference` always give the whole.
 - A line of the results notes that starts with the name of a command, summary key or function is a part of its own
   (`describe results.summary_json.build`, `describe Results.field`): start new lines so (`describe_search._NOTE_PART`).
 - describe shows a long description or help text as a list, an item per sentence and a sub-item per part between

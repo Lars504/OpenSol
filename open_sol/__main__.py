@@ -17,7 +17,7 @@ from .api.layout_check import read_rules
 from .api.photonic_circuits import RESULT_FILE, VARIATION_FILE, save_circuit_failure
 from .core import host_memory
 from .io.results_io import json_safe, load_summary, write_json
-from .model.describe import SELFTEST_ABOUT, SHORT_VIEW_CHARS, UnknownTopicError, reference_files
+from .model.describe import SELFTEST_ABOUT, SHORT_VIEW_CHARS, UnknownTopicError, package_source, reference_files
 from .model.expressions import error_message, evaluate_parameters
 from .model.layout_rules import RULES, rule_of_text, violation_text
 from .model.parameter_study import yield_text
@@ -69,8 +69,11 @@ def _build_parser():
     target = describe_parser.add_mutually_exclusive_group()
     target.add_argument('--out', metavar='FILE', help='write the text to FILE (UTF-8, LF line ends)')
     target.add_argument('--update-reference', action='store_true',
-                        help=f'rewrite {api.API_REFERENCE_PATH.name} and {api.API_TEMPLATES_PATH.name} next to the '
-                             f'package (full text only) and, in a repository checkout, {STRUCTURE_INDEX_PATH.name}')
+                        help=f'write the full text into {api.API_REFERENCE_PATH.name} and '
+                             f'{api.API_TEMPLATES_PATH.name} in the package folder (local copies, not in git) and, '
+                             f'in a repository checkout, {STRUCTURE_INDEX_PATH.name}')
+    target.add_argument('--update-index', action='store_true',
+                        help=f'rewrite only {STRUCTURE_INDEX_PATH.name}, the module index of a repository checkout')
     length = describe_parser.add_mutually_exclusive_group()
     length.add_argument('--brief', action='store_true',
                         help='a short view: one line per part of the topic (no topic: one line per topic; a search for '
@@ -443,19 +446,24 @@ def _offset_values(text):
 # ---- commands ----
 def _describe(args):
     """describe: markdown (or --json) to stdout, to --out FILE, or into api_reference.md + api_templates.md (+
-    structure_index.md in a checkout) (--update-reference). Long texts come short on stdout, whole with --full and in
-    files. Nothing found: exit 2, the closest on stderr (--json: their record on stdout too)."""
+    structure_index.md in a checkout) (--update-reference), or that index alone (--update-index). Long texts come
+    short on stdout, whole with --full and in files. Nothing found: exit 2, the closest on stderr (--json: their record
+    on stdout too)."""
     topic = ' '.join(args.topic) if args.topic else None
-    if args.update_reference and (topic is not None or args.json or args.brief or args.search):
-        return _usage_error('--update-reference writes the full text reference; it takes no topic, --brief, --search '
-                            'or --json')
+    update = args.update_reference or args.update_index
+    if update and (topic is not None or args.json or args.brief or args.search):
+        return _usage_error('--update-reference and --update-index write whole files: they take no topic, --brief, '
+                            '--search or --json')
+    if args.update_index and not CONVENTIONS_PATH.is_file():
+        return _usage_error('--update-index: this package is no repository checkout, it has no module index')
     if args.search and topic is None:
         return _usage_error('--search needs the words to search for')
     if args.brief and args.json:
         return _usage_error('--brief is a text view, --json gives the whole structure: choose one')
     try:
-        if args.update_reference:
-            texts = {api.API_REFERENCE_PATH.parent / name: text for name, text in reference_files().items()}
+        if update:
+            texts = {} if args.update_index else {api.API_REFERENCE_PATH.parent / name: text for name, text
+                                                  in reference_files(source=package_source()).items()}
             if CONVENTIONS_PATH.is_file():   # the module index lives beside structure_conventions.md
                 texts[STRUCTURE_INDEX_PATH] = structure_index_text()
         elif args.json:
@@ -470,10 +478,10 @@ def _describe(args):
     except RuntimeError as exc:   # describe's documentation check: help text missing or extra in the registry tables
         print(f'open_sol describe: {exc}', file=sys.stderr)
         return 1
-    if not (args.update_reference or args.out is not None):
+    if not (update or args.out is not None):
         sys.stdout.write(text)
         return 0
-    if not args.update_reference:
+    if not update:
         texts = {Path(args.out): text}
     for target, target_text in texts.items():
         target.parent.mkdir(parents=True, exist_ok=True)

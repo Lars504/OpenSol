@@ -65,7 +65,7 @@ def structure_index_text() -> str:
     """structure_index.md: header, a Contents of line ranges per folder, then one section per folder."""
     header = [f'# {ROOT_PACKAGE} module index', '',
               'Generated from the module docstrings (first sentence each) by `python -m open_sol describe '
-              '--update-reference`; selftest structure_index_current fails while this file differs. Edit the '
+              '--update-index`; selftest structure_index_current fails while this file differs. Edit the '
               'docstring, never this file. Read the folders you work in by their line range (offset / limit).', '',
               '## Contents', '']
     sections = _folder_sections()

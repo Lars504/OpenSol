@@ -3,8 +3,9 @@ j eta) grad w) - rho_s omega^2 w = p (material + coupled tension, plate bending,
 per PML reference, the eigenfrequency / frequency_response study hooks, harmonic probes and the per-element phasor
 state. Host numpy (scipy in fem)."""
 # exp(+j omega t); w = out-of-plane displacement [m], T = tension tensor [N/m] (sigma h of a film), D = bending stiffness
-# [N m] (E h^3 / 12 (1 - nu^2)), rho_s = areal density [kg/m^2], eta = loss factor, p = pressure [Pa]. A plate (bending)
-# solve runs when any material sets bending_stiffness (the optional array exists at prepare): Hermite line elements in
+# [N m] (E h^3 / 12 (1 - nu^2)), rho_s = areal density [kg/m^2], eta = loss factor, p = pressure [Pa]. The
+# loss of the material, eta_b, adds to eta in the D term alone; a film without plate elements takes it from
+# bending_loss.py. A plate (bending) solve runs when any material sets bending_stiffness (the optional array exists at prepare): Hermite line elements in
 # 1D, the C0 interior penalty form on P2 triangles. A hole is an element with rho_s <= 0, every tension component 0
 # (material + coupled) and no bending stiffness: it carries no dofs and its outline is a free edge. Subclasses
 # (solver_fem: triangles, solver_line: 1D) provide the geometry: _prepare_geometry, _element_values, _field_array,
@@ -29,8 +30,9 @@ from ...fem.harmonic_resonances import solve_damped_resonances, solve_harmonic_r
 from ...fem.resonance_search import solve_resonances_at_targets, solve_resonances_in_band
 from ...fem.reduced_outputs import field_policy, wants_fields
 from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
-from .materials import (ALPHA_ARRAY, BENDING_ARRAY, BETA_ARRAY, COEFFICIENT_ARRAYS, COUPLED_PRESSURE_SLOT,
-                        COUPLED_TENSION_SLOTS, DENSITY_ARRAY, LOSS_ARRAY, MEMBRANE_SCHEMA, POISSON_ARRAY, SHEET_MODULUS_ARRAY,
+from .bending_loss import LAYER_CONSEQUENCE, LAYER_REFUSE, LAYER_WARN, layer_text
+from .materials import (ALPHA_ARRAY, BENDING_ARRAY, BENDING_LOSS_ARRAY, BETA_ARRAY, COEFFICIENT_ARRAYS, COUPLED_PRESSURE_SLOT,
+                        COUPLED_TENSION_SLOTS, DENSITY_ARRAY, FILM_BENDING_ARRAY, LOSS_ARRAY, MEMBRANE_SCHEMA, POISSON_ARRAY, SHEET_MODULUS_ARRAY,
                         TENSION_ARRAYS)
 from .renderer import STATE_FIELD_NAMES
 
@@ -63,8 +65,9 @@ class EnergyMonitor:
 class MembraneCoefficients:
     """Host float64 per element: tension components [N/m] (material + coupled), loss factor, areal density, bending
     stiffness [N m] and plate Poisson ratio (0 without a plate), the hole mask, whether any loss is set (complex
-    operator), and the viscous damping coefficients rayleigh_alpha [1/s] / rayleigh_beta [s] (C = alpha M + beta K per
-    element; 0 when unset)."""
+    operator), the viscous damping coefficients rayleigh_alpha [1/s] / rayleigh_beta [s] (C = alpha M + beta K per
+    element; 0 when unset), the loss factor of the bending term alone and the bending stiffness of a film without plate
+    elements [N m] (bending_loss.py; 0 when unset)."""
     tension_xx: np.ndarray
     tension_yy: np.ndarray
     tension_xy: np.ndarray
@@ -76,6 +79,8 @@ class MembraneCoefficients:
     poisson: np.ndarray
     alpha: np.ndarray
     beta: np.ndarray
+    bending_loss: np.ndarray
+    film_bending: np.ndarray
 
     @property
     def viscous(self) -> bool:
@@ -87,8 +92,15 @@ class MembraneCoefficients:
         return self.density * self.alpha
 
     def complex_bending(self) -> np.ndarray:
-        """D (1 + j eta) per element (complex128 with loss, else float64)."""
+        """D (1 + j (eta + eta_b)) per element (complex128 with a loss, else float64)."""
+        if self.bending_lossy:
+            return self.bending * (1.0 + 1j * (self.loss + self.bending_loss))
         return self.bending * (1.0 + 1j * self.loss) if self.lossy else self.bending.copy()
+
+    @property
+    def bending_lossy(self) -> bool:
+        """Any element has a loss of its bending term alone."""
+        return bool(np.any(self.bending_loss != 0.0))
 
     def wave_speed(self, elements, omega=0.0) -> float:
         """Largest phase speed [m/s] over the elements (bool mask) with mass and a restoring force: of the propagating
@@ -107,6 +119,14 @@ class MembraneCoefficients:
         if not usable.any():
             return 0.0
         return float(np.sqrt(np.max(squared[usable])))
+
+
+def tension_tensor(xx, yy, xy) -> np.ndarray:
+    """(n, 2, 2) symmetric tension tensor [N/m] of its components (n,)."""
+    tensor = np.empty((len(xx), 2, 2))
+    tensor[:, 0, 0], tensor[:, 1, 1] = xx, yy
+    tensor[:, 0, 1] = tensor[:, 1, 0] = xy
+    return tensor
 
 
 class MembraneBase(PhysicsSolver):
@@ -357,15 +377,18 @@ class MembraneBase(PhysicsSolver):
         loss, density = material(LOSS_ARRAY), material(DENSITY_ARRAY)
         bending, poisson = material(BENDING_ARRAY), material(POISSON_ARRAY)
         alpha, beta = material(ALPHA_ARRAY), material(BETA_ARRAY)
+        bending_loss, film_bending = material(BENDING_LOSS_ARRAY), material(FILM_BENDING_ARRAY)
         for name, values in (*tension.items(), (LOSS_ARRAY, loss), (DENSITY_ARRAY, density), (BENDING_ARRAY, bending),
-                             (POISSON_ARRAY, poisson), (ALPHA_ARRAY, alpha), (BETA_ARRAY, beta)):
+                             (POISSON_ARRAY, poisson), (ALPHA_ARRAY, alpha), (BETA_ARRAY, beta),
+                             (BENDING_LOSS_ARRAY, bending_loss), (FILM_BENDING_ARRAY, film_bending)):
             if not np.all(np.isfinite(values)):
                 raise ValueError(f'{self._label()}: {name} is not finite in every element')
         if (density < 0.0).any():
             raise ValueError(f'{self._label()}: areal_density must be >= 0 in every element (min {density.min():.4g} '
                              'kg/m^2)')
         damping_check = self.damping_check or model_check_of(self.domain)
-        for name, values, unit in ((LOSS_ARRAY, loss, ''), (ALPHA_ARRAY, alpha, ' 1/s'), (BETA_ARRAY, beta, ' s')):
+        for name, values, unit in ((LOSS_ARRAY, loss, ''), (ALPHA_ARRAY, alpha, ' 1/s'), (BETA_ARRAY, beta, ' s'),
+                                   (BENDING_LOSS_ARRAY, bending_loss, '')):
             if (values < 0.0).any():
                 damping_check.refuse(f'{self._label()}: {name} must be >= 0 in every element (min {values.min():.4g}'
                                      f'{unit})', 'negative damping feeds energy into the film: resonances grow '
@@ -381,13 +404,58 @@ class MembraneBase(PhysicsSolver):
         if hole.all():
             raise ValueError(f'{self._label()}: no element has tension or areal_density, so there is no membrane: '
                              'assign a material with tension and areal_density')
+        self._check_bending_loss(bending, bending_loss, film_bending, hole)
         self._coefficients = MembraneCoefficients(tension['tension_xx'], tension['tension_yy'],
                                                   tension['tension_xy'], loss, density, hole, bool(np.any(loss != 0.0)),
-                                                  bending, poisson, alpha, beta)
+                                                  bending, poisson, alpha, beta, bending_loss, film_bending)
         self._coefficients_dirty = False
         self._coefficients_applied = False
         self._drop_derived_operators()   # those of the old coefficients
         return self._coefficients
+
+    def _check_bending_loss(self, bending, bending_loss, film_bending, hole) -> None:
+        """ValueError for a bending loss without a bending stiffness to act on, for both kinds of bending stiffness in
+        one model and for a film stiffness off quadratic elements."""
+        if (film_bending < 0.0).any():
+            raise ValueError(f'{self._label()}: {FILM_BENDING_ARRAY} must be >= 0 in every element (min '
+                             f'{film_bending.min():.4g} N m)')
+        if self.bending and film_bending.any():
+            raise ValueError(f'{self._label()}: {FILM_BENDING_ARRAY} and {BENDING_ARRAY} in one model: with '
+                             f'{BENDING_ARRAY} the whole film is a plate, whose bending is solved; set one of the two')
+        bare = np.flatnonzero((bending_loss != 0.0) & (bending + film_bending == 0.0) & ~hole)
+        if bare.size:
+            raise ValueError(f'{self._label()}: {BENDING_LOSS_ARRAY} acts on the bending of the film, but the film '
+                             f'{self._places_text(bare)} has no bending stiffness: set {FILM_BENDING_ARRAY} (a film '
+                             f'that stays a film) or {BENDING_ARRAY} (a plate)')
+        if np.any(bending_loss * film_bending != 0.0) and self.order != 2:
+            raise ValueError(f'{self._label()}: {BENDING_LOSS_ARRAY} needs discretization quadratic (the curvature of '
+                             'the film)')
+
+    def _material_tension(self) -> np.ndarray:
+        """(n_elements, 2, 2) tension tensor [N/m] of the materials alone, without the coupled slots."""
+        materials = self.domain.materials
+        present = set(materials.property_names())
+        xx, yy, xy = (self._host_array(getattr(materials, name)) if name in present else np.zeros(self._n_elements())
+                      for name in TENSION_ARRAYS)
+        return tension_tensor(xx, yy, xy)
+
+    def _refuse_slack_layer(self, elements) -> None:
+        raise ValueError(f'{self._label()}: {BENDING_LOSS_ARRAY}: the film {self._places_text(elements)} has no tension '
+                         'across a clamped edge or a kink there, so it has no thin edge layer whose loss is known: solve '
+                         f'the bending instead ({BENDING_ARRAY} in place of {FILM_BENDING_ARRAY})')
+
+    def _judge_layers(self, elements, ratios) -> None:
+        """Refuse or warn when the first plate elements at the clamped edges are too high for the edge layer that holds
+        most of the bending loss (bending_loss.LAYER_WARN / LAYER_REFUSE)."""
+        if not ratios.size or ratios.max() <= LAYER_WARN:
+            return
+        worst = float(ratios.max())
+        text = (f'{BENDING_LOSS_ARRAY}: {layer_text(worst)} ({self._element_places(elements[np.argsort(-ratios)])})')
+        if worst > LAYER_REFUSE:
+            model_check_of(self.domain).refuse(f'{self._label()}: {text}', LAYER_CONSEQUENCE,
+                                               key=(self.name, BENDING_LOSS_ARRAY, 'layer'))
+        else:
+            model_check_of(self.domain).warn(f'{self._label()}: {text}', key=(self.name, BENDING_LOSS_ARRAY, 'layer'))
 
     def _ready_system(self, omega_reference):
         """The harmonic system for a PML reference angular frequency [rad/s] (rebuilt when the PML stretch changes),
@@ -1053,7 +1121,8 @@ class MembraneBase(PhysicsSolver):
         masked = replace(coefficients, tension_xx=coefficients.tension_xx * weight,
                          tension_yy=coefficients.tension_yy * weight, tension_xy=coefficients.tension_xy * weight,
                          density=coefficients.density * weight, bending=coefficients.bending * weight,
-                         alpha=coefficients.alpha * 0.0, beta=coefficients.beta * 0.0)
+                         alpha=coefficients.alpha * 0.0, beta=coefficients.beta * 0.0,
+                         bending_loss=coefficients.bending_loss * 0.0)
         pml = self._pml_of[3] if self._pml_of is not None else None
         copy = self._new_system(pml, ports=False)
         self._apply_coefficients(copy, masked)

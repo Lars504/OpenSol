@@ -21,6 +21,10 @@ examples/**/*.png
 # Machine run-time profiles (python -m open_sol profile)
 time_profiles/
 
+# The written copy of the reference (python -m open_sol describe --update-reference)
+/open_sol/api_reference.md
+/open_sol/api_templates.md
+
 # Files kept between runs on this machine: mesh cache, GUI settings, viewer pages (core/local_data.py)
 /local_data/
 

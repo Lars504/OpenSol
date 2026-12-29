@@ -8,7 +8,7 @@ free rigid motions of a body in the plane. Host numpy."""
 import numpy as np
 
 from ...fem.dofs import bloch_master_map, bloch_masters
-from .bloch3d import BlochCell3D
+from .bloch3d import BlochCell3D, rigid_rows
 
 AXES_2D = ('x', 'y')
 _RANK_TOLERANCE = 1e-9
@@ -64,17 +64,23 @@ def triangle_bloch_cell(dofs, periodic, wavenumbers) -> BlochCell3D:
     return _cell(master, phase, periodic, wavenumbers, points.max(axis=0) - points.min(axis=0))
 
 
-def planar_free_motions(held_x, held_y, winds) -> int:
-    """Free rigid motions (0 - 3: two translations and the rotation) of a body whose u_x is held at the points held_x
-    (n, 2) and u_y at held_y (m, 2); winds: it continues into its own image, which excludes the rotation."""
+def planar_null_basis(held_x, held_y, winds, centre) -> tuple:
+    """(null basis (3, r), centre (2,), scale) of the free rigid motions (two translations, the turn; bloch3d.rigid_rows
+    at (x - centre) / scale) of a body whose u_x is held at the points held_x (n, 2) and u_y at held_y (m, 2) (without
+    any: about `centre`); winds: it continues into its own image, which excludes the turn."""
     at = np.concatenate([held_x, held_y])
-    rows = np.zeros((len(at) + 1, 3))
-    rows[-1, 2] = float(winds)
-    if len(at):
-        relative = at - at.mean(axis=0)
-        relative /= float(np.abs(relative).max()) or 1.0
-        n_x = len(held_x)
-        rows[:n_x, 0], rows[:n_x, 2] = 1.0, -relative[:n_x, 1]
-        rows[n_x:-1, 1], rows[n_x:-1, 2] = 1.0, relative[n_x:, 0]
-    singular = np.linalg.svd(rows, compute_uv=False)
-    return 3 - int(np.count_nonzero(singular > _RANK_TOLERANCE * max(singular[0], 1e-300)))
+    centre = at.mean(axis=0) if len(at) else np.asarray(centre, dtype=np.float64)
+    relative = at - centre
+    scale = float(np.abs(relative).max(initial=0.0)) or 1.0
+    component = np.repeat([0, 1], [len(held_x), len(held_y)])
+    turn = np.zeros((3, 3))   # with two zero rows: three singular vectors always
+    turn[0, 2] = float(winds)
+    _, singular, right = np.linalg.svd(np.concatenate([rigid_rows(relative / scale, component), turn]),
+                                       full_matrices=False)
+    rank = int(np.count_nonzero(singular > _RANK_TOLERANCE * max(singular[0], 1e-300)))
+    return right[rank:].T, centre, scale
+
+
+def planar_free_motions(held_x, held_y, winds) -> int:
+    """Number (0 - 3) of the free rigid motions of planar_null_basis."""
+    return planar_null_basis(held_x, held_y, winds, (0.0, 0.0))[0].shape[1]

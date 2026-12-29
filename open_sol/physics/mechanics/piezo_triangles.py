@@ -16,7 +16,7 @@ stepping."""
 # free set, the prestress).
 # Bloch cell: u and phi on the hi side = phase x lo side (bloch2d cells of both maps). k L a multiple of pi: real ties,
 # a symmetric pencil; else a general complex LU per frequency (piezo.BlochHarmonicSystem). Electrode voltages are those
-# of the cell's own fingers, the next period carries them x exp(-j k L).
+# of the cell's own fingers, the next period carries them x exp(-j k L). Static states: phase 1 (bloch3d header).
 # Prestress: K_sigma of the total static stress C S - beta dT + sigma0 - e^T E on the K_uu block (modes: every load,
 # voltage and charge; a driven response: initial stress, thermal strain and pyroelectric charge with holds and voltages
 # at 0, the loads and voltages being its drive). The material constants stay those of the unstressed crystal.
@@ -44,7 +44,7 @@ from .frequency_response import FrequencyPoint
 from .piezo import ELECTRODE_CONNECTIONS, RESISTIVE_LOAD, Electrode, PiezoSystem
 from .pml2d import ring_only_dofs
 from .solver import PLANE_STRAIN
-from .solver_common import DTYPE, HarmonicOperators, _copy_or_none, host_array
+from .solver_common import DTYPE, PHASE_ONE_TEXT, HarmonicOperators, _copy_or_none, host_array
 from .solver_fem import SolidMechanicsFEMPhysics
 from .structural_dynamics import STEP_RTOL, LinearDynamics, dynamic_operators
 
@@ -211,7 +211,9 @@ class PiezoSolidFEMPhysics(SolidMechanicsFEMPhysics):
                        for electrode in self._electrodes],
             np.arange(n_vector), n_vector + np.arange(full.n_dofs), system.held[system.dofs.global_ids], self._label,
             potential_active=potential_active, runtime=system.runtime, previous=previous,
-            require_ground=system.bloch is None or system.bloch.trivial, components=COMPONENTS, bloch=self._bloch_ties)
+            # a static state is periodic at phase 1, where a constant potential is free whatever bloch_k is
+            require_ground=system.bloch is None or system.bloch.trivial or self.prestressed, components=COMPONENTS,
+            bloch=self._bloch_ties)
         self._coupled_pencil = None
 
     def _check_transverse_isotropy(self) -> None:
@@ -371,11 +373,9 @@ class PiezoSolidFEMPhysics(SolidMechanicsFEMPhysics):
         system = self.system
         if system.operator_dirty:
             self._assemble()
-        if system.n_rigid_motions:
-            raise ValueError(f'{self._label()}: {system.n_rigid_motions} rigid motion(s) of the solid are free '
-                             '(supports missing), so a static solve is not available: add supports that stop every '
-                             'rigid motion')
+        self._refuse_free_body('a static solve')
         load = self._total_load()
+        self._piezo_system.set_static_cell(system.static_gauge(), system.dead_load)
         solution, product = self._piezo_system.solve_static(load, system.fixed_values(), self._piezo_counters,
                                                             self._pyroelectric_load())
         n_vector = self._n_vector
@@ -384,7 +384,7 @@ class PiezoSolidFEMPhysics(SolidMechanicsFEMPhysics):
         self.selected_resonance = None
         self._write_outputs()
         self._potential = np.array(solution[n_vector:])
-        self._electrode_values = self._piezo_system.electrode_values(solution, product)
+        self._electrode_values = self._piezo_system.electrode_values(solution, product, static=True)
         self._loads_dirty = False
 
     def solve_static_state(self, with_loads=True) -> str:
@@ -408,7 +408,9 @@ class PiezoSolidFEMPhysics(SolidMechanicsFEMPhysics):
                                'voltages are the harmonic drive), K_sigma = 0', None)
             return self._prestress[2]
         else:
-            solution, _ = self._piezo_system.solve_static(self._total_load(dead_loads=False), system.fixed_values(),
+            load = self._total_load(dead_loads=False)
+            self._piezo_system.set_static_cell(system.static_gauge(), system.dead_load)
+            solution, _ = self._piezo_system.solve_static(load, system.fixed_values(),
                                                           self._piezo_counters, pyroelectric, homogeneous=True)
             displacement = solution[:self._n_vector].reshape(-1, COMPONENTS)
             potential = solution[self._n_vector:]
@@ -417,6 +419,8 @@ class PiezoSolidFEMPhysics(SolidMechanicsFEMPhysics):
                     '-e^T E)')
         if system.pml is not None:
             text += '; the PML ring solved as a clamped elastic continuation'
+        if system.bloch is not None:
+            text += PHASE_ONE_TEXT
         stress = StressField(prescribed=None if initial is None else initial[:, rows], material=self._coefficients,
                              displacement=displacement, thermal=self._thermal_rows())
         geometric = system.geometric_stiffness(stress)

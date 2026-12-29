@@ -54,7 +54,8 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 LOSS_PROPERTIES, MATERIAL_PROPERTIES, MODAL_STUDIES, PHOTOELASTIC_P44_PARAM,
                                 PIEZO_MATERIAL_PROPERTIES_3D, PML_FACE_CONSEQUENCE,
                                 PYROELECTRIC_PROPERTIES, RIGID_CONNECTOR_FEATURE, ROLLER_FEATURES,
-                                STIFFNESS_TENSOR_PROPERTIES_3D, STRESS_STIFFENING_PARAM,
+                                STATIC_CELL_HELP, STATIC_CELL_STUDIES, STIFFNESS_TENSOR_PROPERTIES_3D,
+                                STRESS_STIFFENING_PARAM,
                                 SUPPORT_FEATURES, SYMMETRY_FEATURE, SYMMETRY_HELP, TED_MATERIAL_PROPERTIES,
                                 VISCOELASTIC_PROPERTIES, apply_body_force, apply_temperature_change, background_context,
                                 displacement_param, duffing_features, duffing_static_solves, eigen_search_issues,
@@ -65,10 +66,12 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 pyroelectric_solid_issues,
                                 pml_crossing_issues, pml_sweep_issues, prestress_issues, register_support,
                                 resonance_table_feature, solid_linear_solver, solid_scalar_dofs, solid_share,
-                                solid_study, static_background, stiff_material_names, stiffness_follows_state,
+                                solid_study, static_background, static_cell_issues, stiff_material_names,
+                                stiffness_follows_state,
                                 support_holders,
                                 support_result, symmetry_issues, thermoelastic_damping_feature, union_masks)
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, LINEAR_STATIC_STATE_PHASE,
+                                   PERIODIC_STATIC_ITEM,
                                    eigen_basis_counts, eigen_device_items, eigen_host_direct, factor_fill,
                                    harmonic_pencil_items, host_factor_items, linear_factor_items, pattern_sum_stream,
                                    split_eigen_items, split_linear_items)
@@ -303,8 +306,9 @@ def _periodic_params():
     cells of effective_properties: stationary)."""
     periodic = tuple(Param(
         f'periodic_{axis}', 'bool', False, label=f'Periodic {axis}',
-        help=('Tetrahedron mesh; eigenfrequency study, or a stationary one with an effective_properties feature '
-              '(bloch_k 0, no targets): the lo and hi faces of this axis are one Bloch-periodic pair, '
+        help=('Tetrahedron mesh; eigenfrequency, stationary and time_dependent studies (the last two with every bloch_k '
+              '0; effective_properties: the uniform material a cell stands for): the lo and hi faces of '
+              'this axis are one Bloch-periodic pair, '
               'u and phi on hi = on lo times exp(-j k L) (k its bloch_k, L the mesh extent along it, exp(+j omega t)). '
               'The faces must be meshed alike node for node (the builtin mesher does; gmsh writes periodic surfaces); '
               'supports and electrodes stay off them. Modes of P^H K P, P^H M P (complex Hermitian; real when every k '
@@ -312,10 +316,12 @@ def _periodic_params():
               'that meets one of the faces opposite a void has a free surface there. Every bloch_k 0: a free cell '
               'keeps its rigid translations (and the rotation about a single periodic axis; a piece that does not '
               'reach the next cell every rigid motion, at any bloch_k): set target_frequency > 0 (drops them) or hold '
-              'it; bloch_k 0 and piezoelectric needs a ground electrode (k != 0: none).'),
+              'it; bloch_k 0 and piezoelectric needs a ground electrode (k != 0: none). ' + STATIC_CELL_HELP
+              + 'stress_stiffening adds that static state (phase 1, whatever bloch_k is) to the modes.'),
         tip=(f'Makes the {axis} faces periodic: the model is one cell of an infinite periodic structure, such as a '
-             'phononic crystal or a wiring layer.\n\nOnly on a tetrahedron mesh, for an eigenfrequency study or the '
-             'effective material of a cell.')) for axis in _AXES)
+             'phononic crystal or a wiring layer.\n\nOnly on a tetrahedron mesh, for an eigenfrequency study, the '
+             'effective material of a cell or a stationary study, where it needs no supports (the cell keeps its '
+             'size).')) for axis in _AXES)
     bloch = tuple(Param(
         f'bloch_k{axis}', 'float', 0.0, label=f'Bloch wave vector {axis}', unit='rad/m',
         visible_if=((f'periodic_{axis}', (True,)),),
@@ -818,8 +824,8 @@ def _tetrahedra_factor_scales(settings_values, mesh, context) -> tuple:
 
 def _bloch_issues(vctx, physics_spec, settings_values, path, tetrahedra):
     """Periodic axes (Bloch cells): warning per bloch_k on a non-periodic axis (ignored); errors on a rectangular-cell
-    mesh, outside the eigenfrequency study, per support / electrode on a periodic face and for a cell free to slide
-    with every periodic bloch_k 0 at target_frequency 0 (singular K - 0 M); a unit cell of effective_properties:
+    mesh, outside the eigenfrequency and (every bloch_k 0) the stationary / time_dependent study, per support /
+    electrode on a periodic face and for a cell free to slide with every periodic bloch_k 0 at target_frequency 0 (singular K - 0 M); a unit cell of effective_properties:
     effective_cell_issues instead."""
     periodic = _periodic_axes(settings_values)
     issues = [Issue('warning', path, f'bloch_k{axis} = {_bloch_wavenumber(settings_values, axis):.4g} rad/m is '
@@ -834,12 +840,13 @@ def _bloch_issues(vctx, physics_spec, settings_values, path, tetrahedra):
         return issues
     if has_effective_cell(physics_spec):
         return issues
-    if vctx.study_type != EIGENFREQUENCY_STUDY:
+    if vctx.study_type in STATIC_CELL_STUDIES and _trivial_bloch_phase(settings_values):
+        issues.extend(static_cell_issues(vctx, physics_spec, settings_values, path, _held_components, _AXES))
+    elif vctx.study_type != EIGENFREQUENCY_STUDY:
         issues.append(Issue('error', path, f'periodic axes ({names}) are solved by the {EIGENFREQUENCY_STUDY} study '
-                                           '(Bloch bands per k) and, for the uniform material a cell stands for, by a '
-                                           f'stationary study with an effective_properties feature; the '
-                                           f'{vctx.study_type} study of a periodic cell is not available: turn '
-                                           'periodic_* off'))
+                                           '(Bloch bands per k) and, with every bloch_k 0, by the '
+                                           f"{' / '.join(STATIC_CELL_STUDIES)} studies; the {vctx.study_type} study of "
+                                           'this periodic cell is not available: turn periodic_* off'))
     for feature in physics_spec.features:
         if not (feature.enabled and (feature.type in SUPPORT_FEATURES or feature.type in _ELECTRODE_FEATURES)):
             continue
@@ -849,7 +856,8 @@ def _bloch_issues(vctx, physics_spec, settings_values, path, tetrahedra):
                                 f"{feature.type} on the periodic face(s) {', '.join(faces)}: a hold or electrode there "
                                 'would contradict its periodic image; select non-periodic faces (or objects inside '
                                 'the cell)'))
-    if _trivial_bloch_phase(settings_values) and not settings_values.get('target_frequency'):
+    if (vctx.study_type == EIGENFREQUENCY_STUDY and _trivial_bloch_phase(settings_values)
+            and not settings_values.get('target_frequency')):
         held = {axis for _, axis in support_holders(vctx, physics_spec, _held_components)}
         sliding = [axis for axis in _AXES if axis not in held]
         if sliding:
@@ -1813,13 +1821,12 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
     parts['outputs'] += host_items[6:]
     host_items.extend(curved_items)
     parts['assembled'] += list(curved_items)
-    if ((static_solve and eigenfrequency) or response_state) and (
-            _periodic_axes(settings_values) or _pml_faces(settings_values)):
-        # the static state's own matrices (system_fem3d): the unstretched K of the PML shell continuation, or the
-        # phase-1 prolongation P and K_r = P^T K P of a Bloch cell (its product temporary), kept per assembly
-        host_items.append(('static stiffness of the PML continuation / phase-1 periodic P and K_r (float64 CSR)',
-                           2 * csr_bytes))
-        parts['static'].append(host_items[-1])
+    if static_solve or response_state:   # the static state's own matrices (system_fem3d), kept per assembly
+        own = (PERIODIC_STATIC_ITEM if _periodic_axes(settings_values)
+               else 'static stiffness of the PML continuation (float64 CSR)' if _pml_faces(settings_values) else '')
+        if own:
+            host_items.append((own, 2 * csr_bytes))
+            parts['static' if eigenfrequency or response_state else 'factor'].append(host_items[-1])
     # the element moduli (every study, once a modulus / viscoelastic array exists), the viscoelastic group terms and
     # the mixed u-p blocks (definition_viscoelastic); the group matrices on the full map (3 x its scalar dofs)
     # (an elastic PML of the frequency response: the group matrices stretched, complex128)
@@ -2695,8 +2702,9 @@ SOLID_MECHANICS_3D = PhysicsType(
                 'Only there: c_IJ, supports and loads on domain '
                 'objects, eigenfrequency about target_frequency (free bodies at target > 0, search targets / band, '
                 'damped modes by mechanical_loss_factor), frequency_response, initial_stress_*, stress_stiffening, '
-                'geometric_nonlinearity, piezoelectric, Bloch cells (periodic_* with bloch_k*, band diagram template '
-                f'{_BAND_TEMPLATE}), pml_<face>, squeeze_film_damping, slide_film_damping, thermoelastic_damping, '
+                'geometric_nonlinearity, piezoelectric, periodic cells (periodic_*: Bloch bands with bloch_k*, band diagram '
+                f'template {_BAND_TEMPLATE}; stationary without supports), pml_<face>, squeeze_film_damping, '
+                'slide_film_damping, thermoelastic_damping, '
                 'mode_shapes, frequency_probe, complex support reactions, the electric and energy-density outputs (0 '
                 'on the tensor mesh); sizes and estimates there are uncalibrated. Studies: stationary (after the '
                 'physics it reads); time_dependent quasi-static by default (re-solves when a material, support, load '
