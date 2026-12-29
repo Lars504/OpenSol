@@ -168,7 +168,7 @@ def assemble_film_bending_loss(dofs, bending, loss, poisson, tensor, clamped_edg
         if points.size:
             _append(rows, cols, values, *kink([(sides, side, points, sides.normals[points], None) for side in (0, 1)],
                                               sides.weights[points]))
-    for hi, lo, flip, factors in seams:
+    for hi, lo, flip, factors, _ in seams:
         every = np.arange(len(hi.edges))
         local, blocks = kink([(hi, 0, every, hi.normals, None), (lo, 0, every, -lo.normals, flip)], hi.weights)
         _append(rows, cols, values, local, blocks * factors)
@@ -183,9 +183,15 @@ class SeamPart(NamedTuple):
     lo: object
     flip: np.ndarray
     factors: np.ndarray
+    wrapped: np.ndarray   # bool rows whose partner lies one more period on along the other axis
 
     def select(self, rows) -> 'SeamPart':
-        return SeamPart(self.hi.select(rows), self.lo.select(rows), self.flip[rows], self.factors[rows])
+        return SeamPart(self.hi.select(rows), self.lo.select(rows), self.flip[rows], self.factors[rows],
+                        self.wrapped[rows])
+
+    def with_phases(self, mesh, axis, wavenumbers) -> 'SeamPart':
+        """The same edges with the Bloch factors of other wavenumbers {axis: k [rad/m]}."""
+        return self._replace(factors=_seam_factors(mesh, axis, self.wrapped, wavenumbers))
 
     def tension(self, tensor) -> tuple:
         """((k, q, 2) T n on hi, that on lo, both along the hi normal and in the order of the hi points; (k,) size of the
@@ -205,13 +211,18 @@ def seam_part(mesh, axis, inside, wavenumbers) -> SeamPart:
     """The SeamPart of periodic axis 0 / 1: the edges with an element of the bool set on both sides."""
     hi_edges, lo_edges, flip, wrapped = seam_edge_pairs(mesh, axis, inside)
     hi, lo = (edge_sides(mesh, edges, inside, 2, EDGE_DEGREE) for edges in (hi_edges, lo_edges))
+    return SeamPart(hi, lo, flip, _seam_factors(mesh, axis, wrapped, wavenumbers), wrapped)
+
+
+def _seam_factors(mesh, axis, wrapped, wavenumbers) -> np.ndarray:
+    """(k, 12, 12) Bloch factors of the element blocks of the seam edge pairs (hi element, lo element)."""
     phases = np.asarray(seam_phases(mesh, axis, wavenumbers))[wrapped.astype(np.int64)]
     if not np.any(phases.imag):
         phases = phases.real
-    factors = np.ones((len(hi_edges), 12, 12), dtype=phases.dtype)
+    factors = np.ones((len(wrapped), 12, 12), dtype=phases.dtype)
     factors[:, :6, 6:] = phases[:, None, None]
     factors[:, 6:, :6] = np.conj(phases)[:, None, None]
-    return SeamPart(hi, lo, flip, factors)
+    return factors
 
 
 def assemble_line_bending_loss(dofs, bending, loss, poisson, tension, k_squared, clamped_nodes, active, refuse):

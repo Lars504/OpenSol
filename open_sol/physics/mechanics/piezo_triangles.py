@@ -111,6 +111,7 @@ class PiezoSolidFEMPhysics(SolidMechanicsFEMPhysics):
     C per m of depth (axisymmetric: C, whole rings)."""
 
     piezoelectric = True
+    _static_attributes = ('_potential', '_electrode_values')
 
     def __init__(self, domain, **options):
         refused = [text for text, flag in (
@@ -211,10 +212,19 @@ class PiezoSolidFEMPhysics(SolidMechanicsFEMPhysics):
                        for electrode in self._electrodes],
             np.arange(n_vector), n_vector + np.arange(full.n_dofs), system.held[system.dofs.global_ids], self._label,
             potential_active=potential_active, runtime=system.runtime, previous=previous,
-            # a static state is periodic at phase 1, where a constant potential is free whatever bloch_k is
-            require_ground=system.bloch is None or system.bloch.trivial or self.prestressed, components=COMPONENTS,
+            require_ground=self._needs_ground(), components=COMPONENTS,
             bloch=self._bloch_ties)
         self._coupled_pencil = None
+
+    def _needs_ground(self) -> bool:
+        """A constant potential is free: a trivial phase, or a static state (at phase 1 whatever bloch_k is)."""
+        return self.system.bloch is None or self.system.bloch.trivial or self.prestressed
+
+    def _set_cell_phases(self) -> None:
+        super()._set_cell_phases()
+        if self._piezo_system is not None and not self.system.operator_dirty:
+            self._bloch_ties = self._coupled_ties()
+            self._piezo_system.set_bloch_phase(self._bloch_ties[1], self._needs_ground())
 
     def _check_transverse_isotropy(self) -> None:
         """Axisymmetric: refusal (overridable) of constants off transverse isotropy about z (module header)."""
@@ -380,9 +390,7 @@ class PiezoSolidFEMPhysics(SolidMechanicsFEMPhysics):
                                                             self._pyroelectric_load())
         n_vector = self._n_vector
         system.accept_solution(solution[:n_vector], load, residual=product[:n_vector] - load)
-        self._shows_mode = self._shows_harmonic = False
-        self.selected_resonance = None
-        self._write_outputs()
+        self._show_static()
         self._potential = np.array(solution[n_vector:])
         self._electrode_values = self._piezo_system.electrode_values(solution, product, static=True)
         self._loads_dirty = False
@@ -394,6 +402,8 @@ class PiezoSolidFEMPhysics(SolidMechanicsFEMPhysics):
             self._assemble()
         if self._static_refused():   # a free body: the initial stress alone
             return super().solve_static_state(with_loads)
+        if (kept := self._kept_static(with_loads)) is not None:
+            return kept
         initial = self._initial_stress()
         rows = self._stress_rows()
         pyroelectric = self._pyroelectric_load()
@@ -430,6 +440,7 @@ class PiezoSolidFEMPhysics(SolidMechanicsFEMPhysics):
                 system.dofs, system.full_dofs, self._piezo_tensor[:, :, columns], potential,
                 axisymmetric=self._axisymmetric, **system.stretch_arguments())])
         self._prestress = (bool(with_loads), geometric, text, None)
+        self._keep_static(with_loads)
         self._piezo_system.release_factor()
         return text
 

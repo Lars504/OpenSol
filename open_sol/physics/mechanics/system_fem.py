@@ -503,14 +503,8 @@ class ElasticFEMSystem(DirectElasticSystem):
             from ...fem.interface_layers import split_dof_map
             self._check_split_solid(solid)
             self.dofs = split_dof_map(self.dofs, self.interface_split)
-        self.bloch = None
         self._static_cell = None
-        if self.periodic is not None:
-            from .bloch2d import triangle_bloch_cell
-            try:
-                self.bloch = triangle_bloch_cell(self.full_dofs, *self.periodic).on_solid_map(self.dofs.global_ids)
-            except ValueError as exc:
-                raise ValueError(f'{self.label()}: {exc}') from None
+        self.bloch = self._solid_cell()
         self.operator = self.stiffness(coefficients)
         if self.surface_terms:
             self._attach_surface_terms(self.dofs, np.asarray(solid, dtype=bool))
@@ -530,6 +524,24 @@ class ElasticFEMSystem(DirectElasticSystem):
         self._factor_holds_operator = False
         self.unknown = self.fixed_values().reshape(-1, self.components)
         self.operator_dirty = False
+
+    def _solid_cell(self):
+        """The BlochCell3D of `periodic` on the solid map, None without periodic axes."""
+        if self.periodic is None:
+            return None
+        from .bloch2d import triangle_bloch_cell
+        try:
+            return triangle_bloch_cell(self.full_dofs, *self.periodic).on_solid_map(self.dofs.global_ids)
+        except ValueError as exc:
+            raise ValueError(f'{self.label()}: {exc}') from None
+
+    def set_bloch_k(self, wavenumbers) -> None:
+        """New wavenumbers (k_x, k_y) [rad/m] of the periodic axes: on an assembled cell its phases and the free rigid
+        motions (ValueError as the assembly's); K and the static cell (phase 1) stay."""
+        self.periodic = (self.periodic[0], wavenumbers)
+        if not self.operator_dirty:
+            self.bloch = self._solid_cell()
+            self._check_rigid_modes(self.held[self.dofs.global_ids])
 
     def fixed_values(self) -> np.ndarray:
         """Flat (c n_dofs,) held values of the solid dofs and prescribed connector motions (0 on free ones)."""

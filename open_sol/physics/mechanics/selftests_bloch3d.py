@@ -385,7 +385,7 @@ def solid_bloch_band_diagram_3d_spec():
                                        FeatureSpec(_SHAPES, 'mode_shapes')])],
         meshes=[MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=62.5e-9, mesher='builtin')],
         study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _TEMPLATE_BANDS},
-                        sweep=SweepSpec('k_fraction', list(_TEMPLATE_K_FRACTIONS))))
+                        sweep=SweepSpec('k_fraction', list(_TEMPLATE_K_FRACTIONS), reuse_build=True)))
 
 
 # ---- solid_fem3d_bloch_mode_shapes: the mode_shapes result of the template cell at one k ----

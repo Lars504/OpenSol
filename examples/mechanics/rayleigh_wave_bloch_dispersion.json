@@ -178,7 +178,7 @@
       "lower": null,
       "upper": null,
       "count": 5,
-      "reuse_build": false
+      "reuse_build": true
     },
     "stored_cuts": [],
     "adaptation": null,

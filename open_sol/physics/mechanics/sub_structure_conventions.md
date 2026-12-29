@@ -925,6 +925,11 @@ discretisations are in the module headers and are not repeated here.
 
 ## Reused sweep builds (`definition_common.FOLLOWING_LOAD_NAMES`; SweepSpec.reuse_build)
 - Only the FEM solids are RerunSolvers; a tensor solid is rebuilt per value.
+- `sweep_state.SweptSolid` keeps the static state of a linear solid over a rerun while nothing marks it stale. A new
+  input, load or material read must mark it (`_loads_dirty`, `_drop_prestress`), or reused sweeps return old results.
+- `set_bloch_k` is the follower of bloch_k<axis>: new phases on the kept partners, no assembly. Anything new that
+  depends on k is made in `_set_cell_phases` or per solve; a matrix equal at every k goes through `_per_sweep`.
+- A new time item of the static state or the assemblies asks `static_state_kept(context)`.
 - A new followed value adds its build value and wires `follow_load` / `follow_held_values`. The changed held value of a
   follower wins over a later overlapping hold of another feature.
 

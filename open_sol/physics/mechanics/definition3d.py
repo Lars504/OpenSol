@@ -29,7 +29,8 @@ from ...model.definition_helpers import (CG_ELASTIC_3D_LINEAR_ROLE, DISCRETIZATI
                                          element_order, linear_solver_mixed, linear_solver_multigrid,
                                          linear_solver_precision, merged_materials, on_tetrahedra,
                                          own_mirror_face_conflicts, point_cells, reduced_sweep_memory_items,
-                                         validate_points_inside, validated_linear_precision, held_face_issues)
+                                         validate_points_inside, validated_linear_precision, held_face_issues,
+                                         bloch_memory_settings, static_state_kept)
 from ...model.definition_periodic import periodic_shift_issues, periodic_shift_of, periodic_shift_param
 from ...model.schema import (LINEAR_BUCKLING_STUDY, OPTIMIZATION_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
                              DomainRequirements, FeatureType, Issue, Param, PhysicsType, feature_path, refusal_issue)
@@ -56,19 +57,22 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 LOSS_PROPERTIES, MATERIAL_PROPERTIES, MODAL_STUDIES, PHOTOELASTIC_P44_PARAM,
                                 PIEZO_MATERIAL_PROPERTIES_3D, PML_FACE_CONSEQUENCE,
                                 PYROELECTRIC_PROPERTIES, RIGID_CONNECTOR_FEATURE, ROLLER_FEATURES,
-                                STATIC_CELL_HELP, STATIC_CELL_STUDIES, STIFFNESS_TENSOR_PROPERTIES_3D,
+                                REUSED_SWEEP_HELP, STATIC_CELL_HELP, STATIC_CELL_STUDIES,
+                                STIFFNESS_TENSOR_PROPERTIES_3D,
                                 STRESS_STIFFENING_PARAM,
                                 SUPPORT_FEATURES, SYMMETRY_FEATURE, SYMMETRY_HELP, TED_MATERIAL_PROPERTIES,
                                 VISCOELASTIC_PROPERTIES, apply_body_force, apply_temperature_change, background_context,
                                 displacement_param, duffing_features, duffing_static_solves, eigen_search_issues,
-                                electrode_result, follow_held_values, follow_load, following, free_body_allowed,
+                                electrode_result, follow_bloch_k, follow_held_values, follow_load, following,
+                                free_body_allowed,
                                 frequency_probe_feature, material_issues, materials_setting, mixed_formulation,
                                 modal_kept_count, modal_resonance_count, modal_study_issues, model_mirror_issues,
                                 nonlinear_state_infos, outer_faces, piezo_material_issues, plain_value,
                                 pyroelectric_solid_issues,
                                 pml_crossing_issues, pml_sweep_issues, prestress_issues, register_support,
                                 resonance_table_feature, solid_linear_solver, solid_scalar_dofs, solid_share,
-                                solid_study, static_background, static_cell_issues, stiff_material_names,
+                                solid_study, static_background, static_cell_issues,
+                                stiff_material_names,
                                 stiffness_follows_state,
                                 support_holders,
                                 support_result, symmetry_issues, thermoelastic_damping_feature, union_masks,
@@ -329,13 +333,14 @@ def _periodic_params():
              'effective material of a cell or a stationary study, where it needs no supports (the cell keeps its '
              'size).')) for axis in _AXES)
     bloch = tuple(Param(
-        f'bloch_k{axis}', 'float', 0.0, label=f'Bloch wave vector {axis}', unit='rad/m',
+        f'bloch_k{axis}', 'float', 0.0, label=f'Bloch wave vector {axis}', unit='rad/m', follows_parameters=True,
         visible_if=((f'periodic_{axis}', (True,)),),
         help=('Bloch wave vector of this axis (its periodic setting on): phase step exp(-j k L) per period L; k and k '
               '+ 2 pi / L are the same state; 0 = plain periodic, pi / L the zone edge. One eigenfrequency study per k '
-              f'gives a band diagram (template {_BAND_TEMPLATE}).'),
+              f'gives a band diagram (template {_BAND_TEMPLATE}). ' + REUSED_SWEEP_HELP),
         tip=('Phase step of the vibration from one period to the next along this axis, in radians per metre.\n\n0 '
-             'means no phase step. Swept, it gives the bands of a phononic crystal.')) for axis in _AXES)
+             'means no phase step. Swept, it gives the bands of a phononic crystal; the sweep option that '
+             'reuses the build then keeps the static state.')) for axis in _AXES)
     return (*periodic, *bloch, periodic_shift_param(
         "Mesher 'builtin' needs equal cells along x that fit the shift; objects there want 'gmsh' or sweep_axis 'z'."))
 
@@ -1146,7 +1151,8 @@ def _create_solid_3d(ctx, physics_spec, values):
     if ctx.domain.grid_kind == TETRAHEDRON_MESH:
         from .solver_fem3d import SolidMechanicsFEMPhysics3D   # lazy: the solver imports cupy
         runtimes = ctx.solvers(physics_spec.name)
-        return SolidMechanicsFEMPhysics3D(ctx.domain, order=element_order(values), linear_solver=runtimes.get('linear'),
+        solid = SolidMechanicsFEMPhysics3D(ctx.domain, order=element_order(values),
+                                           linear_solver=runtimes.get('linear'),
                                           eigen_solver=runtimes.get('eigen'),
                                           target_frequency=values['target_frequency'],
                                           piezoelectric=values['piezoelectric'],
@@ -1163,6 +1169,8 @@ def _create_solid_3d(ctx, physics_spec, values):
                                           tangent_update=values['tangent_update'],
                                           formulation=values['formulation'],
                                           dynamics=dynamics_settings(ctx, physics_spec, values))
+        follow_bloch_k(ctx, solid, physics_spec, values, _AXES)
+        return solid
     from .solver3d import SolidMechanics3DPhysics   # lazy: the solver imports cupy
     return SolidMechanics3DPhysics(ctx.domain, linear_solver=solid_linear_solver(ctx, physics_spec),
                                    eigen_solver=ctx.solvers(physics_spec.name).get('eigen'))
@@ -1490,7 +1498,8 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
                                                 False)))
     prestress = []
     if (context.study.type in (*MODAL_STUDIES, FREQUENCY_RESPONSE_STUDY)
-            and _static_state_solved(settings_values, context, context.study.type == EIGENFREQUENCY_STUDY)):
+            and _static_state_solved(settings_values, context, context.study.type == EIGENFREQUENCY_STUDY)
+            and not static_state_kept(context)):
         # stress stiffening: solve_static_state factorises K_ff (planned from the host CSR) and solves once before the
         # pencils
         prestress.append(context.solver_work('linear', unknowns=unknowns, solves=1.0, solves_kind='exact',
@@ -1558,6 +1567,8 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
     solves, kind, _ = (1.0, 'exact', None) if per_step else context.static_solves()
     if nonlinear:   # every static solve is a Newton loop: a tangent factor per iteration
         return _newton_time(settings_values, mesh, context, unknowns, scales, solves, kind, per_step)
+    if static_state_kept(context) and not (per_step or context.fixed_point):
+        return te.TimeEstimate(())   # the background solid of a band sweep: solved at the first k
     refactor = stiffness_follows_state(context)
     if context.study.type == OPTIMIZATION_STUDY:   # one factor per design (the element passes are not counted)
         evaluations, kind, solves = design_solve_counts(context)
@@ -2117,6 +2128,7 @@ def _zero_hold(value) -> bool:
 def _memory_estimate(settings_values, mesh, context):
     """MechanicsFields3D plus the window ElasticSystem3D counted from its allocations (a tetrahedron mesh:
     _tetrahedra_memory_estimate; a background solid of StudySpec.solved_physics: as stationary)."""
+    settings_values = bloch_memory_settings(settings_values, context)
     context = background_context(context, context.physics_spec)
     if mesh.kind == TETRAHEDRON_MESH:
         return _tetrahedra_memory_estimate(settings_values, mesh, context)

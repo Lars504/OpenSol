@@ -243,6 +243,18 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
     def _label(self):
         return f"solid mechanics 3D '{self.name}'"
 
+    def _bloch_cell(self):
+        try:
+            return bloch_cell_3d(self.system.full, self.periodic, self.bloch_k)
+        except ValueError as exc:
+            raise ValueError(f'{self._label()}: {exc}') from None
+
+    def _set_cell_phases(self) -> None:
+        system = self.system
+        system.set_bloch_cell(self._bloch_cell())
+        if self._piezo_system is not None and not system.operator_dirty:   # its ties: the static solves' at phase 1
+            self._piezo_system.set_bloch_phase(None, require_ground=system.bloch.trivial)
+
     # --- PhysicsSolver contract ---------------------------------------------
 
     def prepare(self, domain) -> None:
@@ -260,10 +272,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
                                          backend=domain.backend.name)
         check_solid(self)   # an iterative linear solver: static states of a real positive definite stiffness only
         if any(self.periodic):
-            try:
-                self.system.bloch = bloch_cell_3d(self.system.full, self.periodic, self.bloch_k)
-            except ValueError as exc:
-                raise ValueError(f'{self._label()}: {exc}') from None
+            self.system.bloch = self._bloch_cell()
         self.system.warn = self._warn_cell_load
         # modes about a target > 0, a frequency response or a static periodic cell: free rigid motions counted (the
         # create passes free_body by the study; scripts: target > 0); static solves of a free body refused
@@ -488,10 +497,13 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             system.accept_solution(displacement, self._external_load(), residual=residual)
         else:
             system.solve(self._total_load())
+        self._show_static(green_lagrange=nonlinear)
+        self._loads_dirty = False
+
+    def _show_static(self, green_lagrange=False):
         self._shows_mode = self._shows_harmonic = self._shows_complex = False
         self.selected_resonance = None
-        self._write_outputs(green_lagrange=nonlinear)
-        self._loads_dirty = False
+        self._write_outputs(green_lagrange=green_lagrange)
 
     # --- geometric nonlinearity (total-Lagrangian Newton) ----
 
@@ -551,6 +563,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         system = self.system
         if system.operator_dirty:
             self._assemble()
+        if (kept := self._kept_static(with_loads)) is not None:
+            return kept
         initial = self._initial_stress()
         refused = self._static_refused()
         linear_only = self._linear_static_only() if self.geometric_nonlinearity else ''
@@ -603,6 +617,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
                          'tangent K_T)')
         geometric = None if stress is None else self._geometric_stiffness(stress)
         self._prestress = (bool(with_loads), geometric, text, tangent)
+        self._keep_static(with_loads and not refused)
         self._drop_harmonic()
         if not refused:   # the pencil / harmonic factorisations follow: free the static factor (cuDSS: device memory)
             if with_loads and tangent is None and self._pencil_handover():
@@ -737,6 +752,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         if values.size != target.size:
             raise ValueError(f"{self._label()}: source '{name}' needs one value per element ({target.size}), got "
                              f'{values.size}')
+        if self.kept_input(target, values):
+            return
         self._ensure_outputs()   # pending outputs belong to the inputs of their solve (the thermal stress)
         self._drop_host_inputs()
         xp.copyto(target, values)
@@ -875,18 +892,16 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             self._drop_prestress()
 
     def reset_records(self) -> None:
-        """RerunSolver (reused sweep build): clear the probe and frequency records, drop a kept static state (prestress)
-        and mark the loads dirty, so the next study run solves afresh; the last converged nonlinear state stays the
-        Newton start."""
+        """RerunSolver (reused sweep build): clear the probe and frequency records; the next study run solves the static
+        state afresh, a linear solid keeps it while no input changes (sweep_state); the last converged nonlinear state
+        stays the Newton start."""
         for probe, _, _ in self.probes:
             probe.clear()
         reset_fatigue(self)
         self.reset_frequency_response()
-        if self.prestressed:
-            self._drop_prestress()
         if self.electrostatic_bias is not None:
             self.electrostatic_bias.reset()
-        self._loads_dirty = True
+        self.reset_static()
         self._reset_dynamic_state()   # a rerun starts its dynamics afresh
 
     def add_body_force(self, mask, f_x, f_y, f_z) -> None:
@@ -912,7 +927,11 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             if any(value.size != n_faces for value in values):
                 raise ValueError(f'{self._label()}: a coupled traction needs one value per mesh face ({n_faces}), '
                                  f'got {[value.size for value in values]}')
-            self._coupled_traction = (np.asarray(faces, dtype=np.int64), values)
+            current = self._coupled_traction
+            faces = np.asarray(faces, dtype=np.int64)
+            if current is not None and all(map(self.kept_input, (current[0], *current[1]), (faces, *values))):
+                return
+            self._coupled_traction = (faces, values)
         self._loads_dirty = True
         if self.prestressed:   # as add_surface_traction
             self._drop_prestress()
@@ -1095,7 +1114,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             raise ValueError(f'{self._label()}: {system.n_rigid_motions} rigid motion(s) are free and the target '
                              'frequency is 0, where K - 0 M is singular: set the target > 0 (the 0 Hz rigid-body modes '
                              'are then dropped) or add supports')
-        self.modal_mass = system.mass(self._solid_density('an eigenfrequency study'))
+        self.modal_mass = self._per_sweep('modal mass', lambda: system.mass(
+            self._solid_density('an eigenfrequency study')))
         bloch = system.bloch
         bloch_text = '' if bloch is None else bloch.text()
         if self.piezoelectric:   # coupled pencil: voltage electrodes short-circuited, floating ones open, loads damp
@@ -1108,7 +1128,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
                                         **self._piezo_shell())
             return pencil, lambda solve: self._evaluated_films(piezo.expanded(solve))
         stiffness = self._pencil_stiffness(with_loads=self.modal_loads)
-        loss = self._stiffness_loss()   # eta K of the elastic stiffness only (K_sigma carries no loss)
+        # eta K of the elastic stiffness only (K_sigma carries no loss)
+        loss = self._per_sweep('stiffness loss', self._stiffness_loss)
         prolongation = (system.prolongation if bloch is None   # rigid connectors, else None
                         else bloch_prolongation(*bloch.vector_masters(), system.free)[1])
         if system.pml is not None or loss is not None:   # complex pencil: radiation and / or material Q

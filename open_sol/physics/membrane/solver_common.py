@@ -248,9 +248,11 @@ class MembraneBase(PhysicsSolver):
         self._time_step_text = ''        # what the log says about the fitted time step (_fit_time_step)
         self._dilution = None            # (eigen solve, factors) of dilution_factors
         self._low_tension_told = False
+        self._reruns = 0                 # study runs before this one on the kept build (reset_records)
         self._unresolved_text = ''       # places of _check_unresolved_tension that _warn_film_loss has not told yet
         self._material_index = None      # material number per element (_material_numbers)
         self._material_names = []
+        self._bent = None                # (system, plate bending form) of _bending_operator, kept in a reused sweep
         self._region_systems = {}        # domain_energy: mask key -> (system, region stiffness, region mass)
         self._duffing = None             # (eigen solve, stretching, rows) of duffing_rows
         self._stretching = None          # (system, stretching.StretchingBase or None) of stretching()
@@ -327,7 +329,10 @@ class MembraneBase(PhysicsSolver):
         if values.size != target.size:
             raise ValueError(f"{self._label()}: source '{name}' needs {target.size} values (one per element / cell), "
                              f'got {values.size}')
-        self.xp.copyto(target, values.reshape(target.shape))
+        values = values.reshape(target.shape)
+        if bool(self.xp.array_equal(values, target)):   # a kept background solid hands over the same tension again
+            return
+        self.xp.copyto(target, values)
         self._coefficients_dirty = True
 
     def _set_coupled_pressure(self, values) -> None:
@@ -658,7 +663,7 @@ class MembraneBase(PhysicsSolver):
     def _drop_derived_operators(self) -> None:
         """Forget the operators built from the system and its coefficients: the regions of domain_energies and the
         stretching (its in-plane factor freed)."""
-        self._region_systems = {}
+        self._region_systems, self._bent = {}, None
         kept, self._stretching = self._stretching, None
         if kept is not None and kept[1] is not None:
             kept[1].release()
@@ -892,6 +897,15 @@ class MembraneBase(PhysicsSolver):
         # device_values: None after a reduced publish (V y on the host)
         self._show_values(np.array(system.publish_fields(), dtype=np.complex128), system.device_values())
         self._publish()
+
+    def reset_records(self) -> None:
+        """RerunSolver (reused sweep build): forget the solves, records and per-solve warnings of the last run; the
+        system and its coefficients stay until a material, a coupled slot or the Bloch wave vector changes."""
+        self.eigen_solve = self.steady_states = None
+        self.selected_resonance = self.response_frequency = None
+        self.reset_frequency_response()
+        self._low_tension_told = False
+        self._reruns += 1
 
     # --- power balance (solver_hooks.ConservationSolver) ------------------------
     def _add_power_balance(self, system, solution, frequency, scale=1.0) -> None:
@@ -1345,11 +1359,16 @@ class MembraneBase(PhysicsSolver):
             if values.size == 1:
                 return self._free_block(system, system.film_loss_matrix) / float(values[0])
             return self._free_block(system, self._film_loss_form(system, coefficients, lossy.astype(np.float64)))
-        zero = np.zeros(self._n_elements())
         rigidity = coefficients.bending * (lossy & self._stretch_window())
-        bent, _ = self._operators_with(system, replace(
-            coefficients, tension_xx=zero, tension_yy=zero, tension_xy=zero, tension_field=None, loss=zero, alpha=zero,
-            beta=zero, bending=rigidity, bending_loss=zero))
+        if self._bent is not None and self._bent[0] is system:
+            bent = self._bent[1]
+        else:
+            zero = np.zeros(self._n_elements())
+            bent, _ = self._operators_with(system, replace(
+                coefficients, tension_xx=zero, tension_yy=zero, tension_xy=zero, tension_field=None, loss=zero,
+                alpha=zero, beta=zero, bending=rigidity, bending_loss=zero))
+            if self._reruns:   # a reused sweep: the same at every Bloch wave vector
+                self._bent = (system, bent)
         seams = self._seam_operator(system, rigidity)
         return bent if seams is None else bent + seams
 
@@ -1427,7 +1446,7 @@ class MembraneBase(PhysicsSolver):
         else:
             result = f'their bending loss is unreliable, usually too high by up to about that share: {advice}'
         model_check_of(self.domain).warn(f"{self._label()}: {BENDING_LOSS_ARRAY}: {'; '.join(told)}", result,
-                                         key=(self.name, 'film loss'))
+                                         key=(self.name, 'film loss', self._reruns))
 
     # --- geometric nonlinearity (tension from stretching) --------------------------------------
     def _stretching_moduli(self):

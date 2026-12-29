@@ -33,7 +33,8 @@ from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZAT
                                          reduced_sweep_memory_items, reports_model_checks, resolved_back_end,
                                          selected_material_data, shown_field_items, study_frequencies,
                                          validate_points_inside,
-                                         reused_sweep)
+                                         reused_sweep,
+                                         bloch_memory_settings, static_state_kept)
 from ...model.definition_periodic import (lattice_images, periodic_shift_issues, periodic_shift_of,
                                           periodic_shift_param)
 from ...model.geometry import expand_entities
@@ -171,12 +172,13 @@ def _periodic_params():
              'or perforated film, a strip of an infinite guide).\n\nOnly for an eigenfrequency study on a '
              'triangle mesh.')) for axis in _AXES)
     bloch = tuple(Param(
-        f'bloch_k{axis}', 'float', 0.0, label=f'Bloch wave vector {axis}', unit='rad/m',
+        f'bloch_k{axis}', 'float', 0.0, label=f'Bloch wave vector {axis}', unit='rad/m', follows_parameters=True,
         visible_if=((f'periodic_{axis}', (True,)),),
         help=(f'Used only with periodic_{axis}: phase step exp(-j k L) per period L; k and k + 2 pi / L are the same '
               'state; 0 = plain periodic. Swept by a parameter, one eigenfrequency study per k gives the band diagram '
               '(a strip clamped on two faces and periodic along the third: the guide dispersion f_n(k)). Typical: pi / '
-              'L at the zone edge.'),
+              'L at the zone edge. A sweep with reuse_build follows it: only the phases change, the assembly and a '
+              'coupled tension are kept.'),
         tip=('Wave number along this axis: each period vibrates with a phase lag of this value times the period '
              'length.\n\n0: all periods vibrate alike. Swept up to pi over the period, it gives the frequency bands.'))
         for axis in _AXES)
@@ -1445,10 +1447,12 @@ def _create(ctx, physics_spec, values):
               'dynamics': membrane_dynamics(ctx.spec, physics_spec.name, values)}
     if ctx.domain.grid_kind == TRIANGLE_MESH:
         from .solver_fem import MembraneFEMPhysics
-        solver = MembraneFEMPhysics(ctx.domain, pml_faces=_pml_faces(values), pml_reflection=values['pml_reflection'],
-                                    pml_frequency=values['pml_frequency'],
-                                    periodic=tuple(bool(values[f'periodic_{axis}']) for axis in _AXES),
-                                    bloch_k=tuple(float(values[f'bloch_k{axis}']) for axis in _AXES), **common)
+        solver = MembraneFEMPhysics(
+            ctx.domain, pml_faces=_pml_faces(values), pml_reflection=values['pml_reflection'],
+            pml_frequency=values['pml_frequency'], periodic=tuple(bool(values[f'periodic_{axis}']) for axis in _AXES),
+            bloch_k=tuple(float(values[f'bloch_k{axis}']) for axis in _AXES), **common)
+        ctx.follow_parameters(physics_spec.settings, values, [f'bloch_k{axis}' for axis in _AXES],
+                              lambda *bloch_k: solver.set_bloch_k(bloch_k), solver, f"physics '{physics_spec.name}'")
     else:
         from .solver_line import MembraneLinePhysics
         solver = MembraneLinePhysics(ctx.domain, axial_wavenumber=values['axial_wavenumber'], **common)
@@ -1688,6 +1692,7 @@ def _memory_estimate(settings_values, mesh, context):
     """Per-element state and coupled slots on the device, a cuDSS factor's pool items (frequency_response: kept;
     eigenfrequency: transient per solve) and the factor outside the pool; host factor / pencil / basis items (a
     MUMPS / PARDISO factor: _host_direct_factor)."""
+    settings_values = bloch_memory_settings(settings_values, context)
     dofs, elements, entries, factor_bytes, triangles = _discretisation(settings_values, mesh, context)
     plate = _plate(context)
     if triangles:
@@ -1798,6 +1803,11 @@ def _memory_estimate(settings_values, mesh, context):
     if _periodic_axes(settings_values):
         assembled.append(('Bloch prolongation and reduced pencil (complex128)',
                           3 * COMPLEX128_CSR_ENTRY_BYTES * entries))
+        host_items.append(assembled[-1])
+    if (plate and study == EIGENFREQUENCY_STUDY and context.material_sets(BENDING_LOSS_ARRAY)
+            and reused_sweep(context.spec)):
+        assembled.append(('bending form of the dilution factors, kept over a reused sweep',
+                          FLOAT64_CSR_ENTRY_BYTES * entries))
         host_items.append(assembled[-1])
     search = None
     if study == EIGENFREQUENCY_STUDY:
@@ -2257,7 +2267,11 @@ def _time_estimate(settings_values, mesh, context):
     validation)."""
     dofs, _, entries, _, triangles = _discretisation(settings_values, mesh, context)
     unknowns, nnz = float(dofs), float(entries)
-    build = te.TimeEstimate(_build_items(settings_values, mesh, context, nnz))
+    # a later Bloch wave vector of a reused sweep keeps the system (set_bloch_k), but for the loss of a film that may
+    # kink at the periodic sides
+    kept = static_state_kept(context) and not (context.material_sets(FILM_BENDING_ARRAY)
+                                               and context.material_sets(BENDING_LOSS_ARRAY))
+    build = te.TimeEstimate(() if kept else _build_items(settings_values, mesh, context, nnz))
     plate = triangles and _plate(context)
     host_fill = (FEM_FILL_FACTOR if triangles else 1.0) * (BENDING_SEPARATOR_WIDTH ** 2 if plate else 1.0)
     host_factor = (FEM_FILL_FACTOR if triangles else 1.0) * (BENDING_SEPARATOR_WIDTH ** 3 if plate else 1.0)

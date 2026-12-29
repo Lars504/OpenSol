@@ -343,8 +343,8 @@ class SolutionStateSolver(Protocol):
 @runtime_checkable
 class RerunSolver(Protocol):
     """Optional (SweepSpec.reuse_build): reset_records() before each rerun of the reused build drops the run records
-    (probe series, kept static-state products) and marks the loads dirty; a model with a physics lacking it is rebuilt
-    per sweep value."""
+    (probe series) and what depends on a changed input (static-state products): the next run gives the results of a new
+    build; a model with a physics lacking it is rebuilt per sweep value."""
     def reset_records(self): ...
 
 

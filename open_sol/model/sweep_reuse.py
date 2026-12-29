@@ -3,7 +3,7 @@ the ParameterFollower that re-sets a following feature value, physics setting or
 per sweep value."""
 import dataclasses
 
-from ..core.constants import TETRAHEDRON_MESH
+from ..core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from .expressions import COORDINATE_NAMES, ExpressionError, evaluate_scalar, referenced_names
 from .geometry import GEOMETRY_KINDS
 from .schema import (OPTIMIZATION_STUDY, PORT_SWEEP_STUDY, TIME_DEPENDENT_STUDY, Issue, known_physics, refusal_issue,
@@ -111,6 +111,27 @@ def reuse_issues(spec, registry) -> list:
             issues.append(Issue('error', path, f'{what} uses {uses}, which {over} changes: a '
                                 'reused build (reuse_build) keeps it at the first value; switch reuse_build off'))
     return issues
+
+
+def reaches_only(spec, registry, live, setting_names) -> bool:
+    """Whether the live parameters reach the build through physics settings of these names only (time recipes: what a
+    kept build does not solve again)."""
+    return all(path[0] == 'physics' and key is not None and key[1] in setting_names
+               for path, _, names, _, key in _value_uses(spec, registry) if not names.isdisjoint(live))
+
+
+def reuse_suggestion(spec, registry):
+    """Info text for a sweep or parameter study without reuse_build whose parameters reach following physics settings
+    only (the Bloch wave vector of a band sweep) of a model on triangle / tetrahedron meshes, which a kept build takes;
+    None otherwise."""
+    varied, word = varied_study(spec)
+    live = live_parameter_names(spec, *varied.varied_names())
+    reached = [(path, what) for path, what, names, _, _ in _value_uses(spec, registry) if not names.isdisjoint(live)]
+    if (not reached or any(path[0] != 'physics' for path, _ in reached) or reuse_issues(spec, registry)
+            or any(mesh_spec.kind not in (TRIANGLE_MESH, TETRAHEDRON_MESH) for mesh_spec in spec.meshes)):
+        return None
+    return (f"the {word} changes only {', '.join(what for _, what in reached)}: with reuse_build the model is built "
+            'and its static state solved once, for the same results')
 
 
 def _value_uses(spec, registry):

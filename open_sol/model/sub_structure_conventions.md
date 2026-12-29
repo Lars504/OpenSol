@@ -634,8 +634,11 @@ Masks and paint order:
   that `_material_follows` accepts.
 - The apply (or create) of a flagged value sets the build value first, then calls `BuildContext.follow_parameters`
   (mechanics: `follow_load`, `follow_held_values`). Followers keep host data only.
-- Feature values and settings are not checked against their range per value (materials are): flag only unbounded
-  params, or check the bounds in the setter, whose ValueError fails that value.
+- `follow_parameters` returns whether the value really follows this sweep.
+- Validation: a physics with a following setting that the sweep reaches has its `validate` called at every value
+  (`_followed_setting_problem`). Feature values are not checked against their range per value (materials are): flag
+  only unbounded params, or check the bounds in the setter, whose ValueError fails that value.
+- `check` only suggests reuse_build (`reuse_suggestion`); a run never switches it on.
 - `state_dependent` on a material property promises that the solver reads the array again on `materials_changed`. A
   coupling that keeps such an array names it in `CouplingType.kept_material_arrays`.
 - The build is kept only if every physics is a `RerunSolver`, every live value found a follower (`unfollowed_values`
@@ -646,6 +649,8 @@ Masks and paint order:
 - A custom build callback accepts and passes on `**options` (`live_parameters`), as api's `_BuildRecorder` does.
 - The build sees only the spec of one value (study.sweep None): an estimator asks `definition_helpers.reused_sweep`,
   never `study.sweep`.
+- The build judges the memory at the first value only: where a later one needs more (the complex pencil of k != 0), the
+  estimator counts that one (`definition_helpers.bloch_memory_settings`).
 - A repainted coefficient of the operator is assembled and set up inside the run: memory estimators book these phases
   when `definition_helpers.material_follows_sweep` says so (potential and heat do; the others still only for
   materials that follow a state).

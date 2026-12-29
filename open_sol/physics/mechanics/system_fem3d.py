@@ -204,6 +204,14 @@ class ElasticFEMSystem3D(DirectElasticSystem):
         self.unknown = self.fixed_values().reshape(-1, COMPONENTS)
         self.operator_dirty = False
 
+    def set_bloch_cell(self, cell) -> None:
+        """The same periodic cell (bloch3d.bloch_cell_3d of `full`) at other wavenumbers: on an assembled solid its
+        phases and the free rigid motions (ValueError as the assembly's); K and the static cell (phase 1) stay."""
+        self.bloch = cell
+        if not self.operator_dirty:
+            self.bloch = cell.between_solid(self.active)
+            self._check_rigid_modes(self.held & self.active[:, None])
+
     @property
     def device_tangent(self) -> bool:
         """Newton tangents assembled and factorised on the GPU: the gpu backend with a cuDSS 'linear' back
