@@ -121,6 +121,14 @@ def _validate_tension(vctx, coupling_spec, values):
                                           'this coupling cannot read its static state: set the study solved_physics to '
                                           f"['{membrane_spec.name}'] (the solid then runs as a stationary background "
                                           'physics first)'))
+    alone = [f'periodic_{name}' for name in 'xy'
+             if membrane_settings.get(f'periodic_{name}') and not solid_settings.get(f'periodic_{name}')]
+    if alone:
+        issues.append(Issue('info', path, f"membrane '{membrane_spec.name}' is a Bloch cell ({', '.join(alone)}) but solid "
+                                          f"'{solid_spec.name}' is not periodic there: on rollers its stress is that of the "
+                                          'crystal only when the cell is mirror-symmetric about its middle; else set '
+                                          f"{', '.join(alone)} on the solid too (the run warns when the tension does not "
+                                          'continue)'))
     issues.extend(_material_tension_issues(vctx, path, membrane_spec.name))
     return issues
 
@@ -143,8 +151,9 @@ SOLID_MEMBRANE_TENSION = CouplingType(
                 '[N/m] (xx, yy, xy) per element into coupled_tension_xx / _yy / _xy (overwriting), which the membrane '
                 'adds to its material tension (leave that unset when the solid gives the whole prestress; validation '
                 'info otherwise). stress_ij = the total static solid stress (initial_stress + C (strain - thermal '
-                'strain)) at the element centroid (the element mean on straight P1 / P2), so the tension integral is '
-                'exact; void elements (no youngs_modulus) give 0: with areal_density 0 they are holes (free edges), '
+                'strain)) at the element centroid. Between these values the membrane follows a smooth tension inside each '
+                'of its materials (a step of the stress along edges of the mesh, as where the solid material changes, '
+                'stays a step); void elements (no youngs_modulus) give 0: with areal_density 0 they are holes (free edges), '
                 'with areal_density > 0 mass without stiffness. The solid must be planar plane_stress on the '
                 "membrane's mesh (validation errors). eigenfrequency / frequency_response: set "
                 'StudySpec.solved_physics to the membrane only, so the solid runs first as a stationary background '
