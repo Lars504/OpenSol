@@ -1,0 +1,115 @@
+{
+  "title": "Phonon drum as a bistable switch in a silicon nitride strip (membrane, nonlinear vibration)",
+  "description": "A strong wave stretches the film of a drum and lifts its resonance. Within a range of powers the drum is then either quiet or loud, depending on what came before.\n\n### Model\n- The strip, drum and barriers of `analytic_membrane_drum_barriers_transmission` with `L_barrier` = 90 um: resonance 4.1 MHz, Q = 769. A wave enters at port `left`.\n- `full_film` is 50 nm of silicon nitride at 1 GPa. `light_film` is the same film thinned to `light_fraction` = 0.3 of its mass and stiffness, a stand-in for a perforated film.\n- `nonlinear_vibration` study: a vibrating film gets longer, its tension rises, and so does the resonance frequency. Young's modulus and Poisson's ratio (`sheet_youngs_modulus`, `plate_poisson_ratio`) set by how much.\n- The wave is 3 linewidths above the resonance of the quiet drum (`frequency_range` resonance, `detuning`). Its power is the drive (`level_kind` power), from 0 to `P_max` = 3 uW.\n- The study follows the curve of steady states around both folds, the unstable middle part included.\n\n### Derived values tab\n| Value | Meaning | Value of the run |\n|---|---|---|\n| `switch_on` | power at which a quiet drum jumps to the loud state | 2.14 uW |\n| `switch_off` | power at which a loud drum falls back | 0.390 uW |\n| `largest_displacement` | largest amplitude on the curve, at 3 uW | 480 nm |\n| `Q_drum` | Q of the quiet drum | 769 |\n\n### Curves & tables tab\n- `states`: choose `drive_level` as x axis; `largest_displacement` against it is the S-curve. `stable` = 0 marks the middle part, which the film leaves by itself.\n- Used as a switch: hold the drum at 1 uW, raise the power above 2.14 uW to turn it on, lower it below 0.39 uW to turn it off.\n\nStates at five power levels, from a run with `drive_levels` = [1e-7, 5e-7, 1e-6, 2e-6, 3e-6]:\n\n| Incoming power | Quiet: amplitude, power through | Unstable: amplitude | Loud: amplitude, power through |\n|---|---|---|---|\n| 0.1 uW | 35 nm, 2.9 % | none | none |\n| 0.5 uW | 81 nm, 3.1 % | 388 nm | 426 nm, 84 % |\n| 1 uW | 120 nm, 3.4 % | 353 nm | 447 nm, 46 % |\n| 2 uW | 205 nm, 4.9 % | 280 nm | 467 nm, 25 % |\n| 3 uW | none | none | 480 nm, 18 % |\n\n### Reference\nThis half has no exact solution. The one-mode estimate `KerrResonator.from_resonance_row` (open_sol.circuit) takes the resonance frequency, the loss into both ports and the shift per energy from the `resonance_table` of an eigenfrequency run:\n\n| Value | This model | One-mode estimate |\n|---|---|---|\n| switch-on power | 2.145 uW | 2.200 uW (+2.6 %) |\n| switch-off power | 0.390 uW | 0.385 uW (-1.3 %) |\n\nThe estimate keeps the shape of the drum's vibration fixed and its loss constant. In the model the 3 linewidths of detuning (0.4 % in frequency) change both a little. A higher Q brings the two closer.\n\n### Field tab\nThe vibration `w` at the two switching points (`snapshots` folds).\n\n### Notes\n- Longer barriers: Q rises and the switching powers fall about as 1 / Q^2. For weak driving the resonance and its Q are checked in `analytic_membrane_drum_barriers_transmission`.\n- Idealised: both films carry the same tension along and across the strip. Along the strip the balance of forces asks for it; across the strip a real thinned or perforated film pulls less. Holes also lower the stiffness more than the mass.\n- Film loss is left out (`loss_factor` 0): the drum loses its energy only through the ports. To add loss, set `loss_factor` to 1 / Q of the film.\n- Narrow tunnels of full film in place of the light film have no exact solution, but the model is the same: a drum, two weak links and two ports.\n- Bending stiffness is left out, and so is the vibration at three times the drive frequency: 0.1 % of the displacement at the largest state (written to the log).\n",
+  "version": 2,
+  "solver_defaults": {
+    "backend": "cpu"
+  },
+  "parameters": [
+    {"name": "film_thickness", "expression": "50*nm", "description": "thickness of the silicon nitride film [m]"},
+    {"name": "film_stress", "expression": 1000000000.0, "description": "built-in tensile stress of the film [Pa]; assumed, typical of stoichiometric films (about 1 GPa)"},
+    {"name": "film_density", "expression": 3100.0, "description": "density of silicon nitride [kg/m^3]; material library (silicon_nitride)"},
+    {"name": "film_modulus", "expression": 250000000000.0, "description": "Young's modulus of silicon nitride [Pa]; material library (silicon_nitride)"},
+    {"name": "film_poisson", "expression": 0.23, "description": "Poisson's ratio of silicon nitride; material library (silicon_nitride)"},
+    {"name": "light_fraction", "expression": 0.3, "description": "mass and stiffness of the light film over those of the full film; assumed"},
+    {"name": "W_strip", "expression": "80*um", "description": "width of the strip between its clamped sides [m]"},
+    {"name": "f_drum", "expression": 4100000.0, "description": "wanted resonance of the drum [Hz]; it sets the drum length"},
+    {"name": "L_barrier", "expression": "90*um", "description": "length of each light barrier [m]; longer: sharper resonance, less switching power"},
+    {"name": "L_guide", "expression": "40*um", "description": "length of full film between a port and the next barrier [m]; no effect on the powers"},
+    {"name": "h_mesh", "expression": "W_strip/10", "description": "triangle size [m]"},
+    {"name": "film_tension", "expression": "film_stress*film_thickness", "description": "pulling force per width [N/m]"},
+    {"name": "film_mass", "expression": "film_density*film_thickness", "description": "mass per area of the full film [kg/m^2]"},
+    {"name": "light_mass", "expression": "light_fraction*film_mass", "description": "mass per area of the light film [kg/m^2]"},
+    {"name": "film_stiffness", "expression": "film_modulus*film_thickness", "description": "Young's modulus x thickness of the full film [N/m]"},
+    {"name": "c_film", "expression": "sqrt(film_tension/film_mass)", "description": "wave speed on the full film [m/s]"},
+    {"name": "c_light", "expression": "sqrt(film_tension/light_mass)", "description": "wave speed on the light film [m/s]"},
+    {"name": "k_y", "expression": "pi/W_strip", "description": "wavenumber across the strip of the lowest guide mode [1/m]"},
+    {"name": "k_drum", "expression": "sqrt((2*pi*f_drum/c_film)**2 - k_y**2)", "description": "wavenumber along the full film at f_drum [1/m]"},
+    {"name": "decay", "expression": "sqrt(k_y**2 - (2*pi*f_drum/c_light)**2)", "description": "decay rate along the light film at f_drum [1/m]"},
+    {"name": "L_drum", "expression": "atan2(2*k_drum*decay, (k_drum**2 - decay**2)*tanh(decay*L_barrier))/k_drum", "description": "drum length that puts the resonance at f_drum [m]"},
+    {"name": "x_drum", "expression": "L_guide + L_barrier", "description": "position of the drum's left edge [m]"},
+    {"name": "L_strip", "expression": "2*(L_guide + L_barrier) + L_drum", "description": "length of the strip between the ports [m]"},
+    {"name": "detuning", "expression": 3.0, "description": "drive frequency above the resonance in linewidths (f_drum / Q); two states need more than 0.87"},
+    {"name": "P_max", "expression": 3e-06, "description": "largest power of the incoming wave [W]"}
+  ],
+  "domain": {
+    "size_x": "L_strip",
+    "size_y": "W_strip"
+  },
+  "geometry": [
+    {"name": "barrier_left", "kind": "rectangle", "params": {"x0": "L_guide", "y0": 0.0, "x1": "x_drum", "y1": "W_strip"}},
+    {"name": "drum", "kind": "rectangle", "params": {"x0": "x_drum", "y0": 0.0, "x1": "x_drum + L_drum", "y1": "W_strip"}},
+    {"name": "barrier_right", "kind": "rectangle", "params": {"x0": "x_drum + L_drum", "y0": 0.0, "x1": "x_drum + L_drum + L_barrier", "y1": "W_strip"}},
+    {"name": "drum_middle", "kind": "point", "params": {"x": "x_drum + L_drum/2", "y": "W_strip/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {
+      "name": "full_film",
+      "library": null,
+      "properties": {
+        "tension": "film_tension",
+        "areal_density": "film_mass",
+        "loss_factor": 0.0,
+        "sheet_youngs_modulus": "film_stiffness",
+        "plate_poisson_ratio": "film_poisson"
+      },
+      "dispersion": null,
+      "selection": ["all"]
+    },
+    {
+      "name": "light_film",
+      "library": null,
+      "properties": {
+        "tension": "film_tension",
+        "areal_density": "light_mass",
+        "loss_factor": 0.0,
+        "sheet_youngs_modulus": "light_fraction*film_stiffness",
+        "plate_poisson_ratio": "film_poisson"
+      },
+      "dispersion": null,
+      "selection": ["barrier_left", "barrier_right"]
+    }
+  ],
+  "physics": [
+    {
+      "name": "film",
+      "type": "membrane",
+      "settings": {
+        "target_frequency": "f_drum"
+      },
+      "features": [
+        {"name": "sides", "type": "clamped", "selection": ["y_lo", "y_hi"], "params": {}, "enabled": true},
+        {"name": "left", "type": "port", "selection": ["x_lo"], "params": {"mode_count": 1, "incident_mode": 1, "amplitude": "1*nm"}, "enabled": true},
+        {"name": "right", "type": "port", "selection": ["x_hi"], "params": {"mode_count": 1}, "enabled": true},
+        {"name": "middle", "type": "field_probe", "selection": ["drum_middle"], "params": {}, "enabled": true},
+        {"name": "states", "type": "steady_states", "selection": [], "params": {}, "enabled": true}
+      ]
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "mesh", "kind": "triangles", "mode": "uniform", "dx": "h_mesh"}
+  ],
+  "study": {
+    "type": "nonlinear_vibration",
+    "settings": {
+      "frequency_range": "resonance",
+      "detuning": "detuning",
+      "window_modes": 1,
+      "level_kind": "power",
+      "drive_max": "P_max",
+      "n_points": 40,
+      "snapshots": "folds"
+    },
+    "stored_fields": [],
+    "sweep": null
+  },
+  "derived_values": [
+    {"name": "switch_on", "expression": "switch_on_power", "selection": [], "operation": "last", "source": "film.states"},
+    {"name": "switch_off", "expression": "switch_off_power", "selection": [], "operation": "last", "source": "film.states"},
+    {"name": "largest_displacement", "expression": "largest_displacement", "selection": [], "operation": "max", "source": "film.states"},
+    {"name": "Q_drum", "expression": "resonance_q", "selection": [], "operation": "last", "source": "film.states"}
+  ],
+  "analytic_curves": []
+}
