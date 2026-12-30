@@ -23,6 +23,7 @@ from ..model.analytic import (CURVE_RESULT_KINDS, FFT_SERIES, RATIO_SERIES, buil
                               feature_curve, field_plane_height, is_segment_3d, line_curve, line_endpoints, line_plane,
                               snapshot_index, split_key, sweep_derived_xy, sweep_overlay_xy, sweep_quantities,
                               sweep_richardson, sweep_table_xy, table_xy)
+from ..model.field_data import CUTS_ARE_SAMPLED, finer_picture
 from ..model.interface_sampling import interface_line_profile, line_curve_field_keys, projected_info
 from ..model.parameter_study import histogram_xy
 from ..model.scene_3d import build_scene, object_cut_targets
@@ -180,7 +181,7 @@ class Results(ResultsPages):
         saved = self.out_dir is not None and (self._data.summary.get('files') or {}).get('arrays')
         return arrays_hint(self._data, Path(self.out_dir).as_posix()) if saved else None
 
-    def field(self, name, physics=None, plane=None, unfold=False, native=False):
+    def field(self, name, physics=None, plane=None, unfold=False, native=False, samples=None):
         """FieldData on the native window cells (values float32 (nx, ny), x_centers / y_centers float64); name is
         'physics.component' or a component unique among field_names() (or narrowed by physics). 3D models: plane
         (axis 'x' | 'y' | 'z', position [m]) picks the cut (live Results only; saved fields are the mid-height z
@@ -191,10 +192,12 @@ class Results(ResultsPages):
         cover the whole mesh, walls and holes of the physics too: integrate or average only those of .active_triangles
         (bool (k,), True where the field is; None: not known, as in older saves). A node on a
         material outline has the mean of both sides where the field jumps: derived values and values keep them apart.
-        Tetrahedra: samples on the cut plane only. unfold: the field mirrored over the model's x / y mirror faces and
-        the rotation axis of an axisymmetric field (core.mirror.unfold_faces / unfold_field; ValueError for a field
-        without a parity; a parity-sector run: the last sector's signs, whose state this is). Polar / spherical domains:
-        a containing-cell image over the sector's box, or with native the (r, angle) window cells (axes ('r', 'phi' |
+        Tetrahedra: samples on the cut plane only, 96 along the longest window side, or `samples` of them (live Results
+        only; study cut_samples stores such pictures: snapshot_field(...).display). unfold: the field mirrored over the
+        model's x / y mirror faces and the rotation axis of an axisymmetric field (core.mirror.unfold_faces /
+        unfold_field; ValueError for a field without a parity; a parity-sector run: the last sector's signs, whose
+        state this is). Polar / spherical domains: a containing-cell image over the sector's box, or with native the
+        (r, angle) window cells (axes ('r', 'phi' |
         'theta'), y_centers in rad, mapped_centres the drawing-plane x / y); native changes nothing on other grids."""
         matches = self._field_matches(name, physics)
         if len(matches) != 1:
@@ -202,7 +205,11 @@ class Results(ResultsPages):
         key = matches[0]
         field_physics, _, component = key.partition('.')
         self._check_solved(field_physics)
-        if self.is_live:
+        if samples is not None:
+            if not self.is_live:
+                raise ValueError(f'samples={samples} needs live Results: {CUTS_ARE_SAMPLED}')
+            field_data = self.session.sampled_cut(component, physics=field_physics, plane=plane, samples=samples)
+        elif self.is_live:
             field_data = self.session.field(component, physics=field_physics, plane=plane, native=native)
         elif plane is not None:
             raise ValueError('plane= needs live Results (saved fields are the mid-height z cut; the study '
@@ -332,7 +339,8 @@ class Results(ResultsPages):
     def snapshot_field(self, index, name, physics=None, plane=None, native=False):
         """FieldData of snapshot index (as in snapshots(); negative counts from the end), name as in field(): native
         window cells with x_centers / y_centers up to 250,000 cells, else the cell under each pixel centre (x_centers
-        None, reduction 'nearest'; FieldData.display: the peak-per-pixel image the GUIs show, display paths only).
+        None, reduction 'nearest'; FieldData.display: the peak-per-pixel image the GUIs show, display paths only;
+        tetrahedra with the study setting cut_samples: display.values are the finer samples of the same plane).
         3D: plane None = the mid-height z cut, (axis, position [m]) = the study stored_cuts plane on that axis nearest
         position (FieldData.plane says where), an int = that stored cut. native as in field(): the (r, angle) cells of a
         polar / spherical domain, of every stored mode and time."""
@@ -681,16 +689,27 @@ class Results(ResultsPages):
             planes.append((axis, position))
         return planes
 
+    def _stored_picture(self, keys, field_data):
+        """The finer picture (study cut_samples) a snapshot holds of field_data, the saved state's field of keys[0]:
+        its values are the same; field_data itself without one."""
+        for snapshot in reversed(self._stored_snapshots()):
+            stored = snapshot.fields.get(keys[0])
+            if (stored is not None and finer_picture(stored) and stored.plane == field_data.plane
+                    and np.array_equal(stored.values, field_data.values, equal_nan=True)):
+                return display_data(stored)
+        return field_data
+
     def _scene_planes(self, name, physics, planes):
         """FieldData cuts of scene_figure (see there); ValueError when none is available."""
         if self.is_live:
             if planes is None:
                 planes = self._default_cut_planes(name, physics)
-            return [self.field(name, physics, plane=tuple(plane)) for plane in planes]
+            return [display_data(self.session.with_picture(self.field(name, physics, plane=tuple(plane))))
+                    for plane in planes]
         if planes is not None:
             raise ValueError('planes= needs live Results (saved fields are the mid-height z cut; the study '
                              'stored_cuts planes come with the snapshots)')
-        field_planes = [self.field(name, physics)]
+        field_planes = [self._stored_picture(self._field_matches(name, physics), self.field(name, physics))]
         stored = self._stored_snapshots()
         same_state = bool(stored) and stored[-1].time == field_planes[0].time   # never mix times in one picture
         for cut in stored[-1].cuts if same_state else ():
@@ -922,7 +941,7 @@ class Results(ResultsPages):
             return record.field_data()
 
         several_meshes = self.spec is not None and len(self.spec.used_meshes()) > 1   # S7.2: name the field's mesh
-        shown = field_data(key)
+        shown = self._stored_picture([key], field_data(key))
         if vectors is None:
             return save_field_figure(shown, path, title=title, show_mesh=several_meshes)
         if vectors not in VECTOR_STYLES:

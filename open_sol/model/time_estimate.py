@@ -583,6 +583,8 @@ def _run_estimate(spec, parameters, registry, mesh_estimate, backend, ordering_k
     estimate = combine((_with_study_steps(parts, study), TimeEstimate(snapshot_read_items(spec, meshes, study))))
     # no recipe prices a coupling: said in every study, never counted as 0 s
     missing = tuple(f"coupling '{coupling.name}' transfers" for coupling in spec.couplings if coupling.enabled)
+    if spec.study.cut_samples is not None and any(mesh.kind == TETRAHEDRON_MESH for mesh in meshes.values()):
+        missing += ('pictures of the cut planes (study cut_samples)',)
     return combine((estimate, TimeEstimate(not_estimated=missing)))
 
 

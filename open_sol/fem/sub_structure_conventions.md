@@ -173,6 +173,8 @@ Reading fields:
 - `dofs.with_own_nodes` copies have no mesh entity: continuous values reach them through `copy_origin`.
 - Node values come from `sampling.node_values` (global ids), never from located nodes.
 - The module-level caches `raster_sampler` / `locator` are for scripts and self-tests, not for Session code.
+- `TetrahedronDomain.sample_centres` is read by RESULTS (line curves and their errors, summary ranges, run comparisons),
+  so it never depends on a display setting. Finer pictures come from `cut_points` and go to `FieldData.display`.
 - `located()` / `locate()` keep a READ-ONLY points array by identity, and a sampler per dof map by identity. So callers
   keep and reuse read-only point sets, copy before they write, and a renderer keeps its DofMap.
 - Point sets that never repeat (field-line stages, particle steps) take `point_locator()`: `located()` would hash each

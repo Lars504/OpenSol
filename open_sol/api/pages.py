@@ -13,8 +13,8 @@ from ..core.mirror import AXIS_UNFOLD_TYPES, field_parity, field_plane_signs, im
 from ..core.wavelengths import wavelength_label
 from ..coupling.definitions_superfluid_motion import FLAT_FILM, MOTION_COUPLING
 from ..model.definition_helpers import is_axisymmetric
-from ..model.field_data import display_data, phase_animates, phasor_partner
-from ..model.geometry import bounding_box, domain_map, expand_entities, resolve_geometry
+from ..model.field_data import CUTS_ARE_SAMPLED, display_data, finer_picture, phase_animates, phasor_partner
+from ..model.geometry import bounding_box, domain_map, domain_size, domain_size_z, expand_entities, resolve_geometry
 from ..model.meshing import physics_settings
 from ..model.scene_3d import build_scene, plane_outlines
 from ..model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY,
@@ -137,9 +137,35 @@ def flow_label(plan, get):
 
 
 def _shown(field_data, partner):
-    """The FieldData a page layer draws: its display image (model.field_data.display_data) unless a phasor partner
-    animates it with its own samples (Re / Im combine linearly on the same cell samples only)."""
-    return field_data if partner is not None else display_data(field_data)
+    """(FieldData a page layer draws, its phasor partner or None): the display image (model.field_data.display_data);
+    with a partner that animates it the cell samples of both (Re / Im combine linearly on the same samples only), or the
+    finer pictures of both (study cut_samples: samples too)."""
+    if partner is None:
+        return display_data(field_data), None
+    if (finer_picture(field_data) and finer_picture(partner)
+            and field_data.display.values.shape == partner.display.values.shape):
+        return field_data.display, partner.display
+    return field_data, partner
+
+
+def _viewer_layers(fields, partners, partner_sign, samples=None, longest=None):
+    """ViewerLayers of one frame's cuts. samples: ValueError for a drawn cut with fewer points than `samples` along the
+    longest window side [m] give it."""
+    layers = []
+    for field_data, partner in zip(fields, partners, strict=True):
+        shown, partner = _shown(field_data, partner)
+        if samples is not None:
+            u0, u1, v0, v1 = shown.extent
+            slack = 1 if shown.unfolded else 0   # both halves rounded together
+            if any(count < int(round(samples * side / longest)) - slack
+                   for count, side in zip(shown.values.shape, (u1 - u0, v1 - v0))):
+                axis, position = field_data.plane
+                held = max(count * longest / side for count, side in zip(shown.values.shape, (u1 - u0, v1 - v0)))
+                raise ValueError(f'the stored cut {axis} = {position:.4g} m has {shown.values.shape[0]} x '
+                                 f'{shown.values.shape[1]} points (at most {held:.0f} along the longest window side), '
+                                 f'fewer than the {samples} asked for: {CUTS_ARE_SAMPLED}')
+        layers.append(layer_from_field(shown, partner, partner_sign))
+    return layers
 
 
 def _samples_like(layer, field_data):
@@ -260,7 +286,7 @@ class ResultsPages:
     _field_lookup_error, _stored_snapshots, _scene_planes, _state_spec, _built_parameters, _data)."""
 
     def export_html(self, path, what=None, physics=None, title=None, geometry=True, planes=None, figure=None,
-                    fields=None, max_bytes=None, sweep_index=None) -> str:
+                    fields=None, max_bytes=None, sweep_index=None, samples=None) -> str:
         """Write a self-contained web page (no network: hand-written WebGL2, data embedded) to turn, zoom and colour
         in a browser; returns the written path (.html added when missing). what: a field ('physics.component' or a
         component unique among field_names(), narrowed by physics) -> viz.field_viewer: every stored snapshot holding
@@ -313,7 +339,13 @@ class ResultsPages:
         panel opens with (viz.page_common.figure_settings: font sizes, colour and axis limits, colour bar and label
         places, PNG size; a mode_shapes page takes viz.mode_player.MODE_FIGURE_KEYS of them). sweep_index (field
         pages): the kept snapshots and geometry of that sweep value instead of the last one's (sweep_value_results);
-        of a curve or table result only that value's."""
+        of a curve or table result only that value's. samples (3D fields on tetrahedra): the cuts with that many points
+        along the longest window side, sampled from the live or a kept solution; ValueError where only a coarser stored
+        cut is left (never interpolated). The page thins a cut of more than viz.field_viewer.MAX_LAYER_CELLS points and
+        says so."""
+        if samples is not None:
+            what = self.default_page() if what is None else what
+            self._check_samples(what, physics, samples)
         if sweep_index is not None and self._swept_curves(what) and not self._field_matches(what, physics):
             self._check_curve_options(what, planes, fields, max_bytes)
             return write_curve_page(self, path, what, title or '', figure, sweep_index)
@@ -326,7 +358,7 @@ class ResultsPages:
             value_results = self.sweep_value_results(sweep_index)
             value_title = f"{self._page_title(title)} ({sweep['parameter']} = {float(sweep['values'][sweep_index]):.6g})"
             return value_results.export_html(path, what, physics=physics, title=value_title, geometry=geometry,
-                                             planes=planes, figure=figure)
+                                             planes=planes, figure=figure, samples=samples)
         kinds = self._result_kinds()
         if what is None:
             what = self.default_page()
@@ -364,7 +396,24 @@ class ResultsPages:
             planes = [(str(axis), float(position)) for axis, position in planes]
             if not planes or any(axis not in ('x', 'y', 'z') for axis, _ in planes):
                 raise ValueError(f"planes= needs at least one (axis 'x' | 'y' | 'z', position [m]), got {planes}")
-        return self._field_viewer(path, field_keys[0], title, geometry, planes, figure)
+        if samples is None or not self.is_live:
+            return self._field_viewer(path, field_keys[0], title, geometry, planes, figure, samples)
+        kept, self.session.cut_samples = self.session.cut_samples, samples
+        try:
+            return self._field_viewer(path, field_keys[0], title, geometry, planes, figure, samples)
+        finally:
+            self.session.cut_samples = kept
+
+    def _check_samples(self, what, physics, samples):
+        """ValueError unless samples= applies: a field of a physics on tetrahedra."""
+        if isinstance(samples, bool) or not isinstance(samples, int) or samples < 1:
+            raise ValueError(f'samples must be a whole number above 0, got {samples!r}')
+        keys = self._field_matches(what, physics)
+        if not keys:
+            raise ValueError(f'samples= applies to the cut planes of a 3D field; {what!r} is no field')
+        if self.spec is None or self.spec.mesh_of(keys[0].partition('.')[0]).kind != TETRAHEDRON_MESH:
+            raise ValueError(f'samples= applies to fields on tetrahedron meshes; {keys[0]!r} is drawn on the cells or '
+                             'nodes of its mesh: refine the mesh for a finer picture')
 
     def _swept_curves(self, what) -> bool:
         """True for a curve or table result of a sweep."""
@@ -454,8 +503,18 @@ class ResultsPages:
         model_title = (self._data.summary.get('model') or {}).get('title') or getattr(self.spec, 'title', None)
         return title or model_title or ''
 
-    def _field_viewer(self, path, key, title, geometry, planes=None, figure=None):
-        """export_html of the field key ('physics.component'); planes: export_html's (3D, checked there)."""
+    def _refined_cuts(self, snapshot, key, fields):
+        """The held cuts of key with pictures at Session.cut_samples where the live session still has the snapshot's
+        solution, else as they are."""
+        if not self.is_live or self.session.cut_samples is None:
+            return fields
+        index = next((i for i, entry in enumerate(self.session.snapshots) if entry is snapshot), None)
+        physics, _, component = key.partition('.')
+        return fields if index is None else [self.session.snapshot_field(index, component, physics, field_data.plane)
+                                             for field_data in fields]
+
+    def _field_viewer(self, path, key, title, geometry, planes=None, figure=None, samples=None):
+        """export_html of the field key ('physics.component'); planes, samples: export_html's (3D, checked there)."""
         figure_settings(figure)   # a wrong setting raises before any field is read
         stored = [snapshot for snapshot in self._stored_snapshots() if key in snapshot.fields]
         note = ''
@@ -467,6 +526,9 @@ class ResultsPages:
                                  'those planes need live Results')
             if missing:   # live: the current state is there on any plane
                 stored, note = [], f", the snapshots hold no {' / '.join(missing)} cut"
+        parameters = {} if samples is None else self._built_parameters()
+        longest = None if samples is None else max(*domain_size(self.spec, parameters),
+                                                   domain_size_z(self.spec, parameters))
         partner, partner_sign = phasor_partner(key, self.field_names())   # the canvas animation's rule too
         if len(stored) > 1:
             frames = []
@@ -474,8 +536,9 @@ class ResultsPages:
             frame_kind = 'time' if all(snapshot.label is None for snapshot in stored) else 'labelled'
 
             def held(snapshot, name):
-                return ([snapshot.fields[name]] + [cut[name] for cut in snapshot.cuts if key in cut] if planes is None
-                        else _nearest_held_cuts(snapshot, name, planes))
+                fields = ([snapshot.fields[name]] + [cut[name] for cut in snapshot.cuts if key in cut] if planes is None
+                          else _nearest_held_cuts(snapshot, name, planes))
+                return self._refined_cuts(snapshot, name, fields)
 
             held_fields = [held(snapshot, key) for snapshot in stored]
             partner_fields = (None if partner is None or frame_kind == 'time'
@@ -486,8 +549,7 @@ class ResultsPages:
                                      'their planes cannot be placed in 3D')
                 partners = [None] * len(fields) if partner_fields is None else partner_fields[index]
                 label = snapshot.label or fields[0].time_label or time_label(snapshot.time)
-                frames.append(ViewerFrame([layer_from_field(_shown(field_data, other), other, partner_sign)
-                                           for field_data, other in zip(fields, partners, strict=True)], label,
+                frames.append(ViewerFrame(_viewer_layers(fields, partners, partner_sign, samples, longest), label,
                                           float(snapshot.time)))
             sources = [snapshot.fields for snapshot in stored]
             info = stored[0].fields[key].info
@@ -496,8 +558,7 @@ class ResultsPages:
         else:
             fields = self._state_fields(key, planes)
             partners = [None] * len(fields) if partner is None else self._state_fields(partner, planes)
-            frames = [ViewerFrame([layer_from_field(_shown(field_data, other), other, partner_sign)
-                                   for field_data, other in zip(fields, partners, strict=True)],
+            frames = [ViewerFrame(_viewer_layers(fields, partners, partner_sign, samples, longest),
                                   fields[0].time_label or '', float(fields[0].time))]
             frame_kind = 'labelled'
             sources = [None]   # the current / saved state

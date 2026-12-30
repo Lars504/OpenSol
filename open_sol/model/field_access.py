@@ -107,6 +107,19 @@ class FieldAccess:
             return self.stored_field(physics, component, plane, DISPLAY_MAX_PIXELS, False)
         return self.display_field(physics, component, DISPLAY_MAX_PIXELS, plane)
 
+    def sampled_cut(self, physics, component, plane, samples):
+        """FieldData of a cut plane at `samples` points along the longest window side (Session.sampled_cut)."""
+        raise ValueError(f"field '{physics}.{component}': a number of points applies to the cut planes of tetrahedron "
+                         'meshes only; on this mesh a picture shows its cells or nodes')
+
+    def lacks_picture(self, field_data) -> bool:
+        """Whether with_picture would sample a finer picture of field_data."""
+        return False
+
+    def with_picture(self, field_data):
+        """field_data with its finer picture as FieldData.display where the mesh samples cuts (Session.with_picture)."""
+        return field_data
+
     def segment_profile(self, physics, component, start, end, sampling):
         """LineProfile along a 3D segment (Session.segment_profile checked the arguments)."""
         self._unsupported('segment_profile')

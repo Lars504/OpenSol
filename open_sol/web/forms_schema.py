@@ -43,12 +43,12 @@ from ..app_state.parameter_study import (CORNER_SIGMA_TIP, MAX_SAMPLES_EDIT, MAX
                                          parameter_study_preview, parameter_study_toggle, shown_tables,
                                          varied_parameters_edit)
 from ..app_state.study_form import (ADAPTATION_MAX_LEVELS, ADAPTATION_METHOD_LABELS, ADAPTATION_OFF_HINT,
-                                    ADAPTATION_ROWS, ADAPTATION_TIP, DEFAULT_DELTA_S, MAX_SPIN_INT, STORED_CUTS,
-                                    STORED_CUTS_PLACEHOLDER,
+                                    ADAPTATION_ROWS, ADAPTATION_TIP, CUT_SAMPLES, DEFAULT_DELTA_S, MAX_SPIN_INT,
+                                    STORED_CUTS, STORED_CUTS_PLACEHOLDER,
                                     STORED_FIELDS_HINT, STUDY_TYPE_TIP, SWEEP_FORM_PARAMS, SWEEP_KEEP_FIELDS_LABEL,
                                     SWEEP_KEEP_FIELDS_TIP, SWEEP_REUSE_BUILD_LABEL, SWEEP_REUSE_BUILD_TIP,
                                     adaptation_attribute_edit, adaptation_blocker, adaptation_meshes_shown,
-                                    adaptation_target_entries, adaptation_toggle, stored_cuts_hint,
+                                    adaptation_target_entries, adaptation_toggle, cut_samples_shown, stored_cuts_hint,
                                     stored_cuts_shown, stored_field_entries, study_type_edit, sweep_attribute_edit,
                                     sweep_form_values, sweep_off_hint, sweep_preview, sweep_row_enabled,
                                     sweep_toggle)
@@ -530,9 +530,13 @@ def _build_study(form):
                                  study.stored_fields),
              lambda keys: _study_commit(form, lambda spec: setattr(spec.study, 'stored_fields', keys),
                                         'Set stored fields'))
-    if stored_cuts_shown(spec):   # 2D: shown only while set, to clear them
+    if stored_cuts_shown(spec) or cut_samples_shown(spec):   # 2D: shown only while set, to clear them
         cuts = form.section('Stored cut planes', stored_cuts_hint(spec))
         _stored_cuts_field(form, cuts)
+        if cut_samples_shown(spec):
+            form.param(cuts, CUT_SAMPLES, study.cut_samples, 'cut_samples',
+                       lambda value: _study_commit(form, lambda spec: setattr(spec.study, 'cut_samples', value),
+                                                   'Set picture points of cut planes'))
     _sweep_section(form, spec)
     _parameter_study_section(form, spec)
     _adaptation_section(form, spec)

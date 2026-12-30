@@ -481,6 +481,8 @@ Masks and paint order:
 - Analysis values vs display images: a peak or mean image is an envelope, not values.
   - Display code takes `field_data.display_data`, analysis code `analysis_data`, which raises on a reduced image. A new
     producer or reader picks one of the two, never `.values` of whatever arrives. Live frames are display data only.
+  - A `display` of finer samples (tetrahedra, `StudySpec.cut_samples`) has reduction None: `finer_picture`. Only such
+    images may be combined linearly (Re / Im pages, parity sectors).
   - `Session.stored_field` is the one snapshot read: cells or cell samples, with the image in `FieldData.display`. Keep
     its sampling rule (`TensorAccess._sample_indices`) bit-identical, so that old and new saves agree.
 - Polar / spherical fields (`mapped_fields.MappedFieldData`) keep the window cells; `.values` and `.display` are

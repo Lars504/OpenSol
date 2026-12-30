@@ -500,6 +500,12 @@ _SPEC_FIELD_HELP = {
                              'containing the position; same fields and 1 GB limit), e.g. [["y", 1e-6]] for an xz cut. '
                              'Read with Results.snapshot_field(index, name, plane=(axis, position) or the cut index); '
                              'summary.json stored_cuts lists them. [] = none.',
+    'StudySpec.cut_samples': '3D tetrahedron meshes only: points along the longest window side of the pictures of cut '
+                             'planes (whole number above 96; null = the 96 every cut has). Pictures only: '
+                             'FieldData.display of stored fields, web pages, figures, the GUI; values, line curves, '
+                             'errors and derived values keep the 96, so no result changes. Cost per cut grows as its '
+                             'square (400: about 1 s and 0.6 MB per field of a vector element mesh); a plane too large '
+                             'for the memory is stored without its picture, with a warning.',
     'StudySpec.adaptation': 'Optional mesh refinement levels (AdaptationSpec): the study reruns on refined meshes '
                             'until a derived value converges; null = none. Only study types that support it; no sweep '
                             'or parity sectors.',
@@ -1094,7 +1100,7 @@ _RESULTS_NOTES = (
         '--list prints the inputs and outputs only. Exit 1 when a run did not complete or an output failed. '
         'python -m open_sol.gui --app MODEL.json opens the same app as a form.',
         'show PATH [--out DIR] [--figures] [--series NAME] [--vectors streamlines|arrows] [--html [FILE]] [--what NAME] [--fields LIST] '
-        '[--no-geometry] [--times csv|json] '
+        '[--samples N] [--no-geometry] [--times csv|json] '
         '[--set NAME=EXPR ...] '
         '[--backend '
         'auto|gpu|cpu] [--json]: '
@@ -1111,7 +1117,9 @@ _RESULTS_NOTES = (
         'else the first curves) to <out>/<model stem>_<what>.html (_modes.html for mode shapes; a field page '
         'carries the model objects, '
         'shown or hidden on the page, unless --no-geometry; a mode page takes the kept stress / strain, --fields '
-        'stress,strain | stress | strain | none choosing them); --times (results directory) prints the '
+        'stress,strain | stress | strain | none choosing them; --samples N (3D field on tetrahedra) refuses unless the '
+        'saved cuts have N points along the longest window side: a saved run is never interpolated, study cut_samples '
+        'stores finer ones); --times (results directory) prints the '
         'measured times of the run and writes run_times.csv / run_times.json into <out>; exit 1 when there is nothing '
         'to show.',
         'circuit CIRCUIT.json [--analysis spectrum|link] [--out DIR] [--json]: run a photonic circuit file '
@@ -2064,11 +2072,13 @@ _RESULTS_NOTES = (
         "Results.rows(physics, feature=None, **options) -> a table result as [{column: value}, ...]: rows('film."
         "splitting')[0]['frequency']; columns and their units: result(...)['columns'], ['units']. A curve has no rows: "
         "result(key)['x'] and result(key)['series'][NAME].",
-        'Results.field(name, physics=None, plane=None, unfold=False, native=False) -> FieldData: values float32 '
-        '(nx, ny) on the native window cells, x_centers / y_centers float64 in m, extent, info, time, plane, axes. '
-        "unfold=True mirrors over the model's x / y mirror faces (ValueError for a field without a parity). 3D: "
+        'Results.field(name, physics=None, plane=None, unfold=False, native=False, samples=None) -> FieldData: values '
+        'float32 (nx, ny) on the native window cells, x_centers / y_centers float64 in m, extent, info, time, plane, '
+        "axes. unfold=True mirrors over the model's x / y mirror faces (ValueError for a field without a parity). 3D: "
         "plane=(axis, position [m]) picks the cut normal to axis 'x' | 'y' | 'z' (values along axes ('y', 'z') / "
-        "('x', 'z') / ('x', 'y')), live only; default and saved fields the mid-height z cut. Triangle meshes, native "
+        "('x', 'z') / ('x', 'y')), live only; default and saved fields the mid-height z cut; "
+        'samples=N (tetrahedra, live only): N points along the longest window side instead of 96. Triangle meshes, '
+        'native '
         'or not: values is an image over the window (NaN outside the mesh); the numbers on the mesh, live and saved: '
         "nodes, triangles, node_values = Results.load(DIR).field('heat.T').triangulation ((n, 2) m, (k, 3), (n,); None "
         "for a field constant per element); integrate only the triangles of .active_triangles (bool (k,): False in walls "
@@ -2097,10 +2107,10 @@ _RESULTS_NOTES = (
         'fields and snapshots, the model at that value. It has no feature results: the tables and curves of every '
         "sweep value come from sweep_result('physics.feature')[index] of the whole run, with or without keep_fields.",
         "Results.export_html(path, what=None, physics=None, title=None, geometry=True, planes=None, figure=None, "
-        'fields=None, max_bytes=None, sweep_index=None) -> the written .html path: a self-contained web page (no '
-        'network, WebGL2; PNG and video export), live, closed or loaded alike; other result kinds raise ValueError. '
-        "sweep_index: a stored field of a keep_fields sweep shows that value's kept snapshots and geometry instead of "
-        "the last value's; a curve or table result only that value's.",
+        'fields=None, max_bytes=None, sweep_index=None, samples=None) -> the written .html path: a self-contained web '
+        'page (no network, WebGL2; PNG and video export), live, closed or loaded alike; other result kinds raise '
+        "ValueError. sweep_index: a stored field of a keep_fields sweep shows that value's kept snapshots and geometry "
+        "instead of the last value's; a curve or table result only that value's.",
         "  - what = a field ('physics.component' or a unique component; physics narrows it): every stored snapshot holding "
         "it is a frame (time snapshots play, labelled ones get a slider; a '<base>_re' / '_im' pair is animated "
         'over one period, Re / Im[A exp(j wt)]), else the current / saved state. 2D: a map (2D Cartesian flow / '
@@ -2112,7 +2122,9 @@ _RESULTS_NOTES = (
         'a mirror plane of its physics, else through the objects that do not span the window, else the window '
         'middle; snapshots and closed / loaded runs: the mid-height z cut and stored_cuts); planes [(axis, '
         'position m)]: the live state on exactly those planes, a snapshot its held cut nearest each, ValueError in '
-        '2D or for an axis no snapshot holds when not live; live Cartesian 3D Results also put the whole field on '
+        '2D or for an axis no snapshot holds when not live; samples=N (tetrahedra): cuts with N points along the '
+        'longest window side, sampled from the live or a kept solution, ValueError where only a coarser stored cut is '
+        'left (study cut_samples stores finer ones); live Cartesian 3D Results also put the whole field on '
         'the page, up to 60 kept GUI snapshots.',
         "  - what = a dft_fields result 'physics.feature': its intensity map per frequency.",
         "  - what = a result of curves or numbers (kinds xy, table, timeseries, flux_spectrum, far_field, "

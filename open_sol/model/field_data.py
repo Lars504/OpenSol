@@ -118,6 +118,18 @@ def display_data(field_data):
     return field_data if field_data.display is None else field_data.display
 
 
+CUTS_ARE_SAMPLED = ('a stored cut holds only the points it was sampled with, and they are never interpolated. Set the '
+                    "study's cut_samples (GUI: Study, 'Picture points of cut planes') and run the model again")
+
+
+def finer_picture(field_data) -> bool:
+    """True when the display image holds more samples of the field than its values (StudySpec.cut_samples), so none of
+    its pixels stands for several."""
+    display = field_data.display
+    return (display is not None and display.reduction is None and field_data.reduction is None
+            and display.values.size > field_data.values.size)
+
+
 def analysis_data(field_data, what):
     """field_data for an analysis read (`what`: a line profile, a curve error, an export of cell values): cells or
     cell samples, its display image dropped; ValueError when its values are a display reduction (DISPLAY_REDUCTIONS:
