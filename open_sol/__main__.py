@@ -1,5 +1,6 @@
-"""Command line python -m open_sol describe | template | check | profile | run | app | show | circuit | selftest |
-mesh-study | export | import-layout | check-layout; every command leaves a file (app --list only prints).
+"""Command line python -m open_sol describe | template | check | profile | run | compare | app | show | circuit |
+selftest | mesh-study | export | import-layout | check-layout; every command leaves a file (app --list and compare
+--list only print).
 Exit codes: 0 success, 1 model errors / run not completed / selftest not passed, 2 usage errors (incl. missing files)."""
 import argparse
 import json
@@ -16,6 +17,7 @@ from .api.common import apply_parameters
 from .api.layout_check import read_rules
 from .api.photonic_circuits import RESULT_FILE, VARIATION_FILE, save_circuit_failure
 from .core import host_memory
+from .core.run_times import LEVELS as TIMING_LEVELS
 from .io.results_io import json_safe, load_summary, write_json
 from .model.describe import SELFTEST_ABOUT, SHORT_VIEW_CHARS, UnknownTopicError, package_source, reference_files
 from .model.expressions import error_message, evaluate_parameters
@@ -126,9 +128,15 @@ def _build_parser():
     run_parser.add_argument('--max-wall-time', type=float, metavar='S',
                             help='stop after S seconds of wall time (status timeout, partial results)')
     run_parser.add_argument('--no-arrays', action='store_true', help='do not write results.npz')
+    run_parser.add_argument('--timing', choices=TIMING_LEVELS, default='basic',
+                            help="what summary 'run_times' measures: basic (the seconds of every step of the solve "
+                                 'flow), split (exact on the graphics card too, but slower) or functions (a table of '
+                                 'the program functions per step: slower)')
     _add_set_argument(run_parser)
     run_parser.add_argument('--json', action='store_true', help='print summary.json on stdout (progress on stderr)')
     run_parser.set_defaults(handler=_run)
+
+    _add_compare_parser(commands)
 
     app_parser = commands.add_parser('app', help="run the app a model declares (its 'app' inputs and outputs) -> "
                                                  'app_result.json and app/<output>.png, or with --html a web page '
@@ -190,6 +198,9 @@ def _build_parser():
     show_parser.add_argument('--vectors', choices=('streamlines', 'arrows'),
                              help='with --figures: draw streamlines or arrows of the in-plane vector (e.g. B_x, B_y '
                                   'beside B_abs) over every 2D field figure that has one')
+    show_parser.add_argument('--times', choices=('csv', 'json'),
+                             help='results directory: print where the time of the run went, by step of the solve flow, '
+                                  'and write it to run_times.csv / run_times.json there')
     _add_set_argument(show_parser)
     show_parser.add_argument('--json', action='store_true', help='print show.json')
     show_parser.set_defaults(handler=_show)
@@ -367,6 +378,64 @@ def _build_parser():
     rules_parser.add_argument('--json', action='store_true', help='print the report as JSON')
     rules_parser.set_defaults(handler=_check_layout)
     return parser
+
+
+def _add_compare_parser(commands):
+    parser = commands.add_parser(
+        'compare', help='which solver is fastest for this model: runs it with every choice of one step, one after the '
+                        'other -> compare.json, compare.csv, compare.html')
+    parser.add_argument('model', help='model JSON file')
+    parser.add_argument('--step', metavar='KEY',
+                        help='solver step to compare, e.g. solver:heat:linear; without it the steps of the model are '
+                             'listed, or with --against the one that took longest there is taken')
+    parser.add_argument('--list', action='store_true', help='print the choices of the step (or of every step), no run')
+    parser.add_argument('--choices', nargs='+', default=[], metavar='NAME',
+                        help="only these choices, as --list names them; * stands for any text, e.g. 'pcg:*'. The model "
+                             'as written always runs')
+    parser.add_argument('--backends', nargs='+', choices=('cpu', 'gpu'), metavar='cpu|gpu',
+                        help="where the choices compute (default: as the model); 'cpu gpu' compares both")
+    parser.add_argument('--precision', nargs='+', default=[], choices=('single', 'double', 'mixed', 'half_storage'),
+                        metavar='P', help='only choices that compute in single / double / mixed / half_storage')
+    size = parser.add_mutually_exclusive_group()
+    size.add_argument('--refine', nargs='+', type=float, default=[], metavar='F',
+                      help='run on meshes with every cell size divided by F, e.g. 1 2 4; three or more show how time '
+                           'and memory grow')
+    parser.add_argument('--all-sizes', action='store_true',
+                        help='with --refine: run a choice on the finer meshes too after it failed, did not converge or '
+                             'was much slower on one')
+    size.add_argument('--scan', type=_scan_values, metavar='NAME=V1,V2', help='run at these values of a parameter')
+    parser.add_argument('--repeat', type=int, default=1, metavar='N',
+                        help='runs per case after the first, slower one (default 1); times are their median')
+    parser.add_argument('--timeout', type=float, default=600.0, metavar='S',
+                        help='stop a case after S seconds (default 600). A case that takes over 5 times as long as the '
+                             'fastest one, and over 30 s, is stopped too')
+    parser.add_argument('--against', metavar='DIR', help='results directory of a run to show beside the cases')
+    parser.add_argument('--checkout', metavar='FOLDER',
+                        help='folder of another open_sol version: run the model as written (or the --choices) in both '
+                             'and compare the versions')
+    parser.add_argument('--timing', choices=TIMING_LEVELS, default='basic', help='as for run')
+    parser.add_argument('--set', action='append', default=[], metavar='NAME=EXPR', dest='overrides',
+                        type=_override_pair, help='override a model parameter expression (repeatable)')
+    parser.add_argument('--yes', action='store_true', help='start a long series (many cases, or a long estimate)')
+    parser.add_argument('--out', metavar='DIR', help='report directory (default <model dir>/<model stem>_compare)')
+    parser.add_argument('--json', action='store_true', help='print compare.json on stdout (progress on stderr)')
+    parser.set_defaults(handler=_compare)
+
+
+def _scan_values(text):
+    """argparse type of --scan NAME=V1,V2: (name, (expressions...)); commas inside brackets do not separate."""
+    name, values = _override_pair(text)
+    parts, depth = [''], 0
+    for char in values:
+        depth += (char in '([') - (char in ')]')
+        if char == ',' and depth == 0:
+            parts.append('')
+        else:
+            parts[-1] += char
+    parts = tuple(part.strip() for part in parts)
+    if not all(parts):
+        raise argparse.ArgumentTypeError(f'expected NAME=V1,V2,..., got {text!r}')
+    return name, parts
 
 
 def _add_set_argument(parser):
@@ -549,7 +618,8 @@ def _run(args):
         results = api.run(model_path, out_dir=out_dir, max_wall_time=args.max_wall_time,
                           progress=api.ProgressPrinter(stream), figures=args.figures, save_arrays=not args.no_arrays,
                           parameters=overrides, backend=args.backend,
-                          html=args.html is not None and (args.html or True), raise_on_failure=False)
+                          html=args.html is not None and (args.html or True), raise_on_failure=False,
+                          timing=args.timing)
     except KeyboardInterrupt:   # api.run has closed the session and written its minimal report
         print(f'interrupted; the partial report is in {out_dir}', file=sys.stderr)
         return 1
@@ -561,6 +631,9 @@ def _run(args):
         for line in _summary_lines(summary):
             print(f'  {line}', file=stream)
         print(_total_time_text(args.started, run_started, summary.get('wall_time')), file=stream)
+        if args.timing != 'basic':
+            from .method_compare.report import largest_steps
+            print(f"most time: {'; '.join(largest_steps(summary)) or 'not measured'}", file=stream)
         print(f'report: {out_dir}', file=stream)
         hint = results.arrays_hint()
         if hint:
@@ -581,6 +654,85 @@ def _run(args):
         for line in results.log[n_log_lines:]:   # close-time warnings (also appended to log.txt)
             print(line, file=sys.stderr)
     return 0 if results.status == 'completed' else 1
+
+
+def _compare(args):
+    """compare: the choices of one solver step -> compare.json / .csv / .html; --list prints them only. Exit 0 when
+    every case that started ended and the model as written ran, 1 otherwise, 2 for usage errors."""
+    from .io.model_io import load_model
+    from .method_compare import report
+    from .method_compare.catalog import box_choices, solver_boxes
+    from .method_compare.runner import Comparison, Settings, largest_box
+    from .method_compare.targets import model_path, set_parameters, sizes_of
+    stream = sys.stderr if args.json else sys.stdout
+    path = model_path(args.model)
+    try:
+        spec = load_model(path)
+        set_parameters(spec, dict(args.overrides))
+        registry = get_registry()
+        boxes = solver_boxes(spec, registry)
+        step = args.step
+        if step is None and args.against is not None:
+            largest = largest_box(args.against, boxes)
+            if largest is None:
+                return _usage_error(f'the run in {args.against} did not time the solver steps: name one with --step')
+            step = largest.key
+        if step is None:
+            print(f'solver steps of {path}:' if boxes else f'{path} has no solver step to choose for', file=stream)
+            for box in boxes:
+                n_ready = sum(1 for choice in box_choices(spec, registry, box, args.backends)[0] if not choice.reason)
+                print(f"  {box.key:<30} {box.title}; in use: {box.in_use}{' (Automatic)' if box.automatic else ''}; "
+                      f"{n_ready} choice{'s' if n_ready != 1 else ''}", file=stream)
+            if boxes and not args.list:
+                print('name one with --step to compare its choices', file=stream)
+            return 0
+        settings = Settings(backends=args.backends and tuple(dict.fromkeys(args.backends)), choices=tuple(args.choices),
+                            precisions=tuple(args.precision), sizes=tuple(sizes_of(args.refine, args.scan)),
+                            repeats=args.repeat, timeout=args.timeout, timing=args.timing, checkout=args.checkout,
+                            against=args.against, all_sizes=args.all_sizes)
+        shown = {}
+
+        def show_changes(comparison):
+            for case in comparison.record['cases']:
+                if case['status'] not in ('planned', shown.get(case['number'])) and case['status'] != 'refused':
+                    shown[case['number']] = case['status']
+                    print(f'  {report.case_line(comparison.record, case)}', file=stream, flush=True)
+
+        comparison = Comparison(spec, step, settings, registry, str(path), on_change=show_changes)
+    except ValueError as exc:
+        return _usage_error(error_message(exc))
+    planned = comparison.planned
+    for line in report.choice_lines(comparison.record) if args.list else ():
+        print(line, file=stream)
+    for line in report.plan_lines(comparison.record, planned, comparison.estimated_seconds()):
+        print(line, file=stream)
+    if args.list:
+        if args.json:
+            _print_json(comparison.record)
+        return 0
+    if comparison.long_reason() and not args.yes:
+        return _usage_error(f'this is a long series ({comparison.long_reason()}): add --yes to start it, or name fewer '
+                            '--choices, sizes or --backends')
+    out_dir = Path(args.out) if args.out else (path.parent if Path(args.model) == path else Path()) / (
+        f'{path.stem}_compare')
+    status = 0
+    try:
+        comparison.run(out_dir)
+    except KeyboardInterrupt:
+        print('interrupted; the report has the cases that were done', file=sys.stderr)
+        status = 1
+    except ValueError as exc:
+        return _usage_error(error_message(exc))
+    for line in report.lines(comparison.record):
+        print(line, file=stream)
+    if args.json:
+        _print_json(comparison.record)
+    print(f'report: {out_dir}', file=stream)
+    if (out_dir / report.PAGE_FILE).is_file():
+        print(f'web page: {out_dir / report.PAGE_FILE}', file=stream)
+    failed = [case for case in comparison.record['cases'] if case['baseline'] and case['status'] not in (
+        'ok', 'not_converged')]
+    return 1 if failed else status
 
 
 def _app(args):
@@ -671,7 +823,11 @@ def _show(args):
     if (args.what is not None or args.no_geometry or args.fields is not None) and args.html is None:
         print('open_sol: --what, --fields and --no-geometry apply with --html only', file=sys.stderr)
         return 2
+    if args.times is not None and (not path.is_dir() or args.json):
+        return _usage_error('--times applies to a results directory, without --json')
     if path.is_dir():
+        if args.times is not None:
+            return _show_times(path, args)
         if overrides:
             print('--set applies to model files only', file=sys.stderr)
         return _show_results(path, args)
@@ -679,6 +835,22 @@ def _show(args):
         print('open_sol: --html applies to results directories only (run the model first)', file=sys.stderr)
         return 2
     return _show_model(path, args, overrides)
+
+
+def _show_times(path, args):
+    """show --times: the times of a stored run on stdout and in run_times.csv / .json; exit 1 when it has none."""
+    from .method_compare.report import run_times_csv, run_times_json
+    try:
+        text = (run_times_csv if args.times == 'csv' else run_times_json)(load_summary(path))
+    except ValueError as exc:
+        print(f'open_sol: {exc}', file=sys.stderr)
+        return 1
+    file = (Path(args.out) if args.out else path) / f'run_times.{args.times}'
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text, encoding='utf-8', newline='')
+    sys.stdout.write(text)
+    print(f'report: {file}', file=sys.stderr)
+    return 0
 
 
 def _show_results(path, args):

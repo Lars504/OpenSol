@@ -1042,6 +1042,7 @@ _RESULTS_NOTES = (
         'overrides the folder); default every available backend (cpu, and gpu when a CUDA device answers); prints '
         'each task\'s wall time and the stored profile\'s.',
         'run MODEL.json [--out DIR] [--figures] [--html [FILE]] [--max-wall-time S] [--no-arrays] '
+        '[--timing basic|split|functions] '
         '[--set NAME=EXPR ...] [--backend auto|gpu|cpu] [--json]: build and run on the model\'s backend (GPU or CPU) -> summary.json, log.txt, '
         'results.npz (not with --no-arrays), model.json (the model as given) and '
         'figures/*.png (with --figures: <key>.png per saved field and feature result, derived_<plot>.png per '
@@ -1054,7 +1055,20 @@ _RESULTS_NOTES = (
         'its volume views, else the curves and tables of the run; '
         'exit 1 when no page was written; without --html the last line printed is the command that gives the page; '
         '--max-wall-time stops cleanly with status timeout and '
-        'partial results.',
+        'partial results; --timing: what summary run_times measures: basic (default: seconds per step of the solve '
+        'flow), split (exact on the GPU too, slower) or functions (a table of program functions per step, slower).',
+        'compare MODEL.json [--step KEY] [--list] [--choices NAME ...] [--backends cpu|gpu ...] [--precision P ...] '
+        '[--refine F ... | --scan NAME=V1,V2,...] [--all-sizes] [--repeat N] [--timeout S] [--against RUN_DIR] [--checkout FOLDER] '
+        '[--set NAME=EXPR ...] [--yes] [--out DIR] [--json]: runs the model once per solver choice of one step (KEY as '
+        'solver:heat:linear), each in its own process, and compares time, memory and results with the model as '
+        'written -> compare.json, compare.csv, compare.html in DIR (default <model dir>/<model stem>_compare). '
+        'Without --step it lists the steps that have choices; --list prints the choices of a step, also those that '
+        'do not fit or are not installed, with the reason; --refine divides every cell size by F, --scan steps a '
+        'parameter (three or more sizes give the growth of time and memory); a choice that failed, did not converge '
+        'or was much slower on one mesh is not run on the finer ones, unless --all-sizes; --against shows a stored run beside the '
+        'cases and, without --step, takes its longest step; --checkout compares another open_sol folder; a long '
+        'series starts only with --yes. Results that differ by more than 1e-3 or did not converge are never called '
+        'the fastest.',
         'app MODEL.json [--out DIR] [--set NAME=EXPR ...] [--html [FILE]] [--points N] [--max-wall-time S] '
         '[--backend auto|gpu|cpu] [--list] [--json]: the app of a model with an app section (ModelSpec.app; exit 2 '
         'without one). One run at the --set input values (here NAME is an app input, the value within its range, '
@@ -1066,7 +1080,7 @@ _RESULTS_NOTES = (
         '--list prints the inputs and outputs only. Exit 1 when a run did not complete or an output failed. '
         'python -m open_sol.gui --app MODEL.json opens the same app as a form.',
         'show PATH [--out DIR] [--figures] [--series NAME] [--vectors streamlines|arrows] [--html [FILE]] [--what NAME] [--fields LIST] '
-        '[--no-geometry] '
+        '[--no-geometry] [--times csv|json] '
         '[--set NAME=EXPR ...] '
         '[--backend '
         'auto|gpu|cpu] [--json]: '
@@ -1083,7 +1097,9 @@ _RESULTS_NOTES = (
         'else the first curves) to <out>/<model stem>_<what>.html (_modes.html for mode shapes; a field page '
         'carries the model objects, '
         'shown or hidden on the page, unless --no-geometry; a mode page takes the kept stress / strain, --fields '
-        'stress,strain | stress | strain | none choosing them); exit 1 when there is nothing to show.',
+        'stress,strain | stress | strain | none choosing them); --times (results directory) prints the '
+        'measured times of the run and writes run_times.csv / run_times.json into <out>; exit 1 when there is nothing '
+        'to show.',
         'circuit CIRCUIT.json [--analysis spectrum|link] [--out DIR] [--json]: run a photonic circuit file '
         '(api.run_circuit; the file: api.photonic_component_catalogue) on the CPU -> circuit_result.json (issues and '
         'numbers), circuit_result.npz (arrays) and for a spectrum circuit.sNp (Touchstone); default DIR <circuit '

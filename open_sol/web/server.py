@@ -121,7 +121,7 @@ from .worker_pump import WorkerPump
 
 EXTENSIONS = ('results_api', 'forms_schema', 'scene_api', 'animation_api', 'mesh_api', 'plot_export',
               'settings_api', 'model_view', 'flow_api', 'run_api', 'windows_api', 'iterations_api',
-              'compare_api', 'layout_api', 'circuit_api')
+              'compare_api', 'method_compare_api', 'layout_api', 'circuit_api')
 STATIC_DIR = Path(__file__).resolve().parent / 'static'
 KEEPALIVE_SECONDS = 15.0
 SSE_WRITE_TIMEOUT_SECONDS = 60.0            # an SSE client not reading for this long is dropped
