@@ -268,6 +268,16 @@ objects and every registration point are in the header of `solver.py`. Here is o
 - Pairs of the splitting table on a plane come from the coupling of a rigid turn, never from frequencies alone: high
   orders crowd. Its rows count the modes at rest; the numbers of the waves with flow, which every other table uses,
   are `solved_pairs`.
+- Rows of single sources, the field `vortex_signal` and the signals of `vortex_count` are those of the pair alone; source
+  total, `splitting_<n>` along the way, `swing` and solved_splitting have the other waves in them. New output of the
+  first kind must warn as `_mixing_text` does. Near a crossing the share of other waves in a pair does not bound the
+  error of the splitting. First-order rows are only as good as the waves at rest in hand: every table with a solved
+  number beside compares the two (`_differ`). The sign of a splitting comes from the mixed states (`pair_sizes` is signed), never from the flow in the pair.
+- `eigen_solve.beyond` holds waves that the search with flow met behind those asked for (`solver.partner_modes`): only
+  for finding partners, in no table, without a number and not settled by heat (`_own_frequencies` does that). Waves of a
+  pair come from `vortices.solved_waves`, not from `solved_pairs`, which has numbered ones only.
+- A feature for vortices that works alike on a plane and on an outline belongs into `_ALIKE_ON_ROUND`
+  (definition_vortices_outline), else the hint about the faster type goes away with it.
 - `vortex_splitting` and `vortex_count` share one `solver.splitting_record` (`_apply_splitting`): a condition on the first
   asks for `SPLITTING_FEATURES`.
 - Counting vortices (`vortex_count`): their places are unknown but the same for all waves, and scatter grows with the

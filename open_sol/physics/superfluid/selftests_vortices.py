@@ -257,9 +257,12 @@ def _splitting_specs():
         'positions': [[_MIDDLE + _PLACE, _MIDDLE]], 'radius': 1e-7, 'depth': 1e-21, 'occupied_quanta': -_STRENGTH}),
         FeatureSpec('resonances', 'resonance_table')]
     path = FeatureSpec('path', 'vortex_motion', [], {'duration': 1.5e-3, 'samples': 3})
-    k = _CROWD[0][1] / _RADIUS
-    stiffness = 3.0 * _ALPHA / _THICKNESS ** 4 + 3.5e-4 / _RHO * k ** 2
-    crowd = math.sqrt(_FRACTION * _THICKNESS * stiffness) * k / (2.0 * math.pi)
+
+    def wave(zero):
+        """Frequency [Hz] of J_m(zero r / R) at rest."""
+        k = zero / _RADIUS
+        stiffness = 3.0 * _ALPHA / _THICKNESS ** 4 + 3.5e-4 / _RHO * k ** 2
+        return math.sqrt(_FRACTION * _THICKNESS * stiffness) * k / (2.0 * math.pi)
     # the splittings of the crowd typed as measured, without sign: how many quanta sit at the two places?
     typed = [[2 * place + 1, abs(_two_places(order, zero / _RADIUS)), 0.5]
              for place, (order, zero, _) in enumerate(_CROWD)]
@@ -267,7 +270,9 @@ def _splitting_specs():
         'measured_splittings': typed, 'positions': [[_MIDDLE, _MIDDLE], [_MIDDLE + _PLACE, _MIDDLE]]})
     plan = FeatureSpec('count', 'vortex_count')
     return {'none': disk([], 3), 'edge': _edge_spec(), 'two': disk([*two, path, plan]),
-            'crowd': disk([*two, counted], 6, crowd, 10.0),
+            'crowd': disk([*two, counted], 6, wave(_CROWD[0][1]), 10.0),
+            'crossing': disk([_vortex('off', 0.7 * _RADIUS, quanta=-10), FeatureSpec('resonances', 'resonance_table')],
+                             3, wave(5.325), 8.0),
             'outline': outline(_splitting_features([
                 FeatureSpec('middle', 'persistent_current', [], {'quantum_number': _STRENGTH}),
                 FeatureSpec('halfway', 'spread_vortices', [], {'net_quanta': _STRENGTH, 'inner_radius': _PLACE})]),
@@ -320,6 +325,27 @@ def _check_crowd(checks, results) -> None:
     mixed = mode_crests(solver, ((x ** 2 - y ** 2) / math.sqrt(1.0 / 6.0)
                                  + (x ** 3 - 3.0 * x * y ** 2) / math.sqrt(1.0 / 8.0))[:, None])
     checks.add('mixed_crests', mixed.orders == (None,) and abs(mixed.shares[0] - 0.5) < 0.02, mixed.shares)
+
+
+def _check_crossing(checks, results) -> None:
+    """Orders 4 and 1 (zeros 5.3176 and 5.3314): the vortex mixes the two pairs, which makes 11 % of the splitting of the
+    strong one and 62 % of the weak one. Three waves are asked for, so the partner of one lies behind them."""
+    pairs = [(rows['total', 0], rows['vortex', 1]) for rows in _all_pairs(results)]
+    checks.add('crossing_pairs', [total['crests_around'] for total, _ in pairs] == [4, 1], len(pairs))
+    for total, alone in pairs:
+        solved, order = total['solved_splitting'], total['crests_around']
+        checks.add_relative(f'crossing_{order}', math.nan if solved is None else solved, total['first_order_splitting'],
+                            0.05)
+        checks.add_bound(f'crossing_{order}_alone', abs(alone['first_order_splitting'] / (solved or math.nan) - 1.0), 0.1,
+                         at_least=True)
+    numbers = [(total['counter_clockwise_resonance'], total['clockwise_resonance']) for total, _ in pairs]
+    checks.add('crossing_numbers', sorted(number or 0 for pair in numbers for number in pair) == [0, 1, 2, 3], numbers)
+    _check_numbers(checks, 'crossing_partners', results, pairs[1][0])
+    # what a result warns of reaches the run once
+    summary = results.summary()
+    (key, texts), = ((key, digest['warnings']) for key, digest in summary['results'].items() if 'warnings' in digest)
+    checks.add('warned_once', summary['warnings'].count(f'{key}: {texts[0]}') == len(texts) == 1
+               and texts[0].count('single sources together') == 2, summary['warnings'])
 
 
 def _check_numbers(checks, name, results, row) -> None:
@@ -504,6 +530,7 @@ def _check_splitting(results_by_name):
     _check_signal(checks, results_by_name['two'], k)
     _check_edge(checks, results_by_name['edge'])
     _check_crowd(checks, results_by_name['crowd'])
+    _check_crossing(checks, results_by_name['crossing'])
     _check_count(checks, results_by_name['two'], results_by_name['crowd'])
     _check_mixed_pairs(checks)
     _check_mixed_rings(checks)
@@ -521,9 +548,6 @@ def _check_splitting(results_by_name):
         value = total[name]
         checks.add_error(f'none_{name}', math.nan if value is None else abs(abs(value) - abs(total['splitting_at_rest']))
                          / total['frequency_at_rest'], 1e-6)
-    summary = results_by_name['none'].summary()  # half a pair asked for: what a result warns of reaches the run once
-    (key, texts), = ((key, digest['warnings']) for key, digest in summary['results'].items() if 'warnings' in digest)
-    checks.add('warned_once', summary['warnings'].count(f'{key}: {texts[0]}') == len(texts) == 1, summary['warnings'])
     return checks.result()
 
 
@@ -745,8 +769,21 @@ def _check_refusals(results_by_name):
             ('two_counts', 'has one vortex_count', [FeatureSpec(name, 'vortex_count') for name in 'ab'])):
         found = errors(*features)
         checks.add(name, text in found, found)
-    found = errors(_vortex('one', 0.0), *_tables(), FeatureSpec('path', 'vortex_motion', [], motion))
+    path = FeatureSpec('path', 'vortex_motion', [], motion)
+    found = errors(_vortex('one', 0.0), *_tables(), path)
     checks.add('accepted', not found, found)
+
+    def hinted(film, *features, **settings):
+        shapes = [_circle('disk', _RADIUS), _circle('inside', 0.2 * _RADIUS), GeometrySpec(
+            'ring', 'difference', {'base': 'disk', 'subtract': ['inside']}), GeometrySpec(
+            'oval', 'ellipse', {'cx': _MIDDLE, 'cy': _MIDDLE, 'a': _RADIUS, 'b': 0.9 * _RADIUS})]
+        model = _spec('round film', [_vortex('one', 0.5 * _RADIUS), path, *features], _still(),
+                      shapes[:3] if film == 'ring' else [shape for shape in shapes if shape.name == film],
+                      _RADIUS / 5.0, film, settings=settings)
+        return any(issue.level == 'info' and _OUTLINE in issue.message for issue in validate(model))
+    told = [hinted('disk'), hinted('ring'), hinted('oval'), hinted('disk', FeatureSpec('site', 'pin_site', [], {
+        'positions': [[_MIDDLE, _MIDDLE]], 'radius': 1e-7, 'depth': 1e-21})), hinted('disk', up_direction='x')]
+    checks.add('round_film_told', told == [True, True, False, False, False], told)
     return checks.result()
 
 

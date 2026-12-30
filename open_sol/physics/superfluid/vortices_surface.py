@@ -51,7 +51,7 @@ import numpy as np
 
 from ...core.constants import K_B
 from .laws import CIRCULATION_QUANTUM
-from .modes import solve_film_modes
+from .modes import EXTRA_PAIRS, solve_film_modes
 from .surface_loops import SurfaceLoops, place_of
 from .vortex_energy import friction_doubts
 from .vortex_flow_charts import ChartFlow
@@ -65,6 +65,7 @@ from .vortices import AT_REST, CORE_RADIUS, EXTRA_MODES, MIN_EDGE_CORES, FilmVor
 from .wall_motion import surface_motion
 
 LEAST_FLOW = 1e-3              # x the largest coupling by the flow: below it two waves are no pair
+FAR_PAIR = 0.3                 # relative distance at rest up to which two standing waves may be called a pair held apart
 OFF_FILM = 0.25                # x the size of a film element: a vortex typed this far off the film still lies on it
 EQUAL_MODES = 3e-3             # relative distance below which waves may belong together (degree 2 of a sphere, R / 6: 3e-4)
 UNSURE, COARSE = 0.2, 3e-4     # x the drift, x its own flow at the distance of the next edge: errors of a drift above both warn
@@ -806,11 +807,11 @@ class SurfaceVortices(FilmVortices):
 
     def _modes_at_rest(self, rest, asked):
         """Modes at rest with all their equals: more than asked for where many crowd, without those at the end of the
-        list, whose equals may lie beyond it."""
+        list, whose equals may lie beyond it. `beyond`: whole groups that the search met anyway."""
         solver, wanted = self.solver, asked + EXTRA_MODES
         for _ in range(MODE_TRIES):
             found = solve_film_modes(rest, solver.target_frequency, wanted, eigen_solver=solver.eigen_solver,
-                                     report=solver.search_report, what=AT_REST)
+                                     report=solver.search_report, what=AT_REST, beyond=EXTRA_PAIRS)
             omega = np.array([mode.omega.real for mode in found.modes])
             away = np.abs(omega - 2.0 * math.pi * solver.target_frequency)
             whole = away < away.max() - EQUAL_MODES * omega
@@ -825,7 +826,14 @@ class SurfaceVortices(FilmVortices):
         if not whole.any():
             raise ValueError(f'{self.label}: no splitting: all {len(omega)} waves near {solver.target_frequency:.6g} Hz have '
                              'the same frequency. Ask the study for more resonances')
-        return replace(found, modes=tuple(mode for mode, kept in zip(found.modes, whole) if kept), cut_multiplet=False)
+        # the last group asked for is whole where the search met another one behind it
+        met = (*found.modes, *found.beyond)
+        away = [abs(mode.omega.real - 2.0 * math.pi * solver.target_frequency) for mode in met]
+        last = max(away)
+        whole = [far < last - EQUAL_MODES * mode.omega.real for far, mode in zip(away, met)]
+        count = len(found.modes)
+        return replace(found, modes=tuple(mode for mode, kept in zip(met[:count], whole) if kept),
+                       beyond=tuple(mode for mode, kept in zip(met[count:], whole[count:]) if kept), cut_multiplet=False)
 
     def _find_pairs(self, omega, turns, total, least, notes, asked) -> list:
         # equal pairs (m = 1 and 2 of l = 2 on a sphere) part by the turn that is most like the flow
@@ -844,8 +852,12 @@ class SurfaceVortices(FilmVortices):
         return self._pairs(omega, total, uneven, least, notes, asked)
 
     @staticmethod
-    def _partner_coupling(turns, total, fraction) -> tuple:
-        return total, LEAST_FLOW * float(np.abs(total).max())
+    def _partner_coupling(omega, turns, total, fraction) -> tuple:
+        # over the distance, as any two waves may couple here
+        distance = np.abs(omega[:, None] - omega) / np.maximum(omega[:, None], omega)
+        near = (distance < FAR_PAIR) & (np.abs(total) >= LEAST_FLOW * float(np.abs(total).max()))
+        return (np.where(near, total, 0.0) / (distance + EQUAL_MODES),
+                np.finfo(float).tiny)
 
     @staticmethod
     def _sense_of(within, turns, least, sources, parts) -> tuple:

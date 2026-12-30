@@ -144,10 +144,12 @@ class FilmResonance:
 @dataclass(frozen=True, eq=False)
 class FilmResonanceSolve:
     """Resonances of one eigen solve, nearest the target first; info: target_frequency [Hz], requested, n_unknowns,
-    operator_applications, warnings (list of texts)."""
+    operator_applications, warnings (list of texts). beyond: FilmModes behind the requested ones (solver.partner_modes),
+    as the search found them: only to know the partner of a resonance, in no table and not stored."""
     label: str
     resonances: tuple
     info: dict = field(default_factory=dict)
+    beyond: tuple = ()
 
     @property
     def modes(self) -> tuple:
@@ -244,6 +246,7 @@ class SuperfluidFilmBase(PhysicsSolver):
         self._corner_state = None              # (profile, lines, CornerHelium) of corner_helium()
         self._static_potentials, self._linear_terms, self._drives = {}, {}, {}
         self._mode_observers, self._response_observers, self._source_slots = {}, {}, {}
+        self.partner_modes = 0                 # modes kept behind the requested ones: FilmResonanceSolve.beyond
         self.wave_searches = 1                 # mode searches of one eigen solve: a feature that adds some counts them
         self.search_report, self._eigen_progress = None, None      # modes.SearchReport while somebody listens
         self.solved_crests = None              # crests.resonance_crests: (eigen solve, Crests)
@@ -1381,12 +1384,12 @@ class SuperfluidFilmBase(PhysicsSolver):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always', RuntimeWarning)
             found = solve_film_modes(film, self.target_frequency, requested, eigen_solver=self.eigen_solver,
-                                     report=self.search_report)
+                                     report=self.search_report, beyond=self.partner_modes)
         notes += [str(entry.message) for entry in caught if issubclass(entry.category, RuntimeWarning)]
         if len(found.modes) < requested and not found.crowded:
             notes.append(f'only {len(found.modes)} of the {requested} wanted resonances exist on this mesh '
                          f'({found.n_unknowns} unknowns): refine it to get more')
-        if found.cut_multiplet:
+        if found.cut_multiplet and not found.beyond:      # else vortex_splitting has the partner, or says that it has not
             notes.append('the last resonance has a partner at the same frequency that is not in the list: ask for one '
                          'more resonance')
         modes = found.modes if self.film_heat is None else self.film_heat.own_frequencies(self, found.modes)
@@ -1416,7 +1419,7 @@ class SuperfluidFilmBase(PhysicsSolver):
             self.label, tuple(FilmResonance(number, mode) for number, mode in enumerate(modes, 1)),
             {'target_frequency': self.target_frequency, 'requested': requested, 'n_unknowns': found.n_unknowns,
              'operator_applications': found.operator_applications, 'converged': found.converged,
-             'warnings': notes})
+             'warnings': notes}, found.beyond)
         warm = {} if self.light_heating is None else self.light_heating.rest_numbers
         if warm:                               # the only word on it where a study makes no g0 table
             self.eigen_solve.info['at_rest'] = (f"; steady heat of {warm['steady_photons']:.4g} photons, helium of "

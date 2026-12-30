@@ -20,12 +20,18 @@ one quantum per wave, best weights, net number with its error. Host numpy."""
 # needs no sign.
 #
 # Other waves b mix into a pair: h_b^2 = N^2 <h>^2 + T var h at the distance d gives them the share h_b^2 / d^2 (two
-# levels: (1 - d / sqrt(d^2 + 4 h_b^2)) / 2). The second order shifts both senses alike: a splitting errs by no more
-# than about that share (seen on disks with up to 60 vortices: 0.1 to 0.5 % at shares of 0.1 to 3 %).
+# levels: (1 - d / sqrt(d^2 + 4 h_b^2)) / 2) and pushes a level by h_b^2 / d (vortex_signal.level_shift). Far waves push
+# both senses alike: there a splitting errs by no more than about that share (seen on disks with up to 60 vortices: 0.1 to
+# 0.5 % at shares of 0.1 to 3 %). Near a crossing they do not: a weakly split pair beside a strongly split one can err by
+# far more than all of its splitting. So each running wave of a pair is set against each one of the others, all levels
+# with the splittings that the vortices give them: the difference of the pushes on both is the error of the splitting
+# (random places on disks: the mean error to 20 %; one arrangement errs by up to three times that, or by about the share).
 import math
 from dataclasses import dataclass, replace
 
 import numpy as np
+
+from .vortex_signal import level_shift
 
 CLEAR_SIGN = 2.0               # header
 SAME_SIGN = 1e-3               # x the largest |S|: S below that of the other sign is noise of the mesh
@@ -35,7 +41,7 @@ DENSITY_FLOOR = 1e-3           # x the largest density: where the least and the 
 BELOW_REST = 3.0               # errors that a measured splitting may lie below that at rest
 SINGULAR = 1e-10               # least eigenvalue of the correlations of the errors, else two waves are one
 MIXED_SHARE = 0.05             # share of other waves above which a warning follows
-MIX_REACH = 5.0                # x splitting: as far away other waves count
+MIX_REACH = 5.0                # x the splittings of both: as far away other waves count
 FEW = 0.1                      # rise of the squared error with one error more in the number: above it a note follows
 POOR_FIT, WIDE = 0.01, 2.0     # chance of the chi^2 below which a warning follows; errors by which numbers disagree
 MOST_HOLES, MOST_NAMED = 50, 4     # holes that get rows; pairs that a note names
@@ -268,15 +274,15 @@ class VortexCount:
         for index, (row, still) in enumerate(zip(waves, rest)):
             mean, spread = float(signals.mean[index]), float(signals.spread[index])
             split = float(splits[index])
-            mixing = self._mixing(response, row[0], split, size, found.total, read, density)
-            taken = max(MIXED_SHARE, self.signal_error)
-            if mixing > taken:
-                limit = split * math.sqrt(taken / mixing)
+            mixing, off = self._mixing(response, row[0], split, size, found.total, read, density)
+            taken, off = max(MIXED_SHARE, self.signal_error), max(mixing, off)
+            if off > taken:
+                limit = split * math.sqrt(taken / off)
                 warnings.append(
                     f'wave {row[0]} at {row[1]:.6g} Hz: with a splitting of {split:.3g} Hz the vortices mix about '
-                    f'{100.0 * mixing:.2g} % of other waves nearby into it, and its signal, of the first order, may be '
-                    f'off by about as much; {100.0 * taken:g} % are reached at about {limit:.2g} Hz. Leave the wave '
-                    'out by resonances, or raise signal_error to that share')
+                    f'{100.0 * mixing:.2g} % of other waves nearby into it, and its signal, that of the pair alone, may be '
+                    f'off by about {100.0 * off:.2g} %; {100.0 * taken:g} % are reached at about {limit:.2g} Hz. Leave the '
+                    'wave out by resonances, or raise signal_error to that share')
             alone = self._alone(signals, index, errors[index], found) if heard[index] else math.inf
             rows.append([row[0], row[1], None, mean, spread, float(signals.low[index]), float(signals.high[index]),
                          still[0], *(self.measured.get(row[0], (None, None))),
@@ -407,13 +413,22 @@ class VortexCount:
                          f"{', ..' if len(found) > MOST_NAMED else ''} pass each other: make sure which line belongs "
                          'to which wave')
 
-    def _mixing(self, response, wave, splitting, number, total, read, density) -> float:
-        """Share of other waves in a pair (header)."""
-        weights, share = density / density.sum(), 0.0
-        for distance, fields in response.neighbours(wave, MIX_REACH * 2.0 * math.pi * splitting):
-            values = np.stack([read(field) for field in fields])
-            mean, square = values @ weights, values ** 2 @ weights
-            coupling = 0.5 * float((number ** 2 * mean ** 2 + total * (square - mean ** 2)).sum())
-            if coupling > 0.0:
-                share += 0.5 * (1.0 - distance / math.sqrt(distance ** 2 + 4.0 * coupling))
-        return share
+    def _mixing(self, response, wave, splitting, number, total, read, density) -> tuple:
+        """(share of other waves in a pair, by how much of itself they change its splitting) (header)."""
+        weights = density / density.sum()
+        halves = {own: math.pi * number * float(read(response.pair_map(own)) @ weights) for own, *_ in response.pairs}
+        half = math.copysign(math.pi * splitting, halves[wave])                  # of the counter-clockwise wave
+        halves[None] = 0.0                                                       # a wave without a partner
+        shares, pushes = np.zeros(2), np.zeros(2)
+        for other, distance, couplings in response.neighbours(
+                wave, lambda own: MIX_REACH * 2.0 * (abs(half) + abs(halves[own]))):
+            for index, (own, fields) in enumerate(zip((half, -half), couplings)):
+                for there, parts in zip((halves[other], -halves[other]), fields):
+                    values = np.stack([read(part) for part in np.atleast_2d(parts)])
+                    mean, square = values @ weights, values ** 2 @ weights
+                    coupling = float((number ** 2 * mean ** 2 + total * (square - mean ** 2)).sum())
+                    apart = own - distance - there
+                    pushes[index] += level_shift(apart, coupling)
+                    if coupling > 0.0:
+                        shares[index] += 0.5 * (1.0 - abs(apart) / math.sqrt(apart ** 2 + 4.0 * coupling))
+        return float(shares.mean()), abs(float(pushes[0] - pushes[1])) / (2.0 * abs(half)) if half else 0.0

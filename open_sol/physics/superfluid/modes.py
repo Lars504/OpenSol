@@ -147,6 +147,7 @@ class FilmModes:
     operator_applications: int
     crowded: bool = False          # relaxations of a further field lie as near to the target as the farthest waves:
                                    # converged leaves out waves near 0 Hz and strongly damped ones (header)
+    beyond: tuple = ()             # FilmModes behind the wanted ones, nearest first (solve_film_modes)
 
     @property
     def frequencies(self) -> np.ndarray:
@@ -173,10 +174,12 @@ class SearchReport:
             self.callback(min((self.done + share) / self.searches, 0.99), f'{self.what}: {text}')
 
 
-def solve_film_modes(film, target_frequency, n_modes=6, *, eigen_solver=None, report=None, what='waves') -> FilmModes:
+def solve_film_modes(film, target_frequency, n_modes=6, *, eigen_solver=None, report=None, what='waves',
+                     beyond=0) -> FilmModes:
     """FilmModes: the n_modes modes of a LinearFilm nearest target_frequency [Hz] >= 0 (0: the lowest ones; > 0 needed with
     damping or a reservoir). eigen_solver: an ArpackShiftInvertSolver runtime (None: a host one); report: a
-    SearchReport, what: the name of this search in it."""
+    SearchReport, what: the name of this search in it. beyond: keep up to so many of the further modes that the search
+    met anyway (EXTRA_PAIRS); each is solved as well as the others, but nearer ones may be missing between them."""
     from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
     from ...solvers.cudss_factor import release_factor
     target_frequency, n_modes = float(target_frequency), int(n_modes)
@@ -192,7 +195,9 @@ def solve_film_modes(film, target_frequency, n_modes=6, *, eigen_solver=None, re
     before = eigen_solver.operator_applications
     try:
         omegas, vectors, cut, converged = search.run()
-        modes = [_mode(system, omega, search.gauged(omega, vector)) for omega, vector in zip(omegas, vectors.T)]
+        further = search.further if beyond else (omegas[:0], vectors[:, :0])
+        modes, more = ([_mode(system, omega, search.gauged(omega, vector)) for omega, vector in zip(values[:most], states.T)]
+                       for values, states, most in ((omegas, vectors, n_modes), (*further, beyond)))
     finally:
         release_factor(search.factor)
     if not converged:
@@ -207,7 +212,7 @@ def solve_film_modes(film, target_frequency, n_modes=6, *, eigen_solver=None, re
         warnings.warn(f'{film.name}: {found}. Put target_frequency among the wanted ones or ask for fewer',
                       RuntimeWarning, stacklevel=2)
     return FilmModes(modes=tuple(modes), target_frequency=target_frequency, cut_multiplet=cut, converged=converged,
-                     crowded=search.crowded,
+                     crowded=search.crowded, beyond=tuple(more),
                      n_unknowns=system.size, operator_applications=eigen_solver.operator_applications - before)
 
 
@@ -218,7 +223,7 @@ class _Search:
         self.system, self.sigma, self.n_modes, self.eigen_solver = system, sigma, n_modes, eigen_solver
         self.label, self.report = system.film.name, report
         self.applications, self.stage = 0, f'looking for {n_modes}'
-        self.random = np.random.default_rng(0)
+        self.random, self.further = np.random.default_rng(0), None      # (omega, vectors) behind the wanted ones
         more = len(system.slices) > 2          # header "Further fields"
         self.positive, self.floor = (FIELD_FRACTION, ZERO_FRACTION * sigma) if more else (POSITIVE_FRACTION, 0.0)
         self.more_fields, self.crowded, self.seen_from = more, False, 0.0
@@ -396,6 +401,7 @@ class _Search:
         self.crowded = self.more_fields and (self._behind or len(kept) < self.n_modes)
         cut = bool(len(rest)) and bool((np.abs(omega[rest[:1]] - omega[kept])
                                         < MULTIPLET_TOLERANCE * np.abs(omega[kept])).any())
+        self.further = omega[rest], modes[:, rest]
         kept = kept[np.argsort(omega[kept].real)]
         return omega[kept], modes[:, kept], cut, complete
 

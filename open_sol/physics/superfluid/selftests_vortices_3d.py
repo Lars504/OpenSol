@@ -15,6 +15,7 @@ ring against closed forms, the splitting of waves on a sphere, a disk on a post 
 #   waves of degree l on a sphere, +1 and -1 at its poles: the waves +-m differ by (2 l + 1) kappa (rho_s / rho) / (4 pi^2 R^2)
 #       in frequency, the same for every m
 import math
+from dataclasses import replace
 
 import numpy as np
 
@@ -165,6 +166,7 @@ def _check_sphere(results_by_name):
     from ...fem.domain3d import TetrahedronDomain
     from ...fem.mesh3d import build_tetrahedron_mesh
     from ...fem.selftests_curved3d import ball_mesh, sphere_surface
+    from .modes import EXTRA_PAIRS
     from .solver import ALPHA_ARRAY, MEAN_THICKNESS, Filling, HeliumState
     from .solver_surface import SurfaceFilmPhysics
     from .vortex_traps_surface import SurfaceTraps
@@ -176,19 +178,39 @@ def _check_sphere(results_by_name):
                                               region_names=('ball', 'empty')), [sphere_surface(_R)])
     unit = CIRCULATION_QUANTUM * _FRACTION / (4.0 * math.pi ** 2 * _R ** 2)            # [Hz]
     found = {}
-    for sign in (1, -1):
+
+    def solved(places, quanta, count, twice=False):
+        """The `total` rows for these vortices; twice: also with only two modes at rest to compare with, and the notes."""
         domain = TetrahedronDomain(mesh, backend='cpu')
         domain.materials.add_property(ALPHA_ARRAY)
         film = SurfaceFilmPhysics(domain, filling=Filling(MEAN_THICKNESS, 3e-9), order=2, helium=HeliumState(
             0.2, _RHO, 3.5e-4, lambda temperature: np.full(np.shape(temperature), _FRACTION)))
         film.add_region('coating', solid, _ALPHA)
         vortices = film_vortices(film)
-        vortices.add_vortices('poles', [_R * _AXIS, -_R * _AXIS], [sign, -sign])
-        film.add_mode_observer('split', lambda _, eigen, vortices=vortices: found.update(rows=vortices.splitting(eigen)[0]))
+        film.partner_modes = EXTRA_PAIRS                     # as the feature vortex_splitting
+        vortices.add_vortices('poles', places, quanta)
+        results, whole = [], vortices._modes_at_rest
+
+        def observe(_, eigen):
+            results.append(vortices.splitting(eigen))
+            if twice:
+                def few(rest, asked):
+                    modes = whole(rest, asked)
+                    return replace(modes, modes=modes.modes[:2], beyond=())
+                vortices._modes_at_rest = few
+                results.append(vortices.splitting(eigen))
+        film.add_mode_observer('split', observe)
         film.finalize()
         film.step()
-        film.solve_eigenfrequencies(8)                                          # l = 1 and 2: 3 + 5 waves
-        found[sign] = [row for row in found['rows'] if row[2] == 'total']
+        film.solve_eigenfrequencies(count)
+        return domain, film, [([row for row in rows if row[2] == 'total'], notes) for rows, notes in results]
+    for sign in (1, -1):                                                        # l = 1 and 2: 3 + 5 waves
+        domain, film, ((found[sign], _),) = solved([_R * _AXIS, -_R * _AXIS], [sign, -sign], 8)
+    # a strong flow and one wave asked for: the dents of the vortices hold the pair of l = 1 4 % apart, behind the third wave
+    strong, short = solved(_R * np.array([[0.0, 0.0, 1.0], [math.sin(1.2), 0.0, math.cos(1.2)]]), [200, -200], 1, True)[2]
+    checks.add('strong_flow_told', len(strong[0]) == 1 and not strong[1] and [
+        'off solved_splitting' in text for text in short[1]] == [True], (strong[1], short[1]))
+    checks.add_relative('strong_flow_solved', strong[0][0][9], strong[0][0][10], 0.06)
     film = SurfaceFilmPhysics(domain, filling=Filling(MEAN_THICKNESS, 3e-9), order=2, helium=film.helium)
     film.add_region('coating', solid, _ALPHA)
     SurfaceTraps(film, 'traps', core_radius=CORE_RADIUS)
@@ -418,7 +440,8 @@ SURFACE_VORTEX_CASES = (
     SelfTestCase(
         'superfluid_film_3d_vortex_sphere', 'Superfluid film (3D): splitting of waves on a sphere by vortices',
         'Opposite vortices at the ends of a tilted axis split the waves of degree 1 and 2 by the known frequency, the same for '
-        'every order; axis of the waves, the solve with flow, and the opposite sign. A trap_table is refused on '
+        'every order; axis of the waves, the solve with flow, and the opposite sign. A strong flow with one wave asked for, '
+        'and the warning where too few waves at rest are compared. A trap_table is refused on '
         'this closed film before anything is solved.',
         no_runs, _check_sphere),
     SelfTestCase(

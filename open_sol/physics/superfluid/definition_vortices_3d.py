@@ -465,10 +465,14 @@ SURFACE_FEATURES = (
         summary='How far vortices and currents pull apart the frequencies of two waves that run around in opposite senses, in '
                 'total and by vortex.',
         description="Eigenfrequency study. The flow makes two running waves of two standing ones of (nearly) the same frequency; "
-                    "rows per such pair: source 'total', then every vortex and current alone (first-order parts add up). "
+                    "rows per such pair: source 'total', then every vortex and current alone. The parts of the single sources "
+                    'add up to the splitting of the pair without all other waves; total also holds what other waves close by '
+                    'do to it and, with the root of the squares, splitting_at_rest (a warning where waves of other pairs '
+                    'change it by more than 2 %). '
                     'frequency_at_rest: without flow; first_order_splitting [Hz] from the waves at rest; solved_splitting [Hz] '
-                    'from the solve with flow (needs both waves in the study: ask for enough resonances); splitting_at_rest [Hz] '
-                    'of a body or mesh that is not round, part of both totals. axis_x, _y, _z: axis about which the two '
+                    'from the solve with flow, the one to trust (the study looks for the partner of its resonances also '
+                    'among the next few waves behind those asked for; a warning where the first order is more than 10 % off); '
+                    'splitting_at_rest [Hz] of a body or mesh that is not round, part of both totals. axis_x, _y, _z: axis about which the two '
                     'waves run; > 0: the wave that is counter-clockwise seen from the tip of the axis is faster. No axis (waves '
                     'around the arm of a ring): > 0 where the wave that runs with a positive quantum of the first source is '
                     f'faster; these waves count as counter-clockwise. {SOLVED_TEXT}'

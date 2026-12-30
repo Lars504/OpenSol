@@ -17,6 +17,7 @@ from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, fea
 from .definition_common import (AXISYMMETRIC_TYPE_NAME, CREST_COLUMNS, CREST_TEXT, EIGEN_STUDIES, FILM_TYPE_NAME,
                                 SOLID_COLUMNS, LIGHT_DRIVE_FEATURE, SURFACE_TYPE_NAME, enabled)
 from .laws import CIRCULATION_QUANTUM
+from .modes import EXTRA_PAIRS
 from .vortex_energy import friction_doubts
 
 VORTEX_FEATURE, CLUSTER_FEATURE, CURRENT_FEATURE = 'vortex', 'vortex_cluster', 'persistent_current'
@@ -198,7 +199,11 @@ def _apply_splitting(ctx, solver, feature_spec, values, selection):
     """The _Splitting of the film: one for all SPLITTING_FEATURES, made by the first."""
     if solver.splitting_record is None:
         _vortices(solver)
-        solver.wave_searches += 2 if solver.name == AXISYMMETRIC_TYPE_NAME else 1      # at rest, against the flow
+        if solver.name == AXISYMMETRIC_TYPE_NAME:
+            solver.wave_searches += 2                          # at rest, against the flow
+        else:
+            solver.wave_searches += 1
+            solver.partner_modes = EXTRA_PAIRS
         solver.splitting_record = _Splitting()
         solver.add_mode_observer(feature_spec.name, solver.splitting_record.observe)
     return solver.splitting_record
@@ -1064,7 +1069,8 @@ AXISYMMETRIC_FEATURES = (
         apply=_apply_spread, validate=_validate_spread, grids=_GRIDS),
 )
 SOLVED_TEXT = ('counter_clockwise_resonance and clockwise_resonance: the numbers of the two waves in the study, as '
-               'resonance_number of resonance_table and mechanical_mode of optomechanical_coupling; empty: not found. '
+               'resonance_number of resonance_table and mechanical_mode of optomechanical_coupling; empty: that wave is '
+               'not among the resonances asked for (with a solved_splitting it was found right behind them), or not found. '
                'resonance_at_rest counts the waves without flow, nearest target_frequency first like the study: a flow '
                'can change the order, so join tables by those two columns (resonance_table names resonance_at_rest too). '
                f'{CREST_TEXT}')
@@ -1074,13 +1080,18 @@ FEATURES = (
         summary='How far vortices and currents pull apart the frequencies of two waves that run around in opposite senses, '
                 'in total and by vortex.',
         description=f"In {', '.join(EIGEN_STUDIES)} studies. Rows per pair of waves with crests around the film: "
-                    "source 'total', then every vortex and current alone (first-order parts add up). "
+                    "source 'total', then every vortex and current alone. The parts of the single sources add up to the "
+                    'splitting of the pair without all other waves; total also holds what other waves close by do to '
+                    'it and, with the root of the squares, splitting_at_rest: where waves of other pairs change it by '
+                    'more than 2 % a warning names them. '
                     'frequency_at_rest: without flow, and without the shift by film_temperature, evaporation and '
                     'linear_damping, which only the modes themselves and solved_splitting have; '
                     'first_order_splitting [Hz] from the waves at rest, > 0 where the counter-clockwise wave is faster '
                     '(with film_temperature the two differ as far as heat changes the wave, a note says so); '
-                    'solved_splitting [Hz] from the solve with flow (needs both waves in the study: ask for enough '
-                    'resonances); splitting_at_rest [Hz] of an imperfectly round film or mesh, part of both totals. '
+                    'solved_splitting [Hz] from the solve with flow, the one to trust (the study looks for the partner '
+                    'of its resonances also among the next few waves behind those asked for; a warning where '
+                    'the first order is more than 10 % off); splitting_at_rest [Hz] of an '
+                    'imperfectly round film or mesh, part of both totals. '
                     f'{SOLVED_TEXT}On an outline the partner wave comes from a second solve with the flow reversed and '
                     'has no number; on a vibrating solid the rows are the joint modes, with solid_share (energy of the '
                     'solid / total) of the mode without flow. Where the flow mixes waves of nearly one frequency (top '
@@ -1092,7 +1103,8 @@ FEATURES = (
                     'splitting means: vortex_count (planar films). The field vortex_signal '
                     '[Hz] shows for the shown resonance the first-order splitting that one counter-clockwise quantum '
                     'would give at each place: put a trap where it is large to measure a vortex there, where it is '
-                    'steep to see it move; for joint modes with a solid under a planar film it counts the flow at the '
+                    'steep to see it move (of the pair alone, like the rows of single sources); '
+                    'for joint modes with a solid under a planar film it counts the flow at the '
                     f'moving wall and the spin of the solid too. Along a path: series splitting_<n> of '
                     f'{MOTION_FEATURE}; how the solid then turns the direction of its swing: {SWING_FEATURE}. '
                     'Costs one more resonance solve (an outline: two).',

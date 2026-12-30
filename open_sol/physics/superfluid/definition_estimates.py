@@ -166,6 +166,8 @@ def _pencil_factor_bytes(size, damped, solvers) -> int:
 def _pairs(settings_values, context) -> int:
     """Eigenpairs modes._Search asks for first."""
     wanted = wanted_resonances(study_values(context.spec, context.registry, context.parameters))
+    if enabled(context.physics_spec, *SPLITTING_FEATURES):                                       # the larger search, at rest
+        wanted += _EXTRA_MODES
     return (1 if settings_values['target_frequency'] > 0.0 else 2) * wanted + EXTRA_PAIRS
 
 
