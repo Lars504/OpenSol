@@ -46,7 +46,8 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
 - `open_sol/app_state/`: the state and logic both GUIs share. `open_sol/web/`: the browser GUI. `open_sol/gui/`: the
   Qt GUI, being retired (`open_sol/web/port_plan.md`).
 - `open_sol/mesh_study/`: the CLI mesh-study. `open_sol/method_compare/`: `compare`, the solver choices of one step
-  of a model against each other (time, memory, results).
+  of a model against each other (time, memory, results). `open_sol/times_report/`: the times of all runs of a
+  self-test, and `times`, where they went.
 - `examples/`: model files and scripts, indexed by `examples/README.md`; no sub file.
 - `tools_profilers/time_profilers/`, `tools_profilers/memory_profilers/`: developer benchmarks. They call private
   functions of open_sol that no self-test checks: grep there after you change a signature. open_sol never imports them

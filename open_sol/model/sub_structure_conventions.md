@@ -874,6 +874,8 @@ Masks and paint order:
   itself. Scalars are compared by `relative_difference`, cuDSS with SuperLU eigen solves by `cudss_eigen_comparison`.
 - `tolerance` of a derived value or curve is read only by `selftest_examples`. Its flag sweep_not_converging sees a
   refinement sweep only if the swept parameter changes dx (auto: points_per_wavelength), not MeshSpec.refinements.
+- Every run goes through `_run_times` of the runner and `TimesLog.add`, else it is missing in `times`
+  (`times_report`, its sub file).
 - A reused case keeps its old wall_time: compare run times only between `--reset` runs. Reports are written through
   `_write_report_keeping_timings` (`<stem>_prev.json` holds the run before).
 - CLI time split ('build / study / output / other'): 'other' is the whole check. A large one means a reference solve in

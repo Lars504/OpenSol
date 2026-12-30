@@ -1140,7 +1140,8 @@ _RESULTS_NOTES = (
         '(api.check_layout) -> <first file stem>_layout_check.json beside the file; prints each rule with its '
         'violations (at most 10, the report has all) and the layers without a rule; exit 0 when every rule holds, 1 '
         'when one is broken or cannot be checked (e.g. a layer without shapes).',
-        f'selftest [NAME ...] [--heavy | --all] [--out DIR] [--reset] [--json] [--list]: {SELFTEST_ABOUT}. It runs the '
+        f'selftest [NAME ...] [--heavy | --all] [--out DIR] [--reset] [--timing basic|split|functions] '
+        f'[--all-examples] [--json] [--list]: {SELFTEST_ABOUT}. It runs the '
         'built-in checks, then the '
         'registered analytic cases (the named ones, heavy or not; else the non-heavy ones, with --heavy only the '
         'heavy ones, with --all every one) -> selftest_report_light.json, selftest_report_heavy.json (--all: both) '
@@ -1148,7 +1149,18 @@ _RESULTS_NOTES = (
         'rewrites only its own report files. A case is heavy when it took >= 5 s (--list marks them). --all (no '
         'NAMEs) runs everything: every case with its gpu runs and variants (with a usable GPU), then the --examples '
         'run (each example once, on its own backend) -> also selftest_report_analytic.json and examples/ run '
-        'directories; exit 1 unless the cases and the examples passed.',
+        'directories; exit 1 unless the cases and the examples passed. --all-examples (with --all or --examples) then '
+        'runs the examples without a reference too, for their times (status no_reference: neither passed nor failed, '
+        'never reused); their number and the sum of their estimates are printed first.',
+        'Times: every run adds one line with where its time went to <out>/selftest_times.jsonl as soon as its test ends '
+        '(--timing as for run); a reused case keeps the line of the day it ran, so --reset times everything again.',
+        'times [FOLDER] [--against FOLDER] [--only selftests|examples] [--min-run S] [--top N] [--out DIR] [--json]: '
+        'where the time of the runs of a self-test went (FOLDER: its report folder, default ./selftest_out; of any '
+        'other folder every results folder in it) -> times.json, times.csv, times.html; prints the sums by solver '
+        'method and step, the largest steps, those slower than their peers, unusual iterations, how far the prices of '
+        'the machine profile are off, the changes since the measurement before (--against: of another report '
+        'folder), and the compare / run commands that look closer. Runs under --min-run seconds (default 1) count as '
+        'one sum.',
         'Reuse: <out>/selftest_cache.json keeps per case / example its last passing record (example: also '
         'no_tolerance), the hashes of the package code units that run depended on (each top-level function and '
         'class with methods, and each file\'s module-level code incl. data classes, compared without comments and '
@@ -1274,7 +1286,8 @@ _RESULTS_NOTES = (
         'time went, also of a failed run; no time is counted twice, so the steps and not_covered_seconds add up to '
         'wall_seconds; null when the run never started; '
         'time_check (null without a machine profile) the run-time estimate against the runs, merged over sweep values '
-        '/ levels / sectors with item labels "<run>: <item>" and runs [{label, study_seconds, seconds_at_build, '
+        '/ levels / sectors with item labels "<run>: <item>" (an item of a solver has role, unknowns and entries of its '
+        'system; dearest_price: the price that makes up most of it) and runs [{label, study_seconds, seconds_at_build, '
         'groups}] each run\'s own (several runs only); solvers {physics: {roles {role: {type, solver (the solver node, null = Automatic), backend, '
         'precision, settings (the resolved solver settings), counters}}, counters}} of the last run, how each result '
         'was computed: role counters pcg {solves, '
@@ -1567,18 +1580,59 @@ _RESULTS_NOTES = (
         'A selftest --all run writes the light and the heavy file from one run (wall_time, device and warnings are '
         'the whole run\'s), then the examples file; api.selftest returns the combined dict with subset all, '
         'report_files [names] and examples {passed, n_examples, n_passed, n_failed, n_error, n_no_tolerance, '
-        'n_skipped_backend, n_reused, wall_time, warnings}; its passed also needs the examples run.',
+        'n_no_reference, n_skipped_backend, n_reused, wall_time, warnings}; its passed also needs the examples run.',
         'Before a report file (this one or an examples file) is overwritten, its timing summary goes to '
         '<file stem>_prev.json {source, written (file time), open_sol_version, subset, passed, counts, '
         'n_reused, wall_time, device, cases {case name or example path: {status, wall_time, reused}}}: the previous '
         'run to compare run times with (a reused case keeps its stored wall_time; compare --reset runs).',
+    )),
+    ('selftest_times.jsonl', (
+        'One JSON object per line, appended as the tests end; kind session {session (name = start time), format, '
+        'version, commit, uncommitted, machine {cpu, gpu, threads}, environment, subset, timing, profiles}, run {session, '
+        'key, group (selftest | example), name, variant, run, measured, position (runs this process did before), status, '
+        'test_status, folder, model (file), record}, test {session, name, group, status, seconds, run_seconds}, end '
+        '{session, reused, messages}. The last five measurements of a run stay.',
+        'record: {level, backend, study, wall_seconds, not_covered_seconds, parts {build, study, output: s}, first_call '
+        '{imports_seconds, graph_captures}, dimensions, cells, elements, ticks, tick_unit, passes, physics {name: {type, '
+        'mesh, cells, elements}}, memory {baseline_bytes, peak_bytes, method, device_peak_bytes}, steps {box of the '
+        'solve flow: {seconds, phases {name: {calls, seconds, clock, build_seconds}}, device_peak_bytes}}, solvers {box: '
+        '{type, backend, precision, assigned, settings, counters}}, estimate {profile, study_seconds, predicted_seconds, '
+        'not_estimated, groups [{step (null: the rest of the study), timer, unknowns, entries, runs, measured_seconds, '
+        'estimated_seconds (at the measured counts), items [{label, unit, count_kind, predicted_count, measured_count, '
+        'estimated_seconds, dearest_price}]}]} or null without a machine profile}: summary.json run_times, solvers and '
+        'time_check in short, without what is 0; phases under 0.2 % of the run are summed as "small phases".',
+    )),
+    ('times.json', (
+        '{format, version, created, source, only, min_run_seconds, sessions [{session, version, commit, uncommitted, '
+        'machine, subset, timing, profiles, runs}], overview {groups {selftest | example | run: {runs, seconds}}, runs, '
+        'seconds (what the tables hold), short_runs, short_seconds, not_completed, first_imports_seconds, '
+        'not_covered_seconds, check_seconds (references and checks of the self-tests)}, tables {name: {title, note (what '
+        'its numbers mean and their limits), columns, units {column: unit}, rows [{column: value or null}]}}, curves '
+        '[{what, dimensions, phase, unit, size_kind, sizes, seconds_per_unit, runs}], commands [{run, step, seconds, why, '
+        'command, get_model (writes the model file again when it is gone, else null)}], notes}. No time holds the first '
+        'imports of the program.',
+        'tables: solvers {method, seconds, share, runs, worst_run, worst_seconds, factorise, solve, clock, used_by}, steps '
+        '{step, ...}, phases {step, phase, ..., clock}, largest, slower_than_peers {run, step, what, phase, unit, count, '
+        'size, size_kind, seconds, expected_seconds, ratio, gain_seconds, peers} (most to gain first), scaling {what, '
+        'dimensions, phase, unit, size_kind, points, smallest, largest, exponent (null: too few sizes), scatter, '
+        'seconds_at_largest, seconds, memory_exponent, bytes_per_size}, prices (by work item) and price_kinds (by price of '
+        'the machine profile) {..., ratio (measured / estimated, median), ratio_low, ratio_high (8 of 10 runs), '
+        'within_band, band_needed, band_when_corrected, farthest_run, farthest_ratio}, iterations {run, step, what, '
+        'finding, value, typical, seconds}, changes {run, step, what, seconds_before, seconds, difference, ratio, '
+        'verdict, iterations_before, iterations} with compared_runs, only_now, noise_ratio, overall_ratio, against, '
+        'differences (other machine, timing level or packages), functions (runs of --timing functions).',
+        'times.csv: one row per run, step and phase of every completed or failed run, the short ones too: run, group, '
+        'measured, session, position, status, study, backend, dimensions, wall_seconds, step, title, method, phase, '
+        'calls, seconds, clock, size, size_kind (unknowns | cells), iterations. times.html: the tables and the curves of '
+        'time against size.',
     )),
     ('selftest_report_analytic.json', (
         'Only examples with a derived value with a reference or an analytic curve are selftest examples (the others '
         'are not run or listed; naming one is a usage error); each runs once, on its own backend '
         '(solver_defaults.backend).',
         '{open_sol_version, passed (no failed or erroring example), '
-        'n_examples, n_passed, n_failed, n_error, n_no_tolerance, n_skipped_backend, skipped_backend [example paths setting backend gpu, not run without a usable '
+        'n_examples, n_passed, n_failed, n_error, n_no_tolerance, n_no_reference, without_reference [the examples run only '
+        'for their times, --all-examples: the same records, status no_reference], n_skipped_backend, skipped_backend [example paths setting backend gpu, not run without a usable '
         'GPU], n_reused, reused [example paths whose stored record was reused], wall_time, device, '
         'warnings, ranking '
         '[{example, kind (derived | curve), name, error, tolerance, ratio, flags}] of the entries with a tolerance by '
@@ -2119,7 +2173,8 @@ _RESULTS_NOTES = (
         'Results is CPU-only (saved fields and results only; result() options other than freq_index raise '
         'ValueError). Close it before the next run: r = run(...) in a loop keeps the old session on the GPU while '
         'the next one builds (run warns while earlier Results are live); use "with run(spec) as r:" instead.',
-        'selftest(out_dir=None, names=None, progress=None, heavy=False, reset=False) -> the selftest report dict (+ '
+        'selftest(out_dir=None, names=None, progress=None, heavy=False, reset=False, timing="basic", '
+        'all_examples=False) -> the selftest report dict (+ times_file, '
         'report_files: the files written to out_dir); heavy False runs the light registered cases, True the heavy '
         'ones (>= 5 s each), None everything (all cases, then selftest_examples with backend cpu and gpu; progress '
         'also gets the example records); names overrides it. With out_dir, unchanged passing cases are reused from '
@@ -2134,7 +2189,8 @@ _RESULTS_NOTES = (
         'in finalize; study_work_at_build s) moved from build to study seconds, build / output the guesses before, '
         'other (checks, run set-up) never estimated; '
         '{event: skipped, name, message} for a case this machine cannot run).',
-        'selftest_examples(out_dir=None, names=None, progress=None, reset=False) (open_sol.api) -> the '
+        'selftest_examples(out_dir=None, names=None, progress=None, reset=False, timing="basic", all_examples=False) '
+        '(open_sol.api) -> the '
         'selftest_report_analytic.json dict (written with out_dir; each example once, on its own backend, examples/ '
         'run directories); progress gets the events of selftest and each example record; reuse and reset as '
         'selftest.',
