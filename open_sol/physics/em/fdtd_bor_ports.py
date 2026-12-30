@@ -23,7 +23,7 @@ import numpy as np
 from ...core.constants import C0, MU0
 from .body_of_revolution import BORMaterials
 from .bor_ports import (_GROUP_RELATIVE_STEP, _MODE_TABLE_COLUMNS, _MODE_TABLE_UNITS, aligned_mode, full_slice_indices, mode_table_rows,
-                        port_geometry, slice_amplitudes, solve_port_modes, track_mode)
+                        port_geometry, slice_amplitudes, solve_port_modes, track_mode, unsettled_warning)
 from .fdtd_bor import layout_sizes
 from .results import _DIRECTIONS
 
@@ -60,6 +60,13 @@ def _line_modes(physics, geometry, row, omega, n_modes, group_dispersion=False):
                             physics.pml_dx, line_of(materials), stepped_frequency(omega, physics.engine.dt),
                             physics.azimuthal_order, n_modes, n_window, truncated=truncated, start=start,
                             dispersion=dispersion)
+
+
+def _tell(warnings, warning) -> None:
+    """Add a warning, if any, once to a list of the physics: finalize_warnings while it is built, else
+    runtime_warnings (a study does not log the ones from before its start)."""
+    if warning and warning not in warnings:
+        warnings.append(warning)
 
 
 def _check_rows(physics, rows, label):
@@ -112,10 +119,13 @@ class BORFDTDModeSource:
         port_modes = _line_modes(self.physics, self.geometry, self.row, omega, max(self.mode_number + 2, 4),
                                  group_dispersion=True)
         if len(port_modes.modes) < self.mode_number:
+            unsettled_warning(port_modes, self.label, self.mode_number)
             raise ValueError(f'{self.label}: {len(port_modes.modes)} guided mode(s) found at the carrier lambda = '
                              f'{C0 / float(self.temporal.f0) * 1e9:.6g} nm, mode_number {self.mode_number} does not '
                              f'exist (azimuthal order {self.physics.azimuthal_order})')
         self.port_modes, self.mode = port_modes, port_modes.modes[self.mode_number - 1]
+        _tell(self.physics.finalize_warnings,
+              unsettled_warning(port_modes, self.label, self.mode_number, self.mode))
         h_rows, h_phasor, e_rows, e_phasor = self._incident_terms(engine.shape, engine.port_operators)
         self.injections = (engine.add_field_injection('h', h_rows, h_phasor, self.temporal),
                            engine.add_field_injection('e', e_rows, e_phasor, self.temporal))
@@ -204,18 +214,25 @@ class BORFDTDModeMonitor:
         port_modes = _line_modes(self.physics, self.geometry, self.row, omegas[centre], n_modes,
                                  group_dispersion=True)
         if len(port_modes.modes) < self.mode_number:
+            unsettled_warning(port_modes, self.label, self.mode_number)
             raise ValueError(f'{self.label}: {len(port_modes.modes)} guided mode(s) found at lambda = '
                              f'{C0 / self.frequencies[centre] * 1e9:.6g} nm, mode_number {self.mode_number} does not '
                              'exist')
         selected[centre] = (port_modes, port_modes.modes[self.mode_number - 1])
+        _tell(self.physics.runtime_warnings,
+              unsettled_warning(port_modes, self.label, self.mode_number, selected[centre][1]))
         for neighbours in (order[order.size // 2 + 1:], order[:order.size // 2][::-1]):
             reference = selected[centre][1]
             for index in neighbours:
                 port_modes = _line_modes(self.physics, self.geometry, self.row, omegas[index], n_modes)
                 tracked = track_mode(reference, port_modes)
                 if tracked is None:
+                    unsettled_warning(port_modes, self.label, self.mode_number)
                     raise ValueError(f'{self.label}: no guided mode left at lambda = '
                                      f'{C0 / self.frequencies[index] * 1e9:.6g} nm to follow mode {self.mode_number}')
+                _tell(self.physics.runtime_warnings,
+                      unsettled_warning(port_modes, self.label, self.mode_number, port_modes.modes[tracked],
+                                        previous=reference))
                 reference = aligned_mode(port_modes.modes[tracked], reference)
                 selected[index] = (port_modes, reference)
         self._modes = selected
