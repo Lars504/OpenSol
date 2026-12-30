@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from ..core import gpu_memory, host_memory
+from ..core import gpu_memory, host_memory, run_times
 from ..core.backend import to_host
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.error_indicators import interpolation_indicator, relative_field
@@ -72,11 +72,12 @@ def run_adaptation(spec, registry, build, emit, control, service, on_session):
                     stop_reason, message = 'cancelled', f'cancelled before level {level}'
                     break
                 emit(LogEvent('info', f'mesh refinement level {level}: {_cells_text(estimates, setup.meshes)}'))
-            outcome = _build_and_run(level_spec, registry, build, emit, control, service, on_session,
-                                     previous=previous, started=started,
-                                     prepare=first_estimates if level == 0 else None,
-                                     run_emit=stages.stage_emit(_stage_name(level)),
-                                     label=f'level {level}: ' if level > 0 else '')
+            with run_times.pass_(f'level {level}'):
+                outcome = _build_and_run(level_spec, registry, build, emit, control, service, on_session,
+                                         previous=previous, started=started,
+                                         prepare=first_estimates if level == 0 else None,
+                                         run_emit=stages.stage_emit(_stage_name(level)),
+                                         label=f'level {level}: ' if level > 0 else '')
             started, session, previous = outcome.started, outcome.session, None
             if outcome.failure is not None:
                 if level == 0:   # the user's spec: fails the study like a single run (a non-OOM run keeps its session)
@@ -128,9 +129,10 @@ def run_adaptation(spec, registry, build, emit, control, service, on_session):
             # building the failed level closed the last computed one: run that one again so its fields stay live
             last_level = len(levels) - 1
             emit(LogEvent('info', f'mesh refinement: running level {last_level} again for its fields'))
-            outcome = _build_and_run(last_spec, registry, build, emit, control, service, on_session,
-                                     started=started, run_emit=stages.stage_emit(_stage_name(last_level)),
-                                     label=f'rerun of level {last_level}: ')
+            with run_times.pass_(f'level {last_level} again'):
+                outcome = _build_and_run(last_spec, registry, build, emit, control, service, on_session,
+                                         started=started, run_emit=stages.stage_emit(_stage_name(last_level)),
+                                         label=f'rerun of level {last_level}: ')
             if outcome.failure is None:
                 previous, last_summary = outcome.session, outcome.summary
                 level_runs.append((f'level {last_level} again', outcome.summary))

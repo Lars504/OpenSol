@@ -16,6 +16,12 @@ clicked step or of the totals. Measured values only while the last build / run i
   POST /api/flow/picture {path, png?}  writes the chart: a .svg path gets picture.svg, a .png path the PNG bytes the
                                    page rendered from picture.svg (png: base64, 'data:image/png;base64,' allowed)
                                    -> {path}
+  POST /api/flow/times {path}      writes the measured times of the last run of this model (model.flow_times.times_file)
+                                   to a .json (every detail) or .csv (one row per box and phase) file -> {path}
+  POST /api/flow/measure           measures this computer once for the time estimates (model.time_estimate.
+                                   measure_computer on the worker, about 10 s; refused while a job runs) -> {}
+The reply of /api/flow also holds `offer` {text, button} (flow_times_view.measure_offer) or null, and `times`: whether
+there are measured times to save. Buttons in the details HTML carry data-flow-action (flow.js wires them).
 """
 import base64
 import html
@@ -23,12 +29,16 @@ import os
 import re
 import threading
 
+from ..app_state.flow_times_view import measure_offer
 from ..app_state.flow_story import DETAILS_HINT, running_boxes, running_view, story
 from ..app_state.flow_view import (BAR_TRACK_RGBA, BORDER_COLOR, BOX_RADIUS, CHART_BACKGROUND, CHART_VARIABLES,
-                                   DETAILS_CSS, INTRO, LOOP_COLOR, MEASURED_COLOR, PADDING, PICTURE_MARGIN,
+                                   DETAILS_CSS, INTRO, LOOP_COLOR, PADDING, PICTURE_MARGIN,
                                    SCENE_MARGIN, SELECTED_COLOR, SUBTEXT_COLOR, TAG_COLOR, TAG_POINTS, TEXT_COLOR,
                                    TEXT_POINTS, TITLE_POINTS, box_bars, chart_palette_css, document_flow, flow_layout,
                                    measured_inputs, step_html)
+from ..model.flow_times import times_file
+from ..model.schema import solver_backend
+from ..model.time_estimate import measure_computer, profile_state
 
 PX_PER_POINT = 96.0 / 72.0
 # average glyph width / font size of the box fonts (eliding by character count: the server has no font metrics)
@@ -49,6 +59,8 @@ def register(app):
     app.route('GET', '/api/flow/picture.svg',
               lambda app_, req: ('image/svg+xml', _picture_svg(app_), {'Cache-Control': 'no-store'}), exact=True)
     app.route('POST', '/api/flow/picture', lambda app_, req: _post_picture(app_, req), exact=True)
+    app.route('POST', '/api/flow/times', lambda app_, req: _post_times(app_, req), exact=True)
+    app.route('POST', '/api/flow/measure', lambda app_, req: _post_measure(app_), exact=True)
     if 'flow.js' not in app.static_scripts:
         app.static_scripts.append('flow.js')
 
@@ -57,17 +69,20 @@ def _chart(app) -> dict:
     """The cached chart of the current document and results, recomputed when either changed (under doc_lock)."""
     with app.flow_lock, app.doc_lock:
         document, bridge = app.document, app.results_bridge()   # a replaced model's run measures nothing here
-        results = (bridge.results_spec, bridge.last_build_summary, bridge.last_study_summary)
+        results = (bridge.results_spec, bridge.last_build_summary, bridge.last_study_summary, app.pump.failed_run)
         inputs = (app.document_generation, document.revision, document.estimate_inputs_version,
                   tuple(id(item) for item in results))
         cache = app.flow_cache
         if cache.get('inputs') != inputs:
-            build_record, study_summary, note = measured_inputs(document, *results)
+            build_record, study_summary, note = measured_inputs(document, *results[:3], failed_run=results[3])
             flow = document_flow(document, build_record, study_summary)
             layout = flow_layout(flow, document.spec)
             cache.clear()
             cache.update(inputs=inputs, flow=flow, layout=layout, svg=flow_svg(layout, SCENE_MARGIN, themed=True),
-                         note=note, story=story(flow, note))
+                         note=note, story=story(flow, note),
+                         offer=measure_offer(flow, profile_state(solver_backend(document.spec))),
+                         choices={step.key for step in flow.steps if step.kind == 'solver'
+                                  and _has_choice(document.registry, step.key.rsplit(':', 1)[1])})
         return dict(cache)
 
 
@@ -76,8 +91,23 @@ def _details(chart, key) -> tuple:
     as cards and the totals as the reading path's last section, not here: flow_view.overview_html is Qt's)."""
     flow = chart['flow']
     if key and any(box.key == key for box in chart['layout'].boxes):
-        return step_html(flow, flow.step(key)), key
+        button = _compare_button(key) if key in chart['choices'] else ''
+        return button + step_html(flow, flow.step(key)), key
     return DETAILS_HINT, None
+
+
+def _has_choice(registry, role) -> bool:
+    """Whether a solver job can be done in more than one way: several solver types of its role, or one with a choice
+    (which of them fit this model is judged by the comparison itself)."""
+    types = [solver_type for solver_type in registry.solver_types() if role in solver_type.roles]
+    return len(types) > 1 or any(param.kind == 'choice' for solver_type in types for param in solver_type.params)
+
+
+def _compare_button(key) -> str:
+    """Hidden until the page finds window.openMethodCompare (static/method_compare.js)."""
+    return (f'<div class="flow-actions"><button data-flow-action="compare" data-key="{html.escape(key)}" hidden '
+            'title="Run this job with each method that fits this model and list their times and memory.">Compare '
+            'methods…</button></div>')
 
 
 def _get_flow(app, req):
@@ -86,8 +116,9 @@ def _get_flow(app, req):
     return {'svg': chart['svg'], 'details': details, 'selected': selected,
             'keys': [box.key for box in chart['layout'].boxes], 'intro': INTRO,
             'css': scoped_css(DETAILS_CSS) + '\n' + scoped_css(DETAILS_CSS, '.flow-story .totals') + '\n'
+                   + scoped_css(DETAILS_CSS, '.flow-story .where') + '\n'
                    + chart_palette_css('.flow-chart'),
-            'story': chart['story']}
+            'story': chart['story'], 'offer': chart['offer'], 'times': chart['flow'].run is not None}
 
 
 def _get_running(app):
@@ -130,6 +161,29 @@ def _post_picture(app, req):
     with open(path, 'wb') as handle:
         handle.write(data)
     return {'path': path}
+
+
+def _post_times(app, req):
+    path = (req.json if isinstance(req.json, dict) else {}).get('path')
+    if not isinstance(path, str) or not path:
+        raise ValueError("expected {'path': file for the times (.json or .csv)}")
+    path = os.path.abspath(os.path.expanduser(path))
+    text = times_file(_chart(app)['flow'], os.path.splitext(path)[1].lower())
+    with open(path, 'w', encoding='utf-8', newline='') as handle:
+        handle.write(text)
+    return {'path': path}
+
+
+def _post_measure(app):
+    with app.doc_lock:
+        if app.pump.busy:
+            raise ValueError('a model is being built or computed: measure this computer when it is done, the run would '
+                             'be slowed down and the measurement would be wrong')
+        backend = solver_backend(app.document.spec)
+    app.worker_call(measure_computer, backend, timeout=300.0, needs_session=False)
+    with app.doc_lock:
+        app.document.time_profile_changed()
+    return {}
 
 
 # ---- SVG ----
@@ -212,8 +266,9 @@ def _curve_svg(curve, paint) -> str:
            f'<polygon points="{_points(curve.head)}" fill="{color}"/>')
     if curve.label:
         x, y = curve.label_anchor
-        out += _text(x, y, curve.label, TEXT_POINTS, color,
-                     extra=' text-anchor="middle" dominant-baseline="hanging"')
+        out += _text(x, y, curve.label, TEXT_POINTS, color,   # outlined in the background: arrows pass behind it
+                     extra=f' text-anchor="middle" dominant-baseline="hanging" stroke="{paint(CHART_BACKGROUND)}" '
+                           'stroke-width="3" stroke-linejoin="round" paint-order="stroke"')
     return out
 
 
@@ -245,7 +300,8 @@ def _box_svg(box, track, clip, paint) -> str:
                    ' text-anchor="end" letter-spacing="0.08em"'),
              _text(left, baseline, elide(box.title, width - tag_width - 8.0, title_px, _TITLE_EM), TITLE_POINTS,
                    paint(TEXT_COLOR), '600')]
-    for text, color in ((box.subtitle, SUBTEXT_COLOR), (box.estimate, SUBTEXT_COLOR), (box.measured, MEASURED_COLOR)):
+    for text, color in ((box.subtitle, SUBTEXT_COLOR), (box.estimate, SUBTEXT_COLOR),
+                        (box.measured, box.measured_color)):
         baseline += _LINE_EM * text_px + 1.0
         if text:
             parts.append(_text(left, baseline, elide(text, width, text_px, _TEXT_EM), TEXT_POINTS, paint(color)))

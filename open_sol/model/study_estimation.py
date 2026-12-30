@@ -6,6 +6,7 @@ from dataclasses import replace
 
 import numpy as np
 
+from ..core import run_times
 from ..core.iteration_log import IterationStream, record as iteration_record
 from ..core.model_check import ModelCheck
 from ..core.picklable_error import PicklableError
@@ -153,7 +154,8 @@ class _Estimation:
         self.evaluations += 1
         index = self.evaluations
         self.emit(LogEvent('info', f'parameter estimation, evaluation {index}: {_values_text(resolved.names, values)}'))
-        summary, failure = self._run_point(values, key, self._evaluation_emit(index - 1))
+        with run_times.pass_(f'evaluation {index}'):
+            summary, failure = self._run_point(values, key, self._evaluation_emit(index - 1))
         if failure is None and summary['status'] == 'cancelled':
             self.runs.append((f'evaluation {index}', summary))
             raise _Stop('cancelled', f'cancelled during evaluation {index}')
@@ -242,8 +244,9 @@ class _Estimation:
         key = self.best['key']
         self.emit(LogEvent('info', 'parameter estimation: run at the best point '
                                    f'({_values_text(self.resolved.names, self.resolved.values_of(key))})'))
-        summary, failure = self._run_point(self.resolved.values_of(key), key,
-                                           self._evaluation_emit(self.resolved.max_evaluations))
+        with run_times.pass_('best point'):
+            summary, failure = self._run_point(self.resolved.values_of(key), key,
+                                               self._evaluation_emit(self.resolved.max_evaluations))
         if failure is not None:
             raise RuntimeError(f'parameter estimation: the run at the best point failed: {failure.message}')
         self.runs.append(('best point', summary))

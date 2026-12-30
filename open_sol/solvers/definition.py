@@ -4,7 +4,7 @@ after model.study, before the physics definitions."""
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..model.schema import Issue, Param, solver_backend
 from . import (arpack_shift_invert, banded, block_eigen, direct_estimates, elastic_multigrid, explicit_kernels,
-               host_direct, line_block, multigrid, nedelec_krylov, pcg, sparse_direct)
+               host_direct, line_block, multigrid, nedelec_krylov, pcg, sparse_direct, timed_direct)
 from .roles import SolverType
 
 _TOLERANCE_FLOOR = pcg.FLOAT32_TOLERANCE_FLOOR
@@ -320,13 +320,13 @@ SPARSE_DIRECT_PARAMS = (
 
 
 def _create_sparse_direct(ctx, request):
-    """SparseDirectSolver of the resolved values; a back end resolved from 'auto' (schema.auto_back_end_values marks it)
+    """TimedDirectSolver of the resolved values; a back end resolved from 'auto' (schema.auto_back_end_values marks it)
     falls back to host SuperLU when cuDSS refuses an operator (B1b)."""
     from_auto = bool(request.values.get(sparse_direct.AUTO_BACK_END_KEY))
-    return sparse_direct.SparseDirectSolver(back_end=request.values['back_end'],
-                                            label=lambda: f"{request.physics_name} {request.role} solver",
-                                            backend=request.backend,
-                                            fallback_back_end='scipy_splu' if from_auto else None)
+    return timed_direct.TimedDirectSolver(back_end=request.values['back_end'],
+                                          label=lambda: f"{request.physics_name} {request.role} solver",
+                                          backend=request.backend,
+                                          fallback_back_end='scipy_splu' if from_auto else None)
 
 
 def _validate_sparse_direct(vctx, values, path):

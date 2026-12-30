@@ -799,7 +799,7 @@ Masks and paint order:
 - Its interface is text: labels of estimate items, `work.counter(...)` paths, ledger owners, phase constants. Where a
   new one goes:
   - label prefix: `_Builder._memory_step` / `_time_step` and `meshing.memory_item_owner`;
-  - ledger owner, new or renamed: `_ledger_step`;
+  - ledger owner, new or renamed: `builder.build_step`;
   - study type: `_study_steps`, with the solver job classes that each step runs;
   - permanent-bytes counter of a cuDSS runtime: `_CUDSS_PERMANENT_COUNTERS`;
   - 'domain' owner, `CHECK_MESHING_STAGE` and the wall_time / build / study seconds of the summary:
@@ -814,6 +814,10 @@ Masks and paint order:
   bytes are its own plan figures: 'reported', never 'measured'.
 - Solver time is placed by `TimeItem.role` or a seconds counter, never by a count counter: heat's assembly is counted by
   the role's factorisations but is work of the physics.
+- With a run_times record (`flow_times`) every measured time comes from it alone: boxes + loops stepped together + 'in
+  no box' = wall time. The older way (counters, study rest) is only for summaries without a record: never mix the two.
+- A new solver phase name or time item unit goes into `flow_times._UNIT_PHASES` / `_COUNTER_PHASES`, else its estimate
+  stands beside no measured time. An item that covers two phases is compared with both (`PhaseEstimate.covers`).
 - Which physics is background follows the rule of the study (`_is_background`, `_optomechanical_solved`): a change of
   `study_optomechanics.optomechanical_roles` or of the coupled wavelength scan (`_harmonic_readers`) changes it too.
 - A box is a place where something is done or held. A study step is a `FlowStage` without a box, the couplings box

@@ -137,9 +137,8 @@ def time_estimate_text(estimate, message=''):
         return ('Run time: not estimated; measure this computer once with "python -m open_sol profile" '
                 '(about 30 seconds)')
     text = f'Run time on this computer: about {format_seconds(estimate.seconds_guess)}'
-    if estimate.has_guess:
-        text += (f' (between {format_seconds(estimate.seconds_low)} and {format_seconds(estimate.seconds_high)}: '
-                 'some iteration counts are guesses)')
+    text += (f' (between {format_seconds(estimate.seconds_low)} and {format_seconds(estimate.seconds_high)}: '
+             'a rough guess, not a measurement)')
     text += estimate.outdated_text()
     if estimate.not_estimated:
         text += f"; without {', '.join(estimate.not_estimated)}"

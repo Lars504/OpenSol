@@ -3,6 +3,7 @@ cascaded chi(n) solve of every solver with solve_nonlinear (em_fdfd_nonlinear), 
 import math
 from dataclasses import asdict
 
+from ..core import run_times
 from ..core.constants import C0
 from ..core.wavelengths import wavelength_label
 from .schema import NONLINEAR_STUDY, STATIONARY_STUDY, StudyType
@@ -117,8 +118,9 @@ def _solve_channels(session, solved, emit, control, service, log_details=True, s
                 show_point(name, point)
 
         try:
-            cascade = (solver.solve_nonlinear(before_channel, after_sweep) if power_sweep is None
-                       else solver.solve_nonlinear(before_channel, None, after_point))
+            with run_times.work(name, 'harmonic cascade'):
+                cascade = (solver.solve_nonlinear(before_channel, after_sweep) if power_sweep is None
+                           else solver.solve_nonlinear(before_channel, None, after_point))
         except Cancelled:
             if power_sweep is not None and power_sweep.points:   # the finished points are kept
                 records[name] = {**asdict(solver.cascade), 'power_sweep': power_sweep.summary()}

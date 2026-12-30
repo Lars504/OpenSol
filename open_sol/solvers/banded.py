@@ -8,6 +8,7 @@ import numpy as np
 from .cudss_factor import canonical_csr
 from .diffusion_direct import ExactSolveRecord
 from .sparse_direct import require_backend_operator
+from .step_times import FACTORISE, SOLVE, timed
 
 SYMMETRY_TOLERANCE = 1e-12   # max |A - A^T| / max |A| above which upper_bands refuses the operator (as cuDSS)
 # run-time item labels of time_estimate (the solve methods name them: solvers.solve_steps.banded_solve_steps)
@@ -50,6 +51,7 @@ class BandedSolver(ExactSolveRecord):
             raise ValueError(f"backend must be 'gpu' or 'cpu', got {backend!r}")
         self.backend = backend
         self.label = label if label is not None else (lambda: 'banded')
+        self.flow_step = None   # step_times
         self.max_bandwidth = int(max_bandwidth)
         self._init_exact_record()
         self.n_factorizations = 0
@@ -58,6 +60,7 @@ class BandedSolver(ExactSolveRecord):
         self._factor = None
         self._host_operator = None
 
+    @timed(FACTORISE)
     def factorize(self, operator, preconditioner=None, n_unknowns=None) -> None:
         """Host scipy banded Cholesky of the assembled CSR on both backends (a cupyx CSR is copied to the host);
         preconditioner ignored; ValueError for a bandwidth above max_bandwidth, an unsymmetric operator or one that is
@@ -82,6 +85,7 @@ class BandedSolver(ExactSolveRecord):
         self.n_factorizations += 1
         self._host_operator = host_operator.tocsr() if self.compute_residual else None
 
+    @timed(SOLVE)
     def solve(self, rhs, solution, reference=None) -> None:
         """solution[...] = A^-1 rhs (flat arrays of the backend); reference ignored (exact solve)."""
         from scipy.linalg import cho_solve_banded

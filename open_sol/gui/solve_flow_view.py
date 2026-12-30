@@ -11,7 +11,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..app_state.flow_view import (BAR_TRACK_RGBA, BOX_RADIUS, DETAILS_CSS, INTRO, LOOP_COLOR, PADDING,
                                    PICTURE_MARGIN, SCENE_MARGIN, SELECTED_COLOR, SUBTEXT_COLOR, TAG_COLOR,
-                                   TAG_POINTS, TEXT_COLOR, TEXT_POINTS, TITLE_POINTS, MEASURED_COLOR, box_bars,
+                                   TAG_POINTS, TEXT_COLOR, TEXT_POINTS, TITLE_POINTS, box_bars,
                                    document_flow, flow_layout, measured_inputs, overview_html, step_html)
 from .forms import hint_label, rich_tooltip
 from .helpers import ask_save_path
@@ -138,7 +138,8 @@ class SolveFlowDialog(QtWidgets.QDialog):
             self.flow = None
             bridge = self.bridge
             build_record, study_summary, self._measured_note = (
-                measured_inputs(document, bridge.results_spec, bridge.last_build_summary, bridge.last_study_summary)
+                measured_inputs(document, bridge.results_spec, bridge.last_build_summary, bridge.last_study_summary,
+                                failed_run=bridge.failed_run)
                 if bridge is not None else measured_inputs(document, None, None, None, available=False))
             self.flow = document_flow(document, build_record, study_summary)
             self._boxes = _draw_flow(self.scene, flow_layout(self.flow, document.spec))
@@ -317,7 +318,7 @@ class _StepBox(QtWidgets.QGraphicsPathItem):
             painter.setFont(text_font)
             painter.setPen(QtGui.QColor(SUBTEXT_COLOR))
             for text, color in ((box.subtitle, SUBTEXT_COLOR), (box.estimate, SUBTEXT_COLOR),
-                                (box.measured, MEASURED_COLOR)):
+                                (box.measured, box.measured_color)):
                 baseline += text_metrics.lineSpacing() + 1.0
                 if text:
                     painter.setPen(QtGui.QColor(color))

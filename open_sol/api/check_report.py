@@ -43,7 +43,7 @@ def check(spec, out_dir=None, parameters=None, memory_budget=None, host_budget=N
     core.host_memory.available_bytes(); the CLI passes it) the host RAM check (a budget or direct-solver size limit
     exceeded on estimated element counts: the triangle / tetrahedron meshes are built first and the report is on
     their counts, as a build judges); backend ('auto' | 'gpu' | 'cpu') overrides solver_defaults.backend;
-    max_wall_time [s]: a warning when even the shortest estimated run time exceeds it."""
+    max_wall_time [s]: a warning when the estimated run time exceeds it."""
     registry = get_registry()
     meshes, mesh_errors, study, memory, solvers, transfers = {}, {}, None, None, None, []
     time_record = time_missing = None   # the estimate, or why there is none (without a machine profile: the command)
@@ -141,7 +141,8 @@ def _built_mesh_estimates(spec, registry, estimates):
 
 def _time_report(estimates, max_wall_time=None):
     """(check.json time_estimate record or None, its Issue): info with the estimate text (and the build of every run,
-    meshing included), or why there is none; a warning when its shortest run time exceeds max_wall_time."""
+    meshing included), or why there is none; a warning when the estimated run time exceeds max_wall_time (in stronger
+    words when even its low end does)."""
     result = estimates.study_time()
     if result.error is not None:   # model errors are validate's; a crashing recipe must not cost the report
         return None, Issue('info', ('study',), f'run time not estimated: {result.error}')
@@ -156,10 +157,11 @@ def _time_report(estimates, max_wall_time=None):
         record['build'] = build_part.as_dict()
         build_text = f'; build estimated {format_seconds(build_part.seconds_guess)}' + (
             f" without {', '.join(build_part.not_estimated)}" if build_part.not_estimated else '')
-    if max_wall_time is not None and estimate.seconds_low > float(max_wall_time):
-        return record, Issue('warning', ('study',),
-                             f'{estimate.text()}: even the shortest estimate exceeds max_wall_time '
-                             f'{format_seconds(float(max_wall_time))}')
+    if max_wall_time is not None and estimate.seconds_guess > float(max_wall_time):
+        limit = f'max_wall_time {format_seconds(float(max_wall_time))}'
+        return record, Issue('warning', ('study',), f'{estimate.text()}: ' + (
+            f'even the shortest estimate exceeds {limit}' if estimate.seconds_low > float(max_wall_time) else
+            f'the run probably takes longer than {limit}'))
     return record, Issue('info', ('study',), estimate.text(count=3) + build_text)
 
 

@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
+from ..core import run_times
 from ..core.mirror import (MIRROR_SIGNS, combine_sector_fields, combine_sector_port_totals, combine_sector_result,
                            combine_sector_totals, field_parity, mirror_faces, sector_specs, unfold_field)
 from .analytic import derived_curve_result, derived_references, is_curve_source, result_value
@@ -78,8 +79,9 @@ def _run_sectors(spec, registry, build, emit, control, service, on_session, prev
             status = 'cancelled'
             break
         emit(LogEvent('info', f'parity sector {index + 1}/{len(sectors)}: {label}'))
-        outcome = _build_and_run(sector_spec, registry, build, emit, control, service, on_session, previous=session,
-                                 started=started, finish=finish, label=f'parity sector {label}: ')
+        with run_times.pass_(label):
+            outcome = _build_and_run(sector_spec, registry, build, emit, control, service, on_session, previous=session,
+                                     started=started, finish=finish, label=f'parity sector {label}: ')
         started, session = outcome.started, outcome.session
         builds += 1
         if outcome.failure is not None:
@@ -123,7 +125,8 @@ def _run_sector_sweep(spec, parameter, sweep_values, registry, build, emit, cont
             break
         emit(SweepStep(index, len(sweep_values), parameter, value))
         value_spec = sweep_value_spec(spec, parameter, value)
-        outcome = _run_sectors(value_spec, registry, build, emit, control, service, on_session, session, started)
+        with run_times.pass_(f'{parameter} = {value:g}'):
+            outcome = _run_sectors(value_spec, registry, build, emit, control, service, on_session, session, started)
         started, session = outcome.started, outcome.session
         sweep.table['builds'] += outcome.builds
         if outcome.failure is not None:   # a non-OOM failed run's session stays open until the next value's build

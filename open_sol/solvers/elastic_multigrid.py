@@ -8,6 +8,8 @@ import time
 
 import numpy as np
 
+from .step_times import SET_UP, timed
+
 SMOOTHER_DEGREE = 3            # Chebyshev degree of the block-Jacobi smoother before and after each coarse correction
 SMOOTHER_RANGE = 10.0          # the smoother damps [largest / range, largest] of the spectrum of D^-1 A
 EIGENVALUE_STEPS = 12          # Lanczos steps of the largest eigenvalue of D^-1 A per level
@@ -658,6 +660,7 @@ class ElasticMultigridSolver:
             raise ValueError("a solid on a tetrahedron mesh takes a pcg solver with preconditioner 'multigrid' and "
                              f"precision 'double' (got '{pcg.preconditioner}', '{pcg.precision}'), or a direct solver")
         self.pcg = pcg
+        self.flow_step = pcg.flow_step
         self.backend = pcg.backend
         self.hierarchy = None
         self.last_iters = 0
@@ -702,6 +705,7 @@ class ElasticMultigridSolver:
     def hint_unknowns(self, n_unknowns) -> None:
         """A direct runtime picks its back end by the size; nothing to pick here."""
 
+    @timed(SET_UP, sync=True)
     def setup(self, operator, points, free, inclusion=None, eigenvalue_bound=0.0) -> None:
         """Hierarchy and CG binding of a new operator (ElasticMultigrid.setup)."""
         started = time.perf_counter()

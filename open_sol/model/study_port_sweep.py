@@ -6,6 +6,7 @@ import math
 import time
 from typing import Protocol, runtime_checkable
 
+from ..core import run_times
 from ..core.iteration_log import IterationStream, record as iteration_record
 from ..core.monitors import park_probe_rows
 from .schema import PORT_SWEEP_STUDY, STATIONARY_STUDY, Param, StudyType
@@ -60,7 +61,8 @@ def _excite_ports(session, name, values, live, emit, control, service):
     """(status, [record of each finished pulse]) of the pulses of physics `name`, one per port."""
     solver = session.runner.physics[name]
     solver_warnings = _SolverWarnings({name: solver}, emit)
-    ports, source_end = solver.begin_port_sweep()   # solves the port modes
+    with run_times.work(name, 'port modes'):
+        ports, source_end = solver.begin_port_sweep()   # solves the port modes
     solver_warnings.check()
     dt = session.runner.dt_sync
     if session.runner.strides[name] != 1:
@@ -71,14 +73,16 @@ def _excite_ports(session, name, values, live, emit, control, service):
                           f"source ends ({source_end:.4g} s), at most {values['max_duration']:.4g} s per pulse"))
     records, status = [], 'completed'
     for index, port in enumerate(ports):
-        solver.start_port_excitation(index)
+        with run_times.work(name, 'prepare the pulse'):
+            solver.start_port_excitation(index)
         record = _run_pulse(session, name, solver, port, source_end, values, live, solver_warnings,
                             _fraction_share(emit, index / len(ports), 1.0 / len(ports),
                                             f'Port {port} ({index + 1}/{len(ports)})'), control, service)
         if record['stop_reason'] == 'cancelled':
             status = 'cancelled'
             break
-        solver.finish_port_excitation(index, record)
+        with run_times.work(name, 'harmonic fields'):
+            solver.finish_port_excitation(index, record)
         records.append(record)
     for message in solver.end_port_sweep():
         emit(LogEvent('warning', message))
@@ -110,7 +114,8 @@ def _run_pulse(session, name, solver, port, source_end, values, live, solver_war
             chunk_start = time.perf_counter()
             n_ticks = max(1, min(chunk_ticks, math.ceil((t_start + max_duration - runner.t) / dt)))
             runner.advance_uncoupled((solver,), n_ticks, dt)
-            energy = float(solver.port_field_energy())   # the one host sync per chunk
+            with run_times.work(name, 'energy check'):
+                energy = float(solver.port_field_energy())   # the one host sync per chunk
             park_probe_rows()
             if not math.isfinite(energy):
                 raise RuntimeError(f"port sweep: the field energy of port '{port}' became non-finite after "

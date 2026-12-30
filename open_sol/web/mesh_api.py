@@ -287,9 +287,8 @@ def _time_json(estimate, message) -> dict:
                     'seconds)')
         return {'available': False, 'failed': failed, 'text': text, 'message': str(message or '')}
     text = f'about {format_seconds(estimate.seconds_guess)}'
-    if estimate.has_guess:
-        text += (f' (between {format_seconds(estimate.seconds_low)} and {format_seconds(estimate.seconds_high)}: '
-                 'some iteration counts are guesses)')
+    text += (f' (between {format_seconds(estimate.seconds_low)} and {format_seconds(estimate.seconds_high)}: '
+             'a rough guess, not a measurement)')
     text += estimate.outdated_text()
     if estimate.not_estimated:
         text += f"; without {', '.join(estimate.not_estimated)}"
