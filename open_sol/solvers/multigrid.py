@@ -9,6 +9,7 @@ import numpy as np
 
 from .cudss_factor import csr_rows
 from .pcg import host_csr_matvec
+from .step_times import count_graph_capture, part_span
 
 # -a_ij >= theta sqrt(a_ii a_jj) is a strong link; weaker ones (across a 3:1 cell, into a 100x poorer conductor) are not
 # coarsened together, so graded / stretched cells and contrasts semi-coarsen along their strong direction
@@ -762,6 +763,7 @@ class _DeviceCycle:
                           'launching its kernels one by one from now on', RuntimeWarning, stacklevel=3)
             return None
         self.n_graphs += 1
+        count_graph_capture()
         return graph
 
     def _plan(self, residual, out):
@@ -963,26 +965,29 @@ class MultigridPreconditioner:
                 if n_unknowns <= COARSEST_UNKNOWNS or depth + 1 >= MAX_LEVELS:
                     break
                 started = time.perf_counter()
-                if self.backend == 'gpu' and DEVICE_AGGREGATION:
-                    aggregate, n_aggregates = device_aggregate_strong_links(
-                        current.indptr, current.indices, current.data, n_unknowns)
-                else:
-                    aggregate, n_aggregates = aggregate_strong_links(
-                        to_host(current.indptr), to_host(current.indices), to_host(current.data), n_unknowns)
+                with part_span('set-up: aggregation'):
+                    if self.backend == 'gpu' and DEVICE_AGGREGATION:
+                        aggregate, n_aggregates = device_aggregate_strong_links(
+                            current.indptr, current.indices, current.data, n_unknowns)
+                    else:
+                        aggregate, n_aggregates = aggregate_strong_links(
+                            to_host(current.indptr), to_host(current.indices), to_host(current.data), n_unknowns)
                 seconds['aggregation'] += time.perf_counter() - started
                 if n_aggregates == 0 or n_aggregates > MIN_COARSENING * n_unknowns:
                     self.no_strong_links = depth == 0 and n_aggregates == 0
                     break
                 self._aggregates.append((aggregate, n_aggregates))
             started = time.perf_counter()
-            level, current = self._build_level(current, depth)
-            synchronize(self.backend)      # the products' device time lands here, not in the next aggregation
+            with part_span('set-up: products'):
+                level, current = self._build_level(current, depth)
+                synchronize(self.backend)      # the products' device time lands here, not in the next aggregation
             seconds['products'] += time.perf_counter() - started
             self._levels.append(level)
             depth += 1
         started = time.perf_counter()
-        self._coarsest = self._coarsest_solver(current)
-        synchronize(self.backend)
+        with part_span('set-up: coarsest level'):
+            self._coarsest = self._coarsest_solver(current)
+            synchronize(self.backend)
         seconds['coarsest'] = time.perf_counter() - started
         if (self._scaled_residual is None or self._scaled_residual.shape != (operator.shape[0],)
                 or self._scaled_residual.dtype != operator.dtype):

@@ -51,6 +51,7 @@ from ...core.grid3d import finest_physical_widths_3d
 from ...core.half_storage import half_bits
 from ...core.metric import yee_radii
 from ...core.monitors import FieldProbe, FieldProbeRows
+from ...core.run_times import step_part
 from ...core.step_graphs import StepGraphCache
 from ..em.solvers.fdtd_conformal_kernels import sparse_launch
 from ..em.materials import DrudePole, LorentzPole, loss_is_stepped
@@ -664,13 +665,56 @@ class FDTDEngine3D:
                  (fields.imag, fields, self._cpml_args[-1], self._wrap_args[-1])))
         self._fixed_block(('h', id(self.table_mu), id(self.table_sigma_m), id(self._conformal), float(self._e_to_h)),
                           (self.table_mu, self.table_sigma_m, self._conformal), lambda: self._h_block(sets))
-        for source in sources:   # H-type injections (TFSF / mode-port corrections) at the H update centre t
-            inject_magnetic = getattr(source, 'inject_magnetic', None)
-            if inject_magnetic is not None:
-                inject_magnetic(fields, t)
-        for field_set, _, _, _ in sets:
-            for name, index in self._mirror_h_zero:
-                half_bits(getattr(field_set, name))[index] = 0   # bits 0 = +0.0 also under half_storage
+        with step_part('sources'):
+            for source in sources:   # H-type injections (TFSF / mode-port corrections) at the H update centre t
+                inject_magnetic = getattr(source, 'inject_magnetic', None)
+                if inject_magnetic is not None:
+                    inject_magnetic(fields, t)
+        with step_part('walls'):
+            for field_set, _, _, _ in sets:
+                for name, index in self._mirror_h_zero:
+                    half_bits(getattr(field_set, name))[index] = 0   # bits 0 = +0.0 also under half_storage
+        with_media = bool(self.pole_regions or self.gain_media or self.nonlinear is not None)
+        if with_media:
+            with step_part('media'):
+                self._drive_media(accumulate)
+        e_tables = (self.table_eps_x, self.table_eps_y, self.table_eps_z, self.table_sigma)
+        # the probe launch (None without probes) joins the key and the kept inputs (replaced when its table grows)
+        self._fixed_block(('e', *map(id, e_tables), id(face_args[0]), id(face_args[1]), int(face_args[2]),
+                           float(self._h_to_e), id(probe_launch), id(self.tensor_update),
+                           id(self.interface_update)),
+                          (*e_tables, face_args, probe_launch, self.tensor_update, self.interface_update),
+                          lambda: self._e_block(sets, face_args, probe_launch))
+        if with_media:
+            with step_part('media'):
+                for region in self.pole_regions:
+                    self._pole_correct(region)
+                for gain in self.gain_media:
+                    gain.correct(self)
+        with step_part('sources'):
+            for source in sources:
+                source.inject(fields, t + 0.5 * self.dt)
+        with step_part('walls'):
+            self._write_mirror_e(sets)
+        if self.nonlinear is not None:
+            with step_part('media'):
+                self.nonlinear.solve(self, accumulate)
+            with step_part('walls'):
+                self._write_mirror_e(sets)
+        if self.gain_media:
+            with step_part('media'):
+                for gain in self.gain_media:
+                    gain.update_populations(self)
+        if accumulate:
+            with step_part('absorbed power'):
+                self._accumulate_e_new()
+        self.time = t + self.dt
+        self.n_step += 1
+        with step_part('monitors'):
+            self._sample_monitors(sources, monitors, probe_launch, t)
+
+    def _drive_media(self, accumulate):
+        """The media before the Yee E update: poles from E^n (+ their work while accumulating), gain, nonlinear."""
         for region in self.pole_regions:
             self._pole_drive(region)
             if accumulate:
@@ -679,29 +723,10 @@ class FDTDEngine3D:
             gain.drive(self)
         if self.nonlinear is not None:
             self.nonlinear.begin(self)
-        e_tables = (self.table_eps_x, self.table_eps_y, self.table_eps_z, self.table_sigma)
-        # the probe launch (None without probes) joins the key and the kept inputs (replaced when its table grows)
-        self._fixed_block(('e', *map(id, e_tables), id(face_args[0]), id(face_args[1]), int(face_args[2]),
-                           float(self._h_to_e), id(probe_launch), id(self.tensor_update),
-                           id(self.interface_update)),
-                          (*e_tables, face_args, probe_launch, self.tensor_update, self.interface_update),
-                          lambda: self._e_block(sets, face_args, probe_launch))
-        for region in self.pole_regions:
-            self._pole_correct(region)
-        for gain in self.gain_media:
-            gain.correct(self)
-        for source in sources:
-            source.inject(fields, t + 0.5 * self.dt)
-        self._write_mirror_e(sets)
-        if self.nonlinear is not None:
-            self.nonlinear.solve(self, accumulate)
-            self._write_mirror_e(sets)
-        for gain in self.gain_media:
-            gain.update_populations(self)
-        if accumulate:
-            self._accumulate_e_new()
-        self.time = t + self.dt
-        self.n_step += 1
+
+    def _sample_monitors(self, sources, monitors, probe_launch, t):
+        """The monitors at the end of the step from t."""
+        fields = self.fields
         if probe_launch is not None:
             if self._probes_need_resample(sources, t + 0.5 * self.dt):
                 self._probe_rows.rewrite_last_row()
@@ -757,6 +782,10 @@ class FDTDEngine3D:
     def _h_block(self, sets):
         """H Yee with the fused H CPML (+ the conformal faces, outside the layers: additive, so the order is free) of
         every field set: fixed arguments only (E is not written in the H phase, so the set order does not matter)."""
+        with step_part('H update + PML'):
+            self._h_updates(sets)
+
+    def _h_updates(self, sets):
         nx, ny, nz = self._ints
         grid, block = self._grid_launch
         for field_set, partner, cpml_args, (h_wrap, _) in sets:
@@ -770,10 +799,12 @@ class FDTDEngine3D:
     def _e_block(self, sets, face_args, probe_launch=None):
         """E Yee with the fused E CPML of every field set, then the probe record (real set fields): fixed arguments
         only."""
-        self._e_updates(sets, face_args)
+        with step_part('E update + PML'):
+            self._e_updates(sets, face_args)
         if probe_launch is not None:
             kernel, grid, block, args = probe_launch
-            kernel(grid, block, args)
+            with step_part('monitors'):
+                kernel(grid, block, args)
 
     def _e_updates(self, sets, face_args):
         """E Yee with the fused E CPML of every field set, then the off-diagonal parts of turned crystals and of

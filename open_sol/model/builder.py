@@ -980,8 +980,11 @@ def _create_solver(ctx, physics_name, physics_type, role, resolved, backend):
     solver_type = resolved.solver_type
     if solver_type.create is None:
         raise ValueError(f"solver type '{solver_type.name}' has no create callback")
-    return solver_type.create(ctx, SolverRequest(physics_name, role, physics_type.solver_roles[role], resolved.values,
-                                                 backend))
+    solver = solver_type.create(ctx, SolverRequest(physics_name, role, physics_type.solver_roles[role], resolved.values,
+                                                   backend))
+    if hasattr(solver, 'flow_step'):   # not the settings bundle of a stepper: its loop is the physics' own work
+        solver.flow_step = run_times.solver_step(physics_name, role)
+    return solver
 
 
 def _apply_static_materials(ctx, present_types):

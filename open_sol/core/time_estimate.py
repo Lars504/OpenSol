@@ -5,6 +5,9 @@ from dataclasses import dataclass, replace
 
 COUNT_KINDS = ('exact', 'bounded', 'guess')
 GUESS_RANGE = 3.0            # a 'guess' count spans count / GUESS_RANGE .. count x GUESS_RANGE (capped by its limit)
+# an estimate's price per unit is good to about this factor either way: on a full machine profile, on a quick or an
+# outdated one (seconds_low / seconds_high span it besides the counts)
+PRICE_BAND, ROUGH_PRICE_BAND = 2.0, 3.0
 UNIT_RATIO_BAND = (1.0 / 3.0, 3.0)   # measured / estimated seconds per unit outside this band: a time_check warning
 EXACT_COUNT_TOLERANCE = 0.01  # an 'exact' count off by more than this fraction (and one unit): a warning
 MIN_CHECK_SECONDS = 0.5      # groups measuring less than this are recorded, never warned about (timer noise, compiles)
@@ -600,7 +603,8 @@ class TimeItem:
 class TimeEstimate:
     """Estimated run time: items (TimeItem), not_estimated (labels of work without a recipe: never counted as 0 s),
     dt_limit (largest time step of a time-stepped physics part, inf otherwise) and the profile it was priced with
-    ({key, date} or None while unpriced)."""
+    ({key, date} or None while unpriced). seconds_low / seconds_high: the low / high counts at the price divided /
+    multiplied by price_band, so every priced estimate is a range: a rough guess, never a measurement."""
     items: tuple = ()
     not_estimated: tuple = ()
     dt_limit: float = math.inf
@@ -648,8 +652,15 @@ class TimeEstimate:
         return item.counts()[which] * (item.seconds_per_unit or 0.0)
 
     @property
+    def price_band(self) -> float:
+        """The factor either way the price of a unit is good to (1 while unpriced)."""
+        if self.profile is None:
+            return 1.0
+        return ROUGH_PRICE_BAND if self.profile.get('quick') or self.profile.get('outdated') else PRICE_BAND
+
+    @property
     def seconds_low(self) -> float:
-        return sum(self.item_seconds(item, 0) for item in self.items)
+        return sum(self.item_seconds(item, 0) for item in self.items) / self.price_band
 
     @property
     def seconds_guess(self) -> float:
@@ -657,10 +668,11 @@ class TimeEstimate:
 
     @property
     def seconds_high(self) -> float:
-        return sum(self.item_seconds(item, 2) for item in self.items)
+        return sum(self.item_seconds(item, 2) for item in self.items) * self.price_band
 
     @property
     def has_guess(self) -> bool:
+        """Whether a count is not exact (the price never is: price_band)."""
         return any(item.count_kind != 'exact' for item in self.items)
 
     def largest_items(self, count=3):
@@ -674,13 +686,12 @@ class TimeEstimate:
         return f" (outdated {self.profile['backend']} profile)"
 
     def text(self, count=1) -> str:
-        """'estimated run time 40 s (guess; 15 s - 2 min), largest: <item> 12 ms x 3400 steps (exact)' (+ not
+        """'estimated run time 40 s (rough guess; 15 s - 2 min), largest: <item> 12 ms x 3400 steps (exact)' (+ not
         estimated work)."""
         if self.profile is None:
             return 'run time not estimated (no machine profile)'
         guess = format_seconds(self.seconds_guess)
-        span = (f' (guess; {format_seconds(self.seconds_low)} - {format_seconds(self.seconds_high)})'
-                if self.has_guess else '')
+        span = f' (rough guess; {format_seconds(self.seconds_low)} - {format_seconds(self.seconds_high)})'
         largest = '; '.join(item_text(item) for item in self.largest_items(count))
         text = (f'estimated run time {guess}{span}{self.outdated_text()}'
                 + (f', largest: {largest}' if largest else ''))
@@ -729,9 +740,9 @@ def format_seconds(seconds) -> str:
     seconds = float(seconds)
     if not math.isfinite(seconds):
         return 'inf'
-    if seconds < 1e-3:
+    if seconds < 0.9995e-3:   # 3 digits: never '1e+03 us'
         return f'{seconds * 1e6:.3g} us'
-    if seconds < 1.0:
+    if seconds < 0.9995:
         return f'{seconds * 1e3:.3g} ms'
     if seconds < 120.0:
         return f'{seconds:.3g} s'

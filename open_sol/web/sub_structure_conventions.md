@@ -180,7 +180,10 @@ Views, tools, edits:
 ## Solve flow (flow_api, flow.js)
 - Chart, layout and texts are `app_state.flow_view`, the reading path `flow_story`: never place or word anything in
   flow.js.
-- A new chart colour needs its dark value in `flow_view.CHART_DARK`.
+- A new chart colour needs its dark value in `flow_view.CHART_DARK`, a colour of `DETAILS_CSS` its page colour in
+  flow.js under `.flow-body.flow-body` (fewer classes lose against the scoped rules of the server).
+- Buttons of the browser only (data-flow-action) are added by flow_api, never in `flow_view`: the Qt window shows its
+  HTML too. In the whole-page view the status bar is covered: tell a refusal with `OS.alert`.
 
 ## Compare runs (compare_api, compare.js)
 - Rules and texts are `app_state.run_compare`. A run that cannot be read is a column with its problem text, not an HTTP

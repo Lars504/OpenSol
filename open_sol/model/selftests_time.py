@@ -2,6 +2,8 @@
 round trip; never saved) and the recipes on a synthetic profile (pricing, count spans, study steps, sweeps, the
 post-run time_check warnings, every template estimated without a failing recipe)."""
 import math
+from dataclasses import replace
+from types import SimpleNamespace
 
 from ..core.constants import TRIANGLE_MESH
 from .schema import FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
@@ -253,7 +255,6 @@ def _check_quick_profile(results_by_name):
 def _pardiso_price_checks(add, te, profile, superlu_lu) -> None:
     """PARDISO ops: SuperLU's curves on a profile without pardiso curves; with them (synthetic analysis 4x, refactor 1x,
     solve 1x the unknowns rate) analysis_share x analysis + the rest x refactor, and the solve curve."""
-    from dataclasses import replace
     no_curves = te.price(te.HostLU(1e4, library='pardiso', analysis_share=0.25), profile, 'cpu')
     add('price_pardiso_without_curves_is_superlu', math.isclose(no_curves, superlu_lu, rel_tol=_PRICE_RTOL),
         [no_curves, superlu_lu])
@@ -273,6 +274,7 @@ def _pardiso_price_checks(add, te, profile, superlu_lu) -> None:
 
 def _check_recipes(results_by_name):
     """Every sub-check pass / fail plus one per template whose estimate fails; tolerance 0."""
+    from ..api.check_report import _time_report
     from ..core import time_estimate as te
     from .expressions import evaluate_parameters
     from .schema import get_registry
@@ -308,6 +310,25 @@ def _check_recipes(results_by_name):
     add('heat_stationary', estimate is not None and not estimate.not_estimated and _priced_well(estimate)
         and any(item.label.startswith("physics 'p'") for item in estimate.items),
         message or [te.item_text(item) for item in estimate.items])
+    band = {quick: estimate_time(heat, {}, registry, profile=replace(profile, quick=quick))[0]
+            for quick in (False, True)}
+    add('price_band', all(one.price_band == expected
+                          and all(math.isclose(seconds, factor * sum(one.item_seconds(item, which) for item in one.items),
+                                               rel_tol=_PRICE_RTOL)
+                                  for seconds, which, factor in ((one.seconds_low, 0, 1.0 / expected),
+                                                                 (one.seconds_high, 2, expected)))
+                          for one, expected in ((band[False], te.PRICE_BAND), (band[True], te.ROUGH_PRICE_BAND))),
+        {quick: (one.price_band, one.seconds_low, one.seconds_guess, one.seconds_high) for quick, one in band.items()})
+    whole = estimate_time(heat, {}, registry, profile=profile)[0]
+    limited = {}
+    for name, limit in (('over', 1.5 * whole.seconds_guess), ('probably', 0.9 * whole.seconds_guess),
+                        ('surely', 0.9 * whole.seconds_low)):
+        source = SimpleNamespace(study_time=lambda: SimpleNamespace(error=None, estimate=whole, message=''),
+                                 study_overheads=lambda: ({}, None))
+        issue = _time_report(source, limit)[1]
+        limited[name] = (issue.level, 'probably takes longer than' in issue.message, 'even the shortest' in issue.message)
+    add('max_wall_time_warning', limited == {'over': ('info', False, False), 'probably': ('warning', True, False),
+                                             'surely': ('warning', False, True)}, limited)
     # k(T): the stationary study loops on the state-dependent material (no coupling), a guessed fixed point
     nonlinear = heat.copy()
     nonlinear.materials = [MaterialSpec('m', properties={'k': '1 + p_T/300'})]
@@ -383,7 +404,6 @@ def _resonance_fit_checks(add, te, fdtd, registry, profile):
     """A resonance_monitor swept over two values: the output overhead holds one fit item per value whose flops are
     core.resonance.analysis_flops at the decimated samples of its band over the duration (band 1-2 um, 0.1 ps: 60);
     a ResonanceFit prices on the 'resonance_fit' curve x its channel ratio, on host_gemm without that curve."""
-    from dataclasses import replace
 
     from ..core.constants import C0
     from ..core.resonance import analysis_flops, decimated_samples_bound

@@ -7,9 +7,14 @@ import math
 from dataclasses import dataclass
 
 from ..core.gpu_memory import format_bytes
+from ..core.run_times import NOT_COVERED
 from ..core.solve_method import TERMS
 from ..core.time_estimate import format_seconds
-from ..model.solve_flow import MEMORY_GROUPS, TIME_SOURCES, memory_group_heading, op_text, solve_flow
+from ..model.flow_times import NOT_COVERED_LIMIT, seconds_range
+from ..model.solve_flow import (MEMORY_GROUPS, NOT_COVERED_ROW, TIME_SOURCES, memory_group_heading, op_text,
+                                solve_flow)
+from .flow_times_view import (counters_html, functions_html, passes_html,
+                              phases_html, range_text, run_facts_html, status_html, time_line, where_html)
 from .math_markup import tex_to_plain
 from .mesh_texts import mesh_color
 
@@ -28,6 +33,9 @@ PICTURE_MARGIN = 16.0     # saved picture around the items
 TAG_POINTS = 7.0          # box texts at 100 % zoom
 TITLE_POINTS = 10.0
 TEXT_POINTS = 8.5
+LINK_LABEL_LINE = 14.0    # height of a coupling's name under its arc
+LINK_LABEL_CHAR = 6.8     # width of one of its letters (an upper estimate: names that could touch are stacked)
+LINK_ARC = 7.5            # lowest point of the first arc under a row
 MEASURED_LINE = 16.0      # extra box height for the measured line once a run of this model exists
 # box fills per step kind (light: the box text is always dark, whatever the application theme)
 KIND_COLORS = {'model': '#dbe7f6', 'mesh': '#d5eee8', 'materials': '#e4efd0', 'setup': '#e2f2df',
@@ -43,6 +51,7 @@ TIME_BAR_COLOR = '#d9822b'
 BAR_TRACK_RGBA = (0, 0, 0, 22)
 TAG_COLOR = '#6b7480'
 MEASURED_COLOR = '#22663a'
+_MEASURED_WORD = 'measured '   # starts a measured line that holds a value
 # row kind shown in the corner of each box
 KIND_TAGS = {'model': 'MODEL', 'mesh': 'MESH', 'materials': 'MATERIALS', 'setup': 'SET-UP',
              'physics_work': 'PHYSICS WORK', 'solver': 'SOLVER JOB', 'couplings': 'COUPLINGS',
@@ -87,22 +96,28 @@ INTRO = ('Every step of a run of this model, top to bottom: the build (mesh, mat
           'graphics card memory it holds at its peak (arrays, plus the stored factors of a direct solver) and its '
           'run time, on a model run '
           'on the processor its main memory (blue bar: share of the memory, orange bar: share of the run time); '
+          'an estimated time is a rough guess with its range in brackets; '
           'click a box for the items and what they are computed from. Totals lists the largest arrays of the run, '
           'when they are held and the work at their box. Brackets on the right are repetitions (sweeps, sectors, '
-          'refinement levels). After a Build / Compute of this model the measured values appear below the estimates '
-          '(green), in the same terms; a factor size is the direct solver\'s own figure (reported). Times are '
+          'refinement levels). After a Build / Compute of this model the measured values appear with the estimates '
+          '(green), in the same terms: the time of every box and what part of the run it is. All boxes together with '
+          'the time in no box are the time of the run. A factor size is the direct solver\'s own figure (reported). Times are '
           'the whole run: with a sweep, every sweep value together (click a box for each value). The chart follows '
           'the model as you edit it; nothing is run. Mouse wheel zooms, drag pans.')
 
 
 # --- the flow of a document -----------------------------------------------------------------------------------------
 
-def measured_inputs(document, results_spec, build_summary, study_summary, available=True) -> tuple:
+def measured_inputs(document, results_spec, build_summary, study_summary, available=True, failed_run=None) -> tuple:
     """(build record, study summary, note) of the last build / run (the WorkerBridge's results_spec and summaries)
     when its results are of the current model (results_inputs equal), else (None, None, why there are no measured
-    values); available False: the window has no worker."""
+    values); available False: the window has no worker. failed_run (WorkerJobs.failed_run: {spec, summary}): the last run
+    when it failed; its summary (status, message, run_times) then takes the place of the study summary."""
     if not available:
         return None, None, 'Measured values: not available in this window.'
+    if failed_run is not None and document.results_current(failed_run['spec']):
+        built = build_summary if results_spec is not None and document.results_current(results_spec) else None
+        return built, failed_run['summary'], 'Measured values: from the last run of this model, which failed.'
     if results_spec is None or (build_summary is None and study_summary is None):
         return None, None, 'Measured values: Build or Compute this model to compare them with the estimates.'
     if not document.results_current(results_spec):
@@ -150,7 +165,8 @@ class Rect:
 @dataclass(frozen=True)
 class FlowBox:
     """One step's box: rect, colours, (memory, time) shares of the largest step (0: no bar), texts (kind tag, title,
-    subtitle, estimate and measured lines: box_lines) and tooltip paragraphs."""
+    subtitle, estimate and measured lines: box_lines) and tooltip paragraphs; measured_color: muted for a measured line
+    that only says there is no time."""
     key: str
     rect: Rect
     fill: str
@@ -162,6 +178,10 @@ class FlowBox:
     estimate: str
     measured: str
     tooltip: tuple
+
+    @property
+    def measured_color(self) -> str:
+        return MEASURED_COLOR if self.measured.startswith(_MEASURED_WORD) else TAG_COLOR
 
 
 @dataclass(frozen=True)
@@ -197,13 +217,13 @@ class FlowLayout:
     bounds: Rect          # items' bounding rectangle (curve control points included)
 
 
-def box_rect(step, extra=0.0) -> Rect:
-    """Scene rectangle of a step: centred over its lanes, one lane's box width per lane (capped for wide steps);
-    extra: added box (and row) height (the measured line)."""
+def box_rect(step, top, height) -> Rect:
+    """Scene rectangle of a step at the top of its row: centred over its lanes, one lane's box width per lane (capped
+    for wide steps)."""
     span = step.lane_end - step.lane_start
     width = BOX_WIDTH if span <= 1.0 else min(span * LANE_WIDTH - (LANE_WIDTH - BOX_WIDTH), WIDE_BOX_WIDTH)
     centre = 0.5 * (step.lane_start + step.lane_end) * LANE_WIDTH
-    return Rect(centre - 0.5 * width, step.row * (ROW_HEIGHT + extra), width, BOX_HEIGHT + extra)
+    return Rect(centre - 0.5 * width, top, width, height)
 
 
 def box_bars(box) -> list:
@@ -222,22 +242,27 @@ def box_bars(box) -> list:
 
 def flow_layout(flow, spec) -> FlowLayout:
     """Boxes, step arrows, coupling links and repetition brackets of a flow (the row kind is each box's tag)."""
-    extra = MEASURED_LINE if flow.measured else 0.0
-    rects = {step.key: box_rect(step, extra) for step in flow.steps}
+    height = BOX_HEIGHT + (MEASURED_LINE if flow.measured else 0.0)
+    placed = _placed_links(flow, height)
+    tops = _row_tops(flow, placed, height)
+    rects = {step.key: box_rect(step, tops[step.row], height) for step in flow.steps}
     largest_bytes = max((step.peak_bytes for step in flow.steps), default=0)
-    largest_seconds = max((step.time_seconds for step in flow.steps), default=0.0)
+    run = flow.run   # a timed run: the bar is the box's share of the wall time
+    seconds = {step.key: step.time_seconds if run is None else step.measured_seconds or (
+        step.shared_time.seconds if step.shared_time is not None else 0.0) for step in flow.steps}
+    largest_seconds = max(seconds.values(), default=0.0) if run is None else run.wall_seconds
     right = max((rect.right for rect in rects.values()), default=flow.lanes * LANE_WIDTH)
     arrows = tuple(_arrow(rects[before], rects[step.key]) for step in flow.steps for before in step.after
                    if before in rects)
-    links = tuple(_link(rects[link.source], rects[link.target], link.label, index)
-                  for index, link in enumerate(flow.links) if link.source in rects and link.target in rects)
-    brackets = tuple(_bracket(loop, right + 18 + index * LOOP_SPACING, extra) for index, loop in enumerate(flow.loops))
+    links = tuple(_link(rects[link.source], rects[link.target], link.label, level) for link, _row, level in placed)
+    brackets = tuple(_bracket(loop, right + 18 + index * LOOP_SPACING, tops[loop.first_row],
+                              tops[loop.last_row] + height) for index, loop in enumerate(flow.loops))
     boxes = []
     for step in flow.steps:
         border = (mesh_color(spec, step.key.split(':', 1)[1]) if step.kind in ('mesh', 'materials')
                   else BORDER_COLOR)
         shares = tuple(share(value, largest) for value, largest in ((step.peak_bytes, largest_bytes),
-                                                                    (step.time_seconds, largest_seconds)))
+                                                                    (seconds[step.key], largest_seconds)))
         estimate, measured = box_lines(flow, step)
         boxes.append(FlowBox(step.key, rects[step.key], KIND_COLORS.get(step.kind, OTHER_KIND_COLOR), border, shares,
                              KIND_TAGS.get(step.kind, step.kind.upper()), step.title, step.subtitle, estimate,
@@ -264,10 +289,46 @@ def _arrow(source, target) -> FlowCurve:
                      1.2)
 
 
-def _link(source, target, label, index) -> FlowCurve:
-    """Dashed coupling arc from source to target box (solver jobs or physics) with its name: below them on one row,
-    else from one row to the other."""
-    depth = 10.0 + 4.0 * (index % 3)   # inside the gap to the next row
+def _placed_links(flow, height) -> list:
+    """(FlowLink, row whose lower gap holds its name, level) per coupling between boxes: names that would touch are
+    stacked, level 0 on top."""
+    steps = {step.key: step for step in flow.steps}
+    placed, taken = [], {}   # row -> [(level, left, right)] of the names in the gap below it
+    for link in flow.links:
+        if link.source not in steps or link.target not in steps:
+            continue
+        curve = _link(box_rect(steps[link.source], steps[link.source].row * ROW_HEIGHT, height),
+                      box_rect(steps[link.target], steps[link.target].row * ROW_HEIGHT, height), link.label, 0)
+        half = 0.5 * LINK_LABEL_CHAR * (len(link.label) + 1)
+        left, right = curve.label_anchor[0] - half, curve.label_anchor[0] + half
+        row = min(steps[link.source].row, steps[link.target].row)
+        names = taken.setdefault(row, [])
+        blocked = {level for level, other_left, other_right in names if left < other_right and other_left < right}
+        level = next(level for level in range(len(names) + 1) if level not in blocked)
+        names.append((level, left, right))
+        placed.append((link, row, level))
+    return placed
+
+
+def _row_tops(flow, placed, height) -> list:
+    """Upper edge of every row: the gap below a row grows with the names stacked in it."""
+    levels = {}
+    for _link_, row, level in placed:
+        levels[row] = max(levels.get(row, 0), level)
+    tops = [0.0]
+    for row in range(max((step.row for step in flow.steps), default=0)):
+        gap = ROW_HEIGHT - BOX_HEIGHT
+        if row in levels:
+            gap = max(gap, LINK_ARC + (levels[row] + 1) * LINK_LABEL_LINE + 2.0 + (ARROW_HEAD if levels[row] else 0.0))
+        tops.append(tops[-1] + height + gap)
+    return tops
+
+
+def _link(source, target, label, level) -> FlowCurve:
+    """Dashed coupling arc from source to target box (solver jobs or physics) with its name, `level` names down from
+    the first: below them on one row, else from one row to the other with the name in the gap below the upper row."""
+    label_y = min(source.bottom, target.bottom) + LINK_ARC + level * LINK_LABEL_LINE
+    label_x = 0.5 * (source.center_x + target.center_x)
     if abs(source.bottom - target.bottom) < 1.0:   # one row: an arc under both boxes
         if source == target:   # a self-coupling: a small loop under the box
             start = (source.center_x - 24.0, source.bottom)
@@ -275,25 +336,25 @@ def _link(source, target, label, index) -> FlowCurve:
         else:
             start = (source.center_x + 12.0, source.bottom)
             end = (target.center_x - 12.0, target.bottom)
-        start_bend = end_bend = (0.0, depth)
-        head, label_y = (0.0, -1.0), start[1] + 0.75 * depth
+        start_bend = end_bend = (0.0, (label_y - start[1]) / 0.75)   # the arc's lowest point is on its name
+        head = (0.0, -1.0)
     else:   # different rows (a job of one physics, the box of another without jobs)
         down = target.y > source.bottom
         start = (source.center_x + 12.0, source.bottom if down else source.y)
         end = (target.center_x - 12.0, target.y if down else target.bottom)
         middle = 0.5 * (end[1] - start[1])
         start_bend, end_bend = (0.0, middle), (0.0, -middle)
-        head, label_y = (0.0, 1.0 if down else -1.0), 0.5 * (start[1] + end[1])
+        head = (0.0, 1.0 if down else -1.0)
     points = (start, (start[0] + start_bend[0], start[1] + start_bend[1]),
               (end[0] + end_bend[0], end[1] + end_bend[1]), end)
     return FlowCurve(points, arrow_head(end, head), LINK_COLOR, 1.3, True, label,
-                     (0.5 * (start[0] + end[0]), label_y))
+                     (label_x, label_y))
 
 
-def _bracket(loop, x, extra=0.0) -> FlowBracket:
-    """Bracket at x from the top of first_row to the bottom of last_row, an arrow back up and its title."""
-    row_height, box_height = ROW_HEIGHT + extra, BOX_HEIGHT + extra
-    top, bottom = loop.first_row * row_height + 4.0, loop.last_row * row_height + box_height - 4.0
+def _bracket(loop, x, first, last) -> FlowBracket:
+    """Bracket at x from the top of the first row (first) to the bottom of the last (last), an arrow back up and its
+    title."""
+    top, bottom = first + 4.0, last - 4.0
     points = ((x - 10.0, bottom), (x, bottom), (x, top), (x - 10.0, top))
     return FlowBracket(points, arrow_head((x - 10.0, top), (-1.0, 0.0)), loop.title, loop.text, (x + 4.0, top + 6.0))
 
@@ -330,32 +391,36 @@ def _card_memory_text(arrays, factors, factor_word) -> str:
 def box_lines(flow, step) -> tuple:
     """(estimate line, measured line) of a step's box: the graphics card arrays at the step's peak, its direct-solver
     factors (measured line: the direct solver's reported figure) and its time. The measured arrays are the build
-    stages' pool change and the largest measured phase (FlowStep.measured_basis_bytes): the study-long arrays are not
-    measured per box, which the line says when the box has some. A step holding nothing on the graphics card shows
-    its main memory instead; a model run on the processor all its memory."""
+    stages' pool change and the largest measured phase; beside them the estimate is that of what was measured
+    (FlowStep.measured_basis_bytes), with the study-long arrays, which are not measured per box, added in words. A step
+    holding nothing on the graphics card shows its main memory instead; a model run on the processor all its memory. The
+    measured time of a run with run times: flow_times_view.time_line."""
     estimate = []
     if step.memory:
-        if flow.backend == 'cpu':
+        if step.measured_pool_bytes is not None and step.run_bytes:
+            estimate.append(f'{_card_memory_text(step.measured_basis_bytes, step.factor_bytes or None, "factor")} (+ '
+                            f'{format_bytes(step.run_bytes)} not measured per box)')
+        elif flow.backend == 'cpu':
             estimate.append(f'{format_bytes(step.peak_bytes)} main memory')
         elif step.pool_bytes or step.factor_bytes:
             estimate.append(_card_memory_text(step.pool_bytes or None, step.factor_bytes or None, 'factor'))
         else:
             estimate.append(f'{format_bytes(step.host_bytes)} main memory')
     if step.time:
-        estimate.append(format_seconds(step.time_seconds))
+        estimate.append(range_text(*seconds_range(step.time, flow.price_band)))
+    estimated = 'estimated ' if flow.measured and estimate else ''
     if step.not_estimated:
         estimate.append(f'{len(step.not_estimated)} not estimated')
     measured = []
     if step.measured_pool_bytes is not None or step.reported_factor_bytes is not None:
-        text = _card_memory_text(step.measured_pool_bytes, step.reported_factor_bytes, 'reported')
-        if step.measured_pool_bytes is not None and step.run_bytes:   # FlowStep.measured_basis_bytes
-            text += ' (study-long arrays not measured per box)'
-        measured.append(text)
-    if step.measured_seconds is not None:
+        measured.append(_card_memory_text(step.measured_pool_bytes, step.reported_factor_bytes, 'reported'))
+    if flow.run is not None:
+        measured.append(time_line(flow, step))
+    elif step.measured_seconds is not None:
         measured.append(format_seconds(step.measured_seconds))
-    return (('estimated ' if flow.measured and estimate else '') + '  ·  '.join(estimate),
-            'measured ' + '  ·  '.join(measured) if flow.measured and measured else '')
-
+    told = _MEASURED_WORD if (flow.run is None or step.measured_seconds or step.shared_time is not None
+                              or step.measured_pool_bytes is not None or step.reported_factor_bytes is not None) else ''
+    return (estimated + '  ·  '.join(estimate), told + '  ·  '.join(measured) if flow.measured and measured else '')
 
 
 # --- details --------------------------------------------------------------------------------------------------------
@@ -369,10 +434,16 @@ table.facts td.name { color: gray; padding-right: 14px; }
 table.items { margin-top: 2px; }
 table.items th { background-color: #e9edf2; color: #1b1f24; padding: 4px 8px; text-align: left; }
 table.items td { padding: 4px 8px; border-bottom: 1px solid #d8dde3; vertical-align: top; }
+table.items th.number { text-align: right; }
 td.number { text-align: right; white-space: nowrap; }
 td.grid { text-align: right; white-space: nowrap; font-size: small; border-left: 1px solid #d8dde3; }
 td.list { text-align: right; }
 span.small { color: gray; font-size: small; }
+.measured { color: #22663a; }
+span.off { color: #b3261e; }
+p.warn { color: #b3261e; }
+tr.warn td { color: #b3261e; }
+tr.heading td { background-color: #f3f5f8; }
 code { font-family: monospace; font-size: small; }
 span.eq { font-family: serif; font-style: italic; }
 '''
@@ -434,8 +505,11 @@ def overview_html(flow, measured_note='') -> str:
 
 
 def totals_html(flow, measured_note='') -> str:
-    """The estimate totals, the largest memory items, the measured note, the notes and how to read them."""
-    parts = ['<h3>Solve flow totals</h3>',
+    """Where the time of the run went (a run with run times: boxes, passes, functions of the time in no box), the
+    totals, the largest memory items, the measured note, the notes and how to read them."""
+    parts = ['<h3>Solve flow totals</h3>', status_html(flow), where_html(flow), run_facts_html(flow), passes_html(flow),
+             functions_html(flow, NOT_COVERED),
+             '<h4>Totals</h4>' if flow.run is not None else '',
              _totals_table(flow) if flow.totals else '<p>No estimates.</p>', _largest_html(flow)]
     if flow.study_rest is not None and not any(step.study_rest is not None for step in flow.steps):
         # several physics: the untimed study time is no single box's
@@ -444,14 +518,17 @@ def totals_html(flow, measured_note='') -> str:
                      '<tr><th>Timer</th><th>Memory change</th><th>Time taken</th></tr>'
                      + _study_rest_row(flow, flow.study_rest) + '</table>')
     if measured_note:
-        parts.append(f'<p style="color:{MEASURED_COLOR}">{html.escape(measured_note)}</p>')
+        parts.append(f'<p class="measured">{html.escape(measured_note)}</p>')
     if flow.notes:
         parts.append('<h4>Notes</h4><ul>' + ''.join(f'<li>{html.escape(note)}</li>' for note in flow.notes) + '</ul>')
     parts.append('<p class="note">Memory items are the arrays each step stores, counted from the model (one build); '
                  'time items are the whole run, every sweep value, sector and estimation run included, priced with '
-                 'the speed measured on this computer (python -m open_sol profile). Measured: the memory and time each '
-                 'build stage took (times summed over every build), the run times the study recorded and the run time '
-                 'outside the builds and the study. Memory is measured per step, not per item: the kept arrays per '
+                 'the speed measured on this computer: a rough guess with its range in brackets, not a measurement. '
+                 + ('Measured times: every box has its own clock, and all of them with the time in no box are the time '
+                    'of the run. ' if flow.run is not None else
+                    'Measured: the memory and time each build stage took (times summed over every build), the run times '
+                    'the study recorded and the run time outside the builds and the study. ')
+                 + 'Memory is measured per step, not per item: the kept arrays per '
                  'build stage, the arrays of each phase the study measures, and the arrays\' peak for the whole '
                  'model. Reported: the direct solver\'s own figures for its factors, which it allocates itself, so '
                  'they cannot be measured. Click a box for its items.</p>')
@@ -474,12 +551,14 @@ def _totals_table(flow) -> str:
         name = str(name)
         indent = '&nbsp;' * (2 * (len(name) - len(name.lstrip(' '))))   # a part of the row above it
         cells = (f'<td>{indent}{html.escape(name.lstrip(" "))}</td>'
-                 f'<td class="number">{html.escape(str(estimate))}</td>'
-                 + (f'<td class="list" style="color:{MEASURED_COLOR}">{_wrapping_number(measured or "—")}</td>'
-                    if flow.measured else '')
+                 f'<td class="list">{_wrapping_number(estimate)}</td>'
+                 + (f'<td class="list measured">{_wrapping_number(measured or "—")}</td>' if flow.measured else '')
                  + (f'<td class="list">{_wrapping_number(reported or "—")}</td>' if show_reported else ''))
-        rows.append(f'<tr>{cells}</tr>')
-    header = ('<tr><th width="40%"></th><th>Estimated</th>' + ('<th>Measured</th>' if flow.measured else '')
+        warn = name == NOT_COVERED_ROW and flow.run is not None and flow.run.not_covered_share > NOT_COVERED_LIMIT
+        warned = ' class="warn"' if warn else ''
+        rows.append(f'<tr{warned}>{cells}</tr>')
+    header = ('<tr><th width="40%"></th><th class="number">Estimated</th>'
+              + ('<th class="number">Measured</th>' if flow.measured else '')
               + ('<th>Reported</th>' if show_reported else '') + '</tr>')
     return '<table class="items" width="100%" cellspacing="0">' + header + ''.join(rows) + '</table>'
 
@@ -504,7 +583,7 @@ def _largest_html(flow, count=8, work_items=2) -> str:
                     f'<td>{work_text}</td></tr>')
     return ('<h4>Largest memory items</h4><p class="note">The big arrays of the run, when they are held, the box they '
             'belong to and the largest work items of that box (click the box for all of them).</p>'
-            '<table class="items" width="100%" cellspacing="0"><tr><th>Item</th><th>Box</th><th>Estimated</th>'
+            '<table class="items" width="100%" cellspacing="0"><tr><th>Item</th><th>Box</th><th class="number">Estimated</th>'
             '<th>Largest work at that box</th></tr>' + ''.join(rows) + '</table>')
 
 
@@ -525,7 +604,9 @@ def step_html(flow, step) -> str:
     if equation:
         parts.append('<p>' + plain_equation_html(equation)[4:] + '</p>')
     method = flow.method_of(step)
-    # first what the user looks for: what is done (a set-up box), how the physics is solved (its study boxes); the
+    if flow.run is not None:   # after a run: where its time went, by phase and pass, then what was counted
+        parts += [phases_html(flow, step), passes_html(flow, step), counters_html(step), functions_html(flow, step.key)]
+    # then what the user looks for: what is done (a set-up box), how the physics is solved (its study boxes); the
     # box's bookkeeping below
     if step.actions:
         parts.append('<h4>What is done here</h4><ol>'
@@ -543,7 +624,8 @@ def step_html(flow, step) -> str:
     if step.facts:
         parts.append(_table(step.facts))
     parts.append(_memory_html(flow, step))
-    parts.append(_stages_html(flow, step))
+    if flow.run is None:
+        parts += [_stages_html(flow, step), counters_html(step)]
     parts.append(_time_html(flow, step))
     if step.not_estimated:
         parts.append('<h4>Not estimated</h4><ul>'
@@ -552,8 +634,7 @@ def step_html(flow, step) -> str:
 
 
 def _measured_cell(text, number=True) -> str:
-    align = ' class="number"' if number else ''
-    return f'<td{align} style="color:{MEASURED_COLOR}">{text}</td>'
+    return f'<td class="{"number " if number else ""}measured">{text}</td>'
 
 
 def _held_where(flow, entry) -> str:
@@ -598,7 +679,7 @@ def _method_steps_html(flow, step, method) -> str:
             line = (f'{html.escape(entry.label)} <b>{format_seconds(entry.seconds)}</b><br><span class="small">'
                     f'{html.escape(_units(count, entry.item.unit))} x {format_seconds(per_unit)}</span>')
             if flow.measured:
-                line += (f'<br><span style="color:{MEASURED_COLOR}">measured: '
+                line += (f'<br><span class="measured">measured: '
                          f'{_measured_time_text(entry, flow.repeat_noun).replace("<br>", ", ")}</span>')
             work.append(line)
         rows.append(f'<tr><td{color}>{index + 1}</td><td{color}>{text}</td>'
@@ -686,7 +767,7 @@ def _method_grid_html(flow, method) -> str:
                             for _box, entry in method.unclaimed_time) + '</ul>')
     return ('<h4>In memory at the same time</h4><table class="items" width="100%" cellspacing="0">' + header
             + ''.join(rows) + '</table>' + ''.join(f'<p class="note">{note}</p>' for note in notes)
-            + ''.join(f'<p style="color:{MEASURED_COLOR}">{note}</p>' for note in measured) + loose)
+            + ''.join(f'<p class="measured">{note}</p>' for note in measured) + loose)
 
 
 def _memory_html(flow, step) -> str:
@@ -715,7 +796,7 @@ def _memory_html(flow, step) -> str:
         for entry in entries:
             phases.setdefault(entry.phase, []).append(entry)
         for phase, block in sorted(phases.items(), key=lambda item: -sum(entry.bytes for entry in item[1])):
-            rows.append(f'<tr><td colspan="{columns}" style="background-color:#f3f5f8"><span class="small">'
+            rows.append(f'<tr class="heading"><td colspan="{columns}"><span class="small">'
                         f'{html.escape(memory_group_heading(group, phase, flow.backend))}</span></td></tr>')
             # whole-run factors: cuDSS's permanent bytes per solver of this physics (phase-bound ones also report
             # there, so only when the step books none of those); one factor and one figure: on the item itself
@@ -748,7 +829,7 @@ def _memory_html(flow, step) -> str:
                     small=small)
     for figure in flow.model_memory:   # whole-model counters, shown at the steps booking such items
         if any(entry.group in figure.groups for entry in step.memory):
-            rows.append(f'<tr><td colspan="{columns}" style="background-color:#f3f5f8"><span class="small">'
+            rows.append(f'<tr class="heading"><td colspan="{columns}"><span class="small">'
                         'Whole model (every step together)</span></td></tr>')
             row(figure.title, figure.estimated, figure.measured, figure.reported, bold=True, small=figure.text)
     if flow.backend == 'cpu':
@@ -765,7 +846,10 @@ def _memory_html(flow, step) -> str:
     if flow.measured:
         note += ('<p class="note">Items are not measured one by one: the sums are. Measured: counted by open_sol as '
                  'the run allocates. Reported: the direct solver\'s own figures for its factors, which it allocates '
-                 'itself, so open_sol cannot measure them. Processor memory is not measured.</p>')
+                 'itself, so open_sol cannot measure them. Processor memory is not measured per box.</p>')
+        if step.device_peak_bytes is not None:
+            note += (f'<p class="measured">Most graphics card memory in use at once by the whole program while this box '
+                     f'was at work: {format_bytes(step.device_peak_bytes)}.</p>')
     header = '<tr><th>Item</th><th>Estimated</th>' + ('<th>Measured</th><th>Reported</th>' if flow.measured else '')
     return (f"<h4>Memory items ({html.escape(', '.join(held))} at this step's peak)</h4>"
             '<table class="items" width="100%" cellspacing="0">' + header + '</tr>' + ''.join(rows) + '</table>'
@@ -848,7 +932,9 @@ def _time_html(flow, step) -> str:
               + ('<th>Measured</th>' if flow.measured else '') + '<th>Operations per unit</th></tr>')
     note = ('<p class="note">time = count x time per unit; each unit costs the listed operations, priced on this '
             'computer\'s profile.'
-            + (' Measured: the counted units of the run and its time, which is timed per solver timer (or the rest of '
+            + (' Measured: the units the run counted (the times are in the table above).'
+               if flow.run is not None else
+               ' Measured: the counted units of the run and its time, which is timed per solver timer (or the rest of '
                'the study), so each item gets its group\'s measured / estimated ratio. Build items are timed by the '
                'build stages (a mesh\'s by its own stage), output items by the run\'s wall time outside the build and '
                'the study.' if flow.measured else '')
@@ -856,7 +942,7 @@ def _time_html(flow, step) -> str:
                f'({html.escape(", ".join(flow.repeat_labels))}) summed, the parts listed per item.'
                if flow.repeat_noun else '')
             + '</p>')
-    return (f'<h4>Run-time items ({format_seconds(step.time_seconds)})</h4>' + note
+    return (f'<h4>Estimated run-time items ({range_text(*seconds_range(step.time, flow.price_band))})</h4>' + note
             + '<table class="items" width="100%" cellspacing="0">' + header + ''.join(rows) + '</table>')
 
 
@@ -885,8 +971,9 @@ def _measured_time_text(entry, repeat_noun='') -> str:
     if repeat_noun and repeats:
         counts = ' / '.join('—' if part is None else f'{part:.4g}' for _label, part, _seconds in repeats)
         times = ' / '.join('—' if part is None else format_seconds(part) for _label, _count, part in repeats)
+        timed = any(part is not None for _label, _count, part in repeats)
         parts.append(f'<span class="small">every {html.escape(repeat_noun)}: '
-                     + (f'{counts}; ' if count is not None else '') + f'{times}</span>')
+                     + '; '.join(([counts] if count is not None else []) + ([times] if timed else [])) + '</span>')
     return '<br>'.join(parts)
 
 

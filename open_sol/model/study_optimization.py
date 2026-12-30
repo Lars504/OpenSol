@@ -11,6 +11,7 @@ import time
 
 import numpy as np
 
+from ..core import run_times
 from ..core.design_density import DESIGN_FEATURE_TYPES, POLING_FEATURE, POLING_LENGTHS_TEXT
 from ..core.iteration_log import IterationStream, record as iteration_record
 from ..core.length_scale import LengthScaleConstraint
@@ -253,11 +254,13 @@ class _DesignProblem:
         objective = 0.0
         eps_gradients = [np.zeros(region.n_cells) for region in self.regions]
         for name, solver in self.solvers.items():
-            if name in self.omegas:
-                solver.solve_harmonic(self.omegas[name])
-            else:
-                solver.solve_design()
-            sensitivity = solver.eps_sensitivity()
+            with run_times.work(name):
+                if name in self.omegas:
+                    solver.solve_harmonic(self.omegas[name])
+                else:
+                    solver.solve_design()
+            with run_times.work(name, 'sensitivity'):
+                sensitivity = solver.eps_sensitivity()
             objective += sensitivity.objective
             materials = self.mesh_materials[name]
             for array_name, cell_gradient in sensitivity.cell_gradients.items():

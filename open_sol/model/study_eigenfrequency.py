@@ -4,6 +4,7 @@ plate, shell, magnetostrictive_vibration(_3d), superfluid_film(_axisymmetric, _3
 number."""
 import math
 
+from ..core import run_times
 from ..core.memory_estimate import EIGEN_SOLVE_PHASE, SELECT_RESONANCE_PHASE
 from .definition_quantum import NONLINEAR_COUPLING_FEATURE, feature_records
 from .resonance_follow import begin as begin_following, follow_issues, follow_params
@@ -100,7 +101,8 @@ def _evaluate_mode_couplings(physics, emit):
         if not isinstance(solver, ModeCouplingSolver):
             raise TypeError(f"physics '{name}' has a {NONLINEAR_COUPLING_FEATURE} feature, but its solver "
                             f'{type(solver).__name__} has no evaluate_mode_couplings (solver_hooks.ModeCouplingSolver)')
-        solver.evaluate_mode_couplings(physics)
+        with run_times.work(name, 'mode couplings'):
+            solver.evaluate_mode_couplings(physics)
         emit(LogEvent('info', f'{name}: nonlinear mode couplings evaluated'))
 
 
@@ -126,7 +128,8 @@ def _solve_modal_nonlinearity(session, names, emit_stage, emit, control, service
                                    f'{text}: nonlinear mode coefficients ({index + 1}/{len(names)})',
                                    _NONLINEAR_TICK_UNIT))
         try:
-            lines = runner.physics[name].solve_duffing_coefficients(progress)
+            with run_times.work(name, 'nonlinear coefficients'):
+                lines = runner.physics[name].solve_duffing_coefficients(progress)
         except Cancelled:
             return 'cancelled'
         for level, line in lines:
@@ -155,7 +158,8 @@ def _solve_dispersion_sweeps(session, names, emit_stage, emit, control, service)
                                        _DISPERSION_TICK_UNIT))
             control.checkpoint(service)   # raises Cancelled
         try:
-            lines = runner.physics[name].solve_dispersion_sweeps(progress)
+            with run_times.work(name, 'band diagram'):
+                lines = runner.physics[name].solve_dispersion_sweeps(progress)
         except Cancelled:
             return 'cancelled'
         solved += latest[0]

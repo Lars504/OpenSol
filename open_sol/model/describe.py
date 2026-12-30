@@ -1036,7 +1036,7 @@ _RESULTS_NOTES = (
         './KEY.json; an existing file is overwritten only with --force.',
         'check MODEL.json [--out DIR] [--set NAME=EXPR ...] [--backend auto|gpu|cpu] [--max-wall-time S] [--json]: '
         'CPU-only validation, mesh, memory and run-time estimates, time step and step count -> check.json; '
-        '--max-wall-time S warns when even the shortest estimated run time exceeds S seconds.',
+        '--max-wall-time S warns when the estimated run time exceeds S seconds.',
         'profile [--backend gpu|cpu] [--quick]: measure this machine for the run-time estimates (~30 s, --quick ~5 s '
         'with coarser curves) -> time_profiles/time_profile_<backend>.json next to the package (OPEN_SOL_PROFILE_DIR '
         'overrides the folder); default every available backend (cpu, and gpu when a CUDA device answers); prints '
@@ -1703,8 +1703,8 @@ _RESULTS_NOTES = (
         'open_sol.core.host_memory.available_bytes()) the host RAM check (a budget or direct-solver size limit '
         'exceeded on size-based element counts: check builds the triangle / tetrahedron meshes first and reports on '
         'their counts, as a build judges); backend (\'auto\' | \'gpu\' | \'cpu\') '
-        'overrides solver_defaults.backend; max_wall_time [s] adds a warning when even the shortest estimated run '
-        'time exceeds it.',
+        'overrides solver_defaults.backend; max_wall_time [s] adds a warning when the estimated run time '
+        'exceeds it.',
         'profile_machine(backend=None, quick=False, progress=print) -> {key, date, quick, text, path}: measures and '
         'stores the machine profile of the run-time estimates (CLI profile; backend None = the default backend).',
         'scene_figure(spec, path, parameters=None, highlight=(), z_stretch=1.0, view=None) -> path: CPU-only '

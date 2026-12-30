@@ -197,6 +197,9 @@ the sections of the files you touch (`grep '^#'`). What a module offers is in it
   in flow_story, flow_view or flow.js.
 - A new progress stage of `model/study*.py` needs its entry in `flow_story.PROGRESS_STAGES`: an unknown one raises. The
   selftest `solve_flow_teaching` reads every `*_STAGE = '...'` constant.
+- Tables and texts of measured times are `flow_times_view`. A solver counter shows without any entry there; a plain name
+  goes into its `COUNTER_LABELS`. An estimated time is always shown with its range (`range_text`), also in new places.
+- A class of `DETAILS_CSS` must not be a bare class of the browser's app.css (`.group` is a flex row there).
 - `math_markup` renders only the TeX subset of the `core.solve_method` docstring and raises on anything else. Extend the
   subset there and in both renderers, never pass raw TeX through. Keep its Chromium workarounds (comments at the code)
   when you change the output.

@@ -273,6 +273,9 @@ Profiles:
   every user profile again. Code that is no benchmark lives elsewhere.
 - Progress texts are the keys of `task_seconds`: renaming one drops its previous time.
 
+- The price of a unit is good to `PRICE_BAND` (quick or outdated profile: `ROUGH_PRICE_BAND`) either way: seconds_low /
+  seconds_high hold it already, never widen them again.
+
 Recipes:
 - An engine that gives another kernel a numba twin widens `numba_items` in its `explicit_step_estimate`.
 - A new DiffusionSystem type passes its `held` HeldValues to `diffusion_time_estimate`, a transient one its largest
@@ -319,6 +322,9 @@ Recipes:
   around it or to 'not covered'. Keys only by the functions of the module: a key that is no box raises.
 - Self time: never add the seconds of a span to a counter-timed total that contains it.
 - Never a span per tick with `sync=True`; `queued=True` there, and a phase name never holds a value or an index.
+- Parts of a fast step (H update, sources, ...) are `step_part` spans: nothing below level 'split', and the only span
+  allowed in the block of a step graph. The graphs are off at 'split' (`StepGraphCache.enabled`), so a choice that
+  changes a result by a digit (tabled source values) never depends on `enabled`, only on the backend.
 - The setting `timing` changes no result: what level 'split' does otherwise is the same kernels, waited for.
 - Readers of a record are tested on `model.selftests_run_times.example_runs`; a changed record passes `check` and bumps
   `VERSION`.

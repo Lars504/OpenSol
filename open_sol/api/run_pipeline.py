@@ -28,8 +28,8 @@ from ..model.expressions import error_message
 from ..model.schema import Issue, get_registry, node_label, solver_backend, with_gui_run_features
 from ..model.study import (LIVE_UPDATE_PARAM, BuildFailed, Built, LiveFrame, LiveResults, LogEvent, Progress,
                            RunControl, StudyFailed, StudyFinished, StudyStarted, SweepStep, cells_text,
-                           distinct_errors, field_meshes, not_solved_text, release_session, run_study,
-                           tell_result_warnings)
+                           checked_timing_runs, distinct_errors, field_meshes, not_solved_text, release_session,
+                           run_study, tell_result_warnings)
 from .common import (_apply_backend, _as_spec, _dft_intensity_stack, _dft_max_intensity, _error_text,
                      _host_field_record, _issue_record, _log_line, _model_file, apply_parameters)
 from .results import _LIVE_RESULTS, Results
@@ -72,7 +72,8 @@ def _warnings_text(messages) -> str:
 
 # ---- run ----
 def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, save_arrays=True,
-        parameters=None, backend=None, snapshots=True, html=False, raise_on_failure=None, timing='basic') -> 'Results':
+        parameters=None, backend=None, snapshots=True, html=False, raise_on_failure=None, timing='basic',
+        timing_runs=1) -> 'Results':
     """Build + run a spec on this thread, blocking (never next to a GUI BackendWorker in one process) -> Results; spec:
     a ModelSpec, a dict in the form of the model file, or the path of one; progress: True prints short lines, those of
     the running study at most every 2 s (ProgressPrinter to stdout), or callable(event), which gets every event but
@@ -84,7 +85,9 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
     eigenfrequency run without a mode_shapes feature gets one (schema.with_gui_run_features, kept in model.json). With
     out_dir it always writes summary.json + log.txt (a failed report write: status 'failed'). timing is the level of
     summary 'run_times' (where the time went): 'basic', 'split' (waits for the graphics card at every timed part:
-    slower, exact) or 'functions' (a table of Python functions per step: slower); the results are the same.
+    slower, exact) or 'functions' (a table of Python functions per step: slower); the results are the same. timing_runs
+    > 1 runs the model that often in a row for its times ('repeats': the first run includes imports and compiling);
+    the results are those of the last run, max_wall_time holds for all together.
 
     A run that fails completely (invalid model, failed build, failed study: status 'failed') raises RunError, with
     out_dir after the report is written, with .errors and the closed .results. Every other run returns: look at
@@ -97,7 +100,7 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
         raise ValueError(f'raise_on_failure must be None, True or False, got {raise_on_failure!r}')
     if progress is True:
         progress = ProgressPrinter()
-    timing = checked_level(timing)
+    timing, timing_runs = checked_level(timing), checked_timing_runs(timing_runs)
     max_wall_time = None if max_wall_time is None else float(max_wall_time)
     if max_wall_time is not None and not max_wall_time > 0.0:
         raise ValueError(f'max_wall_time must be > 0 s (or None), got {max_wall_time!r}')
@@ -145,7 +148,7 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
         session = None
         if setup_failure is None:
             session, timed_out = _execute_study(input_spec, collector, recorder, tracker, max_wall_time, wall_start,
-                                                snapshots, timing)
+                                                snapshots, timing, timing_runs)
             status, message, traceback_text = _final_status(collector, timed_out, max_wall_time)
         else:
             status, message, traceback_text = 'failed', setup_failure, ''
@@ -332,7 +335,7 @@ class _SessionTracker:
 
 
 def _execute_study(input_spec, collector, recorder, tracker, max_wall_time, wall_start, snapshots=True,
-                   timing='basic'):
+                   timing='basic', timing_runs=1):
     """run_study on a copy with live output off (snapshots False: final state only) -> (session or None, timed_out);
     its service cancels the study once max_wall_time has passed (checked at every study checkpoint, so not during a
     build)."""
@@ -341,7 +344,7 @@ def _execute_study(input_spec, collector, recorder, tracker, max_wall_time, wall
     if not snapshots:
         _final_state_only(run_spec)
     # emit drops LiveResults headless: never build them; snapshot solutions are for the GUI's field browsing only
-    control = RunControl(live_results=False, keep_solutions=False, timing=timing)
+    control = RunControl(live_results=False, keep_solutions=False, timing=timing, timing_runs=timing_runs)
     timed_out = False
 
     def stop_after_max_wall_time():

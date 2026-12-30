@@ -28,15 +28,20 @@ The record (`RunTimes.record`, plain JSON data; `check` raises where one breaks 
     passes                     [{label, runs, seconds, reused_build, steps {step key: seconds}}] of a repeated study
                                (sweep values, levels, sectors, ...); from pass MAX_PASSES on one entry holds the rest
                                (runs = how many)
-    memory                     None (not measured) or {host {baseline_bytes, peak_bytes, method} or None, steps {step
-                               key: {device_peak_bytes}}}
-    machine                    None (not asked) or {cpu, gpu, threads, versions {name: version}}
-    first_call                 {imports_seconds, graph_captures (None: not counted)}
+    memory                     None (not measured) or {host {baseline_bytes, peak_bytes, method (host_memory
+                               .PEAK_METHODS)} of the whole program or None, steps {step key: {device_peak_bytes: the
+                               largest size of the whole GPU memory pool at the end of one of its build stages or
+                               synced spans}}, {} on the cpu}
+    machine                    None (not asked) or {cpu, gpu (None: not used), threads, versions {name: version}}
+    first_call                 {imports_seconds, graph_captures (step graphs recorded; None: cpu, none exist)}
     functions                  level 'functions': {step key or 'not covered': {seconds, rows, syncs}}, rows [[where,
                                name, calls, own s, cumulative s]] by own time, syncs the same of waits and transfers
-    repeats                    [{cold, wall_seconds, steps {step key: seconds}}] of a run timed several times, else []
+    repeats                    [{cold, wall_seconds, steps {step key: seconds}}] of a run timed several times in one
+                               process, in time order: the first is the cold one (imports, kernels, step graphs), the
+                               last is the run of this record; else []
 Phase names of a build are the owners of its memory ledger (`model.builder`), of a coupling in the study its name."""
 import contextlib
+import functools
 import math
 import os
 import re
@@ -123,7 +128,10 @@ class _Span:
             if self._wait is not None and exc_type is None:   # after an exception the device may be what failed
                 self._wait()
         finally:
-            self._times._pop()
+            times = self._times
+            if times._device_bytes is not None and (self._wait is not None or times._stack[-1][0][0] == 'build'):
+                times.device_peaks[self._key] = max(times.device_peaks.get(self._key, 0), times._device_bytes())
+            times._pop()
 
 
 class _Pass:
@@ -136,16 +144,21 @@ class _Pass:
 
 
 class RunTimes:
-    """The clock of one run. synchronize: waits for the device (None: cpu, nothing is ever queued); clock: seconds, for
-    tests. Not thread safe: spans come from the thread that computes."""
+    """The clock of one run. synchronize: waits for the device (None: cpu, nothing is ever queued); clock:
+    seconds, for tests; device_bytes: size of the device's memory pool (None: not measured). describe: None or a
+    function without arguments that sets `memory` and `machine`, called for every record. Not thread safe: spans come
+    from the thread that computes."""
 
-    def __init__(self, level='basic', synchronize=None, clock=time.perf_counter):
+    def __init__(self, level='basic', synchronize=None, clock=time.perf_counter, device_bytes=None):
         self.level = checked_level(level)
         self.backend = None
         self.machine = None
         self.memory = None
-        self.repeats = []
-        self._synchronize, self._clock = synchronize, clock
+        self.describe = None
+        self.repeats = []           # the earlier runs of the same model (`repeat_record` of their records)
+        self.device_peaks = {}      # step key -> bytes
+        self.graph_captures = None if synchronize is None else 0
+        self._synchronize, self._device_bytes, self._clock = synchronize, device_bytes, clock
         self._entries = {}    # (part, step key, phase) -> [calls, self seconds, index into CLOCKS]; key None: no span
         self._stack = []      # [((part, key, phase), entry)]
         self._passes, self._open_passes = [], []
@@ -193,6 +206,12 @@ class RunTimes:
         self._stack.pop()
         self._switch_profile()
 
+    @property
+    def tells_steps_apart(self) -> bool:
+        """Whether every short step of a loop can have a span of its own: always on the cpu, on the gpu only at level
+        'split' (a wait per step), else the loop is timed as a whole."""
+        return self._synchronize is None or self.level == 'split'
+
     def synchronizes(self, sync, queued) -> bool:
         """Whether a span of these flags waits for the device at its edges."""
         if self._synchronize is None:
@@ -203,6 +222,10 @@ class RunTimes:
         waits = self.synchronizes(sync, queued)
         clock_index = 0 if self._synchronize is None or not (sync or queued) else 1 if waits else 2
         return _Span(self, key, phase, clock_index, self._synchronize if waits else None)
+
+    def innermost(self) -> tuple:
+        """(step key, phase) of the open span, (None, None) outside every span."""
+        return self._stack[-1][0][1:]
 
     def book(self, key, phase, seconds):
         self._charge()
@@ -311,6 +334,8 @@ class RunTimes:
 
     def record(self) -> dict:
         """The record so far (module docstring), of a run that goes on too."""
+        if self.describe is not None:
+            self.describe()
         if self._ended is None:
             self._charge()
         steps, parts = {}, {}
@@ -323,7 +348,7 @@ class RunTimes:
             entry = steps.setdefault(key, {}).setdefault(phase, [0, 0.0, 0.0, 0])
             _merge_phase(entry, (calls, seconds, seconds if part == 'build' else 0.0, clock_index))
         loading = steps.get(MODEL_STEP, {}).get(LOADING_PHASE)
-        return {'version': VERSION, 'level': self.level, 'backend': self.backend,
+        record = {'version': VERSION, 'level': self.level, 'backend': self.backend,
                 'wall_seconds': round(self._charged - self._started, 6),
                 'not_covered_seconds': round(sum(totals['not_covered_seconds'] for totals in parts.values()), 6),
                 'parts': {name: {key: round(value, 6) for key, value in parts[name].items()}
@@ -335,8 +360,17 @@ class RunTimes:
                            for item in self._passes],
                 'memory': self.memory, 'machine': self.machine,
                 'first_call': {'imports_seconds': 0.0 if loading is None else round(loading[1], 6),
-                               'graph_captures': None},
-                'functions': self._functions(), 'repeats': list(self.repeats)}
+                               'graph_captures': self.graph_captures},
+                'functions': self._functions(), 'repeats': []}
+        if self.repeats:
+            record['repeats'] = [*self.repeats, repeat_record(record, cold=False)]
+        return record
+
+
+def repeat_record(record, cold) -> dict:
+    """The entry of a record in the `repeats` of a later run."""
+    return {'cold': bool(cold), 'wall_seconds': record['wall_seconds'],
+            'steps': {key: step['seconds'] for key, step in record['steps'].items()}}
 
 
 def _merge_phase(entry, other):
@@ -377,6 +411,7 @@ class _Active(threading.local):
 
 
 _ACTIVE = _Active()
+_n_split = 0   # open clocks of level 'split' in any thread: step_part, called often per fast step, asks it first
 _NOTHING = contextlib.nullcontext()
 
 
@@ -397,14 +432,17 @@ def level():
 
 
 @contextlib.contextmanager
-def recording(level='basic', synchronize=None, clock=time.perf_counter):
+def recording(level='basic', synchronize=None, clock=time.perf_counter, device_bytes=None):
     """Time the block on a new clock -> RunTimes; an outer recording of this thread books the whole block on its open
     span."""
-    times = RunTimes(level, synchronize, clock)
+    global _n_split
+    times = RunTimes(level, synchronize, clock, device_bytes)
     previous, _ACTIVE.times = _ACTIVE.times, times
+    _n_split += level == 'split'
     try:
         yield times
     finally:
+        _n_split -= level == 'split'
         _ACTIVE.times = previous
         times.close()
 
@@ -414,6 +452,35 @@ def span(key, phase, sync=False, queued=False):
     queued: device work that may still run at the end (module docstring)."""
     times = _ACTIVE.times
     return _NOTHING if times is None else times.span(key, phase, sync, queued)
+
+
+def work(physics, phase=STEP):
+    """span of one slow step or solve of a physics in the study (one wait at each edge on the gpu)."""
+    return span(work_step(physics), phase, sync=True)
+
+
+def step_part(phase):
+    """Context manager at level 'split', else nothing: a part of the open span's step, launched on its own (the step
+    graphs are off then: core.step_graphs) and waited for at both edges. The only span allowed inside a step graph's
+    block."""
+    if not _n_split:
+        return _NOTHING
+    times = _ACTIVE.times
+    if times is None or times.level != 'split':
+        return _NOTHING
+    key, _ = times.innermost()
+    return _NOTHING if key is None else times.span(key, phase, queued=True)
+
+
+def timed(key, phase):
+    """Decorator: every call is a host span of this key and phase."""
+    def decorate(function):
+        @functools.wraps(function)
+        def call(*args, **kwargs):
+            with span(key, phase):
+                return function(*args, **kwargs)
+        return call
+    return decorate
 
 
 def book(key, phase, seconds) -> None:
@@ -427,6 +494,12 @@ def count(key, phase, n) -> None:
     """n more calls of a phase (a span that holds a batch of k steps: n = k - 1)."""
     if _ACTIVE.times is not None:
         _ACTIVE.times.count(key, phase, n)
+
+
+def count_graph_capture() -> None:
+    """One more CUDA graph was recorded (first_call.graph_captures)."""
+    if _ACTIVE.times is not None and _ACTIVE.times.graph_captures is not None:
+        _ACTIVE.times.graph_captures += 1
 
 
 def part(name):

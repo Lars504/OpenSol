@@ -1,7 +1,7 @@
 """Job rules both GUIs share over model.worker.BackendWorker (gui.worker_bridge.WorkerBridge: a Qt timer;
 web.worker_pump.WorkerPump: a pump thread): job tracking (busy until a job's final event), generations (a replaced
 document's jobs keep running, their events stop being current), pause / stop rules, the bridge state (results_spec,
-last_build_summary, last_study_summary, device, last_memory_status), call callbacks and the latest-value order of one
+last_build_summary, last_study_summary, failed_run, device, last_memory_status), call callbacks and the latest-value order of one
 drain. A front end mixes WorkerJobs in, calls `_setup_jobs(worker)` once and `_deliver_events()` from its poll, and
 implements the `_on_*` / `_emit_*` hooks below (how it shows an event); it never reimplements a rule here."""
 import contextlib
@@ -53,6 +53,7 @@ class WorkerJobs:
         self.results_spec = None              # copy of the spec the worker session was built from
         self.last_build_summary = None        # BuildSummary of that session (Built)
         self.last_study_summary = None        # StudyFinished.summary of its last study (None: built only / failed)
+        self._failed_run = None               # (generation, {'spec', 'summary'}) of the last run when it failed
         self._session_serial = None           # Built.session_serial of the session the views show (kept on failure)
         self.device = None                    # DeviceInfo of the worker's GPU, None until reported
         self.last_memory_status = None        # newest MemoryStatus, None until reported
@@ -99,6 +100,13 @@ class WorkerJobs:
         replace or a closed session's kept summary: the views show no results then (gui ResultsPanel drops its summary
         on replace)."""
         return self.last_build_summary is not None and self._results_generation != self.generation
+
+    @property
+    def failed_run(self):
+        """{'spec', 'summary' {status 'failed', message, run_times}} of the last run when it failed and said where its
+        time went (StudyFailed.run_times): the solve flow shows it. None after any later build or run, and for a
+        document replaced since."""
+        return self._failed_run[1] if self._failed_run is not None and self._failed_run[0] == self.generation else None
 
     @property
     def iterations_current(self) -> bool:
@@ -288,13 +296,14 @@ class WorkerJobs:
         self._results_generation = self._jobs[0].generation if self._jobs else self.generation
         self._session_serial = event.session_serial
         self.last_build_summary, self.last_study_summary = event.summary, None
+        self._failed_run = None
         with self._state_change():
             self._end_job_on(event)
             self._emit_built(event)
 
     def _on_build_failed(self, event):
         self.results_spec = None              # the worker dropped its session before building
-        self.last_study_summary = None
+        self.last_study_summary = self._failed_run = None
         with self._state_change():
             self._end_job_on(event)
             self._emit_build_failed(event)
@@ -315,7 +324,10 @@ class WorkerJobs:
     def _on_study_failed(self, event):
         if not event.session_live:
             self.results_spec = None          # closed (OOM) or never built / released: the worker holds no session
-        self.last_study_summary = None
+        self.last_study_summary = self._failed_run = None
+        if event.run_times is not None and self._jobs:
+            self._failed_run = (self._jobs[0].generation, {'spec': self._jobs[0].spec, 'summary': {
+                'status': 'failed', 'message': event.message, 'run_times': event.run_times}})
         with self._state_change():
             self._end_job_on(event)
             self._emit_study_failed(event)

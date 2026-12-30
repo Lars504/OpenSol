@@ -70,6 +70,7 @@ from ...core.backend import cp, host_copy, to_host, write_host_into
 from ...core.constants import DTYPE, C0, EPS0, MU0
 from ...core.kernels import twin
 from ...core.model_check import STRICT
+from ...core.run_times import step_part
 from ...core.sources import sampled_waveform_spectrum
 from .body_of_revolution import BOR_SOURCE_COMPONENTS, BORAssembly, _regular_axis, axis_class, mirrored_yee
 from .boundaries import cpml_axis_profiles
@@ -915,24 +916,35 @@ class _LockstepBatch:
         to (n + 1) dt (pole corrections, field injections and the sources at (n + 1/2) dt), then the spectra."""
         source_time = (self.n_step + 0.5) * self.dt
         x, h = self._x_flat, self._h_flat
-        self._h_side.advance(x, h)
-        self._apply_field_injections('h', h, self.n_step * self.dt)
-        self._slave('a', h)
-        for pole in self._poles:
-            pole.update(x)
-        self._e_side.advance(h, x)
-        for pole in self._poles:
-            pole.correct(x)
-        self._apply_field_injections('e', x, source_time)
-        for temporal, points, weights in self._injection_groups:
-            value = float(temporal(source_time))
-            if value == 0.0:
-                continue
-            _POINT_ADD(points, weights, DTYPE(value), x)
-        self._slave('e', x)
+        with step_part('H update + PML'):
+            self._h_side.advance(x, h)
+        with step_part('sources'):
+            self._apply_field_injections('h', h, self.n_step * self.dt)
+        with step_part('axis'):
+            self._slave('a', h)
+        if self._poles:
+            with step_part('media'):
+                for pole in self._poles:
+                    pole.update(x)
+        with step_part('E update + PML'):
+            self._e_side.advance(h, x)
+        if self._poles:
+            with step_part('media'):
+                for pole in self._poles:
+                    pole.correct(x)
+        with step_part('sources'):
+            self._apply_field_injections('e', x, source_time)
+            for temporal, points, weights in self._injection_groups:
+                value = float(temporal(source_time))
+                if value == 0.0:
+                    continue
+                _POINT_ADD(points, weights, DTYPE(value), x)
+        with step_part('axis'):
+            self._slave('e', x)
         self.n_step += 1
-        for group in self._spectra:
-            group.accumulate(x, h)
+        with step_part('monitors'):
+            for group in self._spectra:
+                group.accumulate(x, h)
 
 
 class BORTimeStepper:
