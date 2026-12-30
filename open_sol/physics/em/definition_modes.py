@@ -7,7 +7,7 @@ from ...core.constants import FACES, TENSOR_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES, MemoryEstimate
 from ...core.mirror import MIRROR_SIGNS
 from ...core.model_check import reported_elsewhere
-from ...model.definition_helpers import eigen_factorization, eigen_role, selected_material_sets
+from ...model.definition_helpers import eigen_factorization, eigen_role, selected_material_sets, superlu_size_issues
 from ...model.schema import (MODE_ANALYSIS_STUDY, THERMAL_NOISE_STUDY, FeatureType, Issue, Param, PhysicsType,
                              SolverRole, feature_path, refusal_issue)
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, MIXED_FACTORIZATIONS
@@ -894,8 +894,8 @@ def _bloch_issues(vctx, physics_spec, settings_values, path):
 def _solver_issues(vctx, physics_spec, settings_values, path):
     """scipy missing: error; mode_number above n_modes: error; a mixed eigen factorization (MIXED_FACTORIZATIONS) on a
     tensor mesh: error; a line_block shifted node with two periodic axes: error; else (also under line_block with a
-    shg_overlap / bend_overlap feature) the host SuperLU size limit (size_issue_for; none for a cudss factorization,
-    MUMPS / PARDISO keep it)."""
+    shg_overlap / bend_overlap feature) the host SuperLU size limit (size_issue_for; other factorizations have
+    none)."""
     issues = []
     factorization = eigen_factorization(vctx.solvers(physics_spec))
     if factorization in MIXED_FACTORIZATIONS and mesh_kind(vctx) == TENSOR_MESH:
@@ -920,10 +920,10 @@ def _solver_issues(vctx, physics_spec, settings_values, path):
         if not detached:
             return issues
         prefix = f"the {' / '.join(detached)} solves use the eigen solver's own factor, not the line block: "
-    if mesh_kind(vctx) == TENSOR_MESH and factorization not in CUDSS_FACTORIZATIONS:   # triangles: _triangle_issues
-        issue = size_issue_for(int(vctx.mesh.nx), int(vctx.mesh.ny))
-        if issue is not None:
-            issues.append(Issue(issue[0], path, prefix + issue[1]))
+    if mesh_kind(vctx) == TENSOR_MESH:   # triangles: _triangle_issues
+        nx, ny = int(vctx.mesh.nx), int(vctx.mesh.ny)
+        issues += [Issue(issue.level, path, prefix + issue.message) for issue in superlu_size_issues(
+            vctx, physics_spec, size_issue_for(nx, ny), 2 * nx * ny, path, role='eigen', symmetric=False)]
     return issues
 
 

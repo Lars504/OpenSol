@@ -19,10 +19,10 @@ from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_E
                                      MemoryEstimate, host_lu_bytes)
 from ...core.mirror import mirror_faces
 from ...model.definition_force import force_scalars_help, force_time_items, with_force_scalars
-from ...model.definition_helpers import (MAGNETIC_AC_DIRECT_BACK_ENDS, build_refusal_issues,
-                                         enabled_feature_entities, face_conflicts,
-                                         linear_solver_cudss, material_follows_state, mirror_feature_issues,
-                                         numpy_calls, plain_number, selected_material_data, validate_points_inside)
+from ...model.definition_helpers import (MAGNETIC_AC_DIRECT_BACK_ENDS, build_refusal_issues, enabled_feature_entities,
+                                         face_conflicts, linear_solver_cudss, material_follows_state,
+                                         mirror_feature_issues, numpy_calls, plain_number, selected_material_data,
+                                         superlu_sized, validate_points_inside)
 from ...model.geometry import resolve_geometry
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS
@@ -317,7 +317,7 @@ def _validate_h3d(vctx, physics_spec, settings_values):
     mesh = vctx.mesh
     if mesh is not None and mesh.kind == TETRAHEDRON_MESH:
         unknowns = h3d_unknowns(mesh)
-        if not linear_solver_cudss(vctx.solvers(physics_spec)):
+        if superlu_sized(vctx, physics_spec, unknowns):
             if unknowns > SPLU_VECTOR_3D_LIMIT_UNKNOWNS:
                 issues.append(Issue('error', path, f'{unknowns:,} unknowns exceed the '
                                                    f'{SPLU_VECTOR_3D_LIMIT_UNKNOWNS:,} limit of the host direct '

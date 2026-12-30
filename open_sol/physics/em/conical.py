@@ -42,8 +42,8 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.constants import C0, MU0
-from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, ArpackShiftInvertSolver
-from ...solvers.direct_estimates import size_issue
+from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
+from ...solvers.direct_estimates import runtime_size_issue, size_issue
 from ...solvers.sparse_direct import factorize_host
 from .boundaries import cpml_axis_profiles
 from .cross_section_modes import assemble_cross_section, cross_section_layout, fill_images, to_centres
@@ -361,13 +361,13 @@ def solve_conical_resonances(cell_widths, boundary_config, pml_dx, materials, k_
         raise ValueError(f"n_wanted must be an integer >= 1, got {n_wanted!r}")
     eigen_solver = ArpackShiftInvertSolver() if eigen_solver is None else eigen_solver
     warnings = []
-    # host SuperLU size rule, also for MUMPS / PARDISO (cuDSS guards its own memory)
-    if eigen_solver.factorization not in CUDSS_FACTORIZATIONS:
-        issue = size_issue_for(*np.shape(materials.eps_zz))
-        if issue is not None:
-            if issue[0] == 'error':
-                raise ValueError(f'eigenfrequency solve: {issue[1]}')
-            warnings.append(issue[1])
+    shape = np.shape(materials.eps_zz)
+    issue = runtime_size_issue(size_issue_for(*shape), eigen_solver, 3 * math.prod(shape),
+                               symmetric=not boundary_config.has_bloch_phase)
+    if issue is not None:
+        if issue[0] == 'error':
+            raise ValueError(f'eigenfrequency solve: {issue[1]}')
+        warnings.append(issue[1])
     system = assemble_conical(cell_widths, boundary_config, pml_dx, materials, omega_guess, k_z, check_size=False)
     assembled = time.perf_counter()
     layout = system.layout

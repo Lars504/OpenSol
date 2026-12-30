@@ -493,8 +493,14 @@ def combine_sector_fields(fields):
                              'extents): pass the same unfolded component of every sector run')
     values = np.mean([np.asarray(field.values, dtype=np.float64) for field in fields], axis=0)
     # a sector's display image (a peak of its own field) is no image of the mean: the combination shows its values
-    # (cell samples: their reduction says 'nearest')
-    extra = {} if getattr(first, 'display', None) is None else {'display': None}
+    # (cell samples: their reduction says 'nearest'); finer samples of tetrahedra (study cut_samples) superpose too
+    displays = [getattr(field, 'display', None) for field in fields]
+    extra = {} if displays[0] is None else {'display': None}
+    if displays[0] is not None and all(
+            display is not None and display.reduction is None and field.reduction is None
+            and np.shape(display.values) == np.shape(displays[0].values) for display, field in zip(displays, fields)):
+        picture = np.mean([np.asarray(display.values, dtype=np.float64) for display in displays], axis=0)
+        extra = {'display': replace(displays[0], values=np.ascontiguousarray(picture, dtype=np.float32))}
     return replace(first, values=np.ascontiguousarray(values, dtype=np.float32), **extra)
 
 

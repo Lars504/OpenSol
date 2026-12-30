@@ -18,12 +18,12 @@ from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTE
 from ...core.solve_method import MethodStep
 from ...core.mirror import mirror_faces
 from ...fem.assembly3d import nedelec_stream_bytes
-from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS,
-                                         build_refusal_issues, conducts, coupling_target, element_order,
-                                         enabled_feature_entities, face_conflicts, plain_number,
-                                         linear_solver_cudss, material_follows_state, mirror_feature_issues,
-                                         optional_material_param, reports_model_checks, selected_material_data,
-                                         static_permittivity_param, validate_points_inside)
+from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS, build_refusal_issues,
+                                         conducts, coupling_target, element_order, enabled_feature_entities,
+                                         face_conflicts, linear_solver_cudss, material_follows_state,
+                                         mirror_feature_issues, optional_material_param, plain_number,
+                                         reports_model_checks, selected_material_data, static_permittivity_param,
+                                         superlu_sized, validate_points_inside)
 from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.definition_periodic import enabled_periodic
 from ...model.geometry import SHEET_KIND
@@ -818,9 +818,11 @@ def _validate_ac_3d(vctx, physics_spec, settings_values):
         issues.append(Issue('error', path, f"linear solver '{resolved.node}': {MAGNETIC_AC_3D_TYPE_NAME} factorises "
                                            'host matrices: use a host direct or cuDSS back end, or Automatic'))
     mesh = vctx.mesh
-    if mesh is not None and mesh.kind == TETRAHEDRON_MESH and not linear_solver_cudss(vctx.solvers(physics_spec)):
+    if mesh is not None and mesh.kind == TETRAHEDRON_MESH:
         unknowns = _unknowns(mesh, settings_values) + bordered_conductor_rows(physics_spec)
-        if unknowns > SPLU_VECTOR_3D_LIMIT_UNKNOWNS:
+        if not superlu_sized(vctx, physics_spec, unknowns):
+            pass   # cuDSS, MUMPS and PARDISO judge their own estimate
+        elif unknowns > SPLU_VECTOR_3D_LIMIT_UNKNOWNS:
             issues.append(Issue('error', path, f'{unknowns:,} complex unknowns exceed the {SPLU_VECTOR_3D_LIMIT_UNKNOWNS:,} '
                                                'limit of the host direct solver: coarsen the mesh away from the '
                                                'conductors, use linear elements or run on the gpu with cuDSS'))

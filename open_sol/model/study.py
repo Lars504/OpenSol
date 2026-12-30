@@ -6,6 +6,7 @@ import time
 import traceback
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import NamedTuple
 
 import numpy as np
@@ -18,6 +19,7 @@ from ..core.iteration_log import IterationStream, record as iteration_record, re
 from ..core.kernels import axis_first_reduce, twin
 from ..core.machine import machine_record
 from ..core.memory_estimate import EIGEN_SOLVE_PHASE
+from ..core.memory_guard import guards_overridden
 from ..core.mirror import mirror_faces, parity_tag, sector_specs
 from ..core.monitors import park_probe_rows
 from ..core.renderer import primary_field_info
@@ -25,6 +27,7 @@ from ..core.solver_base import ResultNotSolved
 from ..core.time_estimate import format_seconds, merge_time_checks, time_check, time_check_warnings
 from ..core.wavelengths import resolved_wavelengths, wavelength_label
 from ..coupling.runner import LoopTimes, coupling_span
+from ..fem.domain3d import CutTooFine
 from ..solvers import cudss_factor, rounding
 from ..solvers.cudss_factor import cudss_orderings_kept
 from ..solvers.host_direct import host_analyses_kept
@@ -36,7 +39,7 @@ from .definition_helpers import SNAPSHOT_BYTE_LIMIT, SNAPSHOT_PIXELS, around_res
 from .expressions import evaluate_parameters, evaluate_scalar
 from .schema import (FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY, MODE_ANALYSIS_STUDY, RESULT_KINDS,
                      STATIONARY_STUDY, TIME_DEPENDENT_STUDY, Issue, Param, StudyType, get_registry, known_physics,
-                     node_label, resolve_values, solver_backend)
+                     memory_check_level, node_label, resolve_values, solver_backend)
 from ..core import host_memory
 from .session import (LIVE_SOLUTION, ScalarNotReported, SelectedSolution, Snapshot, StoredSolution, blank_field,
                       earlier_derived_names, live_snapshot_index, snapshot_solution_names, solution_bytes)
@@ -487,7 +490,8 @@ def _run_study(spec, emit, control, build, service, on_session, times):
         # a cuDSS re-plan of a pattern planned in this study skips the reordering; a MUMPS / PARDISO factor of a
         # pattern analysed by an earlier session of the study refactors on that parked analysis; the solvers' iteration
         # values go to the active log (the GUI worker's) or one of this run (summary iteration_history)
-        with cudss_orderings_kept(), host_analyses_kept(), iteration_recording() as iteration_log:
+        with (guards_overridden(memory_check_level(spec) == 'warning', lambda text: emit(LogEvent('warning', text))),
+              cudss_orderings_kept(), host_analyses_kept(), iteration_recording() as iteration_log):
             if spec.study.estimation is not None:   # parameter estimation; validation refuses sweeps / adaptation
                 from .study_estimation import run_estimation   # it imports this module's helpers
                 summary = run_estimation(spec, registry, build, emit, control, service, track_session)
@@ -2909,6 +2913,7 @@ class _SnapshotRecorder:
                 native.append(in_plane[0] * in_plane[1] <= SNAPSHOT_PIXELS)
             self._fields.append((key, physics, component, native))
         self._segments = _segment_curves(session, available, emit)
+        self._told_too_fine = False
         self._last_reads = {}   # (key, cut index) | ('segment', name) -> the last FieldData / LineProfile read
         self._stored_bytes = _snapshot_bytes(session.snapshots)
         self.full = False
@@ -3034,8 +3039,20 @@ class _SnapshotRecorder:
         last = self._last_reads.get((key, cut_index))
         if physics in blank_physics and last is not None:
             return blank_field(last)
-        field_data = self._session.stored_field(component, physics=physics, plane=plane, max_pixels=SNAPSHOT_PIXELS,
-                                                cells=native[cut_index])
+        read = partial(self._session.stored_field, component, physics=physics, plane=plane,
+                       max_pixels=SNAPSHOT_PIXELS, cells=native[cut_index])
+        try:
+            field_data = read()
+        except CutTooFine as exc:   # a picture is no reason to lose the solution: the lattice cut is stored
+            samples, self._session.cut_samples = self._session.cut_samples, None
+            try:
+                field_data = read()
+            finally:
+                self._session.cut_samples = samples
+            if not self._told_too_fine:
+                self._told_too_fine = True
+                self._emit(LogEvent('warning', f'study cut_samples {samples}: {exc}; cut planes are stored without '
+                                               'their finer pictures'))
         if physics in blank_physics:
             field_data = blank_field(field_data)
         self._last_reads[(key, cut_index)] = field_data

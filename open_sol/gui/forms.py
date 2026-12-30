@@ -955,7 +955,7 @@ def make_param_editor(param, value, ctx, on_commit, disabled_choices=None):
         if param.optional:   # None = the type's own default (e.g. em_fdfd_nonlinear: the channel's field)
             entries.insert(0, (None, '(default)'))
         editor = ValueComboBox(entries, value, help_text, disabled=disabled_choices)
-    elif kind == 'str':
+    elif kind in ('str', 'definitions'):
         editor = _TextEditor(param, value)
     elif kind == 'ref':
         entries = [(name, name) for name in ctx.reference_names(param.ref_kind)]

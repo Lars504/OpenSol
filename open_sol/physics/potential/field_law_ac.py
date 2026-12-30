@@ -46,7 +46,7 @@ from ...core.constants import DTYPE
 from ...core.iteration_log import active_log
 from ...fem.assembly import blocks_csr, scatter_local
 from ...fem.diffusion import ReducedSplit, SlotSum
-from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_LIMIT_UNKNOWNS
+from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_LIMIT_UNKNOWNS, runtime_superlu_sized
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from ..magnetic.circuit import RecycledFactor
 from .field_law import FieldLaw, FieldLaws
@@ -165,7 +165,7 @@ class ACFieldLaws(FieldLawIteration):
         solver = self.solver
         limit = SPLU_3D_LIMIT_UNKNOWNS if solver.dimensions == 3 else SPLU_LIMIT_UNKNOWNS
         size = 2 * host.n_unknowns
-        if solver.host_solver.back_end not in CUDSS_BACK_ENDS and size > limit:
+        if size > limit and runtime_superlu_sized(solver.host_solver, size):
             raise ValueError(f'{solver._label()}: the field-dependent {self.names} needs {size:,} real unknowns (2 per '
                              f'potential), over the {limit:,} limit of the host direct solver: coarsen the mesh, use '
                              'linear elements or run on the gpu with cuDSS')

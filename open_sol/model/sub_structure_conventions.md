@@ -203,12 +203,21 @@ Resolved objects against spec objects:
   not the one asked for. The area between curve and chords (`chord_area`) feeds the warning of resonance studies.
 - Sampled curves have no curved elements: meshers see their chords, so `segments` sets the element size at the boundary.
   Not yet: canvas handles; the GUI draw tool makes a polygon.
+- Polygons with rounded corners (`corner_radius`, `corner_radii`): the resolved values['points'] are the outline with
+  chords on the arcs (masks, layouts), values['corner_points'] the vertices as drawn (`polygon_corners`; only there when
+  a corner is round) and values['corner_radii'] one radius per vertex. True arcs come from `rounded_polygon_pieces` only:
+  a mesher or exporter that can follow arcs asks it, code that moves or offsets a polygon changes all three.
 - Polygon point tests: more than `_LOOPED_EDGES` edges take the sorted or counted route, bit-identical to the loop. A
   change of one is compared with the others on random, self-crossing and comb polygons in float32 and float64.
 - Arrays: an array counts as a union (`UNION_KINDS`). `composite_inputs` of a resolved array gives its copies, of spec
   params only the base. Code that lists spec objects from the resolved dict skips the copies (`is_array_copy`).
 - Copy values are base + i pitch as exact float sums, so copies written out by hand mesh identically. Not yet:
   `smallest_side` takes the whole box of an array for automatic sizes.
+- Arrays of varying copies (`varied_array`): resolved as a 'union' (values['varied']) of shapes evaluated per copy index
+  and named as array copies, so meshers, painters and exporters do not know the kind. Code that evaluates a setting of
+  a spec object outside `resolve_geometry` takes `value_parameters` (parameters, i, j, k and the names of `define`), never
+  the bare parameters. Text that holds expressions with names of its own is the Param kind 'definitions'; code that
+  renames or searches parameters handles it beside the expression kinds.
 - An input of a composite is selected as '<composite>.<part>' (`object_parts`; the outermost composite, then any object in
   it): its region as drawn, in every copy of an array, as an object drawn again there would be. The bare name stays an
   error, because it is most often a slip for the composite. `resolve_geometry` adds a union (array) per part that the
@@ -358,7 +367,9 @@ Masks and paint order:
 - An object is on the mesh by its element centroids, so one that no edge follows can vanish. `mesh_objects` refuses that
   in `make_domain` for triangles and tetrahedra: a new mesh kind needs its sizes in `meshed_sizes` and a remedy.
 - `_solids` alone decides which primitives gmsh conforms to (the validate warnings read it): a new 3D kind or prism
-  option adds its solid there and its twins in fem.gmsh3d.
+  option adds its solid there and its twins in fem.gmsh3d, and is told to users in `schema.GMSH_SHAPES_TEXT` /
+  `GMSH_SIZES_TEXT` only (help texts quote them).
+- `check` starts gmsh (`gmsh_io.gmsh_start_problem`, once per process) only for a mesh with mesher gmsh.
 - gmsh counts are estimates (TETRAHEDRON_FILL, uncalibrated); builtin and polar swept counts are exact, since mesher and
   estimate share `builtin_axis_edges` / `polar_sizing`.
 - A physics whose unknowns live on part of the mesh scales its estimate by `material_elements` (elements per material by
@@ -481,6 +492,8 @@ Masks and paint order:
 - Analysis values vs display images: a peak or mean image is an envelope, not values.
   - Display code takes `field_data.display_data`, analysis code `analysis_data`, which raises on a reduced image. A new
     producer or reader picks one of the two, never `.values` of whatever arrives. Live frames are display data only.
+  - A `display` of finer samples (tetrahedra, `StudySpec.cut_samples`) has reduction None: `finer_picture`. Only such
+    images may be combined linearly (Re / Im pages, parity sectors).
   - `Session.stored_field` is the one snapshot read: cells or cell samples, with the image in `FieldData.display`. Keep
     its sampling rule (`TensorAccess._sample_indices`) bit-identical, so that old and new saves agree.
 - Polar / spherical fields (`mapped_fields.MappedFieldData`) keep the window cells; `.values` and `.display` are

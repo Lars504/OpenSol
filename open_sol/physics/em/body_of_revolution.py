@@ -63,7 +63,7 @@ from .eigenfrequency import EigenSolve, Resonance, solve_resonances
 from .materials import outer_medium_value
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, ArpackShiftInvertSolver
 from ...solvers.host_direct import HOST_DIRECT_FACTORIZATIONS, factor_label
-from ...solvers.direct_estimates import size_issue
+from ...solvers.direct_estimates import runtime_size_issue, size_issue
 from .operators import pml_stretch
 from .resonance_shifts import merged_searches
 
@@ -988,9 +988,8 @@ def solve_bor_resonances(system, n_resonances, eigen_solver=None, factorization=
     shift_request: solve_resonances'."""
     eigen_solver = ArpackShiftInvertSolver() if eigen_solver is None else eigen_solver
     warnings = []
-    # host SuperLU size rule: only for an own SuperLU / MUMPS / PARDISO factor (a passed line-block factor: no host LU)
-    if factorization is None and eigen_solver.factorization not in CUDSS_FACTORIZATIONS:
-        issue = size_issue_for(*system.shape)
+    if factorization is None:   # a passed line-block factor: no host LU
+        issue = runtime_size_issue(size_issue_for(*system.shape), eigen_solver, system.n_unknowns, symmetric=True)
         if issue is not None:
             if issue[0] == 'error':
                 raise ValueError(f'eigenfrequency solve: {issue[1]}')

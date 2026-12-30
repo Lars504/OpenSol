@@ -13,6 +13,7 @@ from ....fem.dofs import lagrange_dofs, with_own_nodes
 from ....fem.outline_fields import OutlineFieldsMixin
 from ....fem.renderer import FEMFieldRenderer
 from ....solvers.arpack_shift_invert import ArpackShiftInvertSolver
+from ....solvers.direct_estimates import runtime_size_issue
 from ....solvers.sparse_direct import scipy_available
 from ..fem_modes import size_issue_for_unknowns
 from ..harmonic import cell_permeability, cell_permittivity, write_float32
@@ -290,10 +291,12 @@ class TriangleEMPhysics(OutlineFieldsMixin, PhysicsSolver):
         return layout.n_unknowns
 
     def _size_issue(self, layout):
-        """(level, text) of the host SuperLU size rule of the eigen factorization, None when fine or for cuDSS."""
+        """(level, text) of the host SuperLU size rule of the eigen factorization, None when fine or on another
+        one (cuDSS, MUMPS, PARDISO)."""
         remedy = () if self.size_remedy is None else (self.size_remedy,)
-        return size_issue_for_unknowns(self._layout_unknowns(layout),
-                                       getattr(self.eigen_solver, 'factorization', 'superlu'), *remedy)
+        n_unknowns = self._layout_unknowns(layout)
+        return runtime_size_issue(size_issue_for_unknowns(n_unknowns, *remedy), self.eigen_solver, n_unknowns,
+                                  symmetric=True)
 
     def _host_pec(self):
         """Host bool (n_elements,) PEC elements."""

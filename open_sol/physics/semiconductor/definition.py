@@ -21,8 +21,9 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CUDSS_LINE
                                          numpy_calls, reports_model_checks, resolved_back_end,
                                          static_permittivity_param)
 from ...model.expressions import ExpressionError, is_identifier, referenced_names
-from ...model.schema import (FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue,
-                              Param, PhysicsType, UnsetValue, coupling_writes, resolve_values, solver_backend)
+from ...model.schema import (FREE_MESH_KINDS, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
+                             FeatureType, Issue, Param, PhysicsType, UnsetValue, coupling_writes, resolve_values,
+                             solver_backend)
 from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, factor_device_bytes,
                                          index_map_bytes, operator_copy_bytes, refresh_peak_bytes, solve_buffer_bytes,
                                          solve_peak_bytes, time_item_labels)
@@ -565,10 +566,12 @@ def _temperature_issues(vctx, physics_spec, settings_values, path):
 def _linear_solver_issues(vctx, physics_spec, settings_values, path):
     """The back end's size limit on the window system (3 unknowns, + the quantum potentials; scipy availability:
     the sparse_direct node, or Automatic falling back to cusolver_qr)."""
-    back_end = resolved_back_end(vctx.solvers(physics_spec))
-    mesh = vctx.mesh
-    if mesh is None or back_end is None:
+    solvers, mesh = vctx.solvers(physics_spec), vctx.mesh
+    if mesh is None or resolved_back_end(solvers) is None:
         return []
+    components = COMPONENTS + (quantum_count(physics_spec) if mesh.kind not in FREE_MESH_KINDS else 0)
+    sites = int(mesh.n_nodes) if mesh.kind in FREE_MESH_KINDS else math.prod(mesh.window_axis_cells)
+    back_end = expected_back_end(solvers['linear'].values['back_end'], solver_backend(vctx.spec), components * sites)
     if mesh.kind == TRIANGLE_MESH:   # nodal box method: 3 unknowns per P1 node, no cusolver_qr
         issue = fem_linear_size_issue(back_end, mesh.n_nodes)
         return [] if issue is None else [Issue(issue[0], path, issue[1])]
@@ -576,7 +579,7 @@ def _linear_solver_issues(vctx, physics_spec, settings_values, path):
         issue = tet_linear_size_issue(back_end, mesh.n_nodes)
         return [] if issue is None else [Issue(issue[0], path, issue[1])]
     issue = linear_size_issue(back_end, *mesh.window_axis_cells,   # 3D: (wx, wy, wz)
-                              components=COMPONENTS + quantum_count(physics_spec))
+                              components=components)
     return [] if issue is None else [Issue(issue[0], path, issue[1])]
 
 
@@ -1563,7 +1566,7 @@ _DESCRIPTION = (
     'tensor only), MUMPS or PARDISO; Automatic = cuDSS on the GPU backend with nvmath-python, PARDISO on the CPU '
     'backend with pydiso from 1e5 unknowns of the coupled system (a Jacobian either refuses switches the run to host '
     'SuperLU, with a warning), else host SuperLU; cudss_mixed falls back to double when float64 refinement misses '
-    '1e-12; MUMPS / PARDISO keep the host SuperLU size limits, and as a chosen back end raise on a refusal.')
+    '1e-12; MUMPS / PARDISO as a chosen back end raise on a refusal.')
 _SLOT_DOCS = {GENERATION_SLOT: ('1/(m^3 s)', 'Pair generation G (field generation) written by '
                                              'em_semiconductor_generation (absorbed power / photon energy) or '
                                              'em_semiconductor_two_photon_generation (two photons per pair), added to '

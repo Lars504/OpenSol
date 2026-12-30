@@ -8,48 +8,48 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/api/: lines 60-74
 - open_sol/app_state/: lines 76-129
 - open_sol/circuit/: lines 131-145
-- open_sol/core/: lines 147-232
-- open_sol/coupling/: lines 234-310
-- open_sol/fem/: lines 312-427
-- open_sol/gui/: lines 429-465
-- open_sol/io/: lines 467-475
-- open_sol/laser/: lines 477-484
-- open_sol/materials/: lines 486-555
-- open_sol/mesh_study/: lines 557-567
-- open_sol/method_compare/: lines 569-578
-- open_sol/model/: lines 580-737
-- open_sol/photonic_circuit/: lines 739-758
-- open_sol/photonic_link/: lines 760-774
-- open_sol/physics/: lines 776-780
-- open_sol/physics/acoustics/: lines 782-835
-- open_sol/physics/ale/: lines 837-843
-- open_sol/physics/em/: lines 845-997
-- open_sol/physics/em/solvers/: lines 999-1023
-- open_sol/physics/em3d/: lines 1025-1122
-- open_sol/physics/eme/: lines 1124-1145
-- open_sol/physics/fluid/: lines 1147-1178
-- open_sol/physics/heat/: lines 1180-1224
-- open_sol/physics/magnetic/: lines 1226-1392
-- open_sol/physics/mechanics/: lines 1394-1673
-- open_sol/physics/membrane/: lines 1675-1711
-- open_sol/physics/migration/: lines 1713-1721
-- open_sol/physics/moisture/: lines 1723-1731
-- open_sol/physics/nlfd/: lines 1733-1766
-- open_sol/physics/particles/: lines 1768-1776
-- open_sol/physics/pde/: lines 1778-1790
-- open_sol/physics/potential/: lines 1792-1885
-- open_sol/physics/semiconductor/: lines 1887-1959
-- open_sol/physics/species/: lines 1961-1970
-- open_sol/physics/superfluid/: lines 1972-2102
-- open_sol/plane_wave/: lines 2104-2110
-- open_sol/quantum/: lines 2112-2128
-- open_sol/quantum_well/: lines 2130-2137
-- open_sol/rcwa/: lines 2139-2148
-- open_sol/solvers/: lines 2150-2179
-- open_sol/thin_film/: lines 2181-2187
-- open_sol/times_report/: lines 2189-2197
-- open_sol/viz/: lines 2199-2218
-- open_sol/web/: lines 2220-2259
+- open_sol/core/: lines 147-233
+- open_sol/coupling/: lines 235-311
+- open_sol/fem/: lines 313-428
+- open_sol/gui/: lines 430-466
+- open_sol/io/: lines 468-476
+- open_sol/laser/: lines 478-485
+- open_sol/materials/: lines 487-556
+- open_sol/mesh_study/: lines 558-568
+- open_sol/method_compare/: lines 570-579
+- open_sol/model/: lines 581-738
+- open_sol/photonic_circuit/: lines 740-759
+- open_sol/photonic_link/: lines 761-775
+- open_sol/physics/: lines 777-781
+- open_sol/physics/acoustics/: lines 783-836
+- open_sol/physics/ale/: lines 838-844
+- open_sol/physics/em/: lines 846-998
+- open_sol/physics/em/solvers/: lines 1000-1024
+- open_sol/physics/em3d/: lines 1026-1123
+- open_sol/physics/eme/: lines 1125-1146
+- open_sol/physics/fluid/: lines 1148-1179
+- open_sol/physics/heat/: lines 1181-1225
+- open_sol/physics/magnetic/: lines 1227-1393
+- open_sol/physics/mechanics/: lines 1395-1674
+- open_sol/physics/membrane/: lines 1676-1712
+- open_sol/physics/migration/: lines 1714-1722
+- open_sol/physics/moisture/: lines 1724-1732
+- open_sol/physics/nlfd/: lines 1734-1767
+- open_sol/physics/particles/: lines 1769-1777
+- open_sol/physics/pde/: lines 1779-1791
+- open_sol/physics/potential/: lines 1793-1886
+- open_sol/physics/semiconductor/: lines 1888-1960
+- open_sol/physics/species/: lines 1962-1971
+- open_sol/physics/superfluid/: lines 1973-2103
+- open_sol/plane_wave/: lines 2105-2111
+- open_sol/quantum/: lines 2113-2129
+- open_sol/quantum_well/: lines 2131-2138
+- open_sol/rcwa/: lines 2140-2149
+- open_sol/solvers/: lines 2151-2180
+- open_sol/thin_film/: lines 2182-2188
+- open_sol/times_report/: lines 2190-2198
+- open_sol/viz/: lines 2200-2219
+- open_sol/web/: lines 2221-2260
 
 ## open_sol/
 
@@ -193,6 +193,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `material_grid.py`: MaterialGrid: per-cell float32 material arrays ((nx, ny), (nx, ny, nz) or one per triangle element) on the run backend, allocated when a physics registers them.
 - `maxwell_stress.py`: Maxwell-stress force densities of a field pair (F, G) = (H, B) magnetic or (E, D) electric on a tensor grid, a triangle or a tetrahedron mesh, real instantaneous or complex peak phasors (xp-generic: numpy / cupy arrays of the field's own ...
 - `memory_estimate.py`: CPU memory estimates made before a build (E8): MemoryEstimate, combine and the shared per-cell counters
+- `memory_guard.py`: The memory guards of the direct factors during a run and their override: with solver_defaults.memory_check 'warning' (guards_overridden, entered by run_study) a factor whose library expects it to be too large starts with a warning.
 - `mesh.py`: Physics-neutral non-uniform meshing with geometry-aware refinement (cell spacings for any solver).
 - `metric.py`: Coordinate metric of the 2D window (numpy only, GUI-thread safe): the Domain's in-plane grid (Coordinates: Cartesian or polar) times the solve's out-of-plane reduction (planar or axisymmetric) gives exact, separable face areas, physical ...
 - `mirror.py`: Mirror planes on the window edge (symmetry 2.5): the model's mirror faces, the image sign of a field component, the total factor of a selection touching a plane, TFSF boxes opening onto a plane, the unfolded copy of a field and the ...
@@ -407,7 +408,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_reduced_harmonic.py`: Self-tests of fem.reduced_harmonic (CPU, specs() empty, check({})): a synthetic lossy P1 string pencil (complex tension, mass damping, loads in omega^0, omega^1 and omega^-1): adaptive model vs direct solves, the sketched residual ...
 - `selftests_refinement_places.py`: Self-tests of RefinementSpec.where 'edges' / 'surface' on gmsh tetrahedra (CPU, specs() empty, check({}) directly), the ramped size field of a sized cylinder and the sliver count that spares graded orthoschemes; gmsh meshes (skipped ...
 - `selftests_resonance_search.py`: Self-tests of fem.resonance_search (CPU, specs() empty, check({})): two nearly equal P1 strings in one pencil (pairs of resonances 1e-7 apart: one merge cluster, both kept) against their closed-form discrete frequencies: a counted band, a ...
-- `selftests_rounded_rectangle.py`: Self-tests of the rounded_rectangle geometry kind and fem.mesh.Curve arc pieces (CPU, specs() empty, check({}) directly): rasters, outlines, sections and 3D rules against closed forms, the arc PSLG, triangle meshes following the corner ...
+- `selftests_rounded_rectangle.py`: Self-tests of the rounded_rectangle geometry kind, of polygons with rounded corners and of fem.mesh.Curve arc pieces (CPU, specs() empty, check({}) directly): rasters, outlines, sections and 3D rules against closed forms, the arc PSLG, ...
 - `selftests_swept_prisms.py`: Self-tests of swept prism layers (CPU, no gmsh, specs() empty, check({}) directly): the minimum-vertex split (conformity, counts, volume, a P2 patch test, periodic partners), the polar footprint's box ring (conformity, a segment-periodic ...
 - `selftests_tangent_assembler.py`: Self-test of the fixed-pattern tangent assemblers (fem.elasticity3d.TangentAssembler3D, fem.elasticity.TangentAssembler; CPU, check({})): internal force, full and free-free tangent against the one-off COO assembly and its slicing, patterns ...
 - `selftests_tetrahedra.py`: Self-tests of the tetrahedral FEM core (CPU, specs() empty, check({}) on structured Kuhn meshes, no gmsh): quadrature exactness, mesh conformity, Nedelec tangential continuity, point location and the degree-1 reproduction of constant ...
@@ -662,7 +663,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_fab_layout.py`: Self-tests of the fab exports (CPU, specs() empty, check({}) directly): exact polygon booleans (model.polygon_booleans) against closed-form areas, loop orientation and vertex counts, keyholes and bisection, watertight extrusions; layouts ...
 - `selftests_film_page.py`: Self-tests of the helium film page (viz.film_viewer) and of the page of curves and tables (viz.curve_viewer): the written page holds the given numbers, large data is thinned and says so, wrong settings are refused
 - `selftests_geometry_3d.py`: Self-test of the 3D prism extensions (extrusion axis x / y, sidewall angle): rasterised volumes against closed forms, an x / y extrusion against the equivalent slab stack, sections, mesh snap faces and the validation errors
-- `selftests_geometry_array.py`: Self-tests of the array geometry kind (CPU, specs() empty, check({}) directly): resolved copies, bucketed rasters against the union of the copies, validation messages, 3D copies, and a 3 x 2 array of circles meshed like the same six ...
+- `selftests_geometry_array.py`: Self-tests of the array geometry kind (CPU, specs() empty, check({}) directly): resolved copies, bucketed rasters against the union of the copies, copies that vary with their index, validation messages, 3D copies, and a 3 x 2 array of ...
 - `selftests_geometry_spline.py`: Self-tests of the sampled curves spline and polar_curve (CPU, specs() empty, check({}) directly): against closed forms (Catmull-Rom through points on a circle, B-spline joints of a regular polygon, area of a dented disk), rasters / ...
 - `selftests_interface.py`: Self-tests of interface-aware sampling (outline samples, one-sided least-squares extrapolation on Cartesian and polar windows) and of max / min over mirror images; registered by model.study.register.
 - `selftests_layout_cell.py`: Self-tests of layout cells made into S-parameter models: the adapter and the built 3D models on stand-in cells (no layout program needed), the reference shift on synthetic waves, cells of klayout and gdsfactory where installed, and one ...
@@ -1024,7 +1025,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 ## open_sol/physics/em3d/
 
-- `__init__.py`: 3D FDTD (B2, physics type em_fdtd_3d): Yee engine on a core.domain3d.Domain3D, and its frequency-domain eigensolver (em_fdfd_3d: FDFDPhysics3D on the same Yee grid); the model definitions live in definition.py / definition_fdfd3d.py (never ...
+- `__init__.py`: 3D FDTD (B2, physics type em_fdtd_3d): Yee engine on a core.domain3d.Domain3D, and the frequency-domain solver em_fdfd_3d (FDFDPhysics3D: resonances on the same Yee grid; on tetrahedra the finite elements of fem_solver3d); the model ...
 - `absorbed_light.py`: Where the light of one optical resonance turns into heat: the absorbed part of its linewidth and the heat per mesh element of an em_fdfd_bor model on triangles or an em_fdfd_3d model on tetrahedra (host numpy).
 - `boundaries3d.py`: 3D boundary configuration of em_fdtd_3d (six faces: cpml, pec, pmc, periodic with an optional Bloch k, symmetric / antisymmetric mirrors) and its CPML layer rows; the CPML grading layout is physics.em.boundaries.cpml_axis_profiles (one ...
 - `conformal_pec3d.py`: Conformal PEC of em_fdtd_3d (host numpy / scipy, built once at finalize): Dey-Mittra on the H faces, each cut face (the square between four cell centres) takes the free lengths of its four E edges over its free area, floored per face so ...

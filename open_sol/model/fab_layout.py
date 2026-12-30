@@ -339,6 +339,8 @@ def _segments(shape, tolerance) -> int:
         return arc_segments(values['r'], tolerance)
     if shape.kind == 'ellipse':
         return arc_segments(max(values['a'], values['b']), tolerance)
+    if values.get('corner_points'):   # a polygon with rounded corners
+        return arc_segments(max(values['corner_radii']), tolerance)
     return _MIN_ARC_SEGMENTS
 
 

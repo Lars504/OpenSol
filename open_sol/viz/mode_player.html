@@ -1043,15 +1043,26 @@ function drawRestShape(n, view, proj) {
 // ---------- heading (drawn by drawHeading) and the automatic values the Plot settings panel shows ----------
 const allF = MODES.map((m) => m.frequency).concat(DATA.bands ? DATA.bands.frequencies.flat() : []).filter(isFinite);
 const [FS_, FU] = freqUnit(Math.max(...allF.map(Math.abs), 1));
+// a mode's number: without a band diagram the one of the results (resonance k), the abscissa of its point; with one its
+// place from the bottom at its k
+const NUMBERED = !DATA.bands && MODES.every((m) => m.number != null)
+  && new Set(MODES.map((m) => m.number)).size === MODES.length;
+const modeNumber = (m) => NUMBERED ? m.number : m.index + 1;
 function modeText(m) {
   const parts = [];
-  if (m.band != null) { const n = MODES.filter((x) => x.k_index === m.k_index).length;
+  if (!DATA.bands) {
+    const n = MODES.length, k = modeNumber(m);
+    const total = Math.max(...MODES.map(modeNumber)) === n ? ' of ' + n : '';   // not when some have no frequency
+    if (n > 1) parts.push((NUMBERED ? 'resonance ' : 'mode ') + k + total);
+    if (m.coupling) parts.push(m.coupling[0].replaceAll('_', ' ') + ' / 2π = ' + rateText(m.coupling[1]));
+  } else if (m.band != null) { const n = MODES.filter((x) => x.k_index === m.k_index).length;
     parts.push('mode ' + m.band + (n > 1 ? ' of ' + n : '')); }
   if (m.k != null && DATA.bands) parts.push((DATA.bands.k_symbol || 'k') + ' = ' + fmt(m.k, 3) + (DATA.bands.k_unit ? ' ' + DATA.bands.k_unit : ''));
   if (m.q_factor != null && isFinite(m.q_factor)) parts.push('Q = ' + fmt(m.q_factor, 3));
   if (m.label && !parts.length) parts.push(m.label);
   return parts.join('  ·  ');
 }
+function rateText(f) { const [s, u] = freqUnit(f); return fmt(f / s, 3) + ' ' + u; }
 function updateReadout() {
   const m = MODES[state.mode];
   heading.main = fmt(m.frequency / FS_, 5) + ' ' + FU;
@@ -1167,7 +1178,7 @@ function drawBands() {
   const L = 54, R = 16, T = 14, B = 40;
   const pts = [];
   if (bands) { bands.k.forEach((k, i) => bands.frequencies[i].forEach((f) => { if (isFinite(f)) pts.push([k, f]); })); }
-  MODES.forEach((m) => { if (m.k == null || !bands) pts.push([m.index + 1, m.frequency]); });
+  MODES.forEach((m) => { if (m.k == null || !bands) pts.push([modeNumber(m), m.frequency]); });
   if (!pts.length) return;
   const useK = !!bands;
   let x0 = Math.min(...pts.map((p) => p[0])), x1 = Math.max(...pts.map((p) => p[0]));
@@ -1203,11 +1214,11 @@ function drawBands() {
     for (let x = Math.ceil(x0 / xs) * xs; x <= x1 + 1e-9; x += xs) el('text', { x: xOf(x), y: H - B + 16, 'text-anchor': 'middle', class: 'num' }, null, fmt(x, 3));
   }
   el('text', { class: 'axislabel', x: 0.5 * (L + W - R), y: H - 6, 'text-anchor': 'middle' }, null,
-    useK ? (bands.k_label || 'Wavenumber') : 'Mode number');
+    useK ? (bands.k_label || 'Wavenumber') : NUMBERED ? 'Resonance number' : 'Mode number');
   if (useK) el('path', { class: 'band', d: bandPaths(xOf, yOf) });
   // points
   const m = MODES[state.mode];
-  const sx = useK && m.k != null ? xOf(m.k) : xOf(m.index + 1);
+  const sx = useK && m.k != null ? xOf(m.k) : xOf(modeNumber(m));
   el('line', { class: 'selline', x1: sx, x2: sx, y1: T, y2: H - B });
   const withMode = new Set();
   MODES.forEach((mm) => withMode.add(useK && mm.k != null ? mm.k_index + ':' + mm.frequency : 'm' + mm.index));
@@ -1216,7 +1227,7 @@ function drawBands() {
     el('circle', { class: 'pt', cx: xOf(k), cy: yOf(f), r: 3 });
   }));
   MODES.forEach((mm) => {
-    const x = useK && mm.k != null ? xOf(mm.k) : xOf(mm.index + 1);
+    const x = useK && mm.k != null ? xOf(mm.k) : xOf(modeNumber(mm));
     const c = el('circle', { class: 'pt has', cx: x, cy: yOf(mm.frequency), r: 3.6 });
     el('title', {}, c, fmt(mm.frequency / FS_, 5) + ' ' + FU + (modeText(mm) ? '  ·  ' + modeText(mm) : ''));
     c.addEventListener('click', () => select(mm.index));

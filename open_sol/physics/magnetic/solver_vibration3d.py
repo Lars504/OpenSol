@@ -38,8 +38,7 @@ from ...fem.mesh3d import sliver_warnings
 from ...fem.outline_fields import OutlineFieldsMixin
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_nedelec_3d
-from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS
-from ...solvers.sparse_direct import CUDSS_BACK_ENDS
+from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, runtime_superlu_sized
 from .coils_general3d import coil_per_ampere, open_terminal
 from .nedelec_common3d import AXES, FACE_KINDS, PERMEABILITY_NAMES, NedelecMagnetics3D
 from .vibration_common import DISCRETIZATIONS, OPTIONAL_ARRAYS, TwoToneMixing, VibrationCoil, VibrationStudies
@@ -187,7 +186,7 @@ class MagnetostrictiveVibrationPhysics3D(OutlineFieldsMixin, VibrationStudies, N
             self._load_ac[self.tones.index(coil.tone), self._potential] += coil.current * coil.linkage
         n_free = int(free.sum())
         self.linear_solver.hint_unknowns(n_free)
-        if self.linear_solver.back_end not in CUDSS_BACK_ENDS and n_free > SPLU_VECTOR_3D_LIMIT_UNKNOWNS:
+        if n_free > SPLU_VECTOR_3D_LIMIT_UNKNOWNS and runtime_superlu_sized(self.linear_solver, n_free):
             raise ValueError(f'{label}: {n_free:,} free unknowns exceed the {SPLU_VECTOR_3D_LIMIT_UNKNOWNS:,} limit of '
                              'the host direct solver: coarsen the mesh, use linear elements or run on the gpu with '
                              'cuDSS')

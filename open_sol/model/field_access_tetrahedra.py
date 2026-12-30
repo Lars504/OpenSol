@@ -1,10 +1,12 @@
 """TetrahedraAccess: the FieldAccess of tetrahedron-mesh Session views (renderers provide
 sample(component, points); host numpy reads on the mesh's sample lattice, quadrature-point derived values)."""
 import math
+from dataclasses import replace
 
 import numpy as np
 
 from ..core.constants import FACES_3D, TETRAHEDRON_MESH
+from ..fem.domain3d import SAMPLES_PER_LONGEST_SIDE, cut_sample_counts
 from .field_access import ElementAccess, cut_plane, evaluated_points as _evaluated, mode_volume_ratio
 from .field_data import COORDINATE_AXES, PLANE_AXES, FieldData, LineProfile, VolumeData
 from .interface_sampling import interface_selection
@@ -37,12 +39,62 @@ class TetrahedraAccess(ElementAccess):
         return self._field_data(physics, component, self.view.renderer(physics), plane)
 
     def display_field(self, physics, component, max_pixels, plane, mode=None):
-        """The sample-lattice cut (its own resolution: nothing to reduce)."""
+        """The sample-lattice cut (nothing to reduce); never at Session.cut_samples: live frames read it at every
+        update."""
         return self._field_data(physics, component, self.view.renderer(physics), plane)
 
     def stored_field(self, physics, component, plane, max_pixels, cells):
-        """The sample-lattice cut, as field() (shown as it is)."""
-        return self._field_data(physics, component, self.view.renderer(physics), plane)
+        """The sample-lattice cut, as field(), with its picture at Session.cut_samples as FieldData.display."""
+        return self.with_picture(self._field_data(physics, component, self.view.renderer(physics), plane))
+
+    def canvas_field(self, physics, component, plane, max_cells, samples=False):
+        """The cut at Session.cut_samples; samples: stored_field."""
+        if samples:
+            return self.stored_field(physics, component, plane, max_cells, True)
+        return self.sampled_cut(physics, component, plane, self.view.cut_samples)
+
+    def sampled_cut(self, physics, component, plane, samples):
+        """The cut of field(), in the same plane, at `samples` points along the longest window side; the lattice where
+        that has as many (None: the lattice)."""
+        renderer = self.view.renderer(physics)
+        field_data = self._field_data(physics, component, renderer, plane)
+        return field_data if not self._finer(samples) else self._resampled(field_data, renderer, samples)
+
+    def lacks_picture(self, field_data) -> bool:
+        samples = self.view.cut_samples
+        if not self._finer(samples) or field_data.unfolded:
+            return False
+        counts = dict(zip(COORDINATE_AXES, cut_sample_counts(self._sizes(), samples)))
+        held = field_data.display
+        return held is None or any(count < counts[axis] for count, axis in zip(held.values.shape, field_data.axes))
+
+    def with_picture(self, field_data):
+        """field_data (the drawn part, on the lattice) with a display image at Session.cut_samples, unless it has one
+        of as many points. The plane is that of the values: results and picture show the same cut."""
+        if not self.lacks_picture(field_data):
+            return field_data
+        renderer = self.view.renderer(field_data.physics)
+        return replace(field_data, display=self._resampled(field_data, renderer, self.view.cut_samples))
+
+    def _sizes(self) -> tuple:
+        return self.domain.size_x, self.domain.size_y, self.domain.size_z
+
+    @staticmethod
+    def _finer(samples) -> bool:
+        return samples is not None and samples > SAMPLES_PER_LONGEST_SIDE
+
+    def _resampled(self, field_data, renderer, samples):
+        """FieldData of the plane of field_data at `samples` points along the longest window side."""
+        axis, position = field_data.plane
+        axis = COORDINATE_AXES.index(axis)
+        index = int(np.argmin(np.abs(self.domain.sample_centres[axis] - position)))
+        chunks, shape = self.domain.cut_points(axis, index, samples)
+        values = np.empty(shape[0] * shape[1], dtype=np.float32)
+        start = 0
+        for points in chunks:
+            values[start:start + len(points)] = renderer.sample(field_data.component, points)
+            start += len(points)
+        return replace(field_data, values=values.reshape(shape), display=None)
 
     def _plane(self, renderer, component, axis, index) -> np.ndarray:
         """Host float32 (n_u, n_v) samples of the lattice plane normal to axis ('x' | 'y' | 'z') at lattice index

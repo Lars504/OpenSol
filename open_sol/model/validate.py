@@ -1,7 +1,6 @@
 """CPU-only model validation: every problem of a ModelSpec becomes an Issue at its GUI node path.
 validate() never raises for model errors; physics / feature / coupling rules come from the types' validate callbacks."""
 import math
-import os
 import re
 from collections import Counter
 from dataclasses import dataclass, replace
@@ -12,6 +11,7 @@ from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.gpu_memory import format_bytes
 from ..core.metric import ring_angle
 from ..core.model_check import ERROR, STRICT, reported_elsewhere
+from ..fem.domain3d import SAMPLES_PER_LONGEST_SIDE
 from ..materials import REGISTRY as MATERIAL_LIBRARY, TABLE_KINDS, crystal_entries
 from .analytic import (COMPLEX_FIT_OPERATIONS, CURVE_FUNCTION_ARITY, CURVE_RESULT_KINDS, CURVE_VARIABLES,
                        DERIVED_CURVE_VARIABLES, DERIVED_RESULT_KINDS, FFT_SERIES, FIT_QUANTITIES, FOLLOWED_ROW,
@@ -24,13 +24,13 @@ from .definition_helpers import (RING_WEIGHTED_OPERATIONS, azimuthal_order_of, e
                                  is_axisymmetric, merged_materials, mesh_kind_of, ring_angle_conflict)
 from .interface_sampling import interface_selection, partner_component
 from .geometry import (CAD_KIND, DOMAIN_COORDINATES, GEOMETRY_KINDS, POLAR_CURVE_KIND, POLAR_CURVE_MOST, PRINTED_KIND,
-                       SAMPLED_KINDS, SHEET_KIND, SPLINE_MAX_VERTICES, array_overlap,
+                       SAMPLED_KINDS, SHEET_KIND, SPLINE_MAX_VERTICES, VARIED_KIND, array_overlap,
                        boundary_entities, bounding_box, box_window, composite_inputs, is_array_copy,
                        consumed_objects, domain_entities, domain_map, domain_object_rasterizer, expand_entities,
                        interface_entities, line_entities, mask_objects, material_paint_order, object_parts,
                        paint_material_index, point_entities,
                        preview_pixel_centers, rasterize, rasterize_box, rasterize_window, resolve_geometry,
-                       Z_PARAM_NAMES,
+                       Z_PARAM_NAMES, uses_copy_index, value_parameters, varied_members, varied_overlap,
                        z_param_set)
 from .estimates import estimate_model, internal_error_text
 from .app import app_issues
@@ -73,7 +73,6 @@ _ENTITY_LISTINGS = {'domain': domain_entities, 'boundary': boundary_entities, 'p
                     'line': line_entities, 'interface': interface_entities}   # selection kind -> entity listing
 # studies whose physics share one mesh (S7.2 1.2: they combine the physics' solutions on one grid)
 _ONE_MESH_STUDIES = (THERMAL_NOISE_STUDY, *OPTOMECHANICAL_STUDIES, NONLINEAR_STUDY)
-_GMSH_ENVIRONMENT = 'OPEN_SOL_GMSH'   # path of the gmsh program (MeshSpec.mesher 'gmsh'), else the PATH
 # physics types that honour geometry_order 2 (TetrahedronMesh.edge_midpoints): the Nedelec path of fem.assembly3d, the
 # quadratic solid on tetrahedra (DofMap3D.isoparametric), and the boundary panels / ray walls of fem.surface_triangles
 # (sub-triangles on the P2 faces); every other Lagrange physics (heat, potential, magnetostatics, ...) stays affine
@@ -173,6 +172,7 @@ class _Validator:
         self.state_names = frozenset(self.vctx.state_names)
         self.output_names = output_field_names(spec, registry)   # {field name: (physics, field)}, read-only
         self.objects = _first_by_name(spec.geometry)
+        self.varied = varied_members(spec)
         self.selections = _first_by_name(spec.selections)
         self.physics_by_name = _first_by_name(spec.physics)
         self.consumed = consumed_objects(spec)
@@ -410,7 +410,10 @@ class _Validator:
             own_problem = False
             if kind is not None and isinstance(obj.params, dict):
                 own_problem = not self._check_values(path, kind.params, obj.params, 'parameter', frozenset(),
-                                                     check_refs=False)
+                                                     check_refs=False, parameters=self._object_parameters(obj))
+                if own_problem and obj.name not in self.varied and uses_copy_index(obj, self.vctx.parameters):
+                    self.info(path, "i, j and k number the copies only under an array of varying copies (kind "
+                                    f"'{VARIED_KIND}'), not under a plain array")
                 if kind.composite:
                     for input_name in composite_inputs(kind, obj.params):
                         composite_users.setdefault(input_name, []).append(obj.name)
@@ -425,6 +428,12 @@ class _Validator:
                 overlap = array_overlap(obj.name, self.vctx.shapes)
                 if overlap is not None:
                     self.warning(path, overlap)
+            if shape is not None and obj.kind == VARIED_KIND and name_counts[obj.name] == 1:
+                overlap = varied_overlap(obj.name, self.vctx.shapes)
+                if overlap is not None:
+                    self.warning(path, overlap)
+                left_out = shape.values['n_drawn'] - len(shape.values['inputs'])
+                self.info(path, f"{len(shape.values['inputs'])} copies" + (f', {left_out} left out' if left_out else ''))
             if shape is not None and shape.kind in SAMPLED_KINDS and name_counts[obj.name] == 1:
                 sampled.append((path, shape))
             if shape is not None and obj.kind == PRINTED_KIND and name_counts[obj.name] == 1:
@@ -438,6 +447,13 @@ class _Validator:
                                                    f"an object can feed one composite only")
         for path, shape in sampled:
             self._check_chords(path, shape, composite_users)
+
+    def _object_parameters(self, obj):
+        """What the settings of a geometry object may use: the parameters, under an array of varying copies also the
+        copy indices and its definitions."""
+        if obj.kind != VARIED_KIND and obj.name not in self.varied:
+            return None
+        return value_parameters(self.spec, obj.name, self.vctx.parameters)
 
     def _check_chords(self, path, shape, composite_users):
         """How closely the chords of a sampled curve follow it; a warning in a resonance study where the area they miss
@@ -633,7 +649,7 @@ class _Validator:
                     else '' if part is None else
                     f"; '{part}' selects its whole drawn shape, also where the composite cuts it away" + (
                         ', in every copy of the array' if any(
-                            self.objects[item].kind == 'array' for item in self.parts[part][:-1]) else '')))
+                            self.objects[item].kind in ('array', VARIED_KIND) for item in self.parts[part][:-1]) else '')))
         if object_kinds and obj.kind not in object_kinds:
             return with_valid_names(f"'{name}' is a {obj.kind}; allowed here: {', '.join(object_kinds)}")
         return None
@@ -1647,7 +1663,8 @@ class _Validator:
             self.warning(path, f"mesher 'gmsh' gets no solid of {', '.join(repr(name) for name in missing)} "
                                '(self-crossing polygons; rounded rectangles whose taper closes the corner radius '
                                'before the far end): their elements are tagged per element centroid (a staircase of '
-                               'element size); refine them, or draw a simple polygon / a smaller taper')
+                               'element size), and no refinement of them acts; use face_sizes or a smaller cell size, '
+                               'or draw a simple polygon / a smaller taper')
 
     def _check_element_mesh_space(self, path, kind, dimensions):
         """Error unless the model is a dimensions-D Cartesian one (kind 'triangles' 2D / 'tetrahedra' 3D), naming the
@@ -1661,13 +1678,20 @@ class _Validator:
                          f"{fitting if fitting != kind else TENSOR_MESH}")
 
     def _check_gmsh_found(self, path, mesh_spec, builtin_note) -> bool:
-        """Error (True) when mesher 'gmsh' is chosen and the gmsh program is not found; builtin_note follows the
-        'use mesher builtin' remedy."""
-        if mesh_spec.mesher != 'gmsh' or _gmsh_found():
+        """Error (True) when mesher 'gmsh' is chosen and the gmsh program is not found or does not start (started once
+        per process: gmsh_io.gmsh_start_problem); builtin_note follows the 'use mesher builtin' remedy."""
+        if mesh_spec.mesher != 'gmsh':
             return False
-        self.append(Issue('error', tuple(path), f"mesher 'gmsh': the gmsh program was not found (set "
-                                                f"{_GMSH_ENVIRONMENT} to its path or put it on the PATH), or use "
-                                                f"mesher 'builtin'{builtin_note}", missing_package='gmsh'))
+        from ..fem.gmsh_io import GMSH_ENVIRONMENT, find_gmsh, gmsh_start_problem
+        if find_gmsh() is None:
+            text = (f"the gmsh program was not found (set {GMSH_ENVIRONMENT} to its path or put it on the PATH), or "
+                    f"use mesher 'builtin'{builtin_note}")
+        else:
+            problem = gmsh_start_problem()
+            if not problem:
+                return False
+            text = f"gmsh found but does not start: {problem}. Or use mesher 'builtin'{builtin_note}"
+        self.append(Issue('error', tuple(path), f"mesher 'gmsh': {text}", missing_package='gmsh'))
         return True
 
     def _model_wide_flags_info(self, path, kind, reason):
@@ -1802,7 +1826,7 @@ class _Validator:
                               awaits_mesh=awaits))
 
         if not refuses:
-            override = " (Solvers memory_check 'warning': running anyway, the runtime memory guards decide)"
+            override = " (Solvers memory_check 'warning': running anyway)"
         elif awaits:   # not final yet: element counts from the sizes or factor fills without the mesh
             pending_names = ', '.join(f"'{name}'" for name in verdict.pending)
             sized = any(has_estimated_counts(self.vctx.meshes[name]) for name in verdict.pending)
@@ -1858,7 +1882,7 @@ class _Validator:
 
     def _check_refinement_place(self, path, label, refinement, element_kind):
         """RefinementSpec.where 'edges' / 'surface': gmsh tetrahedra only (error); a warning when gmsh gets nothing to
-        size (no domain object, primitives without a gmsh solid, spheres for 'edges')."""
+        size: no domain object, spheres and prisms for 'edges' (schema.GMSH_SIZES_TEXT)."""
         place = refinement.where
         if element_kind != TETRAHEDRON_MESH:   # _check_mesh passes None for tensor meshes and builtin tetrahedra
             self.error(path, f"{label}: where '{place}' applies to tetrahedron meshes with mesher 'gmsh' only (a size "
@@ -1876,13 +1900,14 @@ class _Validator:
         from .tetrahedral_meshing import primitives_without_solids
         missing = primitives_without_solids(refinement.object, self.vctx.shapes, edges=place == 'edges')
         if missing:
-            kinds = ('spheres and prism lofts (polygons, ellipses, tapers) have no sized edges; ' if place == 'edges'
-                     else '')
-            self.warning(path, f"{label}: where '{place}': gmsh sizes nothing along "
-                               f"{', '.join(repr(name) for name in missing)} ({kinds}self-crossing polygons and "
-                               'rounded rectangles whose taper closes the corners get no gmsh solid and are tagged per '
-                               "element; CAD solids are imported, not sized); refine them with where 'inside' or "
-                               'face_sizes')
+            loose = primitives_without_solids(refinement.object, self.vctx.shapes)   # CAD solids among them
+            followed = [name for name in missing if name not in loose or self.vctx.shapes[name].kind == CAD_KIND]
+            kinds = ('spheres, polygons, ellipses, slanted walls and CAD solids have no sized edges' if place == 'edges'
+                     else 'CAD solids have no sized surface')
+            if followed:
+                self.warning(path, f"{label}: where '{place}': gmsh sizes nothing along "
+                                   f"{', '.join(repr(name) for name in followed)} ({kinds}); refine them with where "
+                                   "'inside' or face_sizes")
 
     def _check_face_size(self, path, index, face_size):
         """One MeshFaceSizeSpec of a tetrahedron mesh: an outer face (face '') or a domain object (face '' or one of
@@ -2139,6 +2164,7 @@ class _Validator:
                 self._check_background_study(path, study_type)
         self._check_stored_fields(path, study.stored_fields)
         self._check_stored_cuts(path, study.stored_cuts)
+        self._check_cut_samples(path, study.cut_samples)
         self._check_sweep(path, study.sweep)
         if study.parameter_study is not None:
             self._check_parameter_study(path, study.parameter_study)
@@ -2477,6 +2503,16 @@ class _Validator:
             if size is not None and not -1e-9 * size <= position <= size * (1.0 + 1e-9):
                 self.error(path, f'stored cut {axis} = {position:.6g} m lies outside the domain (0 .. {size:.6g} m '
                                  f'along {axis})')
+
+    def _check_cut_samples(self, path, samples):
+        if samples is None:
+            return
+        if not isinstance(samples, int) or isinstance(samples, bool) or samples <= SAMPLES_PER_LONGEST_SIDE:
+            self.error(path, f'cut_samples: a whole number above {SAMPLES_PER_LONGEST_SIDE} (what every cut plane has '
+                             f'without it), or null, got {short_repr(samples)}')
+        elif not any(mesh.kind == TETRAHEDRON_MESH for mesh in self.spec.used_meshes()):
+            self.warning(path, f'cut_samples {samples} changes nothing: it applies to the cut planes of 3D tetrahedron '
+                               'meshes; elsewhere a picture shows the cells or nodes of the mesh')
 
     def _check_sweep(self, path, sweep):
         if sweep is None:
@@ -3104,9 +3140,9 @@ class _Validator:
             self.error(path, f'{what}: {message}')
 
     # ---- value helpers ----
-    def _check_values(self, path, params, raw_values, what, allowed_names, check_refs=True):
+    def _check_values(self, path, params, raw_values, what, allowed_names, check_refs=True, parameters=None):
         """Report unknown keys and problems of every visible param; True when there are none (a value outside its soft
-        range is reported but can be computed: True)."""
+        range is reported but can be computed: True). parameters: those of the model if None."""
         if not isinstance(raw_values, dict):
             self.error(path, f'{what}s must be a mapping of name -> value, got {short_repr(raw_values)}')
             return False
@@ -3123,7 +3159,7 @@ class _Validator:
                 continue
             raw = filled[param.name]
             where = f'{param.label} [{param.name}]' if param.label and param.label != param.name else param.name
-            message = self._value_message(param, raw, allowed_names)
+            message = self._value_message(param, raw, allowed_names, parameters)
             if message is None and check_refs:
                 message = self._reference_problem(param, raw)
             if message is not None:
@@ -3139,10 +3175,10 @@ class _Validator:
         if problem is not None:
             self.append(refusal_issue(self.spec, path, f'{where}: {problem}', param.soft_consequence))
 
-    def _value_message(self, param, raw, allowed_names):
+    def _value_message(self, param, raw, allowed_names, parameters=None):
         """check_value message, replaced by a pointer to the failed parameter the value depends on; z in a 2D model
         (expression kinds only: a choice / text value such as axis 'z' is no coordinate)."""
-        message = check_value(param, raw, self.vctx.parameters, allowed_names)
+        message = check_value(param, raw, self.vctx.parameters if parameters is None else parameters, allowed_names)
         if message is None:
             return self._height_in_2d_message(raw) if param.kind in _EXPRESSION_KINDS else None
         return self._failed_parameter_message(raw) or message
@@ -3214,13 +3250,6 @@ class _Validator:
 
 
 # ---- module helpers ----
-def _gmsh_found():
-    """True when the gmsh program is available: OPEN_SOL_GMSH names an existing file, or gmsh is on the PATH."""
-    import shutil
-    configured = os.environ.get(_GMSH_ENVIRONMENT)
-    return os.path.isfile(configured) if configured else shutil.which('gmsh') is not None
-
-
 # where a memory issue's per-step figures can be read item by item
 _SOLVE_FLOW_HINT = 'GUI: Solvers > Show solve flow lists the items of each step'
 

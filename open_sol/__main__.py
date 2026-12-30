@@ -200,6 +200,10 @@ def _build_parser():
                              help="with --html of a mode_shapes result: the kept fields the page colours by besides "
                                   "the displacement, comma-separated stress / strain, or 'none' (default every "
                                   'kept one: the mode_shapes feature setting fields)')
+    show_parser.add_argument('--samples', metavar='N', type=int,
+                             help='with --html of a 3D field on tetrahedra: refuse unless its saved cut planes have N '
+                                  'points along the longest side of the window. A saved run holds only the points it '
+                                  'was run with: set cut_samples of the study and run again for finer ones')
     show_parser.add_argument('--no-geometry', action='store_true',
                              help='with --html: leave the model objects (outlines on the maps / cut planes, 3D '
                                   'edges and surfaces) off the field page')
@@ -970,8 +974,9 @@ def _show(args):
         print(f'open_sol: no such file or directory: {path}', file=sys.stderr)
         return 2
     overrides = dict(args.overrides)   # --set pairs, the last one wins
-    if (args.what is not None or args.no_geometry or args.fields is not None) and args.html is None:
-        print('open_sol: --what, --fields and --no-geometry apply with --html only', file=sys.stderr)
+    if (args.what is not None or args.no_geometry or args.fields is not None
+            or args.samples is not None) and args.html is None:
+        print('open_sol: --what, --fields, --samples and --no-geometry apply with --html only', file=sys.stderr)
         return 2
     if args.times is not None and (not path.is_dir() or args.json):
         return _usage_error('--times applies to a results directory, without --json')
@@ -1030,7 +1035,8 @@ def _show_results(path, args):
             html_path = Path(args.html) if args.html else out_dir / results.page_file_name(what)
             fields = None if args.fields is None else [name.strip() for name in args.fields.split(',')
                                                         if name.strip() and name.strip() != 'none']
-            web_page = results.export_html(html_path, what, geometry=not args.no_geometry, fields=fields)
+            web_page = results.export_html(html_path, what, geometry=not args.no_geometry, fields=fields,
+                                           samples=args.samples)
             print(f'  web page {web_page}', file=stream)
         except (OSError, ValueError, KeyError) as exc:
             print(f'open_sol: no web page: {error_message(exc)}', file=sys.stderr)

@@ -126,7 +126,7 @@ from ...fem.interface_layers import edge_local_dofs, edge_trace_mass, split_dof_
 from ...fem.magnetostatics import CurlBlock, curl_operator, curl_tangent_blocks
 from ...fem.quadrature import TRIANGLE_DEGREES, triangle_rule
 from ...fem.renderer import FEMFieldRenderer
-from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS
+from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, runtime_superlu_sized
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, RECYCLE_RTOL, SparseDirectSolver
 from .band_travel import PositionBracket
 from .circuit import RecycledFactor, newton_reuse_tolerance, stranded_resistance
@@ -2662,7 +2662,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         if not free.size:
             raise ValueError(f'{self._label()}: every vector-potential dof is held, nothing is solved')
         self.host_solver.hint_unknowns(free.size)
-        if self.host_solver.back_end not in CUDSS_BACK_ENDS and free.size > SPLU_LIMIT_UNKNOWNS:
+        if free.size > SPLU_LIMIT_UNKNOWNS and runtime_superlu_sized(self.host_solver, free.size):
             raise ValueError(f'{self._label()}: {free.size:,} unknowns exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of the '
                              'host direct solver')
         self._free = free

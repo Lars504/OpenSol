@@ -22,7 +22,8 @@ from ..cross_section_modes import (BEND_MODELS, GROUP_RELATIVE_STEP, LINE_BLOCK_
                                    nonreciprocal_shift, prepare_cross_section_modes, size_issue_for,
                                    solve_prepared_modes)
 from ..fdfd_line_block import WavelengthBatchPlan
-from ....solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, ArpackShiftInvertSolver
+from ....solvers.arpack_shift_invert import ArpackShiftInvertSolver
+from ....solvers.direct_estimates import runtime_superlu_sized
 from ....solvers.host_direct import HOST_DIRECT_FACTORIZATIONS, factor_label
 from ....solvers.line_block import LineBlockSolver, RejectedLineBlockSolve, batch_factorizations
 from ....solvers.sparse_direct import scipy_available
@@ -339,12 +340,12 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
         self._material_serial += 1
 
     @property
-    def _on_device(self) -> bool:
-        """The eigen solver factors on the GPU (cudss): no host SuperLU size rule."""
-        return getattr(self.eigen_solver, 'factorization', 'superlu') in CUDSS_FACTORIZATIONS
+    def _superlu_sized(self) -> bool:
+        """The host SuperLU size rule holds for the eigen solver's factor (not cuDSS, MUMPS or PARDISO)."""
+        return runtime_superlu_sized(self.eigen_solver, 2 * self.domain.grid.nx * self.domain.grid.ny, symmetric=False)
 
     def finalize(self) -> None:
-        """ValueError without scipy, for a grid over the solver's size limit (SuperLU; none for cudss) or two periodic
+        """ValueError without scipy, for a grid over the size limit of host SuperLU or two periodic
         axes (line_block); finalize_warnings = its size warning."""
         self.finalize_warnings = []
         if not scipy_available():
@@ -354,7 +355,7 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
             if bc.periodic_x and bc.periodic_y:
                 raise ValueError(f'ModePhysics: {LINE_BLOCK_BOTH_PERIODIC_TEXT}')
             return
-        if self._on_device:   # cuDSS guards the device memory itself after planning
+        if not self._superlu_sized:
             return
         issue = size_issue_for(self.domain.grid.nx, self.domain.grid.ny)
         if issue is not None:
@@ -558,7 +559,7 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
         tracking = dict(n_eff_guess=self.n_eff_guess, bend=self._bend, n_modes=self.n_modes,
                         eigen_solver=self.eigen_solver, solve_at=self._solve_at,
                         prepare_at=lambda shifted_omega: self._prepared(shifted_omega, self.n_eff_guess, self._bend,
-                                                                        check_size=not self._on_device),
+                                                                        check_size=self._superlu_sized),
                         targeted=self._line_block is None, main_applications=solve.info['operator_applications'])
         if self.dispersion_step is not None and modes:
             step_betas, step_info = mode_step_betas(
@@ -584,7 +585,7 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
         options = {'start_vector': start_vector, 'eigen_solver': self.eigen_solver, 'tolerance_floor': tolerance_floor,
                    'warm_guard': warm_guard, 'n_required': n_required, 'n_extra': n_extra}
         if self._line_block is None:
-            problem = self._prepared(omega, self.n_eff_guess, self._bend, check_size=not self._on_device)
+            problem = self._prepared(omega, self.n_eff_guess, self._bend, check_size=self._superlu_sized)
             return solve_prepared_modes(problem, n_modes, **options)
         problem, factorization = self._batched_problem(omega)
         try:
@@ -684,7 +685,7 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
         leaving modes, selection and monitors untouched (the 2 omega modes of shg_overlap, the straight guide of
         bend_overlap)."""
         problem = self._prepared(float(omega), n_eff_guess, None if straight else self._bend,
-                                 check_size=not self._on_device)
+                                 check_size=self._superlu_sized)
         return solve_prepared_modes(problem, int(n_modes), eigen_solver=self.eigen_solver)
 
     # --- material helpers ---

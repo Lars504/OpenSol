@@ -25,16 +25,14 @@ from ...fem.squeeze_film import GAS_TABLE_COLUMNS, GAS_TABLE_UNITS, gas_damping_
 from ...model.definition_gas_film import (SQUEEZE_FILM_GAS_STATE_PARAMS, film_gas_issues, film_gas_state,
                                           plain_values)
 from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZATION_SETTING,
-                                         KEPT_SOLUTION_BYTES_PER_DOF, cudss_external, held_face_issues,
+                                         KEPT_SOLUTION_BYTES_PER_DOF, bloch_memory_settings, cudss_external,
                                          eigen_factorization, eigen_role, eigen_search, eigen_search_counts,
-                                         element_order, evaluates_to, harmonic_frequency_items, host_direct_back_end,
-                                         merged_materials, on_triangles, possible_material_names,
-                                         scalar_harmonic_build_items, kept_resonance_count, optional_material_param,
-                                         reduced_sweep_memory_items, reports_model_checks, resolved_back_end,
-                                         selected_material_data, shown_field_items, study_frequencies,
-                                         validate_points_inside,
-                                         reused_sweep,
-                                         bloch_memory_settings, static_state_kept)
+                                         element_order, evaluates_to, harmonic_frequency_items, held_face_issues,
+                                         host_direct_back_end, kept_resonance_count, merged_materials, on_triangles,
+                                         optional_material_param, possible_material_names, reduced_sweep_memory_items,
+                                         reports_model_checks, resolved_back_end, reused_sweep,
+                                         scalar_harmonic_build_items, selected_material_data, shown_field_items,
+                                         static_state_kept, study_frequencies, superlu_sized, validate_points_inside)
 from ...model.definition_periodic import (lattice_images, periodic_shift_issues, periodic_shift_of,
                                           periodic_shift_param)
 from ...model.geometry import expand_entities
@@ -1217,8 +1215,8 @@ def _periodic_issues(vctx, physics_spec, settings_values, path, one_d) -> list:
 
 def _solver_issues(vctx, physics_spec, settings_values, path, one_d) -> list:
     """1D: a cuDSS or MUMPS / PARDISO 'linear' node is an error (the small banded line factor stays on host SuperLU);
-    triangles: the host SuperLU size rule (SPLU_* limits on the P1 / P2 dofs of the mesh) of the factor the study uses,
-    also for a MUMPS / PARDISO factor (uncalibrated, named by its library), none for a cuDSS factor."""
+    triangles: the host SuperLU size rule (SPLU_* limits on the P1 / P2 dofs of the mesh) of the factor the study uses
+    (superlu_sized)."""
     solvers = vctx.solvers(physics_spec) or {}
     linear = solvers.get('linear')
     cudss_linear = linear is not None and linear.values.get('back_end') in CUDSS_BACK_ENDS
@@ -1232,28 +1230,26 @@ def _solver_issues(vctx, physics_spec, settings_values, path, one_d) -> list:
     if mesh is None or mesh.kind != TRIANGLE_MESH:
         return []
     if vctx.study_type in (*_DRIVEN_STUDIES, TIME_DEPENDENT_STUDY):
-        if cudss_linear:
-            return []
-        library = factor_label(host_direct_back_end(solvers))
+        role = 'linear'
         remedy = ("assign a sparse_direct solver node with back_end 'cudss' or 'cudss_mixed' (GPU backend) as the "
                   "membrane's linear solver, or coarsen the mesh")
     elif vctx.study_type == EIGENFREQUENCY_STUDY:
-        if eigen_factorization(solvers) in CUDSS_FACTORIZATIONS:
-            return []
-        library = factor_label(host_direct_back_end(solvers, role='eigen'))
+        role = 'eigen'
         remedy = ("assign an arpack_shift_invert solver node with factorization 'cudss' (GPU backend) as the "
                   "membrane's eigen solver, or coarsen the mesh")
     else:
         return []
     order = element_order(settings_values)
     unknowns = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
+    if not superlu_sized(vctx, physics_spec, unknowns, role):
+        return []
     text = f'up to ~{unknowns:,} complex unknowns (P{order} dofs of the mesh, hole elements included)'
     if unknowns > SPLU_LIMIT_UNKNOWNS:
-        return [Issue('error', path, f'{text} exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of the host {library} factor: '
+        return [Issue('error', path, f'{text} exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of the host SuperLU factor: '
                                      f'its factors would fill the host memory; {remedy}')]
     if unknowns > SPLU_WARN_UNKNOWNS:
         return [Issue('warning', path, f'{text} exceed ~{SPLU_WARN_UNKNOWNS:,}, the practical size of the host '
-                                       f'{library} factor; {remedy}')]
+                                       f'SuperLU factor; {remedy}')]
     return []
 
 

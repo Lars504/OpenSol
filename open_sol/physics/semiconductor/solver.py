@@ -115,16 +115,13 @@ def _masked_doping(mask_window, donors, acceptors):
 def linear_size_issue(back_end, window_cells_x, window_cells_y, window_cells_z=None, components=COMPONENTS):
     """direct_estimates.size_issue of the coupled system (components = 3 unknowns per window cell, + 1 per quantum
     potential; cusolver_qr sized as a (wx, 3 wy)
-    grid, the interleaved index order, so its band estimate can be up to 3x low; MUMPS / PARDISO take the SuperLU rule
-    (unknowns_per_cell 3: size_issue would otherwise size them as a cusolver_qr grid), uncalibrated); 3D (window_cells_z
-    given): cusolver_qr refused, the host back ends' 3D rule on the 3 n unknowns (diffusion_size_issue: n^(4/3) fill),
-    cuDSS unchecked here (its device estimate guards it); None, ('warning', text) or ('error', text). CPU only."""
+    grid, the interleaved index order, so its band estimate can be up to 3x low); 3D (window_cells_z given): cusolver_qr
+    refused, SuperLU's 3D rule on the 3 n unknowns (diffusion_size_issue: n^(4/3) fill); cuDSS, MUMPS and PARDISO have
+    none (direct_estimates.SELF_GUARDED_BACK_ENDS); None, ('warning', text) or ('error', text). CPU only."""
     if window_cells_z is not None:
         if back_end == 'cusolver_qr':
             return 'error', ("the sparse_direct back end 'cusolver_qr' needs a 2D tensor mesh (a grid index order); in "
                              "3D use Automatic or back_end 'auto' / 'scipy_splu' / cuDSS")
-        if back_end not in HOST_FACTOR_BACK_ENDS:
-            return None
         unknowns = components * window_cells_x * window_cells_y * window_cells_z
         return diffusion_size_issue(unknowns, dimensions=3, back_end=back_end,
                                     unknowns_label=f'unknowns ({components} per window voxel: potential, electrons, '

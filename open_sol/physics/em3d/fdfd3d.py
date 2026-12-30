@@ -27,9 +27,8 @@ import numpy as np
 from ...core.backend import to_host
 from ...core.constants import C0, MU0
 from ...core.solver_base import PhysicsSolver
-from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, LDLT_FACTORIZATIONS, ArpackShiftInvertSolver,
-                                            pattern_combination)
-from ...solvers.direct_estimates import vector_3d_size_issue
+from ...solvers.arpack_shift_invert import LDLT_FACTORIZATIONS, ArpackShiftInvertSolver, pattern_combination
+from ...solvers.direct_estimates import runtime_size_issue, vector_3d_size_issue
 from ..em.bloch_bands import BlochPencil, solve_band_diagrams, yee_axis_positions
 from ..em.eigenfrequency import solve_resonances
 from ..em.resonance_mode_shape import yee_grid_shape
@@ -225,8 +224,8 @@ class FDFDPhysics3D(MultiShiftResonances, StaticEM3DContract, PhysicsSolver):
     # ---- eigenfrequency study ----
     def solve_eigenfrequencies(self, n_resonances):
         """eigenfrequency study hook: up to n_resonances resonances nearest the wavelength setting (squared-Cayley
-        shift-invert on the system assembled there; host SuperLU (or MUMPS / PARDISO, the same rule) under
-        direct_estimates.vector_3d_size_issue, or cuDSS under its own device check) -> EigenSolve."""
+        shift-invert on the system assembled there; host SuperLU under
+        direct_estimates.vector_3d_size_issue, or cuDSS / MUMPS / PARDISO under their own check) -> EigenSolve."""
         self.eigen_solve = None
         system = self._refresh_system()
         self.eigen_solve = solve_resonances(system.operator, system.mass, system.omega, system.energy_weights,
@@ -238,8 +237,9 @@ class FDFDPhysics3D(MultiShiftResonances, StaticEM3DContract, PhysicsSolver):
     def _search_options(self, system):
         """Keywords of solve_resonances that hold at every Bloch vector (all but the symmetrizer); ValueError beyond the
         size rule of a host factor."""
-        issue = (None if self.eigen_solver.factorization in CUDSS_FACTORIZATIONS
-                 else vector_3d_size_issue(system.live.n_unknowns))
+        n_unknowns = system.live.n_unknowns
+        issue = runtime_size_issue(vector_3d_size_issue(n_unknowns), self.eigen_solver, n_unknowns,
+                                   symmetric=system.symmetrizer is not None)
         if issue is not None and issue[0] == 'error':
             raise ValueError(f'eigenfrequency solve: {issue[1]}')
         options = {'spectral_map': 'squared_cayley', 'warnings': () if issue is None else (issue[1],),

@@ -288,7 +288,11 @@ Activate the environment again in every new prompt.
   Windows on Intel / AMD 64-bit only. open_sol then uses SuperLU.
 - NVIDIA GPU: `pip install "cupy-cuda12x" "nvmath-python[cu12]"` (step 6: route 2 needs the CUDA Toolkit).
 - `pip install gmsh`, only for models that select it. If open_sol does not find it, set `OPEN_SOL_GMSH` to the path of
-  the gmsh program (from gmsh.info, for example). On Linux it also needs the system's OpenGL and X11 libraries.
+  the gmsh program (from gmsh.info, for example). On Linux it also needs system libraries for OpenGL and X11, which a
+  desktop has and a plain server or container does not: on Debian and Ubuntu
+  `sudo apt-get install libglu1-mesa libgl1 libxcursor1 libxinerama1 libxft2 libgomp1` brings all of them.
+  The first one missing shows as `OSError: libGLU.so.1: cannot open shared object file`;
+  `gmsh --version` tells whether it starts.
 - `pip install psutil`, and for the Qt GUI `pip install PySide6 pyqtgraph`, as in the steps above. MUMPS is easier with
   conda (step 7b).
 

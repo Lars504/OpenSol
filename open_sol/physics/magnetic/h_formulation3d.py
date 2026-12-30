@@ -219,8 +219,8 @@ from ...fem.periodic_constraints import (IMAGE_RTOL, MATCH_TOLERANCE, PeriodicCo
 from ...fem.quadrature import triangle_rule
 from ...fem.quadrature3d import tetrahedron_rule
 from ...fem.renderer3d import LagrangeSampleRenderer
-from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS
-from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
+from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, runtime_superlu_sized
+from ...solvers.sparse_direct import SparseDirectSolver
 from .circuit import RecycledFactor, newton_reuse_tolerance
 from .coils_general3d import patch_labels
 from .h_common import (CONVERGED, DEFAULT_MAGNET_RAMP_TIME, HYSTERESIS_ENERGY, MAGNET_STARTS, RETRY, HTransientBase,
@@ -1018,7 +1018,7 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         n_free = int(free.sum()) if self._reduction is None else self._reduction.n_reduced
         if n_free == 0:
             raise ValueError(f'{self._label()}: every edge is held: nothing to solve')
-        if self.host_solver.back_end not in CUDSS_BACK_ENDS and n_free > SPLU_VECTOR_3D_LIMIT_UNKNOWNS:
+        if n_free > SPLU_VECTOR_3D_LIMIT_UNKNOWNS and runtime_superlu_sized(self.host_solver, n_free):
             raise ValueError(f'{self._label()}: {n_free:,} unknowns exceed the {SPLU_VECTOR_3D_LIMIT_UNKNOWNS:,} limit '
                              'of the host direct solver: coarsen the mesh or run on the gpu with cuDSS')
         groups = [self._element_dofs] + ([self._element_dofs[self._sc_positions]] if self._superconducting else [])

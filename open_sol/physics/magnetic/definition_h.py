@@ -17,12 +17,12 @@ from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, 
 from ...core.mirror import mirror_faces
 from ...fem.diffusion import FEM_FILL_FACTOR, painted_fraction
 from ...model.definition_force import force_scalars_help, force_time_items, with_force_scalars
-from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, MAGNETIC_AC_DIRECT_BACK_ENDS,
-                                         axisymmetric_issues, build_refusal_issues, enabled_feature_entities,
-                                         evaluates_to, face_conflicts, geometry_param, is_axisymmetric,
-                                         linear_solver_cudss, material_follows_state, mirror_feature_issues,
-                                         numpy_calls, plain_number, possible_material_names, reports_model_checks,
-                                         selected_material_data, validate_points_inside)
+from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, MAGNETIC_AC_DIRECT_BACK_ENDS, axisymmetric_issues,
+                                         build_refusal_issues, enabled_feature_entities, evaluates_to, face_conflicts,
+                                         geometry_param, is_axisymmetric, linear_solver_cudss, material_follows_state,
+                                         mirror_feature_issues, numpy_calls, plain_number, possible_material_names,
+                                         reports_model_checks, selected_material_data, superlu_sized,
+                                         validate_points_inside)
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, resolve_values
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from ...solvers.roles import SolverRole
@@ -597,7 +597,7 @@ def _validate_h(vctx, physics_spec, settings_values):
     mesh = vctx.mesh
     if mesh is not None and mesh.kind == TRIANGLE_MESH:
         unknowns = h_unknowns(mesh, physics_spec)
-        if not linear_solver_cudss(vctx.solvers(physics_spec)):
+        if superlu_sized(vctx, physics_spec, unknowns):
             if unknowns > SPLU_LIMIT_UNKNOWNS:
                 issues.append(Issue('error', path, f'{unknowns:,} unknowns exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of '
                                                    'the host direct solver: coarsen the mesh or run on the gpu with '

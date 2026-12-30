@@ -23,20 +23,18 @@ from ...fem.fixed_pattern import EXPAND_ENTRIES, device_pattern_bytes
 from ...fem.squeeze_film import GAS_TABLE_COLUMNS, GAS_TABLE_UNITS, gas_damping_totals
 from ...fem.object_surfaces import object_facets
 from ...model.definition_gas_film import SQUEEZE_FILM_GAS_STATE_PARAMS
-from ...model.definition_helpers import (CG_ELASTIC_3D_LINEAR_ROLE, DISCRETIZATION_PARAM,
+from ...model.definition_helpers import (CG_ELASTIC_3D_LINEAR_ROLE, DISCRETIZATION_PARAM, bloch_memory_settings,
                                          cg_solver_issues, cudss_external, eigen_factorization, eigen_role,
-                                         eigen_search_counts, host_direct_back_end, kept_resonance_count,
-                                         element_order, linear_solver_mixed, linear_solver_multigrid,
-                                         linear_solver_precision, merged_materials, on_tetrahedra,
-                                         own_mirror_face_conflicts, point_cells, reduced_sweep_memory_items,
-                                         validate_points_inside, validated_linear_precision, held_face_issues,
-                                         bloch_memory_settings, static_state_kept)
+                                         eigen_search_counts, element_order, held_face_issues, kept_resonance_count,
+                                         linear_solver_mixed, linear_solver_multigrid, linear_solver_precision,
+                                         merged_materials, on_tetrahedra, own_mirror_face_conflicts, point_cells,
+                                         reduced_sweep_memory_items, static_state_kept, superlu_sized,
+                                         validate_points_inside, validated_linear_precision)
 from ...model.definition_periodic import periodic_shift_issues, periodic_shift_of, periodic_shift_param
 from ...model.schema import (LINEAR_BUCKLING_STUDY, OPTIMIZATION_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
                              DomainRequirements, FeatureType, Issue, Param, PhysicsType, feature_path, refusal_issue)
 from ...solvers.arpack_shift_invert import (APPLICATIONS_PER_BASIS_GUESS, CUDSS_FACTORIZATIONS,
                                             LANCZOS_APPLICATIONS_PER_BASIS, arnoldi_basis_size)
-from ...solvers.host_direct import factor_label
 from ...solvers.pcg import workspace_bytes
 from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
@@ -246,8 +244,8 @@ _ELECTRODE_EDGE_SIZE_PARAM = Param(
     help="Piezoelectric, mesher 'gmsh': element size along the edges of every domain object an enabled electrode "
          'feature selects (box edges, cylinder rims), growing by the mesh max_ratio; 0 = off. The field is singular at '
          'electrode edges, so C0 and k_eff^2 converge slowly without it; typical a fifth to a tenth of the film '
-         'thickness. Not for outer-face electrodes, spheres or shapes gmsh does not mesh conformally; the builtin '
-         'mesher ignores it.',
+         'thickness. Not for outer-face electrodes, and spheres, polygons, ellipses, slanted walls and CAD solids have '
+         'no such edges (a finer mesh in them does it); the builtin mesher ignores it.',
     tip='Finer mesh along the edges of the electrode objects, where the electric field is concentrated.\n\nOnly for '
         'the gmsh mesher. 0 means no extra refinement.')
 
@@ -767,9 +765,6 @@ def _tetrahedra_issues(vctx, physics_spec, settings_values, path):
     piezoelectric = bool(settings_values.get('piezoelectric'))
     what = 'displacement + potential unknowns' if piezoelectric else 'displacement unknowns'
     if vctx.study_type in MODAL_STUDIES:
-        if eigen_factorization(vctx.solvers(physics_spec)) in CUDSS_FACTORIZATIONS:
-            return []
-        library = factor_label(host_direct_back_end(vctx.solvers(physics_spec), role='eigen'))
         where = 'the coupled pencil A - sigma M (eigen)' if piezoelectric else 'K - sigma M (eigen)'
     else:
         if iterative_solid(vctx.solvers(physics_spec)):   # no factor, no size limit
@@ -778,23 +773,22 @@ def _tetrahedra_issues(vctx, physics_spec, settings_values, path):
             return iterative_size_issues(settings_values, mesh, path, unknowns,
                                          _tetrahedra_entries(settings_values, mesh, vctx.spec), factor_bytes,
                                          solver_backend(vctx.spec) == 'gpu')
-        resolved = (vctx.solvers(physics_spec) or {}).get('linear')
-        if resolved is not None and resolved.values.get('back_end') in CUDSS_BACK_ENDS:
-            return []   # a cuDSS LDL^T / Cholesky of the 'linear' role guards its own device memory
-        library = factor_label(host_direct_back_end(vctx.solvers(physics_spec)))
         if vctx.study_type == FREQUENCY_RESPONSE_STUDY:
             where = 'the complex pencil per frequency (linear)'
         else:
             where = 'the coupled operator (linear)' if piezoelectric else 'K (linear)'
+    if not superlu_sized(vctx, physics_spec, unknowns, 'eigen' if vctx.study_type in MODAL_STUDIES else 'linear',
+                         symmetric=_trivial_bloch_phase(settings_values)):
+        return []   # cuDSS, MUMPS and PARDISO judge their own estimate
     if unknowns > SPLU_3D_LIMIT_UNKNOWNS:
         remedy = ("eigen factorization 'cudss' on a GPU, " if vctx.study_type in MODAL_STUDIES
                   else "linear solver back_end 'cudss' on a GPU, ")
         return [Issue('error', path, f'~{unknowns:,} {what} exceed the {SPLU_3D_LIMIT_UNKNOWNS:,} limit of the host '
-                                     f'{library} factor of {where} (uncalibrated for 3D elasticity): use {remedy}a '
+                                     f'SuperLU factor of {where} (uncalibrated for 3D elasticity): use {remedy}a '
                                      'coarser mesh or discretization linear')]
     if unknowns > SPLU_3D_WARN_UNKNOWNS:
         return [Issue('warning', path, f'~{unknowns:,} {what} exceed ~{SPLU_3D_WARN_UNKNOWNS:,}, the practical size of '
-                                       f'the host {library} factor of {where}: factor memory and time grow faster '
+                                       f'the host SuperLU factor of {where}: factor memory and time grow faster '
                                        'than the unknowns')]
     return []
 

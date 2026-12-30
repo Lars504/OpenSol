@@ -1,8 +1,10 @@
 """Optional gmsh mesher (decision D8): the PSLG written as a .geo (normalised coordinates, the size field as a
 background view), `gmsh -2` run as an external process (never imported, linked or vendored), .msh 4.1 ASCII read
 back into a RawMesh. Host numpy, scipy inside functions."""
+import functools
 import math
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -13,6 +15,12 @@ from .mesher import MERGE_TOLERANCE, RawMesh
 
 GMSH_ENVIRONMENT = 'OPEN_SOL_GMSH'   # path of the gmsh executable; else `gmsh` on PATH
 GMSH_TIMEOUT = 3600.0                # s
+_START_TIMEOUT = 30.0                # s, of `gmsh --version` (gmsh_start_problem)
+# system libraries pip's gmsh links but does not bring (its library's NEEDED list) -> Debian / Ubuntu package
+_SYSTEM_LIBRARIES = {'libGLU.so.1': 'libglu1-mesa', 'libGL.so.1': 'libgl1', 'libXcursor.so.1': 'libxcursor1',
+                     'libXinerama.so.1': 'libxinerama1', 'libXft.so.2': 'libxft2', 'libXrender.so.1': 'libxrender1',
+                     'libXfixes.so.3': 'libxfixes3', 'libXext.so.6': 'libxext6', 'libX11.so.6': 'libx11-6',
+                     'libfontconfig.so.1': 'libfontconfig1', 'libgomp.so.1': 'libgomp1'}
 _FACE_TAGS = frozenset(('x_lo', 'x_hi', 'y_lo', 'y_hi'))
 _VIEW_CELLS = 400                    # uniform background-view cells along the longest side at most (then quartered)
 _VIEW_REFINE_LEVELS = 20             # quarterings of a background-view cell at most
@@ -38,6 +46,40 @@ def find_gmsh():
     if configured:
         return configured if os.path.isfile(configured) else shutil.which(configured)
     return shutil.which('gmsh')
+
+
+def gmsh_start_problem() -> str:
+    """'' when the found gmsh program starts (also without one, or when it gives no answer in time: the run decides),
+    else why not, in its own words, with a hint. Starts `gmsh --version` once per program and process (~0.1 s): call it
+    only for a mesh that uses gmsh."""
+    executable = find_gmsh()
+    return '' if executable is None else _start_problem(executable, os.stat(executable).st_mtime_ns)
+
+
+@functools.lru_cache(maxsize=4)
+def _start_problem(executable, _modified) -> str:
+    try:
+        completed = subprocess.run([executable, '--version'], capture_output=True, text=True, timeout=_START_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return ''
+    except OSError as exc:   # no program of this system, no permission to run it
+        return str(exc)
+    if completed.returncode == 0:
+        return ''
+    text = _said(completed)
+    hint = _library_hint(text)
+    return f'{text}. The {hint}' if hint else text
+
+
+def _library_hint(text) -> str:
+    """'' or the command that installs the system library whose absence `text` reports (the Linux loader's words)."""
+    missing = re.search(r'([\w.+-]+\.so[\w.]*): cannot open shared object file', text)
+    if missing is None:
+        return ''
+    package = _SYSTEM_LIBRARIES.get(missing.group(1))
+    return (f'system library {missing.group(1)} is missing'
+            + (f': sudo apt-get install {package} (Debian / Ubuntu; elsewhere the package with that library), see '
+               "INSTALL.md for others it may need" if package else ''))
 
 
 def mesh_with_gmsh(pslg, size_field, executable=None, timeout=GMSH_TIMEOUT) -> RawMesh:
@@ -68,7 +110,14 @@ def mesh_with_gmsh(pslg, size_field, executable=None, timeout=GMSH_TIMEOUT) -> R
 
 
 def gmsh_errors(completed) -> str:
-    """gmsh's 'Error' lines of a finished run (the last 5 output lines when there are none), joined by ' | '."""
+    """gmsh's 'Error' lines of a finished run (the last 5 output lines when there are none), joined by ' | ', with a
+    hint when it did not start for want of a system library."""
+    text = _said(completed)
+    hint = _library_hint(text)
+    return f'{text}. gmsh was found but does not start: the {hint}' if hint else text
+
+
+def _said(completed) -> str:
     lines = [line.strip() for line in f'{completed.stdout or ""}\n{completed.stderr or ""}'.splitlines() if line.strip()]
     errors = [line for line in lines if 'error' in line.lower()]
     return ' | '.join((errors or lines)[-5:]) or '(no output)'

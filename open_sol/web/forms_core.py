@@ -300,7 +300,7 @@ def param_field(param, raw, ctx, key, disabled=None) -> dict:
         field.update(choice_field(key, '', entries, raw, disabled=disabled))
         field['label'] = param.label or param.name
         field['tip'] = param_tooltip(param)
-    elif kind == 'str':
+    elif kind in ('str', 'definitions'):
         field.update(kind='text', text=value_text(raw), issue=ctx.problem(param, raw))
     elif kind in ('float_list', 'points'):
         field.update(kind='list', text=list_text(kind, raw), issue=ctx.problem(param, raw),

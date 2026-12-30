@@ -770,6 +770,33 @@ def _dependency_cycle(start, dependencies, unresolved):
         path.append(next_name)
 
 
+def definition_texts(text):
+    """[(name, expression text), ...] of a 'definitions' value 'u = i/8; s = 3*u**2 - 2*u**3' (empty parts skipped);
+    ExpressionError for a part without 'name = '."""
+    if not isinstance(text, str):
+        raise ExpressionError(f"expected text like 'u = i/8; s = 3*u**2 - 2*u**3', got {type(text).__name__}")
+    definitions = []
+    for part in text.split(';'):
+        if part.strip():
+            name, equals, expression = part.partition('=')
+            if not equals or not is_identifier(name.strip()) or expression.startswith('='):
+                raise ExpressionError(f"{_quoted(part.strip())} is no definition: write 'name = expression', several "
+                                      "separated by ';'")
+            definitions.append((name.strip(), expression.strip()))
+    return definitions
+
+
+def rename_in_definitions(text, rename_expression):
+    """A 'definitions' text with rename_expression(expression text) applied to every right side; unchanged if it does
+    not parse."""
+    try:
+        definition_texts(text)
+    except ExpressionError:
+        return text
+    parts = [part.partition('=') for part in text.split(';')]
+    return ';'.join(name + equals + rename_expression(expression) for name, equals, expression in parts)
+
+
 def rename_in_expression(text, old, new):
     """Rename free name `old` to `new` (AST-aware, function names untouched) by splicing the source text, so the
     user's formatting is kept; text unchanged if parsing fails."""

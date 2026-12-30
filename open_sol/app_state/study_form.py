@@ -2,6 +2,7 @@
 form with them): the sweep, stored cut plane and mesh refinement Params and texts, the sweep preview, the refinement
 switch-on blocker, the stored-field entries and the study edits (type, sweep, mesh refinement) as document.mutate
 apply functions."""
+from ..core.constants import TETRAHEDRON_MESH
 from ..model.expressions import ExpressionError, error_message, evaluate_parameters, evaluate_scalar
 from ..model.schema import Param, known_physics
 from ..model.spec import AdaptationSpec, SweepSpec
@@ -53,6 +54,17 @@ STORED_CUTS = Param('stored_cuts', 'float', None, label='Extra cut planes', unit
                         'number or an expression of parameters in metres; the plane runs through the mesh cells at '
                         'that position.\n\n'
                         'Pick one under Results with Cut plane to replay its snapshots.')
+CUT_SAMPLES = Param('cut_samples', 'int', None, label='Picture points of cut planes', min=97, optional=True,
+                    help='Tetrahedron meshes: points along the longest side of the model window in the pictures of cut '
+                         'planes; null = 96. Pictures only, no result changes',
+                    tip='How finely the pictures of cut planes are drawn on a mesh of tetrahedra: the number of points '
+                        'along the longest side of the model window. Empty means 96.\n\n'
+                        'Raise it when small details look blurred or stepped: a 4 um window needs 400 points for 10 nm '
+                        'per point. It changes only what you see, never a computed number.\n\n'
+                        'Results on the screen are drawn again at once; a run saves its cut planes with the points set '
+                        'when it starts. Twice as many points take four times the memory and time: 400 points take '
+                        'about a second per plane and field map. A run with many output times reaches the 1 GB limit '
+                        'of its saved fields sooner.')
 STORED_CUTS_PLACEHOLDER = 'z, 1e-6; x, width/2; ...'
 # Study 'Mesh refinement' group (StudySpec.adaptation, S7.7; industry-standard adaptation and error estimates):
 # AdaptationSpec attribute -> (row label, tooltip)
@@ -196,6 +208,11 @@ def stored_field_entries(spec, registry) -> list:
 def stored_cuts_shown(spec) -> bool:
     """The 'Stored cut planes' group: 3D models, and 2D ones only while set (to clear them)."""
     return bool(spec.is_3d or spec.study.stored_cuts)
+
+
+def cut_samples_shown(spec) -> bool:
+    """The 'Picture points of cut planes' row: models with a tetrahedron mesh, others only while set (to clear it)."""
+    return spec.study.cut_samples is not None or any(mesh.kind == TETRAHEDRON_MESH for mesh in spec.used_meshes())
 
 
 def stored_cuts_hint(spec) -> str:

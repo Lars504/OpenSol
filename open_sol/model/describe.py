@@ -25,10 +25,10 @@ from .describe_goals import goal_problems, goals_blocks, goals_section
 from .geometry import GEOMETRY_KINDS
 from .layout_rules import RULES as LAYOUT_RULES
 from .meshing import MAX_AXIS_CELLS, MAX_MESH_CELLS
-from .schema import (DERIVED_OPERATIONS, FIELD_DERIVED_OPERATIONS, INTERFACE_OPERATIONS, INTERFACE_PROJECTIONS,
-                     INTERFACE_VARIABLES, ISSUE_LEVELS, MESH_KIND_DEFAULTS, MESH_KINDS, MESH_PARAMS, PARAM_KINDS,
-                     RESULT_KIND_DOCS, RESULT_KINDS, SELECTION_KINDS, SOLVER_ROLES, get_registry, node_label,
-                     restricted_feature_precisions)
+from .schema import (DERIVED_OPERATIONS, FIELD_DERIVED_OPERATIONS, GMSH_SIZES_TEXT, INTERFACE_OPERATIONS,
+                     INTERFACE_PROJECTIONS, INTERFACE_VARIABLES, ISSUE_LEVELS, MESH_KIND_DEFAULTS, MESH_KINDS,
+                     MESH_PARAMS, PARAM_KINDS, RESULT_KIND_DOCS, RESULT_KINDS, SELECTION_KINDS, SOLVER_ROLES,
+                     get_registry, node_label, restricted_feature_precisions)
 from .spec import _NESTED_FIELDS, OUTER_FACES, RESERVED_ENTITY_NAMES, SPEC_VERSION, MeshSpec, ModelSpec
 from .structure_index import CONVENTIONS_PATH
 from .templates import template_entries, template_model
@@ -91,6 +91,7 @@ _PARAM_KIND_HELP = {
     'names': 'a list of node names (of the given kind)',
     'table': 'a list of rows, each a list of one number or parameter expression per column, in the column order and '
              'units listed with the param (range bounds apply to every entry)',
+    'definitions': "text 'name = expression; name = expression', evaluated in this order",
 }
 
 # 'SpecClass.field' -> one-line help of every spec dataclass field except the MeshSpec fields of MESH_PARAMS
@@ -146,10 +147,12 @@ _SPEC_FIELD_HELP = {
         'only warns until the mesh is built, then the built element count decides (refused before meshing only when '
         'the mesh itself cannot fit in the available RAM); warning builds '
         'and runs it with a validation warning, for a model whose estimate is known to be high (cuDSS fill can only '
-        'be modelled). Runtime guards stay: the GPU pool limit raises OutOfMemoryError; each cuDSS plan checks its '
-        'own estimate against the free device memory before factorising (Automatic sparse_direct then falls back to '
-        'SuperLU, an explicit cudss node raises); MUMPS / PARDISO check theirs against 80 % of the available RAM '
-        '(an explicit node raises).'),
+        'be modelled). During the run the direct solvers check their own estimate before they factorise. MUMPS and '
+        'PARDISO: against 80 % of the available RAM; error refuses, warning warns and goes on, and the computer may '
+        'then swap to disk or the system may stop the program. cuDSS: against 80 % of the free GPU memory; warning '
+        'goes on up to all of it, more is refused either way, because it could only fail. A refused factor of an '
+        "Automatic solver falls back to SuperLU, one of a chosen solver raises. The GPU pool limit always raises "
+        'OutOfMemoryError.'),
     'SolverDefaultsSpec.model_check': (
         'error (default) | warning: what a refusal of a model that could still be computed does. The message of every '
         'such refusal ends with this override; one that does not mention it cannot be overridden. Examples: negative '
@@ -366,9 +369,7 @@ _SPEC_FIELD_HELP = {
                             "included; the physics' edge sizes path); 'surface' = at its surface only, dx + (max_ratio "
                             '- 1) x |distance to the surface| on both sides (composites: the composite surface, a '
                             "hole's inside stays coarse). 'edges' / 'surface': tetrahedron meshes with mesher gmsh "
-                            'only (validation error elsewhere); spheres have no edges, and objects gmsh gets no solid '
-                            'of (ellipses, polygons, splines, r(phi) curves, x / y circles, tapers) get no size '
-                            'field (a warning).',
+                            f'only (validation error elsewhere). There {GMSH_SIZES_TEXT}; validation warns.',
     'MeshSpec.axes': 'Per-axis options (MeshAxisSpec, at most one per axis), used in nonuniform and auto modes '
                      '(tensor meshes and builtin tetrahedra).',
     'MeshSpec.size_points': 'Element-size sources in m: [x, y, h] on triangles, [x, y, z, h] on tetrahedra (h > 0, '
@@ -500,6 +501,12 @@ _SPEC_FIELD_HELP = {
                              'containing the position; same fields and 1 GB limit), e.g. [["y", 1e-6]] for an xz cut. '
                              'Read with Results.snapshot_field(index, name, plane=(axis, position) or the cut index); '
                              'summary.json stored_cuts lists them. [] = none.',
+    'StudySpec.cut_samples': '3D tetrahedron meshes only: points along the longest window side of the pictures of cut '
+                             'planes (whole number above 96; null = the 96 every cut has). Pictures only: '
+                             'FieldData.display of stored fields, web pages, figures, the GUI; values, line curves, '
+                             'errors and derived values keep the 96, so no result changes. Cost per cut grows as its '
+                             'square (400: about 1 s and 0.6 MB per field of a vector element mesh); a plane too large '
+                             'for the memory is stored without its picture, with a warning.',
     'StudySpec.adaptation': 'Optional mesh refinement levels (AdaptationSpec): the study reruns on refined meshes '
                             'until a derived value converges; null = none. Only study types that support it; no sweep '
                             'or parity sectors.',
@@ -860,7 +867,8 @@ _NAME_AVAILABILITY = (
     'errors).',
     'Domain size, geometry params, mesh values, refinement dx / margin, sweep values, dispersion pole values and '
     'every param not marked "may use x, y": parameters only. The radius r of a polar_curve: also its angle phi '
-    '[rad], which there stands for the angle even where a parameter is named phi.',
+    '[rad], which there stands for the angle even where a parameter is named phi. Objects under a varied_array: also '
+    'the copy indices i, j, k and the names of its define.',
     'Settings, feature params and material properties that may use x, y: also x and y, the cell centres in m (EM '
     'PML cells take the nearest window centre), and in 3D models z [m] (z in a 2D model is a validation error). 3D '
     'materials using z are written one z cell plane at a time, feature values using z cover the bounding box of '
@@ -892,14 +900,14 @@ _GEOMETRY_NOTES = (
     'Coordinates are physical, in m, with the origin at the lower-left corner of the physical domain: x from 0 to '
     'size_x (to the right), y from 0 to size_y (up); EM PML cells lie outside.',
     'Masks test cell centres: rectangles, polygons, splines and r(phi) curves (their sampled polygon) and boxes are '
-    'half-open ([x0, '
-    'x1) x [y0, y1), corners in any '
-    'order: a centre on x0 / y0 is inside, on x1 / y1 outside), circles, ellipses and spheres closed; rounded '
+    'half-open ([x0, x1) x [y0, y1), corners in any order: a centre on x0 / y0 is inside, on x1 / '
+    'y1 outside), circles, ellipses and spheres closed; rounded '
     'rectangles are half-open along their straight sides, closed on their corner arcs; a point or line end exactly '
     'on a cell edge goes to the upper cell.',
     "Validation's material preview uses float64 cell centres while the build tests float32 centres clamped into the "
     'window, so cells exactly on a boundary can differ: avoid material edges exactly on cell centres.',
-    'Composite inputs (union, intersection, difference, array; composites included) are consumed: they may feed only '
+    'Composite inputs (union, intersection, difference, array, varied_array; composites included) are consumed: they may '
+    'feed only '
     "one composite, and entity lists and refinements name them '<composite>.<part>', e.g. 'plate.hole': the composite "
     'that is no input itself, then any object in it at any depth. A part stands for its region as drawn, as an object '
     'drawn a second time over it would: also where the composite cuts it away (the hole of a difference, to fill it), '
@@ -912,6 +920,16 @@ _GEOMETRY_NOTES = (
     'domain object (a union of its copies) in selections, materials, features and refinements; meshes follow every '
     "copy's outline. Copies are internal shapes named '<array>[i,j]' (never selectable); overlapping copies get a "
     'validation warning.',
+    'An array of varying copies (kind varied_array) evaluates its base once per copy: every setting of the base, and of '
+    'the objects it is made of, may use i, j, k (0, 1, 2, ... along x, y, z; count_from centre: counted from the '
+    'middle) and the names in define. pitch_x is the length of the cell each copy stands in the middle of, so '
+    'neighbours are the mean of their two cell lengths apart. A row of holes that grow from h0 to h1 over 8 cells and '
+    "then repeat: {base: 'hole', nx: 13, pitch_x: 'a0 + (a1 - a0)*s', define: 's = min(i/8, 1)**2'} with the ellipse "
+    "hole {cx: 0, cy: 0, a: 'w/2', b: '(h0 + (h1 - h0)*s)/2'}. A ring of n holes: pitch 0 and a base at "
+    "{cx: 'x0 + R*cos(2*pi*i/n)', cy: 'y0 + R*sin(2*pi*i/n)'}. A missing hole: leave_out. The copies are ordinary "
+    "shapes named as those of an array, '<array>[i,j]', selected together; for one copy with a material or boundary "
+    'of its own leave it out and draw it as an object. Sweeps and studies of the parameters in these expressions '
+    'rebuild the copies.',
     'A printed object (kind printed) is what lithography makes of its inputs, the shapes drawn on the mask: their '
     'union (1 inside, 0 outside) convolved with a 2D Gaussian of standard deviation blur, cut at threshold, every edge '
     'then moved outward by bias. At threshold 0.5 straight edges of wide shapes stay in place, corners retreat by 0.77 '
@@ -929,7 +947,9 @@ _GEOMETRY_NOTES = (
     'other end (positive narrows: etched ridges, tapers; negative widens: undercuts, V-grooves as a widening hole); '
     'rectangles shrink on every side, circles become cones, ellipses frusta (both semi-axes by the same offset), '
     'polygons, splines and r(phi) curves (their sampled polygon) are offset per vertex (mitred; simple polygons '
-    'only); a '
+    'only), the arc of a rounded polygon corner keeping its angle while its radius shrinks by the offset (an '
+    'inside corner: '
+    'grows) and has to stay above 0; a '
     'collapsing or self-intersecting offset is an error. Slanted walls are staircased per z cell; along x / y each '
     'cross-section is sampled in 256 steps.',
 )
@@ -1094,7 +1114,7 @@ _RESULTS_NOTES = (
         '--list prints the inputs and outputs only. Exit 1 when a run did not complete or an output failed. '
         'python -m open_sol.gui --app MODEL.json opens the same app as a form.',
         'show PATH [--out DIR] [--figures] [--series NAME] [--vectors streamlines|arrows] [--html [FILE]] [--what NAME] [--fields LIST] '
-        '[--no-geometry] [--times csv|json] '
+        '[--samples N] [--no-geometry] [--times csv|json] '
         '[--set NAME=EXPR ...] '
         '[--backend '
         'auto|gpu|cpu] [--json]: '
@@ -1111,7 +1131,9 @@ _RESULTS_NOTES = (
         'else the first curves) to <out>/<model stem>_<what>.html (_modes.html for mode shapes; a field page '
         'carries the model objects, '
         'shown or hidden on the page, unless --no-geometry; a mode page takes the kept stress / strain, --fields '
-        'stress,strain | stress | strain | none choosing them); --times (results directory) prints the '
+        'stress,strain | stress | strain | none choosing them; --samples N (3D field on tetrahedra) refuses unless the '
+        'saved cuts have N points along the longest window side: a saved run is never interpolated, study cut_samples '
+        'stores finer ones); --times (results directory) prints the '
         'measured times of the run and writes run_times.csv / run_times.json into <out>; exit 1 when there is nothing '
         'to show.',
         'circuit CIRCUIT.json [--analysis spectrum|link] [--out DIR] [--json]: run a photonic circuit file '
@@ -2069,11 +2091,13 @@ _RESULTS_NOTES = (
         "Results.rows(physics, feature=None, **options) -> a table result as [{column: value}, ...]: rows('film."
         "splitting')[0]['frequency']; columns and their units: result(...)['columns'], ['units']. A curve has no rows: "
         "result(key)['x'] and result(key)['series'][NAME].",
-        'Results.field(name, physics=None, plane=None, unfold=False, native=False) -> FieldData: values float32 '
-        '(nx, ny) on the native window cells, x_centers / y_centers float64 in m, extent, info, time, plane, axes. '
-        "unfold=True mirrors over the model's x / y mirror faces (ValueError for a field without a parity). 3D: "
+        'Results.field(name, physics=None, plane=None, unfold=False, native=False, samples=None) -> FieldData: values '
+        'float32 (nx, ny) on the native window cells, x_centers / y_centers float64 in m, extent, info, time, plane, '
+        "axes. unfold=True mirrors over the model's x / y mirror faces (ValueError for a field without a parity). 3D: "
         "plane=(axis, position [m]) picks the cut normal to axis 'x' | 'y' | 'z' (values along axes ('y', 'z') / "
-        "('x', 'z') / ('x', 'y')), live only; default and saved fields the mid-height z cut. Triangle meshes, native "
+        "('x', 'z') / ('x', 'y')), live only; default and saved fields the mid-height z cut; "
+        'samples=N (tetrahedra, live only): N points along the longest window side instead of 96. Triangle meshes, '
+        'native '
         'or not: values is an image over the window (NaN outside the mesh); the numbers on the mesh, live and saved: '
         "nodes, triangles, node_values = Results.load(DIR).field('heat.T').triangulation ((n, 2) m, (k, 3), (n,); None "
         "for a field constant per element); integrate only the triangles of .active_triangles (bool (k,): False in walls "
@@ -2102,10 +2126,10 @@ _RESULTS_NOTES = (
         'fields and snapshots, the model at that value. It has no feature results: the tables and curves of every '
         "sweep value come from sweep_result('physics.feature')[index] of the whole run, with or without keep_fields.",
         "Results.export_html(path, what=None, physics=None, title=None, geometry=True, planes=None, figure=None, "
-        'fields=None, max_bytes=None, sweep_index=None) -> the written .html path: a self-contained web page (no '
-        'network, WebGL2; PNG and video export), live, closed or loaded alike; other result kinds raise ValueError. '
-        "sweep_index: a stored field of a keep_fields sweep shows that value's kept snapshots and geometry instead of "
-        "the last value's; a curve or table result only that value's.",
+        'fields=None, max_bytes=None, sweep_index=None, samples=None) -> the written .html path: a self-contained web '
+        'page (no network, WebGL2; PNG and video export), live, closed or loaded alike; other result kinds raise '
+        "ValueError. sweep_index: a stored field of a keep_fields sweep shows that value's kept snapshots and geometry "
+        "instead of the last value's; a curve or table result only that value's.",
         "  - what = a field ('physics.component' or a unique component; physics narrows it): every stored snapshot holding "
         "it is a frame (time snapshots play, labelled ones get a slider; a '<base>_re' / '_im' pair is animated "
         'over one period, Re / Im[A exp(j wt)]), else the current / saved state. 2D: a map (2D Cartesian flow / '
@@ -2117,7 +2141,9 @@ _RESULTS_NOTES = (
         'a mirror plane of its physics, else through the objects that do not span the window, else the window '
         'middle; snapshots and closed / loaded runs: the mid-height z cut and stored_cuts); planes [(axis, '
         'position m)]: the live state on exactly those planes, a snapshot its held cut nearest each, ValueError in '
-        '2D or for an axis no snapshot holds when not live; live Cartesian 3D Results also put the whole field on '
+        '2D or for an axis no snapshot holds when not live; samples=N (tetrahedra): cuts with N points along the '
+        'longest window side, sampled from the live or a kept solution, ValueError where only a coarser stored cut is '
+        'left (study cut_samples stores finer ones); live Cartesian 3D Results also put the whole field on '
         'the page, up to 60 kept GUI snapshots.',
         "  - what = a dft_fields result 'physics.feature': its intensity map per frequency.",
         "  - what = a result of curves or numbers (kinds xy, table, timeseries, flux_spectrum, far_field, "
@@ -2677,9 +2703,10 @@ def _spec_notes():
             'object (the window edge is no perimeter). Point and line entities: point and line objects.',
             '3D models (DomainSpec.size_z set) add the outer faces z_lo and z_hi; the 2D domain kinds become prisms '
             'over z0 / z1 (null = full height), points and lines sit at their z (null = mid-height), and box, '
-            'cylinder_z, sphere, cad_solid and sheet are 3D-only (cad_solid and sheet: gmsh tetrahedron meshes only; '
-            'a sheet is no domain object and no selection entity). Fields are cut planes (the mid-height z cut unless '
-            'an x / y / z plane is chosen).',
+            'cylinder_z, sphere, cad_solid and sheet are 3D-only (cad_solid and sheet: tetrahedron meshes only, '
+            'a cad_solid with mesher gmsh; a sheet is no domain object and no selection entity). Fields are cut '
+            'planes (the '
+            'mid-height z cut unless an x / y / z plane is chosen).',
             "Inputs of a composite (union, intersection, difference, array) are named '<composite>.<part>' (their whole "
             'drawn region, see geometry), never by their own name alone.',
         ],
@@ -3046,9 +3073,9 @@ def _solvers_section(registry, physics_types):
             '(python-mumps) and Intel MKL PARDISO (pydiso, x86-64 only) on both backends, opt-in (only roles whose '
             'line under Roles by physics type lists them, else a misfit; auto takes only PARDISO, as above; without '
             'the package '
-            'a validation error). The host SuperLU size rules apply; each factor checks its own memory estimate '
+            'a validation error). SuperLU\'s size limits do not apply to them: each factor checks its own estimate '
             f'against {round(100 * host_direct.HOST_FRACTION)} % of the available RAM, a refusal of a chosen '
-            'one raises (no fallback).',
+            "one raises (no fallback; memory_check 'warning': it warns and goes on).",
         ],
         'types': {solver_type.name: {
             'name': solver_type.name, 'label': solver_type.label, 'description': solver_type.description,

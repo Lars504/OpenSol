@@ -51,11 +51,12 @@ REFINEMENT_WHERE_ENTRIES = (('inside', 'Inside the object'), ('edges', 'Along it
                              ('surface', 'At its surface'))
 REFINEMENT_WHERE_TIP = ("Where the cell size applies (Gmsh tetrahedra only).\n\n"
                          "- Inside the object: the whole object.\n"
-                         "- Along its edges: the edges of boxes and the rims of cylinders (spheres have none).\n"
+                         "- Along its edges: the edges of boxes and rectangles and the rims of cylinders and "
+                         "circles, with straight walls. Other shapes have none.\n"
                          "- At its surface: only near its surface, growing coarser to both sides; for a combined "
                          "object its own surface, so a hole stays coarse.\n\n"
-                         "Objects Gmsh does not follow (ellipses, polygons, tapered shapes) get no finer cells "
-                         "this way.")
+                         "Polygons, ellipses and shapes with slanted walls are refined by the box around them "
+                         "('Inside' and 'At its surface').")
 AUTOMATIC_REFINEMENT_TIP = ("Filled in from the automatic sizes when the mesh left Automatic mode. 'Reset to automatic "
                              "sizes' (or choosing Automatic again) recalculates it, also after you changed it.")
 RESET_AUTOMATIC_SIZES_TIP = ('Switch back to Automatic mode: the cell size and the refinements marked automatic are '

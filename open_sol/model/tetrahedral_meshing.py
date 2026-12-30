@@ -3,7 +3,8 @@ inputs (the only reader of shape internals for the 3D mesher), the gmsh mesher o
 regions tagged by the builder's 3D inclusion rules (geometry.contains_points_3d at clamped centroids, majority per gmsh
 volume: TetrahedronMesh.by_entity_majority, as the builder's object masks; CAD solids by the mesh's cad_volumes),
 object interface face tags (mesh.object_faces from element_membership, the builder's mask rule). Host numpy only."""
-# gmsh solids: spheres, boxes, untapered rectangles of any axis (boxes), untapered circles of any axis and z cylinders
+# gmsh solids (in the user's words: schema.GMSH_SHAPES_TEXT / GMSH_SIZES_TEXT, change them together): spheres,
+# boxes, untapered rectangles of any axis (boxes), untapered circles of any axis and z cylinders
 # (cylinders), untapered rounded rectangles of any axis (two cross boxes + four corner cylinders, fragmented together
 # like any overlap), and as prisms (ruled lofts of lines and quarter arcs) tapered rectangles / circles / rounded
 # rectangles and every polygon / ellipse of any axis; composite inputs and array copies included (as
@@ -45,7 +46,8 @@ from ..fem.mesh3d import (interface_faces, shell_columns, shell_shares, structur
 from ..fem.sheets3d import Sheet, sheet_faces
 from .geometry import (CAD_KIND, GEOMETRY_KINDS, POLYGON_KINDS, PRISM_KINDS, SHEET_KIND, _plane_shape,
                        _polygon_crosses_itself, _taper_tan, composite_inputs, contains_points_3d, domain_size,
-                       domain_size_z, plane_axes, primitive_names, resolve_geometry, rounded_corners, sheet_plane,
+                       domain_size_z, plane_axes, primitive_names, resolve_geometry, rounded_corners,
+                       rounded_polygon_pieces, sheet_plane,
                        tagged_objects)
 from .schema import get_registry, model_check_level
 
@@ -470,11 +472,14 @@ def _section_loop(plane) -> tuple:
     """gmsh3d prism loop ((vertex (u, v), centre | None), ...) of a plain 2D shape in its own plane coordinates
     (geometry._plane_shape at an offset): rectangle / polygon corners (lines), a circle's or ellipse's four quarter
     arcs (from the end of semi-axis a, counter-clockwise), a rounded rectangle's four corner arcs and its non-zero flat
-    sides; equal structure at every offset of one prism (flat sides keep their length under a taper)."""
+    sides, a polygon's rounded corners as circle arcs of their turning angles; equal structure at
+    every offset of one prism (flat sides keep their length under a taper)."""
     values = plane.values
     if plane.kind == 'rectangle' or (plane.kind == 'rounded_rectangle' and not values['r'] > 0.0):
         x0, y0, x1, y1 = values['x0'], values['y0'], values['x1'], values['y1']
         return tuple(((u, v), None) for u, v in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)))
+    if values.get('corner_points'):
+        return tuple((start, None if arc is None else arc[0]) for start, arc in rounded_polygon_pieces(values))
     if plane.kind in POLYGON_KINDS:   # a spline: its sampled polygon
         return tuple(((float(u), float(v)), None) for u, v in values['points'])
     if plane.kind in ('circle', 'ellipse'):

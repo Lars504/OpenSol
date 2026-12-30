@@ -803,7 +803,7 @@ class ModelDocument(SpecEstimates):
                 spec.domain.size_z = spec.domain.size_x
             elif switch_dimension:
                 spec.domain.size_z = None
-                spec.study.stored_cuts = []   # 3D only
+                spec.study.stored_cuts, spec.study.cut_samples = [], None   # 3D only
                 for obj in spec.geometry:
                     for z_name in Z_PARAM_NAMES:
                         obj.params.pop(z_name, None)

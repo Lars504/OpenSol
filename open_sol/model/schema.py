@@ -24,11 +24,11 @@ from ..core.backend import cupy_installed, gpu_available
 from ..solvers.roles import (BACKENDS, PRECISIONS, SOLVER_ROLES, ResolvedSolver,   # pure (no model imports):
                              SolverRole, SolverType, resolved_precision, solver_misfit,   # re-exported  # noqa: F401
                              unavailable_reason)   # noqa: F401 (re-exported)
-from .expressions import (FIELD_COORDINATE_NAMES, TIME_NAMES, compile_expression, evaluate_parameters,
-                          evaluate_scalar, is_identifier)
+from .expressions import (FIELD_COORDINATE_NAMES, TIME_NAMES, compile_expression, definition_texts,
+                          evaluate_parameters, evaluate_scalar, is_identifier, is_reserved_name, reserved_name_message)
 
 PARAM_KINDS = ('float', 'int', 'bool', 'choice', 'str', 'expression', 'ref', 'float_list', 'points', 'names',
-               'table')
+               'table', 'definitions')
 _BOUNDED_KINDS = ('float', 'int', 'float_list', 'points', 'table')   # kinds whose numbers min / max bound
 REF_KINDS = ('material', 'geometry', 'physics', 'parameter', 'derived_value', 'derived_curve', 'feature')
 FEATURE_CATEGORIES = ('source', 'probe', 'monitor', 'boundary_condition', 'domain_condition')
@@ -170,7 +170,7 @@ class Param:
     min_exclusive: bool = False      # True -> value must be > min (else >= min)
     columns: tuple = ()              # kind 'table' (required): ((column name, unit), ...); min / max bound every entry
     increasing: bool = False         # kind 'table': >= 2 rows, every column strictly increasing down the rows
-    variables: tuple = ()            # kind 'expression': its own variables, the only names it takes besides parameters
+    variables: tuple = ()            # kinds 'expression', 'definitions': own variables, the only names besides parameters
     # ((space, unit), ...): the unit in those SPACES of the physics (e.g. a point source W/m planar, W axisymmetric /
     # 3d); unit holds in every other space. `param_in_space` resolves it (GUI forms), the 1D slab from the planar unit.
     space_units: tuple = ()
@@ -205,8 +205,8 @@ class Param:
                 or not all(isinstance(entry, tuple) and len(entry) == 2 and all(isinstance(text, str) for text in entry)
                            for entry in self.columns)):
             raise ValueError(f"Param '{self.name}': kind 'table' needs columns ((name, unit), ...), other kinds none")
-        if self.variables and self.kind != 'expression':
-            raise ValueError(f"Param '{self.name}': variables apply to kind 'expression' only")
+        if self.variables and self.kind not in ('expression', 'definitions'):
+            raise ValueError(f"Param '{self.name}': variables apply to kinds 'expression' and 'definitions' only")
         if self.increasing and self.kind != 'table':
             raise ValueError(f"Param '{self.name}': increasing applies to kind 'table' only")
         for entry in self.choice_labels:
@@ -1514,8 +1514,8 @@ def with_gui_run_features(spec, registry):
 
 
 SOLVER_BACKENDS = ('auto', 'gpu', 'cpu')   # SolverDefaultsSpec.backend
-# SolverDefaultsSpec.memory_check: the issue level of a memory estimate over the GPU / host budget ('warning': the
-# runtime guards decide, i.e. the cupy pool limit and the cuDSS plan check)
+# SolverDefaultsSpec.memory_check: the issue level of a memory estimate over the GPU / host budget ('warning': the run
+# decides; its factor guards then warn too, core.memory_guard, but for a cuDSS factor larger than the free memory)
 MEMORY_CHECKS = ('error', 'warning')
 
 
@@ -2004,6 +2004,20 @@ RESULT_KIND_DOCS = {
     ),
 }
 
+# What gmsh tetrahedra follow and where a refinement acts on them: the one user text of tetrahedral_meshing._solids and
+# of the size fields of fem.gmsh3d (change it with them); the help texts and tips quote it.
+GMSH_UNFOLLOWED = ('an outline that crosses itself, and a rounded rectangle whose taper closes its corners before the '
+                   'far end')
+GMSH_SHAPES_TEXT = ('gmsh tetrahedra follow spheres, boxes, cylinders, CAD solids and every extruded shape (rectangle, '
+                    'rounded rectangle, circle, ellipse, polygon, spline, r(phi) curve) along x, y or z, straight or '
+                    f'with slanted walls, in composite objects too. Not followed: {GMSH_UNFOLLOWED}; their elements '
+                    'are assigned one by one, a staircase')
+GMSH_SIZES_TEXT = ("a refinement 'inside' or at the 'surface' takes spheres, boxes, cylinders and straight rectangles, "
+                   'rounded rectangles and circles as drawn, and every other extruded shape (polygons, ellipses, '
+                   "slanted walls) by the box around it; a CAD solid 'inside' by its box, no 'surface'. 'edges' are "
+                   'the edges of boxes and straight rectangles and the rims of straight circles and cylinders; the '
+                   'others have none. On shapes that are not followed no refinement acts (face sizes and size points '
+                   'do)')
 
 MESH_PARAMS = (
     Param('kind', 'choice', TENSOR_MESH, label='Mesh kind', choices=MESH_KINDS,
@@ -2013,8 +2027,8 @@ MESH_PARAMS = (
               '- Rectangular cells: rows and columns of cells, uniform or graded. Every physics runs on them.\n'
               '- Triangles: free triangles that follow curved boundaries, for the physics that support them (2D '
               'Cartesian models only).\n'
-              '- Tetrahedra: free tetrahedra that follow spheres, boxes and cylinders, for the physics that support '
-              'them (3D Cartesian models only; best with the Gmsh mesher).',
+              '- Tetrahedra: free tetrahedra, for the physics that support them (3D Cartesian models only). With the '
+              'Gmsh mesher they follow round and slanted surfaces.',
           help="tensor: rectilinear cells (uniform or graded; every physics type); triangles: conforming finite "
                "elements (2D Cartesian models only); tetrahedra: finite elements (3D Cartesian models only; see "
                "mesher). Physics, features and solvers declare the kinds they run on (validation refuses the "
@@ -2141,8 +2155,8 @@ MESH_PARAMS = (
                "of dx; curved objects are a staircase; size_points refused, h_min and a physics' edge sizes unused "
                '(a warning). Example, a slender clamped string: refinement {string, dx 0.5 um, dx_y = dx_z = 50 nm} '
                "plus face_sizes x_lo / x_hi 50 nm. 'gmsh' = the external gmsh program (OPEN_SOL_GMSH or the PATH; a "
-               'validation error when not found): tetrahedra conform to boxes, spheres, z cylinders and z-prism '
-               'rectangles / circles (composite inputs included), other objects are tagged per element.'),
+               f'validation error when not found or when it does not start). {GMSH_SHAPES_TEXT}. Sizes: '
+               f'{GMSH_SIZES_TEXT}.'),
     Param('sweep_axis', 'choice', 'none', label='Swept layers', choices=('none', 'z'),
           choice_labels=(('none', 'Off'), ('z', 'Along z (prism layers)')),
           visible_if=(('kind', (TETRAHEDRON_MESH,)),),
@@ -2368,6 +2382,8 @@ def _convert(param, raw, parameters, state_names, functions=None):
         elif state_names is not None:
             expression.check_names(FIELD_COORDINATE_NAMES.union(parameters, state_names))
         return expression
+    if kind == 'definitions':
+        return _definitions(param, raw, parameters)
     if kind == 'float_list':
         if not isinstance(raw, (list, tuple)):
             raise ValueError(f'expected a list of numbers, got {short_repr(raw)}')
@@ -2383,6 +2399,29 @@ def _convert(param, raw, parameters, state_names, functions=None):
         points.append((_list_item(f'point {index + 1} x', param, point[0], parameters),
                        _list_item(f'point {index + 1} y', param, point[1], parameters)))
     return points
+
+
+def _definitions(param, raw, parameters):
+    """'definitions' text -> [(name, Expression), ...]: each may use parameters, param.variables and the names before
+    it; ValueError for a reserved, repeated or variable name."""
+    definitions, known = [], {*param.variables, *parameters}
+    names = [name for name, _ in definition_texts(raw)]
+    known.difference_update(names)
+    for name, text in definition_texts(raw):
+        if is_reserved_name(name):
+            raise ValueError(reserved_name_message(name))
+        if name in param.variables or name in known:
+            raise ValueError(f"'{name}' is defined twice" if names.count(name) > 1 else
+                             f"'{name}' is one of {', '.join(param.variables)}: choose another name")
+        try:
+            expression = compile_expression(text)
+            expression.check_names(known, f"it may use parameters, {', '.join(param.variables)} and the names defined "
+                                          'before it only')
+        except ValueError as exc:
+            raise ValueError(f'{name}: {exc}') from exc
+        definitions.append((name, expression))
+        known.add(name)
+    return definitions
 
 
 def _expression_names(param, state_names):

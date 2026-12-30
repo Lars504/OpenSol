@@ -23,12 +23,12 @@ from ..boundaries import MIRROR_TYPES, WALL_SIGNS, BCType, solver_boundary_confi
 from ..conformal_pec import build_conformal_fdfd
 from ....core.design_density import DesignRegion, paint_regions
 from ..eigenfrequency import solve_resonances
-from ....solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, LDLT_FACTORIZATIONS, ArpackShiftInvertSolver
+from ....solvers.arpack_shift_invert import LDLT_FACTORIZATIONS, ArpackShiftInvertSolver
 from ....solvers.cudss_factor import CudssAccuracyError, is_cudss_factor
 from ....solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ....solvers.line_block import LineBlockFactorization, LineBlockSolver, RejectedLineBlockSolve
 from ....solvers.reduced_basis import ResidualReducedBasis
-from ....solvers.direct_estimates import host_size_back_end, qr_workspace_bytes, size_issue
+from ....solvers.direct_estimates import qr_workspace_bytes, runtime_superlu_sized, size_issue
 from ....solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from ..fdfd_line_block import LINE_BLOCK_TEXT, WavelengthBatchPlan, fdfd_block_axis, fdfd_layout
 from ..fdfd_monitors import HarmonicFluxMonitor, HarmonicNearToFar, HarmonicProbe
@@ -642,14 +642,12 @@ class FDFDPhysics(MultiShiftResonances, FocusedBeamDrive, HarmonicEMShell, Physi
                                     polar_radius_min=domain.coordinates.radius_min if polar else None)
 
     def _eigen_size_warnings(self):
-        """[warning] of the host size rule of the shift-invert factor (whatever the linear back end; SuperLU's, also
-        for MUMPS / PARDISO), [] below it or with a cuDSS factorization (GPU); ValueError beyond its limit."""
-        factorization = getattr(self.eigen_solver, 'factorization', None)
-        if factorization in CUDSS_FACTORIZATIONS:
-            return []
-        issue = size_issue(host_size_back_end(factorization), *self._field_re.shape, False,
-                           False)   # periodicity matters to cusolver_qr only
-        if issue is None:
+        """[warning] of the host size rule of the shift-invert factor (whatever the linear back end), [] below it
+        or on cuDSS, MUMPS or PARDISO; ValueError beyond its limit."""
+        shape = self._field_re.shape
+        issue = size_issue('scipy_splu', *shape, False, False)
+        if issue is None or not runtime_superlu_sized(self.eigen_solver, math.prod(shape),
+                                                      symmetric=self._symmetrizer(self.omega) is not None):
             return []
         if issue[0] == 'error':
             raise ValueError(f'eigenfrequency solve: {issue[1]}')

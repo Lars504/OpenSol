@@ -3,8 +3,9 @@ Coordinates are physical [m] with the origin at the physical-domain corner (pola
 origin, DomainMap); masks test cell centres (mapped ones on such domains: rasterize_mapped). 3D models
 (spec v2 size_z) extrude the 2D kinds along an axis over z0..z1, optionally tapered (Z_PARAM_NAMES), and add box /
 cylinder_z / sphere; every 3D object is rasterised as xy cross-sections per z cell (_section). An array resolves into
-moved copies of its base (extra resolved shapes named '<array>[i,j]', is_array_copy), OR-ed like a union; a printed
-object (model.lithography) into a union of polygons. A selection reaches an object inside a composite as
+moved copies of its base (extra resolved shapes named '<array>[i,j]', is_array_copy), OR-ed like a union; an array of
+varying copies into a union of shapes evaluated for each copy index (_varied_copies); a printed object
+(model.lithography) into a union of polygons. A selection reaches an object inside a composite as
 '<composite>.<part>' (object_parts, _part_shape)."""
 import itertools
 import math
@@ -18,7 +19,7 @@ from ..core.constants import LUMPED_PORT_SHEET, PEC_SHEET, RESISTIVE_SHEET, SHEE
 from ..core.metric import ANGLE_WRAPS, AXIS_ANGLE_SNAP, CARTESIAN, Coordinates, from_cartesian, to_cartesian
 from .curve_chords import (LEAST_ERROR, OFF_ORIGIN, corner_at, distance_from_chords, place_chords, refuse_many_chords,
                            rotation_count)
-from .expressions import error_message, evaluate_scalar
+from .expressions import ExpressionError, definition_texts, error_message, evaluate_scalar, referenced_names
 from .schema import Param, resolve_values, short_repr
 from .spec import PART_SEPARATOR, outer_faces
 
@@ -28,9 +29,12 @@ _RADIUS_SLACK = 1e-9    # relative: a rounded_rectangle radius this far above ha
 Z_PARAM_NAMES = ('z0', 'z1', 'z', 'axis', 'sidewall_angle', 'nz', 'pitch_z')
 _UNSET_3D_VALUES = {'axis': 'z', 'sidewall_angle': 0.0, 'nz': 1}   # values of Z_PARAM_NAMES that mean unset besides None
 PRINTED_KIND = 'printed'   # lithography of its inputs: resolved into the union of the printed polygons
+VARIED_KIND = 'varied_array'   # copies whose settings are expressions of COPY_INDICES: resolved into a union of them
+COPY_INDICES = ('i', 'j', 'k')
+VARIED_MAX_COPIES = 20_000     # each may be evaluated on its own
 UNION_KINDS = ('union', 'array')   # composites whose mask is the OR of their (resolved) inputs
 ARRAY_MAX_COPIES = 200_000         # copies of one array (each is a resolved shape)
-_BUCKETED_COPIES = 8               # arrays of at least this many copies rasterize each copy only near its points
+_BUCKETED_COPIES = 8               # arrays and unions of at least this many inputs test each only near its points
 # plain kinds whose rasterize test broadcasts (n, 1) x-centres against (1, m) y-centres (rasterize_window): only the
 # bool result and one float array are window-sized (full broadcast_to operands made 3-4 float64 window temporaries)
 _SEPARABLE_KINDS = ('rectangle', 'box', 'rounded_rectangle', 'circle', 'cylinder_z', 'sphere', 'ellipse', 'cad_solid')
@@ -41,6 +45,8 @@ SPLINE_KIND = 'spline'
 POLAR_CURVE_KIND = 'polar_curve'   # radius r(phi) from a formula about a centre
 SAMPLED_KINDS = (SPLINE_KIND, POLAR_CURVE_KIND)   # also hold values['curvature_radius'], the smallest one [m]
 POLYGON_KINDS = ('polygon', *SAMPLED_KINDS)   # resolved values['points'] = the closed polygon (implicitly closed)
+_ARC_SAGITTA = 1e-4          # x radius: distance of a rounded polygon corner from the chords of values['points']
+_FLAT_CORNER = 1e-7          # rad: a polygon corner that turns less has no arc
 SPLINE_CURVES = ('through_points', 'b_spline')
 SPLINE_MAX_VERTICES = 2048   # sampled vertices of one spline at most (the O(n^2) crossing tests of the meshers)
 POLAR_CURVE_SEGMENTS = 720   # default chords of a polar curve: 9.5e-6 r off a circle
@@ -207,11 +213,27 @@ GEOMETRY_KINDS = {kind.name: kind for kind in (
               help='Vertices [(x, y), ...]: at least 3, not all on one line; implicitly closed.',
               tip='Corner points as x, y pairs separated by semicolons: at least 3, not all on one line.\n\n'
                   'The last point connects back to the first. Overlapping parts of a self-crossing polygon become '
-                  'holes.'), *_PRISM_3D_PARAMS),
-        summary='Closed shape through a list of corner points.',
+                  'holes.'), *_PRISM_3D_PARAMS,
+        Param(name='corner_radius', kind='float', default=0.0, label='Corner radius', unit='m', min=0.0,
+              help='Radius of the circular arc that rounds every corner, inward and outward ones; the arc touches both '
+                   'edges, so it takes r tan(a / 2) of each (a = turning angle at the corner, 90 deg: r). 0 = sharp. A '
+                   'radius whose arcs do not fit on an edge is an error that gives the largest one.',
+              tip='Rounds every corner with a circular arc of this radius, inside corners too.\n\n0 gives sharp '
+                  'corners. If the radius is too large for an edge, a message says how large it can be.'),
+        Param(name='corner_radii', kind='float_list', default=(), label='Radius per corner', unit='m', min=0.0,
+              help='One radius per vertex, in the order of points (0 = this corner stays sharp), in place of '
+                   'corner_radius; empty = corner_radius everywhere.',
+              tip='To give corners different radii: one number per corner point, in the same order, separated by '
+                  "commas. 0 keeps a corner sharp.\n\nLeave empty to use 'Corner radius' for all corners.")),
+        summary='Closed shape through a list of corner points, with sharp or rounded corners.',
         description='Polygon (domain object) through its vertices, even-odd fill rule (overlapping parts of a '
                     'self-intersecting polygon are holes), half-open like rectangles (a centre on a left / bottom '
-                    'edge is inside, on a right / top edge outside).'),
+                    'edge is inside, on a right / top edge outside). corner_radius / corner_radii round its corners '
+                    'with exact arcs: triangle meshes follow them with curved edges and gmsh gets true circle arcs, '
+                    "tapered prisms included (the radius grows or shrinks with the taper); cell tests, box grids and "
+                    f"layout files take chords within {_ARC_SAGITTA:g} radius of them. This is a drawn radius; the "
+                    "'printed' kind instead rounds what a lithography blur rounds, by an amount that follows from the "
+                    "blur and the shape, and gives a polygon."),
     GeometryKind(SPLINE_KIND, 'Smooth closed curve', 'domain', (
         Param(name='points', kind='points',
               default=((1.5e-6, 1.5e-6), (2.5e-6, 1.6e-6), (2.4e-6, 2.5e-6), (1.6e-6, 2.3e-6)),
@@ -375,6 +397,68 @@ GEOMETRY_KINDS = {kind.name: kind for kind in (
                     'rounded-rectangle arcs; gmsh tetrahedra: the solids of each copy). Composite bases are copied '
                     'whole (a hole with a ring cut out, nested arrays). At most ' + f'{ARRAY_MAX_COPIES}' + ' copies. '
                     + _CONSUMES_INPUTS),
+    GeometryKind(VARIED_KIND, 'Array of varying copies', 'domain', (
+        Param(name='base', kind='ref', default=None, label='Base object', ref_kind='geometry',
+              help='Domain object repeated (a primitive or a composite), consumed. Its settings, and those of every '
+                   'object it is made of, may use the copy indices i, j, k and the names of define besides parameters.',
+              tip='Object repeated in a row or on a grid.\n\n'
+                  'Its sizes can be formulas of i, j and k, the numbers of the copy along x, y and z: a radius of '
+                  'r0 + 5e-9*i grows by 5 nm from copy to copy. It then belongs to this array.'),
+        Param(name='nx', kind='int', default=5, label='Copies along x', unit='1', min=1.0,
+              help='Number of copies along x (parameters only, no copy index).',
+              tip='How many copies along x, counting those left out.'),
+        Param(name='ny', kind='int', default=1, label='Copies along y', unit='1', min=1.0,
+              help='Number of copies along y (parameters only, no copy index).',
+              tip='How many copies along y, counting those left out.'),
+        Param(name='pitch_x', kind='float', default=0.0, label='Pitch x', unit='m', min=0.0,
+              help='Length along x of the cell of copy (i, j, k), an expression of i, j, k, the names of define and '
+                   'parameters. The cells lie side by side and the base is drawn at the middle of its cell, so '
+                   'neighbours are (pitch_x(i) + pitch_x(i + 1)) / 2 apart (a constant: the pitch of array). 0 = not '
+                   "moved: the base places itself, e.g. cx = 'R*cos(2*pi*i/n)'.",
+              tip='Length of the cell a copy stands in the middle of. The cells are put side by side.\n\n'
+                  'With one number all copies are this far apart. As a formula of i, such as a0 + 2e-9*i, the '
+                  'distance between two neighbours is the mean of their two values.\n\n'
+                  '0 leaves the copies where the formulas of the base put them.'),
+        Param(name='pitch_y', kind='float', default=0.0, label='Pitch y', unit='m', min=0.0,
+              help='Length along y of the cell of copy (i, j, k), as pitch_x.',
+              tip='The same along y.'),
+        Param(name='count_from', kind='choice', default='first', label='Count from', choices=('first', 'centre'),
+              choice_labels=(('first', 'The first copy (0, 1, 2, ...)'), ('centre', 'The centre (..., -1, 0, 1, ...)')),
+              help="Where i, j and k are 0. 'first': 0, 1, 2, ... with the base as drawn (moved by no pitch) at i = j = "
+                   "k = 0. 'centre': from -(n - 1)/2 to (n - 1)/2 in steps of 1 (halves for even n) with the base as "
+                   'drawn in the middle of the array: expressions of abs(i) or i**2 then give a mirror-symmetric row.',
+              tip='- The first copy: i is 0 for the first copy and grows from there; the base object is drawn at the '
+                  'first copy.\n'
+                  '- The centre: i is 0 in the middle and negative on the left, so a formula of abs(i) gives a '
+                  'symmetric row; the base object is drawn in the middle. An even number of copies has the values '
+                  '-0.5 and 0.5 next to the middle.'),
+        Param(name='define', kind='definitions', default='', label='Definitions', variables=COPY_INDICES,
+              help="Names for expressions of the copy, 'name = expression' separated by ';', each using i, j, k, "
+                   'parameters and the names before it. The base, pitch_x / y / z and leave_out may use them. E.g. '
+                   "'u = min(abs(i)/8, 1); s = 3*u**2 - 2*u**3' with a radius 'r0 + (r1 - r0)*s'.",
+              tip='Names for formulas that several settings of the copies share, separated by semicolons.\n\n'
+                  'Example: s = min(i/8, 1) grows from 0 to 1 over the first 8 copies. The base object and the '
+                  'pitches can then use s.'),
+        Param(name='leave_out', kind='float', default=0.0, label='Leave out if', unit='1',
+              help="Copies for which this expression of i, j, k is not 0 are not made; their cells stay empty. "
+                   "'(j == 0)*(abs(i) <= 1)' leaves out three in a row, 'i == 4' one.",
+              tip='Condition for missing copies: a copy is left out where it is true.\n\n'
+                  'Example: (j == 0)*(abs(i) <= 1) leaves out three neighbours of one row. 0 keeps all copies.'),
+        Param(name='nz', kind='int', default=1, label='Copies along z', unit='1', min=1.0,
+              help='Number of copies along z. 3D models only (1 in 2D).',
+              tip='How many copies along z. ' + _TIP_ONLY_3D),
+        Param(name='pitch_z', kind='float', default=None, label='Pitch z', unit='m', optional=True, min=0.0,
+              help='Length along z of the cell of copy (i, j, k), as pitch_x; needed when nz > 1. ' + _ONLY_3D,
+              tip='The same along z; needed when there is more than one copy along z. ' + _TIP_ONLY_3D)),
+        composite=True,
+        summary='Repeats one object with sizes and distances that change from copy to copy (tapered cavities, chirped '
+                'gratings, rings of holes).',
+        description='Copies of the base object whose settings are expressions of the copy index: i along x, j along y, '
+                    'k along z. The base is drawn once and evaluated for every copy, so all its dimensions can vary, '
+                    'also where it is a composite. Each copy becomes an ordinary shape and the array a union of them: '
+                    'meshes, masks and exports are those of the same shapes drawn one by one (see the array note). '
+                    f'At most {VARIED_MAX_COPIES} copies. No model parameter may be called i, j or k; no array of '
+                    'varying copies inside another one. Identical copies: use array. ' + _CONSUMES_INPUTS),
     GeometryKind(PRINTED_KIND, 'Printed shape (lithography)', 'domain', (
         Param(name='inputs', kind='names', default=(), label='Mask shapes', ref_kind='geometry',
               help='Domain objects drawn on the mask (at least one; their union is the opening / line pattern); each '
@@ -528,6 +612,7 @@ GEOMETRY_KINDS = {kind.name: kind for kind in (
                     'sheet (inside / surface) sizes the elements on the rectangle bounding it in its plane. 3D models '
                     "with every mesh 'tetrahedra' (no sweep_axis) only."),
 )}
+_ARC_STEP = 2.0 * math.acos(1.0 - _ARC_SAGITTA)   # rad per chord
 PRISM_KINDS = ('rectangle', 'rounded_rectangle', 'circle', 'ellipse', *POLYGON_KINDS)   # 2D kinds in 3D
 CAD_KIND = 'cad_solid'   # imported CAD solid: a box of its gmsh bounds for previews, membership from the mesh
 SHEET_KIND = 'sheet'     # zero-thickness planar sheet (entity kind 'sheet')
@@ -551,6 +636,66 @@ def _rounded_outline_points(values, n_per_arc) -> np.ndarray:
     radius = values['r']
     return np.concatenate([np.column_stack([cx + radius * np.cos(start + angles), cy + radius * np.sin(start + angles)])
                            for cx, cy, start in rounded_corners(values)])
+
+
+def polygon_corners(values) -> list:
+    """The vertices of a polygon as drawn: of one with rounded corners not its sampled outline values['points']."""
+    return values.get('corner_points') or values['points']
+
+
+def rounded_polygon_pieces(values) -> list:
+    """[((x, y) start, arc), ...] of the outline of a resolved polygon with rounded corners in the order of its corners:
+    each piece runs to the start of the next one, a line (arc None) or arc = ((cx, cy), radius, start angle, turning
+    angle [rad], < 0: clockwise). Every user of the outline goes through here: the sampled values['points'] of masks and
+    layouts, the curves of the triangle mesher, the arcs of gmsh. [] for a polygon with sharp corners."""
+    if not values.get('corner_points'):
+        return []
+    corners, radii = np.asarray(values['corner_points'], dtype=np.float64), np.asarray(values['corner_radii'])
+    incoming, outgoing, lengths, turning, reach = _corner_geometry(corners, radii)
+    pieces = []
+    flat = np.roll(lengths, 1) - np.roll(reach, 1) - reach    # of the edge before each corner
+    limit = _RADIUS_SLACK * float(lengths.max())
+    for index, corner in enumerate(corners):
+        following = (index + 1) % len(corners)
+        if reach[index] > 0.0:
+            side = math.copysign(1.0, turning[index])
+            start = corner - reach[index] * incoming[index]
+            inward = side * np.array([-incoming[index][1], incoming[index][0]])
+            pieces.append((tuple(start.tolist()), (tuple((start + radii[index] * inward).tolist()), float(radii[index]),
+                                                   math.atan2(-inward[1], -inward[0]), float(turning[index]))))
+            corner = corner + reach[index] * outgoing[index]
+        if flat[following] > limit:   # arcs that meet have no line between them
+            pieces.append((tuple(corner.tolist()), None))
+    return pieces
+
+
+def _corner_geometry(corners, radii) -> tuple:
+    """(unit vectors of the edge into and out of each corner (n, 2), length of the edge after it [m], turning angle
+    [rad], > 0 to the left, length [m] its arc takes of both edges) of a closed polygon."""
+    edges = np.roll(corners, -1, axis=0) - corners
+    lengths = np.hypot(*edges.T)
+    if np.any(lengths <= 1e-9 * lengths.max()):
+        raise ValueError(f'polygon vertex {int(np.argmin(lengths)) + 1} repeats the next one; remove it')
+    outgoing = edges / lengths[:, None]
+    incoming = np.roll(outgoing, 1, axis=0)
+    turning = np.arctan2(incoming[:, 0] * outgoing[:, 1] - incoming[:, 1] * outgoing[:, 0],
+                         np.sum(incoming * outgoing, axis=1))
+    reach = np.where(np.abs(turning) > _FLAT_CORNER, radii * np.tan(0.5 * np.abs(turning)), 0.0)
+    return incoming, outgoing, lengths, turning, reach
+
+
+def _sampled_pieces(pieces, step) -> list:
+    """[(x, y), ...] of rounded_polygon_pieces with chords of at most `step` [rad] on the arcs; the count follows from
+    the turning angles alone."""
+    points = []
+    for index, (start, arc) in enumerate(pieces):
+        points.append(start)
+        if arc is not None:
+            centre, radius, angle, turning = arc
+            count = max(2, math.ceil(abs(turning) / step - 1e-6))
+            angles = angle + turning * np.arange(1, count) / count
+            points += zip((centre[0] + radius * np.cos(angles)).tolist(), (centre[1] + radius * np.sin(angles)).tolist())
+    return points
 
 
 @dataclass(frozen=True)
@@ -644,6 +789,42 @@ def selected_parts(spec, names=None) -> dict:
         return {}
     parts = object_parts(spec)
     return {name: parts[name] for name in dict.fromkeys(named) if name in parts}
+
+
+def varied_members(spec) -> dict:
+    """{object under an array of varying copies, at any depth: that array}: their settings take the copy indices."""
+    objects = {obj.name: obj for obj in spec.geometry}
+    members = {}
+    for obj in spec.geometry:
+        pending = [obj.name] if obj.kind == VARIED_KIND else []
+        while pending:
+            inner = objects[pending.pop()]
+            kind = GEOMETRY_KINDS.get(inner.kind)
+            if kind is None or not kind.composite or not isinstance(inner.params, dict):
+                continue
+            for name in composite_inputs(kind, inner.params):
+                if name in objects and name not in members and name != obj.name:
+                    members[name] = obj.name
+                    pending.append(name)
+    return members
+
+
+def value_parameters(spec, name, parameters) -> dict:
+    """The parameters to check the settings of geometry object `name` with: under (or of) an array of varying copies
+    also i, j, k and the names it defines, at its first copy (what does not evaluate is left out: resolve_geometry
+    reports it)."""
+    obj = next((obj for obj in spec.geometry if obj.name == name), None)
+    if obj is not None and obj.kind != VARIED_KIND:
+        owner = varied_members(spec).get(name)
+        obj = None if owner is None else next(obj for obj in spec.geometry if obj.name == owner)
+    if obj is None or not isinstance(obj.params, dict):
+        return parameters
+    try:
+        first = [axis[0] for axis in _copy_indices(_varied_counts(obj.params, parameters),
+                                                   obj.params.get('count_from') == 'centre')]
+        return _copy_namespace(parameters, first, definition_texts(obj.params.get('define', '')))
+    except (ValueError, TypeError):
+        return {**parameters, **dict.fromkeys(COPY_INDICES, 0.0)}
 
 
 def mask_objects(spec) -> set:
@@ -1039,6 +1220,8 @@ def _resolve_object_values(obj, parameters, folder='') -> dict:
         raise ValueError(f"polygon needs at least 3 points, got {len(values['points'])}")
     elif kind.name == 'polygon' and _points_on_one_line(values['points']):
         raise ValueError('polygon has zero area (all vertices lie on one line)')
+    elif kind.name == 'polygon':
+        _round_corners(values)
     elif kind.name == SPLINE_KIND:
         _resolve_spline(values)
     elif kind.name == POLAR_CURVE_KIND:
@@ -1062,6 +1245,58 @@ def _resolve_object_values(obj, parameters, folder='') -> dict:
     if kind.name in PRISM_KINDS:
         _check_prism_3d(kind.name, values)
     return values
+
+
+def _round_corners(values):
+    """Round a polygon's corners in place (nothing for radius 0): values['corner_points'] = its vertices, ['corner_radii']
+    = the radius [m] of each, ['points'] = the outline with chords on the arcs. ValueError naming the corner and the
+    largest radius when arcs do not fit on an edge."""
+    corners, radii = values['points'], values.get('corner_radii')
+    single = values.get('corner_radius') or 0.0
+    if radii:
+        if single:
+            raise ValueError('set corner_radius (every corner) or corner_radii (one per vertex), not both')
+        if len(radii) != len(corners):
+            raise ValueError(f'corner_radii has {len(radii)} values for {len(corners)} points; it needs one per point')
+    else:
+        radii = [single] * len(corners)
+    if not any(radii):
+        return
+    points, radii = np.asarray(corners, dtype=np.float64), np.asarray(radii, dtype=np.float64)
+    _, _, lengths, turning, reach = _corner_geometry(points, radii)
+    if _polygon_crosses_itself(points):
+        raise ValueError('a polygon with rounded corners must not cross itself')
+    back = np.flatnonzero((np.abs(turning) > math.pi - 1e-6) & (radii > 0.0))
+    if back.size:
+        raise ValueError(f'corner {int(back[0]) + 1} turns back on itself and cannot be rounded')
+    needed = reach + np.roll(reach, -1)   # of the edge from corner i to i + 1
+    if np.any(needed > lengths * (1.0 + _RADIUS_SLACK)):
+        edge = int(np.argmax(needed / lengths))
+        ends = [edge, (edge + 1) % len(points)]
+        corner, other = ends if reach[ends[0]] >= reach[ends[1]] else ends[::-1]
+        taken = np.tan(0.5 * np.abs(turning))
+        text = (f'corner {corner + 1} at ({points[corner][0]:g}, {points[corner][1]:g}) m: the radius '
+                f'{radii[corner]:.6g} m is too large for its edge to corner {other + 1} ({lengths[edge]:.6g} m long)')
+
+        def at_most(radius):   # rounded down: the value given fits
+            return f'{(1.0 - 1e-5) * radius:.6g} m'
+        if single:
+            raise ValueError(f'{text}; the largest corner_radius of this polygon is '
+                             f'{at_most(single * float(np.min(lengths[needed > 0.0] / needed[needed > 0.0])))}')
+        largest = min(lengths[near] - reach[neighbour] for near, neighbour in (
+            (corner, (corner + 1) % len(points)), (corner - 1, corner - 1))) / taken[corner]
+        if largest > 0.0:
+            raise ValueError(f'{text}; beside the radii of its neighbours the largest here is {at_most(largest)}')
+        raise ValueError(f'{text}, where the radius of corner {other + 1} is too large as well; equal radii at both can '
+                         f'be {at_most(lengths[edge] / (taken[corner] + taken[other]))}')
+    values['corner_points'] = [(float(x), float(y)) for x, y in corners]
+    values['corner_radii'] = radii.tolist()
+    pieces = rounded_polygon_pieces(values)
+    if _polygon_crosses_itself(np.array(_sampled_pieces(pieces, 0.2))):
+        corner = int(np.argmax(reach))
+        raise ValueError(f'the rounded corners run into another part of the outline (the arc of corner {corner + 1} takes '
+                         f'the most, {reach[corner]:.6g} m of both its edges); lower the radius')
+    values['points'] = _sampled_pieces(pieces, _ARC_STEP)
 
 
 def _resolve_spline(values):
@@ -1342,6 +1577,204 @@ def _array_copies(name, values, shapes) -> dict:
     return added
 
 
+def _varied_counts(params, parameters) -> dict:
+    """Checked nx, ny, nz of an array of varying copies: parameters only, no copy index."""
+    counts = [param for param in GEOMETRY_KINDS[VARIED_KIND].params if param.name in ('nx', 'ny', 'nz')]
+    names = {param.name for param in counts}
+    return resolve_values(counts, {name: raw for name, raw in params.items() if name in names}, parameters)
+
+
+def _copy_indices(counts, centre) -> list:
+    """[values of i, values of j, values of k]: 0, 1, 2, ... or, centred, -(n - 1) / 2 ... (n - 1) / 2."""
+    return [[index - (0.5 * (counts[name] - 1) if centre else 0.0) for index in range(counts[name])]
+            for name in ('nx', 'ny', 'nz')]
+
+
+def _copy_namespace(parameters, index, definitions) -> dict:
+    """The parameters with i, j, k = index and the definitions [(name, expression text)] evaluated there."""
+    namespace = {**parameters, **dict(zip(COPY_INDICES, index))}
+    for name, text in definitions:
+        try:
+            namespace[name] = evaluate_scalar(text, namespace)
+        except ExpressionError as exc:
+            raise ValueError(f"define: copy {_index_text(index)}: {name}: {exc}") from exc
+    return namespace
+
+
+def _index_text(index) -> str:
+    return '(' + ', '.join(f'{value:g}' for value in index) + ')'
+
+
+def _indices_read(raw, reach) -> frozenset:
+    """The names of reach (copy index or definition -> the copy indices behind it) an expression or a (nested) list of
+    them reads, as copy indices."""
+    if isinstance(raw, (list, tuple)):
+        return frozenset().union(*(_indices_read(item, reach) for item in raw))
+    try:
+        names = referenced_names(raw)
+    except ExpressionError:   # text of a choice or a name, None
+        return frozenset()
+    return frozenset().union(*(reach[name] for name in names if name in reach))
+
+
+def uses_copy_index(obj, parameters) -> bool:
+    """True when a setting of the object reads a copy index that is no parameter of the model."""
+    reach = {name: (name,) for name in COPY_INDICES if name not in parameters}
+    return bool(_indices_read(list(obj.params.values()), reach))
+
+
+def _varied_tree(array, objects) -> list:
+    """The objects under an array of varying copies (GeometrySpecs, each once); ValueError for a cycle or another such
+    array among them."""
+    tree, pending = {}, [array.params['base']]
+    while pending:
+        name = pending.pop()
+        if name == array.name:
+            raise ValueError(f'composite inputs form a cycle through {name!r}')
+        obj = objects.get(name)
+        if obj is None or name in tree:   # unknown: reported where it is named
+            continue
+        if obj.kind == VARIED_KIND:
+            raise ValueError(f"'{name}' is an array of varying copies as well, so i, j and k would have two meanings: "
+                             "put the two indices into one array (nx, ny), or make one of them a plain array")
+        tree[name] = obj
+        kind = GEOMETRY_KINDS.get(obj.kind)
+        if kind is not None and kind.composite and isinstance(obj.params, dict):
+            pending += composite_inputs(kind, obj.params)
+    return list(tree.values())
+
+
+def _varied_offsets(raw, axis, indices, reads, value_at):
+    """offset(position (a, b, c)) [m] of the copies along `axis`: cells of the lengths value_at(raw, index) side by side,
+    each copy at the middle of its cell, 0 at the copy (or, between two, the point) of index 0; a constant length
+    gives index x length exactly."""
+    across = [other for other in range(3) if other != axis and COPY_INDICES[other] in reads]
+    lines = {}
+
+    def line(position):
+        def length(step):
+            return value_at(raw, [values[step if other == axis else position[other]]
+                                  for other, values in enumerate(indices)])
+        along = indices[axis]
+        if COPY_INDICES[axis] not in reads:
+            pitch = length(0)
+            return [index * pitch for index in along]
+        lengths = [length(step) for step in range(len(along))]
+        places = [0.0, *itertools.accumulate(0.5 * (one + other) for one, other in itertools.pairwise(lengths))]
+        if along[0] == 0.0:
+            return places
+        middle = 0.5 * (places[(len(places) - 1) // 2] + places[len(places) // 2])
+        return [place - middle for place in places]
+
+    def offset(position):
+        key = tuple(position[other] for other in across)
+        if key not in lines:
+            lines[key] = line(position)
+        return lines[key][position[axis]]
+    return offset
+
+
+def _varied_copies(array, objects, parameters, folder, failures) -> tuple:
+    """(values, shapes, copies) of an array of varying copies: values['inputs'] = the names of the copies (i fastest,
+    then j, then k) of the union it resolves into. shapes = the first copy under the names of the base and its parts,
+    copies = {object: {name: shape}} of everything else ('<array>[i,j]', its parts '<part>@<array>[i,j]'). A copy is
+    evaluated once per value of the indices its objects read, then moved. ValueError for the array's own settings;
+    an object that fails for a copy is recorded in failures."""
+    params = GEOMETRY_KINDS[VARIED_KIND].params
+    counts = _varied_counts(array.params, parameters)
+    centre = array.params.get('count_from', 'first') == 'centre'
+    taken = [name for name in COPY_INDICES if name in parameters]
+    if taken:
+        raise ValueError(f"the model has a parameter called {taken[0]!r}, which is the number of the copy here: rename "
+                         'the parameter')
+    n_copies = math.prod(counts.values())
+    if n_copies > VARIED_MAX_COPIES:
+        raise ValueError(f'array of {n_copies} varying copies exceeds the limit of {VARIED_MAX_COPIES}')
+    definitions = definition_texts(array.params.get('define', ''))
+    clash = next((name for name, _ in definitions if name in parameters), None)
+    if clash is not None:
+        raise ValueError(f'define: {clash!r} is the name of a parameter as well: choose another name')
+    indices = _copy_indices(counts, centre)
+    first = _copy_namespace(parameters, [axis[0] for axis in indices], definitions)
+    values = resolve_values(params, array.params, first)
+    if not values['base']:
+        raise ValueError('array needs a base object (base)')
+    if counts['nz'] > 1 and values['pitch_z'] is None:
+        raise ValueError(f"nz = {counts['nz']} copies along z need pitch_z (0 where the base places itself by k)")
+    tree = _varied_tree(array, objects)
+
+    reach = {name: frozenset((name,)) for name in COPY_INDICES}
+    for name, text in definitions:
+        reach[name] = _indices_read(text, reach)
+    by_name = {param.name: param for param in params}
+
+    def value_at(name, index):
+        try:
+            return resolve_values((by_name[name],), {name: array.params[name]},
+                                  _copy_namespace(parameters, index, definitions))[name]
+        except ValueError as exc:
+            raise ValueError(f'copy {_index_text(index)}: {exc} ({name} = {array.params[name]!r})') from exc
+
+    offsets = [_varied_offsets(name, axis, indices, _indices_read(array.params[name], reach), value_at)
+               if array.params.get(name) is not None and count > 1 else (lambda position: 0.0)
+               for axis, (name, count) in enumerate(zip(('pitch_x', 'pitch_y', 'pitch_z'), counts.values()))]
+    read = _indices_read([raw for obj in tree for raw in obj.params.values()], reach)
+    omitted = _indices_read(array.params.get('leave_out', 0.0), reach)
+    resolved, left_out, places = {}, {}, {}
+    shapes, copies, inputs, added = {}, {}, [], {}
+    shown = 2 if counts['nz'] == 1 else 3
+    for position in itertools.product(*(range(counts[name]) for name in ('nz', 'ny', 'nx'))):
+        position = position[::-1]
+        index = [axis[place] for axis, place in zip(indices, position)]
+        if array.params.get('leave_out', 0.0) != 0.0:
+            key = tuple(value for name, value in zip(COPY_INDICES, index) if name in omitted)
+            if key not in left_out:
+                left_out[key] = value_at('leave_out', index) != 0.0
+            if left_out[key]:
+                continue
+        key = tuple(value for name, value in zip(COPY_INDICES, index) if name in read)
+        if key not in resolved:
+            problems = {}
+            resolved[key] = _resolve_objects(tree, objects, _copy_namespace(parameters, index, definitions), folder,
+                                             problems)
+            if problems:
+                failures.update({name: _copy_problem(array, objects[name], index[:shown], message)
+                                 for name, message in problems.items()})
+                raise ValueError(f"input object {values['base']!r} failed")
+            problem = _input_problem([values['base']], resolved[key][0])
+            if problem is not None:
+                raise ValueError(problem + _domain_names(objects, array.name) if problem.endswith(': ') else problem)
+        offset = tuple(along(position) for along in offsets)
+        same = places.setdefault((key, offset), index)
+        if same is not index:
+            raise ValueError(f'copies {_index_text(same[:shown])} and {_index_text(index[:shown])} are the same shape in '
+                             'the same place: set the pitch, or let the base place itself by i, j or k')
+        copy_shapes, copy_copies = resolved[key]
+        if not inputs:   # the first copy keeps the names of the objects, as the base of a plain array does
+            moved = {}
+            for name in copy_shapes:
+                _moved_copy(name, copy_shapes, offset, name, '', moved)
+            copies = {name: {item: moved[item] for item in group} for name, group in copy_copies.items()}
+            inner = {item for group in copies.values() for item in group}
+            shapes = {name: shape for name, shape in moved.items() if name not in inner}
+            inputs.append(values['base'])
+            continue
+        copy_name = f"{array.name}[{','.join(f'{value:g}' for value in index[:shown])}]"
+        inputs.append(_moved_copy(values['base'], copy_shapes, offset, copy_name, copy_name, added))
+    if not inputs:
+        raise ValueError('leave_out leaves out every copy')
+    copies[array.name] = added
+    return {'inputs': inputs, 'varied': True, 'n_drawn': n_copies}, shapes, copies
+
+
+def _copy_problem(array, obj, index, message) -> str:
+    """Error text of one object of a copy, with the expression of the setting it names."""
+    name = message.partition(':')[0]
+    raw = obj.params.get(name) if isinstance(obj.params, dict) else None
+    return (f"copy {_index_text(index)} of '{array.name}': {message}"
+            + (f' ({name} = {raw!r})' if isinstance(raw, str) else ''))
+
+
 def is_array_copy(name) -> bool:
     """True for the names resolve_geometry gives array copies, printed polygons and selected parts of composites (never a
     valid object name: they hold '[' or PART_SEPARATOR)."""
@@ -1354,32 +1787,35 @@ def _part_shape(name, chain, shapes) -> ResolvedShape:
     found, origin, arrays = [chain[0]], chain[0], []
     for part in chain[1:]:   # the copies of a composite list their inputs in the order of the original
         kind, values = GEOMETRY_KINDS[shapes[origin].kind], shapes[origin].values
-        if shapes[origin].kind == 'array':
+        if shapes[origin].kind == 'array' or values.get('varied'):
             arrays.append(values)
             found = [copy for node in found for copy in shapes[node].values['inputs']]
         else:
             place = composite_inputs(kind, values).index(part)
             found = [composite_inputs(kind, shapes[node].values)[place] for node in found]
         origin = part
-    if len(arrays) == 1:   # its rasters visit each copy only near its points
+    if len(arrays) == 1 and not arrays[0].get('varied'):   # its rasters visit each copy only near its points
         return ResolvedShape(name, 'array', {**arrays[0], 'base': found[0], 'inputs': found})
     return ResolvedShape(name, 'union', {'inputs': found})
 
 
 def _moved_copy(source, shapes, offset, copy_name, suffix, added) -> str:
     """copy_name, after adding to `added` the shape `source` moved by offset (dx, dy, dz) [m]; a composite's inputs
-    are moved too, as '<input>@<suffix>' (once each)."""
+    are moved too, as '<input>@<suffix>' (once each; no suffix: under their own names)."""
     if copy_name in added:
         return copy_name
     shape = shapes[source] if source in shapes else added[source]
     values = dict(shape.values)
+
+    def renamed(item):
+        return f'{item}@{suffix}' if suffix else item
     if GEOMETRY_KINDS[shape.kind].composite:
         for key in ('inputs', 'subtract'):
             if isinstance(values.get(key), list):
-                values[key] = [_moved_copy(item, shapes, offset, f'{item}@{suffix}', suffix, added)
+                values[key] = [_moved_copy(item, shapes, offset, renamed(item), suffix, added)
                                for item in values[key]]
         if values.get('base'):
-            values['base'] = _moved_copy(values['base'], shapes, offset, f"{values['base']}@{suffix}", suffix, added)
+            values['base'] = _moved_copy(values['base'], shapes, offset, renamed(values['base']), suffix, added)
     else:
         values = _moved_values(shape, offset)
     added[copy_name] = ResolvedShape(copy_name, shape.kind, values)
@@ -1401,10 +1837,10 @@ def _moved_values(shape, offset) -> dict:
                       y0=values['y0'] + shift[second], y1=values['y1'] + shift[second])
     elif shape.kind in POLYGON_KINDS:
         values['points'] = [(point_x + shift[first], point_y + shift[second]) for point_x, point_y in values['points']]
-        if shape.kind == SPLINE_KIND:
-            values['control_points'] = [(point_x + shift[first], point_y + shift[second])
-                                        for point_x, point_y in values['control_points']]
-        elif shape.kind == POLAR_CURVE_KIND:
+        drawn = 'control_points' if shape.kind == SPLINE_KIND else 'corner_points'   # those of a rounded polygon
+        if values.get(drawn):
+            values[drawn] = [(point_x + shift[first], point_y + shift[second]) for point_x, point_y in values[drawn]]
+        if shape.kind == POLAR_CURVE_KIND:
             values.update(cx=values['cx'] + shift[first], cy=values['cy'] + shift[second])
     else:   # circle, ellipse, cylinder_z, sphere
         values.update(cx=values['cx'] + shift[first], cy=values['cy'] + shift[second])
@@ -1433,6 +1869,35 @@ def array_overlap(name, resolved):
             f"raise the pitch if they should stay apart")
 
 
+def varied_overlap(name, resolved):
+    """Warning text when copies of resolved array of varying copies `name` overlap (bounding boxes, circles by their
+    distance), so that they may merge into one region, else None."""
+    copies = _shape(name, resolved).values['inputs']
+    boxes = np.array([(*bounding_box(item, resolved), *z_extent(item, resolved)) for item in copies])
+    round_ones = np.array([(shape.values['cx'], shape.values['cy'], shape.values['r'])
+                           if (shape := resolved[item]).kind == 'circle' and is_plain(shape) else (np.nan,) * 3
+                           for item in copies])
+    order = np.argsort(boxes[:, 0], kind='stable')
+    boxes, round_ones = boxes[order], round_ones[order]
+    ends = np.searchsorted(boxes[:, 0], boxes[:, 2])   # copies that begin before each one ends along x
+    slack = 1e-9 * np.max(np.abs(boxes[:, :4]))   # copies that touch
+    pairs = []
+    for one in range(len(copies)):
+        others = np.arange(one + 1, ends[one])
+        box, near = boxes[one], boxes[others]
+        meet = (near[:, 0] < box[2] - slack) & (near[:, 1] < box[3] - slack) & (near[:, 3] > box[1] + slack) \
+            & (near[:, 4] < box[5]) & (near[:, 5] > box[4])
+        apart = np.hypot(*(round_ones[others, :2] - round_ones[one, :2]).T) >= (round_ones[others, 2]
+                                                                               + round_ones[one, 2]) - slack
+        pairs += [(copies[order[one]], copies[order[other]]) for other in others[meet & ~apart].tolist()]
+    if not pairs:
+        return None
+    shown = '; '.join(f"'{one}' and '{other}'" for one, other in pairs[:3])
+    return (f"{len(pairs)} pair{'s' if len(pairs) > 1 else ''} of copies overlap (bounding boxes): {shown}"
+            f"{'; ...' if len(pairs) > 3 else ''}: overlapping copies merge into one region; raise the pitch if they "
+            'should stay apart')
+
+
 def _check_prism_3d(kind_name, values):
     """ValueError unless the prism's 3D params fit: axis x / y with both ends set; a sidewall angle in (-90, 90) deg
     with both ends and an end section that neither collapses nor (polygons) self-intersects."""
@@ -1458,8 +1923,25 @@ def _check_prism_3d(kind_name, values):
         raise ValueError(f'sidewall_angle {angle:g} deg collapses the {kind_name} before its top: the inward offset '
                          f'at z1 would be {top_offset:g} m and must stay below {limit:g} m; lower the angle or the '
                          f'height')
+    if values.get('corner_points'):
+        radii = np.asarray(values['corner_radii'])
+        closed = np.flatnonzero((radii > 0.0) & (_offset_corners(values, top_offset)[1] <= 0.0))
+        if closed.size:
+            corner = int(closed[0])
+            raise ValueError(f'sidewall_angle {angle:g} deg closes the rounding of corner {corner + 1} (radius '
+                             f'{radii[corner]:g} m) before z1, where the outline has moved by {abs(top_offset):g} m: '
+                             'its radius must be larger than that; raise it, or lower the angle or the height')
     if kind_name in POLYGON_KINDS:
         _check_polygon_taper(values['points'], top_offset)
+
+
+def _offset_corners(values, offset) -> tuple:
+    """(corner points (n, 2), radii) of a rounded polygon offset inward by `offset` [m]: the radius of a corner that
+    points outward shrinks by it, that of an inside corner grows, a sharp corner stays sharp."""
+    corners, radii = np.asarray(values['corner_points'], dtype=np.float64), np.asarray(values['corner_radii'])
+    turning = _corner_geometry(corners, radii)[3]
+    outward = np.sign(turning) * math.copysign(1.0, float(np.sum(turning)))   # a simple polygon turns by +-2 pi in all
+    return corners + offset * _inward_mitres(corners), np.where(radii > 0.0, radii - offset * outward, 0.0)
 
 
 def _check_polygon_taper(points, top_offset):
@@ -1544,35 +2026,65 @@ def _points_on_one_line(points) -> bool:
 def resolve_geometry(spec, parameters, errors=None, masks=False) -> dict:
     """Evaluate every geometry object -> {name: ResolvedShape} in spec order; ValueError naming the first failure.
     errors=dict -> partial mode: record {name: message}, skip the object and its dependents, never raise. A printed
-    object comes back as a union of its polygons; the mask shapes under it are no part of the device (meshers read every
-    shape of the dict), so they are left out unless masks (drawing them). The parts of composites that the spec selects
-    follow at the end (_part_shape)."""
-    failures = {}
-    evaluated = {}            # name -> (kind name, values) for objects whose own params resolved
-    seen = set()
+    object comes back as a union of its polygons, an array of varying copies as a union of its copies; the mask shapes
+    under a printed one are no part of the device (meshers read every shape of the dict), so they are left out unless
+    masks (drawing them). The parts of composites that the spec selects follow at the end (_part_shape)."""
+    failures, objects = {}, {}
     for obj in spec.geometry:
-        if obj.name in seen:
+        if obj.name in objects:
             failures[obj.name] = 'duplicate geometry name'
-            evaluated.pop(obj.name, None)
-            continue
-        seen.add(obj.name)
+        objects[obj.name] = obj
+    members = varied_members(spec)   # evaluated by their array, once per copy
+    single = [obj for obj in objects.values() if obj.name not in failures and obj.name not in members]
+    shapes, copies = _resolve_objects(single, objects, parameters, spec.source_folder, failures)
+    if failures:
+        if errors is None:
+            first = next(obj.name for obj in spec.geometry if obj.name in failures)
+            raise ValueError(f'geometry {first!r}: {failures[first]}')
+        errors.update(failures)
+    hidden = set() if masks else mask_objects(spec)
+    ordered = {}   # spec order, each array's copies right after it (the meshers read every primitive in this order)
+    for obj in spec.geometry:
+        if obj.name in shapes and obj.name not in hidden:
+            ordered[obj.name] = shapes[obj.name]
+            ordered.update(copies.get(obj.name, {}))
+    ordered.update(resolve_parts(spec, ordered))
+    return ordered
+
+
+def _resolve_objects(single, objects, parameters, folder, failures) -> tuple:
+    """(shapes, copies) of the GeometrySpecs `single` of a model with objects {name: GeometrySpec}: shapes = {name:
+    ResolvedShape} of them and, for lookups, of the copies {array name: {copy name: ResolvedShape}}. What fails goes
+    into failures {name: message}, its dependents too."""
+    evaluated = {}            # name -> (kind name, values) for objects whose own params resolved
+    shapes, pending, copies = {}, {}, {}
+
+    for obj in single:
         try:
-            evaluated[obj.name] = (obj.kind, _resolve_object_values(obj, parameters, spec.source_folder))
+            if obj.kind == VARIED_KIND and isinstance(obj.params, dict):
+                base = obj.params.get('base')
+                if isinstance(base, str) and base and base not in objects:
+                    raise ValueError(f'unknown input object {base!r}; domain objects: {_domain_names(objects, obj.name)}')
+                values, own, inner = _varied_copies(obj, objects, parameters, folder, failures)
+                shapes.update(own)
+                copies.update(inner)
+                for group in inner.values():
+                    shapes.update(group)
+                shapes[obj.name] = ResolvedShape(obj.name, 'union', values)
+            else:
+                evaluated[obj.name] = (obj.kind, _resolve_object_values(obj, parameters, folder))
         except (ValueError, KeyError, TypeError) as exc:
             failures[obj.name] = error_message(exc)
 
-    shapes, pending, copies = {}, {}, {}   # copies: array name -> {copy name: ResolvedShape}
     for name, (kind_name, values) in evaluated.items():
         kind = GEOMETRY_KINDS[kind_name]
         if not kind.composite:
             shapes[name] = ResolvedShape(name, kind_name, values)
             continue
         inputs = composite_inputs(kind, values)
-        unknown = next((item for item in inputs if item not in seen), None)
+        unknown = next((item for item in inputs if item not in objects), None)
         if unknown is not None:
-            candidates = [other for other in _objects_of_kind(spec, 'domain') if other != name]
-            failures[name] = (f"unknown input object {unknown!r}; domain objects: "
-                              f"{', '.join(map(str, candidates)) or 'none'}")
+            failures[name] = f'unknown input object {unknown!r}; domain objects: {_domain_names(objects, name)}'
         else:
             pending[name] = inputs
 
@@ -1584,16 +2096,9 @@ def resolve_geometry(spec, parameters, errors=None, masks=False) -> dict:
             if failed_input is not None:
                 failures[name] = f'input object {failed_input!r} failed'
             elif all(item in shapes for item in inputs):
-                wrong = next((item for item in inputs
-                              if GEOMETRY_KINDS[shapes[item].kind].entity_kind != 'domain'), None)
-                imported = next((item for item in inputs if shapes[item].kind == CAD_KIND), None)
-                if imported is not None:
-                    failures[name] = (f'input {imported!r} is a cad_solid: imported solids take their elements from '
-                                      'the gmsh fragments and cannot be combined; use them as objects of their own')
-                elif wrong is not None:
-                    candidates = [other for other in _objects_of_kind(spec, 'domain') if other != name]
-                    failures[name] = (f"input {wrong!r} is a {shapes[wrong].kind}, not a domain object; domain "
-                                      f"objects: {', '.join(map(str, candidates)) or 'none'}")
+                problem = _input_problem(inputs, shapes)
+                if problem is not None:
+                    failures[name] = problem + (_domain_names(objects, name) if problem.endswith(': ') else '')
                 else:
                     kind_name, values = evaluated[name]
                     if kind_name == 'array':   # copies join shapes for lookups (an outer array copies them)
@@ -1617,20 +2122,25 @@ def resolve_geometry(spec, parameters, errors=None, masks=False) -> dict:
             progress = True
     for name in pending:
         failures[name] = f'composite inputs form a cycle among {sorted(pending)}'
+    return shapes, copies
 
-    if failures:
-        if errors is None:
-            first = next(obj.name for obj in spec.geometry if obj.name in failures)
-            raise ValueError(f'geometry {first!r}: {failures[first]}')
-        errors.update(failures)
-    hidden = set() if masks else mask_objects(spec)
-    ordered = {}   # spec order, each array's copies right after it (the meshers read every primitive in this order)
-    for obj in spec.geometry:
-        if obj.name in shapes and obj.name not in hidden:
-            ordered[obj.name] = shapes[obj.name]
-            ordered.update(copies.get(obj.name, {}))
-    ordered.update(resolve_parts(spec, ordered))
-    return ordered
+
+def _domain_names(objects, name) -> str:
+    """The domain objects besides `name`, for a message."""
+    return ', '.join(str(other.name) for other in objects.values() if other.name != name and other.kind in GEOMETRY_KINDS
+                     and GEOMETRY_KINDS[other.kind].entity_kind == 'domain') or 'none'
+
+
+def _input_problem(inputs, shapes):
+    """Why the resolved inputs cannot be combined (an ending ': ' asks for the list of domain objects), else None."""
+    imported = next((item for item in inputs if shapes[item].kind == CAD_KIND), None)
+    if imported is not None:
+        return (f'input {imported!r} is a cad_solid: imported solids take their elements from the gmsh fragments and '
+                'cannot be combined; use them as objects of their own')
+    wrong = next((item for item in inputs if GEOMETRY_KINDS[shapes[item].kind].entity_kind != 'domain'), None)
+    if wrong is not None:
+        return f'input {wrong!r} is a {shapes[wrong].kind}, not a domain object; domain objects: '
+    return None
 
 
 def resolve_parts(spec, shapes, names=None) -> dict:
@@ -1804,6 +2314,10 @@ def rasterize(name, resolved, X, Y, xp):
         mask = _array_mask(shape, resolved, X, Y, xp)
         if mask is not None:
             return mask
+    if kind == 'union' and len(values['inputs']) >= _BUCKETED_COPIES:
+        X, Y = xp.broadcast_arrays(X, Y)
+        return _union_points(values['inputs'], resolved, (X.reshape(-1), Y.reshape(-1)),
+                             lambda item, at: rasterize(item, resolved, at[0], at[1], xp), xp).reshape(X.shape)
     if kind in UNION_KINDS + ('intersection',):
         inputs = values['inputs']
         mask = rasterize(inputs[0], resolved, X, Y, xp)
@@ -1889,6 +2403,28 @@ def _array_points(shape, resolved, coordinates, test, xp):
             for layer_index in layers:
                 found = found | test(copies[first_copy + layer_index * strides[2]], at)
             inside[points] = found
+    return inside
+
+
+def _union_points(inputs, resolved, coordinates, test, xp):
+    """Bool per point (flat x, y[, z] arrays) of a union of many inputs: with the points sorted along x each input is
+    tested only at those its bounding box can hold, by test(input name, coordinates there): the union of the inputs."""
+    boxes = np.array([bounding_box(item, resolved) for item in inputs], dtype=np.float64)
+    margin = 1e-6 * (np.abs(boxes[:, :2]) + np.abs(boxes[:, 2:]))   # >> float32 rounding of the centres
+    low, high = boxes[:, :2] - margin, boxes[:, 2:] + margin
+    x, y = (coordinate.astype(xp.float64) for coordinate in coordinates[:2])
+    order = xp.argsort(x)
+    x, y = x[order], y[order]
+    first = to_host(xp.searchsorted(x, xp.asarray(low[:, 0]), side='left')).tolist()
+    stop = to_host(xp.searchsorted(x, xp.asarray(high[:, 0]), side='right')).tolist()
+    inside = xp.zeros(x.shape, dtype=bool)
+    for item, start, end, y_lo, y_hi in zip(inputs, first, stop, low[:, 1].tolist(), high[:, 1].tolist()):
+        if end <= start:
+            continue
+        near = y[start:end]
+        points = order[start + xp.flatnonzero((near >= y_lo) & (near <= y_hi))]
+        if points.size:
+            inside[points] |= test(item, [coordinate[points] for coordinate in coordinates])
     return inside
 
 
@@ -2073,6 +2609,10 @@ def _mapped_section_mask(name, resolved, x_mapped, y_mapped, xp, z=None):
                                lambda copy, at: _mapped_section_mask(copy, resolved, *at, xp, z), xp)
         if inside is not None:
             return inside.reshape(x_mapped.shape)
+    if shape.kind == 'union' and len(shape.values['inputs']) >= _BUCKETED_COPIES:
+        return _union_points(shape.values['inputs'], resolved, (x_mapped.reshape(-1), y_mapped.reshape(-1)),
+                             lambda item, at: _mapped_section_mask(item, resolved, *at, xp, z),
+                             xp).reshape(x_mapped.shape)
     if shape.kind in UNION_KINDS + ('intersection',):
         masks = [_mapped_section_mask(item, resolved, x_mapped, y_mapped, xp, z)
                  for item in shape.values['inputs']]
@@ -2219,6 +2759,8 @@ def outline(name, resolved, n_segments=128, z=None) -> list:
         return [polyline]
     if kind in POLYGON_KINDS:
         vertices = np.array(values['points'], dtype=np.float64)
+        if values.get('corner_points') and int(n_segments) * _ARC_STEP > 2.0 * math.pi:   # finer than its chords
+            vertices = np.array(_sampled_pieces(rounded_polygon_pieces(values), 2.0 * math.pi / int(n_segments)))
         return [np.vstack([vertices, vertices[:1]])]
     if kind == 'point':
         return [np.array([[values['x'], values['y']]], dtype=np.float64)]
@@ -2372,6 +2914,9 @@ def _plane_shape(shape, offset=0.0) -> ResolvedShape:
     elif offset:
         vertices = np.asarray(values['points'], dtype=np.float64)
         values['points'] = [tuple(map(float, vertex)) for vertex in vertices + offset * _inward_mitres(vertices)]
+        if values.get('corner_points'):
+            corners, radii = _offset_corners(values, offset)
+            values.update(corner_points=[tuple(corner) for corner in corners.tolist()], corner_radii=radii.tolist())
     return ResolvedShape(shape.name, shape.kind, values)
 
 
@@ -2572,6 +3117,10 @@ def contains_points_3d(name, resolved, x, y, z) -> np.ndarray:
                                lambda copy, at: contains_points_3d(copy, resolved, *at), np)
         if inside is not None:
             return inside.reshape(np.shape(x))
+    if shape.kind == 'union' and len(values['inputs']) >= _BUCKETED_COPIES:
+        coordinates = tuple(np.asarray(axis, dtype=np.float64).reshape(-1) for axis in (x, y, z))
+        return _union_points(values['inputs'], resolved, coordinates,
+                             lambda item, at: contains_points_3d(item, resolved, *at), np).reshape(np.shape(x))
     if kind.composite:
         masks = [contains_points_3d(item, resolved, x, y, z) for item in values['inputs']]
         return np.logical_or.reduce(masks) if shape.kind in UNION_KINDS else np.logical_and.reduce(masks)
@@ -2882,6 +3431,9 @@ def _prism_faces(shape, size, n_segments, clamped=True) -> tuple:
         offset = (height - values['z0']) * tan_angle if tan_angle else 0.0
         if plane_kind == 'rounded_rectangle':   # equal vertex counts at both caps, also where a taper ends the arcs
             polyline = _rounded_outline_points(_plane_shape(plane, offset).values, max(1, math.ceil(n_segments / 4)))
+        elif values.get('corner_points'):
+            polyline = np.array(_sampled_pieces(rounded_polygon_pieces(_plane_shape(plane, offset).values),
+                                                2.0 * math.pi / n_segments))
         else:
             polyline = outline(shape.name, {shape.name: _plane_shape(plane, offset)}, n_segments)[0][:-1]
         ring = np.empty((len(polyline), 3), dtype=np.float64)
@@ -2891,7 +3443,7 @@ def _prism_faces(shape, size, n_segments, clamped=True) -> tuple:
     following = np.roll(np.arange(len(bottom)), -1)
     sides = np.stack([bottom, bottom[following], top[following], top], axis=1)    # (n, 4, 3) quads
     edges = [np.vstack([ring, ring[:1]]) for ring in rings]
-    if plane_kind in ('rectangle', 'polygon'):
+    if plane_kind in ('rectangle', 'polygon') and not values.get('corner_points'):
         edges.extend(np.stack([bottom, top], axis=1))
     return [bottom, top] + list(sides), edges
 

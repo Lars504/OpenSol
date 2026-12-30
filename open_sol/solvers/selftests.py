@@ -2063,7 +2063,7 @@ _HOST_INERTIA_SHIFT_INDEX = 150   # real symmetric indefinite K - sigma I: sigma
 def _host_direct_role_checks(failed):
     """CPU, no wrapper needed: the host direct back ends fit the roles listing them (heat, em_fdfd_ez,
     em_fdfd_nonlinear linear; magnetic_fields_ac double only; em_fdfd_ez eigen all four, membrane eigen double only)
-    and misfit em_modes 'shifted' (opt-in setting); no cpu misfit; the SuperLU size rule; resolve_back_end gives the
+    and misfit em_modes 'shifted' (opt-in setting); no cpu misfit; no SuperLU size rule; resolve_back_end gives the
     name when the wrapper is installed, else raises missing_text; factorization_for maps a host *_mixed request
     below mixed_min_unknowns to its double name."""
     from ..model.schema import get_registry
@@ -2072,7 +2072,7 @@ def _host_direct_role_checks(failed):
     from .host_direct import (HOST_DIRECT_BACK_ENDS, HOST_DIRECT_DOUBLE_BACK_ENDS, host_direct_available,
                               missing_text)
     from .roles import solver_misfit
-    from .direct_estimates import size_issue
+    from .direct_estimates import diffusion_size_issue, size_issue
     from .sparse_direct import LINEAR_SOLVER_CHOICES, backend_misfit, resolve_back_end
     registry = get_registry()
     sparse_type, eigen_type = registry.solver_type('sparse_direct'), registry.solver_type('arpack_shift_invert')
@@ -2095,9 +2095,8 @@ def _host_direct_role_checks(failed):
             failed.append(f'{name}_listed')
         if backend_misfit({'back_end': name}, 'cpu') or eigen_backend_misfit({'factorization': name}, 'cpu'):
             failed.append(f'{name}_runs_on_cpu')
-        if (size_issue(name, 5000, 5000, False, False) or ('',))[0] != 'error' or size_issue(name, 30, 20, False,
-                                                                                               False) is not None:
-            failed.append(f'{name}_superlu_size_rule')
+        if size_issue(name, 5000, 5000, False, False) is not None or diffusion_size_issue(10 ** 7, 3, name) is not None:
+            failed.append(f'{name}_no_superlu_size_rule')   # its own estimate judges it, not SuperLU's limits
         if host_direct_available(name):
             if resolve_back_end(name, 'cpu') != name:
                 failed.append(f'{name}_resolves')
@@ -3330,7 +3329,7 @@ SOLVER_SELFTEST_CASES = (
                     '(cupy solves, transposed too) and DiffusionDirectSolver on cupyx operators. Always (no wrapper '
                     'needed): the back ends fit heat, em_fdfd_ez and em_fdfd_nonlinear linear (all four), '
                     'magnetic_fields_ac linear (double only), em_fdfd_ez eigen (all four), membrane eigen (double '
-                    'only), misfit em_modes shifted, run on the cpu, keep the SuperLU size rule; resolve_back_end '
+                    'only), misfit em_modes shifted, run on the cpu, have no SuperLU size rule; resolve_back_end '
                     'raises missing_text without the wrapper; a host mixed eigen request below mixed_min_unknowns '
                     'factors in double; quiet_openblas holds the OpenBLAS pools at one thread for PARDISO names only '
                     '(nested, restored after; nothing without threadpoolctl). Passes as skipped without python-mumps / '

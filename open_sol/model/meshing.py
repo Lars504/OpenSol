@@ -2226,7 +2226,7 @@ def _curved_surface_sizes(shape, curvature_factor, centres, block, mask, voxel) 
     index = np.nonzero(surface)
     points = np.column_stack([np.asarray(centres[axis])[block[axis]][index[axis]] for axis in section])
     # a corner arc can lie anywhere within a voxel of the last voxel centre it leaves inside
-    reach = voxel if shape.kind == 'rounded_rectangle' else 0.5 * voxel
+    reach = voxel if shape.kind in ('rounded_rectangle', 'polygon') else 0.5 * voxel
     for offset in itertools.product((-reach, 0.0, reach), repeat=2):
         for curve in curves:
             t = curve.parameters(points + np.array(offset))
@@ -2658,7 +2658,7 @@ def tetrahedron_element_density(sizing, shapes, centres, size_z, solids=(), surf
                        object_size)
     curved_surfaces = SizedUnions(shape)
     for name, shape_of in shapes.items():
-        if shape_of.kind not in _CURVED_KINDS:
+        if shape_of.kind not in _CURVED_KINDS and not shape_of.values.get('corner_points'):   # .. or a rounded polygon
             continue
         block = _object_block(name, shapes, centres)
         mask = None if block is None else _block_mask(name, shapes, centres, block)
@@ -3303,11 +3303,15 @@ def _model_arrays_estimate(spec, registry, mesh, present_types, names=None, park
                     if isinstance(cut, (list, tuple)) and cut and cut[0] in counts}
         cut_cells = max((n_cells // int(counts[axis]) for axis in cut_axes), default=0)
     display = _display_read_elements(spec, mesh)
+    cut_bytes = 0   # the finer pictures of the cut planes: their located points, kept for the next snapshot
+    if mesh.kind == TETRAHEDRON_MESH and isinstance(spec.study.cut_samples, int):
+        from ..fem.domain3d import cut_plane_bytes
+        cut_bytes = cut_plane_bytes((1 + len(spec.study.stored_cuts)) * spec.study.cut_samples ** 2)
     return MemoryEstimate.from_items((
         (f'material arrays ({len(arrays)} x float32)', FLOAT32_BYTES * len(arrays) * n_cells),
         (f'state-dependent material updates ({n_updates})', (FLOAT32_BYTES + BOOL_BYTES) * n_updates * n_cells),
         (f'coupling transfer arrays ({n_couplings}, approximate)', FLOAT32_BYTES * n_couplings * n_cells),
-    ), run_items=(
+    ), host_items=(('pictures of the cut planes (study cut_samples, upper bound)', cut_bytes),), run_items=(
         (f'fixed-point field copies ({n_monitored} x float32, upper bound)', FLOAT32_BYTES * n_monitored * n_cells),
         (f'solution-feedback field copies ({n_feedback} x float32, upper bound)',
          FLOAT32_BYTES * n_feedback * n_cells),
