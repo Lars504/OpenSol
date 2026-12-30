@@ -247,8 +247,12 @@ MODE_COUNT_PARAMS = (
     Param('n_optical_resonances', 'int', 4, label='Number of optical resonances', min=1, max=100,
           help='em_fdfd_ez / _hz / _bor / _3d optics only: resonances near its wavelength setting (eigenfrequency '
                'study rules; em_fdfd_bor per azimuthal order); optical_mode picks one. em_modes solves its n_modes '
-               'modes.',
-          tip='Resonator light (not a waveguide mode): how many light resonances are searched near the wavelength.'),
+               'modes. With 2 or more the run compares the chosen resonance with the others and warns when it looks '
+               'like the wrong light (a table lists their rates); with 1 it cannot. Each further one costs about half '
+               'the time of a coupling table and no solve of its own, but a larger search.',
+          tip='Resonator light (not a waveguide mode): how many light resonances are searched near the wavelength.\n\n'
+              'Take at least 2: the program can then tell you that another one couples much better to the vibrations '
+              'than the one you chose.'),
 )
 _PARAMS = (*MODE_COUNT_PARAMS, *_background_fixed_point_params('the modes are computed'))
 _DESCRIPTION = (

@@ -243,23 +243,33 @@ def _check_box(_results):
 
 
 def _names_stronger_light() -> bool:
-    """Whether a made-up coupling to resonance 1 of three (g0 = 1, 5 and 900 kHz) warns of number 3 only, and one to
-    number 3 stays quiet."""
+    """Whether made-up couplings warn of the resonance they should: rates [Hz] and Qs of three resonances, the first one
+    chosen; ten times the rate, or a somewhat larger rate with a much larger Q that the solve resolves."""
     from .other_resonances import compare_resonances
-    rates = (1e3, 5e3, 9e5)
-    solve = SimpleNamespace(resonances=[SimpleNamespace(wavelength=wavelength, q_factor=1e5, pml_fraction=0.0,
-                                                        text=lambda: 'made up') for wavelength in (1.55e-6,) * 3])
-    optical = SimpleNamespace(name=_OPTICAL, eigen_solve=solve)
 
-    def coupling(number):
-        table = {'columns': ['mechanical_mode', 'zero_point_motion', 'g0'], 'rows': [[1, 1e-15, rates[number - 1]]],
-                 'scattering': 'forward', 'optical_frequency': C0 / 1.55e-6, 'optical_wavelength': 1.55e-6, 'notes': []}
-        return SimpleNamespace(optical_mode=number, typed_light=None, table=table, messages=[],
-                               evaluate=lambda _optical, _solid: table)
-    wrong, right = coupling(1), coupling(3)
-    return (compare_resonances(wrong, optical, None, coupling)
-            and not compare_resonances(right, optical, None, coupling)
-            and 'If you mean resonance 3' in wrong.messages[0][1] and len(wrong.table['other_resonances']) == 2)
+    def warned(rates, qualities, chosen=1, **more):
+        solve = SimpleNamespace(resonances=[
+            SimpleNamespace(wavelength=1.55e-6, q_factor=quality, q_limit=1e13, pml_fraction=0.0,
+                            text=lambda: 'made up', **more) for quality in qualities])
+        optical = SimpleNamespace(name=_OPTICAL, eigen_solve=solve)
+
+        def coupling(number):
+            table = {'columns': ['mechanical_mode', 'zero_point_motion', 'g0'], 'scattering': 'forward', 'notes': [],
+                     'rows': [[1, 1e-15, rates[number - 1]]], 'optical_frequency': C0 / 1.55e-6,
+                     'optical_wavelength': 1.55e-6}
+            return SimpleNamespace(optical_mode=number, typed_light=None, table=table, messages=[],
+                                   evaluate=lambda _optical, _solid: table)
+        asked = coupling(chosen)
+        found = compare_resonances(asked, optical, None, coupling)
+        return next((number for number in (1, 2, 3) if f'If you mean resonance {number}:' in asked.messages[0][1]),
+                    0) if found else 0
+    leaky = (2.8e5, 1.2e5, 8.8e5)
+    return ([warned((1e3, 5e3, 9e5), (1e5, 1e5, 1e5)), warned((1e3, 5e3, 9e5), (1e5, 1e5, 1e5), chosen=3),
+             warned(leaky, (1.2e4, 300.0, 7.8e4)), warned(leaky, (1.2e4, 300.0, 1.2e4))] == [3, 0, 3, 0]
+            and not any(warned(leaky, (1.2e4, 300.0, quality)) for quality in (None, math.inf, math.nan, 1e13, -1e5))
+            and not warned(leaky, (1.2e4, -2e4, 7.8e4))                        # its error is as large as that loss
+            and not warned(leaky, (1.2e4, 300.0, 7.8e4), azimuthal_order=20)
+            and not warned((2.8e5, 1.2e5, 4e5), (1.2e4, 300.0, 1.2e7)))
 
 
 # ---- model runs ----
@@ -422,7 +432,8 @@ OPTOMECHANICS_OPEN_CASES = (
             f'eps), real and imaginary part (relative {_BOX_RATE_TOLERANCE:g}). Without loss the automatic choice must '
             'be the closed form itself and the open form must equal it. Two resonances of one frequency are refused by '
             'the open choice and fall back to the closed form with a reason in the automatic one. A made-up coupling '
-            'must warn when another resonance couples 900 times as much.'),
+            'must warn when another resonance couples 900 times as much, or 3 times as much with 6 times the Q, and '
+            'not for a Q that the solve does not resolve or in a body of revolution.'),
         specs=no_runs, check=_check_box),
     SelfTestCase(
         name='om_open_breathing_slab',
