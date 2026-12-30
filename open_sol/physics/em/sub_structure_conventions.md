@@ -604,6 +604,8 @@ Tensor meshes only. The 2D and BOR beams share `FocusedBeamSource`, their physic
   `record_order` and `record`. The orders are summed wherever `definition_common.eigen_solved` is False, which includes
   a background physics of an eigen study: a refusal tests that, never the study type.
 - A new one-sided source goes through `bor_ports.slice_tfsf_rhs` and `slice_interface_power`.
+- `PortModes.modes` holds only accurate modes: whoever picks one by number or by overlap passes the pick through
+  `bor_ports.unsettled_warning`, which refuses it when a wave left out as inaccurate may be the wanted one.
 - Focused beam (`bor_focused_beam`): the x-polarised beam on the axis IS the m = 1 standing wave. Code that normalises
   by its power weights solid rings by `core.metric.ring_angle(m)`, not 2 pi. Its leakage is the radial O((k NA h)^2); a
   discrete-mode expansion of the incident field would make it exact (open).

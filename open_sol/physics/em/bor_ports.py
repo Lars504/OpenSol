@@ -27,7 +27,8 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.constants import C0, MU0
-from ...solvers.arpack_shift_invert import MAX_RESTARTS, arpack_start, guarded_start_vector, host_blas_limit
+from ...solvers.arpack_shift_invert import (MAX_RESTARTS, ArpackShiftInvertSolver, arnoldi_basis_size, arpack_start,
+                                            device_arnoldi_fits, guarded_start_vector, host_blas_limit)
 from ...solvers.sparse_direct import factorize_host
 from .body_of_revolution import _WALL_KINDS, BORMaterials, _full_offsets, assemble_bor
 from .boundaries import BCType, BoundaryConfig
@@ -38,6 +39,11 @@ _TARGET_INDEX_MARGIN = 1e-4     # shift at (1 + this) x the largest line index: 
 _PML_MODE_FRACTION = 0.5        # modes with more of their |X|^2 V on PML-stretched line points are dropped
 _EDGE_FIELD_WARN = 1e-2         # mode |field| at a metal (truncated) line end above this share of its peak: warning
 _THETA_FLOOR = 1e-12
+# a search that stops before every pair is at machine precision (_line_eigenpairs): a pair is a mode up to the first
+# relative residual, its power and PML share are judged up to the second
+_SETTLED_RESIDUAL = 1e-10
+_JUDGED_RESIDUAL = 1e-3
+_NAMED_WAVES = 5                # unsettled waves a warning lists
 _START_VECTOR_SEED = 11
 _UNIFORM_TOLERANCE = 1e-2       # relative row-width change around a port line before the warning
 _MATERIAL_TOLERANCE = 1e-9      # relative eps / mu change between the port rows before the warning
@@ -65,7 +71,8 @@ class PortMode:
 class PortModes:
     """Guided modes of one port line at one omega (descending Re n_eff): slice keys (component codes 0 E_r / 1 u / 2
     E_z, radial index), strip blocks A_- (lower), A_+ (upper), row width h [m], line end cell n_line, first line cell
-    start (> 0: annular, metal inner end), truncated (metal outer end), the three-row strip BORSystem."""
+    start (> 0: annular, metal inner end), truncated (metal outer end), the three-row strip BORSystem, unsettled
+    ((n_eff, relative residual) of forward waves the search left inaccurate: unsettled_warning)."""
     omega: float
     azimuthal_order: int
     row_width: float
@@ -78,6 +85,7 @@ class PortModes:
     upper: object
     modes: list
     strip: object = None
+    unsettled: tuple = ()
 
 
 def _full_indices(shape, codes, indices, slice_index):
@@ -147,6 +155,36 @@ def _target_index(line_materials, n_window):
     mu = line_materials.mu[:n_window, 0][keep]
     return max(float(np.max(np.sqrt(line_materials.component(name)[:n_window, 0][keep] * mu).real))
                for name in ('r', 'phi', 'z'))
+
+
+def _line_eigenpairs(linear_operator, n_wanted, start_vector):
+    """(theta, vectors, relative residuals) of the n_wanted largest-|theta| pairs of the line's map. Residuals 0: every
+    pair met ARPACK's test at machine precision. When ARPACK stops at MAX_RESTARTS, a Krylov-Schur search with twice the
+    basis (small lines: the dense matrix) starts afresh; where that stops too, all n_wanted Ritz pairs come back with
+    their residuals, so that the caller can name what is missing (ARPACK drops those pairs without a word)."""
+    import scipy.sparse.linalg
+    size = int(start_vector.size)
+    try:
+        with host_blas_limit(size):   # E6 (a SuperLU factor: factorize_host)
+            theta, vectors = scipy.sparse.linalg.eigs(linear_operator, k=n_wanted, which='LM', maxiter=MAX_RESTARTS,
+                                                      **arpack_start(size, start_vector, np.complex128))
+        return np.asarray(theta, dtype=np.complex128), vectors, np.zeros(np.size(theta))
+    except scipy.sparse.linalg.ArpackNoConvergence:
+        pass
+    basis_size = 2 * arnoldi_basis_size(n_wanted, size)
+    if not device_arnoldi_fits(size, basis_size):
+        basis_size = size
+    theta, vectors, _, converged, state = ArpackShiftInvertSolver().eigs_host(
+        linear_operator.matvec, size, n_wanted, start_vector, default_basis=basis_size)
+    if converged:
+        return np.asarray(theta, dtype=np.complex128), vectors, np.zeros(np.size(theta))
+    basis, hessenberg = state
+    basis_size = hessenberg.shape[1]
+    theta, ritz = np.linalg.eig(hessenberg[:basis_size])
+    nearest = np.argsort(-np.abs(theta), kind='stable')[:n_wanted]
+    theta, ritz = theta[nearest], ritz[:, nearest]
+    residuals = np.abs(hessenberg[basis_size] @ ritz) / np.maximum(np.abs(theta), np.finfo(np.float64).tiny)
+    return theta, basis[:basis_size].T @ ritz, residuals
 
 
 def solve_port_modes(dr_cells, row_width, end_kind, boundary_config, pml_dx, line_materials, omega, azimuthal_order,
@@ -220,14 +258,7 @@ def solve_port_modes(dr_cells, row_width, end_kind, boundary_config, pml_dx, lin
     if start_vector is None:
         random = np.random.default_rng(_START_VECTOR_SEED)
         start_vector = random.standard_normal(2 * n_slice) + 1j * random.standard_normal(2 * n_slice)
-    try:
-        with host_blas_limit(2 * n_slice):   # E6 (a SuperLU factor: factorize_host)
-            theta, vectors = scipy.sparse.linalg.eigs(linear_operator, k=n_wanted, which='LM',
-                                                      maxiter=MAX_RESTARTS,
-                                                      **arpack_start(2 * n_slice, start_vector, np.complex128))
-    except scipy.sparse.linalg.ArpackNoConvergence as exc:
-        theta, vectors = exc.eigenvalues, exc.eigenvectors
-    theta = np.asarray(theta, dtype=np.complex128)
+    theta, vectors, residuals = _line_eigenpairs(linear_operator, n_wanted, start_vector)
     usable = np.isfinite(theta) & (np.abs(theta) > _THETA_FLOOR * float(np.max(np.abs(theta), initial=0.0)))
 
     # d(omega^2 mass)/d omega of the pencil term -psi (omega / C0)^2 mass: 2 omega mass, or with dispersion the central
@@ -248,10 +279,14 @@ def solve_port_modes(dr_cells, row_width, end_kind, boundary_config, pml_dx, lin
     if not inner_backed:
         end_points |= indices <= start
     power_scale = math.pi / (omega * MU0)
-    modes = []
+    modes, unsettled = [], []
     for column in np.flatnonzero(usable):
-        psi = complex(shift + 1.0 / theta[column])
-        if not (cmath.phase(psi) < 0.0 and abs(psi) <= 1.0 + 1e-9):   # forward, not growing
+        psi, residual = complex(shift + 1.0 / theta[column]), float(residuals[column])
+        if not (cmath.phase(psi) < 0.0 and abs(psi) <= 1.0 + 1e-9 + residual):   # forward, not growing
+            continue
+        beta = complex(-cmath.phase(psi), math.log(abs(psi))) / row_width
+        if residual > _JUDGED_RESIDUAL:   # its vector says nothing about power and PML share
+            unsettled.append((beta / k0, residual))
             continue
         vector = np.asarray(vectors[:n_slice, column], dtype=np.complex128)
         power = power_scale * float((psi * np.vdot(vector, upper @ vector)).imag)
@@ -266,7 +301,9 @@ def solve_port_modes(dr_cells, row_width, end_kind, boundary_config, pml_dx, lin
         fraction = float(np.sum(energy[outside]) / np.sum(energy)) if np.sum(energy) > 0.0 else 1.0
         if fraction > _PML_MODE_FRACTION:
             continue
-        beta = complex(-cmath.phase(psi), math.log(abs(psi))) / row_width
+        if residual > _SETTLED_RESIDUAL:
+            unsettled.append((beta / k0, residual))
+            continue
         # n_group: Hellmann-Feynman on the pencil, left vector = the backward partner; only the mass term depends on
         # omega here (mass_slope: material dispersion when given; the PML stretch held at omega)
         d_pencil_d_psi = middle @ vector + 2.0 * psi * (upper @ vector)
@@ -279,7 +316,8 @@ def solve_port_modes(dr_cells, row_width, end_kind, boundary_config, pml_dx, lin
     modes.sort(key=lambda mode: -mode.n_eff.real)
     return PortModes(omega=omega, azimuthal_order=int(azimuthal_order), row_width=row_width, n_line=n_line,
                      start=start, truncated=bool(truncated) or not inner_backed, codes=codes, indices=indices,
-                     lower=lower, upper=upper, modes=modes[:max(int(n_modes), 1)], strip=strip)
+                     lower=lower, upper=upper, modes=modes[:max(int(n_modes), 1)], strip=strip,
+                     unsettled=tuple(sorted(unsettled, key=lambda entry: -entry[0].real)))
 
 
 def mode_source_rhs(system, port_modes, mode, row, direction, amplitude):
@@ -363,6 +401,32 @@ def track_mode(previous, port_modes):
                                                                * np.linalg.norm(mode.vector))
                 for mode in port_modes.modes]
     return int(np.argmax(overlaps))
+
+
+def unsettled_warning(port_modes, label, mode_number, mode=None, previous=None) -> str:
+    """'' for a complete mode search, else the warning that names the unsettled waves of port_modes. ValueError when one
+    of them may be the wanted mode: no mode found (mode None), one of higher index than `mode` (mode_number counts from
+    the highest) or, following `previous`, one nearer its index than `mode`."""
+    if not port_modes.unsettled:
+        return ''
+    waves = ', '.join(f'n_eff = {n_eff.real:.6g}{n_eff.imag:+.2g}j (relative residual {residual:.1e})'
+                      for n_eff, residual in port_modes.unsettled[:_NAMED_WAVES])
+    if len(port_modes.unsettled) > _NAMED_WAVES:
+        waves += f' and {len(port_modes.unsettled) - _NAMED_WAVES} more of lower index'
+    text = (f'{label}: the mode search on the port line did not converge at lambda = '
+            f'{2.0 * math.pi * C0 / port_modes.omega * 1e9:.6g} nm (azimuthal order {port_modes.azimuthal_order}). '
+            f'Left out as inaccurate: {waves}')
+    if mode is None:
+        doubtful = True
+    elif previous is None:
+        doubtful = any(n_eff.real >= mode.n_eff.real for n_eff, _ in port_modes.unsettled)
+    else:
+        doubtful = any(abs(n_eff - previous.n_eff) <= abs(mode.n_eff - previous.n_eff)
+                       for n_eff, _ in port_modes.unsettled)
+    if doubtful:
+        raise ValueError(f'{text}. Mode {mode_number} may be one of them: change the wavelength or the mesh of the '
+                         'line slightly')
+    return f'{text}. The mode used, n_eff = {mode.n_eff.real:.6g}, is accurate; the mode table lacks these'
 
 
 def aligned_mode(mode, previous):
@@ -487,15 +551,20 @@ class _BORPort:
         index = None if self.mode is None else track_mode(self.mode, port_modes)
         if index is None:
             if len(port_modes.modes) < self.mode_number:
+                unsettled_warning(port_modes, self.label, self.mode_number)
                 raise ValueError(f'{self.label}: {len(port_modes.modes)} guided mode(s) found at lambda = '
                                  f'{2.0 * math.pi * C0 / system.omega * 1e9:.6g} nm, mode_number '
                                  f'{self.mode_number} does not exist (azimuthal order {system.azimuthal_order})')
             index = self.mode_number - 1
             mode = port_modes.modes[index]
+            unsettled = unsettled_warning(port_modes, self.label, self.mode_number, mode)
         else:
             mode = aligned_mode(port_modes.modes[index], self.mode)
+            unsettled = unsettled_warning(port_modes, self.label, self.mode_number, mode, previous=self.mode)
         self.selected_index = index
         warnings = _port_warnings(physics, self.row, self._rows, self.n_line, self.label)
+        if unsettled:
+            warnings.append(unsettled)
         if port_modes.truncated and mode.edge_field > _EDGE_FIELD_WARN:
             warnings.append(f'{self.label}: the mode still has {mode.edge_field:.2g} of its peak field at a metal '
                             'end of the line: extend the line into the cladding (or toward the axis), or make the '

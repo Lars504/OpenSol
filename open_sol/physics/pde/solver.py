@@ -910,8 +910,9 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
             eigenvalues[nonzero] = shift + 1.0 / theta[nonzero]
         self.counters['eigen_solves'] += 1
         self.counters['factorizations'] += 1
-        if int(converged) < wanted:
-            warnings.append(f'only {int(converged)} of {wanted} eigenvalues converged')
+        if not converged:
+            warnings.append(f'ARPACK converged {len(eigenvalues)} of {wanted} eigenvalues near {shift:.6g}; modes may '
+                            'be missing')
         order = np.argsort(np.abs(eigenvalues - shift), kind='stable')
         resonances = []
         free_ids = np.flatnonzero(self.free)
