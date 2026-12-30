@@ -188,13 +188,19 @@ def _bor_factor_entries(nr, nz, coupled) -> int:
 
 
 def _arnoldi_item(host_items, transient_items, unknowns, basis, context, device_matvec, real=False,
-                  single_basis=False):
+                  single_basis=False, judged_pairs=0):
     """Append an eigs caller's Arnoldi basis (the EIGEN_ROLE job's): a device EIGEN_PHASE item where the gpu backend
     runs the device Krylov-Schur (arpack_shift_invert.arnoldi_basis_bytes; device_matvec: a cuDSS factor;
     single_basis: complex64 rows and work vectors, eigs(single_basis=True)), else a host item (real: the float64
-    basis of real ARPACK)."""
-    on_device, basis_bytes = arnoldi_basis_bytes(unknowns, basis, solver_backend(context.spec),
-                                                 device_matvec=device_matvec, real=real, single_basis=single_basis)
+    basis of real ARPACK). judged_pairs: a judged search (cross_section_modes.judged_mode_search) of that many pairs: on
+    the host with either backend, its Ritz vectors beside the basis and once more inside the share sums."""
+    if judged_pairs:
+        host_items.append((solver_item(EIGEN_ROLE, f'candidate vectors of the search ({judged_pairs} complex128 '
+                                                   'vectors + working copy)'),
+                           2 * judged_pairs * COMPLEX128_BYTES * int(unknowns)))
+    backend = 'cpu' if judged_pairs else solver_backend(context.spec)
+    on_device, basis_bytes = arnoldi_basis_bytes(unknowns, basis, backend, device_matvec=device_matvec, real=real,
+                                                 single_basis=single_basis)
     if on_device:
         row_type = 'complex64' if single_basis else 'complex128'
         transient_items.append((EIGEN_PHASE, solver_item(EIGEN_ROLE, f'device Krylov-Schur basis ({basis + 1} '
@@ -1485,7 +1491,7 @@ def modes_memory_estimate(settings_values, mesh, context):
     n_cells = int(mesh.n_cells)
     unknowns = 2 * n_cells   # mirrors halve it: an upper figure
     n_modes = int(settings_values.get('n_modes', 4))
-    from .cross_section_modes import cpml_cross_section, mode_default_basis, mode_eigen_count
+    from .cross_section_modes import cpml_cross_section, judged_mode_search, mode_default_basis, mode_eigen_count
     n_eigen = max(mode_eigen_count(n_modes, unknowns), 1)   # wide, an upper figure: lossless solves ask n_modes + 4
     arnoldi_vectors = arnoldi_basis_size(n_eigen, unknowns, eigen_subspace_size(context.solvers),
                                          mode_default_basis(n_eigen, cpml_cross_section(settings_values)))
@@ -1511,8 +1517,11 @@ def modes_memory_estimate(settings_values, mesh, context):
                            row_entries * COMPLEX128_CSR_ENTRY_BYTES * unknowns))
     # E1: an own factor of a real operator is float64 and host ARPACK runs real (float64 basis)
     real = not line_block and real_cross_section_solve(settings_values, context)
+    judged = (not line_block and cpml_cross_section(settings_values)
+              and judged_mode_search(unknowns, n_eigen, on_device, eigen_subspace_size(context.solvers)))
     n_transient = len(transient_items)
-    _arnoldi_item(host_items, transient_items, unknowns, arnoldi_vectors, context, on_device, real=real)
+    _arnoldi_item(host_items, transient_items, unknowns, arnoldi_vectors, context, on_device, real=real,
+                  judged_pairs=n_eigen if judged else 0)
     basis_on_device = len(transient_items) > n_transient
     basis_label = transient_items[-1][1] if basis_on_device else host_items[-1][0]
     factor_labels = []
@@ -1580,7 +1589,7 @@ def modes_memory_estimate(settings_values, mesh, context):
         group_index=bool(settings_values.get('group_index')), group_step=GROUP_RELATIVE_STEP,
         dispersion_step=_dispersion_step(settings_values),
         real=real and not on_device and factorization not in HOST_DIRECT_FACTORIZATIONS,   # the float64 SuperLU
-        line_block=(precision, n_operators) if line_block else None, detached=detached)
+        line_block=(precision, n_operators) if line_block else None, detached=detached, judged=judged)
     return MemoryEstimate.from_items((('state fields of the selected mode (e_intensity, sz: 2 x float32)',
                                        2 * FLOAT32_BYTES * n_cells),),
                                      host_items=host_items, run_items=run_items, transient_items=transient_items,
@@ -1609,13 +1618,18 @@ def _modes_fem_memory_estimate(settings_values, mesh, context):
     unknowns = estimated_unknowns(n_elements, int(mesh.n_edges), int(mesh.n_nodes), order)
     transverse = estimated_transverse_unknowns(n_elements, int(mesh.n_edges), order)   # the Arnoldi rows
     n_modes = int(settings_values.get('n_modes', 4))
-    from .cross_section_modes import GROUP_RELATIVE_STEP, mode_eigen_count
+    from .cross_section_modes import (GROUP_RELATIVE_STEP, cpml_cross_section, judged_mode_search, mode_eigen_count,
+                                      pml_basis)
     n_eigen = max(mode_eigen_count(n_modes, transverse), 1)   # fem_modes.solve_fem_modes asks the wide 2 n + 10 too
-    arnoldi_vectors = arnoldi_basis_size(n_eigen, transverse, eigen_subspace_size(context.solvers))
     # candidates of one solve are built as modes before the PML / rank selection: coefficients + 4 sample fields
     mode_bytes = COMPLEX128_BYTES * (unknowns + 4 * SAMPLE_POINTS * n_elements)
     factorization = eigen_factorization(context.solvers, unknowns)
     on_device = factorization in CUDSS_FACTORIZATIONS
+    polish = fem_modes_polished(factorization, unknowns)   # fem_modes.solve_fem_modes: a complex64 basis
+    subspace_size = eigen_subspace_size(context.solvers)
+    judged = (cpml_cross_section(settings_values) and not polish
+              and judged_mode_search(transverse, n_eigen, on_device, subspace_size))
+    arnoldi_vectors = arnoldi_basis_size(n_eigen, transverse, subspace_size, pml_basis(n_eigen) if judged else 0)
     factor_items = [] if on_device else host_factor_items(   # MUMPS / PARDISO: LDL^T of the complex symmetric pencil
         factorization, 'SuperLU L + U factors (FEM fill, heuristic)', fem_lu_bytes(unknowns), unknowns,
         FEM_ENTRIES_PER_ROW[order] * unknowns, symmetric=True, eigen=True, role='eigen')
@@ -1643,8 +1657,8 @@ def _modes_fem_memory_estimate(settings_values, mesh, context):
     if settings_values.get('dispersion'):   # modes_fem._solve_once: the main modes stay beside each stencil solve's
         host_items.append((f'modes kept across the dispersion stencil ({n_modes})', n_modes * mode_bytes))
     n_transient = len(transient_items)
-    polish = fem_modes_polished(factorization, unknowns)   # fem_modes.solve_fem_modes: a complex64 basis
-    _arnoldi_item(host_items, transient_items, transverse, arnoldi_vectors, context, on_device, single_basis=polish)
+    _arnoldi_item(host_items, transient_items, transverse, arnoldi_vectors, context, on_device, single_basis=polish,
+                  judged_pairs=n_eigen if judged else 0)
     basis_on_device = len(transient_items) > n_transient
     eigen = (context.solvers or {}).get(EIGEN_ROLE)
     method = cross_section_mode_method(
@@ -1662,7 +1676,8 @@ def _modes_fem_memory_estimate(settings_values, mesh, context):
         + [label for label, _ in external_items],
         basis=transient_items[-1][1] if basis_on_device else host_items[-1][0], candidates=[candidates_item[0]],
         shown=[display_item[0]], group_index=bool(settings_values.get('group_index')),
-        group_step=GROUP_RELATIVE_STEP, triangles=True, dispersion_step=_dispersion_step(settings_values))
+        group_step=GROUP_RELATIVE_STEP, triangles=True, dispersion_step=_dispersion_step(settings_values),
+        judged=judged)
     return MemoryEstimate.from_items((('mode state fields (2 x float32 per element)', 2 * FLOAT32_BYTES * n_elements),),
                                      host_items=host_items, transient_items=transient_items,
                                      external_items=external_items, external_extra=external_extra, methods=(method,))

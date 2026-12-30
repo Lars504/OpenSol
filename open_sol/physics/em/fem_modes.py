@@ -33,6 +33,10 @@ omega t - j beta z), lossy Im n_eff < 0. Host numpy (scipy inside functions)."""
 # On a cuDSS factor the device Krylov-Schur then keeps a complex64 basis (eigs single_basis: Ritz vectors ~1e-7 off, below
 # the 1e-6 ARPACK tolerance, the Rayleigh quotient squares both) and the device B is its strict lower triangle +
 # diagonal (complex symmetric by construction, probed by solvers.device_matrices; float64 without PML ring and loss).
+# PML ring on a double host factor: the search stops once the answer is accurate and complete (solvers/wanted_pairs),
+# not when every pair of the PML cluster is. The PML share it judges by needs H_t: for any e_t the second row of the
+# pencil gives e_z = K^-1 G^T e_t, K = K_nu - k0^2 M_zz (one small factor of the Lagrange block, _pml_grams), and H_t ~
+# e_t - grad e_z up to a factor of the mode.
 # Walls: pec / antisymmetric faces, the outer side of a PML ring (pec, the industry-standard default exterior) and the
 # closure of PEC elements: tangential E_t and E_z fixed 0; pmc / symmetric faces natural; mirror planes = the window
 # edge. Periodic faces need a periodic mesh (not built): refused.
@@ -63,9 +67,12 @@ from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, ArpackShiftInve
 from ...solvers.direct_estimates import operator_copy_bytes, solve_buffer_bytes, solve_peak_bytes
 from ...solvers.host_direct import HOST_DIRECT_FACTORIZATIONS, factor_label
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
+from ...solvers.sparse_direct import SparseDirectSolver
+from ...solvers.wanted_pairs import search_answer
 from .boundaries import MIRROR_TYPES, BCType, _grading_values, cpml_sigma_max
 from .cross_section_modes import (_PML_MODE_FRACTION, _POWER_FLOOR, _RANK_DECIMALS, _SHIFT_RELATIVE_OFFSET,
-                                  _START_VECTOR_SEED, _THETA_FLOOR, CrossSectionSolve)
+                                  _SPLIT_DEGENERATE_GAP, _START_VECTOR_SEED, _THETA_FLOOR, CrossSectionSolve,
+                                  judged_mode_search, pml_basis)
 from .eigenfrequency import MIXED_ARPACK_TOLERANCE, MIXED_EIGS_REFINEMENTS
 from .slab_modes import _transverse_wavenumber, peak_cell
 
@@ -82,6 +89,7 @@ FEM_ENTRIES_PER_ROW = {1: 12, 2: 30}   # nonzeros per row of the assembled block
 # |beta^2| / |shift| at or below which an eigenvector is the spurious A null space (module header); a real mode this
 # close to cutoff (|n_eff| < 1e-3 |n_guess|) is dropped with it
 NULL_SPACE_RTOL = 1e-6
+_NULL_SPACE_RANK = 1e30         # minus the rank value (beta^2 / k0^2) of a null-space vector in a judged search
 _NATURAL_WALLS = frozenset({BCType.PMC, BCType.SYMMETRIC})
 PERIODIC_TEXT = ('periodic faces are not built for this physics on a triangle mesh (em_fdfd_ez and em_fdfd_hz have '
                  'them); use a tensor mesh, or pec / pmc / mirror / cpml faces')
@@ -579,6 +587,42 @@ def _transverse_device_matvec(full_matvec, n_unknowns, n_transverse):
     return apply
 
 
+def _pml_grams(layout, problem, n_transverse):
+    """share_grams of solvers.wanted_pairs: free e_t vectors (n, k) -> their (k, k) matrices of int |H_t|^2 dA over the
+    PML ring and over all elements (the diagonal ratio is FEMMode.pml_fraction)."""
+    samples, permeability = layout.samples, problem.permeability
+    axial = problem.b_free[n_transverse:]
+    coupling = axial[:, :n_transverse].tocsr()
+    # outside the eigen node's counters (its factorisations are the shifted operators'): ~1 / 100 of its work
+    factor = (SparseDirectSolver(back_end='scipy_splu', backend='cpu').factorize_host(axial[:, n_transverse:].tocsc())
+              if layout.n_unknowns > n_transverse else None)
+    n_tangential, free = layout.nedelec.n_dofs, layout.free
+    tangential_dofs, axial_dofs = layout.nedelec.element_dofs, layout.lagrange.element_dofs
+    weight = np.sqrt(samples.weights)
+    basis = np.concatenate((samples.nedelec_vectors, -samples.lagrange_gradients), axis=2)   # H_t ~ e_t - grad e_z
+    basis = np.stack((basis[..., 1] * (weight / permeability[0])[..., None],                 # h_x, h_y samples per dof
+                      basis[..., 0] * (weight / permeability[1])[..., None]), axis=1)
+    m, _, q, n_local = basis.shape
+    basis = basis.reshape(m, 2 * q, n_local)
+    ring = ~samples.in_window
+
+    def grams(vectors):
+        stacked = np.zeros((layout.n_stacked, vectors.shape[1]), dtype=np.complex128)
+        stacked[free[:n_transverse]] = vectors
+        if factor is not None:
+            load = coupling @ vectors
+            for column in range(vectors.shape[1]):
+                stacked[free[n_transverse:], column] = -factor.solve_host(load[:, column])
+        local = np.concatenate((stacked[tangential_dofs], stacked[n_tangential + axial_dofs]), axis=1)
+        fields = basis @ local   # (m, 2 q, k)
+        parts = []
+        for chosen in (ring, ~ring):
+            part = fields[chosen].reshape(-1, vectors.shape[1])
+            parts.append(np.conj(part.T) @ part)
+        return parts[0], parts[0] + parts[1]
+    return grams
+
+
 def solve_fem_modes(layout, materials, omega, n_modes, n_eff_guess=None, start_vector=None, eigen_solver=None,
                     drop_pml_modes=True) -> CrossSectionSolve:
     """CrossSectionSolve of up to n_modes FEMModes found by shift-invert near (k0 n_eff_guess)^2 (default max Re sqrt(eps
@@ -606,6 +650,7 @@ def solve_fem_modes(layout, materials, omega, n_modes, n_eff_guess=None, start_v
                                                                                           False)
     steps = MIXED_EIGS_REFINEMENTS if polish else None
     n_wanted = min(2 * int(n_modes) + 10, n_transverse - 2)
+    k0_squared = problem.k0 ** 2
     initial = _start_vector(start_vector, layout)
     initial = None if initial is None or not np.any(initial[:n_transverse] != 0) else initial[:n_transverse]
     if initial is None:   # deterministic (reproducible solves and run times), not ARPACK's process-wide random state
@@ -624,12 +669,31 @@ def solve_fem_modes(layout, materials, omega, n_modes, n_eff_guess=None, start_v
     # cuDSS / a gpu runtime: device Krylov-Schur, polished: a complex64 basis (module header; eigs_device refuses it
     # below SINGLE_BASIS_MIN_TOLERANCE, MIXED_ARPACK_TOLERANCE sits on that bound); B complex symmetric: lower triangle
     full_device = device_factor_matvec(factorization, problem.b_free, symmetric=True, refinement_steps=steps)
-    theta, vectors, applications, converged = eigen_solver.eigs(
-        apply, n_transverse, n_wanted, initial, tolerance_floor=MIXED_ARPACK_TOLERANCE if polish else 0.0,
-        device_matvec=None if full_device is None else _transverse_device_matvec(full_device, n_unknowns, n_transverse),
-        single_basis=polish)
+    judged = (drop_pml_modes and bool(np.any(layout.mesh.pml_faces)) and not polish
+              and judged_mode_search(n_transverse, n_wanted, full_device is not None, eigen_solver.subspace_size))
+    if judged:
+        def rank_value(theta):   # Re beta^2 / k0^2, the null space (dropped below) last
+            beta_squared = problem.shift - 1.0 / theta
+            return np.where(np.abs(beta_squared) <= NULL_SPACE_RTOL * abs(problem.shift), -_NULL_SPACE_RANK,
+                            np.real(beta_squared) / k0_squared)
+
+        found = search_answer(
+            eigen_solver, apply, initial, int(n_modes), rank_value,
+            lambda theta: 1.0 / (np.abs(theta) ** 2 * k0_squared),
+            _pml_grams(layout, problem, n_transverse), n_wanted, tolerance=eigen_solver.tolerance,
+            share_limit=_PML_MODE_FRACTION, rank_gap=_SPLIT_DEGENERATE_GAP, basis_of=pml_basis,
+            seed=_START_VECTOR_SEED + 1)
+        theta, vectors, applications, converged = found.theta, found.vectors, found.applications, found.settled
+        n_accurate, n_outside = found.n_accurate, found.n_outside
+    else:
+        theta, vectors, applications, converged = eigen_solver.eigs(
+            apply, n_transverse, n_wanted, initial, tolerance_floor=MIXED_ARPACK_TOLERANCE if polish else 0.0,
+            device_matvec=(None if full_device is None
+                           else _transverse_device_matvec(full_device, n_unknowns, n_transverse)),
+            single_basis=polish)
+        n_accurate, n_outside = int(np.size(theta)), 0
     if not converged:
-        warnings.append(f'ARPACK converged {np.size(theta)} of {n_wanted} eigenvalues near n_eff = {problem.guess:.6g}; '
+        warnings.append(f'ARPACK converged {n_accurate} of {n_wanted} eigenvalues near n_eff = {problem.guess:.6g}; '
                         f'modes may be missing (set the effective index guess near the wanted mode)')
     eigen_done = time.perf_counter()
     theta = np.asarray(theta, dtype=np.complex128)
@@ -647,7 +711,7 @@ def solve_fem_modes(layout, materials, omega, n_modes, n_eff_guess=None, start_v
     beta = _transverse_wavenumber(beta_squared)
     null_space = np.abs(beta_squared) <= NULL_SPACE_RTOL * abs(problem.shift)   # a mode at cutoff (module header)
     n_null_dropped = int(np.count_nonzero(null_space))
-    candidates, n_pml_dropped = [], 0
+    candidates, n_pml_dropped = [], n_outside
     for column in np.flatnonzero(~null_space):
         raw = np.zeros(layout.n_stacked, dtype=np.complex128)
         raw[layout.free] = vectors[:, column]
@@ -667,7 +731,7 @@ def solve_fem_modes(layout, materials, omega, n_modes, n_eff_guess=None, start_v
             'factor_host_bytes': factorization.host_bytes or 0, 'assembly_seconds': problem.assembly_seconds,
             'factor_seconds': factorized - started, 'eigen_seconds': eigen_done - factorized,
             'seconds': problem.assembly_seconds + finished - started, 'operator_applications': applications,
-            'eigenvalues_requested': n_wanted, 'eigenvalues_converged': int(theta.size),
+            'eigenvalues_requested': n_wanted, 'eigenvalues_converged': n_accurate,
             'pml_modes_dropped': n_pml_dropped, 'cutoff_modes_dropped': n_null_dropped, 'shift_index': problem.guess,
             'factor_kind': getattr(factorization, 'description', 'SuperLU'),
             'factor_device_bytes': int(getattr(factorization, 'device_bytes', 0)),

@@ -53,6 +53,7 @@ from .boundaries import MIRROR_TYPES, BCType, cpml_axis_profiles
 from ...solvers.arpack_shift_invert import (ArpackShiftInvertSolver, arnoldi_basis_size, device_factor_matvec,
                                             guarded_start_vector, pattern_combination)
 from ...solvers.direct_estimates import size_issue
+from ...solvers.wanted_pairs import judged_search_fits, search_answer
 from .faint_loss import first_order_shifts
 from .materials import LOSSLESS_TANGENT
 from .operators import bloch_wrap_phases, pml_stretch, yee_operators
@@ -130,6 +131,7 @@ LINE_BLOCK_BOTH_PERIODIC_TEXT = ('the line_block shifted solver cannot take two 
                                  'line axis is not block-tridiagonal); use the sparse_direct solver (Automatic)')
 _SIZE_REMEDY = ('coarsen the mesh or shrink the cross-section (a symmetric / antisymmetric mirror face halves it per '
                 'symmetry plane)')
+JUDGED_MODE_SEARCH = True       # False: every requested pair to the tolerance, as without PML (comparisons only)
 BEND_MODELS = ('exact', 'conformal')   # bend = (radius, reference_x, x_edges, model): module header
 
 
@@ -931,6 +933,20 @@ def _kept_pml_near_cut(candidates, shift, n_modes, k0):
     return float(np.real(shift) - nth.real) > KEPT_PML_CUT_FRACTION * radius
 
 
+def _pml_grams(layout, active_index):
+    """share_grams of solvers.wanted_pairs: vectors (n, k) on the active unknowns -> their (k, k) matrices of sum
+    |h|^2 dA on the PML-stretched points and on all points (the diagonal ratio is _pml_fraction)."""
+    weight = np.sqrt(np.concatenate((layout.y_face_area.ravel(), layout.x_face_area.ravel()))[active_index])
+    stretched = np.concatenate((layout.stretched_hx.ravel(), layout.stretched_hy.ravel()))[active_index]
+
+    def grams(vectors):
+        weighted = weight[:, None] * vectors
+        outside, inside = weighted[stretched], weighted[~stretched]
+        outside = np.conj(outside.T) @ outside
+        return outside, outside + np.conj(inside.T) @ inside
+    return grams
+
+
 def solve_prepared_modes(problem, n_modes, start_vector=None, eigen_solver=None, drop_pml_modes=True,
                          factorization=None, tolerance_floor=0.0, warm_guard=False, n_required=None, n_extra=0,
                          targeted=False, perturb_loss=True):
@@ -982,22 +998,16 @@ def solve_prepared_modes(problem, n_modes, start_vector=None, eigen_solver=None,
     device_matvec = device_factor_matvec(factorization, b_active.real if faint else b_active)
     floor = max(float(tolerance_floor), PML_ARPACK_TOLERANCE_FLOOR if stretched and (pml_clusters or targeted) else 0.0)
 
+    wide = mode_eigen_count(n_modes, n_unknowns)
+    judged = (pml_clusters and not real_operator
+              and judged_mode_search(n_unknowns, wide, device_matvec is not None, eigen_solver.subspace_size))
+
     def matvec(vector):
         vector = np.ravel(vector)
         return factorization.solve_host(b_values * vector if b_coupled is None else b_coupled @ vector)
 
-    def candidates_of(n_wanted, resume=None, wider_basis=0):
-        """(candidates (beta^2, beta, hx, hy), PML modes dropped, applications, converged, eigenvalues found,
-        Krylov-Schur state or None); plain eigs unless a widening may follow (eigs_resumable)."""
-        options = dict(tolerance_floor=floor, default_basis=mode_default_basis(n_wanted, pml_clusters),
-                       device_matvec=device_matvec, real=real_operator)
-        if wider_basis:   # a gpu runtime: the device Krylov-Schur, its rows reserved for the wide basis
-            theta, vectors, applications, converged, state = eigen_solver.eigs_resumable(
-                matvec, n_unknowns, n_wanted, initial, resume=resume, wider_basis=wider_basis, **options)
-        else:   # a gpu runtime: the device Krylov-Schur
-            theta, vectors, applications, converged = eigen_solver.eigs(matvec, n_unknowns, n_wanted, initial,
-                                                                        **options)
-            state = None
+    def found_modes(theta, vectors):
+        """(candidates (beta^2, beta, hx, hy), PML modes dropped) of Ritz pairs."""
         theta = np.asarray(theta, dtype=np.complex128)
         usable = np.isfinite(theta) & (np.abs(theta) > _THETA_FLOOR * float(np.max(np.abs(theta), initial=0.0)))
         beta_squared = shift + 1.0 / theta[usable]
@@ -1015,11 +1025,38 @@ def solve_prepared_modes(problem, n_modes, start_vector=None, eigen_solver=None,
                 n_dropped += 1
                 continue
             found.append((beta_squared[column], beta[column], hx, hy))
-        return found, n_dropped, applications, converged, int(theta.size), state
+        return found, n_dropped
+
+    def candidates_of(n_wanted, resume=None, wider_basis=0):
+        """(*found_modes, applications, converged, eigenvalues found, Krylov-Schur state or None); plain eigs unless a
+        widening may follow (eigs_resumable)."""
+        options = dict(tolerance_floor=floor, default_basis=mode_default_basis(n_wanted, pml_clusters),
+                       device_matvec=device_matvec, real=real_operator)
+        if wider_basis:   # a gpu runtime: the device Krylov-Schur, its rows reserved for the wide basis
+            theta, vectors, applications, converged, state = eigen_solver.eigs_resumable(
+                matvec, n_unknowns, n_wanted, initial, resume=resume, wider_basis=wider_basis, **options)
+        else:   # a gpu runtime: the device Krylov-Schur
+            theta, vectors, applications, converged = eigen_solver.eigs(matvec, n_unknowns, n_wanted, initial,
+                                                                        **options)
+            state = None
+        return *found_modes(theta, vectors), applications, converged, int(np.size(theta)), state
 
     if targeted:   # one pass of scipy's basis: the tracked modes dominate theta by ~|beta^2 - beta_other^2| / |d beta^2|
         n_wanted = min(int(n_modes), n_unknowns - 2)
         candidates, n_pml_dropped, applications, converged, n_converged, _ = candidates_of(n_wanted)
+    elif judged:
+        k0 = system.k0
+        found = search_answer(
+            eigen_solver, matvec, initial, int(n_modes) + int(n_extra),
+            lambda theta: np.real(shift + 1.0 / theta) / k0 ** 2, lambda theta: 1.0 / (np.abs(theta) * k0) ** 2,
+            _pml_grams(layout, active_index), wide,
+            narrow=mode_eigen_count(n_modes, n_unknowns, problem.default_shift_above_spectrum),
+            n_required=int(n_modes if n_required is None else n_required), tolerance=max(eigen_solver.tolerance, floor),
+            share_limit=_PML_MODE_FRACTION, rank_gap=_SPLIT_DEGENERATE_GAP, basis_of=pml_basis,
+            seed=_START_VECTOR_SEED + 1)
+        n_wanted, n_pml_dropped, applications = found.n_wanted, found.n_outside, found.applications
+        converged, n_converged = found.settled, found.n_accurate
+        candidates, _ = found_modes(found.theta, found.vectors)
     else:
         # narrow: the default shift above the spectrum (em_modes n + 4, EME keeping its PML modes n + 6; estimators:
         # wide); a CPML narrow solve may widen, so its route and basis rows are those of the wide basis (resumed)
@@ -1027,7 +1064,6 @@ def solve_prepared_modes(problem, n_modes, start_vector=None, eigen_solver=None,
         narrow = problem.default_shift_above_spectrum
         required = int(n_modes if n_required is None else n_required)
         n_wanted = mode_eigen_count(n_modes, n_unknowns, narrow, keep_pml_modes=not drop_pml_modes)
-        wide = mode_eigen_count(n_modes, n_unknowns)
         may_widen = n_wanted < wide and stretched
         wide_basis = (arnoldi_basis_size(wide, n_unknowns, eigen_solver.subspace_size,
                                          mode_default_basis(wide, pml_clusters)) if may_widen else 0)
@@ -1082,6 +1118,19 @@ def mode_default_basis(n_wanted, pml_clusters):
     """Arnoldi default_basis of a cross-section mode solve (CPU, also the estimators): PML_ARNOLDI_BASIS_PER_WANTED x
     n_wanted when PML modes are dropped on a CPML cross-section, else 0 (scipy's)."""
     return PML_ARNOLDI_BASIS_PER_WANTED * int(n_wanted) if pml_clusters else 0
+
+
+def pml_basis(n_wanted):
+    """mode_default_basis of a CPML cross-section whose PML modes are dropped."""
+    return mode_default_basis(n_wanted, True)
+
+
+def judged_mode_search(n_unknowns, n_wanted, on_device, subspace_size=0) -> bool:
+    """Whether the search of a cross-section whose PML modes are dropped stops once the wanted modes are accurate and
+    complete (solvers/wanted_pairs), not when all n_wanted pairs of the PML cluster are; on the host, also on a gpu
+    runtime. A cuDSS factor (on_device) keeps the device search of all pairs. Fem_modes and the estimators too."""
+    return (JUDGED_MODE_SEARCH and not on_device
+            and judged_search_fits(n_unknowns, n_wanted, pml_basis(n_wanted), subspace_size))
 
 
 def cpml_cross_section(settings_values):

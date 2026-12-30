@@ -87,7 +87,7 @@ class FEMModePhysics(_ModeStudyMixin, TriangleEMPhysics):
                 f'{info["n_unknowns"]:,} unknowns ({degree} elements on {info["n_elements"]:,} triangles), solve '
                 f'{self.last_solve_seconds:.3g} s{self._stencil_text()} ({factor}; '
                 f'eigs {info["eigen_seconds"]:.3g} s, {info["operator_applications"]} operator applications, '
-                f'{info["eigenvalues_converged"]} of {info["eigenvalues_requested"]} eigenvalues, '
+                f'{info["eigenvalues_converged"]} of {info["eigenvalues_requested"]} eigenvalues to full accuracy, '
                 f'{info["pml_modes_dropped"]} PML modes dropped)')
 
     def error_indicator(self):

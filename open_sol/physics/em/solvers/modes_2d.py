@@ -528,7 +528,8 @@ class ModePhysics(_ModeStudyMixin, PhysicsSolver):
                 f'solve {self.last_solve_seconds:.3g} s{self._stencil_text()} '
                 f'({factor}; eigs {info["eigen_seconds"]:.3g} s, '
                 f'{info["operator_applications"]} operator applications, {info["eigenvalues_converged"]} of '
-                f'{info["eigenvalues_requested"]} eigenvalues, {info["pml_modes_dropped"]} PML modes dropped)')
+                f'{info["eigenvalues_requested"]} eigenvalues to full accuracy, '
+                f'{info["pml_modes_dropped"]} PML modes dropped)')
 
     def work_counters(self):
         """Work of every solve so far (summary 'solvers' physics counters; the eigen role's ARPACK counts, group-index

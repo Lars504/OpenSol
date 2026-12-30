@@ -10,6 +10,7 @@ from ...solvers.arpack_shift_invert import (APPLICATIONS_PER_BASIS_GUESS, MIXED_
 from ...solvers.line_block import FACTORISATIONS_ITEM as LINE_BLOCK_FACTORISATIONS_ITEM
 from ...solvers.solve_steps import PencilNotation, direct_solve_steps, recycled_gmres_step, shift_invert_steps
 from ...solvers.sparse_direct import HOST_FACTOR_BACK_ENDS
+from ...solvers.wanted_pairs import JUDGED_APPLICATIONS_PER_BASIS
 from .solve_methods_fdfd import DUAL_AREAS, curl_curl_formulation, symmetrized_factorise
 
 # run-time item labels of the recipes (definition_modes, definition_conical) the solve methods name
@@ -123,7 +124,7 @@ def cross_section_mode_method(*, unknowns, unknowns_text, row_entries, wavelengt
                               n_basis, basis_setting, tolerance, n_eff_guess, factorization, symmetric, krylov_schur,
                               basis_on_device, assembled, assembly_work, factor, basis, applied=(), candidates=(),
                               shown=(), group_index=False, group_step=0.0, real=False, triangles=False,
-                              line_block=None, detached=False, dispersion_step=None) -> SolveMethod:
+                              line_block=None, detached=False, dispersion_step=None, judged=False) -> SolveMethod:
     """SolveMethod of em_modes' mode solves (cross_section_modes.solve_prepared_modes on tensor meshes, fem_modes.
     solve_fem_modes on triangles), mirroring their branches: unknowns (unknowns_text completes 'The field is ...'),
     stored entries per matrix row, the solved wavelengths [m], n_modes / mode_index / n_eff_guess (None: the highest
@@ -135,7 +136,8 @@ def cross_section_mode_method(*, unknowns, unknowns_text, row_entries, wavelengt
     ones under line_block (triangles: assemblies only); real: a real own factor; line_block: (precision, operators per
     batch) of a 'shifted' line-block node (its factor labels in `factor`); detached: shg / bend overlap solves beside
     it; dispersion_step: the dispersion stencil's relative step h (None: off; it replaces the group-index step:
-    searches at omega (1 + s h), s = +-1, +-2, full solves on triangles)."""
+    searches at omega (1 + s h), s = +-1, +-2, full solves on triangles); judged: the search stops once the kept modes
+    are accurate and complete (cross_section_modes.judged_mode_search)."""
     # factorisations per wavelength (cross_section_modes.mode_step_betas, as definition_modes._time_estimate prices
     # them): the main search, then per frequency step one targeted shift per tracked mode (an upper figure: close modes
     # share one) when group_targeted, else one full search; a line-block batch always runs the full searches;
@@ -145,7 +147,8 @@ def cross_section_mode_method(*, unknowns, unknowns_text, row_entries, wavelengt
     per_wavelength, upper = 1, False
     if n_steps and not triangles:
         from .cross_section_modes import group_targeted
-        if line_block is None and group_targeted(int(n_modes), APPLICATIONS_PER_BASIS_GUESS * int(n_basis)):
+        per_basis = JUDGED_APPLICATIONS_PER_BASIS if judged else APPLICATIONS_PER_BASIS_GUESS
+        if line_block is None and group_targeted(int(n_modes), per_basis * int(n_basis)):
             per_wavelength, upper = 1 + n_steps * int(n_modes), True
         else:
             per_wavelength = 1 + n_steps
@@ -166,9 +169,9 @@ def cross_section_mode_method(*, unknowns, unknowns_text, row_entries, wavelengt
     factorise, iterate = shift_invert_steps(
         'eigen', factorization, unknowns=unknowns, symmetric=symmetric, wanted=f'the modes near {target}',
         n_wanted=n_wanted, n_basis=n_basis, lanczos=False, basis_on_device=basis_on_device,
-        krylov_schur=krylov_schur, tolerance=tolerance, shifts=len(wavelengths) * per_wavelength, factor=factor,
-        applied=applied, basis=(basis,), until='select', notation=MODE_PENCILS[bool(triangles)],
-        refined_once=polished)
+        krylov_schur=krylov_schur or judged, tolerance=tolerance, judged=judged,
+        shifts=len(wavelengths) * per_wavelength, factor=factor, applied=applied, basis=(basis,),
+        until='select', notation=MODE_PENCILS[bool(triangles)], refined_once=polished)
     if per_wavelength > 1:
         factorise = replace(factorise, title=factorise.title.replace(
             f'at each of the {len(wavelengths) * per_wavelength} targets',

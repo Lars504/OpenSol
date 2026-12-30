@@ -23,13 +23,14 @@ from .definition_common import (BOTH_GRIDS, CPML_BC_HELP, DEFAULT_WAVELENGTH, EM
                                 scipy_issues, shortest_solved_wavelength, source_slot_docs, unused_wavelength_issues,
                                 write_dispersive_materials)
 from .cross_section_modes import (BEND_MODELS, GROUP_TARGETED_APPLICATIONS, LINE_BLOCK_BOTH_PERIODIC_TEXT,
-                                  cpml_cross_section, group_targeted, line_block_axis, mode_default_basis,
-                                  mode_eigen_count, size_issue_for)
+                                  cpml_cross_section, group_targeted, judged_mode_search, line_block_axis,
+                                  mode_default_basis, mode_eigen_count, pml_basis, size_issue_for)
 from .definition_bloch import bloch_active_axes, bloch_params, fdfd_bloch_issues, fdfd_domain_requirements
 from .definition_quantum_em import cavity_drive_feature, modes_loss_budget_feature, quantum_readout_feature
 from .fibre_coupling import (FIBRE_MODES, FIBRE_POLARIZATIONS, LP11_CUTOFF_V, fibre_coupling_bytes,
                              fibre_coupling_result, gaussian_fibre, step_index_fibre)
-from .fem_modes import DISCRETIZATION_ORDERS, FEM_ENTRIES_PER_ROW, FEM_LU_FILL_FACTOR, PERIODIC_TEXT, estimated_unknowns
+from .fem_modes import (DISCRETIZATION_ORDERS, FEM_ENTRIES_PER_ROW, FEM_LU_FILL_FACTOR, PERIODIC_TEXT,
+                        estimated_transverse_unknowns, estimated_unknowns)
 from .materials import EM_MATERIAL_SCHEMAS, GYRATION_ARRAYS
 from .memory_estimates import (cross_section_row_entries, fem_modes_polished, modes_memory_estimate,
                                pec_memory_estimate)
@@ -1048,8 +1049,15 @@ def _time_estimate(settings_values, mesh, context):
         # Krylov-Schur around the host solve (gpu run, large basis) stay complex
         from ...model.definition_helpers import eigen_subspace_size
         from ...solvers.arpack_shift_invert import APPLICATIONS_PER_BASIS_GUESS, arnoldi_basis_size, device_arnoldi_fits
+        from ...solvers.wanted_pairs import JUDGED_APPLICATIONS_PER_BASIS
         from .memory_estimates import real_cross_section_solve
-        basis = arnoldi_basis_size(eigenpairs, int(unknowns), eigen_subspace_size(context.solvers), default_basis)
+        subspace_size = eigen_subspace_size(context.solvers)
+        basis = arnoldi_basis_size(eigenpairs, int(unknowns), subspace_size, default_basis)
+        judged = cpml_cross_section(settings_values) and judged_mode_search(
+            int(unknowns), eigenpairs, eigen_factorization(context.solvers) in CUDSS_FACTORIZATIONS, subspace_size)
+        per_basis = JUDGED_APPLICATIONS_PER_BASIS if judged else APPLICATIONS_PER_BASIS_GUESS
+        if judged:   # the host Krylov-Schur, also on a gpu runtime
+            common['run_backend'] = 'cpu'
         device_krylov = context.backend == 'gpu' and device_arnoldi_fits(unknowns, basis, host_matvec=True)
         if (eigen_factorization(context.solvers) not in CUDSS_FACTORIZATIONS and not device_krylov
                 and real_cross_section_solve(settings_values, context)):
@@ -1060,12 +1068,12 @@ def _time_estimate(settings_values, mesh, context):
         full_searches, targeted_searches = 1.0 + detached, 0.0
         if steps:
             n_shifts = int(settings_values['n_modes'])
-            if group_targeted(n_shifts, APPLICATIONS_PER_BASIS_GUESS * basis):
+            if group_targeted(n_shifts, per_basis * basis):
                 targeted_searches = float(steps * n_shifts)
             else:
                 full_searches += float(steps)
         searches = full_searches + targeted_searches
-        applications = (full_searches * APPLICATIONS_PER_BASIS_GUESS * basis
+        applications = (full_searches * per_basis * basis
                         + targeted_searches * GROUP_TARGETED_APPLICATIONS)
         host_work = dict(common, solves=points * searches, applications_per_basis=applications / (searches * basis))
         return te.combine((solves, context.solver_work('eigen', factorizations=points * searches,
@@ -1100,15 +1108,22 @@ def _triangle_time_estimate(settings_values, mesh, context):
     solves = te.TimeEstimate((te.TimeItem(FEM_MODE_ASSEMBLY_ITEM, 'solve', points, 'exact',
                                           tuple((assemblies, op) for op in assembly),
                                           counter=physics_counter(context, 'solves')),))
+    from ...model.definition_helpers import eigen_subspace_size
     host = eigen_backend_kwargs(context)
+    eigenpairs = mode_eigen_count(int(settings_values['n_modes']))
+    polished = fem_modes_polished(eigen_factorization(context.solvers), unknowns)   # its complex64 device basis
+    if cpml_cross_section(settings_values) and not polished and judged_mode_search(
+            estimated_transverse_unknowns(int(mesh.n_elements), int(mesh.n_edges), order), eigenpairs,
+            eigen_factorization(context.solvers) in CUDSS_FACTORIZATIONS, eigen_subspace_size(context.solvers)):
+        from ...solvers.wanted_pairs import JUDGED_APPLICATIONS_PER_BASIS
+        host = dict(host, run_backend='cpu', default_basis=pml_basis(eigenpairs),
+                    applications_per_basis=JUDGED_APPLICATIONS_PER_BASIS)
     return te.combine((solves, context.solver_work('eigen', unknowns=unknowns, nnz=nnz, value_bytes=16,
                                                    solves=points * (1.0 + extra_solves),
                                                    factorizations=points * (1.0 + extra_solves),
-                                                   eigenpairs=mode_eigen_count(int(settings_values['n_modes'])),
+                                                   eigenpairs=eigenpairs,
                                                    factor_scale=FEM_LU_FILL_FACTOR, solve_scale=FEM_LU_FILL_FACTOR,
-                                                   single_basis=fem_modes_polished(   # its complex64 device basis
-                                                       eigen_factorization(context.solvers), unknowns),
-                                                   **host)))
+                                                   single_basis=polished, **host)))
 
 
 EM_MODES = PhysicsType(

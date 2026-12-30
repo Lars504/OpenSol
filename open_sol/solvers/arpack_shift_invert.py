@@ -1081,11 +1081,15 @@ class ArpackShiftInvertSolver:
         return theta, vectors, search.applications, converged, search.state()
 
     def eigs_host(self, matvec, n_unknowns, n_wanted, start_vector=None, tolerance_floor=0.0,
-                  max_restarts=MAX_RESTARTS, default_basis=0, resume=None, reserve_basis=0):
+                  max_restarts=MAX_RESTARTS, default_basis=0, resume=None, reserve_basis=0, judge=None):
         """eigs_device on the host (_HostKrylovSchur, numpy matvec): the same 5-tuple, so a widening resumes the last
-        decomposition instead of a host ARPACK restart; below the DEVICE_ARNOLDI_MIN_RATIO size host ARPACK, state None."""
+        decomposition instead of a host ARPACK restart; below the DEVICE_ARNOLDI_MIN_RATIO size host ARPACK, state None.
+        judge: a judge of solvers/wanted_pairs decides at every restart instead of the tolerance and keeps the pairs
+        (theta and vectors None here; ValueError below that size)."""
         basis_size = arnoldi_basis_size(n_wanted, n_unknowns, self.subspace_size, default_basis)
         if not device_arnoldi_fits(n_unknowns, basis_size):
+            if judge is not None:
+                raise ValueError('eigs_host: a judge needs the Krylov-Schur search (device_arnoldi_fits)')
             theta, vectors, applications, converged = self._host_eigs(
                 matvec, n_unknowns, n_wanted, start_vector, tolerance_floor, max_restarts, default_basis)
             return theta, vectors, applications, converged, None
@@ -1097,7 +1101,7 @@ class ArpackShiftInvertSolver:
         try:
             # its gemv between the PARDISO solves (host_direct header); E6 thread limit on small runs
             with quiet_openblas(self.factorization), host_blas_limit(n_unknowns, self.factorization):
-                theta, vectors, converged = search.run(int(max_restarts))
+                theta, vectors, converged = search.run(int(max_restarts), judge)
         finally:
             self.total_eigen_seconds += time.perf_counter() - start
             self.n_eigen_solves += 1
@@ -1407,14 +1411,23 @@ class _KrylovSchur:
         any truncation (resume=)."""
         return self._state
 
-    def run(self, max_restarts):
+    def run(self, max_restarts, judge=None):
         """(theta, host vectors (n, k), converged): restarts until the n_wanted largest |theta| meet the tolerance
-        (ARPACK's test: Ritz estimate <= tol max(eps^(2/3), |theta|)), else the converged part after max_restarts."""
+        (ARPACK's test: Ritz estimate <= tol max(eps^(2/3), |theta|)), else the converged part after max_restarts; judge
+        (wanted_pairs.PairJudge) decides instead: (None, None, whether it stopped the search), it keeps the pairs."""
         floor = float(np.finfo(np.float64).eps) ** (2.0 / 3.0)
         restarts = 0
         while True:
             self._expand()
             schur, unitary, residual_row = self._sorted_schur()
+            if judge is not None:
+                stop = judge(schur, residual_row, lambda coefficients: self._vectors(unitary @ coefficients))
+                if stop or restarts >= max_restarts:
+                    self._state = (self.basis, self.hessenberg.copy())
+                    return None, None, stop
+                self._truncate(schur, unitary, residual_row)
+                restarts += 1
+                continue
             values, ritz = np.linalg.eig(schur[:self.keep, :self.keep])   # unit columns
             estimates = np.abs(residual_row[:self.keep] @ ritz)
             wanted = np.argsort(-np.abs(values), kind='stable')[:self.n_wanted]
