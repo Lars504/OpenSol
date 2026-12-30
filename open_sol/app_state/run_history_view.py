@@ -182,8 +182,8 @@ def value_of(run, quantity):
 
 
 def items_of(models, choice) -> list:
-    """The rows of a list before its verdict filter: the group, solver and word filters applied, without the runs that did
-    not record the quantity."""
+    """The rows of a list before its verdict filter: the group, solver and word filters applied, without completed runs that
+    did not record the quantity."""
     wanted, unwanted = [], []
     for word in choice.text.lower().split():
         if word != '-':
@@ -200,7 +200,8 @@ def items_of(models, choice) -> list:
                                  series['backend'], *series['current']['ran'].values())).lower()
                 if any(word in told for word in unwanted) or not all(word in told for word in wanted):
                     continue
-            if value_of(series['current'], choice.quantity) is not None:
+            now = series['current']
+            if value_of(now, choice.quantity) is not None or now['status'] != 'completed':
                 found.append(item_of(entry, series, choice.against, choice.quantity))
     return found
 

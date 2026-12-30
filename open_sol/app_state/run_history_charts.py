@@ -229,6 +229,14 @@ def list_chart(parts, scale_parts, choice, module, noise_seconds, width, themed=
     return draw.svg(0.0 if themed else PICTURE_MARGIN)
 
 
+def _last_completed(item, choice) -> str:
+    """What a failed run is shown with; choice.against is the last completed run or the first one."""
+    if item.series[choice.against] is None:
+        return 'no run has completed yet'
+    which = 'first' if choice.against == FIRST else 'last'
+    return f'{QUANTITIES[choice.quantity]} of the {which} completed run: {quantity_text(item.base, choice.quantity)}'
+
+
 def _list_row(draw, item, scale, choice, module, noise_seconds, narrow, label, left, right):
     height = NARROW_ROW if narrow else ROW
     draw.open_row(height, item_tip(item, choice), scope=MODEL, name=item.key, solver=series_key(item.series))
@@ -249,8 +257,7 @@ def _list_row(draw, item, scale, choice, module, noise_seconds, narrow, label, l
         _marks(draw, item, scale, choice, noise_seconds, y, kind)
     else:
         text = {NOT_COMPARABLE: reasons(item), NO_EARLIER: '',
-                NOT_COMPLETED: f'the last run that completed took {quantity_text(item.base, quantity)}'
-                if item.base is not None else 'no run has completed yet'}[item.verdict]
+                NOT_COMPLETED: _last_completed(item, choice)}[item.verdict]
         if item.verdict == NOT_COMPARABLE:
             text = f'{quantity_text(item.base, quantity)} before, not compared: {text}'
         draw.text(left, y + 4.0, text, right - left, SMALL, 'ink2')
