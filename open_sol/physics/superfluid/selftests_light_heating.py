@@ -34,7 +34,7 @@ _HEAT = {'surface_share': 1.0, 'surface_heat_to': 'film', 'absorption_rate': _AB
 _SOLID = {'solid_heat_capacity': 3e-14, 'solid_conductance': 1e-8, 'surface_share': 0.5, 'absorption_rate': _ABSORPTION}
 _DISK, _DISK_WAVE = 5e-6, (1.539e5, 1.18e3)            # radius; its wave [Hz], frequency and width
 _DISK_WARM = 500.0             # photons whose steady heat the disk has: its halves then differ by 0.2 mK
-_SLOW = 0.02                   # v0^2 / 2 [m^2/s^2] up to which its film is compared: beside the core tension counts
+_APART = 1.5                   # x the largest element: from here on its film at rest is compared
 _AROUND = 2.0 * np.cos(math.pi * (np.arange(9) + 0.5) / 9)         # driven frequencies beside the wave, in half widths
 
 
@@ -160,15 +160,22 @@ def _check(results_by_name):
         checks.add_error(f'force_from_{name}', abs(found / ratio - 1.0), 3e-4,                       # g0: 1 / Q^2
                          found=[found.real, found.imag])
 
-    # heat and flow in the film at rest, each once: -alpha / h^3 = mu_0 - (rho_s / rho) v0^2 / 2 + s (T - T0)
+    # heat and flow in the film at rest, each once: -alpha / h^3 - (sigma / rho) lap h = mu_0 - (rho_s / rho) v0^2 / 2
+    # + s (T - T0), weakly, by the test functions that end _APART element sizes from the vortex: the elements around it
+    # carry the rest of its pressure (vortex_dent)
     film = results_by_name['flow'].session.physics[_PHYSICS]
-    space, warm = film.static_space, film.film_heat.surface_temperature
-    thickness, warmer = (space.values_at_quadrature(values).ravel() for values in (
-        film.profile.thickness, warm[space.dof_entities] - _TEMPERATURE))
-    kinetic = 0.5 * (film.vortices.velocity(space) ** 2).sum(axis=-1).ravel()
-    slow = kinetic < _SLOW
-    _, thins, thickens = np.linalg.lstsq(np.stack([np.ones(slow.sum()), kinetic[slow], warmer[slow]], axis=1),
-                                         -_ALPHA / thickness[slow] ** 3, rcond=None)[0]
+    space, warm, height = film.static_space, film.film_heat.surface_temperature, film.profile.thickness
+    apart = np.linalg.norm(space.points - film.vortices.present.positions[0], axis=-1).min(axis=1)
+    beside = space.element_dofs[apart < _APART * film.element_sizes.max()]
+    chosen = np.setdiff1d(np.arange(space.n_dofs), beside)
+    terms = np.stack([space.load(values)[chosen] for values in (
+        np.ones(space.weights.shape), 0.5 * (film.vortices.velocity(space) ** 2).sum(axis=-1),
+        space.values_at_quadrature(warm[space.dof_entities] - _TEMPERATURE))], axis=1)
+    pulled = (space.load(-_ALPHA / space.values_at_quadrature(height) ** 3)
+              + film.helium.surface_tension / _RHO * (space.stiffness() @ height))[chosen]
+    (_, thins, thickens), *_ = np.linalg.lstsq(terms / np.abs(terms).max(axis=0), pulled, rcond=None)
+    thins, thickens = (value / np.abs(terms[:, k]).max() for k, value in ((1, thins), (2, thickens)))
+    checks.add('film_beside_the_vortex', len(chosen) > 0.3 * space.n_dofs, [len(chosen), space.n_dofs])
     checks.add_relative('flow_at_rest', thins, -_FRACTION, 0.01)
     checks.add_relative('heat_at_rest', thickens, _ENTROPY, 0.01)
 
