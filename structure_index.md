@@ -39,15 +39,15 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/potential/: lines 1769-1862
 - open_sol/physics/semiconductor/: lines 1864-1936
 - open_sol/physics/species/: lines 1938-1947
-- open_sol/physics/superfluid/: lines 1949-2076
-- open_sol/plane_wave/: lines 2078-2084
-- open_sol/quantum/: lines 2086-2102
-- open_sol/quantum_well/: lines 2104-2111
-- open_sol/rcwa/: lines 2113-2122
-- open_sol/solvers/: lines 2124-2148
-- open_sol/thin_film/: lines 2150-2156
-- open_sol/viz/: lines 2158-2177
-- open_sol/web/: lines 2179-2216
+- open_sol/physics/superfluid/: lines 1949-2079
+- open_sol/plane_wave/: lines 2081-2087
+- open_sol/quantum/: lines 2089-2105
+- open_sol/quantum_well/: lines 2107-2114
+- open_sol/rcwa/: lines 2116-2125
+- open_sol/solvers/: lines 2127-2151
+- open_sol/thin_film/: lines 2153-2159
+- open_sol/viz/: lines 2161-2180
+- open_sol/web/: lines 2182-2219
 
 ## open_sol/
 
@@ -2045,14 +2045,17 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `thin_film.py`: Where a film is too thick for the thin-film equations: against the bend of its wall, the body under it, the gap in front of it and its own width
 - `typed_light.py`: An optical resonance typed by its numbers (frequency, shift per film thickness, linewidth, pattern on the film) in place of a solved light model, for every film family (host numpy).
 - `volume.py`: BulkPotential: velocity potential of the superfluid helium that fills holes, slots and gaps (real finite elements on the filled mesh elements: tetrahedra, or (r, z) triangles at azimuthal order m) and its join to the film on the free ...
+- `vortex_areas.py`: How long and how often each vortex of a planar film is inside drawn areas (vortex_motion.areas)
 - `vortex_count.py`: VortexCount: how many vortices a planar superfluid film holds, from the measured splittings of its waves: signal of one quantum per wave, best weights, net number with its error
 - `vortex_crease.py`: CreaseRipple: what the mesh alone adds to the energy of a vortex that a sharp edge holds
+- `vortex_dent.py`: The whole dent of single vortices in a film at rest: what the velocity at the quadrature points misses of the pressure of their flow, as a smooth load on the elements around each
 - `vortex_drift.py`: Film in motion as its vortices feel it (runs in time): the velocity that waves, light and heat give each vortex, read from the thickness and the velocity potential of the moment by a fit over several elements
 - `vortex_energy.py`: Steps back to the energy: what keeps vortices that move for long on the lines the energy of their flow allows, on flat films and on the faces of solids
 - `vortex_flow.py`: Incompressible flow of point vortices and persistent currents on a superfluid film at rest: FilmEdges (the closed edge lines of a planar film), FilmFlow (its stream function by finite elements, the logarithms at the vortices kept analytic) ...
 - `vortex_flow_charts.py`: ChartFlow: the flow of point vortices and currents on a film over bent faces, for vortices that move: one factor for all places, closed forms in charts (film_charts) near every vortex
 - `vortex_flow_surface.py`: SurfaceFlow: the incompressible flow of point vortices, currents around edge lines and currents around handles on a film over faces of a 3D solid (its stream function by finite elements, the logarithm at each vortex kept analytic)
 - `vortex_light.py`: What light and heat do to the vortices of a film at rest: rho_s d at the temperature of every place, and how much of the energy of a vortex comes from the pull of the light, how much from the heat
+- `vortex_light_path.py`: Shift of a light resonance by the dents of vortices that move over a film at rest: one fixed field per light and two flows per place, no solve of the film
 - `vortex_motion.py`: Motion of point vortices on a planar superfluid film: carried by the local superfluid velocity, slowed by mutual friction with the resting normal fluid, held by pins, released by holes and edges, born in pairs where the flow is fast, ...
 - `vortex_motion_surface.py`: SurfaceMotion: single vortices that drift over the film on the faces of a 3D solid, over its edges, and stay where a sharp edge, a pinning site or a rough surface holds them
 - `vortex_orbits.py`: Vortices that circle in a trap on a film at rest: OrbitLog finds their turns, since when they are held, how fast they circle and how the orbit shrinks; StillFlow is the velocity of a single one as a smooth function of its place
