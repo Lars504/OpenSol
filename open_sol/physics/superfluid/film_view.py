@@ -16,7 +16,8 @@ import numpy as np
 from ...core.backend import to_host
 from ...core.constants import K_B
 from ...core.film_scene import (ABSENT, NOT_DRAWN, NOT_JOINED, ROUGH, ROUGH_ROUND, FilmBody, FilmCorner, FilmCurrent,
-                                FilmMirror, FilmMovingFlow, FilmPin, FilmScene, FilmSnapshots, FilmTrap, FilmVortex, FilmVortexEnergy, FilmWave,
+                                FilmMirror, FilmMovingFlow, FilmPin, FilmScene, FilmSnapshots, FilmTrap, FilmVortex, FilmVortexEnergy, FilmVortexSignal,
+                                FilmWave,
                                 wave_direction)
 from ...core.solver_base import ResultNotSolved
 from .laws import CIRCULATION_QUANTUM
@@ -906,6 +907,19 @@ def film_traps(solver) -> tuple:
     return sorted(traps, key=lambda trap: (not trap.number, -trap.depth)), energies
 
 
+def film_signals(solver) -> list:
+    """[FilmVortexSignal] of the pairs of the last resonance solve: the field vortex_signal of their waves."""
+    record, response = solver.splitting_record, None if solver.vortices is None else solver.vortices.response
+    if record is None or response is None or solver.eigen_solve is None or record.solve is not solver.eigen_solve:
+        return []
+    pairs = {}                                 # number at rest -> its waves
+    for resonance in solver.eigen_solve.resonances:
+        if resonance.number in record.pairs:
+            pairs.setdefault(record.pairs[resonance.number][0], []).append(resonance)
+    return [FilmVortexSignal([int(own.number) for own in waves], float(np.mean([own.frequency for own in waves])),
+                             response.pair_map(at_rest)) for at_rest, waves in pairs.items()]
+
+
 def film_light(space, patterns) -> np.ndarray | None:
     """(n,) light of all light_pattern.LightPattern on the film over its largest value; None without one."""
     if not patterns:
@@ -987,7 +1001,8 @@ def film_scene(solver, title='', vortex_history=None, light_patterns=()) -> Film
         azimuthal_order=int(solver.azimuthal_order), bodies=bodies, waves=waves,
         snapshots=snapshots, flow=flow, moving_flow=moving,
         critical_speed=float(speeds.min()), vortices=vortices, pins=pins,
-        currents=currents, traps=traps, vortex_energies=vortex_energies, light=film_light(space, light_patterns),
+        currents=currents, traps=traps, vortex_energies=vortex_energies,
+        vortex_signals=film_signals(solver), light=film_light(space, light_patterns),
         light_heating_left_out=bool(light_patterns) and solver.film_heat.surface_temperature is None,
         corners=corners, mirrors=mirrors, solid_shapes=shapes, title=title, notes=notes)
     for wave in scene.waves:

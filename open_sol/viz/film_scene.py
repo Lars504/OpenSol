@@ -7,11 +7,11 @@ import numpy as np
 
 from ..core.film_scene import (ABSENT, FREE, KINDS, MASS_NOTE, NOT_DRAWN, NOT_JOINED, PATTERNS, ROUGH, ROUGH_ROUND, FilmBody,
                                FilmCorner, FilmCurrent, FilmMirror, FilmMovingFlow, FilmPin, FilmScene, FilmSnapshots, FilmTrap, FilmVortex,
-                               FilmVortexEnergy, FilmWave, wave_direction, wave_values)
+                               FilmVortexEnergy, FilmVortexSignal, FilmWave, wave_direction, wave_values)
 
 __all__ = ['ABSENT', 'FREE', 'KINDS', 'MASS_NOTE', 'NOT_DRAWN', 'NOT_JOINED', 'PATTERNS', 'ROUGH', 'ROUGH_ROUND', 'FilmBody', 'FilmCorner',
            'FilmCurrent', 'FilmMirror', 'FilmMovingFlow', 'FilmPin', 'FilmScene', 'FilmSnapshots', 'FilmTrap', 'FilmVortex',
-           'FilmVortexEnergy', 'FilmWave', 'wave_direction', 'wave_values', 'surface_points', 'turned',
+           'FilmVortexEnergy', 'FilmVortexSignal', 'FilmWave', 'wave_direction', 'wave_values', 'surface_points', 'turned',
            'turned_cells', 'synthetic_disk', 'synthetic_sphere']
 
 # One look for figures and page: light to dark = thin to thick, blue - grey - red = trough - rest - crest; the two

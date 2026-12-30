@@ -1,5 +1,6 @@
-"""Self-test of the helium film page (viz.film_viewer): the written page holds the scene's own numbers, large films are
-thinned to real nodes, wrong settings are refused. A made-up scene, no model run, no picture."""
+"""Self-tests of the helium film page (viz.film_viewer) and of the page of curves and tables (viz.curve_viewer): the
+written page holds the given numbers, large data is thinned and says so, wrong settings are refused. Made-up data, no
+model run, no picture."""
 import base64
 import dataclasses
 import json
@@ -16,8 +17,8 @@ from .selftest_helpers import SubChecks
 def _check_page(_results):
     from ..core.constants import K_B
     from ..viz import film_viewer
-    from ..viz.film_scene import (FilmCorner, FilmMovingFlow, FilmScene, FilmTrap, FilmVortexEnergy, synthetic_disk,
-                                  synthetic_sphere)
+    from ..viz.film_scene import (FilmCorner, FilmMovingFlow, FilmScene, FilmTrap, FilmVortexEnergy, FilmVortexSignal,
+                                  synthetic_disk, synthetic_sphere)
     checks = SubChecks()
 
     def decoded(text, dtype):
@@ -93,6 +94,14 @@ def _check_page(_results):
     checks.add('time held says what it leaves out', page['traps'][0]['text'].endswith('without heating by the light'),
                page['traps'][0]['text'])
 
+    refused('splitting without a map', 'vortex_signal', view={'show': 'signal'})
+    split = FilmScene.from_arrays(dataclasses.replace(
+        scene, vortex_signals=[FilmVortexSignal([1, 2], 8.2e4, 1e7 * scene.positions[:, 0])]).to_arrays())
+    signal, = film_viewer.film_page_data(split, figure={'view': {'show': 'signal', 'wave': 1}})['signals']
+    checks.add_error('splitting by one vortex', np.abs(decoded(signal['hertz'], '<f4') / (
+        1e7 * np.abs(scene.positions[:, 0]).max()) - scene.positions[:, 0] / np.abs(scene.positions[:, 0]).max()).max(),
+        1e-6)
+
     refused('unknown setting', 'axis_font', axis_font=3)
     refused('unknown view setting', 'colour', view={'colour': 'wave'})
     refused('wave that is not there', 'waves [1]', view={'wave': 7})
@@ -126,14 +135,60 @@ def _check_page(_results):
     return checks.result()
 
 
+def _check_curves(_results):
+    from ..viz import curve_viewer
+    checks = SubChecks()
+    x = np.linspace(1.5e-6, 1.6e-6, 7)
+    level = np.where(np.arange(7) == 3, np.nan, 1e3 * x)
+    curve = {'kind': 'xy', 'x': x, 'series': {'a </script> b': level, 'field': level + 1j}, 'x_label': 'Wavelength',
+             'x_unit': 'm', 'y_label': 'Level', 'notes': ['a note']}
+    table = {'kind': 'table', 'columns': ['mode', 'frequency', 'name'], 'units': ['1', 'Hz', ''],
+             'rows': [[1, 2.5e6, '(0,1)'], [2, None, '=x'], [3, float('inf'), None]]}
+    plots = [curve_viewer.CurvePlot(label, result, notes=tuple(result.get('notes', ())))
+             for label, result in (('curves', curve), ('rows', table))]
+    with tempfile.TemporaryDirectory() as folder:
+        text = Path(curve_viewer.write_curve_viewer(Path(folder) / 'em.trans', plots, title='<b>')).read_text('utf-8')
+        checks.add('dots of the name kept', (Path(folder) / 'em.trans.html').is_file())
+    checks.add('no address of another site', not re.search(r'(src|href)\s*=\s*["\']?(https?:)?//', text))
+    data = json.loads(re.search(r'type="application/json"[^>]*>(.*?)</script>', text, re.S).group(1))
+    drawn, rows = data['plots']
+
+    def numbers(column):
+        return np.frombuffer(base64.b64decode(column['data']), dtype='<f8')
+
+    names = [column['name'] for column in drawn['columns']]
+    checks.add('names and notes kept', names == ['Wavelength', 'a </script> b', 'field (real part)',
+                                                 'field (imaginary part)'] and 'a note' in str(drawn['notes']), str(names))
+    checks.add('numbers of the curves', all(np.array_equal(numbers(column), given, equal_nan=True) for column, given in
+                                            zip(drawn['columns'], (x, level, level, np.ones(7)))))
+    checks.add('numbers of the table', np.array_equal(numbers(rows['columns'][1]), [2.5e6, np.nan, np.inf], equal_nan=True)
+               and rows['columns'][2]['cells'] == ['(0,1)', '=x', None], str(rows['columns'])[:300])
+    try:
+        curve_viewer.curve_page_data(plots, figure={'colorbar': 'right'})
+    except ValueError as exc:
+        checks.add('unknown setting', 'colorbar' in str(exc), str(exc))
+    else:
+        checks.add('unknown setting', False, 'accepted')
+    return checks.result()
+
+
 FILM_PAGE_SELFTEST_CASES = (
+    SelfTestCase(
+        name='curve_page',
+        label='Page of curves and tables: numbers, names and gaps arrive unchanged',
+        description='CPU checks of viz.curve_viewer on a made-up xy and a table result (no model run, no picture): one '
+                    'file without outside addresses that holds every number, NaN, inf, empty and text cell and the '
+                    'parts of complex curves; an unknown setting is refused. error = number of failed sub-checks, '
+                    'tolerance 0.',
+        specs=lambda: {},
+        check=_check_curves),
     SelfTestCase(
         name='film_page',
         label='Helium film page: the scene arrives unchanged, thinning, refused settings',
         description='CPU checks of viz.film_viewer on made-up scenes (no model run, no picture): the written page is '
                     'one file without outside addresses whose data give back the positions, cells, thickness (1e-6), '
                     'the wave, the run in time and the flow of moving vortices (int16, 1e-4), the vortices, depth and '
-                    'rise of a corner, the energy of a vortex over its place and the traps; a film above the node '
+                    'rise of a corner, the energy of a vortex over its place, the splitting by one and the traps; a film above the node '
                     'limit keeps real nodes, its area to 20 % and says so; '
                     'unknown settings, a wave that is not there and values out of range are refused. error = number '
                     'of failed sub-checks, tolerance 0.',

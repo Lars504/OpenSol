@@ -231,7 +231,8 @@ Drag to turn · Right- or Shift-drag to pan · Scroll to zoom · Point at the fi
         <button id="show_wave" title="Height of the wave, or the change of height in a run in time (2)">Wave</button>
         <button id="show_speed" title="Speed of the superfluid flow (3)">Flow speed</button>
         <button id="show_temperature" title="Change of the temperature in a run in time with a heat pulse (5)">Temperature</button>
-        <button id="show_energy" title="Energy of one vortex over the place where it sits: traps are dark (4)">Vortex energy</button></div>
+        <button id="show_energy" title="Energy of one vortex over the place where it sits: traps are dark (4)">Vortex energy</button>
+        <button id="show_signal" title="How far one vortex splits a pair of waves, over the place where it sits (6)">Splitting</button></div>
       <h2 id="moveshead">What moves</h2>
       <div class="moves" id="moves"></div>
       <div class="moves" id="states"></div>
@@ -406,7 +407,7 @@ const RUN_SPAN = (() => { const t = [...(RUN.times || []), ...VORTICES.flatMap((
 // interpolated; vortexFlow then adds the own flow back where the vortex is (a core as soft as the cells resolve it)
 const MOVING = DATA.moving_flow && !RUN.velocity ? { ...DATA.moving_flow } : null;
 // traps of vortices and the energy of one vortex over its place [K] above that in the deepest trap (planar films)
-const ENERGIES = DATA.energies.map((e) => ({ ...e, kelvin: f32(e.kelvin) })), LIGHT = DATA.light ? f32(DATA.light) : null;
+const ENERGIES = DATA.energies.map((e) => ({ ...e, kelvin: f32(e.kelvin) })), SIGNALS = DATA.signals.map((e) => ({ ...e, hertz: widened(f32(e.hertz)) })), LIGHT = DATA.light ? f32(DATA.light) : null;
 const TRAPS = DATA.traps.map((t, i) => ({ ...t, index: i, normal: UP_AXIS, name: t.number ? (LIGHT ? 'Light trap ' : 'Trap ') + t.number : 'Trap read off the map' }));
 const WINDOW = DATA.window;                    // where the vortices move, when that is a small part of the film
 const FREE = -1, ROUGH = -2, ABSENT = -3, ROUGH_ROUND = -4;      // what holds a vortex: core/film_scene.py; >= 0: a pin
@@ -523,7 +524,7 @@ function boundaryEdges(C, pick) {
 const VIEW = (DATA.figure && DATA.figure.view) || {};
 const STILL = 1.2;                           // seconds a wave stands at its largest height when it is first shown
 const CAN = { wave: WAVES.length > 0 || RUN.largest > 0, speed: !!FLOW || !!RUN.velocity || !!MOVING,
-              energy: ENERGIES.length > 0, temperature: !!RUN.warmth, whirls: VORTICES.length > 0 || CURRENTS.length > 0, mirror: DATA.mirrors.length > 0 };
+              energy: ENERGIES.length > 0, signal: SIGNALS.length > 0, temperature: !!RUN.warmth, whirls: VORTICES.length > 0 || CURRENTS.length > 0, mirror: DATA.mirrors.length > 0 };
 const NICE_LIFT = (() => {
   // a share of the picture's size, and never more than half the thinnest solid
   let thin = SIZE;
@@ -544,18 +545,20 @@ const state = {
   cut: TURN ? (VIEW.cut !== undefined ? VIEW.cut : 100) : 0, vortices: VIEW.vortices !== false, flow: VIEW.flow !== false,
   mirror: CAN.mirror && VIEW.mirror !== false, solid: VIEW.solid !== false, axes: !!VIEW.axes, contours: !!VIEW.contours, spin: false,
   traps: VIEW.traps !== false, energy: 0,      // energy: which of the maps (one per sense where a current tells the senses apart)
+  signal: Math.max(SIGNALS.findIndex((e) => e.waves.includes(VIEW.wave)), 0),   // which pair of waves
   corner: VIEW.corner !== false, print: VIEW.print || 0,
 };
 function movesWave() { return typeof state.move === 'number'; }
+function placeMap() { return state.show === 'energy' || state.show === 'signal'; }   // a number of one vortex over its place: no wave, no flow
 function runTime() { return state.move === 'run' ? state.time : null; }
 function flowKnown() { return CAN.speed && (state.move === 'run' ? !!RUN.velocity || !!MOVING || (!DRIFT && !!FLOW) : !!FLOW); }   // at the moment shown
 const waveHere = () => movesWave() || (state.move === 'run' && RUN.largest > 0);
 let lastWave = 0;                            // the wave that 'Wave' goes back to
-function showable(what) { return what === 'thickness' || (what === 'energy' ? CAN.energy : what === 'speed' ? flowKnown() : what === 'temperature' ? CAN.temperature : waveHere() || WAVES.length > 0); }
+function showable(what) { return what === 'thickness' || (what === 'energy' ? CAN.energy : what === 'signal' ? CAN.signal : what === 'speed' ? flowKnown() : what === 'temperature' ? CAN.temperature : waveHere() || WAVES.length > 0); }
 state.show = VIEW.show && showable(VIEW.show) ? VIEW.show : waveHere() ? 'wave' : CAN.energy ? 'energy' : 'thickness';
 if (VIEW.trap) state.energy = TRAPS[VIEW.trap - 1].map;
 else if (CAN.energy) { const v = VORTICES.find((q) => q.moves) || VORTICES[0]; state.energy = Math.max(v ? ENERGIES.findIndex((e) => !e.sense || e.sense === v.sign) : 0, 0); }
-if ((state.show === 'speed' || state.show === 'energy') && movesWave()) { lastWave = state.move; state.move = 'rest'; }   // the steady flow has no wave
+if ((state.show === 'speed' || placeMap()) && movesWave()) { lastWave = state.move; state.move = state.show === 'signal' && DRIFT ? 'run' : 'rest'; }   // the steady flow has no wave
 if (state.show === 'temperature') state.move = 'run';
 if (movesWave() && VIEW.phase === undefined) state.theta = crestPhase(WAVES[state.move]);   // opens on the largest height, held for state.still seconds
 const savedTheme = store('theme');
@@ -618,6 +621,7 @@ const SPEED_TOP = (() => {                                    // of the steady f
 function speedTop() { return state.move === 'run' ? SPEED_TOP.run : SPEED_TOP; }
 function autoLimits() {
   if (state.show === 'energy') return ENERGIES[state.energy].limits;
+  if (state.show === 'signal') { const v = SIGNALS[state.signal].hertz; let a = 0; for (let i = 0; i < N; i++) if (inFilm[i]) a = Math.max(a, Math.abs(v[i])); return [-(a || 1), a || 1]; }
   if (state.show === 'speed') return [0, speedTop().p98 || 1];
   if (state.show === 'temperature') return RUN.warmest;
   if (state.show === 'wave') { const a = (waveUnit() || 1) * (movesWave() ? waveReach(WAVES[state.move]) : 1); return [-a, a]; }
@@ -630,11 +634,11 @@ function autoLimits() {
 }
 let limitsKept = { key: '', value: null };
 function limits() {
-  const key = state.show + '|' + state.move + '|' + state.energy;
+  const key = state.show + '|' + state.move + '|' + state.energy + '|' + state.signal;
   if (limitsKept.key !== key) limitsKept = { key, value: autoLimits() };
   const auto = limitsKept.value;
   const out = [fig.color_min === null ? auto[0] : fig.color_min, fig.color_max === null ? auto[1] : fig.color_max];
-  if (state.show === 'wave' && (fig.color_min === null) !== (fig.color_max === null)) { const m = Math.abs(fig.color_min === null ? out[1] : out[0]); return [-m, m]; }
+  if ((state.show === 'wave' || state.show === 'signal') && (fig.color_min === null) !== (fig.color_max === null)) { const m = Math.abs(fig.color_min === null ? out[1] : out[0]); return [-m, m]; }
   return out[1] > out[0] ? out : auto;
 }
 function stops() { return DATA.colors[state.show]; }
@@ -1057,7 +1061,7 @@ function bendWave(reach) {                   // waves that stand far over `reach
 }
 function setWave() {
   // the wave arrays of what moves: a wave's two parts, or the change of height at the time of the run
-  const energy = state.show === 'energy' ? ENERGIES[state.energy].kelvin : null, key = (state.move === 'run' ? 'run' + state.time : String(state.move)) + (energy ? '|energy' + state.energy : state.show === 'temperature' ? '|temperature' : '');
+  const map = state.show === 'energy' ? ENERGIES[state.energy].kelvin : state.show === 'signal' ? SIGNALS[state.signal].hertz : null, key = (state.move === 'run' ? 'run' + state.time : String(state.move)) + (map ? '|' + state.show + state[state.show] : state.show === 'temperature' ? '|temperature' : '');
   if (key === waveKept) return; waveKept = key;
   const part = new Float32Array(N), slopes = () => { for (const [v, out] of [[now.re, now.gRe], [now.im, now.gIm]]) { for (let i = 0; i < N; i++) part[i] = v[i] * now.bend[i]; gradient(part, out); } };
   if (movesWave()) { const w = waveParts(WAVES[state.move]); now.re.set(w.re); now.im.set(w.im); bendWave(waveReach(w)); slopes(); }
@@ -1072,7 +1076,7 @@ function setWave() {
       for (let i = 0; i < 3 * N; i++) now.moving[i] = va[i] + w * (vb[i] - va[i]); now.flow = now.moving; }
     if (state.show === 'temperature') { const ta = RUN.warmth[k - 1], tb = RUN.warmth[k]; for (let i = 0; i < N; i++) now.speed[i] = ta[i] + w * (tb[i] - ta[i]); }   // in the colour's place in the shader, as the energy
   }
-  if (energy) now.speed.set(energy);                          // the colour's place in the shader; the flow is not shown then
+  if (map) now.speed.set(map);                          // the colour's place in the shader; the flow is not shown then
   else if (now.flow && state.show !== 'temperature') for (let i = 0; i < N; i++) now.speed[i] = Math.hypot(now.flow[3 * i], now.flow[3 * i + 1], now.flow[3 * i + 2]);
   for (const m of [...filmMeshes, ...capMeshes, ...fillets, ...lines]) m.fillWaves();
   setSway();
@@ -1161,7 +1165,7 @@ function onSurface(p, W, standing) {
   if (SOLID) { const u = swayAt(film.C[i]); x += u[0]; y += u[1]; z += u[2]; }
   return TURN ? [x * Math.cos(p.phi), x * Math.sin(p.phi), z] : [x, y, z];
 }
-function flowShown() { return state.show !== 'energy' && state.flow && flowKnown() && !!now.flow; }
+function flowShown() { return !placeMap() && state.flow && flowKnown() && !!now.flow; }
 function advanceParticles(dt) {
   trailClock += dt; const push = trailClock >= TRAIL_STEP; if (push) trailClock %= TRAIL_STEP;
   for (const p of particles) {
@@ -1310,7 +1314,7 @@ function barUnits() {
   const [s, p] = SMALL.find(([f]) => top >= f) || SMALL[SMALL.length - 1]; return { by: s, unit: p + unit };
 }
 function tickStep(lo, hi) { const S = barScale(lo, hi, valueUnit()); const t = niceTicks(lo / S.factor, hi / S.factor, 6).ticks; return t.length > 1 ? (t[1] - t[0]) * S.factor : (hi - lo) / 6; }
-function valueUnit() { return state.show === 'energy' || state.show === 'temperature' ? 'K' : state.show === 'speed' ? 'm/s' : state.show === 'thickness' ? 'm' : waveUnit() ? 'm' : ''; }
+function valueUnit() { return state.show === 'signal' ? 'Hz' : state.show === 'energy' || state.show === 'temperature' ? 'K' : state.show === 'speed' ? 'm/s' : state.show === 'thickness' ? 'm' : waveUnit() ? 'm' : ''; }
 function setUniforms(view, proj) {
   const u = P1.u, [lo, hi] = limits(), W = waveScale(), unit = waveUnit();
   gl.useProgram(P1.p);
@@ -1318,14 +1322,14 @@ function setUniforms(view, proj) {
   gl.uniform1i(u.uTurn, TURN ? 1 : 0); gl.uniform1f(u.uPhi0, 0); gl.uniform1f(u.uDPhi, 0);
   gl.uniform1i(u.uOrder, movesWave() ? ORDER : 0); gl.uniform1i(u.uStanding, movesWave() && WAVES[state.move].pattern === 'standing' ? 1 : 0);
   gl.uniform1f(u.uLift, liftUnits()); gl.uniform1f(u.uAmp, W.amp); gl.uniform1f(u.uSway, SOLID ? swayScale() : 0); gl.uniform1f(u.uTheta, movesWave() ? state.theta : 0);
-  gl.uniform1i(u.uShow, { thickness: 0, wave: 1, speed: 2, energy: 3, temperature: 2 }[state.show]); gl.uniform3fv(u.uBelow, hexRgb(DATA.colors.energy_below)); gl.uniform3fv(u.uStops, nineStops(stops()));
+  gl.uniform1i(u.uShow, { thickness: 0, wave: 1, speed: 2, energy: 3, temperature: 2, signal: 2 }[state.show]); gl.uniform3fv(u.uBelow, hexRgb(DATA.colors.energy_below)); gl.uniform3fv(u.uStops, nineStops(stops()));
   // colours in units of the upper limit: heights of 1e-15 m are below what the shader's numbers resolve
   const top = Math.max(Math.abs(lo), Math.abs(hi)) || 1;
   gl.uniform1f(u.uLo, lo / top); gl.uniform1f(u.uHi, hi / top); gl.uniform1f(u.uValue, 1 / top); gl.uniform1f(u.uEtaUnit, (unit || 1) / top); gl.uniform1f(u.uEtaHeight, state.move === 'run' ? RUN.largest : 0);
   gl.uniform1f(u.uHatch, 0); gl.uniform1i(u.uContour, state.contours ? 1 : 0); gl.uniform1f(u.uCStep, tickStep(lo, hi) / top); gl.uniform1f(u.uPixel, pixelRatio);
   const at = [], n = [], R = whirlRadius();
   if (state.vortices) for (const v of VORTICES) { const p = vortexPlace(v, runTime()); if (!p || at.length >= 4 * MAX_WHIRLS) continue; at.push(...p, v.sign); n.push(...normalOf(v, p)); }
-  gl.uniform1i(u.uWhirls, state.show === 'speed' || state.show === 'energy' ? 0 : at.length / 4); gl.uniform1f(u.uWhirlR, R); gl.uniform1f(u.uClock, whirlClock);
+  gl.uniform1i(u.uWhirls, state.show === 'speed' || placeMap() ? 0 : at.length / 4); gl.uniform1f(u.uWhirlR, R); gl.uniform1f(u.uClock, whirlClock);
   if (at.length) { gl.uniform4fv(u.uWhirl, at); gl.uniform3fv(u.uWhirlN, n); }
 }
 function helium(call) {                       // every surface of helium, with its colour and kind set
@@ -1576,7 +1580,7 @@ function statement() {
   if (w.amp > 0) out.push(w.same ? 'change of height ' + times(state.lift) : unit ? (state.move === 'run' ? 'change of height ' : 'wave height ') + times(w.amp * LENGTH_SCALE / unit) : 'wave: shape only, its height is not to scale');
   if (SOLID && state.solid && swayScale() > 0) out.push(unit ? 'motion of the solid ' + times(swayScale() * LENGTH_SCALE / unit) : 'motion of the solid: shape only');
   if (CORNERS.length) out.push('helium in corners at true size');
-  if (state.vortices && VORTICES.length && state.show !== 'speed' && state.show !== 'energy') out.push('whirls are symbols, not to scale');
+  if (state.vortices && VORTICES.length && state.show !== 'speed' && !placeMap()) out.push('whirls are symbols, not to scale');
   return out.join('  ·  ');
 }
 // ---------- traps of vortices ----------
@@ -1771,7 +1775,8 @@ function barLabel(U) {                        // [name, unit] at the colour bar,
   return [name + (S.unit ? ' (' + S.unit + ')' : '') + ', up to ' + (state.show === 'wave' ? '±' : '') + (unit ? si(more.value, unit, 3) : fmt(more.value, 3)) + (more.where ? ' ' + more.where : ''), U.unit, true];
 }
 function peakInMouth(w) { waveParts(w); let best = 0, at = 0; for (let i = 0; i < N; i++) { const a = w.re[i] ** 2 + w.im[i] ** 2; if (a > best * 1.0001) { best = a; at = i; } } return inMouth[at] && !inFilm[at]; }
-function quantityLabel() { return state.show === 'energy' ? 'Energy of a ' + (ENERGIES[state.energy].sense ? DATA.colors.turn[ENERGIES[state.energy].sense > 0 ? 0 : 1] + ' ' : '') + 'vortex above the deepest trap' : state.show === 'speed' ? 'Flow speed' : state.show === 'temperature' ? 'Change of temperature' : state.show === 'thickness' ? 'Film thickness' : state.move === 'run' ? 'Change of height' : waveUnit() ? 'Wave height' : 'Wave height (largest = 1)'; }
+const pairText = (e) => e.waves.length > 1 ? 'waves ' + e.waves.join(' and ') : 'wave ' + e.waves[0];
+function quantityLabel() { return state.show === 'signal' ? 'Splitting of ' + pairText(SIGNALS[state.signal]) + ' by one vortex' : state.show === 'energy' ? 'Energy of a ' + (ENERGIES[state.energy].sense ? DATA.colors.turn[ENERGIES[state.energy].sense > 0 ? 0 : 1] + ' ' : '') + 'vortex above the deepest trap' : state.show === 'speed' ? 'Flow speed' : state.show === 'temperature' ? 'Change of temperature' : state.show === 'thickness' ? 'Film thickness' : state.move === 'run' ? 'Change of height' : waveUnit() ? 'Wave height' : 'Wave height (largest = 1)'; }
 function waveMeta(w) { const out = [];
   if (w.q_factor !== null) out.push('Q = ' + fmt(w.q_factor, 3));
   if (w.effective_mass !== null) out.push('effective mass ' + si(w.effective_mass * 1e3, 'g', 3));
@@ -1792,6 +1797,8 @@ function updateHeading() {
     heading.meta = [...waveMeta(w), ...waveSense(w)].join('  ·  ') || thicknessText();
   } else if (state.move === 'run') { heading.main = 't = ' + si(state.time, 's', 3); heading.meta = RUN.largest > 0 ? 'height changes by up to ' + si(RUN.largest, 'm', 3) : 'vortices on their way';
     const t = TRAPS.length && VORTICES.length === 1 ? trapNow(VORTICES[0], state.time) : null; if (t) heading.meta = [(t.number ? 'in ' + t.name.toLowerCase() + ': ' : LIGHT ? 'in a light trap: about ' : 'in a trap: about ') + heatText(t), t.number ? t.text : GUESSED].filter(Boolean).join('  ·  ');
+  } else if (state.show === 'signal') { const e = SIGNALS[state.signal]; heading.main = 'What one vortex does to ' + pairText(e) + '  ·  ' + si(e.frequency, 'Hz', 4);
+    heading.meta = 'splitting by one counter-clockwise vortex at each place, up to ±' + si(autoLimits()[1], 'Hz', 3);
   } else if (state.show === 'speed') { heading.main = 'Steady flow of ' + (VORTICES.length ? CURRENTS.length ? 'vortices and currents' : VORTICES.length > 1 ? 'the vortices' : 'the vortex' : CURRENTS.length > 1 ? 'persistent currents' : 'the persistent current');
     heading.meta = 'without waves  ·  up to ' + si(SPEED_TOP.max, 'm/s', 3) + (SPEED_TOP.where ? ' ' + SPEED_TOP.where : '');
   } else { heading.main = 'Helium film'; heading.meta = thicknessText(); }
@@ -1858,11 +1865,13 @@ function syncNotes() {
     out.push('Energy / k_B of one vortex placed there, above that in the deepest trap. A vortex moves along the lines of equal energy and slowly down.');
     out.push('Grey: lower still, where the edge pulls a vortex off the film' + (e.known ? '.' : ', or not known.'));
     if (LIGHT) out.push('Bright light makes the film thicker, and a vortex costs more energy in thicker film.'); out.push(...e.notes); }
+  if (state.show === 'signal') { out.push('Splitting of ' + pairText(SIGNALS[state.signal]) + ' by one counter-clockwise vortex placed there; positive: the counter-clockwise wave is the faster one. A clockwise vortex gives the opposite sign, and several vortices add up.');
+    if (SIGNALS.length > 1) out.push('Another click on Splitting shows the next of the ' + SIGNALS.length + ' pairs of waves.'); }
   if (trapsOn()) { const n = ownTraps().filter((t) => !t.number).length; if (n) out.push(n + (n > 1 ? ' traps are' : ' trap is') + ' not in the trap table: ' + GUESSED + ' (depth some 10 % off).');
     if (LIGHT) out.push('Outlined: where the light is brighter than ' + Math.round(100 * DATA.bright) + ' % of its largest |E|².'); }
   if (TRAPS.length && DATA.light_heating_left_out) out.push('Absorbed light warms the film, which can weaken or destroy the traps: that is not in this picture.');
   if (movesWave() && WAVES[state.move].effective_mass !== null) out.push(DATA.mass_note);
-  if (VORTICES.length && state.show !== 'speed' && state.show !== 'energy') out.push('A vortex core is about 0.1 nm wide: its whirl is a symbol, turning as the flow does.' + (VORTICES.length > MAX_WHIRLS ? ' Only the first ' + MAX_WHIRLS + ' whirls are drawn; the marks are complete.' : ''));
+  if (VORTICES.length && state.show !== 'speed' && !placeMap()) out.push('A vortex core is about 0.1 nm wide: its whirl is a symbol, turning as the flow does.' + (VORTICES.length > MAX_WHIRLS ? ' Only the first ' + MAX_WHIRLS + ' whirls are drawn; the marks are complete.' : ''));
   if (flowShown()) out.push('Particles follow the flow; fast flow near cores is slowed down for the eye.');
   if (state.flow && CAN.speed && !flowKnown()) out.push('No particles here: the run keeps no flow for the later places of its vortices (Film at rest shows that of the start).');
   if (SOLID && sway.reach > 0 && waveScale().amp > 0) { const share = swayScale() / waveScale().amp;
@@ -1875,13 +1884,13 @@ function syncNotes() {
 
 // ---------- controls ----------
 const liftToSlider = (x) => Math.log(Math.max(x, 1)) / Math.log(LIFT_TOP), sliderToLift = (t) => Number(Math.pow(LIFT_TOP, t).toPrecision(2));
-function canMove() { return movesWave() || state.move === 'run' || flowShown() || (state.vortices && VORTICES.length > 0 && state.show !== 'speed' && state.show !== 'energy'); }
+function canMove() { return movesWave() || state.move === 'run' || flowShown() || (state.vortices && VORTICES.length > 0 && state.show !== 'speed' && !placeMap()); }
 function animated() { return state.playing && canMove(); }
 function press(id, on) { $(id).setAttribute('aria-pressed', String(!!on)); }
 function syncTime() { $('time').value = (state.time - RUN_SPAN[0]) / ((RUN_SPAN[1] - RUN_SPAN[0]) || 1); $('timev').textContent = si(state.time, 's', 3); syncKey(); }
 function sync() {
   dirty = true; $('play').textContent = state.playing ? 'Pause' : 'Play'; $('play').disabled = $('speed').disabled = !canMove();
-  for (const what of ['thickness', 'wave', 'speed', 'temperature', 'energy']) { press('show_' + what, state.show === what); $('show_' + what).disabled = !showable(what);
+  for (const what of ['thickness', 'wave', 'speed', 'temperature', 'energy', 'signal']) { press('show_' + what, state.show === what); $('show_' + what).disabled = !showable(what);
     $('show_' + what).hidden = what !== 'thickness' && !CAN[what]; }
   $('show_wave').textContent = state.move === 'run' ? 'Change' : 'Wave';
   for (const b of moveButtons) press2(b, b.dataset.move === String(state.move));
@@ -1892,7 +1901,7 @@ function sync() {
   $('amp').value = state.amp; $('amp').disabled = same; $('ampv').textContent = same ? 'as film' : Math.round(100 * state.amp) + ' %';
   $('cutgroup').hidden = !TURN; $('cut').value = state.cut; $('cutv').textContent = state.cut ? state.cut + '°' : 'closed';
   for (const [id, key] of [['vortices'], ['flow'], ['mirror'], ['solid'], ['contours'], ['axesbtn', 'axes'], ['spin'], ['corner'], ['traps']]) press(id, state[key || id]);
-  $('traps').hidden = !TRAPS.length; $('traps').disabled = state.show === 'wave'; $('whole').hidden = !TRAPS.length && !WAY; $('flow').disabled = state.show === 'energy';
+  $('traps').hidden = !TRAPS.length; $('traps').disabled = state.show === 'wave'; $('whole').hidden = !TRAPS.length && !WAY; $('flow').disabled = placeMap();
   for (const b of $('traplist').children) press2(b, !!look && String(look.trap) === b.dataset.trap);
   $('corner').hidden = !CORNERS.length; $('vortices').hidden = !CAN.whirls && !PINS.length; $('flow').hidden = !CAN.speed; $('mirror').hidden = !CAN.mirror;
   press('settingsbtn', !$('settings').hidden); syncNotes(); syncSettings(); syncMore();
@@ -1900,13 +1909,14 @@ function sync() {
 function press2(button, on) { button.setAttribute('aria-pressed', String(on)); }
 function select(move) {
   state.move = move; state.hold = 0; if (movesWave()) { state.theta = crestPhase(WAVES[move]); state.still = STILL; }
-  show(waveHere() ? 'wave' : state.show === 'energy' ? 'energy' : 'thickness');
+  show(waveHere() ? 'wave' : placeMap() ? state.show : 'thickness');
   if (move === 'run' && WAY) { fly(WAY); sync(); } else if (movesWave() && look) { fly(null); sync(); }
   for (const p of particles) p.trail = [];
 }
 function show(what) {
   if (!showable(what)) return;
-  if ((what === 'speed' || what === 'energy') && movesWave()) { lastWave = state.move; state.move = 'rest'; }   // the steady flow belongs to no wave
+  if (what === 'signal' && movesWave()) { const own = SIGNALS.findIndex((e) => e.waves.includes(WAVES[state.move].number)); if (own >= 0) state.signal = own; }
+  if ((what === 'speed' || what === 'energy' || what === 'signal') && movesWave()) { lastWave = state.move; state.move = 'rest'; }   // the steady flow belongs to no wave
   if (what === 'wave' && !waveHere()) { select(lastWave); return; }
   if (what === 'temperature' && state.move !== 'run') { state.move = 'run'; state.hold = 0; }
   if (state.show !== what) fig.color_min = fig.color_max = null; state.show = what; saveFigure(); sync(); }
@@ -1914,11 +1924,12 @@ function neighbour(step) { const at = moveButtons.findIndex((b) => b.dataset.mov
 function setLift(x) { state.lift = clamp(x, 1, LIFT_TOP); if (bendLifts()) { buildFilm(); setHeights(); waveKept = null; } buildFillets(); waveKept = null; if (look && !flight) Object.assign(cam, aimAt(look)); else if (!cam.moved) fitDistance(); sync(); }
 $('lift').ondblclick = () => setLift(NICE_LIFT); $('lifttick').value = liftToSlider(NICE_LIFT);
 const toggle = (id, key, after) => { $(id).onclick = () => { state[key] = !state[key]; if (after) after(); sync(); }; };
-for (const what of ['thickness', 'wave', 'speed', 'temperature', 'energy']) $('show_' + what).onclick = () => show(what);
+for (const what of ['thickness', 'wave', 'speed', 'temperature', 'energy', 'signal']) $('show_' + what).onclick = () => show(what);
 for (const key of ['vortices', 'flow', 'solid', 'contours', 'spin', 'traps']) toggle(key, key);
 if (ENERGIES.length > 1) $('show_energy').onclick = () => {     // a current tells the senses apart: a second click shows the other one
   if (state.show === 'energy') { state.energy = (state.energy + 1) % ENERGIES.length; if (look && look.trap !== null) fly(null); }
   show('energy'); };
+if (SIGNALS.length > 1) $('show_signal').onclick = () => { if (state.show === 'signal') state.signal = (state.signal + 1) % SIGNALS.length; show('signal'); };
 $('whole').onclick = () => { fly(null); sync(); };
 toggle('play', 'playing');
 toggle('axesbtn', 'axes', () => { if (!cam.moved) fitDistance(); });
@@ -1941,6 +1952,7 @@ function currentView() {
   const v = { show: state.show, azimuth: degrees(cam.az), elevation: degrees(cam.el), zoom: Number((cam.fit / cam.dist).toPrecision(3)), film_height: state.lift, playing: state.playing };
   if (movesWave()) Object.assign(v, { wave: WAVES[state.move].number, wave_height: state.amp, phase: Math.round(state.theta * 180 / Math.PI) });
   if (state.move === 'run') Object.assign(v, { time: Number(state.time.toPrecision(6)), wave_height: state.amp });
+  if (state.show === 'signal') v.wave = SIGNALS[state.signal].waves[0];
   if (look) delete v.zoom; if (TRAPS.length && (!look || look.trap !== null)) v.trap = look ? look.trap + 1 : 0;
   if (TURN) v.cut = state.cut; if (state.print) v.print = state.print;
   for (const [key, usual] of [['vortices', true], ['flow', true], ['mirror', CAN.mirror], ['solid', true], ['axes', false], ['contours', false], ['corner', true], ['traps', true]]) if (state[key] !== usual) v[key] = state[key];
@@ -2038,7 +2050,7 @@ function recordRealtime() {
 }
 
 // ---------- keys and pointer ----------
-const KEYS = { 1: 'show_thickness', 2: 'show_wave', 3: 'show_speed', 4: 'show_energy', 5: 'show_temperature', t: 'traps', h: 'whole', p: 'present', v: 'vortices', w: 'flow', m: 'mirror', g: 'solid', c: 'contours', a: 'axesbtn', s: 'spin', o: 'corner' };
+const KEYS = { 1: 'show_thickness', 2: 'show_wave', 3: 'show_speed', 4: 'show_energy', 5: 'show_temperature', 6: 'show_signal', t: 'traps', h: 'whole', p: 'present', v: 'vortices', w: 'flow', m: 'mirror', g: 'solid', c: 'contours', a: 'axesbtn', s: 'spin', o: 'corner' };
 window.addEventListener('keydown', (e) => {
   if (e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA' || (e.target.tagName === 'INPUT' && e.target.type !== 'range')) return;
   if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -2084,6 +2096,7 @@ function readPointed() {
   else { const n = numbersAt(x, y); if (n) { out.push(item('b', { textContent: si(n[0], 'm', 4) }), n[3] > 1.5 ? ' over the faces around\nmouth of a hole full of helium' : n[3] < 0.75 ? ' of helium\ngathered in the corner' : ' of helium');
     if (movesWave()) out.push((n[3] < 0.75 ? '\nits surface now: ' : '\nwave now: ') + (waveUnit() ? si(n[1] * waveUnit(), 'm', 3) : fmt(n[1], 2) + ' of its largest height')); else if (state.move === 'run' && RUN.largest > 0) out.push('\nchange: ' + si(n[1] * RUN.largest, 'm', 3));
     if (state.show === 'energy') out.push(n[2] < -1e8 ? '\nenergy of a vortex here: not known' : '\na vortex here: ' + fmt(Math.abs(n[2]), 3) + ' K ' + (n[2] < 0 ? 'below' : 'above') + ' the deepest trap');
+    else if (state.show === 'signal') out.push('\none vortex here splits ' + pairText(SIGNALS[state.signal]) + ' by ' + si(n[2], 'Hz', 3));
     else if (state.show === 'temperature') out.push('\nwarmer by ' + si(n[2], 'K', 3));
     else if (now.flow) out.push('\nflow: ' + si(n[2], 'm/s', 3)); } }
   tip.hidden = !out.length; if (!out.length) return;
@@ -2127,7 +2140,7 @@ canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); $('empt
 readTheme();
 try { setupGL(); } catch (err) { $('empty').hidden = false; $('empty').textContent = 'WebGL error: ' + err.message; throw err; }
 buildSide(); buildTraps(); resize(); resetCamera();
-if (['wave', 'speed', 'energy', 'temperature'].filter((what) => CAN[what]).length > 2) document.querySelector('.segments').classList.add('four');
+if (['wave', 'speed', 'energy', 'temperature', 'signal'].filter((what) => CAN[what]).length > 2) document.querySelector('.segments').classList.add('four');
 if (VIEW.azimuth !== undefined) cam.az = VIEW.azimuth * Math.PI / 180;
 if (VIEW.elevation !== undefined) cam.el = VIEW.elevation * Math.PI / 180;
 if (VIEW.azimuth !== undefined || VIEW.elevation !== undefined) fitDistance();

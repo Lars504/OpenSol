@@ -140,6 +140,8 @@ Views, tools, edits:
 
 ## Plots (plot.js, plot_export)
 - `await OSPlot.load()` before `create`, `createControls` or `ownColors`.
+- The curve pages (`viz/curve_viewer.html`) embed plot.js without a server: `create` and its methods may fetch nothing,
+  only the settings box and the style store may.
 - Export plot is WYSIWYG only if the owner passes the shared `curve_plot_style` and posts `viewState()` unchanged, with
   the series in the same order and under the same names.
 - Give series distinct names: legend toggles go by name.

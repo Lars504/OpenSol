@@ -29,6 +29,9 @@ Read the first section always, then those of the files you touch (`grep '^#'`). 
 - Web pages: `run(html=)` writes while the session is live (only then a 3D page has its volume); its failure is a
   warning, but the CLI `run --html` exits 1. `run`, `show --html` and the closing hint share `Results.default_page`,
   `page_file_name` and `page_hint`: change the choice there.
+- Pages of curves and tables: `curve_pages.curve_page_names` lists what has one, under the names of the figures. A new
+  result kind that `figure()` draws as curves joins `CURVE_KINDS`, a new whole-run figure `curve_page_names`; what is
+  drawn comes from the function that draws the figure (`viz.result_plots.xy_layout`), never from a second rule.
 - `curve_error` is computed while the session is live, since line curves read the field. A failing curve is a NaN record
   with a 'note', never a run failure.
 

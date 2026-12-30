@@ -1050,7 +1050,7 @@ _RESULTS_NOTES = (
         'and animate in a browser (default <out>/<model stem>_modes.html, _film.html or _<field>.html): a helium film, '
         'else the animated mode shapes of an eigenfrequency study (solid_mechanics_3d on tetrahedra, beam, frame, '
         'plate, shell; a mode_shapes feature is added when the model has none), else the first stored field, 3D with '
-        'its volume views; '
+        'its volume views, else the curves and tables of the run; '
         'exit 1 when no page was written; without --html the last line printed is the command that gives the page; '
         '--max-wall-time stops cleanly with status timeout and '
         'partial results.',
@@ -1077,8 +1077,9 @@ _RESULTS_NOTES = (
         'scene_3d.png with its saved cut planes: the mid-height z cut and the stored cuts of the last snapshot) -> '
         'show.json. A 3D model file with --figures gets <out>/figures/scene_3d.png, the objects only (CPU, no run; '
         'api.scene_figure). --html [FILE] (results directory) writes the self-contained web page of --what NAME '
-        '(Results.export_html: a field, a dft_fields or a mode_shapes result; default the only mode_shapes result, else '
-        'the first stored field) to <out>/<model stem>_<what>.html (_modes.html for mode shapes; a field page '
+        '(Results.export_html: a field, a dft_fields, mode_shapes or film_view result, or a result of curves or a '
+        'table; default the only film_view result, else the only mode_shapes result, else the first stored field, '
+        'else the first curves) to <out>/<model stem>_<what>.html (_modes.html for mode shapes; a field page '
         'carries the model objects, '
         'shown or hidden on the page, unless --no-geometry; a mode page takes the kept stress / strain, --fields '
         'stress,strain | stress | strain | none choosing them); exit 1 when there is nothing to show.',
@@ -1892,7 +1893,7 @@ _RESULTS_NOTES = (
         'output_interval 0, n_snapshots 1; model.json keeps the model\'s values); html=True writes the web '
         'page of Results.export_html() into out_dir (a helium film, or the animated mode shapes of an '
         'eigenfrequency run, a mode_shapes feature added when the model has none and kept in model.json; else the '
-        'first stored field), a path to that '
+        'first stored field, or without one the first curves), a path to that '
         'file; listed in summary files.pages, a warning when it could not be written; progress=True prints a short '
         'line per event; progress(event) receives every event except live frames, str(event) is its line. '
         'With out_dir it always writes summary.json and log.txt and never raises (except KeyboardInterrupt), so a '
@@ -1967,8 +1968,8 @@ _RESULTS_NOTES = (
         "Results.export_html(path, what=None, physics=None, title=None, geometry=True, planes=None, figure=None, "
         'fields=None, max_bytes=None, sweep_index=None) -> the written .html path: a self-contained web page (no '
         'network, WebGL2; PNG and video export), live, closed or loaded alike; other result kinds raise ValueError. '
-        "sweep_index (stored fields of a keep_fields sweep): that value's kept snapshots and geometry instead of the "
-        "last value's.",
+        "sweep_index: a stored field of a keep_fields sweep shows that value's kept snapshots and geometry instead of "
+        "the last value's; a curve or table result only that value's.",
         "  - what = a field ('physics.component' or a unique component; physics narrows it): every stored snapshot holding "
         "it is a frame (time snapshots play, labelled ones get a slider; a '<base>_re' / '_im' pair is animated "
         'over one period, Re / Im[A exp(j wt)]), else the current / saved state. 2D: a map (2D Cartesian flow / '
@@ -1983,7 +1984,20 @@ _RESULTS_NOTES = (
         '2D or for an axis no snapshot holds when not live; live Cartesian 3D Results also put the whole field on '
         'the page, up to 60 kept GUI snapshots.',
         "  - what = a dft_fields result 'physics.feature': its intensity map per frequency.",
-        '  - what = None: the only film_view result, else the only mode_shapes result, else the first stored field '
+        "  - what = a result of curves or numbers (kinds xy, table, timeseries, flux_spectrum, far_field, "
+        "line_profile): its curves as figure() draws them (values at the pointer, curves on / off, linear or log axes, "
+        'zoom, PNG; a table: the columns to draw, S-parameters in dB and as phase) over the table of values, sortable, '
+        'with CSV in the units of the result. Of a sweep every swept value together, a curve each. Whole-run curves go '
+        "by the names of their figures: 'sweep_derived', 'sweep_series_<name>', 'derived_series', 'derived_<plot>', "
+        "'spread_<name>', 'parameter_study'. A field of a 1D model is drawn as a curve per stored state. More than "
+        '20,000 rows of a table (or 2 million numbers a page) keep every k-th row, long curves their extremes: the '
+        "page says so. figure keys of these pages: font_size, title_size, title, x_min, x_max, y_min, y_max (in the "
+        'units of the result), background, export_scale.',
+        "  - what = a film_view result: the helium film in 3D; figure = {'view': {...}} opens it on a view, e.g. "
+        "{'show': 'signal'}: coloured by how far one vortex at each place splits a pair of waves (planar films with a "
+        "vortex_splitting feature, the field vortex_signal), under the paths of the vortices; 'wave' picks the pair.",
+        '  - what = None: the only film_view result, else the only mode_shapes result, else the first stored field, '
+        'else the first curves '
         '(Results.default_page()); ValueError when an eigenfrequency run kept no mode shapes it could have (api.run(..., html=True) keeps them).',
         '  - what = a mode_shapes result: the complex mode shapes animated on the solid surface (beam, frame, plate, '
         'shell: on the drawn members / slabs) beside the mode frequencies or the band diagram (a sweep: every '

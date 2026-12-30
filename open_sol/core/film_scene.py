@@ -160,6 +160,15 @@ class FilmVortexEnergy:
 
 
 @dataclass
+class FilmVortexSignal:
+    """Splitting of a pair of waves by one counter-clockwise vortex over the place where it sits (the field
+    vortex_signal): splitting (n,) [Hz], > 0 where the counter-clockwise wave is the faster one."""
+    waves: list                                  # FilmWave.number of the pair (one where the other is not in the scene)
+    frequency: float                             # [Hz] of the pair
+    splitting: np.ndarray
+
+
+@dataclass
 class FilmCurrent:
     """A persistent current around a hole or an axis: quanta > 0 counter-clockwise seen from the helium (+z)."""
     text: str
@@ -233,6 +242,7 @@ class FilmScene:
     currents: list = field(default_factory=list)
     traps: list = field(default_factory=list)    # with a trap_table: its own, deepest first, then those of the map
     vortex_energies: list = field(default_factory=list)     # one, or one per sense where a current tells them apart
+    vortex_signals: list = field(default_factory=list)      # one per pair of waves that vortices split
     light: np.ndarray | None = None              # (n,) light_pattern: |E|^2 over its largest value
     light_heating_left_out: bool = False         # light, but no heat physics coupled: absorbed light warms the film,
                                                  # which can undo the traps, and nothing here contains that
@@ -277,6 +287,8 @@ class FilmScene:
                 expect('snapshot solid_amplitudes', self.snapshots.solid_amplitudes, (len(self.snapshots.times), modes))
         for energy in self.vortex_energies:
             expect('vortex energy', energy.energy, (n,))
+        for signal in self.vortex_signals:
+            expect('vortex signal', signal.splitting, (n,))
         if not len(self.cells) or self.cells.min() < 0 or self.cells.max() >= n:
             raise ValueError('film scene: cells are empty or name nodes that do not exist')
         if not (np.isfinite(self.positions).all() and np.isfinite(self.thickness).all()):
@@ -451,7 +463,8 @@ class FilmScene:
 
 _PLAIN = ('kind', 'azimuthal_order', 'critical_speed', 'light_heating_left_out', 'title', 'notes')
 _TYPES = {'bodies': FilmBody, 'waves': FilmWave, 'vortices': FilmVortex, 'pins': FilmPin, 'currents': FilmCurrent,
-          'corners': FilmCorner, 'mirrors': FilmMirror, 'traps': FilmTrap, 'vortex_energies': FilmVortexEnergy}
+          'corners': FilmCorner, 'mirrors': FilmMirror, 'traps': FilmTrap, 'vortex_energies': FilmVortexEnergy,
+          'vortex_signals': FilmVortexSignal}
 _LISTS = {'bodies': {'positions': np.float64, 'cells': np.int32, 'edges': np.int32},     # array fields: stored type
           'waves': {'eta': np.complex64, 'velocity': np.complex64, 'solid_amplitudes': np.complex64},
           'vortices': {'position': np.float64, 'normal': np.float64, 'path': np.float64, 'path_times': np.float64,
@@ -459,7 +472,8 @@ _LISTS = {'bodies': {'positions': np.float64, 'cells': np.int32, 'edges': np.int
           'pins': {'position': np.float64, 'normal': np.float64}, 'currents': {'center': np.float64},
           'corners': {'line': np.float64, 'radius': np.float64, 'foot': np.float64, 'sides': np.float32,
                       'rise': np.complex64}, 'mirrors': {},
-          'traps': {'position': np.float64, 'pass_position': np.float64}, 'vortex_energies': {'energy': np.float32}}
+          'traps': {'position': np.float64, 'pass_position': np.float64}, 'vortex_energies': {'energy': np.float32},
+          'vortex_signals': {'splitting': np.float32}}
 _SNAPSHOT_ARRAYS = {'times': np.float64, 'thickness': np.float32, 'velocity': np.float32,
                     'temperature': np.float32, 'solid_amplitudes': np.float64}
 _MOVING_ARRAYS = {'times': np.float64, 'velocity': np.float32, 'positions': np.float64, 'held': np.int32,

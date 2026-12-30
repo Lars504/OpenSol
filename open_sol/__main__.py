@@ -173,8 +173,10 @@ def _build_parser():
                                   'frames, 3D on its saved cut planes), a dft_fields result (intensity per '
                                   'frequency) or a mode_shapes result (animated mode shapes beside the band '
                                   'diagram) or a film_view result (a helium film with its waves, vortices and '
-                                  'thickness); default the only film_view result, else the only mode_shapes result, '
-                                  'else the first stored field')
+                                  'thickness) or a result of curves or a table (also sweep_derived, '
+                                  'parameter_study and the like: curves over the table of values, with CSV); '
+                                  'default the only film_view result, else the only mode_shapes result, '
+                                  'else the first stored field, else the first curves')
     show_parser.add_argument('--fields', metavar='LIST',
                              help="with --html of a mode_shapes result: the kept fields the page colours by besides "
                                   "the displacement, comma-separated stress / strain, or 'none' (default every "

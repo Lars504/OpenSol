@@ -62,7 +62,7 @@ canvas cell edges).
 - Contours of an enlarged trap cover only the hollow round it (`_around`): at the edge of the film the energy falls
   through every level again.
 
-## HTML pages (mode_player, field_viewer, film_viewer)
+## HTML pages (mode_player, field_viewer, film_viewer, curve_viewer)
 ### Shared code and data (page_common)
 - The pages are self-contained on purpose (hand-written WebGL2, data embedded, work offline): no external scripts, fonts
   or CDNs. A new page file joins the package-data of pyproject.
@@ -134,6 +134,16 @@ canvas cell edges).
 - Vertices are drawn in true coordinates minus `center`, then stretched (`vPlace`). Axis limits cut the moving shape,
   but box and axes stand on the rest shape.
 
+### Curve page (curve_viewer)
+- It draws with the plot of the web GUI (`web/static/plot.js`, spliced in by `render_page(scripts=)`), one OSPlot per
+  unit on a common x: improve curves there, for both.
+- Axes, units and series of an xy result come from `result_plots.xy_layout`, which `_draw_xy` uses too: page and PNG
+  agree only as long as both read it.
+- Numbers travel in the units of the result with a `scale` for the shown unit; axis limits (`figure`) and CSV are in the
+  units of the result.
+- Whatever is thinned or left out (`MAX_*`) goes into the notes of its plot. The table is drawn row by row while
+  scrolling: never read its values from the DOM.
+
 ## Film page (film_viewer)
 - Every enlargement (film height, wave height, whirls as symbols) is written into the picture by `statement()` and
   explained by `syncNotes()`: a new one joins both. Colour bar and tooltip give true values.
@@ -155,7 +165,9 @@ canvas cell edges).
   meshes.
 - A mirror image turns a vortex round: marks and arrows take the sign times the determinant of the image.
 - A mesh of a cut face carries `cap: true`; without it the mesh is drawn at every piece of the turned body.
-- Trap energies reach the shader through the slot of the flow speed (`setWave`), so no flow is drawn or read there.
+- Trap energies and the splitting by one vortex (`placeMap()`, numbers over the place of a vortex) reach the shader
+  through the slot of the flow speed (`setWave`), so no flow is drawn or read there. A further map of that kind joins
+  `placeMap`, `showable` and `autoLimits`.
   Limits and marks follow film_figure (`TRAP_RANGE`, `BRIGHT`, `SHORT_WAY`): page and PNG must agree. A trap with number
   0 is called an estimate wherever it is named.
 - A solid under a film seen from above is a `FilmBody` with `whole`: a surface in 3D, never extruded. With
