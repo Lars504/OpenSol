@@ -56,13 +56,13 @@ from ...fem.envelope3d import envelope_blocks_3d
 from ...fem.mesh3d import OUTER_FACES_3D
 from ...fem.sampling3d import PointLocator3D, evaluate_nedelec_3d
 from ...fem.sheets3d import sheet_dofs
-from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, ArpackShiftInvertSolver, pattern_combination
+from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver, pattern_combination
 from ...solvers.cudss_factor import is_cudss_factor
-from ...solvers.direct_estimates import vector_3d_size_issue
+from ...solvers.direct_estimates import runtime_size_issue, vector_3d_size_issue
 from ...solvers.host_direct import is_host_direct_factor
 from ...solvers.nedelec_krylov import NedelecKrylovSolver
 from ...solvers.reduced_basis import ResidualReducedBasis
-from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SYMMETRIC_OPTION_BACK_ENDS, SparseDirectSolver
+from ...solvers.sparse_direct import SYMMETRIC_OPTION_BACK_ENDS, SparseDirectSolver
 from ..em.boundaries import _grading_values, cpml_sigma_max
 from ..em.eigenfrequency import solve_resonances
 from ..em.solvers.kept_factor import KeptFactor
@@ -75,7 +75,7 @@ from .fem_tensor3d import face_types_of, mirror_refusal, tensor_materials
 ELEMENT_ORDERS = (1, 2)
 FIELD_CACHE_POINTS = 500_000   # sampled points whose E / H (96 B each) fields_located keeps per selected resonance
 _FIXED_FACE_TYPES = frozenset(('pec', 'antisymmetric', 'cpml'))   # tangential E 0 on the mesh's outer side
-# host SuperLU size rule (MUMPS / PARDISO keep it): FEM unknowns x this ~ the Yee E unknowns of equal fill (denser
+# host SuperLU size rule: FEM unknowns x this ~ the Yee E unknowns of equal fill (denser
 # rows: ~18 / ~45 nonzeros vs Yee's 13); uncalibrated first figures
 YEE_EQUIVALENT_UNKNOWNS = {1: 1.5, 2: 3.5}
 
@@ -579,13 +579,13 @@ class FEMPhysics3D:
     # ---- eigenfrequency study ----
     def solve_eigenfrequencies(self, n_resonances, shift_request=None):
         """Up to n_resonances resonances nearest the wavelength (squared-Cayley shift-invert of A on the free dofs;
-        host SuperLU (or MUMPS / PARDISO) under the 3D size rule at YEE_EQUIVALENT_UNKNOWNS, or a cuDSS factor) ->
+        host SuperLU under the 3D size rule at YEE_EQUIVALENT_UNKNOWNS, or a cuDSS / MUMPS / PARDISO factor) ->
         EigenSolve; shift_request: solve_resonances'."""
         self.eigen_solve = None
         system = self._refresh_system()
         n_free = len(system.free)
-        issue = (None if self.eigen_solver.factorization in CUDSS_FACTORIZATIONS
-                 else vector_3d_size_issue(int(n_free * YEE_EQUIVALENT_UNKNOWNS[self.element_order])))
+        issue = runtime_size_issue(vector_3d_size_issue(int(n_free * YEE_EQUIVALENT_UNKNOWNS[self.element_order])),
+                                   self.eigen_solver, n_free, symmetric=system.symmetric)
         if issue is not None and issue[0] == 'error':
             raise ValueError(f'eigenfrequency solve ({n_free:,} Nedelec degree-{self.element_order} unknowns): '
                              f'{issue[1]}')
@@ -662,11 +662,10 @@ class FEMPhysics3D:
         return labels
 
     def driven_size_issue(self, n_unknowns):
-        """(level, text) of the 3D host size rule for a driven factor of n_unknowns (None on a cuDSS back end, or
+        """(level, text) of the 3D SuperLU size rule for a driven factor of n_unknowns (None on another back end, or
         within the rule)."""
-        if self.linear_solver.back_end in CUDSS_BACK_ENDS:
-            return None
-        return vector_3d_size_issue(int(n_unknowns * YEE_EQUIVALENT_UNKNOWNS[self.element_order]))
+        return runtime_size_issue(vector_3d_size_issue(int(n_unknowns * YEE_EQUIVALENT_UNKNOWNS[self.element_order])),
+                                  self.linear_solver, n_unknowns)
 
     def solve_driven(self, omega, keep_channel=False):
         """Driven solve at omega [rad/s] (fem_driven3d.solve_driven_3d): one factorisation by the linear solver (a

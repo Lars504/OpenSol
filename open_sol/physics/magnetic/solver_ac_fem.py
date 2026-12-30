@@ -30,7 +30,8 @@ from ...fem.magnetostatics import (assemble_curl_tangent, block_load, block_mass
                                    quadrature_flux_density, quadrature_integral, quadrature_values)
 from ...fem.mesher import window_inset
 from ...fem.renderer import FEMFieldRenderer
-from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
+from ...solvers.direct_estimates import runtime_size_issue
+from ...solvers.sparse_direct import SparseDirectSolver
 from .circuit import (CIRCUIT_DRIVE, COIL_RESULT_KEYS, ConductorRow, RecycledFactor, bordered_system,
                       coil_drive, coil_result_values, stranded_resistance, triangle_size_issue)
 from .ac_nonlinear import (EFFECTIVE_CURVE, SMALL_SIGNAL, bias_text, bind_bias_source, check_settings,
@@ -1273,8 +1274,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         motion = self._motion_matrix(blocks, sigma_eddy, held | excluded, stranded | laminated, n_dofs)
         n_rows = sum(1 for coil in self.coils
                      if coil.conductor == 'solid' and coil.drive in ('current', CIRCUIT_DRIVE))
-        on_cudss = self.host_solver.back_end in CUDSS_BACK_ENDS   # cuDSS: its own estimate after planning guards it
-        issue = None if on_cudss else triangle_size_issue(free.size + n_rows, self.order, self.host_solver.back_end)
+        n_unknowns = free.size + n_rows
+        issue = runtime_size_issue(triangle_size_issue(n_unknowns, self.order), self.host_solver, n_unknowns)
         if issue is not None and issue[0] == 'error':
             raise ValueError(f'{self._label()}: {issue[1]}')
         self._surface_matrices, self._surface_blocks = self._surface_terms(surface)

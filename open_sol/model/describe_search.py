@@ -583,7 +583,8 @@ def _show_each(index, query, words, registry, brief):
     found = list(answers(bool(brief)))
     if brief is None and sum(len(text) for _, text in found) > reference_text.SHORT_VIEW_CHARS:
         found = list(answers(True))
-    note = f'{len(words)} names. Their words searched instead: python -m open_sol describe --search {query}'
+    note = (f'{len(words)} topics, one after the other. To search the texts for these words: python -m open_sol '
+            f'describe --search {query}')
     record = _record(query, 'topics', note, len(words), [hit for answer, _ in found for hit in answer['hits']])
     record['entry'] = {word: answer['entry'] for word, (answer, _) in zip(words, found)}
     legend = f'{reference_text._LEGEND_LINE}\n\n'

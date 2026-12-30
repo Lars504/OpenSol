@@ -63,9 +63,8 @@ from ...fem.fixed_pattern import scatter_add
 from ...fem.indicators import CHUNK_ITEMS, add_edge_terms, edge_sides, lagrange_at, nedelec_at
 from ...fem.mesh import FACE_BITS
 from ...fem.quadrature import triangle_rule
-from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, ArpackShiftInvertSolver, device_factor_matvec
+from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver, device_factor_matvec
 from ...solvers.direct_estimates import operator_copy_bytes, solve_buffer_bytes, solve_peak_bytes
-from ...solvers.host_direct import HOST_DIRECT_FACTORIZATIONS, factor_label
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from ...solvers.sparse_direct import SparseDirectSolver
 from ...solvers.wanted_pairs import search_answer
@@ -137,30 +136,19 @@ def sample_basis_bytes(n_elements, order) -> int:
     return int(n_elements * SAMPLE_POINTS * per_point * FLOAT64_BYTES)
 
 
-def host_solver_label(factorization) -> str:
-    """Host solver of a size-rule text: 'SuperLU solver', or for a mumps / pardiso (+ _mixed) factorization or
-    back end its library under SuperLU's limits (host_direct factors keep the SuperLU size rule, uncalibrated)."""
-    if factorization in HOST_DIRECT_FACTORIZATIONS:
-        return f"{factor_label(factorization)} solver (SuperLU's limits, uncalibrated for it)"
-    return 'SuperLU solver'
-
-
-def size_issue_for_unknowns(n_unknowns, factorization='superlu', remedy=_SIZE_REMEDY):
+def size_issue_for_unknowns(n_unknowns, remedy=_SIZE_REMEDY):
     """(level, text) when the FEM pencil of n_unknowns is near ('warning') or over ('error') the host SuperLU size rule
-    (unknowns x FEM_LU_FILL_FACTOR against the 5-point limits of solvers.sparse_direct; MUMPS / PARDISO alike, texts
-    naming them), else None; None for a cuDSS eigen factorization (its own device-memory guard after planning). remedy:
+    (unknowns x FEM_LU_FILL_FACTOR against the 5-point limits of solvers.direct_estimates), else None; for a SuperLU
+    factor only (the callers ask definition_helpers.superlu_size_issues / direct_estimates.runtime_size_issue). remedy:
     the closing advice (em_fdfd_bor: its own)."""
-    if factorization in CUDSS_FACTORIZATIONS:
-        return None
-    solver = host_solver_label(factorization)
     equivalent = float(n_unknowns) * FEM_LU_FILL_FACTOR
     text = (f'{int(n_unknowns):,} FEM unknowns (about {FEM_LU_FILL_FACTOR:g}x the SuperLU fill of a grid unknown, '
             f'so ~{int(equivalent):,} grid unknowns)')
     if equivalent > SPLU_LIMIT_UNKNOWNS:
-        return 'error', (f'{text} exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of the host {solver}: its '
+        return 'error', (f'{text} exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of the host SuperLU solver: its '
                          f'factors would fill the host memory; {remedy}')
     if equivalent > SPLU_WARN_UNKNOWNS:
-        return 'warning', (f'{text} exceed ~{SPLU_WARN_UNKNOWNS:,}, the practical size of the host {solver}; '
+        return 'warning', (f'{text} exceed ~{SPLU_WARN_UNKNOWNS:,}, the practical size of the host SuperLU solver; '
                            f'{remedy}')
     return None
 

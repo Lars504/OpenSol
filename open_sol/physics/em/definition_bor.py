@@ -12,7 +12,7 @@ from ...core.memory_estimate import window_cell_count
 from ...core.mesh import has_uniform_spacing
 from ...model.definition_helpers import (AXISYMMETRIC, AXISYMMETRIC_SPACE_SETTINGS, CUDSS_LINEAR_ROLE, GEOMETRY_SETTING,
                                          axisymmetric_issues, eigen_factorization, eigen_role, eigen_search,
-                                         linear_solver_cudss, plain_number)
+                                         linear_solver_cudss, plain_number, superlu_size_issues)
 from ...model.schema import (MODEL_CHECK_ERROR, STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, SolverRole,
                              feature_path, model_check_level)
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS
@@ -869,7 +869,7 @@ def _other_em_issues(vctx, path):
 
 def _solver_issues(vctx, physics_spec, path):
     """scipy missing: error; a linear solver node with back_end cusolver_qr: error (host matrix only); the host factor
-    size limit (size_issue_for; none for a cudss eigen-solve or, driven, a cuDSS linear back end) on tensor meshes; a
+    size limit (size_issue_for; SuperLU only) on tensor meshes; a
     cudss eigen node beside a line_block shifted one: warning (unused); driven study without a source: warning."""
     solvers = vctx.solvers(physics_spec) or {}
     issues = (scipy_issues('em_fdfd_bor', 'host sparse direct and eigen solvers', path)
@@ -881,12 +881,11 @@ def _solver_issues(vctx, physics_spec, path):
         issues.append(Issue('warning', path, f"the eigen factorization '{eigen_factorization(solvers)}' is unused: the "
                                              "line_block 'shifted' node factorises the shift-invert operators (cuDSS "
                                              'only for an order the line block rejects)'))
-    on_device = eigen_on_device if eigen else linear_solver_cudss(solvers)
     line_block = shifted is not None and shifted.solver_type.name == 'line_block'   # no host LU (unless it rejects)
-    if mesh_kind(vctx) == TENSOR_MESH and not on_device and not line_block:
-        issue = size_issue_for(int(vctx.mesh.nx), int(vctx.mesh.ny))
-        if issue is not None:
-            issues.append(Issue(issue[0], path, issue[1]))
+    if mesh_kind(vctx) == TENSOR_MESH and not line_block:
+        nr, nz = int(vctx.mesh.nx), int(vctx.mesh.ny)
+        issues += superlu_size_issues(vctx, physics_spec, size_issue_for(nr, nz), 3 * nr * nz, path,
+                                      role='eigen' if eigen else 'linear')
     return issues + missing_source_issues(vctx, physics_spec, path, ('point_source', 'mode_source',
                                                                      FOCUSED_BEAM_FEATURE),
                                           (STATIONARY_STUDY, FREQUENCY_DOMAIN_STUDY))

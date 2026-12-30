@@ -18,9 +18,9 @@ from ...core.model_check import ERROR
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof, painted_fraction
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZATION_PARAM, DISCRETIZATION_SETTING,
                                          MAGNETIC_AC_DIRECT_BACK_ENDS, coupling_target, element_order, face_conflicts,
-                                         geometry_param, is_axisymmetric, linear_solver_cudss,
-                                         merged_materials, mirror_face_issues, mirror_feature_issues,
-                                         numpy_calls, own_mirror_face_conflicts, plain_number, spec_merged_materials,
+                                         geometry_param, is_axisymmetric, linear_solver_cudss, merged_materials,
+                                         mirror_face_issues, mirror_feature_issues, numpy_calls,
+                                         own_mirror_face_conflicts, plain_number, spec_merged_materials, superlu_sized,
                                          validate_points_inside)
 from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.definition_infinite import has_infinite_elements
@@ -351,7 +351,8 @@ def _validate_ac(vctx, physics_spec, settings_values):
     if resolved is not None and resolved.values.get('back_end') == 'cusolver_qr':
         issues.append(Issue('error', path, f"linear solver '{resolved.node}': {CURRENTS_AC_TYPE_NAME} factorises "
                                            'host matrices: use a host direct or cuDSS back end, or Automatic'))
-    if mesh is not None and mesh.kind in _GRIDS and not linear_solver_cudss(vctx.solvers(physics_spec)):
+    if mesh is not None and mesh.kind in _GRIDS and superlu_sized(vctx, physics_spec,
+                                                                          _unknowns(mesh, settings_values)):
         unknowns = _unknowns(mesh, settings_values)
         three_d = mesh.kind == TETRAHEDRON_MESH
         limit, warn = ((SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS) if three_d
@@ -403,7 +404,8 @@ def _field_law_issues(vctx, physics_spec, settings_values) -> list:
                                 f'the field-dependent sigma_dc of {names} with an external circuit is not solved at 0 '
                                 'Hz here: use electric_currents for the DC operating point, or a frequency > 0'))
     mesh = vctx.mesh
-    if mesh is not None and mesh.kind in _GRIDS and not linear_solver_cudss(vctx.solvers(physics_spec)):
+    if mesh is not None and mesh.kind in _GRIDS and superlu_sized(vctx, physics_spec,
+                                                                          _unknowns(mesh, settings_values)):
         unknowns = _unknowns(mesh, settings_values)
         limit = SPLU_3D_LIMIT_UNKNOWNS if mesh.kind == TETRAHEDRON_MESH else SPLU_LIMIT_UNKNOWNS
         if unknowns <= limit < 2 * unknowns:   # above: the complex system's own error

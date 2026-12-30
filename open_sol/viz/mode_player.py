@@ -44,6 +44,9 @@ class PlayerMode:
     k: float | None = None                 # abscissa in the band table's k unit (None: no band diagram position)
     k_index: int | None = None             # row of the band table this mode belongs to
     band: int | None = None                # 1-based rank of its frequency among the modes solved at its k
+    number: int | None = None              # without a band diagram: its number in the results (resonance k); None:
+    #                                        its place in the list
+    coupling: tuple | None = None          # (name, rate / 2 pi [Hz]) of its optomechanical coupling, in the heading
     cell_phase: float = 0.0                # phase step per lattice period [rad]: open_sol Bloch modes satisfy
     #                                        u(x + L) = u(x) exp(-j k L) (time exp(+j omega t)), so -k L
     q_factor: float | None = None
@@ -199,8 +202,10 @@ def player_data(positions, triangles, modes, bands=None, lattice_period=None, la
             raise ValueError(f'mode displacement shape {u.shape} does not match the nodes {positions.shape}')
         re, im, rotation = _aligned(u)
         entry = {'frequency': float(mode.frequency), 'k': _finite(mode.k), 'k_index': mode.k_index,
-                 'band': mode.band, 'cell_phase': float(mode.cell_phase), 'q_factor': _finite(mode.q_factor),
-                 'label': mode.label, 're': _b64(_quantised(re)), 'im': _b64(_quantised(im))}
+                 'band': mode.band, 'number': mode.number, 'cell_phase': float(mode.cell_phase),
+                 'q_factor': _finite(mode.q_factor),
+                 'label': mode.label, 'coupling': None if mode.coupling is None else list(mode.coupling),
+                 're': _b64(_quantised(re)), 'im': _b64(_quantised(im))}
         for group in groups:
             attribute, width = FIELD_GROUPS[group]
             values = np.asarray(getattr(mode, attribute))
@@ -344,6 +349,30 @@ def _mesh_entries(results, key):
     return [(index, entry) for index, entry in entries if _same_mesh(first, entry)]
 
 
+def _couplings(results, numbers, frequency) -> dict:
+    """{resonance number: (rate name, rate / 2 pi [Hz])} of the modes of one solve: their largest rate in the
+    optomechanical coupling tables of the run that list the same modes (number and frequency); {} without one."""
+    found, solved = {}, dict(zip(numbers, frequency))
+    for key in results.result_names():
+        try:
+            result = results.result(key)
+        except (KeyError, ValueError, TypeError):   # not solved by this study (as mode_shape_keys)
+            continue
+        columns = list(result.get('columns', ()))
+        rate = result.get('rate_column', 'g0')
+        if result.get('kind') != 'table' or not {'mechanical_mode', 'frequency', rate} <= set(columns):
+            continue
+        rows = [dict(zip(columns, row)) for row in result['rows']]
+        if not all(math.isclose(solved.get(int(row['mechanical_mode']), math.nan), row['frequency'], rel_tol=1e-6)
+                   for row in rows):
+            continue   # another physics' modes
+        for row in rows:
+            number, value = int(row['mechanical_mode']), abs(float(row[rate]))
+            if math.isfinite(value) and value > found.get(number, ('', -1.0))[1]:
+                found[number] = (rate, value)
+    return found
+
+
 def _group_values(entry, group, j):
     """Complex per-node values of `group` of mode j of a mode_shapes result dict."""
     real, imaginary = entry[f'{group}_re'][j], entry[f'{group}_im'][j]
@@ -388,7 +417,8 @@ def mode_player_from_results(results, path, key=None, title=None, subtitle=None,
                              mirror_faces=None, figure=None) -> str:
     """Write the player page of a mode_shapes result (key 'physics.feature'; None = the only one) of a Results,
     live or loaded: in a sweep every successful value on the same surface mesh, its Bloch wavenumber as the band
-    diagram abscissa (another swept parameter otherwise); fields = the stored PAGE_FIELDS to put on the page (None =
+    diagram abscissa (another swept parameter otherwise); a single solve opens on the mode with the largest
+    optomechanical coupling, else on its lowest one; fields = the stored PAGE_FIELDS to put on the page (None =
     every stored one); max_bytes: ModePageTooLarge (nothing written) when the mode data would pass it. mirror_faces
     {face: sign}: the model's mirror planes (core.mirror); figure: player_data's. Returns the written path."""
     figure_settings(figure, MODE_FIGURE_KEYS)   # a wrong setting raises before any mode is read
@@ -415,7 +445,7 @@ def mode_player_from_results(results, path, key=None, title=None, subtitle=None,
     k_fractions = [float(k[axis] * period[axis] / (2 * math.pi)) if axis is not None else None for k in k_all]
     by_k = axis is not None and len(entries) > 1 and np.ptp(k_fractions) > 1e-12
     by_parameter = not by_k and len(entries) > 1 and all(index is not None for index, _ in entries)
-    modes, rows, xs = [], [], []
+    couplings, modes, rows, xs = {}, [], [], []
     for row, (index, entry) in enumerate(entries):
         frequency = np.asarray(entry['frequency'], dtype=np.float64)
         q = np.asarray(entry.get('q_factor', np.full(frequency.shape, np.nan)), dtype=np.float64)
@@ -430,6 +460,9 @@ def mode_player_from_results(results, path, key=None, title=None, subtitle=None,
         xs.append(x)
         rows.append(frequency.tolist())
         rank = np.argsort(np.argsort(np.where(np.isfinite(frequency), frequency, np.inf)))
+        numbers = [int(number) for number in entry.get('resonance_number', range(1, frequency.size + 1))]
+        if len(entries) == 1:
+            couplings = _couplings(results, numbers, frequency)
         cell_phase = -float(k_all[row] @ lattice_vector[axis]) if axis is not None else 0.0
         for j in range(frequency.size):
             if not math.isfinite(frequency[j]):
@@ -438,7 +471,8 @@ def mode_player_from_results(results, path, key=None, title=None, subtitle=None,
             modes.append(PlayerMode(frequency=float(frequency[j]), displacement=re[j] + 1j * im[j],
                                     k=x, k_index=row if x is not None else None, band=int(rank[j]) + 1,
                                     cell_phase=cell_phase, q_factor=float(q[j]) if j < q.size else None,
-                                    label=f'resonance {j + 1}', **extra))
+                                    label=f'resonance {numbers[j]}', number=numbers[j],
+                                    coupling=couplings.get(numbers[j]), **extra))
     bands = None
     if by_k:
         bands = BandTable(k=xs, frequencies=rows, k_label='Wavenumber  k a / 2π', k_symbol='k a/2π',
@@ -448,6 +482,8 @@ def mode_player_from_results(results, path, key=None, title=None, subtitle=None,
                           k_symbol=str(sweep.get('parameter') or 'value'))
     middle = min(range(len(modes)), key=lambda i: (abs((modes[i].k_index or 0) - (len(entries) - 1) / 2),
                                                    modes[i].band or 0))
+    if couplings:   # one solve with light: the mode it couples to most
+        middle = max(range(len(modes)), key=lambda i: modes[i].coupling[1] if modes[i].coupling else -1.0)
     spec = getattr(results, 'spec', None)
     model_title = (summary.get('model') or {}).get('title') or (getattr(spec, 'title', None) if spec else None)
     if title is None:

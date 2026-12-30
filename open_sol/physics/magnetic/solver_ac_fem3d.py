@@ -64,8 +64,8 @@ from ...fem.mesh3d import sliver_warnings
 from ...fem.nedelec_faces3d import face_local_dofs, tangential_mass_blocks
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_nedelec_3d
-from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS
-from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
+from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, runtime_superlu_sized
+from ...solvers.sparse_direct import SparseDirectSolver
 from .ac_nonlinear import (EFFECTIVE_CURVE, SMALL_SIGNAL, bias_text, bind_bias_source, check_settings,
                            effective_curves, effective_iteration, loss_factor, run_effective_loop)
 from .circuit import COIL_RESULT_KEYS, RecycledFactor, coil_result_values
@@ -1997,7 +1997,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         n_rows = 0 if self.circuit is None else self.circuit.n_rows
         n_unknowns = free.size + len(bordered) + n_rows + (0 if exterior is None else exterior.n_rows)
         self.host_solver.hint_unknowns(n_unknowns)
-        if self.host_solver.back_end not in CUDSS_BACK_ENDS and n_unknowns > SPLU_VECTOR_3D_LIMIT_UNKNOWNS:
+        if n_unknowns > SPLU_VECTOR_3D_LIMIT_UNKNOWNS and runtime_superlu_sized(self.host_solver, n_unknowns):
             raise ValueError(f'{self._label()}: {n_unknowns:,} complex unknowns exceed the '
                              f'{SPLU_VECTOR_3D_LIMIT_UNKNOWNS:,} limit of the host direct solver: coarsen the mesh '
                              'away from the conductors, use linear elements or shrink the domain')

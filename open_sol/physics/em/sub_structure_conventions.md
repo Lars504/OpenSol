@@ -541,8 +541,8 @@ Tensor meshes only. The 2D and BOR beams share `FocusedBeamSource`, their physic
 - Built on the layout and `assemble_cross_section` parts of the cross-section modes (walls, Bloch, CPML, point eps): a
   change there changes both types. At k_z = 0 its E_z block is em_fdfd_ez with the cross-section wall planes.
 - J_F is minus the textbook current.
-- A cuDSS factor skips the host size rule in `_refresh_system`, `_solve`, `_solver_issues` and
-  `solve_conical_resonances`: change every caller of `conical.size_issue_for` together.
+- The SuperLU size rule is asked in `finalize`, `_solve`, `_solver_issues` and `solve_conical_resonances`: change every
+  caller of `conical.size_issue_for` together.
 - Resonance searches run in the real gauge (`conical.real_gauge_operator`), else k_z makes a lossless operator look
   complex: a new caller of solve_resonances on it does the same. Its flags for estimates:
   `memory_estimates.conical_search_flags`.
@@ -559,8 +559,8 @@ Tensor meshes only. The 2D and BOR beams share `FocusedBeamSource`, their physic
   are on the run backend.
 - eps and mu are built on the host, so that no device temporaries sit beside a line-block batch, which is sized to the
   free memory.
-- A cudss eigen node skips the host size rule in `_solve_at`, `solve_detached`, `finalize` and `_solver_issues`: change
-  them together.
+- The SuperLU size rule is asked in `_solve_at`, `solve_detached`, `finalize` and `_solver_issues`: change them
+  together.
 - Bloch k != 0: every reader of `centre_fields` passes `ModePhysics.wrap_factors` or refuses k != 0 (shg_overlap, heat
   thermal_noise, optomechanics do).
 - Not done: a symmetric Yee form (the mixed [E_t; E_z] pencil). It would allow LDL^T and the _mixed factorizations on
@@ -598,7 +598,7 @@ Tensor meshes only. The 2D and BOR beams share `FocusedBeamSource`, their physic
 - Host fields: only `BOR_DEVICE_FIELDS` (the state() and loss-protocol keys) are run-backend arrays, the rendered-only
   fields are host numpy. A new device reader of those takes `xp.asarray(window)`; a new state() key joins the tuple and
   the device item of the estimate. The same holds for the conical, em_modes and sphere tuples.
-- cuDSS and line_block skip the host size rule in `_solve`, `HostFDFDBase.finalize`, `_solver_issues` and
+- line_block skips the SuperLU size rule in `_solve`, `HostFDFDBase.finalize`, `_solver_issues` and
   `solve_bor_resonances`, and a rejected line-block solve checks it in `_factorize_host`: change them together.
 - Order sum: a new source builds its own b(-m) (`term_rhs(system, order=)`), never a mirrored b(m). A new monitor needs
   `record_order` and `record`. The orders are summed wherever `definition_common.eigen_solved` is False, which includes

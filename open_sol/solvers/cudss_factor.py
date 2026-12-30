@@ -214,7 +214,7 @@ class CudssAccuracyError(RuntimeError):
 
 class CudssMemoryError(ValueError):
     """A cuDSS plan refused before it could overrun the device (its peak estimate over DEVICE_FRACTION of the free
-    memory)."""
+    memory; with memory_check 'warning' over all of it), or a factorisation that ran out of device memory."""
 
 
 CUDSS_REFUSALS = (CudssSingularError, CudssAccuracyError, CudssMemoryError)   # what an 'auto' back end falls back on
@@ -1037,6 +1037,33 @@ def _free_device_bytes() -> int:
     return int(memory_status().device_free)
 
 
+def _check_device_memory(n_unknowns, peak_bytes, free_bytes) -> None:
+    """CudssMemoryError when cuDSS's peak estimate exceeds DEVICE_FRACTION of the free device memory; with memory_check
+    'warning' (core.memory_guard) a warning up to all of it. Beyond the free memory the factorisation could only fail,
+    or page into the host memory (Windows), so it is never started."""
+    if peak_bytes <= DEVICE_FRACTION * free_bytes:
+        return
+    from ..core.gpu_memory import format_bytes
+    from ..core.memory_guard import proceeds_over
+    need = (f'the cuDSS factorisation of {n_unknowns:,} unknowns needs an estimated {format_bytes(peak_bytes)} of GPU '
+            'memory')
+    fits = peak_bytes <= free_bytes
+    limit = f"{f'over {DEVICE_FRACTION:.0%} of' if fits else 'more than'} the free {format_bytes(free_bytes)}"
+    if fits and proceeds_over(f'{need}, {limit}', 'the GPU may run out of memory, which ends the factorisation',
+                              ('cuDSS', n_unknowns)):
+        return
+    override = ", set the Solvers memory_check to 'warning'" if fits else ''
+    raise CudssMemoryError(f'{need}, {limit}: refused before it could overrun the device; {_TO_SUPERLU}{override}, or '
+                           'coarsen the mesh')
+
+
+def _out_of_memory(error) -> bool:
+    """Whether an exception of a cuDSS call says that an allocation failed (cuDSS ALLOCATION_FAILED, a cupy or CUDA
+    out of memory; by name: nvmath's exception types differ between its versions)."""
+    text = f'{type(error).__name__} {error}'.upper().replace('_', ' ')
+    return any(words in text for words in ('ALLOCATION FAILED', 'OUT OF MEMORY', 'OUTOFMEMORY', 'MEMORY ALLOCATION'))
+
+
 class _FactorRejected(Exception):
     """A factorisation or probe that failed (wraps the error raised when no fallback is left)."""
 
@@ -1779,7 +1806,6 @@ class CudssFactorization(ProbedFactor):
         previous solver already freed), timed from `started`; ValueError when cuDSS's peak estimate exceeds
         DEVICE_FRACTION of the free device memory."""
         import cupy as cp
-        from ..core.gpu_memory import format_bytes
         self._parkable = self._solver_factorized = False
         self._rhs = cp.zeros(self.n_unknowns, dtype=self._factor_dtype)       # cuDSS keeps this buffer's pointer
         key = self._ordering_key(kind)
@@ -1813,13 +1839,11 @@ class CudssFactorization(ProbedFactor):
         peak_bytes = int(estimates['peak_device_memory'])
         self.permanent_bytes, self.peak_bytes = self._permanent_bytes, peak_bytes
         self._track_external(self._permanent_bytes, peak_bytes)
-        free_bytes = _free_device_bytes()
-        if peak_bytes > DEVICE_FRACTION * free_bytes:
+        try:
+            _check_device_memory(self.n_unknowns, peak_bytes, _free_device_bytes())
+        except CudssMemoryError:
             self.release()
-            raise CudssMemoryError(f'the cuDSS factorisation of {self.n_unknowns:,} unknowns needs an estimated '
-                             f'{format_bytes(peak_bytes)} of GPU memory, over {DEVICE_FRACTION:.0%} of the free device '
-                             f'memory ({format_bytes(free_bytes)}): refused before it could overrun the device; '
-                             f'{_TO_SUPERLU}, or coarsen the mesh')
+            raise
 
     def _adopted_plan(self, key, kind, started) -> bool:
         """K5: take the parked plan of (key, kind, factor dtype) as this object's planned solver (pointed at its
@@ -1992,7 +2016,15 @@ class CudssFactorization(ProbedFactor):
             except Exception as error:
                 self._raw_failed.add('REFACTORIZATION')
                 _LOGGER.info('cuDSS REFACTORIZATION phase not used (%s)', error)
-        info = self._solver.factorize()
+        try:
+            info = self._solver.factorize()
+        except Exception as error:
+            if not _out_of_memory(error):
+                raise
+            self._parkable = False   # a failed plan is freed, never parked
+            self.release()
+            raise CudssMemoryError(f'the cuDSS factorisation of {self.n_unknowns:,} unknowns ran out of GPU memory '
+                                   f'({error}); {_TO_SUPERLU}, or coarsen the mesh') from None
         self._solver_factorized = True
         return info
 

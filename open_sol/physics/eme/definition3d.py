@@ -7,7 +7,7 @@ from ...core import time_estimate as te
 from ...core.memory_estimate import (BOOL_BYTES, COMPLEX64_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES,
                                      FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, host_lu_bytes, solver_item)
 from ...core.solve_method import HeldObject
-from ...model.definition_helpers import eigen_factorization, eigen_role, eigen_subspace_size
+from ...model.definition_helpers import eigen_factorization, eigen_role, eigen_subspace_size, superlu_size_issues
 from ...model.expressions import referenced_names
 from ...model.geometry import expand_entities
 from ...model.schema import (OPTIMIZATION_STUDY, STATIONARY_STUDY, DomainRequirements, FeatureType, Issue, Param,
@@ -206,8 +206,8 @@ _SHARED_VALIDATE = make_validate_physics(EME_PERMITTIVITY_SLOTS, time_domain=Fal
 
 
 def _size_issues(vctx, physics_spec, settings_values, path):
-    """scipy missing: error; the host SuperLU cross-section size rule (2 nx ny unknowns; none for a cudss eigen
-    factorization: checked on the device at run time); info on the z slices."""
+    """scipy missing: error; the host SuperLU cross-section size rule (2 nx ny unknowns; none for another
+    eigen factorization: it checks its own estimate at run time); info on the z slices."""
     issues = []
     if not scipy_available():   # find_spec only: nothing imported on the GUI thread
         issues.append(Issue('error', path, 'em_eme_3d needs scipy (host sparse eigensolver), which is not installed: '
@@ -216,10 +216,8 @@ def _size_issues(vctx, physics_spec, settings_values, path):
     if mesh is None:
         return issues
     nx, ny = int(mesh.nx), int(mesh.ny)
-    on_device = eigen_factorization(vctx.solvers(physics_spec)) in CUDSS_FACTORIZATIONS
-    issue = None if on_device else size_issue_for(nx, ny)
-    if issue is not None:
-        issues.append(Issue(issue[0], path, f'cross-section: {issue[1]}'))
+    issues += [Issue(issue.level, path, f'cross-section: {issue.message}') for issue in superlu_size_issues(
+        vctx, physics_spec, size_issue_for(nx, ny), 2 * nx * ny, path, role='eigen', symmetric=False)]
     slices = mesh.window_axis_cells[2]   # z slices of the window
     issues.append(Issue('info', path, f'{slices} z slices (at most that many sections, one cross-section solve of '
                                       f'{2 * nx * ny:,} unknowns per distinct section)'))

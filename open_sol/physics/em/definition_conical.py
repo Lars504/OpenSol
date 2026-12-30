@@ -4,7 +4,8 @@ from dataclasses import replace
 
 from ...core import time_estimate as te
 from ...core.constants import TENSOR_MESH, TRIANGLE_MESH
-from ...model.definition_helpers import CUDSS_LINEAR_ROLE, eigen_factorization, eigen_role, linear_solver_cudss
+from ...model.definition_helpers import (CUDSS_LINEAR_ROLE, eigen_factorization, eigen_role, linear_solver_cudss,
+                                         superlu_size_issues)
 from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, MIXED_FACTORIZATIONS
 from ...solvers.sparse_direct import MIXED_BACK_ENDS
@@ -318,19 +319,19 @@ def _create(ctx, physics_spec, settings_values):
 
 def _solver_issues(vctx, physics_spec, settings_values, path):
     """scipy missing: error; a linear solver node with back_end cusolver_qr: error (host matrix only); the host factor
-    size limit (conical.size_issue_for; none for a cudss eigen-solve or, driven, a cuDSS linear back end) on tensor
-    meshes (MUMPS / PARDISO keep it); a mixed factorization or back end (MIXED_FACTORIZATIONS / MIXED_BACK_ENDS) with
-    a Bloch phase: info (no symmetrizer: a refined LU); driven study without a source: warning."""
+    size limit (conical.size_issue_for; SuperLU only) on tensor meshes; a mixed factorization or back end
+    (MIXED_FACTORIZATIONS / MIXED_BACK_ENDS) with a Bloch phase: info (no symmetrizer: a refined LU); driven study
+    without a source: warning."""
     solvers = vctx.solvers(physics_spec) or {}
     issues = (scipy_issues('em_fdfd_conical', 'host sparse direct and eigen solvers', path)
               + host_matrix_back_end_issues(solvers, 'em_fdfd_conical', path))
     eigen = vctx.study_type == EIGENFREQUENCY_STUDY
     factorization = host_factorization(solvers, eigen)
-    # MUMPS / PARDISO keep the SuperLU size rule; triangles: _triangle_issues
-    if mesh_kind(vctx) == TENSOR_MESH and factorization not in CUDSS_FACTORIZATIONS:
-        issue = size_issue_for(int(vctx.mesh.nx), int(vctx.mesh.ny))
-        if issue is not None:
-            issues.append(Issue(issue[0], path, issue[1]))
+    if mesh_kind(vctx) == TENSOR_MESH:   # triangles: _triangle_issues
+        nx, ny = int(vctx.mesh.nx), int(vctx.mesh.ny)
+        issues += superlu_size_issues(vctx, physics_spec, size_issue_for(nx, ny), 3 * nx * ny, path,
+                                      role='eigen' if eigen else 'linear',
+                                      symmetric=not bloch_active_axes(settings_values))
     mixed = factorization in (MIXED_FACTORIZATIONS if eigen else MIXED_BACK_ENDS)
     if mixed and bloch_active_axes(settings_values) and mesh_kind(vctx) != TRIANGLE_MESH:
         role = 'eigen factorization' if eigen else 'linear back_end'

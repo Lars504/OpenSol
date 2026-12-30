@@ -16,8 +16,8 @@ from ...core.fv_diffusion import edge_extension_views
 from ...core.gpu_memory import format_bytes
 from ...core.model_check import model_check_of
 from ...core.solver_base import quasi_static_step
-from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS, factor_label
-from ...solvers.direct_estimates import size_issue
+from ...solvers.host_direct import factor_label
+from ...solvers.direct_estimates import runtime_size_issue, size_issue
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from .ac_nonlinear import (EFFECTIVE_CURVE, NO_NONLINEARITY, SMALL_SIGNAL, check_settings, effective_curves,
                            effective_iteration, loss_factor, run_effective_loop)
@@ -611,10 +611,8 @@ class MagneticACPhysics(MagneticPhysics):
     def _build_host_system(self):
         """Host operator K(nu) / r-form + j omega sigma A / r, held-cell elimination and the conductor rows."""
         system = self.system
-        # MUMPS / PARDISO keep the SuperLU limits (uncalibrated), the text naming the library; cuDSS: SuperLU's rule
-        back_end = self.host_solver.back_end
-        rule = back_end if back_end in HOST_DIRECT_BACK_ENDS else 'scipy_splu'
-        issue = size_issue(rule, *system.window_shape, False, False)
+        issue = runtime_size_issue(size_issue('scipy_splu', *system.window_shape, False, False), self.host_solver,
+                                   math.prod(system.window_shape))
         if issue is not None and issue[0] == 'error':
             raise ValueError(f"magnetic_fields_ac '{self.name}': {issue[1]}")
         dx, dy = system.dx_window, system.dy_window

@@ -12,9 +12,10 @@ from ....core.constants import C0, DTYPE
 from ....core.gpu_memory import format_bytes
 from ....core.memory_estimate import COMPLEX128_CSR_ENTRY_BYTES
 from ....core.wavelengths import wavelength_label
-from ....solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, ArpackShiftInvertSolver
+from ....solvers.arpack_shift_invert import ArpackShiftInvertSolver
 from ....solvers.cudss_factor import (ACCEPT_RESIDUAL, BACKWARD_ERROR_TOLERANCE, CudssAccuracyError,
                                       is_cudss_factor)
+from ....solvers.direct_estimates import runtime_size_issue
 from ....solvers.host_direct import is_host_direct_factor, limited_blas_threads
 from ....solvers.sparse_direct import (CUDSS_BACK_ENDS, SUPERLU_BLAS_THREADS, SYMMETRIC_OPTION_BACK_ENDS,
                                        Factorization, SparseDirectSolver, scipy_available, superlu_elimination_order,
@@ -204,21 +205,28 @@ class HostFDFDBase:
         self._mark_assembly_dirty()
 
     def finalize(self) -> None:
-        """ValueError without scipy or for a grid over the host solver's size limit (none for a cuDSS eigen
-        factorization, a cuDSS linear back end or a line_block shifted solver: the driven / eigen solve keeps its own
-        check); finalize_warnings = its warning."""
+        """ValueError without scipy or for a grid over the host solver's size limit (none where the
+        eigen or the linear solver runs on cuDSS, MUMPS or PARDISO, or with a line_block shifted solver: the driven /
+        eigen solve keeps its own check); finalize_warnings = its warning."""
         self.finalize_warnings = []
         if not scipy_available():
             raise ValueError(f'{self.type_label} needs scipy (host sparse direct and eigen solvers), which is not '
                              'installed: pip install scipy')
-        if (getattr(self.eigen_solver, 'factorization', 'superlu') in CUDSS_FACTORIZATIONS or self._linear_on_cudss
-                or self._line_block is not None):
+        if self._line_block is not None:
             return
-        issue = self._grid_size_issue()
+        issue = runtime_size_issue(self._linear_size_issue(), self.eigen_solver, self._grid_unknowns(),
+                                   symmetric=not self.boundary_config.has_bloch_phase)
         if issue is not None:
             if issue[0] == 'error':
                 raise ValueError(issue[1])
             self.finalize_warnings.append(issue[1])
+
+    def _grid_unknowns(self) -> int:
+        return 3 * self.domain.grid.nx * self.domain.grid.ny
+
+    def _linear_size_issue(self):
+        """_grid_size_issue for the 'linear' solver's factor: None on cuDSS, MUMPS or PARDISO."""
+        return runtime_size_issue(self._grid_size_issue(), self.linear_solver, self._grid_unknowns())
 
     def materials_changed(self, names) -> None:
         if not SYSTEM_MATERIALS.isdisjoint(names):

@@ -37,6 +37,7 @@ import numpy as np
 from ...fem.harmonic_resonances import buckling_text, merged_rates, negative_stiffness
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, SINGLE_BASIS_MIN_TOLERANCE, ArpackShiftInvertSolver
 from ...solvers.cudss_factor import release_factor
+from ...solvers.direct_estimates import runtime_superlu_sized
 from ...solvers.host_direct import HostDirectAccuracyError, factor_label
 
 MODAL_TABLE_COLUMNS = ('resonance_number', 'frequency', 'angular_frequency')
@@ -222,7 +223,8 @@ class ModalPencil:
             self.free_dofs = self._free_mask = None
             self.n_free = int(self.prolongation.shape[1])
         self.size_warnings = []
-        self.on_device = _check_size(self.n_free, self.eigen_solver, self.size_warnings)
+        real = self.prolongation is None or not np.iscomplexobj(self.prolongation.data)   # else Hermitian
+        self.on_device = _check_size(self.n_free, self.eigen_solver, self.size_warnings, real)
         started = time.perf_counter()
         self.stiffness, self.mass = self._reduced(stiffness), self._reduced(mass)
         self.reduction_seconds = time.perf_counter() - started   # H6 timers: restriction and shift pencil set-up
@@ -799,20 +801,18 @@ def _cudss_timing(factorization, applications) -> dict:
     return timing
 
 
-def _check_size(n_free, eigen_solver, warnings):
-    """True for a cuDSS eigen factor (it guards its own memory); ValueError above SPLU_LIMIT_DOFS on the host SuperLU
-    (MUMPS / PARDISO: the same limits, uncalibrated) or below 3 free dofs, a warning above SPLU_WARN_DOFS."""
-    on_device = getattr(eigen_solver, 'factorization', 'superlu') in CUDSS_FACTORIZATIONS
-    library = factor_label(getattr(eigen_solver, 'factorization', None))
-    if n_free > SPLU_LIMIT_DOFS and not on_device:
-        raise ValueError(f'eigenfrequency solve: {n_free:,} free dofs exceed the {SPLU_LIMIT_DOFS:,} limit of the host '
-                         f'{library} factor (its factors would fill the host memory): use a coarser mesh')
-    if n_free > SPLU_WARN_DOFS and not on_device:
-        warnings.append(f'{n_free:,} free dofs exceed ~{SPLU_WARN_DOFS:,}, the practical size of the host '
-                        f'{library} factor: expect a long solve and much host memory')
+def _check_size(n_free, eigen_solver, warnings, symmetric):
+    """True for a cuDSS eigen factor; ValueError above SPLU_LIMIT_DOFS on host SuperLU (cuDSS, MUMPS and PARDISO guard
+    their own memory) or below 3 free dofs, a warning above SPLU_WARN_DOFS."""
+    if n_free > SPLU_WARN_DOFS and runtime_superlu_sized(eigen_solver, n_free, symmetric=symmetric):
+        if n_free > SPLU_LIMIT_DOFS:
+            raise ValueError(f'eigenfrequency solve: {n_free:,} free dofs exceed the {SPLU_LIMIT_DOFS:,} limit of the '
+                             'host SuperLU factor (its factors would fill the host memory): use a coarser mesh')
+        warnings.append(f'{n_free:,} free dofs exceed ~{SPLU_WARN_DOFS:,}, the practical size of the host SuperLU '
+                        'factor: expect a long solve and much host memory')
     if n_free < 3:
         raise ValueError(f'solve_modes: only {n_free} free dofs remain outside the supports')
-    return on_device
+    return getattr(eigen_solver, 'factorization', 'superlu') in CUDSS_FACTORIZATIONS
 
 
 def _rayleigh_frequency(stiffness, mass, load_positions, load_values, vector, omega):

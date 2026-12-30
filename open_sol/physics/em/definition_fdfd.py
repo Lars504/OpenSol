@@ -12,10 +12,9 @@ from ...core.memory_estimate import (BOOL_BYTES, COMPLEX128_BYTES, COMPLEX128_CS
 from ...core.renderer import FieldInfo
 from ...core.mirror import mirror_faces
 from ...model.definition_helpers import (FDFD_LINEAR_ROLE, coupling_target, eigen_factorization, eigen_role,
-                                         evaluates_to, host_direct_back_end, linear_solver_cudss,
-                                         material_follows_state, merged_materials, optimization_evaluations,
-                                         resolved_back_end, selected_material_sets, time_following_values,
-                                         validate_points_inside)
+                                         evaluates_to, linear_solver_cudss, material_follows_state, merged_materials,
+                                         optimization_evaluations, resolved_back_end, selected_material_sets,
+                                         superlu_size_issues, time_following_values, validate_points_inside)
 from ...model.definition_periodic import periodic_shift_param, shifted_optics_issues
 from ...model.schema import (OPTIMIZATION_STUDY, STATIONARY_STUDY, THERMAL_NOISE_STUDY, TIME_DEPENDENT_STUDY,
                              FeatureType, Issue, Param, PhysicsType, coupling_writes, feature_path, known_physics,
@@ -738,13 +737,11 @@ def _triangle_issues(vctx, physics_spec, settings_values, path):
                                           'the FEM operator with host SuperLU whatever the back end'))
     mesh = vctx.mesh
     order = DISCRETIZATION_ORDERS[settings_values['discretization']]
-    factorization = (eigen_factorization(solvers) if eigen_solved(vctx.spec, physics_spec.name)
-                     else 'cudss' if linear_solver_cudss(solvers)
-                     else host_direct_back_end(solvers) or 'superlu')   # MUMPS / PARDISO: SuperLU's rule, own texts
-    issue = fem_fdfd_size_issue(scalar_unknowns(mesh.n_nodes, mesh.n_edges, order), order, factorization)
-    if issue is not None:
-        issues.append(Issue(issue[0], path, f'estimated {issue[1]}'))
-    return issues
+    unknowns = scalar_unknowns(mesh.n_nodes, mesh.n_edges, order)
+    role = 'eigen' if eigen_solved(vctx.spec, physics_spec.name) else 'linear'
+    return issues + [Issue(issue.level, path, f'estimated {issue.message}') for issue in superlu_size_issues(
+        vctx, physics_spec, fem_fdfd_size_issue(unknowns, order), unknowns, path, role=role,
+        symmetric=not bloch_active_axes(settings_values))]
 
 
 def _validate_flux_monitor(vctx, physics_spec, feature_spec, values):
@@ -775,8 +772,8 @@ def direct_solver_issues(vctx, physics_spec, settings_values, path):
     mesh = vctx.mesh
     if mesh is None or mesh.kind != TENSOR_MESH:   # triangles: _triangle_issues' FEM size rule
         return issues
-    back_end = (expected_back_end(resolved.values['back_end'], backend) if 'back_end' in resolved.values
-                else resolved_back_end(solvers))
+    back_end = (expected_back_end(resolved.values['back_end'], backend, int(mesh.nx) * int(mesh.ny))
+                if 'back_end' in resolved.values else resolved_back_end(solvers))
     issue = size_issue(back_end, int(mesh.nx), int(mesh.ny),
                        settings_values['bc_x_lo'] == 'periodic', settings_values['bc_y_lo'] == 'periodic')
     if issue is not None:

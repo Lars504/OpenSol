@@ -301,6 +301,13 @@ class EigenSolve:
                 + _completeness_text(info))
 
 
+def _own_size(matrix):
+    """The CSR matrix on arrays of its own size: scipy's sum of two equal patterns stays a view of arrays with twice its
+    entries, held beside the factor (0.5 GB at 690k edge unknowns)."""
+    spare = matrix.indices.base
+    return matrix.copy() if isinstance(spare, np.ndarray) and spare.size > 1.2 * matrix.indices.size else matrix
+
+
 @dataclass(frozen=True, eq=False)
 class _PencilMass:
     """B = -M of the pencil on flat unknowns: an (n,) complex128 diagonal (FDFD faces / cells) or a scipy CSR (FEM edge
@@ -502,8 +509,8 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
         if factorization is None:
             import scipy.sparse
             # complex128 also for a real A and B (the factor solves the complex Krylov vectors)
-            operator = (host_operator - (shift - target_squared) * b_mass.sparse()).tocsr().astype(np.complex128,
-                                                                                                    copy=False)
+            operator = _own_size((host_operator - (shift - target_squared) * b_mass.sparse()).tocsr()).astype(
+                np.complex128, copy=False)
         on_device = False   # an own cuDSS factor: each application runs on the GPU, one vector transfer each way
         polish = False   # LDL^T of D A: ARPACK to MIXED_ARPACK_TOLERANCE, then a float64 Rayleigh quotient per vector
         refine = False      # a mixed polished factor: MIXED_EIGS_REFINEMENTS float64 steps per solve

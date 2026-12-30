@@ -12,9 +12,9 @@ from ...core.model_check import reported_elsewhere
 from ...core.sources import GaussianPulse, RickerWavelet
 from ...core.wavelengths import resolved_wavelengths, wavelength_range
 from ...model.definition_helpers import (dynamic_material_values, eigen_factorization, eigen_search, evaluates_to,
-                                         is_gas_or_vacuum,
-                                         merged_materials, parkable_material_arrays, plain_number,
-                                         resolved_stepper_precision, study_duration, validate_points_inside)
+                                         is_gas_or_vacuum, merged_materials, parkable_material_arrays, plain_number,
+                                         resolved_stepper_precision, study_duration, superlu_size_issues,
+                                         validate_points_inside)
 from ...model.definition_quantum import quantum_optical_physics
 from ...model.expressions import (FIELD_COORDINATE_NAMES, ExpressionError, evaluate_scalar,
                                   referenced_names)
@@ -1148,15 +1148,15 @@ def missing_source_issues(vctx, physics_spec, path, source_types, driven_studies
 
 
 def fem_size_issues(vctx, physics_spec, settings_values, path, remedy=None) -> list:
-    """The host SuperLU size rule of the estimated FEM unknowns of a triangles mesh (fem_modes.size_issue_for_unknowns
-    with the eigen factorization; remedy: the closing advice, None = fem_modes' default)."""
+    """The host SuperLU size rule of the estimated FEM unknowns of a triangles mesh (fem_modes.size_issue_for_unknowns;
+    none on another eigen factorization; remedy: the closing advice, None = fem_modes' default)."""
     from .fem_modes import DISCRETIZATION_ORDERS, estimated_unknowns, size_issue_for_unknowns
     mesh = vctx.mesh
     unknowns = estimated_unknowns(mesh.n_elements, mesh.n_edges, mesh.n_nodes,
                                   DISCRETIZATION_ORDERS[settings_values['discretization']])
-    issue = size_issue_for_unknowns(unknowns, eigen_factorization(vctx.solvers(physics_spec)),
-                                    *(() if remedy is None else (remedy,)))
-    return [] if issue is None else [Issue(issue[0], path, f'estimated {issue[1]}')]
+    issue = size_issue_for_unknowns(unknowns, *(() if remedy is None else (remedy,)))
+    return [Issue(issue.level, path, f'estimated {issue.message}')
+            for issue in superlu_size_issues(vctx, physics_spec, issue, unknowns, path, role='eigen')]
 
 
 def other_em_physics_labels(vctx, own_type, allowed=()) -> list:

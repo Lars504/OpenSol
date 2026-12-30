@@ -621,17 +621,14 @@ def validated_linear_precision(vctx, physics_spec):
 
 def cg_solver_issues(vctx, physics_spec, path, all_cell_sink=False):
     """Iteration-limit warning of the physics' assigned pcg 'linear' node (Automatic = pcg defaults: none; the node's
-    precision warning is at the node: pcg SolverType validate); the host SuperLU size rule of a sparse_direct one (also
-    for a MUMPS / PARDISO back end, worded for its library; none on a cuDSS back end: guarded by cuDSS's device
-    estimate at run time)."""
+    precision warning is at the node: pcg SolverType validate); the host SuperLU size rule of a sparse_direct one that
+    runs SuperLU (superlu_sized)."""
     solvers = vctx.solvers(physics_spec)
     resolved = (solvers or {}).get('linear')
     if resolved is not None and resolved.solver_type.name == 'sparse_direct':
-        if linear_solver_cudss(solvers):
-            return []
         role = vctx.registry.physics_type(physics_spec.type).solver_roles.get('linear')
-        return _direct_diffusion_size_issues(vctx, path, host_direct_back_end(solvers) or 'scipy_splu',
-                                             role.direct_components if role is not None else 1)
+        components = role.direct_components if role is not None else 1
+        return _direct_diffusion_size_issues(vctx, physics_spec, path, components)
     if resolved is None or resolved.node is None or resolved.solver_type.name != 'pcg':
         return []
     return [Issue(issue.level, issue.path, f"linear solver '{resolved.node}': {issue.message}")
@@ -676,17 +673,41 @@ def direct_unknowns(mesh, components=1) -> int:
     return components * math.prod(count + 1 for count in mesh.window_axis_cells)
 
 
-def _direct_diffusion_size_issues(vctx, path, back_end='scipy_splu', components=1):
-    """[] or the direct_estimates.diffusion_size_issue of direct_unknowns on the physics' mesh (3D: its voxels) for
-    back_end ('scipy_splu' or a host direct one: the same limits) as an Issue at path."""
+def superlu_sized(vctx, physics_spec, unknowns, role='linear', symmetric=True) -> bool:
+    """Whether a SuperLU size rule (direct_estimates, the physics' own) holds for the factor of `unknowns` rows of the
+    resolved `role` solver ('linear' / 'eigen'; also without one): not where it runs on cuDSS, MUMPS or PARDISO, which
+    judge their own estimate (direct_estimates.SELF_GUARDED_BACK_ENDS). An 'auto' counts as the back end the run
+    decides at this size (symmetric: of the eigen operator, as in eigen_factorization)."""
+    from ..solvers.direct_estimates import SELF_GUARDED_BACK_ENDS   # numpy only at module level
+    from ..solvers.sparse_direct import expected_back_end
+    solvers = vctx.solvers(physics_spec) or {}
+    if role == 'eigen':
+        return eigen_factorization(solvers, unknowns, symmetric) not in SELF_GUARDED_BACK_ENDS
+    resolved = solvers.get(role)
+    if resolved is None or 'back_end' not in resolved.values:
+        return True
+    return (expected_back_end(resolved.values['back_end'], solver_backend(vctx.spec), unknowns)
+            not in SELF_GUARDED_BACK_ENDS)
+
+
+def superlu_size_issues(vctx, physics_spec, issue, unknowns, path, role='linear', symmetric=True) -> list:
+    """[Issue at path] of a SuperLU size rule's `issue` ((level, text) or None), [] where superlu_sized is False."""
+    if issue is None or not superlu_sized(vctx, physics_spec, unknowns, role, symmetric):
+        return []
+    return [Issue(issue[0], path, issue[1])]
+
+
+def _direct_diffusion_size_issues(vctx, physics_spec, path, components=1):
+    """[] or the direct_estimates.diffusion_size_issue of direct_unknowns on the physics' mesh (3D: its voxels) as an
+    Issue at path (superlu_size_issues)."""
     from ..solvers.direct_estimates import diffusion_size_issue   # numpy only at module level
     mesh = vctx.mesh
     if mesh is None:
         return []
     label = None if components == 1 else f'unknowns ({components} per node)'
-    issue = diffusion_size_issue(direct_unknowns(mesh, components), dimensions=3 if vctx.spec.is_3d else 2,
-                                 back_end=back_end, unknowns_label=label)
-    return [] if issue is None else [Issue(issue[0], path, issue[1])]
+    unknowns = direct_unknowns(mesh, components)
+    issue = diffusion_size_issue(unknowns, dimensions=3 if vctx.spec.is_3d else 2, unknowns_label=label)
+    return superlu_size_issues(vctx, physics_spec, issue, unknowns, path)
 
 
 # ---- direct / eigen / stepper solver roles (solvers.sparse_direct, arpack_shift_invert, explicit_kernels) ----
@@ -771,8 +792,8 @@ def eigen_subspace_size(solvers):
 def eigen_factorization(solvers, unknowns=None, symmetric=True):
     """factorization of the resolved 'eigen' solver (arpack_shift_invert.FACTORIZATIONS; 'superlu' also without one).
     With the rows of the shifted operator, and whether it is symmetric (an LDL^T of it or of D A), an 'auto' as the run
-    decides it (arpack_shift_invert.expected_factorization): the estimates of the factor. Without them 'auto' stays
-    'auto', which every caller takes as SuperLU: size rules (a PARDISO refusal ends there)."""
+    decides it (arpack_shift_invert.expected_factorization): the estimates and size rules of the factor. Without them
+    'auto' stays 'auto' (is it a cuDSS factorization?)."""
     resolved = (solvers or {}).get('eigen')
     if resolved is None:
         return 'superlu'

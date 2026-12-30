@@ -11,7 +11,6 @@ from ...fem.mesh3d import plane_slack, sliver_warnings
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_lagrange_3d
 from ...solvers.direct_estimates import diffusion_size_issue
-from ...solvers.sparse_direct import HOST_FACTOR_BACK_ENDS
 from .drift_diffusion import COMPONENTS
 from .drift_diffusion_tet import TetDriftDiffusionSystem
 from .renderer import SEMICONDUCTOR_3D_FIELD_INFOS, SEMICONDUCTOR_FIELD_INFOS
@@ -22,13 +21,11 @@ TET_FIELD_INFOS = {**SEMICONDUCTOR_FIELD_INFOS, **SEMICONDUCTOR_3D_FIELD_INFOS}
 
 def tet_linear_size_issue(back_end, n_nodes):
     """(level, text) of the 3-unknown nodal system of n_nodes P1 nodes on the 'linear' back end, or None: cusolver_qr
-    refused (no grid index order); the host factor back ends take the 3D rule (diffusion_size_issue: n^(4/3) fill,
-    uncalibrated for drift-diffusion); cuDSS unchecked here (its device estimate guards it). CPU only."""
+    refused (no grid index order); SuperLU takes the 3D rule (diffusion_size_issue: n^(4/3) fill, uncalibrated
+    for drift-diffusion), the other back ends none. CPU only."""
     if back_end == 'cusolver_qr':
         return 'error', ("the sparse_direct back end 'cusolver_qr' needs a 2D tensor mesh (a grid index order); on "
                          "tetrahedra use Automatic or back_end 'auto' / 'scipy_splu' / cuDSS")
-    if back_end not in HOST_FACTOR_BACK_ENDS:
-        return None
     return diffusion_size_issue(COMPONENTS * int(n_nodes), dimensions=3, back_end=back_end,
                                 unknowns_label='unknowns (3 per mesh node: potential, electrons, holes)')
 

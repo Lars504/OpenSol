@@ -54,7 +54,11 @@ Adding or changing a role, type or back end:
 - A back end or factorization that needs a package joins the SolverType validate and `definition._direct_choice_reasons`
   (the GUI greys it there). For Automatic the physics checks report it (`definition_fdfd.direct_solver_issues`).
 - Apply a size rule at validation and in the runtime alike (`direct_estimates.*_size_issue`;
-  `definition_helpers.cg_solver_issues` counts `SolverRole.direct_components` per cell or node). On an element mesh not
+  `definition_helpers.cg_solver_issues` counts `SolverRole.direct_components` per cell or node). The limits are
+  SuperLU's: ask first whether SuperLU will factorise (`definition_helpers.superlu_sized` / `superlu_size_issues` at
+  validation, `direct_estimates.runtime_superlu_sized` / `runtime_size_issue` in the solver; both decide an 'auto').
+  cuDSS, MUMPS and PARDISO refuse by their own estimate, also where memory_check 'warning' is asked for
+  (`core.memory_guard`). On an element mesh not
   built yet it is a warning (model sub file "No refusal on estimated element counts").
 - `solver_misfit` cannot see features. A feature that refuses a stepper precision declares `FeatureType.precisions`; a
   refusal that depends on physics settings stays in the physics validate.

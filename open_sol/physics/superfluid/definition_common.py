@@ -10,15 +10,15 @@ import numpy as np
 from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.harmonic_probe import HarmonicProbeRecord, harmonic_probe_result
 from ...core.solver_base import ResultNotSolved
-from ...model.definition_helpers import (eigen_role, element_order, enabled_feature_entities, host_direct_back_end,
-                                         optional_material_param, plain_number, selected_material_data,
-                                         study_frequencies, validate_points_inside)
+from ...model.definition_helpers import (eigen_role, element_order, enabled_feature_entities, optional_material_param,
+                                         plain_number, selected_material_data, study_frequencies, superlu_sized,
+                                         validate_points_inside)
 from ...model.expressions import Expression, ExpressionError, compile_expression, evaluate_scalar
 from ...model.geometry import expand_entities
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES,
                              TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path, resolve_values)
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
-from ...solvers.host_direct import HOST_DIRECT_DOUBLE_BACK_ENDS, factor_label
+from ...solvers.host_direct import HOST_DIRECT_DOUBLE_BACK_ENDS
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
 from . import helium_data
@@ -932,27 +932,26 @@ def film_validation(vctx, physics_spec, values, order_m=0) -> list:
 def factor_size_issues(vctx, physics_spec, values, path, points=None, where='film on every triangle') -> list:
     """The host SuperLU size rule of a film on every triangle, or of `points` film points described by `where` (film_fields
     unknowns per film point in the wave studies)."""
-    mesh, solvers = vctx.mesh, vctx.solvers(physics_spec) or {}
+    mesh = vctx.mesh
     if mesh is None or (points is None and mesh.kind != TRIANGLE_MESH):
         return []
     role = 'eigen' if vctx.study_type in EIGEN_STUDIES else 'linear'
     setting = 'factorization' if role == 'eigen' else 'back_end'
-    node = solvers.get(role)
-    if node is not None and str(node.values.get(setting, '')).startswith('cudss'):
-        return []
     if points is None:
         points = int(mesh.n_nodes) + (int(mesh.n_edges) if element_order(values) == 2 else 0)
     waves = vctx.study_type in EIGEN_STUDIES + (FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY)
     unknowns = points * (film_fields(physics_spec) if waves else 1)
-    library = factor_label(host_direct_back_end(solvers, role=role))
+    if not superlu_sized(vctx, physics_spec, unknowns, role,
+                         symmetric=not enabled(physics_spec, *DAMPING_FEATURES)):
+        return []
     text = f'up to ~{unknowns:,} unknowns ({where})'
     remedy = f"set {setting} 'cudss' in the film's {role} solver (GPU), or coarsen the mesh"
     if unknowns > SPLU_LIMIT_UNKNOWNS:
-        return [Issue('error', path, f'{text} exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of the host {library} factor: '
+        return [Issue('error', path, f'{text} exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of the host SuperLU factor: '
                                      f'its factors would fill the host memory; {remedy}')]
     if unknowns > SPLU_WARN_UNKNOWNS:
         return [Issue('warning', path, f'{text} exceed ~{SPLU_WARN_UNKNOWNS:,}, the practical size of the host '
-                                       f'{library} factor; {remedy}')]
+                                       f'SuperLU factor; {remedy}')]
     return []
 
 

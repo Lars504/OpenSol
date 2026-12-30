@@ -18,17 +18,18 @@ from ...core.solve_method import HeldObject
 from ...fem.assembly3d import nedelec_stream_bytes
 from ...fem.curved3d import curved_estimates
 from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZATION_PARAM, eigen_factorization,
-                                         eigen_role, eigen_search, eigen_subspace_size, element_order,
-                                         evaluates_to, host_direct_back_end, linear_solver_cudss, merged_materials,
+                                         eigen_role, eigen_search, eigen_subspace_size, element_order, evaluates_to,
+                                         host_direct_back_end, linear_solver_cudss, merged_materials,
                                          optimization_evaluations, parkable_material_arrays, plain_number,
-                                         resolved_back_end, selected_material_data)
+                                         resolved_back_end, selected_material_data, superlu_size_issues, superlu_sized)
 from ...model.definition_periodic import periodic_shift_of, periodic_shift_param, shifted_optics_issues
 from ...model.schema import (FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY, OPTOMECHANICS_STUDY, DomainRequirements,
                              FeatureType, Issue, Param, PhysicsType, SolverRole, coupling_reads_absorbed_power,
                              refusal_issue, solver_backend)
 from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, LDLT_FACTORIZATIONS, MIXED_EIGEN_MIN_UNKNOWNS,
                                             MIXED_FACTORIZATIONS, arnoldi_basis_size)
-from ...solvers.direct_estimates import CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, vector_3d_size_issue
+from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, SELF_GUARDED_BACK_ENDS,
+                                         vector_3d_size_issue)
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ...solvers.nedelec_krylov import COARSE_FACTOR_ITEM as KRYLOV_COARSE_FACTOR_ITEM
 from ...solvers.nedelec_krylov import GMRES_BASIS_ITEM, SMOOTHER_VECTORS_ITEM
@@ -663,16 +664,6 @@ def nedelec_unknowns(mesh, settings_values) -> int:
     return 2 * int(mesh.n_edges + mesh.n_faces)
 
 
-def _study_factorization(solvers, study_type) -> tuple:
-    """(factorization, role) of the study's direct factor: the eigen factorization, in a frequency_domain study the
-    'linear' back end as a factorization name (a cuDSS back end -> 'cudss', MUMPS / PARDISO by name, else 'superlu')."""
-    if study_type not in DRIVEN_STUDIES:
-        return eigen_factorization(solvers), 'eigen'
-    if linear_solver_cudss(solvers):
-        return 'cudss', 'linear'
-    return host_direct_back_end(solvers) or 'superlu', 'linear'
-
-
 def _linear_krylov(solvers, study_type):
     """The resolved 'linear' ResolvedSolver when it is nedelec_krylov in a frequency_domain study, else None."""
     resolved = (solvers or {}).get('linear')
@@ -697,8 +688,7 @@ def pml_shell_fraction(mesh) -> float:
 
 def _krylov_issues(mesh, settings_values, resolved, path):
     """nedelec_krylov: quadratic elements, no Bloch phase (errors), the size rule of its coarse factor (window edges
-    plus the PML shell's degree-2 dofs, as Yee unknowns: nedelec_krylov.coarse_yee_unknowns; none on a cuDSS coarse
-    back end)."""
+    plus the PML shell's degree-2 dofs, as Yee unknowns: nedelec_krylov.coarse_yee_unknowns; SuperLU only)."""
     issues = []
     if element_order(settings_values) != 2:
         issues.append(Issue('error', path, 'the nedelec_krylov linear solver needs discretization quadratic (its '
@@ -709,7 +699,7 @@ def _krylov_issues(mesh, settings_values, resolved, path):
     if mesh is None or mesh.kind != TETRAHEDRON_MESH:
         return issues
     coarse = krylov_coarse_back_end(resolved.values.get('coarse_back_end', 'auto'), 'cpu')
-    if coarse in ('cudss', 'cudss_mixed'):
+    if coarse in SELF_GUARDED_BACK_ENDS:
         return issues
     unknowns, shell = nedelec_unknowns(mesh, settings_values), pml_shell_fraction(mesh)
     issue = vector_3d_size_issue(krylov_coarse_yee_unknowns(mesh.n_edges, unknowns, shell))
@@ -724,18 +714,23 @@ def _krylov_issues(mesh, settings_values, resolved, path):
 def _size_issues(vctx, physics_spec, settings_values, path):
     """direct_estimates.vector_3d_size_issue of 3 E unknowns per grid cell (PML and ghosts included; PEC / mirror drops
     make it an upper figure), on tetrahedra of the Nedelec unknowns x fem3d.YEE_EQUIVALENT_UNKNOWNS (+ a SuperLU warning
-    above NEDELEC_SUPERLU_SLOW_BYTES of counted fill on a built mesh); none for a cudss factorization (the eigen one,
-    in a frequency_domain study the 'linear' back end)."""
+    above NEDELEC_SUPERLU_SLOW_BYTES of counted fill on a built mesh); for a SuperLU factor only (of the 'eigen' role,
+    in a frequency_domain study of the 'linear' one): cuDSS, MUMPS and PARDISO check their own estimate."""
     mesh = vctx.mesh
-    factorization, role = _study_factorization(vctx.solvers(physics_spec), vctx.spec.study.type)
+    role = 'linear' if vctx.spec.study.type in DRIVEN_STUDIES else 'eigen'
     krylov = _linear_krylov(vctx.solvers(physics_spec), vctx.spec.study.type)
     if krylov is not None:
         return _krylov_issues(mesh, settings_values, krylov, path)
-    if mesh is None or factorization in CUDSS_FACTORIZATIONS:
+    if mesh is None or mesh.kind not in (TETRAHEDRON_MESH, TENSOR_MESH):
         return []
+    general = _boundary_config(settings_values).has_bloch_phase   # an LU, for which 'auto' stays on SuperLU
     if mesh.kind == TETRAHEDRON_MESH:
         order = element_order(settings_values)
         unknowns = nedelec_unknowns(mesh, settings_values)
+        gyrotropic = any((properties or {}).get(name) not in (None, 0, 0.0) for name in GYRATION_ARRAYS_3D
+                         for _, properties, _ in merged_materials(vctx))
+        if not superlu_sized(vctx, physics_spec, unknowns, role, symmetric=not (general or gyrotropic)):
+            return []
         issue = vector_3d_size_issue(int(unknowns * YEE_EQUIVALENT_UNKNOWNS[order]))
         hint = ('; or a nedelec_krylov linear solver node (GMRES: it factors only the linear-element system)'
                 if order == 2 and role == 'linear' else '')
@@ -743,22 +738,17 @@ def _size_issues(vctx, physics_spec, settings_values, path):
                                                                  f'degree {order}, each counted as '
                                                                  f'{YEE_EQUIVALENT_UNKNOWNS[order]:g} Yee unknowns)'
                                                                  f'{hint}')]
-        # A4: SuperLU (the cpu Automatic without PARDISO) bounded by the counted fill of a built mesh
-        if role == 'eigen':
-            gyrotropic = any((properties or {}).get(name) not in (None, 0, 0.0) for name in GYRATION_ARRAYS_3D
-                             for _, properties, _ in merged_materials(vctx))
-            general = _boundary_config(settings_values).has_bloch_phase or gyrotropic   # an LU: stays on SuperLU
-            factorization = eigen_factorization(vctx.solvers(physics_spec), unknowns, symmetric=not general)
-        counted = nedelec_factor_entries(mesh, order, unknowns) if factorization in ('superlu', 'auto') else None
+        # A4: SuperLU bounded by the counted fill of a built mesh
+        counted = nedelec_factor_entries(mesh, order, unknowns)
         slow = '' if counted is None or (issue is not None and issue[0] == 'error') else _slow_superlu_text(
             counted, unknowns, role)
         if slow:
             issues.append(Issue('warning', path, f'{role} solver SuperLU: {slow}'))
         return issues
-    if mesh.kind != TENSOR_MESH:
-        return []
-    issue = vector_3d_size_issue(3 * int(mesh.n_cells))
-    return [] if issue is None else [Issue(issue[0], path, f'{issue[1]} (3 per grid cell, an upper figure)')]
+    unknowns = 3 * int(mesh.n_cells)
+    return [Issue(issue.level, path, f'{issue.message} (3 per grid cell, an upper figure)')
+            for issue in superlu_size_issues(vctx, physics_spec, vector_3d_size_issue(unknowns), unknowns, path, role,
+                                             symmetric=not general)]
 
 
 def _tetrahedra_issues(vctx, physics_spec, settings_values, path):
@@ -1605,8 +1595,12 @@ def _driven_time_estimate(settings_values, mesh, context):
 
 # ---- type ----
 _DESCRIPTION = (
-    '3D finite-difference frequency-domain eigensolver on the em_fdtd_3d Yee grid (E on cell faces, H on edges). The '
-    'eigenfrequency study solves curl (mu^-1 curl E) = (omega / C0)^2 eps E for the resonances nearest the target '
+    "3D finite elements (tetrahedra) or finite differences (Yee grid) for Maxwell's equations in the frequency domain, "
+    "chosen by the mesh: Nedelec edge elements on a 'tetrahedra' mesh, for resonances and driven solves; the "
+    "em_fdtd_3d "
+    'Yee grid (E on cell faces, H on edges) on a rectangular mesh, for resonances only. The eigenfrequency study '
+    'solves '
+    'curl (mu^-1 curl E) = (omega / C0)^2 eps E for the resonances nearest the target '
     'wavelength: shift-invert of the operator assembled there (materials and PML frozen) by the eigen factorization '
     f'(host SuperLU, cudss / cudss_mixed on the GPU, or {HOST_DIRECT_NAMES} on the host, the last two the LDL^T of D '
     'A), ARPACK on the squared Cayley map (static gradient solutions sent to 0), on the live E faces only (Bloch phases '
@@ -1622,7 +1616,8 @@ _DESCRIPTION = (
     'materials) the material arrays stay on the host. heat_em_thermo_optic writes eps_r (+ eps_xx / eps_yy), '
     'electrostatics_em_pockels all three, solid_em_strain_optic_3d all three and, on tetrahedra, the off-diagonal '
     'changes too, '
-    "as a background coupling. 'tetrahedra' mesh (finite elements): Nedelec edge elements (discretization), one "
+    "as a background coupling. Cells and faces are the Yee grid's; on a 'tetrahedra' mesh: Nedelec edge elements "
+    '(discretization), one '
     'material value per element, cpml faces as a PML shell of pml_cells x the maximum element size meshed with the '
     'window (complex stretch tensor), the same eigen solve (sparse mass), outputs sampled at points (cut planes on a '
     'uniform sample lattice, derived values at quadrature points); periodic faces (Bloch k: hi-side unknowns = lo '
@@ -1661,7 +1656,8 @@ EM_FDFD_3D = PhysicsType(
     description=_DESCRIPTION,
     summary=('Resonances of a 3D optical cavity, solved directly near a chosen wavelength: wavelength, quality factor '
              'and mode shape, for example of photonic-crystal and nanobeam cavities or the bands of periodic '
-             'structures. On a tetrahedron mesh it also solves sources and ports at given wavelengths.'),
+             'structures. A tetrahedron mesh solves it by finite elements, also with sources and ports at given '
+             'wavelengths; a rectangular mesh by finite differences, resonances only.'),
     settings=_settings(),
     features=(_FEATURES + WAVE_PORT_FEATURES + FAR_FIELD_FEATURES + SURFACE_FEATURES + ENVELOPE_FEATURES
               + NONLINEAR_FEATURES + PERIODIC_PORT_FEATURES + DESIGN_FEATURES),
