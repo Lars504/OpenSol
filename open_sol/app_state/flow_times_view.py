@@ -14,6 +14,8 @@ from ..model.flow_times import NOT_COVERED_LIMIT, percent, phase_estimates, roug
 MAX_PASS_BARS = 24        # passes listed one by one; of more, the slowest ones
 MAX_FUNCTION_ROWS = 15    # of a box's function table
 NOT_TIMED = 'no time recorded'
+_FUNCTION_TITLES = {run_times.NOT_COVERED: 'Functions of the time in no box',
+                    run_times.WHOLE_RUN: 'Functions of the whole run'}
 _BIG_SHARE = 0.10         # boxes from this share of the wall time on are listed first (where_html)
 QUEUED_TEXT = 'time to start the work on the graphics card, not to do it: the card works on while the program goes on'
 _CLOCK_TEXTS = {'exact': '', 'synced': 'with the wait until the graphics card was done', 'queued': QUEUED_TEXT}
@@ -27,6 +29,8 @@ MEASURE_TEXT = 'No estimates of time: the speed of this computer has not been me
 MEASURE_AGAIN_TEXT = 'The estimates of time rest on an old measurement of this computer (other library versions).'
 MEASURE_BUTTON = 'Measure this computer once (about 10 s) for estimates'
 MEASURE_AGAIN_BUTTON = 'Measure this computer again (about 10 s)'
+_PROCESSOR_HEADER = ('<th class="number" title="Of all threads of the program together: well below the time it waited, '
+                     'above it several threads worked at once.">Processor time</th>')
 RANGE_TEXT = ('An estimate of time is a rough guess, not a measurement: the brackets give the range it is good to.')
 
 # what the solvers count, in plain words (summary 'solvers' counters); any other counter shows by its own name
@@ -311,6 +315,8 @@ def phases_html(flow, step) -> str:
     total = sum(record['seconds'] for _name, record in step.timed_phases)
     has_estimate = any(name is not None for name in estimates)
     has_memory = any(name in changes for name, _record in step.timed_phases)
+    processor = [record.get('cpu_seconds') for _name, record in step.timed_phases]
+    has_processor = None not in processor   # above 'basic'
 
     def row(name, record, estimate, small='', bold=False):
         mark = (lambda text: f'<b>{text}</b>') if bold else (lambda text: text)
@@ -320,6 +326,8 @@ def phases_html(flow, step) -> str:
         cells += (f'<td class="number">{calls:,}</td><td class="number">'
                   f'{format_seconds(record["seconds"] / calls) if calls else "—"}</td>' if calls is not None
                   else '<td></td><td></td>')
+        if has_processor:
+            cells += f'<td class="number measured">{mark(format_seconds(record["cpu_seconds"]))}</td>'
         cells += f'<td class="bars">{bar_html(record["seconds"] / total if total else 0.0, "time")}</td>'
         if has_estimate:
             cells += f'<td>{_phase_estimate_text(flow, estimate)}</td>'
@@ -334,11 +342,15 @@ def phases_html(flow, step) -> str:
         if step.kind == 'solver' and record['build_seconds'] > 0.0:
             small.append('done while the model was built' if record['build_seconds'] >= 0.999 * record['seconds'] else
                          f'{format_seconds(record["build_seconds"])} of it while the model was built')
+        if record.get('wait_seconds'):
+            small.append(f'{format_seconds(record["wait_seconds"])} of it waiting for the graphics card')
         rows.append(row(name, record, estimates.get(name), '; '.join(filter(None, small))))
     if len(step.timed_phases) > 1:
-        rows.append(row('Whole box', {'seconds': total}, estimates.get(None), bold=True))
+        rows.append(row('Whole box', {'seconds': total, 'cpu_seconds': sum(processor) if has_processor else None},
+                        estimates.get(None), bold=True))
     header = ('<tr><th>Work</th><th class="number">Time</th><th class="number">Calls</th>'
-              '<th class="number">Per call</th><th width="15%"></th>'
+              '<th class="number">Per call</th>' + (_PROCESSOR_HEADER if has_processor else '')
+              + '<th width="15%"></th>'
               + ('<th>Estimated</th>' if has_estimate else '') + ('<th>Memory change</th>' if has_memory else '') + '</tr>')
     share = run.share(step.measured_seconds) if step.measured_seconds is not None else None
     told = f' ({format_seconds(total)}' + (f', {percent(share)} of the run)' if share is not None else ')')
@@ -432,25 +444,40 @@ def counter_text(name, value) -> str:
 
 
 def functions_html(flow, key) -> str:
-    """The function table of a box (run_times.NOT_COVERED: of the time in no box) of a run with timing 'functions', and
-    of what in it waits for the graphics card or copies."""
+    """The function table of a box (run_times.NOT_COVERED: of the time in no box, WHOLE_RUN: of all together) of a run
+    with timing 'functions', and of what in it waits for the graphics card or copies, each with its largest callers."""
     table = flow.run.functions_of(key) if flow.run is not None else None
     if not table:
         return ''
 
     def rows_html(rows):
-        cells = ''.join(f'<tr><td><code>{e(name)}</code><br><span class="small">{e(where) or "built in"}</span></td>'
+        cells = ''.join(f'<tr><td><code>{e(name)}</code><br><span class="small">{e(where) or "built in"}'
+                        f'{_callers_text(cumulative, *callers)}</span></td>'
                         f'<td class="number">{calls:,}</td><td class="number measured">{format_seconds(own)}</td>'
                         f'<td class="number measured">{format_seconds(cumulative)}</td></tr>'
-                        for where, name, calls, own, cumulative in rows[:MAX_FUNCTION_ROWS])
+                        for where, name, calls, own, cumulative, *callers in rows[:MAX_FUNCTION_ROWS])
         return ('<table class="items" width="100%" cellspacing="0"><tr><th width="50%">Function</th>'
                 f'<th class="number">Calls</th><th class="number">Its own time</th><th class="number">With what it calls</th></tr>{cells}</table>')
-    title = 'Functions of the time in no box' if key == run_times.NOT_COVERED else 'Functions of this box'
+    title = _FUNCTION_TITLES.get(key, 'Functions of this box')
     parts = [f'<h4>{title}</h4><p class="note">Those with the most time of their own first, at most {MAX_FUNCTION_ROWS}; '
              'Save times keeps the longer list.</p>', rows_html(table['rows'])]
+    if table.get('mismatch_seconds') is not None:
+        parts.insert(1, f'<p><b class="off">This table is wrong: its times add up to '
+                        f'{format_seconds(abs(table["mismatch_seconds"]))} '
+                        f'{"more" if table["mismatch_seconds"] > 0.0 else "less"} than the clock measured here.</b>'
+                        '</p>')
     if table['syncs']:
         parts += ['<p>Waits for the graphics card and copies to and from it:</p>', rows_html(table['syncs'])]
     return ''.join(parts)
+
+
+def _callers_text(cumulative, callers=()) -> str:
+    """'; called by solve (solvers/pcg.py:1085) 80%, ...' (share of the time of the function with what it calls)."""
+    if not callers or not cumulative:
+        return ''
+    return '; called by ' + ', '.join(f'<code>{e(name)}</code>' + (f' ({e(where)})' if where else '')
+                                      + f' {percent(min(seconds / cumulative, 1.0))}'
+                                      for where, name, _calls, seconds in callers)
 
 
 # ---- offers (the browser's buttons) ----

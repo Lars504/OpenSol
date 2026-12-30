@@ -326,6 +326,11 @@ Recipes:
   allowed in the block of a step graph. The graphs are off at 'split' (`StepGraphCache.enabled`), so a choice that
   changes a result by a digit (tabled source values) never depends on `enabled`, only on the backend.
 - The setting `timing` changes no result: what level 'split' does otherwise is the same kernels, waited for.
+- What costs a system call per span (processor time, time in waits) is taken above 'basic' only: `_charge` of 'basic'
+  reads one clock.
+- Function tables (`function_times`): never cProfile. From Python 3.12 on it takes the calls of every thread, and the
+  returns of a watching or GUI thread close functions of the computing one. The hook sees one thread, and its own cost
+  is `cost_seconds`, not time of a function; `mismatch_seconds` not None: the table does not add up to the clock.
 - Readers of a record are tested on `model.selftests_run_times.example_runs`; a changed record passes `check` and bumps
   `VERSION`.
 

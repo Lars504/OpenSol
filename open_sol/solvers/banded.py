@@ -5,6 +5,7 @@ import time
 
 import numpy as np
 
+from . import residual_check
 from .cudss_factor import canonical_csr
 from .diffusion_direct import ExactSolveRecord
 from .sparse_direct import require_backend_operator
@@ -59,6 +60,7 @@ class BandedSolver(ExactSolveRecord):
         self.bandwidth = None
         self._factor = None
         self._host_operator = None
+        self._checked_matrix = None   # residual_check
 
     @timed(FACTORISE)
     def factorize(self, operator, preconditioner=None, n_unknowns=None) -> None:
@@ -84,10 +86,17 @@ class BandedSolver(ExactSolveRecord):
         self.total_factor_seconds += time.perf_counter() - start
         self.n_factorizations += 1
         self._host_operator = host_operator.tocsr() if self.compute_residual else None
+        self._checked_matrix = (residual_check.RememberedMatrix(host_operator) if residual_check.wanted(self.flow_step)
+                                else None)
 
-    @timed(SOLVE)
     def solve(self, rhs, solution, reference=None) -> None:
         """solution[...] = A^-1 rhs (flat arrays of the backend); reference ignored (exact solve)."""
+        self._solve(rhs, solution)
+        if self._checked_matrix is not None:
+            residual_check.note(self.flow_step, self._checked_matrix, rhs, solution)
+
+    @timed(SOLVE)
+    def _solve(self, rhs, solution) -> None:
         from scipy.linalg import cho_solve_banded
         if self._factor is None:
             raise RuntimeError(f'{self.label()}: factorize before solve')

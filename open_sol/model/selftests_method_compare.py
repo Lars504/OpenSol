@@ -32,7 +32,9 @@ def write(value, seconds, unconverged=0, extra=()):
             json.dump(summary, handle)
         runs.append({'folder': f'run_{index}', 'status': 'completed', 'cold': index == 1, 'process_seconds': seconds,
                      'cpu_seconds': seconds, 'memory': {'baseline_bytes': 1 << 20, 'peak_bytes': 3 << 20,
-                                                        'method': 'reset'}})
+                                                        'method': 'reset'},
+                     'residuals': {'solver:heat:linear': {'last': 1e-9, 'largest': 2e-9, 'solves': 3}}
+                     if index == 1 and 'pcg' in name else {}})
     with open(os.path.join(folder, 'result.json'), 'w') as handle:
         json.dump({'status': 'done', 'runs': runs, 'reason': '', 'code': None}, handle)
 if 'banded' in name:
@@ -96,8 +98,10 @@ def _check_plan(checks):
 def _check_runner(checks, folder):
     """The made-up child ends in every way a real one can."""
     from ..method_compare import report
-    from ..method_compare.runner import Comparison, Settings
+    from ..method_compare.catalog import solver_boxes
+    from ..method_compare.runner import Comparison, Settings, largest_box
     from ..method_compare.targets import sizes_of
+    from .schema import get_registry
     script = folder / 'fake_child.py'
     script.write_text(_CHILD, encoding='utf-8')
     choices = ('pcg:double/*', 'pcg:mixed/jacobi', 'pcg:single/jacobi', 'sparse_direct:scipy_splu')
@@ -123,6 +127,12 @@ def _check_runner(checks, folder):
     n_lines = len((folder / 'all' / report.CSV_FILE).read_text(encoding='utf-8').splitlines())
     checks.add('csv', n_lines == 1 + len(record['cases']) + 4, n_lines)
     checks.add('page', (folder / 'all' / report.PAGE_FILE).is_file())
+    residuals = [row['texts'][report.TABLE_COLUMNS.index('True residual')] for row in report.table(record)]
+    checks.add('residual_or_not_known', residuals[:2] == ['not known', '2.0e-09'] and residuals[-1] == '', residuals)
+    earlier = Comparison(_model(), _STEP, Settings(against=str(folder / 'all'))).record['stored']
+    checks.add('against_a_comparison', (earlier['run']['total'], len(earlier['cases']), earlier['model_differences'])
+               == (2.0, 4, []) and largest_box(folder / 'all', solver_boxes(_model(), get_registry())).key == _STEP,
+               earlier)
     beat = next((folder / 'all' / 'cases').glob('*/beat'))
     size = beat.stat().st_size
     time.sleep(0.1)
@@ -149,6 +159,44 @@ def _check_runner(checks, folder):
     record = comparison.run(folder / 'cancelled', cancel)
     checks.add('cancelled', record['state'] == 'cancelled' and [case['status'] for case in record['cases']] == [
         'ok', 'cancelled', 'cancelled', 'cancelled'], [case['status'] for case in record['cases']])
+
+
+def _check_residuals(checks):
+    """The true residual of a direct and an iterative solve, not known where the matrix was changed meanwhile; the time
+    of a check is not in the times of a case."""
+    import numpy as np
+    import scipy.sparse
+
+    from ..core import run_times
+    from ..method_compare import report
+    from ..solvers.pcg import PCGSolver
+    from ..solvers.residual_check import CHECK_PHASE, collecting
+    from ..solvers.timed_direct import TimedDirectSolver
+    matrix = scipy.sparse.diags([-1.0, 2.5, -1.0], [-1, 0, 1], shape=(40, 40), format='csr')
+    rhs, solution = np.random.default_rng(0).random(40), np.zeros(40, dtype=np.float32)
+    direct, changed = (TimedDirectSolver(back_end='scipy_splu', backend='cpu') for _ in range(2))
+    iterative = PCGSolver(precision='single', tolerance=1e-4, backend='cpu')
+    direct.flow_step, changed.flow_step, iterative.flow_step = 'solver:a:linear', 'solver:b:linear', _STEP
+    with run_times.recording() as times, collecting() as found:
+        direct.factorize_host(matrix, real=True).solve_host_block(np.stack([rhs, 2.0 * rhs], axis=1))
+        own = matrix.copy()
+        factor = changed.factorize_host(own, real=True)
+        own.data *= 2.0
+        factor.solve_host(rhs)
+        iterative.factorize(matrix.astype(np.float32))
+        iterative.solve(rhs.astype(np.float32), solution)
+    checks.add('residual_steps', sorted(found) == ['solver:a:linear', _STEP]
+               and found['solver:a:linear']['solves'] == 2, sorted(found))
+    checks.add_bound('residual_direct', found['solver:a:linear']['largest'], 1e-14)
+    single = rhs.astype(np.float32).astype(float)
+    checks.add_relative('residual_iterative', found[_STEP]['last'], np.linalg.norm(
+        single - matrix @ solution.astype(float)) / np.linalg.norm(single), 1e-9)
+    record = times.record()
+    seconds = record['steps']['output']['phases'][CHECK_PHASE]['seconds']
+    run = report.run_record({}, {'wall_time': 3.0, 'build_seconds_total': 1.0, 'study_seconds': 2.0,
+                                 'run_times': record}, _STEP)
+    checks.add('check_not_in_the_times', seconds > 0.0 and run['total'] == 3.0 - seconds
+               and run['study'] == 2.0 - seconds, run)
 
 
 def _check_growth(checks):
@@ -184,6 +232,7 @@ def _check_method_compare(results_by_name):
     _check_catalog(checks)
     _check_plan(checks)
     _check_growth(checks)
+    _check_residuals(checks)
     _check_differences(checks)
     with tempfile.TemporaryDirectory() as folder:
         _check_runner(checks, Path(folder))
@@ -197,8 +246,8 @@ METHOD_COMPARE_SELFTEST_CASES = (
         description='CPU, no model run: the choices of a solver box are those the settings form offers; cases that '
                     'finish, do not converge (then not run on finer meshes), give other results, are killed, hang or '
                     'are cancelled (a made-up child process) are recorded as such, leave no process behind, and only '
-                    'one with the same results is called the fastest; growth from three sizes on. error = number of '
-                    'failed sub-checks, tolerance 0.',
+                    'one with the same results is called the fastest; true residuals of solves; growth from three '
+                    'sizes on. error = number of failed sub-checks, tolerance 0.',
         specs=no_runs,
         check=_check_method_compare,
         backends=('cpu',),

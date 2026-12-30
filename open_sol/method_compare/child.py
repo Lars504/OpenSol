@@ -3,6 +3,7 @@ times and writes RESULT.json beside it after every run. Started as a file, never
 computes is the folder the case names ('code_folder'), so another checkout runs under the same measurement."""
 # Only the standard library at module level, and nothing of this package by name: sys.path[0] of a script is its own
 # folder, whose module names (report, runner, ...) must not shadow anything.
+import contextlib
 import importlib.util
 import json
 import os
@@ -49,7 +50,8 @@ def main(argv) -> int:
 
 
 def _one_run(case, folder, index, result) -> dict:
-    """One api.run into run_<n>; the first one keeps its arrays, for the comparison of the results."""
+    """One api.run into run_<n>; the first one keeps its arrays, for the comparison of the results, and checks its
+    linear solves."""
     started, cpu_started = time.perf_counter(), time.process_time()
     import open_sol
     from open_sol import api
@@ -60,14 +62,25 @@ def _one_run(case, folder, index, result) -> dict:
     out_dir = folder / f'run_{index + 1}'
     spec = api.load(case['model'])
     spec.source_folder = case['source_folder']   # where the files the model names are, not this folder
-    results = api.run(spec, out_dir=out_dir, backend=case['backend'], save_arrays=index == 0,
-                      raise_on_failure=False, **options)
+    with _checked_solves(index == 0) as residuals:
+        results = api.run(spec, out_dir=out_dir, backend=case['backend'], save_arrays=index == 0,
+                          raise_on_failure=False, **options)
     try:
         status = results.status
     finally:
         results.close()
     return {'folder': out_dir.name, 'status': status, 'cold': index == 0,
-            'process_seconds': time.perf_counter() - started, 'cpu_seconds': time.process_time() - cpu_started}
+            'process_seconds': time.perf_counter() - started, 'cpu_seconds': time.process_time() - cpu_started,
+            'residuals': residuals}
+
+
+def _checked_solves(wanted):
+    """The first run also takes the true residual of its linear solves -> {step: {'last', 'largest', 'solves'}}."""
+    try:
+        from open_sol.solvers.residual_check import collecting
+    except ImportError:   # an older version: not known
+        wanted = False
+    return collecting() if wanted else contextlib.nullcontext({})
 
 
 def _own_memory():

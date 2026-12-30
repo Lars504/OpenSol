@@ -94,7 +94,8 @@ class RunView:
                      for entry in self.record['passes'])
 
     def functions_of(self, key):
-        """The function table of a box (run_times.NOT_COVERED: of the time in no box), None without one."""
+        """The function table of a box (run_times.NOT_COVERED: of the time in no box, WHOLE_RUN: of all together), None
+        without one."""
         return (self.record.get('functions') or {}).get(key)
 
 
@@ -218,6 +219,8 @@ def phase_estimates(step, compare=True) -> tuple:
         covers = tuple(names) if name is None else (name,)
         if name == run_times.SEARCH and run_times.SOLVE in names and run_times.SOLVE not in phases:
             covers += (run_times.SOLVE,)
+        if name == run_times.SOLVE and run_times.PRECONDITIONER in names:   # apart at level 'split' only
+            covers += (run_times.PRECONDITIONER,)
         records = [names[covered] for covered in covers]
         seconds = sum(record['seconds'] for record in records)
         counted = _counted_seconds(entries) if compare else None
@@ -259,7 +262,8 @@ def solver_counters(study_summary, physics, role=None) -> dict:
 
 # ---- saving ----
 _COLUMNS = ('box', 'title', 'phase', 'clock', 'calls', 'seconds', 'seconds_per_call', 'build_seconds',
-            'estimated_seconds', 'estimated_low', 'estimated_high', 'estimated_bytes', 'measured_bytes')
+            'cpu_seconds', 'wait_seconds', 'estimated_seconds', 'estimated_low', 'estimated_high', 'estimated_bytes',
+            'measured_bytes')
 
 
 def time_rows(flow) -> list:
@@ -274,7 +278,7 @@ def time_rows(flow) -> list:
         rows.append({**dict.fromkeys(_COLUMNS), 'box': box, 'title': title, 'phase': phase, 'clock': record.get('clock'),
                      'calls': record.get('calls'), 'seconds': record['seconds'],
                      'seconds_per_call': record['seconds'] / record['calls'] if record.get('calls') else None,
-                     'build_seconds': record.get('build_seconds'),
+                     **{name: record.get(name) for name in ('build_seconds', 'cpu_seconds', 'wait_seconds')},
                      **dict(zip(('estimated_low', 'estimated_seconds', 'estimated_high'), estimate or ())), **more})
     for step in sorted(flow.steps, key=lambda step: -(step.measured_seconds or 0.0)):
         if not step.timed_phases and not step.time:

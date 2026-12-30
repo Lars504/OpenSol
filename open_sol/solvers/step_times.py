@@ -8,6 +8,7 @@ import functools
 
 # phase names (core.run_times has the same ones: core is imported inside functions only here)
 SET_UP, FACTORISE, SOLVE, SEARCH = 'set-up', 'factorise', 'solve', 'search'
+PRECONDITIONER = 'preconditioner'
 _NOTHING = contextlib.nullcontext()
 _run_times = None
 
@@ -38,6 +39,19 @@ def part_span(phase):
     times = active_clock()
     key = None if times is None else times.innermost()[0]
     return _NOTHING if key is None else times.span(key, phase)
+
+
+def splits() -> bool:
+    """Whether the run times are at level 'split': a solver may then time the parts of its steps (split_part), with
+    its recorded graphs off."""
+    times = active_clock()
+    return times is not None and times.level == 'split'
+
+
+def split_part(phase):
+    """Context manager at level 'split', else nothing: a part of the open span, waited for at both edges
+    (core.run_times.step_part)."""
+    return _NOTHING if active_clock() is None else _run_times.step_part(phase)
 
 
 def count(flow_step, phase, n) -> None:

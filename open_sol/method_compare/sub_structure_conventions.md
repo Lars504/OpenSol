@@ -8,7 +8,8 @@ Root rules: structure_conventions.md. `compare` on the command line and the 'Com
 - Nothing imports this package except `__main__`, `web` (inside functions) and its self-test (contract
   `method_compare_on_top`).
 - `child.py` is run as a file, with the open_sol of `code_folder` (`--checkout`: another version): only the standard
-  library at module level, and of open_sol only `api` and what an older version has too.
+  library at module level, and of open_sol only `api` and what an older version has too (else behind an ImportError).
+- Only the first run checks the residuals of the solves; `report.run_record` takes the time of that off.
 - Parent and child talk through files only (case.json, result.json, log.txt): a killed child leaves what it had.
 - The first case of every size and version is the model as written; every other case is judged against it. Never call a
   case the fastest whose result differs, that did not converge, or that ran while something else computed.
