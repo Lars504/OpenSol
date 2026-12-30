@@ -1,7 +1,6 @@
 """CPU-only model validation: every problem of a ModelSpec becomes an Issue at its GUI node path.
 validate() never raises for model errors; physics / feature / coupling rules come from the types' validate callbacks."""
 import math
-import os
 import re
 from collections import Counter
 from dataclasses import dataclass, replace
@@ -74,7 +73,6 @@ _ENTITY_LISTINGS = {'domain': domain_entities, 'boundary': boundary_entities, 'p
                     'line': line_entities, 'interface': interface_entities}   # selection kind -> entity listing
 # studies whose physics share one mesh (S7.2 1.2: they combine the physics' solutions on one grid)
 _ONE_MESH_STUDIES = (THERMAL_NOISE_STUDY, *OPTOMECHANICAL_STUDIES, NONLINEAR_STUDY)
-_GMSH_ENVIRONMENT = 'OPEN_SOL_GMSH'   # path of the gmsh program (MeshSpec.mesher 'gmsh'), else the PATH
 # physics types that honour geometry_order 2 (TetrahedronMesh.edge_midpoints): the Nedelec path of fem.assembly3d, the
 # quadratic solid on tetrahedra (DofMap3D.isoparametric), and the boundary panels / ray walls of fem.surface_triangles
 # (sub-triangles on the P2 faces); every other Lagrange physics (heat, potential, magnetostatics, ...) stays affine
@@ -1648,7 +1646,8 @@ class _Validator:
             self.warning(path, f"mesher 'gmsh' gets no solid of {', '.join(repr(name) for name in missing)} "
                                '(self-crossing polygons; rounded rectangles whose taper closes the corner radius '
                                'before the far end): their elements are tagged per element centroid (a staircase of '
-                               'element size); refine them, or draw a simple polygon / a smaller taper')
+                               'element size), and no refinement of them acts; use face_sizes or a smaller cell size, '
+                               'or draw a simple polygon / a smaller taper')
 
     def _check_element_mesh_space(self, path, kind, dimensions):
         """Error unless the model is a dimensions-D Cartesian one (kind 'triangles' 2D / 'tetrahedra' 3D), naming the
@@ -1662,13 +1661,20 @@ class _Validator:
                          f"{fitting if fitting != kind else TENSOR_MESH}")
 
     def _check_gmsh_found(self, path, mesh_spec, builtin_note) -> bool:
-        """Error (True) when mesher 'gmsh' is chosen and the gmsh program is not found; builtin_note follows the
-        'use mesher builtin' remedy."""
-        if mesh_spec.mesher != 'gmsh' or _gmsh_found():
+        """Error (True) when mesher 'gmsh' is chosen and the gmsh program is not found or does not start (started once
+        per process: gmsh_io.gmsh_start_problem); builtin_note follows the 'use mesher builtin' remedy."""
+        if mesh_spec.mesher != 'gmsh':
             return False
-        self.append(Issue('error', tuple(path), f"mesher 'gmsh': the gmsh program was not found (set "
-                                                f"{_GMSH_ENVIRONMENT} to its path or put it on the PATH), or use "
-                                                f"mesher 'builtin'{builtin_note}", missing_package='gmsh'))
+        from ..fem.gmsh_io import GMSH_ENVIRONMENT, find_gmsh, gmsh_start_problem
+        if find_gmsh() is None:
+            text = (f"the gmsh program was not found (set {GMSH_ENVIRONMENT} to its path or put it on the PATH), or "
+                    f"use mesher 'builtin'{builtin_note}")
+        else:
+            problem = gmsh_start_problem()
+            if not problem:
+                return False
+            text = f"gmsh found but does not start: {problem}. Or use mesher 'builtin'{builtin_note}"
+        self.append(Issue('error', tuple(path), f"mesher 'gmsh': {text}", missing_package='gmsh'))
         return True
 
     def _model_wide_flags_info(self, path, kind, reason):
@@ -1803,7 +1809,7 @@ class _Validator:
                               awaits_mesh=awaits))
 
         if not refuses:
-            override = " (Solvers memory_check 'warning': running anyway, the runtime memory guards decide)"
+            override = " (Solvers memory_check 'warning': running anyway)"
         elif awaits:   # not final yet: element counts from the sizes or factor fills without the mesh
             pending_names = ', '.join(f"'{name}'" for name in verdict.pending)
             sized = any(has_estimated_counts(self.vctx.meshes[name]) for name in verdict.pending)
@@ -1859,7 +1865,7 @@ class _Validator:
 
     def _check_refinement_place(self, path, label, refinement, element_kind):
         """RefinementSpec.where 'edges' / 'surface': gmsh tetrahedra only (error); a warning when gmsh gets nothing to
-        size (no domain object, primitives without a gmsh solid, spheres for 'edges')."""
+        size: no domain object, spheres and prisms for 'edges' (schema.GMSH_SIZES_TEXT)."""
         place = refinement.where
         if element_kind != TETRAHEDRON_MESH:   # _check_mesh passes None for tensor meshes and builtin tetrahedra
             self.error(path, f"{label}: where '{place}' applies to tetrahedron meshes with mesher 'gmsh' only (a size "
@@ -1877,13 +1883,14 @@ class _Validator:
         from .tetrahedral_meshing import primitives_without_solids
         missing = primitives_without_solids(refinement.object, self.vctx.shapes, edges=place == 'edges')
         if missing:
-            kinds = ('spheres and prism lofts (polygons, ellipses, tapers) have no sized edges; ' if place == 'edges'
-                     else '')
-            self.warning(path, f"{label}: where '{place}': gmsh sizes nothing along "
-                               f"{', '.join(repr(name) for name in missing)} ({kinds}self-crossing polygons and "
-                               'rounded rectangles whose taper closes the corners get no gmsh solid and are tagged per '
-                               "element; CAD solids are imported, not sized); refine them with where 'inside' or "
-                               'face_sizes')
+            loose = primitives_without_solids(refinement.object, self.vctx.shapes)   # CAD solids among them
+            followed = [name for name in missing if name not in loose or self.vctx.shapes[name].kind == CAD_KIND]
+            kinds = ('spheres, polygons, ellipses, slanted walls and CAD solids have no sized edges' if place == 'edges'
+                     else 'CAD solids have no sized surface')
+            if followed:
+                self.warning(path, f"{label}: where '{place}': gmsh sizes nothing along "
+                                   f"{', '.join(repr(name) for name in followed)} ({kinds}); refine them with where "
+                                   "'inside' or face_sizes")
 
     def _check_face_size(self, path, index, face_size):
         """One MeshFaceSizeSpec of a tetrahedron mesh: an outer face (face '') or a domain object (face '' or one of
@@ -3226,13 +3233,6 @@ class _Validator:
 
 
 # ---- module helpers ----
-def _gmsh_found():
-    """True when the gmsh program is available: OPEN_SOL_GMSH names an existing file, or gmsh is on the PATH."""
-    import shutil
-    configured = os.environ.get(_GMSH_ENVIRONMENT)
-    return os.path.isfile(configured) if configured else shutil.which('gmsh') is not None
-
-
 # where a memory issue's per-step figures can be read item by item
 _SOLVE_FLOW_HINT = 'GUI: Solvers > Show solve flow lists the items of each step'
 

@@ -25,10 +25,10 @@ from .describe_goals import goal_problems, goals_blocks, goals_section
 from .geometry import GEOMETRY_KINDS
 from .layout_rules import RULES as LAYOUT_RULES
 from .meshing import MAX_AXIS_CELLS, MAX_MESH_CELLS
-from .schema import (DERIVED_OPERATIONS, FIELD_DERIVED_OPERATIONS, INTERFACE_OPERATIONS, INTERFACE_PROJECTIONS,
-                     INTERFACE_VARIABLES, ISSUE_LEVELS, MESH_KIND_DEFAULTS, MESH_KINDS, MESH_PARAMS, PARAM_KINDS,
-                     RESULT_KIND_DOCS, RESULT_KINDS, SELECTION_KINDS, SOLVER_ROLES, get_registry, node_label,
-                     restricted_feature_precisions)
+from .schema import (DERIVED_OPERATIONS, FIELD_DERIVED_OPERATIONS, GMSH_SIZES_TEXT, INTERFACE_OPERATIONS,
+                     INTERFACE_PROJECTIONS, INTERFACE_VARIABLES, ISSUE_LEVELS, MESH_KIND_DEFAULTS, MESH_KINDS,
+                     MESH_PARAMS, PARAM_KINDS, RESULT_KIND_DOCS, RESULT_KINDS, SELECTION_KINDS, SOLVER_ROLES,
+                     get_registry, node_label, restricted_feature_precisions)
 from .spec import _NESTED_FIELDS, OUTER_FACES, RESERVED_ENTITY_NAMES, SPEC_VERSION, MeshSpec, ModelSpec
 from .structure_index import CONVENTIONS_PATH
 from .templates import template_entries, template_model
@@ -146,10 +146,12 @@ _SPEC_FIELD_HELP = {
         'only warns until the mesh is built, then the built element count decides (refused before meshing only when '
         'the mesh itself cannot fit in the available RAM); warning builds '
         'and runs it with a validation warning, for a model whose estimate is known to be high (cuDSS fill can only '
-        'be modelled). Runtime guards stay: the GPU pool limit raises OutOfMemoryError; each cuDSS plan checks its '
-        'own estimate against the free device memory before factorising (Automatic sparse_direct then falls back to '
-        'SuperLU, an explicit cudss node raises); MUMPS / PARDISO check theirs against 80 % of the available RAM '
-        '(an explicit node raises).'),
+        'be modelled). During the run the direct solvers check their own estimate before they factorise. MUMPS and '
+        'PARDISO: against 80 % of the available RAM; error refuses, warning warns and goes on, and the computer may '
+        'then swap to disk or the system may stop the program. cuDSS: against 80 % of the free GPU memory; warning '
+        'goes on up to all of it, more is refused either way, because it could only fail. A refused factor of an '
+        "Automatic solver falls back to SuperLU, one of a chosen solver raises. The GPU pool limit always raises "
+        'OutOfMemoryError.'),
     'SolverDefaultsSpec.model_check': (
         'error (default) | warning: what a refusal of a model that could still be computed does. The message of every '
         'such refusal ends with this override; one that does not mention it cannot be overridden. Examples: negative '
@@ -366,9 +368,7 @@ _SPEC_FIELD_HELP = {
                             "included; the physics' edge sizes path); 'surface' = at its surface only, dx + (max_ratio "
                             '- 1) x |distance to the surface| on both sides (composites: the composite surface, a '
                             "hole's inside stays coarse). 'edges' / 'surface': tetrahedron meshes with mesher gmsh "
-                            'only (validation error elsewhere); spheres have no edges, and objects gmsh gets no solid '
-                            'of (ellipses, polygons, splines, r(phi) curves, x / y circles, tapers) get no size '
-                            'field (a warning).',
+                            f'only (validation error elsewhere). There {GMSH_SIZES_TEXT}; validation warns.',
     'MeshSpec.axes': 'Per-axis options (MeshAxisSpec, at most one per axis), used in nonuniform and auto modes '
                      '(tensor meshes and builtin tetrahedra).',
     'MeshSpec.size_points': 'Element-size sources in m: [x, y, h] on triangles, [x, y, z, h] on tetrahedra (h > 0, '
@@ -2684,9 +2684,10 @@ def _spec_notes():
             'object (the window edge is no perimeter). Point and line entities: point and line objects.',
             '3D models (DomainSpec.size_z set) add the outer faces z_lo and z_hi; the 2D domain kinds become prisms '
             'over z0 / z1 (null = full height), points and lines sit at their z (null = mid-height), and box, '
-            'cylinder_z, sphere, cad_solid and sheet are 3D-only (cad_solid and sheet: gmsh tetrahedron meshes only; '
-            'a sheet is no domain object and no selection entity). Fields are cut planes (the mid-height z cut unless '
-            'an x / y / z plane is chosen).',
+            'cylinder_z, sphere, cad_solid and sheet are 3D-only (cad_solid and sheet: tetrahedron meshes only, '
+            'a cad_solid with mesher gmsh; a sheet is no domain object and no selection entity). Fields are cut '
+            'planes (the '
+            'mid-height z cut unless an x / y / z plane is chosen).',
             "Inputs of a composite (union, intersection, difference, array) are named '<composite>.<part>' (their whole "
             'drawn region, see geometry), never by their own name alone.',
         ],
@@ -3053,9 +3054,9 @@ def _solvers_section(registry, physics_types):
             '(python-mumps) and Intel MKL PARDISO (pydiso, x86-64 only) on both backends, opt-in (only roles whose '
             'line under Roles by physics type lists them, else a misfit; auto takes only PARDISO, as above; without '
             'the package '
-            'a validation error). The host SuperLU size rules apply; each factor checks its own memory estimate '
+            'a validation error). SuperLU\'s size limits do not apply to them: each factor checks its own estimate '
             f'against {round(100 * host_direct.HOST_FRACTION)} % of the available RAM, a refusal of a chosen '
-            'one raises (no fallback).',
+            "one raises (no fallback; memory_check 'warning': it warns and goes on).",
         ],
         'types': {solver_type.name: {
             'name': solver_type.name, 'label': solver_type.label, 'description': solver_type.description,

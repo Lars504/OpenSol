@@ -358,7 +358,9 @@ Masks and paint order:
 - An object is on the mesh by its element centroids, so one that no edge follows can vanish. `mesh_objects` refuses that
   in `make_domain` for triangles and tetrahedra: a new mesh kind needs its sizes in `meshed_sizes` and a remedy.
 - `_solids` alone decides which primitives gmsh conforms to (the validate warnings read it): a new 3D kind or prism
-  option adds its solid there and its twins in fem.gmsh3d.
+  option adds its solid there and its twins in fem.gmsh3d, and is told to users in `schema.GMSH_SHAPES_TEXT` /
+  `GMSH_SIZES_TEXT` only (help texts quote them).
+- `check` starts gmsh (`gmsh_io.gmsh_start_problem`, once per process) only for a mesh with mesher gmsh.
 - gmsh counts are estimates (TETRAHEDRON_FILL, uncalibrated); builtin and polar swept counts are exact, since mesher and
   estimate share `builtin_axis_edges` / `polar_sizing`.
 - A physics whose unknowns live on part of the mesh scales its estimate by `material_elements` (elements per material by

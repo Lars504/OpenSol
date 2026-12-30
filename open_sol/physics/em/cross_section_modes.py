@@ -52,7 +52,7 @@ from ...core.constants import C0, EPS0, ETA0, FACES
 from .boundaries import MIRROR_TYPES, BCType, cpml_axis_profiles
 from ...solvers.arpack_shift_invert import (ArpackShiftInvertSolver, arnoldi_basis_size, device_factor_matvec,
                                             guarded_start_vector, pattern_combination)
-from ...solvers.direct_estimates import size_issue
+from ...solvers.direct_estimates import runtime_superlu_sized, size_issue
 from ...solvers.wanted_pairs import judged_search_fits, search_answer
 from .faint_loss import first_order_shifts
 from .materials import LOSSLESS_TANGENT
@@ -775,8 +775,10 @@ def solve_cross_section_modes(cell_widths, boundary_config, pml_dx, materials, o
     radiation); cell_widths = (dx_cells, dy_cells) [m], pml_dx = CPML grading cell [m]; bend: None or (radius [m],
     reference_x [m], full-grid x edges, model in BEND_MODELS); eigen_solver: solvers.arpack_shift_invert runtime
     (None = default settings); warm_guard as solve_prepared_modes."""
+    unknowns = 2 * len(cell_widths[0]) * len(cell_widths[1])
     problem = prepare_cross_section_modes(cell_widths, boundary_config, pml_dx, materials, omega,
-                                          n_eff_guess=n_eff_guess, bend=bend)
+                                          n_eff_guess=n_eff_guess, bend=bend,
+                                          check_size=runtime_superlu_sized(eigen_solver, unknowns, symmetric=False))
     return solve_prepared_modes(problem, n_modes, start_vector=start_vector, eigen_solver=eigen_solver,
                                 drop_pml_modes=drop_pml_modes, warm_guard=warm_guard)
 
@@ -784,7 +786,7 @@ def solve_cross_section_modes(cell_widths, boundary_config, pml_dx, materials, o
 def prepare_cross_section_modes(cell_widths, boundary_config, pml_dx, materials, omega, n_eff_guess=None, bend=None,
                                 check_size=True):
     """CrossSectionProblem of solve_cross_section_modes (assembly, active unknowns, shifted operator) before any factor;
-    check_size: the host SuperLU size rule (a line-block factor has its own)."""
+    check_size: the host SuperLU size rule (other factors have their own)."""
     started = time.perf_counter()
     import scipy.sparse
     omega = float(omega)

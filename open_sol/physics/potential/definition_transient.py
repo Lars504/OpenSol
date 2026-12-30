@@ -24,11 +24,11 @@ from ...core.model_check import ModelCheck, reported_elsewhere
 from ...core.time_stepping import BDF_SCHEMES
 from ...fem.diffusion import FEM_FILL_FACTOR, gradient_load_estimates, lagrange_entries_per_dof, painted_fraction
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZATION_PARAM, DISCRETIZATION_SETTING,
-                                         MAGNETIC_AC_DIRECT_BACK_ENDS, axisymmetric_issues, element_order,
-                                         dynamic_material_values, face_conflicts, geometry_param, is_axisymmetric,
-                                         linear_solver_cudss, numpy_calls, plain_number,
-                                         pyroelectric_params,
-                                         selected_material_sets, spec_merged_materials, validate_points_inside)
+                                         MAGNETIC_AC_DIRECT_BACK_ENDS, axisymmetric_issues, dynamic_material_values,
+                                         element_order, face_conflicts, geometry_param, is_axisymmetric,
+                                         linear_solver_cudss, numpy_calls, plain_number, pyroelectric_params,
+                                         selected_material_sets, spec_merged_materials, superlu_sized,
+                                         validate_points_inside)
 from ...model.definition_force import (EVERY_PARAM, FORCE_FEATURE, force_scalars_help, force_time_items,
                                        with_force_scalars)
 from ...model.definition_infinite import has_infinite_elements
@@ -452,7 +452,8 @@ def _validate_transient(vctx, physics_spec, settings_values):
         issues.append(Issue('error', path, f"linear solver '{resolved.node}': {CURRENTS_TRANSIENT_TYPE_NAME} "
                                            'factorises host matrices: use a host direct or cuDSS back end, or '
                                            'Automatic'))
-    if mesh is not None and mesh.kind in _GRIDS and not linear_solver_cudss(vctx.solvers(physics_spec)):
+    if mesh is not None and mesh.kind in _GRIDS and superlu_sized(vctx, physics_spec,
+                                                                          _unknowns(mesh, settings_values)):
         unknowns = _unknowns(mesh, settings_values)
         three_d = mesh.kind == TETRAHEDRON_MESH
         limit, warn = ((SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS) if three_d

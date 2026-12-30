@@ -23,12 +23,11 @@ from ...core.mirror import mirror_faces
 from ...core.solve_method import MethodStep, SolveMethod
 from ...fem.diffusion import painted_fraction
 from ...model.definition_force import _boxes, force_scalars_help, force_time_items, with_force_scalars
-from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS,
-                                         conducts, element_order, enabled_feature_entities,
-                                         evaluates_to, face_conflicts, host_direct_back_end,
+from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS, conducts, element_order,
+                                         enabled_feature_entities, evaluates_to, face_conflicts, host_direct_back_end,
                                          linear_solver_cudss, numpy_calls, plain_number, possible_material_names,
                                          reports_model_checks, selected_material_data, static_permittivity_param,
-                                         validate_points_inside)
+                                         superlu_sized, validate_points_inside)
 from ...model.schema import (PERIODIC_STEADY_STATE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path, resolve_values)
 from ...model.expressions import ExpressionError
@@ -639,7 +638,8 @@ def _validate_transient_3d(vctx, physics_spec, settings_values):
                                            'factorises host matrices: use a host direct or cuDSS back end, or '
                                            'Automatic'))
     mesh = vctx.mesh
-    if mesh is not None and mesh.kind == TETRAHEDRON_MESH and not linear_solver_cudss(vctx.solvers(physics_spec)):
+    if mesh is not None and mesh.kind == TETRAHEDRON_MESH and superlu_sized(
+            vctx, physics_spec, _unknowns(mesh, settings_values)):
         unknowns = _unknowns(mesh, settings_values)
         if unknowns > SPLU_VECTOR_3D_LIMIT_UNKNOWNS:
             issues.append(Issue('error', path, f'{unknowns:,} unknowns exceed the {SPLU_VECTOR_3D_LIMIT_UNKNOWNS:,} '

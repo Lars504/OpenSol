@@ -113,7 +113,7 @@ from ...fem.mesh3d import sliver_warnings
 from ...fem.quadrature3d import tetrahedron_rule
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_nedelec_3d
-from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS
+from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, runtime_superlu_sized
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from .circuit import RecycledFactor, newton_reuse_tolerance
 from .coils_general3d import coil_per_ampere, open_terminal
@@ -2295,7 +2295,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         n_unknowns = (self._n_unknowns + len(bordered) + n_rows
                       + (0 if self._exterior is None else self._exterior.n_rows))
         self.host_solver.hint_unknowns(n_unknowns)
-        if self.host_solver.back_end not in CUDSS_BACK_ENDS and n_unknowns > SPLU_VECTOR_3D_LIMIT_UNKNOWNS:
+        if n_unknowns > SPLU_VECTOR_3D_LIMIT_UNKNOWNS and runtime_superlu_sized(self.host_solver, n_unknowns):
             raise ValueError(f'{self._label()}: {n_unknowns:,} unknowns exceed the '
                              f'{SPLU_VECTOR_3D_LIMIT_UNKNOWNS:,} limit of the host direct solver: coarsen the mesh '
                              'away from the conductors, use linear elements or shrink the domain')

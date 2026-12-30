@@ -14,9 +14,7 @@ from ...fem.mesher import MERGE_TOLERANCE
 from ...fem.outline_fields import OutlineFieldsMixin
 from ...fem.renderer import FEMFieldRenderer
 from ...fem.sampling import evaluate
-from ...solvers.host_direct import factor_label
-from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
-from ...solvers.sparse_direct import CUDSS_BACK_ENDS
+from ...solvers.direct_estimates import SELF_GUARDED_BACK_ENDS, SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from .drift_diffusion import COMPONENTS, TRIGGER_FIELDS
 from .drift_diffusion_fem import NODAL_OUTPUTS, FEMDriftDiffusionSystem
 from .magnetic_transport import HALL_FEATURE
@@ -33,21 +31,19 @@ _TENSOR_CAUSE = ' or a mobility tensor turned against the mesh edges (shear stre
 
 def fem_linear_size_issue(back_end, n_nodes):
     """(level, text) of the 3-unknown nodal system of n_nodes P1 nodes on the 'linear' back end, or None (always on
-    cuDSS: guarded by its own device estimate); cusolver_qr is refused on triangles (no grid index order); MUMPS /
-    PARDISO keep the SuperLU limits (uncalibrated), named by their library. CPU only."""
-    if back_end in CUDSS_BACK_ENDS:
+    direct_estimates.SELF_GUARDED_BACK_ENDS); cusolver_qr is refused on triangles (no grid index order). CPU only."""
+    if back_end in SELF_GUARDED_BACK_ENDS:
         return None
     if back_end == 'cusolver_qr':
         return 'error', ("the sparse_direct back end 'cusolver_qr' needs a tensor mesh (a grid index order); on a "
                          "triangle mesh use Automatic or back_end 'auto' / 'scipy_splu' (host SuperLU)")
     unknowns = COMPONENTS * int(n_nodes)
     text = f'{unknowns:,} unknowns ({int(n_nodes):,} mesh nodes x 3: potential, electrons, holes)'
-    library = factor_label(back_end)
     if unknowns > SPLU_LIMIT_UNKNOWNS:
-        return 'error', (f'{text} exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of the host {library} solver: its factors '
+        return 'error', (f'{text} exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of the host SuperLU solver: its factors '
                          f'would fill the host memory; {_SMALLER_MODEL}')
     if unknowns > SPLU_WARN_UNKNOWNS:
-        return 'warning', (f'{text} exceed ~{SPLU_WARN_UNKNOWNS:,}, the practical size of host {library}; '
+        return 'warning', (f'{text} exceed ~{SPLU_WARN_UNKNOWNS:,}, the practical size of host SuperLU; '
                            f'{_SMALLER_MODEL}')
     return None
 

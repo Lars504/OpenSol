@@ -349,11 +349,30 @@ def _create_sparse_direct(ctx, request):
     """TimedDirectSolver of the resolved values; a back end resolved from 'auto' (schema.auto_back_end_values marks it)
     falls back to host SuperLU when cuDSS refuses an operator (B1b)."""
     from_auto = bool(request.values.get(sparse_direct.AUTO_BACK_END_KEY))
-    return timed_direct.TimedDirectSolver(back_end=request.values['back_end'],
+    runtime = timed_direct.TimedDirectSolver(back_end=request.values['back_end'],
                                           label=lambda: f"{request.physics_name} {request.role} solver",
                                           backend=request.backend,
                                           fallback_back_end='scipy_splu' if from_auto else None,
                                           pivoting=request.values['pivoting'])
+    runtime.fallback_refusal = _superlu_fallback_refusal(ctx)
+    return runtime
+
+
+def _superlu_fallback_refusal(ctx):
+    """fallback_refusal hook of an 'auto' solver: in 3D no change from a refused cuDSS or PARDISO factor to host SuperLU
+    above its 3D size limit. Validation judged the size for the first back end only, SuperLU needs more memory than it
+    and does not estimate it. None in 2D (the runtime itself stops at the 2D limit)."""
+    from .direct_estimates import SPLU_3D_LIMIT_UNKNOWNS
+    if not ctx.spec.is_3d:
+        return None
+
+    def refusal(n_unknowns):
+        if n_unknowns <= SPLU_3D_LIMIT_UNKNOWNS:
+            return ''
+        return (f'{n_unknowns:,} unknowns of a 3D model exceed the {SPLU_3D_LIMIT_UNKNOWNS:,} up to which it is tried '
+                'unasked (its factors may fill the host memory); coarsen the mesh, or choose the solver yourself in a '
+                'solver node')
+    return refusal
 
 
 def _pivoting_issues(values, setting, path) -> list:
@@ -530,13 +549,15 @@ def _create_arpack(ctx, request):
     of the cpu backend decides by the size of its operator (hint_unknowns)."""
     values = request.values
     from_auto = bool(values.get(sparse_direct.AUTO_BACK_END_KEY))
-    return arpack_shift_invert.ArpackShiftInvertSolver(
+    runtime = arpack_shift_invert.ArpackShiftInvertSolver(
         tolerance=values['tolerance'], subspace_size=values['subspace_size'],
         factorization=values['factorization'], label=lambda: f"{request.physics_name} {request.role} solver",
         fallback_factorization='superlu' if from_auto else None,
         mixed_min_unknowns=arpack_shift_invert.MIXED_EIGEN_MIN_UNKNOWNS,   # S5c: small cudss_mixed in double
         auto_by_size=bool(values.get(arpack_shift_invert.AUTO_BY_SIZE_KEY)), pivoting=values['pivoting'],
         device_arnoldi=request.backend == 'gpu')   # eigs: device Krylov-Schur around host solves too
+    runtime.fallback_refusal = _superlu_fallback_refusal(ctx)
+    return runtime
 
 
 def _validate_arpack(vctx, values, path):

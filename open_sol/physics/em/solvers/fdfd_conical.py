@@ -173,7 +173,7 @@ class ConicalPhysics(MultiShiftResonances, HostFDFDBase, PhysicsSolver):
             self.system = None
             self.last_materials = self._conical_materials(self.omega)
             self.system = assemble_conical(self._cell_widths, self.boundary_config, self.pml_dx, self.last_materials,
-                                           self.omega, self.k_z, check_size=not self._linear_on_cudss)
+                                           self.omega, self.k_z, check_size=False)
             self.assembly_count += 1
             self._system_dirty = False
             self._operator_replaced(previous is not None and previous.omega == self.system.omega
@@ -193,7 +193,7 @@ class ConicalPhysics(MultiShiftResonances, HostFDFDBase, PhysicsSolver):
         """Driven solve at self.omega and k_z: (re)assemble when dirty, solve (recycled or factorised), show the solution,
         record the source power and the monitors."""
         start = time.perf_counter()
-        issue = None if self._linear_on_cudss else size_issue_for(self.domain.grid.nx, self.domain.grid.ny)
+        issue = self._linear_size_issue()
         if issue is not None and issue[0] == 'error':
             raise ValueError(issue[1])
         system = self._refresh_system()

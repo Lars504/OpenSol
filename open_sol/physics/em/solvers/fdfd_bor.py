@@ -414,8 +414,8 @@ class BORPhysics(MultiShiftResonances, FocusedBeamDrive, HostFDFDBase, PhysicsSo
     def _factorize_host(self, system):
         """Factorization of system.operator by the 'linear' solver (HostFDFDBase._factorize_operator; cuDSS row scale
         bor_row_scale); a line-block fallback onto host SuperLU first checks the size rule _solve skipped."""
-        if self._line_block is not None and not self._linear_on_cudss:
-            issue = size_issue_for(self.domain.grid.nx, self.domain.grid.ny)
+        if self._line_block is not None:
+            issue = self._linear_size_issue()
             if issue is not None and issue[0] == 'error':
                 raise ValueError(f'the line-block solve was rejected and its host SuperLU fallback is too '
                                  f'large: {issue[1]}')
@@ -536,8 +536,7 @@ class BORPhysics(MultiShiftResonances, FocusedBeamDrive, HostFDFDBase, PhysicsSo
         """Driven solve at self.omega: (re)assemble when dirty, solve (recycled or factorised), show the solution,
         record the monitors; the order sum when driven_orders is set."""
         start = time.perf_counter()
-        issue = (None if self.linear_solver.back_end in CUDSS_BACK_ENDS or self._line_block is not None
-                 else size_issue_for(self.domain.grid.nx, self.domain.grid.ny))   # line_block: _factorize_host checks
+        issue = None if self._line_block is not None else self._linear_size_issue()   # else _factorize_host checks
         if issue is not None and issue[0] == 'error':
             raise ValueError(issue[1])
         if self._driven_orders:

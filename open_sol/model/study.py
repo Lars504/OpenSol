@@ -19,6 +19,7 @@ from ..core.iteration_log import IterationStream, record as iteration_record, re
 from ..core.kernels import axis_first_reduce, twin
 from ..core.machine import machine_record
 from ..core.memory_estimate import EIGEN_SOLVE_PHASE
+from ..core.memory_guard import guards_overridden
 from ..core.mirror import mirror_faces, parity_tag, sector_specs
 from ..core.monitors import park_probe_rows
 from ..core.renderer import primary_field_info
@@ -38,7 +39,7 @@ from .definition_helpers import SNAPSHOT_BYTE_LIMIT, SNAPSHOT_PIXELS, around_res
 from .expressions import evaluate_parameters, evaluate_scalar
 from .schema import (FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY, MODE_ANALYSIS_STUDY, RESULT_KINDS,
                      STATIONARY_STUDY, TIME_DEPENDENT_STUDY, Issue, Param, StudyType, get_registry, known_physics,
-                     node_label, resolve_values, solver_backend)
+                     memory_check_level, node_label, resolve_values, solver_backend)
 from ..core import host_memory
 from .session import (LIVE_SOLUTION, ScalarNotReported, SelectedSolution, Snapshot, StoredSolution, blank_field,
                       earlier_derived_names, live_snapshot_index, snapshot_solution_names, solution_bytes)
@@ -489,7 +490,8 @@ def _run_study(spec, emit, control, build, service, on_session, times):
         # a cuDSS re-plan of a pattern planned in this study skips the reordering; a MUMPS / PARDISO factor of a
         # pattern analysed by an earlier session of the study refactors on that parked analysis; the solvers' iteration
         # values go to the active log (the GUI worker's) or one of this run (summary iteration_history)
-        with cudss_orderings_kept(), host_analyses_kept(), iteration_recording() as iteration_log:
+        with (guards_overridden(memory_check_level(spec) == 'warning', lambda text: emit(LogEvent('warning', text))),
+              cudss_orderings_kept(), host_analyses_kept(), iteration_recording() as iteration_log):
             if spec.study.estimation is not None:   # parameter estimation; validation refuses sweeps / adaptation
                 from .study_estimation import run_estimation   # it imports this module's helpers
                 summary = run_estimation(spec, registry, build, emit, control, service, track_session)

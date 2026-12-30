@@ -10,6 +10,7 @@ import numpy as np
 from ....core.backend import to_host
 from ....core.constants import C0, EPS0, MU0
 from ....solvers.cudss_factor import is_cudss_factor
+from ....solvers.direct_estimates import runtime_size_issue
 from ....solvers.host_direct import HOST_DIRECT_BACK_ENDS, is_host_direct_factor
 from ....solvers.sparse_direct import CUDSS_BACK_ENDS, SYMMETRIC_OPTION_BACK_ENDS, SparseDirectSolver
 from ..fdfd_monitors import _ascending_wavelength
@@ -151,12 +152,12 @@ class FEMFDFDPhysics(MultiShiftResonances, HarmonicEMShell, TriangleEMPhysics):
     def _check_back_end(self):
         _ = self.linear_solver.back_end   # resolves the choice (ValueError without scipy)
 
-    def _size_issue(self, layout, factorization=None):
-        """(level, text) of the host SuperLU size rule (the eigen factorization unless given; MUMPS / PARDISO keep it),
-        None for cuDSS."""
-        if factorization is None:
-            factorization = getattr(self.eigen_solver, 'factorization', 'superlu')
-        return fem_fdfd_size_issue(layout.n_unknowns, self.order, factorization)
+    def _size_issue(self, layout, runtime=None):
+        """(level, text) of the host SuperLU size rule of the factor by `runtime` (None: the eigen solver), None when
+        fine or on another back end."""
+        runtime, hint = (self.eigen_solver, {'symmetric': layout.symmetric}) if runtime is None else (runtime, {})
+        n_unknowns = layout.n_unknowns
+        return runtime_size_issue(fem_fdfd_size_issue(n_unknowns, self.order), runtime, n_unknowns, **hint)
 
     def error_indicator(self):
         """eta^2 per element (float64 (n_elements,)) of the shown solution for mesh refinement (fem_fdfd tangential
@@ -296,10 +297,8 @@ class FEMFDFDPhysics(MultiShiftResonances, HarmonicEMShell, TriangleEMPhysics):
         started = time.perf_counter()
         system = self._refresh_system()
         if self._factorization is None:
-            back_end = self.linear_solver.back_end
-            keeps_previous = back_end in SYMMETRIC_OPTION_BACK_ENDS
-            # cuDSS: no host size rule; MUMPS / PARDISO: SuperLU's rule, texts naming the library
-            issue = self._size_issue(system.layout, back_end if keeps_previous else 'superlu')
+            issue = self._size_issue(system.layout, self.linear_solver)
+            keeps_previous = self.linear_solver.back_end in SYMMETRIC_OPTION_BACK_ENDS
             if issue is not None and issue[0] == 'error':
                 raise ValueError(issue[1])
             # host SuperLU (cusolver_qr too), or the cuDSS / MUMPS / PARDISO LDL^T of the complex symmetric pencil with

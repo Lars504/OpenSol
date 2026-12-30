@@ -18,18 +18,14 @@ from ...fem.diffusion import cudss_back_end, cudss_diffusion_estimate
 from ...fem.object_surfaces import object_facets
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, AZIMUTHAL_ORDER_PARAM, DIFFUSION_DIRECT_BACK_ENDS,
                                          axisymmetric_issues, azimuthal_order_issues, azimuthal_order_of,
-                                         cg_solver_issues, coupling_target, cudss_external, eigen_factorization,
-                                         eigen_role, element_order,
-                                         eigen_search_counts, kept_resonance_count,
-                                         evaluates_to, frequency_sweep_counts, geometry_param, host_direct_back_end,
-                                         is_axisymmetric, moves_with_a_film,
-                                         linear_solver_direct, linear_solver_mixed, linear_solver_precision,
-                                         merged_materials, on_triangles, own_mirror_face_conflicts, point_cells,
-                                         reduced_sweep_memory_items,
-                                         reduced_sweep_time_items, shown_field_items, validate_points_inside,
-                                         held_face_issues,
-                                         reused_sweep,
-                                         bloch_memory_settings, static_state_kept)
+                                         bloch_memory_settings, cg_solver_issues, coupling_target, cudss_external,
+                                         eigen_factorization, eigen_role, eigen_search_counts, element_order,
+                                         evaluates_to, frequency_sweep_counts, geometry_param, held_face_issues,
+                                         is_axisymmetric, kept_resonance_count, linear_solver_direct,
+                                         linear_solver_mixed, linear_solver_precision, merged_materials,
+                                         moves_with_a_film, on_triangles, own_mirror_face_conflicts, point_cells,
+                                         reduced_sweep_memory_items, reduced_sweep_time_items, reused_sweep,
+                                         shown_field_items, static_state_kept, superlu_sized, validate_points_inside)
 from ...model.definition_periodic import periodic_shift_of
 from ...model.expressions import Expression, ExpressionError
 from ...model.geometry import bounding_box, expand_entities, line_orientation, rasterize
@@ -38,7 +34,6 @@ from ...model.schema import (LINEAR_BUCKLING_STUDY, OPTIMIZATION_STUDY, STATIONA
                              feature_path, refusal_issue)
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, LANCZOS_APPLICATIONS_PER_BASIS
 from ...solvers.direct_estimates import CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE
-from ...solvers.host_direct import factor_label
 from ...solvers.pcg import workspace_bytes
 from . import (definition3d, definition_beam, definition_frame, definition_nonlinear_solid,
                definition_nonlinear_solid3d, definition_plate, definition_shell)
@@ -921,10 +916,9 @@ def _formulation_issues(vctx, physics_spec, settings_values, path, axial_wavenum
 def _triangle_issues(vctx, physics_spec, settings_values, path):
     """A solid on a triangle mesh (solver_fem): errors for guided modes with geometric nonlinearity or
     periodic axes, a study outside _FEM_STUDIES, a planar optomechanics study, a strain-optic coupling from it and a
-    'linear' solver other than sparse_direct (SOLID_LINEAR_ROLE keeps cusolver_qr out of its back_end choices); the host SuperLU size rule of its dofs (skipped with a cuDSS eigen factor in a modal study
-    or a cuDSS 'linear' back_end in the other studies)."""
+    'linear' solver other than sparse_direct (SOLID_LINEAR_ROLE keeps cusolver_qr out of its back_end choices); the host
+    SuperLU size rule of its dofs (superlu_sized: the eigen factor in a modal study, else the 'linear' one)."""
     from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
-    from ...solvers.sparse_direct import CUDSS_BACK_ENDS   # numpy only
     issues = []
     refused = 'is not available on a triangle mesh yet (use a tensor mesh for it)'
     if _guided_triangles(settings_values, vctx.study_type):
@@ -955,24 +949,21 @@ def _triangle_issues(vctx, physics_spec, settings_values, path):
                                            'sparse_direct (host SuperLU, or cuDSS by its opt-in back ends): assign '
                                            'Automatic or a sparse_direct node'))
     mesh = vctx.mesh
-    if vctx.study_type in MODAL_STUDIES:
-        cudss_factor = eigen_factorization(solvers) in CUDSS_FACTORIZATIONS   # cuDSS guards its device memory
-    else:
-        cudss_factor = resolved is not None and resolved.values.get('back_end') in CUDSS_BACK_ENDS
-    if mesh is not None and mesh.kind == TRIANGLE_MESH and not cudss_factor:
-        library = factor_label(host_direct_back_end(solvers, role='eigen' if vctx.study_type in MODAL_STUDIES
-                                                    else 'linear'))
+    if mesh is not None and mesh.kind == TRIANGLE_MESH:
         _, unknowns, _, _ = _fem_solid_counts(settings_values, mesh, vctx.spec,
                                               _fem_components(settings_values, vctx.study_type))
-        if unknowns > SPLU_LIMIT_UNKNOWNS:
+        if not superlu_sized(vctx, physics_spec, unknowns, 'eigen' if vctx.study_type in MODAL_STUDIES else 'linear',
+                             symmetric=not complex_bloch_pencil_2d(settings_values)):
+            pass   # cuDSS, MUMPS and PARDISO judge their own estimate
+        elif unknowns > SPLU_LIMIT_UNKNOWNS:
             remedy = ("eigen factorization 'cudss' on a GPU, " if vctx.study_type in MODAL_STUDIES
                       else "linear solver back_end 'cudss' on a GPU, ")
             issues.append(Issue('error', path, f'~{unknowns:,} displacement unknowns exceed the {SPLU_LIMIT_UNKNOWNS:,} '
-                                               f'limit of the host {library} factor: use {remedy}a coarser triangle '
+                                               f'limit of the host SuperLU factor: use {remedy}a coarser triangle '
                                                'mesh or discretization linear'))
         elif unknowns > SPLU_WARN_UNKNOWNS:
             issues.append(Issue('warning', path, f'~{unknowns:,} displacement unknowns exceed ~{SPLU_WARN_UNKNOWNS:,}, '
-                                                 f'the practical size of the host {library} factor (memory and time '
+                                                 f'the practical size of the host SuperLU factor (memory and time '
                                                  'grow faster than the unknowns)'))
     return issues
 

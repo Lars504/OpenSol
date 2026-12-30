@@ -22,9 +22,12 @@ cudss_factor helpers at module level, so the names and helpers here are GUI-thre
 # plain steps (the eigen polish); each low-precision solve scales its rhs to unit norm. The mixed probe uses the stall
 # test and the mixed gates; a miss refactors in double (sticky: factor_precision 'double', last_double_fallback,
 # mixed_rejection). Remembered rejections per pattern (cuDSS H4) are not implemented.
-# Memory: after the analysis the library's own estimate (MUMPS INFOG(17) MB, PARDISO max(iparm[14], iparm[15] +
-# iparm[16]) KiB) above HOST_FRACTION of core.host_memory.available_bytes() is HostDirectMemoryError (no check when
-# that is unknown). The factor lives in library memory outside numpy: holders release() it before replacing it.
+# Memory: after the analysis what the library says it still allocates (MUMPS INFOG(17) MB, an upper figure: its analysis
+# is in it; PARDISO iparm[16] KiB: iparm[15], what the analysis keeps, is allocated by then and missing from the
+# available RAM already, iparm[14] is a peak that has passed) above HOST_FRACTION of
+# core.host_memory.available_bytes() is HostDirectMemoryError (no check when that is unknown), or a warning with
+# memory_check 'warning' (core.memory_guard). The factor lives in library memory outside numpy: holders release() it
+# before replacing it.
 # Refactorize: the same canonical pattern (indptr, indices) and kind refactors numerically on the kept analysis.
 # Kept analyses (host_analyses_kept, entered by run_study): inside the block release() parks the library factor
 # (analysis + factor memory) instead of freeing it, and a new analysis of another HostDirectFactorization adopts a
@@ -528,7 +531,7 @@ class HostDirectFactorization(ProbedFactor):
         self.solve_backward_error = MIXED_SOLVE_BACKWARD_ERROR   # refined solves: target backward error (per factor)
         self._last_solve_errors = (None, None, None)
         self.host_bytes = 0               # library factor bytes (MUMPS INFOG(19) MB, PARDISO iparm[15] + iparm[16] KiB)
-        self.peak_bytes = 0               # the library's estimate after the analysis (the memory guard's number)
+        self.peak_bytes = 0               # the library's estimate after the analysis, the kept analysis included
         self.lu_entries = 0               # factor entries (MUMPS INFOG(29), PARDISO iparm[17])
         self.perturbed_pivots = 0         # PARDISO iparm[13]; MUMPS INFOG(25) + INFOG(28) (static / null pivots)
         self.threads = None               # library thread count when known
@@ -770,7 +773,7 @@ class HostDirectFactorization(ProbedFactor):
                     self.analysis_seconds = time.perf_counter() - started
                     self.n_analyses += 1
                     self.peak_bytes = self._library.estimated_bytes()
-                    self._check_memory(self.peak_bytes)
+                    self._check_memory(self._library.bytes_to_allocate())
                     self._library.factor()
             else:
                 self._library.refactor(matrix)
@@ -816,17 +819,23 @@ class HostDirectFactorization(ProbedFactor):
         return padded
 
     def _check_memory(self, estimate) -> None:
-        """HostDirectMemoryError when the library's estimate exceeds HOST_FRACTION of the available RAM (no check when
-        either is unknown)."""
+        """HostDirectMemoryError when the bytes the library will allocate exceed HOST_FRACTION of the available RAM (a
+        warning with memory_check 'warning'; no check when either is unknown)."""
         from ..core.host_memory import available_bytes
+        from ..core.memory_guard import proceeds_over
         available = available_bytes()
         if not estimate or available is None:
             return
         if estimate > HOST_FRACTION * available:
+            text = (f'the {self.label} factorisation of {self.n_unknowns:,} unknowns needs another {_gib(estimate)} of '
+                    f'host memory (its own estimate after the analysis), over {HOST_FRACTION:.0%} of the available RAM '
+                    f'({_gib(available)})')
+            if proceeds_over(text, 'the computer may swap to disk, which is very slow, or the system may stop the '
+                                   'program', (self.label, self.n_unknowns)):
+                return
             raise HostDirectMemoryError(
-                f'the {self.label} factorisation of {self.n_unknowns:,} unknowns needs an estimated {_gib(estimate)} '
-                f'of host memory (its own estimate after the analysis), over {HOST_FRACTION:.0%} of the available RAM '
-                f'({_gib(available)}): refused before it could swap the machine; coarsen the mesh or shrink the model')
+                f'{text}: refused before it could swap the machine; coarsen the mesh or shrink the model, or set the '
+                f"Solvers memory_check to 'warning' to run it anyway")
 
     def _free_library(self) -> None:
         if self._library is not None:
@@ -1170,9 +1179,10 @@ def host_direct_values_factorization(values, indptr, indices, back_end, previous
 # --- library adapters: every MUMPS / PARDISO call ---------------------------------------------------------------------
 # MUMPS: checked against the sources of python-mumps 0.0.6 (src/mumps/mumps.py, _mumps.pyx.in), not run here;
 # PARDISO: run against pydiso 0.3.1 (pydiso/mkl_solver.py) on oneMKL 2026.2. Each adapter holds one analysed pattern:
-# estimated_bytes() after the analysis, factor(), refactor(matrix) (same pattern), solve(rhs, transpose) in the factor
-# dtype, factor_bytes(), lu_entries(), perturbed_pivots(), inertia(n), threads(), release(); library errors are mapped
-# to HostDirectSingularError / HostDirectMemoryError (else RuntimeError naming the library code).
+# estimated_bytes() and bytes_to_allocate() after the analysis, factor(), refactor(matrix) (same pattern), solve(rhs,
+# transpose) in the factor dtype, factor_bytes(), lu_entries(), perturbed_pivots(), inertia(n), threads(), release();
+# library errors are mapped to HostDirectSingularError / HostDirectMemoryError (else RuntimeError naming the library
+# code).
 # MUMPS (python-mumps): Context.set_matrix(a, symmetric) takes scipy.sparse.triu itself for symmetric=True (SYM=2:
 # general symmetric, complex symmetric in c/zmumps, not Hermitian) and creates the s/d/c/z instance from the data dtype
 # only when the dtype changes (SYM stays that of its first call: one Context per analysis here); analyze() = JOB 1
@@ -1228,6 +1238,9 @@ class _MumpsFactor:
 
     def estimated_bytes(self) -> int:
         return _mumps_megabytes(self._infog(17))   # INFOG(17): estimated in-core total, MB
+
+    def bytes_to_allocate(self) -> int:
+        return self.estimated_bytes()              # its analysis included: MUMPS reports no figure for that part
 
     def factor(self) -> None:
         self._call(lambda: self._context.factor(reuse_analysis=True), 'factorisation')
@@ -1389,6 +1402,9 @@ class _PardisoFactor:
     def estimated_bytes(self) -> int:
         iparm = self._iparm()
         return 1024 * int(max(iparm[14], iparm[15] + iparm[16]))   # KiB: peak of analysis vs permanent + factor
+
+    def bytes_to_allocate(self) -> int:
+        return 1024 * int(self._iparm()[16])   # KiB: factor and work arrays; the analysis (iparm[15]) is held already
 
     def factor(self) -> None:
         """Phase 22 of the kept matrix: its values written into the handle (direct) or pydiso's refactor."""

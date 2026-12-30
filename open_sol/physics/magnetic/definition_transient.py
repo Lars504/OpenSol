@@ -16,11 +16,12 @@ from ...core.mirror import mirror_faces
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof, painted_fraction
 from ...fem.quadrature import triangle_rule
 from ...model.definition_force import force_scalars_help, force_time_items, with_force_scalars
-from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, MAGNETIC_AC_DIRECT_BACK_ENDS,
-                                         axisymmetric_issues, enabled_feature_entities, evaluates_to, face_conflicts,
-                                         geometry_param, is_axisymmetric, linear_solver_cudss, mirror_feature_issues,
-                                         numpy_calls, plain_number, possible_material_names, reports_model_checks,
-                                         selected_material_data, static_permittivity_param, validate_points_inside)
+from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, MAGNETIC_AC_DIRECT_BACK_ENDS, axisymmetric_issues,
+                                         enabled_feature_entities, evaluates_to, face_conflicts, geometry_param,
+                                         is_axisymmetric, linear_solver_cudss, mirror_feature_issues, numpy_calls,
+                                         plain_number, possible_material_names, reports_model_checks,
+                                         selected_material_data, static_permittivity_param, superlu_sized,
+                                         validate_points_inside)
 from ...model.expressions import ExpressionError, compile_expression, error_message
 from ...model.schema import (PERIODIC_STEADY_STATE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path, resolve_values)
@@ -814,7 +815,7 @@ def _validate_transient(vctx, physics_spec, settings_values):
                                            'factorises host matrices: use a host direct or cuDSS back end, or '
                                            'Automatic'))
     mesh = vctx.mesh
-    if mesh is not None and mesh.kind == TRIANGLE_MESH and not linear_solver_cudss(vctx.solvers(physics_spec)):
+    if mesh is not None and mesh.kind == TRIANGLE_MESH and superlu_sized(vctx, physics_spec, _unknowns(mesh)):
         unknowns = _unknowns(mesh)
         if unknowns > SPLU_LIMIT_UNKNOWNS:
             issues.append(Issue('error', path, f'{unknowns:,} unknowns exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of the '

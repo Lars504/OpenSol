@@ -131,6 +131,8 @@ canvas cell edges).
 - A Bloch-periodic axis never mirrors; the cells tile the mirrored body.
 - Mesh lines fade out in the shader where triangles are only a few pixels high: slender members would show nothing but
   lines. The band panel is titled by its data: plain mode list, band diagram or a swept parameter.
+- A mode's number is `modeNumber` everywhere without a band diagram: the resonance number of the results (nearest the
+  target first, as in the tables and labels), never its rank by frequency; only a band diagram counts bands from below.
 - Vertices are drawn in true coordinates minus `center`, then stretched (`vPlace`). Axis limits cut the moving shape,
   but box and axes stand on the rest shape.
 

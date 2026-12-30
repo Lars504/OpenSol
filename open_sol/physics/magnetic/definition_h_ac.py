@@ -18,7 +18,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, MAGNETIC_A
                                          build_refusal_issues, coupling_target, face_conflicts, geometry_param,
                                          is_axisymmetric, linear_solver_cudss, material_follows_state,
                                          mirror_feature_issues, numpy_calls, reports_model_checks,
-                                         selected_material_data, validate_points_inside)
+                                         selected_material_data, superlu_sized, validate_points_inside)
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from ...solvers.sparse_direct import scipy_available
@@ -224,7 +224,7 @@ def _validate_h_ac(vctx, physics_spec, settings_values):
     mesh = vctx.mesh
     if mesh is not None and mesh.kind == TRIANGLE_MESH:
         unknowns = h_unknowns(mesh, physics_spec)
-        if not linear_solver_cudss(solvers):
+        if superlu_sized(vctx, physics_spec, unknowns):
             if unknowns > SPLU_LIMIT_UNKNOWNS:
                 issues.append(Issue('error', path, f'{unknowns:,} unknowns exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of '
                                                    'the host direct solver: coarsen the mesh or run on the gpu with '

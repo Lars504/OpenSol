@@ -220,7 +220,7 @@ class DiffusionDirectSolver(ExactSolveRecord):
     def _factorize_host_direct(self, host_operator, symmetric_known=False, defer_check=False) -> None:
         """MUMPS / PARDISO factor of a host scipy operator (real, positive_definite: PARDISO Cholesky, MUMPS LDL^T),
         counted on the runtime; the previous host direct factor refactorised on its kept analysis (symmetric_known: by
-        its values on the identity-matched pattern, defer_check). SPLU_LIMIT_UNKNOWNS applies; refusals raise, unless
+        its values on the identity-matched pattern, defer_check). Refusals (its own memory estimate) raise, unless
         a cpu 'auto' chose PARDISO: host SuperLU from then on (SparseDirectSolver.fall_back)."""
         try:
             self._factorize_host_direct_once(host_operator, symmetric_known, defer_check)
@@ -234,9 +234,6 @@ class DiffusionDirectSolver(ExactSolveRecord):
     def _factorize_host_direct_once(self, host_operator, symmetric_known, defer_check) -> None:
         """_factorize_host_direct without the fallback."""
         back_end = self.runtime.back_end
-        n_unknowns = int(host_operator.shape[0])
-        if n_unknowns > SPLU_LIMIT_UNKNOWNS:   # validation's diffusion_size_issue refuses 3D earlier
-            raise ValueError(f'{self.label()}: {diffusion_size_issue(n_unknowns, back_end=back_end)[1]}')
         start = time.perf_counter()
         previous = self._factor if is_host_direct_factor(self._factor) else None
         kind = self._kind()   # positive_definite False: LDL^T, as a pencil refactorising the detached factor

@@ -3,7 +3,8 @@ inputs (the only reader of shape internals for the 3D mesher), the gmsh mesher o
 regions tagged by the builder's 3D inclusion rules (geometry.contains_points_3d at clamped centroids, majority per gmsh
 volume: TetrahedronMesh.by_entity_majority, as the builder's object masks; CAD solids by the mesh's cad_volumes),
 object interface face tags (mesh.object_faces from element_membership, the builder's mask rule). Host numpy only."""
-# gmsh solids: spheres, boxes, untapered rectangles of any axis (boxes), untapered circles of any axis and z cylinders
+# gmsh solids (in the user's words: schema.GMSH_SHAPES_TEXT / GMSH_SIZES_TEXT, change them together): spheres,
+# boxes, untapered rectangles of any axis (boxes), untapered circles of any axis and z cylinders
 # (cylinders), untapered rounded rectangles of any axis (two cross boxes + four corner cylinders, fragmented together
 # like any overlap), and as prisms (ruled lofts of lines and quarter arcs) tapered rectangles / circles / rounded
 # rectangles and every polygon / ellipse of any axis; composite inputs and array copies included (as

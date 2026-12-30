@@ -17,6 +17,11 @@ from .sparse_direct import (CUDSS_BACK_ENDS, HOST_FACTOR_BACK_ENDS, MIXED_BACK_E
 # Size guards (validation errors and solver refusals alike). An overrun does not fail cleanly: the cusolver_qr workspace
 # bypasses the cupy pool budget, and overrunning the device freezes the display (Windows pages the desktop's GPU memory
 # out) and can crash the driver; oversized SuperLU factors swap the host. So these sizes are refused, never attempted.
+# They hold for SuperLU and cusolver_qr, which start blind. cuDSS and MUMPS / PARDISO (LDL^T, nested dissection: other
+# sizes) estimate their factor after the analysis and refuse by it (cudss_factor, host_direct), and validation books
+# their factor bytes: no size rule for them. Judge the back end that will run: an 'auto' by its size
+# (model.definition_helpers.superlu_sized at validation, runtime_superlu_sized in a solver).
+SELF_GUARDED_BACK_ENDS = CUDSS_BACK_ENDS + HOST_DIRECT_BACK_ENDS   # eigen factorizations have the same names
 SPLU_WARN_UNKNOWNS = 1_000_000        # nx * ny incl. PML
 SPLU_LIMIT_UNKNOWNS = 2_000_000       # L + U of order 10 GB of host memory
 # Real 3D 7-point diffusion systems (DiffusionDirectSolver): fill ~ n^(4/3) (core.memory_estimate.host_real_lu_bytes),
@@ -87,32 +92,24 @@ def _format_bytes(n) -> str:
 def size_issue(back_end, nx, ny, periodic_x, periodic_y, unknowns_per_cell=1, remedy=_SMALLER_MODEL):
     """(level, text) for a system of unknowns_per_cell * nx * ny unknowns (PML included) that `back_end` refuses
     ('error': validation and the solver alike) or that is close to its limit ('warning'); None otherwise (always for
-    the cuDSS back ends: guarded by cuDSS's own device estimate after planning). The host direct back ends (MUMPS /
-    PARDISO) keep the SuperLU limits (uncalibrated: LDL^T and nested dissection usually allow more), with
-    unknowns_per_cell allowed; 'auto' / 'superlu' / None take the SuperLU rule (host_size_back_end). CPU only."""
+    SELF_GUARDED_BACK_ENDS); 'auto' / 'superlu' / None take the SuperLU rule (host_size_back_end). CPU only."""
     back_end = host_size_back_end(back_end)
-    if back_end in CUDSS_BACK_ENDS:
+    if back_end in SELF_GUARDED_BACK_ENDS:
         return None
-    if back_end not in HOST_FACTOR_BACK_ENDS and back_end != 'cusolver_qr':
+    if back_end not in ('scipy_splu', 'cusolver_qr'):
         raise ValueError(f'size_issue: unknown sparse_direct back end {back_end!r}')
     n_unknowns = int(unknowns_per_cell) * int(nx) * int(ny)
     scalar = unknowns_per_cell == 1
     components = '' if scalar else f' x {unknowns_per_cell} field components'
     cells = f'{n_unknowns:,} unknowns ({nx} x {ny} cells{components}, PML included)'
-    if back_end in HOST_DIRECT_BACK_ENDS:
-        label = factor_label(back_end)
-        solver_text, factors, growth = (f"the sparse_direct back end '{back_end}' ({label})", f'its {label} factors',
-                                        f'host memory for the {label} factors')
-    else:
+    if back_end == 'scipy_splu':
         solver_text = "the sparse_direct back end 'scipy_splu'" if scalar else 'the host SuperLU solver'
-        factors, growth = 'its L + U factors', 'host memory for the SuperLU factors'
-    if back_end in HOST_FACTOR_BACK_ENDS:
         if n_unknowns > SPLU_LIMIT_UNKNOWNS:
-            return 'error', (f'{cells} exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of {solver_text}: {factors} '
+            return 'error', (f'{cells} exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of {solver_text}: its L + U factors '
                              f'would fill the host memory and swap the machine to a halt; {remedy}')
         if n_unknowns > SPLU_WARN_UNKNOWNS:
-            return 'warning', (f'{cells} exceed ~{SPLU_WARN_UNKNOWNS:,}, the practical size of {solver_text} '
-                               f'({growth} grows faster than the unknowns); {remedy}')
+            return 'warning', (f'{cells} exceed ~{SPLU_WARN_UNKNOWNS:,}, the practical size of {solver_text} (host '
+                               f'memory for the SuperLU factors grows faster than the unknowns); {remedy}')
         return None
     if unknowns_per_cell != 1:
         raise ValueError(f"size_issue: back end {back_end!r} sizes scalar (one unknown per cell) systems only")
@@ -131,34 +128,46 @@ def size_issue(back_end, nx, ny, periodic_x, periodic_y, unknowns_per_cell=1, re
 
 def host_size_back_end(name) -> str:
     """The sparse_direct back end whose size rule applies to a back end / eigen factorization name: 'superlu', 'auto'
-    and None -> 'scipy_splu' (host SuperLU), every other name itself (host direct names keep the SuperLU limits in
-    size_issue, cuDSS names have none)."""
+    and None -> 'scipy_splu' (host SuperLU), every other name itself (SELF_GUARDED_BACK_ENDS have no size rule)."""
     return 'scipy_splu' if name in (None, 'auto', 'superlu') else name
+
+
+def runtime_superlu_sized(runtime, n_unknowns, **hint) -> bool:
+    """Whether a SuperLU size rule holds for the operator of n_unknowns that `runtime` (a SparseDirectSolver or
+    ArpackShiftInvertSolver; None: SuperLU) will factorise: not on SELF_GUARDED_BACK_ENDS. An undecided 'auto' decides
+    here (hint: `symmetric` of an eigen runtime's hint_unknowns), so ask only above a limit."""
+    if runtime is None:
+        return True
+    if hasattr(runtime, 'hint_unknowns'):
+        runtime.hint_unknowns(n_unknowns, **hint)
+    name = runtime.factorization if hasattr(runtime, 'factorization') else runtime.back_end
+    return name not in SELF_GUARDED_BACK_ENDS
+
+
+def runtime_size_issue(issue, runtime, n_unknowns, **hint):
+    """A SuperLU size rule's `issue` ((level, text) or None), None where runtime_superlu_sized is False."""
+    return issue if issue is not None and runtime_superlu_sized(runtime, n_unknowns, **hint) else None
 
 
 def diffusion_size_issue(n_unknowns, dimensions=2, back_end='scipy_splu', unknowns_label=None):
     """(level, text) for a real SPD system of n_unknowns window cells (3D: voxels; unknowns_label names other unknowns,
     e.g. the 2D solid's 'displacement unknowns') on host SuperLU (the sparse_direct 'linear' solver of heat / potential
-    / magnetostatics / solid_mechanics) near ('warning') or over ('error') its size rule; None otherwise. A host direct
-    back_end (MUMPS / PARDISO) has the same rule, its text naming the library. CPU only."""
+    / magnetostatics / solid_mechanics) near ('warning') or over ('error') its size rule; None otherwise (always for
+    SELF_GUARDED_BACK_ENDS). CPU only."""
+    if back_end in SELF_GUARDED_BACK_ENDS:
+        return None
     n_unknowns = int(n_unknowns)
     warn, limit = ((SPLU_3D_WARN_UNKNOWNS, SPLU_3D_LIMIT_UNKNOWNS) if dimensions == 3
                    else (SPLU_WARN_UNKNOWNS, SPLU_LIMIT_UNKNOWNS))
     unknowns_text = unknowns_label or f"window {'voxels' if dimensions == 3 else 'cells'}"
     cells = f'{n_unknowns:,} {unknowns_text}'
-    if back_end in HOST_DIRECT_BACK_ENDS:
-        label = factor_label(back_end)
-        solver, factors, practical = (f"(host {label}, back_end '{back_end}')", f'its {label} factors',
-                                      f"(host {label}, back_end '{back_end}')")
-    else:
-        solver, factors, practical = ('(host SuperLU, the Automatic choice on the cpu backend)', 'its L + U factors',
-                                      '(host SuperLU)')
     if n_unknowns > limit:
-        return 'error', (f'{cells} exceed the {limit:,} limit of the sparse_direct linear solver {solver}: {factors} '
-                         f'would fill the host memory; {_TO_PCG}')
+        return 'error', (f'{cells} exceed the {limit:,} limit of the sparse_direct linear solver (host SuperLU, the '
+                         'Automatic choice on the cpu backend): its L + U factors would fill the host memory; '
+                         f'{_TO_PCG}')
     if n_unknowns > warn:
-        return 'warning', (f'{cells} exceed ~{warn:,}, the practical size of the sparse_direct linear solver '
-                           f'{practical}: factor memory and time grow faster than the cells; {_TO_PCG}')
+        return 'warning', (f'{cells} exceed ~{warn:,}, the practical size of the sparse_direct linear solver (host '
+                           f'SuperLU): factor memory and time grow faster than the cells; {_TO_PCG}')
     return None
 
 

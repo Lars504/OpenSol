@@ -19,11 +19,11 @@ from ...fem.magnetostatics import PLANAR_DEGREES
 from ...fem.quadrature import triangle_rule
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZATION_PARAM, DISCRETIZATION_SETTING,
                                          MAGNETIC_AC_LINEAR_ROLE, conducts, coupling_target, dof_map_bytes,
-                                         element_order, element_term_ops, evaluates_to, host_direct_back_end,
-                                         is_axisymmetric, linear_solver_cudss, make_point_probe,
-                                         material_follows_state, numpy_calls, on_triangles, optional_material_param,
-                                         plain_number, reports_model_checks, resolve_values, selected_material_data,
-                                         static_permittivity_param, validate_points_inside, own_mirror_face_conflicts)
+                                         element_order, element_term_ops, evaluates_to, is_axisymmetric,
+                                         linear_solver_cudss, make_point_probe, material_follows_state, numpy_calls,
+                                         on_triangles, optional_material_param, own_mirror_face_conflicts, plain_number,
+                                         reports_model_checks, resolve_values, selected_material_data,
+                                         static_permittivity_param, superlu_size_issues, validate_points_inside)
 from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import size_issue
@@ -389,8 +389,8 @@ def _material_issues(vctx, physics_spec, path, nonlinearity=NO_NONLINEARITY):
 
 def _solver_issues(vctx, physics_spec, settings_values, path):
     """scipy missing (error); a cusolver_qr node (error: host matrices only); the window size (triangles: the dofs +
-    circuit rows) against the host SuperLU limits (MUMPS / PARDISO too, uncalibrated; not on a cuDSS back end: its own
-    estimate guards it)."""
+    circuit rows) against the host SuperLU limits (superlu_size_issues: cuDSS, MUMPS and PARDISO check their own
+    estimate)."""
     if not scipy_available():
         return [Issue('error', path, 'magnetic_fields_ac assembles on the host with scipy (SuperLU or cuDSS factor), '
                                      'and scipy is not installed: pip install scipy')]
@@ -401,18 +401,18 @@ def _solver_issues(vctx, physics_spec, settings_values, path):
         return [Issue('error', path, f"linear solver '{resolved.node}': magnetic_fields_ac factorises host matrices "
                                      f"(a host direct or cuDSS factor): use back_end {accepted}, or Automatic")]
     mesh = vctx.mesh
-    if mesh is None or linear_solver_cudss(solvers):
+    if mesh is None:
         return []
-    back_end = host_direct_back_end(solvers) or 'scipy_splu'   # MUMPS / PARDISO: the SuperLU limits, named by library
     if mesh.kind == TRIANGLE_MESH:
         order = element_order(settings_values)
         dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
-        issue = triangle_size_issue(dofs + _circuit_rows(physics_spec), order, back_end)
-        return [] if issue is None else [Issue(issue[0], path, issue[1])]
+        unknowns = dofs + _circuit_rows(physics_spec)
+        return superlu_size_issues(vctx, physics_spec, triangle_size_issue(unknowns, order), unknowns, path)
     sides = mesh.npml_sides
-    issue = size_issue(back_end, mesh.nx - sides['x_lo'] - sides['x_hi'], mesh.ny - sides['y_lo'] - sides['y_hi'],
-                       False, False, remedy='coarsen the mesh away from the conductors or shrink the domain')
-    return [] if issue is None else [Issue(issue[0], path, issue[1])]
+    nx, ny = mesh.nx - sides['x_lo'] - sides['x_hi'], mesh.ny - sides['y_lo'] - sides['y_hi']
+    issue = size_issue('scipy_splu', nx, ny, False, False,
+                       remedy='coarsen the mesh away from the conductors or shrink the domain')
+    return superlu_size_issues(vctx, physics_spec, issue, nx * ny, path)
 
 
 def _validate_coil(vctx, physics_spec, feature_spec, values):

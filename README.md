@@ -1,7 +1,8 @@
 # open_sol
 
 GPU (cupy) and CPU 1D / 2D / 3D multiphysics: FDTD and FDFD electromagnetics (E_z and H_z polarisations, body of
-revolution, conical incidence, 3D FDTD and the 3D FDFD eigensolver, nonlinear frequency domain), eigenmode expansion,
+revolution, conical incidence, 3D FDTD, nonlinear frequency domain), 3D frequency-domain electromagnetics by finite
+elements (tetrahedra) or finite differences (Yee grid, resonances), eigenmode expansion,
 waveguide cross-section modes, heat conduction (planar, axisymmetric, polar / spherical, 3D), electric currents /
 electrostatics, magnetostatics (2D, 3D) and AC magnetic fields, semiconductor drift-diffusion, solid mechanics (2D,
 3D), elastic waves and laminar flow, and their couplings (Joule heating, thermo-optic, Pockels, strain-optic,

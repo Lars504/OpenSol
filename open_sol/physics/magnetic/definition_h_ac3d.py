@@ -14,7 +14,7 @@ from ...core.mirror import mirror_faces
 from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.definition_helpers import (build_refusal_issues, coupling_target, face_conflicts, linear_solver_cudss,
                                          material_follows_state, mirror_feature_issues, numpy_calls,
-                                         reports_model_checks, validate_points_inside)
+                                         reports_model_checks, superlu_sized, validate_points_inside)
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS
 from ...solvers.sparse_direct import scipy_available
@@ -149,7 +149,7 @@ def _validate_h_ac_3d(vctx, physics_spec, settings_values):
     mesh = vctx.mesh
     if mesh is not None and mesh.kind == TETRAHEDRON_MESH:
         unknowns = h3d_unknowns(mesh)
-        if not linear_solver_cudss(solvers):
+        if superlu_sized(vctx, physics_spec, unknowns):
             if unknowns > SPLU_VECTOR_3D_LIMIT_UNKNOWNS:
                 issues.append(Issue('error', path, f'{unknowns:,} complex unknowns exceed the '
                                                    f'{SPLU_VECTOR_3D_LIMIT_UNKNOWNS:,} limit of the host direct '

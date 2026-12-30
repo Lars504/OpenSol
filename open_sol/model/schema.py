@@ -1514,8 +1514,8 @@ def with_gui_run_features(spec, registry):
 
 
 SOLVER_BACKENDS = ('auto', 'gpu', 'cpu')   # SolverDefaultsSpec.backend
-# SolverDefaultsSpec.memory_check: the issue level of a memory estimate over the GPU / host budget ('warning': the
-# runtime guards decide, i.e. the cupy pool limit and the cuDSS plan check)
+# SolverDefaultsSpec.memory_check: the issue level of a memory estimate over the GPU / host budget ('warning': the run
+# decides; its factor guards then warn too, core.memory_guard, but for a cuDSS factor larger than the free memory)
 MEMORY_CHECKS = ('error', 'warning')
 
 
@@ -2004,6 +2004,20 @@ RESULT_KIND_DOCS = {
     ),
 }
 
+# What gmsh tetrahedra follow and where a refinement acts on them: the one user text of tetrahedral_meshing._solids and
+# of the size fields of fem.gmsh3d (change it with them); the help texts and tips quote it.
+GMSH_UNFOLLOWED = ('an outline that crosses itself, and a rounded rectangle whose taper closes its corners before the '
+                   'far end')
+GMSH_SHAPES_TEXT = ('gmsh tetrahedra follow spheres, boxes, cylinders, CAD solids and every extruded shape (rectangle, '
+                    'rounded rectangle, circle, ellipse, polygon, spline, r(phi) curve) along x, y or z, straight or '
+                    f'with slanted walls, in composite objects too. Not followed: {GMSH_UNFOLLOWED}; their elements '
+                    'are assigned one by one, a staircase')
+GMSH_SIZES_TEXT = ("a refinement 'inside' or at the 'surface' takes spheres, boxes, cylinders and straight rectangles, "
+                   'rounded rectangles and circles as drawn, and every other extruded shape (polygons, ellipses, '
+                   "slanted walls) by the box around it; a CAD solid 'inside' by its box, no 'surface'. 'edges' are "
+                   'the edges of boxes and straight rectangles and the rims of straight circles and cylinders; the '
+                   'others have none. On shapes that are not followed no refinement acts (face sizes and size points '
+                   'do)')
 
 MESH_PARAMS = (
     Param('kind', 'choice', TENSOR_MESH, label='Mesh kind', choices=MESH_KINDS,
@@ -2013,8 +2027,8 @@ MESH_PARAMS = (
               '- Rectangular cells: rows and columns of cells, uniform or graded. Every physics runs on them.\n'
               '- Triangles: free triangles that follow curved boundaries, for the physics that support them (2D '
               'Cartesian models only).\n'
-              '- Tetrahedra: free tetrahedra that follow spheres, boxes and cylinders, for the physics that support '
-              'them (3D Cartesian models only; best with the Gmsh mesher).',
+              '- Tetrahedra: free tetrahedra, for the physics that support them (3D Cartesian models only). With the '
+              'Gmsh mesher they follow round and slanted surfaces.',
           help="tensor: rectilinear cells (uniform or graded; every physics type); triangles: conforming finite "
                "elements (2D Cartesian models only); tetrahedra: finite elements (3D Cartesian models only; see "
                "mesher). Physics, features and solvers declare the kinds they run on (validation refuses the "
@@ -2141,8 +2155,8 @@ MESH_PARAMS = (
                "of dx; curved objects are a staircase; size_points refused, h_min and a physics' edge sizes unused "
                '(a warning). Example, a slender clamped string: refinement {string, dx 0.5 um, dx_y = dx_z = 50 nm} '
                "plus face_sizes x_lo / x_hi 50 nm. 'gmsh' = the external gmsh program (OPEN_SOL_GMSH or the PATH; a "
-               'validation error when not found): tetrahedra conform to boxes, spheres, z cylinders and z-prism '
-               'rectangles / circles (composite inputs included), other objects are tagged per element.'),
+               f'validation error when not found or when it does not start). {GMSH_SHAPES_TEXT}. Sizes: '
+               f'{GMSH_SIZES_TEXT}.'),
     Param('sweep_axis', 'choice', 'none', label='Swept layers', choices=('none', 'z'),
           choice_labels=(('none', 'Off'), ('z', 'Along z (prism layers)')),
           visible_if=(('kind', (TETRAHEDRON_MESH,)),),
