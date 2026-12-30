@@ -29,7 +29,7 @@ measured_pool_bytes / reported_factor_bytes): the graphics card arrays at the st
 largest run phase) and the direct-solver factors beside them, never a sum over phases or over card and processor.
 
 Measured values (after a run of the same model): the build's memory ledger stages (BuildSummary gpu_breakdown /
-stage_seconds, owners as model.builder tracks them) go to their step by owner (_ledger_step); the run summary's
+stage_seconds, owners as model.builder tracks them) go to their step by owner (builder.build_step); the run summary's
 time_check items to the time entry of the same label and its seconds groups to the step of their counter path
 ('study' = the untimed rest: place_study_rest). Times are the whole run's: a study repeated within the run
 (sweep values, sectors, evaluations, levels: _repeat_noun) sums every pass, estimated (the whole-study estimates,
@@ -54,7 +54,7 @@ from dataclasses import dataclass, fields, replace
 from ..core.constants import TENSOR_MESH
 from ..core.memory_estimate import EIGEN_SOLVE_PHASE, SELECT_RESONANCE_PHASE, SOLVER_ITEM_PREFIX, solver_item
 from ..solvers.roles import BACKENDS, GRID_KINDS, PRECISIONS, SOLVER_ROLES, resolved_precision
-from .builder import CHECK_MESHING_STAGE
+from .builder import build_step
 from .definition_helpers import (DISPERSION_SWEEP_FEATURES, MODAL_NONLINEARITY_FEATURES, PHYSICS_DRIVE_FEATURES,
                                  around_resonance)
 from .schema import (EIGENFREQUENCY_STUDY, ELECTROSTATIC_PULL_IN_STUDY, FREQUENCY_DOMAIN_STUDY,
@@ -235,6 +235,7 @@ class FlowStep:
     measured_study_repeats: tuple = ()   # (repeat label, seconds) of those groups per pass of a repeated study
     timed_estimate_seconds: float | None = None   # those groups' estimate at the measured counts (time_check)
     measured_phases: tuple = ()          # (phase, summary phase_memory record) of the measured run phases it holds
+    timed_phases: tuple = ()             # (phase name, its record in run_times steps[key]['phases']: core.run_times)
     reported_factors: tuple = ()         # cuDSS permanent bytes of each factor its physics' solvers keep (reported)
     study_rest: tuple | None = None      # the only physics' work box: _Builder.place_study_rest (untimed study time)
     actions: tuple = ()                  # a set-up box: _Builder.place_set_up_actions
@@ -1167,7 +1168,8 @@ class _Builder:
         for owner, seconds in stage_seconds.items():
             stages.setdefault(owner, [None, None])[1] = seconds
         for owner, (size, seconds) in stages.items():
-            self._target(self._ledger_step(owner, used))['measured_stages'].append(MeasuredStage(owner, size, seconds))
+            step = self._target(build_step(owner, self.steps, used))
+            step['measured_stages'].append(MeasuredStage(owner, size, seconds))
         record = summary.get('time_check')
         if not record:
             if study_summary is not None:
@@ -1350,34 +1352,6 @@ class _Builder:
                 'unit_ratio': ratio, 'group': f'{source}: {key}',
                 'measured_seconds_per_unit': (item.seconds_per_unit or 0.0) * ratio,
                 'measured_seconds': entry.seconds * ratio})
-
-    def _ledger_step(self, owner, used):
-        """Step key of a build memory-ledger owner (model.builder: per-mesh owners end in ' <mesh>' with several
-        meshes)."""
-        base, mesh = owner, (used[0] if used else None)
-        if len(used) > 1:
-            for name in used:
-                if owner.endswith(' ' + name):
-                    base, mesh = owner[:-len(name) - 1], name
-                    break
-        if base == 'domain' and f'mesh:{mesh}' in self.steps:
-            return f'mesh:{mesh}'
-        if owner == CHECK_MESHING_STAGE and len(used) == 1 and f'mesh:{mesh}' in self.steps:
-            return f'mesh:{mesh}'   # meshing that one mesh for the memory check: its build items price it
-        if ((base in ('materials', 'subpixel geometry') or base.startswith(("material arrays '", "material update '")))
-                and f'materials:{mesh}' in self.steps):
-            return f'materials:{mesh}'
-        # a physics' set-up box: its solvers created, the physics itself, its features, its finalize
-        match = re.match(r"^(?:solver '([^'.]+)\.[^']+'|physics '([^']+)'(?: finalize)?|feature '([^'/]+)/.*')$",
-                         owner)
-        physics = next((name for name in (match.groups() if match else ()) if name), None)
-        if f'physics:{physics}' in self.steps:
-            return f'physics:{physics}'
-        if owner.startswith("coupling '") or owner in ('runner prepare', 'build temporaries freed', 'other (untracked)'):
-            return 'couplings' if 'couplings' in self.steps else 'model'   # no couplings: the rest of the build
-        if owner.startswith(('validation', 'parameters, geometry', 'element meshes')):
-            return 'model'
-        return 'unplaced'
 
     def _group_step(self, group):
         """Step key of a time_check seconds group ('a / b / c' counter path; 'study' = the untimed rest of the study,

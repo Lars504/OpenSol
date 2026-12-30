@@ -1,0 +1,317 @@
+"""CPU self-test of the run times (core.run_times): the clock on a made-up time, the record of a small run and of a
+failed one, and the example records that the readers of a record are tested on (`example_runs`)."""
+import json
+import threading
+
+from .schema import SelfTestCase
+from .selftest_helpers import SubChecks, no_runs
+
+_BUILD_DIODE = (   # (step, phase, seconds) of a build
+    ('model', 'validation + mesh / memory estimates', 0.0049), ('model', 'memory check + run-time estimate', 0.0026),
+    ('mesh:mesh', 'domain', 0.0005), ('materials:mesh', 'materials', 0.0028),
+    ('physics:semiconductor', "physics 'semiconductor'", 0.0031), ('physics:heat', "physics 'heat' finalize", 0.0043),
+    ('couplings', "coupling 'dissipation'", 0.0002), ('couplings', 'runner prepare', 0.0002))
+_BUILD_JOULE = (
+    ('model', 'loading program parts', 0.1539), ('model', 'validation + mesh / memory estimates', 0.0077),
+    ('model', 'memory check + run-time estimate', 0.0127), ('mesh:mesh', 'domain', 0.0009),
+    ('materials:mesh', 'materials', 0.0039), ('physics:em', "physics 'em'", 0.0057),
+    ('physics:em', "physics 'em' finalize", 0.0019), ('physics:heat', "physics 'heat' finalize", 0.0172),
+    ('couplings', "coupling 'joule'", 0.0003), ('couplings', 'runner prepare', 0.0003))
+_MACHINE = {'cpu': 'example processor', 'gpu': None, 'threads': 4, 'versions': {'numpy': '2.0.0', 'scipy': '1.14.0'}}
+_MIB = 1 << 20
+_WAIT = 1e-3   # s: a made-up wait for the device in the clock checks
+
+
+class _Clock:
+    """Seconds that pass only when told."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def pass_time(self, seconds):
+        self.now += seconds
+
+
+def _play(times, clock, part, rows, not_covered=0.0):
+    """Let the phases (step, phase, seconds[, calls[, span flags]]) and a remainder pass in `part`."""
+    with times.part(part):
+        clock.pass_time(not_covered)
+        for step, phase, seconds, *more in rows:
+            with times.span(step, phase, **(more[1] if len(more) > 1 else {})):
+                clock.pass_time(seconds)
+            times.count(step, phase, more[0] - 1 if more else 0)
+
+
+def _record(build, study, build_rest=0.004, study_rest=0.003, output=0.0005, output_rest=0.0008, waits=False):
+    from ..core import run_times
+    clock = _Clock()
+    with run_times.recording(synchronize=(lambda: None) if waits else None, clock=clock) as times:
+        times.backend = 'gpu' if waits else 'cpu'
+        times.machine = dict(_MACHINE, gpu='example card' if waits else None)
+        times.memory = {'host': {'baseline_bytes': 180 * _MIB, 'peak_bytes': 260 * _MIB, 'method': 'reset'},
+                        'steps': {step: {'device_peak_bytes': 40 * _MIB} for step, *_ in build[-1:] if waits}}
+        _play(times, clock, 'build', build, build_rest)
+        _play(times, clock, 'study', study, study_rest)
+        _play(times, clock, 'output', (('output', 'derived values', output),), output_rest)
+    return times.record()
+
+
+def _summary(record, status='completed', message=''):
+    """The entries of a run summary that go with the record."""
+    parts, failed = record['parts'], status == 'failed'
+    return {'status': status, 'message': message, 'wall_time': record['wall_seconds'] + 1e-4,
+            'build_seconds_total': None if failed else parts['build']['seconds'],
+            'study_seconds': None if failed else parts['study']['seconds'],
+            'results_seconds': None if failed else 0.0, 'time_check': None, 'run_times': record}
+
+
+def _sweep_record():
+    from ..core import run_times
+    clock = _Clock()
+    with run_times.recording(clock=clock) as times:
+        times.backend, times.machine = 'cpu', dict(_MACHINE)
+        for index, (value, step, factorise, count) in enumerate((
+                (0.5, 0.2282, 0.3372, 5), (1, 0.1840, 0.2966, 4), (2, 0.1856, 0.3035, 4), (4, 0.2514, 0.4610, 6),
+                (8, 0.3385, 0.6750, 9), (16, 0.2444, 0.4422, 6), (32, 0.2427, 0.4666, 5))):
+            with times.pass_(f'I_coil = {value:g}', reused_build=index > 0):
+                if index == 0:
+                    _play(times, clock, 'build', (
+                        ('model', 'validation + mesh / memory estimates', 0.0409),
+                        ('mesh:triangles', 'element meshes for the memory check', 0.2485),
+                        ('mesh:triangles', 'domain', 0.0190), ('materials:triangles', 'materials', 0.0021),
+                        ('physics:magnetic', "physics 'magnetic'", 0.1710)), 0.0059)
+                _play(times, clock, 'study', (('work:magnetic', 'step', step),
+                                              ('solver:magnetic:linear', 'factorise', factorise, count),
+                                              ('solver:magnetic:linear', 'solve', 0.0042 * count, count)), 0.024)
+                _play(times, clock, 'output', (('output', 'derived values', 0.0010),
+                                               ('output', 'feature results', 0.0019)), 0.001)
+        clock.pass_time(0.09)
+    return times.record()
+
+
+def example_runs() -> dict:
+    """{name: {'template': key of the model template it belongs to, 'summary': part of a run summary with 'run_times'}}:
+    small records of every shape for the tests of their readers. The numbers of the cpu runs are near those of one real
+    run each; those with backend 'gpu' ('split', 'loop') are invented."""
+    from ..core.run_times import CLOCKS, check
+    joule_study = (('solver:heat:linear', 'solve', 0.1239, 27), ('work:heat', 'step', 0.0154, 27),
+                   ('couplings', 'thermo_optic', 0.0165, 27), ('couplings', 'joule', 0.0044, 26))
+    factorise = ('solver:heat:linear', 'factorise', 0.1471)
+    diode = (('work:semiconductor', 'step', 0.2271, 5), ('solver:semiconductor:linear', 'factorise', 0.6176, 59),
+             ('solver:semiconductor:linear', 'solve', 0.1165, 90), ('solver:heat:linear', 'solve', 0.0021, 5),
+             ('work:heat', 'step', 0.0006, 5), ('couplings', 'dissipation', 0.0120, 5),
+             ('couplings', 'temperature', 0.0003, 5))
+    stepping = (('work:em', 'step', 6.8582, 12848), *joule_study)
+    slow, fast = {'sync': True}, {'queued': True}
+    n_ticks = 12848
+    records = {
+        'stationary': ('self_heating_diode', _record((*_BUILD_DIODE, ('solver:heat:linear', 'factorise', 0.0062)), diode,
+                                                     output=0.0126)),
+        'eigen': ('disk_resonator_eigenmodes', _record(
+            (('model', 'validation + mesh / memory estimates', 0.0043), ('mesh:mesh', 'domain', 0.0006),
+             ('materials:mesh', 'materials', 0.0010), ('physics:em', "physics 'em'", 0.0009)),
+            (('solver:em:eigen', 'factorise', 0.2386), ('solver:em:eigen', 'solve', 0.7481, 57),
+             ('solver:em:eigen', 'search', 0.4100), ('work:em', 'step', 0.4000)))),
+        'time_dependent': ('joule_heating', _record((*_BUILD_JOULE, factorise), stepping, study_rest=0.1720)),
+        'sweep': ('iron_c_core_saturation', _sweep_record()),
+        'failed': ('self_heating_diode', _record(_BUILD_DIODE, diode[:3], study_rest=0.0010, output=0.0,
+                                                 output_rest=0.002)),
+        'functions': ('joule_heating', _record((*_BUILD_JOULE, factorise),
+                                               (('work:em', 'step', 9.1111, 12848), *joule_study), study_rest=0.9571)),
+        'split': ('joule_heating', _record((*_BUILD_JOULE, factorise), (
+            ('work:em', 'H update + PML', 1.90, n_ticks, slow), ('work:em', 'E update + PML', 2.10, n_ticks, slow),
+            ('work:em', 'sources', 0.60, 25696, slow), ('work:em', 'monitors', 0.35, 12848, slow),
+            ('work:em', 'step', 0.40, 12848, slow), *joule_study), study_rest=0.9, waits=True)),
+        'loop': ('joule_heating', _record((*_BUILD_JOULE, factorise), (
+            ('loop:em+heat', 'step', 2.80, 12848, slow), ('work:heat', 'step', 0.09, 12848, fast),
+            ('solver:heat:linear', 'solve', 0.31, 12848), ('couplings', 'joule', 0.02, 128, slow)), waits=True))}
+    functions = records['functions'][1]
+    functions['level'] = 'functions'
+    functions['functions'] = {
+        'work:em': {'seconds': 8.8246, 'syncs': [], 'rows': [
+            ['physics/em/solvers/fdtd_ez_2d_kernels.py:133', '_update_h_host', 12848, 2.2595, 3.6814],
+            ['physics/em/solvers/fdtd_ez_2d_kernels.py:257', '_update_e_host', 12848, 1.9918, 3.2698],
+            ['physics/em/solvers/fdtd_ez_2d_kernels.py:63', 'host_cpml_step', 51392, 1.4463, 2.2119]]},
+        'solver:heat:linear': {'seconds': 0.1309, 'syncs': [], 'rows': [
+            ['', "<method 'solve' of 'SuperLU' objects>", 27, 0.1238, 0.1238]]},
+        'not covered': {'seconds': 0.18, 'rows': [['', '<built-in method time.sleep>', 117, 0.0093, 0.0093]],
+                        'syncs': [['core/backend.py:203', 'synchronize', 118, 0.0001, 0.0001]]}}
+    records['split'][1]['level'] = 'split'
+    records['time_dependent'][1]['repeats'] = [
+        {'cold': index == 0, 'wall_seconds': wall, 'steps': {'work:em': step, 'solver:heat:linear': 0.271}}
+        for index, (wall, step) in enumerate(((7.551, 6.858), (7.402, 6.861), (7.318, 6.790)))]
+    for _template, record in records.values():
+        check(record)
+    if {phase['clock'] for _template, record in records.values() for step in record['steps'].values()
+            for phase in step['phases'].values()} != set(CLOCKS):
+        raise ValueError('example records: every clock appears in one of them')
+    failure = 'the drift-diffusion solve did not converge (example)'
+    return {name: {'template': template, 'summary': _summary(record, *(('failed', failure) if name == 'failed' else ()))}
+            for name, (template, record) in records.items()}
+
+
+# ---- checks ----
+def _check_clock(checks):
+    from ..core import run_times
+    clock, solve = _Clock(), run_times.solver_step('heat', 'linear')
+    waits = []
+
+    def synchronize():
+        waits.append(clock.now)
+        clock.pass_time(_WAIT)
+
+    with run_times.recording(clock=clock) as times:
+        with run_times.part('study'), run_times.pass_('P = 1'):
+            clock.pass_time(1.0)
+            with run_times.span('work:heat', 'step'):
+                clock.pass_time(2.0)
+                with run_times.span(solve, 'solve'):
+                    clock.pass_time(4.0)
+                clock.pass_time(8.0)
+                run_times.book(solve, 'factorise', 3.0)
+                run_times.count('work:heat', 'step', 9)
+                checks.add_raises('book_more_than_spent', lambda: run_times.book(solve, 'factorise', 8.0))
+        try:
+            with run_times.part('build'), run_times.span('mesh:m', 'domain'):
+                clock.pass_time(16.0)
+                raise KeyError('a build that fails')
+        except KeyError:
+            pass
+        clock.pass_time(32.0)
+        seen = []
+        thread = threading.Thread(target=lambda: seen.append(run_times.active()))
+        thread.start()
+        thread.join()
+        checks.add_raises('unknown_step', lambda: run_times.span('heat', 'x').__enter__())
+    record = times.record()
+    run_times.check(record)
+    steps = record['steps']
+    checks.add('self_times', (steps['work:heat']['seconds'], steps[solve]['phases']['solve']['seconds'],
+                              steps[solve]['phases']['factorise']['seconds'], steps['mesh:m']['seconds'],
+                              record['not_covered_seconds'], record['wall_seconds'])
+               == (7.0, 4.0, 3.0, 16.0, 33.0, 63.0),
+               value=record['parts'])
+    checks.add('calls_and_build_share', steps['work:heat']['phases']['step']['calls'] == 10
+               and steps['mesh:m']['phases']['domain']['build_seconds'] == 16.0)
+    checks.add('pass_steps', record['passes'] == [{'label': 'P = 1', 'runs': 1, 'seconds': 15.0, 'reused_build': False,
+                                                   'steps': {'work:heat': 7.0, solve: 7.0}}], value=record['passes'])
+    checks.add('other_thread_not_timed', seen == [None] and run_times.active() is None)
+    with run_times.span('no key at all', 'x'):   # nothing records: nothing is checked either
+        pass
+
+    clocks = {}
+    for level in ('basic', 'split'):
+        waits.clear()
+        with run_times.recording(level, synchronize, clock) as times:
+            for phase, flags in (('host', {}), ('slow', {'sync': True}), ('fast', {'queued': True})):
+                with times.span('work:em', phase, **flags):
+                    clock.pass_time(1.0)
+        phases = times.record()['steps']['work:em']['phases']
+        clocks[level] = (len(waits), *((phases[name]['clock'], round(phases[name]['seconds'], 6)) for name in phases))
+    slow = 2 if run_times.SYNC_SLOW_STEPS else 0
+    checks.add('waits_by_level', clocks == {
+        'basic': (slow, ('exact', 1.0), ('synced', 1.0 + _WAIT) if slow else ('queued', 1.0), ('queued', 1.0)),
+        'split': (4, ('exact', 1.0), ('synced', 1.0 + _WAIT), ('synced', 1.0 + _WAIT))}, value=str(clocks))
+
+    with run_times.recording(clock=clock) as times:   # the limits of a record
+        with run_times.pass_('outer'):
+            for index in range(run_times.MAX_PASSES + 5):
+                with run_times.pass_(index), run_times.span('work:em', f'phase {index % (run_times.MAX_PHASES + 8)}'):
+                    clock.pass_time(1.0)
+    record = times.record()
+    run_times.check(record)
+    checks.add('limits', len(record['passes']) == run_times.MAX_PASSES and record['passes'][-1]['runs'] == 6
+               and record['passes'][0]['label'] == 'outer: 0'
+               and len(record['steps']['work:em']['phases']) == run_times.MAX_PHASES
+               and record['steps']['work:em']['seconds'] == run_times.MAX_PASSES + 5.0)
+    record['steps']['work:em']['seconds'] += 1.0
+    checks.add_raises('check_finds_a_wrong_sum', lambda: run_times.check(record))
+
+    with run_times.recording('functions') as times:
+        with run_times.span('work:em', 'step'):
+            sorted(range(10))
+        with run_times.span('work:heat', 'step'):
+            json.dumps({})
+    tables = times.record()['functions']
+    names = {key: ' '.join(row[1] for row in table['rows']) for key, table in tables.items()}
+    checks.add('function_tables', 'sorted' in names['work:em'] and 'dumps' in names['work:heat']
+               and 'dumps' not in names['work:em'], value=names)
+
+
+def _check_runs(checks):
+    """A small real run and one whose build fails."""
+    from ..core import run_times
+    from .study import RunControl, StudyFailed, StudyFinished, release_session, run_study
+    from .templates import make_template
+    spec = make_template('heated_slab')
+    spec.solver_defaults.backend = 'cpu'
+    events = []
+    release_session(None, run_study(spec, events.append, RunControl(live_results=False, keep_solutions=False)))
+    summary = events[-1].summary if isinstance(events[-1], StudyFinished) else {}
+    record = summary.get('run_times')
+    run_times.check(record)
+    json.dumps(record, allow_nan=False)
+    build = record['parts']['build']
+    checks.add_bound('wall_time', abs(summary['wall_time'] - record['wall_seconds']), 0.05)
+    checks.add_bound('build_covered', build['not_covered_seconds'] / build['seconds'], 0.5)
+    checks.add('nothing_unplaced', run_times.UNPLACED_STEP not in record['steps'], value=sorted(record['steps']))
+
+    def failing_build(*_arguments, **_options):
+        raise ValueError('made-up build failure')
+
+    events.clear()
+    run_study(spec, events.append, RunControl(live_results=False), build=failing_build)
+    failed = events[-1]
+    checks.add('failed_run_keeps_its_times', isinstance(failed, StudyFailed) and failed.run_times is not None
+               and 'build' in failed.run_times['parts'])
+    run_times.check(failed.run_times)
+
+
+def _check_examples(checks):
+    """The example records pass run_times.check (example_runs) and their steps are boxes of the solve flow."""
+    from ..core import run_times
+    from ..app_state.document import ModelDocument
+    from ..app_state.flow_view import document_flow
+    from .builder import build_steps
+    from .schema import get_registry
+    from .templates import make_template
+    flows = {}
+    for name, example in example_runs().items():
+        template, record = example['template'], example['summary']['run_times']
+        json.dumps(example, allow_nan=False)
+        if template not in flows:
+            spec = make_template(template)
+            spec.solver_defaults.backend = 'cpu'
+            flows[template] = {step.key for step in document_flow(ModelDocument(get_registry(), spec)).steps}
+            checks.add(f'build_steps_{template}', build_steps(spec) <= flows[template])
+        unknown = {key for key in record['steps'] if not key.startswith('loop:')} - flows[template]
+        checks.add(f'steps_{name}', not unknown, value=sorted(unknown))
+    checks.add('step_keys', run_times.is_step_key('solver:a:b') and not run_times.is_step_key('solver:a')
+               and not run_times.is_step_key('mesh:'))
+
+
+def _check_run_times(_results_by_name):
+    checks = SubChecks()
+    _check_clock(checks)
+    _check_examples(checks)
+    _check_runs(checks)
+    return checks.result()
+
+
+RUN_TIMES_SELFTEST_CASES = (
+    SelfTestCase(
+        name='run_times',
+        label='Run times: where the time of a run went',
+        description='CPU, inside the check: spans, booked seconds, passes and parts on a made-up clock add up to the '
+                    'wall time, also when a build fails, a thread without a clock is not timed, waits for the device '
+                    'follow the level, and the limits of the record hold; made-up example records of every kind of run '
+                    'fit the boxes of the solve flow of their templates; the heated_slab template records its build by box, and '
+                    'a failed build still says where the time went. error = number of failed sub-checks, tolerance 0.',
+        specs=no_runs,
+        check=_check_run_times,
+        backends=('cpu',),
+        max_wall_time=30.0),
+)

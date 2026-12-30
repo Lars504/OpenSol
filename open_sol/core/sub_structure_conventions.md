@@ -314,6 +314,15 @@ Recipes:
 - Texts are for a first-time user. A value whose stop level differs from the drawn tolerance (a squared residual) is
   converted first.
 
+## Run times (`run_times`; summary.json run_times, the measured times of the solve flow)
+- A new piece of work that can take long opens a `span` under the step key of its box, else its time goes to the span
+  around it or to 'not covered'. Keys only by the functions of the module: a key that is no box raises.
+- Self time: never add the seconds of a span to a counter-timed total that contains it.
+- Never a span per tick with `sync=True`; `queued=True` there, and a phase name never holds a value or an index.
+- The setting `timing` changes no result: what level 'split' does otherwise is the same kernels, waited for.
+- Readers of a record are tested on `model.selftests_run_times.example_runs`; a changed record passes `check` and bumps
+  `VERSION`.
+
 ## DiffusionSystem (`fv_diffusion`, `fv_diffusion_3d`, `fv_diffusion_fused`; heat, potential, magnetic)
 Owner and settings:
 - A plain attribute on a physics never reaches the system: a new setting is a `_forwarded` property of

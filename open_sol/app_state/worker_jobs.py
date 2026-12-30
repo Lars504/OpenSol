@@ -121,9 +121,9 @@ class WorkerJobs:
         self._worker.build(spec)
         self._submit(Job('build', spec.copy(), self.generation))
 
-    def run(self, spec):
-        """Queue a study run of spec (copied here; it rebuilds first)."""
-        self._worker.run(spec)
+    def run(self, spec, timing='basic'):
+        """Queue a study run of spec (copied here; it rebuilds first); timing: core.run_times.LEVELS."""
+        self._worker.run(spec, timing)
         self._submit(Job('run', spec.copy(), self.generation))
 
     def pause(self):

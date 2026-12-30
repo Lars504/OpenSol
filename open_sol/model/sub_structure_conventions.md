@@ -799,7 +799,7 @@ Masks and paint order:
 - Its interface is text: labels of estimate items, `work.counter(...)` paths, ledger owners, phase constants. Where a
   new one goes:
   - label prefix: `_Builder._memory_step` / `_time_step` and `meshing.memory_item_owner`;
-  - ledger owner, new or renamed: `_ledger_step`;
+  - ledger owner, new or renamed: `builder.build_step`;
   - study type: `_study_steps`, with the solver job classes that each step runs;
   - permanent-bytes counter of a cuDSS runtime: `_CUDSS_PERMANENT_COUNTERS`;
   - 'domain' owner, `CHECK_MESHING_STAGE` and the wall_time / build / study seconds of the summary:

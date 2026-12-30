@@ -9,12 +9,12 @@ import traceback
 import types
 from collections import deque
 from collections.abc import Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 
 import numpy as np
 
-from . import host_memory
+from . import host_memory, run_times
 from .backend import cp, cupy_installed
 
 __all__ = [
@@ -361,10 +361,12 @@ class MemoryLedger:
     high-water mark. peak_bytes = largest pool reserved size at a stage exit minus the used and free bytes at creation
     (block rounding: high; stranded free blocks the build reuses: low), at least the used-bytes growth.
     backend 'cpu': the same over host bytes traced by tracemalloc (started here unless already on; stop() ends it).
-    on_stage(owner) is called when a stage begins, on_stage(None) when it ends (build_progress)."""
+    on_stage(owner) is called when a stage begins, on_stage(None) when it ends (build_progress). step_of(owner) -> step
+    key of the solve flow: every stage is a phase of that step in the run's times (core.run_times; None: not kept)."""
 
-    def __init__(self, backend='gpu', on_stage=None):
+    def __init__(self, backend='gpu', on_stage=None, step_of=None):
         self.kind = backend
+        self._step_of = step_of
         self._on_stage = on_stage if on_stage is not None else lambda owner: None
         self._started_tracing = False
         if backend == 'cpu':
@@ -383,11 +385,12 @@ class MemoryLedger:
         self._active_owner = None     # owner of the stage being tracked (nesting would book its bytes twice)
 
     def _start_tracing(self):
-        for module_name in _CPU_BUILD_MODULES:
-            try:
-                importlib.import_module(module_name)
-            except ImportError:   # no scipy: the build reports it
-                pass
+        with run_times.span(run_times.MODEL_STEP, run_times.LOADING_PHASE):
+            for module_name in _CPU_BUILD_MODULES:
+                try:
+                    importlib.import_module(module_name)
+                except ImportError:   # no scipy: the build reports it
+                    pass
         if not tracemalloc.is_tracing():
             tracemalloc.start()
             self._started_tracing = True
@@ -416,7 +419,8 @@ class MemoryLedger:
         self._on_stage(self._active_owner)
         started = time.perf_counter()
         try:
-            yield
+            with nullcontext() if self._step_of is None else run_times.span(self._step_of(str(owner)), str(owner)):
+                yield
             completed = True
         finally:
             self._active_owner = None

@@ -1250,6 +1250,13 @@ _RESULTS_NOTES = (
         'build and post-processing; summed over sweep values, refinement levels and parity sectors) or null; '
         'results_seconds (s: derived values and sweep feature results right after each study run, e.g. resonance '
         'fits; summed like study_seconds; part of wall_time, not of study_seconds) or null; '
+        'run_times {version, level (basic | split | functions), backend, wall_seconds, not_covered_seconds, parts '
+        '{build | study | output: {seconds, not_covered_seconds}}, steps {box of the solve flow, e.g. '
+        'solver:heat:linear: {seconds, phases {name: {calls, seconds, build_seconds, clock (exact | synced | queued: '
+        'the time to start work on the graphics card, not to do it)}}}}, passes [{label, runs, seconds, reused_build, '
+        'steps {box: seconds}}] of a repeated study, memory, machine, first_call, functions, repeats}: where the wall '
+        'time went, also of a failed run; no time is counted twice, so the steps and not_covered_seconds add up to '
+        'wall_seconds; null when the run never started; '
         'time_check (null without a machine profile) the run-time estimate against the runs, merged over sweep values '
         '/ levels / sectors with item labels "<run>: <item>" and runs [{label, study_seconds, seconds_at_build, '
         'groups}] each run\'s own (several runs only); solvers {physics: {roles {role: {type, solver (the solver node, null = Automatic), backend, '
@@ -1887,7 +1894,7 @@ _RESULTS_NOTES = (
         'run as a CircuitSpec. A run with a value outside the range of its component is counted as failed and named, '
         'never cut. progress(done, total). check_circuit(circuit, with_variation=True) checks without a run.',
         'run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, save_arrays=True, '
-        'parameters=None, backend=None, snapshots=True, html=False, raise_on_failure=None) -> Results: '
+        "parameters=None, backend=None, snapshots=True, html=False, raise_on_failure=None, timing='basic') -> Results: "
         'spec: a ModelSpec, a dict in the form of the model file or the path of one, as for check; '
         'blocking, runs on the calling thread on the model\'s backend (backend \'auto\' | \'gpu\' | \'cpu\' overrides '
         'solver_defaults.backend, kept in model.json); snapshots=False stores only the final state (time_dependent: '
@@ -1897,6 +1904,8 @@ _RESULTS_NOTES = (
         'first stored field, or without one the first curves), a path to that '
         'file; listed in summary files.pages, a warning when it could not be written; progress=True prints a short '
         'line per event; progress(event) receives every event except live frames, str(event) is its line. '
+        "timing is the level of summary run_times: 'basic', 'split' (waits for the graphics card at every timed part: "
+        "slower) or 'functions' (a table of Python functions per step: slower); the results are the same. "
         'With out_dir it always writes summary.json and log.txt. A run that fails completely (invalid model, failed '
         "build, failed study: status 'failed') then raises RunError with .errors and the closed .results; 'partial' "
         "(failed sweep values), 'timeout' and 'cancelled' return: look at Results.status and Results.warnings first. "
@@ -1916,7 +1925,8 @@ _RESULTS_NOTES = (
         'wall_elapsed, stage_elapsed and ticks_per_second count running time, a pause excluded), '
         'SweepValueDone(index, count, parameter, value, sweep: a copy of the study sweep table so far, after each '
         'computed or failed sweep value), '
-        'StudyFinished(summary dict), StudyFailed(message, traceback, out_of_memory, session_live, build_memory). '
+        'StudyFinished(summary dict), StudyFailed(message, traceback, out_of_memory, session_live, build_memory, '
+        'run_times). '
         'build_memory: the build ledger record (summary.json failed_build_memory layout) or null.',
         'Results: status, spec, out_dir, session (live only), build_summary, is_live; log is a list attribute (the '
         "lines of log.txt), warnings a list attribute too, summary() a method -> the summary.json dict; "

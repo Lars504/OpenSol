@@ -10,8 +10,8 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..core import gpu_memory, run_log
-from ..core.backend import array_module_of, cp, to_host
+from ..core import gpu_memory, run_log, run_times
+from ..core.backend import array_module_of, cp, synchronize, to_host
 from ..core.constants import C0, TENSOR_MESH
 from ..core.damped_iteration import AndersonHistory
 from ..core.iteration_log import IterationStream, record as iteration_record, recording as iteration_recording
@@ -33,7 +33,7 @@ from .meshing import element_meshes_kept
 from .definition_helpers import SNAPSHOT_BYTE_LIMIT, SNAPSHOT_PIXELS, around_resonance, wavelength_range_issues
 from .expressions import evaluate_parameters, evaluate_scalar
 from .schema import (FREQUENCY_DOMAIN_STUDY, MODE_ANALYSIS_STUDY, RESULT_KINDS, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
-                     Issue, Param, StudyType, get_registry, known_physics, node_label, resolve_values)
+                     Issue, Param, StudyType, get_registry, known_physics, node_label, resolve_values, solver_backend)
 from ..core import host_memory
 from .session import (LIVE_SOLUTION, ScalarNotReported, SelectedSolution, Snapshot, StoredSolution, blank_field,
                       earlier_derived_names, live_snapshot_index, snapshot_solution_names, solution_bytes)
@@ -222,7 +222,8 @@ class StudyFinished:
     solvers_at_study_start
     (the same at the study's start: counter-timed work done at build, or on a rerun of a kept build the earlier runs'
     work), rerun (a reused sweep build's later value: its counters are end - start), run_memory (builder.run_memory_record or None), external_memory
-    (builder.external_memory_record: cuDSS outside the pool, or None), parameters
+    (builder.external_memory_record: cuDSS outside the pool, or None), run_times (core.run_times: where the wall time
+    went), parameters
     (of the session these values come from), sweep, sweep_index (the value they belong to; None without a sweep), session_live
     (False when no session is left to query: a sweep whose last value failed); frequency_domain adds wavelengths,
     mode_analysis n_modes (mode snapshots stored)."""
@@ -240,12 +241,14 @@ class StudyFinished:
 class StudyFailed:
     """A study failed; out_of_memory: a GPU out-of-memory closed a session of this study; session_live: a session of
     this run is still open to query (False: the worker holds none); build_memory: on OOM the ledger + estimate of the
-    build that ran out (or of the session whose run did), else None."""
+    build that ran out (or of the session whose run did), else None; run_times: where the time went until then
+    (core.run_times), None when the run never started."""
     message: str
     traceback: str
     out_of_memory: bool = False
     session_live: bool = False
     build_memory: dict | None = None
+    run_times: dict | None = None
 
     def __str__(self):
         return f'[error] study failed: {self.message}'
@@ -323,15 +326,17 @@ def run_clock() -> float:
 class RunControl:
     """Thread-safe pause / cancel flags and the live-field request shared by the GUI side and the running study;
     live_results=False (headless) skips building LiveResults; keep_solutions (GUI default; headless off): snapshots
-    keep the solutions every field and cut renders from (Snapshot.solutions)."""
+    keep the solutions every field and cut renders from (Snapshot.solutions); timing: level of the run's times
+    (core.run_times.LEVELS; the results are the same at each)."""
 
-    def __init__(self, live_results=True, keep_solutions=True):
+    def __init__(self, live_results=True, keep_solutions=True, timing='basic'):
         self._lock = threading.Lock()
         self._paused = False
         self._cancelled = False
         self._live_field = None
         self.live_results = bool(live_results)
         self.keep_solutions = bool(keep_solutions)
+        self.timing = run_times.checked_level(timing)
 
     def pause(self):
         with self._lock:
@@ -388,7 +393,9 @@ class RunControl:
                 time.sleep(_PAUSE_POLL_SECONDS)
         finally:
             if paused_since is not None:
-                _PAUSED_TIME.seconds = paused_seconds() + time.perf_counter() - paused_since
+                seconds = time.perf_counter() - paused_since
+                _PAUSED_TIME.seconds = paused_seconds() + seconds
+                run_times.book(run_times.OUTPUT_STEP, 'paused', seconds)
 
     def checkpoint_cancelled(self, service=None) -> bool:
         """checkpoint(service) as a flag: True when it raised Cancelled (the caller ends its loop)."""
@@ -402,9 +409,18 @@ class RunControl:
 # ---- study driver ----
 def run_study(spec, emit, control, build=None, service=None, on_session=None):
     """Build `spec` (once per sweep value), run its StudyType and emit events; errors become StudyFailed (a GPU OOM
-    also closes the session). Returns the last built Session still alive or None; never closes one it did not build."""
+    also closes the session). Returns the last built Session still alive or None; never closes one it did not build.
+    The final event carries the run's times (core.run_times, at the level control.timing)."""
+    backend = 'gpu' if solver_backend(spec) == 'gpu' else 'cpu'   # an unknown name: the build refuses it
+    with run_times.recording(control.timing, (lambda: synchronize('gpu')) if backend == 'gpu' else None) as times:
+        times.backend = backend
+        return _run_study(spec, emit, control, build, service, on_session, times)
+
+
+def _run_study(spec, emit, control, build, service, on_session, times):
+    """run_study on the clock `times`."""
     wall_start = time.perf_counter()
-    emit = warning_log = _WarningLog(emit)
+    emit = warning_log = _WarningLog(emit, times)
     latest_session = None
     build_seconds_total = 0.0   # every build of the study (sweep values, refinement levels, parity sectors)
     build_stage_seconds_total = {}   # build ledger stage -> wall seconds summed over every build
@@ -425,7 +441,8 @@ def run_study(spec, emit, control, build=None, service=None, on_session=None):
 
     failure = None   # _RunFailure (text): the exception itself is not kept
     try:
-        registry = get_registry()
+        with run_times.span(run_times.MODEL_STEP, run_times.LOADING_PHASE):   # the first run of a process imports
+            registry = get_registry()
         # a cuDSS re-plan of a pattern planned in this study skips the reordering; a MUMPS / PARDISO factor of a
         # pattern analysed by an earlier session of the study refactors on that parked analysis; the solvers' iteration
         # values go to the active log (the GUI worker's) or one of this run (summary iteration_history)
@@ -471,6 +488,7 @@ def run_study(spec, emit, control, build=None, service=None, on_session=None):
         summary['builds'] = builds
         summary['session_live'] = latest_session is not None   # False: a sweep's last value failed, nothing to query
         summary['iteration_history'] = iteration_log.saved()
+        summary['run_times'] = times.record()
         emit(StudyFinished(summary))
     return latest_session
 
@@ -479,6 +497,12 @@ def build_session(spec, emit, on_session=None, build=None, registry=None, live_p
     """Emit Progress('Building'), build, on_session(session), emit Built; returns (session, None), or
     (None, BuildFailed) after releasing the partial build and then emitting BuildFailed. live_parameters: a reused
     sweep build's (builder.build keyword, passed only when set)."""
+    with run_times.part('build'):
+        return _build_session(spec, emit, on_session, build, registry, live_parameters)
+
+
+def _build_session(spec, emit, on_session, build, registry, live_parameters):
+    """build_session in the part 'build' of the run's times."""
     emit(Progress(0.0, 0.0, 0.0, 0, 0.0, 0.0, message='Building', stages=('Building',), building=True))
     # cached blocks of an earlier live session's run (api Results kept open) would count in the build peak and run memory
     gpu_memory.release_all(collect_garbage=False)
@@ -648,9 +672,10 @@ def _run_sweep(spec, registry, build, emit, control, service, on_session):
                 results = _feature_results(run_session, emit, unavailable_results, summary)
                 return results, _warm_start_state(run_session, value, warm_state) if warm_start else warm_state
 
-            outcome = _build_and_run(value_spec, registry, build, emit, control, service, on_session,
-                                     previous=session, started=started, kept=kept, live_parameters=live_parameters,
-                                     on_built=check_reuse if reuse_build else None, prepare=prepare, finish=finish)
+            with run_times.pass_(f'{parameter} = {value:g}', reused_build=kept is not None):
+                outcome = _build_and_run(value_spec, registry, build, emit, control, service, on_session,
+                                         previous=session, started=started, kept=kept, live_parameters=live_parameters,
+                                         on_built=check_reuse if reuse_build else None, prepare=prepare, finish=finish)
             started, session = outcome.started, outcome.session
             sweep.table['builds'] += int(outcome.built)
             if outcome.failure is not None:   # NaN; the remaining values still run
@@ -1019,15 +1044,16 @@ def _run_built(session, spec, registry, emit, control, service):
     solvers_at_start = _solver_records(session)   # counter-timed work done at build (a factorisation in finalize)
     session.phase_memory = {}   # this run's measured_phase records
     study_start = time.perf_counter()
-    try:
-        with run_log.told_to(_log_to(emit)):
-            additions = study_type.run(session, values, emit, control, service) or {}
-    except Cancelled:   # a run that does not handle cancellation itself
-        additions = {'status': 'cancelled'}
-    except Exception:   # what the solvers found before the failure may be its cause
-        _tell_solver_warnings(session)
-        raise
-    session.domain.backend.synchronize()   # kernels still queued belong to the study time (cpu: nothing)
+    with run_times.part('study'):
+        try:
+            with run_log.told_to(_log_to(emit)):
+                additions = study_type.run(session, values, emit, control, service) or {}
+        except Cancelled:   # a run that does not handle cancellation itself
+            additions = {'status': 'cancelled'}
+        except Exception:   # what the solvers found before the failure may be its cause
+            _tell_solver_warnings(session)
+            raise
+        session.domain.backend.synchronize()   # kernels still queued belong to the study time (cpu: nothing)
     study_seconds = time.perf_counter() - study_start
     session.context.check_dynamic_ranges()   # range exits after the last periodic check raise too
     # the pool keeps its freed blocks during a run: reserved - baseline = kept + run high-water mark (VER-5); the cpu
@@ -1049,8 +1075,9 @@ def _run_built(session, spec, registry, emit, control, service):
     if external_memory_message:
         emit(LogEvent('warning', external_memory_message))
     results_start = time.perf_counter()   # post-study result work (resonance fits, ...): 'results_seconds'
-    derived = session.derived_values()
-    references, errors, messages = derived_references(spec.derived_values, session.parameters, derived)
+    with run_times.span(run_times.OUTPUT_STEP, 'derived values'):
+        derived = session.derived_values()
+        references, errors, messages = derived_references(spec.derived_values, session.parameters, derived)
     results_seconds = time.perf_counter() - results_start
     for message in messages:
         emit(LogEvent('warning', message))
@@ -1132,7 +1159,8 @@ def _feature_results(session, emit, reported, summary=None):
     'results_seconds' (output time, not study time)."""
     results_start = time.perf_counter()
     try:
-        return _collected_feature_results(session, emit, reported)
+        with run_times.span(run_times.OUTPUT_STEP, 'feature results'):
+            return _collected_feature_results(session, emit, reported)
     finally:
         if summary is not None:
             summary['results_seconds'] = (float(summary.get('results_seconds') or 0.0)
@@ -2581,6 +2609,7 @@ def _selftest_cases():
     from .selftests_picklable_errors import PICKLABLE_ERROR_SELFTEST_CASES   # every exception class (no model run)
     from .selftests_plane_wave import PLANE_WAVE_SELFTEST_CASES   # the plane_wave package (no model run)
     from .selftests_progress import PROGRESS_SELFTEST_CASES   # run_clock: progress across a pause
+    from .selftests_run_times import RUN_TIMES_SELFTEST_CASES   # core.run_times: the record of where the time went
     from .selftests_run_compare import RUN_COMPARE_SELFTEST_CASES   # app_state.run_compare (browser Compare runs)
     from .selftests_quantum_noise import QUANTUM_NOISE_SELFTEST_CASES   # the quantum_noise study skeleton
     from .selftests_resonance_window import RESONANCE_WINDOW_SELFTEST_CASES   # frequency_range 'resonance' (no run)
@@ -2604,7 +2633,8 @@ def _selftest_cases():
             *SAMPLING_SELFTEST_CASES, *SURROGATE_SELFTEST_CASES,
             *SNAPSHOT_SOLUTION_SELFTEST_CASES, *DIFFUSION_ADJOINT_SELFTEST_CASES, *DISPLAY_SELFTEST_CASES,
             *PROGRESS_SELFTEST_CASES, *CANVAS_VIEW_SELFTEST_CASES, *SOLVE_FLOW_TEACHING_SELFTEST_CASES,
-            *RUN_COMPARE_SELFTEST_CASES, *LITHOGRAPHY_SELFTEST_CASES, *FAB_LAYOUT_SELFTEST_CASES,
+            *RUN_TIMES_SELFTEST_CASES, *RUN_COMPARE_SELFTEST_CASES, *LITHOGRAPHY_SELFTEST_CASES,
+            *FAB_LAYOUT_SELFTEST_CASES,
             *LAYOUT_IMPORT_SELFTEST_CASES, *LAYOUT_RULES_SELFTEST_CASES,
             *QUANTUM_NOISE_SELFTEST_CASES, *RESONANCE_WINDOW_SELFTEST_CASES, *APP_SELFTEST_CASES,
             *RCWA_SELFTEST_CASES, *PLANE_WAVE_SELFTEST_CASES, *PICKLABLE_ERROR_SELFTEST_CASES)
@@ -3073,16 +3103,20 @@ class _SolverWarnings:
 
 class _WarningLog:
     """emit callback of one run_study: passes every event on and remembers the messages, so that what the computed
-    results of its sessions have to say is told once (tell_result_warnings)."""
+    results of its sessions have to say is told once (tell_result_warnings). A StudyFailed gets the record of times
+    (core.run_times.RunTimes), wherever it comes from."""
 
-    def __init__(self, emit):
+    def __init__(self, emit, times=None):
         self._emit = emit
+        self._times = times
         self._messages = {}       # message -> level, but for those of tell()
         self._told = {}           # lines of tell() -> level: equal texts of two results are two lines
 
     def __call__(self, event):
         if isinstance(event, LogEvent) and self._messages.get(event.message) != 'warning':
             self._messages[event.message] = event.level
+        if self._times is not None and isinstance(event, StudyFailed):
+            event.run_times = self._times.record()
         self._emit(event)
 
     @property
