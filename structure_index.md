@@ -5,49 +5,49 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 ## Contents
 
 - open_sol/: lines 52-56
-- open_sol/api/: lines 58-71
-- open_sol/app_state/: lines 73-123
-- open_sol/circuit/: lines 125-139
-- open_sol/core/: lines 141-223
-- open_sol/coupling/: lines 225-301
-- open_sol/fem/: lines 303-418
-- open_sol/gui/: lines 420-456
-- open_sol/io/: lines 458-466
-- open_sol/laser/: lines 468-475
-- open_sol/materials/: lines 477-546
-- open_sol/mesh_study/: lines 548-558
-- open_sol/model/: lines 560-713
-- open_sol/photonic_circuit/: lines 715-734
-- open_sol/photonic_link/: lines 736-750
-- open_sol/physics/: lines 752-756
-- open_sol/physics/acoustics/: lines 758-811
-- open_sol/physics/ale/: lines 813-819
-- open_sol/physics/em/: lines 821-973
-- open_sol/physics/em/solvers/: lines 975-999
-- open_sol/physics/em3d/: lines 1001-1098
-- open_sol/physics/eme/: lines 1100-1121
-- open_sol/physics/fluid/: lines 1123-1154
-- open_sol/physics/heat/: lines 1156-1200
-- open_sol/physics/magnetic/: lines 1202-1368
-- open_sol/physics/mechanics/: lines 1370-1649
-- open_sol/physics/membrane/: lines 1651-1687
-- open_sol/physics/migration/: lines 1689-1697
-- open_sol/physics/moisture/: lines 1699-1707
-- open_sol/physics/nlfd/: lines 1709-1742
-- open_sol/physics/particles/: lines 1744-1752
-- open_sol/physics/pde/: lines 1754-1766
-- open_sol/physics/potential/: lines 1768-1861
-- open_sol/physics/semiconductor/: lines 1863-1935
-- open_sol/physics/species/: lines 1937-1946
-- open_sol/physics/superfluid/: lines 1948-2075
-- open_sol/plane_wave/: lines 2077-2083
-- open_sol/quantum/: lines 2085-2101
-- open_sol/quantum_well/: lines 2103-2110
-- open_sol/rcwa/: lines 2112-2121
-- open_sol/solvers/: lines 2123-2147
-- open_sol/thin_film/: lines 2149-2155
-- open_sol/viz/: lines 2157-2175
-- open_sol/web/: lines 2177-2214
+- open_sol/api/: lines 58-72
+- open_sol/app_state/: lines 74-124
+- open_sol/circuit/: lines 126-140
+- open_sol/core/: lines 142-224
+- open_sol/coupling/: lines 226-302
+- open_sol/fem/: lines 304-419
+- open_sol/gui/: lines 421-457
+- open_sol/io/: lines 459-467
+- open_sol/laser/: lines 469-476
+- open_sol/materials/: lines 478-547
+- open_sol/mesh_study/: lines 549-559
+- open_sol/model/: lines 561-714
+- open_sol/photonic_circuit/: lines 716-735
+- open_sol/photonic_link/: lines 737-751
+- open_sol/physics/: lines 753-757
+- open_sol/physics/acoustics/: lines 759-812
+- open_sol/physics/ale/: lines 814-820
+- open_sol/physics/em/: lines 822-974
+- open_sol/physics/em/solvers/: lines 976-1000
+- open_sol/physics/em3d/: lines 1002-1099
+- open_sol/physics/eme/: lines 1101-1122
+- open_sol/physics/fluid/: lines 1124-1155
+- open_sol/physics/heat/: lines 1157-1201
+- open_sol/physics/magnetic/: lines 1203-1369
+- open_sol/physics/mechanics/: lines 1371-1650
+- open_sol/physics/membrane/: lines 1652-1688
+- open_sol/physics/migration/: lines 1690-1698
+- open_sol/physics/moisture/: lines 1700-1708
+- open_sol/physics/nlfd/: lines 1710-1743
+- open_sol/physics/particles/: lines 1745-1753
+- open_sol/physics/pde/: lines 1755-1767
+- open_sol/physics/potential/: lines 1769-1862
+- open_sol/physics/semiconductor/: lines 1864-1936
+- open_sol/physics/species/: lines 1938-1947
+- open_sol/physics/superfluid/: lines 1949-2076
+- open_sol/plane_wave/: lines 2078-2084
+- open_sol/quantum/: lines 2086-2102
+- open_sol/quantum_well/: lines 2104-2111
+- open_sol/rcwa/: lines 2113-2122
+- open_sol/solvers/: lines 2124-2148
+- open_sol/thin_film/: lines 2150-2156
+- open_sol/viz/: lines 2158-2177
+- open_sol/web/: lines 2179-2216
 
 ## open_sol/
 
@@ -61,9 +61,10 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `app.py`: Apps over a model (ModelSpec.app; model.app): run_app solves the model once at the app input values and collects the app outputs (model.app_outputs) into app_result.json and app/<name>.png beside the run's files; app_page runs the input ...
 - `check_report.py`: check (the CPU-only model report: issues, meshes, memory, run-time, study and solver estimates -> check.json) and profile_machine (the machine profile of the run-time estimate).
 - `common.py`: Shared helpers of the api package (spec coercion and overrides, host field records, DFT stacks, issue records, log and error texts) and its model-file entry points: template / load / save, the 3D scene_figure, export_layout / import_layout ...
+- `curve_pages.py`: The curves and tables of a run as web pages: `curve_page_names` lists them, `write_curve_page` writes one (viz.curve_viewer)
 - `layout_cells.py`: Layout cells simulated from a script: layout_cell_model (a gdsfactory / kfactory / KLayout cell and a process stack -> the em_fdtd_3d model of its S matrix, CPU only), simulate_cell (that model run -> SParameters at its ports) and ...
 - `layout_check.py`: check_layout: the design-rule check of a layout file or a layout cell in memory (model.layout_rules, CPU only).
-- `pages.py`: Web page data of Results (export_html): the field, flow, deformed-shape, body-of-revolution, volume, mirror and DFT page builders (ResultsPages), their raster helpers and the per-physics field tables they read.
+- `pages.py`: Web page data of Results (export_html): the field, flow, deformed-shape, body-of-revolution, volume, mirror and DFT page builders (ResultsPages), their raster helpers and the per-physics field tables they read; curves and tables come from ...
 - `photonic_circuits.py`: Photonic circuits from a script or a front end (open_sol.photonic_circuit): load_circuit / save_circuit, check_circuit, run_circuit, run_circuit_variation (random chips and corners), tune_circuit_heaters, save_circuit_result, ...
 - `results.py`: Results: the outcome of run() (live: holds the GPU session until close()) or Results.load (a saved run directory): fields, snapshots, feature / sweep / sector results, figures (one _figure_jobs), save and close
 - `run_pipeline.py`: run (build + run a spec on the calling thread -> Results + run directory) and its pipeline: event collector, progress printer, study execution, final status, post-run summary (digests, curve errors), figures and fallback report
@@ -639,7 +640,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_display.py`: Self-tests of the display reduction (viz.display_reduce) and its users: the block reduction rules on uniform and graded cells (peak, signed peak, area mean, NaN, nearest = the old sampling, shapes, detail windows, element-mesh nodes with ...
 - `selftests_estimation.py`: Self-tests of the parameter estimation (StudySpec.estimation): CPU checks of its parts (curve interpolation, residuals, fit statistics, validation refusals, JSON round trip, renames) and 1D heat slab runs recovering the conductivity and ...
 - `selftests_fab_layout.py`: Self-tests of the fab exports (CPU, specs() empty, check({}) directly): exact polygon booleans (model.polygon_booleans) against closed-form areas, loop orientation and vertex counts, keyholes and bisection, watertight extrusions; layouts ...
-- `selftests_film_page.py`: Self-test of the helium film page (viz.film_viewer): the written page holds the scene's own numbers, large films are thinned to real nodes, wrong settings are refused
+- `selftests_film_page.py`: Self-tests of the helium film page (viz.film_viewer) and of the page of curves and tables (viz.curve_viewer): the written page holds the given numbers, large data is thinned and says so, wrong settings are refused
 - `selftests_geometry_3d.py`: Self-test of the 3D prism extensions (extrusion axis x / y, sidewall angle): rasterised volumes against closed forms, an x / y extrusion against the equivalent slab stack, sections, mesh snap faces and the validation errors
 - `selftests_geometry_array.py`: Self-tests of the array geometry kind (CPU, specs() empty, check({}) directly): resolved copies, bucketed rasters against the union of the copies, validation messages, 3D copies, and a 3 x 2 array of circles meshed like the same six ...
 - `selftests_geometry_spline.py`: Self-tests of the sampled curves spline and polar_curve (CPU, specs() empty, check({}) directly): against closed forms (Catmull-Rom through points on a circle, B-spline joints of a regular polygon, area of a dented disk), rasters / ...
@@ -2160,6 +2161,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `app_page.py`: Self-contained HTML app page (api.app_page; `python -m open_sol app --html`): one control per app input (slider, menu or check box) over a precomputed grid of runs, showing each run's value outputs and images (PNG embedded as base64), flat ...
 - `common.py`: numpy-only plot helpers shared by viz and the GUI (no matplotlib, no Qt): axis units, colour limits, safe ratios, dB normalisation, the probe FFT, line profiles of native fields, the line sets of triangle meshes and plane cuts of ...
 - `curve_figure.py`: Article-quality export of a 2D curve plot (pyplot-free matplotlib Figure): PlotStyle (fonts, ticks, line widths, legend; the GUI preview follows it on screen) and save_curve_figure of plain curve data at a given physical size, optionally ...
+- `curve_viewer.py`: Self-contained HTML page of curves and tables (curve_viewer.html): the plots of a result with values at the pointer, switchable series, linear / logarithmic axes and zoom, below them the table of values (sorting, CSV) and the notes.
 - `display_reduce.py`: Display reduction of 2D fields onto uniform display pixels, the one rule of Session.display_field (on the worker's backend: reduced before the host copy), the canvas display grid and detail images (app_state.canvas_scene) and the ...
 - `field_viewer.py`: Self-contained HTML field viewer: scalar fields on 2D maps or 3D cut planes, turned and coloured in the browser.
 - `film_figure.py`: Print figures of a helium film (film_scene.FilmScene): thickness, waves, traps of vortices, flow with vortices, moments of a run in time; a strip as its section, a plane, a turned outline (with its section) and faces in 3D as lit surfaces ...
@@ -2169,7 +2171,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `frame_figure.py`: PNG line drawing of a frame_shape result (extras figure 'frame', physics/mechanics/definition_frame.py): the undeformed members grey and the deformed shape (Hermite cubic curves through the element end displacements and rotations, linear ...
 - `mode_player.py`: Self-contained HTML mode player: animated complex mode shapes on a surface mesh beside their band diagram.
 - `network_figures.py`: Matplotlib figures of S-parameter sweeps (pyplot-free Figures): |S_ij| in dB versus frequency and a Smith chart of reflection coefficients (api Results.network, core.touchstone data).
-- `page_common.py`: Writing the self-contained web pages (mode_player.html, field_viewer.html, film_viewer.html): `render_page` splices page_common.js (the JavaScript the pages share) and the page data into a page template; `write_page` writes the page in one ...
+- `page_common.py`: Writing the self-contained web pages (mode_player.html, field_viewer.html, film_viewer.html, curve_viewer.html): `render_page` splices page_common.js (the JavaScript the pages share) and the page data into a page template; `write_page` ...
 - `result_plots.py`: PNG report figures of fields and feature-result dicts (pyplot-free Figures); ASCII text, never prints.
 - `scene_figure.py`: Perspective 3D picture of a model.scene_3d.Scene3D on a pyplot-free matplotlib Axes3D (view_3d C): translucent material faces in one depth-sorted collection, rim edges, dashed composite inputs, point / line glyphs; optionally field cut ...
 - `visualization.py`: Matplotlib plots of open_sol simulations (pyplot-free Figures): geometry, mesh, fields and EM monitor results (FDFD: annotations, plot_flux / plot_transmission, plot_radiation_pattern; FDFD probes have no time series).
