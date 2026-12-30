@@ -45,7 +45,8 @@ def simulate_cell(cell, stack=None, out_dir=None, backend=None, progress=None, m
         model = layout_cell_model(cell, stack, **options)
         if model.notes:
             warnings.warn('layout cell: ' + '; '.join(model.notes), RuntimeWarning, stacklevel=2)
-    with run(model.spec, out_dir=out_dir, backend=backend, progress=progress, max_wall_time=max_wall_time) as results:
+    with run(model.spec, out_dir=out_dir, backend=backend, progress=progress, max_wall_time=max_wall_time,
+             raise_on_failure=False) as results:
         if results.status != 'completed':
             message = results.summary().get('message') or 'see the log of the run'
             raise RunError(f'layout cell: the run ended as {results.status}: {message}', '')

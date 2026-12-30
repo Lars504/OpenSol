@@ -40,7 +40,8 @@ def _size(n_chars):
 def _overview_blocks(registry):
     reference = reference_text._checked_reference(registry, {'shared_features', 'physics_types', 'coupling_types',
                                                              'study_types'})
-    chapters = {'spec': 'every field of the model file', 'expressions': 'functions, constants and names of expressions',
+    chapters = {'goals': 'what to combine for a goal (vortices in a helium film)',
+                'spec': 'every field of the model file', 'expressions': 'functions, constants and names of expressions',
                 'geometry': 'object kinds', 'materials': 'library materials and property names',
                 'mesh': 'mesh settings; of one kind: mesh.tensor, mesh.triangles, mesh.tetrahedra',
                 'solvers': 'solver types and roles', 'templates': 'model files to start from',
@@ -120,6 +121,13 @@ def _names_with_units(items):
     return ', '.join(f"{item['name']}{_unit(item)}" for item in items) or 'none'
 
 
+def _goals_blocks(section):
+    return [['## Goals'], [section['about']],
+            *([f"### `{table['name']}` - {table['label']}", '',
+               *(f"- `{goal['name']}` - {goal['label']}" for goal in table['goals'].values())]
+              for table in section['tables'].values())]
+
+
 def _spec_blocks(section):
     return [['## Model spec'], [section['about']],
             [f"- `{item['name']}` ({item['where']}): {', '.join(entry['name'] for entry in item['fields'])}"
@@ -187,6 +195,7 @@ def _selftests_blocks(cases):
              + ', '.join(f'{family} {count}' for family, count in families.items())]]
 
 
-_CHAPTERS = {'spec': _spec_blocks, 'expressions': _expressions_blocks, 'geometry': _geometry_blocks,
+_CHAPTERS = {'goals': _goals_blocks, 'spec': _spec_blocks, 'expressions': _expressions_blocks,
+             'geometry': _geometry_blocks,
              'materials': _materials_blocks, 'mesh': _mesh_blocks, 'solvers': _solvers_blocks,
              'templates': _templates_blocks, 'results': _results_blocks, 'selftests': _selftests_blocks}

@@ -207,7 +207,7 @@ def run_variants(case, base_spec, variants, path, options):
             continue
         start = time.perf_counter()
         with api.run(spec, out_dir=options.runs_dir / case / variant.label, save_arrays=False,
-                     max_wall_time=options.max_wall_time) as results:
+                     max_wall_time=options.max_wall_time, raise_on_failure=False) as results:
             summary = results.summary()
         record = {**base, **summary_record(summary), 'script_seconds': time.perf_counter() - start}
         append_record(path, record)

@@ -214,11 +214,14 @@ def _start_point_checks(add):
 
     import numpy as np
 
+    from ..core.renderer import FieldInfo
+    from .field_data import FieldData
     from .session import Session
     from .spec import DerivedValueSpec
     from .study import _SnapshotRecorder
     texts = {'flow': 'heat_Q', 'twice': '2*flow', 'never': 'heat_never', 'wrong': 'heat_typo + 1', 'split': '1/t'}
-    field = SimpleNamespace(values=np.zeros(1), triangulation=None, display=None)
+    field = FieldData('heat', 'T', np.zeros((1, 1), np.float32), (0.0, 1.0, 0.0, 1.0),
+                      FieldInfo('T', 'Temperature', 'K', primary=True), 0.0, None)
 
     class MadeSession(Session):
         """Session of one solver 'heat' (scalar outputs Q and never) without a mesh or a build."""
@@ -387,23 +390,30 @@ def _check_ended_runs(_results_by_name):
                 ('failed', film('swirl', 'vortex', positions=[[22e-6, 22e-6]], quantum_number=10000), None,
                  "the run failed: ValueError: superfluid film 'film': around a vortex"),
                 ('stopped', film('history', 'energy_history'), 1e-9, 'the run ended timeout: stopped after')):
-            with api.run(spec, out_dir=folder, backend='cpu', max_wall_time=limit) as results:
+            with api.run(spec, out_dir=folder, backend='cpu', max_wall_time=limit, raise_on_failure=False) as results:
                 compare(f'{label}_live', results, ('ResultNotSolved',), wanted)
             compare(f'{label}_closed', results, ('KeyError',), wanted)
-            compare(f'{label}_loaded', api.Results.load(folder), ('KeyError',), wanted)
+            loaded = api.Results.load(folder)
+            compare(f'{label}_loaded', loaded, ('KeyError',), wanted)
+            checks.add(f'{label}_warnings', results.warnings == loaded.warnings == loaded.summary()['warnings'],
+                       [results.warnings, loaded.warnings])
         try:   # a run that cannot start: nothing is built
-            api.run(spec, out_dir=folder, backend='cpu', parameters={'unknown': '1'}, raise_on_failure=True)
+            api.run(spec, out_dir=folder, backend='cpu', parameters={'unknown': '1'})
             raised = None
         except api.RunError as error:
             raised = error
-        checks.add('raise_on_failure', raised is not None and "'unknown'" in str(raised) and len(raised.errors) == 1
+        checks.add('failure_raises', raised is not None and "'unknown'" in str(raised) and len(raised.errors) == 1
                    and raised.results.summary()['status'] == 'failed', str(raised))
         with api.run(spec, out_dir=folder, backend='cpu', snapshots=False) as results:
             names = results.result_names()
             kinds = [results.result(name)['kind'] for name in names]
+            rows, table = results.rows('film.modes'), results.result('film.modes')
         loaded = api.Results.load(folder)
         checks.add('names_agree', kinds and names == results.result_names() == loaded.result_names()
                    and 'film.history' not in names, {'live': names, 'loaded': loaded.result_names()})
+        checks.add('table_rows', rows == results.rows('film', 'modes') == loaded.rows('film.modes')
+                   and [list(row.values()) for row in rows] == [list(row) for row in table['rows']]
+                   and all(list(row) == list(table['columns']) for row in rows), rows)
         checks.add('reason_kept', 'time_dependent' in _raised(loaded.result, 'film.history')[1])
     _check_kept_warnings(checks)
     return checks.result()
@@ -420,7 +430,7 @@ PROGRESS_SELFTEST_CASES = (
                     'time_dependent study gives: result_names() is the same list live, closed and loaded, each entry '
                     'readable. A film between a disk and a post of a material without the data of a solid: check warns, '
                     'the exception of a run that fails in its study or its build repeats it, and the remedy silences it. '
-                    'raise_on_failure turns a run that cannot start into a RunError with its errors and Results. '
+                    'A run that cannot start raises a RunError with its errors and Results, also with out_dir. '
                     'error = number of failed sub-checks, tolerance 0.',
         specs=no_runs,
         check=_check_ended_runs,

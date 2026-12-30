@@ -794,7 +794,8 @@ def refined(spec, factor):
 def _run_one(spec, run_dir, backend, parameters, save_arrays):
     """api.run of one spec into run_dir -> its summary.json dict (status from the Results when no summary)."""
     from open_sol import api
-    results = api.run(spec, out_dir=run_dir, backend=backend, parameters=parameters or None, save_arrays=save_arrays)
+    results = api.run(spec, out_dir=run_dir, backend=backend, parameters=parameters or None, save_arrays=save_arrays,
+                      raise_on_failure=False)
     try:
         status = results.status
     finally:

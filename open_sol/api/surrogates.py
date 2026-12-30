@@ -158,7 +158,7 @@ def _run_rows(spec, names, rows, derived_names, directory, reuse_build, backend,
         [VariedParameterSpec(name, values=[float(value) for value in rows[:, index]])
          for index, name in enumerate(names)], LIST, reuse_build=reuse_build)
     results = run(study_spec, out_dir=directory, save_arrays=False, snapshots=False, backend=backend,
-                  progress=progress)
+                  progress=progress, raise_on_failure=False)
     try:
         summary, failed = results.summary(), results.status == 'failed'
     finally:
