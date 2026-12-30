@@ -2605,6 +2605,7 @@ def _selftest_cases():
     from .selftests_interface import INTERFACE_SELFTEST_CASES
     from .selftests_line import LINE_SELFTEST_CASES
     from .selftests_mesh import MESH_SELFTEST_CASES
+    from .selftests_method_compare import METHOD_COMPARE_SELFTEST_CASES   # method_compare (no model run)
     from .selftests_per_mesh import PER_MESH_SELFTEST_CASES   # Session / results per mesh
     from .selftests_picklable_errors import PICKLABLE_ERROR_SELFTEST_CASES   # every exception class (no model run)
     from .selftests_plane_wave import PLANE_WAVE_SELFTEST_CASES   # the plane_wave package (no model run)
@@ -2633,7 +2634,8 @@ def _selftest_cases():
             *SAMPLING_SELFTEST_CASES, *SURROGATE_SELFTEST_CASES,
             *SNAPSHOT_SOLUTION_SELFTEST_CASES, *DIFFUSION_ADJOINT_SELFTEST_CASES, *DISPLAY_SELFTEST_CASES,
             *PROGRESS_SELFTEST_CASES, *CANVAS_VIEW_SELFTEST_CASES, *SOLVE_FLOW_TEACHING_SELFTEST_CASES,
-            *RUN_TIMES_SELFTEST_CASES, *RUN_COMPARE_SELFTEST_CASES, *LITHOGRAPHY_SELFTEST_CASES,
+            *RUN_TIMES_SELFTEST_CASES, *RUN_COMPARE_SELFTEST_CASES, *METHOD_COMPARE_SELFTEST_CASES,
+            *LITHOGRAPHY_SELFTEST_CASES,
             *FAB_LAYOUT_SELFTEST_CASES,
             *LAYOUT_IMPORT_SELFTEST_CASES, *LAYOUT_RULES_SELFTEST_CASES,
             *QUANTUM_NOISE_SELFTEST_CASES, *RESONANCE_WINDOW_SELFTEST_CASES, *APP_SELFTEST_CASES,

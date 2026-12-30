@@ -1,0 +1,171 @@
+{
+  "title": "Heating of a layered rod, one dimension",
+  "description": "A model of the method comparison (python -m open_sol compare heat_line).",
+  "version": 2,
+  "parameters": [
+    {
+      "name": "cell",
+      "expression": "2*um",
+      "description": "cell size [m]"
+    }
+  ],
+  "domain": {
+    "size_x": "4*mm",
+    "size_y": null,
+    "size_z": null,
+    "coordinates": "cartesian",
+    "radius_min": 0.0,
+    "angle_min": 0.0,
+    "angle_wrap": "none"
+  },
+  "geometry": [
+    {
+      "name": "layer",
+      "kind": "rectangle",
+      "params": {
+        "x0": "1*mm",
+        "x1": "2*mm",
+        "y0": 0.0,
+        "y1": "1*mm"
+      }
+    }
+  ],
+  "selections": [],
+  "materials": [
+    {
+      "name": "rod",
+      "library": null,
+      "properties": {
+        "k": 1.0,
+        "rho": 2000.0,
+        "cp": 800.0
+      },
+      "dispersion": null,
+      "selection": [
+        "all"
+      ]
+    },
+    {
+      "name": "metal",
+      "library": null,
+      "properties": {
+        "k": 50.0,
+        "rho": 8000.0,
+        "cp": 450.0
+      },
+      "dispersion": null,
+      "selection": [
+        "layer"
+      ]
+    }
+  ],
+  "physics": [
+    {
+      "name": "heat",
+      "type": "heat",
+      "settings": {
+        "T0": 293.15,
+        "time_mode": "transient",
+        "time_step": 0.01
+      },
+      "features": [
+        {
+          "name": "cold",
+          "type": "temperature",
+          "selection": [
+            "x_lo"
+          ],
+          "params": {
+            "temperature": 293.15
+          },
+          "enabled": true
+        },
+        {
+          "name": "hot",
+          "type": "temperature",
+          "selection": [
+            "x_hi"
+          ],
+          "params": {
+            "temperature": 393.15
+          },
+          "enabled": true
+        }
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {
+      "name": "mesh",
+      "kind": "tensor",
+      "mode": "uniform",
+      "dx": "cell",
+      "max_ratio": null,
+      "wavelength_min": null,
+      "points_per_wavelength": null,
+      "refinements": [],
+      "outer_dx": null,
+      "outer_ratio": null,
+      "axes": [],
+      "h_min": null,
+      "curvature_factor": 0.3,
+      "mesher": "builtin",
+      "sweep_axis": "none",
+      "polar_segments": 0,
+      "geometry_order": 1,
+      "pml_layers": 8,
+      "mirror_x": false,
+      "mirror_y": false,
+      "size_points": [],
+      "face_sizes": [],
+      "boundary_layers": [],
+      "film_only": false
+    }
+  ],
+  "solvers": [],
+  "solver_defaults": {
+    "backend": "auto",
+    "precision": "auto",
+    "subpixel_smoothing": false,
+    "conformal_boundaries": false,
+    "memory_check": "error",
+    "model_check": "error"
+  },
+  "study": {
+    "type": "time_dependent",
+    "settings": {
+      "duration": 1.0
+    },
+    "stored_fields": [],
+    "sweep": null,
+    "stored_cuts": [],
+    "adaptation": null,
+    "estimation": null,
+    "solved_physics": [],
+    "parameter_study": null
+  },
+  "derived_values": [
+    {
+      "name": "T_mean",
+      "expression": "T",
+      "selection": [],
+      "operation": "mean",
+      "source": null,
+      "at": null,
+      "reference": null,
+      "tolerance": null,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": ""
+    }
+  ],
+  "analytic_curves": [],
+  "derived_curves": [],
+  "app": null
+}
