@@ -122,6 +122,9 @@ class WorkerPump(WorkerJobs):
         # a change notice only: the page reads GET /api/iterations (iterations_api) while its view is shown
         self._publish('iterations', {'run': run, 'version': version, 'current': self.iterations_current})
 
+    def _emit_run_history(self):
+        self._publish('run_history', {})
+
     def _emit_task_failed(self, event):
         if self._report is not None:
             self._report(event.message, event.traceback or '')

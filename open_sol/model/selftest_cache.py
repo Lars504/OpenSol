@@ -33,7 +33,7 @@ UNTRACKED_PATHS = ('api/', '__main__.py', 'model/builder.py', 'model/validate.py
                    'model/symmetry_check.py', 'model/periodic_sides.py', 'model/unset_values.py',
                    'core/memory_estimate.py', 'core/time_estimate.py', 'core/run_times.py',
                    'core/machine.py', 'core/host_memory.py', 'solvers/step_times.py',
-                   'times_report/records.py',
+                   'times_report/records.py', 'times_report/history_store.py',
                    'materials/__init__.py', 'io/', 'gui/')
 _NONFINITE_FLOATS = {'nan': math.nan, 'inf': math.inf, '-inf': -math.inf}   # read_json text of non-finite floats
 _ROOT = os.path.normcase(str(Path(__file__).resolve().parents[1]))   # the open_sol package folder

@@ -73,9 +73,9 @@ def _write_page(path, report):
     commands = [f"{number}. {command['command']}" for number, command in enumerate(report['commands'])]
 
     def table_plot(name):
-        return CurvePlot(entries[name]['title'], _page_table(entries[name], _DRAWN.get(name, ('seconds',))),
+        return CurvePlot(entries[name]['title'], page_table(entries[name], _DRAWN.get(name, ('seconds',))),
                          notes=[entries[name]['note']])
-    plots = [CurvePlot('What to look at next', _page_table(_command_table(report), ('seconds',)),
+    plots = [CurvePlot('What to look at next', page_table(_command_table(report), ('seconds',)),
                        notes=[*overview_lines(report), *commands, *notes])]
     plots += [table_plot(name) for name in ('largest', 'slower_than_peers', 'solvers', 'steps', 'phases', 'scaling')]
     for title, unit, curves in _curve_groups(report['curves']):
@@ -99,7 +99,7 @@ def _command_table(report) -> dict:
                         report['commands'])
 
 
-def _page_table(entry, drawn) -> dict:
+def page_table(entry, drawn) -> dict:
     """A table as the viewer takes it (a column of numbers has no None), opening on the columns `drawn`."""
     columns, rows = entry['columns'], entry['rows']
     numbers = {name for name in columns if all(isinstance(row[name], (int, float, type(None))) for row in rows)
@@ -155,7 +155,7 @@ def text(report) -> str:
                           ('changes', ('run', 'step', 'seconds_before', 'seconds', 'verdict'))):
         entry = entries[name]
         if entry['rows']:
-            lines += ['', f"{entry['title']}:", *_text_table(entry, columns)]
+            lines += ['', f"{entry['title']}:", *text_table(entry, columns)]
     changes = entries['changes']
     if changes.get('compared_runs'):   # said also when no step changed: with what, and what differs
         lines += [] if changes['rows'] else ['', f"{changes['title']}: no step beyond the noise"]
@@ -171,8 +171,8 @@ def text(report) -> str:
     return '\n'.join(lines)
 
 
-def _text_table(entry, columns) -> list:
-    rows = [[_cell(name, row[name]) for name in columns] for row in entry['rows'][:_PRINTED]]
+def text_table(entry, columns, count=_PRINTED) -> list:
+    rows = [[_cell(name, row[name]) for name in columns] for row in entry['rows'][:count]]
     widths = [max(len(row[index]) for row in [list(columns), *rows]) for index in range(len(columns))]
     lines = ['  ' + '  '.join(text.ljust(width) for text, width in zip(row, widths)).rstrip()
              for row in [list(columns), *rows]]

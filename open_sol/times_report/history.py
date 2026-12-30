@@ -2,8 +2,9 @@
 of the GUI and `times --history` show.
 
 `query` returns plain JSON data; its keys are read by agents and by the page: add, never rename. A run is compared with
-an earlier one only on the same machine, mesh size and timing level: otherwise the verdict is 'not comparable' and
-`differs` says why. What counts as noise comes from runs of the same program in the history, where there are enough."""
+an earlier one only on the same machine, mesh size and timing level, the first run of a program (which compiles) only with
+another first one, and one of a self-test (which traces) only with another of a self-test: otherwise the verdict is 'not comparable' and `differs` says why. What counts as noise comes from
+runs of the same program in the history, where there are enough."""
 import math
 import time
 from pathlib import Path
@@ -32,7 +33,7 @@ _LIGHT = ('model', 'problem', 'choice', 'backend', 'title', 'choice_text', 'modu
 # ---- the short form of a record ----
 def brief_of(record) -> dict:
     """{seconds (without the first imports), steps {box of the solve flow: {title, method (solvers), seconds, iterations,
-    size, size_kind}}, iterations (sum), memory_bytes (peak of the whole program), device_bytes}."""
+    size, size_kind}}, iterations (sum), memory_bytes (peak of the whole program), device_bytes, unconverged (solves)}."""
     steps, checked = {}, 0.0
     for step in tables.steps_of({'record': record, 'name': '', 'variant': None, 'run': None}):
         seconds = step.seconds
@@ -46,35 +47,40 @@ def brief_of(record) -> dict:
     memory = record['memory']
     return {'seconds': record['wall_seconds'] - (record['first_call'].get('imports_seconds') or 0.0) - checked,
             'steps': steps, 'iterations': sum(counts) if counts else None, 'memory_bytes': memory.get('peak_bytes'),
-            'device_bytes': memory.get('device_peak_bytes')}
+            'device_bytes': memory.get('device_peak_bytes'),
+            'unconverged': sum(solver['counters'].get(name) or 0 for solver in record['solvers'].values()
+                               for name in ('unconverged_solves', 'eigen_unconverged'))}
 
 
 # ---- the query ----
-def query(model=None, module=None, steps=True) -> dict:
+def query(model=None, module=None, steps=True, models=None, name='chosen models') -> dict:
     """The history of one model (a model file, an example as 'heat/slab.json', a self-test as 'case/run'; with every
     problem it had), of one module (examples/<module> and the self-tests and own models of its physics; or one physics
     type), else of everything (the newest problem of every model). steps False: the runs without `steps` and `libraries` (a
-    long list is much smaller; what changed is still under against_...).
+    long list is much smaller; what changed is still under against_...). models: only these keys, as the scope `name`.
 
-    {format, version, created, scope {kind model | module | all, name}, models [...], summary, notes}
+    {format, version, created, scope {kind model | module | models | all, name}, models [...], summary, notes}
     model:   {model (key), group (example | selftest | file), name, title, file, modules, types, problem, as_file (the
              problem is the model file's own, not one of --set or another mesh), changed (None, or since when the file
              differs from what ran: only for one model), earlier [{problem, runs, last, seconds}] (other problems of
              the model: never compared), series [...] (the solvers as the model has them first, then by time)}
     series:  {choice (key), solver (what was asked for, 'Automatic'), as_written, backend, runs (that are stored),
-             noise_ratio, noise_from, first, previous, current (a run or None; previous: the last completed one before
-             the current that can be compared with it, if any), against_previous, against_first}
+             noise_ratio, noise_from, first, previous, current (a run or None; first and previous: the oldest and the last completed one
+             before the current that can be compared with it, if any; or the declared first), against_previous, against_first}
     run:     {id, measured, status, seconds (without first imports), steps {box: {title, method, seconds, iterations,
-             size, size_kind}}, iterations, memory_bytes, device_bytes, cells, ran {solver box: method}, via, warm (not
+             size, size_kind}}, iterations, memory_bytes, device_bytes, unconverged (solves that missed their tolerance), cells, ran {solver box: method}, via, warm (not
              the first run of its program), timing, version, commit, uncommitted, machine {cpu, gpu, threads}, libraries}
     against: {verdict (VERDICTS), ratio (now / before), difference_seconds, differs [{what, text, blocks}], steps [{step,
              title, seconds_before, seconds, ratio, verdict, iterations_before, iterations}] (those that changed)}
     summary: {models, verdicts {verdict: count of the series as written, against the previous run}, against_previous,
              against_first {models, seconds_before, seconds} (sums over what can be compared)}"""
-    if model is not None and module is not None:
-        raise ValueError('ask for one model or for one module')
+    if sum(item is not None for item in (model, module, models)) > 1:
+        raise ValueError('ask for one model, for one module or for some models')
     runs = store.rows(columns=_LIGHT)
-    chosen, scope = _in_scope(runs, model, module)
+    if models is None:
+        chosen, scope = _in_scope(runs, model, module)
+    else:
+        chosen, scope = [run for run in runs if run['model'] in set(models)], {'kind': 'models', 'name': name}
     noise = _Noise(runs)
     by_problem = {}
     for run in chosen:
@@ -87,17 +93,17 @@ def query(model=None, module=None, steps=True) -> dict:
             entries.append((problems, problem))
     briefs = _briefs([run for problems, problem in entries for series in _series(problems[problem])
                       for run in _chosen(series).values() if run])
-    models = [_model(problems, problem, noise, briefs) for problems, problem in entries]
-    if model is not None and models:
-        models[0]['changed'] = _file_changed(models[0])
+    found = [_model(problems, problem, noise, briefs) for problems, problem in entries]
+    if model is not None and found:
+        found[0]['changed'] = _file_changed(found[0])
     if not steps:
-        for run in (series[name] for entry in models for series in entry['series'] for name in SERIES_RUNS):
+        for run in (series[key] for entry in found for series in entry['series'] for key in SERIES_RUNS):
             if run is not None:
                 run.pop('steps', None)
                 run.pop('libraries', None)
-    models.sort(key=lambda entry: (entry['group'], entry['name'], not entry['as_file']))
-    return {'format': FORMAT, 'version': VERSION, 'created': _clock(time.time()), 'scope': scope, 'models': models,
-            'summary': _summary(models), 'notes': _notes(models)}
+    found.sort(key=lambda entry: (entry['group'], entry['name'], not entry['as_file']))
+    return {'format': FORMAT, 'version': VERSION, 'created': _clock(time.time()), 'scope': scope, 'models': found,
+            'summary': _summary(found), 'notes': _notes(found, scope, runs)}
 
 
 def catalog() -> dict:
@@ -124,7 +130,7 @@ def shared(result) -> dict:
 def _in_scope(runs, model, module) -> tuple:
     if model is not None:
         known = {run['model'] for run in runs}
-        key = next((key for key in _keys(model) if key in known), None)
+        key = next((key for key in _keys(model) if key in known), None) or _by_stem(str(model), known)
         return ([run for run in runs if run['model'] == key],
                 {'kind': 'model', 'name': _name(key) if key else str(model)})
     if module is None:
@@ -140,6 +146,16 @@ def _keys(model) -> list:
     below = text.removeprefix('examples/')
     stems = [below] if below.endswith('.json') else [below, f'{below}.json']
     return [text, store.model_key(model), *(f'{store.EXAMPLE}/{stem}' for stem in stems), f'{store.SELFTEST}/{text}']
+
+
+def _by_stem(text, known):
+    """The one model of this bare name ('thermal_noise_slab'), None without one; ValueError when there are several."""
+    if '/' in text or '\\' in text or Path(text).exists():
+        return None
+    found = sorted(key for key in known if text in (_name(key).rpartition('/')[2], Path(_name(key)).stem))
+    if len(found) > 1:
+        raise ValueError(f"'{text}' may be {', '.join(map(_name, found))}: name one")
+    return found[0] if found else None
 
 
 def _name(key) -> str:
@@ -171,19 +187,14 @@ def _series(runs) -> list:
 
 
 def _chosen(series) -> dict:
-    """The first (declared, else oldest) completed run, the newest run, and the last completed one before it that it can
-    be compared with (the last completed one when there is none)."""
+    """The newest run, and of the completed ones before it that it can be compared with (of all of them, when there is
+    none) the last and the oldest; a declared first run is the first whatever it is."""
     done = [run for run in series if run['status'] == store.COMPLETED]
     current = series[-1]
     before = [run for run in done if run is not current]
-    before = [run for run in before if _comparable(run, current)] or before
-    return {'first': next((run for run in done if run['declared_first']), done[0] if done else None),
-            'previous': before[-1] if before else None, 'current': current}
-
-
-def _comparable(before, now) -> bool:
-    """Whether the times of two rows can be compared: _differs finds nothing that blocks."""
-    return all(before[name] == now[name] for name in ('machine', 'timing', 'cells'))
+    before = [run for run in before if store.conditions_of(run) == store.conditions_of(current)] or before
+    first = next((run for run in done if run['declared_first']), before[0] if before else done[0] if done else None)
+    return {'first': first, 'previous': before[-1] if before else None, 'current': current}
 
 
 def _model(problems, problem, noise, briefs) -> dict:
@@ -216,7 +227,7 @@ def _run(run, brief) -> dict:
             'seconds': tables.short(brief['seconds']),
             'steps': {key: {**step, 'seconds': tables.short(step['seconds'])} for key, step in brief['steps'].items()},
             'iterations': brief['iterations'], 'memory_bytes': brief['memory_bytes'],
-            'device_bytes': brief['device_bytes'], 'cells': run['cells'],
+            'device_bytes': brief['device_bytes'], 'unconverged': brief.get('unconverged', 0), 'cells': run['cells'],
             'ran': {key: step['method'] for key, step in brief['steps'].items() if step.get('method')},
             'via': run['via'], 'warm': bool(run['warm']), 'timing': run['timing'], 'version': run['version'],
             'commit': run['commit_id'], 'uncommitted': None if run['uncommitted'] is None else bool(run['uncommitted']),
@@ -280,6 +291,9 @@ def _differs(before, now) -> list:
         tell('timing', f"other timing level: {before['timing']} before, {now['timing']} now", True)
     if before['cells'] != now['cells']:
         tell('mesh', f"other mesh: {before['cells']} cells before, {now['cells']} now", True)
+    if bool(before['unconverged']) != bool(now['unconverged']):
+        tell('convergence', f"{before['unconverged'] or 'no'} solves without convergence before, "
+                            f"{now['unconverged'] or 'none'} now", True)
     for key in dict.fromkeys((*before['ran'], *now['ran'])):
         old, new = before['ran'].get(key), now['ran'].get(key)
         if old != new:
@@ -295,10 +309,14 @@ def _differs(before, now) -> list:
         tell('libraries', '; '.join(libraries))
     if before['warm'] != now['warm']:
         tell('warm', f"the first run of its program {'before' if now['warm'] else 'now'}, a later one "
-                     f"{'now' if now['warm'] else 'before'}: the first one also compiles")
+                     f"{'now' if now['warm'] else 'before'}: the first one also compiles", True)
     if (before['via'] == 'selftest') != (now['via'] == 'selftest'):
         tell('via', f"by {'the self-test' if before['via'] == 'selftest' else 'a run'} before, by "
-                    f"{'the self-test' if now['via'] == 'selftest' else 'a run'} now: a self-test keeps fewer snapshots")
+                    f"{'the self-test' if now['via'] == 'selftest' else 'a run'} now: a self-test traces the code it runs "
+                    'and keeps fewer snapshots', True)
+    elif (before['via'] == 'gui') != (now['via'] == 'gui'):
+        tell('via', f"in the GUI {'before' if before['via'] == 'gui' else 'now'}, which draws meanwhile, and not "
+                    f"{'now' if before['via'] == 'gui' else 'before'}")
     return found
 
 
@@ -344,7 +362,7 @@ class _Noise:
 
 
 def _same_program(before, run) -> bool:
-    same = all(before[name] == run[name] for name in ('machine', 'versions', 'timing', 'cells', 'warm'))
+    same = before['versions'] == run['versions'] and store.conditions_of(before) == store.conditions_of(run)
     return same and (before['process'] == run['process'] or (
         run['commit_id'] is not None and before['commit_id'] == run['commit_id']
         and not before['uncommitted'] and not run['uncommitted']))
@@ -374,8 +392,12 @@ def _summary(models) -> dict:
     return {'models': len({entry['model'] for entry in models}), 'verdicts': verdicts, **sums}
 
 
-def _notes(models) -> list:
+def _notes(models, scope, runs) -> list:
     notes = []
+    if not models and runs:
+        modules = sorted({name for run in runs for name in _names(run['modules'])})
+        return [f"no runs of the {scope['kind']} '{scope['name']}' in the run history; modules with runs: "
+                f"{', '.join(modules) or 'none'}"]
     if not models:
         file = store.path()
         return ['The run history is switched off.' if file is None else

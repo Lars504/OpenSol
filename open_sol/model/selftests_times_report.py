@@ -3,7 +3,10 @@ summaries with known times (no model runs)."""
 import copy
 import json
 import math
+import os
 import tempfile
+import threading
+from unittest import mock
 from pathlib import Path
 
 from .schema import SelfTestCase
@@ -178,6 +181,66 @@ def _check_history(checks, folder):
                and 'cannot be read' in times.notes[0], kept)
 
 
+def _check_run_history(checks, folder):
+    """The run history: one model at known times, with solvers, on another machine and from two threads at once."""
+    from ..io.model_io import save_model
+    from ..times_report import history, history_output, history_store as store
+    from ..times_report.records import run_record
+    from .spec import DomainSpec, ModelSpec, PhysicsSpec, SolverSpec
+    file = folder / 'slab.json'
+    spec = ModelSpec(domain=DomainSpec(size_x=1.0, size_y=1.0), physics=[PhysicsSpec('heat', 'heat')])
+    save_model(spec, file)
+    solved = copy.deepcopy(spec)
+    solved.solvers.append(SolverSpec('own', 'pcg', {'preconditioner': 'jacobi'}))
+    solved.physics[0].solvers['linear'] = 'own'
+    larger = copy.deepcopy(spec)
+    larger.domain.size_x = 2.0
+    record = run_record(_summary(100), {'heat': 'heat'})
+
+    def add(model, seconds, machine='this', warm=False, status=store.COMPLETED):
+        return store.add_record(store.origin(model, file, even_paused=True), {**record, 'wall_seconds': seconds + 2.0},
+                                status, 'run', {'cpu': machine, 'gpu': None, 'threads': 1}, process='one', warm=warm)
+
+    def newest(**scope):
+        return history.query(**(scope or {'model': str(file)}))['models'][0]['series'][0]
+    with mock.patch.dict(os.environ, {store.VARIABLE: str(folder / 'history.sqlite')}):
+        checks.add('history_digests', store.problem_digest(solved) == store.problem_digest(spec) != store.problem_digest(larger)
+                   and store.choice_of(solved)[1] == 'heat linear: pcg jacobi')
+        checks.add('history_alone', add(spec, 10.0) == 1 and newest()['against_previous']['verdict'] == history.NO_EARLIER)
+        for seconds in (10.1, 9.9, 10.0, 10.1, 9.9, 10.0, 10.1):
+            add(spec, seconds)
+        add(solved, 5.0)
+        add(spec, 1000.0, machine='other')
+        last = add(spec, 20.0)
+        found = newest()
+        checks.add('history_series', [found[name]['seconds'] for name in history.SERIES_RUNS] == [10.0, 10.1, 20.0]
+                   and found['against_previous']['verdict'] == history.SLOWER and 'repeats of this run' in found['noise_from']
+                   and [series['solver'] for series in history.query()['models'][0]['series']]
+                   == ['Automatic', 'heat linear: pcg jacobi'], found)
+        checks.add('history_bounded', len(store.rows()) == 1 + store.NEWEST + 1, len(store.rows()))   # first, newest, solver
+        store.declare_first(last)
+        add(spec, 10.0, warm=True)
+        checks.add('history_not_comparable', newest()['first']['id'] == last
+                   and newest()['against_previous']['verdict'] == history.NOT_COMPARABLE)
+        store.add_stopped(store.origin(spec, file, even_paused=True), 'timeout', 60.0, 'cpu', {'heat': 'heat'}, 'run')
+        checks.add('history_stopped', newest(module='heat')['against_previous']['verdict'] == history.NOT_COMPLETED)
+        checks.add('history_print', 'timeout after 60 s' in history_output.text(history.query())
+                   and str(folder) not in json.dumps(history.shared(history.query())))
+        add(larger, 40.0)
+        entry = history.query(model=str(file))['models']
+        checks.add('history_other_problem', [item['as_file'] for item in entry] == [True, False]
+                   and entry[1]['series'][0]['against_previous']['verdict'] == history.NO_EARLIER)
+        before = len(store.rows("status = 'cancelled'"))
+        threads = [threading.Thread(target=add, args=(spec, 1.0), kwargs={'status': 'cancelled'}) for _index in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        checks.add('history_at_once', before == 0 and len(store.rows("status = 'cancelled'")) == 2)
+    with mock.patch.dict(os.environ, {store.VARIABLE: 'off'}):
+        checks.add('history_off', add(spec, 1.0) is None and history.query()['models'] == [])
+
+
 def _raises(kind, function) -> bool:
     try:
         function()
@@ -189,7 +252,7 @@ def _raises(kind, function) -> bool:
 def _check_times_report(_results):
     checks = SubChecks()
     _check_record(checks)
-    for check in (_check_tables, _check_history):
+    for check in (_check_tables, _check_history, _check_run_history):
         with tempfile.TemporaryDirectory() as folder:
             check(checks, Path(folder))
     return checks.result()
@@ -203,7 +266,9 @@ TIMES_REPORT_SELFTEST_CASES = (
                     'tables of the command times: the seconds add up, a solve six times too slow is found with what it '
                     'costs, exponents 1 and 1.5 are read back (none from four sizes), prices three times too low, '
                     'unusual iterations, changes against the run before and on another machine, the history kept and a '
-                    'line cut off. error = number of failed sub-checks, tolerance 0.',
+                    'line cut off. The run history: another solver is the same problem and another size is not, first, '
+                    'previous and current run, a change beyond the scatter, nothing said across machines, stopped runs, '
+                    'two writers at once. error = number of failed sub-checks, tolerance 0.',
         specs=no_runs,
         check=_check_times_report,
         backends=('cpu',)),
