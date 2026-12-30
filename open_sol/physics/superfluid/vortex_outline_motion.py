@@ -783,7 +783,7 @@ class RoundMotion:
 class RoundHistory:
     """Recorded motion of all film parts together: times (t,) [s]; places (t, count, 4) as in
     RoundVortices.places (NaN once a vortex is gone), held (t, count) bool, edge_quanta (t, 2 x parts), energies,
-    momenta, friction_loss, removal_loss (t,), turned (t, count) [rad] (header), pin_energies, capture_loss (t,), sites
+    momenta, friction_loss, removal_loss (t,), turned (t, count) [rad] (header), parts (count,) the mover of each, pin_energies, capture_loss (t,), sites
     (t, count) the pin that holds each (RoundMotion._row), release_work (t,); quanta_of {number: quanta}; lost, events
     in the order of time."""
 
@@ -801,6 +801,9 @@ class RoundHistory:
          self.release_work) = (np.array([sum(motion.rows[k][entry] for motion, _ in movers) for k in range(len(times))],
                                         dtype=np.float64) for entry in (4, 5, 6, 7, 9, 10, 12))
         self.quanta_of = {number: quanta for _, vortices in movers for number, quanta in vortices.quanta_of.items()}
+        self.parts = np.full(self.count, -1, dtype=np.int64)
+        for index, (_, vortices) in enumerate(movers):
+            self.parts[np.array(list(vortices.quanta_of), dtype=np.int64) - 1] = index
         self.events = sorted((event for _, vortices in movers for event in vortices.events),
                              key=lambda event: event['time'])
         self.lost = sorted(entry for _, vortices in movers for entry in vortices.lost)

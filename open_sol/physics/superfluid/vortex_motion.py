@@ -226,6 +226,7 @@ class VortexMotion:
         self.pinning, self._own_ledger = pinning, new_ledger()
         self.friction_law = None               # f(T [K]): friction ~ f(T), friction itself is that at the setting
         self.heat = None                       # (m,) [J] friction left in each film element, where somebody collects it
+        self.watch = None                      # vortex_areas.AreaClock
 
     @property
     def ledger(self) -> dict:
@@ -252,15 +253,20 @@ class VortexMotion:
         self.next_step, self.steps, self._own_ledger = None, 0, new_ledger()
         if self.pinning is not None:
             self.pinning.reset()
+        if self.watch is not None:
+            self.watch.reset()
 
     def solution_state(self) -> dict:
-        return {'next_step': self.next_step, 'steps': self.steps, 'ledger': dict(self._own_ledger),
+        return {'watch': None if self.watch is None else self.watch.state(),
+                'next_step': self.next_step, 'steps': self.steps, 'ledger': dict(self._own_ledger),
                 'pinning': None if self.pinning is None else self.pinning.solution_state()}
 
     def restore_solution(self, state) -> None:
         self.next_step, self.steps, self._own_ledger = state['next_step'], state['steps'], dict(state['ledger'])
         if self.pinning is not None:
             self.pinning.restore_solution(state['pinning'])
+        if self.watch is not None:
+            self.watch.restore(state['watch'])
 
     # ---- velocities ----
     def _read(self, vortices, flow, drive=None, positions=None) -> _Instant | None:
@@ -427,6 +433,8 @@ class VortexMotion:
                           step * sum(weight * stage.losses for weight, stage in zip(_NODES[-1], stages)))
             before, paths = vortices.positions, np.linalg.norm(positions - vortices.positions, axis=1)
             vortices.positions, passed, numbers = positions, passed + step, vortices.numbers
+            if self.watch is not None:
+                self.watch.step(numbers, start + passed - step, start + passed, before, positions, first, stages[-1].velocity)
             if orbits is not None:
                 turn = orbits.step(vortices, start + passed - step, start + passed, before, first, stages[-1].velocity)
                 if turn is not None and not self.tracked:
@@ -628,12 +636,23 @@ class VortexMotion:
         return np.where(table.any(axis=1)[:, None], found, np.nan)
 
 
+def quanta_at(history, time) -> np.ndarray:
+    """(count,) quanta of all vortices of a history (of any film type) at a time, 0 of numbers that no vortex has: a pair
+    of unequal ones leaves the stronger with the rest."""
+    quanta = np.array([history.quanta_of.get(number, 0) for number in range(1, history.count + 1)], dtype=np.int64)
+    for event in history.events:
+        if event['kind'] == 'pair' and event['time'] <= time * (1.0 + 1e-12):
+            pair = sorted((event['vortex'] - 1, event['partner'] - 1), key=lambda index: -abs(quanta[index]))
+            quanta[pair] = quanta[pair].sum(), 0
+    return quanta
+
+
 class VortexHistory:
     """Recorded motion: times [s]; positions (count, 2) and held (count,) of every vortex that ever was (NaN and FREE
     while it is not there; earlier records grow with new vortices), numbers: how many there are; energies [J] of the
     flow, pin_energies [J], momenta [kg m^2/s], hole_quanta (h,), ledgers (VortexMotion.ledger); lost, events and
     quanta_of as in VortexArray, up to the last record; edge_of {number: edge line that released it}; turned (count,) as
-    OrbitLog.turned, NaN in a run in time. Over a film at rest: holds [vortex_orbits.Hold], smooth (the
+    OrbitLog.turned, NaN in a run in time. Over a film at rest: holds [vortex_orbits.Hold], areas (rows of AreaClock), smooth (the
     StillFlow a single vortex was followed on at the end, None: every place was solved), left: the VortexArray at the
     end."""
     _OWN = ('times', 'positions', 'held', 'energies', 'pin_energies', 'momenta', 'numbers', 'hole_quanta', 'ledgers',
@@ -642,7 +661,7 @@ class VortexHistory:
     def __init__(self, count):
         self.count, self.stride, self._skipped = int(count), 1, 0
         self.lost, self.events, self.quanta_of, self.edge_of = [], [], {}, {}
-        self.holds, self.smooth, self.left = [], None, None
+        self.holds, self.smooth, self.left, self.areas = [], None, None, []
         for name in self._OWN:
             setattr(self, name, [])
 
@@ -656,13 +675,8 @@ class VortexHistory:
         return other
 
     def quanta_at(self, time) -> np.ndarray:
-        """(count,) quanta of all vortices at a time: a pair of unequal ones leaves the stronger with the rest."""
-        quanta = np.array([self.quanta_of[number] for number in range(1, self.count + 1)], dtype=np.int64)
-        for event in self.events:
-            if event['kind'] == 'pair' and event['time'] <= time * (1.0 + 1e-12):
-                pair = sorted((event['vortex'] - 1, event['partner'] - 1), key=lambda index: -abs(quanta[index]))
-                quanta[pair] = quanta[pair].sum(), 0
-        return quanta
+        """`quanta_at` of this history."""
+        return quanta_at(self, time)
 
     def _grow(self, count) -> None:
         more = count - self.count

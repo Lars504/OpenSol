@@ -15,8 +15,10 @@ from ...core.constants import K_B
 from .filling import FACET_TURN
 from .laws import CIRCULATION_QUANTUM
 from .space_curve import drawn_bends
+from .vortex_dent import missing_on_outline
 from .vortex_flow import AXIS_REACH, RingFlow
 from .vortex_light import SHARE_COLUMNS, LightShares, film_mass, film_temperature, is_warmed, return_flow_texts
+from .vortex_motion import quanta_at
 from .vortex_outline import LONGEST, RoundFilm
 from .vortex_outline_motion import RoundHistory, RoundMotion, RoundVortices
 from .vortex_outline_pinning import RoundSites
@@ -293,6 +295,38 @@ class OutlineVortices(FilmVortices):
                                      'within a few core radii: their flow cannot be told apart. Give them different '
                                      'angles or places, or place one vortex with the sum of their quantum numbers')
 
+    def _missing_square(self, space, velocity):
+        """As in the base class, of the square of the mean flow around the axis: vortices off the axis dent the film by
+        far more than that."""
+        rings, quanta = self.rings, np.array([own for _, own, _, _ in self._rings])
+        if not quanta.any():
+            return 0.0
+        singles = [own for own in self.singles.values() if own.quanta]
+        circulation, spread = rings.circulation(quanta), []
+        for index, (_, own, radii, part) in enumerate(self._rings):
+            if index in self.singles or radii is None:
+                continue
+            filled = np.flatnonzero(np.ptp(rings.patterns[index], axis=1) > 0.0)
+            if len(filled):
+                spread.append((part - 1, own, None, filled))
+                continue
+            radius = 0.5 * sum(radii)
+            element = rings._on_top(radius, part - 1)
+            first, last = (float(ends[element]) for ends in rings._ends())
+            chain, order = rings._chains[part - 1], rings.order[element]
+            lengths = space.edge_lengths[chain.elements]
+            arc = float(lengths[:order].sum() + (first - radius) / (first - last) * lengths[order])
+            spread.append((part - 1, own, arc, None))
+        cores, slower = self._axis_cores(quanta), 0.0
+        resolved = np.minimum(cores, self._mesh_cores(np.arange(space.n_elements))[:, None])
+        if (resolved < cores).any():                            # as in the base class
+            whole = rings.velocity(circulation, resolved)
+            slower, velocity, cores = (whole ** 2).sum(axis=-1) - (velocity ** 2).sum(axis=-1), whole, resolved
+        return slower + missing_on_outline(
+            rings, [(own.part, own.quanta, own.arc, own.angle) for own in singles], spread, circulation, velocity, cores,
+            lambda element, own, on_axis=False: float(self._dent_cores(np.array([element]), np.array([own]), on_axis)[0]),
+            lambda element: float(self._drawn(np.array([element]))[0]))
+
     # ---- the whole flow ----
     def film(self, part) -> RoundFilm:
         """RoundFilm of film part `part` (0-based) at rest without the pressure of the flow."""
@@ -557,6 +591,36 @@ class OutlineVortices(FilmVortices):
             movers.append((mover, vortices))
             count = vortices.next_number - 1
         return RoundHistory(times, count, movers)
+
+    def flow_energies(self, history, density, core) -> np.ndarray:
+        """Of the film parts whose vortices move."""
+        found, places = np.zeros(len(history.times)), history.places
+        for index, part in enumerate(self._moving_parts()):
+            film = self._round_film(part, self._rest_thickness, density)
+            for k, time in enumerate(history.times):
+                quanta = quanta_at(history, time)
+                rows = np.flatnonzero(np.isfinite(places[k, :, 0]) & (quanta != 0) & (history.parts == index))
+                total = int(quanta[rows].sum())
+                first, last = history.edge_quanta[k, 2 * index:2 * index + 2]
+                current = 0 if all(film.poles) else last + total if film.poles[0] else first - total
+                found[k] += film.state([film.at_arc(arc) for arc in places[k, rows, 3]], np.radians(places[k, rows, 2]),
+                                       quanta[rows], core, current).energy
+        return found
+
+    def read_at(self, field, places) -> np.ndarray:
+        chains, points, found = self.rings._chains, self.solver.static_space.dof_points, []
+        for x, y, _, arc in places:                            # a row does not name its film part: the one that is there
+            there = [[np.interp(arc, chain.arc_length, values[chain.dofs]) for values in (points[:, 0], points[:, 1], field)]
+                     for chain in chains.values()]
+            found.append(min(there, key=lambda own: math.hypot(own[0] - x, own[1] - y))[2])
+        return np.array(found)
+
+    def resting_shift(self, response) -> float:
+        solver, space = self.solver, self.solver.static_space
+        rest = ~np.isin(space.component_of_dof[space.element_dofs[:, 0]], self._moving_parts())
+        if not rest.any():
+            return 0.0
+        return -float(response @ space.load(solver.helium.density * self._flow_potential(space) * rest[:, None]))
 
     def _moving_parts(self) -> list:
         """Film parts (0-based) with vortices, or with a current whose post may release some."""

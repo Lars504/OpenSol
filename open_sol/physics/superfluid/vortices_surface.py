@@ -54,9 +54,10 @@ from .laws import CIRCULATION_QUANTUM
 from .modes import EXTRA_PAIRS, solve_film_modes
 from .surface_loops import SurfaceLoops, place_of
 from .vortex_energy import friction_doubts
-from .vortex_flow_charts import ChartFlow
+from .vortex_flow_charts import QUADRATIC, ChartFlow
 from .vortex_flow_surface import SurfaceFlow
 from .vortex_light import film_temperature, is_warmed, pulling_light, return_flow_texts
+from .vortex_light_path import sources_along
 from .vortex_motion_surface import MovingVortices, SurfaceHistory, SurfaceMotion, SurfaceSites
 from .vortex_pairs_surface import SurfacePairs
 from .vortex_pinning import FREE, Pinning
@@ -501,6 +502,13 @@ class SurfaceVortices(FilmVortices):
             self._solution = self.flow.solve(self.quanta, CIRCULATION_QUANTUM * self.line_quanta, self.handle_quanta)
         return self._solution
 
+    def _sources(self) -> tuple:
+        lines, currents = self.line_quanta.copy(), None
+        lines[[line for line in self._free_lines if line >= 0]] = 0
+        if len(self.quanta) and (lines.any() or self.handle_quanta.any()):
+            currents = self.flow.solve(np.zeros(len(self.quanta)), CIRCULATION_QUANTUM * lines, self.handle_quanta)
+        return self.positions, self.flow.elements, self.quanta, self.flow.mass, currents
+
     def _currents(self):
         """(number, centre, axis, quanta counter-clockwise about it, index of the line or None, of the loop or None)."""
         for index, line in enumerate(self.loops.lines):
@@ -704,6 +712,16 @@ class SurfaceVortices(FilmVortices):
         mover.advance(vortices, np.linspace(0.0, float(duration), int(samples) + 1), history)
         history.path = mover.path
         return history
+
+    def flow_energies(self, history, density, core) -> np.ndarray:
+        flow = ChartFlow(self.loops, density, [section['loop'] for section in self.handles], self._free_lines)
+        return np.array([flow.solve(flow.locate(places), quanta, CIRCULATION_QUANTUM * lines, loops).energy(core)
+                         for (places, quanta), lines, loops in zip(sources_along(history), history.line_quanta,
+                                                                   history.loop_quanta)])
+
+    def read_at(self, field, places) -> np.ndarray:
+        found, space = self.charts.locate(places), self.loops.space
+        return (QUADRATIC.read(found.shares)[0] * field[space.element_dofs[found.element]]).sum(axis=1)
 
     def drawn_quanta(self, history) -> np.ndarray:
         """(t, lines and loops) quanta as in the vortex_table: counter-clockwise about the + side of the axis of each."""

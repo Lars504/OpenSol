@@ -206,11 +206,15 @@ def _check_sphere(results_by_name):
         return domain, film, [([row for row in rows if row[2] == 'total'], notes) for rows, notes in results]
     for sign in (1, -1):                                                        # l = 1 and 2: 3 + 5 waves
         domain, film, ((found[sign], _),) = solved([_R * _AXIS, -_R * _AXIS], [sign, -sign], 8)
-    # a strong flow and one wave asked for: the dents of the vortices hold the pair of l = 1 4 % apart, behind the third wave
-    strong, short = solved(_R * np.array([[0.0, 0.0, 1.0], [math.sin(1.2), 0.0, math.cos(1.2)]]), [200, -200], 1, True)[2]
-    checks.add('strong_flow_told', len(strong[0]) == 1 and not strong[1] and [
-        'off solved_splitting' in text for text in short[1]] == [True], (strong[1], short[1]))
-    checks.add_relative('strong_flow_solved', strong[0][0][9], strong[0][0][10], 0.06)
+    # strong flows and one wave asked for: the dents of the vortices hold the pair of l = 1 2 % apart, then 6 %, behind the
+    # third wave; with two waves at rest in hand the row is off, then missing
+    for quanta, angle, apart, told in ((70, 1.2, 0.015, 'off solved_splitting'), (160, 1.5, 0.05, 'no row')):
+        strong, short = solved(_R * np.array([[0.0, 0.0, 1.0], [math.sin(angle), 0.0, math.cos(angle)]]), [quanta, -quanta],
+                               1, True)[2]
+        checks.add(f'strong_flow_told_{quanta}', len(strong[0]) == 1 and not strong[1] and [
+            told in text for text in short[1]] == [True], (strong[1], short[1]))
+        checks.add_bound(f'held_apart_{quanta}', strong[0][0][8] / strong[0][0][1], apart, at_least=True)
+        checks.add_relative(f'strong_flow_solved_{quanta}', strong[0][0][9], strong[0][0][10], 0.06)
     film = SurfaceFilmPhysics(domain, filling=Filling(MEAN_THICKNESS, 3e-9), order=2, helium=film.helium)
     film.add_region('coating', solid, _ALPHA)
     SurfaceTraps(film, 'traps', core_radius=CORE_RADIUS)
@@ -224,7 +228,8 @@ def _check_sphere(results_by_name):
     if len(totals) != 3 or len(found[-1]) != 3:
         return checks.result()
     for name, row, factor in zip(('l1', 'l2_first', 'l2_second'), totals, (3.0, 5.0, 5.0)):
-        checks.add_relative(f'{name}_splitting', row[9], factor * unit, 1e-2)
+        same = math.copysign(1.0, float(np.array(row[11:14], dtype=float) @ _AXIS))       # sign and axis go together
+        checks.add_relative(f'{name}_splitting', same * row[9], factor * unit, 1e-2)
     checks.add_relative('l1_solved', totals[0][10], totals[0][9], 1e-3)
     checks.add_error('l1_axis', float(np.linalg.norm(np.abs(np.array(totals[0][11:14], dtype=float)) - np.abs(_AXIS))), 1e-2)
     checks.add_error('turned', max(abs(turned[9] / row[9] + 1.0) for turned, row in zip(found[-1], totals)), 1e-9)
@@ -378,10 +383,19 @@ def _run_specs():
         MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=0.1e-6), (2.6e-6, 2e-6), {}, 2)
     solid.meshes[0].dx = 0.4e-6
     solid.study, outline.study = StudySpec(TIME_DEPENDENT_STUDY, {'duration': ends}), StudySpec('stationary', {})
-    for model in (solid, outline):
+    lit = _solid_model([_vortex(0.1 * _DISK), FeatureSpec('move', 'vortex_motion', [], {'duration': 1e-9, 'samples': 1})])
+    lit.meshes[0].dx, lit.study = 0.4e-6, StudySpec('stationary', {})
+    away = f'sqrt((x - {_MIDDLE}) ** 2 + (y - {_MIDDLE}) ** 2)'
+    for model, radius, height in ((outline, 'x', 'y'), (lit, away, 'z')):                                # light on top
+        model.physics[0].features += [
+            FeatureSpec('lamp', 'typed_optical_resonance', [], {
+                'optical_frequency': 1.934e14, 'shift_per_thickness': -1e18, 'linewidth': 1e8,
+                'light_profile': f'exp(-({radius} / (0.6 * um)) ** 2) * ({height} > {_TOP - 1e-9})'}),
+            FeatureSpec('g0', 'optomechanical_coupling', [], {'typed_resonance': f'{_PHYSICS}.lamp'})]
+    for model in (solid, outline, lit):
         model.physics[0].features = [own for own in model.physics[0].features
                                      if own.type not in ('vortex_splitting', 'resonance_table')]
-    return {'solid': solid, 'outline': outline}
+    return {'solid': solid, 'outline': outline, 'lit': lit}
 
 
 def _check_run(results_by_name):
@@ -394,6 +408,13 @@ def _check_run(results_by_name):
         checks.add_relative(name, solid['series'][name][-1], outline['series'][name][-1], 1e-3)
     balance = np.asarray(solid['series']['energy_balance'])
     checks.add_error('balance', float(np.ptp(balance) / balance[0]), 1e-5)
+    from .vortex_light_path import light_pull                                      # energies of the flow against the film
+    for name, tolerance in (('outline', 3e-2), ('lit', 5e-2)):
+        film = results_by_name[name].session.physics[_PHYSICS]
+        pull = light_pull(film, film.typed_lights['lamp'], film.optomechanical_couplings[0])
+        checks.add_relative(f'light_shift_{name}', results_by_name[name].result(_PHYSICS, 'move')['series'][
+            'light_shift_g0'][0], float(pull @ (film.profile.thickness - film.vortices._rest_thickness)) / (
+                2.0 * math.pi), tolerance)
     checks.add('no_warnings', not (solid['warnings'] or outline['warnings']), solid['warnings'] or outline['warnings'])
     return checks.result()
 

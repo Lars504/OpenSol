@@ -8,7 +8,9 @@ S. Forstner et al., New J. Phys. 21, 053029 (2019)). Host numpy, scipy inside fu
 #   U'(d) + V + (w / rho) v0^2 / 2 - (sigma / rho) lap d = mu_0                               (a static potential)
 # (energy density rho_s h |v_s|^2 / 2, so its derivative by h at fixed v_s is w |v_s|^2 / 2; w' = 0 for a superfluid
 # fraction that does not depend on the thickness). The dent of the static film is v0^2 / (2 c3^2) of the thickness: 0.05 %
-# 0.2 um away from a single vortex in a 10 nm film, second order in the flow, the same for both senses of a wave. The flow
+# 0.2 um away from a single vortex in a 10 nm film, second order in the flow, the same for both senses of a wave. Its volume
+# grows with the logarithm of the core: `_missing_square` adds what the points miss of the pressure down to a0
+# (vortex_dent.py). The flow
 # itself is found on the film without that dent (its effect on v0 is of third order). On a film that heat warms rho_s is
 # that at the temperature of each place (vortex_light.local_helium), for the waves that of their one temperature. For
 # them v0 then has a small divergence, which costs no energy (the two terms of w v0 above are each other's adjoint for
@@ -19,8 +21,9 @@ S. Forstner et al., New J. Phys. 21, 053029 (2019)). Host numpy, scipy inside fu
 #
 # Cores. |v0| = kappa |n| / (2 pi r) exceeds the sound speed c3 near a vortex, where small waves on a still film make no
 # sense (and the wave energy is no longer positive). Inside r_c = max(a0, CORE_ELEMENTS x element size, kappa |n| / (2
-# pi CORE_SPEED c3)) the liquid turns as a solid body, in the wave equation and the static potential alike, c3 that of
-# the element of the vortex: far away it may vanish. A wave longer than r_c hardly sees this. A vortex in the middle
+# pi CORE_SPEED c3)) the liquid turns as a solid body in the wave equation, c3 that of the element of the vortex: far away
+# it may vanish. Not so for the film at rest, which surface tension holds together: light sees the whole volume of the
+# dent, half of which or more comes from inside r_c. A wave longer than r_c hardly sees this. A vortex in the middle
 # of a disk with an open edge loses of the splitting of J_m(k r) the share int_0^(r_c) J_m^2 (1 / r - r / r_c^2) dr /
 # int_0^R J_m^2 dr / r, for m = 1 about (k r_c)^2 / 16 / that integral: slowest wave (k R = 1.84) 3.0 % at r_c = 0.2 R
 # (a warning), 11.5 % at 0.4 R (coated disks 2 to 3 % and 11 to 13 %), but the next ones 15 and 31 % at 0.2 R; the
@@ -103,9 +106,11 @@ from .laws import CIRCULATION_QUANTUM, NoFiniteFilm, third_sound_speed
 from .modes import EXTRA_PAIRS, MULTIPLET_TOLERANCE, solve_film_modes
 from .space import on_wall
 from .static_profile import solve_static_profile
+from .vortex_dent import DRAWN, core_growth, missing_on_faces
 from .vortex_drift import FilmNow, FlowDivergence, PlaceFit
 from .vortex_flow import FilmEdges, FilmFlow, RingFlow, turned
 from .vortex_light import film_mass, film_temperature, is_warmed, local_helium
+from .vortex_light_path import sources_along
 from .vortex_motion import VortexArray, VortexHistory
 from .vortex_orbits import OrbitLog
 from .vortex_pinning import FREE, PIN_FORCE, Pinning, PinSites, SurfacePinning, step_depth, wall_barrier
@@ -138,6 +143,7 @@ NAMED_SHARE = 0.1              # share of a pair in a solved wave from which a n
 CLUSTER_TRIES = 2000           # random places per vortex before a cluster counts as impossible
 _FRACTION_STEP = 1e-3          # relative thickness step of d(rho_s h)/dh
 AT_REST = 'waves without the flow'     # name of a search in progress reports
+_STRENGTH = CIRCULATION_QUANTUM ** 2 / (4.0 * math.pi)
 _NAME = 'vortex flow'          # registration name (no feature can have one with a space)
 
 
@@ -619,7 +625,11 @@ class FilmVortices:
                              'outweighs the attraction of the wall. The size of the vortex core for the waves is not '
                              'known there: take less helium, a wider body, or move the vortex')
         sonic = np.divide(turning, CORE_SPEED * slowest, out=np.zeros(len(slowest)), where=turning > 0.0)
-        return np.maximum(np.maximum(CORE_RADIUS, CORE_ELEMENTS * self.solver.element_sizes[elements]), sonic)
+        return np.maximum(self._mesh_cores(elements), sonic)
+
+    def _mesh_cores(self, elements) -> np.ndarray:
+        """(n,) [m] the smallest that film elements tell apart."""
+        return np.maximum(CORE_RADIUS, CORE_ELEMENTS * self.solver.element_sizes[elements])
 
     def _axis_cores(self, quanta) -> np.ndarray:
         """(m, 1) solid-body radius [m] around the axis: 0 on a film part that does not reach it."""
@@ -689,7 +699,53 @@ class FilmVortices:
             self.solver.warn_once('fast flow', f'the background flow reaches {mach:.2g} of the speed of third sound: the '
                                                'film is thinner there and first-order splittings are rough')
         local = space.values_at_quadrature(self._rest_thickness)
-        return 0.5 * mobile_fractions(local_helium(self.solver, quadrature=True), local)[0] * square
+        return 0.5 * mobile_fractions(local_helium(self.solver, quadrature=True), local)[0] * (
+            square + self._missing_square(space, velocity))
+
+    def _sources(self) -> tuple:
+        """(places, film elements, quanta (n,), D [kg/m^2] there, FlowSolution of the currents alone or None: there are
+        none) of the vortices that move the film at rest."""
+        solution, present = self.solution, self.present
+        currents = None
+        if present.hole_quanta.any() and len(present):
+            currents = self.flow.solve(np.empty((0, 2)), np.empty(0), CIRCULATION_QUANTUM * present.hole_quanta)
+        return (present.positions, solution.elements, solution.quanta,
+                self.flow.at_points(solution.elements, solution.reference)[0], currents)
+
+    def _dent_cores(self, elements, quanta, on_mesh=True) -> np.ndarray:
+        """(n,) [m] core of the pressure of vortices in film elements; on_mesh: less what the elements flatten."""
+        solver, helium = self.solver, self.solver.helium
+        local = solver.static_space.values_at_quadrature(self._rest_thickness)[elements].mean(axis=1)
+        mobile = self.mass_at_quadrature[elements].mean(axis=1) / (helium.density * local)
+        return self._pin_core * np.exp(core_growth(
+            self._pin_core, quanta, local, self._speeds[elements].mean(axis=1), mobile, helium.density,
+            helium.surface_tension, solver.element_sizes[elements] if on_mesh else None))
+
+    def _drawn(self, elements) -> np.ndarray:
+        """(n,) [m^2/s^2] the square of a speed whose pressure is DRAWN x rho f d in film elements."""
+        local = self.solver.static_space.values_at_quadrature(self._rest_thickness)[elements].mean(axis=1)
+        mobile = self.mass_at_quadrature[elements].mean(axis=1) / (self.solver.helium.density * local)
+        return 2.0 * DRAWN * (self._speeds[elements].mean(axis=1) / mobile) ** 2
+
+    def _missing_square(self, space, velocity):
+        """(m, q) [m^2/s^2] what v0^2 at the quadrature points lacks of the flow down to the cores (vortex_dent)."""
+        places, elements, quanta, mass, currents = self._sources()
+        if not np.any(quanta):
+            return 0.0
+        cores, seen, square = self._dent_cores(elements, quanta), self._cores(elements, quanta), (velocity ** 2).sum(axis=-1)
+        resolved, slower = self._mesh_cores(elements), 0.0
+        if (resolved < seen).any():                             # what the waves must not see, the film at rest does
+            seen = np.minimum(seen, resolved)
+            whole = (self.solution.velocity(seen) ** 2).sum(axis=-1)
+            slower, square = whole - square, whole
+        energy = self.solution.energy(self._pin_core)
+        if currents is not None:
+            energy -= currents.energy(self._pin_core)
+            square = square - (currents.velocity(seen[:len(currents.quanta)]) ** 2).sum(axis=-1)
+        energy -= _STRENGTH * float((mass * np.square(quanta) * np.log(cores / self._pin_core)).sum())
+        return slower + missing_on_faces(space, places, elements, quanta, seen, cores, mass,
+                                energy - 0.5 * float(space.integral(self.mass_at_quadrature * square)),
+                                self._drawn(elements))
 
     def _check_cores(self, space) -> None:
         """The solid-body cores are small against the film."""
@@ -917,6 +973,26 @@ class FilmVortices:
                        np.zeros(space.weights.shape + (2,)) if uneven is None else uneven, motion.core_radius, drag,
                        None if stepper.wall is None else stepper.wall.velocity())
 
+    # ---- for the shift of light along a path (vortex_light_path.py) ----
+    def flow_energies(self, history, density, core) -> np.ndarray:
+        """(t,) [J] energy of the flow at every record of a history, were D = rho_s d the `density` (n_dofs,)."""
+        flow, found = self._new_flow(density), []
+        for (places, quanta), holes in zip(sources_along(history), history.hole_quanta):
+            solution = flow.solve(places, quanta, CIRCULATION_QUANTUM * holes)
+            if solution is None:
+                raise RuntimeError(f'{self.label}: a recorded place of a vortex lies off the film')
+            found.append(solution.energy(core))
+        flow.release()
+        return np.array(found)
+
+    def read_at(self, field, places) -> np.ndarray:
+        """(n,) a film field (n_dofs,) at places of a history."""
+        return self.flow.interpolate(field, *self.edges.locate(places))
+
+    def resting_shift(self, response) -> float:
+        """[rad/s] of the flow that flow_energies leaves out."""
+        return 0.0
+
     def trajectories(self, duration, samples) -> VortexHistory:
         """History of the vortices over duration [s] on the film at rest, from their initial places."""
         self._require_flow()
@@ -924,12 +1000,16 @@ class FilmVortices:
         orbits = OrbitLog(self.edges, self.solver.element_sizes)
         core, times = motion.core_radius, np.linspace(0.0, float(duration), int(samples) + 1)
         motion.reset()
+        if motion.watch is not None:
+            motion.watch.begin(vortices, 0.0)
         history.record(0.0, vortices, self.flow, core, motion=motion, turned=orbits.turned)
         for start, end in zip(times[:-1], times[1:]):
             motion.advance(vortices, self.flow, start, end - start, orbits=orbits)
             history.record(end, vortices, self.flow, core, motion=motion, turned=orbits.turned)
         history.holds, history.smooth = orbits.finish(vortices, float(duration)), orbits.still
         history.left = vortices
+        if motion.watch is not None:
+            history.areas = motion.watch.rows(vortices.numbers, float(duration))
         return history
 
     def left_text(self, vortices, time, **run) -> str:
@@ -947,6 +1027,8 @@ class FilmVortices:
             self.present, self.history, self._solution = self.initial.copy(), VortexHistory(len(self.initial)), None
             self.motion.reset()
         if not self.history.times:
+            if self.motion.watch is not None:
+                self.motion.watch.begin(self.present, t)
             self.history.record(t, self.present, self.flow, self.motion.core_radius, motion=self.motion)
         stepper = solver.time_stepper
         if stepper is not None and self.motion.friction:

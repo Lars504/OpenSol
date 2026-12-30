@@ -12,13 +12,14 @@ from ...core.constants import TRIANGLE_MESH
 from ...core.solver_base import ResultNotSolved
 from ...model.definition_helpers import EXPORT_CLASH_NOTE, validate_points_inside
 from ...model.expressions import ExpressionError
-from ...model.geometry import cad_file_path
+from ...model.geometry import GEOMETRY_KINDS, bounding_box, cad_file_path
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path, resolve_values
 from .definition_common import (AXISYMMETRIC_TYPE_NAME, CREST_COLUMNS, CREST_TEXT, EIGEN_STUDIES, FILM_TYPE_NAME,
                                 SOLID_COLUMNS, LIGHT_DRIVE_FEATURE, SURFACE_TYPE_NAME, enabled)
 from .laws import CIRCULATION_QUANTUM
 from .modes import EXTRA_PAIRS
 from .vortex_energy import friction_doubts
+from .vortex_light_path import LightPath
 
 VORTEX_FEATURE, CLUSTER_FEATURE, CURRENT_FEATURE = 'vortex', 'vortex_cluster', 'persistent_current'
 SPREAD_FEATURE, MOTION_FEATURE, START_FEATURE = 'spread_vortices', 'vortex_motion', 'earlier_vortices'
@@ -216,6 +217,7 @@ class _Motion:
         self.duration, self.samples = duration, samples
         self.solved, self.path = None, None    # (static solve, VortexHistory)
         self._told = None                      # (SplittingResponse, VortexHistory, what it gave)
+        self.light = LightPath()
 
     def history(self, solver):
         """VortexHistory: the live one of a time-dependent run, else that over `duration` on the film at rest."""
@@ -247,6 +249,12 @@ def _apply_motion(ctx, solver, feature_spec, values, selection):
                           values['capture_distance'], name=solver.label, release_velocity=values['release_velocity'],
                           edge_nucleation=values['edge_nucleation'], pair_velocity=values['pair_velocity'],
                           most_pairs=values['most_pairs'])
+    if values['areas']:
+        from ...model.geometry import rasterize
+        from .vortex_areas import AreaClock
+        shapes = ctx.resolved_geometry
+        motion.watch = AreaClock([(name, lambda x, y, name=name: np.asarray(rasterize(name, shapes, x, y, np), dtype=bool),
+                                   bounding_box(name, shapes)) for name in dict.fromkeys(values['areas'])])
     law = values['friction_law']
     if law is not None:
         motion.friction_law = lambda temperature: law.evaluate({**ctx.parameters, 'T': temperature})
@@ -269,6 +277,14 @@ MESH_TEXT = ('mesh_work [J]: errors of the film mesh push vortices across the fl
              'to time they are put back to where the energy of the flow and the losses say. mesh_work is what that '
              'changed in the energy, mesh_work_sum the sum of the absolute values. A warning says where this is not small '
              'against what friction took. ')
+LIGHT_SHIFT_TEXT = (
+    'With a duration and an optomechanical_coupling of the film the series light_shift_<its name> [Hz]: how much the dents '
+    'of all vortices and currents shift that light, against the film without any, at each time (> 0: up). Its start is what '
+    'they add to film_optical_shift; vortex_shift of a light_drive counts from its start instead. No mesh as fine as a core '
+    'is needed. On 10 nm of helium it is right to 1 % for up to four quanta '
+    'in one core and to 3 % for ten, but not for vortices within the healing length of each other or of an edge; '
+    'a note compares it with the film solved at the start. A solved light must be solved '
+    'in the same study. ')
 _VORTEX_COLUMNS = (('source', '1'), ('number', '1'), ('x', 'm'), ('y', 'm'), ('quantum_number', '1'),
                    ('velocity_x', 'm/s'), ('velocity_y', 'm/s'), ('edge_distance', 'm'))
 _START_COLUMNS = (('source', '1'), ('number', '1'), ('earlier_number', '1'), ('x', 'm'), ('y', 'm'),
@@ -390,6 +406,16 @@ def _flow_table_result(session, solver, core_radius, feature_spec, options):
                                    circulation / CIRCULATION_QUANTUM, speed, mach]])
 
 
+def add_light(session, solver, motion, history, result) -> dict:
+    """The result of a vortex_motion with the shift of every light along the path (vortex_light_path), but in time."""
+    if solver.time_stepper is None:
+        series, notes, warnings = motion.light.series(solver, session.physics, history)
+        result['series'].update(series)
+        result['series_units'].update(dict.fromkeys(series, 'Hz'))
+        result['notes'], result['warnings'] = [*result['notes'], *notes], [*result['warnings'], *warnings]
+    return result
+
+
 def _motion_result(session, solver, motion, feature_spec, options):
     history = motion.history(solver)
     if history is None or not history.times:
@@ -424,7 +450,11 @@ def _motion_result(session, solver, motion, feature_spec, options):
     for number in range(shown):
         for axis, name in enumerate(('x', 'y')):
             series[f'{name}_{number + 1}'], units[f'{name}_{number + 1}'] = places[:, number, axis], 'm'
-    warnings = []
+    warnings, watch = [], vortices.motion.watch
+    if watch is not None:
+        from .vortex_areas import COLUMNS
+        rows = history.areas if solver.time_stepper is None else watch.rows(vortices.present.numbers, history.times[-1])
+        extra['areas'] = [dict(zip(COLUMNS, row)) for row in rows]
     if solver.time_stepper is None:
         series.update({name: history.booked(name) for name in MESH_SERIES})
         units.update(dict.fromkeys(MESH_SERIES, 'J'))
@@ -447,12 +477,13 @@ def _motion_result(session, solver, motion, feature_spec, options):
                 series[f'{name}_{number}'], units[f'{name}_{number}'] = values, unit
         notes += orbit_notes(history, held, motion.duration, motion.samples)
         extra['held'] = held
-    return {'kind': 'xy', 'x': np.array(history.times), 'x_label': 'Time', 'x_unit': 's', 'y_label': 'vortex motion',
-            'y_labels': {'1': 'number', 'J': 'energy', 'm': 'place'},
-            'series': series, 'series_units': units, 'paths_left_out': history.count - shown,
-            'notes': notes, 'warnings': warnings,
-            'lost': [{'time': time, 'where': where, 'vortices': list(numbers)} for time, where, numbers in history.lost],
-            **extra}
+    result = {'kind': 'xy', 'x': np.array(history.times), 'x_label': 'Time', 'x_unit': 's', 'y_label': 'vortex motion',
+              'y_labels': {'1': 'number', 'J': 'energy', 'm': 'place'},
+              'series': series, 'series_units': units, 'paths_left_out': history.count - shown,
+              'notes': notes, 'warnings': warnings,
+              'lost': [{'time': time, 'where': where, 'vortices': list(numbers)} for time, where, numbers in history.lost],
+              **extra}
+    return add_light(session, solver, motion, history, result)
 
 
 # ---- validation ----
@@ -617,6 +648,14 @@ def _validate_motion(vctx, physics_spec, feature_spec, values):
     if not live and values['duration'] is None:
         issues.append(Issue('warning', path, f'the vortices stay where they are in a {vctx.study_type} study: give a duration '
                                              'to follow them over the film at rest, or run a time-dependent study'))
+    for name in values['areas']:
+        shape = vctx.shapes.get(name)
+        if shape is None or GEOMETRY_KINDS[shape.kind].entity_kind != 'domain':
+            issues.append(Issue('error', path, f"areas: '{name}' " + (
+                'is no object of the drawing' if shape is None else f'is a {shape.kind}: draw an object with an area')))
+        elif min(high - low for low, high in zip(bounding_box(name, vctx.shapes)[:2],
+                                                 bounding_box(name, vctx.shapes)[2:])) <= 0.0:
+            issues.append(Issue('error', path, f"areas: '{name}' is empty"))
     if values['friction_law'] is not None:
         issues += _friction_law_issues(vctx, physics_spec, values, path, live)
     if values['edge_nucleation'] and values['release_velocity'] is None:
@@ -751,6 +790,14 @@ _START_TIME = Param(
     help='Take the vortices and currents of the recorded instant nearest to this time of the earlier run (which one: '
          'in the notes of the table). Empty: its end. Very long records are thinned to about 20,000 places.',
     tip='At which moment of the earlier run to take over its vortices.\n\nEmpty: at its end.')
+DENT_TEXT = (
+    'The film at rest feels the pressure of the flow down to core_radius, on any mesh: volume, thickness beside the '
+    'vortex, light shift (film_optical_shift, helium_optical_shift, helium_wavelength_shift) and detuning of a light '
+    'have the whole dent. Only its middle is shown too shallow, within the larger of two elements and the healing length '
+    'sqrt(surface tension / (density x restoring force)), 55 nm on 10 nm of helium: a dent some 1 nm deep there; '
+    'elements of half that length show it as it is. The light shift by 1 to 10 quanta is right '
+    'to 2 % with elements up to four times that length and 4 % with eight times (10 nm of helium). Vortices nearer '
+    'to each other than that length share one dent, which this does not count. ')
 _CURRENT_TEXT = 'A flow that never stops around a hole of the film: '
 FLAT_FEATURES = (
     FeatureType(
@@ -764,9 +811,10 @@ FLAT_FEATURES = (
                     'rho_s h v0 = z x grad psi with div(grad psi / (rho_s h)) = kappa n delta, no flow across film edges '
                     'and the circulations of persistent_current features around holes; the logarithm at each vortex and its '
                     'mirror image are added in closed form, so a vortex needs no fine mesh. The waves feel it as -div(rho_s '
-                    'eta v0) and -v0 . grad phi, the film at rest as the pressure of the flow (it is thinner near a '
-                    'vortex). Within 0.2 element sizes of a vortex the liquid turns like a solid body. The vortices do '
-                    'not move with the waves; vortex_motion lets them move in their own flow. A held_edge is a wall for '
+                    'eta v0) and -v0 . grad phi, as if the liquid within 0.2 element sizes of a vortex (or wherever it '
+                    'is faster than half the third sound) turned like a solid body. '
+                    f'{DENT_TEXT}'
+                    'The vortices do not move with the waves; vortex_motion lets them move in their own flow. A held_edge is a wall for '
                     'the steady flow.',
         apply=_apply_vortex, validate=_validate_vortex, grids=_GRIDS),
     FeatureType(
@@ -972,7 +1020,14 @@ FLAT_FEATURES = (
                            'turn, one in a trap far less: every turn is followed.',
                       tip='How long to follow the vortices when the study itself has no time.'),
                 Param('samples', 'int', 200, label='Recorded times', min=1, max=4000,
-                      help='Equal steps of the duration.', tip='Number of recorded times.')),
+                      help='Equal steps of the duration.', tip='Number of recorded times.'),
+                Param('areas', 'names', (), label='Areas to time', ref_kind='geometry',
+                      help='Drawn objects with an area (circle, polygon, union, array, ...): the result key areas tells for '
+                           'each of them and each vortex how long it was inside, how often it went in and out and when it '
+                           'first was there. Read along the whole way, not at the recorded times. An object drawn for '
+                           'this alone needs no feature or material; it changes only the mesh.',
+                      tip='Drawn regions, for example a spot of light: how long does each vortex stay in them?\n\n'
+                          'Empty: not asked.')),
         summary='Lets the vortices drift in the flow of the others and records their paths.',
         description='Point vortices without mass: each moves with the superfluid velocity at its place without its own '
                     'circular flow, along lines of constant film thickness (Kirchhoff-Routh), slowed by mutual friction. In a '
@@ -1013,6 +1068,11 @@ FLAT_FEATURES = (
                     'are at each time, for how the signal of a vortex moves. It holds for vortices slow against the '
                     'waves; a wave that rings longer than a turn takes sees the mean over the turn, with sidebands at '
                     'orbit_frequency. '
+                    f'{LIGHT_SHIFT_TEXT}'
+                    'With areas the key areas, one entry per area and vortex: area, vortex, time_inside [s], entries, '
+                    'exits (one that vanishes inside does not leave), first_inside [s] (0: it began there; null: never '
+                    'there), inside_at_the_end. A way that cuts a corner of the area by less than about 1/40 of its '
+                    'narrow side may be missed. '
                     f'With a duration also the series {MESH_TEXT}'
                     'The outer edge is a wall: vortex_table says what a film that goes on around the rim changes. '
                     f'The file <feature>.vortices.json in the run folder ({EXPORT_CLASH_NOTE}) holds what is left at '
@@ -1064,7 +1124,8 @@ AXISYMMETRIC_FEATURES = (
                     'with one below; a persistent_current adds the same flow around both. A body coated all round: the '
                     'net_quanta of all features must add up to 0. The rest of the flow of single vortices, which '
                     'varies around the axis, is '
-                    'left out: it does not shift a wave of one azimuthal order in first order, but it mixes orders and '
+                    'left out but for its pressure on the film at rest (that of single vortices evenly spaced, so '
+                    'that the light shift is right): it does not shift a wave of one azimuthal order in first order, but it mixes orders and '
                     f'moves the vortices. The feature {VORTEX_FEATURE} places single ones, which vortex_motion moves. {_ON_A_SOLID}',
         apply=_apply_spread, validate=_validate_spread, grids=_GRIDS),
 )

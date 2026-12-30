@@ -81,6 +81,7 @@ _FLOW_FACTOR, FLOW_ITEM = 'factor of the vortex flow', 'flow of the vortices and
 _NEAR_ELEMENTS, _NEAR_BYTES = 1500, 1e9     # per vortex of a 3D film: halved elements of the flow, bytes of its logarithm
 _DRIFT_BYTES = 1.3e9             # per vortex of a 3D film listed in a vortex_table: the test functions of its drift
 _EXTRA_MODES = 2                 # = vortices.EXTRA_MODES
+_SAMPLES_GUESS = 200             # recorded times of a vortex_motion that names none or a parameter
 SWING_ITEM, _SWING_WAVES = 'joint waves at rest, to read the swing', 6      # = swing.WAVES_IN_RUN
 _MOTION_SOLVES_GUESS = 3000.0    # 6 per step of the vortex motion, some 500 steps
 _CHART_FACTOR, CHART_ITEM = 'factor of the flow of moving vortices', 'motion of the vortices over the solid'
@@ -260,6 +261,10 @@ def _flow_solves(context) -> float:
             and not _on_solid(context)):                                                         # vortex_signal
         modes = wanted_resonances(study_values(context.spec, context.registry, context.parameters)) + _EXTRA_MODES
         count += 0.5 * modes * (modes - 1)
+    if moving and not _on_solid(context) and enabled(context.physics_spec, COUPLING_FEATURE):     # vortex_light_path
+        lights = len(enabled(context.physics_spec, COUPLING_FEATURE))
+        samples = (enabled(context.physics_spec, MOTION_FEATURE)[0].params or {}).get('samples')
+        count += 2 * lights * (samples if isinstance(samples, int) else _SAMPLES_GUESS)
     if swing and context.spec.study.type == TIME_DEPENDENT_STUDY:
         count += 0.5 * _SWING_WAVES * (_SWING_WAVES - 1)
     return count
