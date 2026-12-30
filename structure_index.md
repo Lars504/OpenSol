@@ -8,48 +8,48 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/api/: lines 60-74
 - open_sol/app_state/: lines 76-129
 - open_sol/circuit/: lines 131-145
-- open_sol/core/: lines 147-232
-- open_sol/coupling/: lines 234-310
-- open_sol/fem/: lines 312-427
-- open_sol/gui/: lines 429-465
-- open_sol/io/: lines 467-475
-- open_sol/laser/: lines 477-484
-- open_sol/materials/: lines 486-555
-- open_sol/mesh_study/: lines 557-567
-- open_sol/method_compare/: lines 569-578
-- open_sol/model/: lines 580-737
-- open_sol/photonic_circuit/: lines 739-758
-- open_sol/photonic_link/: lines 760-774
-- open_sol/physics/: lines 776-780
-- open_sol/physics/acoustics/: lines 782-835
-- open_sol/physics/ale/: lines 837-843
-- open_sol/physics/em/: lines 845-997
-- open_sol/physics/em/solvers/: lines 999-1023
-- open_sol/physics/em3d/: lines 1025-1122
-- open_sol/physics/eme/: lines 1124-1145
-- open_sol/physics/fluid/: lines 1147-1178
-- open_sol/physics/heat/: lines 1180-1224
-- open_sol/physics/magnetic/: lines 1226-1392
-- open_sol/physics/mechanics/: lines 1394-1673
-- open_sol/physics/membrane/: lines 1675-1711
-- open_sol/physics/migration/: lines 1713-1721
-- open_sol/physics/moisture/: lines 1723-1731
-- open_sol/physics/nlfd/: lines 1733-1766
-- open_sol/physics/particles/: lines 1768-1776
-- open_sol/physics/pde/: lines 1778-1790
-- open_sol/physics/potential/: lines 1792-1885
-- open_sol/physics/semiconductor/: lines 1887-1959
-- open_sol/physics/species/: lines 1961-1970
-- open_sol/physics/superfluid/: lines 1972-2102
-- open_sol/plane_wave/: lines 2104-2110
-- open_sol/quantum/: lines 2112-2128
-- open_sol/quantum_well/: lines 2130-2137
-- open_sol/rcwa/: lines 2139-2148
-- open_sol/solvers/: lines 2150-2179
-- open_sol/thin_film/: lines 2181-2187
-- open_sol/times_report/: lines 2189-2197
-- open_sol/viz/: lines 2199-2218
-- open_sol/web/: lines 2220-2259
+- open_sol/core/: lines 147-233
+- open_sol/coupling/: lines 235-311
+- open_sol/fem/: lines 313-428
+- open_sol/gui/: lines 430-466
+- open_sol/io/: lines 468-476
+- open_sol/laser/: lines 478-485
+- open_sol/materials/: lines 487-556
+- open_sol/mesh_study/: lines 558-568
+- open_sol/method_compare/: lines 570-579
+- open_sol/model/: lines 581-738
+- open_sol/photonic_circuit/: lines 740-759
+- open_sol/photonic_link/: lines 761-775
+- open_sol/physics/: lines 777-781
+- open_sol/physics/acoustics/: lines 783-836
+- open_sol/physics/ale/: lines 838-844
+- open_sol/physics/em/: lines 846-998
+- open_sol/physics/em/solvers/: lines 1000-1024
+- open_sol/physics/em3d/: lines 1026-1123
+- open_sol/physics/eme/: lines 1125-1146
+- open_sol/physics/fluid/: lines 1148-1179
+- open_sol/physics/heat/: lines 1181-1225
+- open_sol/physics/magnetic/: lines 1227-1393
+- open_sol/physics/mechanics/: lines 1395-1674
+- open_sol/physics/membrane/: lines 1676-1712
+- open_sol/physics/migration/: lines 1714-1722
+- open_sol/physics/moisture/: lines 1724-1732
+- open_sol/physics/nlfd/: lines 1734-1767
+- open_sol/physics/particles/: lines 1769-1777
+- open_sol/physics/pde/: lines 1779-1791
+- open_sol/physics/potential/: lines 1793-1886
+- open_sol/physics/semiconductor/: lines 1888-1960
+- open_sol/physics/species/: lines 1962-1971
+- open_sol/physics/superfluid/: lines 1973-2103
+- open_sol/plane_wave/: lines 2105-2111
+- open_sol/quantum/: lines 2113-2129
+- open_sol/quantum_well/: lines 2131-2138
+- open_sol/rcwa/: lines 2140-2149
+- open_sol/solvers/: lines 2151-2180
+- open_sol/thin_film/: lines 2182-2188
+- open_sol/times_report/: lines 2190-2198
+- open_sol/viz/: lines 2200-2219
+- open_sol/web/: lines 2221-2260
 
 ## open_sol/
 
@@ -193,6 +193,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `material_grid.py`: MaterialGrid: per-cell float32 material arrays ((nx, ny), (nx, ny, nz) or one per triangle element) on the run backend, allocated when a physics registers them.
 - `maxwell_stress.py`: Maxwell-stress force densities of a field pair (F, G) = (H, B) magnetic or (E, D) electric on a tensor grid, a triangle or a tetrahedron mesh, real instantaneous or complex peak phasors (xp-generic: numpy / cupy arrays of the field's own ...
 - `memory_estimate.py`: CPU memory estimates made before a build (E8): MemoryEstimate, combine and the shared per-cell counters
+- `memory_guard.py`: The memory guards of the direct factors during a run and their override: with solver_defaults.memory_check 'warning' (guards_overridden, entered by run_study) a factor whose library expects it to be too large starts with a warning.
 - `mesh.py`: Physics-neutral non-uniform meshing with geometry-aware refinement (cell spacings for any solver).
 - `metric.py`: Coordinate metric of the 2D window (numpy only, GUI-thread safe): the Domain's in-plane grid (Coordinates: Cartesian or polar) times the solve's out-of-plane reduction (planar or axisymmetric) gives exact, separable face areas, physical ...
 - `mirror.py`: Mirror planes on the window edge (symmetry 2.5): the model's mirror faces, the image sign of a field component, the total factor of a selection touching a plane, TFSF boxes opening onto a plane, the unfolded copy of a field and the ...
@@ -1024,7 +1025,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 ## open_sol/physics/em3d/
 
-- `__init__.py`: 3D FDTD (B2, physics type em_fdtd_3d): Yee engine on a core.domain3d.Domain3D, and its frequency-domain eigensolver (em_fdfd_3d: FDFDPhysics3D on the same Yee grid); the model definitions live in definition.py / definition_fdfd3d.py (never ...
+- `__init__.py`: 3D FDTD (B2, physics type em_fdtd_3d): Yee engine on a core.domain3d.Domain3D, and the frequency-domain solver em_fdfd_3d (FDFDPhysics3D: resonances on the same Yee grid; on tetrahedra the finite elements of fem_solver3d); the model ...
 - `absorbed_light.py`: Where the light of one optical resonance turns into heat: the absorbed part of its linewidth and the heat per mesh element of an em_fdfd_bor model on triangles or an em_fdfd_3d model on tetrahedra (host numpy).
 - `boundaries3d.py`: 3D boundary configuration of em_fdtd_3d (six faces: cpml, pec, pmc, periodic with an optional Bloch k, symmetric / antisymmetric mirrors) and its CPML layer rows; the CPML grading layout is physics.em.boundaries.cpml_axis_profiles (one ...
 - `conformal_pec3d.py`: Conformal PEC of em_fdtd_3d (host numpy / scipy, built once at finalize): Dey-Mittra on the H faces, each cut face (the square between four cell centres) takes the free lengths of its four E edges over its free area, floored per face so ...
