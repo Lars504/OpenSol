@@ -17,39 +17,39 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/materials/: lines 487-556
 - open_sol/mesh_study/: lines 558-568
 - open_sol/method_compare/: lines 570-579
-- open_sol/model/: lines 581-738
-- open_sol/photonic_circuit/: lines 740-759
-- open_sol/photonic_link/: lines 761-775
-- open_sol/physics/: lines 777-781
-- open_sol/physics/acoustics/: lines 783-836
-- open_sol/physics/ale/: lines 838-844
-- open_sol/physics/em/: lines 846-998
-- open_sol/physics/em/solvers/: lines 1000-1024
-- open_sol/physics/em3d/: lines 1026-1123
-- open_sol/physics/eme/: lines 1125-1146
-- open_sol/physics/fluid/: lines 1148-1179
-- open_sol/physics/heat/: lines 1181-1225
-- open_sol/physics/magnetic/: lines 1227-1393
-- open_sol/physics/mechanics/: lines 1395-1674
-- open_sol/physics/membrane/: lines 1676-1712
-- open_sol/physics/migration/: lines 1714-1722
-- open_sol/physics/moisture/: lines 1724-1732
-- open_sol/physics/nlfd/: lines 1734-1767
-- open_sol/physics/particles/: lines 1769-1777
-- open_sol/physics/pde/: lines 1779-1791
-- open_sol/physics/potential/: lines 1793-1886
-- open_sol/physics/semiconductor/: lines 1888-1960
-- open_sol/physics/species/: lines 1962-1971
-- open_sol/physics/superfluid/: lines 1973-2103
-- open_sol/plane_wave/: lines 2105-2111
-- open_sol/quantum/: lines 2113-2129
-- open_sol/quantum_well/: lines 2131-2138
-- open_sol/rcwa/: lines 2140-2149
-- open_sol/solvers/: lines 2151-2180
-- open_sol/thin_film/: lines 2182-2188
-- open_sol/times_report/: lines 2190-2198
-- open_sol/viz/: lines 2200-2219
-- open_sol/web/: lines 2221-2260
+- open_sol/model/: lines 581-739
+- open_sol/photonic_circuit/: lines 741-760
+- open_sol/photonic_link/: lines 762-776
+- open_sol/physics/: lines 778-782
+- open_sol/physics/acoustics/: lines 784-837
+- open_sol/physics/ale/: lines 839-845
+- open_sol/physics/em/: lines 847-999
+- open_sol/physics/em/solvers/: lines 1001-1025
+- open_sol/physics/em3d/: lines 1027-1124
+- open_sol/physics/eme/: lines 1126-1147
+- open_sol/physics/fluid/: lines 1149-1180
+- open_sol/physics/heat/: lines 1182-1226
+- open_sol/physics/magnetic/: lines 1228-1394
+- open_sol/physics/mechanics/: lines 1396-1676
+- open_sol/physics/membrane/: lines 1678-1714
+- open_sol/physics/migration/: lines 1716-1724
+- open_sol/physics/moisture/: lines 1726-1734
+- open_sol/physics/nlfd/: lines 1736-1769
+- open_sol/physics/particles/: lines 1771-1779
+- open_sol/physics/pde/: lines 1781-1793
+- open_sol/physics/potential/: lines 1795-1888
+- open_sol/physics/semiconductor/: lines 1890-1962
+- open_sol/physics/species/: lines 1964-1973
+- open_sol/physics/superfluid/: lines 1975-2105
+- open_sol/plane_wave/: lines 2107-2113
+- open_sol/quantum/: lines 2115-2131
+- open_sol/quantum_well/: lines 2133-2140
+- open_sol/rcwa/: lines 2142-2151
+- open_sol/solvers/: lines 2153-2182
+- open_sol/thin_film/: lines 2184-2190
+- open_sol/times_report/: lines 2192-2200
+- open_sol/viz/: lines 2202-2221
+- open_sol/web/: lines 2223-2262
 
 ## open_sol/
 
@@ -620,6 +620,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `field_laws.py`: Which material values are field laws a physics solves itself: field_law(spec, registry, material, property) finds a coefficient written as an expression of the magnitude of the physics' own field (sigma_dc of |E| in electric_currents and ...
 - `flow_times.py`: Measured times of a run in the solve flow (model.solve_flow): the summary's 'run_times' record (core.run_times: every box timed by its own clock, all of them adding up to the wall time) placed on the boxes, read per box, phase and pass, ...
 - `geometry.py`: Geometry objects: kinds, entity listings, evaluation, rasterisation (numpy or cupy via ``xp``) and outlines
+- `growing_modes.py`: What a run says about computed resonances with Q < 0 (amplitude growing in time) in a model without gain.
 - `import_contracts.py`: Import contracts of the package (the layering and lazy-import rules, as data) and their AST check, run as the api built-in selftest import_contracts
 - `interface_sampling.py`: Interface-aware field sampling (host numpy, GUI-thread safe): samples along the outline of domain objects with outward normals, and one-sided values read from the cells of one side only, extrapolated onto the outline
 - `layout_cell.py`: S-parameter models of layout cells (CPU, host numpy, no files, no layout program): an in-memory model.fab_layout Layout, its ports (LayoutPort: position, outward direction, width, layer) and a process stack made into an em_fdtd_3d ...
@@ -1517,6 +1518,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `optomechanics_3d.py`: Optomechanical g0 of a 3D solid (solid_mechanics_3d on tetrahedra) against an em_fdfd_3d resonance, on its tetrahedral Nedelec field or its tensor Yee grid: moving-boundary interface samples, the full-tensor photoelastic volume kernels, ...
 - `optomechanics_fem.py`: Optomechanical overlaps on FEM meshes against an axisymmetric (em_fdfd_bor) optical resonance: moving-boundary edge integrals and the cylindrical photoelastic volume integral with 2 pi r weights, and the g0 table of a solved triangles ...
 - `optomechanics_open.py`: Open-cavity (quasi-normal-mode) side of the optomechanical overlaps (host numpy): the unconjugated field products, the norm x^T M x of an optical resonance over its whole computation domain with the absorbing layers, when that form exists, ...
+- `other_resonances.py`: Whether an optomechanical coupling reads the resonance its user means: the same coupling to the other resonances of the same optical solve (post-processing only), listed in the result and compared by the largest rate.
 - `photothermal.py`: Force of the absorbed light on the vibrations of a solid through heat: the light heats the solid, the heat spreads while the solid vibrates, and thermal expansion pushes each mode (host numpy)
 - `piezo.py`: Piezoelectric plane strain (setting piezoelectric of solid_mechanics): a nodal Q1 potential phi on the solid's own nodes, the symmetric coupled operator [[K_uu, K_uphi], [K_phiu, -K_phiphi]], electrodes, the static host SuperLU solve, the ...
 - `piezo_fem3d.py`: Piezoelectric solid_mechanics_3d on tetrahedra (setting piezoelectric): the block-layout coupled operator [[K_uu, K_uphi], [K_uphi^T, -K_phiphi]] with the potential on every window element (void ones dielectric), its massless-potential ...
