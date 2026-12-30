@@ -131,7 +131,7 @@ def _build_parser():
     run_parser.add_argument('--timing', choices=TIMING_LEVELS, default='basic',
                             help="what summary 'run_times' measures: basic (the seconds of every step of the solve "
                                  'flow), split (exact on the graphics card too, but slower) or functions (a table of '
-                                 'the program functions per step: slower)')
+                                 'the program functions per step and of the whole run: slower)')
     _add_set_argument(run_parser)
     run_parser.add_argument('--json', action='store_true', help='print summary.json on stdout (progress on stderr)')
     run_parser.set_defaults(handler=_run)
@@ -409,7 +409,9 @@ def _add_compare_parser(commands):
     parser.add_argument('--timeout', type=float, default=600.0, metavar='S',
                         help='stop a case after S seconds (default 600). A case that takes over 5 times as long as the '
                              'fastest one, and over 30 s, is stopped too')
-    parser.add_argument('--against', metavar='DIR', help='results directory of a run to show beside the cases')
+    parser.add_argument('--against', metavar='DIR',
+                        help='results directory of a run, or the folder of an earlier comparison, to show beside the '
+                             'cases')
     parser.add_argument('--checkout', metavar='FOLDER',
                         help='folder of another open_sol version: run the model as written (or the --choices) in both '
                              'and compare the versions')

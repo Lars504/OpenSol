@@ -170,7 +170,7 @@ class Comparison:
                 'estimate': _estimate(spec, estimates, self.settings.repeats), 'folder': '', 'seconds': None,
                 'runs': [], 'times': {}, 'memory': None, 'gpu_peak_bytes': None, 'cells': None, 'elements': None,
                 'solvers': None,
-                'steps': {}, 'difference': None,
+                'steps': {}, 'difference': None, 'residual': None,
                 'disturbed': False, 'remark': ''})
 
     def _row(self, choice):
@@ -331,10 +331,11 @@ class Comparison:
         case.update(status=status, reason=reason)
         if summaries:
             first, last = summaries[0], summaries[-1]
+            gpu_peaks = [(summary.get('build') or {}).get('gpu_peak_bytes') for summary in (last, first)]
             case.update(mesh_sizes(first), solvers=report.solver_record(first, self.box),
-                        gpu_peak_bytes=((first.get('build') or {}).get('gpu_peak_bytes') if case['backend'] == 'gpu'
-                                        else None),
-                        steps=report.steps_of(last))
+                        gpu_peak_bytes=((gpu_peaks[0] or gpu_peaks[1]) if case['backend'] == 'gpu' else None),
+                        steps=report.steps_of(last),
+                        residual=(result['runs'][0].get('residuals') or {}).get(self.box.key))
             case['remark'] = report.unused_library(case['solvers'])
             size = self.record['sizes'][case['size']]
             size.update({name: size[name] or case[name] for name in ('cells', 'elements')})
@@ -419,12 +420,22 @@ def _estimate(spec, estimates, repeats) -> dict:
 
 
 def stored_run(folder, spec, registry) -> dict:
-    """The run of a results folder (--against) as a line beside the cases: its times, its solvers, what its model has
-    set differently. ValueError when it has no times."""
+    """The run of a results folder or the model as written of an earlier comparison's (--against) as a line beside the
+    cases: its times, its solvers, what its model has set differently, and ('cases') the times of the other methods of
+    that comparison. ValueError when it has no times."""
     from ..app_state.run_compare import model_differences
     from ..io.model_io import load_model
-    summary = load_summary(folder)
-    model_file = Path(folder) / 'model.json'
+    earlier = _earlier_comparison(folder)
+    case = None if earlier is None else _written_case(earlier, folder)
+    if case is None:
+        summary, model_file = load_summary(folder), Path(folder) / 'model.json'
+        own = {'run': report.run_record({'status': summary.get('status'), 'cold': True}, summary, ''),
+               'steps': report.steps_of(summary), 'backend': (summary.get('run_times') or {}).get('backend'),
+               'derived': summary.get('derived') or {}, 'cases': []}
+    else:
+        model_file = Path(folder) / case['folder'] / 'model.json'
+        own = {'run': {**case['runs'][-1], 'total': report.median(case)}, 'steps': case['steps'],
+               'backend': case['backend'], 'derived': {}, 'cases': _earlier_cases(earlier)}
     other = load_model(model_file) if model_file.is_file() else None
     notes = []
     if other is None:
@@ -434,15 +445,40 @@ def stored_run(folder, spec, registry) -> dict:
                                                                    for item in (other, spec)]):
             notes += [f"{row['item']}, {row['setting']}: {row['texts'][0]} there, {row['texts'][1]} here"
                       for row in section['rows']]
-    return {'folder': str(folder),
-            'run': report.run_record({'status': summary.get('status'), 'cold': True}, summary, ''),
-            'steps': report.steps_of(summary), 'backend': (summary.get('run_times') or {}).get('backend'),
-            'derived': summary.get('derived') or {}, 'model_differences': notes}
+    return {'folder': str(folder), **own, 'model_differences': notes}
+
+
+def _earlier_comparison(folder) -> dict | None:
+    """The record in a folder of `compare`, None for another folder."""
+    path = Path(folder) / report.JSON_FILE
+    if not path.is_file():
+        return None
+    record = json.loads(path.read_text(encoding='utf-8'))
+    if record.get('format') != FORMAT or record.get('version') != FORMAT_VERSION:
+        raise ValueError(f'{path} is no comparison this version can read (format {record.get("format")!r}, version '
+                         f'{record.get("version")!r})')
+    return record
+
+
+def _written_case(record, folder) -> dict:
+    """The model as written of an earlier comparison, at the first size it ran at."""
+    for case in record['cases']:
+        if case['baseline'] and case['code'] == 'this' and report.median(case) is not None:
+            return case
+    raise ValueError(f'the model as written has no time in the comparison {folder}')
+
+
+def _earlier_cases(record) -> list:
+    """[{'name', 'step', 'total', 'box' (seconds of that comparison's step)}] of the cases that had a time."""
+    return [{'name': report.case_name(record, case), 'step': record['step']['key'], 'total': report.median(case),
+             'box': report.median(case, 'box')} for case in record['cases'] if report.median(case) is not None]
 
 
 def largest_box(folder, boxes):
-    """The box of the model that took most of a stored run, None when that run timed none of them."""
-    steps = report.steps_of(load_summary(folder))
+    """The box of the model that took most of a stored run (an earlier comparison: of its model as written), None when
+    that run timed none of them."""
+    earlier = _earlier_comparison(folder)
+    steps = report.steps_of(load_summary(folder)) if earlier is None else _written_case(earlier, folder)['steps']
     return max((box for box in boxes if box.key in steps), key=lambda box: steps[box.key]['seconds'], default=None)
 
 

@@ -53,6 +53,7 @@ import time
 
 import numpy as np
 
+from . import residual_check
 from .step_times import SET_UP, SOLVE, timed
 
 COARSE_BACK_ENDS = ('auto', 'scipy_splu', 'cudss', 'cudss_mixed', 'mumps', 'pardiso')
@@ -162,6 +163,8 @@ class NedelecKrylovSolver:
         if is_cudss_factor(factor) or is_host_direct_factor(factor):
             self._kept = factor
         solve = KrylovSolve(self, operator, scale, prolongation, factor, potential, shifted)
+        if residual_check.wanted(self.flow_step):
+            solve.checked_matrix = residual_check.RememberedMatrix(operator)
         self._counters['preparations'] += 1
         self._counters['prepare_seconds'] += time.perf_counter() - started
         return solve
@@ -193,6 +196,7 @@ class KrylovSolve:
         from .cudss_factor import is_cudss_factor
         self.solver = solver
         self.flow_step = solver.flow_step
+        self.checked_matrix = None   # residual_check
         self.factor = factor
         self._device_coarse = solver.backend == 'gpu' and is_cudss_factor(factor)   # coarse solves stay on the device
         self.host_bytes = factor.host_bytes or solver.coarse.host_bytes
@@ -393,10 +397,16 @@ class KrylovSolve:
                                'relative residual |b - A x| / |b| (GMRES estimate)', tolerance=solver.tolerance,
                                nested=True)
 
-    @timed(SOLVE)
     def solve_host_block(self, rhs) -> np.ndarray:
         """(n, k) complex128 solutions of the (n, k) host right-hand sides (one GMRES per column; the iterations per
         column land in the solver's last_iterations)."""
+        solutions = self._solve_block(rhs)
+        if self.checked_matrix is not None:
+            residual_check.note(self.flow_step, self.checked_matrix, np.asarray(rhs), solutions)
+        return solutions
+
+    @timed(SOLVE)
+    def _solve_block(self, rhs) -> np.ndarray:
         started = time.perf_counter()
         rhs = np.asarray(rhs, dtype=np.complex128)
         single = rhs.ndim == 1

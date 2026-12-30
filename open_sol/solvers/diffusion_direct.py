@@ -10,6 +10,7 @@ from .cudss_factor import CUDSS_REFUSALS, is_cudss_factor, release_factor
 from .direct_estimates import SPLU_LIMIT_UNKNOWNS, diffusion_size_issue
 from .host_direct import (HOST_DIRECT_BACK_ENDS, HOST_DIRECT_REFUSALS, host_direct_factorization,
                           host_direct_values_factorization, is_host_direct_factor)
+from .residual_check import remembers_matrix
 from .sparse_direct import (CUDSS_BACK_ENDS, Factorization, SparseDirectSolver, cudss_factorization, factorize_host,
                             grid_nested_dissection, require_backend_operator)
 from .step_times import FACTORISE, timed
@@ -111,6 +112,7 @@ class DiffusionDirectSolver(ExactSolveRecord):
                              "back_end 'cusolver_qr' is not supported here (use 'auto', 'scipy_splu', 'cudss', "
                              f"'cudss_mixed' or one of {', '.join(HOST_DIRECT_BACK_ENDS)})")
 
+    @remembers_matrix
     @timed(FACTORISE)
     def factorize(self, operator, preconditioner=None, n_unknowns=None) -> None:
         """Real factor of the assembled SPD (unsymmetric: general) CSR (scipy on the cpu backend, cupyx on the gpu):
@@ -133,6 +135,7 @@ class DiffusionDirectSolver(ExactSolveRecord):
             return
         self._factorize_superlu(operator if on_host else operator.get())
 
+    @remembers_matrix
     @timed(FACTORISE)
     def factorize_host_operator(self, host_operator, symmetric_known=False, defer_check=False) -> None:
         """factorize of a host scipy operator on either backend, no device copy made: cuDSS and the host direct back
@@ -163,6 +166,7 @@ class DiffusionDirectSolver(ExactSolveRecord):
                     raise
         self._factorize_superlu(host_operator)
 
+    @remembers_matrix
     @timed(FACTORISE)
     def factorize_device_values(self, values, indptr, indices, defer_check=False) -> None:
         """factorize of a canonical symmetric CSR given as device values (cupy (nnz,)) on the host pattern (indptr,

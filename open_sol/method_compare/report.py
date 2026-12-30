@@ -13,6 +13,7 @@ import numpy as np
 from ..core.gpu_memory import format_bytes
 from ..core.time_estimate import format_seconds
 from ..io.results_io import write_json
+from ..solvers.residual_check import CHECK_PHASE
 from .differences import SAME_LIMIT
 
 JSON_FILE, CSV_FILE, PAGE_FILE = 'compare.json', 'compare.csv', 'compare.html'
@@ -39,11 +40,16 @@ def steps_of(summary) -> dict:
 
 def run_record(run, summary, step) -> dict:
     """The times of one run: total = the wall time of the run, build / study as the program counts them, output the
-    rest, box the seconds of the step (None: that step was not timed)."""
+    rest, box the seconds of the step (None: that step was not timed). The check of the solves, which only a
+    comparison makes, is taken off."""
     total, build, study = (_seconds(summary.get(name)) for name in ('wall_time', 'build_seconds_total',
                                                                     'study_seconds'))
-    rest = None if None in (total, build, study) else max(total - build - study, 0.0)
     timed = steps_of(summary)
+    check = ((timed.get('output') or {}).get('phases') or {}).get(CHECK_PHASE)
+    if check is not None and None not in (total, build, study):
+        total, build = total - check['seconds'], build - check['build_seconds']
+        study -= check['seconds'] - check['build_seconds']
+    rest = None if None in (total, build, study) else max(total - build - study, 0.0)
     return {'folder': run.get('folder', ''), 'status': run.get('status', ''), 'cold': bool(run.get('cold')),
             'total': total, 'build': build, 'study': study, 'output': rest,
             'box': _seconds((timed.get(step) or {}).get('seconds')), 'cpu_seconds': _seconds(run.get('cpu_seconds')),
@@ -356,7 +362,7 @@ def _growth_sentence(entry, name=None) -> str:
 
 # ---- table ----
 TABLE_COLUMNS = ('Method', 'State', 'Whole run', 'This step', 'Against the reference', 'Peak memory', 'Difference',
-                 'Results')
+                 'True residual', 'Results')
 
 
 def table(record) -> list:
@@ -384,8 +390,15 @@ def table(record) -> list:
             'texts': [_row_text(case), state, _time_text(case, 'total'),
                       _time_text(case, 'box') or ('not timed' if own is not None else ''),
                       _ratio_text(own, other), _memory_text(case),
-                      '' if difference is None else f'{difference:.1e}', text]})
+                      '' if difference is None else f'{difference:.1e}', _residual_text(case), text]})
     return rows
+
+
+def _residual_text(case) -> str:
+    """The largest ||b - A x|| / ||b|| of the solves of the step in the first run."""
+    if median(case) is None:
+        return ''
+    return f"{case['residual']['largest']:.1e}" if case.get('residual') else 'not known'
 
 
 def _ratio_text(own, other) -> str:
@@ -530,6 +543,9 @@ def stored_lines(record) -> list:
     result += [f'  other there: {one_line(note)}' for note in differences[:10]]
     if len(differences) > 10:
         result.append(f'  and {len(differences) - 10} more ({JSON_FILE})')
+    for case in stored.get('cases', ()):
+        result.append(f"  there, {case['name']}: {format_seconds(case['total'])}"
+                      + (f", {case['step']} {format_seconds(case['box'])}" if case['box'] is not None else ''))
     return result
 
 
@@ -548,16 +564,18 @@ def csv_text(record) -> str:
     writer = csv.writer(text, lineterminator='\n')
     writer.writerow(['case', 'method', 'backend', 'code', 'size', 'cells', 'elements', 'status', 'step', 'phase',
                      'calls',
-                     'seconds', 'cold_seconds', 'peak_memory_bytes', 'gpu_peak_bytes', 'difference', 'reason'])
+                     'seconds', 'cold_seconds', 'peak_memory_bytes', 'gpu_peak_bytes', 'difference', 'residual_last',
+                     'residual_largest', 'reason'])
     for case in record['cases']:
         head = [case['number'], case['row'], case['backend'], case['code'], record['sizes'][case['size']]['label'],
                 case['cells'], case['elements'], case['status']]
-        difference = (case['difference'] or {}).get('largest')
+        difference, residual = (case['difference'] or {}).get('largest'), case.get('residual') or {}
         writer.writerow([*head, '', 'whole run', len(case['runs']), median(case),
                          (case['times'] or {}).get('cold_total'),
-                         peak(case), case['gpu_peak_bytes'], difference, one_line(case['reason'], 1000)])
+                         peak(case), case['gpu_peak_bytes'], difference, residual.get('last'),
+                         residual.get('largest'), one_line(case['reason'], 1000)])
         for step, phase, calls, seconds, _ in _phase_rows(case['steps']):
-            writer.writerow([*head, step, phase, calls, seconds, '', '', '', '', ''])
+            writer.writerow([*head, step, phase, calls, seconds, '', '', '', '', '', '', ''])
     return text.getvalue()
 
 
@@ -577,6 +595,9 @@ def write_page(path, record) -> str:
         text = [record['message'], *text] if record['message'] else text
     notes = ['Difference: the largest relative difference of the derived values, eigenvalues and final fields from '
              f'the reference; above {SAME_LIMIT:g} the results count as different.',
+             'True residual: ||b - A x|| / ||b|| of the linear systems of the step, the largest of the first run, by '
+             'one more product with the matrix (its time is taken off, the memory for it is in the peak). Not known: '
+             'the solver has no matrix at hand, the right-hand side is zero, or the step solves for eigenvalues.',
              'Times: the median of the runs after the first one, which also loads the libraries. Whole run: from the '
              'model to its results, without starting the program.',
              'Peak memory: of the whole program, its libraries included. Its growth with the size is that of what a '
@@ -602,8 +623,8 @@ def write_page(path, record) -> str:
 
 def _page_table(record) -> dict:
     columns = ['method', 'size', 'state', 'whole_run', 'first_run', 'build', 'study', 'this_step', 'speed_up',
-               'peak_memory', 'difference', 'results', 'remark', 'description']
-    units = ['', '', '', 's', 's', 's', 's', 's', '1', 'MiB', '1', '', '', '']
+               'peak_memory', 'difference', 'true_residual', 'results', 'remark', 'description']
+    units = ['', '', '', 's', 's', 's', 's', 's', '1', 'MiB', '1', '1', '', '', '']
     rows = []
     for case, shown in zip(record['cases'], table(record)):
         other = None if case['reference'] is None else median(record['cases'][case['reference']])
@@ -613,7 +634,8 @@ def _page_table(record) -> dict:
                      _number(median(case, 'study')), _number(median(case, 'box')),
                      _number(other / own if own and other else None),
                      _number(None if peak(case) is None else peak(case) / 2 ** 20), _number(difference),
-                     shown['texts'][-1], one_line(shown['reason']), case['text']])
+                     _number((case.get('residual') or {}).get('largest')), shown['texts'][-1],
+                     one_line(shown['reason']), case['text']])
     return {'kind': 'table', 'columns': columns, 'units': units, 'rows': rows}
 
 
@@ -659,16 +681,17 @@ def run_times_json(summary) -> str:
 
 
 def run_times_csv(summary) -> str:
-    """One line per box and phase of a run: box, phase, calls, seconds, seconds of the build, clock; last the time no
-    box covers."""
+    """One line per box and phase of a run: box, phase, calls, seconds, seconds of the build, clock, processor and wait
+    seconds (above timing 'basic'); last the time no box covers."""
     record = _run_times(summary)
     text = io.StringIO()
     writer = csv.writer(text, lineterminator='\n')
-    writer.writerow(['step', 'phase', 'calls', 'seconds', 'build_seconds', 'clock'])
+    writer.writerow(['step', 'phase', 'calls', 'seconds', 'build_seconds', 'clock', 'cpu_seconds', 'wait_seconds'])
     for step, entry in record['steps'].items():
         for phase, times in entry['phases'].items():
-            writer.writerow([step, phase, times['calls'], times['seconds'], times['build_seconds'], times['clock']])
-    writer.writerow(['not covered', '', '', record['not_covered_seconds'], '', ''])
+            writer.writerow([step, phase, times['calls'], times['seconds'], times['build_seconds'], times['clock'],
+                             times.get('cpu_seconds'), times.get('wait_seconds')])
+    writer.writerow(['not covered', '', '', record['not_covered_seconds'], '', '', '', ''])
     return text.getvalue()
 
 

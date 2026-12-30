@@ -10,7 +10,8 @@ import warnings
 
 import numpy as np
 
-from .step_times import SET_UP, SOLVE, count_graph_capture, timed
+from . import residual_check
+from .step_times import PRECONDITIONER, SET_UP, SOLVE, count_graph_capture, split_part, splits, timed
 
 BACKENDS = ('gpu', 'cpu')
 
@@ -676,9 +677,11 @@ class _CallbackPreconditioner:
     def __init__(self, precondition, backend='gpu'):
         self.precondition = precondition
         self.backend = backend
+        self.timed_apart = False   # set at the start of every solve: the run times are at level 'split'
 
     def start(self, residual, rho, direction, workspace):
-        self.precondition(residual, workspace.preconditioned)
+        self.timed_apart = splits()
+        self._precondition(residual, workspace.preconditioned)
         _kernels(self.backend)['vector_dot'](residual, workspace.preconditioned, out=rho)
         _array_module(self.backend).copyto(direction, workspace.preconditioned)
 
@@ -686,9 +689,16 @@ class _CallbackPreconditioner:
         residual, direction = workspace.residual, workspace.direction
         kernels = _kernels(self.backend)
         kernels['update_solution'](direction, product, rho_old, direction_dot_product, solution, residual)
-        self.precondition(residual, workspace.preconditioned)
+        self._precondition(residual, workspace.preconditioned)
         kernels['vector_dot'](residual, workspace.preconditioned, out=rho_new)
         kernels['update_direction'](workspace.preconditioned, rho_new, rho_old, direction)
+
+    def _precondition(self, residual, out):
+        if self.timed_apart:
+            with split_part(PRECONDITIONER):
+                self.precondition(residual, out)
+        else:
+            self.precondition(residual, out)
 
 
 class PCGWorkspace:
@@ -719,9 +729,10 @@ class PCGWorkspace:
 
 
 class _BlockGraphs:
-    """gpu CUDA graphs of whole CG check blocks (CG_BLOCK_GRAPHS): per key one eager run (kernels loaded), then one
-    capture, replayed as a single launch; a failed capture warns and keeps every block eager. participants: objects
-    whose `inside_capture` flag is set during a capture (a multigrid V-cycle then launches into the block's graph)."""
+    """gpu CUDA graphs of whole CG check blocks (CG_BLOCK_GRAPHS; not at level 'split' of the run times): per key one
+    eager run (kernels loaded), then one capture, replayed as a single launch; a failed capture warns and keeps every
+    block eager. participants: objects whose `inside_capture` flag is set during a capture (a multigrid V-cycle then
+    launches into the block's graph)."""
 
     def __init__(self, participants=()):
         import cupy as cp
@@ -1072,10 +1083,23 @@ class PCGSolver:
         if self._mixed is None or not self._mixed.fits(n_unknowns, matrix_free):
             self._mixed = _MixedWorkspace(n_unknowns, matrix_free, self.backend)
 
-    @timed(SOLVE)
     def solve(self, rhs, solution, reference='rhs') -> bool:
         """PCG on A x = rhs from `solution` (updated in place) until ||r|| <= tolerance x the reference norm
         (STOP_REFERENCES); records the convergence and returns whether it converged."""
+        checked = residual_check.wanted(self.flow_step) and residual_check.is_outer(self.flow_step)
+        converged = self._solve(rhs, solution, reference)
+        if checked:
+            residual_check.note(self.flow_step, self._checked_product, rhs, solution)
+        return converged
+
+    def _checked_product(self, solution):
+        """A x for residual_check: an assembled matrix in double precision, a matrix-free operator in its own."""
+        if not self._operator.matrix_free:
+            return residual_check.RememberedMatrix(self._operator.matrix).product(solution)
+        return self._operator.product(solution, _array_module(self.backend).zeros_like(solution))
+
+    @timed(SOLVE)
+    def _solve(self, rhs, solution, reference) -> bool:
         if self._operator is None:
             raise RuntimeError(f'{self.label()}: factorize before solve')
         for name, vector in (('rhs', rhs), ('solution', solution)):
@@ -1289,7 +1313,7 @@ class PCGSolver:
         """n_block CG iterations from parity (a full even block from parity 0 replays its CUDA graph); the new parity."""
         fused, graphs = self._fused, self._block_graphs
         run_block = self._fused_block if fused is not None else self._plain_block
-        if graphs is not None and n_block % 2 == 0 and parity == 0:
+        if graphs is not None and n_block % 2 == 0 and parity == 0 and not splits():   # no wait inside a graph
             graphs.run((id(operator), id(fused), solution.data.ptr, solution.size, n_block),
                        lambda: run_block(operator, solution, n_block, 0))
         else:

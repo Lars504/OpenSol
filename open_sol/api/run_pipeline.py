@@ -85,7 +85,7 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
     eigenfrequency run without a mode_shapes feature gets one (schema.with_gui_run_features, kept in model.json). With
     out_dir it always writes summary.json + log.txt (a failed report write: status 'failed'). timing is the level of
     summary 'run_times' (where the time went): 'basic', 'split' (waits for the graphics card at every timed part:
-    slower, exact) or 'functions' (a table of Python functions per step: slower); the results are the same. timing_runs
+    slower, exact) or 'functions' (tables of Python functions per step: slower); the results are the same. timing_runs
     > 1 runs the model that often in a row for its times ('repeats': the first run includes imports and compiling);
     the results are those of the last run, max_wall_time holds for all together.
 

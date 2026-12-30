@@ -78,6 +78,11 @@ Records, recipes and steps:
   factorise, solve and search methods carry `step_times.timed`. A runtime that wraps another hands the key on.
 - The sparse_direct family is timed from outside by `TimedDirectSolver` (those files are hashed): a new factorise entry
   point or solve method of a factor joins the lists there, a new factor class its `_TIMED_CLASSES`.
+- Parts of an iteration (the preconditioner of CG) are `step_times.split_part`, and recorded graphs around them are off
+  while `step_times.splits()`.
+- True residuals (`residual_check`, for `compare`): a runtime with matrix, right-hand side and solution at hand calls
+  `note` after its outermost solve, outside the `timed` method; a factorise method gets `remembers_matrix` ABOVE
+  `timed`. Never a guess: no matrix, or one changed in place since, is 'not known'.
 
 ## Iteration log streams (definition.py; core sub file "Iteration log")
 - The create of an iterating runtime sets `iteration_owner = (physics, role)`: the stream key and plot title.

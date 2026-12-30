@@ -15,7 +15,8 @@ to start the work, clock 'queued'. Neither: host work, or work that ends in a re
 inside a captured step graph.
 
 Levels: 'basic' (always on); 'split' waits at every device span, also those the solvers open only at this level
-(`level()`); 'functions' is 'basic' with one function table per step (cProfile of this thread).
+(`level()`); 'functions' is 'basic' with a function table per step and one of the whole run (core.function_times). Both
+also take the processor time of every phase and the time in its waits, which would cost 'basic' too much.
 
 The record (`RunTimes.record`, plain JSON data; `check` raises where one breaks a rule):
     version, level, backend ('cpu' | 'gpu' | None)
@@ -24,7 +25,10 @@ The record (`RunTimes.record`, plain JSON data; `check` raises where one breaks 
     parts                      {'build' | 'study' | 'output': {seconds, not_covered_seconds}}: they add up to the wall
                                time
     steps                      {step key: {seconds, phases {name: {calls, seconds, build_seconds (the share during a
-                               build), clock (CLOCKS)}}}}, seconds = the sum of its phases
+                               build), clock (CLOCKS), cpu_seconds (processor time of the whole program, all
+                               threads: far below the seconds it waited, above them several threads worked; None at
+                               'basic'), wait_seconds (the part of the seconds spent waiting for the GPU at the ends of
+                               spans; None at 'basic' and on the cpu)}}}}, seconds = the sum of its phases
     passes                     [{label, runs, seconds, reused_build, steps {step key: seconds}}] of a repeated study
                                (sweep values, levels, sectors, ...); from pass MAX_PASSES on one entry holds the rest
                                (runs = how many)
@@ -34,8 +38,10 @@ The record (`RunTimes.record`, plain JSON data; `check` raises where one breaks 
                                synced spans}}, {} on the cpu}
     machine                    None (not asked) or {cpu, gpu (None: not used), threads, versions {name: version}}
     first_call                 {imports_seconds, graph_captures (step graphs recorded; None: cpu, none exist)}
-    functions                  level 'functions': {step key or 'not covered': {seconds, rows, syncs}}, rows [[where,
-                               name, calls, own s, cumulative s]] by own time, syncs the same of waits and transfers
+    functions                  level 'functions': {step key, 'not covered' or 'whole run': {seconds (own time of all its
+                               functions), cost_seconds (of keeping the table), mismatch_seconds (None: both add up to
+                               the clock of the step; else by how much they do not: the table is wrong), rows, syncs}},
+                               rows and syncs as core.function_times.FunctionTimes.tables
     repeats                    [{cold, wall_seconds, steps {step key: seconds}}] of a run timed several times in one
                                process, in time order: the first is the cold one (imports, kernels, step graphs), the
                                last is the run of this record; else []
@@ -43,34 +49,30 @@ Phase names of a build are the owners of its memory ledger (`model.builder`), of
 import contextlib
 import functools
 import math
-import os
-import re
 import threading
 import time
 
-VERSION = 1
+VERSION = 2
+READABLE_VERSIONS = (1, 2)   # 1: no cpu_seconds / wait_seconds, no callers and no cost in the function tables
 LEVELS = ('basic', 'split', 'functions')
 PARTS = ('build', 'study', 'output')
 CLOCKS = ('exact', 'synced', 'queued')   # from good to bad: a phase keeps the worst of its spans
 SYNC_SLOW_STEPS = True   # False: a span(sync=True) waits for the GPU only at level 'split' (its clock is then 'queued')
 MAX_PHASES = 32          # per step in the record; the smallest beyond it are summed as OTHER_PHASE
 MAX_PASSES = 200         # in the record; the last entry sums all later ones
-MAX_FUNCTIONS = 40       # rows per step at level 'functions'
 # phase names several solvers and physics share
 SET_UP, FACTORISE, SOLVE, SEARCH, STEP = 'set-up', 'factorise', 'solve', 'search', 'step'   # search: of eigenvalues
+PRECONDITIONER = 'preconditioner'   # level 'split': its part of an iterative solve
 OTHER_PHASE = 'other'
 LATER_PASSES = 'all later runs'
 NOT_COVERED = 'not covered'      # key of the functions table of time in no span
+WHOLE_RUN = 'whole run'          # .. and of that of all steps together
 LOADING_PHASE = 'loading program parts'   # first imports of a process, at MODEL_STEP: first_call.imports_seconds
 SUM_TOLERANCE = 1e-3     # s: sums of a record agree within it (rounding), book() may exceed its span by it
 
 MODEL_STEP, COUPLINGS_STEP, OUTPUT_STEP = 'model', 'couplings', 'output'
 UNPLACED_STEP = 'unplaced'   # work that belongs to no box: a definition gap
 _NAMED_STEPS = ('mesh', 'materials', 'physics', 'work', 'solver', 'loop')
-
-# functions that wait for the device or copy to / from it
-_SYNC_PATTERN = re.compile(r"'get' of 'cupy|asnumpy|'item' of 'cupy|'tolist' of 'cupy|(?<!multiprocessing/)synchronize|"
-                           r'from_data\.py|sparse/_\w+\.py:\d+ get$')
 
 
 # ---- step keys ----
@@ -159,22 +161,45 @@ class RunTimes:
         self.device_peaks = {}      # step key -> bytes
         self.graph_captures = None if synchronize is None else 0
         self._synchronize, self._device_bytes, self._clock = synchronize, device_bytes, clock
-        self._entries = {}    # (part, step key, phase) -> [calls, self seconds, index into CLOCKS]; key None: no span
+        # (part, step key, phase) -> [calls, self seconds, index into CLOCKS, processor seconds, seconds in waits]; key
+        # None: no span; the last two only above 'basic'
+        self._entries = {}
         self._stack = []      # [((part, key, phase), entry)]
         self._passes, self._open_passes = [], []
-        self._profiles, self._profile = {}, None
-        self._charged = self._started = clock()
+        self._tables = None         # FunctionTimes at level 'functions'
+        self._booked = {}           # step key -> seconds `book` moved to it: its functions ran under another key
         self._ended = None
+        if level == 'functions':
+            from .function_times import FunctionTimes   # this level only
+            self._tables = FunctionTimes(clock)
+        self._charged = self._started = clock()
+        if level != 'basic':        # methods of this clock only: 'basic' pays nothing for them
+            self._charge = self._charge_with_processor
+            self._processor = time.process_time()
         self._push('output', None, None, 0)
+        if self._tables is not None:
+            self._tables.start(self._charged, None)
 
     # -- spans
     def _charge(self):
-        """Book the time since the last call on the innermost span (and pass)."""
+        """Book the time since the last call on the innermost span (and pass); the clock."""
         now = self._clock()
         seconds, self._charged = now - self._charged, now
         (_part, key, _phase), entry = self._stack[-1]
         entry[1] += seconds
         self._add_to_pass(key, seconds)
+        return now
+
+    def _charge_with_processor(self):
+        processor = time.process_time()
+        self._stack[-1][1][3] += processor - self._processor
+        self._processor = processor
+        return RunTimes._charge(self)
+
+    def _timed_wait(self):
+        start = self._clock()
+        self._synchronize()
+        self._stack[-1][1][4] += self._clock() - start
 
     def _add_to_pass(self, key, seconds):
         if self._open_passes:
@@ -188,23 +213,24 @@ class RunTimes:
         if entry is None:
             if key is not None and not is_step_key(key):
                 raise ValueError(f'run times: {key!r} is no step key of the solve flow')
-            entry = self._entries[(part, key, phase)] = [0, 0.0, clock_index]
+            entry = self._entries[(part, key, phase)] = [0, 0.0, clock_index, 0.0, 0.0]
         elif clock_index > entry[2]:
             entry[2] = clock_index
         return entry
 
     def _push(self, part, key, phase, clock_index):
         entry = self._entry(part, key, phase, clock_index)
-        if self._stack:
-            self._charge()
+        now = self._charge() if self._stack else None
         entry[0] += 1
         self._stack.append(((part, key, phase), entry))
-        self._switch_profile()
+        if self._tables is not None and now is not None and key != self._stack[-2][0][1]:
+            self._tables.switch(now, key)
 
     def _pop(self):
-        self._charge()
-        self._stack.pop()
-        self._switch_profile()
+        now = self._charge()
+        (_part, key, _phase), _entry = self._stack.pop()
+        if self._tables is not None and key != self._stack[-1][0][1]:
+            self._tables.switch(now, self._stack[-1][0][1])
 
     @property
     def tells_steps_apart(self) -> bool:
@@ -221,7 +247,8 @@ class RunTimes:
     def span(self, key, phase, sync=False, queued=False):
         waits = self.synchronizes(sync, queued)
         clock_index = 0 if self._synchronize is None or not (sync or queued) else 1 if waits else 2
-        return _Span(self, key, phase, clock_index, self._synchronize if waits else None)
+        wait = None if not waits else self._synchronize if self.level == 'basic' else self._timed_wait
+        return _Span(self, key, phase, clock_index, wait)
 
     def innermost(self) -> tuple:
         """(step key, phase) of the open span, (None, None) outside every span."""
@@ -238,6 +265,9 @@ class RunTimes:
         entry[0] += 1
         entry[1] += seconds
         source[1] -= seconds
+        if self._tables is not None:
+            self._booked[key] = self._booked.get(key, 0.0) + seconds
+            self._booked[open_key] = self._booked.get(open_key, 0.0) - seconds
         self._add_to_pass(key, seconds)
         self._add_to_pass(open_key, -seconds)
 
@@ -284,76 +314,54 @@ class RunTimes:
             last.steps[key] = last.steps.get(key, 0.0) + seconds
 
     # -- function tables
-    def _switch_profile(self):
-        """Level 'functions': one cProfile per step key, on while a span of that key is the innermost one."""
-        if self.level != 'functions':
-            return
-        profile = None
-        if self._stack:
-            key = self._stack[-1][0][1]
-            profile = self._profiles.get(key)
-            if profile is None:
-                import cProfile   # this level only
-                profile = self._profiles[key] = cProfile.Profile()
-        if profile is self._profile:
-            return
-        if self._profile is not None:
-            self._profile.disable()
-        self._profile = profile
-        if profile is not None:
-            profile.enable()   # ValueError when another profiler runs on this interpreter: said, not hidden
-
-    def _functions(self) -> dict:
-        if self._profile is not None:
-            self._profile.disable()
-        tables = {}
-        for key, profile in self._profiles.items():
-            rows = []
-            for entry in profile.getstats():
-                where, name = _function_name(entry.code)
-                if not where.startswith('core/run_times.py') and '_lsprof' not in name:   # the clock itself
-                    rows.append([where, name, int(entry.callcount), round(entry.inlinetime, 6),
-                                 round(entry.totaltime, 6)])
-            rows.sort(key=lambda row: (-row[3], row[0], row[1]))
-            tables[NOT_COVERED if key is None else key] = {
-                'seconds': round(sum(row[3] for row in rows), 6), 'rows': rows[:MAX_FUNCTIONS],
-                'syncs': [row for row in rows if _SYNC_PATTERN.search(f'{row[0]} {row[1]}')][:MAX_FUNCTIONS]}
-        if self._profile is not None:
-            self._profile.enable()
+    def _functions(self, steps) -> dict:
+        """The function tables, each held against the clock of its step (`steps` of the record, None: not covered)."""
+        if self._tables is None:
+            return {}
+        tables = self._tables.tables(WHOLE_RUN, lambda step: NOT_COVERED if step is None else step)
+        for name, table in tables.items():
+            clock = (self._charged - self._started if name == WHOLE_RUN else
+                     steps[name] - self._booked.get(None if name == NOT_COVERED else name, 0.0))
+            difference = table['seconds'] + table['cost_seconds'] - clock
+            table['mismatch_seconds'] = (round(difference, 6) if abs(difference) > SUM_TOLERANCE + 0.01 * abs(clock)
+                                         else None)
         return tables
 
     # -- the record
     def close(self):
         """End the clock: later records keep its times."""
         if self._ended is None:
-            self._charge()
-            self._ended = self._charged
-            if self._profile is not None:
-                self._profile.disable()
-                self._profile = None
+            self._ended = self._charge()
+            if self._tables is not None:
+                self._tables.stop(self._ended)
 
     def record(self) -> dict:
         """The record so far (module docstring), of a run that goes on too."""
         if self.describe is not None:
             self.describe()
         if self._ended is None:
-            self._charge()
+            now = self._charge()
+            if self._tables is not None:   # book the open functions up to now
+                self._tables.switch(now, self._stack[-1][0][1])
         steps, parts = {}, {}
-        for (part, key, phase), (calls, seconds, clock_index) in self._entries.items():
+        for (part, key, phase), (calls, seconds, clock_index, processor, waits) in self._entries.items():
             totals = parts.setdefault(part, {'seconds': 0.0, 'not_covered_seconds': 0.0})
             totals['seconds'] += seconds
             if key is None:
                 totals['not_covered_seconds'] += seconds
                 continue
-            entry = steps.setdefault(key, {}).setdefault(phase, [0, 0.0, 0.0, 0])
-            _merge_phase(entry, (calls, seconds, seconds if part == 'build' else 0.0, clock_index))
+            entry = steps.setdefault(key, {}).setdefault(phase, [0, 0.0, 0.0, 0.0, 0.0, 0])
+            _merge_phase(entry, (calls, seconds, seconds if part == 'build' else 0.0, processor, waits, clock_index))
         loading = steps.get(MODEL_STEP, {}).get(LOADING_PHASE)
+        clocks = {key: sum(entry[1] for entry in phases.values()) for key, phases in steps.items()}
+        clocks[NOT_COVERED] = sum(totals['not_covered_seconds'] for totals in parts.values())
         record = {'version': VERSION, 'level': self.level, 'backend': self.backend,
                 'wall_seconds': round(self._charged - self._started, 6),
                 'not_covered_seconds': round(sum(totals['not_covered_seconds'] for totals in parts.values()), 6),
                 'parts': {name: {key: round(value, 6) for key, value in parts[name].items()}
                           for name in PARTS if name in parts},
-                'steps': {key: _step_record(phases) for key, phases in steps.items()},
+                'steps': {key: _step_record(phases, self.level != 'basic', self._synchronize is not None)
+                          for key, phases in steps.items()},
                 'passes': [{'label': item.label, 'runs': item.runs, 'seconds': round(item.seconds, 6),
                             'reused_build': item.reused_build,
                             'steps': {key: round(seconds, 6) for key, seconds in item.steps.items()}}
@@ -361,7 +369,7 @@ class RunTimes:
                 'memory': self.memory, 'machine': self.machine,
                 'first_call': {'imports_seconds': 0.0 if loading is None else round(loading[1], 6),
                                'graph_captures': self.graph_captures},
-                'functions': self._functions(), 'repeats': []}
+                'functions': self._functions(clocks), 'repeats': []}
         if self.repeats:
             record['repeats'] = [*self.repeats, repeat_record(record, cold=False)]
         return record
@@ -374,16 +382,16 @@ def repeat_record(record, cold) -> dict:
 
 
 def _merge_phase(entry, other):
-    """entry [calls, seconds, build seconds, clock index] += other."""
-    for index in range(3):
+    """entry [calls, seconds, build seconds, processor seconds, seconds in waits, clock index] += other."""
+    for index in range(5):
         entry[index] += other[index]
-    entry[3] = max(entry[3], other[3])
+    entry[5] = max(entry[5], other[5])
 
 
-def _step_record(phases) -> dict:
+def _step_record(phases, with_processor, with_waits) -> dict:
     if len(phases) > MAX_PHASES:
         kept = sorted(phases, key=lambda name: -phases[name][1])[:MAX_PHASES - 1]
-        rest = [0, 0.0, 0.0, 0]
+        rest = [0, 0.0, 0.0, 0.0, 0.0, 0]
         for name, entry in phases.items():
             if name not in kept or name == OTHER_PHASE:
                 _merge_phase(rest, entry)
@@ -391,18 +399,10 @@ def _step_record(phases) -> dict:
         phases[OTHER_PHASE] = rest
     return {'seconds': round(sum(entry[1] for entry in phases.values()), 6),
             'phases': {name: {'calls': calls, 'seconds': round(seconds, 6), 'build_seconds': round(build, 6),
-                              'clock': CLOCKS[clock_index]}
-                       for name, (calls, seconds, build, clock_index) in phases.items()}}
-
-
-def _function_name(code) -> tuple:
-    """(where, name) of a cProfile entry: 'core/grid.py:120' inside open_sol, else the last two parts of the path (no
-    folder of the user), '' for a built-in."""
-    if isinstance(code, str):
-        return '', code
-    parts = os.path.normpath(code.co_filename).split(os.sep)
-    inside = len(parts) - parts[::-1].index('open_sol') if 'open_sol' in parts[:-1] else len(parts) - 2
-    return f"{'/'.join(parts[max(inside, 0):])}:{code.co_firstlineno}", code.co_name
+                              'clock': CLOCKS[clock_index],
+                              'cpu_seconds': round(processor, 6) if with_processor else None,
+                              'wait_seconds': round(waits, 6) if with_processor and with_waits else None}
+                       for name, (calls, seconds, build, processor, waits, clock_index) in phases.items()}}
 
 
 # ---- the active clock of this thread ----
@@ -536,8 +536,8 @@ def check(record) -> None:
                 problems.append(f'{where}: {key!r} is no step key')
         return sum(seconds_of(steps, key, where) for key in steps)
 
-    if not isinstance(record, dict) or record.get('version') != VERSION:
-        raise ValueError(f'run times: no record of version {VERSION}')
+    if not isinstance(record, dict) or record.get('version') not in READABLE_VERSIONS:
+        raise ValueError(f"run times: no record of version {' or '.join(map(str, READABLE_VERSIONS))}")
     missing = [name for name in ('level', 'backend', 'parts', 'steps', 'passes', 'memory', 'machine', 'first_call',
                                  'functions', 'repeats') if name not in record]
     if missing:
@@ -580,7 +580,7 @@ def check(record) -> None:
     for item in record['repeats']:
         check_steps(item['steps'], 'repeats')
     for key in record['functions']:
-        if key != NOT_COVERED and not is_step_key(key):
+        if key not in (NOT_COVERED, WHOLE_RUN) and not is_step_key(key):
             problems.append(f'functions: {key!r} is no step key')
     if problems:
         raise ValueError('run times: ' + '; '.join(problems))

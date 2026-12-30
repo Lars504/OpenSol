@@ -1,7 +1,9 @@
 """CPU self-test of the run times (core.run_times): the clock on a made-up time, the record of a small run and of a
 failed one, and the example records that the readers of a record are tested on (`example_runs`)."""
 import json
+import sys
 import threading
+import time
 from dataclasses import replace
 
 from .schema import SelfTestCase
@@ -21,6 +23,7 @@ _BUILD_JOULE = (
 _MACHINE = {'cpu': 'example processor', 'gpu': None, 'threads': 4, 'versions': {'numpy': '2.0.0', 'scipy': '1.14.0'}}
 _MIB = 1 << 20
 _WAIT = 1e-3   # s: a made-up wait for the device in the clock checks
+_SPIN = range(200)
 
 
 class _Clock:
@@ -131,16 +134,25 @@ def example_runs() -> dict:
             ('solver:heat:linear', 'solve', 0.31, 12848), ('couplings', 'joule', 0.02, 128, slow)), waits=True))}
     functions = records['functions'][1]
     functions['level'] = 'functions'
+    solve = ['', "<method 'solve' of 'SuperLU' objects>", 27, 0.1238, 0.1238,
+             [['solvers/sparse_direct.py:812', 'superlu_solve', 27, 0.1238]]]
+    exact = {'cost_seconds': 0.0, 'mismatch_seconds': None, 'syncs': []}
+    updates = [['physics/em/solvers/fdtd_ez_2d_kernels.py:133', '_update_h_host', 12848, 2.2595, 3.6814, []],
+               ['physics/em/solvers/fdtd_ez_2d_kernels.py:257', '_update_e_host', 12848, 1.9918, 3.2698, []],
+               ['physics/em/solvers/fdtd_ez_2d_kernels.py:63', 'host_cpml_step', 51392, 1.4463, 2.2119, []]]
     functions['functions'] = {
-        'work:em': {'seconds': 8.8246, 'syncs': [], 'rows': [
-            ['physics/em/solvers/fdtd_ez_2d_kernels.py:133', '_update_h_host', 12848, 2.2595, 3.6814],
-            ['physics/em/solvers/fdtd_ez_2d_kernels.py:257', '_update_e_host', 12848, 1.9918, 3.2698],
-            ['physics/em/solvers/fdtd_ez_2d_kernels.py:63', 'host_cpml_step', 51392, 1.4463, 2.2119]]},
-        'solver:heat:linear': {'seconds': 0.1309, 'syncs': [], 'rows': [
-            ['', "<method 'solve' of 'SuperLU' objects>", 27, 0.1238, 0.1238]]},
-        'not covered': {'seconds': 0.18, 'rows': [['', '<built-in method time.sleep>', 117, 0.0093, 0.0093]],
-                        'syncs': [['core/backend.py:203', 'synchronize', 118, 0.0001, 0.0001]]}}
+        'work:em': {**exact, 'seconds': 8.8246, 'cost_seconds': 0.2865, 'rows': updates},
+        'solver:heat:linear': {**exact, 'seconds': 0.1309, 'mismatch_seconds': -0.0162, 'rows': [solve]},   # wrong
+        'not covered': {**exact, 'seconds': 0.18,
+                        'rows': [['', '<built-in method time.sleep>', 117, 0.0093, 0.0093, []]],
+                        'syncs': [['core/backend.py:203', 'synchronize', 118, 0.0001, 0.0001, []]]},
+        'whole run': {**exact, 'seconds': 9.2, 'cost_seconds': 0.3, 'rows': [*updates, solve]}}
     records['split'][1]['level'] = 'split'
+    for _key, step in (*functions['steps'].items(), *records['split'][1]['steps'].items()):
+        for phase in step['phases'].values():
+            phase['cpu_seconds'] = 0.75 * phase['seconds']
+    for phase in records['split'][1]['steps']['work:em']['phases'].values():
+        phase['wait_seconds'] = 0.5 * phase['seconds']
     records['time_dependent'][1]['repeats'] = [
         {'cold': index == 0, 'wall_seconds': wall, 'steps': {'work:em': step, 'solver:heat:linear': 0.271}}
         for index, (wall, step) in enumerate(((7.551, 6.858), (7.402, 6.861), (7.318, 6.790)))]
@@ -211,11 +223,14 @@ def _check_clock(checks):
                 with times.span('work:em', phase, **flags):
                     clock.pass_time(1.0)
         phases = times.record()['steps']['work:em']['phases']
+        if level == 'split':   # the wait at its start is time of what is around a span
+            waited = [phase['wait_seconds'] for phase in phases.values()]
         clocks[level] = (len(waits), *((phases[name]['clock'], round(phases[name]['seconds'], 6)) for name in phases))
     slow = 2 if run_times.SYNC_SLOW_STEPS else 0
     checks.add('waits_by_level', clocks == {
         'basic': (slow, ('exact', 1.0), ('synced', 1.0 + _WAIT) if slow else ('queued', 1.0), ('queued', 1.0)),
         'split': (4, ('exact', 1.0), ('synced', 1.0 + _WAIT), ('synced', 1.0 + _WAIT))}, value=str(clocks))
+    checks.add('wait_seconds', waited == [0.0, _WAIT, _WAIT], value=waited)
 
     with run_times.recording(clock=clock) as times:   # the limits of a record
         with run_times.pass_('outer'):
@@ -240,6 +255,57 @@ def _check_clock(checks):
     names = {key: ' '.join(row[1] for row in table['rows']) for key, table in tables.items()}
     checks.add('function_tables', 'sorted' in names['work:em'] and 'dumps' in names['work:heat']
                and 'dumps' not in names['work:em'], value=names)
+
+
+def _spin(seconds):
+    end = time.perf_counter() + seconds
+    while time.perf_counter() < end:
+        sum(_SPIN)
+
+
+def _check_function_tables(checks):
+    """Calls and returns of other threads while a table is kept (cProfile booked them on the computing thread), a step
+    inside an open function, and a table whose hook another program took out."""
+    from ..core import run_times
+    stop = threading.Event()
+
+    def look():
+        while not stop.wait(1e-4):
+            sorted(_SPIN)
+    threads = [threading.Thread(target=look) for _ in range(2)]
+    with run_times.recording('functions') as times:
+        for thread in threads:
+            thread.start()
+        with run_times.span('work:em', 'step'):
+            _spin(0.02)
+            with run_times.span('work:heat', 'step'):
+                _spin(0.01)
+            _spin(0.02)
+        stop.set()
+        for thread in threads:
+            thread.join()
+    record = times.record()
+    run_times.check(record)
+    tables = record['functions']
+    rows = {(key, row[1]): row for key, table in tables.items() for row in table['rows']}
+    total, spin = 'whole run', '<built-in method builtins.sum>'
+    checks.add('other_threads_not_in_the_table', ('work:em', '<built-in method builtins.sorted>') not in rows
+               and all(table['mismatch_seconds'] is None for table in tables.values())
+               and 0.04 <= rows['work:em', '_spin'][4] <= 1.01 * record['steps']['work:em']['seconds']
+               and rows[total, '_spin'][2] == 3 and rows['work:em', '_spin'][2] == 2,
+               value={key: {**table, 'rows': table['rows'][:4]} for key, table in tables.items()})
+    checks.add_relative('rows_and_cost_are_the_clock', tables[total]['seconds'] + tables[total]['cost_seconds'],
+                        record['wall_seconds'], 1e-3)
+    callers = rows[total, spin][5]
+    checks.add('callers', callers[0][1] == '_spin' and callers[0][2] == rows[total, spin][2]
+               and rows['work:em', '_spin'][5] == [], value=callers)
+    checks.add('processor_time', all(phase['cpu_seconds'] is not None and phase['wait_seconds'] is None
+                                     for step in record['steps'].values() for phase in step['phases'].values()))
+    with run_times.recording('functions') as times, run_times.span('work:em', 'step'):
+        sys.setprofile(None)
+        _spin(0.005)
+    lost = times.record()['functions']['work:em']['mismatch_seconds']
+    checks.add('a_wrong_table_says_so', lost is not None and lost < -0.004, value=lost)
 
 
 def _check_solver_spans(checks):
@@ -276,6 +342,20 @@ def _check_solver_spans(checks):
             pass
         parts[level] = sorted(times.record()['steps']['work:em']['phases'])
     checks.add('step_parts_at_split_only', parts == {'basic': ['step'], 'split': ['step', 'walls']}, value=str(parts))
+    from ..solvers.pcg import PCGSolver
+    found = {}
+    for level in run_times.LEVELS:   # a preconditioner timed apart at 'split', the same solution everywhere
+        solver, solution = PCGSolver(tolerance=1e-10, backend='cpu'), np.zeros(30)
+        solver.flow_step = step
+        laplacian = scipy.sparse.diags([-1.0, 4.0, -1.0], [-1, 0, 1], shape=(30, 30), format='csr')
+        solver.factorize(laplacian, lambda residual, out: np.multiply(residual, 0.25, out=out))
+        with run_times.recording(level) as times:
+            solver.solve(block[:, 0], solution)
+        phases = times.record()['steps'][step]['phases']
+        found[level] = (sorted(phases), solution.tobytes())
+    checks.add('preconditioner_apart_at_split_only', [found[level][0] for level in run_times.LEVELS] == [
+        ['solve'], ['preconditioner', 'solve'], ['solve']] and len({entry[1] for entry in found.values()}) == 1,
+        value=[entry[0] for entry in found.values()])
     checks.add('no_graphs_on_the_cpu', not StepGraphCache(np, 1, 'test').enabled)
 
 
@@ -367,7 +447,11 @@ def _check_flow_times(checks, name, flow, record):
     checks.add(f'page_{name}', 'Where the time went' in page and 'Measured time' in details
                and all(box_lines(flow, step)[1] for step in flow.steps)
                and ('This run failed' in page) == (name == 'failed')
-               and ('Functions of this box' in details) == (record['level'] == 'functions')
+               and ('Functions of this box' in details) == ('Functions of the whole run' in page)
+               == ('This table is wrong' in details) == ('called by <code>superlu_solve' in details)
+               == (record['level'] == 'functions')
+               and ('Processor time' in details) == (record['level'] != 'basic')
+               and ('waiting for the graphics card</span>' in details) == (record['level'] == 'split')
                and ('stepped together' in details) == bool(flow.run.shared))
     if name == 'failed':
         run = replace(flow.run, message='<b>&')
@@ -377,6 +461,7 @@ def _check_flow_times(checks, name, flow, record):
 def _check_run_times(_results_by_name):
     checks = SubChecks()
     _check_clock(checks)
+    _check_function_tables(checks)
     _check_solver_spans(checks)
     _check_examples(checks)
     _check_runs(checks)
@@ -389,7 +474,8 @@ RUN_TIMES_SELFTEST_CASES = (
         label='Run times: where the time of a run went',
         description='CPU, inside the check: spans, booked seconds, passes and parts on a made-up clock add up to the '
                     'wall time, also when a build fails, a thread without a clock is not timed, waits for the device '
-                    'follow the level, and the limits of the record hold; made-up example records of every kind of run '
+                    'follow the level, and the limits of the record hold; function tables add up to the clock while other '
+                    'threads work, and say so when they do not; made-up example records of every kind of run '
                      'fit the boxes of the solve flow of their templates, whose times add up to the wall time on the page '
                      'and in the saved file; the heated_slab template (run twice) records its build by box, its memory '
                      'and the computer, a direct solver its work, and '

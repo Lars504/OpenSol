@@ -7,7 +7,7 @@ import math
 from dataclasses import dataclass
 
 from ..core.gpu_memory import format_bytes
-from ..core.run_times import NOT_COVERED
+from ..core.run_times import NOT_COVERED, WHOLE_RUN
 from ..core.solve_method import TERMS
 from ..core.time_estimate import format_seconds
 from ..model.flow_times import NOT_COVERED_LIMIT, seconds_range
@@ -505,10 +505,10 @@ def overview_html(flow, measured_note='') -> str:
 
 
 def totals_html(flow, measured_note='') -> str:
-    """Where the time of the run went (a run with run times: boxes, passes, functions of the time in no box), the
-    totals, the largest memory items, the measured note, the notes and how to read them."""
+    """Where the time of the run went (a run with run times: boxes, passes, functions of the whole run and of the time
+    in no box), the totals, the largest memory items, the measured note, the notes and how to read them."""
     parts = ['<h3>Solve flow totals</h3>', status_html(flow), where_html(flow), run_facts_html(flow), passes_html(flow),
-             functions_html(flow, NOT_COVERED),
+             functions_html(flow, WHOLE_RUN), functions_html(flow, NOT_COVERED),
              '<h4>Totals</h4>' if flow.run is not None else '',
              _totals_table(flow) if flow.totals else '<p>No estimates.</p>', _largest_html(flow)]
     if flow.study_rest is not None and not any(step.study_rest is not None for step in flow.steps):
