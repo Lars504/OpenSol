@@ -13,6 +13,7 @@ from .definition_common import (COMMON_SETTINGS, FILM_GRIDS, FILM_TYPE_NAME, LOA
                                 film_feature, film_validation, held_edge_feature, on_vibrating_solid, scalar_names,
                                 scalars_help, solver_settings)
 from .definition_estimates import memory_estimate, time_estimate
+from .definition_goals import VORTEX_GOALS
 from .definition_topics import (AUTOMATIC_RESULTS, set_up_topics, topic_features, topic_issues, topic_scalars,
                                 topic_settings, topic_slots, topic_studies)
 from .definition_wall_in_time import SOLID_MOTION
@@ -171,9 +172,10 @@ def _selftest_cases():
 
 
 def register(registry):
-    """Every superfluid film type, their templates, then the self-test loader."""
+    """Every superfluid film type, their templates and goals, then the self-test loader."""
     for physics_type in (SUPERFLUID_FILM, AXISYMMETRIC_FILM, SURFACE_FILM):
         registry.register_physics(physics_type)
     for key, label, description, factory, summary in TEMPLATES + SURFACE_TEMPLATES:
         registry.register_template(key, label, description, factory, summary=summary)
+    registry.register_goals(VORTEX_GOALS)
     registry.register_selftests(_selftest_cases)

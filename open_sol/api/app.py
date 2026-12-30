@@ -29,7 +29,7 @@ def run_app(model, out_dir, values=None, progress=None, backend=None, max_wall_t
     inputs = app_values(spec, values)
     out_dir = Path(out_dir)
     results = run(app_run_spec(spec, inputs), out_dir=out_dir, progress=progress, backend=backend,
-                  max_wall_time=max_wall_time, save_arrays=False, snapshots=False)
+                  max_wall_time=max_wall_time, save_arrays=False, snapshots=False, raise_on_failure=False)
     try:
         record = _run_record(spec, inputs, results, out_dir / APP_IMAGE_FOLDER)
     finally:

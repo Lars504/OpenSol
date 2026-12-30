@@ -46,9 +46,9 @@ _STUDY_SUMMARY_KEYS = ('optimization', 'noise_frequencies', 'n_modes', 'n_resona
 
 
 class RunError(PicklableError, Exception):
-    """A run that failed, from run() without out_dir or with raise_on_failure: message, traceback (text), warnings of
-    the build and the run before it, errors (each different one once), results (the closed Results of raise_on_failure:
-    summary(), log and what was computed; else None). The text of the exception holds the errors and the warnings.
+    """A run that failed, from run(): message, traceback (text), warnings of the build and the run before it, errors
+    (each different one once), results (the closed Results: summary(), log and what was computed; None when a study
+    failed without out_dir). The text of the exception holds the errors and the warnings.
     Sent from a worker process it keeps all but results, which arrives as None: read the run directory instead."""
 
     not_sent = ('results',)
@@ -71,7 +71,7 @@ def _warnings_text(messages) -> str:
 
 # ---- run ----
 def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, save_arrays=True,
-        parameters=None, backend=None, snapshots=True, html=False, raise_on_failure=False) -> 'Results':
+        parameters=None, backend=None, snapshots=True, html=False, raise_on_failure=None) -> 'Results':
     """Build + run a spec on this thread, blocking (never next to a GUI BackendWorker in one process) -> Results; spec:
     a ModelSpec, a dict in the form of the model file, or the path of one; progress: True prints short lines, those of
     the running study at most every 2 s (ProgressPrinter to stdout), or callable(event), which gets every event but
@@ -81,12 +81,17 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
     (StudyType.final_state_settings, not kept in model.json). html True
     (<out_dir>/<name>.html) or a path: writes the web page of Results.export_html() while the run is live; an
     eigenfrequency run without a mode_shapes feature gets one (schema.with_gui_run_features, kept in model.json). With
-    out_dir it always writes summary.json + log.txt (a failed report write: status 'failed'); without, a failed build
-    re-raises, a failed run raises RunError (no GPU budget: RuntimeError).
+    out_dir it always writes summary.json + log.txt (a failed report write: status 'failed').
 
-    With out_dir a failed run returns too: look at Results.status before its values ('completed'; 'partial': values of
-    a sweep failed; 'failed'; 'timeout', 'cancelled': stopped). raise_on_failure True raises RunError for 'failed' and
-    'partial' instead, after the report is written, with .errors and the closed .results."""
+    A run that fails completely (invalid model, failed build, failed study: status 'failed') raises RunError, with
+    out_dir after the report is written, with .errors and the closed .results. Every other run returns: look at
+    Results.status before its values ('completed'; 'partial': values of a sweep failed; 'timeout', 'cancelled':
+    stopped). raise_on_failure sets when it raises: None (default) for 'failed'; True for 'partial' too; False never:
+    with out_dir a failed run returns its Results with status 'failed'. Without out_dir there is no report to look at:
+    whatever raise_on_failure is, an invalid model or a failed build raises its own exception (ValueError, KeyError of
+    an unknown parameter, ModelError, no GPU budget: RuntimeError) and a failed study RunError."""
+    if raise_on_failure not in (None, True, False):
+        raise ValueError(f'raise_on_failure must be None, True or False, got {raise_on_failure!r}')
     if progress is True:
         progress = ProgressPrinter()
     max_wall_time = None if max_wall_time is None else float(max_wall_time)
@@ -157,10 +162,15 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
     if interrupted is not None:
         _after_interrupt(collector, tracker, results, out_dir, written_files)
         raise interrupted
-    if raise_on_failure and results.status in ('failed', 'partial'):
+    if results.status in {None: ('failed',), True: ('failed', 'partial'), False: ()}[raise_on_failure]:
         results.close()   # nobody else will: the exception keeps its host copies only
-        raise RunError(results.summary().get('message') or f'the run ended {results.status}', outcome.traceback,
-                       collector.warnings, collector.errors, results)
+        summary = results.summary()
+        error = RunError(summary.get('message') or f'the run ended {results.status}',
+                         summary.get('traceback') or outcome.traceback, collector.warnings, collector.errors, results)
+        if out_dir is not None:
+            error.add_note(f'The report of the run is in {out_dir}; raise_on_failure=False returns its Results '
+                           'instead of raising.')
+        raise error
     return results
 
 

@@ -7,11 +7,11 @@ import re
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from functools import cache
-from pathlib import Path
+from itertools import chain
 
 from . import describe as reference_text
+from .describe_goals import EXAMPLES_DIR, goal_lines, step_text, table_blocks
 
-EXAMPLES_DIR = Path(__file__).resolve().parents[2] / 'examples'   # repository checkout only (examples/README.md)
 MAX_HITS = 10            # entries a search or a list of owners shows (the record's n_hits counts all)
 MAX_SUGGESTIONS = 5
 MAX_TOOLS = 4            # Python tools shown under the hits of a search
@@ -34,12 +34,23 @@ SYNONYMS = {
     'sic': ('carbide',), 'solidification': ('melting', 'latent'), 'sonar': ('acoustic',),
     'spdc': ('parametric',), 'stiction': ('adhesion',), 'ultrasound': ('acoustic',), 'vapor': ('vapour',),
     'verdet': ('faraday',), 'warpage': ('bending', 'curvature')}
+# Words the texts have, but in another sense beside a certain word: {that word: {word: (what the texts say then)}}. They
+# count only in a query with both, so 'carrier lifetime' and 'detection limit' stay as they are (same selftest), and
+# less than the word itself (_SENSE_SHARE).
+_STAY, _DETECT = ('trap', 'held', 'motion'), ('splitting', 'coupling', 'response')
+SENSES = {'vortex': {**dict.fromkeys(('dwell', 'residence', 'lifetime'), _STAY),
+                     **dict.fromkeys(('detect', 'detection', 'detector', 'readout', 'sensing', 'sensor'), _DETECT)}}
+_SENSE_SHARE = 0.35
+# Weight of an entry with Entry.subjects in a search that names none of them, and its highest score over the best other
+# hit: with the bonus of _search for a sentence (up to 1.5) it stays behind that one.
+_OFF_SUBJECT, _OFF_SUBJECT_TOP = 0.3, 0.6
 _STOP_WORDS = frozenset('a an and are as at be between by can do does for from get give how i in into is it make me my '
                         'of on one or set show that the there this to two use using want what when where which with'
                         .split())
 # entry kind -> rank weight: what one writes into a model before its parts, then examples
 _KIND_WEIGHTS = {'physics type': 1.25, 'feature': 1.2, 'feature of every physics type': 1.2, 'coupling type': 1.2,
-                 'study type': 1.2, 'solver type': 1.0, 'geometry kind': 1.0, 'library material': 1.0, 'chapter': 1.1,
+                 'study type': 1.2, 'goal': 1.0, 'solver type': 1.0, 'geometry kind': 1.0,
+                 'library material': 1.0, 'chapter': 1.1,
                  'template': 0.85, 'example': 0.85, 'setting': 0.85, 'material property': 0.85, 'parameter': 0.8,
                  'result column': 0.7, 'mesh setting': 1.0}
 _DEFAULT_KIND_WEIGHT = 0.8
@@ -80,6 +91,7 @@ class Entry:
     lines: list | dict | None = None
     data: object = None
     aliases: tuple = ()       # further names it answers to
+    subjects: tuple = ()      # words of which a search should have one, else it ranks low (_OFF_SUBJECT); (): none
     words: dict = field(default_factory=dict)   # stem -> weight of the best place it stands in, filled by _Index
 
 
@@ -87,10 +99,12 @@ class Entry:
 def _entries(reference):
     """Every Entry of a reference dict (all sections; selftests are left out: listing them imports every case)."""
     found = []
-    for topic, title in (('spec', 'Model spec'), ('expressions', 'Expressions'), ('geometry', 'Geometry'),
+    for topic, title in (('goals', 'Goals'), ('spec', 'Model spec'), ('expressions', 'Expressions'),
+                         ('geometry', 'Geometry'),
                          ('materials', 'Materials'), ('mesh', 'Mesh'), ('solvers', 'Solvers'),
                          ('templates', 'Templates'), ('results', 'Results, reports and files')):
         found.append(Entry(topic, 'chapter', topic, title, reference[topic]['about']))
+    _add_goals(found, reference['goals'])
     _add_model_entries(found, reference)
     for feature in reference['shared_features'].values():
         _add_type(found, feature['name'], 'feature of every physics type', feature, '')
@@ -108,6 +122,20 @@ def _entries(reference):
                            lines=lines, data=item))
     _add_examples(found)
     return found
+
+
+def _add_goals(found, section):
+    """The tables of the chapter 'goals' and each goal in them."""
+    for table in section['tables'].values():
+        topic = f"goals.{table['name']}"
+        found.append(Entry(topic, 'goals', table['name'], table['label'], table['about'], 'goals',
+                           reference_text._markdown(table_blocks(table)).split('\n')[:-1], table,
+                           subjects=table['subjects']))
+        for goal in table['goals'].values():
+            steps = '; then '.join(map(step_text, goal['steps']))
+            found.append(Entry(f"{topic}.{goal['name']}", 'goal', goal['name'], goal['label'],
+                               f"{steps}. {goal['text']}".replace('`', ''), f"goals {table['label']}", goal_lines(goal),
+                               goal, subjects=table['subjects']))
 
 
 def _add_model_entries(found, reference):
@@ -519,8 +547,8 @@ def _tools_block(head, shown):
     return _text([head], shown, 'Read one: python -m open_sol describe <name>.')
 
 
-_SECTIONS = {'spec', 'expressions', 'geometry', 'materials', 'mesh', 'solvers', 'shared_features', 'physics_types',
-             'coupling_types', 'study_types', 'templates', 'results'}
+_SECTIONS = {'goals', 'spec', 'expressions', 'geometry', 'materials', 'mesh', 'solvers', 'shared_features',
+             'physics_types', 'coupling_types', 'study_types', 'templates', 'results'}
 _READ_MORE = 'Read one: python -m open_sol describe <topic>; fewer hits: add words, e.g. a physics type.'
 
 
@@ -814,17 +842,19 @@ def _similarity(matcher, name):
 
 # ---- word search ----
 def _query_stems(index, words):
-    """[stems that satisfy a query word (its own, the one joined with its neighbour, SYNONYMS)] per word, notes on
+    """[stems that satisfy a query word (its own, the one joined with its neighbour, SYNONYMS, SENSES)] per word, notes on
     words not found, whether a word was taken for a mistyped one, and what to call the ones searched ('the word')."""
     typed = ' '.join(words).lower().translate(_BLANKED).split()
     asked = list(dict.fromkeys(word for word in typed if word not in _STOP_WORDS)) or typed
     alternatives, notes, missing, is_guess = [], [], [], False
+    senses = _senses({_stem(word) for word in asked})
     for position, word in enumerate(asked):
         stems = [_stem(word)] if _stem(word) in index.by_stem else []
         for pair in (asked[position - 1:position + 1], asked[position:position + 2]):
             if len(pair) == 2 and _stem(''.join(pair)) in index.by_stem:
                 stems.append(_stem(''.join(pair)))
-        others = SYNONYMS.get(word, SYNONYMS.get(word.removesuffix('s'), ()))
+        table = {**SYNONYMS, **senses}
+        others = table.get(word, table.get(word.removesuffix('s'), ()))
         if others:
             notes.append(f"For {word!r} the texts say {' / '.join(others)}.")
             stems += [_stem(other) for other in others]
@@ -841,6 +871,11 @@ def _query_stems(index, words):
         notes.append(f"No text has: {', '.join(missing)}.")
     return alternatives, notes, is_guess, ('all the' if len(alternatives) > 1 else 'the') + (
         ' other' if missing else '') + (' words' if len(alternatives) > 1 else ' word')
+
+
+def _senses(stems) -> dict:
+    """{word: (what the texts say)} of SENSES in a query with these stems."""
+    return {word: others for beside, senses in SENSES.items() if beside in stems for word, others in senses.items()}
 
 
 def _closest_word(index, word):
@@ -871,16 +906,22 @@ def _search(index, stems, kinds=()):
     if not stems:
         return []
     count = sum(entry.kind in kinds for entry in index.entries) if kinds else len(index.entries)
+    senses = {_stem(word): {_stem(other) for other in others}
+              for word, others in _senses({group[0] for group in stems}).items()}
+    shares = [{stem: _SENSE_SHARE if stem in senses.get(group[0], ()) else 1.0 for stem in group} for group in stems]
     rarity = {stem: math.log(1.0 + count / len(holders[stem])) for group in stems for stem in group}
-    weights = [min(rarity[stem] for stem in group) for group in stems]
+    weights = [min(rarity[stem] for stem, share in group.items() if share == 1.0) for group in shares]
     total = sum(weights)
     scores, candidates = [], dict.fromkeys(entry for group in stems for stem in group for entry in holders[stem])
-    any_whole = any(_has_all(entry, stems) for entry in candidates)
+    asked_stems = {group[0] for group in stems}
+    off_subject = {entry for entry in candidates
+                   if entry.subjects and asked_stems.isdisjoint(map(_stem, entry.subjects))}
+    any_whole = any(_has_all(entry, stems) for entry in candidates if entry not in off_subject)
     by_rarity = bool(kinds) and not any_whole
     for entry in candidates:
         found = score = 0.0
-        for group, weight in zip(stems, weights):
-            place = max((entry.words.get(stem, 0.0) for stem in group), default=0.0)
+        for group, weight in zip(shares, weights):
+            place = max(share * entry.words.get(stem, 0.0) for stem, share in group.items())
             if place:
                 found += weight
                 score += weight * place
@@ -892,8 +933,14 @@ def _search(index, stems, kinds=()):
         exponent = 1.0 if names and asked == len(names) and entry.kind in _NAMED_KINDS else 2.0
         exponent += 0.0 if any_whole else 1.0
         score *= (found / total) ** exponent * _KIND_WEIGHTS.get(entry.kind, _DEFAULT_KIND_WEIGHT)
+        if entry in off_subject:
+            score *= _OFF_SUBJECT
         score *= 1.0 - 0.002 * len(entry.topic)   # of equals the plainest: em_fdtd_ez before em_fdfd_nonlinear
         scores.append((round(found / total, 6) if by_rarity else 0.0, score, entry))
+    if off_subject:
+        top = max((score for _, score, entry in scores if entry not in off_subject), default=math.inf)
+        scores = [(held, min(score, _OFF_SUBJECT_TOP * top) if entry in off_subject else score, entry)
+                  for held, score, entry in scores]
     scores.sort(key=lambda item: (-item[0], -item[1]))
     ranked = []
     for position, (held, score, entry) in enumerate(scores):
@@ -942,7 +989,15 @@ _CHECKED_LOOKUPS = (   # query, answer, topic among the first three hits
     ('vortex_motion trap_table', 'topics', 'superfluid_film.trap_table'),
     ('heat superfluid_film.film', 'topics', 'heat'), ('heat fluid_flow', 'search', 'heat_fluid'),
     ('mesh triangles', 'entry', 'mesh.triangles'),
-    ('Results.field', 'entry', 'results.python_api.field'))
+    ('Results.field', 'entry', 'results.python_api.field'),
+    ('goals.time_held', 'entry', 'goals.helium_vortices.time_held'),
+    ('dwell time', 'search', 'charged_particle_tracing.dwell_time'),
+    ('vortex dwell time', 'search', 'goals.helium_vortices.time_held'),
+    ('vortex lifetime', 'search', 'goals.helium_vortices.time_held'),
+    ('carrier lifetime', 'search', 'drift_diffusion.lifetime'),
+    ('residence time', 'search', 'particles_electrostatics_space_charge'),
+    ('vortex readout', 'search', 'goals.helium_vortices.light_spot'),
+    ('detection limit', 'search', 'noise_equivalent_input.measurement'))
 _CHECKED_TOOLS = (    # query, answer, tool among the first two of them
     ('KerrResonator', 'tool', 'open_sol.circuit.KerrResonator'),
     ('KerrResonator.steady_state', 'tool', 'open_sol.circuit.KerrResonator.steady_state'),
@@ -954,8 +1009,8 @@ _CHECKED_MODELS = ('superfluid_silica_disk', 'superfluid_disk_resonator', 'super
 
 def lookup_problems(registry) -> list:
     """What selftest api_reference_current finds wrong here: a look-up of _CHECKED_LOOKUPS that misses its topic, a
-    SYNONYMS word the reference has by now, an equivalent it lacks (example models left out of both), a sentence cut
-    at a dot inside it, a Python tool not found."""
+    SYNONYMS word the reference has by now, an equivalent it lacks, a word of SENSES it lacks (example models left out
+    of all three), a sentence cut at a dot inside it, a Python tool not found."""
     from .describe_tools import tool_problems   # it builds on this module
     entries = _entries(reference_text._checked_reference(registry, _SECTIONS))
     index = _Index([entry for entry in entries if entry.kind != 'example'])
@@ -963,6 +1018,9 @@ def lookup_problems(registry) -> list:
                 if _stem(word) in index.by_stem]
     problems += [f'SYNONYMS: no text has {other!r} (for {word!r})' for word, others in SYNONYMS.items()
                  for other in others if _stem(other) not in index.by_stem]
+    problems += [f'SENSES: no text has {word!r}' for beside, senses in SENSES.items()
+                 for word in dict.fromkeys((beside, *senses, *chain.from_iterable(senses.values())))
+                 if _stem(word) not in index.by_stem]
     if (shown := first_sentence(f'{_CHECKED_SENTENCE} More text.')) != _CHECKED_SENTENCE:
         problems.append(f'first sentence cut: {shown!r}')
     for query, answer, topic in _CHECKED_LOOKUPS:

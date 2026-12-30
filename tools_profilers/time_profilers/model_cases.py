@@ -128,7 +128,7 @@ def run_model(case, registry, run_dir) -> dict:
     node = assign_solver(spec, case['physics'], case['role'], case['solver_type'], case['values'], registry)
     started = time.perf_counter()
     results = api.run(spec, out_dir=run_dir, backend=case['backend'], parameters=_run_parameters(case) or None,
-                      save_arrays=False)
+                      save_arrays=False, raise_on_failure=False)
     try:
         run_status = results.status
     finally:
