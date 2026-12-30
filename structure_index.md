@@ -6,50 +6,50 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 - open_sol/: lines 54-58
 - open_sol/api/: lines 60-74
-- open_sol/app_state/: lines 76-127
-- open_sol/circuit/: lines 129-143
-- open_sol/core/: lines 145-230
-- open_sol/coupling/: lines 232-308
-- open_sol/fem/: lines 310-425
-- open_sol/gui/: lines 427-463
-- open_sol/io/: lines 465-473
-- open_sol/laser/: lines 475-482
-- open_sol/materials/: lines 484-553
-- open_sol/mesh_study/: lines 555-565
-- open_sol/method_compare/: lines 567-576
-- open_sol/model/: lines 578-735
-- open_sol/photonic_circuit/: lines 737-756
-- open_sol/photonic_link/: lines 758-772
-- open_sol/physics/: lines 774-778
-- open_sol/physics/acoustics/: lines 780-833
-- open_sol/physics/ale/: lines 835-841
-- open_sol/physics/em/: lines 843-995
-- open_sol/physics/em/solvers/: lines 997-1021
-- open_sol/physics/em3d/: lines 1023-1120
-- open_sol/physics/eme/: lines 1122-1143
-- open_sol/physics/fluid/: lines 1145-1176
-- open_sol/physics/heat/: lines 1178-1222
-- open_sol/physics/magnetic/: lines 1224-1390
-- open_sol/physics/mechanics/: lines 1392-1671
-- open_sol/physics/membrane/: lines 1673-1709
-- open_sol/physics/migration/: lines 1711-1719
-- open_sol/physics/moisture/: lines 1721-1729
-- open_sol/physics/nlfd/: lines 1731-1764
-- open_sol/physics/particles/: lines 1766-1774
-- open_sol/physics/pde/: lines 1776-1788
-- open_sol/physics/potential/: lines 1790-1883
-- open_sol/physics/semiconductor/: lines 1885-1957
-- open_sol/physics/species/: lines 1959-1968
-- open_sol/physics/superfluid/: lines 1970-2100
-- open_sol/plane_wave/: lines 2102-2108
-- open_sol/quantum/: lines 2110-2126
-- open_sol/quantum_well/: lines 2128-2135
-- open_sol/rcwa/: lines 2137-2146
-- open_sol/solvers/: lines 2148-2176
-- open_sol/thin_film/: lines 2178-2184
-- open_sol/times_report/: lines 2186-2194
-- open_sol/viz/: lines 2196-2215
-- open_sol/web/: lines 2217-2255
+- open_sol/app_state/: lines 76-129
+- open_sol/circuit/: lines 131-145
+- open_sol/core/: lines 147-232
+- open_sol/coupling/: lines 234-310
+- open_sol/fem/: lines 312-427
+- open_sol/gui/: lines 429-465
+- open_sol/io/: lines 467-475
+- open_sol/laser/: lines 477-484
+- open_sol/materials/: lines 486-555
+- open_sol/mesh_study/: lines 557-567
+- open_sol/method_compare/: lines 569-578
+- open_sol/model/: lines 580-737
+- open_sol/photonic_circuit/: lines 739-758
+- open_sol/photonic_link/: lines 760-774
+- open_sol/physics/: lines 776-780
+- open_sol/physics/acoustics/: lines 782-835
+- open_sol/physics/ale/: lines 837-843
+- open_sol/physics/em/: lines 845-997
+- open_sol/physics/em/solvers/: lines 999-1023
+- open_sol/physics/em3d/: lines 1025-1122
+- open_sol/physics/eme/: lines 1124-1145
+- open_sol/physics/fluid/: lines 1147-1178
+- open_sol/physics/heat/: lines 1180-1224
+- open_sol/physics/magnetic/: lines 1226-1392
+- open_sol/physics/mechanics/: lines 1394-1673
+- open_sol/physics/membrane/: lines 1675-1711
+- open_sol/physics/migration/: lines 1713-1721
+- open_sol/physics/moisture/: lines 1723-1731
+- open_sol/physics/nlfd/: lines 1733-1766
+- open_sol/physics/particles/: lines 1768-1776
+- open_sol/physics/pde/: lines 1778-1790
+- open_sol/physics/potential/: lines 1792-1885
+- open_sol/physics/semiconductor/: lines 1887-1959
+- open_sol/physics/species/: lines 1961-1970
+- open_sol/physics/superfluid/: lines 1972-2102
+- open_sol/plane_wave/: lines 2104-2110
+- open_sol/quantum/: lines 2112-2128
+- open_sol/quantum_well/: lines 2130-2137
+- open_sol/rcwa/: lines 2139-2148
+- open_sol/solvers/: lines 2150-2178
+- open_sol/thin_film/: lines 2180-2186
+- open_sol/times_report/: lines 2188-2196
+- open_sol/viz/: lines 2198-2217
+- open_sol/web/: lines 2219-2258
 
 ## open_sol/
 
@@ -120,6 +120,8 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `results_tabs.py`: Data of the Probes, Spectra, Far field, DFT and Curves & tables result views both GUIs share (Qt gui.results_spectra / gui.results, browser web.results_api): which results each tab lists, their plots as xy dicts ...
 - `results_text.py`: Texts of the results views both GUIs share (Qt gui.results* / gui.helpers, browser web.results_api): display labels, durations, study and build summaries, the out-of-date banner causes, the running sweep value / mesh refinement level ...
 - `run_compare.py`: Compare runs rules (the browser's Compare runs view: web.compare_api, static/compare.js), Qt-free: what differs between the runs' models (labelled rows, only where they differ) and their solver choices, what each run cost (times, memory, ...
+- `run_history_charts.py`: Drawings of the Performance view (run_history_view holds its rules and texts): SVG for the page, its colours CSS variables that follow the theme, or for a saved picture with a heading, a legend and light colours.
+- `run_history_view.py`: Rules and texts of the Performance view (the browser's page of the run history: web.performance_api): which runs are listed, how they are ordered, what is told about a change, and the sums of a module.
 - `run_status.py`: Run status texts both GUIs show (Qt gui.main_window, browser web.server -> `run_status` event): the toolbar progress line and bar, the Progress tab rows (`PROGRESS_FIELDS`) and build-memory table, the memory gauge text and tooltip, and the ...
 - `signals.py`: Qt-free synchronous signals for the shared model document: `Signal(*types)` as a class attribute gives every instance its own signal with connect / disconnect / emit (the QtCore.Signal call shape the Qt GUI uses); no threads, no queue.
 - `study_form.py`: Qt-free rules of the study form both GUIs share (gui.settings_panel aliases them, web.forms_schema describes its study form with them): the sweep, stored cut plane and mesh refinement Params and texts, the sweep preview, the refinement ...
@@ -2239,6 +2241,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `mesh_api.py`: Element mesh store and model estimates for the browser (the mesh form's estimate texts; the shared app_state.mesh_store.ElementMeshStore that gui.mesh_preview wraps for Qt).
 - `method_compare_api.py`: Compare methods routes of the browser GUI (static/method_compare.js, opened by the solve flow): the choices of one solver box of the model, run one after the other in processes of their own (method_compare.runner) while the GUI stays ...
 - `model_view.py`: Qt-free views of the document for the browser: the model tree and its context menus (app_state.tree, the Qt tree's data; routes /api/tree/*), issues mapped to tree nodes, the template list, example file paths and the generic spec-key ...
+- `performance_api.py`: Performance routes of the browser GUI (static/performance.js): the run history of this computer as first, previous and current run of one model, of one module and of all modules
 - `plot_export.py`: Export plot of the browser's curve plots (static/plot.js): POST /api/plot/export writes the figure as the screen drew it (WYSIWYG, like gui.plot_controls.PlotPanel.export) through viz.curve_figure.save_curve_figure.
 - `results_api.py`: Results routes of the web server (the data side of gui.results* and of MainWindow's View in browser): the result views of the current run, session / snapshot / kept sweep value / live / DFT field replies with their colour limits, replay ...
 - `results_views.py`: Server half of the browser Results panel's curve views (gui.plot_view.ResultPlotView and the tab hooks of gui.results / results_spectra / results_sweep): the session's feature results fetched once per build / study, the live probe series, ...
