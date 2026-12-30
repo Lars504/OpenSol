@@ -6,48 +6,48 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 - open_sol/: lines 52-56
 - open_sol/api/: lines 58-72
-- open_sol/app_state/: lines 74-124
-- open_sol/circuit/: lines 126-140
-- open_sol/core/: lines 142-224
-- open_sol/coupling/: lines 226-302
-- open_sol/fem/: lines 304-419
-- open_sol/gui/: lines 421-457
-- open_sol/io/: lines 459-467
-- open_sol/laser/: lines 469-476
-- open_sol/materials/: lines 478-547
-- open_sol/mesh_study/: lines 549-559
-- open_sol/model/: lines 561-714
-- open_sol/photonic_circuit/: lines 716-735
-- open_sol/photonic_link/: lines 737-751
-- open_sol/physics/: lines 753-757
-- open_sol/physics/acoustics/: lines 759-812
-- open_sol/physics/ale/: lines 814-820
-- open_sol/physics/em/: lines 822-974
-- open_sol/physics/em/solvers/: lines 976-1000
-- open_sol/physics/em3d/: lines 1002-1099
-- open_sol/physics/eme/: lines 1101-1122
-- open_sol/physics/fluid/: lines 1124-1155
-- open_sol/physics/heat/: lines 1157-1201
-- open_sol/physics/magnetic/: lines 1203-1369
-- open_sol/physics/mechanics/: lines 1371-1650
-- open_sol/physics/membrane/: lines 1652-1688
-- open_sol/physics/migration/: lines 1690-1698
-- open_sol/physics/moisture/: lines 1700-1708
-- open_sol/physics/nlfd/: lines 1710-1743
-- open_sol/physics/particles/: lines 1745-1753
-- open_sol/physics/pde/: lines 1755-1767
-- open_sol/physics/potential/: lines 1769-1862
-- open_sol/physics/semiconductor/: lines 1864-1936
-- open_sol/physics/species/: lines 1938-1947
-- open_sol/physics/superfluid/: lines 1949-2079
-- open_sol/plane_wave/: lines 2081-2087
-- open_sol/quantum/: lines 2089-2105
-- open_sol/quantum_well/: lines 2107-2114
-- open_sol/rcwa/: lines 2116-2125
-- open_sol/solvers/: lines 2127-2151
-- open_sol/thin_film/: lines 2153-2159
-- open_sol/viz/: lines 2161-2180
-- open_sol/web/: lines 2182-2219
+- open_sol/app_state/: lines 74-125
+- open_sol/circuit/: lines 127-141
+- open_sol/core/: lines 143-227
+- open_sol/coupling/: lines 229-305
+- open_sol/fem/: lines 307-422
+- open_sol/gui/: lines 424-460
+- open_sol/io/: lines 462-470
+- open_sol/laser/: lines 472-479
+- open_sol/materials/: lines 481-550
+- open_sol/mesh_study/: lines 552-562
+- open_sol/model/: lines 564-719
+- open_sol/photonic_circuit/: lines 721-740
+- open_sol/photonic_link/: lines 742-756
+- open_sol/physics/: lines 758-762
+- open_sol/physics/acoustics/: lines 764-817
+- open_sol/physics/ale/: lines 819-825
+- open_sol/physics/em/: lines 827-979
+- open_sol/physics/em/solvers/: lines 981-1005
+- open_sol/physics/em3d/: lines 1007-1104
+- open_sol/physics/eme/: lines 1106-1127
+- open_sol/physics/fluid/: lines 1129-1160
+- open_sol/physics/heat/: lines 1162-1206
+- open_sol/physics/magnetic/: lines 1208-1374
+- open_sol/physics/mechanics/: lines 1376-1655
+- open_sol/physics/membrane/: lines 1657-1693
+- open_sol/physics/migration/: lines 1695-1703
+- open_sol/physics/moisture/: lines 1705-1713
+- open_sol/physics/nlfd/: lines 1715-1748
+- open_sol/physics/particles/: lines 1750-1758
+- open_sol/physics/pde/: lines 1760-1772
+- open_sol/physics/potential/: lines 1774-1867
+- open_sol/physics/semiconductor/: lines 1869-1941
+- open_sol/physics/species/: lines 1943-1952
+- open_sol/physics/superfluid/: lines 1954-2084
+- open_sol/plane_wave/: lines 2086-2092
+- open_sol/quantum/: lines 2094-2110
+- open_sol/quantum_well/: lines 2112-2119
+- open_sol/rcwa/: lines 2121-2130
+- open_sol/solvers/: lines 2132-2158
+- open_sol/thin_film/: lines 2160-2166
+- open_sol/viz/: lines 2168-2187
+- open_sol/web/: lines 2189-2226
 
 ## open_sol/
 
@@ -92,6 +92,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `flow_diagrams_general.py`: Solve flow teaching pictures: general family (registered in app_state.flow_diagrams; its docstring is the contract and lists the context keys): meshes and stencils (fv_stencil, fd_grid, fem_p1, fem_p2, fem_tet, mesh_patch), matrices ...
 - `flow_diagrams_waves.py`: Solve flow teaching pictures: waves family (registered in app_state.flow_diagrams; its docstring is the contract).
 - `flow_story.py`: The reading path of the browser's solve flow (web.flow_api, static/flow.js): the run of a model told as numbered cards in run order, for a reader who knows the equations but not the names of the methods
+- `flow_times_view.py`: Texts and tables of the measured times in the solve flow (model.flow_times), as app_state.flow_view and flow_story show them in both GUIs: the time of a box and its share of the wall time, the boxes by time, the phases of a box beside ...
 - `flow_view.py`: Solve flow chart of a model (Solvers > Show solve flow), shared by both GUIs (Qt `gui.solve_flow_view` draws it with QPainter, the browser's `web.flow_api` as SVG): the model.solve_flow chart of the document laid out as boxes, arrows, ...
 - `form_text.py`: Qt-free text and parse rules of the settings-form editors both GUIs share (gui.forms' editors re-export them, web.forms_schema describes its fields with them): editor texts of values, lists and tables and their parsing, number and quantity ...
 - `layout_export.py`: File > Export layout… rules of the browser GUI (web.layout_api, static/app.js): the dialog's fields for a model (which apply to which fab format of io.fab_export and to which layer choice, their defaults: the cut height at mid-height of a ...
@@ -177,12 +178,13 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `grid_transfer.py`: S7.2 grid transfers between two tensor grids spanning one physical window (per-physics meshes): one sparse matrix per axis, applied separably on the run backend
 - `half_storage.py`: CUDA source snippets of the stepper precisions: fp16 field storage with float32 arithmetic by the PTX cvt instructions (no cuda_fp16.h needed by NVRTC); arrays are cupy float16, kernels see unsigned short
 - `harmonic_probe.py`: Shared harmonic probe record: complex phasors per solved frequency [Hz] of named components (a repeated frequency replaces by default) and its 'xy' result with series <component>_re / _im / _abs / _phase versus frequency.
-- `host_memory.py`: Host RAM status shared by every backend (no cupy, GUI-thread safe): the available physical memory that bounds CPU factorisations, from psutil when installed, else the Windows / Linux system query, else None (unknown).
+- `host_memory.py`: Host RAM status shared by every backend (no cupy, GUI-thread safe): the available physical memory that bounds CPU factorisations, from psutil when installed, else the Windows / Linux system query, else None (unknown); and the peak memory ...
 - `interface_geometry.py`: Interface geometry of subpixel smoothing: per averaging location whose volume two materials share, the fill fraction, normal and two representative cells (2D: InterfaceGeometry, 3D: InterfaceGeometry3D, on request with the full normal per ...
 - `iteration_log.py`: Active iteration log: per-iteration convergence values of the iterative solvers (residuals, update sizes, fixed-point changes, objectives) recorded while a run computes, for the GUIs' live Iterations plots and summary.json ...
 - `kernels.py`: Kernel twins: each fused cupy kernel paired with a numpy twin of the same call signature (and an optional numba twin, built lazily when numba imports), so engine code is one path on both backends: a twin call runs the cupy kernel for cupy ...
 - `length_scale.py`: Minimum solid width and minimum gap of a planar density design (core.design_layout.DesignLayout): the differentiable length-scale constraints an optimizer uses, the optimizer-independent measurement of a finished design and its ...
 - `local_data.py`: Folder of the files open_sol keeps between runs on this machine (caches, GUI settings, viewer pages): local_data/ next to the package, git-ignored, never the user's AppData / home folders.
+- `machine.py`: What a run ran on: the processor, the graphics card, the threads and the versions of the libraries it used (the 'machine' of core.run_times)
 - `material_grid.py`: MaterialGrid: per-cell float32 material arrays ((nx, ny), (nx, ny, nz) or one per triangle element) on the run backend, allocated when a physics registers them.
 - `maxwell_stress.py`: Maxwell-stress force densities of a field pair (F, G) = (H, B) magnetic or (E, D) electric on a tensor grid, a triangle or a tetrahedron mesh, real instantaneous or complex peak phasors (xp-generic: numpy / cupy arrays of the field's own ...
 - `memory_estimate.py`: CPU memory estimates made before a build (E8): MemoryEstimate, combine and the shared per-cell counters
@@ -198,6 +200,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `renderer.py`: FieldInfo (label, unit, colormap, mirror parity of one field component), polar relabelling and the PhysicsRenderer ABC that maps a solver's state to fields over the physical window.
 - `resonance.py`: Harmonic inversion of time-stepped probe signals (the resonance_monitor of every time-stepped physics), host numpy only: mix the band down, Kaiser anti-alias FIR, decimate, matrix pencil -> frequency, decay rate, Q, amplitude and phase per ...
 - `run_log.py`: Lines a solver writes into the log of the run while it computes: `tell` sends one to the log that the study made active on this thread (`told_to`); what a solver finds out at the end goes the way of its warnings instead.
+- `run_times.py`: Run times: where the wall time of one run went, by box of the solve flow (summary.json 'run_times').
 - `selftests_circuit.py`: Self-test checks of the electrical circuit engine (CPU, no model run; dense circuits of <= 10 unknowns): device Jacobians against central differences and the limiting round trip (circuit_devices), .subckt / .param / .model parsing ...
 - `selftests_harmonic_probe.py`: Self-test check of core.harmonic_probe (CPU, no model run): record / replace / keep-both / series round trip; the SelfTestCase that runs it lives in model.selftests_analytic, which passes its SubChecks.add (core imports no model).
 - `selftests_monitors.py`: Self-test check of the core.monitors ProbeRows host parking (CPU, no model run): rows recorded around parks, device growth and a column added later read back exactly; the SelfTestCase lives in model.selftests_analytic, which passes its ...
@@ -598,6 +601,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `field_access_triangles.py`: TriangleAccess: the FieldAccess of triangle-mesh Session views (S7.5: renderers provide fem_field; host numpy rasters, quadrature-sample derived values).
 - `field_data.py`: Host field containers of the Session reads (FieldData, LineProfile, VolumeData) and the cut-plane axis names; model.session re-exports them
 - `field_laws.py`: Which material values are field laws a physics solves itself: field_law(spec, registry, material, property) finds a coefficient written as an expression of the magnitude of the physics' own field (sigma_dc of |E| in electric_currents and ...
+- `flow_times.py`: Measured times of a run in the solve flow (model.solve_flow): the summary's 'run_times' record (core.run_times: every box timed by its own clock, all of them adding up to the wall time) placed on the boxes, read per box, phase and pass, ...
 - `geometry.py`: Geometry objects: kinds, entity listings, evaluation, rasterisation (numpy or cupy via ``xp``) and outlines
 - `import_contracts.py`: Import contracts of the package (the layering and lazy-import rules, as data) and their AST check, run as the api built-in selftest import_contracts
 - `interface_sampling.py`: Interface-aware field sampling (host numpy, GUI-thread safe): samples along the outline of domain objects with outward normals, and one-sided values read from the cells of one side only, extrapolated onto the outline
@@ -662,6 +666,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_rcwa.py`: Self-test cases of the RCWA package (rcwa_*, CPU, no model run): each runs the matching rcwa.selftests check with its SubChecks.add (the checks live in rcwa, which imports no model outside its selftests module).
 - `selftests_resonance_window.py`: Self-test of model.resonance_window without a run: sine shapes of a string as the resonances of two sweep values.
 - `selftests_run_compare.py`: CPU self-test of the Compare runs rules (app_state.run_compare, the browser's Compare runs view) on synthetic runs: the model diff lists exactly the settings that differ, cost ratios and bars, derived differences, curves keep a run's ...
+- `selftests_run_times.py`: CPU self-test of the run times (core.run_times): the clock on a made-up time, the record of a small run and of a failed one, and the example records that the readers of a record are tested on (`example_runs`).
 - `selftests_sampling.py`: Self-tests of the parameter study (StudySpec.parameter_study): CPU checks of its parts without a model run (samples, distributions, statistics, yield interval, sensitivity, parameter sets and refusals, report, text tables) and a 1D heat ...
 - `selftests_sensor.py`: Self-test of the sensor figures of merit (core.sensor_noise, model.definition_sensor): the transfer-function integrals of tabulated and shaped noise against closed forms, the refusals and references of both features
 - `selftests_shape_design.py`: Self-tests of the shape_region designs of the optimization study (cpu): area shares of a polygon on a grid and their derivatives, the outline with its parameters and edge shifts, the adjoint gradient of a small em_fdfd_ez / em_fdfd_hz ...
@@ -2149,6 +2154,8 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_bloch_basis.py`: Self-test of solvers.bloch_basis: bands from a few full solves against dense eigenvalues at every Bloch vector, on a 1D chain (lossless and lossy) and on a 2D curl-curl operator with its static gradients
 - `solve_steps.py`: Solve-method steps of the solver jobs (core.solve_method.MethodStep), worded once for every physics: a memory estimator puts them between its own steps (assembly before, fields after), so the same solver reads the same in every solve flow
 - `sparse_direct.py`: 'sparse_direct' solver type: sparse direct solves on the host (SuperLU 'scipy_splu', one factorisation reused for every right-hand side) or the device (cuSOLVER QR 'cusolver_qr', one factorisation per solve; cuDSS 'cudss' / 'cudss_mixed', ...
+- `step_times.py`: Spans of the run times (core.run_times) around the work of a solver runtime: `timed` on its methods, `span` inside them
+- `timed_direct.py`: TimedDirectSolver: the SparseDirectSolver of a solver role, whose factorisations and solves are spans of its box in the run times (step_times). sparse_direct, cudss_factor and host_direct are hashed by core.time_profile, so the spans sit ...
 
 ## open_sol/thin_film/
 
