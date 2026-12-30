@@ -25,14 +25,17 @@ ones for what a single start vector cannot show (search_answer runs both). numpy
 # eigenvector of the same eigenvalue (symmetric or equal separate guides): in exact arithmetic it never appears, a long
 # search finds it through round-off. search_beside therefore searches again from an independent start, orthogonal to the
 # pairs found (PartnerJudge: until every Ritz value is told apart from the eigenvalues of the answer or is a partner at
-# the tolerance), and repeats it until nothing is added. The shares of rules 3 and 4 do not hold there: a vector
-# of the deflated map is the eigenvector less its part along the found ones; a partner is completed, then judged.
+# the tolerance), and repeats it until nothing is added. The same holds for a start without a component along a mode (an
+# earlier mode of a mirror-symmetric guide lacks every mode of the other parity): search_answer gives every start a
+# random share. The second search does not judge by shares: a vector of the deflated map is the eigenvector less its
+# part along the found ones, so a partner is completed first, then judged.
 import itertools
 from typing import NamedTuple
 
 import numpy as np
 
-from .arpack_shift_invert import SCIPY_DEFAULT_BASIS, arnoldi_basis_size, device_arnoldi_fits
+from .arpack_shift_invert import SCIPY_DEFAULT_BASIS, arnoldi_basis_size, device_arnoldi_fits, guarded_start_vector
+from .step_times import SEARCH, span
 
 VALUE_SAFETY = 2.0      # x the first-order error bound of a Ritz value (rule 2, search_beside)
 VECTOR_SAFETY = 2.0     # share error per vector error (rule 3): |d share| <= 2 |d x| for unit vectors
@@ -257,8 +260,12 @@ def search_answer(eigen_solver, matvec, start_vector, n_answer, value_of, value_
     """The n_answer highest-ranked eigenpairs of the map matvec that are not outside, among the `wide` largest |theta|
     (narrow: that many first, widened on the same Krylov decomposition when they hold fewer than n_required), by judged
     eigs_host searches (module header; PairJudge names the arguments) and the ones beside them. basis_of(n_wanted):
-    default Arnoldi basis of the first search; seed: of the start vectors beside it."""
+    default Arnoldi basis of the first search; start_vector gets a random share (module header); seed: of the random
+    vectors."""
     n_unknowns = int(start_vector.size)
+    start_vector = guarded_start_vector(start_vector, seed)
+    if start_vector is None:
+        raise ValueError('search_answer needs a nonzero start vector')
 
     def judge_of(n_wanted, required=0):
         return PairJudge(n_wanted, n_answer, tolerance, value_of, value_slope, share_grams, share_limit=share_limit,
@@ -277,16 +284,21 @@ def search_answer(eigen_solver, matvec, start_vector, n_answer, value_of, value_
         return applications, stopped
 
     n_wanted = wide if narrow is None else int(narrow)
-    judge = judge_of(n_wanted, n_required if n_wanted < wide else 0)
-    applications, settled, state = first_search(judge)
-    if n_wanted < wide and np.count_nonzero(judge.answer) < n_required:   # outside pairs took the narrow slots
-        n_wanted = wide
-        judge = judge_of(n_wanted)
-        more, settled, state = first_search(judge, resume=state)
-        applications += more
-    del state   # its basis rows before the next search's
-    random = np.random.default_rng(seed)
-    starts = (random.standard_normal(n_unknowns) + 1j * random.standard_normal(n_unknowns) for _ in itertools.count())
-    theta, vectors, more, complete = search_beside(search_deflated, matvec, judge, starts)
+    counted, solves = eigen_solver.operator_applications, eigen_solver.n_eigen_solves
+    with span(eigen_solver.flow_step, SEARCH):
+        judge = judge_of(n_wanted, n_required if n_wanted < wide else 0)
+        applications, settled, state = first_search(judge)
+        if n_wanted < wide and np.count_nonzero(judge.answer) < n_required:   # outside pairs took the narrow slots
+            n_wanted = wide
+            judge = judge_of(n_wanted)
+            more, settled, state = first_search(judge, resume=state)
+            applications += more
+        del state   # its basis rows before the next search's
+        random = np.random.default_rng(seed + 1)
+        starts = (random.standard_normal(n_unknowns) + 1j * random.standard_normal(n_unknowns)
+                  for _ in itertools.count())
+        theta, vectors, more, complete = search_beside(search_deflated, matvec, judge, starts)
+    # one eigen solve for the counters, completed_vectors' applications too
+    eigen_solver.operator_applications, eigen_solver.n_eigen_solves = counted + applications + more, solves + 1
     return AnswerSearch(theta, vectors, int(np.count_nonzero(judge.share > judge.share_limit)), applications + more,
                         settled and complete, int(np.count_nonzero(judge.relative <= judge.tolerance)), n_wanted)
