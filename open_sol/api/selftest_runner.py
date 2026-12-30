@@ -27,6 +27,7 @@ from ..model.spec import SolverSpec
 from ..model.structure_index import CONVENTIONS_PATH, STRUCTURE_INDEX_PATH, structure_index_text
 from ..model.templates import template_entries, template_model
 from ..model.validate import validate
+from ..times_report import history_store
 from ..times_report import records as times_records
 from .common import API_REFERENCE_PATH, _as_spec, _error_text, _issue_record
 from .run_pipeline import _LIVE_RESULTS_WARNING_PATTERN, _final_state_only, run
@@ -101,6 +102,7 @@ class _SelftestPlan:
         return [] if failure is None else [failure]
 
 
+@history_store.paused()
 def selftest(out_dir=None, names=None, progress=None, heavy=False, reset=False, timing='basic',
              all_examples=False) -> dict:
     """Built-in CPU cases, then the registered cases, never timed first, then by last wall time (names: only those,
@@ -1014,6 +1016,7 @@ def _device_record(backend=None):
 
 
 # ---- analytic examples (selftest --examples) ----
+@history_store.paused()
 def selftest_examples(out_dir=None, names=None, progress=None, reset=False, timing='basic', all_examples=False) -> dict:
     """run() every examples/**/*.json with a derived reference or an analytic curve (names: only these, relative
     paths or stems) once, on its own backend (one setting backend 'gpu' is skipped without a usable GPU) -> the

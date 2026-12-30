@@ -505,7 +505,8 @@ def _child_command(case_file) -> list:
 
 def child_environment(foreign=False) -> dict:
     """foreign: the child computes with another checkout, in which it must leave nothing."""
-    return {**os.environ, 'PYTHONIOENCODING': 'utf-8', 'PYTHONUNBUFFERED': '1',
+    return {**os.environ, 'OPEN_SOL_RUN_HISTORY': 'off',   # the runner records the runs
+            'PYTHONIOENCODING': 'utf-8', 'PYTHONUNBUFFERED': '1',
             **({'PYTHONDONTWRITEBYTECODE': '1'} if foreign else {})}
 
 

@@ -42,10 +42,10 @@ def table(title, note, columns, rows) -> dict:
     """One table of times.json: rows [{column: value or None}]."""
     return {'title': title, 'note': note, 'columns': list(columns),
             'units': {name: UNITS[name] for name in columns if name in UNITS},
-            'rows': [{name: _short(row.get(name)) for name in columns} for row in rows]}
+            'rows': [{name: short(row.get(name)) for name in columns} for row in rows]}
 
 
-def _short(value):
+def short(value):
     return float(f'{value:.4g}') if isinstance(value, (float, np.floating)) else value
 
 
@@ -234,16 +234,16 @@ def _overview(times, latest, done, runs, min_run, only) -> dict:
     names = {(run['group'], run['name'], run['session']) for run in latest}
     tests = {(line['group'], line['name']): line for line in times.tests if only in (None, line['group'])
              and (line['group'], line['name'], line['session']) in names}
-    short = [run for run in done if _net_wall(run) < min_run]
-    return {'groups': {name: {'runs': entry['runs'], 'seconds': _short(entry['seconds'])}
+    brief_runs = [run for run in done if _net_wall(run) < min_run]
+    return {'groups': {name: {'runs': entry['runs'], 'seconds': short(entry['seconds'])}
                        for name, entry in groups.items()},
-            'runs': len(runs), 'seconds': _short(sum(map(_net_wall, runs))),
-            'short_runs': len(short), 'short_seconds': _short(sum(map(_net_wall, short))),
+            'runs': len(runs), 'seconds': short(sum(map(_net_wall, runs))),
+            'short_runs': len(brief_runs), 'short_seconds': short(sum(map(_net_wall, brief_runs))),
             'not_completed': len(latest) - len(done),
-            'first_imports_seconds': _short(sum(run['record']['first_call'].get('imports_seconds') or 0.0
+            'first_imports_seconds': short(sum(run['record']['first_call'].get('imports_seconds') or 0.0
                                                 for run in done)),
-            'not_covered_seconds': _short(sum(run['record']['not_covered_seconds'] for run in runs)),
-            'check_seconds': _short(sum(max(line['seconds'] - line['run_seconds'], 0.0) for line in tests.values()))}
+            'not_covered_seconds': short(sum(run['record']['not_covered_seconds'] for run in runs)),
+            'check_seconds': short(sum(max(line['seconds'] - line['run_seconds'], 0.0) for line in tests.values()))}
 
 
 # ---- a) where the time went ----
@@ -440,7 +440,7 @@ def _curves(points, most=12) -> list:
         members = sorted(members, key=lambda point: point.size)
         found.append({'what': what, 'dimensions': dimensions, 'phase': phase, 'unit': unit, 'size_kind': size_kind,
                       'sizes': [point.size for point in members],
-                      'seconds_per_unit': [_short(point.per_unit) for point in members],
+                      'seconds_per_unit': [short(point.per_unit) for point in members],
                       'runs': [point.step.name for point in members]})
     return found
 
@@ -577,7 +577,7 @@ def _change_table(times, runs, against) -> dict:
             first, second = old.get(key), new.get(key)
             shown = second or first
             entries.append((run, key, shown.method or shown.title, first.seconds if first else 0.0,
-                            second.seconds if second else 0.0, _iterations(first), _iterations(second)))
+                            second.seconds if second else 0.0, iterations_of(first), iterations_of(second)))
     logs = [np.log(entry[4] / entry[3]) for entry in entries if entry[1] != 'whole run'
             and min(entry[3], entry[4]) >= NOISE_SECONDS]
     overall = float(np.median(logs)) if logs else 0.0
@@ -598,8 +598,8 @@ def _change_table(times, runs, against) -> dict:
     result = table('Changes since an earlier run', '', ('run', 'step', 'what', 'seconds_before', 'seconds', 'difference',
                                                         'ratio', 'verdict', 'iterations_before', 'iterations'), rows)
     names = list(dict.fromkeys(line['session'] for _run, line in pairs))
-    result.update(compared_runs=len(pairs), only_now=len(runs) - len(pairs), noise_ratio=_short(band),
-                  overall_ratio=_short(float(np.exp(overall))) if logs else None,
+    result.update(compared_runs=len(pairs), only_now=len(runs) - len(pairs), noise_ratio=short(band),
+                  overall_ratio=short(float(np.exp(overall))) if logs else None,
                   against=[{key: sessions[name].get(key) for key in ('session', 'version', 'commit', 'machine', 'timing')}
                            for name in names],
                   differences=_session_differences([times.sessions[name] for name in
@@ -615,7 +615,7 @@ def _change_table(times, runs, against) -> dict:
     return result
 
 
-def _iterations(step):
+def iterations_of(step):
     if step is None:
         return None
     return next((step.counters[name] for name in _ITERATIONS if step.counters.get(name)), None)
@@ -690,7 +690,7 @@ def _commands(steps, peers, times) -> list:
                 get_model = f'python -m open_sol selftest {name} --out {quoted(times.path.parent)}'
         command = (f'python -m open_sol compare {quoted(model)} --step {step.key}' if step.kind == SOLVER else
                    f'python -m open_sol run {quoted(model)} --timing functions')
-        found.append({'run': step.name, 'step': step.key, 'seconds': _short(step.seconds), 'why': why, 'command': command,
+        found.append({'run': step.name, 'step': step.key, 'seconds': short(step.seconds), 'why': why, 'command': command,
                       'get_model': get_model})
     return found
 

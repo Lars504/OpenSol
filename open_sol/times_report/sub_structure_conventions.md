@@ -14,3 +14,16 @@ reads them all and tells where the time went (`tables`, `output`). Contract `tim
 - A phase of clock 'queued' is the time to start work: it is in the sums, never in a comparison per unit or a price.
 - A time that is not in a table is told in `overview` (short runs, first imports, checks). Keys and columns of
   times.json are read by agents: add, never rename; describe topic `results` lists them.
+
+## Run history (`history_store`, `history`)
+- One SQLite file per checkout (`local_data/run_history`, variable `OPEN_SOL_RUN_HISTORY`): `history_store` writes and
+  prunes, `history.query` is the only reader for the command line and the GUI. Another table layout or another meaning of
+  a digest raises `FORMAT_VERSION` of the store.
+- `problem_digest` and `choice_of` leave out every value that is the default of its field: a new field of `ModelSpec`
+  needs nothing here, one that only chooses a solver or words belongs in `_SOLVER_KEYS` / `_DEFAULTS_KEYS`.
+- The series is what was asked for (Automatic, or the nodes of the model), not what ran: a later version that picks
+  another solver stays comparable, and `differs` says it.
+- Other machine, mesh size or timing level: never a verdict. A new thing that makes times incomparable belongs in
+  `_differs` (blocks) and `_comparable`.
+- Paths of the user stay in the file: what is written for others goes through `history.shared`.
+- Writing the history never ends or fails a run: a warning.
