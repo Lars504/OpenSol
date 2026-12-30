@@ -339,7 +339,8 @@ Masks and paint order:
   mesh kept from another self-test case would hide the mesher from the selftest cache.
 - A size rule has a twin in the estimate, which decides memory, run time and MAX_MESH_CELLS: `triangle_sizing` /
   `tetrahedron_sizing` serve both; `raster_density` pairs with `mesher_size_field`, every gmsh size field
-  with `tetrahedron_element_density`. Change both.
+  with `tetrahedron_element_density`, the curved walls gmsh sizes by itself with `gmsh3d.wall_pieces` (from the
+  outlines, never the voxels: pins are often thinner than one). Change both.
 - Every size is floored at h_min (default h_max / 100): a finer refinement needs an explicit h_min. The warning sees
   the base parameter values only, so a model whose sweep shrinks a refinement sets h_min below its smallest value.
 - Boundary layers: the estimate adds `boundary_layer_triangles` and the thinnest layer as smallest size. A change of the
