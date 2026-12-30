@@ -1852,7 +1852,7 @@ def _pivoting_checks(errors, mismatches, outcomes):
         outcomes[f'residual_{pivoting}_{distance:g}'] = solver.superlu_residual
         if (rounding.default_superlu(solver) and solver.superlu_residual > rounding.ERROR_LIMIT) != expected:
             mismatches.append(f'closeness_{pivoting}_{distance:g}')
-    if (rounding.high_quality([1e3, np.inf, np.nan]), rounding.high_quality([np.inf, 1e10])) != (0.0, 1e10):
+    if (rounding.high_quality([1e3, None, np.inf, np.nan]), rounding.high_quality([np.inf, 1e10])) != (0.0, 1e10):
         mismatches.append('high_quality')
 
 

@@ -194,8 +194,8 @@ class Follow:
                 text += f', number {second + 1} ({resonances[second].text()}) has {others[second]:.0%}'
             text += ': resonances may be mixing here, and which one goes on is a matter of the step'
         elif shares[index] < SAME_SHAPE:
-            qualities = np.array([float(getattr(resonances[other], 'q_factor', math.nan))
-                                  for other in np.flatnonzero(partners)])
+            qualities = [resonances[other].q_factor for other in np.flatnonzero(partners)]
+            qualities = np.array([math.nan if quality is None else float(quality) for quality in qualities])
             if np.isfinite(qualities).all() and qualities.max() > ALIKE_Q * qualities.min():
                 named = ', '.join(str(other + 1) for other in np.flatnonzero(partners))
                 text = (f'has {shares[index]:.0%} of the field followed so far: resonances {named} lie at the same '

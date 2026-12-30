@@ -84,6 +84,7 @@ class PlateResonance:
     frequency: float
     omega: float
     displacement: np.ndarray
+    q_factor = None   # undamped: the solve knows no Q (solver_hooks.EigenfrequencySolver)
 
     def text(self) -> str:
         return f'f = {self.frequency:.6g} Hz'

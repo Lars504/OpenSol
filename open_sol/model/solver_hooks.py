@@ -45,7 +45,8 @@ class ModeSolver(Protocol):
 @runtime_checkable
 class EigenfrequencySolver(Protocol):
     """eigenfrequency, optomechanics, quantum_noise: solve_eigenfrequencies(n) -> EigenSolve, then resonance k
-    selected."""
+    selected. Every entry of its `resonances` states a q_factor: inf without a loss, None where the solve knows no Q
+    (undamped modes, eigenvalues of a PDE)."""
     def solve_eigenfrequencies(self, n_resonances): ...
     def select_resonance(self, number): ...
 
