@@ -4,55 +4,56 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 ## Contents
 
-- open_sol/: lines 52-56
-- open_sol/api/: lines 58-72
-- open_sol/app_state/: lines 74-125
-- open_sol/circuit/: lines 127-141
-- open_sol/core/: lines 143-227
-- open_sol/coupling/: lines 229-305
-- open_sol/fem/: lines 307-422
-- open_sol/gui/: lines 424-460
-- open_sol/io/: lines 462-470
-- open_sol/laser/: lines 472-479
-- open_sol/materials/: lines 481-550
-- open_sol/mesh_study/: lines 552-562
-- open_sol/model/: lines 564-719
-- open_sol/photonic_circuit/: lines 721-740
-- open_sol/photonic_link/: lines 742-756
-- open_sol/physics/: lines 758-762
-- open_sol/physics/acoustics/: lines 764-817
-- open_sol/physics/ale/: lines 819-825
-- open_sol/physics/em/: lines 827-979
-- open_sol/physics/em/solvers/: lines 981-1005
-- open_sol/physics/em3d/: lines 1007-1104
-- open_sol/physics/eme/: lines 1106-1127
-- open_sol/physics/fluid/: lines 1129-1160
-- open_sol/physics/heat/: lines 1162-1206
-- open_sol/physics/magnetic/: lines 1208-1374
-- open_sol/physics/mechanics/: lines 1376-1655
-- open_sol/physics/membrane/: lines 1657-1693
-- open_sol/physics/migration/: lines 1695-1703
-- open_sol/physics/moisture/: lines 1705-1713
-- open_sol/physics/nlfd/: lines 1715-1748
-- open_sol/physics/particles/: lines 1750-1758
-- open_sol/physics/pde/: lines 1760-1772
-- open_sol/physics/potential/: lines 1774-1867
-- open_sol/physics/semiconductor/: lines 1869-1941
-- open_sol/physics/species/: lines 1943-1952
-- open_sol/physics/superfluid/: lines 1954-2084
-- open_sol/plane_wave/: lines 2086-2092
-- open_sol/quantum/: lines 2094-2110
-- open_sol/quantum_well/: lines 2112-2119
-- open_sol/rcwa/: lines 2121-2130
-- open_sol/solvers/: lines 2132-2158
-- open_sol/thin_film/: lines 2160-2166
-- open_sol/viz/: lines 2168-2187
-- open_sol/web/: lines 2189-2226
+- open_sol/: lines 53-57
+- open_sol/api/: lines 59-73
+- open_sol/app_state/: lines 75-126
+- open_sol/circuit/: lines 128-142
+- open_sol/core/: lines 144-228
+- open_sol/coupling/: lines 230-306
+- open_sol/fem/: lines 308-423
+- open_sol/gui/: lines 425-461
+- open_sol/io/: lines 463-471
+- open_sol/laser/: lines 473-480
+- open_sol/materials/: lines 482-551
+- open_sol/mesh_study/: lines 553-563
+- open_sol/method_compare/: lines 565-573
+- open_sol/model/: lines 575-731
+- open_sol/photonic_circuit/: lines 733-752
+- open_sol/photonic_link/: lines 754-768
+- open_sol/physics/: lines 770-774
+- open_sol/physics/acoustics/: lines 776-829
+- open_sol/physics/ale/: lines 831-837
+- open_sol/physics/em/: lines 839-991
+- open_sol/physics/em/solvers/: lines 993-1017
+- open_sol/physics/em3d/: lines 1019-1116
+- open_sol/physics/eme/: lines 1118-1139
+- open_sol/physics/fluid/: lines 1141-1172
+- open_sol/physics/heat/: lines 1174-1218
+- open_sol/physics/magnetic/: lines 1220-1386
+- open_sol/physics/mechanics/: lines 1388-1667
+- open_sol/physics/membrane/: lines 1669-1705
+- open_sol/physics/migration/: lines 1707-1715
+- open_sol/physics/moisture/: lines 1717-1725
+- open_sol/physics/nlfd/: lines 1727-1760
+- open_sol/physics/particles/: lines 1762-1770
+- open_sol/physics/pde/: lines 1772-1784
+- open_sol/physics/potential/: lines 1786-1879
+- open_sol/physics/semiconductor/: lines 1881-1953
+- open_sol/physics/species/: lines 1955-1964
+- open_sol/physics/superfluid/: lines 1966-2096
+- open_sol/plane_wave/: lines 2098-2104
+- open_sol/quantum/: lines 2106-2122
+- open_sol/quantum_well/: lines 2124-2131
+- open_sol/rcwa/: lines 2133-2142
+- open_sol/solvers/: lines 2144-2170
+- open_sol/thin_film/: lines 2172-2178
+- open_sol/viz/: lines 2180-2199
+- open_sol/web/: lines 2201-2239
 
 ## open_sol/
 
 - `__init__.py`: Open_sol - GPU 2D / 3D multiphysics (FDTD / FDFD electromagnetics, modes, heat, currents / electrostatics, semiconductors, mechanics, acoustics, fluid): ModelSpec -> validate -> build -> run_study
-- `__main__.py`: Command line python -m open_sol describe | template | check | profile | run | app | show | circuit | selftest | mesh-study | export | import-layout | check-layout; every command leaves a file (app --list only prints)
+- `__main__.py`: Command line python -m open_sol describe | template | check | profile | run | compare | app | show | circuit | selftest | mesh-study | export | import-layout | check-layout; every command leaves a file (app --list and compare --list only ...
 - `simulation.py`: Simulation scripting API: a Domain with named physics solvers and couplings stepped by one MultiphysicsRunner (Simulation(size_x, size_y, dx) = the single 2D EM-FDTD convenience path).
 
 ## open_sol/api/
@@ -561,6 +562,16 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `per_physics.py`: S7.8 per-physics meshes (CPU, api.check): cells and estimated memory of every multiphysics template / example on its shared mesh vs each physics on its own mesh rule -> tables/per_physics.csv
 - `prototypes.py`: S7.8 external prototypes of the coax capacitor (CPU, numpy + scipy) -> records/accuracy_coax.jsonl beside the tensor runs: cell-centred FV on a 2:1 balanced quadtree (S7.4) and P1 FEM on boundary-conforming triangles (S7.5)
 
+## open_sol/method_compare/
+
+- `__init__.py`: Which method is fastest for this model: the choices of one solver box, run one after the other in processes of their own, with their times, their memory and whether their results are the same
+- `catalog.py`: The solver boxes of a model and the choices each of them has, read from the registry: every solver type that fills the box's role with every combination of its choice settings, kept where `roles.solver_misfit` admits it for this physics, ...
+- `child.py`: One case of a comparison in a process of its own: `python child.py CASE.json` runs the model of the case several times and writes RESULT.json beside it after every run
+- `differences.py`: Are the results of two runs of one model the same? The derived values, the eigenvalues (matched by nearest value) and the final fields (relative L2 on the same mesh) of a run against those of the reference run.
+- `report.py`: What a comparison says: the times of a case, the choice that is fastest with the same results, how time and memory grow with the mesh, and the files of it (compare.json, .csv, .html, and lines for the terminal)
+- `runner.py`: Plans and runs a comparison: the model as written and with each choice of one solver box, at every size, one child process after the other
+- `targets.py`: What one comparison runs: a model loaded with its parameters, the sizes it is run at (as written, a finer mesh, or the values of one parameter), and the model of each choice with that solver assigned to the box.
+
 ## open_sol/model/
 
 - `__init__.py`: Model layer: a declarative, JSON-serialisable model spec built into GPU solvers through a physics registry
@@ -657,6 +668,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_line.py`: Self-tests of 1D models (DomainSpec.size_y null): a heated two-layer slab / cylinder / sphere and a two-dielectric slab / coax / spherical capacitor against the exact discrete chains and their closed forms, plus the banded solver on ...
 - `selftests_lithography.py`: Self-test of printed shapes (CPU, specs() empty, check({}) directly): the blurred image of polygons and its outline against products of normal distributions, the `printed` geometry kind in 2D and 3D models up to a triangle mesh, and the ...
 - `selftests_mesh.py`: CPU self-tests of the mesh spec: the S7.1 tensor-grid options (anisotropic refinements, coordinate bands, per-axis max_ratio, custom edges / segment profiles (2D and z), outer grading) and the S7.2 / S7.5 / S7.7 spec (named meshes per ...
+- `selftests_method_compare.py`: CPU self-test of method_compare: the choices of a box against those of the settings form, the plan, and the runner and its report on a made-up child process (no model runs).
 - `selftests_per_mesh.py`: Per-physics mesh Session / results self-test (S7.2): the currents strip of coupling/selftests with heat on its own coarse mesh (cpu run): fields and snapshots on their own meshes, derived values per mesh (D3) and across meshes, the D3 ...
 - `selftests_picklable_errors.py`: CPU self-test: every exception class of the package survives pickle (core.picklable_error), so that a worker process can hand it to its pool; registered by study.register.
 - `selftests_plane_wave.py`: Self-test cases of the plane-wave band solver (plane_wave_*, CPU, no model run): each runs the matching plane_wave.selftests check with its SubChecks.add (the checks live in plane_wave, which imports no model outside its selftests module).
@@ -2209,6 +2221,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `jsonify.py`: JSON conversion of backend data for the browser: numpy arrays never become JSON lists, they go to the bounded ArrayStore and the JSON holds {'$array': id, 'shape', 'dtype'} (bytes at GET /array/<id>, little-endian, C order).
 - `layout_api.py`: Export and import layout routes of the browser GUI (File > Export layout… / Import layout…): fabrication files of the document's geometry through api.export_layout, and model geometry from fabrication files through api.import_layout (both ...
 - `mesh_api.py`: Element mesh store and model estimates for the browser (the mesh form's estimate texts; the shared app_state.mesh_store.ElementMeshStore that gui.mesh_preview wraps for Qt).
+- `method_compare_api.py`: Compare methods routes of the browser GUI (static/method_compare.js, opened by the solve flow): the choices of one solver box of the model, run one after the other in processes of their own (method_compare.runner) while the GUI stays ...
 - `model_view.py`: Qt-free views of the document for the browser: the model tree and its context menus (app_state.tree, the Qt tree's data; routes /api/tree/*), issues mapped to tree nodes, the template list, example file paths and the generic spec-key ...
 - `plot_export.py`: Export plot of the browser's curve plots (static/plot.js): POST /api/plot/export writes the figure as the screen drew it (WYSIWYG, like gui.plot_controls.PlotPanel.export) through viz.curve_figure.save_curve_figure.
 - `results_api.py`: Results routes of the web server (the data side of gui.results* and of MainWindow's View in browser): the result views of the current run, session / snapshot / kept sweep value / live / DFT field replies with their colour limits, replay ...
