@@ -1578,7 +1578,8 @@ def _summary_lines(summary):
                 'mean', 'std', 'min', 'max') if record.get(key) is not None))
     for kind, digests in (('field', summary.get('fields')), ('result', summary.get('results'))):
         for key, digest in (digests or {}).items():
-            lines.append(f'{kind} {key}: {_digest_text(digest)}')
+            text = _field_text(digest) if kind == 'field' and digest.get('region') else _digest_text(digest)
+            lines.append(f'{kind} {key}: {text}')
     for key, record in (summary.get('results_not_applicable') or {}).items():
         lines.append(f"result {key}: not applicable in this study (filled by {' or '.join(record['filled_by'])})"
                      + (f". {record['effect']}" if record.get('effect') else ''))
@@ -1630,6 +1631,23 @@ def _digest_text(digest):
         return f"error: {digest['error']}"
     return ', '.join(f'{key} {_number(value)}' for key, value in digest.items()
                      if key not in ('kind', 'physics', 'component', 'label') and not isinstance(value, (list, dict)))
+
+
+def _field_text(digest):
+    """Line of a field digest with a 'region': the range over the whole field first, then what its picture shows."""
+    region, plane = digest['region'], digest.get('plane')
+    place = ', '.join(_number(value) for value in region['abs_max_at'])
+    whole = (f"unit {digest['unit']}, min {_number(region['min'])}, max {_number(region['max'])}, "
+             f"largest at ({place}) m "
+             f"(all {region['where']} of the {'mesh' if region['cut_outside'] is None else 'field'})")
+    picture = 'picture' if plane is None else f'cut {plane[0]} = {_number(plane[1])} m'
+    if region['cut_outside']:
+        shown = 'lies outside the field, no values there'
+    elif digest['abs_max'] == 0.0 and region['abs_max'] > 0.0:
+        shown = 'shows 0 everywhere, not the field'
+    else:
+        shown = ', '.join(f'{key} {_number(digest[key])}' for key in ('min', 'max', 'mean', 'n_nonfinite'))
+    return f"{whole}; {picture}: {shown}; time {_number(digest['time'])}, time_label {digest['time_label']}"
 
 
 def _issue_lines(issues):

@@ -438,7 +438,7 @@ _COUPLING = FeatureType(
         'filling_optical_shift [Hz] (scalar outputs, see there) + corner_optical_shift [Hz] (only with corner_helium, '
         'whose part in g_om and g0 is counted like that of the film); film_wave, helium_permittivity, '
         'ambient_permittivity, optical_azimuthal_order, mechanical_azimuthal_order, '
-        'optical_q_factor, notes. On a vibrating solid (coupling '
+        'optical_q_factor, notes, other_resonances (as for a solid). On a vibrating solid (coupling '
         'solid_superfluid_motion) the rows are the joint modes, also those that are mostly solid: the solid needs '
         'an optomechanical_coupling with the same optical_physics, optical_mode, optical_normalisation and scattering, '
         'whose '

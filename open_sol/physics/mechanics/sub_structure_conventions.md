@@ -266,6 +266,9 @@ discretisations are in the module headers and are not repeated here.
 - Yee grid beside PEC cells: the normal E face carries the whole link up to the PEC cell's centre in U, so every overlap
   splits faces onto cells by the PEC rule (`yee_overlap`). A plain centre mean loses half a cell per wall: g_om 1 / 7
   low in om_3d_slab_yee, the only case with PEC cells.
+- `other_resonances.compare_resonances` evaluates copies of a coupling (`light_only`): `evaluate` must not write to
+  shared state or start a solve when that is set. It only warns; no code picks an optical_mode by its coupling, since
+  that could switch modes between meshes.
 - The feature declares `located_refs` for em_fdfd_3d, so the tetrahedra solid may sit on its own mesh beside a Yee grid.
   A 3D solid on a tensor mesh stays refused.
 - om_integrand is not in `state_fields`: `state()` has no such array. A new field that exists only in one study stays

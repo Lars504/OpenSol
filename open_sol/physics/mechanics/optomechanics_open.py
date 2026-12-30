@@ -262,6 +262,9 @@ def absorbed_messages(optical, number) -> list:
     order = getattr(chosen, 'azimuthal_order', None)
     best = min((index for index, other in enumerate(resonances) if getattr(other, 'azimuthal_order', None) == order),
                key=lambda index: max(resonances[index].pml_fraction, PML_WARN_FRACTION))
+    if resonances[best].pml_fraction > 0.5 * chosen.pml_fraction:       # the first with little has hardly less
+        best = min(range(len(resonances)), key=lambda index: (
+            getattr(resonances[index], 'azimuthal_order', None) != order, resonances[index].pml_fraction))
     other = resonances[best]
     if other.pml_fraction > 0.5 * chosen.pml_fraction:
         remedy = ('No other one found has much less: move wavelength to the resonance you mean, raise '

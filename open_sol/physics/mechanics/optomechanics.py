@@ -51,6 +51,7 @@ from ..em.eigenfrequency import resolved_q
 from .optomechanics_open import (DISSIPATIVE_COLUMNS, DISSIPATIVE_UNITS, OPTICAL_NORMALISATIONS, OpenNormError,
                                  LOW_Q, coupling_rates, doubled_product, finish_table, open_energy, squared,
                                  without_image_cells, without_image_faces, yee_2d_energy)
+from .other_resonances import compare_resonances, with_optical_mode
 
 NORMALISATIONS = ('max', 'point')
 BOR_POLARIZATION = 'bor'   # = physics/em solvers.fdfd_bor.BOR_POLARIZATION: em_fdfd_bor optics (optomechanics_fem)
@@ -644,6 +645,8 @@ class OptomechanicalCoupling:
     """Runtime of an optomechanical_coupling feature: its settings and the 'table' of the last evaluate (the
     optomechanics study calls it after the optical and the mechanical eigen-solve)."""
     typed_light = None   # a solid always reads a solved optical physics (superfluid films may type their light)
+    light_only = False   # a copy that compares resonances (other_resonances.py): evaluate leaves out the heat of light
+    sampler = None       # (sample points, the solid located there) of the last evaluate (solid_sampler)
 
     def __init__(self, name, optical_physics, optical_mode, length, moving_boundary=True, photoelastic=True,
                  reference_point=None, quality_factor=None, scattering='forward', crystal_regions=(),
@@ -707,6 +710,8 @@ class OptomechanicalCoupling:
         self.table = self.integrands = self.turning = None
         self.messages, self.mode_messages = [], []
         self.tells_heat = False                # its messages say how hard heat that is left out pushes
+        if not self.light_only:
+            self.sampler = None
         data = solid.modal_overlap_data()
         if self.counter_propagating and getattr(optical, 'polarization', None) != BOR_POLARIZATION:
             raise ValueError(f"optomechanical_coupling '{self.name}': scattering {COUNTER_PROPAGATING} needs "
@@ -757,6 +762,8 @@ class OptomechanicalCoupling:
 
     def _heated(self, optical, solid, data) -> dict:
         """The table, with the columns of the light_heating feature of the solid that names this coupling."""
+        if self.light_only:
+            return self.table
         heating = next((heating for heating in getattr(solid, 'light_heatings', ())
                         if heating.coupling in ('', self.name)), None)      # '': the only coupling (validation)
         from .photothermal import add_heat, say_heat_left_out
@@ -765,6 +772,20 @@ class OptomechanicalCoupling:
         else:
             say_heat_left_out(self.table, self, optical)
         return self.table
+
+    def solid_sampler(self, points, build):
+        """build(): the solid located at the sample points of an optical resonance, kept for copies that compare the
+        other resonances of the same solve (on the same points; about half of their time)."""
+        if self.sampler is None or not np.array_equal(self.sampler[0], points):
+            self.sampler = points, build()
+        return self.sampler[1]
+
+    def compare_resonances(self, optical, solid, read=()) -> bool:
+        """other_resonances.compare_resonances after an evaluate, which kept the located solid: released here."""
+        try:
+            return compare_resonances(self, optical, solid, lambda number: with_optical_mode(self, number), read)
+        finally:
+            self.sampler = None
 
     def opposite_waves(self, optical, solid) -> list:
         """The partner of every row that runs around the axis the other way (FilmOptomechanicalCoupling.opposite_waves):

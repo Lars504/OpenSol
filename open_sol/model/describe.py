@@ -1480,7 +1480,8 @@ _RESULTS_NOTES = (
         '(pressure_acoustics_transient: the discrete energy change since t = 0 = load + held-value work - impedance '
         'losses), ray_energy_balance (ray_acoustics: emitted = absorbed + escaped + leaked + remaining + dropped ray '
         'energy), resonance_q_positive (resonance tables of a '
-        'physics without gain media: max -1/Q), resonance_loss_budget (loss_budget tables: max budget_residual and '
+        'physics without gain media: max -1/Q; the log says it once per run, in its own line), '
+        'resonance_loss_budget (loss_budget tables: max budget_residual and '
         'ports over-counting the out-flow; warning only), quantum_uncertainty (quantum_noise xy results with an '
         'uncertainty_margin: 2 x max(0, 1/2 - least symplectic eigenvalue) of the steady covariance; warning above '
         '1e-6, failed above 1e-3), quantum_commutator (the same results: the larger of commutator_residual and '
@@ -1696,7 +1697,11 @@ _RESULTS_NOTES = (
     ('Digests', (
         'field: {physics, component, label, unit, shape [nx, ny], min, max, mean (area-weighted over the cell '
         'areas), abs_max, abs_max_at [x, y] (cell centre of the largest |value|, m), n_nonfinite, time, '
-        'time_label}; statistics over the finite cells, null when none is finite.',
+        'time_label}; statistics over the finite cells, null when none is finite. 3D models: of the cut `plane` '
+        '[axis, position] (the mid-height z cut), null too where that cut lies outside the field; region {min, max, '
+        'abs_max, abs_max_at [x, y, z], where (element nodes, element centres or cells), cut_outside (true / false; '
+        'null = not known)} is the range over the whole field in the drawn part of the domain: read that one. 2D: '
+        'region only for a field that part of a triangle mesh holds.',
         'timeseries: {kind, component, unit, n_samples, t_start, t_stop, min, max, final}.',
         'flux_spectrum: {kind, unit (of power: a.u., W/m or W), n_wavelengths, wavelength_min, wavelength_max, '
         'power_min, power_max, wavelength_at_max}; power statistics over the finite values.',

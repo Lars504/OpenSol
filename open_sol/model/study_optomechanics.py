@@ -175,7 +175,8 @@ def solve_mechanical_stage(session, mechanical, values, recorder, live, emit, co
     warns and gets an empty table while another one has its light (_absent_couplings). An OpticalLoadSolver gets the
     solved light first, a JointModeSolver the modes of its solid, whose table is filled by then (mechanical: in
     joint_order). What is wrong with an optical mode itself (coupling.mode_messages, the same text among the messages of
-    the optical loads) is logged once, not for every coupling to it."""
+    the optical loads) is logged once, not for every coupling to it. Each table also lists the rate with the other
+    resonances of the optical solve (coupling.compare_resonances: a warning where one couples far more)."""
     runner, told = session.runner, set()
 
     def solve(name, solver):
@@ -197,6 +198,13 @@ def solve_mechanical_stage(session, mechanical, values, recorder, live, emit, co
         eigen_solve = solver.solve_eigenfrequencies(values['n_mechanical_modes'])
         _log_eigen_solve(session, name, eigen_solve, emit)
         tables = [coupling.evaluate(coupled_light(runner.physics, coupling), solver) for coupling in lit]
+        read = {}                                          # {optical physics: resonances nobody has to be warned about}
+        for coupling in lit:
+            read.setdefault(coupling.optical_physics, set()).add(int(coupling.optical_mode))
+        for coupling in lit:                               # another resonance of the same solve that couples far more
+            light, known = coupled_light(runner.physics, coupling), read[coupling.optical_physics]
+            if coupling.compare_resonances(light, solver, known):    # said once for each light, listed in every table
+                known.update(range(1, len(light.eigen_solve.resonances) + 1))
         for coupling in solver.optomechanical_couplings:
             if coupling.name in absent:
                 text = f'{absent[coupling.name]}. Its rows are empty (nan)'

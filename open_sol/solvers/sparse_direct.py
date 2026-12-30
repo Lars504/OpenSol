@@ -13,24 +13,24 @@ every right-hand side) or the device (cuSOLVER QR 'cusolver_qr', one factorisati
 # nvmath; a refusal then switches the runtime to SuperLU for good: fall_back, B1b). factorize / factorize_host return
 # a cudss_factor.CudssFactorization (solve / solve_host, transposed solves of symmetric factors only, not recyclable:
 # re-solves after a value change refactorise with previous=, reusing the cuDSS plan of an unchanged pattern). The
-# factor lives outside the cupy pool and is guarded by cuDSS's own estimate after planning, so the host size rules do
-# not apply to it.
+# factor lives outside the cupy pool and is guarded by cuDSS's own estimate after planning.
 # Host direct back ends (mumps / mumps_mixed / pardiso / pardiso_mixed, solvers.host_direct): opt-in like cuDSS, on
 # both backends; factorize / factorize_host / DiffusionDirectSolver return a host_direct.HostDirectFactorization
-# (transposed solves, recyclable, inertia; previous= refactorises on the kept analysis). They keep the SuperLU size
-# rules (library-named texts; uncalibrated, LDL^T / nested dissection usually allow more) plus the library's own memory
-# estimate after the analysis; a refusal of a chosen one raises (no fallback).
+# (transposed solves, recyclable, inertia; previous= refactorises on the kept analysis), guarded by the library's own
+# memory estimate after the analysis; a refusal of a chosen one raises (no fallback).
+# Size rules (direct_estimates) hold for SuperLU and cusolver_qr only, which start without an estimate; cuDSS, MUMPS and
+# PARDISO have none (SELF_GUARDED_BACK_ENDS). An 'auto' is judged as the back end it takes at that size.
 # 'auto' -> PARDISO (cpu backend, pydiso installed): a SparseDirectSolver 'auto' runtime stays undecided (back_end
 # answers 'scipy_splu' without keeping it) until an entry point that knows the operator size (check_size, factorize,
 # factorize_host, pencil, factorize_values, hint_unknowns) decides once: 'pardiso' from AUTO_PARDISO_MIN_UNKNOWNS,
 # else 'scipy_splu'; a HOST_DIRECT_REFUSALS refusal then switches it to SuperLU for good (fall_back, as B1b). A caller that
 # branches on back_end before factorising hints first (host_fdfd, system_fem, DiffusionDirectSolver), else it picks the
 # SuperLU branch and the factorisation then runs the decided back end with those options. Solve-time refusals of a
-# deferred check (HostPencil refreshes) are not caught (fdfd fell_back_to_superlu: cuDSS only). The size / memory
-# rules keep SuperLU's for 'auto' (conservative: PARDISO stores 1 - 5x fewer entries); the time recipe asks
-# expected_back_end with the role's unknowns and prices PARDISO on the profile's pardiso curves. Eigen
-# solvers stay SuperLU (arpack_shift_invert maps its 'auto' to superlu: 400 - 2400 solves per factor, no faster on
-# PARDISO).
+# deferred check (HostPencil refreshes) are not caught (fdfd fell_back_to_superlu: cuDSS only). Validation and the time
+# recipe ask expected_back_end with the role's unknowns (PARDISO is priced on the profile's pardiso curves). Eigen
+# solvers decide their 'auto' by a rule of their own (arpack_shift_invert.AUTO_EIGEN_MIN_UNKNOWNS).
+# No fallback to SuperLU (fall_back raises or re-raises) above SPLU_LIMIT_UNKNOWNS, nor where the fallback_refusal hook
+# objects: in 3D models above SPLU_3D_LIMIT_UNKNOWNS (solvers.definition), em_fdfd_3d on tetrahedra by its own rule.
 import functools
 import importlib.util
 import inspect
@@ -52,7 +52,7 @@ LINEAR_SOLVER_CHOICES = ('auto',) + BACK_ENDS
 SYMMETRIC_OPTION_BACK_ENDS = CUDSS_BACK_ENDS + HOST_DIRECT_BACK_ENDS   # factorize honours symmetric / symmetrizer /
                                                                        # row_scale / previous
 MIXED_BACK_ENDS = ('cudss_mixed',) + HOST_DIRECT_MIXED_BACK_ENDS       # a float32 / complex64 factor + refinement
-HOST_FACTOR_BACK_ENDS = ('scipy_splu',) + HOST_DIRECT_BACK_ENDS        # factors in host memory (SuperLU size rules)
+HOST_FACTOR_BACK_ENDS = ('scipy_splu',) + HOST_DIRECT_BACK_ENDS        # factors in host memory
 # Resolved-values key schema.auto_back_end_values sets when it replaced back_end 'auto' by a role's cuDSS back end: the
 # runtime then falls back to host SuperLU when cuDSS refuses an operator (B1b; shown in summary 'settings')
 AUTO_BACK_END_KEY = 'back_end_from_auto'
@@ -119,7 +119,7 @@ def scipy_available() -> bool:
 def expected_back_end(choice, backend='gpu', n_unknowns=None) -> str:
     """Back end a back_end choice resolves to on this machine, without raising (CPU, estimators / validation): 'auto' ->
     'scipy_splu' when scipy is installed or on the cpu backend, else 'cusolver_qr' (never a cuDSS back end); with
-    n_unknowns, the cpu 'auto' -> PARDISO rule (module header; time estimates: the size rules keep SuperLU's)."""
+    n_unknowns, the cpu 'auto' -> PARDISO rule (module header): size rules and time estimates pass them."""
     if choice == 'auto':
         if (backend == 'cpu' and n_unknowns is not None and n_unknowns >= AUTO_PARDISO_MIN_UNKNOWNS
                 and _auto_pardiso_available()):

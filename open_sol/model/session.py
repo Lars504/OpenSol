@@ -613,6 +613,15 @@ class Session:
             return ()
         return self.access.cut_centers(axis)
 
+    def field_range(self, component, physics=None, plane=None):
+        """{min, max, abs_max, abs_max_at [m], where (what was read), cut_outside (the cut of field(plane=) passes
+        through none of the field; None: not known)} of a field over the whole part of the mesh that holds it: 3D
+        models, and 2D fields that part of a triangle mesh holds; None where the cells of field() are all of it, or no
+        value is finite. The drawn part, without mirror images."""
+        self._require_open()
+        physics = self._owner(component, physics)
+        return self._physics_view(physics).access.field_range(physics, component, plane)
+
     def values_at(self, physics, field_name, points) -> np.ndarray:
         """float64 (n,) values of output field `field_name` of a physics at (n, d) model points [m] on its own mesh
         (FieldAccess.values_at of its kind: a Cartesian 2D tensor window clamped bilinear between the window centres,

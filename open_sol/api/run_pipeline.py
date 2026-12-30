@@ -781,7 +781,7 @@ def _field_digests(session, keys, records, collector):
         try:
             physics, _, component = key.partition('.')
             records[key] = _host_field_record(session, physics, component)
-            digests[key] = json_safe(field_digest(records[key]))
+            digests[key] = json_safe(field_digest(records[key], session.field_range(component, physics)))
         except Exception as exc:   # one failing field must not cost the rest of the report; text only
             digests[key] = {'error': _digest_failure(collector, f'field {key}', exc)}
     return digests

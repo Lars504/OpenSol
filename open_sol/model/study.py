@@ -2417,9 +2417,13 @@ _FEEDBACK_ROUNDS_PARAM = Param(
 
 
 def _log_eigen_solve(session, name, eigen_solve, emit):
-    """_log_modes of an EigenfrequencySolver's eigen solve, then a warning where the rounding of its SuperLU reaches a
-    high Q."""
+    """_log_modes of an EigenfrequencySolver's eigen solve, then one line per run about negative Qs (growing_modes) and
+    a warning where the rounding of its SuperLU reaches a high Q."""
+    from .growing_modes import growing_line
     _log_modes(name, eigen_solve, emit)
+    line = growing_line(session, name, eigen_solve.resonances, _is_decay)
+    if line is not None and (session.warning_log is None or session.warning_log.first_growing(line[0])):
+        emit(LogEvent(line[0], f"physics '{name}': {line[1]}"))
     quality = rounding.high_quality(_computed_qualities(eigen_solve.resonances))
     if quality and _ran_default_superlu(session, name, 'eigen'):
         runtime = session.context.solver_records[name]['eigen'].runtime
@@ -2436,13 +2440,13 @@ def _log_modes(name, eigen_solve, emit) -> None:
 def _computed_qualities(resonances) -> list:
     """The Qs a solve can tell from no decay, of the q_factor every resonance states (solver_hooks.EigenfrequencySolver;
     None: it has no Q): below the q_limit the solve gives (em; q_factor = q_limit is a lower bound), else MAX_Q."""
-    from .resonance_window import MAX_Q
-    found = []
-    for resonance in resonances:
-        quality, limit = resonance.q_factor, getattr(resonance, 'q_limit', math.nan)
-        if quality is not None and quality < (MAX_Q if math.isnan(limit) else limit):
-            found.append(quality)
-    return found
+    return [resonance.q_factor for resonance in resonances if resonance.q_factor is not None
+            and _is_decay(resonance.q_factor, getattr(resonance, 'q_limit', math.nan))]
+
+
+def _is_decay(quality, limit) -> bool:
+    from .resonance_window import MAX_Q   # it imports this module
+    return quality < (MAX_Q if math.isnan(limit) else limit)
 
 
 def _ran_default_superlu(session, name, role) -> bool:
@@ -3233,6 +3237,7 @@ class _WarningLog:
         self._times = times
         self._messages = {}       # message -> level, but for those of tell()
         self.rounding_told = False   # _tell_rounding: one of its warnings per run
+        self._growing_told = set()   # levels of growing_modes.growing_line in the log
         self._told = {}           # lines of tell() -> level: equal texts of two results are two lines
 
     def __call__(self, event):
@@ -3241,6 +3246,12 @@ class _WarningLog:
         if self._times is not None and isinstance(event, StudyFailed):
             event.run_times = self._times.record()
         self._emit(event)
+
+    def first_growing(self, level) -> bool:
+        """Whether a line of growing_modes at this level is the first of the run (no info after a warning)."""
+        first = not self._growing_told & {level, 'warning'}
+        self._growing_told.add(level)
+        return first
 
     @property
     def warnings(self) -> list:

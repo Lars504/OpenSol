@@ -5,7 +5,7 @@ at the element centroids as a float32 run-backend (n_elements,) vector (not a wi
 import numpy as np
 
 from ..core.renderer import PhysicsRenderer
-from .outline_fields import beside_walls
+from .outline_fields import beside_walls, with_own_values
 from .renderer import FEMFieldRenderer
 from .sampling3d import centroid_values_3d, evaluate_lagrange_3d
 
@@ -45,6 +45,14 @@ class LagrangeSampleRenderer(PhysicsRenderer):
         return None if read is None or dofs.order == 0 else read(component)
 
     outline_cut, outline_void = FEMFieldRenderer.outline_cut, FEMFieldRenderer.outline_void
+    field_elements = FEMFieldRenderer.field_elements
+
+    def node_values(self, component, elements) -> tuple:
+        """(host values (m, n_local) at the element nodes of mesh elements (m,), each element its own; their points
+        (n_local, 3) of one of them by points(row))."""
+        dofs, coefficients = self.lagrange_field(component)
+        values = with_own_values(coefficients[dofs.element_dofs[elements]], elements, self._own_values(component, dofs))
+        return values, lambda row: dofs.dof_points()[dofs.element_dofs[elements[row]]]
 
     def device_field(self, component):
         """float32 run-backend (n_elements,) values at the element centroids."""

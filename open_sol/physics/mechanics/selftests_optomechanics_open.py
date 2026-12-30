@@ -7,6 +7,7 @@ agree, and the refusals; cpu, seconds."""
 # with kappa = 2 Im omega. n = 2, m = 2: Q = 2.86, where the closed-cavity form is off by tens of percent.
 import dataclasses
 import math
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -237,7 +238,28 @@ def _check_box(_results):
         if polarization == 'ez':   # hz: the closed form counts the copied image cells of the walls, the open one not
             errors['ez lossless: open equals closed'] = (
                 abs(_uniform_change(opened.open, inside) / reference - 1.0), _LOSSLESS_TOLERANCE)
+    errors['wrong resonance named'] = (0.0 if _names_stronger_light() else math.inf, 1.0)
     return _report(errors, details)
+
+
+def _names_stronger_light() -> bool:
+    """Whether a made-up coupling to resonance 1 of three (g0 = 1, 5 and 900 kHz) warns of number 3 only, and one to
+    number 3 stays quiet."""
+    from .other_resonances import compare_resonances
+    rates = (1e3, 5e3, 9e5)
+    solve = SimpleNamespace(resonances=[SimpleNamespace(wavelength=wavelength, q_factor=1e5, pml_fraction=0.0,
+                                                        text=lambda: 'made up') for wavelength in (1.55e-6,) * 3])
+    optical = SimpleNamespace(name=_OPTICAL, eigen_solve=solve)
+
+    def coupling(number):
+        table = {'columns': ['mechanical_mode', 'zero_point_motion', 'g0'], 'rows': [[1, 1e-15, rates[number - 1]]],
+                 'scattering': 'forward', 'optical_frequency': C0 / 1.55e-6, 'optical_wavelength': 1.55e-6, 'notes': []}
+        return SimpleNamespace(optical_mode=number, typed_light=None, table=table, messages=[],
+                               evaluate=lambda _optical, _solid: table)
+    wrong, right = coupling(1), coupling(3)
+    return (compare_resonances(wrong, optical, None, coupling)
+            and not compare_resonances(right, optical, None, coupling)
+            and 'If you mean resonance 3' in wrong.messages[0][1] and len(wrong.table['other_resonances']) == 2)
 
 
 # ---- model runs ----
@@ -399,7 +421,8 @@ OPTOMECHANICS_OPEN_CASES = (
             f'{_BOX_LOSS:g} j (Q = 10): the open-form overlap of a uniform permittivity change must equal -omega / (2 '
             f'eps), real and imaginary part (relative {_BOX_RATE_TOLERANCE:g}). Without loss the automatic choice must '
             'be the closed form itself and the open form must equal it. Two resonances of one frequency are refused by '
-            'the open choice and fall back to the closed form with a reason in the automatic one.'),
+            'the open choice and fall back to the closed form with a reason in the automatic one. A made-up coupling '
+            'must warn when another resonance couples 900 times as much.'),
         specs=no_runs, check=_check_box),
     SelfTestCase(
         name='om_open_breathing_slab',

@@ -119,6 +119,10 @@ class FieldAccess:
         """Positions [m] along axis of the cuts field() can show; () where it cuts along no such axis."""
         return ()
 
+    def field_range(self, physics, component, plane):
+        """Session.field_range; None: the cells of field() are the whole region of the field."""
+        return None
+
     # ---- derived values ----
     def evaluate(self, compiled, selection, operation, point, earlier) -> float:
         """Reduce a compiled expression over the window or a selection (Session.evaluate checked the operation)."""
@@ -253,6 +257,37 @@ class ElementAccess(FieldAccess):
             members.setflags(write=False)
             self._memberships[key] = members
         return self._memberships[key] & window
+
+    def field_range(self, physics, component, plane):
+        """Over the nodes of the window elements that hold the field (the renderer's field_elements), each element with
+        its own values, or the centres of the elements; in 2D only for a field that part of the mesh holds."""
+        renderer = self.view.renderer(physics)
+        read = getattr(renderer, 'field_elements', None)
+        held = None if read is None else read(component)
+        if self.domain.dimensions == 2 and (held is None or np.all(held)):
+            return None
+        window = self.domain.window_elements()
+        elements = np.flatnonzero(window if held is None else window & held)
+        if not elements.size:
+            return None
+        values, points = self._element_values(renderer, component, elements)
+        size = np.where(np.isfinite(values), np.abs(values), -1.0)
+        row, place = np.unravel_index(int(np.argmax(size)), size.shape)
+        if size[row, place] < 0.0:
+            return None
+        finite = values[size >= 0.0]
+        return {'min': float(finite.min()), 'max': float(finite.max()), 'abs_max': float(size[row, place]),
+                'abs_max_at': [float(value) for value in points(row)[place]],
+                'where': 'element nodes' if values.shape[1] > 1 else 'element centres',
+                'cut_outside': None if held is None else self._cut_misses(held, plane)}
+
+    def _element_values(self, renderer, component, elements) -> tuple:
+        """(values (m, n) of mesh elements (m,) at their nodes or centres, points(row) -> (n, d) [m] of one)."""
+        raise NotImplementedError
+
+    def _cut_misses(self, held, plane) -> bool:
+        """Whether the cut of field() at `plane` passes through none of the elements `held` (bool per element)."""
+        return False
 
     # ---- points on a material outline ----
     def _point_sides(self, names, elements, facets) -> list:
