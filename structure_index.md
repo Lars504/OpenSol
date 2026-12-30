@@ -8,47 +8,47 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/api/: lines 59-73
 - open_sol/app_state/: lines 75-126
 - open_sol/circuit/: lines 128-142
-- open_sol/core/: lines 144-228
-- open_sol/coupling/: lines 230-306
-- open_sol/fem/: lines 308-423
-- open_sol/gui/: lines 425-461
-- open_sol/io/: lines 463-471
-- open_sol/laser/: lines 473-480
-- open_sol/materials/: lines 482-551
-- open_sol/mesh_study/: lines 553-563
-- open_sol/method_compare/: lines 565-573
-- open_sol/model/: lines 575-731
-- open_sol/photonic_circuit/: lines 733-752
-- open_sol/photonic_link/: lines 754-768
-- open_sol/physics/: lines 770-774
-- open_sol/physics/acoustics/: lines 776-829
-- open_sol/physics/ale/: lines 831-837
-- open_sol/physics/em/: lines 839-991
-- open_sol/physics/em/solvers/: lines 993-1017
-- open_sol/physics/em3d/: lines 1019-1116
-- open_sol/physics/eme/: lines 1118-1139
-- open_sol/physics/fluid/: lines 1141-1172
-- open_sol/physics/heat/: lines 1174-1218
-- open_sol/physics/magnetic/: lines 1220-1386
-- open_sol/physics/mechanics/: lines 1388-1667
-- open_sol/physics/membrane/: lines 1669-1705
-- open_sol/physics/migration/: lines 1707-1715
-- open_sol/physics/moisture/: lines 1717-1725
-- open_sol/physics/nlfd/: lines 1727-1760
-- open_sol/physics/particles/: lines 1762-1770
-- open_sol/physics/pde/: lines 1772-1784
-- open_sol/physics/potential/: lines 1786-1879
-- open_sol/physics/semiconductor/: lines 1881-1953
-- open_sol/physics/species/: lines 1955-1964
-- open_sol/physics/superfluid/: lines 1966-2096
-- open_sol/plane_wave/: lines 2098-2104
-- open_sol/quantum/: lines 2106-2122
-- open_sol/quantum_well/: lines 2124-2131
-- open_sol/rcwa/: lines 2133-2142
-- open_sol/solvers/: lines 2144-2170
-- open_sol/thin_film/: lines 2172-2178
-- open_sol/viz/: lines 2180-2199
-- open_sol/web/: lines 2201-2239
+- open_sol/core/: lines 144-229
+- open_sol/coupling/: lines 231-307
+- open_sol/fem/: lines 309-424
+- open_sol/gui/: lines 426-462
+- open_sol/io/: lines 464-472
+- open_sol/laser/: lines 474-481
+- open_sol/materials/: lines 483-552
+- open_sol/mesh_study/: lines 554-564
+- open_sol/method_compare/: lines 566-574
+- open_sol/model/: lines 576-732
+- open_sol/photonic_circuit/: lines 734-753
+- open_sol/photonic_link/: lines 755-769
+- open_sol/physics/: lines 771-775
+- open_sol/physics/acoustics/: lines 777-830
+- open_sol/physics/ale/: lines 832-838
+- open_sol/physics/em/: lines 840-992
+- open_sol/physics/em/solvers/: lines 994-1018
+- open_sol/physics/em3d/: lines 1020-1117
+- open_sol/physics/eme/: lines 1119-1140
+- open_sol/physics/fluid/: lines 1142-1173
+- open_sol/physics/heat/: lines 1175-1219
+- open_sol/physics/magnetic/: lines 1221-1387
+- open_sol/physics/mechanics/: lines 1389-1668
+- open_sol/physics/membrane/: lines 1670-1706
+- open_sol/physics/migration/: lines 1708-1716
+- open_sol/physics/moisture/: lines 1718-1726
+- open_sol/physics/nlfd/: lines 1728-1761
+- open_sol/physics/particles/: lines 1763-1771
+- open_sol/physics/pde/: lines 1773-1785
+- open_sol/physics/potential/: lines 1787-1880
+- open_sol/physics/semiconductor/: lines 1882-1954
+- open_sol/physics/species/: lines 1956-1965
+- open_sol/physics/superfluid/: lines 1967-2097
+- open_sol/plane_wave/: lines 2099-2105
+- open_sol/quantum/: lines 2107-2123
+- open_sol/quantum_well/: lines 2125-2132
+- open_sol/rcwa/: lines 2134-2143
+- open_sol/solvers/: lines 2145-2172
+- open_sol/thin_film/: lines 2174-2180
+- open_sol/viz/: lines 2182-2201
+- open_sol/web/: lines 2203-2241
 
 ## open_sol/
 
@@ -169,6 +169,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `field_lines.py`: Field lines of a 2D / 3D vector field traced from seed points (adaptive Dormand-Prince 5(4) on arc length, many lines at once) and the Townsend ionisation integral K = int (alpha - eta)^+ ds along them: a pressure-scaled Townsend gas model ...
 - `film_scene.py`: What a picture of a helium film shows: FilmScene (the film, its waves, snapshots, flow, vortices, their traps, corners and the solid under it) as plain arrays in SI units, filled by the film physics, stored with the results, drawn by the ...
 - `foster_network.py`: Passive multiport Foster networks (numpy only): the step response Z(t) = sum_k g_k g_k^T (1 - exp(-t / tau_k)) of a reduced symmetric diffusion model (thermal impedances between heat sources) and its SPICE subcircuit.
+- `function_times.py`: Function tables of a run (level 'functions' of core.run_times): the time of every function per step of the solve flow, and by caller.
 - `fv_adjoint.py`: Adjoint sensitivity of the steady DiffusionSystem physics (heat, electric currents, electrostatics) on 2D tensor windows: cell objectives (mean or p-norm of the unknown over a mask), one solve of the symmetric eliminated system for the ...
 - `fv_diffusion.py`: Finite-volume scalar diffusion on the physical window: -div(c grad u) = s with Dirichlet / Neumann / Robin outer faces, fixed cells eliminated, Jacobi-PCG (solvers.pcg)
 - `fv_diffusion_3d.py`: Finite-volume diffusion operator on a 2D or 3D window from separable face factors (B3): slot-layout CSR pattern, series face conductances and lower-cell shares, outer-face terms, the anchor link graph, face flows / centre fluxes, and (3D) ...
@@ -2161,6 +2162,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `nedelec_krylov.py`: NedelecKrylovSolver: GMRES(m) with a two-level p-multigrid preconditioner for the driven degree-2 Nedelec systems of em_fdfd_3d on tetrahedra (the opt-in 'linear' solver type nedelec_krylov): the Galerkin degree-1 coarse operator P^T A P ...
 - `pcg.py`: 'pcg' LinearSolver runtime: preconditioned CG on an assembled CSR or matrix-free operator, device-side scalars, the residual read on the host every check_interval iterations; 'mixed' = float32 CG corrections (a float32 CSR copy, or the ...
 - `reduced_basis.py`: Residual-checked reduced basis of a parameter sweep of sparse systems A(p) x = b(p) (the FDFD wavelength sweeps of a frequency_domain study, sweep_method 'reduced'): each point first tries the minimal-residual solution in the span of ...
+- `residual_check.py`: The true relative residual ||b - A x|| / ||b|| of the solves of a run, for the comparison of solver choices (method_compare): inside `collecting()` every solve of a linear solver box whose runtime has matrix, right-hand side and solution ...
 - `roles.py`: Solver roles, SolverRole (what a physics hands out), SolverType (what a solver fills), ResolvedSolver, plus the one fit rule `solver_misfit`
 - `selftests.py`: CPU vs GPU parity self-tests of the solver runtimes: pcg, sparse_direct and line_block on small synthetic 2D grid operators, each backend against a scipy reference, the cuDSS eigen factorization against SuperLU and the cuDSS sparse_direct ...
 - `selftests_bloch_basis.py`: Self-test of solvers.bloch_basis: bands from a few full solves against dense eigenvalues at every Bloch vector, on a 1D chain (lossless and lossy) and on a 2D curl-curl operator with its static gradients
