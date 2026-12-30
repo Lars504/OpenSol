@@ -27,6 +27,7 @@ import numpy as np
 
 from ...core.constants import C0, FACES_3D
 from ...core.cut_cells import rectangle_free_areas, segment_crossings
+from ...solvers.arpack_shift_invert import arpack_start
 
 STABILITY_FRACTION = 0.99   # the corrected operator's largest eigenvalue stays <= this fraction^2 of the leap-frog limit
 STABILITY_BAND_CELLS = 4    # cells around the corrected faces in the eigenvalue check (E = 0 beyond; the box margin)
@@ -304,8 +305,8 @@ def _largest_ratio(widths, origin, pec, cells, axes, extra, dt, eps_margin, mu_c
         return float(np.max(np.abs(np.linalg.eigvals(band_operator.toarray()))))
     try:
         values = eigs(band_operator, k=1, which='LM', ncv=_EIGEN_BASIS, tol=_EIGEN_TOLERANCE,
-                      maxiter=_EIGEN_ITERATIONS, v0=np.random.default_rng(0).standard_normal(live.size),
-                      return_eigenvectors=False)
+                      maxiter=_EIGEN_ITERATIONS, return_eigenvectors=False,
+                      **arpack_start(live.size, np.random.default_rng(0).standard_normal(live.size)))
     except ArpackNoConvergence as exc:   # the Ritz values found so far
         values = exc.eigenvalues
     return float(np.max(np.abs(values))) if np.size(values) else math.inf

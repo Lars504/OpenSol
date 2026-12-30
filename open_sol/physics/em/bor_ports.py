@@ -27,7 +27,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.constants import C0, MU0
-from ...solvers.arpack_shift_invert import MAX_RESTARTS, guarded_start_vector, host_blas_limit
+from ...solvers.arpack_shift_invert import MAX_RESTARTS, arpack_start, guarded_start_vector, host_blas_limit
 from ...solvers.sparse_direct import factorize_host
 from .body_of_revolution import _WALL_KINDS, BORMaterials, _full_offsets, assemble_bor
 from .boundaries import BCType, BoundaryConfig
@@ -222,8 +222,9 @@ def solve_port_modes(dr_cells, row_width, end_kind, boundary_config, pml_dx, lin
         start_vector = random.standard_normal(2 * n_slice) + 1j * random.standard_normal(2 * n_slice)
     try:
         with host_blas_limit(2 * n_slice):   # E6 (a SuperLU factor: factorize_host)
-            theta, vectors = scipy.sparse.linalg.eigs(linear_operator, k=n_wanted, which='LM', v0=start_vector,
-                                                      maxiter=MAX_RESTARTS)
+            theta, vectors = scipy.sparse.linalg.eigs(linear_operator, k=n_wanted, which='LM',
+                                                      maxiter=MAX_RESTARTS,
+                                                      **arpack_start(2 * n_slice, start_vector, np.complex128))
     except scipy.sparse.linalg.ArpackNoConvergence as exc:
         theta, vectors = exc.eigenvalues, exc.eigenvectors
     theta = np.asarray(theta, dtype=np.complex128)

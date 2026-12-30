@@ -41,6 +41,7 @@ from ...core.monitors import FieldProbe
 from ...core.renderer import FieldInfo, PhysicsRenderer
 from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from ...model.schema import FREQUENCY_RESPONSE_STUDY
+from ...solvers.arpack_shift_invert import arpack_start
 from .beam import THEORIES, TIME_INTEGRATIONS, BeamEigenSolve, BeamResonance
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
 from .buckling_loads import SplitLoads, require_stable, split_pencil
@@ -1422,7 +1423,7 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPath
                 (free.size, free.size), dtype=np.float64, matvec=lambda vector: scale * superlu_solve(
                     lu, scale * np.asarray(vector).reshape(-1)))
             mu, vectors = scipy.sparse.linalg.eigsh(pencil.tocsc(), k=wanted, M=stiffness.tocsc(), Minv=inverse,
-                                                    which='LA')
+                                                    which='LA', **arpack_start(free.size))
         top = float(np.max(np.abs(mu))) if mu.size else 0.0
         positive = np.flatnonzero(mu > MU_FLOOR * top)
         order = positive[np.argsort(-mu[positive])][:count]

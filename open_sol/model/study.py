@@ -58,6 +58,10 @@ _SOLUTION_FALLBACK_BYTES = 1 << 31     # ... or this when the free host memory c
 _LIVE_RESULT_POINTS = 4000             # samples per LiveResults timeseries
 _LIVE_RESULT_PERIOD = 1.0              # s of wall time between LiveResults
 _CHUNK_SECONDS = 0.1                   # target wall time of one runner.advance chunk
+_PULSE_SOURCE_TESTS = 5                # _PulseClock: energy tests from half the source time to its end
+# _PulseClock: (energy / shutoff level above which it holds, ticks to the next test / elapsed ticks)
+_PULSE_TEST_SHARES = ((100.0, 1.0 / 8.0), (10.0, 1.0 / 16.0), (0.0, 1.0 / 32.0))
+_PULSE_TICK_BLOCK = 32                 # _PulseClock: tests at whole blocks (as the step graphs), >= two apart
 _PAUSE_POLL_SECONDS = 0.02
 _CONVERGENCE_FLOOR = 1e-30
 _GROWTH_STOP_ITERATIONS = 3            # successive growing relative changes (from iteration 4) that stop the loop
@@ -1313,13 +1317,16 @@ def _seed_warm_start(session, warm_state, emit, value):
 
 
 # ---- built-in study types ----
-def _steady_state_reached(physics) -> bool:
-    """True when at least one physics has a steady-state stop rule (solver_hooks.SteadyStateStopSolver) and every
-    physics with a rule reports it reached."""
-    verdicts = [solver.steady_state_stop() for solver in physics.values()
-                if isinstance(solver, SteadyStateStopSolver)]
-    verdicts = [verdict for verdict in verdicts if verdict is not None]
-    return bool(verdicts) and all(verdicts)
+def _steady_state_test(physics):
+    """The test after every tick (MultiphysicsRunner.advance until): True when at least one physics has a steady-state
+    stop rule (solver_hooks.SteadyStateStopSolver) and every physics with a rule reports it reached; None when no
+    physics can have one."""
+    solvers = [solver for solver in physics.values() if isinstance(solver, SteadyStateStopSolver)]
+
+    def reached() -> bool:
+        verdicts = [verdict for verdict in (solver.steady_state_stop() for solver in solvers) if verdict is not None]
+        return bool(verdicts) and all(verdicts)
+    return reached if solvers else None
 
 
 def _run_time_dependent(session, values, emit, control, service):
@@ -1345,6 +1352,7 @@ def _run_time_dependent(session, values, emit, control, service):
                           f'(~{round(duration / dt_sync)} ticks)'))
     next_output = t_start if output_interval > 0.0 else math.inf
     chunk_ticks = 1
+    steady_state = _steady_state_test(runner.physics)
     status = 'completed'
     progress_emit = _StageProgress(emit, ['Time stepping']).stage_emit('Time stepping')
     stepping_text = f"Stepping {', '.join(_physics_text(session, name) for name in runner.physics)}"
@@ -1357,7 +1365,7 @@ def _run_time_dependent(session, values, emit, control, service):
                 next_output = (math.inf if recorder.full
                                else _next_output_time(runner.t, t_start, output_interval, dt_sync))
             chunk_start = time.perf_counter()
-            ticks_done = runner.advance(chunk_ticks, min(t_final, next_output))
+            ticks_done = runner.advance(chunk_ticks, min(t_final, next_output), until=steady_state)
             device.synchronize()
             park_probe_rows()   # after the chunk's sync: long traces wait on the host, not on the device
             chunk_ticks = _next_chunk_ticks(chunk_ticks, ticks_done, time.perf_counter() - chunk_start)
@@ -1365,7 +1373,7 @@ def _run_time_dependent(session, values, emit, control, service):
             progress_emit(_time_progress(runner, t_start, t_final, tick_start, wall_start, message=stepping_text))
             live.update()
             solver_warnings.check()
-            if _steady_state_reached(runner.physics):
+            if steady_state is not None and steady_state():
                 emit(LogEvent('info', f'Periodic steady state reached: the run ends at t = {runner.t:.6g} s'))
                 break
     except Cancelled:
@@ -2038,7 +2046,7 @@ def _run_harmonic_pulse(session, pulsed, wavelengths, values, live, emit, contro
     emit(LogEvent('info', f"Harmonic FDTD pulse of {', '.join(pulsed)}: steps of {dt:.4g} s until the field energy "
                           f'falls below {auto_shutoff:.3g} of its peak after the sources end ({source_end:.4g} s), at '
                           f'most {max_duration:.4g} s'))
-    peak_energy, energy_ratio, chunk_ticks, stop = 0.0, 0.0, 1, None
+    clock, stop = _PulseClock(source_end, max_duration, dt, auto_shutoff), None
     iteration_stream = IterationStream(
         'study/harmonic_pulse', ', '.join(pulsed),
         'running the pulse until it has left the model (its ring-down gives every wavelength at once)',
@@ -2050,7 +2058,7 @@ def _run_harmonic_pulse(session, pulsed, wavelengths, values, live, emit, contro
         while stop is None:
             control.checkpoint(service)
             chunk_start = time.perf_counter()
-            n_ticks = max(1, min(chunk_ticks, math.ceil((t_start + max_duration - runner.t) / dt)))
+            n_ticks = clock.next_chunk()
             if uncoupled:
                 runner.advance_uncoupled(tuple(solvers.values()), n_ticks, dt)
             else:
@@ -2064,35 +2072,33 @@ def _run_harmonic_pulse(session, pulsed, wavelengths, values, live, emit, contro
                                     solver.step(t, span)
                         runner.t, runner.tick = t + dt, tick + 1
                     times.ticks(n_ticks)
-            # one host sync per chunk: the energy reduction
-            energy = 0.0
-            for name, accumulator in accumulators.items():
-                with run_times.work(name, 'energy check'):
-                    energy += float(accumulator.field_energy(solvers[name]))
-            park_probe_rows()   # after that sync: long traces wait on the host
-            if not math.isfinite(energy):
-                raise RuntimeError(f'harmonic FDTD pulse: the field energy became non-finite at t = {runner.t:.4g} s '
-                                   '(unstable time step or material data)')
-            chunk_ticks = _next_chunk_ticks(chunk_ticks, n_ticks, time.perf_counter() - chunk_start)
-            peak_energy = max(peak_energy, energy)
-            energy_ratio = energy / peak_energy if peak_energy > 0.0 else 0.0
             elapsed = runner.t - t_start
-            iteration_record(iteration_stream, elapsed, energy_ratio)
-            if elapsed >= source_end and energy_ratio <= auto_shutoff:
-                stop = 'decayed'
-            elif elapsed >= max_duration * (1.0 - 1e-9):
-                stop = 'max_duration'
+            if clock.advanced(n_ticks):   # one host sync per chunk: the energy reduction, else a plain wait
+                energy = 0.0
+                for name, accumulator in accumulators.items():
+                    with run_times.work(name, 'energy check'):
+                        energy += float(accumulator.field_energy(solvers[name]))
+                if not math.isfinite(energy):
+                    raise RuntimeError(f'harmonic FDTD pulse: the field energy became non-finite at t = '
+                                       f'{runner.t:.4g} s (unstable time step or material data)')
+                clock.tested(energy)
+                iteration_record(iteration_stream, elapsed, clock.energy_ratio)
+                stop = clock.stop
+            else:
+                session.domain.backend.synchronize()
+            park_probe_rows()   # after that sync: long traces wait on the host
+            clock.timed(n_ticks, time.perf_counter() - chunk_start)
             time.sleep(0)   # hand the GIL to the GUI thread (any positive sleep lasts >= ~1.4 ms on Windows)
             wall = run_clock() - wall_start
             ticks = runner.tick - tick_start
             emit(Progress(min(elapsed / max_duration, 1.0), runner.t, t_start + max_duration, runner.tick, wall,
                           ticks / wall if wall > 0.0 else 0.0,
-                          f"Pulse of {', '.join(pulsed)}: t = {elapsed * 1e15:.1f} fs, field energy "
-                          f'{energy_ratio:.1e} of its peak'))
+                          f"Pulse of {', '.join(pulsed)}: t = {elapsed * 1e15:.1f} fs, {clock.text}"))
             live.update()
             solver_warnings.check()
     except Cancelled:
         stop = 'cancelled'
+    energy_ratio = 1.0 if clock.energy_ratio is None else clock.energy_ratio   # cancelled before the first test
     pulse = {'steps': runner.tick - tick_start, 'simulated_time': runner.t - t_start, 'stop_reason': stop,
              'final_energy_ratio': energy_ratio, 'source_end': source_end}
     if stop == 'cancelled':
@@ -2569,9 +2575,10 @@ _FREQUENCY_DOMAIN_PARAMS = (
               'of its peak after the source pulse ended.\n\n'
               'Smaller is more accurate and takes longer; 1e-4 is typical, 1e-6 for precise comparisons.',
           help='em_fdtd_* only (harmonic FDTD): the pulse ends once t > 2 t0 and the EM energy over the window '
-               '(checked ~10 times per wall second) is at most auto_shutoff times its running peak, or at '
-               'max_duration. The truncated ring-down errs the harmonic fields by roughly sqrt(auto_shutoff) times '
-               'the ring-down share (more for slowly decaying resonances); 1e-6 for percent-level comparisons.'),
+               '(tested at fixed steps, every 1/8 to 1/32 of the elapsed time) is at most auto_shutoff times its '
+               'running peak, or at max_duration. The truncated ring-down errs the harmonic fields by roughly '
+               'sqrt(auto_shutoff) times the ring-down share (more for slowly decaying resonances); 1e-6 '
+               'for percent-level comparisons.'),
     Param('max_duration', 'float', 2e-12, label='Maximum pulse duration', unit='s', min=0.0, min_exclusive=True,
           tip='Time-domain light only: the longest simulated time of the pulse run; a warning is logged when it, '
               "not 'Pulse shutoff level', ends the run.",
@@ -3616,6 +3623,69 @@ def _next_chunk_ticks(chunk_ticks, ticks_done, seconds):
     if ticks_done == 0 or seconds <= 0.0:
         return chunk_ticks
     return max(1, min(4 * chunk_ticks, int(ticks_done * _CHUNK_SECONDS / seconds)))
+
+
+class _PulseClock:
+    """Chunks and end of one pulse. The field energy is tested at ticks that follow from dt, the source's end and the
+    energies of the earlier tests alone, never at the chunk ends, whose ticks follow the wall time (_next_chunk_ticks):
+    two runs of a model, on a slow or a fast machine, end at the same tick. Tests, at whole blocks of
+    _PULSE_TICK_BLOCK ticks: _PULSE_SOURCE_TESTS over the second half of the source, the last at its end, then after a
+    share of the elapsed ticks (_PULSE_TEST_SHARES: smaller, the nearer the energy is to the level). decayed: the
+    source has ended and the energy is <= auto_shutoff x the largest one tested."""
+
+    def __init__(self, source_end, max_duration, dt, auto_shutoff):
+        self.source_ticks = max(1, math.ceil(source_end / dt))
+        self.last_tick = max(1, math.ceil(max_duration / dt * (1.0 - 1e-9)))
+        self.auto_shutoff = auto_shutoff
+        self.ticks = 0             # done
+        self.stop = None           # 'decayed' | 'max_duration'
+        self.peak_energy = 0.0
+        self.energy_ratio = None   # of the latest test (None: none yet)
+        self._next_test = min(self._whole_blocks(self.source_ticks / 2), self.last_tick)
+        self._chunk_ticks = 1
+
+    @staticmethod
+    def _whole_blocks(ticks) -> int:
+        return math.ceil(ticks / _PULSE_TICK_BLOCK) * _PULSE_TICK_BLOCK
+
+    def next_chunk(self) -> int:
+        """Ticks of the next chunk: ~0.1 s of wall time, rounded to a whole share of the ticks up to the next test."""
+        left = self._next_test - self.ticks
+        chunk = math.ceil(left / max(1, round(left / self._chunk_ticks)))
+        return chunk if chunk < _PULSE_TICK_BLOCK else min(self._whole_blocks(chunk), left)
+
+    def advanced(self, ticks) -> bool:
+        """Book a chunk that ran; True when the energy is due now (tested)."""
+        self.ticks += ticks
+        if self.ticks > self._next_test:
+            raise RuntimeError(f'pulse: tick {self.ticks} is past the energy test at tick {self._next_test}')
+        return self.ticks == self._next_test
+
+    def tested(self, energy) -> None:
+        """The energy at a due tick: ratio, stop and the next test."""
+        self.peak_energy = max(self.peak_energy, energy)
+        self.energy_ratio = ratio = energy / self.peak_energy if self.peak_energy > 0.0 else 0.0
+        if self.ticks >= self.source_ticks and ratio <= self.auto_shutoff:
+            self.stop = 'decayed'
+        elif self.ticks >= self.last_tick:
+            self.stop = 'max_duration'
+        elif self.ticks < self.source_ticks:
+            spacing = max(self.source_ticks / (2 * (_PULSE_SOURCE_TESTS - 1)), 2 * _PULSE_TICK_BLOCK)
+            self._next_test = min(self._whole_blocks(min(self.ticks + spacing, self.source_ticks)), self.last_tick)
+        else:
+            share = next(share for above, share in _PULSE_TEST_SHARES if ratio > above * self.auto_shutoff)
+            spacing = max(share * self.ticks, 2 * _PULSE_TICK_BLOCK)
+            self._next_test = min(self._whole_blocks(self.ticks + spacing), self.last_tick)
+
+    def timed(self, ticks, seconds) -> None:
+        """The wall time of the chunk that ran, for the length of the next one."""
+        self._chunk_ticks = _next_chunk_ticks(self._chunk_ticks, ticks, seconds)
+
+    @property
+    def text(self) -> str:
+        """'field energy 1.2e-03 of its peak' of the latest test, for the progress line."""
+        return ('the source is on' if self.energy_ratio is None
+                else f'field energy {self.energy_ratio:.1e} of its peak')
 
 
 def _next_output_time(t_now, t_start, output_interval, dt_sync):

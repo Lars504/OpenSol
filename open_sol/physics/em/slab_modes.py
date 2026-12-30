@@ -25,7 +25,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from ...core.constants import C0, EPS0, MU0
-from ...solvers.arpack_shift_invert import MAX_RESTARTS
+from ...solvers.arpack_shift_invert import MAX_RESTARTS, arpack_start
 
 END_CONDITIONS = ('dirichlet', 'neumann', 'odd', 'periodic')
 _POLARIZATIONS = ('ez', 'hz')
@@ -298,7 +298,9 @@ def _complex_eigenpairs(diagonal, coupling, corner, n_wanted, shift, complex_str
                                          shape=(n_cells, n_cells)).tocsc()
         try:
             return _drop_pml_modes(*sparse_linalg.eigs(matrix, k=n_nearest, sigma=shift, which='LM',
-                                                       maxiter=MAX_RESTARTS), complex_stretch)
+                                                       maxiter=MAX_RESTARTS,
+                                                       **arpack_start(n_cells, dtype=matrix.dtype)),
+                                    complex_stretch)
         except RuntimeError as exc:   # ARPACK non-convergence or a singular factorisation: dense solve, equivalent
             warnings.warn(f'slab modes: shift-invert ARPACK failed on a {n_cells}-cell complex line '
                           f'({type(exc).__name__}: {exc}); solved densely instead (O(n^3))', RuntimeWarning,

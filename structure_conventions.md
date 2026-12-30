@@ -66,6 +66,9 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
   package imports (`solvers.roles`, `core.time_estimate`).
 - "Not a tensor mesh" is `kind in FREE_MESH_KINDS`, never `== TRIANGLE_MESH`. A rule for optical plus vibration modes
   tests `in schema.OPTOMECHANICAL_STUDIES`, never `== OPTOMECHANICS_STUDY`.
+- Two runs of a model give the same digits: nothing a result depends on (a stop, a sample, a criterion) may follow the
+  wall time or the length of a chunk sized by it, and random starts are seeded: scipy eigsh / eigs calls take
+  `**solvers.arpack_shift_invert.arpack_start(n, start)`.
 - A new allocation changes the memory estimate, a new amount of work the run-time estimate, in the same edit
   ("Estimates mirror the solver").
 - cupy, scipy and every optional package are imported as "Import rules" says: open_sol must import without them.

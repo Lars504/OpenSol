@@ -18,6 +18,7 @@ from ...core.backend import to_host
 from ...core.model_check import ERROR, STRICT, model_check_of, reported_elsewhere
 from ...fem.assembly import scatter_local
 from ...fem.outline_fields import section_sides, side_value
+from ...solvers.arpack_shift_invert import arpack_start
 from .laminate import LAYER_FIELD_INFOS
 
 TIME_INTEGRATIONS = ('quasi_static', 'newmark', 'generalized_alpha')
@@ -188,7 +189,7 @@ def shift_invert_modes(stiffness, mass, count, shift, label, cause, model_check=
                                    INDEFINITE_CONSEQUENCE, key=(label, 'negative stiffness'))
         inverse = scipy.sparse.linalg.LinearOperator((n, n), matvec=factor.solve, dtype=np.float64)
         values, vectors = scipy.sparse.linalg.eigsh(placeholder, k=count, M=mass, sigma=sigma, which='LM',
-                                                    OPinv=inverse, v0=start)
+                                                    OPinv=inverse, **arpack_start(n, start))
         if shift > 0.0 and float(np.min(np.abs(values - sigma))) < SHIFT_GUARD * sigma:
             continue
         if np.any(values <= 0.0):

@@ -407,9 +407,9 @@ class MagneticStressSolver(Protocol):
 @runtime_checkable
 class SteadyStateStopSolver(Protocol):
     """Optional on a time-stepping solver (time_dependent study): steady_state_stop() -> None (no stop rule), False
-    (rule set, not reached) or True (its periodic steady state is reached: the study may end). The study checks it
-    after every chunk and ends early when at least one physics has a rule and every physics with a rule returns
-    True; the run then ends at that chunk's time (status 'completed', a log line names the time)."""
+    (rule set, not reached) or True (its periodic steady state is reached: the study may end). The study asks
+    after every tick (host only, no device read) and ends after the first one at which at least one physics has a rule
+    and every physics with a rule returns True (status 'completed', a log line names the time)."""
     def steady_state_stop(self): ...
 
 

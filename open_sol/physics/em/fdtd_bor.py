@@ -72,6 +72,7 @@ from ...core.kernels import twin
 from ...core.model_check import STRICT
 from ...core.run_times import step_part
 from ...core.sources import sampled_waveform_spectrum
+from ...solvers.arpack_shift_invert import arpack_start
 from .body_of_revolution import BOR_SOURCE_COMPONENTS, BORAssembly, _regular_axis, axis_class, mirrored_yee
 from .boundaries import cpml_axis_profiles
 from .materials import DIVERGENCE_CHECK_STEPS, DrudePole, LorentzPole, _pole_step_term
@@ -249,7 +250,8 @@ def stable_time_step(curl, e_volumes, a_volumes, e_active, warm_start=None):
         start = None if previous is None else previous[index]
         if start is not None and not np.any(start):
             start = None
-        values, vectors = scipy.sparse.linalg.eigsh(operator, k=1, which='LA', tol=_EIGEN_TOLERANCE, v0=start)
+        values, vectors = scipy.sparse.linalg.eigsh(operator, k=1, which='LA', tol=_EIGEN_TOLERANCE,
+                                                    **arpack_start(index.size, start))
         largest = float(values[0])
         if warm_start is not None:   # the next order's operator differs by its order term: a near eigenvector
             full = np.zeros(e_active.size, dtype=np.float64)
@@ -1238,8 +1240,8 @@ class BORTimeStepper:
 
     def field_energy(self) -> float:
         """0.5 sum (eps0 eps V x^2 + mu0 mu V_a h^2) [J per radian] over every point (a decay measure; h lags dt / 2).
-        The float32 weights reach the device at the first call (a frequency_domain pulse, per chunk), not at the build:
-        a time_dependent run never holds them."""
+        The float32 weights reach the device at the first call (the energy tests of a frequency_domain
+        pulse), not at the build: a time_dependent run never holds them."""
         if self._energy_e is None:
             self._energy_e, self._energy_a = (self.xp.asarray(values) for values in self._energy_host)
         scale_e, scale_a = self._energy_scales

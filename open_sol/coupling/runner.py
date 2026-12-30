@@ -309,8 +309,9 @@ class MultiphysicsRunner:
             return self._dt_sync
         return min((float(s.dt_limit()) for s in self.physics.values()), default=math.inf)
 
-    def advance(self, n_ticks: int, t_end: float = None) -> int:
-        """Run up to n_ticks whole ticks (stopping once t >= t_end - dt_sync/2); returns ticks run."""
+    def advance(self, n_ticks: int, t_end: float = None, until=None) -> int:
+        """Run up to n_ticks whole ticks (stopping once t >= t_end - dt_sync/2, or after the first tick at which
+        until(), a host-only test, is True); returns ticks run."""
         if not self._prepared:
             self.prepare()
         dt_sync = self._dt_sync
@@ -320,17 +321,17 @@ class MultiphysicsRunner:
         stop_time = math.inf if t_end is None else t_end - 0.5 * dt_sync
         if self.tick == 0 and self._initial_couplings and n_ticks > 0 and self.t < stop_time:
             self._initial_transfers()   # a run starts (fresh, or after a clock reset): before any solver steps
-        if self._hand_off is not None:   # the same ticks as the loop below: t += dt_sync per tick
+        if self._hand_off is not None and until is None:   # the same ticks as the loop below: t += dt_sync per tick
             return self.advance_uncoupled(self._hand_off, n_ticks, dt_sync, stop_time)
         self._realign_covered()
         times = LoopTimes([entry[:2] for entry in self._schedule] + [entry[1:] for entry in self._trailing_schedule],
                            [entry[:2] for entry in self._coupling_schedule + self._after_trailing])
         with times:
-            n_done = self._run_ticks(n_ticks, dt_sync, stop_time, times)
+            n_done = self._run_ticks(n_ticks, dt_sync, stop_time, times, until)
             times.ticks(n_done)
         return n_done
 
-    def _run_ticks(self, n_ticks, dt_sync, stop_time, times):
+    def _run_ticks(self, n_ticks, dt_sync, stop_time, times, until=None):
         """The tick loop of advance; `times`: its LoopTimes. Returns the ticks run."""
         schedule = [(solver, stride, span, times.of(solver)) for solver, stride, span in self._schedule]
         coupling_schedule = [(*entry, times.of(entry[0])) for entry in self._coupling_schedule]
@@ -362,6 +363,8 @@ class MultiphysicsRunner:
                         with timed:
                             coupling.apply(physics)
             n_done += 1
+            if until is not None and until():
+                break
         return n_done
 
     def advance_uncoupled(self, solvers, n_ticks, dt, stop_time=math.inf) -> int:
