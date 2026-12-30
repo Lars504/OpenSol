@@ -45,10 +45,10 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/quantum/: lines 2107-2123
 - open_sol/quantum_well/: lines 2125-2132
 - open_sol/rcwa/: lines 2134-2143
-- open_sol/solvers/: lines 2145-2172
-- open_sol/thin_film/: lines 2174-2180
-- open_sol/viz/: lines 2182-2201
-- open_sol/web/: lines 2203-2241
+- open_sol/solvers/: lines 2145-2173
+- open_sol/thin_film/: lines 2175-2181
+- open_sol/viz/: lines 2183-2202
+- open_sol/web/: lines 2204-2242
 
 ## open_sol/
 
@@ -2170,6 +2170,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `sparse_direct.py`: 'sparse_direct' solver type: sparse direct solves on the host (SuperLU 'scipy_splu', one factorisation reused for every right-hand side) or the device (cuSOLVER QR 'cusolver_qr', one factorisation per solve; cuDSS 'cudss' / 'cudss_mixed', ...
 - `step_times.py`: Spans of the run times (core.run_times) around the work of a solver runtime: `timed` on its methods, `span` inside them
 - `timed_direct.py`: TimedDirectSolver: the SparseDirectSolver of a solver role, whose factorisations and solves are spans of its box in the run times (step_times). sparse_direct, cudss_factor and host_direct are hashed by core.time_profile, so the spans sit ...
+- `wanted_pairs.py`: When an Arnoldi search of a shift-invert map may stop: a judge for ArpackShiftInvertSolver.eigs_host (judge=) that brings to full accuracy only the eigenpairs that can enter the caller's answer, and a second search beside the found ones ...
 
 ## open_sol/thin_film/
 
