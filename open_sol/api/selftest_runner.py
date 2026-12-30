@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .. import __version__
 from ..core import gpu_memory
+from ..core.run_times import checked_level
 from ..io.model_io import load_model
 from ..io.results_io import NONFINITE_STRINGS, json_safe, read_json, write_json
 from ..model.builder import ESTIMATE_FLOOR_BYTES, estimate_gap, estimate_verdict
@@ -26,6 +27,7 @@ from ..model.spec import SolverSpec
 from ..model.structure_index import CONVENTIONS_PATH, STRUCTURE_INDEX_PATH, structure_index_text
 from ..model.templates import template_entries, template_model
 from ..model.validate import validate
+from ..times_report import records as times_records
 from .common import API_REFERENCE_PATH, _as_spec, _error_text, _issue_record
 from .run_pipeline import _LIVE_RESULTS_WARNING_PATTERN, _final_state_only, run
 
@@ -99,16 +101,22 @@ class _SelftestPlan:
         return [] if failure is None else [failure]
 
 
-def selftest(out_dir=None, names=None, progress=None, heavy=False, reset=False) -> dict:
+def selftest(out_dir=None, names=None, progress=None, heavy=False, reset=False, timing='basic',
+             all_examples=False) -> dict:
     """Built-in CPU cases, then the registered cases, never timed first, then by last wall time (names: only those,
     built-ins included only when named; else every built-in and by heavy: False light, True heavy, None all, which
     then also runs the selftest_examples run) -> report dict; out_dir -> the subset's
     report files + run directories (also partial on an interrupt) + CACHE_FILE: an unnamed case that passed with
-    unchanged dependencies is reused, not rerun (reset True: rerun all); progress(event): 'begin' per phase, 'start'
-    per test, then its case or example record (_SelftestPlan). Estimates price on an out-of-date stored machine profile
+    unchanged dependencies is reused, not rerun (reset True: rerun all) + the times of every run
+    (times_report.records.FILE_NAME; without out_dir under 'times' in the run records); progress(event): 'begin' per
+    phase, 'start' per test, then its case or example record (_SelftestPlan). timing: as api.run. all_examples (heavy
+    None only): then also the examples without a reference, for their times. Estimates price on an out-of-date stored machine profile
     too (marked outdated); only the time_profile_current case checks it."""
     registry = get_registry()
+    timing = checked_level(timing)
     builtin_names, cases, subset = _selected_cases(registry, names, heavy)
+    if all_examples and subset != 'all':
+        raise ValueError('all_examples goes with the run of everything (heavy=None) or with selftest_examples')
     n_skipped = len(registry.selftests()) - len(cases)
     out_dir = None if out_dir is None else Path(out_dir)
     start = time.perf_counter()
@@ -131,7 +139,9 @@ def selftest(out_dir=None, names=None, progress=None, heavy=False, reset=False) 
     phase = plan.add_phase(f'{subset} cases', [('cases', name, name) for name, _ in builtins]
                            + [('cases', case.name, case.name) for case in cases if case.name not in reusable],
                            len(reusable))
-    examples_plan = _plan_examples(None, cache, cache is not None and not reset, plan) if subset == 'all' else None
+    examples_plan = (_plan_examples(None, cache, cache is not None and not reset, plan, all_examples)
+                     if subset == 'all' else None)
+    times_log = _times_log(out_dir, subset, timing, available_backends, cache)
     skipped_backend = []   # cases that cannot be judged here: every run, or one their check reads, needs a GPU
     interrupt = None   # the KeyboardInterrupt in flight: gets the partial report as .partial_report (CLI counts)
     plan.begin(phase)
@@ -152,8 +162,10 @@ def selftest(out_dir=None, names=None, progress=None, heavy=False, reset=False) 
             case_start = time.perf_counter()
             from ..fem.gmsh3d import default_disk_cache_off   # entered before the trace: no gmsh disk hit hides code
             with default_disk_cache_off(), DependencyTrace() as trace:
-                record = _registered_case(case, out_dir, available_backends, registry)
+                record = _registered_case(case, out_dir, available_backends, registry, timing)
             if record is not None:
+                if times_log is not None:
+                    times_log.add(times_records.SELFTEST, case.name, record, _case_runs(record))
                 run_records = [*record['runs'].values(), *(run for variant in (record.get('variants') or {}).values()
                                                            for run in variant['runs'].values())]
                 record['time_estimate'] = _time_estimate_after(before, run_records, record['wall_time'])
@@ -193,13 +205,30 @@ def selftest(out_dir=None, names=None, progress=None, heavy=False, reset=False) 
                   'backends': list(available_backends),
                   'wall_time': time.perf_counter() - start, 'device': _device_record(), 'warnings': warnings,
                   'cases': records}
+        if times_log is not None and (examples_plan is None or not all_cases_ran):
+            warnings.extend(times_log.end(reused, all_cases_ran))
+        report['times_file'] = None if times_log is None else str(times_log.path)
         report['report_files'] = ([] if out_dir is None
                                   else _write_selftest_reports(out_dir, report, registry, all_cases_ran))
         if interrupt is not None:
             interrupt.partial_report = report
     if examples_plan is not None:   # everything: then the examples (the case reports are already written)
-        _add_example_run(report, out_dir, plan, examples_plan, cache)
+        _add_example_run(report, out_dir, plan, examples_plan, cache, times_log, timing, reused)
     return report
+
+
+def _times_log(out_dir, subset, timing, available_backends, cache):
+    """The writer of the times file of one call; None without out_dir."""
+    if out_dir is None:
+        return None
+    return times_records.TimesLog(out_dir, subset, timing, 'gpu' in available_backends, cache.environment)
+
+
+def _case_runs(record):
+    """[(variant or None, run name, model file or None, run record)] of a case record."""
+    runs = [(None, record['runs']), *((name, variant['runs']) for name, variant in (record.get('variants') or {}).items())]
+    return [(variant, run_name, None if entry.get('out_dir') is None else str(Path(entry['out_dir']) / 'model.json'),
+             entry) for variant, entries in runs for run_name, entry in entries.items()]
 
 
 def _selftest_cache(out_dir, available_backends):
@@ -210,13 +239,14 @@ def _selftest_cache(out_dir, available_backends):
     return SelftestCache(out_dir / CACHE_FILE, environment_key(available_backends, device and device['name']))
 
 
-def _add_example_run(report, out_dir, plan, examples_plan, cache):
+def _add_example_run(report, out_dir, plan, examples_plan, cache, times_log, timing, reused_cases):
     """selftest all mode: the planned examples run once -> report 'examples' (its counts), its report file appended;
     passed only when the examples run passed too."""
-    count_keys = ('passed', 'n_examples', 'n_passed', 'n_failed', 'n_error', 'n_no_tolerance', 'n_skipped_backend',
-                  'n_reused', 'wall_time', 'warnings')
+    count_keys = ('passed', 'n_examples', 'n_passed', 'n_failed', 'n_error', 'n_no_tolerance', 'n_no_reference',
+                  'n_skipped_backend', 'n_reused', 'wall_time', 'warnings')
     try:
-        examples_report = _run_examples(out_dir, examples_plan, plan, cache, time.perf_counter())
+        examples_report = _run_examples(out_dir, examples_plan, plan, cache, time.perf_counter(), times_log, timing,
+                                        reused_cases)
     except KeyboardInterrupt as interrupt:   # the CLI prints the case counts and the partial examples counts
         examples_report = interrupt.partial_report
         report['examples'] = {key: examples_report[key] for key in count_keys}
@@ -582,7 +612,7 @@ class _RunResults(dict):
         raise (_SkippedRunRead if run_name in self.skipped else KeyError)(run_name)
 
 
-def _registered_case(case, out_dir, available_backends=('cpu', 'gpu'), registry=None):
+def _registered_case(case, out_dir, available_backends=('cpu', 'gpu'), registry=None, timing='basic'):
     """Run every spec of a registered SelfTestCase through run(), then its check(), then its variants. Runs on a
     backend not in available_backends are skipped (check gets the rest); a case whose own runs all are skipped, or
     whose check reads a skipped one, is judged by its variants that ran (record 'variants_only'); None when nothing of
@@ -598,7 +628,8 @@ def _registered_case(case, out_dir, available_backends=('cpu', 'gpu'), registry=
         if own_runs_skipped:
             record['runs'] = {run_name: _skipped_gpu_run() for run_name in specs}
         else:
-            _run_and_check(case, specs, None if out_dir is None else out_dir / case.name, available_backends, record)
+            _run_and_check(case, specs, None if out_dir is None else out_dir / case.name, available_backends, record,
+                           timing=timing)
     except _SkippedRunRead:
         own_runs_skipped = True
     except Exception as exc:   # a broken case is reported as 'error'; the other cases still run
@@ -607,7 +638,7 @@ def _registered_case(case, out_dir, available_backends=('cpu', 'gpu'), registry=
         return None
     if case.variants:
         registry = get_registry() if registry is None else registry
-        record['variants'] = {variant.name: _variant_record(case, variant, out_dir, available_backends, registry)
+        record['variants'] = {variant.name: _variant_record(case, variant, out_dir, available_backends, registry, timing)
                               for variant in case.variants}
         statuses = {name: variant['status'] for name, variant in record['variants'].items()}
         if own_runs_skipped and not _judge_by_variants(record, statuses):
@@ -642,7 +673,7 @@ def _judge_by_variants(record, statuses):
     return True
 
 
-def _run_and_check(case, specs, case_dir, available_backends, record, tolerance=None):
+def _run_and_check(case, specs, case_dir, available_backends, record, tolerance=None, timing='basic'):
     """Run specs (skipping runs off available_backends), then case.check() into record (tolerance None = the
     check's own); the Results are closed afterwards, also on a raise (_SkippedRunRead: the check reads a skipped
     run)."""
@@ -654,7 +685,7 @@ def _run_and_check(case, specs, case_dir, available_backends, record, tolerance=
                 record['runs'][run_name] = _skipped_gpu_run()
                 continue
             run_dir = None if case_dir is None else case_dir / run_name
-            results, run_record = _selftest_run(spec, run_dir, case.max_wall_time)
+            results, run_record = _selftest_run(spec, run_dir, case.max_wall_time, timing=timing)
             record['runs'][run_name] = run_record
             if results is not None:
                 results_by_name[run_name] = results
@@ -673,7 +704,7 @@ def _run_and_check(case, specs, case_dir, available_backends, record, tolerance=
             results._close(copy_to_host=False)   # nothing is read after the check (the run directories hold the rest)
 
 
-def _variant_record(case, variant, out_dir, available_backends, registry):
+def _variant_record(case, variant, out_dir, available_backends, registry, timing='basic'):
     """Report entry of one SelfTestVariant: the case's runs moved by _variant_spec, judged by its own tolerance."""
     start = time.perf_counter()
     record = {'status': 'error', 'backend': variant.backend, 'precision': variant.precision, 'measured': None,
@@ -687,7 +718,7 @@ def _variant_record(case, variant, out_dir, available_backends, registry):
             record.update(status='skipped', message='gpu variant skipped: no usable GPU (cupy and a CUDA device)')
         else:
             case_dir = None if out_dir is None else out_dir / case.name / f'variant_{variant.name}'
-            _run_and_check(case, specs, case_dir, available_backends, record, variant.tolerance)
+            _run_and_check(case, specs, case_dir, available_backends, record, variant.tolerance, timing)
     except _SkippedRunRead:
         record.update(status='skipped', message='gpu variant skipped: no usable GPU (cupy and a CUDA device)')
     except Exception as exc:   # reported as an 'error' variant; the case's other variants still run
@@ -746,7 +777,7 @@ def _variant_spec(spec, variant, registry):
     return spec
 
 
-def _selftest_run(spec, run_dir, max_wall_time):
+def _selftest_run(spec, run_dir, max_wall_time, timing='basic'):
     """(Results or None, run record) of one selftest run, storing only the final state unless the case sets the
     snapshot settings itself; any failure raised by run() (no out_dir: ModelError, RunError or a build's own
     exception) is a 'failed' run."""
@@ -756,7 +787,7 @@ def _selftest_run(spec, run_dir, max_wall_time):
         _final_state_only(spec, unset_only=True)
         with warnings.catch_warnings():   # a multi-run case keeps its earlier Results live on purpose (log line only)
             warnings.filterwarnings('ignore', message=_LIVE_RESULTS_WARNING_PATTERN, category=RuntimeWarning)
-            results = run(spec, out_dir=run_dir, max_wall_time=max_wall_time, raise_on_failure=False)
+            results = run(spec, out_dir=run_dir, max_wall_time=max_wall_time, raise_on_failure=False, timing=timing)
     except Exception as exc:   # text only (run() already cleared the frames of the exceptions it re-raises)
         return None, {'status': 'failed', 'wall_time': time.perf_counter() - start, 'message': _error_text(exc),
                       'out_dir': None, 'timing': None, 'vram': None, 'counts': None}
@@ -766,7 +797,16 @@ def _selftest_run(spec, run_dir, max_wall_time):
                      'out_dir': None if run_dir is None else str(run_dir),
                      'timing': _run_timing(results._data.summary, run_seconds),
                      'vram': _run_vram(results._data.summary, _selftest_run_backend(spec)),
-                     'counts': _run_counts(results._data.summary)}
+                     'counts': _run_counts(results._data.summary), **_run_times(results._data.summary, spec)}
+
+
+def _run_times(summary, spec):
+    """{'times': the times_report.records.run_record of a run} or, when it cannot be made, {'times': None,
+    'times_problem': why}: said at the end, no reason to end a self-test of hours."""
+    try:
+        return {'times': times_records.run_record(summary, {item.name: item.type for item in spec.physics})}
+    except Exception as exc:
+        return {'times': None, 'times_problem': _error_text(exc)}
 
 
 def _run_timing(summary, run_seconds):
@@ -974,28 +1014,34 @@ def _device_record(backend=None):
 
 
 # ---- analytic examples (selftest --examples) ----
-def selftest_examples(out_dir=None, names=None, progress=None, reset=False) -> dict:
+def selftest_examples(out_dir=None, names=None, progress=None, reset=False, timing='basic', all_examples=False) -> dict:
     """run() every examples/**/*.json with a derived reference or an analytic curve (names: only these, relative
     paths or stems) once, on its own backend (one setting backend 'gpu' is skipped without a usable GPU) -> the
     ANALYTIC_REPORT_FILE dict; out_dir -> that file + examples/<path>/ run directories (also partial on an interrupt)
     + CACHE_FILE: without names an example that passed with unchanged file and dependencies is reused (reset True:
     rerun all); progress(event): 'begin', then per example run 'start' and its record (_SelftestPlan; dropped with a
-    warning if it raises). Estimates price on an out-of-date stored machine profile too."""
+    warning if it raises). Estimates price on an out-of-date stored machine profile too. timing and the times file: as
+    selftest. all_examples: then those without a reference too, for their times (status no_reference: neither passed
+    nor failed, never reused); how many and their estimate come first, as the event 'no_reference'."""
+    timing = checked_level(timing)
     out_dir = None if out_dir is None else Path(out_dir)
     start = time.perf_counter()
-    cache = _selftest_cache(out_dir, _available_backends())
+    available_backends = _available_backends()
+    cache = _selftest_cache(out_dir, available_backends)
     plan = _SelftestPlan(progress, cache)
-    examples_plan = _plan_examples(names, cache, cache is not None and not reset and names is None, plan)
-    return _run_examples(out_dir, examples_plan, plan, cache, start)
+    examples_plan = _plan_examples(names, cache, cache is not None and not reset and names is None, plan, all_examples)
+    times_log = _times_log(out_dir, 'examples', timing, available_backends, cache)
+    return _run_examples(out_dir, examples_plan, plan, cache, start, times_log, timing)
 
 
-def _plan_examples(names, cache, reuse, plan):
+def _plan_examples(names, cache, reuse, plan, all_examples=False):
     """Load and sort the selftest examples (those with an analytic comparison; a named one without: KeyError) of the
     examples run (backend 'gpu' without a usable GPU: skipped_backend; cache hits: reused) and add its phase to plan
-    -> the plan dict of _run_examples."""
+    -> the plan dict of _run_examples. all_examples: those without one as a second phase, their number and estimate
+    told at once (event 'no_reference')."""
     model_paths = _selected_example_paths(names)
     gpu_usable = 'gpu' in _available_backends()
-    entries, skipped_backend, named_without_reference = [], [], []
+    entries, skipped_backend, named_without_reference, unreferenced = [], [], [], []
     for path in model_paths:
         relative_path = path.relative_to(EXAMPLES_DIR).as_posix()
         entry = {'path': path, 'relative_path': relative_path, 'spec': None, 'load_error': None, 'reused': None,
@@ -1007,12 +1053,16 @@ def _plan_examples(names, cache, reuse, plan):
             entry['load_error']['backend'] = None
             entries.append(entry)
             continue
-        if not has_analytic_comparison(entry['spec']):   # not a selftest example
+        referenced = has_analytic_comparison(entry['spec'])
+        if not referenced and not all_examples:   # not a selftest example
             if names is not None:
                 named_without_reference.append(relative_path)
             continue
         if entry['spec'].solver_defaults.backend == 'gpu' and not gpu_usable:
             skipped_backend.append(relative_path)
+            continue
+        if not referenced:
+            unreferenced.append(entry)
             continue
         entry['model_hash'] = file_hash(path)
         if reuse:
@@ -1020,17 +1070,31 @@ def _plan_examples(names, cache, reuse, plan):
         entries.append(entry)
     if named_without_reference:
         raise KeyError(f"not a selftest example (no derived value with a reference, no analytic curve): "
-                       f"{', '.join(named_without_reference)}; run it with: python -m open_sol run <model file>")
+                       f"{', '.join(named_without_reference)}; run it with: python -m open_sol run <model file>, or "
+                       'for its times with --all-examples')
     entries = _untimed_then_fastest(entries, cache, 'examples', lambda entry: entry['cache_key'])
     tests = [('examples', entry['cache_key'], entry['relative_path']) for entry in entries if entry['reused'] is None]
     phase = plan.add_phase('examples', tests, len(entries) - len(tests))
-    return {'phase': phase, 'entries': entries, 'skipped_backend': skipped_backend}
+    examples_plan = {'phase': phase, 'entries': entries, 'skipped_backend': skipped_backend, 'unreferenced': [],
+                     'unreferenced_phase': None}
+    if all_examples:
+        registry = get_registry()
+        for entry in unreferenced:
+            entry['before'] = _specs_time_estimate([entry['spec'].copy()], registry, save_arrays=False)
+        estimates = [entry['before'] for entry in unreferenced if entry['before']['n_estimated']]
+        plan.emit({'event': 'no_reference', 'n_run': len(unreferenced), 'n_estimated': len(estimates),
+                   **{key: sum(estimate[key] for estimate in estimates) for key in _SECONDS_KEYS}})
+        unreferenced = _untimed_then_fastest(unreferenced, cache, 'examples', lambda entry: entry['cache_key'])
+        examples_plan.update(unreferenced=unreferenced, unreferenced_phase=plan.add_phase(
+            'examples without a reference (for their times)',
+            [('examples', entry['cache_key'], entry['relative_path']) for entry in unreferenced], 0))
+    return examples_plan
 
 
-def _run_examples(out_dir, examples_plan, plan, cache, start):
+def _run_examples(out_dir, examples_plan, plan, cache, start, times_log=None, timing='basic', reused_cases=()):
     """Run the examples of a _plan_examples plan (reused records kept) -> the ANALYTIC_REPORT_FILE dict; out_dir ->
-    that file + run directories (also partial on an interrupt) + the cache file."""
-    records, reused, report_warnings = [], [], []
+    that file + run directories (also partial on an interrupt) + the cache file; ends times_log."""
+    records, reused, report_warnings, unreferenced = [], [], [], []
     skipped_backend = examples_plan['skipped_backend']
     all_ran = False
     interrupt = None   # the KeyboardInterrupt in flight: gets the partial report as .partial_report (CLI counts)
@@ -1045,18 +1109,18 @@ def _run_examples(out_dir, examples_plan, plan, cache, start):
             if record is not None:
                 plan.start()
             else:
-                before = _specs_time_estimate([entry['spec'].copy()], get_registry(), save_arrays=False)
-                plan.start(before)
-                from ..fem.gmsh3d import default_disk_cache_off   # entered before the trace (no gmsh disk hits)
-                with default_disk_cache_off(), DependencyTrace() as trace:
-                    record = _example_run_record(entry['path'], entry['relative_path'], entry['spec'], out_dir,
-                                                 time.perf_counter())
-                record['time_estimate'] = _time_estimate_after(before, [record], record['wall_time'])
-                _fail_on_broken_recipe(record, before)
-                _set_worst_deviations(record, [record])
+                entry['before'] = _specs_time_estimate([entry['spec'].copy()], get_registry(), save_arrays=False)
+                record, units = _planned_example(entry, plan, out_dir, times_log, timing)
                 if cache is not None:
-                    cache.store('examples', entry['cache_key'], record, trace.units(), entry['model_hash'])
+                    cache.store('examples', entry['cache_key'], record, units, entry['model_hash'])
             records.append(record)
+            plan.finish(record['wall_time'], record)
+        if examples_plan['unreferenced']:
+            plan.begin(examples_plan['unreferenced_phase'])
+        for entry in examples_plan['unreferenced']:
+            record, _units = _planned_example(entry, plan, out_dir, times_log, timing)
+            record['status'] = 'no_reference'   # nothing to compare: a run that did not complete says so in its message
+            unreferenced.append(record)
             plan.finish(record['wall_time'], record)
         all_ran = True
     except KeyboardInterrupt as exc:
@@ -1067,19 +1131,42 @@ def _run_examples(out_dir, examples_plan, plan, cache, start):
         if cache is not None:
             cache.write()
         if not all_ran:
-            report_warnings.append(f'interrupted after {len(records)} examples; the report is partial')
+            report_warnings.append(f'interrupted after {len(records) + len(unreferenced)} examples; the report is '
+                                   f'partial')
+        incomplete = [record['example'] for record in unreferenced if record['run_status'] != 'completed']
+        if incomplete:
+            report_warnings.append(f"{len(incomplete)} examples without a reference did not complete: "
+                                   f"{', '.join(incomplete)}")
+        if times_log is not None:
+            report_warnings.extend(times_log.end([*reused_cases, *reused], all_ran))
         if skipped_backend:
             report_warnings.append(f'{len(skipped_backend)} examples skipped: they set backend gpu, and there is no '
                                    f'usable GPU (cupy and a CUDA device) here')
         report = analytic_report(records, time.perf_counter() - start, all_ran, report_warnings,
                                  _device_record(), __version__, skipped_backend)
-        report.update(n_reused=len(reused), reused=reused)
+        report.update(n_reused=len(reused), reused=reused, n_no_reference=len(unreferenced),
+                      without_reference=unreferenced, times_file=None if times_log is None else str(times_log.path))
         report['report_files'] = [] if out_dir is None else [ANALYTIC_REPORT_FILE]
         if out_dir is not None:
             _write_report_keeping_timings(out_dir / report['report_files'][0], report)
         if interrupt is not None:
             interrupt.partial_report = report
     return report
+
+
+def _planned_example(entry, plan, out_dir, times_log, timing):
+    """Run one planned example entry with its estimate entry['before'] -> (its record, the code units it used)."""
+    plan.start(entry['before'])
+    from ..fem.gmsh3d import default_disk_cache_off   # entered before the trace (no gmsh disk hits)
+    with default_disk_cache_off(), DependencyTrace() as trace:
+        record = _example_run_record(entry['path'], entry['relative_path'], entry['spec'], out_dir,
+                                     time.perf_counter(), timing)
+    record['time_estimate'] = _time_estimate_after(entry['before'], [record], record['wall_time'])
+    _fail_on_broken_recipe(record, entry['before'])
+    _set_worst_deviations(record, [record])
+    if times_log is not None:
+        times_log.add(times_records.EXAMPLE, entry['relative_path'], record, [(None, None, str(entry['path']), record)])
+    return record, trace.units()
 
 
 def _selected_example_paths(names):
@@ -1101,7 +1188,7 @@ def _selected_example_paths(names):
     return [path for path in model_paths if any(name in keys(path) for name in names)]
 
 
-def _example_run_record(path, relative_path, spec, out_dir, start):
+def _example_run_record(path, relative_path, spec, out_dir, start, timing='basic'):
     """Report entry of one example: run() on its own backend into out_dir/examples/<path>/ (no arrays, no figures;
     only the final state stored unless an analytic curve reads a snapshot), then its summary compared with the spec's
     tolerances; a raising run is an 'error' entry."""
@@ -1110,7 +1197,8 @@ def _example_run_record(path, relative_path, spec, out_dir, start):
     run_start = time.perf_counter()
     reads_snapshots = any(curve.snapshot is not None for curve in spec.analytic_curves)
     try:
-        results = run(path, out_dir=run_dir, save_arrays=False, snapshots=reads_snapshots, raise_on_failure=False)
+        results = run(path, out_dir=run_dir, save_arrays=False, snapshots=reads_snapshots, raise_on_failure=False,
+                      timing=timing)
     except Exception as exc:   # text only (run() cleared the frames of what it re-raises)
         record = failed_example_record(relative_path, spec.title, _error_text(exc), time.perf_counter() - start)
     else:
@@ -1122,5 +1210,6 @@ def _example_run_record(path, relative_path, spec, out_dir, start):
         record['timing'] = _run_timing(summary, run_seconds)
         record['vram'] = _run_vram(summary, run_backend)
         record['counts'] = _run_counts(summary)
+        record.update(_run_times(summary, spec))
     record['backend'] = run_backend
     return record

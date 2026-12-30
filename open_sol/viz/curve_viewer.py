@@ -38,7 +38,9 @@ SERIES_COLORS = ('#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd', '#8c564b
 @dataclass
 class CurvePlot:
     """One entry of the page's Show list: an 'xy' or 'table' result dict; curves: analytic curves [(label, abscissa,
-    values, series)] in the result's units, dashed over an 'xy' result; notes / warnings: texts shown beside it."""
+    values, series)] in the result's units, dashed over an 'xy' result; notes / warnings: texts shown beside it. A
+    'table' result may name the columns it opens on ('opens_on', drawn over the row): its rows are things, not samples of a curve, and are
+    not joined over the row."""
     label: str
     result: dict
     curves: tuple = ()
@@ -199,8 +201,10 @@ def _table_entry(plot, n_plots):
         column['bounds'] = [row // step for row in bounds.get(name, ()) if row % step == 0]
         columns.append(column)
     x, y = _opening_columns(columns, rows)
+    if plot.result.get('opens_on'):   # the columns its author wants drawn first, over the row
+        x, y = -1, [names.index(name) for name in plot.result['opens_on'] if columns[names.index(name)]['kind'] != 'text']
     return {'kind': 'table', 'columns': columns, 'n_rows': len(rows), 'step': step, 'notes': [note] if note else [],
-            'x_column': x, 'y_columns': y, 'points': len(rows) <= 60, 'log_x': False, 'log_y': False}
+            'x_column': x, 'y_columns': y, 'bare': bool(plot.result.get('opens_on')), 'points': len(rows) <= 60, 'log_x': False, 'log_y': False}
 
 
 def _opening_columns(columns, rows):

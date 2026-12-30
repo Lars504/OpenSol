@@ -556,7 +556,28 @@ def _block_inverse_seconds(profile, prefix, block, batch) -> float:
 
 def price_ops(ops, profile, backend) -> float:
     """Seconds of an ops tuple (entries an op or (multiplicity, op))."""
-    return sum(multiplicity * price(op, profile, backend) for multiplicity, op in _op_pairs(ops))
+    return _priced_ops(ops, profile, backend)[0]
+
+
+def _priced_ops(ops, profile, backend) -> tuple:
+    """(seconds of an ops tuple, _op_kind of the entry that costs the most, '' without one)."""
+    total, most, dearest = 0.0, 0.0, None
+    for multiplicity, op in _op_pairs(ops):
+        seconds = multiplicity * price(op, profile, backend)
+        total += seconds
+        if seconds > most:
+            most, dearest = seconds, op
+    return total, '' if dearest is None else _op_kind(dearest)
+
+
+def _op_kind(op) -> str:
+    """Name of an op's price: its class, with the grid dimensions of a factor curve ('DeviceFactor 2D mixed')."""
+    name = type(op).__name__
+    if isinstance(op, (HostLU, HostSolve)) and op.library:
+        name += f' {op.library}'
+    if hasattr(op, 'dimensions'):
+        name += f' {int(op.dimensions)}D'
+    return name + ''.join(f' {word}' for word in ('mixed', 'complex') if getattr(op, word, False))
 
 
 # --- estimates ----------------------------------------------------------------------------------------------------
@@ -568,7 +589,10 @@ class TimeItem:
     per_step: count is per physics time step (estimate_time multiplies it by the steps). counter / seconds_counter:
     summary.json paths of the measured count (x counter_scale) and of the measured seconds of this item's group (()
     = the part of study_seconds no counter measures). role: the solver job whose recipe priced the item ('' = the
-    physics' own work; set by model.time_estimate.TimeContext.solver_work, the solve flow places the item by it)."""
+    physics' own work; set by model.time_estimate.TimeContext.solver_work, the solve flow places the item by it);
+    unknowns / entries: the size of that job's system and its stored entries (SolverWork; None: not a solver's work).
+    dearest: the kind of the op that makes up most of seconds_per_unit (priced: _op_kind), the price to correct when the
+    item is off."""
     label: str
     unit: str
     count: float
@@ -581,6 +605,9 @@ class TimeItem:
     seconds_counter: tuple = ()
     seconds_per_unit: float | None = None
     role: str = ''
+    unknowns: float | None = None
+    entries: float | None = None
+    dearest: str = ''
 
     def __post_init__(self):
         if self.count_kind not in COUNT_KINDS:
@@ -642,7 +669,8 @@ class TimeEstimate:
         items, missing = [], list(self.not_estimated)
         for item in self.items:
             try:
-                items.append(replace(item, seconds_per_unit=price_ops(item.ops, profile, backend)))
+                seconds, dearest = _priced_ops(item.ops, profile, backend)
+                items.append(replace(item, seconds_per_unit=seconds, dearest=dearest))
             except KeyError as exc:
                 missing.append(f'{item.label} (profile has no {exc.args[0]!r} curve)')
         return replace(self, items=tuple(items), not_estimated=tuple(missing), profile=profile.record())
@@ -798,7 +826,9 @@ def time_check(estimate, summary) -> dict:
                         'predicted_count': float(item.count), 'measured_count': measured_count,
                         'count_ratio': (measured_count / item.count if measured_count is not None and item.count > 0
                                         else None),
-                        'predicted_seconds_per_unit': item.seconds_per_unit, 'group': ' / '.join(key) or 'study'})
+                        'predicted_seconds_per_unit': item.seconds_per_unit, 'group': ' / '.join(key) or 'study',
+                        'role': item.role, 'unknowns': item.unknowns, 'entries': item.entries,
+                        'dearest_price': item.dearest})
     counted_seconds, at_build_seconds = 0.0, 0.0
     for key, group in groups.items():
         group['seconds_at_build'] = 0.0

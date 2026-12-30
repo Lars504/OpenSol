@@ -1,5 +1,5 @@
 """Command line python -m open_sol describe | template | check | profile | run | compare | app | show | circuit |
-selftest | mesh-study | export | import-layout | check-layout; every command leaves a file (app --list and compare
+selftest | times | mesh-study | export | import-layout | check-layout; every command leaves a file (app --list and compare
 --list only print).
 Exit codes: 0 success, 1 model errors / run not completed / selftest not passed, 2 usage errors (incl. missing files)."""
 import argparse
@@ -242,9 +242,34 @@ def _build_parser():
     selftest_parser.add_argument('--reset', action='store_true',
                                  help='rerun every selected case / example, also unchanged ones that passed (named '
                                       'ones always rerun); refreshes their cache entries')
+    selftest_parser.add_argument('--timing', choices=TIMING_LEVELS, default='basic',
+                                 help='how closely the runs are timed, as for run; the times of every run go to '
+                                      'selftest_times.jsonl, which the command times reads')
+    selftest_parser.add_argument('--all-examples', action='store_true',
+                                 help='with --all or --examples: then also run the examples without a reference, for '
+                                      'their times (neither passed nor failed); how many and how long is said first')
     selftest_parser.add_argument('--json', action='store_true', help='print the report as JSON (case lines on stderr)')
     selftest_parser.add_argument('--list', action='store_true', help='list the case names and exit')
     selftest_parser.set_defaults(handler=_selftest)
+
+    times_parser = commands.add_parser(
+        'times', help='where the time of the runs of a self-test went, most to gain first -> times.json, times.csv, '
+                      'times.html')
+    times_parser.add_argument('report', nargs='?', default='selftest_out', metavar='FOLDER',
+                              help='report folder of selftest (default ./selftest_out), or any folder with results '
+                                   'folders of runs in it')
+    times_parser.add_argument('--against', metavar='FOLDER',
+                              help='an earlier report folder to compare with (default: the measurement before the last '
+                                   'one, when the file has one)')
+    times_parser.add_argument('--only', choices=('selftests', 'examples'),
+                              help='only the runs of the self-tests, or only the examples')
+    times_parser.add_argument('--min-run', type=float, default=1.0, metavar='S',
+                              help='runs shorter than S seconds count as one sum, not in the tables (default 1)')
+    times_parser.add_argument('--top', type=int, default=30, metavar='N',
+                              help='rows of the tables of single runs (default 30)')
+    times_parser.add_argument('--out', metavar='DIR', help='folder of the files (default: the report folder)')
+    times_parser.add_argument('--json', action='store_true', help='print times.json on stdout instead of the tables')
+    times_parser.set_defaults(handler=_times)
 
     mesh_study_parser = commands.add_parser(
         'mesh-study', help='Mesh study: runs, records, gate report -> '
@@ -1016,6 +1041,8 @@ def _selftest(args):
     """selftest: SELFTEST_ABOUT, a cached-count line per phase, two lines per run case (start, result), then 'N/M
     passed'; exit 1 unless every case passed."""
     print(f'{SELFTEST_ABOUT}\n', file=sys.stderr if args.json else sys.stdout, flush=True)
+    if args.all_examples and not (args.examples or args.all):
+        return _usage_error('--all-examples goes with --all or --examples')
     if args.examples:
         return _selftest_examples(args)
     if args.list:
@@ -1031,8 +1058,11 @@ def _selftest(args):
     heavy = True if args.heavy else None if args.all else False
     if args.all and args.names:
         return _usage_error('--all runs everything; give NAMEs without --all')
+    if args.all or args.heavy:
+        _print_profile_state(stream)
     try:
         report = api.selftest(out_dir=out_dir, names=args.names or None, heavy=heavy, reset=args.reset,
+                              timing=args.timing, all_examples=args.all_examples,
                               progress=lambda record: _print_selftest_record(record, stream))
     except KeyError as exc:   # unknown case name, raised before any case runs
         return _usage_error(error_message(exc))
@@ -1049,7 +1079,32 @@ def _selftest(args):
     if 'examples' in report:
         print(f"examples: {_examples_counts_text(report['examples'])}", file=stream)
     print(f'report: {files}', file=stream)
+    _print_times_hint(report, out_dir, stream)
     return 0 if report['passed'] else 1
+
+
+def _print_profile_state(stream):
+    """Says before a long self-test that its runs cannot be held against an estimate, or only against an old one."""
+    from .core.backend import gpu_available
+    from .model.time_estimate import profile_state
+    for backend in ('cpu', 'gpu') if gpu_available() else ('cpu',):
+        state = profile_state(backend)
+        if state != 'current':
+            effect = ('the runs are kept without estimate and without the size of their systems' if state == 'missing'
+                      else 'the estimates are those of an earlier version or library')
+            print(f'machine profile of the {backend}: {state}; {effect}. To renew it, stop this and run '
+                  f'python -m open_sol profile --backend {backend}', file=stream, flush=True)
+
+
+def _print_times_hint(report, out_dir, stream):
+    if report['times_file'] is not None:
+        print(f"times of the runs: {report['times_file']} (where they went: python -m open_sol times "
+              f'{_quoted(out_dir)})', file=stream)
+
+
+def _quoted(path):
+    text = str(path)
+    return f'"{text}"' if ' ' in text else text
 
 
 def _selftest_examples(args):
@@ -1060,8 +1115,11 @@ def _selftest_examples(args):
         return 2
     out_dir = Path(args.out)
     stream = sys.stderr if args.json else sys.stdout
+    if not args.names:
+        _print_profile_state(stream)
     try:
         report = api.selftest_examples(out_dir=out_dir, names=args.names or None, reset=args.reset,
+                                       timing=args.timing, all_examples=args.all_examples,
                                        progress=lambda record: _print_selftest_record(record, stream))
     except KeyError as exc:   # unknown example name, raised before any example runs
         return _usage_error(error_message(exc))
@@ -1072,7 +1130,25 @@ def _selftest_examples(args):
     if args.json:
         _print_json(report)
     print(f"{_examples_counts_text(report)}; report: {out_dir / report['report_files'][0]}", file=stream)
+    _print_times_hint(report, out_dir, stream)
     return 0 if report['passed'] else 1
+
+
+def _times(args):
+    """times: the tables over the runs of a self-test -> times.json / .csv / .html; exit 2 without any run."""
+    from .times_report import output, records, tables
+    times = records.read(args.report)
+    against = None if args.against is None else records.read(args.against)
+    report = tables.build(times, only=args.only and args.only[:-1], min_run=args.min_run, top=args.top, against=against)
+    folder = Path(args.out) if args.out else times.path if times.path.is_dir() else times.path.parent
+    folder.mkdir(parents=True, exist_ok=True)
+    paths = output.write(folder, report, times)
+    if args.json:
+        _print_json(report)
+    else:
+        print(output.text(report))
+    print(f"\nwritten: {', '.join(str(path) for path in paths)}", file=sys.stderr if args.json else sys.stdout)
+    return 0
 
 
 def _print_interrupted_counts(report):
@@ -1094,7 +1170,9 @@ def _examples_counts_text(counts):
                     if counts['n_skipped_backend'] else '')
     return (f"{counts['n_passed']}/{counts['n_examples']} examples passed, {counts['n_failed']} failed, "
             f"{counts['n_error']} errors, {counts['n_no_tolerance']} without a tolerance ({not_run_here}"
-            f"{counts['n_reused']} unchanged: reused)")
+            f"{counts['n_reused']} unchanged: reused)"
+            + (f"; {counts['n_no_reference']} without a reference run for their times" if counts['n_no_reference']
+               else ''))
 
 
 def _mesh_study(args):
@@ -1151,6 +1229,11 @@ def _ansi_colour_on(stream):
 def _print_example(record, stream):
     """'PASS|FAIL|ERROR|NOTOL  worst error / tolerance R  [flags]  (time split)  vram D  counts D (item)' plus a
     failure message."""
+    if record['status'] == 'no_reference':
+        ended = '' if record['run_status'] == 'completed' else f"  did not complete: {record['message']}"
+        print(f'{_RESULT_INDENT}TIMED ({_time_split_text(record)}){_deviations_text(record)}{ended}', file=stream,
+              flush=True)
+        return
     tag = {'passed': 'PASS', 'failed': 'FAIL', 'no_tolerance': 'NOTOL'}.get(record['status'], 'ERROR')
     flags = f"  [{', '.join(record['flags'])}]" if record['flags'] else ''
     status_text = f"{tag:5} worst error / tolerance {_two_digits(record['worst_ratio'])}{flags}"
@@ -1174,7 +1257,13 @@ def _print_selftest_record(record, stream):
 def _print_event(event, stream):
     """'begin': '<phase>: N to run, M cached'; 'start': 'i/n  ~T left  name  (last T, estimate low - high)';
     'skipped': 'SKIP reason'."""
-    if event['event'] == 'begin':
+    if event['event'] == 'no_reference':
+        estimate = f"{event['n_estimated']} of them estimated: " if event['n_estimated'] < event['n_run'] else ''
+        text = (f"{event['n_run']} examples without a reference will run last, for their times: {estimate}"
+                f"{_duration(event['seconds_guess'])} in all ({_duration(event['seconds_low'])} - "
+                f"{_duration(event['seconds_high'])})" if event['n_estimated'] else
+                f"{event['n_run']} examples without a reference will run last, for their times (no estimate)")
+    elif event['event'] == 'begin':
         text = (f"{event['phase']}: {event['n_run']} to run, {event['n_reused']} cached (unchanged since their last "
                 'run; --reset reruns them)')
     elif event['event'] == 'start':

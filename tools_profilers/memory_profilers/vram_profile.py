@@ -342,9 +342,9 @@ def _end_run(name, status, summary, vram):
                  'open_sol_vram': vram})
 
 
-def selftest_run(spec, run_dir, max_wall_time):
+def selftest_run(spec, run_dir, max_wall_time, **kwargs):
     _begin_run()
-    results, record = original_selftest_run(spec, run_dir, max_wall_time)
+    results, record = original_selftest_run(spec, run_dir, max_wall_time, **kwargs)
     summary = {}
     if run_dir is not None and (Path(run_dir) / 'summary.json').exists():
         summary = json.loads((Path(run_dir) / 'summary.json').read_text())

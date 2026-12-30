@@ -147,14 +147,17 @@ class TimeContext:
     def solver_work(self, role, **work) -> TimeEstimate:
         """The resolved `role` solver's recipe for SolverWork(**work) (physics and role filled in, backend = the run
         backend unless given: host-only solves pass 'cpu'; ordering_kept on a later run of one mesh unless given), its
-        items tagged TimeItem.role = role; 'not estimated' when the role does not resolve or its type has no recipe."""
+        items tagged with the role and the size of its system (TimeItem.role / unknowns / entries); 'not estimated'
+        when the role does not resolve or its type has no recipe."""
         resolved = self.solvers.get(role)
         recipe = getattr(getattr(resolved, 'solver_type', None), 'time_estimate', None)
         if recipe is None:
             return TimeEstimate(not_estimated=(solver_item(role, 'no run-time recipe'),))
         work = {'backend': self.backend, 'run_backend': self.backend, 'ordering_kept': self.ordering_kept, **work}
         estimate = recipe(resolved.values, SolverWork(physics=self.name, role=role, **work))
-        return replace(estimate, items=tuple(replace(item, role=role) for item in estimate.items),
+        unknowns, entries = work.get('operator_rows') or work['unknowns'], work.get('nnz') or None
+        return replace(estimate, items=tuple(replace(item, role=role, unknowns=float(unknowns), entries=entries)
+                                             for item in estimate.items),
                        not_estimated=tuple(solver_item(role, label) for label in estimate.not_estimated))
 
     def static_solves(self) -> tuple:

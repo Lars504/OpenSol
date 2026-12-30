@@ -303,7 +303,7 @@ function layoutOf(plot, view) {
   const xScale = C ? C.axis_scale : 1, x = taken(raw, xScale), groups = new Map();
   plot.columns.forEach((c, k) => { if (c.kind !== 'text' && k !== view.x && view.y.has(k)) groups.set(c.unit, [...(groups.get(c.unit) || []), k]); });
   const name = C ? C.name : 'row', unit = C ? C.axis_unit : '';
-  return { xText: withUnit(name, unit), xName: name, xUnit: unit, xScale, points: plot.points, panels: [...groups.values()].map((members) => {
+  return { xText: withUnit(name, unit), xName: name, xUnit: unit, xScale, points: plot.points, bare: plot.bare && !C, panels: [...groups.values()].map((members) => {
     const lead = members.map((k) => plot.columns[k]).reduce((a, b) => b.axis_scale > a.axis_scale ? b : a);   // of the largest values, as in the figures
     return { label: withUnit(members.length > 1 ? sharedWords(members.map((k) => plot.columns[k].name)) || 'Value' : plot.columns[members[0]].name, lead.axis_unit),
              unit: lead.axis_unit, scale: lead.axis_scale, series: members.map((k) => ({ name: String(k), label: plot.columns[k].name,
@@ -371,7 +371,7 @@ function build() {
 }
 function sendSeries() {
   for (const P of panels) P.plot.setSeries(P.spec.series.map((s, i) => ({ name: String(i), label: s.label, x: s.x, y: s.y, color: screenColor(s.color),
-    width: 2, dash: s.dash, marker: layout.points && s.dash !== 'dash' ? 'o' : '', markerSize: 5 })));
+    width: 2, dash: layout.bare ? 'none' : s.dash, marker: layout.bare || layout.points && s.dash !== 'dash' ? 'o' : '', markerSize: layout.bare ? 9 : 5 })));
 }
 function alignMargins() {                    // stacked panels: their axes begin and end at the same place
   if (panels.length < 2) return;
