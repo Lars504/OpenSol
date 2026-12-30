@@ -260,7 +260,11 @@ Time recipe:
   switches the runtime to SuperLU for good.
 - Every factorisation goes through the private SparseDirectSolver, which counts it. A counter the eigen record needs
   joins the `_EIGEN_*_COUNTERS` table, never a second count.
-- Recipe: a Krylov-Schur caller passes `SolverWork.restarts`, a host ARPACK one `applications_per_basis`; both together
+- Many pairs asked for, few kept (a PML cluster): `wanted_pairs.search_answer`, never a loose tolerance for all pairs
+  and a selection by those vectors. Its module header says when a pair may be left out: a new way to rank or drop
+  pairs is told to it (`value_of`, `share_grams`), never applied to its result only.
+- Recipe: a Krylov-Schur caller passes `SolverWork.restarts`, a host ARPACK one `applications_per_basis` (a judged
+  search too: `wanted_pairs.JUDGED_APPLICATIONS_PER_BASIS`, `run_backend='cpu'`); both together
   raise. Only the polished search of em_fdfd_3d passes restarts so far.
 - Recipe: a caller that sizes by equivalent unknowns also passes `operator_rows`: the *_mixed size rule reads real rows.
 

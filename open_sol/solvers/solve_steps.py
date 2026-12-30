@@ -213,7 +213,7 @@ STIFFNESS_MASS_PENCIL = PencilNotation(r'\mathbf{K}', r'\mathbf{M}', 'the stiffn
 def shift_invert_steps(role, factorization, *, unknowns, symmetric, wanted, n_wanted, n_basis, lanczos,
                        basis_on_device=False, krylov_schur=False, tolerance=0.0, shifts=1, factor=(), applied=(),
                        basis=(), until='', keys=('factorise', 'iterate'), notation=GENERAL_PENCIL,
-                       lowest=False, refined_once=False) -> tuple:
+                       lowest=False, refined_once=False, judged=False) -> tuple:
     """(factorise, iterate) MethodSteps of a shift-invert eigen search (arpack_shift_invert) by the solver job `role`
     on its `factorization`, worded as em's resonance_search_method: unknowns of the shifted matrix, symmetric = a real
     or Hermitian pencil (LDL^T where the library has one), wanted = what each round brings out ('the vibration modes
@@ -224,7 +224,7 @@ def shift_invert_steps(role, factorization, *, unknowns, symmetric, wanted, n_wa
     (PencilNotation); lowest: the shift is 0 and the lowest eigenvalues are wanted (the spectrum picture);
     refined_once: a mixed factor's solves take one refinement step each (eigenfrequency.MIXED_EIGS_REFINEMENTS: a
     polished search, whose eigenvalues are Rayleigh quotients of double precision) instead of refining to double
-    accuracy (the mixed_precision gloss)."""
+    accuracy (the mixed_precision gloss); judged: a search by solvers/wanted_pairs (krylov_schur)."""
     from ..core.solve_method import MethodStep
     from .arpack_shift_invert import (APPLICATIONS_ITEM, CUDSS_FACTORIZATIONS, FACTORISATIONS_ITEM,
                                       LDLT_FACTORIZATIONS, MIXED_EIGEN_MIN_UNKNOWNS, MIXED_FACTORIZATIONS,
@@ -260,7 +260,11 @@ def shift_invert_steps(role, factorization, *, unknowns, symmetric, wanted, n_wa
         method, term = 'Krylov-Schur', 'krylov_schur'
     else:
         method, term = 'Arnoldi, ARPACK', 'arnoldi'
-    if float(tolerance) > 0.0:
+    if judged:
+        limit = f'the relative tolerance {float(tolerance):.3g}' if float(tolerance) > 0.0 else 'machine precision'
+        stops = (f'It stops when the results to keep pass the residual test at {limit} and none of the {int(n_wanted)} '
+                 'candidates can still join them; a short second search looks for a twin with the same eigenvalue.')
+    elif float(tolerance) > 0.0:
         stops = (f'It stops when the {int(n_wanted)} candidates pass the residual test at the relative tolerance '
                  f'{float(tolerance):.3g}.')
     else:

@@ -1832,9 +1832,71 @@ def _distinct(values, tolerance):
     return np.array(kept)
 
 
+def _wanted_pairs_checks(errors, failed) -> dict:
+    """wanted_pairs on a map of known eigenpairs: 3, 2 (twice), 1.8 wanted, 200 crowded non-normal ones around 1 to be
+    thrown away, 1296 in 0.01 .. 0.8. search_answer from a start without any part along 1.8 finds the four with less than
+    1 / 3 of the applications that bring every asked pair to the tolerance; a start with equal parts of both vectors of 2
+    never shows the second one (it stays exact), search_beside adds it."""
+    from .arpack_shift_invert import ArpackShiftInvertSolver
+    from .wanted_pairs import PairJudge, search_answer, search_beside
+    wanted, n_cluster, n_unknowns = np.array([3.0, 2.0, 2.0, 1.8]), 200, 1500
+    n_asked, n_basis, tolerance = 18, 90, 1e-10
+    cluster = 1.0 + 0.1 * np.exp(2j * np.pi * np.arange(n_cluster) / n_cluster)
+    diagonal = np.concatenate((wanted, cluster, np.linspace(0.01, 0.8, n_unknowns - 4 - n_cluster)))
+    coupling = np.zeros(n_unknowns, dtype=np.complex128)
+    coupling[4:3 + n_cluster] = 0.05
+    thrown = np.zeros(n_unknowns, dtype=bool)
+    thrown[4:4 + n_cluster] = True
+
+    def matvec(vector):
+        return diagonal * vector + coupling * np.roll(vector, -1)
+
+    def share_grams(vectors):
+        outside, inside = vectors[thrown], vectors[~thrown]
+        outside = np.conj(outside.T) @ outside
+        return outside, outside + np.conj(inside.T) @ inside
+
+    def slope(theta):
+        return np.ones(theta.shape)
+
+    def compare(name, theta, vectors):
+        order = np.argsort(-theta.real)
+        if theta.size != wanted.size:
+            failed.append(f'{name}_count')
+            return
+        residual = np.linalg.norm(np.stack([matvec(vector) for vector in vectors.T], axis=1) - vectors * theta, axis=0)
+        errors[name] = float(max(np.max(np.abs(theta[order] - wanted)), np.max(residual)))
+        if not np.linalg.svd(vectors, compute_uv=False)[-1] > 0.1:   # two independent vectors of the double one
+            failed.append(f'{name}_independent')
+
+    start = np.random.default_rng(0).standard_normal(n_unknowns) + 0j
+    start[3] = 0.0
+    solver = ArpackShiftInvertSolver(tolerance=tolerance)
+    found = search_answer(solver, matvec, start, wanted.size, np.real, slope, share_grams, n_asked, tolerance=tolerance,
+                          basis_of=lambda n_wanted: n_basis)
+    compare('wanted_pairs', found.theta, found.vectors)
+    all_pairs = solver.eigs_host(matvec, n_unknowns, n_asked, start, default_basis=n_basis)[2]
+    if not (found.settled and 3 * found.applications < all_pairs):
+        failed.append('wanted_pairs_applications')
+    start[1:4] = 1.0
+    judge = PairJudge(n_asked, wanted.size, tolerance, np.real, slope, share_grams)
+
+    def search(deflated, partner_judge, first):
+        _, _, applications, stopped, _ = solver.eigs_host(deflated, n_unknowns, partner_judge.n_wanted, first,
+                                                          default_basis=n_basis, judge=partner_judge)
+        return applications, stopped
+    search(matvec, judge, start)
+    if np.count_nonzero(judge.answer) != wanted.size - 1:
+        failed.append('single_start_shows_one_of_a_pair')
+    theta, vectors, _, _ = search_beside(search, matvec, judge, iter(
+        np.random.default_rng(1).standard_normal((8, n_unknowns)) + 0j))
+    compare('search_beside', theta, vectors)
+    return {'wanted_pairs_applications': found.applications, 'all_pairs_applications': all_pairs}
+
+
 def _check_eigen_band(results_by_name):
     """solve_band_modes vs dense eigh (every eigenvalue in the band once, degenerate pairs twice, expected_count, M
-    orthogonal modes) and solve_modes_at_shifts vs the clustered union of two solve_modes runs."""
+    orthogonal modes) and solve_modes_at_shifts vs the clustered union of two solve_modes runs; _wanted_pairs_checks."""
     import math
     import scipy.linalg
     import scipy.sparse
@@ -1885,10 +1947,11 @@ def _check_eigen_band(results_by_name):
         failed.append('targets_union')
     else:
         errors['targets'] = float(np.max(np.abs(distinct_merged - distinct_union) / distinct_union))
+    judged = _wanted_pairs_checks(errors, failed)
     return _outcome(errors, failed, {'reference_count': int(reference.size), 'found_count': int(found.size),
                                      'degenerate_pairs': degenerate, 'orthogonality': orthogonality,
                                      'shifts': band.info.get('shifts'), 'band_warnings': band.info.get('warnings'),
-                                     'union_count': int(union.size), 'merged_count': int(merged.size)},
+                                     'union_count': int(union.size), 'merged_count': int(merged.size), **judged},
                     tolerance=_BAND_TOLERANCE)
 
 
@@ -3135,7 +3198,9 @@ SOLVER_SELFTEST_CASES = (
                     f'relative error <= {_BAND_TOLERANCE:g}), info expected_count = the dense count, the returned '
                     f'modes M-orthogonal (|cos| <= {_BAND_ORTHOGONALITY:g}); solve_modes_at_shifts at two targets '
                     '(just above the 11th and 13th eigenvalues) gives the distinct eigenvalues of the two solve_modes '
-                    'runs, with no fewer modes than their clustered union and no more than both runs together.',
+                    'runs, with no fewer modes than their clustered union and no more than both runs together. '
+                    'wanted_pairs on a map of known eigenpairs (a double one, 200 crowded ones to be thrown away): every '
+                    'wanted pair found, also the one the start vector lacks and the second of the double one.',
         specs=lambda: {}, check=_check_eigen_band, max_wall_time=120.0),
     SelfTestCase(
         name='solver_host_direct_cpu_gpu',

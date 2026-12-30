@@ -516,6 +516,9 @@ Tensor meshes only. The 2D and BOR beams share `FocusedBeamSource`, their physic
 - Estimators cannot see the materials: a changed count, basis or real-operator test of the solve also changes
   `mode_eigen_count`, `mode_default_basis`, `memory_estimates.real_cross_section_solve` and, for the operator's
   entries, `cross_section_row_entries` (em_modes and em_eme_3d).
+- `judged_mode_search` is the one rule for which solves (Yee, triangles, estimators) stop once the kept modes are
+  accurate: PML modes dropped, no cuDSS factor. There `eigenvalues_converged` below `eigenvalues_requested` is normal; a
+  search that did not settle warns.
 - Degenerate pairs (fibre HE11) come back as arbitrary, non-orthogonal combinations: separate them with mirrors.
 - Group-index and dispersion steps: the time recipe and the memory estimate follow `group_targeted`, and a line-block
   batch always takes the full search. Size that search as the main solve (`n_extra`): a larger basis cannot reuse the
