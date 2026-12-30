@@ -12,6 +12,7 @@ from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.gpu_memory import format_bytes
 from ..core.metric import ring_angle
 from ..core.model_check import ERROR, STRICT, reported_elsewhere
+from ..fem.domain3d import SAMPLES_PER_LONGEST_SIDE
 from ..materials import REGISTRY as MATERIAL_LIBRARY, TABLE_KINDS, crystal_entries
 from .analytic import (COMPLEX_FIT_OPERATIONS, CURVE_FUNCTION_ARITY, CURVE_RESULT_KINDS, CURVE_VARIABLES,
                        DERIVED_CURVE_VARIABLES, DERIVED_RESULT_KINDS, FFT_SERIES, FIT_QUANTITIES, FOLLOWED_ROW,
@@ -2139,6 +2140,7 @@ class _Validator:
                 self._check_background_study(path, study_type)
         self._check_stored_fields(path, study.stored_fields)
         self._check_stored_cuts(path, study.stored_cuts)
+        self._check_cut_samples(path, study.cut_samples)
         self._check_sweep(path, study.sweep)
         if study.parameter_study is not None:
             self._check_parameter_study(path, study.parameter_study)
@@ -2477,6 +2479,16 @@ class _Validator:
             if size is not None and not -1e-9 * size <= position <= size * (1.0 + 1e-9):
                 self.error(path, f'stored cut {axis} = {position:.6g} m lies outside the domain (0 .. {size:.6g} m '
                                  f'along {axis})')
+
+    def _check_cut_samples(self, path, samples):
+        if samples is None:
+            return
+        if not isinstance(samples, int) or isinstance(samples, bool) or samples <= SAMPLES_PER_LONGEST_SIDE:
+            self.error(path, f'cut_samples: a whole number above {SAMPLES_PER_LONGEST_SIDE} (what every cut plane has '
+                             f'without it), or null, got {short_repr(samples)}')
+        elif not any(mesh.kind == TETRAHEDRON_MESH for mesh in self.spec.used_meshes()):
+            self.warning(path, f'cut_samples {samples} changes nothing: it applies to the cut planes of 3D tetrahedron '
+                               'meshes; elsewhere a picture shows the cells or nodes of the mesh')
 
     def _check_sweep(self, path, sweep):
         if sweep is None:

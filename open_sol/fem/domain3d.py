@@ -1,11 +1,13 @@
 """TetrahedronDomain: the Domain of a 'tetrahedra' mesh: TetrahedronMesh + per-element MaterialGrid
 (shape (n_elements,)) on the run backend, plus the uniform sample lattice over the window that the Session's 3D reads
-(cut planes, volumes, cut positions) sample fields on. Tensor-only accessors (cell_widths, physical_window, ...) do not
+(cut planes, volumes, cut positions) sample fields on, and finer points of single cut planes for pictures
+(cut_points). Tensor-only accessors (cell_widths, physical_window, ...) do not
 exist here: physics using them are refused by PhysicsType.grids."""
 import hashlib
 
 import numpy as np
 
+from ..core import host_memory
 from ..core.constants import DTYPE, TETRAHEDRON_MESH
 from ..core.material_grid import MaterialGrid
 from ..core.metric import CARTESIAN
@@ -14,6 +16,28 @@ from .sampling3d import PointLocator3D
 SAMPLES_PER_LONGEST_SIDE = 96   # sample lattice of the Session's 3D reads: points along the longest window side
 _MIN_SAMPLES = 8                # ... at least this many along every axis
 LOCATE_CACHE_POINTS = SAMPLES_PER_LONGEST_SIDE ** 3   # located points kept per domain (one full lattice, ~28 MB)
+# finer cut planes (cut_points): points located and sampled at a time, bytes kept per point (coordinates, element,
+# reference coordinates), bytes per point of a chunk while it is located and sampled (measured, quadratic edge elements)
+CUT_CHUNK_POINTS = 1 << 16
+CUT_KEPT_BYTES = 56
+CUT_WORK_BYTES = 2800
+_CUT_MEMORY_SHARE = 0.25        # of the available host memory: the kept planes together
+
+
+class CutTooFine(ValueError):
+    """More picture points on a cut plane than the host memory takes."""
+
+
+def cut_sample_counts(sizes, samples=SAMPLES_PER_LONGEST_SIDE) -> tuple:
+    """Uniform sample points per axis of a window of `sizes` [m] with `samples` along its longest side."""
+    longest = max(sizes)
+    return tuple(max(_MIN_SAMPLES, int(round(samples * side / longest))) for side in sizes)
+
+
+def cut_plane_bytes(points) -> int:
+    """Host bytes at the peak of cut planes of `points` picture points together: what stays, one field's values and
+    double-precision work, one chunk's location and sampling."""
+    return (CUT_KEPT_BYTES + 12) * points + CUT_WORK_BYTES * min(points, CUT_CHUNK_POINTS)
 
 
 class TetrahedronDomain:
@@ -39,12 +63,9 @@ class TetrahedronDomain:
         lengths = np.linalg.norm(mesh.points[mesh.edges[:, 1]] - mesh.points[mesh.edges[:, 0]], axis=1)
         self.dx = float(lengths.min())   # smallest element edge [m]
         self.edge_range = (float(lengths.min()), float(lengths.max()))
-        longest = max(self.size_x, self.size_y, self.size_z)
-        centres = []
-        for low, side in zip(mesh.window[:3], (self.size_x, self.size_y, self.size_z)):
-            count = max(_MIN_SAMPLES, int(round(SAMPLES_PER_LONGEST_SIDE * side / longest)))
-            centres.append(low + (np.arange(count) + 0.5) * (side / count))
-        self.sample_centres = tuple(centres)   # float64 uniform sample centres per axis over the window [m]
+        # float64 uniform sample centres per axis over the window [m]: line curves and other results read fields there,
+        # so no display setting changes them
+        self.sample_centres = self._centres(SAMPLES_PER_LONGEST_SIDE)
         self._coordinate_cache = {}
         self._locator = None
         self._located = {}         # points digest -> read-only (elements, reference) of locate()
@@ -52,6 +73,13 @@ class TetrahedronDomain:
         self._identity = {}        # id(read-only points) -> (points, _located key)
         self._planes = {}          # (axis, index) -> read-only flat (p, 3) lattice plane points (sample_plane)
         self._plane_points = 0     # points held in _planes
+        self._cut_planes = {}      # (axis, index, samples) -> (chunks of points, shape) of cut_points, last used last
+        self._cut_located = {}     # id(chunk) -> (chunk, its locate())
+
+    def _centres(self, samples) -> tuple:
+        sizes = self.size_x, self.size_y, self.size_z
+        return tuple(low + (np.arange(count) + 0.5) * (side / count)
+                     for low, side, count in zip(self.mesh.window[:3], sizes, cut_sample_counts(sizes, samples)))
 
     @property
     def xp(self):
@@ -107,6 +135,9 @@ class TetrahedronDomain:
         """(elements (p,) int64, -1 outside; reference coordinates (p, 3)) of points (p, 3) [m], read-only arrays
         remembered per point set (lattice planes come again for every component) up to LOCATE_CACHE_POINTS; a read-only
         array seen before (sample_plane) is matched by identity (no hash)."""
+        chunk = self._cut_located.get(id(points))
+        if chunk is not None and chunk[0] is points:
+            return chunk[1]
         held = self._identity.get(id(points))
         if held is not None and held[0] is points and held[1] in self._located:
             return self._located[held[1]]
@@ -155,3 +186,53 @@ class TetrahedronDomain:
             self._planes[key] = held
             self._plane_points += len(flat)
         return held
+
+    def cut_points(self, axis, index, samples) -> tuple:
+        """(chunks of read-only (p, 3) points, (n_u, n_v)): the plane of sample_points(axis, index) at `samples` points
+        along the longest window side, row by row (values of the chunks one after the other: reshape). For pictures
+        only. The chunks are located once and kept, the least recently read planes dropped above _CUT_MEMORY_SHARE of
+        the available host memory; CutTooFine when one plane alone does not fit."""
+        key = (int(axis), int(index), int(samples))
+        held = self._cut_planes.pop(key, None)
+        if held is None:
+            u_centres, v_centres = (centres for other, centres in enumerate(self._centres(samples)) if other != axis)
+            shape = len(u_centres), len(v_centres)
+            self._make_room(shape, samples)
+            others = [other for other in range(3) if other != axis]
+            rows, chunks = max(CUT_CHUNK_POINTS // shape[1], 1), []
+            for start in range(0, shape[0], rows):
+                part = u_centres[start:start + rows]
+                chunk = np.empty((len(part) * shape[1], 3))
+                chunk[:, axis] = self.sample_centres[axis][int(index)]
+                chunk[:, others[0]] = np.repeat(part, shape[1])
+                chunk[:, others[1]] = np.tile(v_centres, len(part))
+                located = self.point_locator().locate(chunk)
+                for array in (chunk, *located):
+                    array.flags.writeable = False
+                chunks.append((chunk, located))
+            self._cut_located.update({id(chunk): (chunk, located) for chunk, located in chunks})
+            held = tuple(chunk for chunk, _ in chunks), shape
+        self._cut_planes[key] = held
+        return held
+
+    def _make_room(self, shape, samples):
+        """Drop the least recently read planes until one of `shape` fits; CutTooFine when it does not fit alone."""
+        def held_bytes():
+            return CUT_KEPT_BYTES * sum(count_u * count_v for _, (count_u, count_v) in self._cut_planes.values())
+        available = host_memory.available_bytes()
+        if available is None:   # not known: one plane at a time
+            room = 0
+        else:
+            room = _CUT_MEMORY_SHARE * (available + held_bytes())
+            needed = cut_plane_bytes(shape[0] * shape[1])
+            if needed > room:
+                fits = samples
+                while fits and cut_plane_bytes(shape[0] * shape[1] * (fits / samples) ** 2) > room:
+                    fits = fits * 19 // 20
+                raise CutTooFine(f'a cut plane of {shape[0]} x {shape[1]} points ({samples} along the longest side) '
+                                 f'needs {needed / 2 ** 20:.0f} MiB, more than a quarter of the free host memory '
+                                 f'({available / 2 ** 20:.0f} MiB); about {fits} points fit')
+        while self._cut_planes and held_bytes() + CUT_KEPT_BYTES * shape[0] * shape[1] > room:
+            chunks, _ = self._cut_planes.pop(next(iter(self._cut_planes)))
+            for chunk in chunks:
+                del self._cut_located[id(chunk)]

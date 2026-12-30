@@ -398,7 +398,8 @@ class ParameterStudySpec:
 class StudySpec:
     """settings = values of the StudyType params; stored_fields 'physics.component' ([] -> every output field but
     the FieldInfo.on_request ones);
-    stored_cuts: 3D cut planes [axis, position] snapshots store besides the mid-height z cut."""
+    stored_cuts: 3D cut planes [axis, position] snapshots store besides the mid-height z cut.
+    cut_samples: tetrahedra: points along the longest window side of the pictures of cut planes (None: the lattice's)"""
     type: str = TIME_DEPENDENT_STUDY
     settings: dict = field(default_factory=dict)
     stored_fields: list = field(default_factory=list)
@@ -411,6 +412,7 @@ class StudySpec:
     # step only)
     solved_physics: list = field(default_factory=list)
     parameter_study: ParameterStudySpec | None = None   # samples, corners or grids of several parameters
+    cut_samples: int | None = None                      # shown pictures only: no result reads them
     # the whole study's SweepSpec / ParameterStudySpec when this study is one value of a reused sweep build
     # (study.sweep_value_spec / parameter_set_spec): a plain class attribute, no field (as ModelSpec.source_folder), so
     # never saved; copy() keeps it
@@ -1314,10 +1316,14 @@ def _map_refs(values, params, ref_kind, name, replacement):
                                   if item != name or replacement is not None]
 
 
+_SAVED_WHEN_SET = {StudySpec: ('cut_samples',)}   # fields left out of a model file while None: older files stay equal
+
+
 def _to_plain(value, where):
     """JSON-compatible deep copy: dataclasses -> dicts, tuples -> lists, numeric scalars -> int/float."""
     if is_dataclass(value) and not isinstance(value, type):
-        return {f.name: _to_plain(getattr(value, f.name), f'{where}.{f.name}') for f in fields(value)}
+        return {f.name: _to_plain(getattr(value, f.name), f'{where}.{f.name}') for f in fields(value)
+                if not (f.name in _SAVED_WHEN_SET.get(type(value), ()) and getattr(value, f.name) is None)}
     if value is None or isinstance(value, (bool, str)):
         return value
     if isinstance(value, numbers.Integral):

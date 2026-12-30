@@ -159,6 +159,7 @@ def _check_interface(results_by_name):
 
 # ---- transient slab ----
 def _transient_runs():
+    from ...fem.domain3d import SAMPLES_PER_LONGEST_SIDE
     length, width, height = TRANSIENT_SIZE
     return {'slab': ModelSpec(
         title='Self-test: transient slab on tetrahedra',
@@ -174,15 +175,24 @@ def _transient_runs():
                                  FeatureSpec('centre', 'temperature_probe', ['probe_point'])])],
         meshes=_tetrahedra_mesh(TRANSIENT_CELL),
         solver_defaults=SolverDefaultsSpec(backend='cpu'),
-        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': TRANSIENT_STEPS * TRANSIENT_STEP}))}
+        study=StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': TRANSIENT_STEPS * TRANSIENT_STEP},
+                        stored_cuts=[['x', 0.3 * length]], cut_samples=3 * SAMPLES_PER_LONGEST_SIDE))}
 
 
 def _check_transient(results_by_name):
     """Decay rate of the centre probe between the TRANSIENT_WINDOW steps against ln(1 + mu dt) / dt, mu = D pi^2 / L^2;
-    error = its relative deviation."""
+    error = its relative deviation. inf when a stored cut's picture (study cut_samples: 3 x the lattice, so each middle
+    point is a lattice point) is not there or differs from the cut's values."""
     measured, expected, samples, mode_rate, n_samples, run_step = _decay_rate(
         results_by_name['slab'], TRANSIENT_STEP, TRANSIENT_WINDOW, TRANSIENT_PROPERTIES, TRANSIENT_SIZE[0])
     error = abs(measured / expected - 1.0)
+    run = results_by_name['slab']
+    for plane in (None, ('x', 0.3 * TRANSIENT_SIZE[0])):
+        cut = run.snapshot_field(-1, 'T', plane=plane)
+        picture = None if cut.display is None else cut.display.values
+        if (picture is None or picture.shape != tuple(3 * count for count in cut.values.shape)
+                or not np.allclose(picture[1::3, 1::3], cut.values, rtol=1e-6, atol=0.0)):
+            error = math.inf
     return {'measured': measured, 'expected': expected, 'error': error, 'tolerance': TRANSIENT_TOLERANCE,
             'details': {'rises_K': samples, 'steps': TRANSIENT_WINDOW, 'continuum_rate_per_s': mode_rate,
                         'n_samples': n_samples, 'run_time_step_s': run_step}}
@@ -292,7 +302,8 @@ FEM_3D_SELFTEST_CASES = (
                      f'{TRANSIENT_SIZE[2] * 1e3:g} mm slab (k = 1, rho cp = 1e6), T0 held on x_lo / x_hi, initial T0 '
                      f'+ {INITIAL_RISE:g} K: the centre decay rate between steps {TRANSIENT_WINDOW[0]} and '
                      f'{TRANSIENT_WINDOW[1]} against ln(1 + mu dt) / dt of the continuum mode mu = D pi^2 / L^2. '
-                     f'Tolerance {TRANSIENT_TOLERANCE:g}.'),
+                     f'Tolerance {TRANSIENT_TOLERANCE:g}. The stored cuts also hold their pictures at study cut_samples '
+                     '(3 x the lattice: equal to the values where the points coincide), else error = inf.'),
         specs=_transient_runs, check=_check_transient),
     SelfTestCase(
         name='heat_contact_layer_gap_radiation',

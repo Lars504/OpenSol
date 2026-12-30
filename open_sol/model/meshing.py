@@ -3303,11 +3303,15 @@ def _model_arrays_estimate(spec, registry, mesh, present_types, names=None, park
                     if isinstance(cut, (list, tuple)) and cut and cut[0] in counts}
         cut_cells = max((n_cells // int(counts[axis]) for axis in cut_axes), default=0)
     display = _display_read_elements(spec, mesh)
+    cut_bytes = 0   # the finer pictures of the cut planes: their located points, kept for the next snapshot
+    if mesh.kind == TETRAHEDRON_MESH and isinstance(spec.study.cut_samples, int):
+        from ..fem.domain3d import cut_plane_bytes
+        cut_bytes = cut_plane_bytes((1 + len(spec.study.stored_cuts)) * spec.study.cut_samples ** 2)
     return MemoryEstimate.from_items((
         (f'material arrays ({len(arrays)} x float32)', FLOAT32_BYTES * len(arrays) * n_cells),
         (f'state-dependent material updates ({n_updates})', (FLOAT32_BYTES + BOOL_BYTES) * n_updates * n_cells),
         (f'coupling transfer arrays ({n_couplings}, approximate)', FLOAT32_BYTES * n_couplings * n_cells),
-    ), run_items=(
+    ), host_items=(('pictures of the cut planes (study cut_samples, upper bound)', cut_bytes),), run_items=(
         (f'fixed-point field copies ({n_monitored} x float32, upper bound)', FLOAT32_BYTES * n_monitored * n_cells),
         (f'solution-feedback field copies ({n_feedback} x float32, upper bound)',
          FLOAT32_BYTES * n_feedback * n_cells),

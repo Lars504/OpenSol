@@ -203,6 +203,7 @@ class Session:
         self.snapshots = []
         self.keep_solutions = False         # snapshots keep Snapshot.solutions (study._run_built: RunControl's flag)
         self.live_selections = {}           # physics -> SelectedSolution it shows now (studies note each select)
+        self._cut_samples = spec.study.cut_samples   # the cut_samples property
         self.build_seconds = float(build_seconds)
         self.warnings = list(warnings)
         self.warning_log = None             # study._WarningLog of the run_study that built it (None: built alone)
@@ -506,8 +507,35 @@ class Session:
             return view.field(component, physics, plane, native)
         return self.access.field(physics, component, plane, native)
 
+    @property
+    def cut_samples(self) -> int | None:
+        """Points along the longest window side of the pictures of cut planes on tetrahedra (StudySpec.cut_samples;
+        None: the sample lattice). Pictures only (FieldData.display, canvas_field): field(), profiles, derived values
+        and stored values keep the lattice, so no result depends on it. May be set on a live session at any time."""
+        return (self._parent or self)._cut_samples
+
+    @cut_samples.setter
+    def cut_samples(self, samples):
+        (self._parent or self)._cut_samples = samples
+
+    def sampled_cut(self, component, physics=None, plane=None, samples=None) -> FieldData:
+        """The cut of field(plane=) on a tetrahedron mesh with `samples` points along the longest window side (None:
+        cut_samples), at least the sample lattice's; ValueError on other meshes, and where the host memory does not take
+        the points."""
+        self._require_open()
+        physics = self._owner(component, physics)
+        samples = self.cut_samples if samples is None else samples
+        return self._physics_view(physics).access.sampled_cut(physics, component, plane, samples)
+
+    def with_picture(self, field_data) -> FieldData:
+        """field_data of the live state (a cut of field()) with its picture at cut_samples as FieldData.display; itself
+        on other meshes and without cut_samples."""
+        self._require_open()
+        return self._physics_view(field_data.physics).access.with_picture(field_data)
+
     def snapshot_field(self, index, component, physics=None, plane=None) -> FieldData:
-        """FieldData of snapshot `index`: the stored one (stored_snapshot_field), else canvas_field(samples=True)
+        """FieldData of snapshot `index`: the stored one (stored_snapshot_field; its picture sampled again from the
+        kept solution where cut_samples asks for more points than it has), else canvas_field(samples=True)
         rendered from the snapshot's kept solution of the physics (any field, any 3D plane; values for analysis reads,
         FieldData.display for display paths, as stored); KeyError when it has neither."""
         self._require_open()
@@ -515,7 +543,10 @@ class Session:
         snapshot = (self._parent or self).snapshots[index]
         stored = stored_snapshot_field(snapshot, f'{physics}.{component}', plane)
         if stored is not None:
-            return stored
+            if physics not in snapshot.solutions or not self._physics_view(physics).access.lacks_picture(stored):
+                return stored
+            with self.restored_snapshot(index, [physics]):
+                return self.with_picture(stored)
         if physics not in snapshot.solutions:
             where = '' if plane is None else f' on the {plane[0]} = {float(plane[1]):.6g} m cut'
             raise KeyError(f'snapshot {index + 1} stores no {physics}.{component}{where} and keeps no solution of '

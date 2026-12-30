@@ -6,6 +6,7 @@ import time
 import traceback
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import NamedTuple
 
 import numpy as np
@@ -25,6 +26,7 @@ from ..core.solver_base import ResultNotSolved
 from ..core.time_estimate import format_seconds, merge_time_checks, time_check, time_check_warnings
 from ..core.wavelengths import resolved_wavelengths, wavelength_label
 from ..coupling.runner import LoopTimes, coupling_span
+from ..fem.domain3d import CutTooFine
 from ..solvers import cudss_factor, rounding
 from ..solvers.cudss_factor import cudss_orderings_kept
 from ..solvers.host_direct import host_analyses_kept
@@ -2905,6 +2907,7 @@ class _SnapshotRecorder:
                 native.append(in_plane[0] * in_plane[1] <= SNAPSHOT_PIXELS)
             self._fields.append((key, physics, component, native))
         self._segments = _segment_curves(session, available, emit)
+        self._told_too_fine = False
         self._last_reads = {}   # (key, cut index) | ('segment', name) -> the last FieldData / LineProfile read
         self._stored_bytes = _snapshot_bytes(session.snapshots)
         self.full = False
@@ -3030,8 +3033,20 @@ class _SnapshotRecorder:
         last = self._last_reads.get((key, cut_index))
         if physics in blank_physics and last is not None:
             return blank_field(last)
-        field_data = self._session.stored_field(component, physics=physics, plane=plane, max_pixels=SNAPSHOT_PIXELS,
-                                                cells=native[cut_index])
+        read = partial(self._session.stored_field, component, physics=physics, plane=plane,
+                       max_pixels=SNAPSHOT_PIXELS, cells=native[cut_index])
+        try:
+            field_data = read()
+        except CutTooFine as exc:   # a picture is no reason to lose the solution: the lattice cut is stored
+            samples, self._session.cut_samples = self._session.cut_samples, None
+            try:
+                field_data = read()
+            finally:
+                self._session.cut_samples = samples
+            if not self._told_too_fine:
+                self._told_too_fine = True
+                self._emit(LogEvent('warning', f'study cut_samples {samples}: {exc}; cut planes are stored without '
+                                               'their finer pictures'))
         if physics in blank_physics:
             field_data = blank_field(field_data)
         self._last_reads[(key, cut_index)] = field_data

@@ -119,22 +119,33 @@ def register(app):
 
 
 # ---- worker-side reads (run inside app.worker_call; CPU data only) ----
-def _state_field(session, physics, component, plane, native_export=False):
+def _shown_cut_samples(app):
+    """StudySpec.cut_samples of the open document (None: not set or no number above 0), which the canvas reads of a live
+    or kept solution follow without a new run. Takes doc_lock."""
+    with app.doc_lock:
+        samples = app.document.spec.study.cut_samples
+    return samples if isinstance(samples, int) and not isinstance(samples, bool) and samples > 0 else None
+
+
+def _state_field(session, physics, component, plane, native_export=False, cut_samples=None):
     """The session state as the Qt Show reads it (Session.canvas_field); native_export: a resampled one again on its
     native cells (Session.field native, the Export data rule)."""
+    session.cut_samples = cut_samples
     field = session.canvas_field(component, physics, plane=plane)
     if native_export and field.native_shape is not None:
         return session.field(component, physics, plane=plane, native=True)
     return field
 
 
-def _snapshot_frames(session, key, plane):
+def _snapshot_frames(session, key, plane, cut_samples=None):
     from ..model.session import read_snapshot_field
+    session.cut_samples = cut_samples
     return [read_snapshot_field(session, index, key, plane) for index in range(len(session.snapshots))]
 
 
-def _read_snapshot(session, index, key, plane):
+def _read_snapshot(session, index, key, plane, cut_samples=None):
     from ..model.session import read_snapshot_field
+    session.cut_samples = cut_samples
     return read_snapshot_field(session, index, key, plane)
 
 
@@ -318,7 +329,8 @@ class _ResultsRoutes:
         study = bridge.last_study_summary
         if query.snapshot is None:   # titled with the snapshot holding the live state (labelled_field)
             _refuse_session(bridge, self._state)
-            field = app.worker_call(_state_field, query.physics, query.component, query.plane, native_export)
+            field = app.worker_call(_state_field, query.physics, query.component, query.plane, native_export,
+                                    _shown_cut_samples(app))
             return labelled_field(field, study, None), ''
         kept = kept_snapshots(study, query.kept)
         times = (study or {}).get('snapshot_times') or [] if kept is None else kept
@@ -344,7 +356,7 @@ class _ResultsRoutes:
             field = labelled_field(field, study, query.snapshot, kept)
             return field.native_cells() if native_export else field, ''
         _refuse_session(bridge, self._state)
-        field = app.worker_call(_read_snapshot, query.snapshot, key, plane)
+        field = app.worker_call(_read_snapshot, query.snapshot, key, plane, _shown_cut_samples(app))
         field = labelled_field(field, study, query.snapshot)
         return field.native_cells() if native_export else field, ''
 
@@ -504,7 +516,10 @@ class _ResultsRoutes:
             if replay['build'] is not bridge.last_build_summary or replay['study'] is not bridge.last_study_summary:
                 self._replay = None
                 return None
-        return replay if query is None or replay['key'] == self._replay_key(query) else None
+        if query is None:
+            return replay
+        shown = replay['key'], replay['cut_samples']
+        return replay if shown == (self._replay_key(query), _shown_cut_samples(self._state._app)) else None
 
     def _replay_source(self, bridge, query):
         """(kept Snapshots | None: the session's, plane) of a replay query, its refusals raised (no snapshots, the
@@ -531,6 +546,7 @@ class _ResultsRoutes:
             return replay
         study = bridge.last_study_summary
         kept, plane = self._replay_source(bridge, query)
+        cut_samples = _shown_cut_samples(app)
         key = f'{query.physics}.{query.component}'
         if kept is not None:
             from ..model.session import nearest_snapshot_cut
@@ -539,10 +555,10 @@ class _ResultsRoutes:
             except (KeyError, IndexError) as exc:
                 raise _Refused(f'Replay failed: {error_message(exc)}') from None
         else:
-            frames = app.worker_call(_snapshot_frames, key, plane)
+            frames = app.worker_call(_snapshot_frames, key, plane, cut_samples)
         frames = [labelled_field(frame, study, index, kept) for index, frame in enumerate(frames)]
         replay = {'key': self._replay_key(query), 'frames': frames, 'range': frames_range(frames),
-                  'build': bridge.last_build_summary, 'study': study}
+                  'build': bridge.last_build_summary, 'study': study, 'cut_samples': cut_samples}
         with self._replay_lock:
             self._replay = replay
         return replay
@@ -823,9 +839,10 @@ class _ResultsRoutes:
             model_file = app.document.path
             log_entries = list(app.job_log)   # the page shows the job log
         path = os.path.abspath(page_path(model_file, what))
-        physics = body.get('physics')
+        physics, cut_samples = body.get('physics'), _shown_cut_samples(app)
 
         def export(session):
+            session.cut_samples = cut_samples
             from ..api import export_session_html
             from ..viz.mode_player import ModePageTooLarge
             os.makedirs(os.path.dirname(path), exist_ok=True)
