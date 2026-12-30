@@ -314,41 +314,77 @@ def _draw_xy(fig, result, title, curves=()):
     leave gaps; axes get an SI prefix (_axis_scale: wavelengths in nm); result keys log_x / log_y (derived curve
     plots) make the axes logarithmic; series_x {name: own abscissa} draws a series over its own x (sweep overlays).
     Curves go dashed onto the panel, scale and colour of their series (series '' or unknown: the first series).
-    series_labels {name: text} are the words of the legend."""
-    groups = xy_series_groups(result)
-    if not groups:
+    series_labels {name: text} are the words of the legend. xy_layout says what is drawn where."""
+    layout = xy_layout(result)
+    if not layout['panels']:
         ax = fig.add_subplot()
         _blank(ax, 'no series')
         ax.set_title(title or result.get('y_label', ''))
         return
-    x = np.asarray(result['x'], dtype=np.float64)
-    x_label = result.get('x_label') or 'x'
-    x_scale, x_unit = _axis_scale(x, result.get('x_unit', ''), x_label)
-    own_x = {name: np.asarray(values, dtype=np.float64) for name, values in (result.get('series_x') or {}).items()}
-    marker, words = 'o' if x.size <= 60 else '', result.get('series_labels') or {}
-    axes = fig.subplots(len(groups), 1, sharex=True, squeeze=False)[:, 0]
+    x_scale, marker = layout['x_scale'], 'o' if layout['points'] else ''
+    axes = fig.subplots(len(layout['panels']), 1, sharex=True, squeeze=False)[:, 0]
     series_places = {}   # series name -> (axes, line colour, value scale)
-    for ax, (unit, names, label) in zip(axes, groups):
-        panel_values = {name: np.asarray(result['series'][name], dtype=np.float64) for name in names}
-        y_scale, y_unit = _axis_scale(np.concatenate(list(panel_values.values())), unit, label)
-        for name, values, dashes in zip(names, panel_values.values(), _dashes(panel_values, own_x)):
-            (line,) = ax.plot(own_x.get(name, x) / x_scale, values / y_scale, linestyle=dashes, marker=marker,
-                              markersize=3, linewidth=1.2, label=words.get(name, name))
-            series_places[name] = (ax, line.get_color(), y_scale)
-        ax.set_ylabel(_with_unit(label, y_unit))
+    for ax, panel in zip(axes, layout['panels']):
+        for name, words, x, values, dashes in panel['series']:
+            (line,) = ax.plot(x / x_scale, values / panel['scale'], linestyle=dashes, marker=marker, markersize=3,
+                              linewidth=1.2, label=words)
+            series_places[name] = (ax, line.get_color(), panel['scale'])
+        ax.set_ylabel(panel['label'])
         ax.grid(True, alpha=0.2)
-        if result.get('log_x'):
+        if layout['log_x']:
             ax.set_xscale('log')
-        if result.get('log_y'):
+        if layout['log_y']:
             ax.set_yscale('log')
-    first_place = series_places[groups[0][1][0]]
+    first_place = series_places[layout['panels'][0]['series'][0][0]]
     for label, abscissa, values, series in curves:
         ax, color, y_scale = series_places.get(series, first_place)
         _draw_curves(ax, [(label, abscissa, values, series)], x_scale, color, y_scale)
     for ax in axes:
         _legend(ax)
-    axes[-1].set_xlabel(_with_unit(x_label, x_unit))
+    axes[-1].set_xlabel(layout['x_text'])
     axes[0].set_title(title or result.get('y_label', ''))
+
+
+def xy_layout(result):
+    """How an 'xy' result is drawn, by its figure and by its web page (viz.curve_viewer): {x_scale, x_unit, x_label,
+    x_text (label with unit), log_x, log_y, points (few enough samples for markers), panels: one per xy_series_groups
+    [{label (with unit), unit, scale, series: [(name, its words, x, values, line style)]}]}. Arrays in the result's own
+    units: shown is value / scale. A complex series becomes its real and its imaginary part (real_series)."""
+    result = real_series(result)
+    x = np.asarray(result['x'], dtype=np.float64)
+    x_label = result.get('x_label') or 'x'
+    x_scale, x_unit = _axis_scale(x, result.get('x_unit', ''), x_label)
+    own_x = {name: np.asarray(values, dtype=np.float64) for name, values in (result.get('series_x') or {}).items()}
+    words, panels = result.get('series_labels') or {}, []
+    for unit, names, label in xy_series_groups(result):
+        values = {name: np.asarray(result['series'][name], dtype=np.float64) for name in names}
+        scale, shown_unit = _axis_scale(np.concatenate(list(values.values())), unit, label)
+        panels.append({'label': _with_unit(label, shown_unit), 'unit': shown_unit, 'scale': scale, 'series': [
+            (name, words.get(name, name), own_x.get(name, x), values[name], dashes)
+            for name, dashes in zip(names, _dashes(values, own_x))]})
+    return {'x_scale': x_scale, 'x_unit': x_unit, 'x_label': x_label, 'x_text': _with_unit(x_label, x_unit),
+            'log_x': bool(result.get('log_x')), 'log_y': bool(result.get('log_y')), 'points': x.size <= 60,
+            'panels': panels}
+
+
+def real_series(result):
+    """An 'xy' result whose complex series are two real ones each, '<name> (real part)' and '<name> (imaginary part)';
+    the same dict without a complex series."""
+    if not any(np.iscomplexobj(values) for values in result['series'].values()):
+        return result
+    keyed = ('series', 'series_units', 'series_x', 'series_labels')
+    out = {**result, **{key: dict(result.get(key) or {}) for key in keyed}, 'series': {}}
+    for name, values in result['series'].items():
+        if not np.iscomplexobj(values):
+            out['series'][name] = values
+            continue
+        for part, part_values in (('real part', np.real(values)), ('imaginary part', np.imag(values))):
+            part_name = f'{name} ({part})'
+            out['series'][part_name] = part_values
+            for key in keyed[1:]:
+                if name in out[key]:
+                    out[key][part_name] = f'{out[key][name]} ({part})' if key == 'series_labels' else out[key][name]
+    return out
 
 
 def _dashes(curves, own_x):

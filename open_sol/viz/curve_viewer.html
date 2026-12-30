@@ -1,0 +1,636 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Curves</title>
+<!-- open_sol curve viewer: one self-contained page (no network). viz/curve_viewer.py fills the data block below and
+     splices the web GUI's plot widget (web/static/plot.js, OSPlot) in at the OS_PLOT marker and viz/page_common.js
+     (settings, panels: shared with the other pages) at the PAGE_COMMON marker. Numbers arrive in the units of the
+     result; shown is value / scale of its column, and CSV holds the value itself. -->
+<style>
+:root {
+  --bg: #f4f5f7;
+  --panel: #ffffff;
+  --panel-2: #f8f9fb;
+  --ink: #16181d;
+  --ink-2: #4a5160;
+  --ink-3: #626a79;
+  --rule: #e2e5eb;
+  --accent: #2f6fdf;
+  --accent-ink: #ffffff;
+  --warn: #b45309;
+  --bad: #d13438;
+  --shadow: 0 1px 2px rgba(16, 24, 40, 0.06), 0 8px 24px rgba(16, 24, 40, 0.06);
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0d0f13;
+    --panel: #151820;
+    --panel-2: #1a1e27;
+    --ink: #eef0f4;
+    --ink-2: #b4bac6;
+    --ink-3: #929aaa;
+    --rule: #262b36;
+    --accent: #6ea0ff;
+    --accent-ink: #0b0d12;
+    --warn: #f0b45c;
+    --bad: #ff7b7f;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px rgba(0, 0, 0, 0.35);
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0d0f13;
+  --panel: #151820;
+  --panel-2: #1a1e27;
+  --ink: #eef0f4;
+  --ink-2: #b4bac6;
+  --ink-3: #929aaa;
+  --rule: #262b36;
+  --accent: #6ea0ff;
+  --accent-ink: #0b0d12;
+  --warn: #f0b45c;
+  --bad: #ff7b7f;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px rgba(0, 0, 0, 0.35);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.num { font-variant-numeric: tabular-nums; }
+.app { display: flex; flex-direction: column; gap: 10px; padding: 12px; min-height: 100vh; }
+.main { display: grid; grid-template-columns: minmax(0, 1fr) 288px; gap: 10px; height: clamp(380px, 62vh, 860px); }
+.main.flat { height: auto; min-height: 0; }
+.main.flat .view { min-height: 130px; }
+.card { background: var(--panel); border: 1px solid var(--rule); border-radius: 12px; box-shadow: var(--shadow);
+        min-height: 0; min-width: 0; position: relative; overflow: hidden; }
+.view { display: flex; flex-direction: column; padding: 10px 8px 6px; }
+.heading { flex: none; color: var(--plot-fg, var(--ink)); font-weight: 650; letter-spacing: -0.01em; line-height: 1.25;
+           padding: 0 8px 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.heading[hidden] { display: none; }
+#panels { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#panels > div { flex: 1; min-height: 0; min-width: 0; position: relative; }
+.side { overflow: auto; padding: 12px 14px 14px; font-size: 13px; color: var(--ink-2); }
+.side h1 { font-size: 16px; font-weight: 650; letter-spacing: -0.01em; margin: 0; color: var(--ink); overflow-wrap: anywhere; }
+.side h2 { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-3);
+           margin: 14px 0 6px; display: flex; align-items: center; justify-content: space-between; }
+.side h2 button { font-size: 11px; text-transform: none; letter-spacing: 0; padding: 1px 7px; margin-left: 4px; }
+.side p { margin: 2px 0 0; overflow-wrap: anywhere; }
+.side ul { margin: 0; padding: 0 0 0 16px; }
+.side li { margin: 3px 0; overflow-wrap: anywhere; }
+.side select { width: 100%; }
+.warnings { border-left: 3px solid var(--warn); padding-left: 10px; margin-top: 12px; }
+.warnings h2 { margin-top: 0; color: var(--warn); }
+.series { display: flex; flex-direction: column; gap: 1px; max-height: 300px; overflow: auto; margin: 0 -6px; }
+.series label { display: grid; grid-template-columns: auto 22px minmax(0, 1fr); gap: 7px; align-items: center;
+                padding: 3px 6px; border-radius: 6px; cursor: pointer; color: var(--ink); }
+.series label:hover { background: var(--panel-2); }
+.series input { margin: 0; accent-color: var(--accent); }
+.series span { overflow-wrap: anywhere; }
+.series svg { width: 22px; height: 10px; display: block; }
+.series p { margin: 6px 6px 1px; font-size: 11.5px; color: var(--ink-3); }
+.series .off { color: var(--ink-3); }
+.series .off svg { opacity: 0.35; }
+/* Picture settings: a panel over the view (the canvas keeps its size, so the picture is exported as shown) */
+.settings { position: absolute; right: 14px; bottom: 14px; width: 300px; max-height: calc(100% - 28px); overflow: auto;
+            background: var(--panel); border: 1px solid var(--rule); border-radius: 10px; box-shadow: var(--shadow);
+            font-size: 12px; color: var(--ink-2); z-index: 3; }
+.settings[hidden] { display: none; }
+.settings .head { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 6px 12px;
+                  border-bottom: 1px solid var(--rule); color: var(--ink); font-weight: 600; cursor: move;
+                  touch-action: none; user-select: none; }
+.settings .rows-of { display: grid; grid-template-columns: auto 1fr 1fr; gap: 6px 8px; align-items: center; padding: 10px 12px 12px; }
+.settings .wide { grid-column: 2 / 4; }
+.settings input, .settings select { width: 100%; min-width: 0; font: inherit; font-size: 12px; color: var(--ink);
+  background: var(--panel-2); border: 1px solid var(--rule); border-radius: 6px; padding: 3px 6px; }
+.settings input.bad { border-color: #e5484d; }
+.settings textarea { grid-column: 1 / 4; width: 100%; height: 74px; resize: vertical; color: var(--ink-2);
+                     font: 11px ui-monospace, "Cascadia Mono", Consolas, monospace; background: var(--panel-2);
+                     border: 1px solid var(--rule); border-radius: 6px; padding: 4px 6px; }
+.settings .buttons { grid-column: 1 / 4; display: flex; gap: 8px; justify-content: flex-end; }
+.settings button { font-size: 12px; padding: 4px 9px; }
+.tip { position: absolute; z-index: 2; pointer-events: none; background: var(--panel); border: 1px solid var(--rule);
+       border-radius: 8px; box-shadow: var(--shadow); padding: 6px 10px; font-size: 12px; color: var(--ink-2);
+       max-width: min(340px, 80%); }
+.tip[hidden] { display: none; }
+.tip b { display: block; color: var(--ink); margin-bottom: 2px; }
+.tip div { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+.tip i { height: 3px; border-radius: 2px; }
+.tip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tip em { font-style: normal; color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tip .near span, .tip .near em { font-weight: 650; color: var(--ink); }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; background: var(--panel);
+            border: 1px solid var(--rule); border-radius: 12px; padding: 9px 12px; box-shadow: var(--shadow); }
+.group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--ink-2); font-size: 13px; }
+button, select { font: inherit; font-size: 13px; color: var(--ink); background: var(--panel-2);
+                 border: 1px solid var(--rule); border-radius: 8px; padding: 5px 10px; cursor: pointer; }
+button:hover, select:hover { border-color: var(--ink-3); }
+button:focus-visible, input:focus-visible, select:focus-visible, .rows:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button:disabled, select:disabled { opacity: 0.45; cursor: default; }
+.controls button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.spacer { flex: 1; }
+.empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--ink-3); text-align: center; padding: 24px; }
+.empty[hidden] { display: none; }
+.table { display: flex; flex-direction: column; }
+.table .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 9px 12px; }
+.table .bar h2 { font-size: 14px; font-weight: 650; margin: 0; }
+.table .bar span { color: var(--ink-3); font-size: 12.5px; }
+.rows { overflow: auto; max-height: 460px; border-top: 1px solid var(--rule); }
+.rows table { border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: 12.5px; }
+.rows th { position: sticky; top: 0; z-index: 1; background: var(--panel-2); border-bottom: 1px solid var(--rule); padding: 0;
+           font-weight: 600; text-align: right; vertical-align: bottom; }
+.rows th button { width: 100%; border: 0; border-radius: 0; background: none; text-align: inherit; font-size: 12.5px; font-weight: 600;
+                  padding: 6px 10px; overflow-wrap: anywhere; }
+.rows th small { display: block; color: var(--ink-3); font-weight: 400; font-size: 11.5px; min-height: 1.4em; }
+.rows th[aria-sort="ascending"] button::after { content: " \2191"; color: var(--accent); }
+.rows th[aria-sort="descending"] button::after { content: " \2193"; color: var(--accent); }
+.rows td { height: 26px; padding: 0 10px; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+           border-bottom: 1px solid var(--rule); font-variant-numeric: tabular-nums; }
+.rows .row { color: var(--ink-3); }
+.rows .text { text-align: left; }
+.rows .none { color: var(--ink-3); }
+.rows tr.space td { border: 0; padding: 0; }
+.rows tbody tr:not(.space):hover td { background: var(--panel-2); }
+@media (max-width: 860px) { .main { grid-template-columns: minmax(0, 1fr) 224px; } .side { padding: 10px; } }
+@media (max-width: 700px) {
+  .app { padding: 8px; gap: 8px; }
+  .main, .main.flat { display: contents; }
+  .view { order: 1; } .controls { order: 2; } .side { order: 3; } .table { order: 4; }
+  .view { height: clamp(300px, 62vh, 110vw); }
+  .main.flat .view { height: 130px; }
+  .side { overflow: visible; }
+  .controls { padding: 7px 9px; gap: 6px 10px; }
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="main" id="main">
+    <section class="card view" id="view" aria-label="Plot">
+      <div class="heading" id="heading"></div>
+      <div id="panels"></div>
+      <div class="tip" id="tip" hidden></div>
+      <div class="empty" id="empty" hidden></div>
+      <div class="settings" id="settings" hidden>
+        <div class="head" id="settingshead"><span>Picture settings</span>
+          <button id="settingsclose" title="Close">&#215;</button></div>
+        <div class="rows-of">
+          <label for="fs_font_size">Text size (px)</label>
+          <input type="number" id="fs_font_size" class="wide" min="6" max="40" step="1" title="Size of the axis texts; the legend is a little smaller">
+          <label for="fs_title_size">Heading (px)</label>
+          <input type="number" id="fs_title_size" min="8" max="72" step="1" title="Size of the heading">
+          <select id="fs_title" title="Where the heading is drawn"><option value="top_left">Top left</option>
+            <option value="top_center">Top centre</option><option value="top_right">Top right</option><option value="off">Off</option></select>
+          <label for="fs_x_min" id="xunit">x axis</label>
+          <input type="number" id="fs_x_min" step="any" title="Lowest x shown (empty: automatic, the grey value)">
+          <input type="number" id="fs_x_max" step="any" title="Highest x shown (empty: automatic, the grey value)">
+          <label for="fs_y_min" id="yunit">y axis</label>
+          <input type="number" id="fs_y_min" step="any" title="Lowest y shown, on the first plot (empty: automatic, the grey value)">
+          <input type="number" id="fs_y_max" step="any" title="Highest y shown, on the first plot (empty: automatic, the grey value)">
+          <label for="fs_background">Background</label>
+          <select id="fs_background" class="wide" title="Background of the plot and of the saved picture">
+            <option value="theme">As the theme</option><option value="white">White</option></select>
+          <label for="fs_export_scale">PNG size</label>
+          <select id="fs_export_scale" class="wide" title="Pixels of the saved PNG per pixel of the plot (texts and lines grow with it)">
+            <option value="1">As shown</option><option value="2">2 × (print)</option><option value="4">4 × (poster)</option></select>
+          <textarea id="fs_text" readonly title="These settings, as Results.export_html(figure=...) takes them (axis limits in the units of the result)"></textarea>
+          <div class="buttons"><button id="fs_reset" title="Back to the settings this page was written with">Reset</button>
+            <button id="fs_copy" title="Copy the text above for Results.export_html(figure=...)">Copy settings</button></div>
+        </div>
+      </div>
+    </section>
+    <aside class="card side" aria-label="What the plot shows">
+      <h1 id="title"></h1>
+      <p id="subtitle"></p>
+      <div id="showbox"><h2><label for="show">Show</label></h2><select id="show"></select></div>
+      <div id="xbox"><h2><label for="xcolumn">Horizontal axis</label></h2><select id="xcolumn"></select></div>
+      <div id="seriesbox"><h2><span>Curves</span><span><button id="all" title="Show every curve">All</button><button id="none" title="Hide every curve">None</button></span></h2>
+        <div class="series" id="series"></div></div>
+      <div class="warnings" id="warningsbox"><h2>Warnings</h2><ul id="warnings"></ul></div>
+      <div id="notesbox"><h2>Notes</h2><ul id="notes"></ul></div>
+    </aside>
+  </div>
+  <div class="controls">
+    <div class="group">
+      <button id="reset" title="Show all of the data (R, or a double-click on the plot)
+Drag to move · Scroll to zoom (over an axis: that axis) · Shift-drag for a box">Reset view</button>
+      <button id="logx" title="Logarithmic x axis; values at or below zero are left out (X)">Log x</button>
+      <button id="logy" title="Logarithmic y axis; values at or below zero are left out (Y)">Log y</button></div>
+    <div class="spacer"></div>
+    <div class="group">
+      <button id="settingsbtn" title="Texts, axis limits, background, PNG size">Settings</button>
+      <button id="png" title="Save the plot as PNG; its size is in Settings">Save PNG</button>
+      <button id="theme" title="Light / dark">Theme</button></div>
+  </div>
+  <section class="card table" aria-label="Table of values">
+    <div class="bar"><h2>Values</h2><span id="count"></span><div class="spacer"></div>
+      <div class="group"><button id="copycsv" title="Copy the table as CSV, in its present order: full numbers in the units of the result">Copy CSV</button>
+      <button id="savecsv" title="Save the table as a CSV file, in its present order: full numbers in the units of the result">Download CSV</button></div></div>
+    <div class="rows" id="rows" tabindex="0" role="region" aria-label="Values"></div>
+  </section>
+</div>
+<script>
+/*__OS_PLOT__*/
+</script>
+<script id="curve-data" type="application/json">/*__CURVE_DATA__*/null</script>
+<script>
+'use strict';
+(function () {
+const DATA = JSON.parse(document.getElementById('curve-data').textContent);
+const $ = (id) => document.getElementById(id);
+
+// ---------- small helpers ----------
+// page choices last for this browser tab (sessionStorage); only the theme is kept across sessions (localStorage)
+function store(key, value) { try { const s = key === 'theme' ? localStorage : sessionStorage;
+  if (value === undefined) return s.getItem('curve_viewer.' + key);
+  s.setItem('curve_viewer.' + key, value); } catch (e) { return null; } return null; }
+function item(tag, props, ...children) { const e = Object.assign(document.createElement(tag), props || {}); e.append(...children); return e; }
+function f64(text) { return new Float64Array(b64bytes(text)); }
+function number(v, digits) {                 // 'nan', 'inf' as such; plain digits between 1e-4 and 1e6, else 1.5e-9
+  if (Number.isNaN(v)) return 'nan';
+  if (!Number.isFinite(v)) return v > 0 ? 'inf' : '-inf';
+  const a = Math.abs(v); if (a !== 0 && (a < 1e-4 || a >= Math.max(1e6, 10 ** digits))) { const [m, e] = v.toExponential(digits - 1).split('e'); return +m + 'e' + (+e); }
+  return String(Number(v.toPrecision(digits)));
+}
+function withUnit(label, unit) { return unit ? label + ' (' + unit + ')' : label; }
+function download(href, name) { const a = document.createElement('a'); a.href = href; a.download = name; document.body.appendChild(a); a.click(); a.remove(); }
+
+// ---------- shared with the other pages (viz/page_common.js), spliced in when the page is written ----------
+/*__PAGE_COMMON__*/
+
+// ---------- data ----------
+if (!DATA) { $('empty').hidden = false; $('empty').textContent = 'No curves in this file.'; return; }
+OSPlot.load(DATA.widget);
+document.title = DATA.title;
+$('title').textContent = DATA.title; $('subtitle').textContent = DATA.subtitle || '';
+const PLOTS = DATA.plots;
+for (const plot of PLOTS) for (const part of [...(plot.panels || []), ...plot.columns]) for (const key of ['unit', 'shown_unit', 'axis_unit'])   // a pure number is shown without a unit
+  if (part[key] === '1' && !(key === 'unit' && plot.columns.includes(part))) part[key] = '';   // the CSV keeps it
+function valuesOf(column) {                   // as in the result; NaN where a cell is empty (column.missing)
+  if (!column.values) column.values = f64(column.data);
+  return column.values;
+}
+function scaledBy(values, scale) { if (scale === 1) return values; const out = new Float64Array(values.length);
+  for (let i = 0; i < values.length; i++) out[i] = values[i] / scale; return out; }
+function rowNumbers(plot) { return Float64Array.from({ length: Math.ceil(plot.n_rows / plot.step) }, (_, i) => i * plot.step); }
+
+const VIEW = PLOTS.map((plot) => ({          // the reader's choices per entry of the Show list
+  logx: plot.log_x, logy: plot.log_y, hidden: new Set(), x: plot.kind === 'table' ? plot.x_column : null,
+  y: plot.kind === 'table' ? new Set(plot.y_columns) : null, sort: null }));
+let shown = 0;                               // index of the shown entry
+const plotNow = () => PLOTS[shown], viewNow = () => VIEW[shown];
+
+function layoutOf(plot, view) {
+  // what is drawn: { xText, xName, xUnit, xScale, points, panels: [{ label, unit, scale, series: [{ name, label, color, dash, x, y }] }] }
+  // with x, y as shown (value / scale); a table's from the columns chosen, rows ordered by x
+  if (plot.kind === 'xy') {
+    if (!plot.layout) plot.layout = { xText: plot.x_text, xName: plot.x_label, xUnit: plot.x_unit, xScale: plot.x_scale, points: plot.points,
+      panels: plot.panels.map((P) => ({ label: P.label, unit: P.unit, scale: P.scale, series: P.series.map((s) => {
+        const [x, y] = s.data ? s.data.map(f64) : [valuesOf(plot.columns[s.x]), valuesOf(plot.columns[s.y])];
+        return { name: s.name, label: s.label, color: s.color, dash: s.dash, x: scaledBy(x, plot.x_scale), y: scaledBy(y, P.scale) }; }) })) };
+    return plot.layout;
+  }
+  const C = view.x >= 0 ? plot.columns[view.x] : null, raw = C ? valuesOf(C) : rowNumbers(plot);
+  const order = Array.from(raw.keys()).sort((a, b) => (raw[a] - raw[b]) || (Number.isNaN(raw[a]) - Number.isNaN(raw[b])) || a - b);
+  const taken = (values, scale) => Float64Array.from(order, (i) => values[i] / scale);
+  const xScale = C ? C.axis_scale : 1, x = taken(raw, xScale), groups = new Map();
+  plot.columns.forEach((c, k) => { if (c.kind !== 'text' && k !== view.x && view.y.has(k)) groups.set(c.unit, [...(groups.get(c.unit) || []), k]); });
+  const name = C ? C.name : 'row', unit = C ? C.axis_unit : '';
+  return { xText: withUnit(name, unit), xName: name, xUnit: unit, xScale, points: plot.points, panels: [...groups.values()].map((members) => {
+    const lead = members.map((k) => plot.columns[k]).reduce((a, b) => b.axis_scale > a.axis_scale ? b : a);   // of the largest values, as in the figures
+    return { label: withUnit(members.length > 1 ? sharedWords(members.map((k) => plot.columns[k].name)) || 'Value' : plot.columns[members[0]].name, lead.axis_unit),
+             unit: lead.axis_unit, scale: lead.axis_scale, series: members.map((k) => ({ name: String(k), label: plot.columns[k].name,
+               color: columnColor(plot, k), dash: 'solid', x, y: taken(valuesOf(plot.columns[k]), lead.axis_scale) })) }; }) };
+}
+function sharedWords(names) { const split = names.map((n) => n.split('_')), out = [];   // the leading words all names share
+  for (let i = 0; split.every((w) => i < w.length && w[i] === split[0][i]); i++) out.push(split[0][i]); return out.join(' '); }
+function columnColor(plot, k) {               // a column keeps its colour whatever else is drawn
+  const drawable = plot.columns.map((c, i) => i).filter((i) => plot.columns[i].kind !== 'text' && i !== plot.x_column);
+  const at = drawable.indexOf(k); return DATA.series_colors[(at < 0 ? drawable.length : at) % DATA.series_colors.length]; }
+
+// ---------- Picture settings (keys and rules: viz.page_common.figure_settings) ----------
+const FIGURE_STYLE = { font_size: 12, title_size: 15, title: 'top_left', background: 'theme', export_scale: 2 };
+const FIGURE_CHOICES = DATA.figure_rules.choices, FIGURE_RANGES = DATA.figure_rules.ranges;
+const FIGURE_LENGTHS = DATA.figure_rules.lengths, FIGURE_VALUES = DATA.figure_rules.values, FIGURE_COLORS = DATA.figure_rules.colors;
+const FILE_KEYS = ['x_min', 'x_max', 'y_min', 'y_max'], FIGURE_DEFAULTS = { ...FIGURE_STYLE, x_min: null, x_max: null, y_min: null, y_max: null };
+const SETTING_KEYS = Object.keys(FIGURE_DEFAULTS), LIMITS_STORE = 'limits:' + location.pathname;
+function fieldUnitKey(k) { return FILE_KEYS.includes(k); }   // limits belong to one entry of the Show list
+function quantityKey() { return plotNow().label; }
+const fig = openingFigure();
+const savedTheme = store('theme');
+if (savedTheme === 'light' || savedTheme === 'dark') document.documentElement.dataset.theme = savedTheme;
+
+// ---------- colours ----------
+const WHITE = { '--plot-bg': '#ffffff', '--plot-fg': '#16181d', '--plot-muted': '#626a79', '--plot-grid': '#e2e5eb' };
+const darkPage = () => getComputedStyle(document.documentElement).colorScheme === 'dark';
+function luminance(rgb) { const [r, g, b] = rgb.map((v) => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * r + 0.7152 * g + 0.0722 * b; }
+function screenColor(hex) {                  // a series colour of the figures, lightened where a dark ground would swallow it
+  if (fig.background === 'white' || !darkPage()) return hex;
+  const ground = luminance(hexRgb(cssColor('--panel'))); let rgb = hexRgb(hex);
+  for (let k = 0; k < 12 && (luminance(rgb) + 0.05) / (ground + 0.05) < 4.5; k++) rgb = rgb.map((v) => v + 0.12 * (1 - v));
+  return '#' + rgb.map((v) => Math.round(255 * v).toString(16).padStart(2, '0')).join('');
+}
+
+// ---------- the plot: one OSPlot per panel, their x axes and pointers linked ----------
+let panels = [], layout = null;              // panels: [{ plot (OSPlot), spec (of the layout) }]
+const MOST_INSIDE = 8, MOST_NAMED = 24;      // legend: inside the plot, beside it; above that only the list of curves
+function plotStyle(count) {
+  const pt = fig.font_size * 72 / 96;
+  return { ...DATA.widget.defaults, si_prefix: false, grid: true, grid_alpha: 0.14, label_size: pt, tick_label_size: 0.92 * pt, legend_size: 0.88 * pt,
+           title_size: pt, legend_frame: true, legend_location: count > MOST_INSIDE ? 'outside right' : 'best' };
+}
+function build() {
+  // the panels of the shown entry anew
+  for (const P of panels) P.plot.destroy();
+  $('panels').replaceChildren(); $('tip').hidden = true;
+  const view = viewNow(); layout = layoutOf(plotNow(), view); panels = [];
+  const drawable = layout.panels.some((P) => P.series.length);
+  $('empty').hidden = drawable; $('heading').hidden = !drawable || fig.title === 'off';
+  const numbers = plotNow().kind === 'xy' || plotNow().columns.some((c) => c.kind !== 'text');
+  $('empty').textContent = plotNow().n_rows === 0 ? 'This result has no values.' : !numbers ? 'No columns of numbers to draw: see the table.' : 'Choose a curve on the right.';
+  $('main').classList.toggle('flat', !drawable && (!numbers || plotNow().n_rows === 0));
+  readTheme();
+  layout.panels.forEach((spec, k) => {
+    const box = item('div'); $('panels').append(box);
+    const last = k === layout.panels.length - 1, count = spec.series.length;
+    const plot = OSPlot.create(box, { xlabel: last ? layout.xText : '', ylabel: spec.label, xlog: view.logx, ylog: view.logy, readout: false,
+                                      legend: count > 1 && count <= MOST_NAMED, style: plotStyle(count) });
+    panels.push({ plot, spec, key: spec.series.map((s) => s.name) });
+    plot.on('xrange', (range) => { for (const P of panels) if (P.plot !== plot) P.plot.setXRange(range); if (range === null) applyLimits(); });
+    plot.on('pointer', (hit) => point(k, hit));
+    plot.on('change', (state) => { alignMargins(); followLegend(k, state); if (!$('settings').hidden) syncSettings(); });
+  });
+  sendSeries(); applyLimits(); if (layout.panels.length) syncVisible();
+}
+function sendSeries() {
+  for (const P of panels) P.plot.setSeries(P.spec.series.map((s, i) => ({ name: String(i), label: s.label, x: s.x, y: s.y, color: screenColor(s.color),
+    width: 2, dash: s.dash, marker: layout.points && s.dash !== 'dash' ? 'o' : '', markerSize: 5 })));
+}
+function alignMargins() {                    // stacked panels: their axes begin and end at the same place
+  if (panels.length < 2) return;
+  const all = panels.map((P) => P.plot.margins()), left = Math.ceil(Math.max(...all.map((m) => m.left))), right = Math.ceil(Math.max(...all.map((m) => m.right)));
+  for (const P of panels) if (P.left !== left || P.right !== right) { P.left = left; P.right = right; P.plot.setOptions({ minleft: left, minright: right }); }
+}
+function hiddenKey(k, i) { return k + ':' + i; }
+function syncVisible() { const hidden = viewNow().hidden;
+  panels.forEach((P, k) => P.spec.series.forEach((_, i) => P.plot.setVisible(String(i), !hidden.has(hiddenKey(k, i))))); }
+function followLegend(k, state) {            // a click on the legend switches the same curve in the list
+  if (plotNow().kind === 'table') return;    // there the list chooses columns
+  const hidden = viewNow().hidden; let changed = false;
+  state.series.forEach((s) => { const key = hiddenKey(k, s.name); if (s.visible === hidden.has(key)) { changed = true; if (s.visible) hidden.delete(key); else hidden.add(key); } });
+  if (changed) buildSeriesList();
+}
+function limitsFor(axis, scale) { return ['_min', '_max'].map((end) => fig[axis + end] === null ? null : fig[axis + end] / scale); }
+function applyLimits() {
+  // the axis limits of the settings (stored in the units of the result); y: the first panel. A pair that leaves nothing is marked
+  if (!panels.length) return;
+  const bad = { x: false, y: false };
+  panels.forEach((P, k) => { const ok = P.plot.setAxes({ limits: { x: limitsFor('x', layout.xScale), y: k ? [null, null] : limitsFor('y', P.spec.scale) } });
+    if (!ok.x) bad.x = true; if (!ok.y) bad.y = true; });
+  for (const k of FILE_KEYS) $('fs_' + k).classList.toggle('bad', bad[k[0]]);
+}
+function resetView() { for (const P of panels) P.plot.resetView(); applyLimits(); }
+
+// ---------- values at the pointer ----------
+const MOST_LINES = 12;
+function nearestIndex(x, at, from, index) {
+  // the sample of a curve nearest the value `at`; an unordered x: the same sample where it is the same x, else a search
+  if (x === from) return index;
+  if (x.ordered === undefined) { x.ordered = true; for (let i = 1; i < x.length; i++) if (!(x[i] >= x[i - 1])) { x.ordered = false; break; } }
+  if (x.ordered) { let lo = 0, hi = x.length - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (x[m] < at) lo = m; else hi = m; } return Math.abs(x[lo] - at) <= Math.abs(x[hi] - at) ? lo : hi; }
+  let best = -1, d = Infinity; for (let i = 0; i < x.length; i++) { const e = Math.abs(x[i] - at); if (e < d) { d = e; best = i; } } return best;
+}
+function point(k, hit) {
+  const tip = $('tip');
+  if (!hit) { tip.hidden = true; for (const P of panels) P.plot.setCursor(null); return; }
+  const from = panels[k].spec.series[+hit.name], at = from.x[hit.index], view = viewNow(), lines = [];
+  panels.forEach((P, q) => { const marks = {};
+    P.spec.series.forEach((s, i) => { if (view.hidden.has(hiddenKey(q, i))) return;
+      const index = q === k && i === +hit.name ? hit.index : nearestIndex(s.x, at, from.x, hit.index); if (index < 0) return;
+      const own = s.x[0] <= s.x[s.x.length - 1] ? [s.x[0], s.x[s.x.length - 1]] : null;   // a curve that ends before the pointer has no value there
+      if (own && (at < own[0] - 1e-9 * Math.abs(own[0]) || at > own[1] + 1e-9 * Math.abs(own[1]))) return;
+      marks[String(i)] = index; lines.push({ s, value: s.y[index], unit: P.spec.unit, near: q === k && i === +hit.name }); });
+    P.plot.setCursor(at, marks); });
+  const main = lines.findIndex((l) => l.near), first = Math.max(0, Math.min(main - (MOST_LINES >> 1), lines.length - MOST_LINES)), some = lines.slice(first, first + MOST_LINES);
+  tip.replaceChildren(item('b', { className: 'num', textContent: layout.xName + ' = ' + number(at, 6) + (layout.xUnit ? ' ' + layout.xUnit : '') }),
+    ...some.map((l) => { const swatch = item('i'); swatch.style.background = screenColor(l.s.color);
+      return item('div', { className: l.near ? 'near' : '' }, swatch, item('span', { textContent: l.s.label }), item('em', { textContent: number(l.value, 6) + (l.unit && Number.isFinite(l.value) ? ' ' + l.unit : '') })); }));
+  if (lines.length > some.length) tip.append(item('small', { textContent: 'and ' + (lines.length - some.length) + ' more curves' }));
+  tip.hidden = false;
+  const box = $('view').getBoundingClientRect(), own = $('panels').children[k].getBoundingClientRect(), x = own.left - box.left + hit.px, y = own.top - box.top + hit.py;
+  tip.style.left = Math.max(4, x + 16 + tip.offsetWidth > box.width - 6 ? x - tip.offsetWidth - 16 : x + 16) + 'px';
+  tip.style.top = Math.max(4, Math.min(y + 14, box.height - tip.offsetHeight - 6)) + 'px';
+}
+
+// ---------- the list of curves, axes, notes ----------
+function swatch(color, dash) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+  for (const [k, v] of Object.entries({ x1: 1, x2: 21, y1: 5, y2: 5, stroke: screenColor(color), 'stroke-width': 2.5, 'stroke-dasharray': dash === 'dash' ? '6 2' : dash === 'opendash' ? '6 4' : dash === 'opendot' ? '2 4' : 'none' })) line.setAttribute(k, v);
+  svg.append(line); return svg;
+}
+function buildSeriesList() {
+  const plot = plotNow(), view = viewNow(), rows = [], kept = $('series').scrollTop;
+  const row = (label, color, dash, on, change) => { const box = item('input', { type: 'checkbox', checked: on, onchange: () => change(box.checked) });
+    rows.push(item('label', { className: on ? '' : 'off' }, box, swatch(color, dash), item('span', { textContent: label }))); };
+  if (plot.kind === 'xy') layout.panels.forEach((P, k) => { if (layout.panels.length > 1) rows.push(item('p', { textContent: P.label })); P.series.forEach((s, i) => row(s.label, s.color, s.dash, !view.hidden.has(hiddenKey(k, i)),
+    (on) => { if (on) view.hidden.delete(hiddenKey(k, i)); else view.hidden.add(hiddenKey(k, i)); syncVisible(); buildSeriesList(); })); });
+  else plot.columns.forEach((c, k) => { if (c.kind === 'text' || k === view.x) return;
+    row(withUnit(c.name, c.axis_unit), columnColor(plot, k), 'solid', view.y.has(k), (on) => { if (on) view.y.add(k); else view.y.delete(k); build(); buildSeriesList(); }); });
+  $('seriesbox').hidden = !rows.length; $('series').replaceChildren(...rows); $('series').scrollTop = kept;
+}
+function chooseAll(on) {
+  const plot = plotNow(), view = viewNow();
+  if (plot.kind === 'xy') { view.hidden.clear(); if (!on) layout.panels.forEach((P, k) => P.series.forEach((_, i) => view.hidden.add(hiddenKey(k, i)))); syncVisible(); }
+  else { view.y = new Set(on ? plot.columns.map((c, k) => k).filter((k) => plot.columns[k].kind !== 'text' && k !== view.x) : []); build(); }
+  buildSeriesList();
+}
+function leftOut() {                         // samples a logarithmic axis cannot show
+  const view = viewNow(), out = [];
+  for (const [axis, on] of [['x', view.logx], ['y', view.logy]]) { if (!on) continue; let n = 0;
+    for (const P of layout.panels) for (const s of P.series) for (const v of s[axis]) if (v <= 0) n += 1;
+    if (n) out.push('Logarithmic ' + axis + ' axis: ' + n.toLocaleString('en-US') + (n > 1 ? ' samples' : ' sample') + ' at or below zero not drawn.'); }
+  return out;
+}
+function syncSide() {
+  const plot = plotNow(), view = viewNow(), notes = [...plot.notes, ...leftOut()];
+  $('warnings').replaceChildren(...plot.warnings.map((t) => item('li', { textContent: t }))); $('warningsbox').hidden = !plot.warnings.length;
+  $('notes').replaceChildren(...notes.map((t) => item('li', { textContent: t }))); $('notesbox').hidden = !notes.length;
+  $('heading').textContent = plot.label;
+  for (const [id, on] of [['logx', view.logx], ['logy', view.logy]]) $(id).setAttribute('aria-pressed', on);
+}
+function buildAxisChoice() {
+  const plot = plotNow(), view = viewNow(); $('xbox').hidden = plot.kind !== 'table' || !plot.columns.some((c) => c.kind !== 'text'); if ($('xbox').hidden) return;
+  $('xcolumn').replaceChildren(item('option', { value: '-1', textContent: 'Row' }),
+    ...plot.columns.flatMap((c, k) => c.kind === 'text' ? [] : [item('option', { value: String(k), textContent: withUnit(c.name, c.axis_unit) })]));
+  $('xcolumn').value = String(view.x);
+}
+function select(index) {
+  if (index !== shown) for (const k of FILE_KEYS) fig[k] = null;   // limits of the other entry
+  shown = index; $('show').value = String(index);
+  build(); buildAxisChoice(); buildSeriesList(); syncSide(); buildTable(); if (!$('settings').hidden) syncSettings();
+}
+function setLog(axis) { const view = viewNow(), key = 'log' + axis; view[key] = !view[key];
+  for (const P of panels) P.plot.setOptions(axis === 'x' ? { xlog: view.logx } : { ylog: view.logy }); applyLimits(); syncSide(); }
+
+// ---------- the table: only the rows in sight are in the document ----------
+const ROW_HEIGHT = 26, NOTHING = '–';
+let table = null;                             // { columns: [{ name, unit, kind, text(row), sortKey, .. }], n, order, body }
+function digitsOf(values) {
+  // the digits that keep neighbouring values of a column apart (most of them), 6 to 12
+  const sorted = values.filter(Number.isFinite).sort(), need = [];
+  for (let i = 1; i < sorted.length; i++) { const gap = sorted[i] - sorted[i - 1]; 
+    const digits = Math.floor(Math.log10(Math.max(Math.abs(sorted[i]), Math.abs(sorted[i - 1])))) - Math.floor(Math.log10(gap)) + 1;
+    if (gap > 0 && digits <= 12) need.push(digits); }          // closer ones differ by rounding only
+  if (!need.length) return 6; need.sort((a, b) => a - b); return Math.max(6, Math.min(12, need[need.length >> 1]));
+}
+function prepared(plot) {
+  if (plot.table) return plot.table;
+  const n = Math.ceil(plot.n_rows / plot.step);
+  const columns = [{ name: 'row', unit: '', kind: 'row', text: (i) => String(i * plot.step), csv: (i) => String(i * plot.step), values: rowNumbers(plot) }];
+  for (const c of plot.columns) {
+    const missing = new Set(c.missing || []), bounds = new Set(c.bounds || []);
+    if (c.kind === 'text') { columns.push({ name: c.name, unit: c.shown_unit, csvUnit: c.unit, kind: 'text', cells: c.cells, empty: (i) => c.cells[i] === null, text: (i) => c.cells[i] === null ? NOTHING : c.cells[i], csv: (i) => c.cells[i] === null ? '' : c.cells[i] }); continue; }
+    const values = valuesOf(c), empty = (i) => i >= values.length || missing.has(i), digits = c.kind === 'number' ? digitsOf(values) : 6;
+    const text = (i) => empty(i) ? NOTHING : c.kind === 'bool' ? String(values[i] !== 0) : (bounds.has(i) ? '> ' : '') + (c.kind === 'integer' ? String(values[i]) : number(values[i] / c.scale, digits));
+    columns.push({ name: c.name, unit: c.shown_unit, csvUnit: c.unit, kind: c.kind, values, empty, text,
+      csv: (i) => empty(i) ? '' : c.kind === 'bool' ? String(values[i] !== 0) : (bounds.has(i) ? '> ' : '') + (Number.isFinite(values[i]) ? String(values[i]) : number(values[i], 6)) });
+  }
+  for (const c of columns) { let longest = Math.max(c.unit.length + 2, Math.min(c.name.length, 22)); const every = Math.max(1, Math.floor(n / 400));
+    for (let i = 0; i < n; i += every) longest = Math.max(longest, c.text(i).length); c.width = Math.min(longest, 48) * 7.6 + 32; }
+  return plot.table = { n, columns };
+}
+function orderOf(T, sort) {                   // rows in order of a column; cells without a value and nan last
+  const order = Array.from({ length: T.n }, (_, i) => i); if (!sort) return order;
+  const c = T.columns[sort.column], way = sort.down ? -1 : 1, last = (i) => (c.empty && c.empty(i) ? 2 : c.values && Number.isNaN(c.values[i]) ? 1 : 0);
+  const compare = c.values ? (a, b) => (c.values[a] < c.values[b] ? -1 : c.values[a] > c.values[b] ? 1 : 0) : (a, b) => c.cells[a].localeCompare(c.cells[b], 'en', { numeric: true });
+  return order.sort((a, b) => { const la = last(a), lb = last(b); return la !== lb ? la - lb : la ? a - b : way * compare(a, b) || a - b; });
+}
+function buildTable() {
+  const plot = plotNow(), T = prepared(plot), view = viewNow(), left = $('rows').scrollLeft;
+  const head = item('tr'), cols = item('colgroup');
+  T.columns.forEach((c, k) => { const th = item('th', { className: c.kind, scope: 'col' }, item('button', { type: 'button', title: 'Sort by ' + c.name, onclick: () => sortBy(k) }, c.name, item('small', { textContent: c.unit })));
+    if (view.sort && view.sort.column === k) th.setAttribute('aria-sort', view.sort.down ? 'descending' : 'ascending');
+    head.append(th); const col = item('col'); col.style.width = c.width + 'px'; cols.append(col); });
+  const body = item('tbody'), element = item('table', {}, cols, item('thead', {}, head), body); element.style.width = T.columns.reduce((w, c) => w + c.width, 0) + 'px';
+  table = { T, order: orderOf(T, view.sort), body, first: -1, last: -1 };
+  $('rows').replaceChildren(element); $('rows').scrollTop = 0; $('rows').scrollLeft = left; fillRows();
+  const thinned = plot.step > 1 ? ' of ' + plot.n_rows.toLocaleString('en-US') + ' (every ' + plot.step + 'th)' : '';
+  $('count').textContent = T.n.toLocaleString('en-US') + thinned + (T.n === 1 ? ' row' : ' rows') + ', ' + (T.columns.length - 1) + (T.columns.length === 2 ? ' column' : ' columns');
+  for (const id of ['copycsv', 'savecsv']) $(id).disabled = !T.n;
+}
+function fillRows() {
+  const { T, order, body } = table, first = Math.max(0, Math.floor($('rows').scrollTop / ROW_HEIGHT) - 12), last = Math.min(T.n, first + 44);
+  if (first === table.first && last === table.last) return;
+  Object.assign(table, { first, last });
+  const space = (rows) => { const td = item('td', { colSpan: T.columns.length }); td.style.height = rows * ROW_HEIGHT + 'px'; return item('tr', { className: 'space' }, td); };
+  const out = first ? [space(first)] : [];
+  for (let r = first; r < last; r++) { const i = order[r]; out.push(item('tr', {}, ...T.columns.map((c) => { const text = c.text(i), none = c.empty && c.empty(i);
+    return item('td', { className: c.kind + (none ? ' none' : ''), textContent: text, title: none ? 'no value' : text.length > 24 ? text : '' }); }))); }
+  if (last < T.n) out.push(space(T.n - last));
+  body.replaceChildren(...out);
+}
+function sortBy(k) { const view = viewNow(), s = view.sort; view.sort = !s || s.column !== k ? { column: k, down: false } : s.down ? null : { column: k, down: true };
+  buildTable(); $('rows').querySelectorAll('th button')[k].focus({ preventScroll: true }); }
+function csvText() {
+  // the table in its present order: the numbers themselves in the units of the result, empty cells empty
+  const quoted = (t) => /[",\r\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t, { T, order } = table;
+  const lines = [T.columns.map((c) => quoted(withUnit(c.name, c.csvUnit || ''))).join(',')];
+  for (const i of order) lines.push(T.columns.map((c) => quoted(c.csv(i))).join(','));
+  return lines.join('\n') + '\n';
+}
+function fileStem() { return (DATA.title + '_' + plotNow().label).replace(/[^\w.-]+/g, '_').slice(0, 80).replace(/^_+|_+$/g, '') || 'curves'; }
+function flash(button, text) { const usual = button.dataset.usual || (button.dataset.usual = button.textContent); button.textContent = text; clearTimeout(button.timer); button.timer = setTimeout(() => { button.textContent = usual; }, 1400); }
+async function copyCsv() {
+  const text = csvText(), button = $('copycsv');
+  try { await navigator.clipboard.writeText(text); } catch (e) {   // a file page may have no clipboard: the old way
+    const area = item('textarea', { value: text }); document.body.append(area); area.select(); const ok = document.execCommand('copy'); area.remove(); if (!ok) { flash(button, 'Not copied'); return; } }
+  flash(button, 'Copied');
+}
+
+// ---------- Picture settings panel ----------
+function scaleOf(k) { return k[0] === 'x' ? layout.xScale : layout.panels.length ? layout.panels[0].scale : 1; }   // result units per panel number
+function syncSettings() {
+  const state = panels.length ? panels[0].plot.viewState() : {};
+  for (const k of SETTING_KEYS) { const e = $('fs_' + k); if (document.activeElement === e) continue;
+    e.value = fig[k] === null ? '' : FILE_KEYS.includes(k) ? number(fig[k] / scaleOf(k), 7) : String(fig[k]); }
+  for (const [axis, range] of [['x', state.xrange], ['y', state.yrange]]) ['_min', '_max'].forEach((end, i) => { $('fs_' + axis + end).placeholder = range ? number(range[i], 4) : ''; });
+  $('xunit').textContent = 'x axis' + (layout.xUnit ? ' (' + layout.xUnit + ')' : ''); const y = layout.panels[0]; $('yunit').textContent = 'y axis' + (y && y.unit ? ' (' + y.unit + ')' : '');
+  $('fs_text').value = JSON.stringify(Object.fromEntries(SETTING_KEYS.filter((k) => fig[k] !== FIGURE_DEFAULTS[k]).map((k) => [k, fig[k]])), null, 0).replace(/,"/g, ', "').replace(/":/g, '": ');
+}
+function applySettings() {
+  saveFigure(); readTheme();
+  for (const P of panels) P.plot.setOptions({ style: plotStyle(P.spec.series.length) });
+  $('heading').hidden = !panels.length || fig.title === 'off'; sendSeries(); applyLimits(); buildSeriesList(); syncSettings();
+}
+for (const k of SETTING_KEYS) $('fs_' + k).addEventListener('change', (event) => {
+  const e = event.target, text = e.value.trim(); let v;
+  if (k in FIGURE_CHOICES) v = FIGURE_CHOICES[k].includes(text) ? text : +text;
+  else v = text === '' ? null : Number((+text * (FILE_KEYS.includes(k) ? scaleOf(k) : 1)).toPrecision(12));
+  if (v === null && FIGURE_DEFAULTS[k] !== null) { e.value = String(fig[k]); return; }
+  if (!validSetting(k, v)) { e.classList.add('bad'); return; }
+  e.classList.remove('bad'); fig[k] = v; e.blur(); applySettings();
+});
+$('settingsbtn').onclick = () => { $('settings').hidden = !$('settings').hidden; if (!$('settings').hidden) syncSettings(); };
+$('settingsclose').onclick = () => { $('settings').hidden = true; };
+$('fs_reset').onclick = () => { Object.assign(fig, FIGURE_DEFAULTS); for (const [k, v] of Object.entries(DATA.figure || {})) if (k in FIGURE_DEFAULTS && (shown === 0 || !FILE_KEYS.includes(k))) fig[k] = v; applySettings(); resetView(); };
+$('fs_copy').onclick = () => copySettings();
+movablePanel($('settings'), $('settingshead'));
+
+// ---------- theme, PNG ----------
+function readTheme() {
+  const box = $('view'), white = fig.background === 'white';
+  for (const [k, v] of Object.entries(WHITE)) if (white) box.style.setProperty(k, v); else box.style.removeProperty(k);
+  box.style.background = white ? '#ffffff' : ''; const h = $('heading');
+  h.style.fontSize = fig.title_size + 'px'; h.style.textAlign = { top_center: 'center', top_right: 'right' }[fig.title] || 'left';
+}
+function themeChanged() { readTheme(); sendSeries(); buildSeriesList(); }
+$('theme').onclick = () => { document.documentElement.dataset.theme = darkPage() ? 'light' : 'dark'; store('theme', document.documentElement.dataset.theme); themeChanged(); };
+function picture() {                         // the heading and the panels as shown, export_scale pixels per pixel
+  const k = fig.export_scale, view = $('view').getBoundingClientRect(), style = getComputedStyle($('heading')), out = document.createElement('canvas'), c = out.getContext('2d');
+  const boxes = panels.map((P, i) => [P.plot.picture(k), $('panels').children[i].getBoundingClientRect()]);
+  out.width = Math.round(view.width * k); out.height = Math.round(view.height * k);
+  c.fillStyle = fig.background === 'white' ? '#ffffff' : cssColor('--panel'); c.fillRect(0, 0, out.width, out.height);
+  for (const [shot, r] of boxes) c.drawImage(shot, Math.round((r.left - view.left) * k), Math.round((r.top - view.top) * k));
+  if (!$('heading').hidden) { const r = $('heading').getBoundingClientRect(), align = style.textAlign;
+    c.font = style.fontWeight + ' ' + fig.title_size * k + 'px ' + style.fontFamily; c.fillStyle = style.color; c.textBaseline = 'middle'; c.textAlign = align;
+    const x = align === 'center' ? r.left + r.width / 2 : align === 'right' ? r.right - 8 : r.left + 8;
+    c.fillText($('heading').textContent, (x - view.left) * k, (r.top - view.top + (r.height - 4) / 2) * k, (r.width - 16) * k); }
+  return out;
+}
+$('png').onclick = () => picture().toBlob((blob) => { if (!blob) { alert('This browser could not make the PNG.'); return; } download(URL.createObjectURL(blob), fileStem() + '.png'); }, 'image/png');
+$('savecsv').onclick = () => download(URL.createObjectURL(new Blob([csvText()], { type: 'text/csv' })), fileStem() + '.csv');
+$('copycsv').onclick = copyCsv;
+
+// ---------- buttons and keys ----------
+$('reset').onclick = resetView; $('logx').onclick = () => setLog('x'); $('logy').onclick = () => setLog('y');
+$('all').onclick = () => { chooseAll(true); syncSide(); }; $('none').onclick = () => { chooseAll(false); syncSide(); };
+$('xcolumn').onchange = (e) => { const view = viewNow(), old = view.x; view.x = +e.target.value; if (view.y.delete(view.x) && old >= 0) view.y.add(old);
+  for (const k of FILE_KEYS) fig[k] = null; build(); buildSeriesList(); syncSide(); };
+$('show').onchange = (e) => select(+e.target.value);
+$('show').replaceChildren(...PLOTS.map((plot, k) => item('option', { value: String(k), textContent: plot.label }))); $('showbox').hidden = PLOTS.length < 2;
+$('rows').addEventListener('scroll', fillRows, { passive: true });
+window.addEventListener('keydown', (e) => {
+  if (['SELECT', 'TEXTAREA', 'INPUT'].includes(e.target.tagName) && e.target.type !== 'checkbox') return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const id = { x: 'logx', y: 'logy', r: 'reset' }[e.key.toLowerCase()];
+  if (id) $(id).click(); else if (e.key === 'Escape') $('settings').hidden = true;
+});
+const mq = window.matchMedia('(prefers-color-scheme: dark)');
+if (mq.addEventListener) mq.addEventListener('change', themeChanged);
+// shown inside the web GUI's Viewer panel: the app's theme ({open_sol_theme}) from the parent page, not stored
+window.addEventListener('message', (event) => { const theme = event.data && event.data.open_sol_theme;
+  if (event.source !== window.parent || event.origin !== location.origin || (theme !== 'light' && theme !== 'dark')) return;
+  document.documentElement.dataset.theme = theme; themeChanged(); });
+select(0);
+window.curveViewer = { plots: PLOTS, view: VIEW, figure: fig, select, layout: () => layout, panels: () => panels, csvText, picture, resetView };
+})();
+</script>
+</body>
+</html>

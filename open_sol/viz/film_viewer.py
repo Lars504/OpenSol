@@ -27,7 +27,7 @@ FILM_VIEW_KIND = 'film_view'
 FILM_FIGURE_KEYS = ('font_size', 'title_size', 'title', 'color_min', 'color_max', 'colorbar', 'colorbar_length',
                     'background', 'export_scale')
 VIEW_KEY = 'view'                      # figure['view']: what the page opens on (its Copy settings writes it)
-VIEW_CHOICES = {'show': ('thickness', 'wave', 'speed', 'energy', 'temperature'),
+VIEW_CHOICES = {'show': ('thickness', 'wave', 'speed', 'energy', 'temperature', 'signal'),
                 'print': (8, 17)}      # PNG width [cm]
 VIEW_RANGES = {'wave': (1, 1e6), 'azimuth': (-360.0, 360.0), 'elevation': (-89.0, 89.0), 'zoom': (0.05, 50.0),
                'film_height': (1.0, 1e12), 'wave_height': (0.0, 1.0), 'cut': (0.0, 270.0), 'time': (0.0, 1e6),
@@ -151,6 +151,10 @@ def _view_fits(view, scene):
         raise ValueError("view setting show = 'temperature': the film has no run in time with a heat_signal")
     if view.get('show') == 'energy' and not scene.traps:
         raise ValueError("view setting show = 'energy': the film has no traps for vortices")
+    if view.get('show') == 'signal' and not any(
+            'wave' not in view or view['wave'] in signal.waves for signal in scene.vortex_signals):
+        raise ValueError("view setting show = 'signal': the film has no vortex_signal" + (
+            f" of wave {view['wave']}" if scene.vortex_signals else ' (planar films with a vortex_splitting feature)'))
     if view.get('trap', 0) > len(scene.traps) or view.get('trap', 0) != int(view.get('trap', 0)):
         raise ValueError(f"view setting trap = {view['trap']!r}: the film has {len(scene.traps)} traps")
 
@@ -182,7 +186,7 @@ def film_page_data(scene, title=None, subtitle='', figure=None) -> dict:
         'critical_speed': _finite(scene.critical_speed), 'notes': notes, 'mass_note': MASS_NOTE,
         'middle': None if scene.middle is None else _vector(scene.middle, scale),
         'colors': {'thickness': THICKNESS_COLORS, 'wave': WAVE_COLORS, 'speed': SPEED_COLORS,
-                   'temperature': WARMTH_COLORS, 'bulk': BULK_COLOR,
+                   'temperature': WARMTH_COLORS, 'signal': WAVE_COLORS, 'bulk': BULK_COLOR,
                    'vortex': [VORTEX_COLORS[1], VORTEX_COLORS[-1]], 'shape': [VORTEX_SHAPES[1], VORTEX_SHAPES[-1]],
                    'turn': [VORTEX_TURNS[1], VORTEX_TURNS[-1]], 'energy': ENERGY_COLORS,
                    'energy_below': ENERGY_BELOW, 'light': LIGHT_COLOR},
@@ -205,7 +209,10 @@ def film_page_data(scene, title=None, subtitle='', figure=None) -> dict:
                      'foot': _b64(corner.foot, '<f4'), 'sides': _b64(corner.sides, '<f4'),
                      'depth': _b64(corner.depth, '<f4'), 'closed': bool(corner.closed), 'rise': _rise(corner)}
                     for corner in scene.corners],
-        **_traps(scene, nodes, scale), 'window': _window(scene, scale),
+        **_traps(scene, nodes, scale), 'signals': [
+            {'waves': [int(number) for number in signal.waves], 'frequency': float(signal.frequency),
+             'hertz': _b64(np.asarray(signal.splitting)[nodes], '<f4')} for signal in scene.vortex_signals],
+        'window': _window(scene, scale),
         'figure_rules': figure_rules(FILM_FIGURE_KEYS), 'figure': figure,
     }
     room = MAX_DATA_BYTES

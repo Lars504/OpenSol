@@ -2,11 +2,16 @@
    API (other modules code against it; keep it):
      await OSPlot.load();   the definitions (GET /api/plot/controls: PlotStyle defaults, settings box tables, series
                             colours) before create / createControls / computeTicks (they fail loudly without)
+     OSPlot.load(definitions)   without a server (the curve page, viz/curve_viewer.py, which embeds this file): at
+                            once those of a page without a settings box, {defaults, choices, max_fixed_ticks,
+                            series_colors}
      const store = OSPlot.styleStore(settingsKey, report)   the ONE shared style of a settings key (load() awaits the
                             definitions too; API at its definition)
      const plot = OSPlot.create(container, {xlabel, ylabel, y2label, xunit, yunit, y2unit, xlog, ylog, title,
-                                            style, legend, polar, xinteger});
+                                            style, legend, polar, xinteger, readout, minleft, minright});
      xinteger: whole-number x ticks only (iteration / solve counts).
+     readout: false: no value box at the pointer, the owner writes the values ('pointer' event, setCursor).
+     minleft, minright: least margins beside the axes in px (stacked plots keep their axes in line: margins()).
      polar: a fixed square view of +-1.25 with rings / spokes instead of axes; series are (r cos a, r sin a)
      (the far-field pattern, gui.results_spectra._draw_polar). dash: solid | dash | dot | dashdot | dashdotdot | none.
      plot.setSeries([{name, label?, x, y, color?, width?, dash?, marker?, markerSize?, axis?: 'left'|'right'}]);
@@ -25,10 +30,15 @@
                           size: {width, height} (CSS px), legend (drawn location | 'none'), style}
      const off = plot.on('change', fn);  fn(viewState) after a view / visibility / option / data change
      plot.on('hover', fn)   fn({name, index, x, y} | null): the nearest point under the pointer (data units) changed
+     plot.on('pointer', fn) fn({name, index, px, py} | null): every move of the pointer over the axes (px, py: CSS px
+                            in the plot) with the visible point nearest it at any distance (sorted x: at the pointer's x)
      plot.on('xrange', fn)  fn([lo, hi] | null): the USER zoomed / panned / reset x (null: automatic again); never
                             fired by setXRange, so linked plots set each other without echoes
      plot.setXRange([lo, hi] | null)   x view in data units (null: automatic), kept across setSeries as a user zoom
-     plot.setCursor(x | null)          a vertical line at x and a dot on each sorted-x series there (linked hover)
+     plot.setCursor(x | null, marks)   a vertical line at x and a dot on each sorted-x series there (linked hover);
+                                       marks {name: index}: the dots on those points instead
+     plot.margins() -> {left, right}   the margins the texts need, in px (minleft / minright left out)
+     plot.picture(ratio) -> canvas     the plot as shown with ratio pixels per CSS px, without the pointer's marks
      plot.resetView();  plot.destroy();
    Units: widths, marker sizes in CSS px (96 per inch); style sizes in pt (viz.curve_figure.PlotStyle names, so
    viewState().style goes to the export as is). Ranges are data units; log axes keep log10 view coordinates inside.
@@ -55,6 +65,7 @@
                         '9': '⁹', '-': '⁻'};
   const MARKERS = ['o', 's', 't', 't1', 't2', 't3', 'd', '+', 'x', 'star'];   // pyqtgraph symbol names (plot_export maps)
   const DASHES = {solid: [], dash: [4, 2], dot: [1, 2], dashdot: [4, 2, 1, 2], dashdotdot: [4, 2, 1, 2, 1, 2],
+                  opendash: [4, 5], opendot: [1, 4],   // over another curve, which stays seen (the curve page)
                   none: null};   // x line width; dashed lines get square caps (each dash one width longer, as Qt's default pen)
   const POLAR_RINGS = [0.25, 0.5, 0.75, 1.0];   // polar mode grid (gui.results_spectra._draw_polar): rings at r,
   const POLAR_SPOKE_DEG = 30;                    // spokes every 30 deg, labels at 80 deg / 1.13, view +-1.25
@@ -62,8 +73,9 @@
   const CORNERS = ['upper right', 'upper left', 'lower left', 'lower right'];
   const BEST_SAMPLES = 400;   // 'best' legend: points sampled along a shorter curve (gui _BEST_SAMPLES)
   const OPTION_KEYS = ['xlabel', 'ylabel', 'y2label', 'xunit', 'yunit', 'y2unit', 'xlog', 'ylog', 'title', 'style',
-                       'legend', 'polar', 'xinteger'];
-  const BOOLEAN_OPTIONS = ['xlog', 'ylog', 'legend', 'polar', 'xinteger'];
+                       'legend', 'polar', 'xinteger', 'readout', 'minleft', 'minright'];
+  const BOOLEAN_OPTIONS = ['xlog', 'ylog', 'legend', 'polar', 'xinteger', 'readout'];
+  const NUMBER_OPTIONS = ['minleft', 'minright'];
   const SERIES_KEYS = ['name', 'label', 'x', 'y', 'color', 'width', 'dash', 'marker', 'markerSize', 'axis'];
   const TEXT_FILL_LIMITS = [[0, 0.8], [2, 0.6], [4, 0.4], [6, 0.2]];   // pyqtgraph: [texts drawn, fill]
   const LINE_HEIGHT = 1.17;   // Qt font line height per pixel size (ascent + descent)
@@ -74,7 +86,14 @@
 
   function fail(message) { throw new Error(`OSPlot: ${message}`); }
 
-  function load() {   // the definitions (once): await it before create / createControls / computeTicks
+  function load(definitions) {   // the definitions (once): await it before create / createControls / computeTicks
+    if (definitions) {
+      for (const key of ['defaults', 'choices', 'max_fixed_ticks', 'series_colors']) {
+        if (!(key in definitions)) fail(`the definitions miss '${key}'`);
+      }
+      DEFS = definitions;
+      defsPromise = Promise.resolve(DEFS);
+    }
     if (!defsPromise) {
       defsPromise = OS.api('/api/plot/controls').then((reply) => {
         for (const key of ['defaults', 'groups', 'choices', 'line_choices', 'marker_choices', 'curve_columns',
@@ -436,7 +455,8 @@
   function create(container, options) {
     if (!(container instanceof HTMLElement)) fail('create needs a container element');
     const opts = {xlabel: '', ylabel: '', y2label: '', xunit: '', yunit: '', y2unit: '', xlog: false, ylog: false,
-                  title: '', style: {}, legend: true, polar: false, xinteger: false};
+                  title: '', style: {}, legend: true, polar: false, xinteger: false, readout: true, minleft: 0,
+                  minright: 0};
     const DEFAULTS = defs().defaults;
     let style = Object.assign({}, DEFAULTS);
     let series = [];                    // normalised entries (setSeries)
@@ -444,13 +464,15 @@
     const view = {x: null, y: null, y2: null};   // view coordinates (log10 on a log axis)
     const auto = {x: true, y: true};    // false after a user zoom / pan: a redraw keeps the range
     const fixed = {limits: {x: [null, null], y: [null, null]}, steps: {x: 0, y: 0}};   // setAxes
-    const listeners = {change: [], hover: [], xrange: []};
+    const listeners = {change: [], hover: [], pointer: [], xrange: []};
     let rect = null;                    // plot area {left, top, w, h} in CSS px (last draw)
     let drawn = {ticks: {x: null, y: null, y2: null}, labels: {x: '', y: '', y2: '', title: ''},
                  scales: {x: 1, y: 1, y2: 1}, legend: 'none', legendHits: []};
     let cssW = 0, cssH = 0, dpr = 1, frame = 0, changed = false, destroyed = false;
     let hover = null, drag = null;
-    let cursor = null;                  // setCursor: an x (data units) marked from outside (linked hover)
+    let cursor = null, marks = null;    // setCursor: an x (data units) marked from outside (linked hover), its points
+    let pictureRatio = 0;               // > 0 while picture() draws: device px per CSS px
+    let margins = {left: 0, right: 0};  // what the texts beside the axes need (last draw)
     let hovered = null;                 // the last 'hover' sent: {entry, i} | null
     let theme = null;
 
@@ -561,7 +583,7 @@
 
     function resizeCanvases() {
       const box = wrap.getBoundingClientRect();
-      const ratio = window.devicePixelRatio || 1;
+      const ratio = pictureRatio || window.devicePixelRatio || 1;
       if (box.width === cssW && box.height === cssH && ratio === dpr) return;
       cssW = box.width; cssH = box.height; dpr = ratio;
       for (const canvas of [base, overlay]) {
@@ -632,7 +654,7 @@
       theme = readTheme();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.fillStyle = theme.bg;
-      ctx.fillRect(0, 0, cssW, cssH);
+      ctx.fillRect(0, 0, cssW + 1, cssH + 1);   // a rounded-up last pixel row too, whatever was there before
       if (opts.polar) { drawPolar(); return; }
       ensureRanges();
       const tickPx = style.tick_label_size * PX_PER_PT, labelPx = style.label_size * PX_PER_PT;
@@ -651,9 +673,10 @@
       ctx.font = `${tickPx}px ${theme.font}`;
       const widest = ticks => Math.max(0, ...ticks.majorLabels.concat(ticks.minorLabels)
         .map(t => ctx.measureText(t).width));
-      const left = PAD + (ya.text ? labelPx * 1.4 : 0) + widest(yTicks) + 4 + out;
-      const rightMargin = (y2a ? PAD + (y2a.text ? labelPx * 1.4 : 0) + widest(y2Ticks) + 4 + out : PAD + 14)
-        + (outside ? legend.w + 8 : 0);
+      margins = {left: PAD + (ya.text ? labelPx * 1.4 : 0) + widest(yTicks) + 4 + out,
+                 right: (y2a ? PAD + (y2a.text ? labelPx * 1.4 : 0) + widest(y2Ticks) + 4 + out : PAD + 14)
+                   + (outside ? legend.w + 8 : 0)};
+      const left = Math.max(margins.left, opts.minleft), rightMargin = Math.max(margins.right, opts.minright);
       const w = cssW - left - rightMargin;
       if (!(w > 10)) { rect = null; finishDraw(); return; }
       rect = {left, top, w, h};
@@ -1020,6 +1043,35 @@
       return best;
     }
 
+    function closest(mx, my) {   // the visible point nearest (mx, my) [px] at any distance; a sorted x is only looked up
+      const span = view.x[1] - view.x[0], x = view.x[0] + (mx - rect.left) / rect.w * span;
+      let best = null, bestD = Infinity;
+      for (const entry of visibleSeries()) {
+        const range = entry.axis === 'right' ? view.y2 : view.y;
+        const xs = transformed(entry, 'x'), ys = transformed(entry, 'y').values, xv = xs.values;
+        let i0 = 0, i1 = xv.length - 1;
+        if (xs.monotone) {
+          i1 = Math.min(i1, lowerBound(xv, x));
+          i0 = Math.max(xs.start, i1 - 1);
+        }
+        for (let i = i0; i <= i1; i++) {
+          const dx = (xv[i] - x) / span * rect.w;
+          const dy = rect.top + (1 - (ys[i] - range[0]) / (range[1] - range[0])) * rect.h - my;
+          const d = dx * dx + dy * dy;
+          if (d < bestD) { bestD = d; best = {entry, i}; }
+        }
+      }
+      return best;
+    }
+
+    function emitPointer() {
+      if (!listeners.pointer.length) return;
+      const over = hover && !drag && rect && view.x && zoneAt(hover.x, hover.y) === 'plot';
+      const hit = over ? closest(hover.x, hover.y) : null;
+      const data = hit ? {name: hit.entry.name, index: hit.i, px: hover.x, py: hover.y} : null;
+      for (const fn of listeners.pointer.slice()) fn(data);
+    }
+
     function drawCursor() {   // setCursor: a vertical line at the x and a dot on each visible (sorted-x) series there
       const v = opts.xlog ? (cursor > 0 ? Math.log10(cursor) : NaN) : cursor;
       if (!view.x || !Number.isFinite(v) || v < view.x[0] || v > view.x[1]) return;
@@ -1029,13 +1081,21 @@
       octx.stroke(); octx.setLineDash([]);
       for (const entry of visibleSeries()) {
         const range = entry.axis === 'right' ? view.y2 : view.y, xs = transformed(entry, 'x');
-        if (!range || !xs.monotone || !xs.values.length) continue;
-        let i = Math.min(xs.values.length - 1, lowerBound(xs.values, v));
-        if (i > 0 && Math.abs(xs.values[i - 1] - v) < Math.abs(xs.values[i] - v)) i -= 1;
+        if (!range || !xs.values.length) continue;
+        let i = 0, dot = px;
+        if (marks) {
+          if (!(entry.name in marks)) continue;
+          i = marks[entry.name];
+          dot = rect.left + (xs.values[i] - view.x[0]) / (view.x[1] - view.x[0]) * rect.w;
+        } else {
+          if (!xs.monotone) continue;
+          i = Math.min(xs.values.length - 1, lowerBound(xs.values, v));
+          if (i > 0 && Math.abs(xs.values[i - 1] - v) < Math.abs(xs.values[i] - v)) i -= 1;
+        }
         const y = transformed(entry, 'y').values[i];
         if (!Number.isFinite(y)) continue;
         const py = rect.top + (1 - (y - range[0]) / (range[1] - range[0])) * rect.h;
-        octx.fillStyle = entry.color; octx.beginPath(); octx.arc(px, py, 4, 0, 2 * Math.PI); octx.fill();
+        octx.fillStyle = entry.color; octx.beginPath(); octx.arc(dot, py, 4, 0, 2 * Math.PI); octx.fill();
         octx.strokeStyle = theme.bg; octx.stroke();
       }
     }
@@ -1067,8 +1127,8 @@
         octx.strokeRect(x + 0.5, y + 0.5, Math.abs(drag.x1 - drag.x0), Math.abs(drag.y1 - drag.y0));
         return;
       }
-      if (!hover && cursor !== null && !drag) { drawCursor(); return; }
-      if (!hover || drag) return;
+      if ((!hover || !opts.readout) && cursor !== null && !drag) { drawCursor(); return; }
+      if (!hover || drag || !opts.readout) return;
       const hit = nearest(hover.x, hover.y);
       if (!hit) return;
       const {entry, i, px, py} = hit;
@@ -1172,7 +1232,7 @@
     function onPointerMove(event) {
       const p = pointer(event);
       hover = p;
-      if (!drag) { requestOverlay(); emitHover(); return; }
+      if (!drag) { requestOverlay(); emitHover(); emitPointer(); return; }
       drag.x1 = p.x; drag.y1 = p.y;
       if (drag.kind === 'box') { requestOverlay(); return; }
       const fx = (p.x - drag.x0) / rect.w, fy = (p.y - drag.y0) / rect.h;
@@ -1204,7 +1264,7 @@
       emitXRange();
     }
 
-    function onLeave() { hover = null; requestOverlay(); emitHover(); }
+    function onLeave() { hover = null; requestOverlay(); emitHover(); emitPointer(); }
 
     overlay.addEventListener('wheel', onWheel, {passive: false});
     overlay.addEventListener('pointerdown', onPointerDown);
@@ -1230,6 +1290,8 @@
         if (key === 'style') { checkStyle(value); continue; }
         if (BOOLEAN_OPTIONS.includes(key)) {
           if (typeof value !== 'boolean') fail(`option ${key} must be a boolean`);
+        } else if (NUMBER_OPTIONS.includes(key)) {
+          if (!Number.isFinite(value)) fail(`option ${key} must be a number`);
         } else if (typeof value !== 'string') fail(`option ${key} must be a string`);
       }
       if ('xlog' in changes && changes.xlog !== opts.xlog) { auto.x = true; view.x = null; }
@@ -1326,11 +1388,22 @@
       requestDraw(true);
     }
 
-    function setCursor(x) {   // mark x (data units) with a vertical line and the series' points there; null clears
+    function setCursor(x, points) {   // mark x (data units) with a vertical line and the series' points there; null clears
       const next = x === null || x === undefined || !Number.isFinite(+x) ? null : +x;
-      if (next === cursor) return;
-      cursor = next;
+      if (next === cursor && !points && !marks) return;
+      cursor = next; marks = points || null;
       requestOverlay();
+    }
+
+    function picture(ratio) {   // the plot as shown, ratio px per CSS px, on a canvas of its own
+      const out = document.createElement('canvas');
+      pictureRatio = ratio;
+      try {
+        draw();
+        out.width = base.width; out.height = base.height;
+        out.getContext('2d').drawImage(base, 0, 0);
+      } finally { pictureRatio = 0; draw(); }
+      return out;
     }
 
     function destroy() {
@@ -1347,7 +1420,8 @@
 
     try { setOptions(options || {}); }
     catch (error) { destroy(); throw error; }   // a bad option: no element or observers left behind
-    const plot = {setSeries, setOptions, setVisible, setAxes, viewState, on, resetView, setXRange, setCursor, destroy,
+    const plot = {setSeries, setOptions, setVisible, setAxes, viewState, on, resetView, setXRange, setCursor, picture,
+                  margins: () => ({...margins}), destroy,
                   redraw: () => requestDraw(false)};
     wrap.osplot = plot;   // the instance on its element (devtools, UI checks: element.osplot.viewState())
     return plot;

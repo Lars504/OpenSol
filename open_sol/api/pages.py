@@ -1,5 +1,6 @@
 """Web page data of Results (export_html): the field, flow, deformed-shape, body-of-revolution, volume, mirror and
-DFT page builders (ResultsPages), their raster helpers and the per-physics field tables they read."""
+DFT page builders (ResultsPages), their raster helpers and the per-physics field tables they read; curves and tables
+come from curve_pages."""
 import re
 import shlex
 import warnings
@@ -25,6 +26,7 @@ from ..viz.field_viewer import (MAX_VOLUME_FRAMES, ViewerFlow, ViewerFrame, View
 from ..viz.film_viewer import FILM_VIEW_KIND, film_viewer_from_results
 from ..viz.mode_player import mode_player_from_results
 from ..viz.page_common import figure_settings
+from .curve_pages import CURVE_KINDS, curve_page_names, write_curve_page, write_line_field_page
 
 # web page deformed shapes (2D models): physics type -> (ViewerMotion components, displacement fields, their imaginary
 # parts when the run has them, the stiffness field whose cells <= 0 are void or ''), and the studies whose states
@@ -292,8 +294,16 @@ class ResultsPages:
         pass it (its sizes per group let a caller choose fields). A film_view result ('physics.film_view', every helium
         film has one): viz.film_viewer, the film as a lit liquid on its solid with its waves, vortices, flow and
         thickness (figure: film_viewer.FILM_FIGURE_KEYS and 'view', what the page opens on; its Copy view writes them).
+        A result of curves or numbers (xy, table, timeseries, flux_spectrum, far_field, line_profile): viz.curve_viewer,
+        its curves as figure() draws them (values at the pointer, curves on / off, linear or log axes, zoom; a table:
+        the columns to draw; S-parameters: dB and phase) over the sortable table of values, with CSV; of a sweep every
+        swept value together. The other pages of that kind go by the names of their figures: 'sweep_derived',
+        'sweep_series_<name>', 'derived_series', 'derived_<plot>', 'spread_<name>', 'parameter_study'
+        (curve_page_names). A field of a 1D model is a curve per stored state. More than 20,000 rows of a table (or
+        2 million numbers a page): every k-th row, and long curves by their extremes, as the page then says
+        (figure: curve_viewer.CURVE_FIGURE_KEYS).
         None = default_page(): the only film_view result, else the only mode_shapes result, else the first stored
-        field. geometry (field pages):
+        field, else the first curves. geometry (field pages):
         the model objects (built parameters) go on the page, the outlines on every map / cut plane and in 3D the
         object edges and surfaces, shown or hidden there. A model with mirror planes (field pages:
         core.mirror.unfold_faces, also the rotation axis of an axisymmetric field; 2D DFT maps; mode_shapes pages):
@@ -302,11 +312,14 @@ class ResultsPages:
         stride, evenly kept frames; the page subtitle says so). figure: {setting: value} the page's Plot settings
         panel opens with (viz.page_common.figure_settings: font sizes, colour and axis limits, colour bar and label
         places, PNG size; a mode_shapes page takes viz.mode_player.MODE_FIGURE_KEYS of them). sweep_index (field
-        pages): the kept snapshots and geometry of that sweep value instead of the last one's (sweep_value_results).
-        Other result kinds (curves, tables) raise ValueError: they are figures (figure())."""
+        pages): the kept snapshots and geometry of that sweep value instead of the last one's (sweep_value_results);
+        of a curve or table result only that value's."""
+        if sweep_index is not None and self._swept_curves(what) and not self._field_matches(what, physics):
+            self._check_curve_options(what, planes, fields, max_bytes)
+            return write_curve_page(self, path, what, title or '', figure, sweep_index)
         if sweep_index is not None:
             if what is None or (what in self._result_kinds() and not self._field_matches(what, physics)):
-                raise ValueError(f'sweep_index= shows a stored field of one sweep value, not {what!r}')
+                raise ValueError(f'sweep_index= shows a stored field, curve or table of one sweep value, not {what!r}')
             if fields is not None or max_bytes is not None:
                 raise ValueError('fields= / max_bytes= choose the kept groups of a mode_shapes page, not of a field')
             sweep = self._sweep_summary()
@@ -318,6 +331,9 @@ class ResultsPages:
         if what is None:
             what = self.default_page()
         field_keys = self._field_matches(what, physics)
+        if not field_keys and kinds.get(what, 'xy') in CURVE_KINDS and what in curve_page_names(self):
+            self._check_curve_options(what, planes, fields, max_bytes)
+            return write_curve_page(self, path, what, title or '', figure)
         if not field_keys and what not in kinds:
             raise KeyError(f'no field or result {what!r}{self._left_out_text(what)}{self._outcome_text()}; '
                            + self._html_choices())
@@ -334,13 +350,14 @@ class ResultsPages:
                 return film_viewer_from_results(self, path, what, title=title or self._page_title(None), figure=figure)
             if kind == 'dft_fields':
                 return self._dft_viewer(path, what, title, geometry, figure)
-            raise ValueError(f'{what!r} is a {kind} result (curves or a table): export it as a figure (figure()); '
-                             + (f'its modes have no web page: {_MODES_ADVICE}; ' if self._lacks_mode_shapes() else '')
-                             + 'web pages show ' + self._html_choices())
+            raise ValueError(f'a {kind} result ({what!r}) has no web page; web pages show ' + self._html_choices())
         if len(field_keys) != 1:
             raise self._field_lookup_error(what, physics, field_keys)
         if fields is not None or max_bytes is not None:
             raise ValueError(f'fields= / max_bytes= choose the kept groups of a mode_shapes page; {what!r} is a field')
+        if self._is_line():
+            self._check_curve_options(what, planes)
+            return write_line_field_page(self, path, field_keys[0], title or '', figure)
         if planes is not None:
             if self.spec is None or self.spec.domain.size_z is None:
                 raise ValueError('planes= picks cut planes of a 3D model (needs the model spec)')
@@ -349,11 +366,23 @@ class ResultsPages:
                 raise ValueError(f"planes= needs at least one (axis 'x' | 'y' | 'z', position [m]), got {planes}")
         return self._field_viewer(path, field_keys[0], title, geometry, planes, figure)
 
+    def _swept_curves(self, what) -> bool:
+        """True for a curve or table result of a sweep."""
+        return any(values[what].get('kind') in CURVE_KINDS for values in self._data.sweep_results if what in values)
+
+    @staticmethod
+    def _check_curve_options(what, planes=None, fields=None, max_bytes=None):
+        if planes is not None:
+            raise ValueError(f'planes= picks cut planes of a 3D field; {what!r} is drawn as curves')
+        if fields is not None or max_bytes is not None:
+            raise ValueError(f'fields= / max_bytes= choose the kept groups of a mode_shapes page; {what!r} is drawn as '
+                             'curves')
+
     def default_page(self) -> str:
         """What export_html shows when not told: the only film_view result, without one the only mode_shapes result, else
-        the first stored field, else the first dft_fields result. ValueError when there is a choice to make (several
-        film_view or mode_shapes results), nothing to show (no fields; those of a 1D model are curves), or the modes of
-        the run were not kept (_lacks_mode_shapes: a field map of one mode is a poor stand-in)."""
+        the first stored field, else the first dft_fields result, else the first of curve_page_names. ValueError when
+        there is a choice to make (several film_view or mode_shapes results), nothing to show, or the modes of the run
+        were not kept (_lacks_mode_shapes: a field map or table is a poor stand-in)."""
         kinds = self._result_kinds()
         keys = self._results_of(kinds, FILM_VIEW_KIND) or self._results_of(kinds, 'mode_shapes')
         if len(keys) == 1:
@@ -363,14 +392,12 @@ class ResultsPages:
         if self._lacks_mode_shapes():
             raise ValueError(f'the mode shapes of this run were not kept: {_MODES_ADVICE}. Or choose what to export: '
                              + self._html_choices() + self._outcome_text())
-        if self._is_line():
-            raise ValueError('a web page shows maps, and the fields of a 1D model are curves: export figures '
-                             '(run / show with --figures)' + self._outcome_text())
         held = self.field_names()
         fields = [key for key in self._data.summary.get('stored_fields') or held if key in held]
-        candidates = fields + [key for key, kind in kinds.items() if kind == 'dft_fields']
+        candidates = (fields or [key for key, kind in kinds.items() if kind == 'dft_fields']
+                      or list(curve_page_names(self)))
         if not candidates:
-            raise ValueError('this run stored no field and no mode shapes: nothing a web page shows'
+            raise ValueError('this run stored no field, no mode shapes, no curve and no table: nothing a web page shows'
                              + self._outcome_text())
         return candidates[0]
 
@@ -388,8 +415,8 @@ class ResultsPages:
         kinds = list(self._result_kinds().values())
         if FILM_VIEW_KIND not in kinds and self._lacks_mode_shapes():
             return f'{again}  (animated mode shapes; runs the model again)'
-        maps = not self._is_line() and (self._data.summary.get('stored_fields') or 'dft_fields' in kinds)
-        if not maps and not set(_PAGE_NAMES) & set(kinds):
+        maps = self._data.summary.get('stored_fields') or 'dft_fields' in kinds
+        if not maps and not set(_PAGE_NAMES) & set(kinds) and not curve_page_names(self):
             return ''
         if self.out_dir is None or not (self._data.summary.get('files') or {}).get('arrays'):
             return again
@@ -421,7 +448,7 @@ class ResultsPages:
         results = [f'{key} ({kind})' for key, kind in self._result_kinds().items()
                    if kind in ('mode_shapes', 'dft_fields', FILM_VIEW_KIND)]
         return (f"fields {', '.join(self.field_names()) or 'none'}; film_view / dft_fields / mode_shapes results "
-                f"{', '.join(results) or 'none'}")
+                f"{', '.join(results) or 'none'}; curves and tables {', '.join(curve_page_names(self)) or 'none'}")
 
     def _page_title(self, title):
         model_title = (self._data.summary.get('model') or {}).get('title') or getattr(self.spec, 'title', None)
