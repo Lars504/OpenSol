@@ -88,6 +88,8 @@ SOLID_KINDS = ('box', 'sphere', 'cylinder', 'prism')
 FRAME_AXES = {2: (0, 1, 2), 0: (1, 2, 0), 1: (0, 2, 1)}   # axis -> model axes of (first, second, along): the in-plane
                                                           # axes of model.geometry.plane_axes, then the axis
 PRISM_ARC_SAMPLES = 16    # points per quarter arc of the prism numpy twins (contains, bounds)
+_LOFT_LAYERS = 8          # layers of a tapered wall at least (wall_pieces: 1 / radius^2 changes along it)
+_LOFT_MAX_SAMPLES = 2000  # points per radian of a slender ellipse's arc at most
 CURVATURE_ELEMENTS = 16   # elements per 2 pi of surface curvature
 GMSH_CACHE_SIZE = 4       # gmsh results kept per (executable, .geo text): a rebuild of the same mesh skips gmsh
 _TETRAHEDRON_TYPE = 4     # msh element type of the 4-node tetrahedron
@@ -268,7 +270,8 @@ def _check_loops(name, loops):
                                  'of its centre nor equally far from it at less than 180 deg')
     if [centre is None for _, centre in loops[0]] != [centre is None for _, centre in loops[1]]:
         raise ValueError(f'Solid {name!r}: the bottom and top loops differ in which segments are arcs')
-    if angles and not np.allclose(*np.split(np.array(angles), 2), rtol=0.0, atol=1e-6):
+    half = len(angles) // 2
+    if not all(abs(first - second) <= 1e-6 for first, second in zip(angles[:half], angles[half:])):
         raise ValueError(f'Solid {name!r}: an arc has different angles in the bottom and top loops')
 
 
@@ -310,6 +313,110 @@ def loop_samples(loop) -> np.ndarray:
             continue
         parts.append(centre + (vertex - centre) * np.cos(angles) + (following - centre) * np.sin(angles))
     return np.concatenate(parts)
+
+
+def wall_pieces(solids, curvature_factor, h_min, spacing, low, high) -> tuple:
+    """(points (n, 3), areas (n,), element sizes (n,) along the outline, (n,) up the wall) [m, m^2] of the walls that
+    Mesh.MeshSizeFromCurvature refines, in pieces of about `spacing`, prisms and cylinders cut at the box low .. high
+    along their axis: curvature_factor x the radius of curvature, floored at h_min; a flat piece has its own length
+    along the outline and no size (inf) up. The rims of the end faces count as one more row of elements each. Copies
+    of one solid (arrays) share one outline."""
+    outlines, parts = {}, []
+    resolution = 1e-9 * float(np.max(np.subtract(high, low)))
+    for solid in solids:
+        if solid.kind == 'box':
+            continue
+        if solid.kind == 'sphere':
+            origin, ends, loops = np.array(solid.values[:3]), (), (solid.values[3],)
+            key = loops
+        else:
+            loops, ends = solid.loops, solid.values
+            if solid.kind == 'cylinder':
+                *centre, start, radius, length = solid.values
+                quarters = ((radius, 0.0), (0.0, radius), (-radius, 0.0), (0.0, -radius))
+                loops = (tuple((np.add(centre, quarter), centre) for quarter in quarters),) * 2
+                ends = (start, start + length)
+            origin = np.array([*loops[0][0][0], 0.0])
+            vertices = [point - origin[:2] for loop in loops for segment in loop for point in segment
+                        if point is not None]
+            key = (solid.kind, solid.axis, len(loops[0]), *ends,
+                   *np.round(np.concatenate(vertices) / resolution).tolist())
+        if key not in outlines:
+            outlines[key] = (_sphere_pieces(*loops, spacing) if solid.kind == 'sphere' else _loft_pieces(
+                loops, origin[:2], ends, spacing, *(float(side[solid.axis]) for side in (low, high))))
+        points, *measures = outlines[key]
+        points = points + origin
+        if solid.kind != 'sphere':
+            points = points[:, np.argsort(FRAME_AXES[solid.axis])]
+        parts.append((points, *measures))
+    if not parts:
+        return np.zeros((0, 3)), np.zeros(0), np.zeros(0), np.zeros(0)
+    points, areas, along, up, curved = (np.concatenate(columns) for columns in zip(*parts))
+    factor = np.where(curved, curvature_factor, 1.0)
+    floor = np.where(curved, h_min, 0.0)   # a chord is an element edge however short
+    return points, areas, np.maximum(factor * along, floor), np.maximum(factor * up, floor)
+
+
+def _sphere_pieces(radius, spacing) -> tuple:
+    """_loft_pieces of a sphere about the origin."""
+    count = max(4, int(np.ceil(np.pi * radius / spacing)))
+    polar, turn = np.meshgrid((np.arange(count) + 0.5) * np.pi / count, (np.arange(2 * count) + 0.5) * np.pi / count)
+    polar, turn = polar.ravel(), turn.ravel()
+    points = radius * np.column_stack([np.sin(polar) * np.cos(turn), np.sin(polar) * np.sin(turn), np.cos(polar)])
+    radii = np.full(len(points), radius)
+    return points, (radius * np.pi / count) ** 2 * np.sin(polar), radii, radii, np.ones(len(points), dtype=bool)
+
+
+def _loft_pieces(loops, origin, ends, spacing, low, high) -> tuple:
+    """(points (n, 3) about `origin`, areas, radii of curvature or chord lengths along, .. up (inf: flat), bool curved)
+    of the walls between the two loops of a prism (Solid) and of its rims, cut at low .. high along the axis."""
+    start, end = ends
+    bottom, top = max(start, low), min(end, high)
+    if not top > bottom:
+        return np.zeros((0, 3)), np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(0, dtype=bool)
+    straight = loops[0] is loops[1] or loops[0] == loops[1]
+    layers = max(int(np.ceil((top - bottom) / spacing)), 1 if straight else _LOFT_LAYERS)
+    heights = np.array([bottom, *(bottom + (np.arange(layers) + 0.5) * (top - bottom) / layers), top])
+    steps = np.array([0.0, *[(top - bottom) / layers] * layers, 0.0])[:, None]
+    fraction = ((heights - start) / (end - start))[:, None, None]
+    parts = []
+    for index, (_, centre) in enumerate(loops[0]):
+        if centre is None:
+            chords = [np.array([loop[index][0], loop[(index + 1) % len(loop)][0]]) - origin for loop in loops]
+            points = np.stack([chord.mean(axis=0) for chord in chords])[:, None]
+            tangents = np.stack([chord[1] - chord[0] for chord in chords])[:, None]
+            step = 1.0
+        else:
+            radii = [_arc_radii(loop, index) for loop in loops]
+            angle = _arc_angle(*radii[0])
+            # P = c + first cos t + second sin t, t = 0 .. angle
+            frames = np.stack([(first, (second - first * np.cos(angle)) / np.sin(angle)) for first, second in radii])
+            lengths = np.hypot(*np.moveaxis(frames, 2, 0))
+            count = int(np.ceil(angle * max(lengths.max() / spacing, min(
+                2.0 * (lengths.max(axis=1) / lengths.min(axis=1)).max(), _LOFT_MAX_SAMPLES))))
+            step = angle / count
+            t = (np.arange(count) + 0.5) * step
+            points = np.stack([np.subtract(loop[index][1], origin) + np.column_stack([np.cos(t), np.sin(t)]) @ frame
+                               for loop, frame in zip(loops, frames)])
+            tangents = np.stack([np.column_stack([-np.sin(t), np.cos(t)]) @ frame for frame in frames])
+            frames = frames[0] + fraction[..., None] * (frames[1] - frames[0])
+        lean = (points[1] - points[0]) / (end - start)
+        at = points[0] + fraction * (points[1] - points[0])
+        tangents = tangents[0] + fraction * (tangents[1] - tangents[0])
+        speed = np.hypot(tangents[..., 0], tangents[..., 1])
+        slant = np.hypot(speed, tangents[..., 0] * lean[:, 1] - tangents[..., 1] * lean[:, 0])   # area / (dt dz)
+        rim = np.zeros(speed.shape, dtype=bool)
+        rim[[0, -1]] = True
+        if centre is None:
+            along, up = speed, np.where(rim, speed, np.inf)
+        else:   # a leaning wall is curved less than its section, its rim is not
+            turning = np.abs(frames[..., 0, 0] * frames[..., 1, 1] - frames[..., 0, 1] * frames[..., 1, 0])
+            along = up = speed ** 3 / turning * np.where(rim, 1.0, slant / speed)
+        areas = np.where(rim, speed * along, slant * steps) * step
+        parts.append((np.concatenate([at, np.broadcast_to(heights[:, None, None], (*at.shape[:2], 1))],
+                                     axis=2).reshape(-1, 3), areas.ravel(), along.ravel(), up.ravel(),
+                      np.full(areas.size, centre is not None)))
+    return tuple(np.concatenate(columns) for columns in zip(*parts))
 
 
 def _prism_contains(solid, local) -> np.ndarray:

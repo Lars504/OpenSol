@@ -6,7 +6,6 @@ import cmath
 import copy
 import hashlib
 import heapq
-import itertools
 import math
 import re
 from dataclasses import dataclass, field, replace
@@ -31,7 +30,7 @@ from ..physics.em.dispersion import complex_permittivity
 from ..viz.display_reduce import reduction_temporaries
 from .expressions import ExpressionError, evaluate_scalar
 from .field_access import DISPLAY_MAX_PIXELS
-from .geometry import (GEOMETRY_KINDS, SAMPLED_KINDS, SHEET_KIND, axis_parallel_faces, bounding_box, contains_points_3d,
+from .geometry import (GEOMETRY_KINDS, SHEET_KIND, axis_parallel_faces, bounding_box, contains_points_3d,
                        domain_map, domain_size, domain_size_z, expand_entities, is_plain, line_orientation,
                        material_selections, paint_material_index, point_z, rasterize_window, resolve_geometry,
                        sheet_plane, z_extent)
@@ -70,6 +69,9 @@ _TRIANGLE_TRANSFER_ENTRIES = 6  # grid-transfer entries per target cell / elemen
 # of edge h has volume h^3 / (6 sqrt 2)) on a voxel raster of the size field over the box, PML shell included. Fill
 # uncalibrated (gmsh's Delaunay elements are less regular than the edge-h one): recalibrate on built meshes (T5)
 TETRAHEDRON_FILL = 1.5
+# curved walls: thickness of the layer of elements they add / their element size (_add_curved_walls). gmsh adds 6.1 to
+# 7.3 tetrahedra per size^2 of wall, i.e. 0.48 - 0.57 with this fill (a 1 um cylinder, r 0.03 / 0.07, h_max 0.2 / 0.3)
+CURVED_WALL_LAYER = 0.5
 _TETRAHEDRON_RASTER = 48        # voxels along the longest box side at least (the raster of an unrefined mesh)
 # gmsh raster voxel: the finest object / edge size, but no finer than this many voxels over the box (one distance
 # transform per distinct size: the cost is voxels x sizes) and no coarser than _TETRAHEDRON_RASTER
@@ -2190,48 +2192,25 @@ def _segment_distance(x, y, values):
     return np.hypot(x - (start_x + fraction * along_x), y - (start_y + fraction * along_y))
 
 
-_CURVED_KINDS = ('circle', 'sphere', 'cylinder_z', 'ellipse', 'rounded_rectangle', *SAMPLED_KINDS)
-
-
-def _curved_surface_sizes(shape, curvature_factor, centres, block, mask, voxel) -> tuple:
-    """(bool mask, element size [m] per True voxel) of the curved surface of a 3D shape (_CURVED_KINDS) from the voxels
-    it holds (bool `mask` over the block of the raster `centres`): curvature_factor x the smallest radius nearby, inf
-    on flat parts; a sampled curve and a tapered ellipse or rounded rectangle their smallest radius all round (an upper
-    bound)."""
-    from scipy.ndimage import binary_erosion
-
-    from .triangle_meshing import _shape_curves
-    values = shape.values
-    section = {'x': (1, 2), 'y': (0, 2)}.get(values.get('axis') or 'z', (0, 1))   # the axes the shape is drawn in
-    if shape.kind == 'sphere' or values.get('sidewall_angle'):
-        surface = mask & ~binary_erosion(mask)
-    else:   # the flat end faces carry no curvature
-        cross = np.zeros((3, 3, 3), dtype=bool)
-        cross[1, 1, 1] = True
-        for axis in section:
-            for step in (0, 2):
-                cross[tuple(step if k == axis else 1 for k in range(3))] = True
-        surface = mask & ~binary_erosion(mask, structure=cross)
-    count = int(surface.sum())
-    if shape.kind in ('circle', 'sphere', 'cylinder_z'):
-        return surface, np.full(count, curvature_factor * float(values['r']))
-    if shape.kind in SAMPLED_KINDS:   # at their samples
-        return surface, np.full(count, curvature_factor * (float(values['curvature_radius']) or math.inf))
-    curves = _shape_curves(shape)   # none for corners of radius 0
-    radii = np.full(count, math.inf)
-    if values.get('sidewall_angle'):
-        turn = np.linspace(0.0, 2.0 * math.pi, 721)
-        radii[:] = min((float(np.min(curve.curvature_radius(turn))) for curve in curves), default=math.inf)
-        return surface, curvature_factor * radii
-    index = np.nonzero(surface)
-    points = np.column_stack([np.asarray(centres[axis])[block[axis]][index[axis]] for axis in section])
-    # a corner arc can lie anywhere within a voxel of the last voxel centre it leaves inside
-    reach = voxel if shape.kind in ('rounded_rectangle', 'polygon') else 0.5 * voxel
-    for offset in itertools.product((-reach, 0.0, reach), repeat=2):
-        for curve in curves:
-            t = curve.parameters(points + np.array(offset))
-            radii = np.where(curve.covers(t), np.minimum(radii, curve.curvature_radius(t)), radii)
-    return surface, curvature_factor * radii
+def _add_curved_walls(density, solids, sizing, centres, sampling) -> float:
+    """Add the elements of the curved walls (gmsh3d.wall_pieces) to a density of tetrahedron_element_density and return
+    their smallest size [m]. gmsh sizes the wall only and coarsens as fast as it can beside it: a wall adds a layer
+    CURVED_WALL_LAYER of its element size thick, counted from its outline whatever the voxel, less where the
+    elements are as small already."""
+    from ..fem.gmsh3d import wall_pieces
+    low = np.array([axis_centres[0] - 0.5 * step for axis_centres, step in zip(centres, sampling)])
+    high = low + np.array(density.shape) * sampling
+    points, areas, along, up = wall_pieces(solids, sizing.curvature_factor, sizing.h_min, max(sampling), low, high)
+    inside = ((points >= low) & (points <= high)).all(axis=1) & (along < sizing.h_max)
+    if not inside.any():
+        return math.inf
+    voxels = np.minimum(((points[inside] - low) / sampling).astype(np.int64), np.array(density.shape) - 1)
+    voxels = np.ravel_multi_index(tuple(voxels.T), density.shape)
+    around = density.ravel()[voxels] ** (-1.0 / 3.0)
+    per_area = 1.0 / (np.minimum(along[inside], around) * np.minimum(up[inside], around)) - around ** -2.0
+    density += (CURVED_WALL_LAYER / math.prod(sampling) * np.bincount(
+        voxels, weights=per_area * areas[inside], minlength=density.size)).reshape(density.shape)
+    return float(along[inside].min())
 
 
 def triangle_raster(size_x, size_y) -> tuple:
@@ -2585,10 +2564,10 @@ def graded_window_edges(spec, mesh_spec, parameters, shapes, sizing, axes='xyz',
 def tetrahedron_element_density(sizing, shapes, centres, size_z, solids=(), surfaces=()) -> tuple:
     """(mean 1 / h^3 per voxel (nx, ny, nz), smallest h [m]) of the target element size on the raster of three 1D
     uniform centre arrays: h = min(h_max, object sizes in / along / at their objects growing by (growth - 1) x distance,
-    the sizes of curved surfaces (_curved_surface_sizes), the edge_size of gmsh3d solids at
-    their edges, sizing.face_sizes within their band, sizing.size_points [x, y, z, h], the gmsh3d SizedRegion surfaces
-    (SizedRegion.surface_distance, the analytic twin of the gmsh sized_surfaces): the twins of gmsh3d's fields),
-    floored at h_min. Objects of one size share one distance transform of their union (min over them of
+    the edge_size of gmsh3d solids at their edges, sizing.face_sizes within their band, sizing.size_points
+    [x, y, z, h], the gmsh3d SizedRegion surfaces (SizedRegion.surface_distance, the analytic twin of the gmsh
+    sized_surfaces): the twins of gmsh3d's fields), floored at h_min, plus the curved walls of the solids
+    (_add_curved_walls). Objects of one size share one distance transform of their union (min over them of
     s + g d_i = s + g d(union)); each voxel averages h^-3 of its winning source along that source's signed distance over
     +- half a voxel (the centre value overcounts objects thinner than a voxel)."""
     from scipy.ndimage import distance_transform_edt
@@ -2656,23 +2635,6 @@ def tetrahedron_element_density(sizing, shapes, centres, size_z, solids=(), surf
             x, y, z = coordinates()
             add_source(np.sqrt((x - 0.5 * (x0 + x1)) ** 2 + (y - 0.5 * (y0 + y1)) ** 2 + (z - 0.5 * (z_lo + z_hi)) ** 2),
                        object_size)
-    curved_surfaces = SizedUnions(shape)
-    for name, shape_of in shapes.items():
-        if shape_of.kind not in _CURVED_KINDS and not shape_of.values.get('corner_points'):   # .. or a rounded polygon
-            continue
-        block = _object_block(name, shapes, centres)
-        mask = None if block is None else _block_mask(name, shapes, centres, block)
-        if mask is None or not mask.any():
-            continue
-        surface, sizes = _curved_surface_sizes(shape_of, sizing.curvature_factor, centres, block, mask, max(sampling))
-        # one distance transform per size: varying ones rounded down to 2^(k / 2)
-        if shape_of.kind == 'ellipse':
-            sizes = 2.0 ** (np.floor(2.0 * np.log2(np.maximum(sizes, sizing.h_min))) / 2.0)
-        for size in np.unique(sizes[sizes < sizing.h_max]):
-            part = np.zeros(mask.shape, dtype=bool)
-            part[surface] = sizes == size
-            curved_surfaces.add(size, block, part)
-    curved_surfaces.apply(add_source, sampling)
     for solid in solids:
         if 0.0 < solid.edge_size < sizing.h_max:
             add_source(solid.edge_distance(np.stack(coordinates(), axis=-1)), solid.edge_size)
@@ -2701,7 +2663,8 @@ def tetrahedron_element_density(sizing, shapes, centres, size_z, solids=(), surf
                        sizing.h_min, sizing.h_max)
         density += size ** -3.0
         smallest = min(smallest, float(size.min()))
-    return density / _TETRAHEDRON_SUBVOXEL_POINTS, smallest
+    density /= _TETRAHEDRON_SUBVOXEL_POINTS
+    return density, min(smallest, _add_curved_walls(density, solids, sizing, centres, sampling))
 
 
 def _object_block(name, shapes, centres):
@@ -2790,13 +2753,9 @@ def _tetrahedron_estimate(spec, mesh_spec, parameters, registry, shapes):
         voxel = min(coarsest, max(finest, budget))
         counts = [max(math.ceil(float(side) / voxel - 1e-9), _TRIANGLE_MIN_RASTER) for side in sides]
         centres = [low[k] + (np.arange(counts[k]) + 0.5) * (sides[k] / counts[k]) for k in range(3)]
-        solids, surfaces = (), ()
-        if sizing.edge_sizes:
-            from .tetrahedral_meshing import model_solids
-            solids = model_solids(shapes, sizing, low, high)
-        if sizing.surface_sizes:
-            from .tetrahedral_meshing import sized_surfaces
-            surfaces = sized_surfaces(shapes, sizing, low, high)
+        from .tetrahedral_meshing import model_solids, sized_surfaces
+        solids = model_solids(shapes, sizing, low, high)
+        surfaces = sized_surfaces(shapes, sizing, low, high) if sizing.surface_sizes else ()
         density, smallest = tetrahedron_element_density(sizing, shapes, centres, size_z, solids, surfaces)
         elements = TETRAHEDRON_FILL * 6.0 * math.sqrt(2.0) * float(np.prod(sides / np.array(counts))) * density
         n_elements = max(int(math.ceil(float(elements.sum()))), 6)
