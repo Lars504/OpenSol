@@ -314,7 +314,7 @@ class ModalPencil:
                                        RIGID_EIGENVALUE_FRACTION * omega_target ** 2),
                       key=lambda candidate: candidate.distance)[:n_resonances]
         resonances = [self._resonance(candidate) for candidate in kept]
-        self._kept_warnings(resonances, warnings)
+        self._kept_warnings(warnings)
         if len(resonances) < n_resonances:
             warnings.append(_too_few_text(len(resonances), n_resonances, omega_target))
         info = self._info(started, before, n_resonances, omega_target / (2.0 * math.pi), n_wanted,
@@ -472,17 +472,11 @@ class ModalPencil:
         return _resonance(omega.real, self.spread(candidate.vector), self.components_per_node, self.displacement_dofs,
                           imaginary)
 
-    def _kept_warnings(self, resonances, warnings):
-        """Warn once about the buckled modes of every shift; damped kind: about kept modes with Im f < 0."""
+    def _kept_warnings(self, warnings):
+        """Warn once about the buckled modes of every shift."""
         rates, self.buckled_rates = merged_rates(self.buckled_rates), []
         if rates:
             warnings.append(buckling_text(rates, _BUCKLING_CAUSE))
-        if self.kind != 'damped':
-            return
-        growing = sum(resonance.frequency_imag < 0.0 for resonance in resonances)
-        if growing:
-            warnings.append(f'{growing} kept mode(s) with Im f < 0 (growing: round-off of a lossless mode, or a too thin '
-                            '/ coarse PML)')
 
     def _inner(self, left, right):
         """x^H M y for the 'symmetric' kind (mass inner product), else x^H y."""
@@ -605,7 +599,7 @@ def solve_modes_at_shifts(pencil, omega_targets, n_per_shift):
             candidates.extend(found)
         kept = pencil._merged(candidates)
         resonances = [pencil._resonance(candidate) for candidate in kept]
-        pencil._kept_warnings(resonances, warnings)
+        pencil._kept_warnings(warnings)
         info = pencil._info(started, before, n_per_shift * len(targets), math.nan, n_wanted * len(targets),
                             n_converged, warnings, kept)
         info.update(targets=[target / (2.0 * math.pi) for target in targets], shifts=len(targets))
@@ -631,7 +625,7 @@ def solve_band_modes(pencil, f_lo, f_hi, n_per_slice, max_modes):
         search.run()
         kept = search.kept
         resonances = [pencil._resonance(candidate) for candidate in kept]
-        pencil._kept_warnings(resonances, search.warnings)
+        pencil._kept_warnings(search.warnings)
         info = pencil._info(started, before, max_modes, math.nan, search.n_requested, search.n_converged,
                             search.warnings, kept)
         info.update(band=(f_lo, f_hi), expected_count=search.expected, shifts=len(search.shift_frequencies),

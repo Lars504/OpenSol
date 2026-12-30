@@ -168,9 +168,10 @@ class ResultsData:
 
 
 # ---- digests ----
-def field_digest(record):
-    """Statistics of a FieldRecord over its finite cells ('mean' area-weighted, 'abs_max_at' = cell centre [m]);
-    the statistics are None when no cell is finite."""
+def field_digest(record, region=None):
+    """Statistics of a FieldRecord over its finite cells ('mean' area-weighted, 'abs_max_at' = cell centre [m]), in 3D
+    those of its cut 'plane'; region: the Session.field_range of the whole field. The statistics are None when no cell
+    is finite or the cut misses the field (region 'cut_outside')."""
     values = np.asarray(record.values)
     x_edges = np.asarray(record.x_edges, dtype=np.float64)
     y_edges = np.asarray(record.y_edges, dtype=np.float64)
@@ -183,7 +184,11 @@ def field_digest(record):
               'unit': record.info.unit, 'shape': [int(n) for n in values.shape], 'min': None, 'max': None,
               'mean': None, 'abs_max': None, 'abs_max_at': None, 'n_nonfinite': int(values.size - n_finite),
               'time': float(record.time), 'time_label': record.time_label}
-    if n_finite == 0:
+    if record.plane is not None:
+        digest['plane'] = [record.plane[0], float(record.plane[1])]
+    if region is not None:
+        digest['region'] = dict(region)
+    if n_finite == 0 or (region is not None and region['cut_outside']):   # a 0 there is no value of the field
         return digest
     finite_values = values[finite].astype(np.float64)
     finite_areas = np.outer(np.diff(x_edges), np.diff(y_edges))[finite]

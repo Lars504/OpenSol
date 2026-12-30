@@ -311,7 +311,35 @@ def _check_result_warnings(_results_by_name):
     _build_memory_checks(checks.add)
     _start_point_checks(checks.add)
     _broken_record_checks(checks.add)
+    _growing_checks(checks.add)
     return checks.result()
+
+
+def _growing_checks(add):
+    """The line about negative Qs of made-up resonances: names the Qs in doubt, leaves a mode of the absorbing layer and
+    a lossless unit cell alone, silent with a negative loss that the user asked for."""
+    from types import SimpleNamespace
+
+    from .growing_modes import growing_line
+    from .schema import get_registry
+    from .study import _is_decay
+
+    def told(*found, physics='em_fdfd_3d', settings=None, loss=0.0):
+        spec = SimpleNamespace(
+            physics=[SimpleNamespace(name='p', type=physics, settings=settings or {}, features=[])],
+            materials=[SimpleNamespace(properties={'loss_factor': loss})],
+            solver_defaults=SimpleNamespace(model_check='warning'))
+        session = SimpleNamespace(spec=spec, context=SimpleNamespace(registry=get_registry(), parameters={}))
+        return growing_line(session, 'p', [SimpleNamespace(q_factor=quality, pml_fraction=share, q_limit=1e13)
+                                           for quality, share in found], _is_decay)
+    line = told((-4e4, 1e-3), (3e5, 1e-3), (200.0, 1e-3))
+    add('growing', line[0] == 'warning' and 'resonance 2' in line[1] and 'resonance 3' not in line[1], line)
+    line = told((-30.0, 0.4), (3e5, 1e-3))
+    add('growing_layer', line[0] == 'warning' and 'resonance 2' not in line[1], line)
+    add('growing_cell', told((-4e7, 0.0), (1e8, 0.0), settings={'bc_x_lo': 'periodic'})[0] == 'info')
+    add('growing_none', told((1e5, 0.0), (-1e14, 0.0)) is None)
+    add('growing_gain', told((-50.0, 0.0), physics='membrane', loss=-0.1) is None
+        and told((-50.0, 0.0), physics='membrane', loss=0.1) is not None)
 
 
 def _broken_record_checks(add):
@@ -448,7 +476,8 @@ PROGRESS_SELFTEST_CASES = (
                     'later or never comes, of a wrong name and of a division by zero. Made-up failures of a sweep '
                     'become one error text each with the values they cost, study events print as short lines, and '
                     'numpy scalars in a table become plain numbers. A balance of an unknown name is an error '
-                    'and the one beside it is still judged. error = number of failed '
+                    'and the one beside it is still judged. Made-up resonances with a negative Q warn of the other Qs '
+                    'as large, not in a lossless unit cell or with a gain that was asked for. error = number of failed '
                     'sub-checks, tolerance 0.',
         specs=no_runs,
         check=_check_result_warnings,

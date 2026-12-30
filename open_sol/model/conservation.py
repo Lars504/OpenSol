@@ -73,7 +73,7 @@ CHECKS = {
                                        'output field commutators per analysis frequency where every input is white'),
 }
 
-_GAIN_FEATURES = frozenset({'gain_medium'})   # feature types that make an EM physics active (negative Q allowed)
+GAIN_FEATURES = frozenset({'gain_medium'})   # feature types that make an EM physics active (negative Q allowed)
 # electric_currents / electrostatics: the held currents (charges) sum to zero only without injections, i.e. when every
 # enabled feature is one of these (a floating / charge / current-driven voltage or terminal is a held region too: its
 # flux is in the sum; the terminal matrices only read the solve)
@@ -124,7 +124,7 @@ def conservation_record(session, spec, results, sweep_results=()) -> dict:
 def conservation_messages(record):
     """(warning texts, failure texts, error texts) of a conservation_record: one line per check above its threshold, a
     warning per check that raised, an error per record that cannot be judged (a broken check is never a quiet skip; an
-    error says nothing about the results)."""
+    error says nothing about the results); a negative Q is left to the line of the study (growing_modes)."""
     warnings = [f"conservation checks of {'.'.join(part for part in (entry['physics'], entry['source']) if part)} did "
                 f"not run: {entry['reason']}" for entry in record['skipped']
                 if entry['reason'].startswith(_RAISED_REASON)]
@@ -133,7 +133,7 @@ def conservation_messages(record):
               if entry['reason'].startswith(_BROKEN_REASON)]
     failures = []
     for check in record['checks']:
-        if check['status'] == 'ok':
+        if check['status'] == 'ok' or check['check'] == 'resonance_q_positive':   # the study says it: growing_modes
             continue
         where = '.'.join(part for part in (check['physics'], check['source']) if part)
         residual = check['residual']
@@ -309,7 +309,7 @@ def _mode_fraction_records(result):
 def _resonance_records(physics_spec, result):
     """resonance_q_positive of a resonance table: the largest -1/Q over its rows (frequency_imag < 0 also counts where
     q_factor is inf / missing); skipped for an active physics (gain media)."""
-    if any(feature.enabled and feature.type in _GAIN_FEATURES for feature in physics_spec.features):
+    if any(feature.enabled and feature.type in GAIN_FEATURES for feature in physics_spec.features):
         return [{'check': 'resonance_q_positive', 'skipped': 'the physics has gain media: growing modes allowed'}]
     columns = list(result['columns'])
     rows = result.get('rows') or []

@@ -151,6 +151,12 @@ class TriangleAccess(ElementAccess):
             return field_data
         return replace(field_data, reduction=replace(reduction, mode='nearest'), display=shown)
 
+    def _element_values(self, renderer, component, elements):
+        dofs, coefficients = self.fem_field(renderer, component)
+        rows = np.asarray(dofs.element_position)[elements]
+        rows = rows[rows >= 0]
+        return coefficients[dofs.element_dofs[rows]], lambda row: dofs.dof_points()[dofs.element_dofs[rows[row]]]
+
     def _active_of(self, renderer, component, dofs, key):
         """FieldData.active_triangles of a display triangulation (kept under its key while the elements stay): the
         renderer's field_elements within the elements of the field's own dof map; None: not known."""

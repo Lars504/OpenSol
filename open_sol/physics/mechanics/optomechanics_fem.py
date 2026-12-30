@@ -717,8 +717,9 @@ def axisymmetric_coupling_table(coupling, optical, solid, data) -> dict:
     samples = bor_optical_samples(optical, coupling.optical_mode, coupling.optical_normalisation, counter)
     if counter:
         _check_orders(coupling, kind, samples.azimuthal_order, int(data.get('azimuthal_order') or 0))
-    sampler = (_TriangleSolid(data, samples) if kind == TRIANGLE_MESH
-               else _TetrahedronSolid(data, samples, coupling.axis_point))
+    sampler = coupling.solid_sampler(samples.volume_points, lambda: (
+        _TriangleSolid(data, samples) if kind == TRIANGLE_MESH
+        else _TetrahedronSolid(data, samples, coupling.axis_point)))
     overlap = samples.overlap
     reference = None if coupling.reference_point is None else sampler.nearest_dof(coupling.reference_point)
     resonances = displacement_resonances(solid, data)

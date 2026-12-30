@@ -316,9 +316,6 @@ def solve_harmonic_resonances(stiffness, mass, target_frequency, n_resonances, *
             warnings.append(f'{counts[key]} {text}')
     resonances = [_resonance(omega, pml_fraction, region_fraction, vector if field_of is None else field_of(vector))
                   for _, omega, pml_fraction, region_fraction, vector in candidates[:n_resonances]]
-    growing = sum(resonance.omega.imag < -_LOSSLESS_RELATIVE_IMAG * resonance.omega.real for resonance in resonances)
-    if growing:
-        warnings.append(f'{growing} kept resonance(s) with Im f < 0 (growing: a too thin or coarse PML, or gain)')
     if len(resonances) < n_resonances:
         warnings.append(f'{len(resonances)} of {n_resonances} resonances found near f = {target_frequency:.6g} Hz: '
                         'move the target nearer, raise the number of resonances, or resolve the PML better'
@@ -577,9 +574,6 @@ def solve_damped_resonances(stiffness, damping, mass, target_frequency, n_resona
             warnings.append(f'{counts[key]} {text}')
     resonances = [_resonance(omega, pml_fraction, region_fraction, vector if field_of is None else field_of(vector))
                   for _, omega, pml_fraction, region_fraction, vector in candidates[:n_resonances]]
-    growing = sum(resonance.omega.imag < -_LOSSLESS_RELATIVE_IMAG * resonance.omega.real for resonance in resonances)
-    if growing:
-        warnings.append(f'{growing} kept resonance(s) with Im f < 0 (growing: a too thin or coarse PML, or gain)')
     if len(resonances) < n_resonances:
         warnings.append(f'{len(resonances)} of {n_resonances} resonances found near f = {target_frequency:.6g} Hz: '
                         'move the target nearer or raise the number of resonances')

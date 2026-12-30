@@ -151,6 +151,20 @@ class TetrahedraAccess(ElementAccess):
     def cut_centers(self, axis):
         return tuple(float(value) for value in self.domain.sample_centres[COORDINATE_AXES.index(axis)])
 
+    def _element_values(self, renderer, component, elements):
+        if hasattr(renderer, 'node_values'):
+            return renderer.node_values(component, elements)
+        centres = self.domain.host_centroids(clamp_to_physical=False)[elements]
+        values = np.asarray(renderer.sample(component, centres), dtype=np.float64)
+        return values[:, None], lambda row: centres[row:row + 1]
+
+    def _cut_misses(self, held, plane):
+        axis, position = cut_plane(plane, self.domain.size_z)
+        index = COORDINATE_AXES.index(axis)
+        nearest = int(np.argmin(np.abs(self.domain.sample_centres[index] - float(position))))
+        elements, _ = self.domain.locate(self.domain.sample_plane(index, nearest)[0])   # as _plane: remembered
+        return not held[elements[elements >= 0]].any()
+
     # ---- derived values ----
     def evaluate(self, compiled, selection, operation, point, earlier):
         """The expression at degree-TETRAHEDRA_DERIVED_DEGREE quadrature points of the window elements (or the

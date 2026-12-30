@@ -175,7 +175,8 @@ def solve_mechanical_stage(session, mechanical, values, recorder, live, emit, co
     warns and gets an empty table while another one has its light (_absent_couplings). An OpticalLoadSolver gets the
     solved light first, a JointModeSolver the modes of its solid, whose table is filled by then (mechanical: in
     joint_order). What is wrong with an optical mode itself (coupling.mode_messages, the same text among the messages of
-    the optical loads) is logged once, not for every coupling to it."""
+    the optical loads) is logged once, not for every coupling to it. Each table also lists the rate with the other
+    resonances of the optical solve (coupling.compare_resonances: a warning where one couples far more)."""
     runner, told = session.runner, set()
 
     def solve(name, solver):
@@ -197,6 +198,13 @@ def solve_mechanical_stage(session, mechanical, values, recorder, live, emit, co
         eigen_solve = solver.solve_eigenfrequencies(values['n_mechanical_modes'])
         _log_eigen_solve(session, name, eigen_solve, emit)
         tables = [coupling.evaluate(coupled_light(runner.physics, coupling), solver) for coupling in lit]
+        read = {}                                          # {optical physics: resonances nobody has to be warned about}
+        for coupling in lit:
+            read.setdefault(coupling.optical_physics, set()).add(int(coupling.optical_mode))
+        for coupling in lit:                               # another resonance of the same solve that couples far more
+            light, known = coupled_light(runner.physics, coupling), read[coupling.optical_physics]
+            if coupling.compare_resonances(light, solver, known):    # said once for each light, listed in every table
+                known.update(range(1, len(light.eigen_solve.resonances) + 1))
         for coupling in solver.optomechanical_couplings:
             if coupling.name in absent:
                 text = f'{absent[coupling.name]}. Its rows are empty (nan)'
@@ -239,8 +247,12 @@ MODE_COUNT_PARAMS = (
     Param('n_optical_resonances', 'int', 4, label='Number of optical resonances', min=1, max=100,
           help='em_fdfd_ez / _hz / _bor / _3d optics only: resonances near its wavelength setting (eigenfrequency '
                'study rules; em_fdfd_bor per azimuthal order); optical_mode picks one. em_modes solves its n_modes '
-               'modes.',
-          tip='Resonator light (not a waveguide mode): how many light resonances are searched near the wavelength.'),
+               'modes. With 2 or more the run compares the chosen resonance with the others and warns when it looks '
+               'like the wrong light (a table lists their rates); with 1 it cannot. Each further one costs about half '
+               'the time of a coupling table and no solve of its own, but a larger search.',
+          tip='Resonator light (not a waveguide mode): how many light resonances are searched near the wavelength.\n\n'
+              'Take at least 2: the program can then tell you that another one couples much better to the vibrations '
+              'than the one you chose.'),
 )
 _PARAMS = (*MODE_COUNT_PARAMS, *_background_fixed_point_params('the modes are computed'))
 _DESCRIPTION = (

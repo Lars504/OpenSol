@@ -602,7 +602,8 @@ def coupling_table_3d(coupling, optical, solid, data) -> dict:
         raise ValueError('the 3D solid has no element with stiffness')
     overlap = optical_overlap(optical, coupling.optical_mode, (nodes.min(axis=0), nodes.max(axis=0)),
                               coupling.optical_normalisation)
-    sampler = _SolidSampler3D(data, overlap, coupling.crystal_regions if coupling.photoelastic else ())
+    sampler = coupling.solid_sampler(overlap.volume_points, lambda: _SolidSampler3D(
+        data, overlap, coupling.crystal_regions if coupling.photoelastic else ()))
     rows = [coupling_row(number, resonance, overlap, sampler, data['mass'], int(data['components']), None,
                          coupling.moving_boundary, coupling.photoelastic, coupling.mirror_factor)
             for number, resonance in enumerate(displacement_resonances(solid, data), start=1)]

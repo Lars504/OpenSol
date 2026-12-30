@@ -79,6 +79,7 @@ from ...model.definition_quantum import (HEAT_FIELDS, HEAT_STATED, LIGHT_HEATING
                                          SAME_PHOTONS, noticed_heating)
 from ..mechanics.optomechanics import OPTOMECHANICS_TABLE_COLUMNS, OPTOMECHANICS_TABLE_UNITS
 from ..mechanics.optomechanics_open import OPTICAL_NORMALISATIONS, finish_table, resonance_messages
+from ..mechanics.other_resonances import compare_resonances, with_optical_mode
 from .crests import resonance_crests
 from .optics import (FILM_WAVES, THIN_FILM_ERROR, counter_propagating_coupling, counter_propagating_vacuum_rate,
                      fields_at, filling_shift, forward_pull, light_near_film, optical_chemical_potential, pull_density,
@@ -413,6 +414,7 @@ class FilmOptomechanicalCoupling:
     undamped; None) and quality_from (always None: a film has no thermoelastic feature)."""
     quality_from = None
     tells_orders = True                        # warns when the order of the waves does nothing to the light
+    light_only = False                         # a copy that compares resonances: evaluate leaves the light's heat out
     solid_couplings = None                     # couplings of a vibrating solid to read, None: those of its features
 
     def __init__(self, name, optical_physics, optical_mode, *, eps_helium, eps_ambient=None, scattering=FORWARD,
@@ -553,7 +555,9 @@ class FilmOptomechanicalCoupling:
         rates, even_rates, qualities = (
             [row[names.index(name)] for row in rows]
             for name in ('g0' if self.scattering == FORWARD else RATE_COLUMN, 'g0_closed', 'mechanical_quality'))
-        if heating is not None and heating.coupling.name == self.name:           # itself, or its copy (light_coupling)
+        if self.light_only:
+            heating = None
+        elif heating is not None and heating.coupling.name == self.name:         # itself, or its copy (light_coupling)
             # the force of the heat is that of the closed form; its ratio is to the rate of the table (open cavities)
             if self.scattering == FORWARD:
                 pulls = [pull * rate / even if even else pull
@@ -616,6 +620,22 @@ class FilmOptomechanicalCoupling:
         table['notes'] = [text for _, text in (*self.mode_messages, *self.messages)]
         self.table = table
         return table
+
+    def compare_resonances(self, optical, solver, read=()) -> bool:
+        """other_resonances.compare_resonances after an evaluate; on a solid that vibrates too, with its own coupling to
+        the same resonance."""
+        def other_coupling(number):
+            one = with_optical_mode(self, number)
+            if solver.wall_motion is not None:
+                own = self.solid_couplings or solver.solid_physics.optomechanical_couplings
+                one.solid_couplings = [with_optical_mode(part, number) for part in own
+                                       if part.table is not None and part.optical_physics == self.optical_physics
+                                       and int(part.optical_mode) == self.optical_mode
+                                       and part.table['scattering'] == self.scattering]
+                for part in one.solid_couplings:
+                    part.evaluate(optical, solver.solid_physics)
+            return one
+        return compare_resonances(self, optical, solver, other_coupling, read)
 
     def opposite_waves(self, optical, solver) -> list:
         """Counter-propagating table, one dict per row for the partner of that wave that runs around the axis the other

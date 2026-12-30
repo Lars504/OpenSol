@@ -206,6 +206,30 @@ class TensorAccess(FieldAccess):
         return VolumeData(physics, component, values, self._volume_centres(), renderer.field_info(component),
                           self.view.time, renderer.time_label())
 
+    def field_range(self, physics, component, plane):
+        """3D: over the window cells, one z plane at a time; also those a part of the domain leaves at 0."""
+        if self.domain.dimensions != 3:
+            return None
+        xp, renderer = self.domain.xp, self.view.renderer(physics)
+        source, extremes = self._plane_source(renderer, component), []
+        for layer in range(self.window_shape()[2]):
+            values = source('z', layer)
+            finite = xp.isfinite(values)
+            extremes.append(xp.stack([xp.where(finite, values, math.inf).min(),
+                                      xp.where(finite, values, -math.inf).max()]))
+        lowest, highest = np.asarray(to_host(xp.stack(extremes)), dtype=np.float64).T   # one host sync
+        size = np.maximum(np.abs(lowest), np.abs(highest))
+        size[~np.isfinite(size)] = -1.0
+        layer = int(np.argmax(size))
+        if size[layer] < 0.0:
+            return None
+        values = np.abs(np.asarray(to_host(source('z', layer))))
+        values[~np.isfinite(values)] = -1.0
+        cell = (*np.unravel_index(int(np.argmax(values)), values.shape), layer)
+        return {'min': float(lowest.min()), 'max': float(highest.max()), 'abs_max': float(size[layer]),
+                'abs_max_at': [float(centres[index]) for centres, index in zip(self._volume_centres(), cell)],
+                'where': 'cells', 'cut_outside': None}
+
     def _volume_centres(self):
         return tuple(np.array(axis_centres[window]) for axis_centres, window
                      in zip(self.domain.cell_centers(), self.domain.physical_window()))
