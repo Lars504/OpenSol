@@ -756,7 +756,7 @@ def _selftest_run(spec, run_dir, max_wall_time):
         _final_state_only(spec, unset_only=True)
         with warnings.catch_warnings():   # a multi-run case keeps its earlier Results live on purpose (log line only)
             warnings.filterwarnings('ignore', message=_LIVE_RESULTS_WARNING_PATTERN, category=RuntimeWarning)
-            results = run(spec, out_dir=run_dir, max_wall_time=max_wall_time)
+            results = run(spec, out_dir=run_dir, max_wall_time=max_wall_time, raise_on_failure=False)
     except Exception as exc:   # text only (run() already cleared the frames of the exceptions it re-raises)
         return None, {'status': 'failed', 'wall_time': time.perf_counter() - start, 'message': _error_text(exc),
                       'out_dir': None, 'timing': None, 'vram': None, 'counts': None}
@@ -1110,7 +1110,7 @@ def _example_run_record(path, relative_path, spec, out_dir, start):
     run_start = time.perf_counter()
     reads_snapshots = any(curve.snapshot is not None for curve in spec.analytic_curves)
     try:
-        results = run(path, out_dir=run_dir, save_arrays=False, snapshots=reads_snapshots)
+        results = run(path, out_dir=run_dir, save_arrays=False, snapshots=reads_snapshots, raise_on_failure=False)
     except Exception as exc:   # text only (run() cleared the frames of what it re-raises)
         record = failed_example_record(relative_path, spec.title, _error_text(exc), time.perf_counter() - start)
     else:

@@ -130,16 +130,18 @@ retired; the browser GUI imports its recent files, last folder and plot styles o
        print(results.result('em.through')['series']['fraction_positive'])   # xy result: series by name
    ```
 
-   With `out_dir` a failed run writes its report and returns with `results.status == 'failed'`: look at the status, or
-   pass `raise_on_failure=True` to get an `api.RunError` with the errors and `.results` (also for a sweep with failed
-   values). `api.run` and `api.check` also take the model as a plain dict in the form of the model file, or its path:
+   A run that fails raises an `api.RunError` with `.errors` and `.results`; with `out_dir` its report is written first.
+   A sweep with some failed values or a run stopped by `max_wall_time` returns: look at `results.status` and
+   `results.warnings`. `raise_on_failure=True` raises for failed sweep values too, `False` returns a failed run with
+   `out_dir` as well. `api.run` and `api.check` also take the model as a plain dict in the form of the model file, or
+   its path:
 
    ```python
    import json
    model = json.load(open('cylinder.json'))
    model['study']['settings']['duration'] = 60e-15
    print(api.check(model)['issues'])
-   api.run(model, out_dir='cylinder_short', raise_on_failure=True).close()
+   api.run(model, out_dir='cylinder_short').close()
    ```
 
 3. A Simulation script (EM only, no model file):

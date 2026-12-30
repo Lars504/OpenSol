@@ -41,7 +41,11 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
   semicolons (`_listed_text`): give each column or setting its own part. The GUIs show the text as it is written.
 - The description of a feature with a result names the series, columns or extra keys as they are spelled in the dict.
 - A new kind of entry in `describe._reference` is found by a search only after an `_add_*` line in
-  `describe_search._entries`. `SYNONYMS` holds only words that no text has.
+  `describe_search._entries`. `SYNONYMS` holds only words that no text has; `SENSES` those that mean something else
+  beside a certain word ('vortex lifetime').
+- Which features belong together for a goal is a `GoalTable` a definition module registers (`register_goals`; chapter
+  'goals', `describe_goals`). Names in its texts go in backticks: describe checks those against the parts of the goal. A
+  search with none of the `subjects` of a table ranks its goals behind the best other hit.
 - Topics `mesh.<kind>` are cut from the mesh chapter: a note of `_mesh_section` names its kinds, a param tells them by
   its visible_if; what neither says (outer_dx, axes, size_points, ...) is in `describe._MESH_FIELD_KINDS`.
 - The Python tools (`describe_tools`) are read from the `__all__` and docstrings of the scripting packages by `ast`:

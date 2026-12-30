@@ -963,6 +963,43 @@ class TemplateEntry:
 
 
 @dataclass(frozen=True)
+class GoalStep:
+    """One model of a Goal: the physics types it holds, the study types that fit, and which of their features and
+    coupling types to use."""
+    physics: tuple
+    studies: tuple
+    parts: tuple
+
+
+@dataclass(frozen=True)
+class Goal:
+    """A row of a GoalTable: what is wanted -> steps, text (what to read, what limits it) and example models."""
+    name: str                 # identifier: describe goals.<name>
+    label: str                # what is wanted, in the words one would search for
+    steps: tuple              # GoalSteps, in the order they are run
+    text: str                 # names of features, settings, columns in `backticks`: model.describe_goals checks them
+    examples: tuple = ()      # '<folder>/<file stem>' below examples/
+
+
+@dataclass(frozen=True)
+class GoalTable:
+    """Goals of one family for describe('goals'), checked against the registry by model.describe_goals."""
+    name: str
+    label: str
+    about: str
+    goals: tuple
+    subjects: tuple           # words of its subject: a search without any of them ranks its goals low (describe_search)
+
+    def __post_init__(self):
+        if not self.subjects:
+            raise ValueError(f"goal table '{self.name}': no subjects")
+        for name in (self.name, *(goal.name for goal in self.goals)):
+            if not is_identifier(name):
+                raise ValueError(f"goal table '{self.name}': {name!r} is not an identifier")
+        _require_unique_names(self.goals, 'goal', f"goal table '{self.name}'")
+
+
+@dataclass(frozen=True)
 class SelfTestVariant:
     """A repeat of a SelfTestCase's runs on another backend and / or solver precision, passed against its own tolerance:
     api.selftest re-runs specs() (or only its `runs`) moved by api.selftest_runner._variant_spec and re-uses check()."""
@@ -1180,8 +1217,8 @@ class ValidationContext:
 
 
 class Registry:
-    """Name -> type tables of physics, coupling, study and solver types, plus the templates and (lazily loaded)
-    selftest cases that definition modules register; duplicate names raise."""
+    """Name -> type tables of physics, coupling, study and solver types, plus the templates, goal tables and (lazily
+    loaded) selftest cases that definition modules register; duplicate names raise."""
 
     def __init__(self):
         self._physics = {}
@@ -1190,6 +1227,7 @@ class Registry:
         self._solver_types = {}
         self._shared_features = []
         self._templates = {}
+        self._goal_tables = {}
         self._selftests = {}
         self._selftest_loaders = []
         self._selftest_lock = threading.Lock()
@@ -1299,6 +1337,13 @@ class Registry:
     def registered_templates(self):
         """Registered TemplateEntry list in registration order (built-ins excluded)."""
         return list(self._templates.values())
+
+    def register_goals(self, goal_table):
+        """Add a GoalTable; its names may be those of types registered later (describe checks them)."""
+        self._add(self._goal_tables, goal_table, GoalTable)
+
+    def goal_tables(self):
+        return list(self._goal_tables.values())
 
     def register_selftests(self, loader):
         """Add a selftest loader (loader() -> SelfTestCases, importing its selftests modules inside), run on the first

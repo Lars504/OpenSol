@@ -549,7 +549,7 @@ def _run(args):
         results = api.run(model_path, out_dir=out_dir, max_wall_time=args.max_wall_time,
                           progress=api.ProgressPrinter(stream), figures=args.figures, save_arrays=not args.no_arrays,
                           parameters=overrides, backend=args.backend,
-                          html=args.html is not None and (args.html or True))
+                          html=args.html is not None and (args.html or True), raise_on_failure=False)
     except KeyboardInterrupt:   # api.run has closed the session and written its minimal report
         print(f'interrupted; the partial report is in {out_dir}', file=sys.stderr)
         return 1

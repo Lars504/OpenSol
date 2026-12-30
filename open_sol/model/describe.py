@@ -21,6 +21,7 @@ from .expressions import (BUILTIN_CONSTANTS, CONSTANT_DESCRIPTIONS, COORDINATE_N
 from .analytic import (CURVE_FUNCTION_DESCRIPTIONS, CURVE_RESULT_KINDS, DERIVED_RESULT_KINDS, FIT_QUANTITIES,
                        MAX_FIT_DEGREE, PEAK_FIT_QUANTITIES)
 from .app_layout import LAYOUT_HELP
+from .describe_goals import goal_problems, goals_blocks, goals_section
 from .geometry import GEOMETRY_KINDS
 from .layout_rules import RULES as LAYOUT_RULES
 from .meshing import MAX_AXIS_CELLS, MAX_MESH_CELLS
@@ -41,7 +42,7 @@ _CONTENTS_SPLIT_LINES = 400   # a '## ' section longer than this also lists its 
 _MESH_FIELD_KINDS = {'outer_dx': (TENSOR_MESH, TETRAHEDRON_MESH), 'outer_ratio': (TENSOR_MESH, TETRAHEDRON_MESH),
                      'axes': (TENSOR_MESH, TETRAHEDRON_MESH), 'size_points': FREE_MESH_KINDS,
                      'boundary_layers': FREE_MESH_KINDS, 'face_sizes': (TETRAHEDRON_MESH,)}
-_LEADING_TOPICS = ('spec', 'expressions', 'geometry', 'materials', 'mesh', 'solvers')
+_LEADING_TOPICS = ('goals', 'spec', 'expressions', 'geometry', 'materials', 'mesh', 'solvers')
 _TRAILING_TOPICS = ('templates', 'results')
 SELFTEST_ABOUT = ('selftest checks the program itself, not a model of yours. To check a model: '
                   'python -m open_sol check MODEL')   # the first line of its help and output
@@ -1886,7 +1887,7 @@ _RESULTS_NOTES = (
         'run as a CircuitSpec. A run with a value outside the range of its component is counted as failed and named, '
         'never cut. progress(done, total). check_circuit(circuit, with_variation=True) checks without a run.',
         'run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, save_arrays=True, '
-        'parameters=None, backend=None, snapshots=True, html=False, raise_on_failure=False) -> Results: '
+        'parameters=None, backend=None, snapshots=True, html=False, raise_on_failure=None) -> Results: '
         'spec: a ModelSpec, a dict in the form of the model file or the path of one, as for check; '
         'blocking, runs on the calling thread on the model\'s backend (backend \'auto\' | \'gpu\' | \'cpu\' overrides '
         'solver_defaults.backend, kept in model.json); snapshots=False stores only the final state (time_dependent: '
@@ -1896,12 +1897,13 @@ _RESULTS_NOTES = (
         'first stored field, or without one the first curves), a path to that '
         'file; listed in summary files.pages, a warning when it could not be written; progress=True prints a short '
         'line per event; progress(event) receives every event except live frames, str(event) is its line. '
-        'With out_dir it always writes summary.json and log.txt and never raises (except KeyboardInterrupt), so a '
-        "script looks at Results.status first; raise_on_failure=True raises RunError for status 'failed' and "
-        "'partial' (failed sweep values), after the report is written, with .errors and the closed .results; "
-        'without out_dir a failed build re-raises its exception (ModelError with .issues), a failed run raises '
-        'RunError(message, traceback, warnings) whose text ends with the warnings before the failure, and a '
-        'timeout returns normally. progress=True prints to stdout '
+        'With out_dir it always writes summary.json and log.txt. A run that fails completely (invalid model, failed '
+        "build, failed study: status 'failed') then raises RunError with .errors and the closed .results; 'partial' "
+        "(failed sweep values), 'timeout' and 'cancelled' return: look at Results.status and Results.warnings first. "
+        "raise_on_failure=True raises for 'partial' too, False never (with out_dir a failed run returns with status "
+        "'failed'). Without out_dir a failed build raises its own exception (ModelError with .issues), a failed study "
+        'RunError(message, traceback, warnings), whatever raise_on_failure is; the text of a RunError ends with the '
+        'warnings before the failure. progress=True prints to stdout '
         'through ProgressPrinter(stream=None, period=2.0) (the CLI printer: build, log and sweep lines, Progress '
         'lines at most every period s). Events, in open_sol.api: LogEvent(level, message), SweepStep(index (0-based), '
         'count, parameter, value), Built(summary: BuildSummary with nx, ny, n_cells, dt, build_seconds, ...), '
@@ -1916,8 +1918,8 @@ _RESULTS_NOTES = (
         'computed or failed sweep value), '
         'StudyFinished(summary dict), StudyFailed(message, traceback, out_of_memory, session_live, build_memory). '
         'build_memory: the build ledger record (summary.json failed_build_memory layout) or null.',
-        'Results: status, spec, out_dir, session (live only), build_summary, log (list of str: the lines of log.txt), '
-        "is_live; summary() -> the summary.json dict (its lists 'warnings' and 'errors' hold those texts); "
+        'Results: status, spec, out_dir, session (live only), build_summary, is_live; log is a list attribute (the '
+        "lines of log.txt), warnings a list attribute too, summary() a method -> the summary.json dict; "
         'field_names(), result_names() (the results result() gives: those this study does not solve for are left out); '
         'after a run that failed or was stopped, field(), result() and the other readers raise with its first error, '
         'also (ResultNotSolved) for a physics it had not solved, whose state is only the starting value; what an '
@@ -1933,6 +1935,11 @@ _RESULTS_NOTES = (
         'z [ohm], y [S]} of the same results (viz.network_figures s_parameter_figure / smith_chart_figure draw it); '
         'save(path, save_arrays=True); close(copy_to_host=True); '
         'Results.load(path).',
+        "Results.warnings -> list of str, the warnings of the run (summary()['warnings']), also of a closed or loaded "
+        'Results: read them before the numbers.',
+        "Results.rows(physics, feature=None, **options) -> a table result as [{column: value}, ...]: rows('film."
+        "splitting')[0]['frequency']; columns and their units: result(...)['columns'], ['units']. A curve has no rows: "
+        "result(key)['x'] and result(key)['series'][NAME].",
         'Results.field(name, physics=None, plane=None, unfold=False, native=False) -> FieldData: values float32 '
         '(nx, ny) on the native window cells, x_centers / y_centers float64 in m, extent, info, time, plane, axes. '
         "unfold=True mirrors over the model's x / y mirror faces (ValueError for a field without a parity). 3D: "
@@ -2306,8 +2313,10 @@ def _topic_groups(registry):
 def _checked_reference(registry, sections=None):
     """Reference dict (sections None: all; else _reference's subset) after the documentation checks: RuntimeError
     listing missing / extra keys of the hand-written tables (result kinds, functions, constants, param kinds, spec
-    fields), then non-ASCII texts of the sections built."""
+    fields) and names in the goal tables that nothing has, then non-ASCII texts of the sections built."""
     problems = _table_problems()
+    if sections is None or 'goals' in sections:
+        problems += goal_problems(registry)
     reference = None
     if not problems:
         reference = _reference(registry, sections)
@@ -2371,6 +2380,7 @@ def _reference(registry, sections=None):
     physics_types = _sorted_by_name(registry.physics_types())
     shared_features = registry.shared_features()   # those of every physics type: documented once
     builders = {
+        'goals': lambda: goals_section(registry),
         'spec': _spec_section,
         'expressions': lambda: _expressions_section(physics_types),
         'geometry': _geometry_section,
@@ -3219,7 +3229,7 @@ def _view_blocks(view, shared=None, template_index=False, legend=False):
     if legend and any(key in view for key in _PARAM_SECTIONS):
         blocks.append([_LEGEND_LINE + (' Material properties may use x, y and fields unless marked.' if any(
             'material_properties' in entry for entry in view.get('physics_types', {}).values()) else '')])
-    for key, render in (('spec', _spec_blocks), ('expressions', _expressions_blocks),
+    for key, render in (('goals', goals_blocks), ('spec', _spec_blocks), ('expressions', _expressions_blocks),
                         ('geometry', _geometry_blocks), ('materials', _materials_blocks), ('mesh', _mesh_blocks),
                         ('solvers', _solvers_blocks)):
         if key in view:

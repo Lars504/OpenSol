@@ -16,38 +16,38 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/laser/: lines 468-475
 - open_sol/materials/: lines 477-546
 - open_sol/mesh_study/: lines 548-558
-- open_sol/model/: lines 560-712
-- open_sol/photonic_circuit/: lines 714-733
-- open_sol/photonic_link/: lines 735-749
-- open_sol/physics/: lines 751-755
-- open_sol/physics/acoustics/: lines 757-810
-- open_sol/physics/ale/: lines 812-818
-- open_sol/physics/em/: lines 820-972
-- open_sol/physics/em/solvers/: lines 974-998
-- open_sol/physics/em3d/: lines 1000-1097
-- open_sol/physics/eme/: lines 1099-1120
-- open_sol/physics/fluid/: lines 1122-1153
-- open_sol/physics/heat/: lines 1155-1199
-- open_sol/physics/magnetic/: lines 1201-1367
-- open_sol/physics/mechanics/: lines 1369-1648
-- open_sol/physics/membrane/: lines 1650-1686
-- open_sol/physics/migration/: lines 1688-1696
-- open_sol/physics/moisture/: lines 1698-1706
-- open_sol/physics/nlfd/: lines 1708-1741
-- open_sol/physics/particles/: lines 1743-1751
-- open_sol/physics/pde/: lines 1753-1765
-- open_sol/physics/potential/: lines 1767-1860
-- open_sol/physics/semiconductor/: lines 1862-1934
-- open_sol/physics/species/: lines 1936-1945
-- open_sol/physics/superfluid/: lines 1947-2073
-- open_sol/plane_wave/: lines 2075-2081
-- open_sol/quantum/: lines 2083-2099
-- open_sol/quantum_well/: lines 2101-2108
-- open_sol/rcwa/: lines 2110-2119
-- open_sol/solvers/: lines 2121-2145
-- open_sol/thin_film/: lines 2147-2153
-- open_sol/viz/: lines 2155-2173
-- open_sol/web/: lines 2175-2212
+- open_sol/model/: lines 560-713
+- open_sol/photonic_circuit/: lines 715-734
+- open_sol/photonic_link/: lines 736-750
+- open_sol/physics/: lines 752-756
+- open_sol/physics/acoustics/: lines 758-811
+- open_sol/physics/ale/: lines 813-819
+- open_sol/physics/em/: lines 821-973
+- open_sol/physics/em/solvers/: lines 975-999
+- open_sol/physics/em3d/: lines 1001-1098
+- open_sol/physics/eme/: lines 1100-1121
+- open_sol/physics/fluid/: lines 1123-1154
+- open_sol/physics/heat/: lines 1156-1200
+- open_sol/physics/magnetic/: lines 1202-1368
+- open_sol/physics/mechanics/: lines 1370-1649
+- open_sol/physics/membrane/: lines 1651-1687
+- open_sol/physics/migration/: lines 1689-1697
+- open_sol/physics/moisture/: lines 1699-1707
+- open_sol/physics/nlfd/: lines 1709-1742
+- open_sol/physics/particles/: lines 1744-1752
+- open_sol/physics/pde/: lines 1754-1766
+- open_sol/physics/potential/: lines 1768-1861
+- open_sol/physics/semiconductor/: lines 1863-1935
+- open_sol/physics/species/: lines 1937-1946
+- open_sol/physics/superfluid/: lines 1948-2075
+- open_sol/plane_wave/: lines 2077-2083
+- open_sol/quantum/: lines 2085-2101
+- open_sol/quantum_well/: lines 2103-2110
+- open_sol/rcwa/: lines 2112-2121
+- open_sol/solvers/: lines 2123-2147
+- open_sol/thin_film/: lines 2149-2155
+- open_sol/viz/: lines 2157-2175
+- open_sol/web/: lines 2177-2214
 
 ## open_sol/
 
@@ -582,6 +582,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_shape.py`: The 'shape_region' feature shared by the EM physics that have it (em_fdfd_ez / em_fdfd_hz, em_fdtd_3d; em_eme_3d with the outline in the zx plane): its params, the core.shape_map.ShapeOutline they describe (tables whose entries are ...
 - `describe.py`: API reference generated from the registry, the spec dataclasses, the expression vocabulary, the material library and the templates: describe() gives markdown text or a JSON-able dict (CPU only, deterministic, ASCII).
 - `describe_brief.py`: Short views of the API reference (describe(topic, brief=True), and what the command shows of a long text): one line per part of a topic, params by name with unit and default, and without a topic every topic in one line.
+- `describe_goals.py`: The chapter 'goals' of the API reference: which physics type, study and features belong together for a goal ('how long does a vortex stay'), one table per family of goals, every name checked against the registry.
 - `describe_search.py`: Looking things up in the API reference without its exact topic name: a bare or partial name ('flux_monitor', 'heat.convection.h'), a name spelled otherwise, or words ('vortex trap light'), ranked over names, labels, help texts, result ...
 - `describe_tools.py`: The Python tools of the package for describe: every name that a scripting package exports (its __all__), with signature and docstring, read from the source text: no package is imported and no list of names is kept here.
 - `edge_cells.py`: Cells of a 2D grid that the outline of a drawn object may cross, found from the outlines alone, and the material at the fine samples of such cells: all samples of any other cell share one material, so one of them is enough ...
@@ -1961,6 +1962,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_estimates.py`: Memory and run-time estimates of the superfluid film types and the solve methods built on them, counted from static_profile (Newton on n film points), linear and modes (pencil of 2 n unknowns, 3 n with a film temperature).
 - `definition_filling.py`: Helium that fills holes, slots and gaps, in the film types that have a volume mesh ((r, z) outlines, 3D): the feature that says which objects are full, holes that fill and empty by themselves, the curvature energy of films on bent walls, ...
 - `definition_film_view.py`: The automatic result 'film_view' of every film type: what a picture of the solved film needs (film_view.py).
+- `definition_goals.py`: What to combine to detect and to hold vortices in a helium film: the goal table of the superfluid film types (describe goals).
 - `definition_light.py`: Light that traps vortices on flat superfluid films and on those of 3D solids: the features light_pattern (steady light as a pattern) and trap_table (where the film holds a vortex, how firmly and for how long).
 - `definition_light_coupling.py`: Topic 'light and waves' of the superfluid film types: the result light_coupling, which an eigenfrequency study gives by itself when the model has light (light_coupling.py).
 - `definition_light_heating.py`: Topic 'heat of light' of the superfluid film types: light_heating (absorbed light warms solid and film, and the heat pushes the film waves) and light_drive (a laser in a frequency response or a run in time), their validation.

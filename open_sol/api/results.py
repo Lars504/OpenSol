@@ -155,6 +155,14 @@ class Results(ResultsPages):
         its arrays are in result(). 'warnings' and 'errors' are lists of texts; `log` has the lines of log.txt."""
         return copy.deepcopy(self._data.summary)
 
+    @property
+    def warnings(self) -> list:
+        """Texts of the warnings of the run, a copy of summary()['warnings'] (also closed or loaded)."""
+        texts = self._data.summary.get('warnings')
+        if texts is None:   # the short report of a run that broke off has none: its log does
+            texts = [line.split('[warning] ', 1)[1] for line in self.log if '[warning] ' in line]
+        return list(texts)
+
     def field_names(self) -> list:
         """'physics.component' keys: every output field while live, else the saved ones."""
         if self.is_live:
@@ -224,6 +232,21 @@ class Results(ResultsPages):
         if not sectors or not sectors.get('labels'):
             return self.spec
         return dict(ordered_sector_specs(self.spec))[sectors['labels'][-1]]
+
+    def rows(self, physics, feature=None, **options) -> list:
+        """A table result (names and options as for result()) as one dict {column: value} per row; the units are in
+        result()['units']. ValueError, naming what to read, for a result that is no table."""
+        result = self.result(physics, feature, **options)
+        key, kind = '.'.join(_result_key_parts(physics, feature)), result.get('kind')
+        if 'columns' in result and 'rows' in result:
+            columns = result['columns']
+            if len(set(columns)) < len(columns):   # a dict would drop one of them
+                raise ValueError(f"{key!r} has two columns of one name: read result({key!r})['columns'] and ['rows']")
+            return [dict(zip(columns, row, strict=True)) for row in result['rows']]
+        if 'series' in result:
+            raise ValueError(f"{key!r} is a curve (kind {kind}), it has no rows: read result({key!r})['x'] and "
+                             f"['series'][NAME], NAME one of {', '.join(map(str, result['series']))}")
+        raise ValueError(f"{key!r} is a {kind} result, it has no rows: result({key!r}) has {', '.join(result)}")
 
     def result(self, physics, feature=None, **options) -> dict:
         """Feature result dict of (physics, feature) or one 'physics.feature' key (names in the model), arrays
@@ -439,7 +462,7 @@ class Results(ResultsPages):
         data = ResultsData(summary={}, fields={key: _SnapshotRecord(field_data)
                                                for key, field_data in state.fields.items()},
                            snapshots=list(snapshots), spec=value_spec)
-        value_results = Results(self.status, value_spec, None, None, None, [], data=data)
+        value_results = Results(self.status, value_spec, None, None, None, list(self.log), data=data)   # log: warnings
         value_results._is_sweep_value = True
         return value_results
 
