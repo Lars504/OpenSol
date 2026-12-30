@@ -16,40 +16,40 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/laser/: lines 475-482
 - open_sol/materials/: lines 484-553
 - open_sol/mesh_study/: lines 555-565
-- open_sol/method_compare/: lines 567-575
-- open_sol/model/: lines 577-734
-- open_sol/photonic_circuit/: lines 736-755
-- open_sol/photonic_link/: lines 757-771
-- open_sol/physics/: lines 773-777
-- open_sol/physics/acoustics/: lines 779-832
-- open_sol/physics/ale/: lines 834-840
-- open_sol/physics/em/: lines 842-994
-- open_sol/physics/em/solvers/: lines 996-1020
-- open_sol/physics/em3d/: lines 1022-1119
-- open_sol/physics/eme/: lines 1121-1142
-- open_sol/physics/fluid/: lines 1144-1175
-- open_sol/physics/heat/: lines 1177-1221
-- open_sol/physics/magnetic/: lines 1223-1389
-- open_sol/physics/mechanics/: lines 1391-1670
-- open_sol/physics/membrane/: lines 1672-1708
-- open_sol/physics/migration/: lines 1710-1718
-- open_sol/physics/moisture/: lines 1720-1728
-- open_sol/physics/nlfd/: lines 1730-1763
-- open_sol/physics/particles/: lines 1765-1773
-- open_sol/physics/pde/: lines 1775-1787
-- open_sol/physics/potential/: lines 1789-1882
-- open_sol/physics/semiconductor/: lines 1884-1956
-- open_sol/physics/species/: lines 1958-1967
-- open_sol/physics/superfluid/: lines 1969-2099
-- open_sol/plane_wave/: lines 2101-2107
-- open_sol/quantum/: lines 2109-2125
-- open_sol/quantum_well/: lines 2127-2134
-- open_sol/rcwa/: lines 2136-2145
-- open_sol/solvers/: lines 2147-2175
-- open_sol/thin_film/: lines 2177-2183
-- open_sol/times_report/: lines 2185-2190
-- open_sol/viz/: lines 2192-2211
-- open_sol/web/: lines 2213-2251
+- open_sol/method_compare/: lines 567-576
+- open_sol/model/: lines 578-735
+- open_sol/photonic_circuit/: lines 737-756
+- open_sol/photonic_link/: lines 758-772
+- open_sol/physics/: lines 774-778
+- open_sol/physics/acoustics/: lines 780-833
+- open_sol/physics/ale/: lines 835-841
+- open_sol/physics/em/: lines 843-995
+- open_sol/physics/em/solvers/: lines 997-1021
+- open_sol/physics/em3d/: lines 1023-1120
+- open_sol/physics/eme/: lines 1122-1143
+- open_sol/physics/fluid/: lines 1145-1176
+- open_sol/physics/heat/: lines 1178-1222
+- open_sol/physics/magnetic/: lines 1224-1390
+- open_sol/physics/mechanics/: lines 1392-1671
+- open_sol/physics/membrane/: lines 1673-1709
+- open_sol/physics/migration/: lines 1711-1719
+- open_sol/physics/moisture/: lines 1721-1729
+- open_sol/physics/nlfd/: lines 1731-1764
+- open_sol/physics/particles/: lines 1766-1774
+- open_sol/physics/pde/: lines 1776-1788
+- open_sol/physics/potential/: lines 1790-1883
+- open_sol/physics/semiconductor/: lines 1885-1957
+- open_sol/physics/species/: lines 1959-1968
+- open_sol/physics/superfluid/: lines 1970-2100
+- open_sol/plane_wave/: lines 2102-2108
+- open_sol/quantum/: lines 2110-2126
+- open_sol/quantum_well/: lines 2128-2135
+- open_sol/rcwa/: lines 2137-2146
+- open_sol/solvers/: lines 2148-2176
+- open_sol/thin_film/: lines 2178-2184
+- open_sol/times_report/: lines 2186-2194
+- open_sol/viz/: lines 2196-2215
+- open_sol/web/: lines 2217-2255
 
 ## open_sol/
 
@@ -570,6 +570,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `catalog.py`: The solver boxes of a model and the choices each of them has, read from the registry: every solver type that fills the box's role with every combination of its choice settings, kept where `roles.solver_misfit` admits it for this physics, ...
 - `child.py`: One case of a comparison in a process of its own: `python child.py CASE.json` runs the model of the case several times and writes RESULT.json beside it after every run
 - `differences.py`: Are the results of two runs of one model the same? The derived values, the eigenvalues (matched by nearest value) and the final fields (relative L2 on the same mesh) of a run against those of the reference run.
+- `module_series.py`: One command over the examples of a module: `run --module` measures each of them once more, `compare --module` runs one kind of solver step of each with every choice
 - `report.py`: What a comparison says: the times of a case, the choice that is fastest with the same results, how time and memory grow with the mesh, and the files of it (compare.json, .csv, .html, and lines for the terminal)
 - `runner.py`: Plans and runs a comparison: the model as written and with each choice of one solver box, at every size, one child process after the other
 - `targets.py`: What one comparison runs: a model loaded with its parameters, the sizes it is run at (as written, a finer mesh, or the values of one parameter), and the model of each choice with that solver assigned to the box.
@@ -2185,6 +2186,9 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 ## open_sol/times_report/
 
 - `__init__.py`: Where the time of many runs went (the command `times`): the record a self-test keeps of every run (records), the tables over all of them (tables) and their file, print and page (output).
+- `history.py`: First, previous and current run of a model, a module or everything, from the run history (history_store): what the page of the GUI and `times --history` show.
+- `history_output.py`: The files and the print of `times --history`: history.json (history.query, without the folders of the user), history.csv (one row per solver series) and history.html (the first, the previous and the current run of every series).
+- `history_store.py`: The run history of this machine: one compact record of every run of a model that has a file (command line, api.run of a path, Compute in the GUI, compare, self-tests), so that `history.query` can show the first, the previous and the ...
 - `output.py`: The files and the print of `times`: times.json (tables.build), times.csv (one row per run, step and phase) and times.html (every table, and time against size).
 - `records.py`: The times of the runs of a self-test: selftest_times.jsonl in the report folder, one JSON line per run, written as soon as the test of the run ends (a program that dies hours later leaves what it measured).
 - `tables.py`: The tables of `times` over the runs that records.read found: where the time went, what is slower than its peers, how the solvers grow, how good the prices of the machine profile are, iterations out of line, changes since an earlier run.
