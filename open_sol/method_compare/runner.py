@@ -411,6 +411,8 @@ def _selected(choices, settings):
     for choice in choices:
         if settings.choices and not any(matches(choice, pattern) for pattern in settings.choices):
             left_out.append((choice, 'not asked for'))
+        elif choice.on_request and not settings.choices:
+            left_out.append((choice, 'compared when it is named'))
         elif settings.precisions and choice.precision not in settings.precisions:
             left_out.append((choice, f'computes in {choice.precision} precision'))
         elif settings.checkout and not settings.choices:

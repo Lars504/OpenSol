@@ -11,6 +11,8 @@ from ..model.schema import (expected_auto_choice, fill_defaults, known_physics, 
                             solver_grid)
 from ..solvers.roles import SOLVER_ROLES, resolved_precision, solver_misfit, unavailable_reason
 
+PIVOTING = 'pivoting'   # sparse_direct.PIVOTING: a setting of host SuperLU, its other limits compared only when named
+SUPERLU = ('scipy_splu', 'superlu')
 LIBRARY_SETTINGS = ('back_end', 'factorization', 'coarse_back_end')   # each names a library for sparse factorisations
 AUTOMATIC = 'auto'
 _PROPER = ('Intel', 'MUMPS', 'GPU', 'Jacobi')   # keep their capital inside a text
@@ -33,7 +35,8 @@ class Box:
 @dataclass(frozen=True)
 class Choice:
     """One way to fill a box on one backend. label: short name, what --choices matches; text: the words of the settings
-    form; settings: those of the solver node to add; reason: why it cannot run here ('' when it can)."""
+    form; settings: those of the solver node to add; reason: why it cannot run here ('' when it can); on_request: run
+    only when --choices names it."""
     label: str
     text: str
     solver_type: str
@@ -42,6 +45,7 @@ class Choice:
     precision: str
     in_use: bool = False
     reason: str = ''
+    on_request: bool = False
 
     @property
     def row(self) -> str:
@@ -90,13 +94,22 @@ def text_of(solver_type, values) -> str:
 
 
 def _runs_as(values, solver_role, backend, grid) -> dict:
-    """values with an 'auto' library setting replaced by what it is expected to run as here."""
+    """values with an 'auto' library setting replaced by what it is expected to run as here, and a pivoting that changes
+    nothing (another library, or the default limit by choice) by 'auto'."""
     expected = expected_auto_choice(values, solver_role, backend, grid)
     values = values if expected is None else {**values, expected[0]: expected[1]}
     if values.get('coarse_back_end') == AUTOMATIC:
         from ..solvers.nedelec_krylov import coarse_back_end
         values = {**values, 'coarse_back_end': coarse_back_end(AUTOMATIC, backend)}
+    if PIVOTING in values and not _pivots(values):
+        values = {**values, PIVOTING: AUTOMATIC}
     return values
+
+
+def _pivots(values) -> bool:
+    """Whether these values ask host SuperLU for another pivot limit than its default."""
+    return (values.get(PIVOTING, AUTOMATIC) not in (AUTOMATIC, 'fast')
+            and any(values.get(name) in SUPERLU for name in LIBRARY_SETTINGS))
 
 
 def _size_decides(values, backend) -> bool:
@@ -163,7 +176,8 @@ def box_choices(spec, registry, box, backends=None, parameters=None, ask_device=
             varied = [param for param in solver_type.params if param.kind == 'choice']
             for combination in itertools.product(*(param.choices for param in varied)):
                 chosen = dict(zip((param.name for param in varied), combination))
-                if any(chosen.get(name) == AUTOMATIC for name in LIBRARY_SETTINGS):
+                if any(chosen.get(name) == AUTOMATIC for name in LIBRARY_SETTINGS) or (
+                        chosen.get(PIVOTING, AUTOMATIC) != AUTOMATIC and not _pivots(chosen)):
                     continue
                 settings = {**(kept if solver_type.name == used_type else {}), **chosen}
                 values = {**fill_defaults(solver_type.params, {}), **chosen}
@@ -173,9 +187,11 @@ def box_choices(spec, registry, box, backends=None, parameters=None, ask_device=
                     not_offered.append({'label': label, 'text': text_of(solver_type, values), 'backend': backend,
                                         'reason': misfit})
                     continue
+                in_use = backend == own_backend and label == box.in_use
                 choices.append(Choice(label, text_of(solver_type, values), solver_type.name, settings, backend,
-                                      _precision(solver_type, values), backend == own_backend and label == box.in_use,
-                                      no_device or unavailable_reason(solver_type, values, backend)))
+                                      _precision(solver_type, values), in_use,
+                                      no_device or unavailable_reason(solver_type, values, backend),
+                                      _pivots(chosen) and not in_use))
     choices.sort(key=lambda choice: (not choice.in_use, bool(choice.reason), choice.backend != own_backend))
     return choices, not_offered
 

@@ -110,11 +110,14 @@ def _title(record, kind, rest) -> str:
 
 
 def method_name(solver) -> str:
-    """'pcg multigrid, double, cpu': the solver type, the settings in words (the back end that ran, not 'auto')."""
+    """'pcg multigrid, double, cpu': the solver type, the settings in words (the back end that ran, not 'auto'; the
+    pivot threshold where host SuperLU ran)."""
     settings, counters = solver['settings'], solver['counters']
     words = [counters.get('back_end') or counters.get('linear_back_end')]
     words += [value for name, value in settings.items() if isinstance(value, str) and 'precision' not in name
-              and name not in ('back_end', 'factorization') and value != 'auto']
+              and name not in ('back_end', 'factorization', 'pivoting') and value != 'auto']
+    if counters.get('pivot_threshold') is not None:
+        words.append(f"pivot {counters['pivot_threshold']:g}")
     return ', '.join((' '.join([solver['type'], *dict.fromkeys(str(word) for word in words if word)]),
                       solver['precision'], solver['backend']))
 

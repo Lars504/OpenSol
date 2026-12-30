@@ -45,11 +45,11 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/quantum/: lines 2112-2128
 - open_sol/quantum_well/: lines 2130-2137
 - open_sol/rcwa/: lines 2139-2148
-- open_sol/solvers/: lines 2150-2178
-- open_sol/thin_film/: lines 2180-2186
-- open_sol/times_report/: lines 2188-2196
-- open_sol/viz/: lines 2198-2217
-- open_sol/web/: lines 2219-2258
+- open_sol/solvers/: lines 2150-2179
+- open_sol/thin_film/: lines 2181-2187
+- open_sol/times_report/: lines 2189-2197
+- open_sol/viz/: lines 2199-2218
+- open_sol/web/: lines 2220-2259
 
 ## open_sol/
 
@@ -2169,6 +2169,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `reduced_basis.py`: Residual-checked reduced basis of a parameter sweep of sparse systems A(p) x = b(p) (the FDFD wavelength sweeps of a frequency_domain study, sweep_method 'reduced'): each point first tries the minimal-residual solution in the span of ...
 - `residual_check.py`: The true relative residual ||b - A x|| / ||b|| of the solves of a run, for the comparison of solver choices (method_compare): inside `collecting()` every solve of a linear solver box whose runtime has matrix, right-hand side and solution ...
 - `roles.py`: Solver roles, SolverRole (what a physics hands out), SolverType (what a solver fills), ResolvedSolver, plus the one fit rule `solver_misfit`
+- `rounding.py`: What the rounding of a host SuperLU with its default pivoting does to a resonance, and when a run says so.
 - `selftests.py`: CPU vs GPU parity self-tests of the solver runtimes: pcg, sparse_direct and line_block on small synthetic 2D grid operators, each backend against a scipy reference, the cuDSS eigen factorization against SuperLU and the cuDSS sparse_direct ...
 - `selftests_bloch_basis.py`: Self-test of solvers.bloch_basis: bands from a few full solves against dense eigenvalues at every Bloch vector, on a 1D chain (lossless and lossy) and on a 2D curl-curl operator with its static gradients
 - `solve_steps.py`: Solve-method steps of the solver jobs (core.solve_method.MethodStep), worded once for every physics: a memory estimator puts them between its own steps (assembly before, fields after), so the same solver reads the same in every solve flow

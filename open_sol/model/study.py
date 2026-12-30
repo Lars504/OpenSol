@@ -25,7 +25,7 @@ from ..core.solver_base import ResultNotSolved
 from ..core.time_estimate import format_seconds, merge_time_checks, time_check, time_check_warnings
 from ..core.wavelengths import resolved_wavelengths, wavelength_label
 from ..coupling.runner import LoopTimes, coupling_span
-from ..solvers import cudss_factor
+from ..solvers import cudss_factor, rounding
 from ..solvers.cudss_factor import cudss_orderings_kept
 from ..solvers.host_direct import host_analyses_kept
 from ..solvers.roles import resolved_precision
@@ -34,8 +34,9 @@ from .builder import build as build_model, external_memory_record, run_memory_re
 from .meshing import element_meshes_kept
 from .definition_helpers import SNAPSHOT_BYTE_LIMIT, SNAPSHOT_PIXELS, around_resonance, wavelength_range_issues
 from .expressions import evaluate_parameters, evaluate_scalar
-from .schema import (FREQUENCY_DOMAIN_STUDY, MODE_ANALYSIS_STUDY, RESULT_KINDS, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
-                     Issue, Param, StudyType, get_registry, known_physics, node_label, resolve_values, solver_backend)
+from .schema import (FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY, MODE_ANALYSIS_STUDY, RESULT_KINDS,
+                     STATIONARY_STUDY, TIME_DEPENDENT_STUDY, Issue, Param, StudyType, get_registry, known_physics,
+                     node_label, resolve_values, solver_backend)
 from ..core import host_memory
 from .session import (LIVE_SOLUTION, ScalarNotReported, SelectedSolution, Snapshot, StoredSolution, blank_field,
                       earlier_derived_names, live_snapshot_index, snapshot_solution_names, solution_bytes)
@@ -1141,6 +1142,8 @@ def _run_built(session, spec, registry, emit, control, service):
     summary['time_check'] = _time_check(session, summary, emit)
     session.run_finished = True
     tell_result_warnings(session, {})   # what the solvers added while the derived values were computed
+    _tell_driven_rounding(session, [derived[value.name] for value in spec.derived_values
+                                    if value.fit.rstrip('0123456789').rstrip('_') == 'q'], emit)
     return summary
 
 
@@ -2413,11 +2416,48 @@ _FEEDBACK_ROUNDS_PARAM = Param(
         'the main solve are repeated until they agree.\n\nUsed only when the main solution feeds a background physics.')
 
 
-def _log_eigen_solve(name, eigen_solve, emit):
-    """Info line of an eigen solve's summary() and a warning per info['warnings'] entry of physics `name`."""
+def _log_eigen_solve(session, name, eigen_solve, emit):
+    """Info line of an eigen solve's summary() and a warning per info['warnings'] entry of physics `name`; a warning
+    where the rounding of its SuperLU reaches a high Q (a lower bound, q_factor = q_limit, is no Q)."""
     emit(LogEvent('info', f'{name}: {eigen_solve.summary()}'))
     for warning in eigen_solve.info['warnings']:
         emit(LogEvent('warning', f"physics '{name}': {warning}"))
+    quality = rounding.high_quality(
+        resonance.q_factor for resonance in getattr(eigen_solve, 'resonances', ())
+        if resonance.q_factor != getattr(resonance, 'q_limit', None))
+    if quality and _ran_default_superlu(session, name, 'eigen'):
+        runtime = session.context.solver_records[name]['eigen'].runtime
+        _tell_rounding(session, name, rounding.quality_text(quality, 'eigen', runtime), emit)
+
+
+def _ran_default_superlu(session, name, role) -> bool:
+    built = session.context.solver_records.get(name, {}).get(role)
+    return built is not None and rounding.default_superlu(built.runtime)
+
+
+def _tell_rounding(session, name, text, emit) -> None:
+    """A warning of solvers.rounding, one per run_study."""
+    log = session.warning_log
+    if log is not None:
+        if log.rounding_told:
+            return
+        log.rounding_told = True
+    emit(LogEvent('warning', f"physics '{name}': {text}"))
+
+
+def _tell_driven_rounding(session, qualities, emit) -> None:
+    """In a study of driven frequencies: the warning of solvers.rounding for a solve that was close to a resonance by
+    its own residual, else for a high fitted Q among `qualities`."""
+    if session.spec.study.type not in (FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY):
+        return
+    for name in session.physics:
+        if not _ran_default_superlu(session, name, 'linear'):
+            continue
+        runtime, quality = session.context.solver_records[name]['linear'].runtime, rounding.high_quality(qualities)
+        if runtime.superlu_residual > rounding.ERROR_LIMIT:
+            _tell_rounding(session, name, rounding.closeness_text(runtime, quality), emit)
+        elif quality:
+            _tell_rounding(session, name, rounding.quality_text(quality, 'linear', runtime), emit)
 
 
 def tell_unabsorbing_materials(session, name, resonances, emit) -> None:
@@ -3177,6 +3217,7 @@ class _WarningLog:
         self._emit = emit
         self._times = times
         self._messages = {}       # message -> level, but for those of tell()
+        self.rounding_told = False   # _tell_rounding: one of its warnings per run
         self._told = {}           # lines of tell() -> level: equal texts of two results are two lines
 
     def __call__(self, event):
@@ -3232,6 +3273,8 @@ def tell_result_warnings(session, results) -> None:
         for level, entry in (('warning', 'warnings'), ('info', 'notes')):
             for text in result.get(entry) or ():
                 log.tell(level, key, text)
+    if fitted := [result['Q_s'] for result in results.values() if 'Q_s' in result]:   # Butterworth-Van Dyke fits
+        _tell_driven_rounding(session, fitted, log)
 
 
 class _FixedPointMonitor:

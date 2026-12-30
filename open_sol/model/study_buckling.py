@@ -50,7 +50,7 @@ def _solve_buckling_snapshots(session, solved, values, recorder, live, emit, con
     k: load factor = ...' -> (status, largest count)."""
     def solve(name, solver):
         buckling = solver.solve_buckling(int(values['n_modes']))
-        _log_eigen_solve(name, buckling, emit)
+        _log_eigen_solve(session, name, buckling, emit)
         return [mode.text() for mode in buckling.modes]
 
     return _numbered_snapshots(session, solved, solve, lambda solver, number: solver.select_buckling_mode(number),

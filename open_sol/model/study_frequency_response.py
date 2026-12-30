@@ -144,7 +144,7 @@ def find_window(session, solved, values, emit_stage, emit, control, service, ope
                                                            'frequency window', 'search'))
     with run_times.work(name, 'resonances'):
         solve, shapes, qualities = runner.physics[name].solve_window_resonances(values['window_modes'])
-    _log_eigen_solve(name, solve, emit)
+    _log_eigen_solve(session, name, solve, emit)
     window = opened(session, values, name, solve, shapes, emit,
                     lambda number: (qualities[number - 1], RESONANCE_SOURCE))
     emit_stage(_count_progress(runner, 1.0, 1, wall_start, 'frequency window set', 'search'))

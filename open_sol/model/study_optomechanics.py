@@ -128,7 +128,7 @@ def solve_optical_stage(session, optical, modes, values, emit, control, service)
         else:
             with run_times.work(name, 'optical modes'):
                 eigen_solve = solver.solve_eigenfrequencies(values['n_optical_resonances'])
-            _log_eigen_solve(name, eigen_solve, emit)
+            _log_eigen_solve(session, name, eigen_solve, emit)
             tell_unabsorbing_materials(session, name, eigen_solve.resonances, emit)
             if number <= len(eigen_solve.resonances):
                 solver.select_resonance(number)
@@ -195,7 +195,7 @@ def solve_mechanical_stage(session, mechanical, values, recorder, live, emit, co
                     told.add(text)
         join_modes(name, solver, runner.physics, emit)
         eigen_solve = solver.solve_eigenfrequencies(values['n_mechanical_modes'])
-        _log_eigen_solve(name, eigen_solve, emit)
+        _log_eigen_solve(session, name, eigen_solve, emit)
         tables = [coupling.evaluate(coupled_light(runner.physics, coupling), solver) for coupling in lit]
         for coupling in solver.optomechanical_couplings:
             if coupling.name in absent:

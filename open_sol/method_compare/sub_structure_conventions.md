@@ -5,6 +5,8 @@ Root rules: structure_conventions.md. `compare` on the command line and the 'Com
 
 - No hand-kept list of solvers: `catalog` asks the registry and the solver rules of `model.schema`. A new solver type or
   setting appears by itself; only a setting that is a choice of method (not a tolerance) belongs in `catalog`.
+- `Choice.on_request` (the stricter SuperLU `pivoting`) runs only when `--choices` or the dialog names it:
+  `--choices 'sparse_direct:scipy_splu*'` puts them side by side.
 - Nothing imports this package except `__main__`, `web` (inside functions) and its self-test (contract
   `method_compare_on_top`).
 - `child.py` is run as a file, with the open_sol of `code_folder` (`--checkout`: another version): only the standard

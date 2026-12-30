@@ -399,14 +399,13 @@ class Chart:
 
     def _solved(self, given, values, load):
         """Solution with these values at the dofs `given`."""
-        import scipy.sparse.linalg
+        from ...solvers.sparse_direct import _host_superlu, superlu_solve
         free = np.setdiff1d(np.arange(self.space.count), given)
         result = np.zeros(self.space.count)
         result[given] = values
         if self._factor is None or not np.array_equal(self._factor[0], free):
-            self._factor = free, scipy.sparse.linalg.splu(self.stiffness[free][:, free], permc_spec='MMD_AT_PLUS_A',
-                                                          diag_pivot_thresh=0.0, options={'SymmetricMode': True})
-        result[free] = self._factor[1].solve((load - self.stiffness @ result)[free])
+            self._factor = free, _host_superlu(self.stiffness[free][:, free].tocsc(), pivot_threshold=0.0)
+        result[free] = superlu_solve(self._factor[1], (load - self.stiffness @ result)[free])
         return result
 
     def _curvature(self) -> tuple:

@@ -559,6 +559,8 @@ _EIGEN_HOST_DIRECT_COUNTERS = (('host_direct_analyses', 'eigen_host_direct_analy
                                ('host_direct_refinement_steps', 'eigen_refinement_steps', 0),
                                ('host_direct_threads', 'eigen_host_direct_threads', None))
 
+_EIGEN_SUPERLU_COUNTERS = ('pivot_threshold', 'superlu_repeats', 'superlu_refined_factors')   # kept as they are
+
 
 class ArpackShiftInvertSolver:
     """EigenSolver of 'arpack_shift_invert': factorize_host(A - sigma B) and eigs(matvec of (A - sigma B)^-1 B) with the
@@ -569,10 +571,11 @@ class ArpackShiftInvertSolver:
     that runtime to SuperLU for good (B1b, SparseDirectSolver.fall_back; fallback_refusal its A4 hook). auto_by_size (an
     'auto' of the cpu backend): undecided, answering 'superlu', until hint_unknowns decides once by the first operator's
     size and symmetry; a PARDISO refusal then falls back likewise. device_arnoldi (a gpu model runtime): eigs runs the
-    device Krylov-Schur around host matvecs too (device_arnoldi_fits)."""
+    device Krylov-Schur around host matvecs too (device_arnoldi_fits). pivoting: sparse_direct.PIVOTING."""
 
     def __init__(self, tolerance=0.0, subspace_size=0, label=None, factorization='superlu',
-                 fallback_factorization=None, mixed_min_unknowns=0, device_arnoldi=False, auto_by_size=False):
+                 fallback_factorization=None, mixed_min_unknowns=0, device_arnoldi=False, auto_by_size=False,
+                 pivoting='auto'):
         if not (float(tolerance) >= 0.0 and int(subspace_size) >= 0):
             raise ValueError(f'need tolerance >= 0 and subspace_size >= 0, got {tolerance!r}, {subspace_size!r}')
         if factorization not in FACTORIZATIONS:
@@ -587,6 +590,7 @@ class ArpackShiftInvertSolver:
         self.tolerance = float(tolerance)
         self.subspace_size = int(subspace_size)
         self.fallback_factorization = fallback_factorization
+        self.pivoting = pivoting
         self.label = label if label is not None else (lambda: 'arpack_shift_invert')
         # the factorisations: cuDSS needs the gpu, the others take host matrices on either backend; the ShiftPencils'
         # DevicePencils too (factorize_pencil)
@@ -613,7 +617,7 @@ class ArpackShiftInvertSolver:
         runtime = TimedDirectSolver(back_end=_back_end_of(factorization), label=self.label,
                                     backend='gpu' if factorization in CUDSS_FACTORIZATIONS else 'cpu',
                                     fallback_back_end=None if fallback is None else _back_end_of(fallback),
-                                    setting='factorization')
+                                    setting='factorization', pivoting=self.pivoting)
         runtime.flow_step = self._flow_step
         return runtime
 
@@ -657,6 +661,15 @@ class ArpackShiftInvertSolver:
     @fallback_refusal.setter
     def fallback_refusal(self, hook):
         self._runtime.fallback_refusal = hook
+
+    @property
+    def n_superlu_factors(self) -> int:
+        """Shift factorisations by host SuperLU (without the counting ones)."""
+        return self._runtime.n_superlu_factors
+
+    @property
+    def superlu_rows_swapped(self) -> bool:
+        return self._runtime.superlu_rows_swapped
 
     @property
     def n_auto_fallbacks(self) -> int:
@@ -1274,6 +1287,7 @@ class ArpackShiftInvertSolver:
                     'eigen_seconds': self.total_eigen_seconds,
                     'eigen_factor_seconds': runtime['factor_seconds'] + self._own_factor_seconds,
                     'eigen_reused_orderings': runtime['reused_orderings']}
+        counters.update({key: runtime[key] for key in _EIGEN_SUPERLU_COUNTERS if key in runtime})
         if self.single_basis_polished or self.single_basis_unpolished:
             counters.update(eigen_single_basis_polished=self.single_basis_polished,
                             eigen_single_basis_unpolished=self.single_basis_unpolished)

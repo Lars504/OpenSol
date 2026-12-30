@@ -47,7 +47,7 @@ def direct_text(factorization):
 
 
 # Curl-curl operators K - k0^2 M: eliminating the edges around a grid node leaves the last one the pivot k0^2 M alone (K
-# is blind to gradients), ~(k h)^2 of its column. Below sparse_direct's pivot threshold 0.1 (20 or more cells per
+# is blind to gradients), ~(k h)^2 of its column. Below sparse_direct's pivot threshold 0.01 (over 60 cells per
 # wavelength) SuperLU then swaps rows, which breaks the elimination order: 1.24e5 BOR unknowns at (k h)^2 = 0.025 took
 # 184 s and 2.8 GiB, 2.7 s and 0.3 GiB with every pivot on the diagonal (residual 4e-13). cuDSS and PARDISO keep the
 # diagonal alike. Here and not in sparse_direct, whose edits outdate the stored machine profiles.
@@ -341,7 +341,7 @@ class HostFDFDBase:
             self._release_kept_cudss()
             start = time.perf_counter()
             factorization = None
-            if symmetric_by_construction:
+            if symmetric_by_construction and linear.pivoting in ('auto', 'fast'):   # else the limit that was asked for
                 factorization = diagonal_pivot_factorization(operator, linear.orderings)
             factorization = (linear.factorize_host(operator) if factorization is None
                              else linear.counted(factorization, start))
