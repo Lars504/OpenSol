@@ -53,6 +53,8 @@ import time
 
 import numpy as np
 
+from .step_times import SET_UP, SOLVE, timed
+
 COARSE_BACK_ENDS = ('auto', 'scipy_splu', 'cudss', 'cudss_mixed', 'mumps', 'pardiso')
 ITERATIONS_GUESS = 60         # GMRES iterations per column (run-time recipe; uncalibrated)
 COARSE_YEE_FRACTION = 0.08    # coarse factor size / the degree-2 operator's Yee-equivalent unknowns (edges / 2 (edges +
@@ -112,6 +114,7 @@ class NedelecKrylovSolver:
         self.label = label if label is not None else (lambda: 'nedelec_krylov')
         # (physics name, role) of the iteration log stream (the role factory sets it; None: the label names it)
         self.iteration_owner = None
+        self.flow_step = None   # step_times
         resolved = coarse_back_end(coarse_back_end_choice, backend)
         self.coarse = SparseDirectSolver(back_end=resolved, label=lambda: f'{self.label()} (coarse degree-1 factor)',
                                          backend=backend,
@@ -122,6 +125,7 @@ class NedelecKrylovSolver:
         self._counters = {'preparations': 0, 'columns': 0, 'iterations': 0, 'prepare_seconds': 0.0,
                           'solve_seconds': 0.0}
 
+    @timed(SET_UP)
     def prepare(self, operator, row_scale, prolongation, symmetric, potential=None, shift_operator=None):
         """KrylovSolve of the free-dof operator A (host scipy CSR, complex) with the caller's row scale (n,) and the
         degree-2 <- degree-1 prolongation P (host CSR (n, n_c)) on the free dofs: coarse factor of P^T A_b P, the
@@ -188,6 +192,7 @@ class KrylovSolve:
         import scipy.sparse
         from .cudss_factor import is_cudss_factor
         self.solver = solver
+        self.flow_step = solver.flow_step
         self.factor = factor
         self._device_coarse = solver.backend == 'gpu' and is_cudss_factor(factor)   # coarse solves stay on the device
         self.host_bytes = factor.host_bytes or solver.coarse.host_bytes
@@ -388,6 +393,7 @@ class KrylovSolve:
                                'relative residual |b - A x| / |b| (GMRES estimate)', tolerance=solver.tolerance,
                                nested=True)
 
+    @timed(SOLVE)
     def solve_host_block(self, rhs) -> np.ndarray:
         """(n, k) complex128 solutions of the (n, k) host right-hand sides (one GMRES per column; the iterations per
         column land in the solver's last_iterations)."""

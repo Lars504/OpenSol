@@ -10,6 +10,8 @@ import time
 
 import numpy as np
 
+from .step_times import FACTORISE, SET_UP, SOLVE, span, timed
+
 # precision -> (work complex dtype, work real dtype); residuals are always complex128
 PRECISION_DTYPES = {'mixed': (np.complex64, np.float32), 'double': (np.complex128, np.float64)}
 REFINEMENT_TOLERANCE = 1e-9     # refine while some shift has ||r|| / ||b|| above this
@@ -360,6 +362,7 @@ class LineBlockSolver:
         self.max_chunk_shifts = int(max_chunk_shifts)
         self.debug = bool(debug)
         self.label = label if label is not None else (lambda: 'line_block')
+        self.flow_step = None   # step_times
         self.layout = None
         self.n_batches = 0
         self.n_shifts = 0
@@ -394,6 +397,7 @@ class LineBlockSolver:
         """Coefficient columns of the bound family: diagonal terms, then matrix terms."""
         return int(self._terms.shape[0]) + len(self._matrix_device)
 
+    @timed(SET_UP, sync=True)
     def set_operator(self, operator, layout, diagonal_terms, owner=None, matrix_terms=()) -> None:
         """Bind the host scipy sparse K (n x n, block-tridiagonal in `layout`: ValueError otherwise), the diagonal
         terms M_i ((n,) each, may be none) and the host sparse matrix terms N_j (block-tridiagonal like K) of the family
@@ -566,15 +570,16 @@ class LineBlockSolver:
         chunk = self.chunk_size(coefficients.shape[0], rhs.shape[0])
         for start in range(0, coefficients.shape[0], chunk):
             start_time = time.perf_counter()
-            solutions, relative = self._solve_chunk(cp.asarray(coefficients[start:start + chunk]), rhs3, rhs_norms)
-            accepted = np.isfinite(relative) & (relative <= self.accept_tolerance)
-            self.n_batches += 1
-            self.n_shifts += relative.size
-            self.n_rejected += int(np.count_nonzero(~accepted))
-            if accepted.any():
-                self.worst_accepted_residual = max(self.worst_accepted_residual, float(relative[accepted].max()))
-            host_solutions = to_host(solutions)   # the copy waits for the device: the chunk's wall time is complete
-            del solutions   # release the chunk's device arrays before the next chunk
+            with span(self.flow_step, SOLVE):
+                solutions, relative = self._solve_chunk(cp.asarray(coefficients[start:start + chunk]), rhs3, rhs_norms)
+                accepted = np.isfinite(relative) & (relative <= self.accept_tolerance)
+                self.n_batches += 1
+                self.n_shifts += relative.size
+                self.n_rejected += int(np.count_nonzero(~accepted))
+                if accepted.any():
+                    self.worst_accepted_residual = max(self.worst_accepted_residual, float(relative[accepted].max()))
+                host_solutions = to_host(solutions)   # the copy waits for the device: the chunk's wall time is complete
+                del solutions   # release the chunk's device arrays before the next chunk
             self.total_shift_seconds += time.perf_counter() - start_time
             yield start, host_solutions, relative, accepted
 
@@ -607,6 +612,7 @@ class LineBlockSolver:
         norms = cp.linalg.norm(rhs3, axis=2)
         return cp.where(norms > 0.0, norms, 1.0)
 
+    @timed(SOLVE)
     def _factor_solve(self, chunk, rhs):
         """(host solution (n,), relative residual, accepted) of one single-shift chunk for a host rhs (n,)."""
         from ..core.backend import to_host
@@ -639,6 +645,7 @@ class LineBlockSolver:
                                    'final_residual': float(np.nanmax(relative))})
         return solution, relative
 
+    @timed(FACTORISE, sync=True)
     def _factor_chunk(self, coefficients, operators=None, kept=False):
         """_Chunk (equilibration scales, block inverses; kept: + G_k / H_k) of backend complex128 coefficients (n_c,
         n_terms); `operators`: the _ShiftOperators of a factorize_operators batch (coefficients (n_c, 0))."""

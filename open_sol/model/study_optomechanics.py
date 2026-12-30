@@ -4,6 +4,7 @@ resonances), the vibration modes (film waves), the g0 tables, then one labelled 
 
 import math
 
+from ..core import run_times
 from .schema import OPTOMECHANICS_STUDY, STATIONARY_STUDY, Issue, Param, StudyType
 from .solver_hooks import EigenfrequencySolver, ModeSolver, OpticalLoadSolver, OptomechanicalSolver
 from .study import (LogEvent, _background_fixed_point_params, _background_stage, _count_progress,
@@ -117,14 +118,16 @@ def solve_optical_stage(session, optical, modes, values, emit, control, service)
                              f'Solving the optical modes of {name}; stopping waits for this solve', 'eigen solve'))
         number = modes[name]
         if isinstance(solver, ModeSolver):
-            count = solver.solve_modes()
+            with run_times.work(name, 'optical modes'):
+                count = solver.solve_modes()
             summary = solver.solve_summary()
             if summary:
                 emit(LogEvent('info', f'{name}: {summary}'))
             if count:
                 solver.select_mode(number)
         else:
-            eigen_solve = solver.solve_eigenfrequencies(values['n_optical_resonances'])
+            with run_times.work(name, 'optical modes'):
+                eigen_solve = solver.solve_eigenfrequencies(values['n_optical_resonances'])
             _log_eigen_solve(name, eigen_solve, emit)
             tell_unabsorbing_materials(session, name, eigen_solve.resonances, emit)
             if number <= len(eigen_solve.resonances):

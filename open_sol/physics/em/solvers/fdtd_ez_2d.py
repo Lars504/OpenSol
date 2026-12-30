@@ -3,6 +3,7 @@ Lorentz poles, PEC masks and J.E loss accounting."""
 import numpy as np
 
 from ....core.constants import EPS0
+from ....core.run_times import step_part
 from ..placement import PERMITTIVITY_ARRAYS
 from . import fdtd_ez_2d_kernels as _kernels
 from ..materials import LazyState, material_state
@@ -110,42 +111,46 @@ class FDTDEngine2D_Ez(_YeeEngine2DBase):
             return
 
         self.update_h()
-        for source, launches in schedule.entries:   # tabled launches or the eager injection, in source order
-            if launches is not None:
-                for launch in launches[0]:
-                    launch()
-            elif hasattr(source, 'inject_h'):
-                source.inject_h(fields.hx, fields.hy)
-            elif hasattr(source, 'inject_magnetic'):
-                source.inject_magnetic(fields, t_start)
+        with step_part('sources'):
+            for source, launches in schedule.entries:   # tabled launches or the eager injection, in source order
+                if launches is not None:
+                    for launch in launches[0]:
+                        launch()
+                elif hasattr(source, 'inject_h'):
+                    source.inject_h(fields.hx, fields.hy)
+                elif hasattr(source, 'inject_magnetic'):
+                    source.inject_magnetic(fields, t_start)
         # The pmc H rows are pinned again after the magnetic injections (as H_z does).
         if repin_walls:
-            for field_set in self._field_sets:
-                self._repin_h_walls(field_set)
+            with step_part('walls'):
+                for field_set in self._field_sets:
+                    self._repin_h_walls(field_set)
 
         self.update_e()
 
-        for source, launches in schedule.entries:
-            if launches is not None:
-                for launch in launches[1]:
-                    launch()
-            elif hasattr(source, 'inject_e'):
-                source.inject_e(fields.ez, t_half)
-            elif hasattr(source, 'inject_electric'):
-                source.inject_electric(fields, t_half)
-            else:
-                source.inject(fields.ez, t_half)
-        self._inject_imaginary_sources(schedule, t_half)
+        with step_part('sources'):
+            for source, launches in schedule.entries:
+                if launches is not None:
+                    for launch in launches[1]:
+                        launch()
+                elif hasattr(source, 'inject_e'):
+                    source.inject_e(fields.ez, t_half)
+                elif hasattr(source, 'inject_electric'):
+                    source.inject_electric(fields, t_half)
+                else:
+                    source.inject(fields.ez, t_half)
+            self._inject_imaginary_sources(schedule, t_half)
 
-        if self._out_of_plane_source is not None:   # inject_source('ez_source', ...)
-            fields.ez += self._out_of_plane_source
+            if self._out_of_plane_source is not None:   # inject_source('ez_source', ...)
+                fields.ez += self._out_of_plane_source
         # The outer-face rows are pinned again after injection (as H_z does), so a source value in the outermost
         # cell of a pec / pmc / mirror face does nothing and a mirror image follows a source next to its plane.
         # ca = cb = 0 already pins the PEC cells through the update; the keep catches injections and wall re-pins there.
-        for field_set in self._field_sets:
-            if repin_walls:
-                self._repin_e_walls(field_set)
-            self._apply_pec_keeps(field_set)
+        with step_part('walls'):
+            for field_set in self._field_sets:
+                if repin_walls:
+                    self._repin_e_walls(field_set)
+                self._apply_pec_keeps(field_set)
         self._finish_step(t_full, monitors, self._probes_need_resample(
             sources, t_half, repin_walls, self._out_of_plane_source is not None), schedule, False)
 

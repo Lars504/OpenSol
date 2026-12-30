@@ -73,6 +73,12 @@ Records, recipes and steps:
 - `SparseDirectSolver.count_recycled` is the one counter of re-solves on an earlier factor. `gmres_iterations` counts
   every Krylov iteration, CG too; the name stays for stored summaries.
 
+## Run times (`step_times.py`, `timed_direct.py`; core sub file "Run times")
+- A runtime with a class attribute `flow_step = None` gets the step key of its box from `model.builder`; its set-up,
+  factorise, solve and search methods carry `step_times.timed`. A runtime that wraps another hands the key on.
+- The sparse_direct family is timed from outside by `TimedDirectSolver` (those files are hashed): a new factorise entry
+  point or solve method of a factor joins the lists there, a new factor class its `_TIMED_CLASSES`.
+
 ## Iteration log streams (definition.py; core sub file "Iteration log")
 - The create of an iterating runtime sets `iteration_owner = (physics, role)`: the stream key and plot title.
 - Not recorded on purpose: ARPACK (scipy has no callback per iteration), the refinement in sparse_direct / cudss_factor

@@ -241,6 +241,43 @@ def _check_clock(checks):
                and 'dumps' not in names['work:em'], value=names)
 
 
+def _check_solver_spans(checks):
+    """Direct solver: factorisations and solves (a block of 3 counts 3) under its box, equal results."""
+    import numpy as np
+    import scipy.sparse
+
+    from ..core import run_times
+    from ..core.step_graphs import StepGraphCache
+    from ..solvers.sparse_direct import SparseDirectSolver
+    from ..solvers.timed_direct import TimedDirectSolver
+    step = run_times.solver_step('heat', 'linear')
+    matrix = scipy.sparse.diags([-1.0, 4.0, -1.5], [-1, 0, 1], shape=(30, 30), format='csr')
+    block = np.random.default_rng(0).random((30, 3))
+    timed = TimedDirectSolver(back_end='scipy_splu', backend='cpu')
+    timed.flow_step = step
+    plain = SparseDirectSolver(back_end='scipy_splu', backend='cpu').factorize_host(matrix, real=True)
+    with run_times.recording('functions') as times:
+        factor = timed.factorize_host(matrix, real=True)
+        solutions = factor.solve_host(block[:, 0]), factor.solve_host_block(block)
+        timed.factorize_host(matrix, real=True).solve_host(block[:, 1])   # the factor lives in this line only
+    record = times.record()
+    phases = record['steps'][step]['phases']
+    checks.add('direct_solver_calls', {name: phase['calls'] for name, phase in phases.items()}
+               == {'factorise': 2, 'solve': 5}, value=str(phases))
+    checks.add('direct_solver_equal', np.array_equal(solutions[0], plain.solve_host(block[:, 0]))
+               and np.array_equal(solutions[1], plain.solve_host_block(block)))
+    checks.add('direct_solver_functions', any('splu' in row[1] or 'SuperLU' in row[1]
+                                              for row in record['functions'][step]['rows']),
+               value=[row[1] for row in record['functions'][step]['rows']][:12])
+    parts = {}
+    for level in ('basic', 'split'):
+        with run_times.recording(level) as times, run_times.span('work:em', 'step'), run_times.step_part('walls'):
+            pass
+        parts[level] = sorted(times.record()['steps']['work:em']['phases'])
+    checks.add('step_parts_at_split_only', parts == {'basic': ['step'], 'split': ['step', 'walls']}, value=str(parts))
+    checks.add('no_graphs_on_the_cpu', not StepGraphCache(np, 1, 'test').enabled)
+
+
 def _check_runs(checks):
     """A small real run and one whose build fails."""
     from ..core import run_times
@@ -249,7 +286,8 @@ def _check_runs(checks):
     spec = make_template('heated_slab')
     spec.solver_defaults.backend = 'cpu'
     events = []
-    release_session(None, run_study(spec, events.append, RunControl(live_results=False, keep_solutions=False)))
+    release_session(None, run_study(spec, events.append, RunControl(live_results=False, keep_solutions=False,
+                                                                       timing_runs=2)))
     summary = events[-1].summary if isinstance(events[-1], StudyFinished) else {}
     record = summary.get('run_times')
     run_times.check(record)
@@ -257,6 +295,12 @@ def _check_runs(checks):
     build = record['parts']['build']
     checks.add_bound('wall_time', abs(summary['wall_time'] - record['wall_seconds']), 0.05)
     checks.add_bound('build_covered', build['not_covered_seconds'] / build['seconds'], 0.5)
+    checks.add('timed_twice', [entry['cold'] for entry in record['repeats']] == [True, False]
+               and record['repeats'][1]['wall_seconds'] == record['wall_seconds'], value=record['repeats'])
+    host = record['memory']['host']
+    checks.add('memory_and_machine', record['machine']['threads'] >= 1 and 'scipy' in record['machine']['versions']
+               and (host['peak_bytes'] is None or host['peak_bytes'] >= host['baseline_bytes'] > 0),
+               value=record['memory'])
     checks.add('nothing_unplaced', run_times.UNPLACED_STEP not in record['steps'], value=sorted(record['steps']))
 
     def failing_build(*_arguments, **_options):
@@ -296,6 +340,7 @@ def _check_examples(checks):
 def _check_run_times(_results_by_name):
     checks = SubChecks()
     _check_clock(checks)
+    _check_solver_spans(checks)
     _check_examples(checks)
     _check_runs(checks)
     return checks.result()
@@ -308,7 +353,8 @@ RUN_TIMES_SELFTEST_CASES = (
         description='CPU, inside the check: spans, booked seconds, passes and parts on a made-up clock add up to the '
                     'wall time, also when a build fails, a thread without a clock is not timed, waits for the device '
                     'follow the level, and the limits of the record hold; made-up example records of every kind of run '
-                    'fit the boxes of the solve flow of their templates; the heated_slab template records its build by box, and '
+                    'fit the boxes of the solve flow of their templates; the heated_slab template (run twice) '
+                    'records its build by box, its memory and the computer, a direct solver its work, and '
                     'a failed build still says where the time went. error = number of failed sub-checks, tolerance 0.',
         specs=no_runs,
         check=_check_run_times,

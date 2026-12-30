@@ -5,6 +5,7 @@ frequency of a list in Hz, one labelled snapshot per frequency (setting snapshot
 # A frequency-domain study (a frequency list in Hz) for the mechanics; the EM frequency_domain study stays
 # wavelength-based. Each frequency is one complex factorisation per solved physics (a cuDSS factor reuses its plan).
 
+from ..core import run_times
 from .definition_helpers import around_resonance, study_frequencies
 from .resonance_window import (FIXED_ONLY, RESONANCE_SOURCE, ResponseCheck, open_window, range_param,
                                window_issues, window_params)
@@ -89,8 +90,9 @@ def _run_frequency_response(session, values, emit, control, service):
             emit_stage(_count_progress(runner, index / len(frequencies), index, wall_start,
                                        f"Solving {', '.join(solved)} at {label} ({index + 1}/{len(frequencies)})",
                                        'frequency'))
-            for solver in solvers.values():
-                solver.solve_frequency_response(frequency)
+            for name, solver in solvers.items():
+                with run_times.work(name):
+                    solver.solve_frequency_response(frequency)
             solver_warnings.check()
             if response is not None:
                 response.sample(frequency)
@@ -140,7 +142,8 @@ def find_window(session, solved, values, emit_stage, emit, control, service, ope
     wall_start = run_clock()
     emit_stage(_count_progress(runner, 0.0, 0, wall_start, f'{_physics_text(session, name)}: resonance search for the '
                                                            'frequency window', 'search'))
-    solve, shapes, qualities = runner.physics[name].solve_window_resonances(values['window_modes'])
+    with run_times.work(name, 'resonances'):
+        solve, shapes, qualities = runner.physics[name].solve_window_resonances(values['window_modes'])
     _log_eigen_solve(name, solve, emit)
     window = opened(session, values, name, solve, shapes, emit,
                     lambda number: (qualities[number - 1], RESONANCE_SOURCE))

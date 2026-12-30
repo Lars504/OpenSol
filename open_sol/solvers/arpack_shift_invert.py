@@ -13,6 +13,8 @@ from .direct_estimates import LOWER_STORED_FRACTION
 from .host_direct import (HOST_DIRECT_FACTORIZATIONS, HOST_DIRECT_MIXED_BACK_ENDS, double_of, host_direct_available,
                           is_host_direct_factor, quiet_openblas)
 from .sparse_direct import SparseDirectSolver
+from .step_times import FACTORISE, SEARCH, timed
+from .timed_direct import TimedDirectSolver
 
 # Shift-invert across several shifts (B1): the shifted operator K - sigma M is built on one fixed pattern (ShiftPencil
 # below; pattern_combination keeps explicit zeros), so its sparsity pattern never depends on sigma and a cuDSS factor passed back as `previous` is refactorised in place (plan
@@ -567,6 +569,7 @@ class ArpackShiftInvertSolver:
         self.label = label if label is not None else (lambda: 'arpack_shift_invert')
         # the factorisations: cuDSS needs the gpu, the others take host matrices on either backend; the ShiftPencils'
         # DevicePencils too (factorize_pencil)
+        self._flow_step = None
         self._runtime = self._private_runtime(factorization)
         self._own_factorizations = 0      # counting SuperLUs (inertia) beside the runtime's factorisations
         self._own_factor_seconds = 0.0    # their seconds and the shift combination / row scale before a factorisation
@@ -586,10 +589,21 @@ class ArpackShiftInvertSolver:
     def _private_runtime(self, factorization) -> SparseDirectSolver:
         """The SparseDirectSolver behind `factorization`, falling back to fallback_factorization."""
         fallback = self.fallback_factorization
-        return SparseDirectSolver(back_end=_back_end_of(factorization), label=self.label,
-                                  backend='gpu' if factorization in CUDSS_FACTORIZATIONS else 'cpu',
-                                  fallback_back_end=None if fallback is None else _back_end_of(fallback),
-                                  setting='factorization')
+        runtime = TimedDirectSolver(back_end=_back_end_of(factorization), label=self.label,
+                                    backend='gpu' if factorization in CUDSS_FACTORIZATIONS else 'cpu',
+                                    fallback_back_end=None if fallback is None else _back_end_of(fallback),
+                                    setting='factorization')
+        runtime.flow_step = self._flow_step
+        return runtime
+
+    @property
+    def flow_step(self):
+        """Step key of its box (step_times), handed on to the direct solver of its factorisations."""
+        return self._flow_step
+
+    @flow_step.setter
+    def flow_step(self, key):
+        self._flow_step = self._runtime.flow_step = key
 
     def hint_unknowns(self, n_unknowns, symmetric=True) -> None:
         """Decide an undecided 'auto' (auto_by_size) from its first shifted operator, once: AUTO_EIGEN_BACK_END for a
@@ -713,6 +727,7 @@ class ArpackShiftInvertSolver:
                              f'not fit a {mass.shape[0]}-unknown {np.dtype(dtype)} pencil, symmetric {bool(symmetric)}')
         return pencil
 
+    @timed(FACTORISE)
     def _factorize_shift(self, pencil, coefficients, row_scale=None, previous=None, defer_check=True,
                          singular_fallback=True):
         """(factor, host operator or None) of sum_k c_k X_k of a ShiftPencil, counted: factorize_pencil on its
@@ -813,6 +828,7 @@ class ArpackShiftInvertSolver:
             return self._shift_inertia(factor, operator, sigma), factor
         raise AssertionError('unreachable')
 
+    @timed(FACTORISE)
     def _superlu_count(self, pencil, sigma):
         """ShiftInertia (or None: a zero diagonal forced a pivot swap) of a Hermitian ShiftPencil at sigma by one counting
         host SuperLU (counted as an eigen factorisation; a singular one retried once at sigma (1 + COUNT_SHIFT_NUDGE))."""
@@ -832,6 +848,7 @@ class ArpackShiftInvertSolver:
             return None if counts is None else ShiftInertia(sigma=float(sigma), n_below=int(counts[1]), exact=True)
         raise AssertionError('unreachable')
 
+    @timed(SEARCH)
     def eigsh_shifted(self, stiffness, mass, shift, n_wanted, start_vector=None, row_scale=None, previous=None,
                       inertia=False, pencil=None):
         """(lambda, vectors, applications, converged, factor) of the n_wanted eigenpairs K x = lambda M x nearest the real
@@ -891,6 +908,7 @@ class ArpackShiftInvertSolver:
         result = (np.real(eigenvalues), vectors, applications[0], converged, factor)
         return result + (shift_inertia,) if inertia else result
 
+    @timed(SEARCH)
     def eigs_shifted(self, stiffness, mass, shift, n_wanted, start_vector=None, row_scale=None, previous=None,
                      pencil=None, stiffness_coefficients=None, single_basis=False):
         """(lambda complex, vectors, applications, converged, factor) of the n_wanted eigenpairs K x = lambda M x nearest
@@ -957,6 +975,7 @@ class ArpackShiftInvertSolver:
         eigenvalues[nonzero] = sigma + 1.0 / theta[nonzero]
         return eigenvalues, vectors, applications, converged, factor
 
+    @timed(SEARCH)
     def eigs(self, matvec, n_unknowns, n_wanted, start_vector=None, tolerance_floor=0.0, max_restarts=MAX_RESTARTS,
              default_basis=0, device_matvec=None, real=False, single_basis=False):
         """(theta, host vectors, operator applications, converged) of the n_wanted largest-|theta| eigenpairs of the
@@ -980,6 +999,7 @@ class ArpackShiftInvertSolver:
         return self._host_eigs(matvec, n_unknowns, n_wanted, start_vector, tolerance_floor, max_restarts,
                                default_basis, real=real)
 
+    @timed(SEARCH)
     def eigs_resumable(self, matvec, n_unknowns, n_wanted, start_vector=None, tolerance_floor=0.0,
                        max_restarts=MAX_RESTARTS, default_basis=0, device_matvec=None, real=False, resume=None,
                        wider_basis=0):
@@ -1044,6 +1064,7 @@ class ArpackShiftInvertSolver:
         self.operator_applications += applications[0]
         return theta, vectors, applications[0], converged
 
+    @timed(SEARCH)
     def eigs_device(self, matvec, n_unknowns, n_wanted, start_vector=None, tolerance_floor=0.0,
                     max_restarts=MAX_RESTARTS, default_basis=0, resume=None, matvec_on_host=False, reserve_basis=0,
                     single_basis=False):
@@ -1080,6 +1101,7 @@ class ArpackShiftInvertSolver:
             self.n_unconverged += 1
         return theta, vectors, search.applications, converged, search.state()
 
+    @timed(SEARCH)
     def eigs_host(self, matvec, n_unknowns, n_wanted, start_vector=None, tolerance_floor=0.0,
                   max_restarts=MAX_RESTARTS, default_basis=0, resume=None, reserve_basis=0):
         """eigs_device on the host (_HostKrylovSchur, numpy matvec): the same 5-tuple, so a widening resumes the last
@@ -1106,6 +1128,7 @@ class ArpackShiftInvertSolver:
             self.n_unconverged += 1
         return theta, vectors, search.applications, converged, search.state()
 
+    @timed(SEARCH)
     def eigsh_inverse(self, inverse_matvec, mass_matvec, n_unknowns, n_wanted, start_vector=None,
                       tolerance_floor=0.0, max_restarts=MAX_RESTARTS):
         """(lambda, vectors, applications, converged, tolerance) of the n_wanted eigenpairs K x = lambda M x nearest 0 of
@@ -1143,6 +1166,7 @@ class ArpackShiftInvertSolver:
         self.operator_applications += applications[0]
         return eigenvalues, vectors, applications[0], converged, tolerance
 
+    @timed(SEARCH)
     def eigsh_buckling(self, stiffness, geometric, n_wanted, start_vector=None, unstable=''):
         """(mu, vectors, applications, converged, factor) of the n_wanted largest algebraic mu of -K_sigma x = mu K x
         (linear buckling: the load factors lambda = 1 / mu of (K + lambda K_sigma) x = 0, smallest positive first) of

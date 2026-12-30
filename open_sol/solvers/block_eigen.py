@@ -7,6 +7,8 @@ import time
 
 import numpy as np
 
+from .step_times import SEARCH, timed
+
 # Layout (consumer rules: solvers sub file "block_eigen"): one search block of b = wanted + guard rows. Three row stores
 # S, KS = K S, MS = M S of (3 b, n) in the phase dtype hold the basis [X (b rows) | W (active rows) | P (active rows)]
 # and its two products, every row a C-contiguous vector (what the physics' kernels take): 9 b n values, nothing else
@@ -157,6 +159,7 @@ class BlockEigenSolver:
         self._label = label
         # (physics name, role) of the iteration log stream (the role factory sets it; None: the label names it)
         self.iteration_owner = None
+        self.flow_step = None   # step_times
         self.n_eigen_solves = 0
         self.n_unconverged = 0
         self.n_dense_solves = 0
@@ -180,6 +183,7 @@ class BlockEigenSolver:
 
     # --- the solve ----------------------------------------------------------------------------------------------------
 
+    @timed(SEARCH)
     def lowest(self, n_unknowns, n_wanted, stiffness, mass, precondition, xp, mask=None, default_max_iterations=0,
                complex_rows=False, start_rows=None):
         """BlockEigenResult of the n_wanted lowest eigenpairs of K x = lambda M x on n_unknowns, K symmetric and M SPD

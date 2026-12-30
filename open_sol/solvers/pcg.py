@@ -10,6 +10,8 @@ import warnings
 
 import numpy as np
 
+from .step_times import SET_UP, SOLVE, count_graph_capture, timed
+
 BACKENDS = ('gpu', 'cpu')
 
 CG_CHECK_INTERVAL = 16                 # iterations between host reads of the residual norm
@@ -773,6 +775,7 @@ class _BlockGraphs:
                           'launching its kernels one by one from now on', RuntimeWarning, stacklevel=4)
             return None
         self.n_graphs += 1
+        count_graph_capture()
         return graph
 
 
@@ -839,6 +842,7 @@ class PCGSolver:
         self.label = label if label is not None else (lambda: 'pcg')   # () -> message prefix (physics names late)
         # (physics name, role) of the iteration log stream (the role factory sets it; None: the label names it)
         self.iteration_owner = None
+        self.flow_step = None   # step_times
         self._iteration_streams = {}        # (reference, settings) -> IterationStream
         self._recording = None              # [IterationLog, stream, reference norm] during a solve with a log
         self._operator = None
@@ -878,6 +882,7 @@ class PCGSolver:
         self.total_factorize_seconds = 0.0  # host wall time (multigrid setups sync; a Jacobi bind is launch time)
         self.total_solve_seconds = 0.0      # host wall time: a solve ends in a residual read-back (synced)
 
+    @timed(SET_UP, sync=True)
     def factorize(self, operator, preconditioner=None, n_unknowns=None, single_operator=None,
                   single_preconditioner=None, fused_iteration=None, single_fused_iteration=None,
                   capture_blocks=False) -> None:
@@ -1067,6 +1072,7 @@ class PCGSolver:
         if self._mixed is None or not self._mixed.fits(n_unknowns, matrix_free):
             self._mixed = _MixedWorkspace(n_unknowns, matrix_free, self.backend)
 
+    @timed(SOLVE)
     def solve(self, rhs, solution, reference='rhs') -> bool:
         """PCG on A x = rhs from `solution` (updated in place) until ||r|| <= tolerance x the reference norm
         (STOP_REFERENCES); records the convergence and returns whether it converged."""
@@ -1159,6 +1165,7 @@ class PCGSolver:
         interval = self._check_interval()
         return interval * max(1, math.ceil(iterations / interval))
 
+    @timed(SET_UP)
     def _bind_hierarchy(self, setup) -> None:
         """Inside a solve: bind the own hierarchy of the bound CSR (set up first when `setup`; its time is factorize
         time) with new block graphs; the workspace gains the preconditioned vector."""

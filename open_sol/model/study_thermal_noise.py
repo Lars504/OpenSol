@@ -3,6 +3,7 @@ physics, then the thermorefractive noise spectra of every heat physics (thermore
 log- or linearly spaced frequency list."""
 import math
 
+from ..core import run_times
 from .definition_helpers import study_frequencies
 from .schema import STATIONARY_STUDY, THERMAL_NOISE_STUDY, Param, StudyType
 from .solver_hooks import ModeSolver, ThermalNoiseSolver
@@ -75,7 +76,8 @@ def _solve_noise(session, noise, frequencies, emit, control, service):
         solver = runner.physics[name]
         monitor['physics'] = _physics_text(session, name)
         monitor['last_count'] = math.inf   # the next physics starts a new monitor
-        solver.solve_thermal_noise(runner.physics, frequencies, progress)
+        with run_times.work(name, 'noise spectra'):
+            solver.solve_thermal_noise(runner.physics, frequencies, progress)
         for monitor_index, noise_monitor in enumerate(solver.noise_monitors):   # not `monitor`: progress reads it
             emit(LogEvent('info', f'{name}: thermal noise monitor {monitor_index + 1}: {noise_monitor.summary()}'))
             band_fraction = noise_monitor.band_fraction()
