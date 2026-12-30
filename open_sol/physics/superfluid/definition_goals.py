@@ -32,7 +32,8 @@ VORTEX_GOALS = GoalTable(
           'ONE vortex drifting on a film that is round about its middle this holds for every value; on an ellipse it '
           'was 2 % off at 0.3 and 0.1 % at 0.1, so try two values on another shape. Do not scale with several '
           'vortices, pins, `release_velocity`, `pair_velocity` or waves in time. `time_held` goes as 1 / `friction` '
-          'only while `loss_over_kt` is below 1.',
+          'only while `loss_over_kt` is below 1. Name drawn objects in `areas` of `vortex_motion` for the time each '
+          'vortex spends inside them (`time_inside`), e.g. under a spot of light.',
           ('fluid/superfluid_vortex_light_trap', 'fluid/superfluid_vortex_pinning')),
      Goal('round_disk', 'The same on a round disk, also on a post (takes seconds)',
           (GoalStep((AXISYMMETRIC_TYPE_NAME,), (STATIONARY_STUDY,),
@@ -52,10 +53,12 @@ VORTEX_GOALS = GoalTable(
           ('multiphysics/analytic_superfluid_sphere_brillouin', 'multiphysics/analytic_superfluid_sphere_sidebands')),
      Goal('light_spot', 'Readout of a vortex by a spot of light',
           (GoalStep((FILM_TYPE_NAME,), (OPTOMECHANICS_STUDY,),
-                    ('vortex', 'vortex_splitting', 'typed_optical_resonance', 'optomechanical_coupling')),),
+                    ('vortex', 'vortex_motion', 'vortex_splitting', 'typed_optical_resonance',
+                     'optomechanical_coupling')),),
           '`light_profile` of `typed_optical_resonance` is the spot, an expression of x and y; `typed_resonance` of '
           '`optomechanical_coupling` names it. Its `g0` says which waves this light sees; an even ring sees none that '
-          'has crests around the disk.'),
+          'has crests around the disk. With a `duration`, `vortex_motion` also gives how far the dent of the vortex '
+          'shifts the light along its path: the series `light_shift_` + name of the coupling.'),
      Goal('shaken_disk', 'Mechanical detection of a vortex, with its sense',
           (GoalStep(('solid_mechanics', AXISYMMETRIC_TYPE_NAME), (FREQUENCY_RESPONSE_STUDY,),
                     ('solid_superfluid_motion', 'spread_vortices', 'response_tensor')),

@@ -105,6 +105,9 @@ objects and every registration point are in the header of `solver.py`. Here is o
   mover dozens of tries. Nearer to an edge than an element only the image in closed form is right, no fit is.
 - To check that drift against an energy integral over the film of a run, take the smooth part of the film: the dipole
   that the drift itself makes at the core travels with the vortex and does not pull at it.
+- Light shift along a path without a solve per place: `vortex_light_path.shift_along` (over a film at rest, absolute, with
+  the second order of the dent). `light_in_time.FlowShift` counts from the start of a run and is linear about the film
+  with its dents: its absolute value is 3 to 5 % off.
 - The dent of moving vortices is in `resonance_shift` (`light_in_time.FlowShift`), not in the film shown nor in the wave
   equations. Never add it to the film as a pressure without taking it out there.
 - A jump of `substrate_conductance` inside a film: run and linear film differ by O(cell), not O(cell^2) (4 % of the
@@ -237,8 +240,12 @@ objects and every registration point are in the header of `solver.py`. Here is o
 
 ## Vortices, pins, traps (`vortex_*`, `vortices`, `light_pattern`)
 - All sources make one flow, registered once as 'vortex flow'. Read v0 again whenever vortices may have moved.
-- Three core sizes, never mix them: a0 (`CORE_RADIUS`) for energy and drift, r_c (`_cores`) for what the waves see,
-  the capture distance for the motion.
+- Three core sizes, never mix them: a0 (`CORE_RADIUS`) for energy, drift and the pressure on the film at rest, r_c
+  (`_cores`) for what the waves see, the capture distance for the motion.
+- Whatever reads the film at rest over an area has the whole dent: the static potential of the flow carries what the
+  quadrature points miss of it (`vortex_dent`, `_missing_square`). Never add a dent to such a result again; its places
+  come from `_sources`, so a new kind of vortex needs an entry there. A film that answers in proportion to the pressure
+  takes the core of `vortex_dent.core_growth` instead of a0, or deep dents come out up to 3 times too large.
 - c3 (`_speeds`) is 0 where a sharply bent wall has f <= 0: never take its minimum over the
   film, nor divide by it. Whether a flow is too fast there: `FilmVortices._mach`.
 - Whether vortices move decides what a run solves: ask `definition_vortices.moves_vortices`; a vortex_motion feature

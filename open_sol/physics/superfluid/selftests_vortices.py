@@ -10,6 +10,13 @@ forms, a current around a hole, the splitting of waves on a disk (plane and outl
 # a both approach the other at a times that speed: s^2 = s0^2 - 2 a kappa t / pi.
 # One vortex with the friction a on the disk: r' = a v_phi(r), so from r0 to r1 it takes 2 pi / (a kappa) x
 # (R^2 ln(r1 / r0) - (r1^2 - r0^2) / 2) and turns by ln(r1 / r0) / a.
+# Light with d omega = G <h> (mean with the weight g = exp(-2 r^2 / w^2)) sees the dent of a vortex in the middle of a disk at
+# rest: to first order -int y P dA, P = w_m kappa^2 / (8 pi^2 r^2) outside a0 (hollow core; w_m = d(rho_s d) / dd), with
+# (3 alpha rho / d^4 - sigma lap) y = G g / int g - const., int y dA = 0. For R = 2 um, w = 0.8 um, d = 10 nm, rho_s = rho,
+# |G| / 2 pi = 1 GHz per nm this is 7.339 MHz. The film law makes the dent, 1 nm deep, less deep than that: the same radial equation
+# -alpha / h^3 + P / rho - (sigma / rho) lap h = const. solved in full (finite volumes, 6000 rings even in ln r from 0.2
+# Angstrom on, 12000 the same to 1e-7, volume kept) gives 7.146 MHz (_DENTED).
+# A vortex that turns at r0 is x > c for the share arccos(c / r0) / pi of a turn.
 # Waves J_1(k r) of a disk, x = k R, J_1'(x) = 0: int_0^x J_1^2 dt / t = (1 - J_0^2 - J_1^2) / 2, int_0^x J_1^2 t dt =
 # (x^2 - 1) J_1^2 / 2, J_0 = J_1 / x.
 import math
@@ -271,7 +278,7 @@ def _splitting_specs():
     plan = FeatureSpec('count', 'vortex_count')
     return {'none': disk([], 3), 'edge': _edge_spec(), 'two': disk([*two, path, plan]),
             'crowd': disk([*two, counted], 6, wave(_CROWD[0][1]), 10.0),
-            'crossing': disk([_vortex('off', 0.7 * _RADIUS, quanta=-10), FeatureSpec('resonances', 'resonance_table')],
+            'crossing': disk([_vortex('off', 0.72 * _RADIUS, quanta=-10), FeatureSpec('resonances', 'resonance_table')],
                              3, wave(5.325), 8.0),
             'outline': outline(_splitting_features([
                 FeatureSpec('middle', 'persistent_current', [], {'quantum_number': _STRENGTH}),
@@ -329,7 +336,7 @@ def _check_crowd(checks, results) -> None:
 
 def _check_crossing(checks, results) -> None:
     """Orders 4 and 1 (zeros 5.3176 and 5.3314): the vortex mixes the two pairs, which makes 11 % of the splitting of the
-    strong one and 62 % of the weak one. Three waves are asked for, so the partner of one lies behind them."""
+    strong one and 60 % of the weak one (nearer than 0.71 R they are no pairs any more). Three waves are asked for, so the partner of one lies behind them."""
     pairs = [(rows['total', 0], rows['vortex', 1]) for rows in _all_pairs(results)]
     checks.add('crossing_pairs', [total['crests_around'] for total, _ in pairs] == [4, 1], len(pairs))
     for total, alone in pairs:
@@ -646,6 +653,10 @@ def _check_paths(results_by_name):
 _DISK_R, _GRIPS, _POWER, _GLOW = 5e-6, 0.05, 6, 2e6                          # R [m], friction, exponent, absorbed [Hz]
 
 
+_SPOT_R, _DENTED = 2e-6, 7.146e6                                             # [m], [Hz] of the header
+_SPOT_TURN = 4.0 * math.pi ** 2 * _SPOT_R ** 2 * (1.0 - 0.4 ** 2) / CIRCULATION_QUANTUM         # [s] a turn at 0.4 R
+
+
 def _light_specs():
     middle, period = 1.1 * _DISK_R, 6.4e-6
     return {'warm': _spec(
@@ -662,7 +673,24 @@ def _light_specs():
             FeatureSpec('laser', 'light_drive', [], {'photon_number': 100.0, 'detuning': 0.0})],
         StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': period, 'n_snapshots': 1}),
         [GeometrySpec('disk', 'circle', {'cx': middle, 'cy': middle, 'r': _DISK_R})], _DISK_R / 6.0, 'disk',
-        size=(2.0 * middle, 2.0 * middle), settings={'time_step': period / 20.0, 'temperature': 0.8})}
+        size=(2.0 * middle, 2.0 * middle), settings={'time_step': period / 20.0, 'temperature': 0.8}),
+        'dent': _spot_spec(0.0, 1e-9, 1), 'turns': _spot_spec(0.4 * _SPOT_R, 2.3 * _SPOT_TURN, 3)}
+
+
+def _spot_spec(place, duration, samples) -> ModelSpec:
+    """A vortex beside the middle of a disk under a spot of light, on elements four healing lengths long."""
+    middle = 1.1 * _SPOT_R
+    return _spec('the dent of a vortex under a spot of light', [
+        FeatureSpec('one', 'vortex', [], {'positions': [[middle + place, middle]]}),
+        FeatureSpec('path', 'vortex_motion', [], {'duration': duration, 'samples': samples, 'areas': ['right']}),
+        FeatureSpec('lamp', 'typed_optical_resonance', [], {
+            'optical_frequency': 1.934e14, 'shift_per_thickness': -1e18, 'linewidth': 1e8,
+            'light_profile': f'exp(-2 * ((x - {middle}) ** 2 + (y - {middle}) ** 2) / (0.8 * um) ** 2)'}),
+        FeatureSpec('g0', 'optomechanical_coupling', [], {'typed_resonance': f'{_PHYSICS}.lamp'})],
+        _still(), [GeometrySpec('disk', 'circle', {'cx': middle, 'cy': middle, 'r': _SPOT_R}),
+                   GeometrySpec('right', 'rectangle', {'x0': middle + 0.2 * _SPOT_R, 'y0': 0.0, 'x1': 2.0 * middle,
+                                                       'y1': 2.0 * middle})],
+        _SPOT_R / 10.0, 'disk', size=(2.0 * middle, 2.0 * middle), settings={'superfluid_fraction': 1.0})
 
 
 def _dent_shift(place, weight) -> float:
@@ -745,7 +773,24 @@ def _check_light(results_by_name):
     for place in (0.3, 0.6):
         checks.add_relative(f'dent_at_{place:g}', shift(VortexArray([[middle, middle + place * _DISK_R]], [1], [])) / (
             2.0 * math.pi), _dent_shift(place * _DISK_R, weight), 5e-3)
+    _check_spot(checks, *(results_by_name[name] for name in ('dent', 'turns')))
     return checks.result()
+
+
+def _check_spot(checks, still, turning) -> None:
+    from .vortex_light_path import light_pull
+    film = still.session.physics[_PHYSICS]
+    pull = light_pull(film, film.typed_lights['lamp'], film.optomechanical_couplings[0])
+    checks.add_relative('shift_by_a_dent', float(pull @ (film.profile.thickness - film.vortices._rest_thickness)) / (
+        2.0 * math.pi), _DENTED, 5e-3)
+    checks.add_relative('shift_along_a_path', still.result(_PHYSICS, 'path')['series']['light_shift_g0'][0], _DENTED, 2e-3)
+    path = turning.result(_PHYSICS, 'path')
+    shift, area = path['series']['light_shift_g0'], path['areas'][0]
+    checks.add_bound('even_on_a_circle', float(np.ptp(shift)) / _DENTED, 2e-3)
+    out = math.acos(0.5) / (2.0 * math.pi) * _SPOT_TURN                           # it begins inside, at the angle 0
+    checks.add_relative('time_inside', area['time_inside'], 5.0 * out, 1e-3)
+    checks.add('crossings', (area['entries'], area['exits'], area['first_inside'], area['inside_at_the_end']) == (
+        2, 3, 0.0, False), area)
 
 
 # ---- superfluid_film_vortex_refusals ----
@@ -823,7 +868,8 @@ VORTEX_CASES = (
         'superfluid_film_vortex_in_light', 'Superfluid film: a vortex on a film in light',
         'Light warms a disk with a vortex in a time_dependent run: balances of energy and heat, friction that follows '
         'the temperature of the film by a friction_law; the pull of a sloping film at a vortex; the shift of a light resonance by the dent that a turning vortex '
-        'carries along against the integral over its flow.',
+        'carries along against the integral over its flow. At rest: the light shift by the whole dent of a vortex, solved and '
+        'along a path, against a radial solution, and the time in a drawn area on a circle.',
         _light_specs, _check_light, backends=('cpu',)),
     SelfTestCase(
         'superfluid_film_vortex_refusals', 'Superfluid film: refused vortex features',

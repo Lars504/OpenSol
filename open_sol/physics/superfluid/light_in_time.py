@@ -73,6 +73,7 @@ from .heating import _NOTHING, _SETTLED, SolvedHeat
 from .laws import CIRCULATION_QUANTUM
 from .nonlinear import STEPS_PER_PERIOD, signal_step
 from .vortex_flow import turned
+from .vortex_light_path import thickness_response
 
 AT_ONCE = 20.0                 # linewidth [Hz] / fastest frequency of the run from which light follows at once
 RAMP_STEPS = 20                # steps in rise_time, and in fall_time
@@ -155,21 +156,13 @@ class FlowShift:
     (n_dofs,): load of the shift by a change of the thickness."""
 
     def __init__(self, solver, pull):
-        import scipy.sparse
         from ...solvers.sparse_direct import SparseDirectSolver
         self.vortices, helium = solver.vortices, solver.helium
         self.vortices._require_flow()
         space, thickness = self.vortices.edges.space, self.vortices._rest_thickness
-        areas, linear = np.asarray(space.mass() @ np.ones(space.n_dofs)), SparseDirectSolver(backend='cpu')
         parts = [space.component_of_dof == part for part in range(space.n_components)]
-        kept = scipy.sparse.csr_matrix([areas * part for part in parts if not (part & space.held).any()])
-        free = np.concatenate([~space.held, np.ones(kept.shape[0], dtype=bool)])
-        matrix = scipy.sparse.bmat([[solver.new_film(terms=False).restoring_matrix, kept.T], [kept, None]],
-                                   format='csr')[free][:, free]
-        found = np.zeros(len(free))
-        found[free] = linear.factorize_host(matrix, real=True).solve_host(
-            np.concatenate([pull, np.zeros(kept.shape[0])])[free])
-        answer = found[:space.n_dofs]                                                                           # y
+        linear = SparseDirectSolver(backend='cpu')
+        answer = thickness_response(space, solver.new_film(terms=False).restoring_matrix, pull, 'parts')         # y
         self._size = _TRIED * float(thickness.min()) / float(np.abs(answer).max())
 
         def mobile(height):

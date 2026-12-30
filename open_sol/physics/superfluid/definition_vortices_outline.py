@@ -19,17 +19,17 @@ from .definition_corners import CORNER_FEATURE
 from .definition_filling import FILLED_FEATURE
 from .definition_light import HEAT_HELP, PATTERN_FEATURE, TRAP_FEATURE
 from .definition_vortices import (_CORE_RADIUS, _ON_A_SOLID, _PART, _PIN_COLUMNS, _QUANTUM_NUMBER, AT_RADIUS,
-                                  CLOCKWISE, CLUSTER_FEATURE, COUNTER_CLOCKWISE, CURRENT_FEATURE, FLOW_TABLE_FEATURE,
-                                  MAX_TRACKS,
+                                  CLOCKWISE, CLUSTER_FEATURE, COUNTER_CLOCKWISE, CURRENT_FEATURE, DENT_TEXT,
+                                  FLOW_TABLE_FEATURE, LIGHT_SHIFT_TEXT, MAX_TRACKS,
                                   MOTION_FEATURE, PIN_FEATURE, PIN_TABLE_FEATURE, SPREAD_FEATURE,
                                   START_FEATURE, SURFACE_PIN_FEATURE, VORTEX_FEATURE, VORTEX_TABLE_FEATURE,
                                   _START_COLUMNS, _START_FROM,
                                   _START_TIME, _apply_start, _apply_surface_pinning, _apply_table, _param, _pin_strength,
                                   _places, _require_solved, _table, _validate_pins, _validate_start, _validate_vortex,
-                                  _vortices, body_start_result)
-
+                                  _vortices, add_light, body_start_result)
 from .solver import ALPHA_ARRAY
 from .solver_flat import OUT_OF_PLANE
+from .vortex_light_path import LightPath
 
 CURVE_FEATURE = 'vortex_energy_curve'
 # what a planar model may hold for _round_hint: the axisymmetric type gives the same for these (checked: paths, energies
@@ -82,6 +82,7 @@ class _Motion:
     def __init__(self, duration, samples):
         self.duration, self.samples = duration, samples
         self.solved, self.path = None, None                                        # (static solve, RoundHistory)
+        self.light = LightPath()
 
     def history(self, solver):
         if self.duration is None or solver._profile is None:
@@ -148,13 +149,14 @@ def _motion_result(session, solver, motion, feature_spec, options):
         series['release_work'], units['release_work'] = history.release_work, 'J'
     ends = np.array([int(np.flatnonzero(present[:, index])[-1]) for index in names], dtype=np.int64)
     held = [index + 1 for index, end in zip(names, ends) if end == len(history.times) - 1 and history.held[end, index]]
-    return {'kind': 'xy', 'x': np.array(history.times), 'x_label': 'Time', 'x_unit': 's', 'y_label': 'vortex motion',
-            'y_labels': {'1': 'number', 'J': 'energy', 'm': 'place'},
-            'series': series, 'series_units': units, 'paths_left_out': max(len(names) - MAX_TRACKS, 0),
-            'notes': solver.vortices.motion_notes(), 'warnings': solver.vortices.motion_warnings(),
-            'lost': [{'time': time, 'where': where, 'vortices': list(numbers)}
-                     for time, where, numbers in history.lost],
-            'events': [dict(event) for event in history.events], 'held_at_the_end': held}
+    result = {'kind': 'xy', 'x': np.array(history.times), 'x_label': 'Time', 'x_unit': 's', 'y_label': 'vortex motion',
+              'y_labels': {'1': 'number', 'J': 'energy', 'm': 'place'},
+              'series': series, 'series_units': units, 'paths_left_out': max(len(names) - MAX_TRACKS, 0),
+              'notes': solver.vortices.motion_notes(), 'warnings': solver.vortices.motion_warnings(),
+              'lost': [{'time': time, 'where': where, 'vortices': list(numbers)}
+                       for time, where, numbers in history.lost],
+              'events': [dict(event) for event in history.events], 'held_at_the_end': held}
+    return add_light(session, solver, motion, history, result)
 
 
 def _traps_result(session, solver, traps, feature_spec, options):
@@ -258,6 +260,7 @@ def _round_hint(vctx, physics_spec, values) -> list:
     if (len(moving) != 1 or vctx.study_type != STATIONARY_STUDY or vctx.domain_map is None or vctx.spec.dimensions != 2
             or not enabled(physics_spec, VORTEX_FEATURE) or values['up_direction'] != OUT_OF_PLANE
             or _param(moving[0], 'duration') is None or _param(moving[0], 'pair_velocity') is not None
+            or _param(moving[0], 'areas')                                              # planar films only
             or any(feature.enabled and feature.type not in _ALIKE_ON_ROUND for feature in physics_spec.features)
             or any(coupling.enabled and physics_spec.name in (coupling.source, coupling.target)
                    for coupling in vctx.spec.couplings)):
@@ -362,7 +365,12 @@ AXISYMMETRIC_FEATURES = (
         description='One quantised vortex at every place, on any coated face. quantum_number > 0 turns '
                     'counter-clockwise seen against the outward normal: on the underside, seen from above, clockwise. '
                     'For the waves it counts as its flow averaged around the axis, which is all of it in the first '
-                    'order of a splitting (waves of one azimuthal_order; as spread_vortices at one radius). In a '
+                    'order of a splitting (waves of one azimuthal_order; as spread_vortices at one radius). '
+                    f'{DENT_TEXT}'
+                    'The film shown is the mean around the axis, too shallow at a vortex beside it on any mesh; its light '
+                    'shift is right to 1 % there for one quantum and 4 % for ten (11 % at two healing lengths from the axis). '
+                    'Of two to four quanta on the axis it is up to 8 % too small with elements of four healing lengths, '
+                    'right with elements of one. In a '
                     'time_dependent run it stays where it is. '
                     'vortex_table, flow_table, vortex_motion and trap_table take the whole flow, over rims and side to '
                     'the post or poles. On a body coated all round the quanta must add up to 0. Not with '
@@ -464,7 +472,9 @@ AXISYMMETRIC_FEATURES = (
                     'the flow gained by them (in energy_balance). With '
                     f'{PIN_FEATURE} or {SURFACE_PIN_FEATURE} also the series pin_energy, total_energy, capture_loss '
                     '[J] (all in energy_balance) and pinned_by_sites, how many of the pinned ones a site or the rough '
-                    'surface holds. Key held_at_the_end: numbers of the held ones. One vortex alone costs next to '
+                    'surface holds. Key held_at_the_end: numbers of the held ones. '
+                    f'{LIGHT_SHIFT_TEXT}'
+                    'One vortex alone costs next to '
                     'nothing however often it circles, several a few seconds per turn while they drift. Refused: '
                     'time-dependent studies. Not included: creep out of a rim or site by heat (time_held of the trap_table, barrier '
                     'of the pin_table), new pairs in the film, the sound of a moving vortex.',
