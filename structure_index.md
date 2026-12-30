@@ -4,56 +4,57 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 ## Contents
 
-- open_sol/: lines 53-57
-- open_sol/api/: lines 59-73
-- open_sol/app_state/: lines 75-126
-- open_sol/circuit/: lines 128-142
-- open_sol/core/: lines 144-229
-- open_sol/coupling/: lines 231-307
-- open_sol/fem/: lines 309-424
-- open_sol/gui/: lines 426-462
-- open_sol/io/: lines 464-472
-- open_sol/laser/: lines 474-481
-- open_sol/materials/: lines 483-552
-- open_sol/mesh_study/: lines 554-564
-- open_sol/method_compare/: lines 566-574
-- open_sol/model/: lines 576-732
-- open_sol/photonic_circuit/: lines 734-753
-- open_sol/photonic_link/: lines 755-769
-- open_sol/physics/: lines 771-775
-- open_sol/physics/acoustics/: lines 777-830
-- open_sol/physics/ale/: lines 832-838
-- open_sol/physics/em/: lines 840-992
-- open_sol/physics/em/solvers/: lines 994-1018
-- open_sol/physics/em3d/: lines 1020-1117
-- open_sol/physics/eme/: lines 1119-1140
-- open_sol/physics/fluid/: lines 1142-1173
-- open_sol/physics/heat/: lines 1175-1219
-- open_sol/physics/magnetic/: lines 1221-1387
-- open_sol/physics/mechanics/: lines 1389-1668
-- open_sol/physics/membrane/: lines 1670-1706
-- open_sol/physics/migration/: lines 1708-1716
-- open_sol/physics/moisture/: lines 1718-1726
-- open_sol/physics/nlfd/: lines 1728-1761
-- open_sol/physics/particles/: lines 1763-1771
-- open_sol/physics/pde/: lines 1773-1785
-- open_sol/physics/potential/: lines 1787-1880
-- open_sol/physics/semiconductor/: lines 1882-1954
-- open_sol/physics/species/: lines 1956-1965
-- open_sol/physics/superfluid/: lines 1967-2097
-- open_sol/plane_wave/: lines 2099-2105
-- open_sol/quantum/: lines 2107-2123
-- open_sol/quantum_well/: lines 2125-2132
-- open_sol/rcwa/: lines 2134-2143
-- open_sol/solvers/: lines 2145-2173
-- open_sol/thin_film/: lines 2175-2181
-- open_sol/viz/: lines 2183-2202
-- open_sol/web/: lines 2204-2242
+- open_sol/: lines 54-58
+- open_sol/api/: lines 60-74
+- open_sol/app_state/: lines 76-127
+- open_sol/circuit/: lines 129-143
+- open_sol/core/: lines 145-230
+- open_sol/coupling/: lines 232-308
+- open_sol/fem/: lines 310-425
+- open_sol/gui/: lines 427-463
+- open_sol/io/: lines 465-473
+- open_sol/laser/: lines 475-482
+- open_sol/materials/: lines 484-553
+- open_sol/mesh_study/: lines 555-565
+- open_sol/method_compare/: lines 567-575
+- open_sol/model/: lines 577-734
+- open_sol/photonic_circuit/: lines 736-755
+- open_sol/photonic_link/: lines 757-771
+- open_sol/physics/: lines 773-777
+- open_sol/physics/acoustics/: lines 779-832
+- open_sol/physics/ale/: lines 834-840
+- open_sol/physics/em/: lines 842-994
+- open_sol/physics/em/solvers/: lines 996-1020
+- open_sol/physics/em3d/: lines 1022-1119
+- open_sol/physics/eme/: lines 1121-1142
+- open_sol/physics/fluid/: lines 1144-1175
+- open_sol/physics/heat/: lines 1177-1221
+- open_sol/physics/magnetic/: lines 1223-1389
+- open_sol/physics/mechanics/: lines 1391-1670
+- open_sol/physics/membrane/: lines 1672-1708
+- open_sol/physics/migration/: lines 1710-1718
+- open_sol/physics/moisture/: lines 1720-1728
+- open_sol/physics/nlfd/: lines 1730-1763
+- open_sol/physics/particles/: lines 1765-1773
+- open_sol/physics/pde/: lines 1775-1787
+- open_sol/physics/potential/: lines 1789-1882
+- open_sol/physics/semiconductor/: lines 1884-1956
+- open_sol/physics/species/: lines 1958-1967
+- open_sol/physics/superfluid/: lines 1969-2099
+- open_sol/plane_wave/: lines 2101-2107
+- open_sol/quantum/: lines 2109-2125
+- open_sol/quantum_well/: lines 2127-2134
+- open_sol/rcwa/: lines 2136-2145
+- open_sol/solvers/: lines 2147-2175
+- open_sol/thin_film/: lines 2177-2183
+- open_sol/times_report/: lines 2185-2190
+- open_sol/viz/: lines 2192-2211
+- open_sol/web/: lines 2213-2251
 
 ## open_sol/
 
 - `__init__.py`: Open_sol - GPU 2D / 3D multiphysics (FDTD / FDFD electromagnetics, modes, heat, currents / electrostatics, semiconductors, mechanics, acoustics, fluid): ModelSpec -> validate -> build -> run_study
-- `__main__.py`: Command line python -m open_sol describe | template | check | profile | run | compare | app | show | circuit | selftest | mesh-study | export | import-layout | check-layout; every command leaves a file (app --list and compare --list only ...
+- `__main__.py`: Command line python -m open_sol describe | template | check | profile | run | compare | app | show | circuit | selftest | times | mesh-study | export | import-layout | check-layout; every command leaves a file (app --list and compare ...
 - `simulation.py`: Simulation scripting API: a Domain with named physics solvers and couplings stepped by one MultiphysicsRunner (Simulation(size_x, size_y, dx) = the single 2D EM-FDTD convenience path).
 
 ## open_sol/api/
@@ -690,6 +691,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_sweep.py`: Sweep self-tests: the absorbing strip of coupling/selftests as a coupled frequency_domain run against its stationary twin, a two-power sweep of it (derived series, kept fields), the warm-started load sweep of a nonlinear tetrahedral string ...
 - `selftests_symmetry_check.py`: Self-test of the symmetry check (symmetry 2.7): validate warns exactly for geometry drawn asymmetrically beyond a mirror plane or the (r, z) axis (2D lo / hi faces, axisymmetric heat, a 3D z mirror); and of the periodic side check ...
 - `selftests_time.py`: CPU self-tests of the run-time estimate: the quick cpu machine profile (curves, interpolation, round trip; never saved) and the recipes on a synthetic profile (pricing, count spans, study steps, sweeps, the post-run time_check warnings, ...
+- `selftests_times_report.py`: CPU self-test of times_report: the times file of a self-test and the tables of the command `times`, on made-up run summaries with known times (no model runs).
 - `selftests_unset_values.py`: Self-test of the messages about unset material values (model.unset_values): validate names exactly the materials that leave a value unset which counts, and stays silent for an explicit 0 and for neutral properties
 - `session.py`: A built model on the GPU (worker thread only): field sampling, feature results and derived-value evaluation, each on the mesh of the physics concerned (S7.2); close() releases its GPU data.
 - `solve_flow.py`: Solve flow of a model (GUI Solvers > Show solve flow): its build and study steps in run order, the solver every physics role resolves to and the memory / run-time estimate items each step books
@@ -2179,6 +2181,13 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests.py`: Self-test checks of the thin-film package (CPU, no model run) against closed forms: coherent stacks (Fresnel coefficients of one interface at any angle, Brewster zero, total internal reflection, the Airy formula of one film incl. ...
 - `stack.py`: Planar thin-film stacks for the transfer-matrix solver (host numpy): Layer and Stack records, the complex refractive index of every medium per vacuum wavelength (numbers, callables or library materials through open_sol.materials) and the ...
 - `tmm.py`: Transfer-matrix solver of planar thin-film stacks (host numpy, vectorised over wavelength x angle, a Python loop only over layers): reflection / transmission amplitudes and powers, absorption per layer, field and absorbed-power profiles, ...
+
+## open_sol/times_report/
+
+- `__init__.py`: Where the time of many runs went (the command `times`): the record a self-test keeps of every run (records), the tables over all of them (tables) and their file, print and page (output).
+- `output.py`: The files and the print of `times`: times.json (tables.build), times.csv (one row per run, step and phase) and times.html (every table, and time against size).
+- `records.py`: The times of the runs of a self-test: selftest_times.jsonl in the report folder, one JSON line per run, written as soon as the test of the run ends (a program that dies hours later leaves what it measured).
+- `tables.py`: The tables of `times` over the runs that records.read found: where the time went, what is slower than its peers, how the solvers grow, how good the prices of the machine profile are, iterations out of line, changes since an earlier run.
 
 ## open_sol/viz/
 
