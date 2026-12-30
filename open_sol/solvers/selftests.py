@@ -1816,9 +1816,50 @@ _SUPERLU_CHECKS = {'ordinary': (0.5, 4, (0, False)), 'refined': (0.02, 8, (0, Tr
                    'repeated': (0.02, 16, (1, False)), 'partial_pivoting': (0.2, 24, (2, False))}
 
 
+def _pivoting_checks(errors, mismatches, outcomes):
+    """The setting 'pivoting' reaches the factor by both runtimes and the counters; which results rounding warns of."""
+    import scipy.sparse
+    from . import rounding
+    from .arpack_shift_invert import ArpackShiftInvertSolver
+    from .definition import _pivoting_issues
+    from .sparse_direct import PIVOTING, SparseDirectSolver
+    matrix = _growing_blocks(*_SUPERLU_CHECKS['repeated'][:2])
+    exact = np.random.default_rng(2).standard_normal(matrix.shape[0])
+    order = np.arange(matrix.shape[0])
+    for pivoting in ('careful', 'strict'):   # the matrix that the default repeats at 0.1
+        direct = SparseDirectSolver(back_end='scipy_splu', backend='cpu', pivoting=pivoting)
+        eigen = ArpackShiftInvertSolver(factorization='superlu', pivoting=pivoting)
+        for name, solver in (('direct', direct), ('eigen', eigen)):
+            solution = solver.factorize_host(matrix, real=True, ordering=order).solve_host(matrix @ exact)
+            errors[f'{pivoting}_{name}'] = float(np.abs(solution - exact).max())
+            counters = solver.work_counters()
+            if not solver.superlu_rows_swapped:
+                mismatches.append(f'{pivoting}_{name}_swaps')
+            if counters.get('pivot_threshold') != PIVOTING[pivoting] or 'superlu_repeats' in counters:
+                mismatches.append(f'{pivoting}_{name}')
+    for setting, value, expected in (('back_end', 'mumps', 1), ('back_end', 'auto', 0), ('factorization', 'cudss', 1),
+                                     ('factorization', 'superlu', 0)):
+        if len(_pivoting_issues({setting: value, 'pivoting': 'careful'}, setting, ('solvers',))) != expected:
+            mismatches.append(f'{setting}_{value}_issue')
+    # a chain driven at the relative distance d from its lowest eigenvalue: the residual of the solve tells it
+    size = 200
+    chain = scipy.sparse.diags([-1.0, 2.0, -1.0], [-1, 0, 1], shape=(size, size), format='csc')
+    lowest = 4.0 * np.sin(0.5 * np.pi / (size + 1)) ** 2
+    for pivoting, distance, expected in (('auto', 1e-2, False), ('auto', 1e-13, True), ('fast', 1e-13, False)):
+        solver = SparseDirectSolver(back_end='scipy_splu', backend='cpu', pivoting=pivoting)
+        shifted = chain - lowest * (1.0 + distance) * scipy.sparse.eye(size, format='csc')
+        solver.factorize_host(shifted, real=True).solve_host(np.ones(size))
+        outcomes[f'residual_{pivoting}_{distance:g}'] = solver.superlu_residual
+        if (rounding.default_superlu(solver) and solver.superlu_residual > rounding.ERROR_LIMIT) != expected:
+            mismatches.append(f'closeness_{pivoting}_{distance:g}')
+    if (rounding.high_quality([1e3, np.inf, np.nan]), rounding.high_quality([np.inf, 1e10])) != (0.0, 1e10):
+        mismatches.append('high_quality')
+
+
 def _check_superlu_check(results_by_name):
     """CheckedSuperLU on made-up matrices whose diagonal pivots lose the accuracy: two solves and a transposed one
-    against the exact solution, repeats / refinement as expected, counted and told; an error when nothing helps."""
+    against the exact solution, repeats / refinement as expected, counted and told; an error when nothing helps; then
+    _pivoting_checks."""
     import warnings
     from ..core.run_log import told_to
     from .sparse_direct import CheckedSuperLU, SparseDirectSolver, SuperLUAccuracyError
@@ -1852,6 +1893,7 @@ def _check_superlu_check(results_by_name):
         mismatches.append('hopeless_raises')
     except SuperLUAccuracyError:
         pass
+    _pivoting_checks(errors, mismatches, outcomes)
     error = max(errors.values()) + len(mismatches)
     return {'measured': max(errors.values()), 'expected': 0.0, 'error': error, 'tolerance': _SUPERLU_CHECK_TOLERANCE,
             'details': {'errors': errors, 'mismatches': mismatches, 'outcomes': outcomes}}
@@ -3314,7 +3356,9 @@ SOLVER_SELFTEST_CASES = (
                     'an ordinary one stays as it is, a mild loss is cured by one refinement step per solve, a larger '
                     'one by factorising again at threshold 0.1, the worst by partial pivoting. Two solves and a '
                     'transposed one against the exact solution, the count of repeats and the line in the log; '
-                    'SuperLUAccuracyError when nothing helps. measured = the worst |x - exact|, tolerance '
+                    'SuperLUAccuracyError when nothing helps. The setting pivoting through both runtimes, its counter, '
+                    'and what the rounding warning fires on (a chain close to and far from a resonance, high and '
+                    'infinite Q). measured = the worst |x - exact|, tolerance '
                     f'{_SUPERLU_CHECK_TOLERANCE:g} (+ 1 per wrong outcome).',
         specs=lambda: {}, check=_check_superlu_check, max_wall_time=30.0, backends=('cpu',)),
     SelfTestCase(

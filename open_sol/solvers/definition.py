@@ -4,7 +4,7 @@ after model.study, before the physics definitions."""
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..model.schema import Issue, Param, solver_backend
 from . import (arpack_shift_invert, banded, block_eigen, direct_estimates, elastic_multigrid, explicit_kernels,
-               host_direct, line_block, multigrid, nedelec_krylov, pcg, sparse_direct, timed_direct)
+               host_direct, line_block, multigrid, nedelec_krylov, pcg, rounding, sparse_direct, timed_direct)
 from .roles import SolverType
 
 _TOLERANCE_FLOOR = pcg.FLOAT32_TOLERANCE_FLOOR
@@ -262,6 +262,31 @@ _SPARSE_DIRECT_LABELS = {'auto': 'Automatic', 'scipy_splu': 'Direct solver on th
                          'cudss': 'GPU cuDSS', 'cudss_mixed': 'GPU cuDSS, mixed precision',
                          **_host_direct_choice_labels(host_direct.HOST_DIRECT_BACK_ENDS)}
 
+def _pivoting_param(setting, superlu_choices):
+    """'pivoting' of a solver type whose `setting` can choose host SuperLU (shown for superlu_choices)."""
+    return Param(
+        'pivoting', 'choice', 'auto', label='Pivoting (advanced)', choices=tuple(sparse_direct.PIVOTING),
+        choice_labels=(('auto', 'Automatic'), ('fast', 'Fast (0.01)'), ('careful', 'Careful (0.1)'),
+                       ('strict', 'Strict (1)')),
+        visible_if=((setting, superlu_choices),),
+        help='Host SuperLU only (no effect on another back end): the diagonal pivot of a column is kept while it is at '
+             'least this share of the largest entry; a smaller one makes a row swap, which breaks the fill-reducing '
+             'order. auto and fast: 0.01 (one mode solve factorised 6x faster than with 0.1; no difference where no '
+             'row swaps). careful: 0.1. strict: 1, partial pivoting in the COLAMD order, usually the most fill. Every '
+             'factor is checked by its first solve and factorised again with a stricter value than the chosen one '
+             'when it misses. Rounding in a driven solve grows up to Q times at a resonance; there it was about 10x '
+             'larger with 0.01 than with 0.1, while a mode search found the same eigenvalue with both; '
+             'where no row swaps, 0.1 gives the same factor. auto warns '
+             f'when a run finds a Q above {rounding.HIGH_Q:.2g} or drives that close to a resonance; a chosen value '
+             'does not. The run summary records pivot_threshold where SuperLU ran.',
+        tip='Speed against accuracy of the direct solver on the processor. Other direct solvers ignore it.\n\n'
+            '- Automatic: fast, with a warning where a very high quality factor makes rounding count.\n'
+            '- Fast: the same without the warning.\n'
+            '- Careful: slower for some models. Take it to check a drive very close to a sharp resonance.\n'
+            '- Strict: slowest and most memory; for a comparison on a small model.\n\n'
+            'Every setting is checked during the run and repeated more strictly if needed.')
+
+
 SPARSE_DIRECT_PARAMS = (
     Param('back_end', 'choice', 'auto', label='Back end', choices=sparse_direct.LINEAR_SOLVER_CHOICES,
           choice_labels=tuple((name, _SPARSE_DIRECT_LABELS[name]) for name in sparse_direct.LINEAR_SOLVER_CHOICES),
@@ -316,6 +341,7 @@ SPARSE_DIRECT_PARAMS = (
               'models, limited by computer memory; need the optional python-mumps or pydiso package (Intel PARDISO: '
               'Intel / AMD 64-bit processors only); Automatic picks PARDISO only for large models on the processor.'
               f'{_HOST_DIRECT_MIXED_TIP}'),
+    _pivoting_param('back_end', ('auto', 'scipy_splu')),
 )
 
 
@@ -326,10 +352,23 @@ def _create_sparse_direct(ctx, request):
     return timed_direct.TimedDirectSolver(back_end=request.values['back_end'],
                                           label=lambda: f"{request.physics_name} {request.role} solver",
                                           backend=request.backend,
-                                          fallback_back_end='scipy_splu' if from_auto else None)
+                                          fallback_back_end='scipy_splu' if from_auto else None,
+                                          pivoting=request.values['pivoting'])
+
+
+def _pivoting_issues(values, setting, path) -> list:
+    """Info: a chosen pivoting beside a back end that is not host SuperLU does nothing."""
+    if values.get('pivoting', 'auto') == 'auto' or values.get(setting) in ('auto', 'scipy_splu', 'superlu'):
+        return []
+    return [Issue('info', path, f"pivoting '{values['pivoting']}' has no effect: it is a setting of host SuperLU, and "
+                                f"{setting} is '{values[setting]}'")]
 
 
 def _validate_sparse_direct(vctx, values, path):
+    return _pivoting_issues(values, 'back_end', path) + _direct_package_issues(vctx, values, path)
+
+
+def _direct_package_issues(vctx, values, path):
     """A cuDSS back end without nvmath-python: error; scipy_splu (or auto on the cpu backend) without scipy: error;
     auto without scipy: info (find_spec only: GUI-thread safe). GPU back ends on the cpu are the backend_misfit, a cuDSS
     back end a role does not offer the opt-in misfit, both reported at the physics. A host direct back end (MUMPS /
@@ -481,6 +520,7 @@ ARPACK_PARAMS = (
               'faster than host SuperLU on large models; needs the optional python-mumps or pydiso package; Automatic '
               'picks PARDISO only, for larger models on the processor.'
               f'{_HOST_FACTORIZATION_MIXED_TIP}'),
+    _pivoting_param('factorization', ('auto', 'superlu')),
 )
 
 
@@ -495,11 +535,15 @@ def _create_arpack(ctx, request):
         factorization=values['factorization'], label=lambda: f"{request.physics_name} {request.role} solver",
         fallback_factorization='superlu' if from_auto else None,
         mixed_min_unknowns=arpack_shift_invert.MIXED_EIGEN_MIN_UNKNOWNS,   # S5c: small cudss_mixed in double
-        auto_by_size=bool(values.get(arpack_shift_invert.AUTO_BY_SIZE_KEY)),
+        auto_by_size=bool(values.get(arpack_shift_invert.AUTO_BY_SIZE_KEY)), pivoting=values['pivoting'],
         device_arnoldi=request.backend == 'gpu')   # eigs: device Krylov-Schur around host solves too
 
 
 def _validate_arpack(vctx, values, path):
+    return _pivoting_issues(values, 'factorization', path) + _eigen_package_issues(values, path)
+
+
+def _eigen_package_issues(values, path):
     """A cuDSS factorization without nvmath-python: error (find_spec only: GUI-thread safe). cuDSS on the cpu is the
     backend_misfit, cudss_mixed outside the FDFD eigen roles the role's setting_choices, both reported at the physics.
     A host direct factorization (MUMPS / PARDISO) without its package: error."""

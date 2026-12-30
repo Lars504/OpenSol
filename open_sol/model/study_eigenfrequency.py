@@ -198,7 +198,7 @@ def _solve_resonance_snapshots(session, solved, values, recorder, live, emit, co
         join_modes(name, solver, session.runner.physics, emit)
         followed = follow is not None and name == follow.name
         eigen_solve = _search_solve(name, solver, values, follow.target() if followed else None)
-        _log_eigen_solve(name, eigen_solve, emit)
+        _log_eigen_solve(session, name, eigen_solve, emit)
         tell_unabsorbing_materials(session, name, eigen_solve.resonances, emit)
         if followed:
             follow.recognise(eigen_solve, emit)

@@ -105,7 +105,7 @@ class _Routes:
         for backend in backends:
             groups.append({'label': _BACKEND_LABELS[backend], 'choices': [
                 {'row': choice.row, 'text': choice.text, 'enabled': not choice.reason and not choice.in_use,
-                 'checked': choice.in_use or not choice.reason and backend == own,
+                 'checked': choice.in_use or not (choice.reason or choice.on_request) and backend == own,
                  'note': choice.label + (': in use now, always runs' if choice.in_use else
                                          '' if not choice.reason else ': ' + choice.reason.split('\n')[0]),
                  'tip': choice.reason or choice.label}

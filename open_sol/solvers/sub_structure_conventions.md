@@ -213,6 +213,9 @@ Solving:
 - `_host_superlu` returns a `CheckedSuperLU`: the first nonzero solve (or `superlu_inertia`, by a probe) checks the
   accuracy and may replace the factor, so read `perm_c` / `nnz` for bookkeeping before it. A direct `splu` has no check:
   pass `pivot_threshold=0.0` instead when the diagonal must be kept.
+- `pivoting` (sparse_direct, arpack_shift_invert) is the pivot threshold of the runtime's SuperLU factors: a new way to
+  a SuperLU factor passes on `runtime.pivot_threshold`. A solver that a physics builds itself keeps the default and has
+  no warning. `rounding` says when the default is worth one (a high Q, a drive on a resonance); 'fast' never warns.
 - Several right-hand sides: `solve_host_block`, never a loop. A rule per vector (probe, deferred check, mixed
   refinement) is kept inside it, column by column.
 

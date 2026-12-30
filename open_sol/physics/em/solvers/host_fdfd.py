@@ -341,7 +341,7 @@ class HostFDFDBase:
             self._release_kept_cudss()
             start = time.perf_counter()
             factorization = None
-            if symmetric_by_construction:
+            if symmetric_by_construction and linear.pivoting in ('auto', 'fast'):   # else the limit that was asked for
                 factorization = diagonal_pivot_factorization(operator, linear.orderings)
             factorization = (linear.factorize_host(operator) if factorization is None
                              else linear.counted(factorization, start))

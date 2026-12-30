@@ -59,6 +59,9 @@ AUTO_BACK_END_KEY = 'back_end_from_auto'
 _SPLU_PIVOT_THRESHOLD = 0.01          # SuperLU takes the diagonal pivot while |a_jj| >= this * column max. Each row
                                       # swap breaks the elimination order: 856 of them in 1.2e5 mode unknowns doubled
                                       # the fill and took 6x the time at 0.1. CheckedSuperLU guards the accuracy
+# Setting 'pivoting' of the solver types that can factorise by host SuperLU: its pivot threshold. auto: the default,
+# whose results are watched for a high Q or a nearby resonance (solvers.rounding); fast: the same limit, by choice
+PIVOTING = {'auto': _SPLU_PIVOT_THRESHOLD, 'fast': _SPLU_PIVOT_THRESHOLD, 'careful': 0.1, 'strict': 1.0}
 _SPLU_STRICTER_THRESHOLDS = (0.1, 1.0)   # CheckedSuperLU repeats a factor that misses its check with these in turn
                                          # (1.0: partial pivoting in SuperLU's own column order, COLAMD)
 _SPLU_REFINABLE_ERROR = 1e-6             # largest backward error it leaves to refinement (one step then gains 6 digits)
@@ -334,14 +337,14 @@ def recycled_gmres(lu_solve, n_unknowns, host_operator, host_rhs, initial, trans
 
 
 def factorize(operator, back_end, nx, ny, periodic_x, periodic_y, previous=None, symmetric=False,
-              symmetrizer=None, orderings=None, defer_check=False):
+              symmetrizer=None, orderings=None, defer_check=False, pivot_threshold=_SPLU_PIVOT_THRESHOLD):
     """Factorization of a square cupyx CSR operator of an nx * ny grid (cast to complex128): scipy_splu factorises on
-    the host now and keeps no device copy (orderings: a SuperLUOrdering reused / kept), cusolver_qr keeps the operator
-    (in qr_band_order) and factorises per solve, cudss / cudss_mixed give a CudssFactorization (previous / symmetric /
-    symmetrizer: cudss_factorization; defer_check: a refresh of `previous` is checked by its first solve, K1; ignored
-    by the others), the host direct back ends a host_direct.HostDirectFactorization of a host copy (same options,
-    host_arrays for a scipy operator). A scipy operator (cpu backend: scipy_splu or a host direct back end) gives numpy
-    solves (host_arrays)."""
+    the host now and keeps no device copy (orderings: a SuperLUOrdering reused / kept; pivot_threshold: _host_superlu),
+    cusolver_qr keeps the operator (in qr_band_order) and factorises per solve, cudss / cudss_mixed give a
+    CudssFactorization (previous / symmetric / symmetrizer: cudss_factorization; defer_check: a refresh of `previous`
+    is checked by its first solve, K1; ignored by the others), the host direct back ends a
+    host_direct.HostDirectFactorization of a host copy (same options, host_arrays for a scipy operator). A scipy
+    operator (cpu backend: scipy_splu or a host direct back end) gives numpy solves (host_arrays)."""
     if back_end not in BACK_ENDS:
         raise ValueError(f"back_end must be one of {', '.join(BACK_ENDS)} (resolve_back_end maps 'auto'), got "
                          f"{back_end!r}")
@@ -372,7 +375,7 @@ def factorize(operator, back_end, nx, ny, periodic_x, periodic_y, previous=None,
         if back_end != 'scipy_splu':
             raise ValueError(f"factorize: a host (scipy) operator needs back_end 'scipy_splu' or a host direct one "
                              f"({', '.join(HOST_DIRECT_BACK_ENDS)}), got {back_end!r}")
-        factor = _ordered_superlu(operator, np.complex128, orderings)
+        factor = _ordered_superlu(operator, np.complex128, orderings, pivot_threshold)
         factor.host_arrays = True
         return factor
     import cupy as cp
@@ -385,7 +388,7 @@ def factorize(operator, back_end, nx, ny, periodic_x, periodic_y, previous=None,
         return Factorization(back_end, int(n_rows), None, device_operator=_column_major_operator(operator, nx, ny),
                              column_major_shape=(int(nx), int(ny)))
     # one device-to-host transfer, no device copy kept
-    return _ordered_superlu(operator.get(), np.complex128, orderings)
+    return _ordered_superlu(operator.get(), np.complex128, orderings, pivot_threshold)
 
 
 def _refresh_on_device(factor, operator, symmetrizer, defer_check=False) -> None:
@@ -398,13 +401,15 @@ def _refresh_on_device(factor, operator, symmetrizer, defer_check=False) -> None
                                      symmetrizer=symmetrizer, defer_check=defer_check)
 
 
-def factorize_host(host_operator, real=False, ordering=None, orderings=None, row_scale=None) -> Factorization:
+def factorize_host(host_operator, real=False, ordering=None, orderings=None, row_scale=None,
+                   pivot_threshold=_SPLU_PIVOT_THRESHOLD) -> Factorization:
     """'scipy_splu' Factorization of a square scipy sparse operator already on the host (cast to complex128 CSC, float64
     with real: a real operator, e.g. a symmetric stiffness pencil), with the FDFD SuperLU options and host-byte count;
     solve it with solve_host. ordering: (n,) elimination order of the unknowns (grid_nested_dissection), None = MMD
     (orderings: a SuperLUOrdering whose kept order of the same pattern replaces the MMD pass, kept otherwise).
     row_scale: (n,) R > 0: SuperLU factors E = R A R entry by entry (the pattern of A, so a kept ordering still
-    matches) and every solve returns A's solution x = R E^-1 R b (cuDSS / host_direct's convention); None = A itself."""
+    matches) and every solve returns A's solution x = R E^-1 R b (cuDSS / host_direct's convention); None = A itself.
+    pivot_threshold: _host_superlu (1: no ordering is used or kept, COLAMD orders the columns)."""
     n_rows, n_columns = host_operator.shape
     if n_rows != n_columns:
         raise ValueError(f"factorize_host needs a square operator, got shape {host_operator.shape}")
@@ -414,14 +419,18 @@ def factorize_host(host_operator, real=False, ordering=None, orderings=None, row
     if row_scale is not None:
         host_operator, row_scale = _equilibrated_host(host_operator, row_scale, value_dtype)
     if ordering is None:
-        factor = _ordered_superlu(host_operator, value_dtype, orderings)
+        factor = _ordered_superlu(host_operator, value_dtype, orderings, pivot_threshold)
     else:
         ordering = np.asarray(ordering, dtype=np.int64)
         if ordering.shape != (n_rows,) or not np.array_equal(np.bincount(ordering, minlength=n_rows),
                                                              np.ones(n_rows)):
             raise ValueError(f'factorize_host: ordering must be a permutation of the {n_rows} unknowns')
-        factor = _superlu_factorization(symmetric_permutation(host_operator, ordering).astype(value_dtype, copy=False),
-                                        value_dtype=value_dtype, ordering=ordering)
+        if pivot_threshold >= 1.0:
+            factor = _ordered_superlu(host_operator, value_dtype, None, pivot_threshold)
+        else:
+            factor = _superlu_factorization(
+                symmetric_permutation(host_operator, ordering).astype(value_dtype, copy=False),
+                value_dtype=value_dtype, ordering=ordering, pivot_threshold=pivot_threshold)
     factor._row_scale = row_scale
     return factor
 
@@ -517,19 +526,23 @@ def symmetric_permutation(host_operator, ordering):
                                    shape=host_operator.shape)
 
 
-def _ordered_superlu(host_operator, value_dtype, orderings=None) -> Factorization:
+def _ordered_superlu(host_operator, value_dtype, orderings=None,
+                     pivot_threshold=_SPLU_PIVOT_THRESHOLD) -> Factorization:
     """scipy_splu Factorization of a host operator in the order kept by `orderings` (SuperLUOrdering) for its pattern,
     else by MMD (the order then kept); orderings None: MMD, nothing kept."""
-    if orderings is None:
-        return _superlu_factorization(host_operator.tocsc().astype(value_dtype, copy=False), value_dtype=value_dtype)
+    if orderings is None or pivot_threshold >= 1.0:
+        return _superlu_factorization(host_operator.tocsc().astype(value_dtype, copy=False), value_dtype=value_dtype,
+                                      pivot_threshold=pivot_threshold)
     host_csr = host_operator.tocsr()
     ordering = orderings.lookup(host_csr)
     if ordering is not None:   # the kept permuted pattern (H2), else the COO relabelling
         permuted = orderings.permuted(host_csr, value_dtype)
         if permuted is None:
             permuted = symmetric_permutation(host_csr, ordering).astype(value_dtype, copy=False)
-        return _superlu_factorization(permuted, value_dtype=value_dtype, ordering=ordering)
-    factor = _superlu_factorization(host_csr.tocsc().astype(value_dtype, copy=False), value_dtype=value_dtype)
+        return _superlu_factorization(permuted, value_dtype=value_dtype, ordering=ordering,
+                                      pivot_threshold=pivot_threshold)
+    factor = _superlu_factorization(host_csr.tocsc().astype(value_dtype, copy=False), value_dtype=value_dtype,
+                                    pivot_threshold=pivot_threshold)
     orderings.remember(host_csr, superlu_elimination_order(factor._host_lu))
     return factor
 
@@ -750,10 +763,11 @@ class HostPencil:
         return self.stored_terms[index]
 
 
-def _superlu_factorization(host_csc, value_dtype=np.complex128, ordering=None) -> Factorization:
+def _superlu_factorization(host_csc, value_dtype=np.complex128, ordering=None,
+                           pivot_threshold=_SPLU_PIVOT_THRESHOLD) -> Factorization:
     """scipy_splu Factorization of a complex128 (or float64) scipy CSC operator: SuperLU factor plus its L + U host
     bytes; with ordering, host_csc is already permuted by it and SuperLU keeps its index order."""
-    host_lu = _host_superlu(host_csc, pre_ordered=ordering is not None)
+    host_lu = _host_superlu(host_csc, pre_ordered=ordering is not None, pivot_threshold=pivot_threshold)
     # SuperLU.nnz counts the L + U store as is; the .L / .U getters would build (and cache) CSC copies of both factors.
     # ~20 B per entry = complex128 value + int32 row index (12 B for float64).
     entry_bytes = 12 if value_dtype == np.float64 else 20
@@ -821,7 +835,8 @@ class CheckedSuperLU:
         self._pending = True
         self.refined = False     # every solve takes one refinement step
         self.n_repeats = 0       # stricter factorisations
-        self.listener = None     # called with this object when the check changed it (SparseDirectSolver's counters)
+        self.relative_residual = None   # ||b - A x|| / ||b|| of the check (solvers.rounding)
+        self.listener = None     # called with this object once checked (SparseDirectSolver's counters)
 
     nnz = property(lambda self: self._lu.nnz)
     shape = property(lambda self: self._lu.shape)
@@ -857,6 +872,7 @@ class CheckedSuperLU:
         """0 when the relative residual meets ACCEPT_RESIDUAL, else ||b - A x|| / (||A|| ||x|| + ||b||); inf when not
         finite. The norm of A is taken only when the residual does not decide."""
         residual, size = _norm(rhs - self._times(solution, trans)), _norm(rhs)
+        self.relative_residual = float(residual / size)
         if residual <= ACCEPT_RESIDUAL * size:
             return 0.0
         slots = (self._matrix.indices if trans == 'N'
@@ -903,6 +919,8 @@ class CheckedSuperLU:
             self._matrix = None
         if self.refined or self.n_repeats:
             self._tell(first)
+        if self.listener is not None:
+            self.listener(self)
         return solution
 
     def _tell(self, error) -> None:
@@ -914,8 +932,6 @@ class CheckedSuperLU:
                 f"{BACKWARD_ERROR_TOLERANCE:g}): {', '.join(cures)}")
         tell('warning', text)
         warnings.warn(text, RuntimeWarning, stacklevel=2)
-        if self.listener is not None:
-            self.listener(self)
 
 
 def _scipy_splu(matrix, pivot_threshold, column_order):
@@ -931,14 +947,16 @@ def _scipy_splu(matrix, pivot_threshold, column_order):
 
 def _host_superlu(host_csc, pre_ordered=False, pivot_threshold=_SPLU_PIVOT_THRESHOLD) -> CheckedSuperLU:
     """Checked scipy SuperLU of a host scipy CSC operator with the FDFD ordering / pivot options (pre_ordered: the
-    caller's symmetric permutation, kept by permc_spec NATURAL; pivot_threshold 0: the diagonal whenever nonzero)."""
+    caller's symmetric permutation, kept by permc_spec NATURAL; pivot_threshold 0: the diagonal whenever nonzero; 1:
+    partial pivoting, in COLAMD's order whatever the caller's)."""
     # The Helmholtz matrix is structurally symmetric (5-point stencil; pinned rows and columns alike) except for the
     # first cell of a non-periodic axis, whose row A1 leaves without that axis's coupling, so SuperLU's minimum-degree
     # ordering on A^T + A fits it better than the default COLAMD for unsymmetric patterns (the cross-section mode
     # operator A - sigma B is nearly structurally symmetric too). Symmetric mode applies that ordering to rows too and
     # the low threshold keeps the (dominant) diagonal pivots; with the default threshold 1 off-diagonal row swaps break
     # the ordering and add fill (SuperLU user guide, symmetric mode).
-    return CheckedSuperLU(host_csc.tocsc(), pivot_threshold, 'NATURAL' if pre_ordered else 'MMD_AT_PLUS_A')
+    return CheckedSuperLU(host_csc.tocsc(), pivot_threshold, 'COLAMD' if pivot_threshold >= 1.0 else
+                          'NATURAL' if pre_ordered else 'MMD_AT_PLUS_A')
 
 
 def superlu_solve(host_lu, rhs, trans='N'):
@@ -977,15 +995,21 @@ class SparseDirectSolver:
     SuperLU factor, all counted. It keeps no factor itself, so the consumers sharing one (NLFD channels, thermal noise
     operators) hold their own. fallback_back_end ('scipy_splu' when 'auto' resolved to cuDSS, B1b): a cuDSS refusal
     (CUDSS_REFUSALS) switches the runtime to it for good and the factorisation is redone there (fall_back). setting:
-    the node setting the texts name ('factorization' for arpack_shift_invert's private runtime)."""
+    the node setting the texts name ('factorization' for arpack_shift_invert's private runtime). pivoting (PIVOTING):
+    the pivot threshold of its host SuperLU factors."""
 
-    def __init__(self, back_end='auto', label=None, backend='gpu', fallback_back_end=None, setting='back_end'):
+    def __init__(self, back_end='auto', label=None, backend='gpu', fallback_back_end=None, setting='back_end',
+                 pivoting='auto'):
         if back_end not in LINEAR_SOLVER_CHOICES:
             raise ValueError(f"back_end must be one of {', '.join(LINEAR_SOLVER_CHOICES)}, got {back_end!r}")
         if backend not in ('gpu', 'cpu'):
             raise ValueError(f"backend must be 'gpu' or 'cpu', got {backend!r}")
         if fallback_back_end not in (None, 'scipy_splu'):
             raise ValueError(f"fallback_back_end must be None or 'scipy_splu', got {fallback_back_end!r}")
+        if pivoting not in PIVOTING:
+            raise ValueError(f"pivoting must be one of {', '.join(PIVOTING)}, got {pivoting!r}")
+        self.pivoting = pivoting
+        self.pivot_threshold = PIVOTING[pivoting]
         self.backend = backend   # 'cpu': factorize takes scipy operators, solves are numpy (host_arrays)
         self.back_end_choice = back_end
         self.label = label if label is not None else (lambda: 'sparse_direct')
@@ -1002,6 +1026,9 @@ class SparseDirectSolver:
         self.n_recycled_solves = 0
         self.total_recycled_iterations = 0
         self.host_bytes = 0   # L + U of the last host factorisation (the consumer keeps the factor)
+        self.n_superlu_factors = 0
+        self.superlu_residual = 0.0  # largest relative residual of their checked solves
+        self.superlu_rows_swapped = False   # one of them left the diagonal: its pivot limit matters
         self.n_superlu_repeats = 0   # stricter SuperLU factorisations after a missed accuracy check (CheckedSuperLU)
         self.n_superlu_refined = 0   # SuperLU factors whose every solve is refined once
         self.orderings = SuperLUOrdering()   # SuperLU elimination order of the last pattern (consumers alike: any is exact)
@@ -1083,12 +1110,13 @@ class SparseDirectSolver:
         try:
             factor = factorize(operator, self.back_end, nx, ny, periodic_x, periodic_y, previous=previous,
                                symmetric=symmetric, symmetrizer=symmetrizer, orderings=self.orderings,
-                               defer_check=defer_check)
+                               defer_check=defer_check, pivot_threshold=self.pivot_threshold)
         except CUDSS_REFUSALS + HOST_DIRECT_REFUSALS as error:
             if not self.fall_back(error, operator.shape[0]):
                 raise
             release_factor(previous)   # replaced by SuperLU
-            factor = factorize(operator, self.back_end, nx, ny, periodic_x, periodic_y, orderings=self.orderings)
+            factor = factorize(operator, self.back_end, nx, ny, periodic_x, periodic_y, orderings=self.orderings,
+                               pivot_threshold=self.pivot_threshold)
         return self.counted(factor, start)
 
     def factorize_host(self, matrix, real=False, symmetric=False, positive_definite=False, symmetrizer=None,
@@ -1131,7 +1159,8 @@ class SparseDirectSolver:
                 release_factor(previous)   # replaced by SuperLU
         if factor is None:
             factor = factorize_host(matrix, real=real, ordering=ordering, orderings=self.orderings,
-                                    row_scale=row_scale if scale_superlu else None)
+                                    row_scale=row_scale if scale_superlu else None,
+                                    pivot_threshold=self.pivot_threshold)
         return self.counted(factor, start)
 
     def _call_back_end(self, back_end) -> str:
@@ -1238,7 +1267,8 @@ class SparseDirectSolver:
         host = scipy.sparse.csr_matrix((cp.asnumpy(pencil.full_values(values)), pencil.indices, pencil.indptr),
                                        shape=(pencil.n_rows, pencil.n_rows))
         scale = None if not scale_superlu or row_scale is None else cp.asnumpy(row_scale)
-        return self.counted(factorize_host(host, real=real, orderings=self.orderings, row_scale=scale), start)
+        return self.counted(factorize_host(host, real=real, orderings=self.orderings, row_scale=scale,
+                                           pivot_threshold=self.pivot_threshold), start)
 
     def _factorize_host_pencil(self, pencil, coefficients, row_scale, previous, extra, defer_check,
                                scale_superlu=False):
@@ -1272,7 +1302,8 @@ class SparseDirectSolver:
         import scipy.sparse
         host = scipy.sparse.csr_matrix((values, pencil.indices, pencil.indptr), shape=(pencil.n_rows, pencil.n_rows))
         scale = row_scale if scale_superlu else None
-        return self.counted(factorize_host(host, real=real, orderings=self.orderings, row_scale=scale), start)
+        return self.counted(factorize_host(host, real=real, orderings=self.orderings, row_scale=scale,
+                                           pivot_threshold=self.pivot_threshold), start)
 
     def factorize_device_csr(self, operator, real=False, symmetric=False, positive_definite=False, previous=None,
                              symmetric_known=False):
@@ -1305,7 +1336,8 @@ class SparseDirectSolver:
             if not self.fall_back(error, operator.shape[0]):
                 raise
         release_factor(previous)   # replaced by SuperLU
-        return self.counted(factorize_host(operator.get(), real=real, orderings=self.orderings), start)
+        return self.counted(factorize_host(operator.get(), real=real, orderings=self.orderings,
+                                           pivot_threshold=self.pivot_threshold), start)
 
     def factorize_values(self, values, indptr, indices, real=True, previous=None, defer_check=True, symmetric=False,
                          positive_definite=False):
@@ -1353,7 +1385,8 @@ class SparseDirectSolver:
         import scipy.sparse
         from ..core.backend import to_host
         host = scipy.sparse.csr_matrix((np.asarray(to_host(values)), indices, indptr), shape=(n_rows, n_rows))
-        return self.counted(factorize_host(host, real=real, orderings=self.orderings), start)
+        return self.counted(factorize_host(host, real=real, orderings=self.orderings,
+                                           pivot_threshold=self.pivot_threshold), start)
 
     def _count_deferred_fallback(self, plans, plan_seconds, reused_orderings) -> None:
         """A deferred check inside a solve replaced a cudss_mixed factor by a double one (its plans, one fallback)."""
@@ -1408,12 +1441,16 @@ class SparseDirectSolver:
             self.host_direct_single_residual = factor.single_residual
             self.n_host_direct_double_fallbacks += int(factor.last_double_fallback)
             self.host_direct_threads = factor.threads
-        elif isinstance(getattr(factor, '_host_lu', None), CheckedSuperLU):
-            factor._host_lu.listener = self._count_superlu_check
+        elif factor.back_end == 'scipy_splu':
+            self.n_superlu_factors += 1
+            if isinstance(factor._host_lu, CheckedSuperLU):
+                factor._host_lu.listener = self._count_superlu_check
         return factor
 
     def _count_superlu_check(self, host_lu) -> None:
-        """The accuracy check of a SuperLU factor (in its first solve) changed it."""
+        """The accuracy check of a SuperLU factor is done (in its first solve)."""
+        self.superlu_residual = max(self.superlu_residual, host_lu.relative_residual)
+        self.superlu_rows_swapped |= not np.array_equal(host_lu.perm_r, host_lu.perm_c)
         self.n_superlu_repeats += host_lu.n_repeats
         self.n_superlu_refined += int(host_lu.refined)
 
@@ -1426,6 +1463,8 @@ class SparseDirectSolver:
                     'factorizations': self.n_factorizations, 'factor_seconds': self.total_factor_seconds, 'recycled_solves': self.n_recycled_solves,
                     'gmres_iterations': self.total_recycled_iterations, 'host_factor_bytes': self.host_bytes,
                     'reused_orderings': self.orderings.n_reused}
+        if self.n_superlu_factors:
+            counters['pivot_threshold'] = self.pivot_threshold   # the setting's (repeats: a stricter one after a check)
         if self.n_superlu_repeats or self.n_superlu_refined:
             counters.update(superlu_repeats=self.n_superlu_repeats, superlu_refined_factors=self.n_superlu_refined)
         if self.fallback_back_end is not None:   # an 'auto' cuDSS / PARDISO runtime: whether it fell back (B1b)

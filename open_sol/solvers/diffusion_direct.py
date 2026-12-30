@@ -208,9 +208,11 @@ class DiffusionDirectSolver(ExactSolveRecord):
             ordering = grid_nested_dissection(self.grid_shape)
             orderings.remember(host_csr, ordering)
         if ordering is None:   # minimum degree, its order kept
-            factor = factorize_host(host_csr, real=True, orderings=orderings)
+            factor = factorize_host(host_csr, real=True, orderings=orderings,
+                                    pivot_threshold=self.runtime.pivot_threshold)
         else:
-            factor = factorize_host(host_csr, real=True, ordering=ordering)
+            factor = factorize_host(host_csr, real=True, ordering=ordering,
+                                    pivot_threshold=self.runtime.pivot_threshold)
         factor.host_arrays = True
         self._factor = self.runtime.counted(factor, start)
         self._host_operator = host_csr if self.compute_residual else None
