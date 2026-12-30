@@ -23,8 +23,9 @@ those who record runs (`api`, `app_state`, `method_compare`), `__main__` and the
   needs nothing here, one that only chooses a solver or words belongs in `_SOLVER_KEYS` / `_DEFAULTS_KEYS`.
 - The series is what was asked for (Automatic, or the nodes of the model), not what ran: a later version that picks
   another solver stays comparable, and `differs` says it.
-- Other machine, mesh size, timing level, a first run of a program against a later one, or a self-test (it traces the
-  code, up to three times slower) against a plain run: never a verdict. A new thing that makes times incomparable belongs
-  in `history_store.conditions_of` and, with its words, in `history._differs`.
+- Other machine, mesh size, timing level, a first run of a program against a later one, or a self-test (fewer
+  snapshots, traced model checks) against a plain run: never a verdict; of the last pair the solver steps are compared.
+  On Python 3.11 a self-test is told every call of a function: that one goes with its like only. A new thing that makes
+  times incomparable belongs in `history_store.conditions_of` and, with its words, in `history._differs`.
 - Paths of the user stay in the file: what is written for others goes through `history.shared`.
 - Writing the history never ends or fails a run: a warning.

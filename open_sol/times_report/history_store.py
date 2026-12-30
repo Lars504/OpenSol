@@ -31,6 +31,7 @@ from pathlib import Path
 
 from .. import __version__
 from ..core.local_data import local_data_folder
+from ..model.selftest_cache import QUICK_TRACE
 from . import records
 
 VARIABLE = 'OPEN_SOL_RUN_HISTORY'     # path of the file, or 'off'
@@ -45,7 +46,7 @@ PROBLEMS = 5         # problems of a model that stay (its own / with other value
 MAX_BYTES = 200 * 2**20       # above it the series that ran longest ago go
 EXAMPLES_DIR = Path(__file__).resolve().parents[2] / 'examples'
 AUTOMATIC = 'Automatic'
-_CONDITIONS = ('machine', 'timing', 'cells', 'warm', 'via')   # columns of conditions_of
+_CONDITIONS = ('machine', 'timing', 'cells', 'warm', 'via', 'versions')   # columns of conditions_of
 _BUSY_SECONDS = 30.0  # another process writes
 _SOLVER_KEYS = ('solvers', 'title', 'description', 'version', 'app', 'analytic_curves')   # of a model: no problem
 _DEFAULTS_KEYS = ('backend', 'precision', 'memory_check', 'model_check')                  # of its solver_defaults
@@ -289,8 +290,14 @@ def declare_first(run_id) -> None:
 
 
 def conditions_of(row) -> tuple:
-    """What must be equal for the times of two runs to be compared. A self-test traces which code it runs: slower."""
-    return (*(row[name] for name in _CONDITIONS[:-1]), row['via'] == SELFTEST)
+    """What must be equal for the times of two runs to be compared. A self-test keeps fewer snapshots, and one that was
+    told every call of a function (selftest_cache.call_trace; the records before that was kept too) ran slower."""
+    return (*(row[name] for name in _CONDITIONS[:-2]), row['via'] == SELFTEST, slowly_traced(row['via'], row['versions']))
+
+
+def slowly_traced(via, versions) -> bool:
+    """versions: the packages of a run, as a dict or as its text."""
+    return via == SELFTEST and QUICK_TRACE not in (versions if isinstance(versions, str) else versions.values())
 
 
 def _same_series() -> str:

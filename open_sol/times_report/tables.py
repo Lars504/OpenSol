@@ -13,6 +13,7 @@ import numpy as np
 
 from ..core import run_times
 from ..core.time_estimate import PRICE_BAND
+from ..model.selftest_cache import QUICK_TRACE
 from . import records
 
 FORMAT, VERSION = 'open_sol.times', 1
@@ -646,6 +647,11 @@ def _session_differences(now, before) -> list:
                     for sessions in (before, now))
         if old != new:
             found.append(f"Other {package}: {', '.join(old)} before, {', '.join(new)} now.")
+    slow = [any((session.get('environment') or {}).get('call_trace') != QUICK_TRACE and session.get('subset') is not None
+                for session in sessions) for sessions in (before, now)]
+    if slow[0] != slow[1]:   # a session without a subset is a folder of plain runs
+        found.append(f"The self-test {'before' if slow[0] else 'now'} was told every call of a function: its Python steps "
+                     '(model checks, set-up) ran up to 1.7 times slower, solvers up to 1.1 times.')
     return found
 
 

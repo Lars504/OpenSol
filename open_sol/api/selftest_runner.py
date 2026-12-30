@@ -20,7 +20,7 @@ from ..model.describe_search import lookup_problems
 from ..model.estimates import estimate_model
 from ..model.import_contracts import check as check_import_contracts, rule_text
 from ..model.schema import TIME_DEPENDENT_STUDY, Issue, get_registry, solver_backend, solver_grid
-from ..model.selftest_cache import CACHE_FILE, DependencyTrace, SelftestCache, environment_key, file_hash
+from ..model.selftest_cache import CACHE_FILE, DependencyTrace, SelftestCache, call_trace, environment_key, file_hash
 from ..model.selftest_examples import (ANALYTIC_REPORT_FILE, analytic_report, example_record, failed_example_record,
                                        has_analytic_comparison)
 from ..model.spec import SolverSpec
@@ -226,7 +226,8 @@ def _times_log(out_dir, subset, timing, available_backends, cache):
     """The writer of the times file of one call; None without out_dir."""
     if out_dir is None:
         return None
-    return times_records.TimesLog(out_dir, subset, timing, 'gpu' in available_backends, cache.environment)
+    return times_records.TimesLog(out_dir, subset, timing, 'gpu' in available_backends,
+                                  {**cache.environment, 'call_trace': call_trace()})
 
 
 def _keep_history(runs, origin_of, warnings):
@@ -818,7 +819,7 @@ def _run_times(summary, spec):
     'times_problem': why}: said at the end, no reason to end a self-test of hours. 'history': what _keep_history needs."""
     try:
         machine = dict((summary.get('run_times') or {}).get('machine') or {})
-        versions = machine.pop('versions', {})
+        versions = {**machine.pop('versions', {}), 'call_trace': call_trace()}   # inside the trace
         return {'times': times_records.run_record(summary, {item.name: item.type for item in spec.physics}),
                 'history': {'spec': spec, 'machine': machine, 'versions': versions}}
     except Exception as exc:

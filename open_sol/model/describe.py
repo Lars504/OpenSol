@@ -1182,8 +1182,8 @@ _RESULTS_NOTES = (
         'compare, api.run, Compute in the GUI and every timed run of selftest is in it, also failed and stopped ones (not '
         'those ended with Ctrl-C). Kept: the first run and the newest 6 of a model with its solver choices; --new-first '
         'makes the last ones the first. A change counts when it is beyond the scatter of equal runs; runs on another '
-        'machine, mesh or timing level, the first run of a program with a later one, and a self-test with a plain run are '
-        'never compared, a changed model starts anew. It lives in '
+        'machine, mesh or timing level, the first run of a program with a later one, and a self-test with a plain run get '
+        'no verdict (of the last pair the solver steps are compared); a changed model starts anew. It lives in '
         'local_data/run_history beside the package, not in git (variable OPEN_SOL_RUN_HISTORY: another file, or off).',
         'Reuse: <out>/selftest_cache.json keeps per case / example its last passing record (example: also '
         'no_tolerance), the hashes of the package code units that run depended on (each top-level function and '
@@ -1192,7 +1192,7 @@ _RESULTS_NOTES = (
         'environment (Python, numpy, scipy, cupy, backends, device); an unnamed case or example whose units, model '
         'file and environment are unchanged is not rerun: '
         'its stored record enters the report with reused true, reused_from [time], and is not printed. --reset '
-        'reruns every selected one; named ones always rerun. Run under a debugger or coverage tracer nothing is '
+        'reruns every selected one; named ones always rerun. Under a debugger or coverage tool with sys.settrace nothing is '
         'traced and nothing new is cached. The cache also keeps the last run time of every case / example.',
         'Output: per phase (the cases, each examples run) one line with the number to run and the number cached; per '
         'run test a start line "i/n  ~T left  name  (last T)" (i over every phase of the call, T left = the summed '
@@ -1665,7 +1665,7 @@ _RESULTS_NOTES = (
         'its program), timing, version, commit, uncommitted, machine {cpu, gpu, threads}, libraries}. against_...: '
         '{verdict (slower | faster | same | not comparable | not completed | no earlier run), ratio (current / earlier), '
         'difference_seconds, differs [{what, text, blocks}], steps [{step, title, seconds_before, seconds, ratio, verdict, '
-        'iterations_before, iterations}] (those that changed)}.',
+        'iterations_before, iterations}] (those that changed; of a self-test and a plain run: only solver steps)}.',
     )),
     ('selftest_report_analytic.json', (
         'Only examples with a derived value with a reference or an analytic curve are selftest examples (the others '
