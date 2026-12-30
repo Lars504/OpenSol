@@ -260,7 +260,7 @@ def _build_geometry(form):
     shown = tuple(param for param in kind.params
                   if spec.is_3d or param.name not in Z_PARAM_NAMES or values.get(param.name) is not None)
     axis = values.get('axis') if spec.is_3d and geometry_object.kind in PRISM_KINDS else None
-    ctx = form.context(exclude_names={name} | non_domain)
+    ctx = form.context(exclude_names={name} | non_domain, geometry_object=name)
     parameters = form.section('Parameters')
     form.param_fields(parameters, axis_params(shown, axis), values, ctx, 'params.',
                       lambda key: form.set_key(f'params.{key}'),

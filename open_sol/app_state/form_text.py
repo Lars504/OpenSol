@@ -10,8 +10,8 @@ from ..core.constants import FACE_LABELS, FACE_LABELS_3D, FACES, FACES_3D
 from ..core.model_check import ERROR as MODEL_CHECK_ERROR, refusal_text
 from ..model.analytic import split_curve_input
 from ..model.expressions import ExpressionError, evaluate_scalar, is_identifier, referenced_names
-from ..model.geometry import (GEOMETRY_KINDS, boundary_entities, domain_entities, interface_entities, line_entities,
-                              object_parts, point_entities, selected_parts)
+from ..model.geometry import (GEOMETRY_KINDS, VARIED_KIND, boundary_entities, domain_entities, interface_entities,
+                              line_entities, object_parts, point_entities, selected_parts, value_parameters)
 from ..model.schema import check_value, model_check_level, reference_names, soft_range_problem
 
 NO_VALUE = '–'                   # text of a missing / non-finite number
@@ -259,10 +259,12 @@ def readback_text(param, value, parameters):
 class FormContext:
     """Editor environment: document, evaluated parameters (+ errors of failed ones), state field names, names allowed
     in kind-'expression' params (None = the state names), their extra call names (functions: {name: (min, max)
-    args}) and node names hidden from ref / names choices."""
+    args}), node names hidden from ref / names choices and geometry_object: the object whose settings are edited (one
+    under an array of varying copies may use the copy indices)."""
 
-    def __init__(self, document, expression_names=None, exclude_names=(), functions=None):
+    def __init__(self, document, expression_names=None, exclude_names=(), functions=None, geometry_object=None):
         self.document = document
+        self.geometry_object = geometry_object
         self.expression_names = None if expression_names is None else frozenset(expression_names)
         self.exclude_names = frozenset(exclude_names)
         self.functions = dict(functions) if functions else None
@@ -293,7 +295,10 @@ class FormContext:
         """check_value's problem of raw (a failed referenced parameter named instead), else the refusal of a value
         outside param's soft range unless the model overrides it (then readback marks it), else None; allowed_names
         None = allowed_names(param)."""
-        problem = check_value(param, raw, self.parameters,
+        parameters = self.parameters
+        if self.geometry_object is not None:
+            parameters = value_parameters(self.document.spec, self.geometry_object, parameters)
+        problem = check_value(param, raw, parameters,
                               self.allowed_names(param) if allowed_names is None else allowed_names,
                               functions=self.functions if param.kind == 'expression' else None)
         if problem is None:
@@ -338,7 +343,7 @@ def _part_entries(spec, kind) -> list:
     for name, chain in parts.items() if len(parts) <= LISTED_PARTS else selected.items():
         if chain[-1] not in kinds or kinds[chain[-1]].entity_kind != 'domain':   # reported at the composite
             continue
-        copies = any(kinds[item].name == 'array' for item in chain[:-1])
+        copies = any(kinds[item].name in ('array', VARIED_KIND) for item in chain[:-1])
         entries.append((name, f"{chain[-1]}  (part of {chain[0]}, {where}{kinds[chain[-1]].label.lower()})",
                         f'The whole shape as drawn, also where {chain[0]} cuts it away.'
                         + (' In every copy of the array.' if copies else '')))

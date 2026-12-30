@@ -7,7 +7,7 @@ from dataclasses import MISSING, dataclass, field, fields, is_dataclass
 
 from ..core.constants import FACES, FACES_3D
 from .expressions import (ExpressionError, compile_expression, is_identifier, is_reserved_name,
-                          rename_in_expression, reserved_name_message)
+                          rename_in_definitions, rename_in_expression, reserved_name_message)
 from .schema import (INTERFACE_VARIABLES, MESH_PARAMS, TIME_DEPENDENT_STUDY, get_registry, known_physics,
                      output_field_names, scalar_output_names, state_field_names)
 
@@ -31,7 +31,7 @@ def outer_faces(spec) -> tuple:
     return OUTER_FACES_3D if spec.domain.size_z is not None else OUTER_FACES
 
 # Param kinds whose values are numeric expressions that may reference parameters
-_PARAMETER_EXPRESSION_KINDS = ('float', 'int', 'expression', 'float_list', 'points', 'table')
+_PARAMETER_EXPRESSION_KINDS = ('float', 'int', 'expression', 'float_list', 'points', 'table', 'definitions')
 # Param kinds whose values may reference physics fields as '<physics>_<field>'
 _STATE_EXPRESSION_KINDS = ('float', 'expression')
 
@@ -1295,9 +1295,11 @@ def _rename_typed(values, params, kinds, rename):
     variables shadow parameters."""
     for param in params:
         if param.kind in kinds and param.name in values:
-            own = param.variables
-            values[param.name] = _rename_value(values[param.name],
-                                               lambda name, own=own: None if name in own else rename(name))
+            def renamed(value, own=param.variables):
+                return _rename_value(value, lambda name: None if name in own else rename(name))
+            raw = values[param.name]
+            values[param.name] = (rename_in_definitions(raw, renamed) if param.kind == 'definitions'
+                                  else renamed(raw))
 
 
 def _map_refs(values, params, ref_kind, name, replacement):

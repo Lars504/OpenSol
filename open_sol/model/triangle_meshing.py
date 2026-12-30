@@ -13,6 +13,7 @@ from ..fem.mesher import (SizeField, add_layer_ring, build_pslg, clamp_into_wind
 from ..fem.quality import mesh_quality
 from .geometry import (GEOMETRY_KINDS, POLYGON_KINDS, UNION_KINDS, bounding_box, domain_size, is_plain,
                        material_selections, primitive_names, rasterize, resolve_geometry, rounded_corners,
+                       rounded_polygon_pieces,
                        tagged_objects)
 from .schema import get_registry
 
@@ -451,7 +452,7 @@ def _curve(shape):
 
 def _shape_curves(shape) -> list:
     """fem Curves of a primitive's outline: a circle / ellipse closed, a rounded rectangle's four quarter-circle arc
-    pieces (none for r = 0), [] for other kinds."""
+    pieces (none for r = 0), the corner arcs of a rounded polygon, [] for other kinds."""
     curve = _curve(shape)
     if curve is not None:
         return [curve]
@@ -459,6 +460,9 @@ def _shape_curves(shape) -> list:
         radius = shape.values['r']
         return [Curve(cx, cy, radius, radius, 0.0, start, 0.5 * math.pi)
                 for cx, cy, start in rounded_corners(shape.values)]
+    if shape.kind == 'polygon':
+        return [Curve(cx, cy, radius, radius, 0.0, min(start, start + turning), abs(turning))
+                for (cx, cy), radius, start, turning in (arc for _, arc in rounded_polygon_pieces(shape.values) if arc)]
     return []
 
 
@@ -482,6 +486,10 @@ def _outline_parts(shape) -> tuple:
     """(straight sides [((x, y), (x, y))], fem Curves) of a primitive's outline: a rounded rectangle's sides run
     between its arc ends (zero-length sides of a stadium / circle dropped)."""
     curves = _shape_curves(shape)
+    if curves and shape.kind == 'polygon':
+        pieces = rounded_polygon_pieces(shape.values)
+        ends = [start for start, _ in pieces[1:] + pieces[:1]]
+        return [(start, end) for (start, arc), end in zip(pieces, ends) if arc is None], curves
     if curves and shape.kind != 'rounded_rectangle':
         return [], curves
     corners = _corners(shape)

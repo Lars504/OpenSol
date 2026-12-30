@@ -69,6 +69,7 @@ def build_scene(spec, parameters, registry=None, highlight=(), n_segments=None) 
     if n_segments is None:
         n_round = sum(shapes[leaf].kind in ('circle', 'ellipse', 'cylinder_z', 'sphere')
                       or (shapes[leaf].kind == 'rounded_rectangle' and shapes[leaf].values['r'] > 0.0)
+                      or bool(shapes[leaf].values.get('corner_points'))
                       for _, leaf, _ in leaves)
         n_segments = int(np.clip(_FACE_BUDGET // max(1, n_round), *_SEGMENTS_RANGE))
     for top, leaf, solid in leaves:

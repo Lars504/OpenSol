@@ -1,4 +1,5 @@
-"""Self-tests of the rounded_rectangle geometry kind and fem.mesh.Curve arc pieces (CPU, specs()
+"""Self-tests of the rounded_rectangle geometry kind, of polygons with rounded corners and of fem.mesh.Curve arc pieces
+(CPU, specs()
 empty, check({}) directly): rasters, outlines, sections and 3D rules against closed forms, the arc PSLG, triangle meshes
 following the corner arcs (P2 area) and the tetrahedra solids."""
 import math
@@ -366,7 +367,113 @@ def _check_tetrahedra(results_by_name):
     return checks_result(checks)
 
 
+# ---- polygon with rounded corners ----
+_CORNERS = [[0.1, 0.1], [0.8, 0.1], [0.72, 0.4], [0.42, 0.37], [0.36, 0.85], [0.12, 0.75]]   # [um]; the 4th points inward
+_CORNER_RADII = [0.03, 0.05, 0.0, 0.08, 0.04, 0.05]   # [um]
+
+
+def _rounded_polygon_area(offset=0.0) -> float:
+    """Exact area [m^2] of the polygon offset inward by `offset` [m]: each outward corner of turning angle a loses
+    r^2 (tan(a / 2) - a / 2), an inward one gains it; the radius of the first shrinks by the offset, of the second grows."""
+    from ..model.geometry import _inward_mitres
+
+    corners = np.array(_CORNERS) * _UM
+    corners = corners + offset * _inward_mitres(corners)
+    before, after = corners - np.roll(corners, 1, axis=0), np.roll(corners, -1, axis=0) - corners
+    turning = np.arctan2(before[:, 0] * after[:, 1] - before[:, 1] * after[:, 0], (before * after).sum(axis=1))
+    radii = np.array(_CORNER_RADII) * _UM
+    radii = np.where(radii > 0.0, radii - offset * np.sign(turning), 0.0)
+    x, y = corners.T
+    return (0.5 * float(x @ np.roll(y, -1) - y @ np.roll(x, -1))
+            - float((np.sign(turning) * radii ** 2 * (np.tan(0.5 * np.abs(turning)) - 0.5 * np.abs(turning))).sum()))
+
+
+def _check_rounded_polygon(_):
+    """Areas of the outline, of the triangle mesh with its curved edges and of a tapered prism's sections against
+    _rounded_polygon_area, arcs of any angle in the gmsh solid, radii that do not fit."""
+    from ..model.geometry import contains_points_3d, outline
+    from ..model.meshing import TetrahedronSizing, TriangleSizing
+    from ..model.tetrahedral_meshing import model_solids
+    from ..model.triangle_meshing import triangulate
+
+    checks, um = SubChecks(), _UM
+    add = checks.add
+    points = [[x * um, y * um] for x, y in _CORNERS]
+    radii = [radius * um for radius in _CORNER_RADII]
+
+    def area(polyline):
+        x, y = polyline[:-1].T
+        return 0.5 * abs(float(x @ np.roll(y, -1) - y @ np.roll(x, -1)))
+    for label, order in (('left', 1), ('right', -1)):
+        shapes = _shapes([('blade', 'polygon', {'points': points[::order], 'corner_radii': radii[::order]})])
+        error = area(outline('blade', shapes, 1024)[0]) / _rounded_polygon_area() - 1.0
+        add(f'outline_area_{label}', abs(error) <= _OUTLINE_AREA_RTOL, error)
+    no_ring = {face: 0.0 for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi', 'z_lo', 'z_hi')}
+    spec = ModelSpec(title='Self-test: rounded polygon', domain=DomainSpec(size_x=1.4 * um, size_y=1.0 * um))
+    spec.geometry = [GeometrySpec('blade', 'polygon', {'points': points, 'corner_radii': radii})]
+    mesh = triangulate(spec, {}, sizing=TriangleSizing(
+        h_max=0.2 * um, h_min=0.002 * um, growth=1.5, curvature_factor=0.3, object_sizes={},
+        pml_widths={face: no_ring[face] for face in ('x_lo', 'x_hi', 'y_lo', 'y_hi')}, pml_layers=4, mesher='builtin'))
+    inside, meshed = mesh.region == 0, 0.0
+    meshed = float(mesh.areas()[inside].sum())
+    for edge in np.flatnonzero(mesh.edge_curve >= 0):   # the piece between chord and arc
+        radius = mesh.curves[mesh.edge_curve[edge]].a
+        start, end = mesh.points[mesh.edges[edge]]
+        angle = 2.0 * math.asin(0.5 * float(np.hypot(*(end - start))) / radius)
+        element = next(item for item in mesh.edge_elements[edge] if item >= 0 and inside[item])
+        outward = 0.5 * (start + end) - mesh.points[mesh.triangles[element]].mean(axis=0)
+        bulge = float(np.sign((mesh.midside_points[edge] - 0.5 * (start + end)) @ outward))
+        meshed += bulge * 0.5 * radius ** 2 * (angle - math.sin(angle))
+    error = meshed / _rounded_polygon_area() - 1.0
+    add('mesh_area_with_arcs', abs(error) <= 1e-9 and len(mesh.curves) == 5, [error, len(mesh.curves)])
+
+    prism = {'points': points, 'corner_radii': radii, 'z0': 0.1 * um, 'z1': 0.5 * um, 'sidewall_angle': 3.0}
+    shapes = _shapes([('blade', 'polygon', prism)], size_z=_DOMAIN_3D[2], size=_DOMAIN_3D[:2])
+    height = 0.3 * um
+    error = (area(outline('blade', shapes, 1024, z=height)[0])
+             / _rounded_polygon_area((height - 0.1 * um) * math.tan(math.radians(3.0))) - 1.0)
+    add('taper_section_area', abs(error) <= 10.0 * _OUTLINE_AREA_RTOL, error)
+    solids = model_solids(shapes, TetrahedronSizing(
+        h_max=0.1 * um, h_min=0.001 * um, growth=1.3, curvature_factor=0.3, object_sizes={}, pml_widths=no_ring,
+        pml_layers=8, mesher='gmsh'), np.zeros(3), np.array(_DOMAIN_3D))
+    arcs = [centre is not None for _, centre in solids[0].loops[0]]
+    add('one_prism_with_arcs', [solid.kind for solid in solids] == ['prism'] and sum(arcs) == 5, arcs)
+    points_3d = np.random.default_rng(7).uniform(np.zeros(3), _DOMAIN_3D, size=(20000, 3))
+    held = contains_points_3d('blade', shapes, *points_3d.T)
+    differing = int((held != solids[0].contains(points_3d)).sum())
+    add('solid_matches', held.any() and differing <= _TAPER_MISMATCH * len(held), differing)
+
+    square = [[0.1 * um, 0.1 * um], [0.9 * um, 0.1 * um], [0.9 * um, 0.5 * um], [0.1 * um, 0.5 * um]]
+    for label, params, texts in (
+            ('too_large', {'points': square, 'corner_radius': 0.21 * um}, ('corner 2', 'corner 3', '1.99998e-07 m')),
+            ('one_too_large', {'points': square, 'corner_radii': [0.0, 0.1 * um, 0.35 * um, 0.0]},
+             ('corner 3', '2.99997e-07 m')),
+            ('count', {'points': square, 'corner_radii': [0.1 * um]}, ('1 values for 4 points',)),
+            ('taper', dict(prism, sidewall_angle=6.0), ('corner 1', 'before z1'))):
+        try:
+            _shapes([('blade', 'polygon', params)], size_z=_DOMAIN_3D[2])
+            add(f'{label}_refused', False, 'accepted')
+        except ValueError as exc:
+            add(f'{label}_refused', all(text in str(exc) for text in texts), str(exc))
+    sharp = _shapes([('blade', 'polygon', {'points': points, 'corner_radii': [0.0] * 6})])['blade'].values
+    add('radius_zero_is_the_polygon', sharp['points'] == [tuple(point) for point in points], None)
+    return checks_result(checks, elements=int(mesh.n_elements))
+
+
 ROUNDED_RECTANGLE_SELFTEST_CASES = (
+    SelfTestCase(
+        name='geometry_rounded_polygon',
+        label='Polygon with rounded corners: outline, meshes, prism',
+        description=(
+            'CPU checks of polygon corner_radii (model.geometry) on six corners, one of them pointing inward and one '
+            'sharp, against the area with r^2 (tan(a/2) - a/2) taken off at each corner of turning angle a: the '
+            f'outline in both directions within {_OUTLINE_AREA_RTOL:g}, the triangle mesh plus the pieces between its '
+            'curved edges and the arcs within 1e-9, the section of a 3 deg taper; the gmsh prism has five true arcs and '
+            'holds the points contains_points_3d does; radii that do not fit an edge or a taper are refused with the '
+            'corner and the largest radius; radii 0 give the plain polygon. error = failed sub-checks, tolerance 0.'),
+        specs=lambda: {},
+        check=_check_rounded_polygon,
+        max_wall_time=60.0),
     SelfTestCase(
         name='geometry_rounded_rectangle',
         label='Rounded rectangle geometry: rasters, outlines, sections',

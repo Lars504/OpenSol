@@ -24,11 +24,11 @@ from ..core.backend import cupy_installed, gpu_available
 from ..solvers.roles import (BACKENDS, PRECISIONS, SOLVER_ROLES, ResolvedSolver,   # pure (no model imports):
                              SolverRole, SolverType, resolved_precision, solver_misfit,   # re-exported  # noqa: F401
                              unavailable_reason)   # noqa: F401 (re-exported)
-from .expressions import (FIELD_COORDINATE_NAMES, TIME_NAMES, compile_expression, evaluate_parameters,
-                          evaluate_scalar, is_identifier)
+from .expressions import (FIELD_COORDINATE_NAMES, TIME_NAMES, compile_expression, definition_texts,
+                          evaluate_parameters, evaluate_scalar, is_identifier, is_reserved_name, reserved_name_message)
 
 PARAM_KINDS = ('float', 'int', 'bool', 'choice', 'str', 'expression', 'ref', 'float_list', 'points', 'names',
-               'table')
+               'table', 'definitions')
 _BOUNDED_KINDS = ('float', 'int', 'float_list', 'points', 'table')   # kinds whose numbers min / max bound
 REF_KINDS = ('material', 'geometry', 'physics', 'parameter', 'derived_value', 'derived_curve', 'feature')
 FEATURE_CATEGORIES = ('source', 'probe', 'monitor', 'boundary_condition', 'domain_condition')
@@ -170,7 +170,7 @@ class Param:
     min_exclusive: bool = False      # True -> value must be > min (else >= min)
     columns: tuple = ()              # kind 'table' (required): ((column name, unit), ...); min / max bound every entry
     increasing: bool = False         # kind 'table': >= 2 rows, every column strictly increasing down the rows
-    variables: tuple = ()            # kind 'expression': its own variables, the only names it takes besides parameters
+    variables: tuple = ()            # kinds 'expression', 'definitions': own variables, the only names besides parameters
     # ((space, unit), ...): the unit in those SPACES of the physics (e.g. a point source W/m planar, W axisymmetric /
     # 3d); unit holds in every other space. `param_in_space` resolves it (GUI forms), the 1D slab from the planar unit.
     space_units: tuple = ()
@@ -205,8 +205,8 @@ class Param:
                 or not all(isinstance(entry, tuple) and len(entry) == 2 and all(isinstance(text, str) for text in entry)
                            for entry in self.columns)):
             raise ValueError(f"Param '{self.name}': kind 'table' needs columns ((name, unit), ...), other kinds none")
-        if self.variables and self.kind != 'expression':
-            raise ValueError(f"Param '{self.name}': variables apply to kind 'expression' only")
+        if self.variables and self.kind not in ('expression', 'definitions'):
+            raise ValueError(f"Param '{self.name}': variables apply to kinds 'expression' and 'definitions' only")
         if self.increasing and self.kind != 'table':
             raise ValueError(f"Param '{self.name}': increasing applies to kind 'table' only")
         for entry in self.choice_labels:
@@ -2368,6 +2368,8 @@ def _convert(param, raw, parameters, state_names, functions=None):
         elif state_names is not None:
             expression.check_names(FIELD_COORDINATE_NAMES.union(parameters, state_names))
         return expression
+    if kind == 'definitions':
+        return _definitions(param, raw, parameters)
     if kind == 'float_list':
         if not isinstance(raw, (list, tuple)):
             raise ValueError(f'expected a list of numbers, got {short_repr(raw)}')
@@ -2383,6 +2385,29 @@ def _convert(param, raw, parameters, state_names, functions=None):
         points.append((_list_item(f'point {index + 1} x', param, point[0], parameters),
                        _list_item(f'point {index + 1} y', param, point[1], parameters)))
     return points
+
+
+def _definitions(param, raw, parameters):
+    """'definitions' text -> [(name, Expression), ...]: each may use parameters, param.variables and the names before
+    it; ValueError for a reserved, repeated or variable name."""
+    definitions, known = [], {*param.variables, *parameters}
+    names = [name for name, _ in definition_texts(raw)]
+    known.difference_update(names)
+    for name, text in definition_texts(raw):
+        if is_reserved_name(name):
+            raise ValueError(reserved_name_message(name))
+        if name in param.variables or name in known:
+            raise ValueError(f"'{name}' is defined twice" if names.count(name) > 1 else
+                             f"'{name}' is one of {', '.join(param.variables)}: choose another name")
+        try:
+            expression = compile_expression(text)
+            expression.check_names(known, f"it may use parameters, {', '.join(param.variables)} and the names defined "
+                                          'before it only')
+        except ValueError as exc:
+            raise ValueError(f'{name}: {exc}') from exc
+        definitions.append((name, expression))
+        known.add(name)
+    return definitions
 
 
 def _expression_names(param, state_names):
