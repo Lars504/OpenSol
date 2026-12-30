@@ -39,8 +39,9 @@ import time
 
 import numpy as np
 
-from .cudss_factor import (CUDSS_REFUSALS, SYMMETRY_TOLERANCE, CudssFactorization, CudssSingularError, canonical_csr,
-                           csr_rows, cudss_available, is_cudss_factor, relative_asymmetry, release_factor, reusable)
+from .cudss_factor import (ACCEPT_RESIDUAL, BACKWARD_ERROR_TOLERANCE, CUDSS_REFUSALS, SYMMETRY_TOLERANCE,
+                           CudssFactorization, CudssSingularError, canonical_csr, csr_rows, cudss_available,
+                           is_cudss_factor, relative_asymmetry, release_factor, reusable)
 from .host_direct import (HOST_DIRECT_BACK_ENDS, HOST_DIRECT_MIXED_BACK_ENDS, HOST_DIRECT_REFUSALS,
                           host_direct_available, host_direct_factorization, host_direct_values_factorization,
                           is_host_direct_factor, limited_blas_threads, missing_text, scaled_values)
@@ -55,7 +56,12 @@ HOST_FACTOR_BACK_ENDS = ('scipy_splu',) + HOST_DIRECT_BACK_ENDS        # factors
 # Resolved-values key schema.auto_back_end_values sets when it replaced back_end 'auto' by a role's cuDSS back end: the
 # runtime then falls back to host SuperLU when cuDSS refuses an operator (B1b; shown in summary 'settings')
 AUTO_BACK_END_KEY = 'back_end_from_auto'
-_SPLU_PIVOT_THRESHOLD = 0.1           # SuperLU takes the diagonal pivot while |a_jj| >= this * column max
+_SPLU_PIVOT_THRESHOLD = 0.01          # SuperLU takes the diagonal pivot while |a_jj| >= this * column max. Each row
+                                      # swap breaks the elimination order: 856 of them in 1.2e5 mode unknowns doubled
+                                      # the fill and took 6x the time at 0.1. CheckedSuperLU guards the accuracy
+_SPLU_STRICTER_THRESHOLDS = (0.1, 1.0)   # CheckedSuperLU repeats a factor that misses its check with these in turn
+                                         # (1.0: partial pivoting in SuperLU's own column order, COLAMD)
+_SPLU_REFINABLE_ERROR = 1e-6             # largest backward error it leaves to refinement (one step then gains 6 digits)
 # BLAS threads of every host SuperLU factorisation (every loaded BLAS pool held there, threadpoolctl; 0 = the library
 # default). SuperLU calls BLAS-2 (dgemv / dtrsv) per supernode: threaded MKL spun ~3 cores for nothing. Measured on an
 # idle 24-thread Raptor Lake, MKL 2025.3 at 16 threads vs 1, Brillouin operators 1.3e5 - 4.1e5 unknowns: 1 thread
@@ -791,22 +797,148 @@ def _column_major_operator(operator, nx, ny):
         shape=operator.shape).tocsr()
 
 
-def _host_superlu(host_csc, pre_ordered=False):
-    """scipy SuperLU of a host scipy CSC operator with the FDFD ordering / pivot options (pre_ordered: the caller's
-    symmetric permutation, kept by permc_spec NATURAL)."""
+class SuperLUAccuracyError(RuntimeError):
+    """A host SuperLU whose solves miss the accuracy check even with partial pivoting."""
+
+
+def _norm(vector) -> float:
+    """2-norm without BLAS: np.linalg.norm of 4e4 values took 8 ms on 4 spinning threads, 0.01 ms on one."""
+    return math.sqrt(float(np.sum(vector.real ** 2) + (np.sum(vector.imag ** 2) if vector.dtype.kind == 'c' else 0.0)))
+
+
+class CheckedSuperLU:
+    """scipy SuperLU of a host CSC matrix that checks its first solve (the rule of the cuDSS and host direct probes:
+    relative residual <= ACCEPT_RESIDUAL or backward error <= BACKWARD_ERROR_TOLERANCE). On a miss every solve gets one
+    refinement step if that is enough (_SPLU_REFINABLE_ERROR), else the matrix is factorised again with
+    _SPLU_STRICTER_THRESHOLDS in turn (told in the run's log); SuperLUAccuracyError when partial pivoting misses too.
+    Later solves are not checked."""
+
+    def __init__(self, matrix, pivot_threshold, column_order):
+        self._lu = _scipy_splu(matrix, pivot_threshold, column_order)   # sums duplicates and sorts matrix in place
+        self._threshold, self._column_order = pivot_threshold, column_order
+        # until the check (after it: only for refinement). Own values: callers may refill theirs before the first solve
+        self._matrix = type(matrix)((matrix.data.copy(), matrix.indices, matrix.indptr), shape=matrix.shape, copy=False)
+        self._pending = True
+        self.refined = False     # every solve takes one refinement step
+        self.n_repeats = 0       # stricter factorisations
+        self.listener = None     # called with this object when the check changed it (SparseDirectSolver's counters)
+
+    nnz = property(lambda self: self._lu.nnz)
+    shape = property(lambda self: self._lu.shape)
+    perm_r = property(lambda self: self._lu.perm_r)
+    perm_c = property(lambda self: self._lu.perm_c)
+    L = property(lambda self: self._lu.L)
+    U = property(lambda self: self._lu.U)
+
+    def solve(self, rhs, trans='N'):
+        """x of A x = rhs (trans 'T': A^T, 'H': A^H; rhs (n,) or (n, k)); the first nonzero rhs is the check."""
+        solution = self._lu.solve(rhs, trans=trans)
+        if self._matrix is None:
+            return solution
+        if self._pending:
+            return self._checked(rhs, solution, trans)
+        return self._refinement(rhs, solution, trans)
+
+    def check(self) -> None:
+        """Run the check now if no solve has (a factor read without one, e.g. for its inertia): a seeded probe."""
+        if self._pending:
+            probe = np.random.default_rng(0).standard_normal(self.shape[0]).astype(self._matrix.dtype)
+            superlu_solve(self, probe)
+
+    def _times(self, vector, trans):
+        if trans == 'N':
+            return self._matrix @ vector
+        return self._matrix.T @ vector if trans == 'T' else np.conj(self._matrix.T @ np.conj(vector))
+
+    def _refinement(self, rhs, solution, trans):
+        return solution + self._lu.solve(rhs - self._times(solution, trans), trans=trans)
+
+    def _backward_error(self, rhs, solution, trans) -> float:
+        """0 when the relative residual meets ACCEPT_RESIDUAL, else ||b - A x|| / (||A|| ||x|| + ||b||); inf when not
+        finite. The norm of A is taken only when the residual does not decide."""
+        residual, size = _norm(rhs - self._times(solution, trans)), _norm(rhs)
+        if residual <= ACCEPT_RESIDUAL * size:
+            return 0.0
+        slots = (self._matrix.indices if trans == 'N'
+                 else np.repeat(np.arange(self.shape[0]), np.diff(self._matrix.indptr)))
+        norm = np.bincount(slots, weights=np.abs(self._matrix.data), minlength=self.shape[0]).max()
+        error = residual / (norm * _norm(solution) + size)
+        return float(error) if math.isfinite(error) else math.inf
+
+    def _checked(self, rhs, solution, trans):
+        """The solution of the first nonzero right-hand side, checked on its first nonzero column."""
+        column = None
+        if rhs.ndim == 2:
+            filled = np.flatnonzero(np.any(rhs != 0, axis=0))
+            column = int(filled[0]) if filled.size else 0
+
+        def one(block):
+            return block if column is None else block[:, column]
+
+        size = _norm(one(rhs))
+        if size == 0.0 or not math.isfinite(size):   # says nothing about the factor: the next solve is the check
+            return solution
+        first = None
+        for threshold in (self._threshold, *(limit for limit in _SPLU_STRICTER_THRESHOLDS if limit > self._threshold)):
+            if threshold != self._threshold:
+                self._lu = None   # release the rejected factor first
+                self._lu = _scipy_splu(self._matrix, threshold, self._column_order if threshold < 1.0 else 'COLAMD')
+                self._threshold = threshold
+                self.n_repeats += 1
+                solution = self._lu.solve(rhs, trans=trans)
+            error = self._backward_error(one(rhs), one(solution), trans)
+            first = error if first is None else first
+            if BACKWARD_ERROR_TOLERANCE < error <= _SPLU_REFINABLE_ERROR:
+                solution = self._refinement(rhs, solution, trans)
+                error = self._backward_error(one(rhs), one(solution), trans)
+                self.refined = error <= BACKWARD_ERROR_TOLERANCE
+            if error <= BACKWARD_ERROR_TOLERANCE:
+                break
+        else:
+            raise SuperLUAccuracyError(
+                f'SuperLU of {self.shape[0]} unknowns: backward error {error:.1e} with partial pivoting (limit '
+                f'{BACKWARD_ERROR_TOLERANCE:g}): the operator is singular or badly scaled')
+        self._pending = False
+        if not self.refined:
+            self._matrix = None
+        if self.refined or self.n_repeats:
+            self._tell(first)
+        return solution
+
+    def _tell(self, error) -> None:
+        import warnings
+        from ..core.run_log import tell
+        cures = ([f'factorised again with pivot threshold {self._threshold:g}'] if self.n_repeats else []) + (
+            ['every solve refined once'] if self.refined else [])
+        text = (f"SuperLU of {self.shape[0]} unknowns missed its accuracy check (backward error {error:.1e}, limit "
+                f"{BACKWARD_ERROR_TOLERANCE:g}): {', '.join(cures)}")
+        tell('warning', text)
+        warnings.warn(text, RuntimeWarning, stacklevel=2)
+        if self.listener is not None:
+            self.listener(self)
+
+
+def _scipy_splu(matrix, pivot_threshold, column_order):
     try:
         import scipy.sparse.linalg
     except ImportError as exc:
         raise ImportError(f"the 'scipy_splu' solver could not import scipy ({exc}); {_SCIPY_ALTERNATIVES}") from exc
+    options = {} if pivot_threshold >= 1.0 else {'SymmetricMode': True}
+    with limited_blas_threads(SUPERLU_BLAS_THREADS):   # after the scipy import: the pool lookup sees _superlu
+        return scipy.sparse.linalg.splu(matrix, permc_spec=column_order, diag_pivot_thresh=pivot_threshold,
+                                        options=options)
+
+
+def _host_superlu(host_csc, pre_ordered=False, pivot_threshold=_SPLU_PIVOT_THRESHOLD) -> CheckedSuperLU:
+    """Checked scipy SuperLU of a host scipy CSC operator with the FDFD ordering / pivot options (pre_ordered: the
+    caller's symmetric permutation, kept by permc_spec NATURAL; pivot_threshold 0: the diagonal whenever nonzero)."""
     # The Helmholtz matrix is structurally symmetric (5-point stencil; pinned rows and columns alike) except for the
     # first cell of a non-periodic axis, whose row A1 leaves without that axis's coupling, so SuperLU's minimum-degree
     # ordering on A^T + A fits it better than the default COLAMD for unsymmetric patterns (the cross-section mode
     # operator A - sigma B is nearly structurally symmetric too). Symmetric mode applies that ordering to rows too and
     # the low threshold keeps the (dominant) diagonal pivots; with the default threshold 1 off-diagonal row swaps break
     # the ordering and add fill (SuperLU user guide, symmetric mode).
-    with limited_blas_threads(SUPERLU_BLAS_THREADS):   # after the scipy import: the pool lookup sees _superlu
-        return scipy.sparse.linalg.splu(host_csc, permc_spec='NATURAL' if pre_ordered else 'MMD_AT_PLUS_A',
-                                        diag_pivot_thresh=_SPLU_PIVOT_THRESHOLD, options={'SymmetricMode': True})
+    return CheckedSuperLU(host_csc.tocsc(), pivot_threshold, 'NATURAL' if pre_ordered else 'MMD_AT_PLUS_A')
 
 
 def superlu_solve(host_lu, rhs, trans='N'):
@@ -820,7 +952,13 @@ def superlu_solve(host_lu, rhs, trans='N'):
 
 def superlu_inertia(host_lu):
     """(n_positive, n_negative) signs of the U diagonal of a scipy SuperLU whose pivots stayed on the diagonal (perm_r
-    == perm_c: P A P^T = L D L^T, Sylvester; real parts for Hermitian A), else None. Builds the U copy once."""
+    == perm_c: P A P^T = L D L^T, Sylvester; real parts for Hermitian A), else None, also when a CheckedSuperLU misses
+    its accuracy check (run here before the first solve). Builds the U copy once."""
+    if isinstance(host_lu, CheckedSuperLU):
+        try:
+            host_lu.check()
+        except RuntimeError:   # SuperLUAccuracyError, or exactly singular when factorised again: no count
+            return None
     if not np.array_equal(host_lu.perm_r, host_lu.perm_c):
         return None
     pivots = np.real(host_lu.U.diagonal())
@@ -830,11 +968,7 @@ def superlu_inertia(host_lu):
 def superlu_counting_inertia(host_matrix):
     """superlu_inertia of a SuperLU taken for counting only: symmetric mode, diagonal pivots whenever nonzero
     (diag_pivot_thresh 0); None when a zero diagonal forced a row swap. RuntimeError when singular."""
-    import scipy.sparse.linalg
-    with limited_blas_threads(SUPERLU_BLAS_THREADS):
-        host_lu = scipy.sparse.linalg.splu(host_matrix.tocsc(), permc_spec='MMD_AT_PLUS_A', diag_pivot_thresh=0.0,
-                                           options={'SymmetricMode': True})
-    return superlu_inertia(host_lu)
+    return superlu_inertia(_host_superlu(host_matrix.tocsc(), pivot_threshold=0.0))
 
 
 class SparseDirectSolver:
@@ -868,6 +1002,8 @@ class SparseDirectSolver:
         self.n_recycled_solves = 0
         self.total_recycled_iterations = 0
         self.host_bytes = 0   # L + U of the last host factorisation (the consumer keeps the factor)
+        self.n_superlu_repeats = 0   # stricter SuperLU factorisations after a missed accuracy check (CheckedSuperLU)
+        self.n_superlu_refined = 0   # SuperLU factors whose every solve is refined once
         self.orderings = SuperLUOrdering()   # SuperLU elimination order of the last pattern (consumers alike: any is exact)
         self.n_cudss_plans = 0           # cuDSS analyses (a refactorisation of an unchanged pattern adds none)
         self.n_cudss_reused_orderings = 0   # of those, analyses on a kept ordering (cudss_factor "Ordering reuse")
@@ -1272,7 +1408,14 @@ class SparseDirectSolver:
             self.host_direct_single_residual = factor.single_residual
             self.n_host_direct_double_fallbacks += int(factor.last_double_fallback)
             self.host_direct_threads = factor.threads
+        elif isinstance(getattr(factor, '_host_lu', None), CheckedSuperLU):
+            factor._host_lu.listener = self._count_superlu_check
         return factor
+
+    def _count_superlu_check(self, host_lu) -> None:
+        """The accuracy check of a SuperLU factor (in its first solve) changed it."""
+        self.n_superlu_repeats += host_lu.n_repeats
+        self.n_superlu_refined += int(host_lu.refined)
 
     def work_counters(self) -> dict:
         """Work so far (summary 'solvers' record of its (physics, role)); factor_seconds is host wall time (cuDSS: plan,
@@ -1283,6 +1426,8 @@ class SparseDirectSolver:
                     'factorizations': self.n_factorizations, 'factor_seconds': self.total_factor_seconds, 'recycled_solves': self.n_recycled_solves,
                     'gmres_iterations': self.total_recycled_iterations, 'host_factor_bytes': self.host_bytes,
                     'reused_orderings': self.orderings.n_reused}
+        if self.n_superlu_repeats or self.n_superlu_refined:
+            counters.update(superlu_repeats=self.n_superlu_repeats, superlu_refined_factors=self.n_superlu_refined)
         if self.fallback_back_end is not None:   # an 'auto' cuDSS / PARDISO runtime: whether it fell back (B1b)
             counters['auto_fallbacks'] = self.n_auto_fallbacks
         if self.auto_decided_unknowns is not None:   # a cpu 'auto' decided by its first operator size

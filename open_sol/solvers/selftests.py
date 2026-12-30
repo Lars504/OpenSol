@@ -1802,6 +1802,64 @@ def _check_eigen_inertia(results_by_name):
             'details': {'mismatches': mismatches, 'factorizations': factorizations, 'outcomes': outcomes}}
 
 
+def _growing_blocks(pivot, size):
+    """20 blocks 1 on the diagonal, -1 / pivot below it and 1 in the last column: eliminated on the diagonal the last
+    column grows by 1 + 1 / pivot per row, although the matrix is well conditioned (< 1e3)."""
+    import scipy.sparse
+    block = np.eye(size) - np.tril(np.ones((size, size)), -1) / pivot
+    block[:, -1] = 1.0
+    return scipy.sparse.kron(scipy.sparse.eye(20), scipy.sparse.csc_matrix(block), format='csc')
+
+
+# name: (pivot, size, (repeats, refined) the check of a SuperLU factor must end with)
+_SUPERLU_CHECKS = {'ordinary': (0.5, 4, (0, False)), 'refined': (0.02, 8, (0, True)),
+                   'repeated': (0.02, 16, (1, False)), 'partial_pivoting': (0.2, 24, (2, False))}
+
+
+def _check_superlu_check(results_by_name):
+    """CheckedSuperLU on made-up matrices whose diagonal pivots lose the accuracy: two solves and a transposed one
+    against the exact solution, repeats / refinement as expected, counted and told; an error when nothing helps."""
+    import warnings
+    from ..core.run_log import told_to
+    from .sparse_direct import CheckedSuperLU, SparseDirectSolver, SuperLUAccuracyError
+    errors, mismatches, outcomes = {}, [], {}
+    for name, (pivot, size, expected) in _SUPERLU_CHECKS.items():
+        matrix = _growing_blocks(pivot, size)
+        exact = np.random.default_rng(1).standard_normal((3, matrix.shape[0]))
+        solver, lines = SparseDirectSolver(back_end='scipy_splu', backend='cpu'), []
+        operator = matrix.copy()
+        with warnings.catch_warnings(), told_to(lambda level, message: lines.append((level, message))):
+            warnings.simplefilter('ignore', RuntimeWarning)
+            factor = solver.factorize_host(operator, real=True, ordering=np.arange(matrix.shape[0]))
+            operator.data[:] = 0.0   # a caller may refill its values before the first solve
+            solutions = [factor.solve_host(matrix @ exact[0]), factor.solve_host(matrix @ exact[1]),
+                         factor.solve_host(matrix.T @ exact[2], transpose=True)]
+        errors[name] = max(float(np.abs(found - wanted).max()) for found, wanted in zip(solutions, exact))
+        got = (solver.n_superlu_repeats, bool(solver.n_superlu_refined))
+        outcomes[name] = {'repeats_refined': got, 'told': lines}
+        if got != expected:
+            mismatches.append(name)
+        if [level for level, _message in lines] != ['warning'] * (expected != (0, False)):
+            mismatches.append(f'{name}_told')
+
+    class Hopeless(CheckedSuperLU):
+        def _backward_error(self, rhs, solution, trans):
+            return 1.0
+
+    matrix = _growing_blocks(*_SUPERLU_CHECKS['ordinary'][:2])
+    try:
+        Hopeless(matrix, 0.01, 'NATURAL').solve(np.ones(matrix.shape[0]))
+        mismatches.append('hopeless_raises')
+    except SuperLUAccuracyError:
+        pass
+    error = max(errors.values()) + len(mismatches)
+    return {'measured': max(errors.values()), 'expected': 0.0, 'error': error, 'tolerance': _SUPERLU_CHECK_TOLERANCE,
+            'details': {'errors': errors, 'mismatches': mismatches, 'outcomes': outcomes}}
+
+
+_SUPERLU_CHECK_TOLERANCE = 1e-10
+
+
 def _band_edge(exact, index):
     """lambda halfway between exact[i - 1] and exact[i] for the first i >= index with a relative gap > 1e-6."""
     while exact[index] - exact[index - 1] <= 1e-6 * exact[index]:
@@ -3248,6 +3306,17 @@ SOLVER_SELFTEST_CASES = (
                     'symmetric pencil (1 + 0.01 j) K, M against superlu, a Hermitian count_below by the counting '
                     'SuperLU. Passes as skipped without python-mumps / pydiso.',
         specs=lambda: {}, check=_check_arpack_host_direct, max_wall_time=120.0),
+    SelfTestCase(
+        name='solver_superlu_check',
+        label='SuperLU accuracy check: caught, refined or factorised again, told (CPU)',
+        description='CheckedSuperLU (every host SuperLU of sparse_direct) on made-up well conditioned matrices of 80 '
+                    'to 480 unknowns whose diagonal pivots, kept by the low pivot threshold, let the last column grow: '
+                    'an ordinary one stays as it is, a mild loss is cured by one refinement step per solve, a larger '
+                    'one by factorising again at threshold 0.1, the worst by partial pivoting. Two solves and a '
+                    'transposed one against the exact solution, the count of repeats and the line in the log; '
+                    'SuperLUAccuracyError when nothing helps. measured = the worst |x - exact|, tolerance '
+                    f'{_SUPERLU_CHECK_TOLERANCE:g} (+ 1 per wrong outcome).',
+        specs=lambda: {}, check=_check_superlu_check, max_wall_time=30.0, backends=('cpu',)),
     SelfTestCase(
         name='solver_host_scale_numba',
         label='Host direct equilibration scaling: numba row loop vs numpy (CPU)',

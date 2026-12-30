@@ -363,10 +363,8 @@ def failing_walls(space, law, density, surface_tension, thickness, walls, potent
     from there: mu(h) of a concave wall is concave, so a film on the whole space would lie above the one found and exist only
     if this one does (so is the force at convex edges on it, edges: convex_edges.EdgeForce). Without them (held volume)
     the wall as it stands is judged: thinner than half its bend, stable."""
-    from ...solvers.host_direct import limited_blas_threads
-    from ...solvers.sparse_direct import SUPERLU_BLAS_THREADS, superlu_inertia, superlu_solve
+    from ...solvers.sparse_direct import _host_superlu, superlu_inertia, superlu_solve
     from .static_profile import BOUNDARY_FRACTION, MAX_BEND_FRACTION
-    import scipy.sparse.linalg
     result = np.zeros(len(walls), dtype=bool)
     if not law.bends or not len(walls):
         return result
@@ -399,9 +397,7 @@ def failing_walls(space, law, density, surface_tension, thickness, walls, potent
                 result[number] = True
                 continue
             try:
-                with limited_blas_threads(SUPERLU_BLAS_THREADS):
-                    factor = scipy.sparse.linalg.splu(tangent[own][:, own].tocsc(), permc_spec='MMD_AT_PLUS_A',
-                                                      diag_pivot_thresh=0.0, options={'SymmetricMode': True})
+                factor = _host_superlu(tangent[own][:, own].tocsc(), pivot_threshold=0.0)
             except RuntimeError:                         # singular: at the limit
                 result[number] = True
                 continue

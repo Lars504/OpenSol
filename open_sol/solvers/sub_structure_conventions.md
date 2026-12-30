@@ -210,6 +210,9 @@ Solving:
 - Solve a SuperLU factor through `Factorization.solve_host` / `_lu_solve`, never `_host_lu.solve`: ordering and row
   scale are undone there.
 - Raw SuperLU objects go through `_host_superlu` / `superlu_solve`, which hold BLAS at one thread: 3x faster than 16.
+- `_host_superlu` returns a `CheckedSuperLU`: the first nonzero solve (or `superlu_inertia`, by a probe) checks the
+  accuracy and may replace the factor, so read `perm_c` / `nnz` for bookkeeping before it. A direct `splu` has no check:
+  pass `pivot_threshold=0.0` instead when the diagonal must be kept.
 - Several right-hand sides: `solve_host_block`, never a loop. A rule per vector (probe, deferred check, mixed
   refinement) is kept inside it, column by column.
 
