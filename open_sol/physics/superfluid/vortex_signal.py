@@ -24,8 +24,10 @@ from .laws import CIRCULATION_QUANTUM
 
 CORE_POINTS = np.array([[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]]) * math.sqrt(0.5)       # x r_c
 MATCH_WEIGHT = 0.6             # share of the energy of a mode with flow in the pair at rest it is matched to
-OWN_WAVE = 1e-6                # share of a wave at rest outside a pair, below: it belongs to the pair
 REAL_MODE = 1e-6               # imaginary part of a mode at rest, relative: above, the fields above are not enough
+MIXED_SPLITTING = 0.02         # change of a splitting by other waves, relative, above which a warning follows
+SOLVED_SPLITTING = 0.1         # the first-order total against the solved one, relative: above, a warning follows
+LEAST_SPLITTING = 1e-6         # x frequency: a smaller change is none (mesh, solver)
 REAL_JOINT_MODE = 0.03         # the same of a joint mode, whose solid has losses: the error is its square
 
 
@@ -41,18 +43,52 @@ def most_real(phi, eta) -> tuple:
     return phi.real, eta.real, left
 
 
+def level_shift(distance, coupling) -> np.ndarray:
+    """How far a level moves away from another one `distance` below it (< 0: above), coupling: |H_ab|^2."""
+    size = np.abs(distance)
+    return np.copysign(0.5 * (np.sqrt(size ** 2 + 4.0 * coupling) - size), distance)
+
+
+def strongest_neighbour(omega, flow, basis, others) -> int:
+    """The place in others, bases (k, n) of waves at rest, of those that change the distance of the two waves of a pair
+    most (two levels at a time); omega, flow (k, k), basis: as in pair_sizes."""
+    matrix, effects = np.diag(omega) + flow, []
+    levels, own = np.linalg.eigh(basis.T @ matrix @ basis)
+    for other in others:
+        there, states = np.linalg.eigh(other.T @ matrix @ other)
+        coupling = np.abs(own.conj().T @ (basis.T @ matrix @ other) @ states) ** 2
+        shifts = level_shift(levels[:, None] - there, coupling).sum(axis=1)
+        effects.append(abs(float(shifts[1] - shifts[0])))
+    return int(np.argmax(effects))
+
+
+def lone_waves(omega, pairs) -> np.ndarray:
+    """(k, n) orthonormal waves at rest in none of the pairs [(k, 2) bases], each of one frequency."""
+    outside = np.eye(len(omega)) - sum((basis @ basis.T for basis in pairs), np.zeros((len(omega),) * 2))
+    share, waves = np.linalg.eigh(outside)
+    waves = waves[:, share > 0.5]
+    return waves @ np.linalg.eigh(waves.T @ (omega[:, None] * waves))[1]
+
+
 def pair_sizes(omega, flow, basis, states=None) -> tuple:
-    """(distance (t,) [rad/s] of the two waves of a pair with flow, whether (t,) others mix into them). omega (k,):
-    modes at rest, flow (t, k, k): H_ab - omega_a delta_ab, basis (k, 2): the pair, states: eigh of H."""
+    """(distance (t,) [rad/s] of the two waves of a pair with flow, whether (t,) others mix into them). The distance is < 0
+    where the faster wave is the one that a flow with Im H_12 < 0 in the pair makes the faster one: other waves can turn
+    that around against the flow in the pair. omega (k,): modes at rest, flow (t, k, k): H_ab - omega_a delta_ab, basis
+    (k, 2): the pair, states: eigh of H."""
     still = np.diag(omega)
     levels, vectors = np.linalg.eigh(still + flow) if states is None else states
-    shares = (np.abs(basis.T @ vectors) ** 2).sum(axis=-2)                                      # (t, k)
+    parts = basis.T @ vectors                                                                   # (t, 2, k)
+    shares = (np.abs(parts) ** 2).sum(axis=-2)
     found = np.sort(np.argsort(-shares, axis=-1, kind='stable')[:, :2], axis=-1)
     mixed = np.take_along_axis(shares, found, axis=-1).min(axis=-1) < MATCH_WEIGHT
     sizes = np.diff(np.take_along_axis(levels, found, axis=-1), axis=-1)[:, 0]
+    faster = np.take_along_axis(parts, found[:, None, 1:], axis=-1)[..., 0]                      # (1, j s): level -s Im H_12
+    turning = -(faster[:, 0].conj() * faster[:, 1]).imag
     if mixed.any():                                            # the pair alone
-        sizes = np.where(mixed, np.ptp(np.linalg.eigvalsh(basis.T @ (still + flow) @ basis), axis=-1), sizes)
-    return sizes, mixed
+        alone = basis.T @ (still + flow) @ basis
+        sizes = np.where(mixed, np.ptp(np.linalg.eigvalsh(alone), axis=-1), sizes)
+        turning = np.where(mixed, alone[:, 0, 1].imag, turning)
+    return np.copysign(sizes, turning), mixed
 
 
 class SplittingResponse:
@@ -94,16 +130,28 @@ class SplittingResponse:
         return self._maps[number]
 
     def neighbours(self, number, reach) -> list:
-        """[(distance [rad/s], (2, n_dofs) coupling [rad/s] of both waves of a pair at rest to the other one by a
-        quantum at each place)] of the waves at rest within `reach` [rad/s] of it."""
-        basis = next(basis for own, basis, _ in self.pairs if own == number)
-        middle, found = 0.5 * float((basis ** 2).sum(axis=1) @ self.omega), []
-        for other in np.flatnonzero(np.abs(self.omega - middle) < reach):
-            rest = -basis @ basis[other]                       # that wave without the part in the pair
-            rest[other] += 1.0
-            if rest @ rest > OWN_WAVE:
-                found.append((abs(float(self.omega[other] - middle)), CIRCULATION_QUANTUM * np.stack(
-                    [self._field(column, rest) for column in basis.T])))
+        """[(number, None: a wave without a partner, distance [rad/s] from the pair `number`, > 0 above it, couplings)] of
+        the other waves at rest nearer than reach(their number) [rad/s]. couplings: per sense of the pair,
+        counter-clockwise first, and per sense of the other one (one entry without a partner) the pair of (n_dofs,) fields
+        a, b [rad/s] by a quantum at each place: |H_ab|^2 = a^2 + b^2 of their sums over the vortices."""
+        middle = {own: 0.5 * float((basis ** 2).sum(axis=1) @ self.omega) for own, basis, _ in self.pairs}
+        basis, sense = next((basis, sense) for own, basis, sense in self.pairs if own == number)
+        others = [(own, middle[own] - middle[number], waves, turn) for own, waves, turn in self.pairs if own != number]
+        others += [(None, float(wave ** 2 @ self.omega) - middle[number], wave[:, None], None)
+                   for wave in lone_waves(self.omega, [basis for _, basis, _ in self.pairs]).T]
+        found = []
+        for own, distance, waves, turn in others:
+            if abs(distance) >= reach(own):
+                continue
+            h = CIRCULATION_QUANTUM * np.array([[self._field(one, two) for two in waves.T] for one in basis.T])
+            couplings = []
+            for s in (-sense, sense):                          # the running wave x_1 + j s x_2: its level is -s h_12
+                if turn is None:
+                    couplings.append([math.sqrt(0.5) * h[:, 0]])
+                else:
+                    couplings.append([0.5 * np.stack([h[0, 0] + s * t * h[1, 1], t * h[0, 1] - s * h[1, 0]])
+                                      for t in (-turn, turn)])
+            found.append((own, distance, couplings))
         return found
 
     def matrices(self, positions, quanta, hole_quanta) -> np.ndarray:
@@ -145,8 +193,7 @@ class SplittingResponse:
         states, result, mixed = np.linalg.eigh(np.diag(self.omega) + flows), {}, []
         for number, basis, sense in self.pairs:
             sizes, crowded = pair_sizes(self.omega, flows, basis, states)
-            own = np.einsum('a,tab,b->t', basis[:, 0], flows.imag, basis[:, 1])
-            result[number] = np.copysign(sizes / (2.0 * math.pi), own * sense)
+            result[number] = sense * sizes / (2.0 * math.pi)
             if crowded.any():
                 mixed.append(number)
         return result, mixed

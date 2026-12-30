@@ -287,8 +287,7 @@ class Swing:
         chosen, incomplete = self._chosen(totals, shares, notes, warnings), []
         rows, series = [], {}
         for number in chosen:
-            waves = [solver.eigen_solve.resonances[own - 1] for own in vortices.solved_pairs.get(number, ())
-                     if own is not None]
+            waves = vortices.solved_waves.get(number, ())              # also one behind the resonances of the study
             if len(waves) < 2:
                 incomplete.append(number)
                 continue
@@ -299,7 +298,8 @@ class Swing:
                 series.update(curves)
         if incomplete:
             warnings.append(f"no row for the pairs {', '.join(map(str, incomplete))}: the study did not find both of "
-                            'their waves, so their losses are not known: ask it for more resonances')
+                            'their waves, so their losses are not known: ask it for more resonances, unless '
+                            'vortex_splitting tells that the flow mixes them')
         if mixed and set(mixed) & set(chosen):
             warnings.append(f"other waves mix into the pairs {', '.join(map(str, mixed))} at some places of the "
                             'vortices: there the swing is that of the pair alone')
@@ -351,7 +351,7 @@ class Swing:
         if lost > SHAPES_DIFFER:
             warnings.append(f'pair {number}: {lost:.2g} of its motion is no turned copy of the partner (an uneven '
                             'film): its direction is read from the rest')
-        rates = np.array([2.0 * math.pi * wave.frequency_imag for wave in waves])
+        rates = np.array([wave.omega.imag for wave in waves])
         damping, middle = float(rates.mean()), math.pi * (waves[0].frequency + waves[1].frequency)
         if damping < 0.0:
             raise ValueError(f'{self.label}: the waves of pair {number} grow by themselves: a swing has no slow '

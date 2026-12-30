@@ -11,21 +11,31 @@ import numpy as np
 
 from ...core.constants import TRIANGLE_MESH
 from ...core.solver_base import ResultNotSolved
-from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path
+from ...model.definition_helpers import enabled_feature_entities, plain_number, selected_material_data
+from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path
 from . import definition_vortices
-from .definition_common import AXISYMMETRIC_TYPE_NAME, enabled
+from .definition_common import AXISYMMETRIC_TYPE_NAME, FILM_FEATURE, FILM_TYPE_NAME, enabled
 from .definition_corners import CORNER_FEATURE
 from .definition_filling import FILLED_FEATURE
 from .definition_light import HEAT_HELP, PATTERN_FEATURE, TRAP_FEATURE
 from .definition_vortices import (_CORE_RADIUS, _ON_A_SOLID, _PART, _PIN_COLUMNS, _QUANTUM_NUMBER, AT_RADIUS,
-                                  CLOCKWISE, CLUSTER_FEATURE, COUNTER_CLOCKWISE, MAX_TRACKS,
+                                  CLOCKWISE, CLUSTER_FEATURE, COUNTER_CLOCKWISE, CURRENT_FEATURE, FLOW_TABLE_FEATURE,
+                                  MAX_TRACKS,
                                   MOTION_FEATURE, PIN_FEATURE, PIN_TABLE_FEATURE, SPREAD_FEATURE,
-                                  START_FEATURE, SURFACE_PIN_FEATURE, VORTEX_FEATURE, _START_COLUMNS, _START_FROM,
+                                  START_FEATURE, SURFACE_PIN_FEATURE, VORTEX_FEATURE, VORTEX_TABLE_FEATURE,
+                                  _START_COLUMNS, _START_FROM,
                                   _START_TIME, _apply_start, _apply_surface_pinning, _apply_table, _param, _pin_strength,
                                   _places, _require_solved, _table, _validate_pins, _validate_start, _validate_vortex,
                                   _vortices, body_start_result)
 
+from .solver import ALPHA_ARRAY
+from .solver_flat import OUT_OF_PLANE
+
 CURVE_FEATURE = 'vortex_energy_curve'
+# what a planar model may hold for _round_hint: the axisymmetric type gives the same for these (checked: paths, energies
+# and times at which vortices reach an edge agree to 1e-3 or better on a disk and a ring)
+_ALIKE_ON_ROUND = (FILM_FEATURE, VORTEX_FEATURE, CURRENT_FEATURE, MOTION_FEATURE, VORTEX_TABLE_FEATURE,
+                   FLOW_TABLE_FEATURE, 'film_table')
 OWN_COLUMNS = (('film_part', '1'), ('distance', 'm'), ('edge_radius', 'm'))        # behind vortex_traps.COLUMNS
 _GRIDS = (TRIANGLE_MESH,)
 _NOT_ROUND = {
@@ -218,8 +228,53 @@ def _validate_motion(vctx, physics_spec, feature_spec, values):
     return issues
 
 
+def _round_film(vctx, physics_spec) -> str:
+    """'disk' or 'ring' where the film of a planar model is one whole round piece with one coating, else ''."""
+    films = list(enabled_feature_entities(vctx, physics_spec, (FILM_FEATURE,)))
+    if len(films) != 1 or len(films[0][1]) != 1:
+        return ''
+    (feature, (name,)), = films
+    shape, holes = vctx.shapes.get(name), []
+    if shape is not None and shape.kind == 'difference':
+        holes = [vctx.shapes.get(own) for own in shape.values['subtract']]
+        shape = vctx.shapes.get(shape.values['base'])
+    if shape is None or len(holes) > 1 or any(own is None or own.kind != 'circle' for own in (shape, *holes)):
+        return ''
+    x, y, radius = (shape.values[key] for key in ('cx', 'cy', 'r'))
+    if any(max(abs(own.values['cx'] - x), abs(own.values['cy'] - y)) > 1e-9 * radius or own.values['r'] >= radius
+           for own in holes) or not all(vctx.domain_map.contains(x + a * radius, y + b * radius)
+                                        for a, b in ((1, 0), (0, 1), (-1, 0), (0, -1))):
+        return ''
+    alpha = _param(feature, 'alpha_vdw')
+    typed = [alpha] if alpha is not None else [
+        properties.get(ALPHA_ARRAY) for _, properties, _ in selected_material_data(vctx.spec)]
+    numbers = {plain_number(value, vctx.parameters) for value in typed if value is not None}
+    return '' if len(numbers) != 1 or None in numbers else 'ring' if holes else 'disk'
+
+
+def _round_hint(vctx, physics_spec, values) -> list:
+    """An info where the axisymmetric type follows the vortices of a planar film alike, and much faster."""
+    moving = enabled(physics_spec, MOTION_FEATURE)
+    if (len(moving) != 1 or vctx.study_type != STATIONARY_STUDY or vctx.domain_map is None or vctx.spec.dimensions != 2
+            or not enabled(physics_spec, VORTEX_FEATURE) or values['up_direction'] != OUT_OF_PLANE
+            or _param(moving[0], 'duration') is None or _param(moving[0], 'pair_velocity') is not None
+            or any(feature.enabled and feature.type not in _ALIKE_ON_ROUND for feature in physics_spec.features)
+            or any(coupling.enabled and physics_spec.name in (coupling.source, coupling.target)
+                   for coupling in vctx.spec.couplings)):
+        return []
+    shape = _round_film(vctx, physics_spec)
+    return [] if not shape else [Issue('info', feature_path(physics_spec, moving[0]), (
+        f'the film is a round {shape} with one even coating: the type {AXISYMMETRIC_TYPE_NAME} moves these vortices along '
+        'the same paths far faster (about 1 s instead of 8 to 25 s for one to five vortices on a disk with 24 elements '
+        'along its radius). Draw half of the cross-section there, a flat slab with only coat_top on, give each vortex '
+        'its distance from the axis and its angles; the series x_<k> is then the distance from the axis, angle_<k> the '
+        'angle around it, <k> the number in the vortex_table'))]
+
+
 def validate(vctx, physics_spec, values) -> list:
-    """What single vortices on a round body do not go with."""
+    """What single vortices on a round body do not go with; on a plane `_round_hint`."""
+    if physics_spec.type == FILM_TYPE_NAME:
+        return _round_hint(vctx, physics_spec, values)
     if physics_spec.type != AXISYMMETRIC_TYPE_NAME:
         return []
     own = enabled(physics_spec, VORTEX_FEATURE, PIN_FEATURE, MOTION_FEATURE, TRAP_FEATURE, CURVE_FEATURE)
