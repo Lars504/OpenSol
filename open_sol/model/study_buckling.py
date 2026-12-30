@@ -6,7 +6,7 @@ multiplied by lambda (physics/mechanics/buckling_loads.py)."""
 from ..core.memory_estimate import EIGEN_SOLVE_PHASE, SELECT_RESONANCE_PHASE
 from .schema import LINEAR_BUCKLING_STUDY, STATIONARY_STUDY, Param, StudyType
 from .solver_hooks import BucklingSolver
-from .study import (_background_fixed_point_params, _background_stage, _log_eigen_solve, _numbered_snapshots,
+from .study import (_background_fixed_point_params, _background_stage, _log_modes, _numbered_snapshots,
                     _scipy_issues, _selected_physics, _solver_roles)
 
 STUDY_NAME = LINEAR_BUCKLING_STUDY
@@ -50,7 +50,7 @@ def _solve_buckling_snapshots(session, solved, values, recorder, live, emit, con
     k: load factor = ...' -> (status, largest count)."""
     def solve(name, solver):
         buckling = solver.solve_buckling(int(values['n_modes']))
-        _log_eigen_solve(session, name, buckling, emit)
+        _log_modes(name, buckling, emit)   # load factors: no Q
         return [mode.text() for mode in buckling.modes]
 
     return _numbered_snapshots(session, solved, solve, lambda solver, number: solver.select_buckling_mode(number),

@@ -2417,17 +2417,32 @@ _FEEDBACK_ROUNDS_PARAM = Param(
 
 
 def _log_eigen_solve(session, name, eigen_solve, emit):
-    """Info line of an eigen solve's summary() and a warning per info['warnings'] entry of physics `name`; a warning
-    where the rounding of its SuperLU reaches a high Q (a lower bound, q_factor = q_limit, is no Q)."""
-    emit(LogEvent('info', f'{name}: {eigen_solve.summary()}'))
-    for warning in eigen_solve.info['warnings']:
-        emit(LogEvent('warning', f"physics '{name}': {warning}"))
-    quality = rounding.high_quality(
-        resonance.q_factor for resonance in getattr(eigen_solve, 'resonances', ())
-        if resonance.q_factor != getattr(resonance, 'q_limit', None))
+    """_log_modes of an EigenfrequencySolver's eigen solve, then a warning where the rounding of its SuperLU reaches a
+    high Q."""
+    _log_modes(name, eigen_solve, emit)
+    quality = rounding.high_quality(_computed_qualities(eigen_solve.resonances))
     if quality and _ran_default_superlu(session, name, 'eigen'):
         runtime = session.context.solver_records[name]['eigen'].runtime
         _tell_rounding(session, name, rounding.quality_text(quality, 'eigen', runtime), emit)
+
+
+def _log_modes(name, eigen_solve, emit) -> None:
+    """Info line of an eigen solve's summary() and a warning per info['warnings'] entry of physics `name`."""
+    emit(LogEvent('info', f'{name}: {eigen_solve.summary()}'))
+    for warning in eigen_solve.info['warnings']:
+        emit(LogEvent('warning', f"physics '{name}': {warning}"))
+
+
+def _computed_qualities(resonances) -> list:
+    """The Qs a solve can tell from no decay, of the q_factor every resonance states (solver_hooks.EigenfrequencySolver;
+    None: it has no Q): below the q_limit the solve gives (em; q_factor = q_limit is a lower bound), else MAX_Q."""
+    from .resonance_window import MAX_Q
+    found = []
+    for resonance in resonances:
+        quality, limit = resonance.q_factor, getattr(resonance, 'q_limit', math.nan)
+        if quality is not None and quality < (MAX_Q if math.isnan(limit) else limit):
+            found.append(quality)
+    return found
 
 
 def _ran_default_superlu(session, name, role) -> bool:

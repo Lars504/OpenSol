@@ -49,6 +49,7 @@ class PDEEigenvalue:
     value: complex
     kind: str
     vector: np.ndarray
+    q_factor = None   # eigenvalues of any operator, no resonances (solver_hooks.EigenfrequencySolver)
 
     @property
     def frequency(self) -> float:

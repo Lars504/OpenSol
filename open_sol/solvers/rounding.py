@@ -29,8 +29,9 @@ def default_superlu(runtime) -> bool:
 
 
 def high_quality(qualities) -> float:
-    """The largest finite Q above HIGH_Q, else 0 (an infinite or missing Q is no computed decay)."""
-    return max((float(q) for q in qualities if HIGH_Q < float(q) < math.inf), default=0.0)
+    """The largest finite Q above HIGH_Q, else 0 (an infinite one is no computed decay; None or NaN: no Q, a failed
+    fit)."""
+    return max((float(q) for q in qualities if q is not None and HIGH_Q < q < math.inf), default=0.0)
 
 
 def quality_text(quality, role, runtime) -> str:
