@@ -273,6 +273,9 @@ Profiles:
   every user profile again. Code that is no benchmark lives elsewhere.
 - Progress texts are the keys of `task_seconds`: renaming one drops its previous time.
 
+- The price of a unit is good to `PRICE_BAND` (quick or outdated profile: `ROUGH_PRICE_BAND`) either way: seconds_low /
+  seconds_high hold it already, never widen them again.
+
 Recipes:
 - An engine that gives another kernel a numba twin widens `numba_items` in its `explicit_step_estimate`.
 - A new DiffusionSystem type passes its `held` HeldValues to `diffusion_time_estimate`, a transient one its largest
