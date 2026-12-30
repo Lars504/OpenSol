@@ -97,6 +97,7 @@ def _check_runner(checks, folder):
     """The made-up child ends in every way a real one can."""
     from ..method_compare import report
     from ..method_compare.runner import Comparison, Settings
+    from ..method_compare.targets import sizes_of
     script = folder / 'fake_child.py'
     script.write_text(_CHILD, encoding='utf-8')
     choices = ('pcg:double/*', 'pcg:mixed/jacobi', 'pcg:single/jacobi', 'sparse_direct:scipy_splu')
@@ -126,6 +127,16 @@ def _check_runner(checks, folder):
     size = beat.stat().st_size
     time.sleep(0.1)
     checks.add('nothing_left_running', beat.stat().st_size == size > 0, size)
+
+    sizes = tuple(sizes_of((1, 2)))
+    settings = Settings(choices=('pcg:double/multigrid', 'pcg:mixed/jacobi'), sizes=sizes)
+    comparison = Comparison(_model(), _STEP, settings, command=command)
+    checks.add('long_series_counts', '= 3 methods (the one in use and 2 others) x 2 mesh sizes' in report.plan_lines(
+        comparison.record, comparison.planned, None)[1])
+    record = comparison.run(folder / 'sizes')
+    states = [row['texts'][1] for row in report.table(record)]
+    checks.add('hopeless_not_run_finer', states == ['done', 'done', 'not converged', 'done', 'done',
+                                                    'skipped: did not converge at x1'], states)
 
     cancel = threading.Event()
 
@@ -184,9 +195,10 @@ METHOD_COMPARE_SELFTEST_CASES = (
         name='method_compare',
         label='Comparing solver choices',
         description='CPU, no model run: the choices of a solver box are those the settings form offers; cases that '
-                    'finish, do not converge, give other results, are killed, hang or are cancelled (a made-up child '
-                    'process) are recorded as such, leave no process behind, and only one with the same results is '
-                    'called the fastest; growth from three sizes on. error = number of failed sub-checks, tolerance 0.',
+                    'finish, do not converge (then not run on finer meshes), give other results, are killed, hang or '
+                    'are cancelled (a made-up child process) are recorded as such, leave no process behind, and only '
+                    'one with the same results is called the fastest; growth from three sizes on. error = number of '
+                    'failed sub-checks, tolerance 0.',
         specs=no_runs,
         check=_check_method_compare,
         backends=('cpu',),

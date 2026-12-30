@@ -400,6 +400,9 @@ def _add_compare_parser(commands):
     size.add_argument('--refine', nargs='+', type=float, default=[], metavar='F',
                       help='run on meshes with every cell size divided by F, e.g. 1 2 4; three or more show how time '
                            'and memory grow')
+    parser.add_argument('--all-sizes', action='store_true',
+                        help='with --refine: run a choice on the finer meshes too after it failed, did not converge or '
+                             'was much slower on one')
     size.add_argument('--scan', type=_scan_values, metavar='NAME=V1,V2', help='run at these values of a parameter')
     parser.add_argument('--repeat', type=int, default=1, metavar='N',
                         help='runs per case after the first, slower one (default 1); times are their median')
@@ -686,7 +689,7 @@ def _compare(args):
         settings = Settings(backends=args.backends and tuple(dict.fromkeys(args.backends)), choices=tuple(args.choices),
                             precisions=tuple(args.precision), sizes=tuple(sizes_of(args.refine, args.scan)),
                             repeats=args.repeat, timeout=args.timeout, timing=args.timing, checkout=args.checkout,
-                            against=args.against)
+                            against=args.against, all_sizes=args.all_sizes)
         shown = {}
 
         def show_changes(comparison):
@@ -707,8 +710,9 @@ def _compare(args):
         if args.json:
             _print_json(comparison.record)
         return 0
-    if comparison.is_long() and not args.yes:
-        return _usage_error('this is a long series: add --yes to start it, or name fewer --choices')
+    if comparison.long_reason() and not args.yes:
+        return _usage_error(f'this is a long series ({comparison.long_reason()}): add --yes to start it, or name fewer '
+                            '--choices, sizes or --backends')
     out_dir = Path(args.out) if args.out else (path.parent if Path(args.model) == path else Path()) / (
         f'{path.stem}_compare')
     status = 0

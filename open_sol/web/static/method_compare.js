@@ -30,6 +30,9 @@
 .mc-table th, .mc-table td { border-bottom: 1px solid var(--rule); padding: 3px 8px; text-align: left; vertical-align: top;
   white-space: nowrap; font-variant-numeric: tabular-nums; }
 .mc-table tr.best td:first-child { font-weight: 650; box-shadow: inset 3px 0 0 var(--accent); }
+.mc-table td.name { white-space: normal; min-width: 210px; }
+.mc-table .label { font-size: 11px; font-weight: 400; color: var(--ink-3); }
+.mc-fields .hint { font-size: 11.5px; color: var(--ink-3); }
 .mc-table td.note { white-space: normal; color: var(--ink-2); font-size: 11.5px; border-bottom: 1px solid var(--rule); }
 .mc-table tr.noted > td { border-bottom: none; }
 .mc-table td.warning { color: var(--error); }
@@ -74,7 +77,8 @@
 
   function field(entry) {
     M.inputs[entry.key] = h('input', { type: 'text', value: entry.value });
-    return h('label', { title: entry.tip }, h('span', { text: entry.label }), M.inputs[entry.key]);
+    return h('label', { title: entry.tip }, h('span', { text: entry.label }), M.inputs[entry.key],
+             entry.hint ? h('span', { class: 'hint', text: entry.hint }) : null);
   }
 
   function build(info) {
@@ -126,12 +130,16 @@
   function table(section, columns) {
     const body = section.rows.flatMap((row) => {
       const last = row.cells.length - 1;
-      const cells = row.cells.map((text, i) => h('td', { text, class: i === last && row.level === 'warning' ? 'warning' : null }));
+      const name = h('td', { class: 'name' }, h('div', { text: row.name }),
+                     h('div', { class: 'label', text: row.label }));
+      const cells = row.cells.map((text, i) => h('td', {
+        text, class: i === last && row.level === 'warning' ? 'warning' : null,
+      }));
       const action = h('td', { title: row.use_tip },
                        row.use ? h('button', { text: M.info.texts.use, onclick: () => use(row.use).catch(refused) }) : null);
       const classes = [row.best ? 'best' : '', row.note ? 'noted' : ''].join(' ').trim();
-      return [h('tr', { class: classes || null }, cells, action),
-              row.note ? h('tr', {}, h('td', { class: 'note', colspan: row.cells.length + 1, text: row.note })) : null];
+      return [h('tr', { class: classes || null }, name, cells, action),
+              row.note ? h('tr', {}, h('td', { class: 'note', colspan: row.cells.length + 2, text: row.note })) : null];
     });
     return [section.title ? h('h4', { text: section.title }) : null,
             h('table', { class: 'mc-table' }, h('thead', {}, h('tr', {}, columns.map((text) => h('th', { text })), h('th'))),

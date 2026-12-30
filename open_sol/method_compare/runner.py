@@ -43,6 +43,11 @@ LOG_FILE = 'log.txt'
 DEFAULT_TIMEOUT = 600.0
 LONG_CASES, LONG_SECONDS = 12, 600.0   # more is a long series: started only when asked for
 SLOW_FACTOR, SLOW_FLOOR = 5.0, 30.0    # a case is stopped at this many times the fastest one, not before the floor [s]
+# Ends of a case after which its choice is not run on finer meshes, in words after 'skipped: '. The model as written
+# runs on after 'did not converge': without it the others of that size have no reference.
+_HOPELESS = {'not_converged': 'did not converge', 'failed': 'failed', 'crashed': 'crashed',
+             'out_of_memory': 'out of memory', 'killed': 'was killed', 'timeout': 'over the time limit',
+             'slower': 'much slower'}
 _POLL_SECONDS = 0.05
 _LIVE = set()                          # child processes to end when this process ends
 
@@ -51,7 +56,8 @@ _LIVE = set()                          # child processes to end when this proces
 class Settings:
     """What to compare. backends: None = the model's own; choices, precisions: () = all (choices: name patterns);
     repeats: warm runs after the cold one; timeout: seconds of one case, None = none; slow_factor: None = never stop a
-    case for being slow; checkout: folder of another open_sol; against: folder of a stored run."""
+    case for being slow; checkout: folder of another open_sol; against: folder of a stored run;
+    all_sizes: run a choice also on the finer meshes after one that it did not manage."""
     backends: tuple | None = None
     choices: tuple = ()
     precisions: tuple = ()
@@ -63,6 +69,7 @@ class Settings:
     timing: str = 'basic'
     checkout: str | None = None
     against: str | None = None
+    all_sizes: bool = False
 
     def __post_init__(self):
         if self.repeats < 0:
@@ -103,7 +110,8 @@ class Comparison:
                          'precisions': list(settings.precisions), 'sizes': [size.label for size in settings.sizes],
                          'parameters': dict(settings.parameters), 'repeats': settings.repeats,
                          'timeout': settings.timeout, 'slow_factor': settings.slow_factor, 'timing': settings.timing,
-                         'checkout': settings.checkout, 'against': settings.against},
+                         'checkout': settings.checkout, 'against': settings.against,
+                         'all_sizes': settings.all_sizes},
             'choices': [_choice_record(choice, reason) for choice, reason in
                         [(choice, choice.reason) for choice in chosen] + left_out],
             'not_offered': not_offered, 'sizes': [], 'cases': [], 'stored': None, 'conclusion': None}
@@ -179,9 +187,13 @@ class Comparison:
         seconds = [case['estimate']['seconds'] for case in self.planned]
         return None if not seconds or any(value is None for value in seconds) else sum(seconds)
 
-    def is_long(self) -> bool:
-        """Whether this is a long series, which starts only when the user has agreed to it."""
-        return len(self.planned) > LONG_CASES or (self.estimated_seconds() or 0.0) > LONG_SECONDS
+    def long_reason(self) -> str:
+        """Why this is a long series, which starts only when the user has agreed to it; '' when it is not."""
+        if len(self.planned) > LONG_CASES:
+            return f'more than {LONG_CASES} cases'
+        if (self.estimated_seconds() or 0.0) > LONG_SECONDS:
+            return f'more than {format_seconds(LONG_SECONDS)} by the estimate'
+        return ''
 
     # ---- run ----
     def run(self, out_dir, cancel=None) -> dict:
@@ -257,14 +269,14 @@ class Comparison:
     def _skip_reason(self, case):
         needed, free = case['estimate']['host_bytes'], host_memory.available_bytes()
         if needed is not None and free is not None and needed > free:
-            return f'needs about {format_bytes(needed)} of memory, {format_bytes(free)} are free'
+            return f'needs {format_bytes(needed)} of memory, {format_bytes(free)} are free'
         sizes = self.record['sizes']
-        smaller = [other for other in self.record['cases'] if (other['row'], other['code']) == (case['row'], case['code'])
-                   and other['size'] < case['size'] and sizes[case['size']]['kind'] == 'refine']
-        for other in smaller:
-            if other['status'] in ('timeout', 'slower', 'out_of_memory', 'killed'):
-                return (f"{report.STATUS_TEXTS[other['status']]} already at the smaller size "
-                        f"{sizes[other['size']]['label']}")
+        if self.settings.all_sizes or sizes[case['size']]['kind'] == 'scan':   # its values need not be sizes
+            return ''
+        for other in self.record['cases']:   # the sizes are in the order of refinement
+            if ((other['row'], other['code']) == (case['row'], case['code']) and other['size'] < case['size']
+                    and other['status'] in _HOPELESS and not (case['baseline'] and other['status'] == 'not_converged')):
+                return f"{_HOPELESS[other['status']]} at x{sizes[other['size']]['value'] or 1.0:g}"
         return ''
 
     def _time_limit(self, case):

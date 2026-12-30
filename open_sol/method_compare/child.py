@@ -13,7 +13,7 @@ import traceback
 from pathlib import Path
 
 CASE_FILE, RESULT_FILE = 'case.json', 'result.json'
-OWN_MEMORY_MODULE = Path(__file__).resolve().parent / 'peak_memory.py'
+OWN_MEMORY_MODULE = Path(__file__).resolve().parents[1] / 'core' / 'host_memory.py'
 _PARENT_POLL_SECONDS = 1.0
 
 

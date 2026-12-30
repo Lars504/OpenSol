@@ -12,6 +12,8 @@ Root rules: structure_conventions.md. `compare` on the command line and the 'Com
 - Parent and child talk through files only (case.json, result.json, log.txt): a killed child leaves what it had.
 - The first case of every size and version is the model as written; every other case is judged against it. Never call a
   case the fastest whose result differs, that did not converge, or that ran while something else computed.
+- A choice that was hopeless on one mesh (`runner._HOPELESS`) is not run on finer ones: a new end status
+  belongs there or is meant to go on. Every advice names the size it holds for.
 - Never compare fields of different meshes; no exponent from fewer than three sizes.
 - Every text, number format and table cell comes from `report`; the command line, the page and the dialog lay them out.
 - `models/`: small systems no template has, for measurements (parameter `cell`). They are not examples for users.

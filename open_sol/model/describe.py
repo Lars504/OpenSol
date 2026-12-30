@@ -1058,13 +1058,14 @@ _RESULTS_NOTES = (
         'partial results; --timing: what summary run_times measures: basic (default: seconds per step of the solve '
         'flow), split (exact on the GPU too, slower) or functions (a table of program functions per step, slower).',
         'compare MODEL.json [--step KEY] [--list] [--choices NAME ...] [--backends cpu|gpu ...] [--precision P ...] '
-        '[--refine F ... | --scan NAME=V1,V2,...] [--repeat N] [--timeout S] [--against RUN_DIR] [--checkout FOLDER] '
+        '[--refine F ... | --scan NAME=V1,V2,...] [--all-sizes] [--repeat N] [--timeout S] [--against RUN_DIR] [--checkout FOLDER] '
         '[--set NAME=EXPR ...] [--yes] [--out DIR] [--json]: runs the model once per solver choice of one step (KEY as '
         'solver:heat:linear), each in its own process, and compares time, memory and results with the model as '
         'written -> compare.json, compare.csv, compare.html in DIR (default <model dir>/<model stem>_compare). '
         'Without --step it lists the steps that have choices; --list prints the choices of a step, also those that '
         'do not fit or are not installed, with the reason; --refine divides every cell size by F, --scan steps a '
-        'parameter (three or more sizes give the growth of time and memory); --against shows a stored run beside the '
+        'parameter (three or more sizes give the growth of time and memory); a choice that failed, did not converge '
+        'or was much slower on one mesh is not run on the finer ones, unless --all-sizes; --against shows a stored run beside the '
         'cases and, without --step, takes its longest step; --checkout compares another open_sol folder; a long '
         'series starts only with --yes. Results that differ by more than 1e-3 or did not converge are never called '
         'the fastest.',

@@ -154,9 +154,10 @@ def verdict(case, record) -> tuple:
     return ('faster, but other results' if faster else 'other results'), 'warning'
 
 
-def conclusion(record) -> dict:
+def conclusion(record, plain=False) -> dict:
     """{'text': [sentences], 'sizes': [{'size', 'fastest' (case number or None), 'equal': [numbers], 'least_memory'}],
-    'growth': [growth entries]} of the cases so far."""
+    'growth': [growth entries]} of the cases so far. plain: the sentences name a method in the words of the settings
+    form, not by its label."""
     sizes, sentences = [], []
     for index in range(len(record['sizes'])):
         entry = _best_of(record, [case for case in record['cases'] if case['size'] == index])
@@ -170,12 +171,14 @@ def conclusion(record) -> dict:
     if not done:
         sentences.append('No case ran to its end with results to rely on.')
     elif record['settings']['checkout']:
-        sentences += [text for case in record['cases'] if (text := _version_sentence(record, case))]
+        sentences += [text for case in record['cases'] if (text := _version_sentence(record, case, plain))]
     else:
-        sentences += [_best_sentence(record, entry) for entry in done]
-        sentences += _memory_sentence(record, done[-1])
-    sentences += _doubtful_sentences(record)
-    sentences += [_growth_sentence(entry) for entry in growths if entry['time'] is not None]
+        sentences += [_best_sentence(record, entry, plain) for entry in done]
+        sentences += _memory_sentence(record, done[-1], plain)
+        sentences += _one_size_sentence(record, done)
+    sentences += _doubtful_sentences(record, plain)
+    names = {case['row']: _name(record, case, plain) for case in record['cases']}
+    sentences += [_growth_sentence(entry, names[entry['row']]) for entry in growths if entry['time'] is not None]
     if done:
         sentences += _share_sentence(record, done[-1])
     return {'text': sentences, 'sizes': sizes, 'growth': growths}
@@ -210,47 +213,67 @@ def run_memory(case):
 
 
 def _at(record, size) -> str:
-    return '' if len(record['sizes']) == 1 else f"{record['sizes'][size]['label']}: "
+    """'at this mesh size (32,000 cells)': what a sentence about one size holds for."""
+    size, one = record['sizes'][size], len(record['sizes']) == 1
+    place = 'at this mesh size' if one else {'written': 'at the mesh as written', 'scan': f"with {size['label']}"}.get(
+        size['kind'], f"at {size['label']}")
+    return place + _count_text(size)
+
+
+def _name(record, case, plain) -> str:
+    """A method in a sentence: its label, or (plain) the quoted words of the settings form."""
+    if not plain:
+        return case['row']
+    place = {'cpu': ' on the processor', 'gpu': ' on the graphics card'}[case['backend']]
+    return f"'{case['text']}'" + (place if len(record['settings']['backends']) > 1 else '') + (
+        ' (in use)' if case['baseline'] else '')
 
 
 def _times_text(ratio) -> str:
     return f'{ratio:.0f} times' if ratio >= 9.5 else f'{ratio:.2g} times'
 
 
-def _best_sentence(record, entry) -> str:
+def _best_sentence(record, entry, plain) -> str:
     cases = record['cases']
     fastest = cases[entry['fastest']]
     reference = next(case for case in cases if case['size'] == entry['size'] and case['baseline'])
-    head = _at(record, entry['size'])
+    at, name = _at(record, entry['size']), _name(record, fastest, plain)
     n_same = sum(1 for case in cases if case['size'] == entry['size'] and is_same(case))
     if n_same == 1 and fastest is reference:
-        return head + f"Only the model as written ({median(reference):.3g} s) gave results to rely on."
+        return f'Only the model as written ({format_seconds(median(reference))}) gave results to rely on {at}.'
     if fastest is reference:
-        text = f"{head}The solver in use is the fastest: {format_seconds(median(reference))}."
-        return text + _equal_text(record, entry, '')
+        text = f'The solver in use is the fastest {at}: {format_seconds(median(reference))}.'
+        return text + _equal_text(record, entry, plain)
     if reference['number'] in entry['equal']:
-        return (f"{head}{fastest['row']} ({format_seconds(median(fastest))}) is not clearly faster than the solver in "
-                f"use ({format_seconds(median(reference))}).")
+        return (f'{name} ({format_seconds(median(fastest))}) is not clearly faster than the solver in use '
+                f'({format_seconds(median(reference))}) {at}.')
     if median(reference) is None:
-        return (f"{head}{fastest['row']} is the fastest: {format_seconds(median(fastest))}. The model as written has "
-                'no time.')
-    return (f"{head}{fastest['row']} is the fastest: {format_seconds(median(fastest))}, "
+        return f'{name} is the fastest {at}: {format_seconds(median(fastest))}. The model as written has no time.'
+    return (f'{name} is the fastest {at}: {format_seconds(median(fastest))}, '
             f"{_times_text(median(reference) / median(fastest))} as fast as the solver in use "
             f"({format_seconds(median(reference))}), with the same results."
-            + _equal_text(record, entry, ''))
+            + _equal_text(record, entry, plain))
 
 
-def _equal_text(record, entry, default) -> str:
-    rows = [record['cases'][number]['row'] for number in entry['equal']]
-    return f" As fast: {', '.join(rows)}." if rows else default
+def _equal_text(record, entry, plain) -> str:
+    names = [_name(record, record['cases'][number], plain) for number in entry['equal']]
+    return f" As fast: {', '.join(names)}." if names else ''
 
 
-def _version_sentence(record, case) -> str:
+def _one_size_sentence(record, done) -> list:
+    """The order of the methods was seen on one mesh only."""
+    if len(done) > 1 or sum(1 for case in record['cases'] if case['size'] == done[0]['size'] and is_same(case)) < 2:
+        return []
+    example = ', e.g. multigrid gains with size' if any('multigrid' in case['row'] for case in record['cases']) else ''
+    return [f"The order can change on finer meshes{example}: 'Mesh sizes' 1, 2, 4 shows it (--refine 1 2 4)."]
+
+
+def _version_sentence(record, case, plain) -> str:
     if case['reference'] is None:
         return ''
-    other, own, old = record['cases'][case['reference']], median(case), None
-    old = median(other)
-    head = f"{_at(record, case['size'])}{case['row']}: "
+    other = record['cases'][case['reference']]
+    own, old = median(case), median(other)
+    head = f"{_name(record, case, plain)} {_at(record, case['size'])}: "
     if own is None or old is None or case['status'] != 'ok' or other['status'] != 'ok':
         return f"{head}no comparison (here {STATUS_TEXTS[case['status']]}, there {STATUS_TEXTS[other['status']]})."
     change = own / old - 1.0
@@ -261,23 +284,22 @@ def _version_sentence(record, case) -> str:
     return f'{head}this version is {text} the other one ({format_seconds(own)}, {format_seconds(old)}), with {results}.'
 
 
-def _memory_sentence(record, entry) -> list:
+def _memory_sentence(record, entry, plain) -> list:
     if entry['least_memory'] is None or entry['least_memory'] == entry['fastest']:
         return []
     least, fastest = (record['cases'][entry[name]] for name in ('least_memory', 'fastest'))
     if peak(fastest) is None or peak(least) > 0.9 * peak(fastest):
         return []
-    return [f"{_at(record, entry['size'])}{least['row']} needs the least memory: {format_bytes(peak(least))} instead "
-            "of "
-            f'{format_bytes(peak(fastest))}.']
+    return [f"{_name(record, least, plain)} needs the least memory {_at(record, entry['size'])}: "
+            f'{format_bytes(peak(least))} instead of {format_bytes(peak(fastest))}.']
 
 
-def _doubtful_sentences(record) -> list:
+def _doubtful_sentences(record, plain) -> list:
     rows = {}
     for case in record['cases']:
         text, level = verdict(case, record)
         if level == 'warning':
-            rows.setdefault(text, []).append(case['row'] + ('' if len(record['sizes']) == 1 else
+            rows.setdefault(text, []).append(_name(record, case, plain) + ('' if len(record['sizes']) == 1 else
                                                             f" ({record['sizes'][case['size']]['label']})"))
     return [f"{text[0].upper()}{text[1:]}: {', '.join(names)}." for text, names in rows.items()]
 
@@ -288,8 +310,8 @@ def _share_sentence(record, entry) -> list:
     box, total = median(reference, 'box'), median(reference)
     if box is None or not total or box / total >= _LEAST_BOX_SHARE:
         return []
-    return [f"{_at(record, entry['size'])}The step took {box / total:.0%} of the run as written: another solver for it "
-            'cannot make this model much faster.']
+    return [f"The step took {box / total:.0%} of the run as written {_at(record, entry['size'])}: another solver for "
+            'it cannot make this model much faster.']
 
 
 # ---- growth ----
@@ -322,14 +344,14 @@ def _exponent(counts, values):
     return float(np.polyfit(x, y, 1)[0])
 
 
-def _growth_sentence(entry) -> str:
+def _growth_sentence(entry, name=None) -> str:
     parts = [f"the run time grows with {entry['unit']} to the power {entry['time']:.2f}"]
     if entry['box'] is not None:
         parts.append(f"that of the step to the power {entry['box']:.2f}")
     if entry['memory'] is not None:
         parts.append(f"the memory it adds to the power {entry['memory']:.2f}")
     version = ' in the other checkout' if entry['code'] == 'checkout' else ''
-    return f"{entry['row']}{version}: {', '.join(parts)} ({entry['points']} sizes)."
+    return f"{name or entry['row']}{version}: {', '.join(parts)} ({entry['points']} sizes)."
 
 
 # ---- table ----
@@ -338,8 +360,8 @@ TABLE_COLUMNS = ('Method', 'State', 'Whole run', 'This step', 'Against the refer
 
 
 def table(record) -> list:
-    """[{'number', 'size', 'texts' (one per TABLE_COLUMNS), 'level', 'reason', 'best', 'choice'}] of the cases, every
-    text ready to show."""
+    """[{'number', 'size', 'texts' (one per TABLE_COLUMNS), 'level', 'reason', 'best', 'choice', 'text' (the method in
+    the words of the settings form)}] of the cases, every text ready to show."""
     best = {entry['fastest'] for entry in (record.get('conclusion') or {}).get('sizes', ())}
     rows = []
     for case in record['cases']:
@@ -348,7 +370,9 @@ def table(record) -> list:
         difference = (case['difference'] or {}).get('largest')
         own, other = median(case), None if reference is None else median(reference)
         detail = case['difference'] or {}
-        notes = [case['reason'], case.get('remark'), DISTURBED if case.get('disturbed') else '',
+        skipped = case['status'] == 'skipped'
+        state = f"skipped: {case['reason']}" if skipped else STATUS_TEXTS[case['status']]
+        notes = ['' if skipped else case['reason'], case.get('remark'), DISTURBED if case.get('disturbed') else '',
                  *detail.get('notes', ())]
         if detail.get('same') is False:
             notes += [part['text'] for part in (detail[name] for name in ('derived', 'eigenvalues', 'fields'))
@@ -356,8 +380,8 @@ def table(record) -> list:
         rows.append({
             'number': case['number'], 'size': case['size'], 'choice': case['choice'], 'best': case['number'] in best,
             'level': 'warning' if case['status'] in _BROKEN else level,
-            'reason': '; '.join(note for note in notes if note),
-            'texts': [_row_text(case), STATUS_TEXTS[case['status']], _time_text(case, 'total'),
+            'reason': '; '.join(note for note in notes if note), 'text': case['text'],
+            'texts': [_row_text(case), state, _time_text(case, 'total'),
                       _time_text(case, 'box') or ('not timed' if own is not None else ''),
                       _ratio_text(own, other), _memory_text(case),
                       '' if difference is None else f'{difference:.1e}', text]})
@@ -400,12 +424,41 @@ def plan_lines(record, planned, seconds) -> list:
                  f'about {format_seconds(seconds)} of computing in all (estimate), and the start of a program for each')
     lines = [f"{step['key']}: {step['title']}; in use: {step['in_use']}"
              + (' (Automatic)' if step['automatic'] else ''),
-             f"{len(planned)} case{'s' if len(planned) != 1 else ''} of {n_runs} run{'s' if n_runs != 1 else ''} each, "
-             f'one after the other; {time_text}']
+             f"{_cases_text(record, planned)}, each of {n_runs} run{'s' if n_runs != 1 else ''}, one after the other; "
+             f'{time_text}']
+    if _may_skip(record):
+        lines.append('a method that fails, does not converge or is much slower on one mesh is not run on finer ones')
     for case in record['cases']:
         if case['status'] == 'refused':
             lines.append(f"  cannot run: {case['row']}: {one_line(case['reason'])}")
     return lines
+
+
+def _may_skip(record) -> bool:
+    return (len(record['sizes']) > 1 and not record['settings'].get('all_sizes')
+            and all(size['kind'] != 'scan' for size in record['sizes']))
+
+
+def _cases_text(record, planned) -> str:
+    """'up to 18 cases = 6 methods (the one in use and 5 others) x 3 mesh sizes'."""
+    head = f"{'up to ' if _may_skip(record) else ''}{len(planned)} case{'s' if len(planned) != 1 else ''}"
+    rows = {case['row']: case for case in record['cases']}.values()
+    by_backend = {name: sum(1 for case in rows if case['backend'] == name) for name in ('cpu', 'gpu')}
+    places = [f'{count} on the {place}' for count, place in
+              zip(by_backend.values(), ('processor', 'graphics card')) if count]
+    methods = f"{len(rows)} method{'s' if len(rows) != 1 else ''}"
+    if len(rows) > 1:
+        methods += (f" (the one in use and {len(rows) - 1} other{'s' if len(rows) > 2 else ''}"
+                    + (f"; {', '.join(places)}" if len(places) > 1 else '') + ')')
+    n_sizes, parts = len(record['sizes']), [methods]
+    if n_sizes > 1:
+        name = record['sizes'][0]['name']
+        parts.append(f'{n_sizes} values of {name}' if name else f'{n_sizes} mesh sizes')
+    if record['settings']['checkout']:
+        parts.append('2 versions')
+    n_refused = sum(1 for case in record['cases'] if case['status'] == 'refused')
+    head += ' = ' if len(parts) > 1 else ': '
+    return f"{head}{' x '.join(parts)}" + (f', less {n_refused} that cannot run' if n_refused else '')
 
 
 def choice_lines(record) -> list:
@@ -430,8 +483,12 @@ def case_name(record, case) -> str:
 
 def size_title(size) -> str:
     """'mesh x2 (12,000 cells)'."""
+    return size['label'] + _count_text(size)
+
+
+def _count_text(size) -> str:
     count = size['elements'] or size['cells']
-    return size['label'] + (f" ({count:,} {'elements' if size['elements'] else 'cells'})" if count else '')
+    return f" ({count:,} {'elements' if size['elements'] else 'cells'})" if count else ''
 
 
 def case_line(record, case) -> str:
@@ -545,8 +602,8 @@ def write_page(path, record) -> str:
 
 def _page_table(record) -> dict:
     columns = ['method', 'size', 'state', 'whole_run', 'first_run', 'build', 'study', 'this_step', 'speed_up',
-               'peak_memory', 'difference', 'results', 'remark']
-    units = ['', '', '', 's', 's', 's', 's', 's', '1', 'MiB', '1', '', '']
+               'peak_memory', 'difference', 'results', 'remark', 'description']
+    units = ['', '', '', 's', 's', 's', 's', 's', '1', 'MiB', '1', '', '', '']
     rows = []
     for case, shown in zip(record['cases'], table(record)):
         other = None if case['reference'] is None else median(record['cases'][case['reference']])
@@ -556,7 +613,7 @@ def _page_table(record) -> dict:
                      _number(median(case, 'study')), _number(median(case, 'box')),
                      _number(other / own if own and other else None),
                      _number(None if peak(case) is None else peak(case) / 2 ** 20), _number(difference),
-                     shown['texts'][-1], one_line(shown['reason'])])
+                     shown['texts'][-1], one_line(shown['reason']), case['text']])
     return {'kind': 'table', 'columns': columns, 'units': units, 'rows': rows}
 
 

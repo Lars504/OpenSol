@@ -5,11 +5,12 @@ nothing in the document, except on 'Use this method'. Its files are in a tempora
 next comparison starts; Save copies the report.
 
   GET  /api/method_compare?step=KEY     {title, intro, in_use, groups: [{label, choices: [{row, text, note, checked,
-                                        enabled}]}], fields: [{key, label, tip, value}], texts: {setup | button: label}}
+                                        enabled}]}], fields: [{key, label, hint, tip, value}],
+                                        texts: {setup | button: label}}
   GET  /api/method_compare/state        {step, state: '' | 'planning' | 'confirm' | 'running' | 'finished' |
                                         'cancelled' | 'failed', busy, message, bad, progress, columns,
-                                        sections: [{title, rows: [{cells, level, best, note, use: {row} | null, use_tip}]}], conclusion:
-                                        [text], page, choices: number}
+                                        sections: [{title, rows: [{name, label, cells, level, best, note,
+                                        use: {row} | null, use_tip}]}], conclusion: [text], page}
   POST /api/method_compare/start {step, rows, fields: {key: text}, confirmed}   plans and starts; refused while a run or
                                         a comparison is going on. A long series stops at state 'confirm' until it is
                                         sent again with confirmed
@@ -41,9 +42,11 @@ _INTRO = ('Runs the model once for every method ticked here, one after the other
           'compares time, memory and results with the model as it is now. The model does not change.')
 _FIELDS = (
     {'key': 'meshes', 'label': 'Mesh sizes', 'value': '1',
-     'tip': 'Factors every cell size is divided by, separated by spaces.\n\n- 1: the mesh of the model.\n- 1 2: also a '
-            'mesh twice as fine (8 times the cells in 3D).\n- Three or more, e.g. 1 1.5 2, also show how time and '
-            'memory grow with the mesh.'},
+     'hint': '1, 2, 4 = finer by that factor',
+     'tip': 'Factors every cell size is divided by.\n\n- 1: the mesh of the model.\n- 1, 2: also a mesh twice as fine '
+            '(8 times the cells in 3D).\n- Three or more, e.g. 1, 2, 4, also show how time and memory grow with the '
+            'mesh.\n\nA method that fails, does not converge or is much slower on one mesh is not run on the finer '
+            'ones.'},
     {'key': 'repeats', 'label': 'Timed runs', 'value': '1',
      'tip': 'Runs per method after the first one, which also loads the program parts and is not counted. More runs '
             'show how much the times scatter.'},
@@ -178,7 +181,7 @@ class _Routes:
             self._comparison = None if cancelled else comparison
         if cancelled:
             self._set('cancelled')
-        elif comparison.is_long():
+        elif comparison.long_reason():
             self._set('confirm')
         else:
             self._set('running')
@@ -238,24 +241,27 @@ class _Routes:
             return payload
         record = comparison.record
         if state == 'confirm':
-            payload['message'] = '\n'.join(report.plan_lines(record, comparison.planned,
-                                                             comparison.estimated_seconds()))
+            _in_use, *lines = report.plan_lines(record, comparison.planned, comparison.estimated_seconds())
+            payload['message'] = '\n'.join([f'This is a long series ({comparison.long_reason()}):', *lines])
             return payload
         cases = record['cases']
         n_done = sum(1 for case in cases if case['status'] not in ('planned', 'running'))
         running = next((case for case in cases if case['status'] == 'running'), None)
         if state == 'running':
+            size = '' if running is None or len(record['sizes']) == 1 else (
+                f", {record['sizes'][running['size']]['label']}")
             payload['progress'] = f'{n_done} of {len(cases)} cases done' + (
-                f"; running {report.case_name(record, running)}" if running else '')
+                f"; running: {running['text']}{size}" if running else '')
         payload.update(columns=list(report.TABLE_COLUMNS),
-                       conclusion=list((record['conclusion'] or {}).get('text', ())),
+                       conclusion=report.conclusion(record, plain=True)['text'],
                        page=folder is not None and (folder / report.PAGE_FILE).is_file() and state != 'running')
         rows = report.table(record)
         for index, size in enumerate(record['sizes']):
             payload['sections'].append({
                 'title': (report.size_title(size) if len(record['sizes']) > 1 or size['cells'] or size['elements']
                           else ''),
-                'rows': [{'cells': row['texts'], 'level': row['level'], 'best': row['best'], 'note': row['reason'],
+                'rows': [{'name': row['text'], 'label': row['texts'][0], 'cells': row['texts'][1:],
+                          'level': row['level'], 'best': row['best'], 'note': row['reason'],
                           **self._use_of(record, cases[row['number']], own_document)}
                          for row in rows if row['size'] == index]})
         return payload
@@ -351,7 +357,7 @@ def _settings(rows, fields):
     try:
         factors = [float(text) for text in texts['meshes'].replace(',', ' ').split()]
     except ValueError as error:
-        raise ValueError('Mesh sizes: give numbers separated by spaces, e.g. 1 2') from error
+        raise ValueError('Mesh sizes: give numbers, e.g. 1, 2, 4') from error
     try:
         repeats, timeout = int(texts['repeats']), float(texts['timeout'])
     except ValueError as error:
