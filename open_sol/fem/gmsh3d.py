@@ -48,7 +48,8 @@ as fem.gmsh_io), the .msh 4.1 ASCII tetrahedra read back into a TetrahedronMesh.
 # .npz per sha256 of (format, gmsh path / size / mtime, .geo text) in OPEN_SOL_MESH_CACHE ('' = off), unset = the
 # local_data/mesh_cache (default_mesh_cache_folder, at most MESH_CACHE_MAX_BYTES); off inside the self-tests
 # (default_disk_cache_off) and the profilers (they set OPEN_SOL_MESH_CACHE '').
-# Prisms: a Ruled ThruSections between the bottom and top loops (lines, quarter Circle / Ellipse arcs; points, curves
+# Prisms: a Ruled ThruSections between the bottom and top loops (lines, quarter Ellipse arcs, Circle arcs below 180 deg
+# (gmsh takes the shorter way round; arcs of equal angle at both ends give an exact cylinder / cone); points, curves
 # and loops on new tags: newp / newc / newcl, never fixed tags that a primitive's own sub-entities may hold), exact for
 # linear tapers (mitred polygon vertices, circle / ellipse semi-axes and rounded corners shrink linearly); sized over
 # their bounding box (Box field, the twins read Solid.bounds), no edge sizes. Cylinders along x / y are the z cylinder
@@ -106,6 +107,7 @@ SIZE_VIEW_MIN_POINTS = 64   # more active size points than this: one PostView ba
 CAD_EXTENSIONS = ('.step', '.stp', '.iges', '.igs', '.brep', '.brp')   # CadImport files gmsh's OpenCASCADE reads
 CAD_COPY_SHIFT = 100.0    # box sides (normalised x) between the classifier copies of the CAD volumes (_cad_rows)
 CAD_SAMPLES = 24          # largest tetrahedra per gmsh fragment tested against each CAD volume (_cad_membership)
+_ARC_RTOL = 1e-6          # radii of the two ends of a circle arc of another angle, relative
 _CIRCLE_RTOL = 1e-12      # quarter-arc radii this close: a Circle, else an Ellipse (_prism_rows)
 
 
@@ -115,7 +117,8 @@ class Solid:
     'cylinder' (c_first, c_second, start, r, length) along axis (2: (cx, cy, z0, r, height) along +z; in-plane axes
     FRAME_AXES), 'prism' (start, end) along axis with loops = (bottom, top) closed sections at start / end in the
     in-plane axes, each ((vertex (u, v), centre (u, v) | None), ...): segment i runs from vertex i to vertex i + 1, a
-    line or (centre given) a quarter arc (circle or ellipse: vertex - centre perpendicular to next vertex - centre),
+    line or (centre given) an arc: a quarter of a circle or ellipse (vertex - centre perpendicular to next vertex -
+    centre) or a circle arc of any angle below 180 deg (both equally long; the shorter way round),
     bottom and top segment for segment (a ruled loft, exact for linear tapers). size = element size inside (prism: over
     its bounding box), edge_size = along its edges (box: 12 edges, cylinder: 2 rims, sphere / prism: none) [m] (0: the
     mesh h_max)."""
@@ -247,28 +250,48 @@ def model_point(axis, first, second, along) -> tuple:
 
 def _check_loops(name, loops):
     """ValueError unless a prism's (bottom, top) loops have >= 3 matching segments (centre on the same ones) and each
-    arc is a quarter arc (vertex offsets from the centre perpendicular, both non-zero)."""
+    arc is a quarter arc (vertex offsets from the centre perpendicular, both non-zero) or a circle arc below 180 deg, of
+    equal angles in both loops."""
     if len(loops) != 2 or len(loops[0]) != len(loops[1]) or len(loops[0]) < 3:
         raise ValueError(f'Solid {name!r}: a prism needs (bottom, top) loops of equally many (>= 3) segments')
+    angles = []
     for loop in loops:
         for index, (vertex, centre) in enumerate(loop):
             if centre is None:
                 continue
-            following = loop[(index + 1) % len(loop)][0]
-            first = np.subtract(vertex, centre, dtype=np.float64)
-            second = np.subtract(following, centre, dtype=np.float64)
-            scale = max(np.hypot(*first), np.hypot(*second))
-            if not (np.hypot(*first) > 0.0 and np.hypot(*second) > 0.0) or abs(first @ second) > 1e-9 * scale ** 2:
-                raise ValueError(f'Solid {name!r}: segment {index} is no quarter arc (its ends are not perpendicular '
-                                 'radii of its centre)')
+            first, second = _arc_radii(loop, index)
+            lengths = np.hypot(*first), np.hypot(*second)
+            angles.append(_arc_angle(first, second))
+            if not min(lengths) > 0.0 or (angles[-1] != 0.5 * np.pi and (
+                    abs(lengths[0] - lengths[1]) > _ARC_RTOL * max(lengths) or not 0.0 < angles[-1] < np.pi)):
+                raise ValueError(f'Solid {name!r}: segment {index} is no arc: its ends are neither perpendicular radii '
+                                 'of its centre nor equally far from it at less than 180 deg')
     if [centre is None for _, centre in loops[0]] != [centre is None for _, centre in loops[1]]:
         raise ValueError(f'Solid {name!r}: the bottom and top loops differ in which segments are arcs')
+    if angles and not np.allclose(*np.split(np.array(angles), 2), rtol=0.0, atol=1e-6):
+        raise ValueError(f'Solid {name!r}: an arc has different angles in the bottom and top loops')
+
+
+def _arc_radii(loop, index) -> tuple:
+    """Float64 vectors from the centre of arc segment `index` of a prism loop to its start and its end."""
+    vertex, centre = loop[index]
+    following = loop[(index + 1) % len(loop)][0]
+    return np.subtract(vertex, centre, dtype=np.float64), np.subtract(following, centre, dtype=np.float64)
+
+
+def _arc_angle(first, second) -> float:
+    """Angle [rad] of an arc between its _arc_radii (pi / 2 exactly for a quarter arc)."""
+    along = first @ second
+    if abs(along) <= 1e-9 * max(first @ first, second @ second):
+        return 0.5 * np.pi
+    return float(np.arctan2(abs(first[0] * second[1] - first[1] * second[0]), along))
 
 
 def loop_samples(loop) -> np.ndarray:
     """Float64 (k, 2) open polyline of a prism loop: each line's start vertex, each quarter arc at PRISM_ARC_SAMPLES
     points c + a cos t + b sin t (t uniform in [0, pi / 2), a / b = the radii to its ends: the eccentric angle, as the
-    OpenCASCADE arc parameter, so bottom and top samples correspond on the ruled loft)."""
+    OpenCASCADE arc parameter, so bottom and top samples correspond on the ruled loft), a circle arc of another angle at
+    the same spacing."""
     parts = []
     angles = np.linspace(0.0, 0.5 * np.pi, PRISM_ARC_SAMPLES + 1)[:-1, None]
     for index, (vertex, centre) in enumerate(loop):
@@ -278,6 +301,13 @@ def loop_samples(loop) -> np.ndarray:
             continue
         centre = np.asarray(centre, dtype=np.float64)
         following = np.asarray(loop[(index + 1) % len(loop)][0], dtype=np.float64)
+        angle = _arc_angle(vertex - centre, following - centre)
+        if angle != 0.5 * np.pi:
+            count = max(2, int(np.ceil(PRISM_ARC_SAMPLES * angle / (0.5 * np.pi) - 1e-4)))
+            t = (np.arange(count) * angle / count)[:, None]
+            parts.append(centre + ((vertex - centre) * np.sin(angle - t) + (following - centre) * np.sin(t))
+                         / np.sin(angle))
+            continue
         parts.append(centre + (vertex - centre) * np.cos(angles) + (following - centre) * np.sin(angles))
     return np.concatenate(parts)
 
@@ -1174,9 +1204,9 @@ def _point_row(name, point) -> str:
 
 
 def _prism_rows(tag, solid, unit) -> list:
-    """.geo rows of a prism Solid as volume `tag`: per loop its points, lines and quarter arcs (Circle when both radii
-    agree, else Ellipse with the end on the longer radius as major-axis point: OpenCASCADE refuses a major radius below
-    the minor one) and curve loop, then a Ruled ThruSections of the bottom and top loops (a linear taper exactly)."""
+    """.geo rows of a prism Solid as volume `tag`: per loop its points, lines and arcs (Circle when both radii agree, else
+    Ellipse with the end on the longer radius as major-axis point: OpenCASCADE refuses a major radius below the minor
+    one) and curve loop, then a Ruled ThruSections of the bottom and top loops (a linear taper exactly)."""
     rows, wires = [f'// prism {solid.name}'], []
     for level, (loop, along) in enumerate(zip(solid.loops, solid.values)):
         prefix = f'{tag}_{level}'
@@ -1191,10 +1221,9 @@ def _prism_rows(tag, solid, unit) -> list:
             if centre is None:
                 rows.append(f'{curve} = newc; Line({curve}) = {{{start}, {end}}};')
             else:
-                first = float(np.hypot(vertex[0] - centre[0], vertex[1] - centre[1]))
-                following = loop[(index + 1) % count][0]
-                second = float(np.hypot(following[0] - centre[0], following[1] - centre[1]))
-                if abs(first - second) <= _CIRCLE_RTOL * max(first, second):
+                radii = _arc_radii(loop, index)
+                first, second = (float(np.hypot(*radius)) for radius in radii)
+                if abs(first - second) <= _CIRCLE_RTOL * max(first, second) or _arc_angle(*radii) != 0.5 * np.pi:
                     rows.append(f'{curve} = newc; Circle({curve}) = {{{start}, q{prefix}_{index}, {end}}};')
                 else:
                     major = start if first > second else end

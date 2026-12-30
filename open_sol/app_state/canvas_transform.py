@@ -16,8 +16,9 @@ from dataclasses import dataclass
 
 from ..model.expressions import error_message, evaluate_scalar
 from ..model.geometry import (CAD_KIND, GEOMETRY_KINDS, POLAR_CURVE_KIND, POLYGON_KINDS, PRINTED_KIND, PRISM_KINDS,
-                              SHEET_KIND, Z_PARAM_NAMES, bounding_box, composite_inputs, consumed_objects,
-                              domain_extent, plane_axes, resolve_geometry, z_param_set)
+                              SHEET_KIND, VARIED_KIND, Z_PARAM_NAMES, bounding_box, composite_inputs, consumed_objects,
+                              domain_extent, plane_axes, polygon_corners, resolve_geometry, value_parameters,
+                              z_param_set)
 from ..model.schema import fill_defaults, resolve_values
 from ..model.spec import PART_SEPARATOR, GeometrySpec
 from .canvas_edit import delete_target, to_si
@@ -390,6 +391,15 @@ def _mapped_params(obj, affine, writer) -> dict:
     elif shape in POLYGON_KINDS:   # a spline maps its points (centripetal Catmull-Rom: exact for similarities)
         params['points'] = [list(writer.point(px, py, affine, name, f'point {index + 1} x', f'point {index + 1} y'))
                             for index, (px, py) in enumerate(values['points'])]
+        if shape == 'polygon' and (values.get('corner_radius') or values.get('corner_radii')):
+            if factor is None:
+                raise TransformRefused(f"'{name}' has round corners: scale x and y by the same factor (hold Shift "
+                                       f"while dragging a corner)")
+            if values['corner_radii']:
+                params['corner_radii'] = [writer.length(radius, factor, name, f'corner radius {index + 1}')
+                                          for index, radius in enumerate(values['corner_radii'])]
+            else:
+                params['corner_radius'] = writer.length(values['corner_radius'], factor, name, 'corner_radius')
     elif kind in _CORNER_KINDS or shape == 'rectangle':
         if not affine.axis_aligned:
             hint = (' or convert it to a polygon first (right-click > Convert to polygon)'
@@ -475,6 +485,9 @@ def _transform_object(spec, name, affine, writer, touched, visited):
     if kind is None:
         raise TransformRefused(f"'{name}' has an unknown kind {obj.kind!r}")
     if kind.composite:
+        if kind.name == VARIED_KIND and not affine.is_translation:
+            raise TransformRefused(f"'{name}' places its copies by formulas: it can be moved, but not turned, mirrored "
+                                   'or scaled here; change its settings')
         if kind.name == 'array' and not affine.is_translation:
             _transform_array(spec, obj, affine, writer, touched, visited)
             return
@@ -491,7 +504,7 @@ def _check_objects(spec, names, parameters):
     for name in names:
         obj = spec.geometry_object(name)
         try:
-            resolve_values(GEOMETRY_KINDS[obj.kind].params, obj.params, parameters)
+            resolve_values(GEOMETRY_KINDS[obj.kind].params, obj.params, value_parameters(spec, name, parameters))
         except EDIT_ERRORS as exc:
             raise TransformRefused(f"'{name}' would not resolve: {error_message(exc)}") from None
 
@@ -1355,7 +1368,7 @@ def _turnable(edit) -> bool:
     for top in edit.tops:
         for name in subtree(edit.spec, top):
             kind = edit.spec.geometry_object(name).kind
-            if kind in _CORNER_KINDS or kind in ('array', CAD_KIND) or (
+            if kind in _CORNER_KINDS or kind in ('array', VARIED_KIND, CAD_KIND) or (
                     kind == SHEET_KIND and _values(edit.spec.geometry_object(name)).get('shape') != 'polygon'):
                 return False
     return True
@@ -1392,7 +1405,7 @@ def selection_readout(edit) -> list:
         elif shape.kind == 'rounded_rectangle':
             lines.append(f"corner radius {number(values['r'])} {unit}")
         elif shape.kind == 'polygon':
-            lines.append(f"{len(values['points'])} corners")
+            lines.append(f"{len(polygon_corners(values))} corners")
         elif shape.kind == 'line':
             length = math.hypot(values['x1'] - values['x0'], values['y1'] - values['y0'])
             angle = math.degrees(math.atan2(values['y1'] - values['y0'], values['x1'] - values['x0']))

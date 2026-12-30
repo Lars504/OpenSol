@@ -12,7 +12,7 @@ from functools import partial
 import numpy as np
 
 from ..model.expressions import ExpressionError, error_message
-from ..model.geometry import GEOMETRY_KINDS, PRISM_KINDS
+from ..model.geometry import GEOMETRY_KINDS, PRISM_KINDS, polygon_corners
 from .canvas_scene import hit_entity, hit_object, node_feature_type
 from .canvas_texts import DRAW_NEEDS_GEOMETRY_TEXT, PROFILE_NEEDS_FIELD_VIEW_TEXT, SIDE_VIEW_EDIT_HINT
 from .document import ESTIMATION_NODE
@@ -161,7 +161,7 @@ def roi_geometry(shape, scale) -> dict:
     values = shape.values
     inverse = 1.0 / scale
     if shape.kind == 'polygon':
-        return {'points': [[float(x) * inverse, float(y) * inverse] for x, y in values['points']]}
+        return {'points': [[float(x) * inverse, float(y) * inverse] for x, y in polygon_corners(values)]}
     geometry = {name: float(values[name]) * inverse for name in POSITION_PARAMS[shape.kind] if name != 'angle'}
     if shape.kind == 'ellipse':
         geometry['angle'] = float(values['angle'])
@@ -218,7 +218,7 @@ def roi_params(model, name, kind, geometry, pixel_size, free=False) -> dict:
         vertices = [(float(x), float(y)) for x, y in geometry['points']]
         if len(vertices) < 3:
             raise ValueError('polygon needs at least 3 vertices')
-        stored_points = stored.get('points') or []
+        stored_points = polygon_corners(stored) if stored else []
         if len(stored_points) == len(vertices):   # same vertices: per coordinate
             return {'points': [[si(vertex_x, x, 'x'), si(vertex_y, y, 'y')]
                                for (vertex_x, vertex_y), (x, y) in zip(vertices, stored_points)]}

@@ -24,13 +24,13 @@ from .definition_helpers import (RING_WEIGHTED_OPERATIONS, azimuthal_order_of, e
                                  is_axisymmetric, merged_materials, mesh_kind_of, ring_angle_conflict)
 from .interface_sampling import interface_selection, partner_component
 from .geometry import (CAD_KIND, DOMAIN_COORDINATES, GEOMETRY_KINDS, POLAR_CURVE_KIND, POLAR_CURVE_MOST, PRINTED_KIND,
-                       SAMPLED_KINDS, SHEET_KIND, SPLINE_MAX_VERTICES, array_overlap,
+                       SAMPLED_KINDS, SHEET_KIND, SPLINE_MAX_VERTICES, VARIED_KIND, array_overlap,
                        boundary_entities, bounding_box, box_window, composite_inputs, is_array_copy,
                        consumed_objects, domain_entities, domain_map, domain_object_rasterizer, expand_entities,
                        interface_entities, line_entities, mask_objects, material_paint_order, object_parts,
                        paint_material_index, point_entities,
                        preview_pixel_centers, rasterize, rasterize_box, rasterize_window, resolve_geometry,
-                       Z_PARAM_NAMES,
+                       Z_PARAM_NAMES, uses_copy_index, value_parameters, varied_members, varied_overlap,
                        z_param_set)
 from .estimates import estimate_model, internal_error_text
 from .app import app_issues
@@ -172,6 +172,7 @@ class _Validator:
         self.state_names = frozenset(self.vctx.state_names)
         self.output_names = output_field_names(spec, registry)   # {field name: (physics, field)}, read-only
         self.objects = _first_by_name(spec.geometry)
+        self.varied = varied_members(spec)
         self.selections = _first_by_name(spec.selections)
         self.physics_by_name = _first_by_name(spec.physics)
         self.consumed = consumed_objects(spec)
@@ -409,7 +410,10 @@ class _Validator:
             own_problem = False
             if kind is not None and isinstance(obj.params, dict):
                 own_problem = not self._check_values(path, kind.params, obj.params, 'parameter', frozenset(),
-                                                     check_refs=False)
+                                                     check_refs=False, parameters=self._object_parameters(obj))
+                if own_problem and obj.name not in self.varied and uses_copy_index(obj, self.vctx.parameters):
+                    self.info(path, "i, j and k number the copies only under an array of varying copies (kind "
+                                    f"'{VARIED_KIND}'), not under a plain array")
                 if kind.composite:
                     for input_name in composite_inputs(kind, obj.params):
                         composite_users.setdefault(input_name, []).append(obj.name)
@@ -424,6 +428,12 @@ class _Validator:
                 overlap = array_overlap(obj.name, self.vctx.shapes)
                 if overlap is not None:
                     self.warning(path, overlap)
+            if shape is not None and obj.kind == VARIED_KIND and name_counts[obj.name] == 1:
+                overlap = varied_overlap(obj.name, self.vctx.shapes)
+                if overlap is not None:
+                    self.warning(path, overlap)
+                left_out = shape.values['n_drawn'] - len(shape.values['inputs'])
+                self.info(path, f"{len(shape.values['inputs'])} copies" + (f', {left_out} left out' if left_out else ''))
             if shape is not None and shape.kind in SAMPLED_KINDS and name_counts[obj.name] == 1:
                 sampled.append((path, shape))
             if shape is not None and obj.kind == PRINTED_KIND and name_counts[obj.name] == 1:
@@ -437,6 +447,13 @@ class _Validator:
                                                    f"an object can feed one composite only")
         for path, shape in sampled:
             self._check_chords(path, shape, composite_users)
+
+    def _object_parameters(self, obj):
+        """What the settings of a geometry object may use: the parameters, under an array of varying copies also the
+        copy indices and its definitions."""
+        if obj.kind != VARIED_KIND and obj.name not in self.varied:
+            return None
+        return value_parameters(self.spec, obj.name, self.vctx.parameters)
 
     def _check_chords(self, path, shape, composite_users):
         """How closely the chords of a sampled curve follow it; a warning in a resonance study where the area they miss
@@ -632,7 +649,7 @@ class _Validator:
                     else '' if part is None else
                     f"; '{part}' selects its whole drawn shape, also where the composite cuts it away" + (
                         ', in every copy of the array' if any(
-                            self.objects[item].kind == 'array' for item in self.parts[part][:-1]) else '')))
+                            self.objects[item].kind in ('array', VARIED_KIND) for item in self.parts[part][:-1]) else '')))
         if object_kinds and obj.kind not in object_kinds:
             return with_valid_names(f"'{name}' is a {obj.kind}; allowed here: {', '.join(object_kinds)}")
         return None
@@ -3123,9 +3140,9 @@ class _Validator:
             self.error(path, f'{what}: {message}')
 
     # ---- value helpers ----
-    def _check_values(self, path, params, raw_values, what, allowed_names, check_refs=True):
+    def _check_values(self, path, params, raw_values, what, allowed_names, check_refs=True, parameters=None):
         """Report unknown keys and problems of every visible param; True when there are none (a value outside its soft
-        range is reported but can be computed: True)."""
+        range is reported but can be computed: True). parameters: those of the model if None."""
         if not isinstance(raw_values, dict):
             self.error(path, f'{what}s must be a mapping of name -> value, got {short_repr(raw_values)}')
             return False
@@ -3142,7 +3159,7 @@ class _Validator:
                 continue
             raw = filled[param.name]
             where = f'{param.label} [{param.name}]' if param.label and param.label != param.name else param.name
-            message = self._value_message(param, raw, allowed_names)
+            message = self._value_message(param, raw, allowed_names, parameters)
             if message is None and check_refs:
                 message = self._reference_problem(param, raw)
             if message is not None:
@@ -3158,10 +3175,10 @@ class _Validator:
         if problem is not None:
             self.append(refusal_issue(self.spec, path, f'{where}: {problem}', param.soft_consequence))
 
-    def _value_message(self, param, raw, allowed_names):
+    def _value_message(self, param, raw, allowed_names, parameters=None):
         """check_value message, replaced by a pointer to the failed parameter the value depends on; z in a 2D model
         (expression kinds only: a choice / text value such as axis 'z' is no coordinate)."""
-        message = check_value(param, raw, self.vctx.parameters, allowed_names)
+        message = check_value(param, raw, self.vctx.parameters if parameters is None else parameters, allowed_names)
         if message is None:
             return self._height_in_2d_message(raw) if param.kind in _EXPRESSION_KINDS else None
         return self._failed_parameter_message(raw) or message

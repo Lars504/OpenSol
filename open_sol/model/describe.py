@@ -91,6 +91,7 @@ _PARAM_KIND_HELP = {
     'names': 'a list of node names (of the given kind)',
     'table': 'a list of rows, each a list of one number or parameter expression per column, in the column order and '
              'units listed with the param (range bounds apply to every entry)',
+    'definitions': "text 'name = expression; name = expression', evaluated in this order",
 }
 
 # 'SpecClass.field' -> one-line help of every spec dataclass field except the MeshSpec fields of MESH_PARAMS
@@ -866,7 +867,8 @@ _NAME_AVAILABILITY = (
     'errors).',
     'Domain size, geometry params, mesh values, refinement dx / margin, sweep values, dispersion pole values and '
     'every param not marked "may use x, y": parameters only. The radius r of a polar_curve: also its angle phi '
-    '[rad], which there stands for the angle even where a parameter is named phi.',
+    '[rad], which there stands for the angle even where a parameter is named phi. Objects under a varied_array: also '
+    'the copy indices i, j, k and the names of its define.',
     'Settings, feature params and material properties that may use x, y: also x and y, the cell centres in m (EM '
     'PML cells take the nearest window centre), and in 3D models z [m] (z in a 2D model is a validation error). 3D '
     'materials using z are written one z cell plane at a time, feature values using z cover the bounding box of '
@@ -898,14 +900,14 @@ _GEOMETRY_NOTES = (
     'Coordinates are physical, in m, with the origin at the lower-left corner of the physical domain: x from 0 to '
     'size_x (to the right), y from 0 to size_y (up); EM PML cells lie outside.',
     'Masks test cell centres: rectangles, polygons, splines and r(phi) curves (their sampled polygon) and boxes are '
-    'half-open ([x0, '
-    'x1) x [y0, y1), corners in any '
-    'order: a centre on x0 / y0 is inside, on x1 / y1 outside), circles, ellipses and spheres closed; rounded '
+    'half-open ([x0, x1) x [y0, y1), corners in any order: a centre on x0 / y0 is inside, on x1 / '
+    'y1 outside), circles, ellipses and spheres closed; rounded '
     'rectangles are half-open along their straight sides, closed on their corner arcs; a point or line end exactly '
     'on a cell edge goes to the upper cell.',
     "Validation's material preview uses float64 cell centres while the build tests float32 centres clamped into the "
     'window, so cells exactly on a boundary can differ: avoid material edges exactly on cell centres.',
-    'Composite inputs (union, intersection, difference, array; composites included) are consumed: they may feed only '
+    'Composite inputs (union, intersection, difference, array, varied_array; composites included) are consumed: they may '
+    'feed only '
     "one composite, and entity lists and refinements name them '<composite>.<part>', e.g. 'plate.hole': the composite "
     'that is no input itself, then any object in it at any depth. A part stands for its region as drawn, as an object '
     'drawn a second time over it would: also where the composite cuts it away (the hole of a difference, to fill it), '
@@ -918,6 +920,16 @@ _GEOMETRY_NOTES = (
     'domain object (a union of its copies) in selections, materials, features and refinements; meshes follow every '
     "copy's outline. Copies are internal shapes named '<array>[i,j]' (never selectable); overlapping copies get a "
     'validation warning.',
+    'An array of varying copies (kind varied_array) evaluates its base once per copy: every setting of the base, and of '
+    'the objects it is made of, may use i, j, k (0, 1, 2, ... along x, y, z; count_from centre: counted from the '
+    'middle) and the names in define. pitch_x is the length of the cell each copy stands in the middle of, so '
+    'neighbours are the mean of their two cell lengths apart. A row of holes that grow from h0 to h1 over 8 cells and '
+    "then repeat: {base: 'hole', nx: 13, pitch_x: 'a0 + (a1 - a0)*s', define: 's = min(i/8, 1)**2'} with the ellipse "
+    "hole {cx: 0, cy: 0, a: 'w/2', b: '(h0 + (h1 - h0)*s)/2'}. A ring of n holes: pitch 0 and a base at "
+    "{cx: 'x0 + R*cos(2*pi*i/n)', cy: 'y0 + R*sin(2*pi*i/n)'}. A missing hole: leave_out. The copies are ordinary "
+    "shapes named as those of an array, '<array>[i,j]', selected together; for one copy with a material or boundary "
+    'of its own leave it out and draw it as an object. Sweeps and studies of the parameters in these expressions '
+    'rebuild the copies.',
     'A printed object (kind printed) is what lithography makes of its inputs, the shapes drawn on the mask: their '
     'union (1 inside, 0 outside) convolved with a 2D Gaussian of standard deviation blur, cut at threshold, every edge '
     'then moved outward by bias. At threshold 0.5 straight edges of wide shapes stay in place, corners retreat by 0.77 '
@@ -935,7 +947,9 @@ _GEOMETRY_NOTES = (
     'other end (positive narrows: etched ridges, tapers; negative widens: undercuts, V-grooves as a widening hole); '
     'rectangles shrink on every side, circles become cones, ellipses frusta (both semi-axes by the same offset), '
     'polygons, splines and r(phi) curves (their sampled polygon) are offset per vertex (mitred; simple polygons '
-    'only); a '
+    'only), the arc of a rounded polygon corner keeping its angle while its radius shrinks by the offset (an '
+    'inside corner: '
+    'grows) and has to stay above 0; a '
     'collapsing or self-intersecting offset is an error. Slanted walls are staircased per z cell; along x / y each '
     'cross-section is sampled in 256 steps.',
 )

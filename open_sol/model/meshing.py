@@ -2226,7 +2226,7 @@ def _curved_surface_sizes(shape, curvature_factor, centres, block, mask, voxel) 
     index = np.nonzero(surface)
     points = np.column_stack([np.asarray(centres[axis])[block[axis]][index[axis]] for axis in section])
     # a corner arc can lie anywhere within a voxel of the last voxel centre it leaves inside
-    reach = voxel if shape.kind == 'rounded_rectangle' else 0.5 * voxel
+    reach = voxel if shape.kind in ('rounded_rectangle', 'polygon') else 0.5 * voxel
     for offset in itertools.product((-reach, 0.0, reach), repeat=2):
         for curve in curves:
             t = curve.parameters(points + np.array(offset))
@@ -2658,7 +2658,7 @@ def tetrahedron_element_density(sizing, shapes, centres, size_z, solids=(), surf
                        object_size)
     curved_surfaces = SizedUnions(shape)
     for name, shape_of in shapes.items():
-        if shape_of.kind not in _CURVED_KINDS:
+        if shape_of.kind not in _CURVED_KINDS and not shape_of.values.get('corner_points'):   # .. or a rounded polygon
             continue
         block = _object_block(name, shapes, centres)
         mask = None if block is None else _block_mask(name, shapes, centres, block)

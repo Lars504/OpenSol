@@ -203,12 +203,21 @@ Resolved objects against spec objects:
   not the one asked for. The area between curve and chords (`chord_area`) feeds the warning of resonance studies.
 - Sampled curves have no curved elements: meshers see their chords, so `segments` sets the element size at the boundary.
   Not yet: canvas handles; the GUI draw tool makes a polygon.
+- Polygons with rounded corners (`corner_radius`, `corner_radii`): the resolved values['points'] are the outline with
+  chords on the arcs (masks, layouts), values['corner_points'] the vertices as drawn (`polygon_corners`; only there when
+  a corner is round) and values['corner_radii'] one radius per vertex. True arcs come from `rounded_polygon_pieces` only:
+  a mesher or exporter that can follow arcs asks it, code that moves or offsets a polygon changes all three.
 - Polygon point tests: more than `_LOOPED_EDGES` edges take the sorted or counted route, bit-identical to the loop. A
   change of one is compared with the others on random, self-crossing and comb polygons in float32 and float64.
 - Arrays: an array counts as a union (`UNION_KINDS`). `composite_inputs` of a resolved array gives its copies, of spec
   params only the base. Code that lists spec objects from the resolved dict skips the copies (`is_array_copy`).
 - Copy values are base + i pitch as exact float sums, so copies written out by hand mesh identically. Not yet:
   `smallest_side` takes the whole box of an array for automatic sizes.
+- Arrays of varying copies (`varied_array`): resolved as a 'union' (values['varied']) of shapes evaluated per copy index
+  and named as array copies, so meshers, painters and exporters do not know the kind. Code that evaluates a setting of
+  a spec object outside `resolve_geometry` takes `value_parameters` (parameters, i, j, k and the names of `define`), never
+  the bare parameters. Text that holds expressions with names of its own is the Param kind 'definitions'; code that
+  renames or searches parameters handles it beside the expression kinds.
 - An input of a composite is selected as '<composite>.<part>' (`object_parts`; the outermost composite, then any object in
   it): its region as drawn, in every copy of an array, as an object drawn again there would be. The bare name stays an
   error, because it is most often a slip for the composite. `resolve_geometry` adds a union (array) per part that the

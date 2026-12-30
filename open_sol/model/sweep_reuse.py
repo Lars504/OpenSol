@@ -4,7 +4,7 @@ per sweep value."""
 import dataclasses
 
 from ..core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
-from .expressions import COORDINATE_NAMES, ExpressionError, evaluate_scalar, referenced_names
+from .expressions import COORDINATE_NAMES, ExpressionError, definition_texts, evaluate_scalar, referenced_names
 from .geometry import GEOMETRY_KINDS
 from .schema import (OPTIMIZATION_STUDY, PORT_SWEEP_STUDY, TIME_DEPENDENT_STUDY, Issue, known_physics, refusal_issue,
                      state_field_names)
@@ -31,6 +31,14 @@ def value_names(value) -> frozenset:
         return frozenset().union(*(value_names(item) for key, item in value.items() if key not in _TEXT_KEYS))
     try:
         return referenced_names(value)
+    except ExpressionError:
+        return frozenset()
+
+
+def _defined_by(raw) -> frozenset:
+    """value_names of the right sides of a 'definitions' text."""
+    try:
+        return value_names([text for _, text in definition_texts(raw)])
     except ExpressionError:
         return frozenset()
 
@@ -281,6 +289,8 @@ def _param_uses(params, raw_values):
             yield param.name, frozenset({raw}) if isinstance(raw, str) else frozenset()
         elif param.kind in _EXPRESSION_KINDS:
             yield param.name, value_names(raw)
+        elif param.kind == 'definitions':
+            yield param.name, _defined_by(raw)
 
 
 def unfollowed_values(session, registry, live) -> list:

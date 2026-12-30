@@ -1,13 +1,13 @@
 """Self-tests of the array geometry kind (CPU, specs() empty, check({}) directly): resolved copies, bucketed rasters
-against the union of the copies, validation messages, 3D copies, and a 3 x 2 array of circles meshed like the same six
-circles written out (same mesh digest)."""
+against the union of the copies, copies that vary with their index, validation messages, 3D copies, and
+a 3 x 2 array of circles meshed like the same six circles written out (same mesh digest)."""
 import math
 
 import numpy as np
 
 from .schema import SelfTestCase, get_registry
 from .selftest_helpers import SubChecks
-from .spec import DomainSpec, GeometrySpec, ModelSpec
+from .spec import DomainSpec, GeometrySpec, ModelSpec, ParameterSpec
 
 _UM = 1e-6
 _WINDOW = (2.0 * _UM, 1.4 * _UM)
@@ -133,6 +133,73 @@ def _raster_checks(add):
     warnings = {name: array_overlap(name, shapes) for name in names}
     add('overlap_warning', warnings['grains'] is not None and 'overlap along x' in warnings['grains']
         and warnings['pads'] is None and warnings['teeth'] is None, warnings)
+
+
+# ---- copies that vary with their index ----
+def _varied_checks(add):
+    """An array of varying copies of a ring against the circles its formulas give (places by cells side by side counted
+    from the centre, one copy left out): masks, the region of a part, renames, and what is refused."""
+    from .geometry import array_overlap, rasterize, resolve_geometry, resolve_parts, varied_overlap
+    from .validate import validate
+
+    um = _UM
+    ring = [('disc', 'circle', {'cx': 1.0 * um, 'cy': 'mid', 'r': 'r0*(1 + 0.1*s)'}),
+            ('core', 'circle', {'cx': 1.0 * um, 'cy': 'mid', 'r': 0.03 * um}),
+            ('ring', 'difference', {'base': 'disc', 'subtract': ['core']})]
+    row = {'base': 'ring', 'nx': 10, 'pitch_x': 'pitch + 0.01e-6*s', 'count_from': 'centre',
+           'define': 's = abs(i)', 'leave_out': 'i == 0.5'}
+    parameters = {'mid': 0.7 * um, 'r0': 0.05 * um, 'pitch': 0.17 * um}
+
+    def resolved(objects, errors=None, values=parameters):
+        return resolve_geometry(_spec(objects), values, errors=errors)
+    shapes = resolved([*ring, ('row', 'varied_array', row)])
+    # cells 0.17 + 0.01 |i|: neighbours at |i| and |i| + 1 are 0.175 + 0.01 |i| apart, the middle two 0.175
+    places = {0.5: 0.0875, 1.5: 0.2675, 2.5: 0.4575, 3.5: 0.6575, 4.5: 0.8675}
+    x, y = np.random.default_rng(3).uniform((0.0, 0.5 * um), (2.0 * um, 0.9 * um), size=(20000, 2)).T
+    discs, cores = np.zeros((2, x.size), dtype=bool)
+    for index in (sign * step for step in places for sign in (-1, 1)):
+        if index != 0.5:
+            distance = np.hypot(x - (1.0 + math.copysign(places[abs(index)], index)) * um, y - 0.7 * um)
+            discs |= distance <= 0.05 * um * (1 + 0.1 * abs(index))
+            cores |= distance <= 0.03 * um
+    inside = rasterize('row', shapes, x, y, np)
+    add('varied_copies_closed_form', np.array_equal(inside, discs & ~cores) and inside.any(), int(inside.sum()))
+    copies = shapes['row'].values['inputs']
+    add('varied_copy_names', copies[:2] == ['ring', 'row[-3.5,0]'] and 'row[0.5,0]' not in copies and len(copies) == 9,
+        copies)
+    spec = _spec([*ring, ('row', 'varied_array', row)])
+    part = rasterize('row.core', {**shapes, **resolve_parts(spec, shapes, ['row.core'])}, x, y, np)
+    add('varied_part', np.array_equal(part, cores))
+    spec.parameters = [ParameterSpec(name, value) for name, value in parameters.items()]
+    spec.rename_parameter('pitch', 'cell', get_registry())
+    spec.geometry[-1].params['define'] = 's = abs(i)*cell/cell'
+    spec.rename_parameter('cell', 'a_cell', get_registry())
+    settings = spec.geometry[-1].params
+    add('varied_renamed', settings['define'] == 's = abs(i)*a_cell/a_cell' and 'a_cell' in settings['pitch_x'], settings)
+    levels = [(issue.level, issue.message) for issue in validate(spec)
+              if issue.level != 'info' and issue.path[0] == 'geometry']
+    add('varied_valid', not levels, levels)
+    plain = {'nx': 3, 'ny': 2, 'pitch_x': _PITCH[0], 'pitch_y': _PITCH[1]}
+    one, other = (resolved([('hole', 'circle', _HOLE), ('holes', kind, {'base': 'hole', **plain})])
+                  for kind in ('array', 'varied_array'))
+    add('varied_constant_is_plain', [(shape.name, shape.values) for shape in one.values() if shape.kind == 'circle']
+        == [(shape.name, shape.values) for shape in other.values() if shape.kind == 'circle'])
+    close = resolved([('hole', 'circle', _HOLE),
+                      ('holes', 'varied_array', {**plain, 'base': 'hole', 'pitch_x': 0.3 * um})])
+    add('varied_overlap', varied_overlap('holes', close) is not None and varied_overlap('holes', other) is None
+        and array_overlap('holes', one) is None)
+    hole = {'cx': 0.4 * um, 'cy': 0.45 * um, 'r': '0.1e-6*(3 - i)'}
+    for name, objects, values, at, text in (
+            ('failing_copy', [('holes', 'varied_array', {'base': 'hole', 'nx': 5, 'pitch_x': 1e-6})], {}, 'hole',
+             "copy (3, 0) of 'holes': r: must be > 0"),
+            ('parameter_i', [('holes', 'varied_array', {'base': 'hole', 'nx': 2})], {'i': 1.0}, 'holes', "called 'i'"),
+            ('nested', [('row', 'varied_array', {'base': 'hole', 'nx': 2, 'pitch_x': 1e-6}),
+                        ('holes', 'varied_array', {'base': 'row', 'nx': 2, 'pitch_x': 1e-6})], {}, 'holes', 'two meanings'),
+            ('same_place', [('spot', 'circle', _HOLE), ('holes', 'varied_array', {'base': 'spot', 'nx': 2})], {}, 'holes',
+             'same shape in the same place')):
+        errors = {}
+        resolved([('hole', 'circle', hole), *objects], errors, values)
+        add(f'varied_{name}_refused', text in errors.get(at, ''), errors)
 
 
 # ---- validation ----
@@ -276,6 +343,7 @@ def _check_geometry(results_by_name):
     add = checks.add
     _resolve_checks(add)
     _raster_checks(add)
+    _varied_checks(add)
     _validation_checks(add)
     _part_checks(add)
     _three_d_checks(add)
@@ -366,7 +434,9 @@ GEOMETRY_ARRAY_SELFTEST_CASES = (
             'difference base and a nested array are copied whole (raster vs the closed-form annuli). The bucketed '
             'raster (each copy tested only near its points) equals the union of the copies exactly on float64 and '
             'float32 centres for 30 x 20 rounded rectangles, 12 x 9 overlapping rotated ellipses and 8 x 8 '
-            'polygons, as do rasterize_window and triangle_meshing.contained; the overlap warning. validate: nx 0, '
+            'polygons, as do rasterize_window and triangle_meshing.contained; the overlap warning. An array of varying '
+            'copies (kind varied_array) of a ring: places, radii, a missing copy and the region of a part against closed '
+            'forms, renamed parameters, constant settings equal to the plain array, four refusals. validate: nx 0, '
             'pitch 0, no base, a point base, nz in 2D, a base used twice refused, overlapping copies warned. Parts '
             "('<composite>.<part>') of an array of arrays of rings against the closed form, their refusals, renamed and "
             'removed with their objects. 3D: a '

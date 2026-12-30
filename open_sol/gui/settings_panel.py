@@ -479,7 +479,7 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
                              or object_params.get(param.name) is not None)
         axis = object_params.get('axis') if spec.is_3d and geometry_object.kind in PRISM_KINDS else None
         self._add_param_group(layout, 'Parameters', _axis_params(shown_params, axis),
-                              self._context(exclude_names={name} | non_domain), 'geometry',
+                              self._context(exclude_names={name} | non_domain, geometry_object=name), 'geometry',
                               lambda spec: spec.geometry_object(name).params, name, rebuild_keys=('axis',))
         hint = geometry_object_hint(spec, geometry_object)
         if hint:
