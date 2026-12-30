@@ -4,6 +4,7 @@ of every run and reports their spread and yield (summary 'parameter_study')."""
 import math
 from dataclasses import replace
 
+from ..core import run_times
 from .expressions import evaluate_parameters
 from .parameter_study import RUN_STATES, report_message, resolve_parameter_study, study_report
 from .schema import refusal_issue, resolve_values
@@ -75,7 +76,8 @@ class _ParameterStudy:
             if index > 0 and self.control.checkpoint_cancelled(self.service):
                 cancelled = True
                 break
-            summary, failure = self._run_set(index)
+            with run_times.pass_(f'run {index + 1}', reused_build=self.reused_session is not None):
+                summary, failure = self._run_set(index)
             if failure is not None:
                 if self.resolved.kinds[index] == 'nominal':   # a model that fails as designed: nothing to study
                     _emit_study_failed(self.emit, failure, self.session, prefix='parameter study, nominal run: ')

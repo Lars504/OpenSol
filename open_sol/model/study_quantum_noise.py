@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from ..core import run_times
 from ..core.model_check import model_check_of
 from .definition_helpers import around_resonance, study_frequencies
 from .definition_quantum import (CAVITY_DRIVE_FEATURE, LOSS_BUDGET_FEATURE, MECHANICAL_BATH_FEATURE,
@@ -1078,7 +1079,8 @@ def _evaluate_mode_couplings(physics, records, emit):
         if not isinstance(solver, ModeCouplingSolver):
             raise TypeError(f"physics '{name}' has a {NONLINEAR_COUPLING_FEATURE} feature, but its solver "
                             f'{type(solver).__name__} has no evaluate_mode_couplings (solver_hooks.ModeCouplingSolver)')
-        solver.evaluate_mode_couplings(physics)
+        with run_times.work(name, 'mode couplings'):
+            solver.evaluate_mode_couplings(physics)
         emit(LogEvent('info', f'{name}: nonlinear mode couplings evaluated'))
 
 
@@ -1096,7 +1098,8 @@ def _solve_quantum_stages(run, staged) -> str:
                                      'feature'))
             if run.window is None and around_resonance(run.values) and kind != MECHANICAL_BATH_FEATURE:
                 _lay_window(run)
-            handler(run, records)
+            with run_times.work(records[0].physics, f'quantum: {kind}'):
+                handler(run, records)
             if run.window is not None and kind == CAVITY_DRIVE_FEATURE:
                 _judge_window(run)
             missing = [record.feature for record in records if record.result is None]

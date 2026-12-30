@@ -589,6 +589,13 @@ class ModelDocument(SpecEstimates):
         self.issues_invalidated.emit()
         return True
 
+    def time_profile_changed(self):
+        """The machine profile was measured anew: the time estimates are priced again; emits issues_invalidated."""
+        self.estimate_inputs_version += 1
+        self._cache.pop('issues', None)
+        self._cache.pop('model_estimates', None)
+        self.issues_invalidated.emit()
+
     def state_names(self) -> frozenset:
         """Physics state-field names usable in material / coupling expressions (keys of state_field_names)."""
         return self._cached('state_names', lambda: frozenset(state_field_names(self.spec, self.registry)))

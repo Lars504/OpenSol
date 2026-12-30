@@ -1036,12 +1036,13 @@ _RESULTS_NOTES = (
         './KEY.json; an existing file is overwritten only with --force.',
         'check MODEL.json [--out DIR] [--set NAME=EXPR ...] [--backend auto|gpu|cpu] [--max-wall-time S] [--json]: '
         'CPU-only validation, mesh, memory and run-time estimates, time step and step count -> check.json; '
-        '--max-wall-time S warns when even the shortest estimated run time exceeds S seconds.',
+        '--max-wall-time S warns when the estimated run time exceeds S seconds.',
         'profile [--backend gpu|cpu] [--quick]: measure this machine for the run-time estimates (~30 s, --quick ~5 s '
         'with coarser curves) -> time_profiles/time_profile_<backend>.json next to the package (OPEN_SOL_PROFILE_DIR '
         'overrides the folder); default every available backend (cpu, and gpu when a CUDA device answers); prints '
         'each task\'s wall time and the stored profile\'s.',
         'run MODEL.json [--out DIR] [--figures] [--html [FILE]] [--max-wall-time S] [--no-arrays] '
+        '[--timing basic|split|functions] '
         '[--set NAME=EXPR ...] [--backend auto|gpu|cpu] [--json]: build and run on the model\'s backend (GPU or CPU) -> summary.json, log.txt, '
         'results.npz (not with --no-arrays), model.json (the model as given) and '
         'figures/*.png (with --figures: <key>.png per saved field and feature result, derived_<plot>.png per '
@@ -1054,7 +1055,20 @@ _RESULTS_NOTES = (
         'its volume views, else the curves and tables of the run; '
         'exit 1 when no page was written; without --html the last line printed is the command that gives the page; '
         '--max-wall-time stops cleanly with status timeout and '
-        'partial results.',
+        'partial results; --timing: what summary run_times measures: basic (default: seconds per step of the solve '
+        'flow), split (exact on the GPU too, slower) or functions (a table of program functions per step, slower).',
+        'compare MODEL.json [--step KEY] [--list] [--choices NAME ...] [--backends cpu|gpu ...] [--precision P ...] '
+        '[--refine F ... | --scan NAME=V1,V2,...] [--all-sizes] [--repeat N] [--timeout S] [--against RUN_DIR] [--checkout FOLDER] '
+        '[--set NAME=EXPR ...] [--yes] [--out DIR] [--json]: runs the model once per solver choice of one step (KEY as '
+        'solver:heat:linear), each in its own process, and compares time, memory and results with the model as '
+        'written -> compare.json, compare.csv, compare.html in DIR (default <model dir>/<model stem>_compare). '
+        'Without --step it lists the steps that have choices; --list prints the choices of a step, also those that '
+        'do not fit or are not installed, with the reason; --refine divides every cell size by F, --scan steps a '
+        'parameter (three or more sizes give the growth of time and memory); a choice that failed, did not converge '
+        'or was much slower on one mesh is not run on the finer ones, unless --all-sizes; --against shows a stored run beside the '
+        'cases and, without --step, takes its longest step; --checkout compares another open_sol folder; a long '
+        'series starts only with --yes. Results that differ by more than 1e-3 or did not converge are never called '
+        'the fastest.',
         'app MODEL.json [--out DIR] [--set NAME=EXPR ...] [--html [FILE]] [--points N] [--max-wall-time S] '
         '[--backend auto|gpu|cpu] [--list] [--json]: the app of a model with an app section (ModelSpec.app; exit 2 '
         'without one). One run at the --set input values (here NAME is an app input, the value within its range, '
@@ -1066,7 +1080,7 @@ _RESULTS_NOTES = (
         '--list prints the inputs and outputs only. Exit 1 when a run did not complete or an output failed. '
         'python -m open_sol.gui --app MODEL.json opens the same app as a form.',
         'show PATH [--out DIR] [--figures] [--series NAME] [--vectors streamlines|arrows] [--html [FILE]] [--what NAME] [--fields LIST] '
-        '[--no-geometry] '
+        '[--no-geometry] [--times csv|json] '
         '[--set NAME=EXPR ...] '
         '[--backend '
         'auto|gpu|cpu] [--json]: '
@@ -1083,7 +1097,9 @@ _RESULTS_NOTES = (
         'else the first curves) to <out>/<model stem>_<what>.html (_modes.html for mode shapes; a field page '
         'carries the model objects, '
         'shown or hidden on the page, unless --no-geometry; a mode page takes the kept stress / strain, --fields '
-        'stress,strain | stress | strain | none choosing them); exit 1 when there is nothing to show.',
+        'stress,strain | stress | strain | none choosing them); --times (results directory) prints the '
+        'measured times of the run and writes run_times.csv / run_times.json into <out>; exit 1 when there is nothing '
+        'to show.',
         'circuit CIRCUIT.json [--analysis spectrum|link] [--out DIR] [--json]: run a photonic circuit file '
         '(api.run_circuit; the file: api.photonic_component_catalogue) on the CPU -> circuit_result.json (issues and '
         'numbers), circuit_result.npz (arrays) and for a spectrum circuit.sNp (Touchstone); default DIR <circuit '
@@ -1250,6 +1266,13 @@ _RESULTS_NOTES = (
         'build and post-processing; summed over sweep values, refinement levels and parity sectors) or null; '
         'results_seconds (s: derived values and sweep feature results right after each study run, e.g. resonance '
         'fits; summed like study_seconds; part of wall_time, not of study_seconds) or null; '
+        'run_times {version, level (basic | split | functions), backend, wall_seconds, not_covered_seconds, parts '
+        '{build | study | output: {seconds, not_covered_seconds}}, steps {box of the solve flow, e.g. '
+        'solver:heat:linear: {seconds, phases {name: {calls, seconds, build_seconds, clock (exact | synced | queued: '
+        'the time to start work on the graphics card, not to do it)}}}}, passes [{label, runs, seconds, reused_build, '
+        'steps {box: seconds}}] of a repeated study, memory, machine, first_call, functions, repeats}: where the wall '
+        'time went, also of a failed run; no time is counted twice, so the steps and not_covered_seconds add up to '
+        'wall_seconds; null when the run never started; '
         'time_check (null without a machine profile) the run-time estimate against the runs, merged over sweep values '
         '/ levels / sectors with item labels "<run>: <item>" and runs [{label, study_seconds, seconds_at_build, '
         'groups}] each run\'s own (several runs only); solvers {physics: {roles {role: {type, solver (the solver node, null = Automatic), backend, '
@@ -1681,8 +1704,8 @@ _RESULTS_NOTES = (
         'open_sol.core.host_memory.available_bytes()) the host RAM check (a budget or direct-solver size limit '
         'exceeded on size-based element counts: check builds the triangle / tetrahedron meshes first and reports on '
         'their counts, as a build judges); backend (\'auto\' | \'gpu\' | \'cpu\') '
-        'overrides solver_defaults.backend; max_wall_time [s] adds a warning when even the shortest estimated run '
-        'time exceeds it.',
+        'overrides solver_defaults.backend; max_wall_time [s] adds a warning when the estimated run time '
+        'exceeds it.',
         'profile_machine(backend=None, quick=False, progress=print) -> {key, date, quick, text, path}: measures and '
         'stores the machine profile of the run-time estimates (CLI profile; backend None = the default backend).',
         'scene_figure(spec, path, parameters=None, highlight=(), z_stretch=1.0, view=None) -> path: CPU-only '
@@ -1887,7 +1910,7 @@ _RESULTS_NOTES = (
         'run as a CircuitSpec. A run with a value outside the range of its component is counted as failed and named, '
         'never cut. progress(done, total). check_circuit(circuit, with_variation=True) checks without a run.',
         'run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, save_arrays=True, '
-        'parameters=None, backend=None, snapshots=True, html=False, raise_on_failure=None) -> Results: '
+        "parameters=None, backend=None, snapshots=True, html=False, raise_on_failure=None, timing='basic') -> Results: "
         'spec: a ModelSpec, a dict in the form of the model file or the path of one, as for check; '
         'blocking, runs on the calling thread on the model\'s backend (backend \'auto\' | \'gpu\' | \'cpu\' overrides '
         'solver_defaults.backend, kept in model.json); snapshots=False stores only the final state (time_dependent: '
@@ -1897,6 +1920,8 @@ _RESULTS_NOTES = (
         'first stored field, or without one the first curves), a path to that '
         'file; listed in summary files.pages, a warning when it could not be written; progress=True prints a short '
         'line per event; progress(event) receives every event except live frames, str(event) is its line. '
+        "timing is the level of summary run_times: 'basic', 'split' (waits for the graphics card at every timed part: "
+        "slower) or 'functions' (a table of Python functions per step: slower); the results are the same. "
         'With out_dir it always writes summary.json and log.txt. A run that fails completely (invalid model, failed '
         "build, failed study: status 'failed') then raises RunError with .errors and the closed .results; 'partial' "
         "(failed sweep values), 'timeout' and 'cancelled' return: look at Results.status and Results.warnings first. "
@@ -1916,7 +1941,8 @@ _RESULTS_NOTES = (
         'wall_elapsed, stage_elapsed and ticks_per_second count running time, a pause excluded), '
         'SweepValueDone(index, count, parameter, value, sweep: a copy of the study sweep table so far, after each '
         'computed or failed sweep value), '
-        'StudyFinished(summary dict), StudyFailed(message, traceback, out_of_memory, session_live, build_memory). '
+        'StudyFinished(summary dict), StudyFailed(message, traceback, out_of_memory, session_live, build_memory, '
+        'run_times). '
         'build_memory: the build ledger record (summary.json failed_build_memory layout) or null.',
         'Results: status, spec, out_dir, session (live only), build_summary, is_live; log is a list attribute (the '
         "lines of log.txt), warnings a list attribute too, summary() a method -> the summary.json dict; "

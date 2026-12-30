@@ -67,6 +67,7 @@ from ...core.renderer import FieldInfo
 from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from ...fem.assembly import scatter_local
 from ...fem.renderer import FEMFieldRenderer
+from ...solvers.arpack_shift_invert import arpack_start
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
 from .buckling_loads import require_stable, split_pencil
 from .final_temperature import FinalTemperature
@@ -1473,7 +1474,8 @@ class ShellPhysics(FrequencyResponse, LoadPathFollowing, FinalTemperature, Physi
             require_stable(self._label(), stiffness, factor.lu)
         shape = stiffness.shape
         inverse = scipy.sparse.linalg.LinearOperator(shape, matvec=factor.solve, dtype=np.float64)
-        mu, vectors = scipy.sparse.linalg.eigsh(pencil, k=wanted, M=stiffness, Minv=inverse, which='LA')
+        mu, vectors = scipy.sparse.linalg.eigsh(pencil, k=wanted, M=stiffness, Minv=inverse, which='LA',
+                                                **arpack_start(stiffness.shape[0]))
         top = float(np.max(np.abs(mu))) if mu.size else 0.0
         positive = np.flatnonzero(mu > MU_FLOOR * top)
         order = positive[np.argsort(-mu[positive])][:count]

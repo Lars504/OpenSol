@@ -6,7 +6,9 @@
    variables so it follows the theme) and the clicked box's details. Every text comes from the server: this file only
    places the server's HTML, links cards and boxes (a click on either shows the other; j / k or the arrow keys walk
    the cards), pans / zooms the chart (drag pans, the wheel zooms about the cursor, Fit / 100 %), saves the picture
-   (.svg: the server's; .png: picture.svg rendered here at twice its size, written by the server) and marks the
+   (.svg: the server's; .png: picture.svg rendered here at twice its size, written by the server), starts a run timed in
+   detail, saves the measured times, asks the server to measure this computer for the estimates, opens the comparison
+   of methods (window.openMethodCompare(step key) of method_compare.js; its button stays hidden without it) and marks the
    boxes and cards at work during a run, with a 'Now running' bar (memory gauge and elapsed time of the run status;
    a click jumps to the card).
    Layout: wide, the chart and details on the left, the cards on the right; narrow (NARROW_PX), the cards alone, the chart behind
@@ -16,7 +18,8 @@
    the solver form's 'Show solve flow…' button shows it (OS.showPanel('flow')).
    Running step: story.running maps each run status flow_stage (phase, progress stage) to its boxes, cards and text
    (app_state.flow_story.running_view), so every progress event marks at once; a stage made at run time asks
-   /api/flow/running. The last step stays marked until the next arrives (RUN_HOLD_MS after the job ends). */
+   /api/flow/running. The last step stays marked until the next arrives (after the job: until
+   its times are shown, at most RUN_HOLD_MS). */
 (function () {
   'use strict';
 
@@ -35,6 +38,7 @@
     scale: 1, tx: 0, ty: 0, opened: false, detailsToken: 0, chartWidth: 0,
     storyData: null, boxCards: {}, run: null, runKey: '', memory: null, elapsed: '', runToken: 0, holdTimer: 0,
     focus: false, overlay: null, chartWide: true, chartNarrow: false, cursor: null,
+    offer: null, measuring: false, hasTimes: false, running: false, measureButton: null, timesButton: null, menuShown: false,
   };
 
   function h(tag, attrs, ...children) {
@@ -82,9 +86,31 @@
 .flow-panel .flow-details { flex: 2; min-height: 0; overflow: auto; padding: 6px 10px; border-top: 1px solid var(--rule);
   font-size: 12.5px; }
 .flow-panel .flow-details.hint { flex: 0 0 auto; }
+
+/* the colours of the page over those of DETAILS_CSS (.flow-body twice: they win over its scoped rules) */
+.flow-panel .flow-body.flow-body .measured { color: var(--dg-3); font-variant-numeric: tabular-nums; }
+.flow-panel .flow-body.flow-body .warn, .flow-panel .flow-body.flow-body tr.warn td, .flow-panel .flow-body.flow-body .off { color: var(--error); }
+.flow-panel .flow-body.flow-body tr.heading td { background: var(--panel-2); }
+.flow-panel .flow-body.flow-body p.warn { border: 1px solid currentColor; border-radius: 8px; padding: 6px 10px; margin: 6px 0;
+  overflow-wrap: anywhere; }
+.flow-panel .flow-body.flow-body p.warn b { color: inherit; }
+.flow-panel tr[data-key] { cursor: pointer; }
+.flow-panel tr[data-key]:hover td { background: var(--panel-2); }
+.flow-panel .flow-body.flow-body td.bars { vertical-align: middle; min-width: 40px; }
+.flow-panel .track { display: block; height: 6px; border-radius: 3px; background: var(--rule); overflow: hidden; }
+.flow-panel .track .bar { display: block; height: 100%; min-width: 1px; border-radius: 3px; background: var(--dg-3); }
+.flow-panel .track .bar.time { background: var(--dg-2); }
+.flow-panel tr.warn .track .bar { background: var(--error); }
+.flow-panel .flow-actions { display: flex; gap: 6px; margin: 2px 0 4px; }
+.flow-panel .flow-offer { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; font-size: 12.5px; margin: 6px 0;
+  padding: 6px 10px; border: 1px solid var(--rule); border-radius: 8px; background: var(--panel-2); color: var(--ink-2); }
+.flow-panel .flow-offer .text { flex: 1 1 240px; }
+.flow-story .where { font-size: 12.5px; margin: 8px 0; }
+.flow-story .where table { width: 100%; }
+.flow-panel .flow-body.flow-body code { overflow-wrap: anywhere; }
 .flow-panel table { border-collapse: collapse; }
-.flow-panel table.items th { background: var(--panel-2); color: var(--ink); }
-.flow-panel table.items td, .flow-panel td.grid { border-color: var(--rule); }
+.flow-panel .flow-body.flow-body table.items th { background: var(--panel-2); color: var(--ink); }
+.flow-panel .flow-body.flow-body table.items td, .flow-panel .flow-body.flow-body td.grid { border-color: var(--rule); }
 .flow-panel.narrow .flow-body { flex-direction: column; }
 .flow-panel.narrow .flow-side { flex: none; height: 42%; min-height: 150px; min-width: 0; max-width: none; border-right: none;
   border-bottom: 1px solid var(--rule); }
@@ -179,13 +205,19 @@
     F.live = h('div', { class: 'flow-live', hidden: '', title: 'Show the step at work', onclick: jumpToRunning });
     F.chartButton = h('button', { title: 'Hide or show the chart of boxes beside the steps.', onclick: toggleChart });
     F.focusButton = h('button', { text: 'Focus', title: 'Give the whole window to the solve flow (Esc returns).', onclick: () => setFocus(!F.focus) });
+    F.measureButton = h('button', { text: 'Measure in detail…', 'aria-haspopup': 'menu', onclick: measureMenu,
+      onpointerdown: () => { F.menuShown = OS.menuShownBy(F.measureButton); },
+      title: 'Compute this model once more with a closer look at the time. The results are the same, the run is slower.' });
+    F.timesButton = h('button', { text: 'Save times…', onclick: saveTimes });
     F.bar = h('div', { class: 'flow-bar' },
       SOLO ? h('span', { class: 'title', text: 'Solve flow' }) : null,
       F.chartButton,
       h('button', { class: 'chart-only', text: 'Fit to window', title: 'Show the whole chart (the mouse wheel zooms, drag to pan).', onclick: fit }),
       h('button', { class: 'chart-only', text: '100 %', onclick: () => zoomTo(1) }),
       h('button', { text: 'Totals', title: 'Jump to the estimate totals and the largest memory items.', onclick: showTotals }),
+      F.measureButton,
       h('button', { text: 'Save picture…', onclick: savePicture }),
+      F.timesButton,
       h('span', { class: 'sep' }),
       SOLO ? null : F.focusButton,
       SOLO ? null : h('button', { text: 'Open in its own tab', title: 'Open the solve flow alone in a new browser tab (it follows this model and its runs).',
@@ -195,6 +227,8 @@
     host.append(F.root);
     wireChart();
     wireStory();
+    wireActions();
+    showButtons();
     new ResizeObserver(() => {
       F.root.classList.toggle('narrow', F.root.clientWidth > 0 && F.root.clientWidth < NARROW_PX);
       showChartState();
@@ -275,6 +309,10 @@
       const query = F.selected ? `?key=${encodeURIComponent(F.selected)}` : '';
       const reply = await OS.api(`/api/flow${query}`);
       F.style.textContent = reply.css;
+      F.offer = reply.offer;
+      F.hasTimes = reply.times;
+      if (reply.times && F.run && F.run.done) { clearTimeout(F.holdTimer); F.run = null; }   // its times are here: no 'Now running'
+      showButtons();
       F.chart.innerHTML = reply.svg;   // server SVG: every text escaped there
       F.svg = F.chart.querySelector('svg');
       F.svg.style.width = `${F.svg.getAttribute('width')}px`;
@@ -307,6 +345,7 @@
                  + section.cards.map((card) => card.html).join('') + '</section>');
     }
     F.story.innerHTML = `<div class="inner">${parts.join('')}</div>`;
+    showOffer();
     F.storyData = story;
     F.boxCards = story.box_cards;
     // keep the reader's place and open expanders across a redraw (an edit recomputes the chart)
@@ -378,6 +417,9 @@
   function showDetails(html, selected) {
     F.selected = selected;
     F.details.innerHTML = html;   // app_state.flow_view / flow_story HTML: every model text escaped there
+    if (typeof window.openMethodCompare === 'function') {
+      F.details.querySelectorAll('[data-flow-action="compare"]').forEach((node) => { node.hidden = false; });
+    }
     F.details.classList.toggle('hint', !selected);   // no box: a one-line hint, the chart takes the height
     for (const box of F.chart.querySelectorAll('.flow-box')) box.classList.toggle('sel', box.dataset.key === selected);
     linkCards(selected, false);
@@ -564,6 +606,84 @@
     }
   }
 
+  // ---- closer looks at the time ----
+  /* the server's own words of a refused request (OS.post puts the HTTP status before them) */
+  const refusal = (error) => String(error.message || error).replace(/^HTTP \d+ [^:]*: /, '');
+
+  function showButtons() {
+    if (!F.root) return;
+    F.measureButton.disabled = F.running || F.measuring;
+    F.timesButton.disabled = !F.hasTimes;
+    F.timesButton.title = F.hasTimes ? 'Save the measured times of every box and phase (.json: everything, .csv: a table).'
+      : 'There are no measured times of this model yet: Compute it first.';
+  }
+
+  function measureMenu() {
+    if (F.menuShown) return;   // the press that closed it
+    const place = F.measureButton.getBoundingClientRect();
+    OS.menu([{ label: 'Every step apart (waits for the graphics card after each one)', enabled: true,
+               run: () => computeTimed('split') },
+             { label: 'With a table of the functions of the program', enabled: true,
+               run: () => computeTimed('functions') }],
+            place.left, place.bottom + 2, F.measureButton);
+  }
+
+  async function computeTimed(timing) {
+    if (typeof OS.flushEdits === 'function') await OS.flushEdits();   // what the settings form still holds
+    try {
+      await OS.command('compute', { timing });
+    } catch (error) {   // OS.command tells it in the status bar, which the whole-page view covers
+      if (F.overlay) OS.alert('Measure in detail', refusal(error));
+    }
+  }
+
+  function showOffer() {
+    const inner = F.story.firstElementChild;
+    if (!F.offer || !inner) return;
+    const button = h('button', { text: F.measuring ? 'Measuring…' : F.offer.button, disabled: F.measuring ? '' : null,
+                                 onclick: measureComputer });
+    inner.prepend(h('div', { class: 'flow-offer' }, h('span', { class: 'text', text: F.offer.text }), button));
+  }
+
+  async function measureComputer(event) {
+    const button = event.currentTarget;
+    F.measuring = true;
+    button.disabled = true;
+    button.textContent = 'Measuring…';
+    showButtons();
+    try {
+      await OS.post('/api/flow/measure', {});
+      OS.notice('This computer is measured: times are estimated from now on.');
+    } catch (error) {
+      OS.alert('Measure this computer', refusal(error));
+    } finally {
+      F.measuring = false;
+      showButtons();
+      schedule();
+    }
+  }
+
+  async function saveTimes() {
+    const path = await OS.fileDialog({ mode: 'save', title: 'Save the measured times', kind: 'export',
+                                       initialName: 'run_times.csv', filter: ['.csv', '.json'] });
+    if (path === null) return;
+    try {
+      const reply = await OS.post('/api/flow/times', { path });
+      OS.notice(`Saved the measured times to ${reply.path}`);
+    } catch (error) {
+      OS.alert('Save times', `Could not write ${path}:\n${refusal(error)}`);
+    }
+  }
+
+  function wireActions() {
+    F.root.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-flow-action="compare"]');
+      if (button) { window.openMethodCompare(button.dataset.key); return; }
+      const row = event.target.closest('tr[data-key]');   // a box in 'Where the time went'
+      if (row) { select(row.dataset.key); revealBox(row.dataset.key); }
+    });
+  }
+
   function renderPng() {
     return new Promise((resolve, reject) => {
       const image = new Image();
@@ -585,7 +705,11 @@
   function start() {
     if (!window.OS) throw new Error('flow.js: window.OS is missing (app.js must load first)');
     OS.registerPanel('flow', { title: 'Solve flow', area: 'right', order: 8, mount,
-      update: (state) => { if (state.version !== F.version) { F.version = state.version; schedule(); } } });
+      update: (state) => {
+        F.running = !!(state.run && state.run.running);
+        showButtons();
+        if (state.version !== F.version) { F.version = state.version; schedule(); }
+      } });
     for (const type of REFRESH_EVENTS) OS.on(type, schedule);
     OS.on('run_status', onRunStatus);
   }

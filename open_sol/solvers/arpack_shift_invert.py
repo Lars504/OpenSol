@@ -1,6 +1,8 @@
 """'arpack_shift_invert' solver type runtime (role 'eigen'): SuperLU (host) or cuDSS (device) LU of the shifted operator
 and scipy ARPACK (eigs, 'LM') on its inverse, symmetric shift-invert Lanczos of a host pencil (solid_mechanics), or
 factor-free eigsh on a caller's inverse (matrix-free solid_mechanics_3d); counted. numpy only at module level."""
+import functools
+import inspect
 import math
 import time
 from typing import NamedTuple
@@ -13,6 +15,8 @@ from .direct_estimates import LOWER_STORED_FRACTION
 from .host_direct import (HOST_DIRECT_FACTORIZATIONS, HOST_DIRECT_MIXED_BACK_ENDS, double_of, host_direct_available,
                           is_host_direct_factor, quiet_openblas)
 from .sparse_direct import SparseDirectSolver
+from .step_times import FACTORISE, SEARCH, timed
+from .timed_direct import TimedDirectSolver
 
 # Shift-invert across several shifts (B1): the shifted operator K - sigma M is built on one fixed pattern (ShiftPencil
 # below; pattern_combination keeps explicit zeros), so its sparsity pattern never depends on sigma and a cuDSS factor passed back as `previous` is refactorised in place (plan
@@ -404,6 +408,25 @@ def host_blas_limit(n_unknowns, factorization=None):
     return limited_blas_threads(HOST_ARPACK_BLAS_THREADS if limited else 0)
 
 
+@functools.lru_cache(maxsize=None)
+def _arpack_takes_rng() -> bool:
+    import scipy.sparse.linalg
+    return 'rng' in inspect.signature(scipy.sparse.linalg.eigsh).parameters
+
+
+def arpack_start(n_unknowns, start_vector=None, dtype=np.float64) -> dict:
+    """Keywords of every scipy eigsh / eigs call, so that two runs give the same digits: v0 = start_vector, or for None
+    a seeded one in place of scipy's random one, and in a scipy that takes it a seeded rng (the vector ARPACK asks for
+    when its basis breaks down)."""
+    random = np.random.default_rng(_BREAKDOWN_SEED)
+    if start_vector is None:
+        start_vector = random.uniform(-1.0, 1.0, n_unknowns).astype(dtype)
+        if np.issubdtype(dtype, np.complexfloating):
+            start_vector += 1j * random.uniform(-1.0, 1.0, n_unknowns)
+    start = {'v0': np.ascontiguousarray(start_vector, dtype=dtype)}
+    return {**start, 'rng': random} if _arpack_takes_rng() else start
+
+
 def guarded_start_vector(warm, seed, real=False):
     """ARPACK v0 of a warm start (E5): warm + WARM_START_RANDOM_SHARE ||warm|| r / ||r|| (r seeded normal, float64 when
     real, else complex128); None for a None or vanishing warm vector."""
@@ -567,6 +590,7 @@ class ArpackShiftInvertSolver:
         self.label = label if label is not None else (lambda: 'arpack_shift_invert')
         # the factorisations: cuDSS needs the gpu, the others take host matrices on either backend; the ShiftPencils'
         # DevicePencils too (factorize_pencil)
+        self._flow_step = None
         self._runtime = self._private_runtime(factorization)
         self._own_factorizations = 0      # counting SuperLUs (inertia) beside the runtime's factorisations
         self._own_factor_seconds = 0.0    # their seconds and the shift combination / row scale before a factorisation
@@ -586,10 +610,21 @@ class ArpackShiftInvertSolver:
     def _private_runtime(self, factorization) -> SparseDirectSolver:
         """The SparseDirectSolver behind `factorization`, falling back to fallback_factorization."""
         fallback = self.fallback_factorization
-        return SparseDirectSolver(back_end=_back_end_of(factorization), label=self.label,
-                                  backend='gpu' if factorization in CUDSS_FACTORIZATIONS else 'cpu',
-                                  fallback_back_end=None if fallback is None else _back_end_of(fallback),
-                                  setting='factorization')
+        runtime = TimedDirectSolver(back_end=_back_end_of(factorization), label=self.label,
+                                    backend='gpu' if factorization in CUDSS_FACTORIZATIONS else 'cpu',
+                                    fallback_back_end=None if fallback is None else _back_end_of(fallback),
+                                    setting='factorization')
+        runtime.flow_step = self._flow_step
+        return runtime
+
+    @property
+    def flow_step(self):
+        """Step key of its box (step_times), handed on to the direct solver of its factorisations."""
+        return self._flow_step
+
+    @flow_step.setter
+    def flow_step(self, key):
+        self._flow_step = self._runtime.flow_step = key
 
     def hint_unknowns(self, n_unknowns, symmetric=True) -> None:
         """Decide an undecided 'auto' (auto_by_size) from its first shifted operator, once: AUTO_EIGEN_BACK_END for a
@@ -713,6 +748,7 @@ class ArpackShiftInvertSolver:
                              f'not fit a {mass.shape[0]}-unknown {np.dtype(dtype)} pencil, symmetric {bool(symmetric)}')
         return pencil
 
+    @timed(FACTORISE)
     def _factorize_shift(self, pencil, coefficients, row_scale=None, previous=None, defer_check=True,
                          singular_fallback=True):
         """(factor, host operator or None) of sum_k c_k X_k of a ShiftPencil, counted: factorize_pencil on its
@@ -813,6 +849,7 @@ class ArpackShiftInvertSolver:
             return self._shift_inertia(factor, operator, sigma), factor
         raise AssertionError('unreachable')
 
+    @timed(FACTORISE)
     def _superlu_count(self, pencil, sigma):
         """ShiftInertia (or None: a zero diagonal forced a pivot swap) of a Hermitian ShiftPencil at sigma by one counting
         host SuperLU (counted as an eigen factorisation; a singular one retried once at sigma (1 + COUNT_SHIFT_NUDGE))."""
@@ -832,6 +869,7 @@ class ArpackShiftInvertSolver:
             return None if counts is None else ShiftInertia(sigma=float(sigma), n_below=int(counts[1]), exact=True)
         raise AssertionError('unreachable')
 
+    @timed(SEARCH)
     def eigsh_shifted(self, stiffness, mass, shift, n_wanted, start_vector=None, row_scale=None, previous=None,
                       inertia=False, pencil=None):
         """(lambda, vectors, applications, converged, factor) of the n_wanted eigenpairs K x = lambda M x nearest the real
@@ -862,14 +900,14 @@ class ArpackShiftInvertSolver:
         n_unknowns = int(stiffness.shape[0])
         inverse = scipy.sparse.linalg.LinearOperator((n_unknowns, n_unknowns), matvec=shifted_inverse, dtype=dtype)
         ncv = arnoldi_basis_size(n_wanted, n_unknowns, self.subspace_size) if self.subspace_size else None
-        start_vector = None if start_vector is None else np.asarray(start_vector, dtype=dtype)
         start = time.perf_counter()
         converged, fallen_back = True, False
         try:   # a complex Hermitian pencil goes through scipy eigs (mode 3, M inner product) inside eigsh
             with quiet_openblas(self.factorization):   # ARPACK's BLAS between the PARDISO solves (host_direct header)
                 eigenvalues, vectors = scipy.sparse.linalg.eigsh(stiffness, k=n_wanted, M=mass, sigma=sigma,
-                                                                 which='LM', OPinv=inverse, v0=start_vector, ncv=ncv,
-                                                                 tol=self.tolerance, maxiter=MAX_RESTARTS)
+                                                                 which='LM', OPinv=inverse, ncv=ncv,
+                                                                 tol=self.tolerance, maxiter=MAX_RESTARTS,
+                                                                 **arpack_start(n_unknowns, start_vector, dtype))
         except scipy.sparse.linalg.ArpackNoConvergence as exc:
             eigenvalues, vectors = exc.eigenvalues, exc.eigenvectors
             converged = False
@@ -891,6 +929,7 @@ class ArpackShiftInvertSolver:
         result = (np.real(eigenvalues), vectors, applications[0], converged, factor)
         return result + (shift_inertia,) if inertia else result
 
+    @timed(SEARCH)
     def eigs_shifted(self, stiffness, mass, shift, n_wanted, start_vector=None, row_scale=None, previous=None,
                      pencil=None, stiffness_coefficients=None, single_basis=False):
         """(lambda complex, vectors, applications, converged, factor) of the n_wanted eigenpairs K x = lambda M x nearest
@@ -957,6 +996,7 @@ class ArpackShiftInvertSolver:
         eigenvalues[nonzero] = sigma + 1.0 / theta[nonzero]
         return eigenvalues, vectors, applications, converged, factor
 
+    @timed(SEARCH)
     def eigs(self, matvec, n_unknowns, n_wanted, start_vector=None, tolerance_floor=0.0, max_restarts=MAX_RESTARTS,
              default_basis=0, device_matvec=None, real=False, single_basis=False):
         """(theta, host vectors, operator applications, converged) of the n_wanted largest-|theta| eigenpairs of the
@@ -980,6 +1020,7 @@ class ArpackShiftInvertSolver:
         return self._host_eigs(matvec, n_unknowns, n_wanted, start_vector, tolerance_floor, max_restarts,
                                default_basis, real=real)
 
+    @timed(SEARCH)
     def eigs_resumable(self, matvec, n_unknowns, n_wanted, start_vector=None, tolerance_floor=0.0,
                        max_restarts=MAX_RESTARTS, default_basis=0, device_matvec=None, real=False, resume=None,
                        wider_basis=0):
@@ -1015,7 +1056,7 @@ class ArpackShiftInvertSolver:
         dtype = np.float64 if real else np.complex128
         operator = scipy.sparse.linalg.LinearOperator((n_unknowns, n_unknowns), matvec=counted, dtype=dtype)
         if real and start_vector is not None:
-            start_vector = np.ascontiguousarray(np.real(start_vector), dtype=np.float64)
+            start_vector = np.real(start_vector)
         # dnaupd needs ncv >= k + 2 (arnoldi_basis_size keeps it; scipy's own default too)
         basis_size = arnoldi_basis_size(n_wanted, n_unknowns, self.subspace_size, default_basis)
         ncv = basis_size if self.subspace_size or default_basis else None
@@ -1032,9 +1073,10 @@ class ArpackShiftInvertSolver:
         try:
             # ARPACK's BLAS between the PARDISO solves (host_direct header); E6 thread limit on small runs
             with quiet_openblas(self.factorization), host_blas_limit(n_unknowns, self.factorization):
-                theta, vectors = scipy.sparse.linalg.eigs(operator, k=n_wanted, which='LM', v0=start_vector,
-                                                          tol=max(self.tolerance, float(tolerance_floor)), ncv=ncv,
-                                                          maxiter=max_restarts)
+                theta, vectors = scipy.sparse.linalg.eigs(operator, k=n_wanted, which='LM', ncv=ncv,
+                                                          tol=max(self.tolerance, float(tolerance_floor)),
+                                                          maxiter=max_restarts,
+                                                          **arpack_start(n_unknowns, start_vector, dtype))
         except scipy.sparse.linalg.ArpackNoConvergence as exc:
             theta, vectors = exc.eigenvalues, exc.eigenvectors
             converged = False
@@ -1044,6 +1086,7 @@ class ArpackShiftInvertSolver:
         self.operator_applications += applications[0]
         return theta, vectors, applications[0], converged
 
+    @timed(SEARCH)
     def eigs_device(self, matvec, n_unknowns, n_wanted, start_vector=None, tolerance_floor=0.0,
                     max_restarts=MAX_RESTARTS, default_basis=0, resume=None, matvec_on_host=False, reserve_basis=0,
                     single_basis=False):
@@ -1080,6 +1123,7 @@ class ArpackShiftInvertSolver:
             self.n_unconverged += 1
         return theta, vectors, search.applications, converged, search.state()
 
+    @timed(SEARCH)
     def eigs_host(self, matvec, n_unknowns, n_wanted, start_vector=None, tolerance_floor=0.0,
                   max_restarts=MAX_RESTARTS, default_basis=0, resume=None, reserve_basis=0, judge=None):
         """eigs_device on the host (_HostKrylovSchur, numpy matvec): the same 5-tuple, so a widening resumes the last
@@ -1110,6 +1154,7 @@ class ArpackShiftInvertSolver:
             self.n_unconverged += 1
         return theta, vectors, search.applications, converged, search.state()
 
+    @timed(SEARCH)
     def eigsh_inverse(self, inverse_matvec, mass_matvec, n_unknowns, n_wanted, start_vector=None,
                       tolerance_floor=0.0, max_restarts=MAX_RESTARTS):
         """(lambda, vectors, applications, converged, tolerance) of the n_wanted eigenpairs K x = lambda M x nearest 0 of
@@ -1136,8 +1181,8 @@ class ArpackShiftInvertSolver:
         converged = True
         try:
             eigenvalues, vectors = scipy.sparse.linalg.eigsh(stiffness, k=n_wanted, M=mass, sigma=0.0, which='LM',
-                                                             OPinv=inverse, v0=start_vector, ncv=ncv,
-                                                             maxiter=max_restarts, tol=tolerance)
+                                                             OPinv=inverse, ncv=ncv, maxiter=max_restarts,
+                                                             tol=tolerance, **arpack_start(n_unknowns, start_vector))
         except scipy.sparse.linalg.ArpackNoConvergence as exc:
             eigenvalues, vectors = exc.eigenvalues, exc.eigenvectors
             converged = False
@@ -1147,6 +1192,7 @@ class ArpackShiftInvertSolver:
         self.operator_applications += applications[0]
         return eigenvalues, vectors, applications[0], converged, tolerance
 
+    @timed(SEARCH)
     def eigsh_buckling(self, stiffness, geometric, n_wanted, start_vector=None, unstable=''):
         """(mu, vectors, applications, converged, factor) of the n_wanted largest algebraic mu of -K_sigma x = mu K x
         (linear buckling: the load factors lambda = 1 / mu of (K + lambda K_sigma) x = 0, smallest positive first) of
@@ -1185,14 +1231,14 @@ class ArpackShiftInvertSolver:
                                                                 dtype=np.float64)
         inverse_operator = scipy.sparse.linalg.LinearOperator(shape, matvec=inverse, dtype=np.float64)
         ncv = arnoldi_basis_size(n_wanted, n_unknowns, self.subspace_size) if self.subspace_size else None
-        start_vector = None if start_vector is None else np.asarray(start_vector, dtype=np.float64)
         start = time.perf_counter()
         converged = True
         try:
             with quiet_openblas(self.factorization):
                 mu, vectors = scipy.sparse.linalg.eigsh(operator, k=n_wanted, M=stiffness_operator,
-                                                        Minv=inverse_operator, which='LA', v0=start_vector, ncv=ncv,
-                                                        tol=self.tolerance, maxiter=MAX_RESTARTS)
+                                                        Minv=inverse_operator, which='LA', ncv=ncv,
+                                                        tol=self.tolerance, maxiter=MAX_RESTARTS,
+                                                        **arpack_start(n_unknowns, start_vector))
         except scipy.sparse.linalg.ArpackNoConvergence as exc:
             mu, vectors = exc.eigenvalues, exc.eigenvectors
             converged = False

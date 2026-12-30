@@ -1,6 +1,7 @@
 """Builds a validated ModelSpec into solvers (Domain, materials, physics, features, couplings) -> Session, on the
 run backend (schema.solver_backend: cupy arrays on the gpu, numpy on the cpu; `ctx.xp` / `domain.xp`)."""
 import math
+import re
 import time
 import weakref
 from contextlib import contextmanager
@@ -8,7 +9,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from ..core import gpu_memory, host_memory
+from ..core import gpu_memory, host_memory, run_times
 from ..core.backend import array_module_of, cp, to_host
 from ..core.box_values import BoxValues
 from ..core.constants import DTYPE
@@ -48,7 +49,10 @@ _OBJECT_ENTITY_KIND = {'domain': 'domain', 'boundary': 'domain', 'point': 'point
 # or memory the code could free)
 ESTIMATE_SMALL_ITEMS = 0.25         # measured may exceed the estimate by this: the small arrays it leaves out
 ESTIMATE_FLOOR_BYTES = 100 << 20    # differences below this are not judged (pool rounding, small over-booking)
-CHECK_MESHING_STAGE = 'element meshes for the memory check'   # ledger time of the meshes built before the build
+# build ledger owners of the time before the first tracked stage
+VALIDATION_STAGE = 'validation + mesh / memory estimates'
+PARAMETERS_STAGE = 'parameters, geometry + memory record'
+CHECK_MESHING_STAGE = 'element meshes for the memory check'   # the meshes built before the build
 
 
 class ModelError(PicklableError, Exception):
@@ -632,52 +636,61 @@ def _build(spec, registry, progress, live_parameters):
     start = time.perf_counter()
     registry = registry if registry is not None else get_registry()
     log = progress.log
-    progress.begin('checks and estimates')
-    _warm_cudss(spec, registry)   # the library load overlaps validation and meshing
 
-    budget = gpu_memory.budget_bytes()
-    if budget is not None:   # arrays of other live sessions (an earlier api Results) already hold part of the pool
-        budget = max(budget - gpu_memory.pool_used_bytes(), 0)
-    host_budget = host_memory.available_bytes()
-    # refuse a model that does not fit; the available RAM already excludes what live sessions hold on the host.
-    # One estimate_model (parameters and geometry once; D1 4b: a study default whose kept direct factor exceeds the
-    # GPU / host budget resolves as the other studies' Automatic) serves validate, the ledger check and the time /
-    # build estimates; a failed stage is validate's to report.
-    estimates = estimate_model(spec, registry, budget, host_budget)
-    meshing_seconds = 0.0
-    if estimates.awaits_built_meshes():
-        # element meshes not yet built: size-based counts (a size-field integral: too high or too low, e.g. 0.36x on a
-        # graded 5 mm mesh) and factor fills without a mesh to count on (MeshEstimate.dissection): every other error
-        # first (no budgets, size limits only warn (Issue.awaits_mesh): no mesher run for a model that fails anyway),
-        # then the meshes are built (kept for the domain stage, so no second mesher run; one that cannot fit in the RAM
-        # is refused before its mesher runs) and the memory and size judgements and the ledger check are on their counts
-        _raise_errors(validate(spec, registry, estimates=estimates), log)
-        progress.begin(CHECK_MESHING_STAGE)
-        meshing_start = time.perf_counter()
-        estimates = _built_estimates(spec, registry, estimates, log)
-        meshing_seconds = time.perf_counter() - meshing_start
+    def step_of(owner):   # not before validate has read the spec: it may name a mesh that does not exist
+        return build_step(owner, build_steps(spec), [mesh_spec.name for mesh_spec in spec.used_meshes()])
+
+    with run_times.span(run_times.MODEL_STEP, VALIDATION_STAGE):
         progress.begin('checks and estimates')
-    issues = validate(spec, registry, memory_budget=budget, host_budget=host_budget, estimates=estimates)
-    _raise_errors(issues, log)
-    _log_issues(issues, log)
+        _warm_cudss(spec, registry)   # the library load overlaps validation and meshing
+
+        budget = gpu_memory.budget_bytes()
+        if budget is not None:   # arrays of other live sessions (an earlier api Results) already hold part of the pool
+            budget = max(budget - gpu_memory.pool_used_bytes(), 0)
+        host_budget = host_memory.available_bytes()
+        # refuse a model that does not fit; the available RAM already excludes what live sessions hold on the host.
+        # One estimate_model (parameters and geometry once; D1 4b: a study default whose kept direct factor exceeds the
+        # GPU / host budget resolves as the other studies' Automatic) serves validate, the ledger check and the time /
+        # build estimates; a failed stage is validate's to report.
+        estimates = estimate_model(spec, registry, budget, host_budget)
+        meshing_seconds = 0.0
+        if estimates.awaits_built_meshes():
+            # element meshes not yet built: size-based counts (a size-field integral: too high or too low, e.g. 0.36x on
+            # a graded 5 mm mesh) and factor fills without a mesh to count on (MeshEstimate.dissection): every other
+            # error first (no budgets, size limits only warn (Issue.awaits_mesh): no mesher run for a model that fails
+            # anyway), then the meshes are built (kept for the domain stage, so no second mesher run; one that cannot fit
+            # in the RAM is refused before its mesher runs) and the memory and size judgements and the ledger check are
+            # on their counts
+            _raise_errors(validate(spec, registry, estimates=estimates), log)
+            progress.begin(CHECK_MESHING_STAGE)
+            meshing_start = time.perf_counter()
+            with run_times.span(step_of(CHECK_MESHING_STAGE), CHECK_MESHING_STAGE):
+                estimates = _built_estimates(spec, registry, estimates, log)
+            meshing_seconds = time.perf_counter() - meshing_start
+            progress.begin('checks and estimates')
+        issues = validate(spec, registry, memory_budget=budget, host_budget=host_budget, estimates=estimates)
+        _raise_errors(issues, log)
+        _log_issues(issues, log)
     validated = time.perf_counter()
 
-    if estimates.inputs.parameter_errors:   # validate reports them: fail loudly if it did not
-        raise ModelError([Issue('error', ('parameters',), f"parameter '{name}': {message}")
-                          for name, message in estimates.inputs.parameter_errors.items()])
-    if estimates.inputs.geometry_errors:
-        raise ModelError([Issue('error', ('geometry', name), message)
-                          for name, message in estimates.inputs.geometry_errors.items()])
-    parameters, shapes, plain_roles = estimates.parameters, estimates.shapes, estimates.plain_roles
+    with run_times.span(run_times.MODEL_STEP, PARAMETERS_STAGE):
+        if estimates.inputs.parameter_errors:   # validate reports them: fail loudly if it did not
+            raise ModelError([Issue('error', ('parameters',), f"parameter '{name}': {message}")
+                              for name, message in estimates.inputs.parameter_errors.items()])
+        if estimates.inputs.geometry_errors:
+            raise ModelError([Issue('error', ('geometry', name), message)
+                              for name, message in estimates.inputs.geometry_errors.items()])
+        parameters, shapes, plain_roles = estimates.parameters, estimates.shapes, estimates.plain_roles
 
-    estimate = _memory_estimate(estimates, log, budget)
-    from .meshing import kept_element_mesh_keys
-    kept_mesh_keys = kept_element_mesh_keys()   # before meshing: the build estimate skips a mesher run reusing one
-    ledger = gpu_memory.MemoryLedger(solver_backend(spec), progress.begin)   # cpu: traced numpy bytes (tracemalloc)
-    ledger.add_time('validation + mesh / memory estimates', validated - start - meshing_seconds)
+        estimate = _memory_estimate(estimates, log, budget)
+        from .meshing import kept_element_mesh_keys
+        kept_mesh_keys = kept_element_mesh_keys()   # before meshing: the build estimate skips a mesher run reusing one
+        # cpu: traced numpy bytes (tracemalloc)
+        ledger = gpu_memory.MemoryLedger(solver_backend(spec), progress.begin, step_of)
+    ledger.add_time(VALIDATION_STAGE, validated - start - meshing_seconds)
     if meshing_seconds:
         ledger.add_time(CHECK_MESHING_STAGE, meshing_seconds)
-    ledger.add_time('parameters, geometry + memory record', time.perf_counter() - validated)
+    ledger.add_time(PARAMETERS_STAGE, time.perf_counter() - validated)
     try:
         session = _build_on_gpu(spec, registry, parameters, shapes, log, ledger, start, live_parameters, plain_roles)
         ledger.finish()
@@ -686,22 +699,23 @@ def _build(spec, registry, progress, live_parameters):
         raise
     finally:
         ledger.stop()
-    progress.begin('run-time estimate')
-    session.build_memory = _memory_record(ledger, estimate, compare=True)
-    log('info', gpu_memory.ledger_time_text(session.build_memory))
-    _log_build_estimate(spec, estimates, session.build_memory, kept_mesh_keys, log)
-    check_message = _estimate_check_message(session.build_memory)
-    if check_message:
-        log('warning', check_message)
-        session.warnings.append(check_message)
-    for name, message in session.sim.runner.long_step_warnings.items():
-        # a type's validation may have said it (heat: '... every = N advances ... its time_step ...'); a wording this
-        # does not find gives the warning twice, never none
-        if not any(issue.path == ('physics', name) and 'every = ' in issue.message and 'time_step' in issue.message
-                   for issue in issues):
-            log('warning', message)
-            session.warnings.append(message)
-    session.time_estimate = _time_estimate(estimates, log)
+    with run_times.span(run_times.MODEL_STEP, 'memory check + run-time estimate'):
+        progress.begin('run-time estimate')
+        session.build_memory = _memory_record(ledger, estimate, compare=True)
+        log('info', gpu_memory.ledger_time_text(session.build_memory))
+        _log_build_estimate(spec, estimates, session.build_memory, kept_mesh_keys, log)
+        check_message = _estimate_check_message(session.build_memory)
+        if check_message:
+            log('warning', check_message)
+            session.warnings.append(check_message)
+        for name, message in session.sim.runner.long_step_warnings.items():
+            # a type's validation may have said it (heat: '... every = N advances ... its time_step ...'); a wording
+            # this does not find gives the warning twice, never none
+            if not any(issue.path == ('physics', name) and 'every = ' in issue.message and 'time_step' in issue.message
+                       for issue in issues):
+                log('warning', message)
+                session.warnings.append(message)
+        session.time_estimate = _time_estimate(estimates, log)
     return session
 
 
@@ -920,14 +934,57 @@ def _mesh_owner(owner, mesh_name, several):
     return f'{owner} {mesh_name}' if several else owner
 
 
+def build_steps(spec) -> frozenset:
+    """Keys of the solve flow's boxes that the build of spec works for (model.solve_flow makes the same)."""
+    keys = {run_times.MODEL_STEP}
+    for mesh_spec in spec.used_meshes():
+        keys |= {run_times.mesh_step(mesh_spec.name), run_times.materials_step(mesh_spec.name)}
+    keys |= {run_times.set_up_step(physics_spec.name) for physics_spec in spec.physics}
+    return frozenset(keys | {run_times.COUPLINGS_STEP} if spec.couplings else keys)
+
+
+def build_step(owner, steps, meshes) -> str:
+    """Step key of a build ledger owner, for the solve flow and the run's times. steps: the keys there are
+    (build_steps); meshes: names of the used meshes (with several, a per-mesh owner ends in ' <mesh>': _mesh_owner).
+    An owner of no box: run_times.UNPLACED_STEP."""
+    base, mesh = owner, (meshes[0] if meshes else None)
+    if len(meshes) > 1:
+        for name in meshes:
+            if owner.endswith(' ' + name):
+                base, mesh = owner[:-len(name) - 1], name
+                break
+    mesh_key, materials_key = run_times.mesh_step(mesh), run_times.materials_step(mesh)
+    if base == 'domain' and mesh_key in steps:
+        return mesh_key
+    if owner == CHECK_MESHING_STAGE and len(meshes) == 1 and mesh_key in steps:
+        return mesh_key   # meshing that one mesh for the memory check: its build items price it
+    if ((base in ('materials', 'subpixel geometry') or base.startswith(("material arrays '", "material update '")))
+            and materials_key in steps):
+        return materials_key
+    # a physics' set-up box: its solvers created, the physics itself, its features, its finalize
+    match = re.match(r"^(?:solver '([^'.]+)\.[^']+'|physics '([^']+)'(?: finalize)?|feature '([^'/]+)/.*')$", owner)
+    physics = next((name for name in (match.groups() if match else ()) if name), None)
+    if run_times.set_up_step(physics) in steps:
+        return run_times.set_up_step(physics)
+    if owner.startswith("coupling '") or owner in ('runner prepare', 'build temporaries freed', 'other (untracked)'):
+        # no couplings: the rest of the build
+        return run_times.COUPLINGS_STEP if run_times.COUPLINGS_STEP in steps else run_times.MODEL_STEP
+    if owner.startswith(('validation', 'parameters, geometry', 'element meshes')):   # .._STAGE, also of older runs
+        return run_times.MODEL_STEP
+    return run_times.UNPLACED_STEP
+
+
 # ---- build steps ----
 def _create_solver(ctx, physics_name, physics_type, role, resolved, backend):
     """Runtime object of one (physics, role) by its SolverType's create callback."""
     solver_type = resolved.solver_type
     if solver_type.create is None:
         raise ValueError(f"solver type '{solver_type.name}' has no create callback")
-    return solver_type.create(ctx, SolverRequest(physics_name, role, physics_type.solver_roles[role], resolved.values,
-                                                 backend))
+    solver = solver_type.create(ctx, SolverRequest(physics_name, role, physics_type.solver_roles[role], resolved.values,
+                                                   backend))
+    if hasattr(solver, 'flow_step'):   # not the settings bundle of a stepper: its loop is the physics' own work
+        solver.flow_step = run_times.solver_step(physics_name, role)
+    return solver
 
 
 def _apply_static_materials(ctx, present_types):

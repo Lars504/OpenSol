@@ -4,7 +4,8 @@ that happens (a model-level box, a physics' set-up with the equations it solves,
 without a method) with its equation (MathML, app_state.math_markup), what its symbols mean, a small picture
 (app_state.flow_diagrams, labelled with this model's numbers), the method's name as a small aside whose terms
 (core.solve_method.TERMS) unfold below, and what it costs: the graphics card and processor memory held during it,
-what it creates, its time, estimated and, after a run, measured. A card names the chart boxes it belongs to
+what it creates, its time, estimated and, after a run, measured (a run with run times:
+per box, app_state.flow_times_view). A card names the chart boxes it belongs to
 (clicking one shows the other). The chart and the bookkeeping details stay app_state.flow_view's.
 
 Live run (running_boxes): the run status (app_state.run_status.RunStatus.flow_stage: the job, its phase and the
@@ -20,6 +21,7 @@ from ..core.solve_method import TERMS
 from ..core.time_estimate import format_seconds
 from ..model.solve_flow import bytes_at_once
 from . import flow_diagrams
+from .flow_times_view import RANGE_TEXT, estimate_text, status_html, time_line, where_html
 from .flow_view import build_steps, totals_html
 from .math_markup import tex_to_mathml
 
@@ -233,13 +235,33 @@ def box_cost_rows(flow, step) -> list:
             rows.append(('mem', card_word, value))
         if step.host_bytes:
             rows.append(('host', host_word, f'<b>{format_bytes(step.host_bytes)}</b>'))
-    if step.time or step.measured_seconds is not None:
-        value = f'≈ <b>{format_seconds(step.time_seconds)}</b>' if step.time else 'not estimated'
+    if flow.run is not None:
+        rows.append(('time', 'Time', _timed_value(flow, step)))
+    elif step.time or step.measured_seconds is not None:
+        value = f'estimated <b>{estimate_text(flow, step.time)}</b>' if step.time else 'not estimated'
         if flow.measured and step.measured_seconds is not None:
             value += _measured(format_seconds(step.measured_seconds)) + _pair(step.time_seconds,
                                                                               step.measured_seconds)
         rows.append(('time', 'Time', value))
     return rows
+
+
+def _timed_value(flow, step) -> str:
+    """The time of a box of a run with run times: what it took, its largest phases, the estimate beside it."""
+    timed = step.measured_seconds is not None
+    found = step.measured_seconds or step.shared_time is not None   # else words only: no time recorded
+    value = f'<b class="measured">{e(time_line(flow, step))}</b>' if found else (
+        f'<span class="part">{e(time_line(flow, step))}</span>')
+    if timed and len(step.timed_phases) > 1:
+        phases = sorted(step.timed_phases, key=lambda item: -item[1]['seconds'])
+        largest = ', '.join(f"{name} {format_seconds(record['seconds'])}" for name, record in phases[:3])
+        value += f' · <span class="part">{e(largest)}{", ..." if len(phases) > 3 else ""}</span>'
+    if step.time:
+        value += (f' · <span class="part">estimated {estimate_text(flow, step.time)}</span>'
+                  + _pair(step.time_seconds, step.measured_seconds))
+    elif step.not_estimated:
+        value += ' · <span class="part">not estimated</span>'
+    return value
 
 
 def method_cost_rows(flow, method, index, first_of_box) -> list:
@@ -274,7 +296,7 @@ def method_cost_rows(flow, method, index, first_of_box) -> list:
     seconds = sum(entry.seconds for _box, entry in flow_step.time)
     measured = [entry.measured_seconds for _box, entry in flow_step.time if entry.measured_seconds is not None]
     if flow_step.time:
-        value = f'≈ <b>{format_seconds(seconds)}</b>'
+        value = f'estimated <b>{estimate_text(flow, [entry for _box, entry in flow_step.time])}</b>'
         if flow.measured and measured:   # items are not timed one by one (TimeEntry.measured_seconds)
             value += (f' <span class="measured">≈ {format_seconds(sum(measured))} scaled from the measured timer'
                       '</span>' + _pair(seconds, sum(measured)))
@@ -290,7 +312,9 @@ def method_cost_rows(flow, method, index, first_of_box) -> list:
             else:
                 rows.append(('box', 'Whole box', f'{format_bytes(box.pool_bytes + box.factor_bytes)} on the card'
                              + _measured_card(box)))
-        if box.measured_seconds is not None:
+        if flow.run is not None:
+            rows.append(('box', 'Whole box', _timed_value(flow, box)))
+        elif box.measured_seconds is not None:
             rows.append(('box', 'Whole box', (f'≈ {format_seconds(box.time_seconds)}' if box.time else 'time')
                          + _measured(format_seconds(box.measured_seconds))
                          + _pair(box.time_seconds, box.measured_seconds)))
@@ -459,8 +483,8 @@ def running_view(told, keys, text) -> dict:
 
 
 def summary_html(flow, measured_note='') -> str:
-    """The run's totals as tiles (the top-level rows of SolveFlow.totals: estimate, measured, reported) and the
-    measured note."""
+    """The run's totals as tiles (the top-level rows of SolveFlow.totals: estimate, measured, reported), where its time
+    went (the large boxes) and the measured note."""
     tiles = []
     for name, estimate, measured, reported in flow.totals:
         if name.startswith(' '):
@@ -470,12 +494,22 @@ def summary_html(flow, measured_note='') -> str:
             extra += f'<div class="measured">measured {e(measured)}</div>'
         if reported:
             extra += f'<div class="reported">reported {e(reported)}</div>'
-        value, aside = split_title(estimate)
+        if measured and (estimate == '—' or flow.run is not None):   # what it took, the estimate beside it
+            value, aside = split_title(measured)
+            extra = extra.replace(f'<div class="measured">measured {e(measured)}</div>',
+                                  '<div class="measured">measured</div>')
+            aside = ' · '.join(filter(None, (aside, f'estimated {estimate}' if estimate != '—' else '')))
+        else:
+            value, aside = split_title(estimate)
         aside_html = f'<div class="reported">{e(aside)}</div>' if aside else ''
+        name, told = split_title(name)
+        extra += f'<div class="reported">{e(told)}</div>' if told else ''
         tiles.append(f'<div class="tile"><div class="name">{e(name)}</div><div class="value">{e(value)}</div>'
                      f'{aside_html}{extra}</div>')
-    note = f'<p class="note">{e(measured_note)}</p>' if measured_note else ''
+    told = ' '.join(filter(None, (measured_note, RANGE_TEXT if any(step.time for step in flow.steps) else '')))
+    note = f'<p class="note">{e(told)}</p>' if told else ''
     notes = (f'<details class="notes"><summary>{len(flow.notes)} note{"s" if len(flow.notes) != 1 else ""} on the '
              'estimates</summary><ul>' + ''.join(f'<li>{e(text)}</li>' for text in flow.notes) + '</ul></details>'
              if flow.notes else '')
-    return f'<div class="tiles">{"".join(tiles)}</div>{note}{notes}'
+    return (f'{status_html(flow)}<div class="tiles">{"".join(tiles)}</div><div class="where">'
+            f'{where_html(flow, short=True)}</div>{note}{notes}')

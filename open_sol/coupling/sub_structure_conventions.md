@@ -44,6 +44,8 @@ rules".
   Villari writer work only at relaxation 1 without Anderson.
 - The convergence monitor of that loop compares the primary output field of each physics only: with the free-carrier
   feedback it sees V and e_abs, not N.
+- Run times: `LoopTimes` opens the spans of the tick loop. On the gpu below level 'split' solvers that step nearly every
+  tick share the step `loop:<a>+<b>` and their couplings stay in it: a wait per tick would change what is measured.
 - The runner never calls `solver.prepare` / `finalize`: `Simulation.finalize` does.
 - The stride-cost warnings of `prepare` reach scripts only (`Simulation.run`); the model path validates strides.
 - Backends: couplings have no rule of their own. A partner method that a transform calls (acoustics `elastic_strain`,

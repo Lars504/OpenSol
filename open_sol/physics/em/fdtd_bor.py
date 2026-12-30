@@ -70,7 +70,9 @@ from ...core.backend import cp, host_copy, to_host, write_host_into
 from ...core.constants import DTYPE, C0, EPS0, MU0
 from ...core.kernels import twin
 from ...core.model_check import STRICT
+from ...core.run_times import step_part
 from ...core.sources import sampled_waveform_spectrum
+from ...solvers.arpack_shift_invert import arpack_start
 from .body_of_revolution import BOR_SOURCE_COMPONENTS, BORAssembly, _regular_axis, axis_class, mirrored_yee
 from .boundaries import cpml_axis_profiles
 from .materials import DIVERGENCE_CHECK_STEPS, DrudePole, LorentzPole, _pole_step_term
@@ -248,7 +250,8 @@ def stable_time_step(curl, e_volumes, a_volumes, e_active, warm_start=None):
         start = None if previous is None else previous[index]
         if start is not None and not np.any(start):
             start = None
-        values, vectors = scipy.sparse.linalg.eigsh(operator, k=1, which='LA', tol=_EIGEN_TOLERANCE, v0=start)
+        values, vectors = scipy.sparse.linalg.eigsh(operator, k=1, which='LA', tol=_EIGEN_TOLERANCE,
+                                                    **arpack_start(index.size, start))
         largest = float(values[0])
         if warm_start is not None:   # the next order's operator differs by its order term: a near eigenvector
             full = np.zeros(e_active.size, dtype=np.float64)
@@ -915,24 +918,35 @@ class _LockstepBatch:
         to (n + 1) dt (pole corrections, field injections and the sources at (n + 1/2) dt), then the spectra."""
         source_time = (self.n_step + 0.5) * self.dt
         x, h = self._x_flat, self._h_flat
-        self._h_side.advance(x, h)
-        self._apply_field_injections('h', h, self.n_step * self.dt)
-        self._slave('a', h)
-        for pole in self._poles:
-            pole.update(x)
-        self._e_side.advance(h, x)
-        for pole in self._poles:
-            pole.correct(x)
-        self._apply_field_injections('e', x, source_time)
-        for temporal, points, weights in self._injection_groups:
-            value = float(temporal(source_time))
-            if value == 0.0:
-                continue
-            _POINT_ADD(points, weights, DTYPE(value), x)
-        self._slave('e', x)
+        with step_part('H update + PML'):
+            self._h_side.advance(x, h)
+        with step_part('sources'):
+            self._apply_field_injections('h', h, self.n_step * self.dt)
+        with step_part('axis'):
+            self._slave('a', h)
+        if self._poles:
+            with step_part('media'):
+                for pole in self._poles:
+                    pole.update(x)
+        with step_part('E update + PML'):
+            self._e_side.advance(h, x)
+        if self._poles:
+            with step_part('media'):
+                for pole in self._poles:
+                    pole.correct(x)
+        with step_part('sources'):
+            self._apply_field_injections('e', x, source_time)
+            for temporal, points, weights in self._injection_groups:
+                value = float(temporal(source_time))
+                if value == 0.0:
+                    continue
+                _POINT_ADD(points, weights, DTYPE(value), x)
+        with step_part('axis'):
+            self._slave('e', x)
         self.n_step += 1
-        for group in self._spectra:
-            group.accumulate(x, h)
+        with step_part('monitors'):
+            for group in self._spectra:
+                group.accumulate(x, h)
 
 
 class BORTimeStepper:
@@ -1226,8 +1240,8 @@ class BORTimeStepper:
 
     def field_energy(self) -> float:
         """0.5 sum (eps0 eps V x^2 + mu0 mu V_a h^2) [J per radian] over every point (a decay measure; h lags dt / 2).
-        The float32 weights reach the device at the first call (a frequency_domain pulse, per chunk), not at the build:
-        a time_dependent run never holds them."""
+        The float32 weights reach the device at the first call (the energy tests of a frequency_domain
+        pulse), not at the build: a time_dependent run never holds them."""
         if self._energy_e is None:
             self._energy_e, self._energy_a = (self.xp.asarray(values) for values in self._energy_host)
         scale_e, scale_a = self._energy_scales

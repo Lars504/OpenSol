@@ -1,9 +1,15 @@
 """Host RAM status shared by every backend (no cupy, GUI-thread safe): the available physical memory that bounds CPU
-factorisations, from psutil when installed, else the Windows / Linux system query, else None (unknown)."""
+factorisations, from psutil when installed, else the Windows / Linux system query, else None (unknown); and the peak
+memory of this process during a run (PeakMemory: standard library only)."""
 import ctypes
+import functools
 import sys
 
-__all__ = ['available_bytes', 'total_bytes']
+__all__ = ['PEAK_METHODS', 'PeakMemory', 'available_bytes', 'current_and_peak_bytes', 'total_bytes']
+
+# how PeakMemory knows its peak: 'reset' the system's mark was set back at the start (Linux): exact; 'raised' the run
+# rose above every earlier peak of the process: exact; 'bound' it did not: at most this; 'process' only it is known
+PEAK_RESET, PEAK_RAISED, PEAK_BOUND, PEAK_PROCESS = PEAK_METHODS = ('reset', 'raised', 'bound', 'process')
 
 
 def available_bytes() -> int | None:
@@ -17,6 +23,44 @@ def total_bytes() -> int | None:
     """Installed physical RAM [bytes] (the same sources as available_bytes), at most the Linux cgroup limit; None when
     unknown. Never raises."""
     return _within_cgroup(_first_answer((_psutil_total, _windows_total, _linux_total)), room=False)
+
+
+class PeakMemory:
+    """Peak memory (resident set: every allocation of the whole process, the libraries' own too) from the start on:
+    `record()` -> {'baseline_bytes' at the start, 'peak_bytes', 'method' (PEAK_METHODS)}, None where not known."""
+
+    def __init__(self):
+        self.baseline, self._peak_before = current_and_peak_bytes()
+        self._reset = False
+        if self.baseline is not None:
+            try:
+                with open('/proc/self/clear_refs', 'w', encoding='ascii') as handle:
+                    handle.write('5')   # the mark back to the current size (Linux >= 4.0)
+                self._reset = True
+            except OSError:   # another system, or not allowed
+                pass
+
+    def record(self) -> dict | None:
+        _, peak = current_and_peak_bytes()
+        if peak is None:
+            return None
+        if self.baseline is None or self._peak_before is None:
+            method = PEAK_PROCESS
+        elif self._reset:
+            method = PEAK_RESET
+        else:
+            method = PEAK_RAISED if peak > self._peak_before else PEAK_BOUND
+        return {'baseline_bytes': self.baseline, 'peak_bytes': peak, 'method': method}
+
+
+def current_and_peak_bytes() -> tuple:
+    """(current, peak) resident memory of this process [bytes]: Linux VmRSS / VmHWM, Windows working set / its peak,
+    else (None, ru_maxrss); None where unknown."""
+    reader = _windows_process_reader()
+    if reader is not None:
+        return reader() or (None, None)
+    current, peak = _process_status_bytes()
+    return current, peak if peak is not None else _largest_resident_bytes()
 
 
 # cgroup v2 (unified) then v1 memory controller files of the process's cgroup root view: (limit, usage)
@@ -65,6 +109,63 @@ def _windows_status():
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
         return None
     return status
+
+
+def _process_status_bytes():
+    """(VmRSS, VmHWM) of /proc/self/status [bytes], None each off Linux."""
+    values = {}
+    try:
+        with open('/proc/self/status', encoding='ascii', errors='replace') as handle:
+            for line in handle:
+                if line.startswith(('VmRSS:', 'VmHWM:')):
+                    values[line[:5]] = int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        return None, None
+    return values.get('VmRSS'), values.get('VmHWM')
+
+
+def _largest_resident_bytes():
+    """ru_maxrss of this process [bytes] (Linux reports KiB, macOS bytes), None without the resource module."""
+    try:
+        import resource
+    except ImportError:   # Windows
+        return None
+    peak = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+    return peak if sys.platform == 'darwin' else peak * 1024
+
+
+@functools.lru_cache(maxsize=1)
+def _windows_process_reader():
+    """Callable -> (working set, peak working set) [bytes] of this process (psapi GetProcessMemoryInfo; None when the
+    call fails), None off Windows or when it cannot be set up."""
+    if sys.platform != 'win32':
+        return None
+    from ctypes import wintypes
+
+    class ProcessMemoryCounters(ctypes.Structure):
+        _fields_ = [('cb', wintypes.DWORD), ('PageFaultCount', wintypes.DWORD),
+                    ('PeakWorkingSetSize', ctypes.c_size_t), ('WorkingSetSize', ctypes.c_size_t),
+                    ('QuotaPeakPagedPoolUsage', ctypes.c_size_t), ('QuotaPagedPoolUsage', ctypes.c_size_t),
+                    ('QuotaPeakNonPagedPoolUsage', ctypes.c_size_t), ('QuotaNonPagedPoolUsage', ctypes.c_size_t),
+                    ('PagefileUsage', ctypes.c_size_t), ('PeakPagefileUsage', ctypes.c_size_t)]
+    try:
+        kernel32 = ctypes.WinDLL('kernel32')   # own instances: the argtypes below do not touch ctypes.windll
+        psapi = ctypes.WinDLL('psapi')
+    except OSError:
+        return None
+    kernel32.GetCurrentProcess.argtypes = []
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessMemoryCounters), wintypes.DWORD]
+    psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+    process = kernel32.GetCurrentProcess()
+
+    def read():
+        counters = ProcessMemoryCounters()
+        counters.cb = ctypes.sizeof(ProcessMemoryCounters)
+        if not psapi.GetProcessMemoryInfo(process, ctypes.byref(counters), counters.cb):
+            return None
+        return int(counters.WorkingSetSize), int(counters.PeakWorkingSetSize)
+    return read
 
 
 def _windows_available():

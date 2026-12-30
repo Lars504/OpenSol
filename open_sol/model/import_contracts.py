@@ -370,6 +370,7 @@ CONTRACTS = (
              importers=('*',), never=tree('api'),
              skip=('__init__', '__main__') + tree('api', 'mesh_study'),
              allowed=(('gui.*', 'api.*', 'function'), ('web.*', 'api.*', 'function'),
+                      ('method_compare.child', 'api.*', 'function'),   # the process of one case
                       ('model.selftests_mesh', 'api.*', 'function'),
                       ('model.selftests_progress', 'api.*', 'function'),
                       ('model.selftests_surrogate', 'api.*', 'function'),
@@ -377,6 +378,10 @@ CONTRACTS = (
     Contract('mesh_study_on_demand', "mesh_study is imported only inside __main__'s mesh-study handler",
              importers=('*',), never=tree('mesh_study'), skip=tree('mesh_study'),
              allowed=(('__main__', 'mesh_study.*', 'function'),)),
+    Contract('method_compare_on_top', 'method_compare is imported only by __main__, web and its selftests, inside '
+             'functions', importers=('*',), never=tree('method_compare'), skip=tree('method_compare'),
+             allowed=(('__main__', 'method_compare.*', 'function'), ('web.*', 'method_compare.*', 'function'),
+                      ('model.selftests_method_compare', 'method_compare.*', 'function'))),
     Contract('selftests_module_level', 'selftests modules import only core.constants / model_check, model.spec / schema '
              '/ selftest_helpers and sibling selftests modules at module level (physics inside their checks)',
              importers=SELFTEST_MODULES, scope='module',
@@ -393,9 +398,9 @@ CONTRACTS = (
              allowed=(('model.selftest_helpers', 'solvers.cudss_factor', 'function'),
                       ('model.selftest_helpers', 'solvers.arpack_shift_invert', 'function'),
                       ('model.selftest_helpers', 'solvers.host_direct', 'function'))),
-    Contract('coupling_runtime', 'coupling runtime modules import only coupling, core.constants, core.backend and '
-             'core.solver_base (and the listed E13 helpers)', importers=tree('coupling'),
-             only=tree('coupling') + ('core.constants', 'core.backend', 'core.solver_base'),
+    Contract('coupling_runtime', 'coupling runtime modules import only coupling, core.constants, core.backend, '
+             'core.run_times and core.solver_base (and the listed E13 helpers)', importers=tree('coupling'),
+             only=tree('coupling') + ('core.constants', 'core.backend', 'core.run_times', 'core.solver_base'),
              skip=('coupling.definitions', 'coupling.definitions_*', *SELFTEST_MODULES),
              allowed=(('coupling.standard', 'physics.heat.coupling'),
                       ('coupling.slot_sum', 'physics.em.index_reference'),

@@ -520,18 +520,21 @@ def line_eigenpairs(stiffness, mass, keep, count, target=0.0):
         else:
             eigenvalues, vectors = scipy.linalg.eig(reduced_stiffness.toarray(), reduced_mass.toarray())
     elif hermitian:
+        from ..solvers.arpack_shift_invert import arpack_start
         eigenvalues, vectors = scipy.sparse.linalg.eigsh(
             reduced_stiffness.tocsc(), k=count, M=reduced_mass.tocsc(), sigma=float(target), which='LM',
-            OPinv=_shift_inverse(reduced_stiffness, reduced_mass, float(target)))
+            OPinv=_shift_inverse(reduced_stiffness, reduced_mass, float(target)), **arpack_start(kept.size))
         _check_pairs(reduced_stiffness, reduced_mass, eigenvalues, vectors)
     else:   # nu = 1 / (lambda - target) of (K - target M)^-1 M: the largest nu are the lambda nearest target
+        from ..solvers.arpack_shift_invert import arpack_start
         from ..solvers.sparse_direct import _host_superlu, superlu_solve
         shift = complex(target)
         mass_csr = reduced_mass.astype(np.complex128).tocsr()
         factor = _host_superlu((reduced_stiffness.astype(np.complex128) - shift * mass_csr).tocsc())
         operator = scipy.sparse.linalg.LinearOperator((kept.size, kept.size), dtype=np.complex128,
                                                       matvec=lambda vector: superlu_solve(factor, mass_csr @ vector))
-        inverted, vectors = scipy.sparse.linalg.eigs(operator, k=count, which='LM')
+        inverted, vectors = scipy.sparse.linalg.eigs(operator, k=count, which='LM',
+                                                          **arpack_start(kept.size, dtype=np.complex128))
         eigenvalues = shift + 1.0 / inverted
     chosen = np.argsort(np.abs(eigenvalues - target), kind='stable')[:count]
     full = np.zeros((n_dofs, count), dtype=vectors.dtype)

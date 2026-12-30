@@ -8,6 +8,7 @@ from ....core.backend import check_backend_array, host_copy, to_host, write_host
 
 from ....core.constants import DTYPE, MU0
 from ....core.monitors import FieldProbe, FieldProbeRows
+from ....core.run_times import step_part
 from ....core.solver_base import PhysicsSolver
 from ....core.sources import LineSource, PointSource
 from ....core.step_graphs import StepGraphCache
@@ -31,6 +32,7 @@ from . import fdtd_ez_2d_kernels as _kernels
 # input: an allocation inside a capture). The loss passes after the step stay eager.
 STEP_GRAPHS = True
 _MAX_STEP_GRAPHS = 16   # graph keys kept (H, E, the advance_steps blocks of 32 .. 2 steps; stale: replaced tables)
+_MEDIA, _SOURCES, _WALLS, _MONITORS = 'media', 'sources', 'walls', 'monitors'   # phases of the split run times
 STEP_BLOCK_STEPS = 32   # steps per advance_steps graph at most (as acoustics STEP_GRAPH_TICKS)
 
 
@@ -525,23 +527,27 @@ class _YeeEngine2DBase(PhysicsSolver):
         # Gain media (eager polarisation / population updates around the E step) or eager wall rows: only the Yee E
         # step is a graph; the gain populations see the final E^{n+1} of the update.
         accumulate = self._enable_q_accum
-        self._e_media_before(accumulate)
-        for gain in self.gain_media:   # four-level gain: a Lorentz pole driven by N1 - N2 (fdtd_gain)
-            gain.update_polarization()
+        with step_part(_MEDIA):
+            self._e_media_before(accumulate)
+            for gain in self.gain_media:   # four-level gain: a Lorentz pole driven by N1 - N2 (fdtd_gain)
+                gain.update_polarization()
         self._fixed_block(*self._probe_recorded_parts(('e_yee',), (), self._e_yee_block))
         if not self.boundary_mgr.fused_walls:
-            for field_set in self._field_sets:   # the outer-face rows as row copies (eager)
-                self._repin_e_walls(field_set)
-        self._e_media_after(accumulate, before_nonlinear=self._gain_correct_fields)
-        for gain in self.gain_media:
-            gain.update_populations()
+            with step_part(_WALLS):
+                for field_set in self._field_sets:   # the outer-face rows as row copies (eager)
+                    self._repin_e_walls(field_set)
+        with step_part(_MEDIA):
+            self._e_media_after(accumulate, before_nonlinear=self._gain_correct_fields)
+            for gain in self.gain_media:
+                gain.update_populations()
 
     def _e_yee_block(self) -> None:
         """Yee E + E CPML of every set (one launch) + the fused E rows: fixed arguments only."""
-        self._e_yee_launch()
-        if self.boundary_mgr.fused_walls:
-            for field_set in self._field_sets:
-                self._repin_e_walls(field_set)
+        with step_part('E update + PML'):
+            self._e_yee_launch()
+            if self.boundary_mgr.fused_walls:
+                for field_set in self._field_sets:
+                    self._repin_e_walls(field_set)
 
     def _e_graph_parts(self, tails=None):
         """(key, kept, block) of the E graph without gain media and with fused rows (the probe record taken: see
@@ -554,11 +560,16 @@ class _YeeEngine2DBase(PhysicsSolver):
         # every Yee step, as in the eager path.
         accumulate = self._enable_q_accum   # never with two field sets (enable_q_accum refuses Bloch k != 0)
         tails = tails or ()
+        with_media = bool(self.drude_poles or self.lorentz_poles or self.nonlinear is not None)
 
         def media_block():
-            self._e_media_before(accumulate)
+            if with_media:
+                with step_part(_MEDIA):
+                    self._e_media_before(accumulate)
             self._e_yee_block()
-            self._e_media_after(accumulate)
+            if with_media:
+                with step_part(_MEDIA):
+                    self._e_media_after(accumulate)
             for tail in tails:
                 tail[0]()
         media_key, media_kept = self._media_key(accumulate)
@@ -572,19 +583,24 @@ class _YeeEngine2DBase(PhysicsSolver):
         rows only) in the same graph."""
         self._fixed_block(*self._h_graph_parts(tail))
         if not self.boundary_mgr.fused_walls:
-            for field_set in self._field_sets:
-                self._repin_h_walls(field_set)
+            with step_part(_WALLS):
+                for field_set in self._field_sets:
+                    self._repin_h_walls(field_set)
+
+    def _h_yee_block(self) -> None:
+        with step_part('H update + PML'):
+            self._h_block()
 
     def _h_graph_parts(self, tail=None):
         """(key, kept, block) of the H graph: _h_block, then a quiet step's tail (block, key part, kept)."""
         conformal, coefficients = getattr(self, self._CONFORMAL_TABLE), self._h_coefficients
         key, kept = ('h', id(conformal), id(coefficients)), (conformal, coefficients)
         if tail is None:
-            return key, kept, self._h_block
+            return key, kept, self._h_yee_block
         tail_block, tail_key, tail_kept = tail
 
         def block():
-            self._h_block()
+            self._h_yee_block()
             tail_block()
         return key + tail_key, kept + (tail_kept,), block
 
@@ -673,7 +689,8 @@ class _YeeEngine2DBase(PhysicsSolver):
         if schedule is None or schedule.key != key:
             schedule = self._schedule = _StepSchedule(self, sources, monitors, key)
         if schedule.count is not None:
-            schedule.table.prepare(self.n_step, float(self.time))
+            with step_part(_SOURCES):
+                schedule.table.prepare(self.n_step, float(self.time))
         return schedule
 
     def _source_step_launches(self, source, table):
@@ -698,11 +715,13 @@ class _YeeEngine2DBase(PhysicsSolver):
         launches, field_sets = schedule.magnetic, self._field_sets
 
         def block():
-            for launch in launches:
-                launch()
+            with step_part(_SOURCES):
+                for launch in launches:
+                    launch()
             if repin_walls:
-                for field_set in field_sets:
-                    self._repin_h_walls(field_set)
+                with step_part(_WALLS):
+                    for field_set in field_sets:
+                        self._repin_h_walls(field_set)
         return block, ('quiet', id(schedule), repin_walls), schedule
 
     def _e_tail(self, schedule, repin_walls, field_set):
@@ -715,13 +734,16 @@ class _YeeEngine2DBase(PhysicsSolver):
         keeps = self._pec_keeps()
 
         def block():
-            for launch in launches:
-                launch()
-            if repin_walls:
-                self._repin_e_walls(field_set)
-            self._apply_pec_keeps(field_set)
-            for launch in monitor_launches:
-                launch()
+            with step_part(_SOURCES):
+                for launch in launches:
+                    launch()
+            with step_part(_WALLS):
+                if repin_walls:
+                    self._repin_e_walls(field_set)
+                self._apply_pec_keeps(field_set)
+            with step_part(_MONITORS):
+                for launch in monitor_launches:
+                    launch()
             if count is not None:
                 count()
         return block, ('quiet', id(schedule), repin_walls) + tuple(id(keep) for keep in keeps), (schedule, keeps)
@@ -896,9 +918,14 @@ class _YeeEngine2DBase(PhysicsSolver):
         FieldProbeRows row recorded in the E graph: re-sampled first when resample_probes, then stamped); the
         schedule's line DFTs and step count ran in the E graph of a quiet step, else they run here."""
         if self._enable_q_accum:
-            self._accumulate_e_new_half()
+            with step_part('absorbed power'):
+                self._accumulate_e_new_half()
         self.n_step += 1
         self.time = t_full
+        with step_part(_MONITORS):
+            self._sample_monitors(t_full, monitors, resample_probes, schedule, quiet)
+
+    def _sample_monitors(self, t_full, monitors, resample_probes, schedule, quiet) -> None:
         if self._probes_recorded:
             self._probes_recorded = False
             if resample_probes:

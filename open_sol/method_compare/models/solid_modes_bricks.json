@@ -1,0 +1,142 @@
+{
+  "title": "Vibration modes of a steel block on rectangular cells",
+  "description": "A model of the method comparison (python -m open_sol compare solid_modes_bricks). The sides are in the ratio 9 : 8 : 7, so no two modes are equal.",
+  "version": 2,
+  "parameters": [
+    {
+      "name": "cell",
+      "expression": "1.25*mm",
+      "description": "cell size [m]"
+    }
+  ],
+  "domain": {
+    "size_x": "11.25*mm",
+    "size_y": "10*mm",
+    "size_z": "8.75*mm",
+    "coordinates": "cartesian",
+    "radius_min": 0.0,
+    "angle_min": 0.0,
+    "angle_wrap": "none"
+  },
+  "geometry": [],
+  "selections": [],
+  "materials": [
+    {
+      "name": "steel",
+      "library": null,
+      "properties": {
+        "youngs_modulus": 200000000000.0,
+        "poisson_ratio": 0.3,
+        "rho": 7850.0
+      },
+      "dispersion": null,
+      "selection": [
+        "all"
+      ]
+    }
+  ],
+  "physics": [
+    {
+      "name": "solid",
+      "type": "solid_mechanics_3d",
+      "settings": {},
+      "features": [
+        {
+          "name": "rollers",
+          "type": "roller",
+          "selection": [
+            "x_lo",
+            "x_hi",
+            "y_lo",
+            "y_hi",
+            "z_lo",
+            "z_hi"
+          ],
+          "params": {},
+          "enabled": true
+        },
+        {
+          "name": "resonances",
+          "type": "resonance_table",
+          "selection": [],
+          "params": {},
+          "enabled": true
+        }
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {
+      "name": "mesh",
+      "kind": "tensor",
+      "mode": "uniform",
+      "dx": "cell",
+      "max_ratio": null,
+      "wavelength_min": null,
+      "points_per_wavelength": null,
+      "refinements": [],
+      "outer_dx": null,
+      "outer_ratio": null,
+      "axes": [],
+      "h_min": null,
+      "curvature_factor": 0.3,
+      "mesher": "builtin",
+      "sweep_axis": "none",
+      "polar_segments": 0,
+      "geometry_order": 1,
+      "pml_layers": 8,
+      "mirror_x": false,
+      "mirror_y": false,
+      "size_points": [],
+      "face_sizes": [],
+      "boundary_layers": [],
+      "film_only": false
+    }
+  ],
+  "solvers": [],
+  "solver_defaults": {
+    "backend": "auto",
+    "precision": "auto",
+    "subpixel_smoothing": false,
+    "conformal_boundaries": false,
+    "memory_check": "error",
+    "model_check": "error"
+  },
+  "study": {
+    "type": "eigenfrequency",
+    "settings": {
+      "n_resonances": 6
+    },
+    "stored_fields": [],
+    "sweep": null,
+    "stored_cuts": [],
+    "adaptation": null,
+    "estimation": null,
+    "solved_physics": [],
+    "parameter_study": null
+  },
+  "derived_values": [
+    {
+      "name": "lowest_frequency",
+      "expression": "frequency",
+      "selection": [],
+      "operation": "at",
+      "source": "solid.resonances",
+      "at": 0,
+      "reference": null,
+      "tolerance": null,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": ""
+    }
+  ],
+  "analytic_curves": [],
+  "derived_curves": [],
+  "app": null
+}

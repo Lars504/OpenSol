@@ -273,7 +273,7 @@ class AcousticPhysics(PhysicsSolver):
         self._step_graphs = StepGraphCache(xp, _MAX_STEP_GRAPHS, 'elastic_waves', enabled=STEP_GRAPHS)
         # pulse tables (gpu): (key, {id(source): fixed launches, None = eager}, any launches) for the clock
         # _table_clock = (n_step, t) of the next step they expect; the device step counter they read (= n_step)
-        self._pulse_tables_on = self.use_step_graphs
+        self._pulse_tables_on = STEP_GRAPHS and xp is not np   # also while the graphs are off for a while (timing)
         self._pulse_tables = None
         self._table_clock = None
         self._table_rebuilds = 0

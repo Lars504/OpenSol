@@ -109,6 +109,7 @@ from ..app_state.canvas_model import NODE_VIEWS
 from ..app_state.document import ModelDocument
 from ..app_state.examples import is_example_file
 from ..app_state.tree import select_geometry_range
+from ..core.run_times import checked_level
 from ..model.expressions import error_message
 from ..model.schema import ISSUE_LEVELS, get_registry, with_gui_run_features
 from ..model.templates import make_template
@@ -120,7 +121,7 @@ from .worker_pump import WorkerPump
 
 EXTENSIONS = ('results_api', 'forms_schema', 'scene_api', 'animation_api', 'mesh_api', 'plot_export',
               'settings_api', 'model_view', 'flow_api', 'run_api', 'windows_api', 'iterations_api',
-              'compare_api', 'layout_api', 'circuit_api')
+              'compare_api', 'method_compare_api', 'layout_api', 'circuit_api')
 STATIC_DIR = Path(__file__).resolve().parent / 'static'
 KEEPALIVE_SECONDS = 15.0
 SSE_WRITE_TIMEOUT_SECONDS = 60.0            # an SSE client not reading for this long is dropped
@@ -680,15 +681,17 @@ class WebApp:
             self.pump.build(self.document.spec)
             self.job_request = (self.document.revision, self.document.path)
 
-    def _cmd_compute(self):
-        """Validate first (errors: refused), then run the study with the GUI-only run features (main_window._compute)."""
+    def _cmd_compute(self, timing='basic'):
+        """Validate first (errors: refused), then run the study with the GUI-only run features (main_window._compute);
+        timing: how closely the run is timed (core.run_times.LEVELS; the results are the same at each)."""
+        timing = checked_level(timing)
         with self.doc_lock:
             errors = [issue for issue in self.document.issues() if issue.level == 'error']
             if errors:
                 raise ValueError(f'{len(errors)} validation error{"s" if len(errors) != 1 else ""}: fix them before '
                                  'computing')
             self.job_log.clear()
-            self.pump.run(with_gui_run_features(self.document.spec, self.registry))
+            self.pump.run(with_gui_run_features(self.document.spec, self.registry), timing)
             self.job_request = (self.document.revision, self.document.path)
 
     def _cmd_stop(self):

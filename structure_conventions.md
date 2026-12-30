@@ -45,7 +45,8 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
 - `open_sol/io/`: model files, run directories, fab files. `open_sol/viz/`: figures and HTML pages, no Qt.
 - `open_sol/app_state/`: the state and logic both GUIs share. `open_sol/web/`: the browser GUI. `open_sol/gui/`: the
   Qt GUI, being retired (`open_sol/web/port_plan.md`).
-- `open_sol/mesh_study/`: the CLI mesh-study.
+- `open_sol/mesh_study/`: the CLI mesh-study. `open_sol/method_compare/`: `compare`, the solver choices of one step
+  of a model against each other (time, memory, results).
 - `examples/`: model files and scripts, indexed by `examples/README.md`; no sub file.
 - `tools_profilers/time_profilers/`, `tools_profilers/memory_profilers/`: developer benchmarks. They call private
   functions of open_sol that no self-test checks: grep there after you change a signature. open_sol never imports them
@@ -65,6 +66,9 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
   package imports (`solvers.roles`, `core.time_estimate`).
 - "Not a tensor mesh" is `kind in FREE_MESH_KINDS`, never `== TRIANGLE_MESH`. A rule for optical plus vibration modes
   tests `in schema.OPTOMECHANICAL_STUDIES`, never `== OPTOMECHANICS_STUDY`.
+- Two runs of a model give the same digits: nothing a result depends on (a stop, a sample, a criterion) may follow the
+  wall time or the length of a chunk sized by it, and random starts are seeded: scipy eigsh / eigs calls take
+  `**solvers.arpack_shift_invert.arpack_start(n, start)`.
 - A new allocation changes the memory estimate, a new amount of work the run-time estimate, in the same edit
   ("Estimates mirror the solver").
 - cupy, scipy and every optional package are imported as "Import rules" says: open_sol must import without them.

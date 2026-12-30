@@ -6,11 +6,12 @@ import math
 import time
 from typing import Protocol, runtime_checkable
 
+from ..core import run_times
 from ..core.iteration_log import IterationStream, record as iteration_record
 from ..core.monitors import park_probe_rows
 from .schema import PORT_SWEEP_STUDY, STATIONARY_STUDY, Param, StudyType
 from .study import (Cancelled, LogEvent, Progress, _background_fixed_point_params, _background_stage, _fraction_share,
-                    _next_chunk_ticks, _physics_text, _selected_physics, _solver_roles, _SolverWarnings, run_clock)
+                    _physics_text, _PulseClock, _selected_physics, _solver_roles, _SolverWarnings, run_clock)
 
 STUDY_NAME = PORT_SWEEP_STUDY
 _SWEEP_STAGE = 'Port excitations'
@@ -60,7 +61,8 @@ def _excite_ports(session, name, values, live, emit, control, service):
     """(status, [record of each finished pulse]) of the pulses of physics `name`, one per port."""
     solver = session.runner.physics[name]
     solver_warnings = _SolverWarnings({name: solver}, emit)
-    ports, source_end = solver.begin_port_sweep()   # solves the port modes
+    with run_times.work(name, 'port modes'):
+        ports, source_end = solver.begin_port_sweep()   # solves the port modes
     solver_warnings.check()
     dt = session.runner.dt_sync
     if session.runner.strides[name] != 1:
@@ -71,14 +73,16 @@ def _excite_ports(session, name, values, live, emit, control, service):
                           f"source ends ({source_end:.4g} s), at most {values['max_duration']:.4g} s per pulse"))
     records, status = [], 'completed'
     for index, port in enumerate(ports):
-        solver.start_port_excitation(index)
+        with run_times.work(name, 'prepare the pulse'):
+            solver.start_port_excitation(index)
         record = _run_pulse(session, name, solver, port, source_end, values, live, solver_warnings,
                             _fraction_share(emit, index / len(ports), 1.0 / len(ports),
                                             f'Port {port} ({index + 1}/{len(ports)})'), control, service)
         if record['stop_reason'] == 'cancelled':
             status = 'cancelled'
             break
-        solver.finish_port_excitation(index, record)
+        with run_times.work(name, 'harmonic fields'):
+            solver.finish_port_excitation(index, record)
         records.append(record)
     for message in solver.end_port_sweep():
         emit(LogEvent('warning', message))
@@ -102,38 +106,38 @@ def _run_pulse(session, name, solver, port, source_end, values, live, solver_war
         'FDTD time stepping with the port waves Fourier transformed on the way',
         'field energy in the window / its peak (each pulse stops below the dashed level once its source ended)',
         tolerance=auto_shutoff, x_kind='time', solve_label='port')
-    peak_energy, energy_ratio, chunk_ticks, stop = 0.0, 0.0, 1, None
+    clock, stop = _PulseClock(source_end, max_duration, dt, auto_shutoff), None
     wall_start = run_clock()
     try:
         while stop is None:
             control.checkpoint(service)
             chunk_start = time.perf_counter()
-            n_ticks = max(1, min(chunk_ticks, math.ceil((t_start + max_duration - runner.t) / dt)))
+            n_ticks = clock.next_chunk()
             runner.advance_uncoupled((solver,), n_ticks, dt)
-            energy = float(solver.port_field_energy())   # the one host sync per chunk
-            park_probe_rows()
-            if not math.isfinite(energy):
-                raise RuntimeError(f"port sweep: the field energy of port '{port}' became non-finite after "
-                                   f'{runner.t - t_start:.4g} s (unstable time step or material data)')
-            chunk_ticks = _next_chunk_ticks(chunk_ticks, n_ticks, time.perf_counter() - chunk_start)
-            peak_energy = max(peak_energy, energy)
-            energy_ratio = energy / peak_energy if peak_energy > 0.0 else 0.0
             elapsed = runner.t - t_start
-            iteration_record(stream, elapsed, energy_ratio)
-            if elapsed >= source_end and energy_ratio <= auto_shutoff:
-                stop = 'decayed'
-            elif elapsed >= max_duration * (1.0 - 1e-9):
-                stop = 'max_duration'
+            if clock.advanced(n_ticks):   # one host sync per chunk: the energy, else a plain wait
+                with run_times.work(name, 'energy check'):
+                    energy = float(solver.port_field_energy())
+                if not math.isfinite(energy):
+                    raise RuntimeError(f"port sweep: the field energy of port '{port}' became non-finite after "
+                                       f'{elapsed:.4g} s (unstable time step or material data)')
+                clock.tested(energy)
+                iteration_record(stream, elapsed, clock.energy_ratio)
+                stop = clock.stop
+            else:
+                session.domain.backend.synchronize()
+            park_probe_rows()
+            clock.timed(n_ticks, time.perf_counter() - chunk_start)
             time.sleep(0)   # hand the GIL to the GUI thread
             wall, ticks = run_clock() - wall_start, runner.tick - tick_start
             emit(Progress(min(elapsed / max_duration, 1.0), runner.t, t_start + max_duration, runner.tick, wall,
                           ticks / wall if wall > 0.0 else 0.0,
-                          f'pulse of {_physics_text(session, name)}, t = {elapsed * 1e15:.1f} fs, field energy '
-                          f'{energy_ratio:.1e} of its peak'))
+                          f'pulse of {_physics_text(session, name)}, t = {elapsed * 1e15:.1f} fs, {clock.text}'))
             live.update()
             solver_warnings.check()
     except Cancelled:
         stop = 'cancelled'
+    energy_ratio = 1.0 if clock.energy_ratio is None else clock.energy_ratio   # cancelled before the first test
     record = {'port': port, 'steps': runner.tick - tick_start, 'simulated_time': runner.t - t_start,
               'stop_reason': stop, 'final_energy_ratio': energy_ratio}
     text = (f"Port {port}: {record['steps']} steps, {record['simulated_time']:.4g} s, field energy "
@@ -156,8 +160,9 @@ _PORT_SWEEP_PARAMS = (
     Param('auto_shutoff', 'float', 1e-4, label='Pulse shutoff level', unit='1', min=0.0, min_exclusive=True, max=1.0,
           tip='Each pulse stops once the field energy has fallen to this fraction of its peak after the source '
               'ended.\n\nSmaller is more accurate and takes longer; 1e-4 is typical, 1e-6 for precise comparisons.',
-          help='A pulse ends once its source has ended and the EM energy over the window (checked ~10 times per wall '
-               'second) is at most auto_shutoff times its running peak, or at max_duration. The truncated ring-down '
+          help='A pulse ends once its source has ended and the EM energy over the window (tested at fixed steps, '
+               'every 1/8 to 1/32 of the elapsed time) is at most auto_shutoff times its running peak, or at '
+               'max_duration. The truncated ring-down '
                'errs the S matrix by roughly sqrt(auto_shutoff) times the ring-down share (more for slowly decaying '
                'resonances).'),
     Param('max_duration', 'float', 2e-12, label='Maximum pulse duration', unit='s', min=0.0, min_exclusive=True,

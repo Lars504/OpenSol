@@ -10,12 +10,13 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..core import gpu_memory, run_log
-from ..core.backend import array_module_of, cp, to_host
+from ..core import gpu_memory, run_log, run_times
+from ..core.backend import array_module_of, cp, synchronize, to_host
 from ..core.constants import C0, TENSOR_MESH
 from ..core.damped_iteration import AndersonHistory
 from ..core.iteration_log import IterationStream, record as iteration_record, recording as iteration_recording
 from ..core.kernels import axis_first_reduce, twin
+from ..core.machine import machine_record
 from ..core.memory_estimate import EIGEN_SOLVE_PHASE
 from ..core.mirror import mirror_faces, parity_tag, sector_specs
 from ..core.monitors import park_probe_rows
@@ -23,6 +24,7 @@ from ..core.renderer import primary_field_info
 from ..core.solver_base import ResultNotSolved
 from ..core.time_estimate import format_seconds, merge_time_checks, time_check, time_check_warnings
 from ..core.wavelengths import resolved_wavelengths, wavelength_label
+from ..coupling.runner import LoopTimes, coupling_span
 from ..solvers import cudss_factor
 from ..solvers.cudss_factor import cudss_orderings_kept
 from ..solvers.host_direct import host_analyses_kept
@@ -33,7 +35,7 @@ from .meshing import element_meshes_kept
 from .definition_helpers import SNAPSHOT_BYTE_LIMIT, SNAPSHOT_PIXELS, around_resonance, wavelength_range_issues
 from .expressions import evaluate_parameters, evaluate_scalar
 from .schema import (FREQUENCY_DOMAIN_STUDY, MODE_ANALYSIS_STUDY, RESULT_KINDS, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
-                     Issue, Param, StudyType, get_registry, known_physics, node_label, resolve_values)
+                     Issue, Param, StudyType, get_registry, known_physics, node_label, resolve_values, solver_backend)
 from ..core import host_memory
 from .session import (LIVE_SOLUTION, ScalarNotReported, SelectedSolution, Snapshot, StoredSolution, blank_field,
                       earlier_derived_names, live_snapshot_index, snapshot_solution_names, solution_bytes)
@@ -56,6 +58,10 @@ _SOLUTION_FALLBACK_BYTES = 1 << 31     # ... or this when the free host memory c
 _LIVE_RESULT_POINTS = 4000             # samples per LiveResults timeseries
 _LIVE_RESULT_PERIOD = 1.0              # s of wall time between LiveResults
 _CHUNK_SECONDS = 0.1                   # target wall time of one runner.advance chunk
+_PULSE_SOURCE_TESTS = 5                # _PulseClock: energy tests from half the source time to its end
+# _PulseClock: (energy / shutoff level above which it holds, ticks to the next test / elapsed ticks)
+_PULSE_TEST_SHARES = ((100.0, 1.0 / 8.0), (10.0, 1.0 / 16.0), (0.0, 1.0 / 32.0))
+_PULSE_TICK_BLOCK = 32                 # _PulseClock: tests at whole blocks (as the step graphs), >= two apart
 _PAUSE_POLL_SECONDS = 0.02
 _CONVERGENCE_FLOOR = 1e-30
 _GROWTH_STOP_ITERATIONS = 3            # successive growing relative changes (from iteration 4) that stop the loop
@@ -222,7 +228,8 @@ class StudyFinished:
     solvers_at_study_start
     (the same at the study's start: counter-timed work done at build, or on a rerun of a kept build the earlier runs'
     work), rerun (a reused sweep build's later value: its counters are end - start), run_memory (builder.run_memory_record or None), external_memory
-    (builder.external_memory_record: cuDSS outside the pool, or None), parameters
+    (builder.external_memory_record: cuDSS outside the pool, or None), run_times (core.run_times: where the wall time
+    went), parameters
     (of the session these values come from), sweep, sweep_index (the value they belong to; None without a sweep), session_live
     (False when no session is left to query: a sweep whose last value failed); frequency_domain adds wavelengths,
     mode_analysis n_modes (mode snapshots stored)."""
@@ -240,12 +247,14 @@ class StudyFinished:
 class StudyFailed:
     """A study failed; out_of_memory: a GPU out-of-memory closed a session of this study; session_live: a session of
     this run is still open to query (False: the worker holds none); build_memory: on OOM the ledger + estimate of the
-    build that ran out (or of the session whose run did), else None."""
+    build that ran out (or of the session whose run did), else None; run_times: where the time went until then
+    (core.run_times), None when the run never started."""
     message: str
     traceback: str
     out_of_memory: bool = False
     session_live: bool = False
     build_memory: dict | None = None
+    run_times: dict | None = None
 
     def __str__(self):
         return f'[error] study failed: {self.message}'
@@ -320,18 +329,28 @@ def run_clock() -> float:
     return time.perf_counter() - paused_seconds()
 
 
+def checked_timing_runs(count) -> int:
+    if isinstance(count, bool) or int(count) != count or count < 1:
+        raise ValueError(f'timing_runs must be a whole number >= 1, got {count!r}')
+    return int(count)
+
+
 class RunControl:
     """Thread-safe pause / cancel flags and the live-field request shared by the GUI side and the running study;
     live_results=False (headless) skips building LiveResults; keep_solutions (GUI default; headless off): snapshots
-    keep the solutions every field and cut renders from (Snapshot.solutions)."""
+    keep the solutions every field and cut renders from (Snapshot.solutions); timing: level of the run's times
+    (core.run_times.LEVELS; the results are the same at each); timing_runs: how often run_study runs the model, one
+    after the other, to compare their times (the results and events are those of the last)."""
 
-    def __init__(self, live_results=True, keep_solutions=True):
+    def __init__(self, live_results=True, keep_solutions=True, timing='basic', timing_runs=1):
         self._lock = threading.Lock()
         self._paused = False
         self._cancelled = False
         self._live_field = None
         self.live_results = bool(live_results)
         self.keep_solutions = bool(keep_solutions)
+        self.timing = run_times.checked_level(timing)
+        self.timing_runs = checked_timing_runs(timing_runs)
 
     def pause(self):
         with self._lock:
@@ -388,7 +407,9 @@ class RunControl:
                 time.sleep(_PAUSE_POLL_SECONDS)
         finally:
             if paused_since is not None:
-                _PAUSED_TIME.seconds = paused_seconds() + time.perf_counter() - paused_since
+                seconds = time.perf_counter() - paused_since
+                _PAUSED_TIME.seconds = paused_seconds() + seconds
+                run_times.book(run_times.OUTPUT_STEP, 'paused', seconds)
 
     def checkpoint_cancelled(self, service=None) -> bool:
         """checkpoint(service) as a flag: True when it raised Cancelled (the caller ends its loop)."""
@@ -402,9 +423,44 @@ class RunControl:
 # ---- study driver ----
 def run_study(spec, emit, control, build=None, service=None, on_session=None):
     """Build `spec` (once per sweep value), run its StudyType and emit events; errors become StudyFailed (a GPU OOM
-    also closes the session). Returns the last built Session still alive or None; never closes one it did not build."""
+    also closes the session). Returns the last built Session still alive or None; never closes one it did not build.
+    The final event carries the run's times (core.run_times, at the level control.timing). control.timing_runs > 1:
+    the earlier runs are closed before the next starts, tell nothing but a line each, and only their times stay."""
+    earlier = []
+    for index in range(1, control.timing_runs):
+        finished = []
+        session = _timed_run(spec, lambda event: isinstance(event, (StudyFinished, StudyFailed))
+                             and finished.append(event), control, None, service, None, [])
+        release_session(None, session)
+        if not isinstance(finished[-1], StudyFinished) or finished[-1].summary['status'] != 'completed':
+            earlier = []   # cancelled or failed: the last run says it
+            break
+        earlier.append(run_times.repeat_record(finished[-1].summary['run_times'], cold=index == 1))
+        emit(LogEvent('info', f"timing run {index} of {control.timing_runs}: {earlier[-1]['wall_seconds']:.3g} s"))
+    return _timed_run(spec, emit, control, build, service, on_session, earlier)
+
+
+def _timed_run(spec, emit, control, build, service, on_session, earlier):
+    """One run of run_study on a clock of its own; earlier: the entries of the runs before it."""
+    backend = 'gpu' if solver_backend(spec) == 'gpu' else 'cpu'   # an unknown name: the build refuses it
+    gpu = ({'synchronize': lambda: synchronize('gpu'), 'device_bytes': gpu_memory.pool_reserved_bytes}
+           if backend == 'gpu' else {})
+    peak_memory = host_memory.PeakMemory()
+
+    def describe():
+        times.memory = {'host': peak_memory.record(),
+                        'steps': {key: {'device_peak_bytes': size} for key, size in times.device_peaks.items()}}
+        times.machine = machine_record(backend)
+
+    with run_times.recording(control.timing, **gpu) as times:
+        times.backend, times.describe, times.repeats = backend, describe, earlier
+        return _run_study(spec, emit, control, build, service, on_session, times)
+
+
+def _run_study(spec, emit, control, build, service, on_session, times):
+    """run_study on the clock `times`."""
     wall_start = time.perf_counter()
-    emit = warning_log = _WarningLog(emit)
+    emit = warning_log = _WarningLog(emit, times)
     latest_session = None
     build_seconds_total = 0.0   # every build of the study (sweep values, refinement levels, parity sectors)
     build_stage_seconds_total = {}   # build ledger stage -> wall seconds summed over every build
@@ -425,7 +481,8 @@ def run_study(spec, emit, control, build=None, service=None, on_session=None):
 
     failure = None   # _RunFailure (text): the exception itself is not kept
     try:
-        registry = get_registry()
+        with run_times.span(run_times.MODEL_STEP, run_times.LOADING_PHASE):   # the first run of a process imports
+            registry = get_registry()
         # a cuDSS re-plan of a pattern planned in this study skips the reordering; a MUMPS / PARDISO factor of a
         # pattern analysed by an earlier session of the study refactors on that parked analysis; the solvers' iteration
         # values go to the active log (the GUI worker's) or one of this run (summary iteration_history)
@@ -471,6 +528,7 @@ def run_study(spec, emit, control, build=None, service=None, on_session=None):
         summary['builds'] = builds
         summary['session_live'] = latest_session is not None   # False: a sweep's last value failed, nothing to query
         summary['iteration_history'] = iteration_log.saved()
+        summary['run_times'] = times.record()
         emit(StudyFinished(summary))
     return latest_session
 
@@ -479,6 +537,12 @@ def build_session(spec, emit, on_session=None, build=None, registry=None, live_p
     """Emit Progress('Building'), build, on_session(session), emit Built; returns (session, None), or
     (None, BuildFailed) after releasing the partial build and then emitting BuildFailed. live_parameters: a reused
     sweep build's (builder.build keyword, passed only when set)."""
+    with run_times.part('build'):
+        return _build_session(spec, emit, on_session, build, registry, live_parameters)
+
+
+def _build_session(spec, emit, on_session, build, registry, live_parameters):
+    """build_session in the part 'build' of the run's times."""
     emit(Progress(0.0, 0.0, 0.0, 0, 0.0, 0.0, message='Building', stages=('Building',), building=True))
     # cached blocks of an earlier live session's run (api Results kept open) would count in the build peak and run memory
     gpu_memory.release_all(collect_garbage=False)
@@ -534,6 +598,7 @@ _COLLECTED_LIVE = {'bytes': None}   # (pool used, cuDSS external) bytes right af
 COLLECT_WHEN_LIVE = 'when_live'     # release_session collect_garbage: only when the close left more than the last collect
 
 
+@run_times.timed(run_times.MODEL_STEP, 'close the model, free its memory')
 def release_session(on_session=None, session=None, emit=None, baseline_bytes=None, collect_garbage=True):
     """on_session(None), session.close(), then free cupy's pools (GPU thread; collect_garbage: gc.collect first;
     COLLECT_WHEN_LIVE: only when pool used or cuDSS external bytes after the close exceed what the last collect left,
@@ -648,9 +713,10 @@ def _run_sweep(spec, registry, build, emit, control, service, on_session):
                 results = _feature_results(run_session, emit, unavailable_results, summary)
                 return results, _warm_start_state(run_session, value, warm_state) if warm_start else warm_state
 
-            outcome = _build_and_run(value_spec, registry, build, emit, control, service, on_session,
-                                     previous=session, started=started, kept=kept, live_parameters=live_parameters,
-                                     on_built=check_reuse if reuse_build else None, prepare=prepare, finish=finish)
+            with run_times.pass_(f'{parameter} = {value:g}', reused_build=kept is not None):
+                outcome = _build_and_run(value_spec, registry, build, emit, control, service, on_session,
+                                         previous=session, started=started, kept=kept, live_parameters=live_parameters,
+                                         on_built=check_reuse if reuse_build else None, prepare=prepare, finish=finish)
             started, session = outcome.started, outcome.session
             sweep.table['builds'] += int(outcome.built)
             if outcome.failure is not None:   # NaN; the remaining values still run
@@ -1019,15 +1085,16 @@ def _run_built(session, spec, registry, emit, control, service):
     solvers_at_start = _solver_records(session)   # counter-timed work done at build (a factorisation in finalize)
     session.phase_memory = {}   # this run's measured_phase records
     study_start = time.perf_counter()
-    try:
-        with run_log.told_to(_log_to(emit)):
-            additions = study_type.run(session, values, emit, control, service) or {}
-    except Cancelled:   # a run that does not handle cancellation itself
-        additions = {'status': 'cancelled'}
-    except Exception:   # what the solvers found before the failure may be its cause
-        _tell_solver_warnings(session)
-        raise
-    session.domain.backend.synchronize()   # kernels still queued belong to the study time (cpu: nothing)
+    with run_times.part('study'):
+        try:
+            with run_log.told_to(_log_to(emit)):
+                additions = study_type.run(session, values, emit, control, service) or {}
+        except Cancelled:   # a run that does not handle cancellation itself
+            additions = {'status': 'cancelled'}
+        except Exception:   # what the solvers found before the failure may be its cause
+            _tell_solver_warnings(session)
+            raise
+        session.domain.backend.synchronize()   # kernels still queued belong to the study time (cpu: nothing)
     study_seconds = time.perf_counter() - study_start
     session.context.check_dynamic_ranges()   # range exits after the last periodic check raise too
     # the pool keeps its freed blocks during a run: reserved - baseline = kept + run high-water mark (VER-5); the cpu
@@ -1049,8 +1116,9 @@ def _run_built(session, spec, registry, emit, control, service):
     if external_memory_message:
         emit(LogEvent('warning', external_memory_message))
     results_start = time.perf_counter()   # post-study result work (resonance fits, ...): 'results_seconds'
-    derived = session.derived_values()
-    references, errors, messages = derived_references(spec.derived_values, session.parameters, derived)
+    with run_times.span(run_times.OUTPUT_STEP, 'derived values'):
+        derived = session.derived_values()
+        references, errors, messages = derived_references(spec.derived_values, session.parameters, derived)
     results_seconds = time.perf_counter() - results_start
     for message in messages:
         emit(LogEvent('warning', message))
@@ -1132,7 +1200,8 @@ def _feature_results(session, emit, reported, summary=None):
     'results_seconds' (output time, not study time)."""
     results_start = time.perf_counter()
     try:
-        return _collected_feature_results(session, emit, reported)
+        with run_times.span(run_times.OUTPUT_STEP, 'feature results'):
+            return _collected_feature_results(session, emit, reported)
     finally:
         if summary is not None:
             summary['results_seconds'] = (float(summary.get('results_seconds') or 0.0)
@@ -1243,17 +1312,21 @@ def _seed_warm_start(session, warm_state, emit, value):
             seeded.update((name, slot) for slot in solver.seed_warm_start(solver_fields))
     for coupling in session.runner.couplings:
         if coupling.source_fields and coupling.source_fields <= seeded:
-            coupling.apply_now(physics)
+            with coupling_span(coupling):
+                coupling.apply_now(physics)
 
 
 # ---- built-in study types ----
-def _steady_state_reached(physics) -> bool:
-    """True when at least one physics has a steady-state stop rule (solver_hooks.SteadyStateStopSolver) and every
-    physics with a rule reports it reached."""
-    verdicts = [solver.steady_state_stop() for solver in physics.values()
-                if isinstance(solver, SteadyStateStopSolver)]
-    verdicts = [verdict for verdict in verdicts if verdict is not None]
-    return bool(verdicts) and all(verdicts)
+def _steady_state_test(physics):
+    """The test after every tick (MultiphysicsRunner.advance until): True when at least one physics has a steady-state
+    stop rule (solver_hooks.SteadyStateStopSolver) and every physics with a rule reports it reached; None when no
+    physics can have one."""
+    solvers = [solver for solver in physics.values() if isinstance(solver, SteadyStateStopSolver)]
+
+    def reached() -> bool:
+        verdicts = [verdict for verdict in (solver.steady_state_stop() for solver in solvers) if verdict is not None]
+        return bool(verdicts) and all(verdicts)
+    return reached if solvers else None
 
 
 def _run_time_dependent(session, values, emit, control, service):
@@ -1279,6 +1352,7 @@ def _run_time_dependent(session, values, emit, control, service):
                           f'(~{round(duration / dt_sync)} ticks)'))
     next_output = t_start if output_interval > 0.0 else math.inf
     chunk_ticks = 1
+    steady_state = _steady_state_test(runner.physics)
     status = 'completed'
     progress_emit = _StageProgress(emit, ['Time stepping']).stage_emit('Time stepping')
     stepping_text = f"Stepping {', '.join(_physics_text(session, name) for name in runner.physics)}"
@@ -1291,7 +1365,7 @@ def _run_time_dependent(session, values, emit, control, service):
                 next_output = (math.inf if recorder.full
                                else _next_output_time(runner.t, t_start, output_interval, dt_sync))
             chunk_start = time.perf_counter()
-            ticks_done = runner.advance(chunk_ticks, min(t_final, next_output))
+            ticks_done = runner.advance(chunk_ticks, min(t_final, next_output), until=steady_state)
             device.synchronize()
             park_probe_rows()   # after the chunk's sync: long traces wait on the host, not on the device
             chunk_ticks = _next_chunk_ticks(chunk_ticks, ticks_done, time.perf_counter() - chunk_start)
@@ -1299,7 +1373,7 @@ def _run_time_dependent(session, values, emit, control, service):
             progress_emit(_time_progress(runner, t_start, t_final, tick_start, wall_start, message=stepping_text))
             live.update()
             solver_warnings.check()
-            if _steady_state_reached(runner.physics):
+            if steady_state is not None and steady_state():
                 emit(LogEvent('info', f'Periodic steady state reached: the run ends at t = {runner.t:.6g} s'))
                 break
     except Cancelled:
@@ -1738,7 +1812,8 @@ def _apply_background_couplings(runner, background):
     background = frozenset(background)
     for coupling in runner.couplings:
         if _coupling_sources(coupling) <= background and not _coupling_physics(coupling) <= background:
-            coupling.apply_now(runner.physics)
+            with coupling_span(coupling):
+                coupling.apply_now(runner.physics)
 
 
 @dataclass
@@ -1784,7 +1859,9 @@ def _solve_static_states(runner, solved, with_loads, emit):
     for name in solved:
         solver = runner.physics[name]
         if isinstance(solver, PrestressSolver) and solver.prestressed:
-            emit(LogEvent('info', f'{name}: {solver.solve_static_state(with_loads)}'))
+            with run_times.work(name, 'static state'):
+                text = solver.solve_static_state(with_loads)
+            emit(LogEvent('info', f'{name}: {text}'))
 
 
 def _clamped_fraction(event) -> float:
@@ -1930,7 +2007,8 @@ def _solve_wavelength_list(session, harmonic, wavelengths, recorder, live, emit,
         for name, solver in solvers.items():
             omega = 2.0 * math.pi * C0 / wavelength
             runner.follow_omega(name, omega)
-            solver.solve_harmonic(omega)
+            with run_times.work(name):
+                solver.solve_harmonic(omega)
         recorder.record(final=index == n_wavelengths - 1, label=label, wavelength=wavelength,
                         selections={name: (_select_harmonic_frequency, index) for name in pulsed_solvers})
         live.update()
@@ -1952,7 +2030,10 @@ def _run_harmonic_pulse(session, pulsed, wavelengths, values, live, emit, contro
     runner = session.runner
     solvers = {name: runner.physics[name] for name in pulsed}
     frequencies = [C0 / wavelength for wavelength in wavelengths]
-    accumulators = {name: solver.attach_harmonic(frequencies) for name, solver in solvers.items()}
+    accumulators = {}
+    for name, solver in solvers.items():
+        with run_times.work(name, 'prepare the pulse'):
+            accumulators[name] = solver.attach_harmonic(frequencies)
     dt = runner.dt_sync
     schedule = [(solver, runner.strides[name], runner.strides[name] * dt) for name, solver in solvers.items()]
     # all at stride 1: each pulsed solver takes the chunk in one call (advance_ticks: multi-step graphs; the frozen
@@ -1965,7 +2046,7 @@ def _run_harmonic_pulse(session, pulsed, wavelengths, values, live, emit, contro
     emit(LogEvent('info', f"Harmonic FDTD pulse of {', '.join(pulsed)}: steps of {dt:.4g} s until the field energy "
                           f'falls below {auto_shutoff:.3g} of its peak after the sources end ({source_end:.4g} s), at '
                           f'most {max_duration:.4g} s'))
-    peak_energy, energy_ratio, chunk_ticks, stop = 0.0, 0.0, 1, None
+    clock, stop = _PulseClock(source_end, max_duration, dt, auto_shutoff), None
     iteration_stream = IterationStream(
         'study/harmonic_pulse', ', '.join(pulsed),
         'running the pulse until it has left the model (its ring-down gives every wavelength at once)',
@@ -1977,42 +2058,47 @@ def _run_harmonic_pulse(session, pulsed, wavelengths, values, live, emit, contro
         while stop is None:
             control.checkpoint(service)
             chunk_start = time.perf_counter()
-            n_ticks = max(1, min(chunk_ticks, math.ceil((t_start + max_duration - runner.t) / dt)))
+            n_ticks = clock.next_chunk()
             if uncoupled:
                 runner.advance_uncoupled(tuple(solvers.values()), n_ticks, dt)
             else:
-                for _ in range(n_ticks):
-                    tick, t = runner.tick, runner.t
-                    for solver, stride, span in schedule:
-                        if tick % stride == 0:
-                            solver.step(t, span)
-                    runner.t, runner.tick = t + dt, tick + 1
-            # one host sync per chunk: the energy reduction
-            energy = sum(float(accumulator.field_energy(solvers[name])) for name, accumulator in accumulators.items())
-            park_probe_rows()   # after that sync: long traces wait on the host
-            if not math.isfinite(energy):
-                raise RuntimeError(f'harmonic FDTD pulse: the field energy became non-finite at t = {runner.t:.4g} s '
-                                   '(unstable time step or material data)')
-            chunk_ticks = _next_chunk_ticks(chunk_ticks, n_ticks, time.perf_counter() - chunk_start)
-            peak_energy = max(peak_energy, energy)
-            energy_ratio = energy / peak_energy if peak_energy > 0.0 else 0.0
+                with LoopTimes([entry[:2] for entry in schedule]) as times:
+                    timed_schedule = [(*entry, times.of(entry[0])) for entry in schedule]
+                    for _ in range(n_ticks):
+                        tick, t = runner.tick, runner.t
+                        for solver, stride, span, timed in timed_schedule:
+                            if tick % stride == 0:
+                                with timed:
+                                    solver.step(t, span)
+                        runner.t, runner.tick = t + dt, tick + 1
+                    times.ticks(n_ticks)
             elapsed = runner.t - t_start
-            iteration_record(iteration_stream, elapsed, energy_ratio)
-            if elapsed >= source_end and energy_ratio <= auto_shutoff:
-                stop = 'decayed'
-            elif elapsed >= max_duration * (1.0 - 1e-9):
-                stop = 'max_duration'
+            if clock.advanced(n_ticks):   # one host sync per chunk: the energy reduction, else a plain wait
+                energy = 0.0
+                for name, accumulator in accumulators.items():
+                    with run_times.work(name, 'energy check'):
+                        energy += float(accumulator.field_energy(solvers[name]))
+                if not math.isfinite(energy):
+                    raise RuntimeError(f'harmonic FDTD pulse: the field energy became non-finite at t = '
+                                       f'{runner.t:.4g} s (unstable time step or material data)')
+                clock.tested(energy)
+                iteration_record(iteration_stream, elapsed, clock.energy_ratio)
+                stop = clock.stop
+            else:
+                session.domain.backend.synchronize()
+            park_probe_rows()   # after that sync: long traces wait on the host
+            clock.timed(n_ticks, time.perf_counter() - chunk_start)
             time.sleep(0)   # hand the GIL to the GUI thread (any positive sleep lasts >= ~1.4 ms on Windows)
             wall = run_clock() - wall_start
             ticks = runner.tick - tick_start
             emit(Progress(min(elapsed / max_duration, 1.0), runner.t, t_start + max_duration, runner.tick, wall,
                           ticks / wall if wall > 0.0 else 0.0,
-                          f"Pulse of {', '.join(pulsed)}: t = {elapsed * 1e15:.1f} fs, field energy "
-                          f'{energy_ratio:.1e} of its peak'))
+                          f"Pulse of {', '.join(pulsed)}: t = {elapsed * 1e15:.1f} fs, {clock.text}"))
             live.update()
             solver_warnings.check()
     except Cancelled:
         stop = 'cancelled'
+    energy_ratio = 1.0 if clock.energy_ratio is None else clock.energy_ratio   # cancelled before the first test
     pulse = {'steps': runner.tick - tick_start, 'simulated_time': runner.t - t_start, 'stop_reason': stop,
              'final_energy_ratio': energy_ratio, 'source_end': source_end}
     if stop == 'cancelled':
@@ -2026,7 +2112,9 @@ def _run_harmonic_pulse(session, pulsed, wavelengths, values, live, emit, contro
     else:
         emit(LogEvent('info', text))
     for name, accumulator in accumulators.items():
-        for message in accumulator.normalize(solvers[name]):
+        with run_times.work(name, 'harmonic fields'):
+            messages = accumulator.normalize(solvers[name])
+        for message in messages:
             emit(LogEvent('warning', message))
     return 'completed', pulse
 
@@ -2110,7 +2198,7 @@ def _numbered_snapshots(session, names, solve, select, reselect, noun, tick_unit
         try:
             if reports:
                 solver.report_eigen_progress(progress)
-            with measured_phase(session, name, solve_phase):
+            with measured_phase(session, name, solve_phase), run_times.work(name, f'{noun}s'):
                 texts[name] = solve(name, solver)
         except Cancelled:
             return 'cancelled', 0
@@ -2156,7 +2244,7 @@ def _numbered_snapshots(session, names, solve, select, reselect, noun, tick_unit
 def _select(session, name, solver, select, key, phase=None):
     """select(solver, key) of physics `name` (measured as run phase `phase` when given), noted as its live selection
     (Session.live_selections: a snapshot read of another selection shows this one again afterwards)."""
-    with measured_phase(session, name, phase):
+    with measured_phase(session, name, phase), run_times.work(name, 'show a solution'):
         select(solver, key)
     session.live_selections[name] = SelectedSolution(select, key)
 
@@ -2487,9 +2575,10 @@ _FREQUENCY_DOMAIN_PARAMS = (
               'of its peak after the source pulse ended.\n\n'
               'Smaller is more accurate and takes longer; 1e-4 is typical, 1e-6 for precise comparisons.',
           help='em_fdtd_* only (harmonic FDTD): the pulse ends once t > 2 t0 and the EM energy over the window '
-               '(checked ~10 times per wall second) is at most auto_shutoff times its running peak, or at '
-               'max_duration. The truncated ring-down errs the harmonic fields by roughly sqrt(auto_shutoff) times '
-               'the ring-down share (more for slowly decaying resonances); 1e-6 for percent-level comparisons.'),
+               '(tested at fixed steps, every 1/8 to 1/32 of the elapsed time) is at most auto_shutoff times its '
+               'running peak, or at max_duration. The truncated ring-down errs the harmonic fields by roughly '
+               'sqrt(auto_shutoff) times the ring-down share (more for slowly decaying resonances); 1e-6 '
+               'for percent-level comparisons.'),
     Param('max_duration', 'float', 2e-12, label='Maximum pulse duration', unit='s', min=0.0, min_exclusive=True,
           tip='Time-domain light only: the longest simulated time of the pulse run; a warning is logged when it, '
               "not 'Pulse shutoff level', ends the run.",
@@ -2577,10 +2666,12 @@ def _selftest_cases():
     from .selftests_interface import INTERFACE_SELFTEST_CASES
     from .selftests_line import LINE_SELFTEST_CASES
     from .selftests_mesh import MESH_SELFTEST_CASES
+    from .selftests_method_compare import METHOD_COMPARE_SELFTEST_CASES   # method_compare (no model run)
     from .selftests_per_mesh import PER_MESH_SELFTEST_CASES   # Session / results per mesh
     from .selftests_picklable_errors import PICKLABLE_ERROR_SELFTEST_CASES   # every exception class (no model run)
     from .selftests_plane_wave import PLANE_WAVE_SELFTEST_CASES   # the plane_wave package (no model run)
     from .selftests_progress import PROGRESS_SELFTEST_CASES   # run_clock: progress across a pause
+    from .selftests_run_times import RUN_TIMES_SELFTEST_CASES   # core.run_times: the record of where the time went
     from .selftests_run_compare import RUN_COMPARE_SELFTEST_CASES   # app_state.run_compare (browser Compare runs)
     from .selftests_quantum_noise import QUANTUM_NOISE_SELFTEST_CASES   # the quantum_noise study skeleton
     from .selftests_resonance_window import RESONANCE_WINDOW_SELFTEST_CASES   # frequency_range 'resonance' (no run)
@@ -2604,7 +2695,9 @@ def _selftest_cases():
             *SAMPLING_SELFTEST_CASES, *SURROGATE_SELFTEST_CASES,
             *SNAPSHOT_SOLUTION_SELFTEST_CASES, *DIFFUSION_ADJOINT_SELFTEST_CASES, *DISPLAY_SELFTEST_CASES,
             *PROGRESS_SELFTEST_CASES, *CANVAS_VIEW_SELFTEST_CASES, *SOLVE_FLOW_TEACHING_SELFTEST_CASES,
-            *RUN_COMPARE_SELFTEST_CASES, *LITHOGRAPHY_SELFTEST_CASES, *FAB_LAYOUT_SELFTEST_CASES,
+            *RUN_TIMES_SELFTEST_CASES, *RUN_COMPARE_SELFTEST_CASES, *METHOD_COMPARE_SELFTEST_CASES,
+            *LITHOGRAPHY_SELFTEST_CASES,
+            *FAB_LAYOUT_SELFTEST_CASES,
             *LAYOUT_IMPORT_SELFTEST_CASES, *LAYOUT_RULES_SELFTEST_CASES,
             *QUANTUM_NOISE_SELFTEST_CASES, *RESONANCE_WINDOW_SELFTEST_CASES, *APP_SELFTEST_CASES,
             *RCWA_SELFTEST_CASES, *PLANE_WAVE_SELFTEST_CASES, *PICKLABLE_ERROR_SELFTEST_CASES)
@@ -2760,6 +2853,7 @@ class _SnapshotRecorder:
         self._stored_bytes = _snapshot_bytes(session.snapshots)
         self.full = False
 
+    @run_times.timed(run_times.OUTPUT_STEP, 'snapshots')
     def record(self, final=False, label=None, blank_physics=(), wavelength=None, selections=None):
         """Store the current state, labelled e.g. 'lambda = 1550 nm' (skipped once full unless final); the fields of
         blank_physics are NaN (they hold a solution other than the label's, e.g. fewer modes). The derived series
@@ -2950,6 +3044,7 @@ class _LiveFeed:
         self._timeseries = _result_features(session, ('timeseries',)) if control.live_results else []
         self._rejected_request = None
 
+    @run_times.timed(run_times.OUTPUT_STEP, 'live view')
     def update(self, final=False):
         """Emit what is due (everything when final)."""
         now = time.perf_counter()
@@ -3043,9 +3138,10 @@ def _physics_text(session, name):
 
 def _read_sources(physics):
     """read_sources() of every SourceReadingSolver of {name: solver} (solver_hooks), once all of them have solved."""
-    for solver in physics.values():
+    for name, solver in physics.items():
         if isinstance(solver, SourceReadingSolver):
-            solver.read_sources()
+            with run_times.work(name, 'read the sources'):
+                solver.read_sources()
 
 
 class _SolverWarnings:
@@ -3073,16 +3169,20 @@ class _SolverWarnings:
 
 class _WarningLog:
     """emit callback of one run_study: passes every event on and remembers the messages, so that what the computed
-    results of its sessions have to say is told once (tell_result_warnings)."""
+    results of its sessions have to say is told once (tell_result_warnings). A StudyFailed gets the record of times
+    (core.run_times.RunTimes), wherever it comes from."""
 
-    def __init__(self, emit):
+    def __init__(self, emit, times=None):
         self._emit = emit
+        self._times = times
         self._messages = {}       # message -> level, but for those of tell()
         self._told = {}           # lines of tell() -> level: equal texts of two results are two lines
 
     def __call__(self, event):
         if isinstance(event, LogEvent) and self._messages.get(event.message) != 'warning':
             self._messages[event.message] = event.level
+        if self._times is not None and isinstance(event, StudyFailed):
+            event.run_times = self._times.record()
         self._emit(event)
 
     @property
@@ -3147,6 +3247,7 @@ class _FixedPointMonitor:
                 component = 'T_rise'
             self._fields.append((renderer, component, renderer.device_field(component).copy()))
 
+    @run_times.timed(run_times.COUPLINGS_STEP, 'change of the fields')
     def relative_change(self):
         """max over fields of max|f_new - f_old| / max(max|f_new|, 1e-30) (fused reductions: no window-sized
         temporaries; NaN propagates); keeps f_new as f_old."""
@@ -3236,14 +3337,17 @@ def _gauss_seidel_sweep(runner, order, schedule, before_step=None):
     """step(0.0, inf) of each physics in order (before_step(name) first), each coupling apply_now'd as soon as all its
     sources in order stepped."""
     for coupling in schedule[0]:
-        coupling.apply_now(runner.physics)   # every solver: a material update notifies all of them
+        with coupling_span(coupling):
+            coupling.apply_now(runner.physics)   # every solver: a material update notifies all of them
     for index, name in enumerate(order, start=1):
         if before_step is not None:
             before_step(name)
-        runner.physics[name].step(0.0, math.inf)
+        with run_times.work(name):
+            runner.physics[name].step(0.0, math.inf)
         runner.solved.add(name)
         for coupling in schedule[index]:
-            coupling.apply_now(runner.physics)
+            with coupling_span(coupling):
+                coupling.apply_now(runner.physics)
 
 
 def _is_loop_back(coupling, index, position):
@@ -3519,6 +3623,69 @@ def _next_chunk_ticks(chunk_ticks, ticks_done, seconds):
     if ticks_done == 0 or seconds <= 0.0:
         return chunk_ticks
     return max(1, min(4 * chunk_ticks, int(ticks_done * _CHUNK_SECONDS / seconds)))
+
+
+class _PulseClock:
+    """Chunks and end of one pulse. The field energy is tested at ticks that follow from dt, the source's end and the
+    energies of the earlier tests alone, never at the chunk ends, whose ticks follow the wall time (_next_chunk_ticks):
+    two runs of a model, on a slow or a fast machine, end at the same tick. Tests, at whole blocks of
+    _PULSE_TICK_BLOCK ticks: _PULSE_SOURCE_TESTS over the second half of the source, the last at its end, then after a
+    share of the elapsed ticks (_PULSE_TEST_SHARES: smaller, the nearer the energy is to the level). decayed: the
+    source has ended and the energy is <= auto_shutoff x the largest one tested."""
+
+    def __init__(self, source_end, max_duration, dt, auto_shutoff):
+        self.source_ticks = max(1, math.ceil(source_end / dt))
+        self.last_tick = max(1, math.ceil(max_duration / dt * (1.0 - 1e-9)))
+        self.auto_shutoff = auto_shutoff
+        self.ticks = 0             # done
+        self.stop = None           # 'decayed' | 'max_duration'
+        self.peak_energy = 0.0
+        self.energy_ratio = None   # of the latest test (None: none yet)
+        self._next_test = min(self._whole_blocks(self.source_ticks / 2), self.last_tick)
+        self._chunk_ticks = 1
+
+    @staticmethod
+    def _whole_blocks(ticks) -> int:
+        return math.ceil(ticks / _PULSE_TICK_BLOCK) * _PULSE_TICK_BLOCK
+
+    def next_chunk(self) -> int:
+        """Ticks of the next chunk: ~0.1 s of wall time, rounded to a whole share of the ticks up to the next test."""
+        left = self._next_test - self.ticks
+        chunk = math.ceil(left / max(1, round(left / self._chunk_ticks)))
+        return chunk if chunk < _PULSE_TICK_BLOCK else min(self._whole_blocks(chunk), left)
+
+    def advanced(self, ticks) -> bool:
+        """Book a chunk that ran; True when the energy is due now (tested)."""
+        self.ticks += ticks
+        if self.ticks > self._next_test:
+            raise RuntimeError(f'pulse: tick {self.ticks} is past the energy test at tick {self._next_test}')
+        return self.ticks == self._next_test
+
+    def tested(self, energy) -> None:
+        """The energy at a due tick: ratio, stop and the next test."""
+        self.peak_energy = max(self.peak_energy, energy)
+        self.energy_ratio = ratio = energy / self.peak_energy if self.peak_energy > 0.0 else 0.0
+        if self.ticks >= self.source_ticks and ratio <= self.auto_shutoff:
+            self.stop = 'decayed'
+        elif self.ticks >= self.last_tick:
+            self.stop = 'max_duration'
+        elif self.ticks < self.source_ticks:
+            spacing = max(self.source_ticks / (2 * (_PULSE_SOURCE_TESTS - 1)), 2 * _PULSE_TICK_BLOCK)
+            self._next_test = min(self._whole_blocks(min(self.ticks + spacing, self.source_ticks)), self.last_tick)
+        else:
+            share = next(share for above, share in _PULSE_TEST_SHARES if ratio > above * self.auto_shutoff)
+            spacing = max(share * self.ticks, 2 * _PULSE_TICK_BLOCK)
+            self._next_test = min(self._whole_blocks(self.ticks + spacing), self.last_tick)
+
+    def timed(self, ticks, seconds) -> None:
+        """The wall time of the chunk that ran, for the length of the next one."""
+        self._chunk_ticks = _next_chunk_ticks(self._chunk_ticks, ticks, seconds)
+
+    @property
+    def text(self) -> str:
+        """'field energy 1.2e-03 of its peak' of the latest test, for the progress line."""
+        return ('the source is on' if self.energy_ratio is None
+                else f'field energy {self.energy_ratio:.1e} of its peak')
 
 
 def _next_output_time(t_now, t_start, output_interval, dt_sync):
