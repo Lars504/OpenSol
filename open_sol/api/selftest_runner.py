@@ -3,13 +3,13 @@ with an analytic comparison): planning, cache reuse, run records (timing, VRAM, 
 import copy
 import itertools
 import math
-import os
 import time
 import traceback
 import warnings
 from pathlib import Path
 
 from .. import __version__
+from ..app_state.examples import model_files
 from ..core import gpu_memory
 from ..core.run_times import checked_level
 from ..io.model_io import load_model
@@ -27,6 +27,7 @@ from ..model.spec import SolverSpec
 from ..model.structure_index import CONVENTIONS_PATH, STRUCTURE_INDEX_PATH, structure_index_text
 from ..model.templates import template_entries, template_model
 from ..model.validate import validate
+from ..times_report import history_store
 from ..times_report import records as times_records
 from .common import API_REFERENCE_PATH, _as_spec, _error_text, _issue_record
 from .run_pipeline import _LIVE_RESULTS_WARNING_PATTERN, _final_state_only, run
@@ -101,6 +102,7 @@ class _SelftestPlan:
         return [] if failure is None else [failure]
 
 
+@history_store.paused()
 def selftest(out_dir=None, names=None, progress=None, heavy=False, reset=False, timing='basic',
              all_examples=False) -> dict:
     """Built-in CPU cases, then the registered cases, never timed first, then by last wall time (names: only those,
@@ -164,8 +166,11 @@ def selftest(out_dir=None, names=None, progress=None, heavy=False, reset=False, 
             with default_disk_cache_off(), DependencyTrace() as trace:
                 record = _registered_case(case, out_dir, available_backends, registry, timing)
             if record is not None:
+                case_runs = _case_runs(record)
+                _keep_history(case_runs, lambda variant, run_name, spec: history_store.selftest_origin(
+                    case.name, run_name, spec, variant is None), warnings)
                 if times_log is not None:
-                    times_log.add(times_records.SELFTEST, case.name, record, _case_runs(record))
+                    times_log.add(times_records.SELFTEST, case.name, record, case_runs)
                 run_records = [*record['runs'].values(), *(run for variant in (record.get('variants') or {}).values()
                                                            for run in variant['runs'].values())]
                 record['time_estimate'] = _time_estimate_after(before, run_records, record['wall_time'])
@@ -222,6 +227,23 @@ def _times_log(out_dir, subset, timing, available_backends, cache):
     if out_dir is None:
         return None
     return times_records.TimesLog(out_dir, subset, timing, 'gpu' in available_backends, cache.environment)
+
+
+def _keep_history(runs, origin_of, warnings):
+    """Add the timed runs [(variant or None, run name, model file, run record)] of a test to the run history of this
+    machine and take what only it needs out of their records; origin_of(variant, run name, spec) -> Origin. What fails is
+    told once at the end."""
+    for variant, run_name, _model, entry in runs:
+        kept = entry.pop('history', None)
+        if kept is None or not entry.get('times'):
+            continue
+        try:
+            history_store.add_record(origin_of(variant, run_name, kept['spec']), entry['times'], entry.get('run_status')
+                                     or entry['status'], 'selftest', kept['machine'], kept['versions'])
+        except Exception as exc:   # no reason to end a self-test of hours
+            text = f'runs are missing in the run history: {_error_text(exc)}'
+            if text not in warnings:
+                warnings.append(text)
 
 
 def _case_runs(record):
@@ -456,15 +478,6 @@ def _templates_validate_case(registry, record):
         record['message'] = f"validation errors in the templates {', '.join(details)}"
 
 
-def _example_model_paths():
-    """Sorted examples/**/*.json, skipping CLI run directories ('*_out') and hidden folders (the GUI catalog's rule)."""
-    model_paths = []
-    for folder, subfolder_names, file_names in os.walk(EXAMPLES_DIR):
-        subfolder_names[:] = [name for name in subfolder_names if not (name.endswith('_out') or name.startswith('.'))]
-        model_paths.extend(Path(folder) / name for name in file_names if name.endswith('.json'))
-    return sorted(model_paths)
-
-
 @_builtin_case('examples_validate', 'Examples validate',
                'Every model file under examples/ (GUI Examples menu) loads and validates without errors '
                '(CPU); an error only from an optional package / program missing on this machine (gmsh, '
@@ -474,7 +487,7 @@ def _examples_validate_case(registry, record):
     """Built-in case: every examples/**/*.json loads and validates without errors (passes without an examples
     folder, e.g. an installed package); files whose only errors are Issue.missing_package ones go to 'not_checked'."""
     details, not_checked = {}, {}
-    model_paths = _example_model_paths() if EXAMPLES_DIR.is_dir() else []
+    model_paths = model_files()
     for path in model_paths:
         relative_path = path.relative_to(EXAMPLES_DIR).as_posix()
         try:
@@ -802,9 +815,12 @@ def _selftest_run(spec, run_dir, max_wall_time, timing='basic'):
 
 def _run_times(summary, spec):
     """{'times': the times_report.records.run_record of a run} or, when it cannot be made, {'times': None,
-    'times_problem': why}: said at the end, no reason to end a self-test of hours."""
+    'times_problem': why}: said at the end, no reason to end a self-test of hours. 'history': what _keep_history needs."""
     try:
-        return {'times': times_records.run_record(summary, {item.name: item.type for item in spec.physics})}
+        machine = dict((summary.get('run_times') or {}).get('machine') or {})
+        versions = machine.pop('versions', {})
+        return {'times': times_records.run_record(summary, {item.name: item.type for item in spec.physics}),
+                'history': {'spec': spec, 'machine': machine, 'versions': versions}}
     except Exception as exc:
         return {'times': None, 'times_problem': _error_text(exc)}
 
@@ -1014,6 +1030,7 @@ def _device_record(backend=None):
 
 
 # ---- analytic examples (selftest --examples) ----
+@history_store.paused()
 def selftest_examples(out_dir=None, names=None, progress=None, reset=False, timing='basic', all_examples=False) -> dict:
     """run() every examples/**/*.json with a derived reference or an analytic curve (names: only these, relative
     paths or stems) once, on its own backend (one setting backend 'gpu' is skipped without a usable GPU) -> the
@@ -1110,7 +1127,7 @@ def _run_examples(out_dir, examples_plan, plan, cache, start, times_log=None, ti
                 plan.start()
             else:
                 entry['before'] = _specs_time_estimate([entry['spec'].copy()], get_registry(), save_arrays=False)
-                record, units = _planned_example(entry, plan, out_dir, times_log, timing)
+                record, units = _planned_example(entry, plan, out_dir, times_log, timing, report_warnings)
                 if cache is not None:
                     cache.store('examples', entry['cache_key'], record, units, entry['model_hash'])
             records.append(record)
@@ -1118,7 +1135,7 @@ def _run_examples(out_dir, examples_plan, plan, cache, start, times_log=None, ti
         if examples_plan['unreferenced']:
             plan.begin(examples_plan['unreferenced_phase'])
         for entry in examples_plan['unreferenced']:
-            record, _units = _planned_example(entry, plan, out_dir, times_log, timing)
+            record, _units = _planned_example(entry, plan, out_dir, times_log, timing, report_warnings)
             record['status'] = 'no_reference'   # nothing to compare: a run that did not complete says so in its message
             unreferenced.append(record)
             plan.finish(record['wall_time'], record)
@@ -1154,7 +1171,7 @@ def _run_examples(out_dir, examples_plan, plan, cache, start, times_log=None, ti
     return report
 
 
-def _planned_example(entry, plan, out_dir, times_log, timing):
+def _planned_example(entry, plan, out_dir, times_log, timing, warnings):
     """Run one planned example entry with its estimate entry['before'] -> (its record, the code units it used)."""
     plan.start(entry['before'])
     from ..fem.gmsh3d import default_disk_cache_off   # entered before the trace (no gmsh disk hits)
@@ -1164,15 +1181,17 @@ def _planned_example(entry, plan, out_dir, times_log, timing):
     record['time_estimate'] = _time_estimate_after(entry['before'], [record], record['wall_time'])
     _fail_on_broken_recipe(record, entry['before'])
     _set_worst_deviations(record, [record])
+    runs = [(None, None, str(entry['path']), record)]
+    _keep_history(runs, lambda _variant, _run, spec: history_store.origin(spec, entry['path'], even_paused=True), warnings)
     if times_log is not None:
-        times_log.add(times_records.EXAMPLE, entry['relative_path'], record, [(None, None, str(entry['path']), record)])
+        times_log.add(times_records.EXAMPLE, entry['relative_path'], record, runs)
     return record, trace.units()
 
 
 def _selected_example_paths(names):
     """examples/**/*.json (the examples_validate rule), only those named (relative path with or without .json, or
     stem) when names is given; KeyError for a name matching none."""
-    model_paths = _example_model_paths() if EXAMPLES_DIR.is_dir() else []
+    model_paths = model_files()
     if names is None:
         return model_paths
     names = [names] if isinstance(names, str) else list(names)

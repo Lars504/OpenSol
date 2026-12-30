@@ -367,6 +367,7 @@ class ModelDocument(SpecEstimates):
         self.registry = registry
         self.spec = None
         self.path = None
+        self._opened_from = None             # model file an untitled document was read from (new_from_file)
         self.dirty = False
         self.current_node = ('model',)
         self.geometry_group = ()             # >= 2 object names selected together, current_node's among them; else ()
@@ -406,6 +407,7 @@ class ModelDocument(SpecEstimates):
             self.geometry_group = ()
             self.selected_on_canvas = False
             self._element_counts = {}
+            self._opened_from = None
             self._set_path(path)
             self._set_dirty(False)
             self.replaced.emit()
@@ -480,6 +482,25 @@ class ModelDocument(SpecEstimates):
         if source_folder is not None:
             spec.source_folder = source_folder
         self.set_spec(spec, path=None)
+        self._opened_from = os.path.abspath(path)
+
+    @property
+    def history_file(self):
+        """The model file whose run history belongs to the document: its own, else the one it was opened from (also when it
+        was edited since: run_origin); None for a new model."""
+        return self.path or self._opened_from
+
+    def run_origin(self):
+        """What a run of the document is a run of in the run history (times_report.history_store.Origin): its file, or the
+        example it was opened from as long as it still is that example (another solver is no change); else None."""
+        from ..times_report import history_store
+        from .examples import is_example_file
+        if self.path is not None:
+            return history_store.origin(self.spec, self.path)
+        if self._opened_from is None or not is_example_file(self._opened_from):
+            return None
+        source = history_store.origin(self.spec, self._opened_from)
+        return source if source is not None and source.as_file else None
 
     def save(self, path=None):
         """Write the model to path (default: the current file) and mark it clean; ValueError when there is no file."""

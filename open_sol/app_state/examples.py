@@ -57,6 +57,17 @@ def markdown_plain_text(text):
     return _MARKDOWN_EMPHASIS.sub(r'\2', text)
 
 
+def model_files(directory=EXAMPLES_DIR) -> list:
+    """Sorted *.json files below `directory`, skipping CLI run directories and hidden folders."""
+    directory, model_paths = Path(directory), []
+    if not directory.is_dir():
+        return []
+    for folder, subfolder_names, file_names in os.walk(directory):
+        subfolder_names[:] = [name for name in subfolder_names if _listed_folder(name)]   # pruned in place
+        model_paths.extend(Path(folder) / name for name in file_names if name.endswith('.json'))
+    return sorted(model_paths)
+
+
 def _listed_folder(name):
     """False for CLI run directories and hidden folders."""
     return not (name.endswith(_RUN_DIR_SUFFIX) or name.startswith('.'))
@@ -144,7 +155,7 @@ class ExampleCatalog:
         if not self.directory.is_dir():
             return []
         names = [entry.name for entry in os.scandir(self.directory)
-                 if entry.is_dir() and _listed_folder(entry.name) and self._model_files(Path(entry.path))]
+                 if entry.is_dir() and _listed_folder(entry.name) and model_files(entry.path)]
         labelled = [(name, _FOLDER_LABELS.get(name, name.replace('_', ' ').capitalize())) for name in names]
         return sorted(labelled, key=lambda item: (item[0] == MULTIPHYSICS_FOLDER, item[1].casefold()))
 
@@ -155,7 +166,7 @@ class ExampleCatalog:
         gmsh per file and would stall the menu; a model is checked when opened."""
         listed, newly_unreadable = [], []
         with self._lock:
-            for path in self._model_files(self.directory / folder_name):
+            for path in model_files(self.directory / folder_name):
                 try:
                     file_stat = path.stat()
                 except OSError:
@@ -176,17 +187,6 @@ class ExampleCatalog:
                                          example.n_physics_types, example.group.casefold(), example.title.casefold(),
                                          example.relative_path))
         return listed, newly_unreadable
-
-    @staticmethod
-    def _model_files(directory):
-        """Sorted *.json files below `directory`, skipping CLI run directories and hidden folders."""
-        if not directory.is_dir():
-            return []
-        model_paths = []
-        for folder, subfolder_names, file_names in os.walk(directory):
-            subfolder_names[:] = [name for name in subfolder_names if _listed_folder(name)]   # pruned in place
-            model_paths.extend(Path(folder) / name for name in file_names if name.endswith('.json'))
-        return sorted(model_paths)
 
     def _relative(self, path):
         return path.relative_to(self.directory).as_posix()
