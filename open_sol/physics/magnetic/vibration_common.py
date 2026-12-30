@@ -37,6 +37,7 @@ from ...core.harmonic_probe import HarmonicProbeRecord
 from ...core.model_check import model_check_of
 from ...core.power_balance import DrivenPowerBalance, DrivenPowerRecords
 from ...core.solver_base import quasi_static_step
+from ...solvers.arpack_shift_invert import arpack_start
 from .vibration_system import LinearMagnetoelasticLaw, magnetostrictive_law
 
 DISCRETIZATIONS = {'linear': 1, 'quadratic': 2}
@@ -128,7 +129,7 @@ class VibrationStudies(DrivenPowerRecords):
     axisymmetric = False
     tones = TONES               # rows of _held_ac and _load_ac
     permeability_names = ('mu_dc_xx', 'mu_dc_yy')
-    eigen_start_seed = None     # seed of the Lanczos start vector (None: ARPACK's own)
+    eigen_start_seed = None     # seed of the Lanczos start vector (None: arpack_start's)
 
     # --- set-up ----------------------------------------------------------------
     def _check_settings(self, positive=(), non_negative=()) -> None:
@@ -649,7 +650,8 @@ class VibrationStudies(DrivenPowerRecords):
                         else np.random.default_rng(self.eigen_start_seed).standard_normal(mechanical.size))
         try:
             values, vectors = scipy.sparse.linalg.eigsh(placeholder, k=count, M=mass, sigma=shift, which='LM',
-                                                        OPinv=operator_inverse, v0=start_vector)
+                                                        OPinv=operator_inverse,
+                                                        **arpack_start(mechanical.size, start_vector))
             if np.any(values <= 0.0):
                 raise ValueError(f'{self._label()}: non-positive omega^2 {values}: a rigid motion the supports leave, '
                                  'or a bias that is not stable')

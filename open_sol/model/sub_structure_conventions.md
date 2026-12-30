@@ -510,6 +510,8 @@ Masks and paint order:
   listed in the table's `failed`, the status stays 'completed' (api: 'partial', CLI exit 1).
 - Study loops of several builds: every item goes through `study._build_and_run`, one `_collect_baseline` around the
   whole loop (never nested), sweep tables through `_SweepTable`. A new loop uses them, never a copy.
+- Time loops run chunks of ~0.1 s wall time, for progress, live view and cancel only. An end criterion is tested at
+  ticks of the model: a pulse by `_PulseClock`, a rule of a solver by `runner.advance(until=)` (host-only, every tick).
 - Loops that stop on a cancel between items test `control.checkpoint_cancelled(service)`.
 - Timing: such a loop sums ticks, seconds and time_check by `study.summed_runs`; `run_study` sums the builds
   (`build_seconds_total`). Otherwise the time split shows the last run only.

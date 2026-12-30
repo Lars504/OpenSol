@@ -30,6 +30,7 @@ from ...core.monitors import FieldProbe
 from ...core.renderer import FieldInfo, PhysicsRenderer
 from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from ...model.schema import FREQUENCY_RESPONSE_STUDY
+from ...solvers.arpack_shift_invert import arpack_start
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
 from .buckling_loads import SplitLoads, require_stable, split_pencil
 from .final_temperature import FinalTemperature
@@ -750,7 +751,7 @@ class BeamPhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, PhysicsSo
             factor = equilibrated_superlu(stiffness)
             inverse = scipy.sparse.linalg.LinearOperator(stiffness.shape, matvec=factor.solve, dtype=np.float64)
             mu, vectors = scipy.sparse.linalg.eigsh(pencil.tocsc(), k=wanted, M=stiffness.tocsc(), Minv=inverse,
-                                                    which='LA')
+                                                    which='LA', **arpack_start(free.size))
             converged = mu.size
         top = float(np.max(np.abs(mu))) if mu.size else 0.0
         positive = np.flatnonzero(mu > MU_FLOOR * top)

@@ -41,6 +41,7 @@ from ...core.renderer import FieldInfo
 from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from ...fem.assembly import scatter_local
 from ...fem.renderer import FEMFieldRenderer
+from ...solvers.arpack_shift_invert import arpack_start
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
 from .buckling_loads import require_stable, split_pencil
 from .final_temperature import FinalTemperature
@@ -882,7 +883,8 @@ class MindlinPlatePhysics(FrequencyResponse, FinalTemperature, PhysicsSolver):
         inverse = scipy.sparse.linalg.LinearOperator(stiffness.shape, matvec=lambda b: host_solve(factor, b,
                                                                                                     self._label()),
                                                      dtype=np.float64)
-        mu, vectors = scipy.sparse.linalg.eigsh(pencil, k=wanted, M=stiffness, Minv=inverse, which='LA')
+        mu, vectors = scipy.sparse.linalg.eigsh(pencil, k=wanted, M=stiffness, Minv=inverse, which='LA',
+                                                **arpack_start(stiffness.shape[0]))
         top = float(np.max(np.abs(mu))) if mu.size else 0.0
         positive = np.flatnonzero(mu > MU_FLOOR * top)
         order = positive[np.argsort(-mu[positive])][:count]

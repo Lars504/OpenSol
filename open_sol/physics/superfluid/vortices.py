@@ -101,6 +101,7 @@ import numpy as np
 
 from ...core.constants import K_B
 from ...model.definition_quantum import noticed_heating
+from ...solvers.arpack_shift_invert import arpack_start
 from .crests import mode_crests
 from .laws import CIRCULATION_QUANTUM, NoFiniteFilm, third_sound_speed
 from .modes import EXTRA_PAIRS, MULTIPLET_TOLERANCE, solve_film_modes
@@ -783,8 +784,8 @@ class FilmVortices:
             restoring = space.combine((1.0, restoring), (1.0, self._rest_edges.matrix()))
         mobile = helium.density * mobile_fractions(local_helium(solver, quadrature=True), local)[0]
         softened = space.mass(mobile ** 2 * square / self.mass_at_quadrature)
-        largest = eigsh(softened.tocsc(), k=1, M=restoring.tocsc(), which='LA', v0=np.ones(space.n_dofs),
-                        return_eigenvectors=False)
+        largest = eigsh(softened.tocsc(), k=1, M=restoring.tocsc(), which='LA',
+                        return_eigenvectors=False, **arpack_start(space.n_dofs, np.ones(space.n_dofs)))
         return math.sqrt(max(largest[0], ratios[slow].max(initial=0.0)))
 
     def _couple(self, film) -> None:
