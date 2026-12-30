@@ -186,6 +186,7 @@ def _check_run_history(checks, folder):
     from ..io.model_io import save_model
     from ..times_report import history, history_output, history_store as store
     from ..times_report.records import run_record
+    from .selftest_cache import QUICK_TRACE
     from .spec import DomainSpec, ModelSpec, PhysicsSpec, SolverSpec
     file = folder / 'slab.json'
     spec = ModelSpec(domain=DomainSpec(size_x=1.0, size_y=1.0), physics=[PhysicsSpec('heat', 'heat')])
@@ -237,6 +238,18 @@ def _check_run_history(checks, folder):
         for thread in threads:
             thread.join()
         checks.add('history_at_once', before == 0 and len(store.rows("status = 'cancelled'")) == 2)
+    slower = copy.deepcopy(record)
+    for step in slower['steps'].values():
+        next(iter(step['phases'].values()))['seconds'] += 1.0
+    with mock.patch.dict(os.environ, {store.VARIABLE: str(folder / 'selftest.sqlite')}):
+        found = []
+        for via, times, trace in (('run', record, None), ('selftest', slower, QUICK_TRACE), ('selftest', record, 'sys.settrace')):
+            store.add_record(store.origin(spec, file, even_paused=True), times, store.COMPLETED, via, {'cpu': 'this'},
+                             {'call_trace': trace}, process='one', warm=True)
+            found.append(newest()['against_previous'])
+        checks.add('history_selftest_solvers', [entry['verdict'] for entry in found[1:]] == 2 * [history.NOT_COMPARABLE]
+                   and [step['step'] for step in found[1]['steps']] == [_STEP] and found[2]['steps'] == []
+                   and [entry['what'] for entry in found[2]['differs'] if entry['blocks']] == ['trace'], found)
     with mock.patch.dict(os.environ, {store.VARIABLE: 'off'}):
         checks.add('history_off', add(spec, 1.0) is None and history.query()['models'] == [])
 
@@ -267,7 +280,8 @@ TIMES_REPORT_SELFTEST_CASES = (
                     'costs, exponents 1 and 1.5 are read back (none from four sizes), prices three times too low, '
                     'unusual iterations, changes against the run before and on another machine, the history kept and a '
                     'line cut off. The run history: another solver is the same problem and another size is not, first, '
-                    'previous and current run, a change beyond the scatter, nothing said across machines, stopped runs, '
+                    'previous and current run, a change beyond the scatter, nothing said across machines, only the solvers '
+                    'of a self-test against those of a plain run, stopped runs, '
                     'two writers at once. error = number of failed sub-checks, tolerance 0.',
         specs=no_runs,
         check=_check_times_report,

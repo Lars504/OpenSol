@@ -3,8 +3,9 @@ of the GUI and `times --history` show.
 
 `query` returns plain JSON data; its keys are read by agents and by the page: add, never rename. A run is compared with
 an earlier one only on the same machine, mesh size and timing level, the first run of a program (which compiles) only with
-another first one, and one of a self-test (which traces) only with another of a self-test: otherwise the verdict is 'not comparable' and `differs` says why. What counts as noise comes from
-runs of the same program in the history, where there are enough."""
+another first one, and one of a self-test (fewer snapshots) only with another of a self-test: otherwise the verdict is
+'not comparable' and `differs` says why. Of a self-test and a plain run that differ in nothing else the solver steps are
+compared (`steps`). What counts as noise comes from runs of the same program in the history, where there are enough."""
 import math
 import time
 from pathlib import Path
@@ -71,7 +72,8 @@ def query(model=None, module=None, steps=True, models=None, name='chosen models'
              size, size_kind}}, iterations, memory_bytes, device_bytes, unconverged (solves that missed their tolerance), cells, ran {solver box: method}, via, warm (not
              the first run of its program), timing, version, commit, uncommitted, machine {cpu, gpu, threads}, libraries}
     against: {verdict (VERDICTS), ratio (now / before), difference_seconds, differs [{what, text, blocks}], steps [{step,
-             title, seconds_before, seconds, ratio, verdict, iterations_before, iterations}] (those that changed)}
+             title, seconds_before, seconds, ratio, verdict, iterations_before, iterations}] (those that changed; of a
+             self-test and a plain run only solver steps, though the verdict is 'not comparable')}
     summary: {models, verdicts {verdict: count of the series as written, against the previous run}, against_previous,
              against_first {models, seconds_before, seconds} (sums over what can be compared)}"""
     if sum(item is not None for item in (model, module, models)) > 1:
@@ -244,10 +246,14 @@ def _against(before, now, band) -> dict:
     differs = _differs(before, now)
     result.update(ratio=_ratio(before['seconds'], now['seconds']), differs=differs,
                   difference_seconds=tables.short(now['seconds'] - before['seconds']))
-    if any(entry['blocks'] for entry in differs):
+    blocked, step_band = {entry['what'] for entry in differs if entry['blocks']}, max(band, tables.CHANGE_BAND)
+    if blocked == {'via'}:   # its solvers do the same work, its results and model checks do not
+        solvers = [{key: step for key, step in run['steps'].items() if key.startswith('solver:')} for run in (before, now)]
+        return {**result, 'verdict': NOT_COMPARABLE, 'steps': _changed_steps(*solvers, step_band)}
+    if blocked:
         return {**result, 'verdict': NOT_COMPARABLE}
     return {**result, 'verdict': _verdict(before['seconds'], now['seconds'], band),
-            'steps': _changed_steps(before['steps'], now['steps'], max(band, tables.CHANGE_BAND))}
+            'steps': _changed_steps(before['steps'], now['steps'], step_band)}
 
 
 def _verdict(before, now, band) -> str:
@@ -304,7 +310,7 @@ def _differs(before, now) -> list:
     elif before['uncommitted'] or now['uncommitted']:
         tell('version', f'program files differ from commit {now["commit"]}')
     libraries = [f'{name} {before["libraries"][name]} before, {version} now' for name, version in now['libraries'].items()
-                 if before['libraries'].get(name, version) != version and name != 'open_sol']
+                 if before['libraries'].get(name, version) != version and name not in ('open_sol', 'call_trace')]
     if libraries:
         tell('libraries', '; '.join(libraries))
     if before['warm'] != now['warm']:
@@ -312,9 +318,13 @@ def _differs(before, now) -> list:
                      f"{'now' if now['warm'] else 'before'}: the first one also compiles", True)
     if (before['via'] == 'selftest') != (now['via'] == 'selftest'):
         tell('via', f"by {'the self-test' if before['via'] == 'selftest' else 'a run'} before, by "
-                    f"{'the self-test' if now['via'] == 'selftest' else 'a run'} now: a self-test traces the code it runs "
-                    'and keeps fewer snapshots', True)
-    elif (before['via'] == 'gui') != (now['via'] == 'gui'):
+                    f"{'the self-test' if now['via'] == 'selftest' else 'a run'} now: a self-test keeps fewer "
+                    'snapshots, so at most the solver steps are compared', True)
+    slow = [store.slowly_traced(run['via'], run['libraries']) for run in (before, now)]
+    if slow[0] != slow[1]:
+        tell('trace', f"the self-test {'before' if slow[0] else 'now'} was told every call of a function, which is slower",
+             True)
+    if (before['via'] == 'gui') != (now['via'] == 'gui') and 'selftest' not in (before['via'], now['via']):
         tell('via', f"in the GUI {'before' if before['via'] == 'gui' else 'now'}, which draws meanwhile, and not "
                     f"{'now' if before['via'] == 'gui' else 'before'}")
     return found
