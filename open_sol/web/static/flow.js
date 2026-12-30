@@ -29,6 +29,8 @@
   const MIN_DRAG_PX = 3;
   const NARROW_PX = 900;             // below: the cards alone, the chart behind 'Show chart', no details
   const RUN_HOLD_MS = 2500;          // the last running step stays marked this long after the job's status clears
+  const MEASUREMENTS = [['Every step apart (waits for the graphics card after each one)', 'split'],
+                        ['With a table of the functions of the program', 'functions']];
   const REFRESH_EVENTS = ['issues', 'built', 'build_failed', 'study_finished', 'study_failed'];
   const SOLO = new URLSearchParams(location.search).get('view') === 'flow';   // 'Open in its own tab'
 
@@ -321,6 +323,8 @@
       showDetails(reply.details, reply.selected);
       markRunning();
       if (!F.opened && F.chart.clientWidth) { F.opened = true; zoomWidth(); } else applyTransform();
+      if (F.reveal && F.reveal === reply.selected) { revealBox(F.reveal); linkCards(F.reveal, true); }
+      F.reveal = null;
     } catch (error) {
       F.chart.replaceChildren();
       F.details.replaceChildren(h('div', { class: 'flow-error', text: `The solve flow could not be drawn: ${error.message || error}` }));
@@ -621,11 +625,17 @@
   function measureMenu() {
     if (F.menuShown) return;   // the press that closed it
     const place = F.measureButton.getBoundingClientRect();
-    OS.menu([{ label: 'Every step apart (waits for the graphics card after each one)', enabled: true,
-               run: () => computeTimed('split') },
-             { label: 'With a table of the functions of the program', enabled: true,
-               run: () => computeTimed('functions') }],
-            place.left, place.bottom + 2, F.measureButton);
+    OS.menu(measureEntries(), place.left, place.bottom + 2, F.measureButton);
+  }
+
+  const measureEntries = () => MEASUREMENTS.map(([label, timing]) => ({ label, enabled: true, run: () => computeTimed(timing) }));
+
+  function show(key) {   // from another panel: the box `key` ('': none), once the chart of the open model is drawn
+    F.selected = key || null;
+    F.reveal = key || null;
+    F.dirty = true;
+    OS.showPanel('flow');
+    refresh();
   }
 
   async function computeTimed(timing) {
@@ -712,6 +722,7 @@
       } });
     for (const type of REFRESH_EVENTS) OS.on(type, schedule);
     OS.on('run_status', onRunStatus);
+    window.solveFlow = { show, measureEntries };   // performance.js: a box of the chart, the runs timed in detail
   }
 
   start();

@@ -186,12 +186,60 @@ def _raises(kind, function) -> bool:
     return False
 
 
+def _check_performance_page(checks, folder):
+    """The Performance page of the browser: one model twice as slow and one on another machine, through its routes."""
+    import os
+    import threading
+    from types import SimpleNamespace
+    from unittest import mock
+    from ..app_state import run_history_view as view
+    from ..io.model_io import save_model
+    from ..times_report import history, history_store as store
+    from ..times_report.records import run_record
+    from ..web import performance_api
+    from .spec import DomainSpec, ModelSpec, PhysicsSpec
+    record, routes = run_record(_summary(100), {'heat': 'heat'}), {}
+    app = SimpleNamespace(static_scripts=[], doc_lock=threading.Lock(), document=SimpleNamespace(history_file=None),
+                          route=lambda method, path, handler, exact: routes.__setitem__(path, handler))
+    performance_api.register(app)
+
+    def get(**choices):
+        return routes['/api/performance'](app, SimpleNamespace(query=choices))
+    with mock.patch.dict(os.environ, {store.VARIABLE: str(folder / 'history.sqlite')}):
+        checks.add('page_empty', view.EMPTY_TITLE in get()['html'])
+        for name, seconds, machine in (('slab', 20.0, 'this'), ('rod', 1000.0, 'other')):
+            file = folder / f'{name}.json'
+            spec = ModelSpec(title=f'<b>{name}', domain=DomainSpec(size_x=1.0, size_y=1.0), physics=[PhysicsSpec('heat', 'heat')])
+            save_model(spec, file)
+            for wall, cpu in ((10.0, 'this'), (seconds, machine)):
+                store.add_record(store.origin(spec, file, even_paused=True), {**record, 'wall_seconds': wall + 2.0},
+                                 store.COMPLETED, 'run', {'cpu': cpu, 'gpu': None, 'threads': 1}, process='one', warm=True)
+        app.document.history_file = str(folder / 'slab.json')
+        page = get()
+        checks.add('page_model', page['scope'] == view.MODEL and page['model']['open'] and '×2.00' in page['html']
+                   and '<b>' not in page['html'].split('</h3>')[0] and 'data-box="' in page['chart'], page['html'])
+        row, = view.modules_of(history.query()['models'], view.Choice())
+        checks.add('page_sums', row['sum'] == (1, 10.0, 20.0) and row['counts'][view.NOT_COMPARABLE] == 1, row['sum'])
+        parts = view.sections(view.items_of(history.query(module='heat')['models'], view.Choice()), view.Choice())
+        checks.add('page_apart', [len(items) for _heading, items in parts] == [1, 1] and parts[1][0] is not None)
+        checks.add('page_choice', _raises(ValueError, lambda: get(scope='all', order='colour')))
+        for name in ('all.svg', 'all.csv', 'all.json', 'model.svg', 'model.csv'):
+            choices = {'scope': 'all', 'listed': '1'} if name.startswith('all') else {'scope': 'model', 'name': page['name']}
+            path = folder / name
+            routes['/api/performance/save'](app, SimpleNamespace(json={'path': str(path), 'choices': choices}))
+            text = path.read_text(encoding='utf-8')
+            checks.add(f'page_saved_{name}', 'slab' in text and str(folder) not in text)
+    checks.add('page_verdicts', set(view.VERDICTS) == set(history.VERDICTS))
+
+
 def _check_times_report(_results):
     checks = SubChecks()
     _check_record(checks)
     for check in (_check_tables, _check_history):
         with tempfile.TemporaryDirectory() as folder:
             check(checks, Path(folder))
+    with tempfile.TemporaryDirectory() as folder:
+        _check_performance_page(checks, Path(folder))
     return checks.result()
 
 
