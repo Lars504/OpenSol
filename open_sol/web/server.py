@@ -692,7 +692,7 @@ class WebApp:
                 raise ValueError(f'{len(errors)} validation error{"s" if len(errors) != 1 else ""}: fix them before '
                                  'computing')
             self.job_log.clear()
-            self.pump.run(with_gui_run_features(self.document.spec, self.registry), timing)
+            self.pump.run(with_gui_run_features(self.document.spec, self.registry), timing, self.document.run_origin())
             self.job_request = (self.document.revision, self.document.path)
 
     def _cmd_stop(self):

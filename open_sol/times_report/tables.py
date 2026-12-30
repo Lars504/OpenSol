@@ -186,9 +186,12 @@ def points_of(step) -> list:
 # ---- the report ----
 def build(times, only=None, min_run=MIN_RUN_SECONDS, top=30, against=None) -> dict:
     """times.json of a records.Times. only: 'selftest' | 'example' | 'run'; min_run: shorter runs [s] are told as one
-    sum; against: the Times of an earlier self-test (None: the measurement before the last one of the same file)."""
+    sum (all of them in the tables when there is no longer one); against: the Times of an earlier self-test (None: the measurement before the last one of the same file)."""
     latest = [run for run in times.latest().values() if only in (None, run['group'])]
     done = [run for run in latest if run['status'] == 'completed']
+    all_short = bool(done) and all(_net_wall(run) < min_run for run in done)
+    if all_short:   # tables of nothing would hide what was asked for
+        asked, min_run = min_run, 0.0
     runs = [run for run in done if _net_wall(run) >= min_run]
     steps = [step for run in runs for step in steps_of(run)]
     points = [point for step in steps for point in points_of(step)]
@@ -209,6 +212,9 @@ def build(times, only=None, min_run=MIN_RUN_SECONDS, top=30, against=None) -> di
         report['tables']['functions'] = _function_table(runs, top)
     report['commands'] = _commands(steps, peers, times)
     report['notes'] = _notes(times, latest, done, runs, report)
+    if all_short:
+        report['notes'].insert(0, f'every run is shorter than {asked:g} s (--min-run): the tables hold them all; so short '
+                                  'a time is mostly set-up and scatters')
     return report
 
 

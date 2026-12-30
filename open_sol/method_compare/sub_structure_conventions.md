@@ -17,4 +17,9 @@ Root rules: structure_conventions.md. `compare` on the command line and the 'Com
   belongs there or is meant to go on. Every advice names the size it holds for.
 - Never compare fields of different meshes; no exponent from fewer than three sizes.
 - Every text, number format and table cell comes from `report`; the command line, the page and the dialog lay them out.
+- `module_series` runs one command over the examples of a module; an entry is reused only with the same model, settings
+  and program files (`_key`), and what is left out is told with its reason. `run --module` and `compare --module` say
+  their number and estimate first and never start a long series without `--yes`.
+- A case joins the run history here, not in its child (`child_environment` switches it off there): the parent knows the
+  model file and how the case ended.
 - `models/`: small systems no template has, for measurements (parameter `cell`). They are not examples for users.

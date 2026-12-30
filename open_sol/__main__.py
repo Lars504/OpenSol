@@ -112,8 +112,14 @@ def _build_parser():
 
     run_parser = commands.add_parser('run', help='build and run a model -> summary.json, log.txt, results.npz, '
                                                  'model.json, figures/, a web page (--html)')
-    run_parser.add_argument('model', help='model JSON file')
-    run_parser.add_argument('--out', metavar='DIR', help='report directory (default <model dir>/<model stem>_out)')
+    run_parser.add_argument('model', nargs='?', help='model JSON file (or --module)')
+    run_parser.add_argument('--module', metavar='NAME',
+                            help="instead of a model: every example of a module (a folder of examples/, 'all', or a "
+                                 "pattern as 'heat/slab*') once, each in a program of its own, to renew its times in "
+                                 'the run history; nothing passes or fails. How many and how long is said first; the '
+                                 'same command goes on where it was stopped')
+    run_parser.add_argument('--out', metavar='DIR', help='report directory (default <model dir>/<model stem>_out; with --module '
+                                                          './<module>_run_out)')
     run_parser.add_argument('--figures', action='store_true',
                             help='write figures/*.png: <key>.png per saved field and feature result, '
                                  'derived_<plot>.png, <result>_vs_<column>.png (table curves), curve_<name>.png '
@@ -126,14 +132,19 @@ def _build_parser():
                                  '<out>/<model stem>_modes.html, <model stem>_film.html or <model stem>_<field>.html '
                                  '(another field: show DIR --html --what NAME)')
     run_parser.add_argument('--max-wall-time', type=float, metavar='S',
-                            help='stop after S seconds of wall time (status timeout, partial results)')
+                            help='stop after S seconds of wall time (status timeout, partial results); with --module '
+                                 'each example (default 600)')
     run_parser.add_argument('--no-arrays', action='store_true', help='do not write results.npz')
     run_parser.add_argument('--timing', choices=TIMING_LEVELS, default='basic',
                             help="what summary 'run_times' measures: basic (the seconds of every step of the solve "
                                  'flow), split (exact on the graphics card too, but slower) or functions (a table of '
                                  'the program functions per step and of the whole run: slower)')
     _add_set_argument(run_parser)
-    run_parser.add_argument('--json', action='store_true', help='print summary.json on stdout (progress on stderr)')
+    run_parser.add_argument('--no-history', action='store_true',
+                            help='do not add this run to the run history (times --history)')
+    _add_series_arguments(run_parser, 'start a long series')
+    run_parser.add_argument('--json', action='store_true', help='print summary.json on stdout (progress on stderr); with '
+                                                                '--module the run history of its examples')
     run_parser.set_defaults(handler=_run)
 
     _add_compare_parser(commands)
@@ -258,6 +269,16 @@ def _build_parser():
     times_parser.add_argument('report', nargs='?', default='selftest_out', metavar='FOLDER',
                               help='report folder of selftest (default ./selftest_out), or any folder with results '
                                    'folders of runs in it')
+    times_parser.add_argument('--history', nargs='?', const='', metavar='MODEL',
+                              help='instead of a folder: the first, the previous and the current run of a model (a model '
+                                   "file, an example as heat/slab.json, a self-test as case/run), of a --module, or "
+                                   'without either of everything that ran on this machine, per solver -> history.json, '
+                                   'history.csv, history.html in --out (default ./history_out)')
+    times_parser.add_argument('--module', metavar='NAME',
+                              help='with --history: the examples of a folder of examples/, and the self-tests and own '
+                                   'models of its physics')
+    times_parser.add_argument('--new-first', action='store_true',
+                              help='with --history: the last completed runs shown are the first ones from now on')
     times_parser.add_argument('--against', metavar='FOLDER',
                               help='an earlier report folder to compare with (default: the measurement before the last '
                                    'one, when the file has one)')
@@ -268,7 +289,8 @@ def _build_parser():
     times_parser.add_argument('--top', type=int, default=30, metavar='N',
                               help='rows of the tables of single runs (default 30)')
     times_parser.add_argument('--out', metavar='DIR', help='folder of the files (default: the report folder)')
-    times_parser.add_argument('--json', action='store_true', help='print times.json on stdout instead of the tables')
+    times_parser.add_argument('--json', action='store_true', help='print times.json (history.json) on stdout instead of the '
+                                                                  'tables')
     times_parser.set_defaults(handler=_times)
 
     mesh_study_parser = commands.add_parser(
@@ -409,10 +431,15 @@ def _add_compare_parser(commands):
     parser = commands.add_parser(
         'compare', help='which solver is fastest for this model: runs it with every choice of one step, one after the '
                         'other -> compare.json, compare.csv, compare.html')
-    parser.add_argument('model', help='model JSON file')
+    parser.add_argument('model', nargs='?', help='model JSON file (or --module)')
+    parser.add_argument('--module', metavar='NAME',
+                        help="instead of a model: every example of a module (a folder of examples/, 'all', or a pattern "
+                             "as 'heat/slab*') that has the step, e.g. --step heat:linear (physics type and role) or "
+                             'linear (the role in every physics) -> also series.csv, series.html over all of them; the '
+                             'same command goes on where it was stopped')
     parser.add_argument('--step', metavar='KEY',
-                        help='solver step to compare, e.g. solver:heat:linear; without it the steps of the model are '
-                             'listed, or with --against the one that took longest there is taken')
+                        help='solver step to compare, e.g. solver:heat:linear; without it the steps of the model (the '
+                             'module) are listed, or with --against the one that took longest there is taken')
     parser.add_argument('--list', action='store_true', help='print the choices of the step (or of every step), no run')
     parser.add_argument('--choices', nargs='+', default=[], metavar='NAME',
                         help="only these choices, as --list names them; * stands for any text, e.g. 'pcg:*'. The model "
@@ -443,10 +470,17 @@ def _add_compare_parser(commands):
     parser.add_argument('--timing', choices=TIMING_LEVELS, default='basic', help='as for run')
     parser.add_argument('--set', action='append', default=[], metavar='NAME=EXPR', dest='overrides',
                         type=_override_pair, help='override a model parameter expression (repeatable)')
-    parser.add_argument('--yes', action='store_true', help='start a long series (many cases, or a long estimate)')
-    parser.add_argument('--out', metavar='DIR', help='report directory (default <model dir>/<model stem>_compare)')
+    _add_series_arguments(parser, 'start a long series (many cases, or a long estimate)')
+    parser.add_argument('--out', metavar='DIR', help='report directory (default <model dir>/<model stem>_compare; with '
+                                                     '--module ./<module>_compare_out)')
     parser.add_argument('--json', action='store_true', help='print compare.json on stdout (progress on stderr)')
     parser.set_defaults(handler=_compare)
+
+
+def _add_series_arguments(parser, yes):
+    parser.add_argument('--yes', action='store_true', help=yes)
+    parser.add_argument('--reset', action='store_true',
+                        help='with --module: run also what is done already with the same model and program')
 
 
 def _scan_values(text):
@@ -636,6 +670,10 @@ def _run(args):
     """run: blocking api.run with progress lines; the Results is closed before exiting (exit 0 only if completed)."""
     if args.max_wall_time is not None and not args.max_wall_time > 0.0:
         return _usage_error(f'--max-wall-time must be > 0 s, got {args.max_wall_time:g}')
+    if (args.model is None) == (args.module is None):
+        return _usage_error('name a model file or a --module')
+    if args.module is not None:
+        return _run_module(args)
     overrides = dict(args.overrides)   # --set pairs, the last one wins
     model_path = Path(args.model)
     out_dir = _default_out(model_path, args.out)
@@ -646,7 +684,7 @@ def _run(args):
                           progress=api.ProgressPrinter(stream), figures=args.figures, save_arrays=not args.no_arrays,
                           parameters=overrides, backend=args.backend,
                           html=args.html is not None and (args.html or True), raise_on_failure=False,
-                          timing=args.timing)
+                          timing=args.timing, history=not args.no_history)
     except KeyboardInterrupt:   # api.run has closed the session and written its minimal report
         print(f'interrupted; the partial report is in {out_dir}', file=sys.stderr)
         return 1
@@ -683,14 +721,102 @@ def _run(args):
     return 0 if results.status == 'completed' else 1
 
 
+def _run_module(args):
+    """run --module: the examples of a module once each -> their lines and the history of them. Exit 0 when every one
+    completed, 1 otherwise, 2 for usage errors."""
+    from .method_compare.module_series import RunSeries, default_folder
+    from .times_report import history_output
+    given = [name for name, value in (('--figures', args.figures), ('--html', args.html is not None), ('--set', args.overrides),
+                                      ('--no-history', args.no_history)) if value]
+    if given:
+        return _usage_error(f"{', '.join(given)}: for a single model, not for --module")
+    stream = sys.stderr if args.json else sys.stdout
+    out_dir = Path(args.out) if args.out else default_folder(args.module, 'run')
+    try:
+        series = RunSeries(args.module, out_dir, args.max_wall_time, args.timing, args.backend, args.reset)
+    except ValueError as exc:
+        return _usage_error(error_message(exc))
+    status = _run_series(series, args.yes, stream)
+    if status == 2:
+        return 2
+    result = series.result()
+    if args.json:
+        _print_json(result)
+    print(f'\n{history_output.text(result, len(series.entries))}', file=stream)
+    print(f'report: {out_dir}', file=stream)
+    return 1 if series.failed() else status
+
+
+def _run_series(series, agreed, stream):
+    """The plan of a module_series.Series, then its runs -> 0, 1 interrupted, 2 not started (it needs --yes)."""
+    def tell(line):
+        print(line, file=stream, flush=True)
+    for line in series.plan_lines():
+        tell(line)
+    if series.long_reason() and not agreed:
+        return _usage_error(f'this is a long series ({series.long_reason()}): add --yes to start it, or name a part of the '
+                            'module')
+    try:
+        series.run(tell)
+    except KeyboardInterrupt:
+        print(f'interrupted; what was done is in {series.out_dir}, the same command goes on from there', file=sys.stderr)
+        return 1
+    return 0
+
+
+def _compare_module(args):
+    """compare --module: one kind of solver step over the examples of a module; exit as compare."""
+    from .method_compare.module_series import CompareSeries, default_folder, listed_steps
+    given = [name for name, value in (('--set', args.overrides), ('--scan', args.scan), ('--against', args.against)) if value]
+    if given:
+        return _usage_error(f"{', '.join(given)}: for a single model, not for --module")
+    stream = sys.stderr if args.json else sys.stdout
+    try:
+        if args.step is None:
+            for line in listed_steps(args.module, args.backends):
+                print(line, file=stream)
+            return 0
+        out_dir = Path(args.out) if args.out else default_folder(args.module, 'compare')
+        series = CompareSeries(args.module, args.step, _compare_settings(args), out_dir, args.reset)
+    except ValueError as exc:
+        return _usage_error(error_message(exc))
+    if args.list:
+        for line in series.plan_lines():
+            print(line, file=stream)
+        return 0
+    status = _run_series(series, args.yes, stream)
+    if status == 2:
+        return 2
+    paths = series.write()
+    if args.json:
+        _print_json(series.record)
+    print('\n' + '\n'.join(series.lines()), file=stream)
+    print(f"written: {', '.join(map(str, paths))}", file=stream)
+    broken = [case for case in series.case_rows() if case['method'] == 'as written' and not case['ended']]
+    return 1 if broken else status
+
+
+def _compare_settings(args):
+    from .method_compare.runner import Settings
+    from .method_compare.targets import sizes_of
+    return Settings(backends=args.backends and tuple(dict.fromkeys(args.backends)), choices=tuple(args.choices),
+                    precisions=tuple(args.precision), sizes=tuple(sizes_of(args.refine, args.scan)),
+                    repeats=args.repeat, timeout=args.timeout, timing=args.timing, checkout=args.checkout,
+                    against=args.against, all_sizes=args.all_sizes)
+
+
 def _compare(args):
     """compare: the choices of one solver step -> compare.json / .csv / .html; --list prints them only. Exit 0 when
     every case that started ended and the model as written ran, 1 otherwise, 2 for usage errors."""
     from .io.model_io import load_model
     from .method_compare import report
     from .method_compare.catalog import box_choices, solver_boxes
-    from .method_compare.runner import Comparison, Settings, largest_box
-    from .method_compare.targets import model_path, set_parameters, sizes_of
+    from .method_compare.runner import Comparison, largest_box
+    from .method_compare.targets import model_path, set_parameters
+    if (args.model is None) == (args.module is None):
+        return _usage_error('name a model file or a --module')
+    if args.module is not None:
+        return _compare_module(args)
     stream = sys.stderr if args.json else sys.stdout
     path = model_path(args.model)
     try:
@@ -713,10 +839,7 @@ def _compare(args):
             if boxes and not args.list:
                 print('name one with --step to compare its choices', file=stream)
             return 0
-        settings = Settings(backends=args.backends and tuple(dict.fromkeys(args.backends)), choices=tuple(args.choices),
-                            precisions=tuple(args.precision), sizes=tuple(sizes_of(args.refine, args.scan)),
-                            repeats=args.repeat, timeout=args.timeout, timing=args.timing, checkout=args.checkout,
-                            against=args.against, all_sizes=args.all_sizes)
+        settings = _compare_settings(args)
         shown = {}
 
         def show_changes(comparison):
@@ -725,7 +848,7 @@ def _compare(args):
                     shown[case['number']] = case['status']
                     print(f'  {report.case_line(comparison.record, case)}', file=stream, flush=True)
 
-        comparison = Comparison(spec, step, settings, registry, str(path), on_change=show_changes)
+        comparison = Comparison(spec, step, settings, registry, str(path), on_change=show_changes, model_file=path)
     except ValueError as exc:
         return _usage_error(error_message(exc))
     planned = comparison.planned
@@ -1139,9 +1262,15 @@ def _selftest_examples(args):
 def _times(args):
     """times: the tables over the runs of a self-test -> times.json / .csv / .html; exit 2 without any run."""
     from .times_report import output, records, tables
+    if args.history is not None:
+        return _times_history(args)
+    if args.module is not None or args.new_first:
+        return _usage_error('--module and --new-first apply with --history only')
     times = records.read(args.report)
     against = None if args.against is None else records.read(args.against)
     report = tables.build(times, only=args.only and args.only[:-1], min_run=args.min_run, top=args.top, against=against)
+    if not report['overview']['runs']:
+        return _usage_error(f"no completed run in {times.path} ({report['overview']['not_completed']} did not complete)")
     folder = Path(args.out) if args.out else times.path if times.path.is_dir() else times.path.parent
     folder.mkdir(parents=True, exist_ok=True)
     paths = output.write(folder, report, times)
@@ -1149,6 +1278,32 @@ def _times(args):
         _print_json(report)
     else:
         print(output.text(report))
+    print(f"\nwritten: {', '.join(str(path) for path in paths)}", file=sys.stderr if args.json else sys.stdout)
+    return 0
+
+
+def _times_history(args):
+    """times --history: first, previous and current run -> history.json / .csv / .html; exit 2 without any run."""
+    from .times_report import history, history_output, history_store
+    if args.history and args.module is not None:
+        return _usage_error('name one model or a --module')
+    try:
+        result = history.query(args.history or None, args.module)
+    except ValueError as exc:   # a name of several models
+        return _usage_error(error_message(exc))
+    if not result['models']:
+        return _usage_error(' '.join(result['notes']))
+    if args.new_first:
+        for series in (series for entry in result['models'] for series in entry['series']):
+            done = [run for run in (series['current'], series['previous']) if run and run['status'] == history_store.COMPLETED]
+            if done:
+                history_store.declare_first(done[0]['id'])
+        result = history.query(args.history or None, args.module)
+    paths = history_output.write(Path(args.out or 'history_out'), result)
+    if args.json:
+        _print_json(history.shared(result))
+    else:
+        print(history_output.text(result, args.top))
     print(f"\nwritten: {', '.join(str(path) for path in paths)}", file=sys.stderr if args.json else sys.stdout)
     return 0
 

@@ -54,8 +54,8 @@ SCOPE_CONTROLS = {MODEL: ('against',), 'list': tuple(CONTROLS), ALL: ('against',
 TITLE = 'Performance'
 FILTER_TIP = 'Words in the name, title, physics or solver; -word leaves out'
 READING = ('A ratio is the time now divided by the time before: ×2 took twice as long, ×0.5 half as long. The grey band is '
-           'the noise: what two runs of the same program differ by, at least {floor}. Runs that differ in more than '
-           'the program (another machine, mesh size or timing level, the first run of a program) are never compared.')
+           'the noise: what two runs of the same program differ by, at least {floor}. Runs that '
+           'cannot be compared (another machine or mesh, for example) stand apart with the reason and are in no sum.')
 MODULE_NOTE = 'A model with the physics of two modules counts in both. Sums hold only runs that can be compared.'
 EMPTY_TITLE = 'No runs are recorded yet'
 EMPTY_LINES = (
