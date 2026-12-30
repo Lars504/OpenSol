@@ -308,6 +308,34 @@ def _check_function_tables(checks):
     checks.add('a_wrong_table_says_so', lost is not None and lost < -0.004, value=lost)
 
 
+def _check_dependency_trace(checks):
+    """The trace behind the reuse of passed tests (selftest_cache): every trace is told of code that an earlier one saw,
+    of code in threads and under a function table, and frees its tool id. Python 3.12+: before, or in a debugger, the
+    running self-test holds the one tracer there is."""
+    from ..core import run_times
+    from . import selftest_cache
+    if selftest_cache.call_trace() != selftest_cache.QUICK_TRACE:
+        return
+    own_id = 3   # the running self-test has the other one
+
+    def traced(start):
+        stop = start()
+        try:
+            with run_times.recording('functions'), run_times.span('work:em', 'step'):
+                _spin(0.0)
+            thread = threading.Thread(target=_Clock().pass_time, args=(1.0,))
+            thread.start()
+            thread.join()
+        finally:
+            codes = stop()
+        return selftest_cache.code_units(codes), {code.co_qualname for code, _module in codes}
+    every_call, _names = traced(selftest_cache._trace_codes)
+    for name in ('first', 'again'):
+        units, names = traced(lambda: selftest_cache._monitor_codes(own_id))
+        checks.add(f'trace_{name}', every_call <= units and {'_spin', '_Clock.pass_time'} <= names
+                   and sys.monitoring.get_tool(own_id) is None, sorted(every_call - units))
+
+
 def _check_solver_spans(checks):
     """Direct solver: factorisations and solves (a block of 3 counts 3) under its box, equal results."""
     import numpy as np
@@ -462,6 +490,7 @@ def _check_run_times(_results_by_name):
     checks = SubChecks()
     _check_clock(checks)
     _check_function_tables(checks)
+    _check_dependency_trace(checks)
     _check_solver_spans(checks)
     _check_examples(checks)
     _check_runs(checks)
@@ -475,7 +504,8 @@ RUN_TIMES_SELFTEST_CASES = (
         description='CPU, inside the check: spans, booked seconds, passes and parts on a made-up clock add up to the '
                     'wall time, also when a build fails, a thread without a clock is not timed, waits for the device '
                     'follow the level, and the limits of the record hold; function tables add up to the clock while other '
-                    'threads work, and say so when they do not; made-up example records of every kind of run '
+                    'threads work, and say so when they do not; the trace behind the reuse of passed tests is '
+                    'told of the same code every time, in threads too; made-up example records of every kind of run '
                      'fit the boxes of the solve flow of their templates, whose times add up to the wall time on the page '
                      'and in the saved file; the heated_slab template (run twice) records its build by box, its memory '
                      'and the computer, a direct solver its work, and '

@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import __version__
-from ..core import host_memory
+from ..core import host_memory, run_times
 from ..core.gpu_memory import format_bytes
 from ..core.time_estimate import format_seconds
 from ..io.model_io import save_model
@@ -30,6 +30,7 @@ from ..model.expressions import evaluate_parameters
 from ..model.meshing import backend_memory
 from ..model.schema import get_registry, solver_backend
 from ..model.validate import validate
+from ..times_report import history_store
 from . import report
 from .catalog import box_choices, find_box
 from .child import CASE_FILE, RESULT_FILE
@@ -84,13 +85,15 @@ class Comparison:
     """One planned comparison: `record` holds the box, the choices and the cases with their estimates; `run` does it.
     ValueError for a model that cannot run or a box / choice it does not have. on_change(comparison) is called after
     every change of the record; command(case_file) -> argv replaces the child (tests); disturbed() tells whether
-    something else computes at this moment (a case it is true for is marked); ask_device: catalog.box_choices."""
+    something else computes at this moment (a case it is true for is marked); ask_device: catalog.box_choices; model_file:
+    the file of the model, under which the run history keeps the last run of every case (None: it keeps none)."""
 
     def __init__(self, spec, step, settings=None, registry=None, model_name='model', on_change=None, command=None,
-                 disturbed=None, ask_device=True):
+                 disturbed=None, ask_device=True, model_file=None):
         self.settings = settings = settings or Settings()
         self.registry = registry = registry or get_registry()
         self.on_change, self._command, self._disturbed = on_change, command or _child_command, disturbed
+        self.model_file = model_file
         self._specs = {}       # case number -> ModelSpec
         self._process = None
         self.spec = spec = spec_at(spec, Size())
@@ -167,7 +170,7 @@ class Comparison:
                 'text': self.box.in_use_text if choice is None else choice.text,
                 'backend': solver_backend(spec), 'reference': reference,
                 'status': 'refused' if refused else 'planned', 'reason': refused,
-                'estimate': _estimate(spec, estimates, self.settings.repeats), 'folder': '', 'seconds': None,
+                'estimate': estimate_record(spec, estimates, self.settings.repeats), 'folder': '', 'seconds': None,
                 'runs': [], 'times': {}, 'memory': None, 'gpu_peak_bytes': None, 'cells': None, 'elements': None,
                 'solvers': None,
                 'steps': {}, 'difference': None, 'residual': None,
@@ -246,7 +249,7 @@ class Comparison:
             case.update(status='skipped', reason=skip)
             self._changed()
             return
-        folder = self.out_dir / 'cases' / f"{case['number']:02d}_{_file_name(case['row'])}"
+        folder = self.out_dir / 'cases' / f"{case['number']:02d}_{file_name(case['row'])}"
         if case['code'] == 'checkout':
             folder = folder.with_name(folder.name + '_checkout')
         folder.mkdir(parents=True)
@@ -295,7 +298,7 @@ class Comparison:
         ended_by, peak, disturbed = '', 0, False
         with open(folder / LOG_FILE, 'wb') as log:
             process = subprocess.Popen(self._command(folder / CASE_FILE), stdin=subprocess.DEVNULL, stdout=log,
-                                       stderr=subprocess.STDOUT, env=child_environment(foreign), **_own_group())
+                                       stderr=subprocess.STDOUT, env=child_environment(foreign), **own_group())
             self._process = process
             _LIVE.add(process)
             try:
@@ -342,8 +345,31 @@ class Comparison:
             machine = (first.get('run_times') or {}).get('machine')
             if machine:
                 self.record['machine'].update({name: value for name, value in machine.items() if value is not None})
+        self._keep_history(case, summaries, ended)
         if case['baseline'] and case['code'] == 'this' and self.box.size_decides and case['solvers']:
             case['ran_as'] = report.library_of(case['solvers'])
+
+    def _keep_history(self, case, summaries, ended):
+        """One run of the case in the run history: the last one, the other warm runs as its repeats; how it ended when
+        none did. None of a case that the user stopped, or that ran while something else computed."""
+        if self.model_file is None or case['disturbed'] or case['status'] == 'cancelled':
+            return
+        spec = self._specs[case['number']]
+        types = {item.name: item.type for item in spec.physics}
+        code_folder = self.settings.checkout if case['code'] == 'checkout' else None
+        times = [summary['run_times'] for summary in summaries if summary.get('run_times')]
+        try:
+            source = history_store.origin(spec, self.model_file)
+            if times:
+                last = {**summaries[-1], 'run_times': {**times[-1], 'repeats': [
+                    run_times.repeat_record(entry, cold=False) for entry in times[1:-1]]}}
+                history_store.add_run(source, last, types, 'compare', code_folder, warm=len(times) > 1)
+            else:
+                status = 'timeout' if case['status'] == 'slower' else case['status']
+                history_store.add_stopped(source, status, ended['seconds'], case['backend'], types, 'compare',
+                                          spec.study.type, ended['peak_bytes'] or None, code_folder=code_folder)
+        except Exception as error:   # of no use to end hours of measuring
+            case['remark'] = '; '.join(filter(None, (case['remark'], f'not in the run history: {error}')))
 
     def _compare(self, case):
         """The difference of the results against the reference case, on the arrays of their first runs."""
@@ -378,12 +404,12 @@ class Comparison:
 def _selected(choices, settings):
     """(choices to compare, [(choice, why it is left out)]); ValueError when a pattern matches none."""
     for pattern in settings.choices:
-        if not any(_matches(choice, pattern) for choice in choices):
+        if not any(matches(choice, pattern) for choice in choices):
             raise ValueError(f"no choice of this step matches '{pattern}'; it has: "
                              + ', '.join(choice.row for choice in choices))
     chosen, left_out = [], []
     for choice in choices:
-        if settings.choices and not any(_matches(choice, pattern) for pattern in settings.choices):
+        if settings.choices and not any(matches(choice, pattern) for pattern in settings.choices):
             left_out.append((choice, 'not asked for'))
         elif settings.precisions and choice.precision not in settings.precisions:
             left_out.append((choice, f'computes in {choice.precision} precision'))
@@ -394,7 +420,7 @@ def _selected(choices, settings):
     return chosen, left_out
 
 
-def _matches(choice, pattern) -> bool:
+def matches(choice, pattern) -> bool:
     """Whether a name pattern means a choice: its label on every backend, or with ' @cpu' / ' @gpu' on one."""
     return any(fnmatch.fnmatchcase(name, pattern) for name in (choice.label, f'{choice.label} @{choice.backend}'))
 
@@ -409,7 +435,7 @@ def _errors(spec, registry, estimates) -> list:
     return [issue.message for issue in validate(spec, registry, estimates=estimates) if issue.level == 'error']
 
 
-def _estimate(spec, estimates, repeats) -> dict:
+def estimate_record(spec, estimates, repeats) -> dict:
     """{'seconds' of the whole case (None without a machine profile), 'host_bytes' (None: not estimated)}."""
     memory = None if estimates.memory is None else int(backend_memory(spec, estimates.memory).host)
     study, (overheads, error) = estimates.study_time().estimate, estimates.study_overheads()
@@ -494,7 +520,7 @@ def _now() -> str:
     return datetime.datetime.now().isoformat(timespec='seconds')
 
 
-def _file_name(text) -> str:
+def file_name(text) -> str:
     return re.sub(r'[^A-Za-z0-9_.=-]+', '_', text).strip('_.')
 
 
@@ -505,11 +531,16 @@ def _child_command(case_file) -> list:
 
 def child_environment(foreign=False) -> dict:
     """foreign: the child computes with another checkout, in which it must leave nothing."""
-    return {**os.environ, 'PYTHONIOENCODING': 'utf-8', 'PYTHONUNBUFFERED': '1',
+    return {**os.environ, 'OPEN_SOL_RUN_HISTORY': 'off',   # the runner records the runs
+            **output_environment(),
             **({'PYTHONDONTWRITEBYTECODE': '1'} if foreign else {})}
 
 
-def _own_group() -> dict:
+def output_environment() -> dict:
+    return {'PYTHONIOENCODING': 'utf-8', 'PYTHONUNBUFFERED': '1'}
+
+
+def own_group() -> dict:
     if sys.platform == 'win32':
         return {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
     return {'start_new_session': True}

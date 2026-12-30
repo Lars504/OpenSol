@@ -33,7 +33,7 @@ UNTRACKED_PATHS = ('api/', '__main__.py', 'model/builder.py', 'model/validate.py
                    'model/symmetry_check.py', 'model/periodic_sides.py', 'model/unset_values.py',
                    'core/memory_estimate.py', 'core/time_estimate.py', 'core/run_times.py',
                    'core/machine.py', 'core/host_memory.py', 'solvers/step_times.py',
-                   'times_report/records.py',
+                   'times_report/records.py', 'times_report/history_store.py',
                    'materials/__init__.py', 'io/', 'gui/')
 _NONFINITE_FLOATS = {'nan': math.nan, 'inf': math.inf, '-inf': -math.inf}   # read_json text of non-finite floats
 _ROOT = os.path.normcase(str(Path(__file__).resolve().parents[1]))   # the open_sol package folder
@@ -248,35 +248,90 @@ def _gmsh_program():
     return None if stat is None else f'{path} {stat.st_size} {int(stat.st_mtime)}'
 
 
+_MONITORING_ID = 4   # sys.monitoring tool id of DependencyTrace: 0, 1, 2, 5 are debugger, coverage, profiler, optimizer
+QUICK_TRACE = 'sys.monitoring'
+
+
+def call_trace() -> str:
+    """How a trace here tells the code that runs: QUICK_TRACE, or 'sys.settrace' (every call is told: Python code runs up
+    to 1.7 times slower). Kept beside the times of a self-test."""
+    return QUICK_TRACE if hasattr(sys, 'monitoring') and sys.gettrace() is None else 'sys.settrace'
+
+
+def _monitor_codes(tool_id=_MONITORING_ID):
+    """Record by sys.monitoring what runs from now on -> stop() -> [(code, None)]; None where Python has no
+    sys.monitoring or the tool id is in use. Told are the start of a function and the resumption of a generator that
+    was started before."""
+    monitoring = getattr(sys, 'monitoring', None)
+    if monitoring is None or monitoring.get_tool(tool_id) is not None:
+        return None
+    monitoring.use_tool_id(tool_id, 'open_sol selftest dependencies')
+    events, codes = monitoring.events, []
+
+    def once(code, *_arguments):
+        codes.append(code)
+        return monitoring.DISABLE
+
+    def thrown(code, *_arguments):   # this event cannot be switched off
+        codes.append(code)
+    callbacks = {events.PY_START: once, events.PY_RESUME: once, events.PY_THROW: thrown}
+
+    def stop():
+        monitoring.set_events(tool_id, events.NO_EVENTS)
+        for event in callbacks:
+            monitoring.register_callback(tool_id, event, None)
+        monitoring.free_tool_id(tool_id)
+        return [(code, None) for code in list(codes)]
+    try:
+        for event, callback in callbacks.items():
+            monitoring.register_callback(tool_id, event, callback)
+        monitoring.set_events(tool_id, events.PY_START | events.PY_RESUME | events.PY_THROW)
+        # without it, code that an earlier trace was told of stays silent: its unit would be missed, a stale pass reused
+        monitoring.restart_events()
+    except BaseException:   # an interrupt here: no __exit__ will free the id
+        stop()
+        raise
+    return stop
+
+
+def _trace_codes():
+    """Record by sys.settrace the calls from now on -> stop() -> [(code, module name of its globals)]."""
+    codes = {}   # by id: code objects of two files are equal when their text and line are, and hash slowly
+
+    def trace_call(frame, event, arg):
+        code = frame.f_code
+        if id(code) not in codes:
+            codes[id(code)] = (code, frame.f_globals.get('__name__'))
+        # None: no line events in this frame
+
+    def stop():
+        sys.settrace(None)
+        threading.settrace(None)
+        return list(codes.values())   # one C call: safe against a still-tracing thread
+    threading.settrace(trace_call)
+    sys.settrace(trace_call)
+    return stop
+
+
 class DependencyTrace:
-    """Context manager recording the code objects that run inside it (sys.settrace and threads started inside; call
-    events only, no line events); units() -> the package code units they depend on. Unavailable under another tracer
-    (debugger)."""
+    """Context manager recording the code objects that run inside it; units() -> the package code units they depend on.
+    Unavailable under another tracer (debugger). With sys.monitoring (Python 3.12+) every code object is told once and
+    then runs at full speed, in all threads; else, or while another trace holds the tool id, sys.settrace tells every
+    call (slower), in this thread and those started inside."""
 
     def __init__(self):
         self.available = False
-        self._codes = []
+        self._codes = []   # (code, module name of its globals; None: code_units looks it up)
 
     def __enter__(self):
         self.available = sys.gettrace() is None
         if self.available:
-            self._code_modules = code_modules = {}   # code object -> module name of its globals
-
-            def trace_call(frame, event, arg):
-                code = frame.f_code
-                if code not in code_modules:
-                    code_modules[code] = frame.f_globals.get('__name__')
-                # None: no line events in this frame
-
-            threading.settrace(trace_call)
-            sys.settrace(trace_call)
+            self._stop = _monitor_codes() or _trace_codes()
         return self
 
     def __exit__(self, exc_type, exc_value, exc_traceback):
         if self.available:
-            sys.settrace(None)
-            threading.settrace(None)
-            self._codes = list(self._code_modules.items())   # one C call: safe against a still-tracing thread
+            self._codes = self._stop()
         return False
 
     def units(self):

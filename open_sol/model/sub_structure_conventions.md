@@ -860,6 +860,8 @@ Masks and paint order:
   that ended last.
 - `selftest_cache` (reuse rule: root "Self-tests and examples"): code that a case uses only as data built at import time
   is not traced. Its reader joins `_DATA_FOLDER_READERS`, which makes the whole folder a dependency.
+- `DependencyTrace` must call `sys.monitoring.restart_events` at every start: code told to an earlier trace is silent, and
+  a missed unit reuses a stale pass. A check that starts a trace inside a self-test takes another tool id.
 - Gap: a plain class used only through attributes of an instance that was built outside the trace.
 - A new optional package or external program that changes results joins `environment_key` (every case then reruns once).
 - The case profilers call `code_units` with other keywords: keep its defaults those of the selftest. run_all_profilers

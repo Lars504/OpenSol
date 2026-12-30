@@ -5,7 +5,7 @@
 
    PLUGIN CONTRACT (window.OS). index.html loads app.js first, then plot.js, forms.js, canvas.js, draw_tools.js,
    edit_tools.js, video.js (served: viz/page_common.js's recorder), animation.js, mesh.js, results.js, iterations.js,
-   flow.js, compare.js, circuit.js (each guarded: a missing file shows in the error banner), then calls OS.start() on
+   flow.js, compare.js, performance.js, circuit.js (each guarded: a missing file shows in the error banner), then calls OS.start() on
    DOMContentLoaded.
    Plugins use only these members:
      OS.api(path)            -> Promise<json>         GET; rejects on HTTP errors (message + server traceback)
@@ -48,6 +48,8 @@
                              -> Promise<path | null>: the server-side file browser (paths on the server machine; null
                              = cancelled); start folder and the folder this process last used per kind ('model' |
                              'run' | 'export' | 'import')
+     OS.openModel(file)      -> Promise<bool>: opens a model file (an example: as an untitled copy) after asking about
+                             unsaved changes; false: not opened
      OS.colormap(name)       -> Promise<Uint8Array(768)> a matplotlib colormap table
      OS.choose(title, text, buttons)  -> Promise<key>: a question (buttons [[key, label, primary]]; Esc answers the last)
      OS.beforeQuit(fn)       fn() -> Promise<bool>, asked before Quit stops the server: false keeps it (a document of
@@ -1293,6 +1295,9 @@ function viewMenu() {
     // Compare runs (compare.js)
     item('Compare runs', () => showPanel('compare'), { enabled: panels.has('compare'),
       tip: 'Saved runs side by side: what differs, what each cost and what each gave' }),
+    // Performance (performance.js)
+    item('Performance', () => showPanel('performance'), { enabled: panels.has('performance'),
+      tip: 'The first, previous and current run of this model, of a module or of all models: what got slower or faster' }),
     // Photonic circuit (circuit.js): its own document beside the model
     item('Photonic circuit', () => showPanel('circuit'), { enabled: panels.has('circuit'),
       tip: 'Draw lasers, modulators, waveguides and receivers, and calculate a spectrum or a data link' }),
@@ -2523,6 +2528,8 @@ const OS = window.OS = {
   menu: (entries, x, y, owner = null) => { closeMenu(); openMenu(entries, x, y); menuOwner = menuEl ? owner : null; },
   menuShownBy: (owner) => !!menuEl && owner !== null && menuOwner === owner,
   fileDialog,
+  // OS.openModel(file) -> Promise<bool>: opens a model file or an example (as File > Open recent), unsaved edits first
+  openModel: async (file) => await confirmDiscard() && fileOp('open_recent', { file }, 'Open failed'),
   colormap: colormapTable,
   start,
 };

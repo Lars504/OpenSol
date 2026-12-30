@@ -1043,7 +1043,7 @@ _RESULTS_NOTES = (
         'each task\'s wall time and the stored profile\'s.',
         'run MODEL.json [--out DIR] [--figures] [--html [FILE]] [--max-wall-time S] [--no-arrays] '
         '[--timing basic|split|functions] '
-        '[--set NAME=EXPR ...] [--backend auto|gpu|cpu] [--json]: build and run on the model\'s backend (GPU or CPU) -> summary.json, log.txt, '
+        '[--set NAME=EXPR ...] [--backend auto|gpu|cpu] [--no-history] [--json]: build and run on the model\'s backend (GPU or CPU) -> summary.json, log.txt, '
         'results.npz (not with --no-arrays), model.json (the model as given) and '
         'figures/*.png (with --figures: <key>.png per saved field and feature result, derived_<plot>.png per '
         'derived curve plot, <result>_vs_<column or row>.png per table x_column of its curves, curve_<name>.png per '
@@ -1056,7 +1056,21 @@ _RESULTS_NOTES = (
         'exit 1 when no page was written; without --html the last line printed is the command that gives the page; '
         '--max-wall-time stops cleanly with status timeout and '
         'partial results; --timing: what summary run_times measures: basic (default: seconds per step of the solve '
-        'flow), split (exact on the GPU too, slower) or functions (a table of program functions per step, slower).',
+        'flow), split (exact on the GPU too, slower) or functions (a table of program functions per step, slower). '
+        'The run joins the run history (times --history) unless --no-history.',
+        'run --module NAME [--max-wall-time S (default 600)] [--timing ...] [--backend ...] [--out DIR] [--yes] [--reset] '
+        "[--json]: every example of a module once (a folder of examples/, 'all', or a pattern as 'heat/slab*'), each in "
+        'its own process, to renew its times in the run history; nothing passes or fails; prints how many and how long '
+        'first (a long series starts only with --yes) and the history of the module last -> DIR (default '
+        './<module>_run_out) with a results folder per example and series.json. The same command goes on where it was '
+        'stopped: what is done with the same model and program is not run again unless --reset. Exit 1 when one did not '
+        'complete.',
+        'compare --module NAME --step KIND [--choices NAME ...] [--backends ...] [--precision ...] [--refine F ...] '
+        '[--repeat N] [--timeout S] [--checkout FOLDER] [--list] [--yes] [--reset] [--out DIR] [--json]: the same for every '
+        'example of a module that has the step (KIND: physics type and role as heat:linear, or the role alone; without '
+        '--step the kinds and their choices are listed) -> a comparison folder per example, and series.json, series.csv, '
+        'series.html in DIR (default ./<module>_compare_out): per method in how many examples it ran, gave the same '
+        'results and was the fastest, and its speed-up. Goes on where it was stopped, as run --module.',
         'compare MODEL.json [--step KEY] [--list] [--choices NAME ...] [--backends cpu|gpu ...] [--precision P ...] '
         '[--refine F ... | --scan NAME=V1,V2,...] [--all-sizes] [--repeat N] [--timeout S] [--against RUN_DIR] [--checkout FOLDER] '
         '[--set NAME=EXPR ...] [--yes] [--out DIR] [--json]: runs the model once per solver choice of one step (KEY as '
@@ -1068,7 +1082,7 @@ _RESULTS_NOTES = (
         'or was much slower on one mesh is not run on the finer ones, unless --all-sizes; --against shows a stored run beside the '
         'cases and, without --step, takes its longest step; --checkout compares another open_sol folder; a long '
         'series starts only with --yes. Results that differ by more than 1e-3 or did not converge are never called '
-        'the fastest.',
+        'the fastest. Every case joins the run history of the model as a solver of its own.',
         'app MODEL.json [--out DIR] [--set NAME=EXPR ...] [--html [FILE]] [--points N] [--max-wall-time S] '
         '[--backend auto|gpu|cpu] [--list] [--json]: the app of a model with an app section (ModelSpec.app; exit 2 '
         'without one). One run at the --set input values (here NAME is an app input, the value within its range, '
@@ -1161,6 +1175,16 @@ _RESULTS_NOTES = (
         'the machine profile are off, the changes since the measurement before (--against: of another report '
         'folder), and the compare / run commands that look closer. Runs under --min-run seconds (default 1) count as '
         'one sum.',
+        'times --history [MODEL] [--module NAME] [--new-first] [--top N] [--out DIR] [--json]: the first, the previous and '
+        'the current run, per solver, of a model (a model file, an example as heat/slab.json, a self-test as case/run), of '
+        'a module (the examples of the folder, the self-tests and own models of its physics) or, without either, of '
+        'everything -> history.json, history.csv, history.html (default ./history_out). Every run of a model file by run, '
+        'compare, api.run, Compute in the GUI and every timed run of selftest is in it, also failed and stopped ones (not '
+        'those ended with Ctrl-C). Kept: the first run and the newest 6 of a model with its solver choices; --new-first '
+        'makes the last ones the first. A change counts when it is beyond the scatter of equal runs; runs on another '
+        'machine, mesh or timing level, the first run of a program with a later one, and a self-test with a plain run get '
+        'no verdict (of the last pair the solver steps are compared); a changed model starts anew. It lives in '
+        'local_data/run_history beside the package, not in git (variable OPEN_SOL_RUN_HISTORY: another file, or off).',
         'Reuse: <out>/selftest_cache.json keeps per case / example its last passing record (example: also '
         'no_tolerance), the hashes of the package code units that run depended on (each top-level function and '
         'class with methods, and each file\'s module-level code incl. data classes, compared without comments and '
@@ -1168,7 +1192,7 @@ _RESULTS_NOTES = (
         'environment (Python, numpy, scipy, cupy, backends, device); an unnamed case or example whose units, model '
         'file and environment are unchanged is not rerun: '
         'its stored record enters the report with reused true, reused_from [time], and is not printed. --reset '
-        'reruns every selected one; named ones always rerun. Run under a debugger or coverage tracer nothing is '
+        'reruns every selected one; named ones always rerun. Under a debugger or coverage tool with sys.settrace nothing is '
         'traced and nothing new is cached. The cache also keeps the last run time of every case / example.',
         'Output: per phase (the cases, each examples run) one line with the number to run and the number cached; per '
         'run test a start line "i/n  ~T left  name  (last T)" (i over every phase of the call, T left = the summed '
@@ -1626,6 +1650,23 @@ _RESULTS_NOTES = (
         'calls, seconds, clock, size, size_kind (unknowns | cells), iterations. times.html: the tables and the curves of '
         'time against size.',
     )),
+    ('history.json', (
+        '{format, version, created, scope {kind (model | module | models | all), name}, models, summary {models, verdicts '
+        '{verdict: number of models as written}, against_previous, against_first {models, seconds_before, seconds (sums over '
+        'what can be compared)}}, notes}: open_sol.times_report.history.query().',
+        'models [{model, group (example | selftest | file), name, title, file (null in a written file), modules, types, '
+        'problem (digest of what is computed), as_file (the model file as it is; false: other parameters or another mesh), '
+        'changed (null, or that the file was changed since), earlier [{problem, runs, last, seconds, as_file}], series '
+        '[{choice, solver (what the model asks for), as_written, backend, runs, noise_ratio, noise_from, first, previous, '
+        'current, against_previous, against_first}]}].',
+        'first, previous, current: null or {id, measured, status, seconds (without the first imports), steps {box of the '
+        'solve flow: {title, method, seconds, iterations, size, size_kind}}, iterations, memory_bytes, device_bytes, '
+        'unconverged, cells, ran {solver box: method}, via (run | gui | compare | selftest), warm (not the first run of '
+        'its program), timing, version, commit, uncommitted, machine {cpu, gpu, threads}, libraries}. against_...: '
+        '{verdict (slower | faster | same | not comparable | not completed | no earlier run), ratio (current / earlier), '
+        'difference_seconds, differs [{what, text, blocks}], steps [{step, title, seconds_before, seconds, ratio, verdict, '
+        'iterations_before, iterations}] (those that changed; of a self-test and a plain run: only solver steps)}.',
+    )),
     ('selftest_report_analytic.json', (
         'Only examples with a derived value with a reference or an analytic curve are selftest examples (the others '
         'are not run or listed; naming one is a usage error); each runs once, on its own backend '
@@ -1964,7 +2005,8 @@ _RESULTS_NOTES = (
         'run as a CircuitSpec. A run with a value outside the range of its component is counted as failed and named, '
         'never cut. progress(done, total). check_circuit(circuit, with_variation=True) checks without a run.',
         'run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, save_arrays=True, '
-        "parameters=None, backend=None, snapshots=True, html=False, raise_on_failure=None, timing='basic') -> Results: "
+        "parameters=None, backend=None, snapshots=True, html=False, raise_on_failure=None, timing='basic', "
+        'timing_runs=1, history=True) -> Results: '
         'spec: a ModelSpec, a dict in the form of the model file or the path of one, as for check; '
         'blocking, runs on the calling thread on the model\'s backend (backend \'auto\' | \'gpu\' | \'cpu\' overrides '
         'solver_defaults.backend, kept in model.json); snapshots=False stores only the final state (time_dependent: '
@@ -1976,6 +2018,8 @@ _RESULTS_NOTES = (
         'line per event; progress(event) receives every event except live frames, str(event) is its line. '
         "timing is the level of summary run_times: 'basic', 'split' (waits for the graphics card at every timed part: "
         "slower) or 'functions' (a table of Python functions per step: slower); the results are the same. "
+        'timing_runs > 1 runs the model so often in a row (run_times repeats). history: a run of a model file (its path as '
+        'spec, or as history for a ModelSpec) joins the run history of this machine (times --history); False: not. '
         'With out_dir it always writes summary.json and log.txt. A run that fails completely (invalid model, failed '
         "build, failed study: status 'failed') then raises RunError with .errors and the closed .results; 'partial' "
         "(failed sweep values), 'timeout' and 'cancelled' return: look at Results.status and Results.warnings first. "

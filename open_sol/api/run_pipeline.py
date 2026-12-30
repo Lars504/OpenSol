@@ -73,7 +73,7 @@ def _warnings_text(messages) -> str:
 # ---- run ----
 def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, save_arrays=True,
         parameters=None, backend=None, snapshots=True, html=False, raise_on_failure=None, timing='basic',
-        timing_runs=1) -> 'Results':
+        timing_runs=1, history=True) -> 'Results':
     """Build + run a spec on this thread, blocking (never next to a GUI BackendWorker in one process) -> Results; spec:
     a ModelSpec, a dict in the form of the model file, or the path of one; progress: True prints short lines, those of
     the running study at most every 2 s (ProgressPrinter to stdout), or callable(event), which gets every event but
@@ -87,7 +87,9 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
     summary 'run_times' (where the time went): 'basic', 'split' (waits for the graphics card at every timed part:
     slower, exact) or 'functions' (tables of Python functions per step: slower); the results are the same. timing_runs
     > 1 runs the model that often in a row for its times ('repeats': the first run includes imports and compiling);
-    the results are those of the last run, max_wall_time holds for all together.
+    the results are those of the last run, max_wall_time holds for all together. history: a run of a model file (spec a
+    path, or history the path of the file a ModelSpec came from) is added to the run history of this machine
+    (times_report.history: first, previous, current run); False: not this one.
 
     A run that fails completely (invalid model, failed build, failed study: status 'failed') raises RunError, with
     out_dir after the report is written, with .errors and the closed .results. Every other run returns: look at
@@ -111,6 +113,7 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
     if live_warning is not None:
         collector.add_line('warning', live_warning)
         warnings.warn(live_warning, RuntimeWarning, stacklevel=2)
+    source = None   # Origin of the run in the run history
     spec_issues, setup_failure = [], None   # setup_failure: message of a run that cannot start
     try:
         input_spec = _as_spec(spec)
@@ -133,6 +136,7 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
             setup_failure = f'invalid parameter override: {spec_issues[0].message}'
             collector.add_line('error', setup_failure)
         else:
+            source = _history_origin(input_spec, _model_file(spec) if history is True else history or None)
             if html:
                 input_spec = with_gui_run_features(input_spec, get_registry())
     budget_error = _log_device(collector, solver_backend(input_spec) if input_spec is not None
@@ -154,6 +158,8 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
             status, message, traceback_text = 'failed', setup_failure, ''
         wall_time = time.perf_counter() - wall_start
         if out_dir is None and status == 'failed':
+            _add_to_history(source, {'status': status, 'run_times': getattr(collector.final_event, 'run_times', None)},
+                            input_spec)
             _raise_failure(session, collector, recorder, message, traceback_text)
         results = Results(status, input_spec, out_dir, session, collector.built_summary, collector.lines,
                           log_start=wall_start)
@@ -163,6 +169,7 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
                               final.summary if isinstance(final, StudyFinished) else None, issues,
                               _model_file(spec), wall_time, final.run_times if isinstance(final, StudyFailed) else None)
         _post_run(results, outcome, collector, figures, save_arrays, written_files, html)
+        _add_to_history(source, results._data.summary, input_spec)
     except KeyboardInterrupt as exc:
         gpu_memory.drop_exception_frames(exc)
         interrupted = exc
@@ -179,6 +186,28 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
                            'instead of raising.')
         raise error
     return results
+
+
+def _history_origin(spec, file):
+    """times_report.history_store.Origin of a run of the model `file`; None without one or while the history is off."""
+    if file is None:
+        return None
+    from ..times_report import history_store
+    source = history_store.origin(spec, file)
+    if source is not None:
+        history_store.prepare()
+    return source
+
+
+def _add_to_history(source, summary, spec):
+    """Add an ended run to the run history; a history that cannot be written costs a warning, never the run."""
+    if source is None:
+        return
+    from ..times_report import history_store
+    try:
+        history_store.add_run(source, summary, {item.name: item.type for item in spec.physics}, 'run')
+    except Exception as exc:
+        warnings.warn(f'this run is not in the run history: {_error_text(exc)}', RuntimeWarning, stacklevel=3)
 
 
 def _session_gpu_bytes(results):

@@ -6,50 +6,50 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 
 - open_sol/: lines 54-58
 - open_sol/api/: lines 60-74
-- open_sol/app_state/: lines 76-127
-- open_sol/circuit/: lines 129-143
-- open_sol/core/: lines 145-230
-- open_sol/coupling/: lines 232-308
-- open_sol/fem/: lines 310-425
-- open_sol/gui/: lines 427-463
-- open_sol/io/: lines 465-473
-- open_sol/laser/: lines 475-482
-- open_sol/materials/: lines 484-553
-- open_sol/mesh_study/: lines 555-565
-- open_sol/method_compare/: lines 567-575
-- open_sol/model/: lines 577-734
-- open_sol/photonic_circuit/: lines 736-755
-- open_sol/photonic_link/: lines 757-771
-- open_sol/physics/: lines 773-777
-- open_sol/physics/acoustics/: lines 779-832
-- open_sol/physics/ale/: lines 834-840
-- open_sol/physics/em/: lines 842-994
-- open_sol/physics/em/solvers/: lines 996-1020
-- open_sol/physics/em3d/: lines 1022-1119
-- open_sol/physics/eme/: lines 1121-1142
-- open_sol/physics/fluid/: lines 1144-1175
-- open_sol/physics/heat/: lines 1177-1221
-- open_sol/physics/magnetic/: lines 1223-1389
-- open_sol/physics/mechanics/: lines 1391-1670
-- open_sol/physics/membrane/: lines 1672-1708
-- open_sol/physics/migration/: lines 1710-1718
-- open_sol/physics/moisture/: lines 1720-1728
-- open_sol/physics/nlfd/: lines 1730-1763
-- open_sol/physics/particles/: lines 1765-1773
-- open_sol/physics/pde/: lines 1775-1787
-- open_sol/physics/potential/: lines 1789-1882
-- open_sol/physics/semiconductor/: lines 1884-1956
-- open_sol/physics/species/: lines 1958-1967
-- open_sol/physics/superfluid/: lines 1969-2099
-- open_sol/plane_wave/: lines 2101-2107
-- open_sol/quantum/: lines 2109-2125
-- open_sol/quantum_well/: lines 2127-2134
-- open_sol/rcwa/: lines 2136-2145
-- open_sol/solvers/: lines 2147-2175
-- open_sol/thin_film/: lines 2177-2183
-- open_sol/times_report/: lines 2185-2190
-- open_sol/viz/: lines 2192-2211
-- open_sol/web/: lines 2213-2251
+- open_sol/app_state/: lines 76-129
+- open_sol/circuit/: lines 131-145
+- open_sol/core/: lines 147-232
+- open_sol/coupling/: lines 234-310
+- open_sol/fem/: lines 312-427
+- open_sol/gui/: lines 429-465
+- open_sol/io/: lines 467-475
+- open_sol/laser/: lines 477-484
+- open_sol/materials/: lines 486-555
+- open_sol/mesh_study/: lines 557-567
+- open_sol/method_compare/: lines 569-578
+- open_sol/model/: lines 580-737
+- open_sol/photonic_circuit/: lines 739-758
+- open_sol/photonic_link/: lines 760-774
+- open_sol/physics/: lines 776-780
+- open_sol/physics/acoustics/: lines 782-835
+- open_sol/physics/ale/: lines 837-843
+- open_sol/physics/em/: lines 845-997
+- open_sol/physics/em/solvers/: lines 999-1023
+- open_sol/physics/em3d/: lines 1025-1122
+- open_sol/physics/eme/: lines 1124-1145
+- open_sol/physics/fluid/: lines 1147-1178
+- open_sol/physics/heat/: lines 1180-1224
+- open_sol/physics/magnetic/: lines 1226-1392
+- open_sol/physics/mechanics/: lines 1394-1673
+- open_sol/physics/membrane/: lines 1675-1711
+- open_sol/physics/migration/: lines 1713-1721
+- open_sol/physics/moisture/: lines 1723-1731
+- open_sol/physics/nlfd/: lines 1733-1766
+- open_sol/physics/particles/: lines 1768-1776
+- open_sol/physics/pde/: lines 1778-1790
+- open_sol/physics/potential/: lines 1792-1885
+- open_sol/physics/semiconductor/: lines 1887-1959
+- open_sol/physics/species/: lines 1961-1970
+- open_sol/physics/superfluid/: lines 1972-2102
+- open_sol/plane_wave/: lines 2104-2110
+- open_sol/quantum/: lines 2112-2128
+- open_sol/quantum_well/: lines 2130-2137
+- open_sol/rcwa/: lines 2139-2148
+- open_sol/solvers/: lines 2150-2178
+- open_sol/thin_film/: lines 2180-2186
+- open_sol/times_report/: lines 2188-2196
+- open_sol/viz/: lines 2198-2217
+- open_sol/web/: lines 2219-2258
 
 ## open_sol/
 
@@ -120,6 +120,8 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `results_tabs.py`: Data of the Probes, Spectra, Far field, DFT and Curves & tables result views both GUIs share (Qt gui.results_spectra / gui.results, browser web.results_api): which results each tab lists, their plots as xy dicts ...
 - `results_text.py`: Texts of the results views both GUIs share (Qt gui.results* / gui.helpers, browser web.results_api): display labels, durations, study and build summaries, the out-of-date banner causes, the running sweep value / mesh refinement level ...
 - `run_compare.py`: Compare runs rules (the browser's Compare runs view: web.compare_api, static/compare.js), Qt-free: what differs between the runs' models (labelled rows, only where they differ) and their solver choices, what each run cost (times, memory, ...
+- `run_history_charts.py`: Drawings of the Performance view (run_history_view holds its rules and texts): SVG for the page, its colours CSS variables that follow the theme, or for a saved picture with a heading, a legend and light colours.
+- `run_history_view.py`: Rules and texts of the Performance view (the browser's page of the run history: web.performance_api): which runs are listed, how they are ordered, what is told about a change, and the sums of a module.
 - `run_status.py`: Run status texts both GUIs show (Qt gui.main_window, browser web.server -> `run_status` event): the toolbar progress line and bar, the Progress tab rows (`PROGRESS_FIELDS`) and build-memory table, the memory gauge text and tooltip, and the ...
 - `signals.py`: Qt-free synchronous signals for the shared model document: `Signal(*types)` as a class attribute gives every instance its own signal with connect / disconnect / emit (the QtCore.Signal call shape the Qt GUI uses); no threads, no queue.
 - `study_form.py`: Qt-free rules of the study form both GUIs share (gui.settings_panel aliases them, web.forms_schema describes its study form with them): the sweep, stored cut plane and mesh refinement Params and texts, the sweep preview, the refinement ...
@@ -570,6 +572,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `catalog.py`: The solver boxes of a model and the choices each of them has, read from the registry: every solver type that fills the box's role with every combination of its choice settings, kept where `roles.solver_misfit` admits it for this physics, ...
 - `child.py`: One case of a comparison in a process of its own: `python child.py CASE.json` runs the model of the case several times and writes RESULT.json beside it after every run
 - `differences.py`: Are the results of two runs of one model the same? The derived values, the eigenvalues (matched by nearest value) and the final fields (relative L2 on the same mesh) of a run against those of the reference run.
+- `module_series.py`: One command over the examples of a module: `run --module` measures each of them once more, `compare --module` runs one kind of solver step of each with every choice
 - `report.py`: What a comparison says: the times of a case, the choice that is fastest with the same results, how time and memory grow with the mesh, and the files of it (compare.json, .csv, .html, and lines for the terminal)
 - `runner.py`: Plans and runs a comparison: the model as written and with each choice of one solver box, at every size, one child process after the other
 - `targets.py`: What one comparison runs: a model loaded with its parameters, the sizes it is run at (as written, a finer mesh, or the values of one parameter), and the model of each choice with that solver assigned to the box.
@@ -2185,6 +2188,9 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 ## open_sol/times_report/
 
 - `__init__.py`: Where the time of many runs went (the command `times`): the record a self-test keeps of every run (records), the tables over all of them (tables) and their file, print and page (output).
+- `history.py`: First, previous and current run of a model, a module or everything, from the run history (history_store): what the page of the GUI and `times --history` show.
+- `history_output.py`: The files and the print of `times --history`: history.json (history.query, without the folders of the user), history.csv (one row per solver series) and history.html (the first, the previous and the current run of every series).
+- `history_store.py`: The run history of this machine: one compact record of every run of a model that has a file (command line, api.run of a path, Compute in the GUI, compare, self-tests), so that `history.query` can show the first, the previous and the ...
 - `output.py`: The files and the print of `times`: times.json (tables.build), times.csv (one row per run, step and phase) and times.html (every table, and time against size).
 - `records.py`: The times of the runs of a self-test: selftest_times.jsonl in the report folder, one JSON line per run, written as soon as the test of the run ends (a program that dies hours later leaves what it measured).
 - `tables.py`: The tables of `times` over the runs that records.read found: where the time went, what is slower than its peers, how the solvers grow, how good the prices of the machine profile are, iterations out of line, changes since an earlier run.
@@ -2235,6 +2241,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `mesh_api.py`: Element mesh store and model estimates for the browser (the mesh form's estimate texts; the shared app_state.mesh_store.ElementMeshStore that gui.mesh_preview wraps for Qt).
 - `method_compare_api.py`: Compare methods routes of the browser GUI (static/method_compare.js, opened by the solve flow): the choices of one solver box of the model, run one after the other in processes of their own (method_compare.runner) while the GUI stays ...
 - `model_view.py`: Qt-free views of the document for the browser: the model tree and its context menus (app_state.tree, the Qt tree's data; routes /api/tree/*), issues mapped to tree nodes, the template list, example file paths and the generic spec-key ...
+- `performance_api.py`: Performance routes of the browser GUI (static/performance.js): the run history of this computer as first, previous and current run of one model, of one module and of all modules
 - `plot_export.py`: Export plot of the browser's curve plots (static/plot.js): POST /api/plot/export writes the figure as the screen drew it (WYSIWYG, like gui.plot_controls.PlotPanel.export) through viz.curve_figure.save_curve_figure.
 - `results_api.py`: Results routes of the web server (the data side of gui.results* and of MainWindow's View in browser): the result views of the current run, session / snapshot / kept sweep value / live / DFT field replies with their colour limits, replay ...
 - `results_views.py`: Server half of the browser Results panel's curve views (gui.plot_view.ResultPlotView and the tab hooks of gui.results / results_spectra / results_sweep): the session's feature results fetched once per build / study, the live probe series, ...

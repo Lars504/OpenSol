@@ -27,6 +27,7 @@ class Job:
     kind: str                # 'build' | 'run'
     spec: object             # copy of the submitted ModelSpec (results_spec once built)
     generation: int          # generation at submission (advance_generation)
+    source: object = None    # run job: what it is a run of in the run history (document.run_origin), None: not kept
     started: bool = False    # run job: StudyStarted seen (pause is honoured from then on)
 
 
@@ -41,6 +42,7 @@ class WorkerJobs:
       _emit_task_failed(event)                    a failed call() without on_error (TaskFailed)
       _emit_iterations(run, version)              the worker's iteration log changed (at most every
                                                   ITERATIONS_PERIOD_S; read it with iteration_snapshot)
+      _emit_run_history()                         a run was added to the run history (default: nothing)
       _error_argument(event) -> what on_error gets for a TaskFailed
       _invoke(callback, argument)                 call a handler; an exception is reported, the batch goes on
       _delivery_stopped() -> True once shut down (no further events of the drained batch)"""
@@ -129,10 +131,14 @@ class WorkerJobs:
         self._worker.build(spec)
         self._submit(Job('build', spec.copy(), self.generation))
 
-    def run(self, spec, timing='basic'):
-        """Queue a study run of spec (copied here; it rebuilds first); timing: core.run_times.LEVELS."""
+    def run(self, spec, timing='basic', source=None):
+        """Queue a study run of spec (copied here; it rebuilds first); timing: core.run_times.LEVELS; source:
+        document.run_origin() of the model, for the run history."""
         self._worker.run(spec, timing)
-        self._submit(Job('run', spec.copy(), self.generation))
+        self._submit(Job('run', spec.copy(), self.generation, source))
+        if source is not None:
+            from ..times_report import history_store
+            history_store.prepare()
 
     def pause(self):
         """Pause the running study at its next checkpoint (logged and ignored before its StudyStarted)."""
@@ -317,9 +323,43 @@ class WorkerJobs:
         if not (event.summary or {}).get('session_live', True):
             self.results_spec = None          # a sweep's last value failed: the worker holds no session
         self.last_study_summary = event.summary if self.results_spec is not None else None
+        self._keep_history(event.summary or {}, with_session=self.results_spec is not None)
         with self._state_change():
             self._end_job_on(event)
             self._emit_study_finished(event)
+
+    def _keep_history(self, summary, with_session):
+        """Add the ended run of the oldest job to the run history, on the worker thread: it knows the meshes, and a slow
+        disk holds up no window; _emit_run_history follows. A failure there is a line of the log."""
+        job = self._jobs[0] if self._jobs else None
+        if job is None or job.source is None or not summary.get('run_times'):
+            return
+        from ..times_report import history_store
+        sweep, built = summary.get('sweep') or {}, self.last_build_summary
+        content = {**summary, 'status': 'partial' if sweep.get('failed') else summary.get('status', 'completed'),
+                   'model': {'study_type': job.spec.study.type}, 'build': {'n_cells': built.n_cells if built else None}}
+        types = {item.name: item.type for item in job.spec.physics}
+
+        def keep(session=None):
+            if session is not None:
+                content['meshes'] = summary.get('meshes') or session.mesh_records()
+            history_store.add_run(job.source, content, types, 'gui')
+
+        def kept(_value):
+            self._emit_run_history()
+
+        def failed(error):
+            self._emit_log('warning', f'the run is not in the run history: {getattr(error, "message", error)}')
+
+        def without_session(_error=None):
+            self.call_without_session(keep, kept, failed, keep_if_replaced=True)
+        if with_session:   # the next queued job may have replaced the session already: then without its mesh records
+            self.call(keep, kept, without_session, keep_if_replaced=True)
+        else:
+            without_session()
+
+    def _emit_run_history(self):
+        pass
 
     def _on_study_failed(self, event):
         if not event.session_live:
@@ -328,6 +368,7 @@ class WorkerJobs:
         if event.run_times is not None and self._jobs:
             self._failed_run = (self._jobs[0].generation, {'spec': self._jobs[0].spec, 'summary': {
                 'status': 'failed', 'message': event.message, 'run_times': event.run_times}})
+            self._keep_history(self._failed_run[1]['summary'], with_session=False)
         with self._state_change():
             self._end_job_on(event)
             self._emit_study_failed(event)

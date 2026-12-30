@@ -139,10 +139,11 @@ class _Routes:
             if errors:
                 raise ValueError(f'{errors} validation error{"s" if errors != 1 else ""}: fix them before comparing')
             spec, name, generation = document.spec.copy(), document.path or 'Untitled model', app.document_generation
+            source = document.run_origin()
         find_box(spec, app.registry, step)
         with self._lock:
             self._comparison, self._generation, self._step = None, generation, step
-        self._launch(self._plan, spec, name, step, settings)
+        self._launch(self._plan, spec, name, None if source is None else source.file, step, settings)
         return {'ok': True}
 
     @staticmethod
@@ -171,11 +172,12 @@ class _Routes:
             self._set('failed', f'{type(error).__name__}: {error}')
             self._app.report_error(f'Compare methods: {error}', traceback.format_exc())
 
-    def _plan(self, spec, name, step, settings):
+    def _plan(self, spec, name, model_file, step, settings):
         from ..method_compare.runner import Comparison
         comparison = Comparison(spec, step, settings, self._app.registry, name,
                                 on_change=lambda _comparison: self._tell(),
-                                disturbed=lambda: bool(self._app.pump.busy), ask_device=False)
+                                disturbed=lambda: bool(self._app.pump.busy), ask_device=False,
+                                model_file=model_file)
         with self._lock:
             cancelled = self._cancel.is_set()
             self._comparison = None if cancelled else comparison
@@ -193,7 +195,10 @@ class _Routes:
             old, self._folder, comparison, cancel = self._folder, folder, self._comparison, self._cancel
         if old is not None:
             shutil.rmtree(old, ignore_errors=True)
-        record = comparison.run(folder, cancel)
+        try:
+            record = comparison.run(folder, cancel)
+        finally:
+            self._app.broadcast('run_history', {})   # every case that ended is in the run history
         self._set(record['state'])
 
     def _set(self, state, message=''):

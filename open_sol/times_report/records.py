@@ -299,9 +299,10 @@ class TimesLog:
             retry_on_windows_sharing(lambda: partial.replace(self.path))
 
 
-def code_state() -> dict:
-    """{commit (short, None outside a git checkout), uncommitted (whether files of open_sol differ from it)}."""
-    folder = Path(__file__).resolve().parents[2]
+def code_state(folder=None) -> dict:
+    """{commit (short, None outside a git checkout), uncommitted (whether files of open_sol differ from it)} of a checkout
+    (None: this one)."""
+    folder = Path(__file__).resolve().parents[2] if folder is None else Path(folder)
 
     def git(*words):
         return subprocess.run(['git', '-C', str(folder), *words], capture_output=True, text=True, timeout=30,

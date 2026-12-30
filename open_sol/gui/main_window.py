@@ -741,7 +741,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._start_job('run', 'Starting…')
         # GUI-only features (FeatureType.gui_run_studies: the mode_shapes behind View in browser's animation); the run
         # spec, not the document, holds them, so Save run records them and the model tree does not show them
-        self.bridge.run(with_gui_run_features(self.document.spec, self.document.registry))
+        self.bridge.run(with_gui_run_features(self.document.spec, self.document.registry),
+                        source=self.document.run_origin())
 
     def _web_page_target(self):
         """export_session_html's what of the canvas field: its physics' only mode_shapes result (the animation), the
