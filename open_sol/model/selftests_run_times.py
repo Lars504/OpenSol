@@ -2,6 +2,7 @@
 failed one, and the example records that the readers of a record are tested on (`example_runs`)."""
 import json
 import threading
+from dataclasses import replace
 
 from .schema import SelfTestCase
 from .selftest_helpers import SubChecks, no_runs
@@ -274,23 +275,59 @@ def _check_examples(checks):
     """The example records pass run_times.check (example_runs) and their steps are boxes of the solve flow."""
     from ..core import run_times
     from ..app_state.document import ModelDocument
-    from ..app_state.flow_view import document_flow
+    from ..app_state.flow_view import LINK_LABEL_LINE, document_flow, flow_layout
     from .builder import build_steps
     from .schema import get_registry
     from .templates import make_template
-    flows = {}
+    flows, documents = {}, {}
     for name, example in example_runs().items():
         template, record = example['template'], example['summary']['run_times']
         json.dumps(example, allow_nan=False)
         if template not in flows:
             spec = make_template(template)
             spec.solver_defaults.backend = 'cpu'
-            flows[template] = {step.key for step in document_flow(ModelDocument(get_registry(), spec)).steps}
+            documents[template] = ModelDocument(get_registry(), spec)
+            flows[template] = {step.key for step in document_flow(documents[template]).steps}
             checks.add(f'build_steps_{template}', build_steps(spec) <= flows[template])
         unknown = {key for key in record['steps'] if not key.startswith('loop:')} - flows[template]
         checks.add(f'steps_{name}', not unknown, value=sorted(unknown))
+        flow = document_flow(documents[template], None, example['summary'])
+        _check_flow_times(checks, name, flow, record)
+        layout = flow_layout(flow, documents[template].spec)
+        names = [(curve.label_anchor[0], curve.label_anchor[1]) for curve in layout.links]
+        checks.add(f'link_names_{name}', len(names) == len(flow.links) and all(
+            abs(a[1] - b[1]) >= LINK_LABEL_LINE for index, a in enumerate(names) for b in names[:index]
+            if abs(a[0] - b[0]) < 1.0) and not any(
+            box.rect.y < y + LINK_LABEL_LINE and y < box.rect.bottom and box.rect.x < x < box.rect.right
+            for x, y in names for box in layout.boxes), value=names)
     checks.add('step_keys', run_times.is_step_key('solver:a:b') and not run_times.is_step_key('solver:a')
                and not run_times.is_step_key('mesh:'))
+
+
+def _check_flow_times(checks, name, flow, record):
+    """The boxes, the loops stepped together and the time in no box add up to the wall time, in the saved file too; the
+    page has the main tables and escapes what a run said."""
+    from ..app_state.flow_story import story
+    from ..app_state.flow_view import box_lines, overview_html, step_html
+    from .flow_times import WHOLE_BOX, times_file
+    wall = record['wall_seconds']
+    boxes = sum(step.measured_seconds or 0.0 for step in flow.steps)
+    shared = sum(loop.seconds for loop in flow.run.shared)
+    checks.add_bound(f'flow_sum_{name}', abs(boxes + shared + record['not_covered_seconds'] - wall) / wall, 1e-6)
+    saved = json.loads(times_file(flow, '.json'))['rows']
+    whole = sum(row['seconds'] or 0.0 for row in saved if row['phase'] == WHOLE_BOX or row['box'].startswith('loop:'))
+    checks.add_bound(f'saved_sum_{name}', abs(whole - wall) / wall, 1e-6)
+    checks.add(f'csv_{name}', times_file(flow, '.csv').count('\n') == len(saved) + 1)
+    page = overview_html(flow, '') + story(flow, '')['summary']
+    details = ''.join(step_html(flow, step) for step in flow.steps)
+    checks.add(f'page_{name}', 'Where the time went' in page and 'Measured time' in details
+               and all(box_lines(flow, step)[1] for step in flow.steps)
+               and ('This run failed' in page) == (name == 'failed')
+               and ('Functions of this box' in details) == (record['level'] == 'functions')
+               and ('stepped together' in details) == bool(flow.run.shared))
+    if name == 'failed':
+        run = replace(flow.run, message='<b>&')
+        checks.add('flow_escapes', '<b>&' not in overview_html(replace(flow, run=run), ''))
 
 
 def _check_run_times(_results_by_name):
@@ -308,7 +345,8 @@ RUN_TIMES_SELFTEST_CASES = (
         description='CPU, inside the check: spans, booked seconds, passes and parts on a made-up clock add up to the '
                     'wall time, also when a build fails, a thread without a clock is not timed, waits for the device '
                     'follow the level, and the limits of the record hold; made-up example records of every kind of run '
-                    'fit the boxes of the solve flow of their templates; the heated_slab template records its build by box, and '
+                    'fit the boxes of the solve flow of their templates, whose times add up to the wall time on the page '
+                    'and in the saved file; the heated_slab template records its build by box, and '
                     'a failed build still says where the time went. error = number of failed sub-checks, tolerance 0.',
         specs=no_runs,
         check=_check_run_times,

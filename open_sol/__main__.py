@@ -96,7 +96,7 @@ def _build_parser():
     check_parser.add_argument('--out', metavar='DIR', help='report directory (default <model dir>/<model stem>_out)')
     _add_set_argument(check_parser)
     check_parser.add_argument('--max-wall-time', type=float, metavar='S',
-                              help='warn when even the shortest estimated run time exceeds S seconds')
+                              help='warn when the estimated run time exceeds S seconds')
     check_parser.add_argument('--json', action='store_true', help='print the report as JSON')
     check_parser.set_defaults(handler=_check)
 

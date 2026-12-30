@@ -12,7 +12,7 @@ from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.memory_estimate import solver_item
 from ..core.time_estimate import (HostStream, PythonCalls, SolverWork, TimeEstimate, TimeItem, Transfer, combine,
                                   format_seconds)
-from ..core.time_profile import load_profile, profile_from_dict, profile_path, with_host_curves
+from ..core.time_profile import load_profile, profile_from_dict, profile_path, run_profile, with_host_curves
 from . import meshing
 from .definition_helpers import dynamic_material_values
 from .expressions import referenced_names
@@ -415,6 +415,20 @@ def stored_profile(backend):
     return profile, reason
 
 
+def profile_state(backend) -> str:
+    """'current', 'outdated' (it still prices, marked) or 'missing': the stored machine profile of the backend."""
+    profile, _reason = stored_profile(backend)
+    return 'missing' if profile is None else 'outdated' if profile.outdated else 'current'
+
+
+def measure_computer(backend) -> None:
+    """Measure and store the quick machine profile of the backend (about 10 s, on the thread that owns the graphics
+    card); for the graphics card the processor's too when none is stored: the host solvers are priced from it."""
+    if backend == 'gpu' and profile_state('cpu') == 'missing':
+        run_profile('cpu', quick=True)
+    run_profile(backend, quick=True)
+
+
 def profile_command_text(backend) -> str:
     """How to get a machine profile for the backend, with the command."""
     from ..core.backend import default_backend_name
@@ -564,10 +578,9 @@ def _run_estimate(spec, parameters, registry, mesh_estimate, backend, ordering_k
                                        physics_spec.name in coupled, physics_spec.name in fixed_point, ordering_kept,
                                        plain_roles, continues_previous, live_parameters))
     estimate = combine((_with_study_steps(parts, study), TimeEstimate(snapshot_read_items(spec, meshes, study))))
-    if study.type == TIME_DEPENDENT_STUDY:
-        missing = tuple(f"coupling '{coupling.name}' transfers" for coupling in spec.couplings if coupling.enabled)
-        estimate = combine((estimate, TimeEstimate(not_estimated=missing)))
-    return estimate
+    # no recipe prices a coupling: said in every study, never counted as 0 s
+    missing = tuple(f"coupling '{coupling.name}' transfers" for coupling in spec.couplings if coupling.enabled)
+    return combine((estimate, TimeEstimate(not_estimated=missing)))
 
 
 def _snapshot_count(study) -> tuple:
@@ -811,7 +824,7 @@ def mesher_rounds(sizing, dx_min) -> float:
 
 
 def build_time_text(build_estimate, stage_seconds, domain_owners) -> str:
-    """'Build estimate: domain estimated 18 s (guess; 6 s - 54 s), took 20.7 s; whole build estimated ..., took ...'
+    """'Build estimate: domain estimated 18 s (rough guess; 6 s - 54 s), took 20.7 s; whole build estimated ..., took ...'
     from the priced per-run build part of estimate_overheads, the ledger's [(stage, s)] and {mesh name: its domain
     stage owner} (only meshes with mesh_build_items are listed)."""
     measured = {}
@@ -819,9 +832,8 @@ def build_time_text(build_estimate, stage_seconds, domain_owners) -> str:
         measured[owner] = measured.get(owner, 0.0) + float(seconds)
 
     def span(estimate):
-        guess = format_seconds(estimate.seconds_guess)
-        return (f'{guess} (guess; {format_seconds(estimate.seconds_low)} - {format_seconds(estimate.seconds_high)})'
-                if estimate.has_guess else guess)
+        return (f'{format_seconds(estimate.seconds_guess)} (rough guess; {format_seconds(estimate.seconds_low)} - '
+                f'{format_seconds(estimate.seconds_high)})')
 
     parts = []
     for name, owner in domain_owners.items():
