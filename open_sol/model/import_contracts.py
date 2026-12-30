@@ -383,13 +383,15 @@ CONTRACTS = (
              allowed=(('__main__', 'method_compare.*', 'function'), ('web.*', 'method_compare.*', 'function'),
                       ('model.selftests_method_compare', 'method_compare.*', 'function'))),
     Contract('times_report_on_top', 'times_report is imported only by api (records and the run history), '
-             'method_compare (its runs in the history) and, inside functions, by app_state, __main__ and its selftests',
+             'method_compare (its runs in the history) and, inside functions, by app_state, '
+             '__main__, the Performance page of the browser and its selftests',
              importers=('*',), never=tree('times_report'), skip=tree('times_report'),
              allowed=(('api.selftest_runner', 'times_report.*'),
                       ('api.run_pipeline', 'times_report.history_store', 'function'),
                       ('method_compare.runner', 'times_report.history_store'),
                       ('method_compare.module_series', 'times_report.*'),
                       ('__main__', 'times_report.*', 'function'),
+                      ('web.performance_api', 'times_report.*', 'function'),
                       ('app_state.*', 'times_report.history_store', 'function'),
                       ('model.selftests_times_report', 'times_report.*', 'function'))),
     Contract('selftests_module_level', 'selftests modules import only core.constants / model_check, model.spec / schema '

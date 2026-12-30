@@ -194,6 +194,16 @@ Views, tools, edits:
 - The curves reuse the Results PlotView: compare routes must answer in the payload shape of results_views.
 - Class names in compare.js start with `cmp-`: app.css styles bare `.group` for the whole page.
 
+## Performance (performance_api, performance.js)
+- The page of the run history. Verdicts, noise and reasons come from `times_report.history`: never judge a run anew, only
+  word it (`app_state.run_history_view`) and draw it (`run_history_charts`, SVG made on the server for the width asked).
+- What cannot be compared, did not complete or is a first run stays in a section of its own and out of every sum.
+- What is saved starts from `history.shared`; a drawing for a file (`themed=False`) carries no data-* attributes: model
+  keys hold paths.
+- The mark tells which run it is (ring first, line previous, filled current), the colour the kind of solver: a new solver
+  type joins `SOLVER_KINDS`, a new colour the checks named at `COLORS`.
+- `window.solveFlow` (flow.js) shows a box from another panel; `OS.openModel` opens a model file.
+
 ## Photonic circuit (circuit_*.py, circuit.js)
 - A second kind of document: it touches neither `app.document`, `app.doc_lock` nor the worker.
 - `circuit` is replaced, never changed in place: checks and runs take it under `document.lock` and work outside.
