@@ -1117,11 +1117,10 @@ def nedelec_factor_entries(mesh, order, unknowns):
 
 def _counted_nedelec_entries(dissection, order, unknowns):
     """nedelec_factor_entries of a fem.dissection.MeshDissection (None: CountedPairs without them yet)."""
-    dofs_per_site, pairs = 2 if order == 2 else 1, dissection.nedelec_pairs(order)
-    if pairs is None:
+    dofs_per_site, counted = 2 if order == 2 else 1, dissection.count('nedelec', order)
+    if counted is None:
         return None
-    share = min(float(unknowns) / max(dofs_per_site * dissection.n_nedelec_sites(order), 1), 1.0)
-    return dofs_per_site ** 2 * pairs * share
+    return dofs_per_site ** 2 * counted.pairs * min(float(unknowns) / max(dofs_per_site * counted.sites, 1), 1.0)
 
 
 def _operator_factor_entries(settings_values, mesh, order, unknowns) -> float:

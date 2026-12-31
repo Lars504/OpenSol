@@ -264,7 +264,11 @@ Estimates and solve method:
 - `estimate.dissection` is None on an unbuilt mesh: ask `direct_estimates.mesh_factor_entries`, which then counts on a
   square / cube of the vertices, an upper figure.
 - One `MeshDissection` per mesh (`mesh.dissection`), so a count serves the build, its checks and the GUI. The document's
-  thread holds a `CountedPairs`, which never counts: `pairs` may be None there, so keep a figure for that case.
+  thread holds a `CountedPairs`, which never counts: `count` may be None there, so keep a figure for that case.
+- An operator that lives on a part of the mesh passes `part=` to `mesh_factor_entries`
+  (`definition_helpers.material_part` / `entity_part`): the share of the whole mesh's count is far too much for a thin
+  solid in air. The key names selections only; `model.meshing.part_elements` turns it into elements by the builder's
+  paint rules.
 
 ## Error indicators (`indicators.py`, `indicators3d.py`)
 - `edge_sides`, `add_edge_terms`, `lagrange_at` and `nedelec_at` are shared by em, magnetic, membrane and the solids: a

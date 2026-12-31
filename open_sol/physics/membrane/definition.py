@@ -30,7 +30,7 @@ from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZAT
                                          eigen_factorization, eigen_role, eigen_search, eigen_search_counts,
                                          element_order, evaluates_to, harmonic_frequency_items, held_face_issues,
                                          host_direct_back_end, kept_resonance_count, linear_host_direct_at,
-                                         merged_materials, on_triangles,
+                                         material_part, merged_materials, on_triangles,
                                          optional_material_param, possible_material_names, reduced_sweep_memory_items,
                                          reports_model_checks, resolved_back_end, reused_sweep,
                                          scalar_harmonic_build_items, selected_material_data, shown_field_items,
@@ -1729,7 +1729,8 @@ def _memory_estimate(settings_values, mesh, context):
         if not plate:   # the plate's edge terms reach one element further than the elements the dissection counts
             closed = _periodic_axes(settings_values)
             library_bytes = host_counted_lu_bytes(mesh_factor_entries(
-                mesh, element_order(settings_values), dofs, periodic=tuple(axis in closed for axis in _AXES)), dofs)
+                mesh, element_order(settings_values), dofs, periodic=tuple(axis in closed for axis in _AXES),
+                part=material_part(context.spec, _film_materials(context.spec))), dofs)
         if not complex_values:   # superlu_bytes_scale scales float64 L + U then
             library_bytes *= FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES
         host_items = [(solver_item(role, f"{label} LDL^T factor ({'SuperLU plate fill' if plate else 'counted fill'})"),

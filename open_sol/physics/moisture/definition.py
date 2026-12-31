@@ -16,8 +16,9 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CG_DIFFUSI
                                          axisymmetric_issues,
                                          cg_solver_issues, evaluates_to, face_conflicts, geometry_param,
                                          is_axisymmetric, linear_solver_direct, linear_solver_mixed,
-                                         linear_solver_multigrid, linear_solver_precision, merged_materials,
-                                         possible_material_names, study_duration, validate_points_inside)
+                                         linear_solver_multigrid, linear_solver_precision, material_part,
+                                         merged_materials, possible_material_names, study_duration,
+                                         validate_points_inside)
 from ...model.geometry import interface_entities
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path)
@@ -396,6 +397,7 @@ def _memory_estimate(settings_values, mesh, context):
     system = estimator(mesh, 1, element_fields=len(FIELD_INFOS), nodal_fields=4, direct=linear_solver_direct(context),
                        multigrid=linear_solver_multigrid(context), cudss=cudss_back_end(context.solvers),
                        refactorizes=changes, active_fraction=_fraction(context, mesh),
+                       part=material_part(context.spec, possible_material_names(context.spec, _absorbs)),
                        precision=linear_solver_precision(context), mixed=linear_solver_mixed(context))
     laws = MemoryEstimate.from_items(host_items=(
         (f'moisture laws per element ({_HOST_ELEMENT_ARRAYS} x float64)',

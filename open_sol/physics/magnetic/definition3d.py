@@ -23,7 +23,7 @@ from ...model.definition_helpers import (CG_DIFFUSION_LINEAR_ROLE, DISCRETIZATIO
                                          linear_solver_multigrid, linear_solver_precision, mirror_feature_issues,
                                          on_tetrahedra, point_cells,
                                          reports_model_checks, single_precision_contrast_issues,
-                                         validate_points_inside)
+                                         validate_points_inside, window_factor_entries)
 from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.definition_infinite import has_infinite_elements
 from ...model.definition_periodic import periodic_faces, spec_window
@@ -731,7 +731,7 @@ def _memory_estimate(settings_values, mesh, context):
                                                                'assembly (beside the loop state)'), loop_setup)))
     from ...model.schema import solver_backend   # where a multigrid setup aggregates
     parts = [own, diffusion_system_estimate(window_cells, precision, dimensions=3, mixed=linear_solver_mixed(context),
-                                            shape=mesh.window_axis_cells,
+                                            factor_entries=window_factor_entries(context, mesh),
                                             multigrid=linear_solver_multigrid(context),
                                             direct=linear_solver_direct(context),
                                             pcg=pcg_linear_solver(context.solvers),

@@ -18,6 +18,9 @@ Cutting wins on compact 2D / 3D regions, sweeping on strips and thin slabs (a cu
 slice: 5 S^2 per element length of a strip against ~3.7 S^2 swept), so the count follows the shape and grading of the
 mesh, which no growth law in the unknowns alone can. Both are orders a solver could use: whatever rule picks the cuts,
 the count is what that order stores, an upper bound of what the best ordering stores, never a fit."""
+import copy
+from typing import NamedTuple
+
 import numpy as np
 
 LEAF_ELEMENTS = 48   # a region of at most this many elements is swept, never cut again
@@ -238,9 +241,20 @@ def element_dissection_pairs(connectivity, node_points, element_lowest=None) -> 
     return 0 if best is None else int(round(float(best.sum())))
 
 
+class PartCount(NamedTuple):
+    """The elements an operator lives on (all of the mesh or a part of it), counted for one kind of element."""
+    pairs: int       # element_dissection_pairs of their dof sites
+    sites: int       # dof sites they touch
+    vertices: int    # mesh nodes they touch
+    extent: tuple    # (lo, hi per axis [m]) of those nodes, () without elements
+
+
 class MeshDissection:
     """element_dissection_pairs of a built TriangleMesh / TetrahedronMesh per Lagrange order (1: its nodes, 2: nodes
-    and edge midpoints) or Nedelec degree, counted on first use and kept; holds the mesh's arrays."""
+    and edge midpoints) or Nedelec degree, on all its elements or on a part of them (with_parts), counted on first use
+    and kept; holds the mesh's arrays."""
+
+    _part_elements = None
 
     def __init__(self, mesh):
         self._cells = mesh.tets if hasattr(mesh, 'tets') else mesh.triangles
@@ -251,19 +265,21 @@ class MeshDissection:
         self._element_faces = getattr(mesh, 'element_faces', None)
         self.n_points = int(mesh.n_points)
         self.n_edges = int(mesh.n_edges)
-        self.n_faces = 0 if self._faces is None else int(self._faces.shape[0])
         self.digest = mesh.digest
-        self._pairs = {}
+        self._counts = {}   # (element, order, part) -> PartCount, one dict for every with_parts copy
+
+    def with_parts(self, part_elements):
+        """This count (the same kept numbers) with part_elements(part) -> bool per element, which says what the keys
+        that count(part=) gets mean (model.meshing.part_elements)."""
+        painted = copy.copy(self)
+        painted._part_elements = part_elements
+        return painted
 
     def __eq__(self, other):
         """Equal for the same mesh (its digest): GUI built counts delivered twice compare equal."""
         return isinstance(other, MeshDissection) and other.digest == self.digest
 
     __hash__ = None
-
-    def n_nodes(self, order) -> int:
-        """Lagrange nodes of the mesh at this order."""
-        return self.n_points + (self.n_edges if int(order) == 2 else 0)
 
     def element_lowest(self) -> np.ndarray:
         """(m, dim) lowest vertex coordinate of every element (element_dissection_pairs element_lowest)."""
@@ -278,24 +294,32 @@ class MeshDissection:
             points = np.vstack([points, points[np.asarray(self._edges, dtype=np.int64)].mean(axis=1)])
         return cells, points, self.element_lowest()
 
-    def pairs(self, element, order) -> int:
-        """node_pairs (element 'lagrange') / nedelec_pairs ('nedelec'), counted on first use."""
-        key = (element, 2 if int(order) == 2 else 1)
-        if key not in self._pairs:
-            cells, points, lowest = (self.nedelec_cliques if element == 'nedelec' else self.node_cliques)(order)
-            self._pairs[key] = element_dissection_pairs(cells, points, element_lowest=lowest)
-        return self._pairs[key]
+    def count(self, element, order, part=None) -> PartCount:
+        """PartCount of Lagrange (element 'lagrange') or 'nedelec' elements of this order, counted on first use; part:
+        a hashable name of the elements the operator lives on (with_parts), None = the whole mesh."""
+        key = _count_key(element, order, part)
+        if key not in self._counts:
+            self._counts[key] = self._counted(key)
+        return self._counts[key]
 
-    def node_pairs(self, order) -> int:
-        """Factor entries of one triangle in node pairs for Lagrange elements of this order (1 or 2)."""
-        return self.pairs('lagrange', order)
-
-    def n_nedelec_sites(self, order) -> int:
-        """Nedelec dof sites of the mesh: its edges (degree 1), edges and faces (degree 2 on tetrahedra) or edges and
-        elements (degree 2 on triangles: 2 interior dofs each); 2 dofs per site at degree 2 either way."""
-        if int(order) != 2:
-            return self.n_edges
-        return self.n_edges + (self.n_faces if self._faces is not None else len(self._cells))
+    def _counted(self, key) -> PartCount:
+        element, order, part = key
+        chosen = None
+        if part is not None:
+            if self._part_elements is None:
+                raise ValueError('MeshDissection.count: a part of the mesh needs with_parts')
+            chosen = np.asarray(self._part_elements(part), dtype=bool)
+            if chosen.all():
+                return self.count(element, order)
+        cells, points, lowest = (self.nedelec_cliques if element == 'nedelec' else self.node_cliques)(order)
+        vertices = np.asarray(self._cells)
+        if chosen is not None:
+            cells, lowest, vertices = cells[chosen], lowest[chosen], vertices[chosen]
+        corners = np.asarray(self._points, dtype=np.float64)[np.unique(vertices)]
+        extent = (tuple(np.stack([corners.min(axis=0), corners.max(axis=0)], axis=1).ravel().tolist()) if len(corners)
+                  else ())
+        return PartCount(element_dissection_pairs(cells, points, element_lowest=lowest), int(np.unique(cells).size),
+                         len(corners), extent)
 
     def nedelec_cliques(self, order) -> tuple:
         """(element -> dof-site connectivity, site points, element_lowest) of Nedelec elements of this degree (1: edge
@@ -316,23 +340,22 @@ class MeshDissection:
             sites = np.vstack([sites, points[np.asarray(self._faces, dtype=np.int64)].mean(axis=1)])
         return cells, sites, self.element_lowest()
 
-    def nedelec_pairs(self, order) -> int:
-        """Factor entries of one triangle in dof-site pairs for Nedelec elements of this degree (nedelec_cliques)."""
-        return self.pairs('nedelec', order)
-
     def counted(self) -> dict:
-        """{(element, order): pairs} counted so far."""
-        return dict(self._pairs)
+        """{(element, order, part): PartCount} counted so far."""
+        return dict(self._counts)
+
+
+def _count_key(element, order, part) -> tuple:
+    return element, 2 if int(order) == 2 else 1, part
 
 
 class CountedPairs:
-    """What a MeshDissection has counted by now, for a thread that must not wait for a count (a GUI's): pairs that are
+    """What a MeshDissection has counted by now, for a thread that must not wait for a count (a GUI's): counts that are
     not there are None (direct_estimates.mesh_factor_entries: the figure from before the build) and asked of
-    `ask(element, order)` once."""
+    `ask(element, order, part)` once."""
 
     def __init__(self, dissection, ask):
         self.digest, self.known = dissection.digest, dissection.counted()
-        self.n_nodes, self.n_nedelec_sites = dissection.n_nodes, dissection.n_nedelec_sites
         self._ask, self._asked = ask, set()
 
     def __eq__(self, other):
@@ -340,15 +363,9 @@ class CountedPairs:
 
     __hash__ = None
 
-    def pairs(self, element, order):
-        key = (element, 2 if int(order) == 2 else 1)
+    def count(self, element, order, part=None):
+        key = _count_key(element, order, part)
         if key not in self.known and key not in self._asked:
             self._asked.add(key)
             self._ask(*key)
         return self.known.get(key)
-
-    def node_pairs(self, order):
-        return self.pairs('lagrange', order)
-
-    def nedelec_pairs(self, order):
-        return self.pairs('nedelec', order)

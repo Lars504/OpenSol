@@ -521,7 +521,7 @@ ARPACK_PARAMS = (
                f"pencils refine every solve to 1e-12. {_HOST_DIRECT_DOUBLE_NAMES}: the host MUMPS / Intel MKL "
                "PARDISO factor (rules: solvers notes) with the cudss equilibration, LDL^T where the scaled operator is "
                "(complex) symmetric, else LU; inertia counts of target / band searches from its LDL^T pivots (a "
-               "counting SuperLU when pivots were perturbed or the pencil is Hermitian)."
+               "counting SuperLU when pivots were perturbed; a Hermitian pencil as a real one of twice the rows)."
                f"{_HOST_FACTORIZATION_MIXED_HELP} Ignored by solid_mechanics_3d on brick meshes (no factor).",
           tip='Which direct solver the eigenvalue search uses for its repeated solves near the target.\n\n'
               '- Automatic: the direct solver on the processor. On the graphics card with nvmath-python installed, '

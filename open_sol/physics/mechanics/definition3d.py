@@ -71,7 +71,8 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 nonlinear_state_infos, outer_faces, piezo_material_issues, plain_value,
                                 pyroelectric_solid_issues,
                                 pml_sweep_issues, prestress_issues, register_support,
-                                resonance_table_feature, solid_linear_solver, solid_scalar_dofs, solid_share,
+                                resonance_table_feature, solid_linear_solver, solid_part,
+                                solid_scalar_dofs, solid_share,
                                 solid_study, static_background, static_cell_issues,
                                 stiff_material_names,
                                 stiffness_follows_state,
@@ -829,7 +830,8 @@ def _tetrahedra_factor_scales(settings_values, mesh, context) -> tuple:
         factor, solve = _TET_LU_TIME_SCALE[order], _TET_SOLVE_TIME_SCALE[order]
     else:
         fill = scaled_fill(factor_fill(mesh, order, unknowns - viscoelastic.pressure_dofs,
-                                       4 if settings_values.get('piezoelectric') else 3), viscoelastic)
+                                       4 if settings_values.get('piezoelectric') else 3,
+                                       part=solid_part(context.spec, mesh, settings_values)), viscoelastic)
         factor, solve = factor_time_scales(fill.entries, unknowns)
     periodic_axes = _periodic_axes(settings_values)
     ring = periodic_fill_ratio(mesh.extent, _tetrahedra_scalar_dofs(settings_values, mesh),
@@ -1777,7 +1779,8 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
     # or a refined band fills far less than the compact cube it is counted on before)
     # (mixed u-p: the u block counted, scaled to the saddle point by ViscoelasticCounts.fill_scale)
     fill = scaled_fill(factor_fill(mesh, order, displacement_factored, 4 if piezoelectric else 3,
-                                   _periodic_axes(settings_values)), viscoelastic)
+                                   _periodic_axes(settings_values), solid_part(spec, mesh, settings_values)),
+                       viscoelastic)
     # the item tuples of each solve step (_tetrahedra_method builds the SolveMethod from them)
     parts = {'assembled': [], 'static': [], 'factor': [], 'solve': [], 'stiffened': [], 'newton': [],
              'outputs': list(run_items), 'reduced': [], 'device': (), 'eigen_host': ()}

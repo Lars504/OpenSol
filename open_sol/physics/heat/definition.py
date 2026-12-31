@@ -33,9 +33,10 @@ from ...model.definition_helpers import (
     is_gas_or_vacuum,
     linear_solver_direct, linear_solver_mixed, linear_solver_multigrid, linear_solver_precision, make_apply_inward_flux, make_point_probe,
     mapped_domain_issues, material_follows_state, material_follows_sweep, merged_materials, mirror_face_issues, mirror_feature_issues, on_tetrahedra, on_triangles,
+    material_part,
     optional_material_param, outline_full_grid, own_mirror_face_conflicts, outline_pieces_of, perimeter_flux_weights, plain_number, point_cells,
     possible_material_names, reports_model_checks, selected_material_data, time_following_values, uses_time,
-    validate_points_inside,
+    validate_points_inside, window_factor_entries,
 )
 from ...model.definition_diffusion_design import diffusion_design_features, diffusion_optimization_iterations
 from ...model.expressions import is_identifier
@@ -1486,10 +1487,16 @@ _CONDUCTIVITY_PROPERTIES = ('k', 'k_xx', 'k_yy', 'k_zz', 'k_xy')   # material pr
 def _active_fraction(context, mesh, transient) -> float:
     """Element share of the materials joining the FEM heat system (k > 0; transient: rho and cp set; an out-of-plane
     convection loss: all), fem.diffusion.painted_fraction (1 without material_elements)."""
+    names = _active_materials(context, transient)
+    return 1.0 if names is None else painted_fraction(mesh, names)
+
+
+def _active_materials(context, transient):
+    """Names of the materials of _active_fraction; None: every element joins."""
     if _has_out_of_plane_loss(context.physics_spec):
-        return 1.0
-    return painted_fraction(mesh, possible_material_names(context.spec, lambda properties: (
-        conducts(properties, context.parameters, 'k') or (transient and 'rho' in properties and 'cp' in properties))))
+        return None
+    return possible_material_names(context.spec, lambda properties: (
+        conducts(properties, context.parameters, 'k') or (transient and 'rho' in properties and 'cp' in properties)))
 
 
 def _peltier_coupled(context) -> bool:
@@ -1530,10 +1537,11 @@ def _memory_estimate(settings_values, mesh, context):
     if mesh.kind in FREE_MESH_KINDS:   # FEMHeatPhysics[3D]: T, Q, Q_ext, |q| per element + the FEM system
         estimator = fem_diffusion_estimate if mesh.kind == TRIANGLE_MESH else fem_diffusion_estimate_3d
         order = element_order(settings_values)
-        fraction = _active_fraction(context, mesh, transient)
+        fraction, names = _active_fraction(context, mesh, transient), _active_materials(context, transient)
         estimate = estimator(mesh, order, element_fields=4, direct=linear_solver_direct(context),
                              multigrid=linear_solver_multigrid(context), cudss=cudss, refactorizes=refactorizes,
                              active_fraction=fraction,
+                             part=None if names is None else material_part(context.spec, names),
                              precision=linear_solver_precision(context), mixed=linear_solver_mixed(context))
         n_dofs, entries = fem_time_system(mesh, order)
         if _peltier_coupled(context):
@@ -1563,7 +1571,7 @@ def _memory_estimate(settings_values, mesh, context):
     if context.spec.is_3d:
         window_cells = math.prod(mesh.window_axis_cells)
         system = diffusion_system_estimate(window_cells, precision, transient=transient, dimensions=3,
-                                           shape=mesh.window_axis_cells,
+                                           factor_entries=window_factor_entries(context, mesh),
                                            wrap=wrap or contacts, **solver_options)
     else:
         window_cells = window_cell_count(mesh)

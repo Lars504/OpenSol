@@ -959,12 +959,14 @@ discretisations are in the module headers and are not repeated here.
 ## Memory estimates (`definition.py`, `definition3d.py`, `definition_estimates / _methods / _viscoelastic.py`)
 - Every FEM solid books its factors by the helpers of `definition_estimates.py`, never by items of its own. `definition`
   imports `definition3d`, so a piece that both need lives in neither.
-- Matrices and factors count the solid's elements (`_fem_solid_counts`, `solid_scalar_dofs`), element fields the whole
-  mesh. The fields a run stores are an item of their own (`definition_helpers.shown_field_items`, 2D triangles).
+- Matrices and factors count the solid's elements (`_fem_solid_counts`, `solid_scalar_dofs`, `factor_fill` with
+  `solid_part`), element fields the whole mesh. The fields a run stores are an item of their own
+  (`definition_helpers.shown_field_items`, 2D triangles).
 - Term dtypes follow the code: ShiftPencil keeps a real M float64 in a complex pencil; a frequency-response pencil is
   real or complex by the rule of "Frequency response".
 - A search counts modes for the band numbers and in every band search (`counts_vibrations`): what that holds beside or
-  after the factor is `shift_count_items`, the twin of `ArpackShiftInvertSolver._shift_inertia` / `own_count`.
+  after the factor is `shift_count_items`, the twin of `ArpackShiftInvertSolver._factorize_shift(counted=True)` and
+  `own_count`.
 - An elastic PML makes the 2D harmonic matrices complex: a new stretched allocation follows the `stretched` flag.
 - Mixed u-p: the factorised pencil is the saddle point, so take unknowns and entries from `ViscoelasticCounts`.
 - A new allocation in brillouin_scattering updates `brillouin_memory_items` / `brillouin_time_items`, which both 2D

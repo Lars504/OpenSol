@@ -1866,17 +1866,18 @@ def lagrange_entries_per_dof(mesh, order) -> float:
 
 def fem_diffusion_estimate(mesh, order, element_fields, nodal_fields=1, direct=False, multigrid=False, cudss=None,
                            refactorizes=False, active_fraction=1.0, kept_terms=True, *, precision,
-                           mixed, symmetric_known=True, unsymmetric=False) -> MemoryEstimate:
+                           mixed, symmetric_known=True, unsymmetric=False, part=None) -> MemoryEstimate:
     """FEMDiffusionSystem + its physics on a TriangleMeshEstimate (fem_system_estimate; direct: direct_factor_item);
     cudss = the 'linear' cuDSS back end (cudss_back_end) or None;
     kept_terms False: a system of its own without KeptTerms / SlotSum / ReducedSplit (magnetostatics on triangles);
     symmetric_known False: a system whose cuDSS factor checks symmetry (cudss_diffusion_estimate); unsymmetric: a
-    general LU (set_unsymmetric)."""
+    general LU (set_unsymmetric); part: definition_helpers.material_part of the elements active_fraction is the share
+    of (None: all)."""
     n_dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
     n_active = active_dofs(n_dofs, active_fraction)
     from ..solvers.host_direct import sized_direct   # numpy only at module level
     direct = sized_direct(direct, n_active)
-    direct_factor = direct_factor_item(direct, mesh, order, n_active, unsymmetric)
+    direct_factor = direct_factor_item(direct, mesh, order, n_active, unsymmetric, part)
     return fem_system_estimate(n_dofs, lagrange_entries_per_dof(mesh, order), 6 if order == 2 else 3,
                                int(mesh.n_elements),
                                element_fields, nodal_fields, 2, direct_factor=direct_factor, multigrid=multigrid,
@@ -1893,17 +1894,17 @@ def host_direct_name(direct):
     return direct if isinstance(direct, str) and direct in HOST_DIRECT_BACK_ENDS else None
 
 
-def direct_factor_item(direct, mesh, order, n_active, unsymmetric=False):
+def direct_factor_item(direct, mesh, order, n_active, unsymmetric=False, part=None):
     """(label, bytes) host item of a DiffusionDirectSolver's factor of n_active Lagrange dofs, None when `direct` is
-    falsy, at the fill direct_estimates.mesh_factor_entries counts on the mesh (SuperLU's minimum degree order fills
-    more: up to 1.3 x on tetrahedra of 1e4 dofs): float64 L + U of SuperLU, or for a MUMPS / PARDISO back end
-    (host_direct_name) its values (host_direct.superlu_bytes_scale: real Cholesky / LDL^T, unsymmetric: LU, float32
-    values when mixed)."""
+    falsy, at the fill direct_estimates.mesh_factor_entries counts on the mesh or its active `part`
+    (SuperLU's minimum degree order fills more: up to 1.3 x on tetrahedra of 1e4 dofs): float64 L + U of SuperLU, or
+    for a MUMPS / PARDISO back end (host_direct_name) its values (host_direct.superlu_bytes_scale: real Cholesky /
+    LDL^T, unsymmetric: LU, float32 values when mixed)."""
     if not direct:
         return None
     from ..core.memory_estimate import COMPLEX128_CSR_ENTRY_BYTES, host_counted_lu_bytes
     from ..solvers.direct_estimates import mesh_factor_entries
-    superlu_bytes = (host_counted_lu_bytes(mesh_factor_entries(mesh, order, n_active), n_active)
+    superlu_bytes = (host_counted_lu_bytes(mesh_factor_entries(mesh, order, n_active, part=part), n_active)
                      * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES)
     detail = ('counted on the built mesh' if getattr(mesh, 'dissection', None) is not None
               else 'counted on a cube of the estimated elements' if mesh.kind == TETRAHEDRON_MESH

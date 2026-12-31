@@ -514,7 +514,7 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
                               dimensions=2, mixed=False, multigrid=False, direct=False,
                               azimuthal=False, wrap=False, flux=False, dissipation=False,
                               backend=None, conformal=False, pcg=True, refactorizes=False, polar=False,
-                              caller_arrays=0, role='linear', shape=None) -> MemoryEstimate:
+                              caller_arrays=0, role='linear', factor_entries=None) -> MemoryEstimate:
     """DiffusionSystem (core.fv_diffusion) on window_cells (3D: all window voxels, dimensions=3): prepare buffers, CSR
     pattern, the one kept operator (A_solve: no A_eff CSR is kept) and assembly vectors (steady; azimuthal: the kept
     azimuthal diagonal of an (r, z) order m != 0; ONE assembly: a re-assembly drops its predecessor first,
@@ -531,8 +531,9 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
     aggregates on the device inside the setup's transients; None: booked); direct (a host SuperLU
     sparse_direct linear solver, the 2D cpu Automatic: True or 'scipy_splu'): the host factor and its float64 CSC input
     copy; a host direct back end name (MUMPS / PARDISO, solvers.host_direct.HOST_DIRECT_BACK_ENDS): its factor
-    counted on the box nested dissection (host_direct.factor_host_bytes) of the window cells per axis `shape` (None:
-    a square / cube of window_cells) and the arrays the factor object keeps beside it
+    from factor_entries, the entries of one factor triangle the caller counts on its window's shape
+    (definition_helpers.window_factor_entries; None: a square / cube of window_cells), and the arrays the factor object
+    keeps beside it
     (solver_host_bytes) instead (a cuDSS one: the caller adds fem.diffusion.cudss_diffusion_estimate). wrap (phi wrap
     of a polar window or a cylindrical sector, symmetry 2.21): 2 more slots in the dense build array; its CSR entries stay within
     the 5 / 7 per row. flux (a caller computing flux_at_centres after its solves): its temporaries, transient phase
@@ -629,12 +630,11 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
         direct = host_direct.sized_direct(direct, cells)
         if direct in host_direct.HOST_DIRECT_BACK_ENDS:   # real SPD: PARDISO Cholesky / MUMPS LDL^T
             mixed_factor = host_direct.host_direct_precision(direct) == 'mixed'
-            from ..solvers.direct_estimates import box_dissection_entries   # as host_direct above
-            counted = None if shape is None else box_dissection_entries(shape)
             host_items.append((f"host {host_direct.factor_label(direct)} factor "
                                f"({'float32' if mixed_factor else 'float64'}, counted nested dissection)",
                                host_direct.factor_host_bytes(cells, dimensions, complex_values=False, symmetric=True,
-                                                             mixed=mixed_factor, counted_triangle_entries=counted)))
+                                                             mixed=mixed_factor,
+                                                             counted_triangle_entries=factor_entries)))
             host_items.append((f'host {host_direct.factor_label(direct)} solver arrays (equilibrated operator, its '
                                'library copy, row scale; mixed: refinement vectors)',
                                host_direct.solver_host_bytes(cells, entries_per_row * cells, complex_values=False,

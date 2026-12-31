@@ -71,7 +71,7 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, OUTLINE_SHA
                                 pyroelectric_solid_issues,
                                 pml_sweep_issues, prestress_issues, register_support,
                                 resonance_table_feature, shown_state_count, solid_linear_solver, solid_outline_edges,
-                                solid_scalar_dofs, solid_share, solid_study, static_background,
+                                solid_part, solid_scalar_dofs, solid_share, solid_study, static_background,
                                 stiff_material_names, stiffness_follows_state, support_holders, support_result,
                                 symmetry_issues,
                                 thermoelastic_damping_feature, union_masks)
@@ -1411,7 +1411,7 @@ def _fem_memory_estimate(settings_values, mesh, context, shown=()):
     transient_items, factors, one_at_a_time, factor_phases = [], [], False, {}
     # fill of K_ff and of the pencil (cuDSS, MUMPS, PARDISO)
     fill = factor_fill(mesh, 2 if discretization == 'quadratic' else 1, vector_dofs, components,
-                       periodic_axes_2d(settings_values))
+                       periodic_axes_2d(settings_values), solid_part(context.spec, mesh, settings_values))
     # the item tuples of each solve step (_fem_method builds the SolveMethod from them)
     parts = {'assembled': [], 'static': [], 'factor': [], 'solve': [], 'stiffened': [], 'newton': [],
              'unit_solves': [], 'outputs': list(run_items), 'reduced': [], 'drives': [], 'device': ()}

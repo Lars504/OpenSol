@@ -13,7 +13,7 @@ from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTE
                                      host_lu_bytes, host_real_lu_bytes, solver_item, window_cell_count)
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...fem.diffusion import FEM_FILL_FACTOR, active_dofs, lagrange_entries_per_dof, painted_fraction
-from ...model.definition_helpers import (eigen_factorization, eigen_search_counts, element_order,
+from ...model.definition_helpers import (eigen_factorization, eigen_search_counts, element_order, entity_part,
                                          frequency_sweep_counts, linear_host_direct_at, linear_solver_cudss,
                                          numpy_calls, plain_number, possible_material_names, resolved_back_end)
 from ...model.definition_quantum import LIGHT_HEATING_FEATURE
@@ -26,7 +26,8 @@ from ...solvers.direct_estimates import mesh_factor_entries, size_factor_entries
 from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, DAMPING_FEATURES, DRIVE_FEATURES,
                                 EIGEN_STUDIES, EVAPORATION_FEATURE, FILM_TEMPERATURE_FEATURE, LIGHT_DRIVE_FEATURE,
                                 MOTION_COUPLING, SURFACE_TYPE_NAME, TENSOR_FEATURE, _expected_film, band_searched,
-                                coated_area, enabled, film_fields, helium_state, study_values, wanted_resonances)
+                                FILM_FEATURE, coated_area, enabled, film_fields, helium_state, study_values,
+                                wanted_resonances)
 from .laws import dispersion_omega
 from .definition_filling import AUTOMATIC, filled_size
 from .definition_vortices import (COUNT_FEATURE, FEATURES as VORTEX_RESULTS, FLOW_FEATURES, MAKING_SPEEDS, MOTION_FEATURE,
@@ -105,6 +106,9 @@ class FilmSize:
         self.fields = film_fields(context.physics_spec)
         solid = mesh.kind == TETRAHEDRON_MESH
         self.bulk = 0
+        # of a planar film: the elements it lies on, with the points of the window an upper bound of its own
+        self.coated = entity_part(context.spec, [feature.selection
+                                                 for feature in enabled(context.physics_spec, FILM_FEATURE)])
         if mesh.kind in (TRIANGLE_MESH, TETRAHEDRON_MESH):     # at the smallest element size, as surface_counts
             single = _TETRAHEDRON * float(mesh.dx_min) ** 3 if solid else _FACE_AREA * float(mesh.dx_min) ** 2
             elements = min(filled_size(context.spec, context.physics_spec, context.parameters) / single,
@@ -148,7 +152,7 @@ class FilmSize:
         if self.on_curve:
             entries = float(_CURVE_BAND_ENTRIES * fields * points)
         elif self.mesh.kind == TRIANGLE_MESH:
-            entries = mesh_factor_entries(self.mesh, self.order, fields * points, fields)
+            entries = mesh_factor_entries(self.mesh, self.order, fields * points, fields, part=self.coated)
         else:
             entries = size_factor_entries(points / (4.0 if self.order == 2 else 1.0), self.order, fields)
         if waves and self.bulk:

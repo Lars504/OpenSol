@@ -622,7 +622,7 @@ def boundary_config_difference_text(first, other) -> str:
                      f'{shown(getattr(other, name))}' for name in differences)
 
 
-_kept_element_meshes = None   # mesh name -> (element_mesh_key, mesh) while remember_element_meshes is on, else None
+_kept_element_meshes = None   # name -> (element_mesh_key, mesh, shapes) while remember_element_meshes is on, else None
 
 
 def remember_element_meshes(enabled=True):
@@ -647,7 +647,7 @@ def kept_element_mesh_counts() -> dict:
     is off): the GUI reads them after a build that meshed and then failed."""
     if _kept_element_meshes is None:
         return {}
-    return {name: (key, built_mesh_counts(mesh)) for name, (key, mesh) in _kept_element_meshes.items()}
+    return {name: (key, built_mesh_counts(mesh, shapes)) for name, (key, mesh, shapes) in _kept_element_meshes.items()}
 
 
 def element_meshes_kept():
@@ -724,7 +724,7 @@ def element_mesh(spec, parameters, registry=None, mesh=None, *, shapes=None, log
     kept = None
     _refuse_unbuildable_mesh(spec, mesh_spec.name, estimate, log)
     built = mesher(spec, parameters, registry, mesh_spec.name, shapes=shapes, sizing=sizing)
-    _kept_element_meshes[mesh_spec.name] = (key, built)
+    _kept_element_meshes[mesh_spec.name] = (key, built, shapes)
     return built, False
 
 
@@ -740,10 +740,10 @@ def _refuse_unbuildable_mesh(spec, name, estimate, log):
         log('warning', f"mesh '{name}': {problem} (Solvers memory_check 'warning': meshing anyway)")
 
 
-def built_mesh_counts(mesh) -> dict:
+def built_mesh_counts(mesh, shapes) -> dict:
     """{'n_elements', 'n_nodes', 'n_edges'(, 'n_faces': tetrahedra)} of a built fem TriangleMesh / TetrahedronMesh
     (plain ints) + 'dissection': its fem.dissection.MeshDissection (factor entries counted on first ask, kept with the
-    mesh) +
+    mesh), whose parts (part_elements) are painted with `shapes`, the resolved geometry the mesh was made from, +
     'outline_edges' {domain object name: edges on its outline} and 'ring_elements' (triangles)."""
     counts = {'n_elements': int(mesh.n_elements), 'n_nodes': int(mesh.n_points), 'n_edges': int(mesh.n_edges)}
     n_faces = getattr(mesh, 'n_faces', None)
@@ -752,7 +752,7 @@ def built_mesh_counts(mesh) -> dict:
     else:
         counts['outline_edges'] = {name: len(mesh.edge_tags[name]) for name in mesh.region_names}
         counts['ring_elements'] = int(np.count_nonzero(mesh.pml_faces))
-    counts['dissection'] = mesh.dissection
+    counts['dissection'] = mesh.dissection.with_parts(partial(part_elements, mesh, shapes))
     return counts
 
 
@@ -844,7 +844,7 @@ def built_mesh_estimates(spec, parameters, registry, mesh_estimates, shapes=None
                 built[name] = estimate
                 continue
             shapes = resolve_geometry(spec, parameters) if shapes is None else shapes
-            estimate = replace(with_built_counts(estimate, built_mesh_counts(mesh)),
+            estimate = replace(with_built_counts(estimate, built_mesh_counts(mesh, shapes)),
                                material_elements=_built_material_elements(spec, shapes, mesh))
         built[name] = estimate
     return built
@@ -853,21 +853,29 @@ def built_mesh_estimates(spec, parameters, registry, mesh_estimates, shapes=None
 def _built_material_elements(spec, shapes, mesh) -> dict:
     """{material name: elements it paints} counted on a built mesh by the builder's rules (element masks and paint
     order; triangles: window elements, the absorbing ring left out)."""
+    in_window = (np.ones(int(mesh.n_elements)) if not hasattr(mesh, 'pml_faces')
+                 else (mesh.pml_faces == 0).astype(np.float64))
+    return _painted_elements(spec, shapes, in_window, _element_mask(mesh, shapes))
+
+
+def _element_mask(mesh, shapes):
+    """window_mask(name) of _paint_index for the elements of a built mesh, by the rules of the builder's masks."""
     if hasattr(mesh, 'pml_faces'):
         from .triangle_meshing import element_masks
-        window = mesh.pml_faces == 0
-        centroids = mesh.centroids()[window]
+        centroids = mesh.centroids()
+        return lambda name: (slice(None), element_masks(shapes, (name,), mesh.window, centroids)[name])
+    from .tetrahedral_meshing import element_membership
+    return lambda name: (slice(None), element_membership(mesh, name, shapes))
 
-        def member(name):
-            return element_masks(shapes, (name,), mesh.window, centroids)[name]
-        ones = np.ones(len(centroids))
-    else:
-        from .tetrahedral_meshing import element_membership
 
-        def member(name):
-            return element_membership(mesh, name, shapes)
-        ones = np.ones(int(mesh.n_elements))
-    return _painted_elements(spec, shapes, ones, lambda name: (slice(None), member(name)))
+def part_elements(mesh, shapes, part) -> np.ndarray:
+    """Bool per element of a built mesh: those of definition_helpers.material_part / entity_part (((entities, whether
+    they carry the operator) in order), with the absorbing ring of triangles too)."""
+    painted, ring = part
+    index = _paint_index([list(entities) for entities, _ in painted], shapes, (int(mesh.n_elements),),
+                         _element_mask(mesh, shapes))
+    carries = np.array([False] + [carrying for _, carrying in painted])[index]
+    return carries if ring or not hasattr(mesh, 'pml_faces') else carries & (mesh.pml_faces == 0)
 
 
 def make_domain(spec, parameters, registry=None, *, resolved_geometry=None, mesh=None, log=None, model_check=STRICT):
@@ -2298,14 +2306,9 @@ def _material_elements_2d(spec, shapes, centres, elements) -> dict:
                              lambda name: rasterize_window(name, shapes, centres[0], centres[1], np), centres, (0, 1))
 
 
-def _painted_elements(spec, shapes, elements, window_mask, centres=None, sampled=()) -> dict:
-    """{material name: sum of `elements` over the raster cells it wins}: geometry.paint_material_index (the builder's
-    order) of window_mask(name) -> (window, cropped bool mask) or None; names missing from shapes (outer faces, failed
-    objects) and masks that fail paint nothing (validate reports them). sampled: the axes whose cells (1D centres) are a
-    raster, not the mesh's own: an object that holds at most one centre across such a side counts every cell its
-    bounding box touches, else a thin plate would count no element (an upper bound: its neighbours keep theirs)."""
-    selections = material_selections(spec, failed=())
-
+def _paint_index(selections, shapes, cells_shape, window_mask) -> np.ndarray:
+    """geometry.paint_material_index of `selections` with window_mask(name); names missing from shapes and masks that
+    fail paint nothing (_painted_elements)."""
     def object_mask(name):
         if name not in shapes:
             return None
@@ -2313,8 +2316,17 @@ def _painted_elements(spec, shapes, elements, window_mask, centres=None, sampled
             return window_mask(name)
         except (ValueError, KeyError, TypeError):
             return None
+    return paint_material_index(selections, object_mask, cells_shape, np)
 
-    index = paint_material_index(selections, object_mask, elements.shape, np)
+
+def _painted_elements(spec, shapes, elements, window_mask, centres=None, sampled=()) -> dict:
+    """{material name: sum of `elements` over the raster cells it wins}: geometry.paint_material_index (the builder's
+    order) of window_mask(name) -> (window, cropped bool mask) or None; names missing from shapes (outer faces, failed
+    objects) and masks that fail paint nothing (validate reports them). sampled: the axes whose cells (1D centres) are a
+    raster, not the mesh's own: an object that holds at most one centre across such a side counts every cell its
+    bounding box touches, else a thin plate would count no element (an upper bound: its neighbours keep theirs)."""
+    selections = material_selections(spec, failed=())
+    index = _paint_index(selections, shapes, elements.shape, window_mask)
     counts = {}
     for number, (material, entities) in enumerate(zip(spec.materials, selections)):
         won = index == number + 1

@@ -64,7 +64,7 @@ def built_mesh_drawings(session) -> dict:
             session.spec, session.spec.mesh_by_name(name), session.parameters, session.registry, shapes)
         size = element_window_size(session.spec, session.parameters, kind)
         drawings[name] = (element_mesh_key(sizing, size, shapes), kind, mesh_data(domain.mesh, kind),
-                          built_mesh_counts(domain.mesh))
+                          built_mesh_counts(domain.mesh, shapes))
     return drawings
 
 
@@ -187,7 +187,7 @@ class ElementMeshStore:
             data = mesh_data(mesh, kind)
             seconds = [['geometry', resolved - start], ['mesh', meshed - resolved],
                        ['display data', time.perf_counter() - meshed]]
-            counts = built_mesh_counts(mesh)
+            counts = built_mesh_counts(mesh, shapes)
             count_factor_pairs(spec, mesh_name, counts)
             return data, meshed - start, seconds, reused, counts
 
@@ -252,8 +252,8 @@ class ElementMeshStore:
         element order changed since) are counted on the worker once an estimate asks, never on the document's thread."""
         dissection = counts['dissection']
 
-        def ask(element, order):
-            def done(_pairs):
+        def ask(element, order, part):
+            def done(_count):
                 self._keep_counts(mesh_name, key, counts)
                 self.changed.emit(mesh_name)
 
@@ -261,7 +261,8 @@ class ElementMeshStore:
                 message = str(getattr(error, 'message', error))
                 self.message.emit(f"Factor entries of mesh '{mesh_name}' not counted: "
                                   f"{message.splitlines()[0] if message else ''}")
-            self._bridge.call_without_session(lambda: dissection.pairs(element, order), on_result=done, on_error=failed)
+            self._bridge.call_without_session(lambda: dissection.count(element, order, part), on_result=done,
+                                              on_error=failed)
         self._document.set_element_counts(mesh_name, key, {**counts, 'dissection': CountedPairs(dissection, ask)})
 
     def _request_kept_counts(self, mesh_name, estimates=None):
@@ -278,10 +279,11 @@ class ElementMeshStore:
             from ..fem.gmsh3d import MeshNotCached
             from ..model.meshing import element_mesh
             try:
-                mesh, _ = element_mesh(spec, parameters, None, mesh_name, cached_only=True)
+                shapes = resolve_geometry(spec, parameters)
+                mesh, _ = element_mesh(spec, parameters, None, mesh_name, shapes=shapes, cached_only=True)
             except MeshNotCached:
                 return None
-            counts = built_mesh_counts(mesh)
+            counts = built_mesh_counts(mesh, shapes)
             count_factor_pairs(spec, mesh_name, counts)
             return counts
 

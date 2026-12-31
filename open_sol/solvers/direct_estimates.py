@@ -8,7 +8,6 @@ from functools import lru_cache
 
 import numpy as np
 
-from ..core.constants import TETRAHEDRON_MESH
 from . import cudss_factor
 from .cudss_factor import GMRES_RESTART
 from .host_direct import HOST_DIRECT_BACK_ENDS, factor_label
@@ -425,28 +424,40 @@ def size_factor_entries(vertices, order, components=1, element='lagrange', dimen
     return grid_factor_entries(max(float(vertices), 1.0), dimensions) * layer ** 2
 
 
-def mesh_factor_entries(mesh, order, unknowns, components=1, element='lagrange', periodic=()) -> float:
+def mesh_factor_entries(mesh, order, unknowns, components=1, element='lagrange', periodic=(),
+                        part=None) -> float:
     """Entries of one factor triangle (diagonal included) of a finite element operator of `unknowns` factorised dofs on
     a triangle / tetrahedron MeshEstimate, components per Lagrange node or a 'nedelec' field of degree `order`:
     counted on the built mesh (MeshEstimate.dissection: site pairs x dofs per site^2 x the factored share of its
-    dofs), before the build size_factor_entries of its vertices. periodic: a bool per axis, True for one closed on
-    itself (periodic_fill_ratio)."""
+    dofs), before the build size_factor_entries of its vertices. part: the elements that carry the operator where these
+    are not all (definition_helpers.material_part): counted on them alone, before the build on a square / cube of the
+    vertices of so many unknowns. periodic: a bool per axis, True for one closed on itself (periodic_fill_ratio; a part
+    that does not reach both its ends is open)."""
     order = 2 if int(order) == 2 else 1
-    ratio = periodic_fill_ratio(mesh.extent, mesh.n_nodes, tuple(periodic)) if any(periodic) else 1.0
     dissection = getattr(mesh, 'dissection', None)
-    pairs = None if dissection is None else dissection.pairs(element, order)   # None: a GUI, not counted yet
-    if pairs is None:
-        entries = size_factor_entries(mesh.n_nodes, order, components, element,
-                                      3 if mesh.kind == TETRAHEDRON_MESH else 2)
+    counted = None if dissection is None else dissection.count(element, order, part)   # None: a GUI, not counted yet
+    if counted is None:
         full = _mesh_dofs(mesh, order, components, element)
-    elif element == 'nedelec':
-        per_site = order
-        entries = per_site ** 2 * pairs
-        full = per_site * dissection.n_nedelec_sites(order)
+        extent, vertices, share = mesh.extent, float(mesh.n_nodes), min(float(unknowns) / max(full, 1), 1.0)
+        if part is not None:
+            vertices, share = vertices * share, 1.0
+        entries = size_factor_entries(vertices, order, components, element, len(mesh.extent) // 2)
     else:
-        entries = components ** 2 * pairs
-        full = components * dissection.n_nodes(order)
-    return max(entries * min(float(unknowns) / max(full, 1), 1.0) * ratio, float(unknowns))
+        per_site = order if element == 'nedelec' else components
+        entries, extent, vertices = per_site ** 2 * counted.pairs, counted.extent, counted.vertices
+        share = min(float(unknowns) / max(per_site * counted.sites, 1), 1.0)
+    closed = tuple(wraps and part_reaches(extent, mesh.extent, axis) for axis, wraps in enumerate(periodic))
+    ratio = periodic_fill_ratio(extent, vertices, closed) if any(closed) else 1.0
+    return max(entries * share * ratio, float(unknowns))
+
+
+def part_reaches(extent, mesh_extent, axis) -> bool:
+    """Whether elements of `extent` (lo, hi per axis [m]; () = none) reach both ends of the mesh along an axis."""
+    if not extent:
+        return False
+    low, high = mesh_extent[2 * axis:2 * axis + 2]
+    margin = 1e-6 * (high - low)
+    return extent[2 * axis] <= low + margin and extent[2 * axis + 1] >= high - margin
 
 
 def _mesh_dofs(mesh, order, components, element) -> int:
