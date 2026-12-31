@@ -504,10 +504,10 @@ _SPEC_FIELD_HELP = {
                              'field on these planes; [] = none: on a z plane through the structure.',
     'StudySpec.cut_samples': '3D tetrahedron meshes only: points along the longest window side of the pictures of cut '
                              'planes (whole number above 96; null = the 96 every cut has). Pictures only: '
-                             'FieldData.display of stored fields, web pages, figures, the GUI; values, line curves, '
-                             'errors and derived values keep the 96, so no result changes. Cost per cut grows as its '
-                             'square (400: about 1 s and 0.6 MB per field of a vector element mesh); a plane too large '
-                             'for the memory is stored without its picture, with a warning.',
+                             'FieldData.display of stored fields, web pages, figures, the GUI; field values keep '
+                             'the 96, line curves and derived values read the solution, so no result changes. Cost '
+                             'per cut grows as its square (400: about 1 s and 0.6 MB per field of a vector element '
+                             'mesh); a plane too large for the memory is stored without its picture, with a warning.',
     'StudySpec.adaptation': 'Optional mesh refinement levels (AdaptationSpec): the study reruns on refined meshes '
                             'until a derived value converges; null = none. Only study types that support it; no sweep '
                             'or parity sectors.',
@@ -736,30 +736,35 @@ _SPEC_FIELD_HELP = {
                                 "or the k-th smallest value, as Results.sweep_xy); '' = every quantity of the target.",
     'AnalyticCurveSpec.line': "Target 'line' only: [x0, y0, x1, y1] in m (numbers or parameter expressions), two "
                               'distinct points (the Line profile tab plots field along it). 3D models also take a 3D '
-                              'segment [x0, y0, z0, x1, y1, z1] in any direction, sampled from the final state of the '
-                              'whole volume (see sampling; no mirror unfolding; live Results only; plane stays null); '
-                              'every snapshot also stores its profile, so snapshot works with it (saved runs too).',
+                              'segment [x0, y0, z0, x1, y1, z1] in any direction, sampled from the whole volume (see '
+                              'sampling; no mirror unfolding; plane stays null). Every snapshot stores its profile, on '
+                              'tetrahedra that of every line, so saved runs show the same curve. Tetrahedra: the '
+                              "solution itself (each element's shape functions) at the sample points, half a step "
+                              'of the cut lattice apart or closer: at least two points per element along the line, at '
+                              'most 4000. A point on an element face or a material boundary reads the upper side '
+                              '(larger x, then y, then z), a point outside the window or the mesh gives NaN.',
     'AnalyticCurveSpec.sampling': "Target 'line' with a 3D segment only: 'nearest' (default: the containing cell, "
                                   "curve_error at those cell centres) or 'trilinear' (between the 8 surrounding cell "
                                   'centres, constant in the outer half cells; curve_error at the sample points, so an '
                                   "oblique segment shows no staircase). Other lines: 'nearest' only (validation "
-                                  'error).',
+                                  'error). On tetrahedra it changes nothing (see line).',
     'AnalyticCurveSpec.field': "Target 'line' only: output field 'physics.component' (e.g. 'heat.T') sampled along the "
                                'line from the final state (or the snapshot) in the containing cells (on a cell edge: '
-                               'the upper cell).',
+                               'the upper cell); on tetrahedra at the points themselves (see line).',
     'AnalyticCurveSpec.x_column': "'table' targets only: numeric column used as the abscissa x of the curve and the "
                                   "plot (rows sorted by it); '' = the 0-based row index. series names the plotted "
                                   'column.',
     'AnalyticCurveSpec.plane': "Target 'line' in 3D models only: height z [m] (number or parameter expression) of "
                                'the horizontal cut the line [x0, y0, x1, y1] lies in; null = the GUI cut-plane choice '
-                               '(when a z cut), headless the mid-height cut. Not with snapshot (snapshots hold the '
-                               'mid-height cut) or a 3D segment (side planes: give a 3D segment).',
+                               '(when a z cut), headless the mid-height cut. Not with a 3D segment (side planes: give '
+                               'one), with snapshot only for a field on tetrahedra (elsewhere snapshots hold the '
+                               'mid-height cut). Tetrahedra: exactly this height, else the cell containing it.',
     'AnalyticCurveSpec.snapshot': "Target 'line' only: sample field from a stored snapshot instead of the final "
                                   'state: an index into Results.snapshots() (negative from the end) or a snapshot '
                                   "label, whole or its text before ':' (e.g. 'mode 2', 'resonance 1', 'lambda = 1550 "
                                   "nm'), also without its mirror parity tag ('mode 2' for 'mode 2 [x_lo symmetric]'); "
                                   'it must match one snapshot; null = the final state. field must be stored (a 3D '
-                                  'segment: any field).',
+                                  'segment, or tetrahedra: any field).',
     'AnalyticCurveSpec.tolerance': 'Optional number >= 0 or null: largest accepted summary.json curve_error max '
                                    '(max |simulated - analytic| / ptp(analytic) at the simulated samples: an absolute '
                                    'temperature is judged against its rise; target sweep: relative per swept value; a '
@@ -1479,7 +1484,8 @@ _RESULTS_NOTES = (
         'curve_error {name: {max, rms, n_points}} of every analytic curve, evaluated at the simulated samples (a '
         'feature result: its t / iteration, wavelength, angle (far field: every wavelength, both normalised to their '
         'peak), x or table x_column; a line: the containing-cell profile points, the analytic at the sampled cell '
-        'centres; sweep: the swept values against its series quantity) on the finite points: max = max |simulated - '
+        'centres (tetrahedra: the solution and the analytic at the sample points); sweep: the swept values '
+        'against its series quantity) on the finite points: max = max |simulated - '
         'analytic| / ptp(analytic) (the analytic range: an absolute temperature against its rise; max |analytic| for a '
         'flat curve, absolute when that is 0), rms likewise; target sweep: |simulated - analytic| / |analytic| per '
         'swept value (curves spanning decades). A curve that cannot be compared (series fft or ratio, series "" '
@@ -1786,7 +1792,8 @@ _RESULTS_NOTES = (
         '(native polar / spherical cells also .../mapped_x and .../mapped_y, the float64 drawing-plane centres); '
         'without them the values are nearest-cell resampled on uniform pixels over extent; 3D models add '
         'snapshot/<index>/cut<c>/<physics>.<component>/... per stored cut and snapshot/<index>/segment/<curve '
-        'name>/distance, values, centre_x, centre_y, centre_z (float64) per 3D-segment line curve.',
+        'name>/distance, values, centre_x, centre_y, centre_z (float64) per 3D-segment line curve (tetrahedra: '
+        'per line curve).',
         "metadata: 0-d unicode JSON string (json.loads(str(npz['metadata']))) {format (open_sol.results), version "
         '(2; 1 in older files, which hold images of polar / spherical fields), fields {key: '
         '{physics, component, info {name, label, unit, signed, cmap, primary}, time, time_label, '
@@ -3006,7 +3013,8 @@ def _mesh_section(physics_types):
          'elements by the discretization setting). Sizes as triangles with mesher gmsh, as a tensor mesh with '
          'builtin; see mesher and sweep_axis. The PML is a '
          'shell of pml_cells x dx outside every cpml face meshed like the window. Fields are sampled on a uniform '
-         'lattice over the window (cut planes, profiles, volumes); derived values of fields reduce degree-4 '
+         'lattice over the window (cut planes, volumes), line curves at their own points; derived values of fields '
+         'reduce degree-4 '
          'quadrature points of the window (or selected) elements and their mirror images (not yet: interface '
          'selections, fields of physics on other meshes).'),
         ((TENSOR_MESH,),

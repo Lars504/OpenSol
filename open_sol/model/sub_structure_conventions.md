@@ -151,8 +151,10 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 ## Curves and derived values (`analytic`, `session.derived_value`)
 - Analytic curves never touch a run: they are drawn over `built_parameters(spec, summary)`, sweep overlays over
   `parameters_with(spec, parameter, value)`.
-- Snapshots hold only the mid-height cut, so validate refuses a line curve with both a plane and a snapshot. A 3D
-  segment's profile is stored per snapshot (`Snapshot.segments`).
+- Snapshots hold only the mid-height cut, so validate refuses a line curve with both a plane and a snapshot, except on
+  tetrahedra. The profile of a 3D segment, and on tetrahedra of every line curve, is stored per snapshot
+  (`Snapshot.segments`): read it through `session.stored_line_profile` / `read_snapshot_line`, which check that it is
+  the line and field asked for.
 - Result curves: `analytic.result_curves` is the one rule from a result dict to curves (GUI tabs, curve files, sweeps).
   Its series names ('power', 'power_per_cw', the component) are keys of AnalyticCurveSpec.series: never rename them.
 - `sweep_quantities` and `sweep_overlay_xy` are the one rule of what a sweep plots (GUI Sweep tab and api figures; api
@@ -169,7 +171,8 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
   code of their own.
 - Curve errors all go through analytic. A new curve target kind or series rule changes both `feature_curve` and
   `feature_curve_samples` (they share `_axis_variables`).
-- A line curve is compared at the centres of the sampled cells (`line_cell_curve_values`): half a cell of offset would
+- A line curve is compared at the centres of the sampled cells (`line_cell_curve_values`), on tetrahedra at the sample
+  points: half a cell of offset would
   cost about pi dx / lambda of a pulse peak.
 - A line that ends on a material interface still samples one cell of the other side: example lines start a fraction of a
   cell off it.

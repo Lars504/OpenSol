@@ -7,6 +7,7 @@ import warnings
 
 import numpy as np
 
+from ..core.constants import TETRAHEDRON_MESH
 from .expressions import (ExpressionError, compile_expression, error_message, evaluate_parameters, evaluate_scalar,
                           referenced_names)
 
@@ -1485,6 +1486,15 @@ def field_plane_height(field_data):
 def line_plane(curve, parameters):
     """Session.field plane ('z', z [m]) of a line curve's `plane`, None when unset (the caller's default cut)."""
     return None if curve.plane is None else ('z', evaluate_scalar(curve.plane, parameters))
+
+
+def field_on_tetrahedra(spec, physics) -> bool:
+    """Whether physics `name` runs on a tetrahedron mesh: line curves of its fields read the solution itself at the
+    points of the line (Session.cut_line_profile), not the cells of a cut. False for an unknown physics or mesh."""
+    try:
+        return spec.mesh_of(physics).kind == TETRAHEDRON_MESH
+    except KeyError:
+        return False
 
 
 def snapshot_index(snapshot, labels):

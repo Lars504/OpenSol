@@ -14,7 +14,7 @@ from ..core.solver_base import ResultNotApplicable, ResultNotSolved
 from .analytic import SEGMENT_SAMPLINGS, derived_curve_result, derived_names, is_curve_source, result_value, split_key
 from .definition_helpers import holds_azimuthal_order, ring_angle_conflict, run_export
 from .expressions import ExpressionError, compile_expression, evaluate_parameters, evaluate_scalar
-from .field_access import DISPLAY_MAX_PIXELS, sharp_corner_text
+from .field_access import DISPLAY_MAX_PIXELS, cut_plane, sharp_corner_text
 from .field_access_tensor import LineAccess, MappedAccess, TensorAccess
 from .field_access_tetrahedra import TetrahedraAccess
 from .field_access_triangles import TriangleAccess
@@ -38,8 +38,8 @@ class Snapshot:
     label: str | None = None    # e.g. 'lambda = 1550 nm' (frequency_domain); None for time snapshots
     cuts: list = dataclass_field(default_factory=list)   # 3D StudySpec.stored_cuts: {'physics.component': FieldData}
                                                           # per stored cut, in stored_cuts order
-    segments: dict = dataclass_field(default_factory=dict)   # 3D: {line curve name: LineProfile} of every 3D-segment
-                                                              # analytic line curve at this state
+    segments: dict = dataclass_field(default_factory=dict)   # 3D: {line curve name: LineProfile} at this state of every
+                                                              # 3D-segment line curve, on tetrahedra of every line
     live: bool = False          # holds the state the session keeps after the study when that is not the last
                                 # snapshot (eigenfrequency resonance 1, mode_analysis mode_index)
     # physics -> LIVE_SOLUTION | StoredSolution | SelectedSolution: the solution every output field of that physics is
@@ -137,6 +137,41 @@ def read_snapshot_field(session, index, key, plane=None):
     if physics in snapshot.solutions or stored_snapshot_field(snapshot, key, plane) is not None:
         return session.snapshot_field(index, component, physics, plane)
     return nearest_snapshot_cut(snapshot, key, plane)
+
+
+def stored_line_profile(snapshot, name, key, start, end, height=None):
+    """The LineProfile a snapshot stored of line curve `name` (Snapshot.segments), None without one: also when it was
+    stored of another field than 'physics.component' key or another line (start, end [m], two or three coordinates;
+    height: the z of a line of two, None = not compared), and where a line of two reaches the half that the snapshot's
+    field was unfolded into (the profile covers the drawn half only, the cut both)."""
+    profile = snapshot.segments.get(name)
+    if profile is None or key != f'{profile.physics}.{profile.component}':
+        return None
+    wanted, stored = (*start, *end), (*profile.start[:len(start)], *profile.end[:len(end)])
+    if height is not None and len(start) == 2:
+        wanted, stored = (*wanted, height), (*stored, profile.start[2])
+    if not np.allclose(wanted, stored, rtol=1e-12, atol=0.0):
+        return None
+    unfolded = len(start) == 2 and getattr(snapshot.fields.get(key), 'unfolded', False)
+    if unfolded and np.isnan(profile.centres[0]).any():
+        return None
+    return profile
+
+
+def read_snapshot_line(session, index, name, key, start, end, plane=None, sampling='nearest'):
+    """Worker read of a line curve in snapshot `index` of a session for both GUIs: the stored profile of this line
+    (stored_line_profile), else read from the snapshot's kept solution; None when it has neither or a cut holds the
+    line's cells (a line of two coordinates on other meshes than tetrahedra)."""
+    physics, component = split_key(key, 'physics.component')
+    snapshot, segment = session.snapshots[index], len(start) == 3
+    height = None if segment or session.domain.dimensions != 3 else cut_plane(plane, session.domain.size_z)[1]
+    profile = stored_line_profile(snapshot, name, key, start, end, height)
+    if profile is not None or physics not in snapshot.solutions:
+        return profile
+    with session.restored_snapshot(index, [physics]):
+        if segment:
+            return session.segment_profile(component, start, end, physics=physics, sampling=sampling)
+        return session.cut_line_profile(component, start, end, physics=physics, plane=plane)
 
 
 def live_snapshot_index(snapshots):
@@ -518,8 +553,9 @@ class Session:
     @property
     def cut_samples(self) -> int | None:
         """Points along the longest window side of the pictures of cut planes on tetrahedra (StudySpec.cut_samples;
-        None: the sample lattice). Pictures only (FieldData.display, canvas_field): field(), profiles, derived values
-        and stored values keep the lattice, so no result depends on it. May be set on a live session at any time."""
+        None: the sample lattice). Pictures only (FieldData.display, canvas_field): field() and stored values keep the
+        lattice, lines and derived values read the solution, so no result depends on it. May be set on a live session at
+        any time."""
         return (self._parent or self)._cut_samples
 
     @cut_samples.setter
@@ -605,8 +641,9 @@ class Session:
     def segment_profile(self, component, start, end, physics=None, sampling='nearest') -> LineProfile:
         """Field along the 3D segment start -> end [m] (x, y, z) of a 3D model: sampling 'nearest' = the containing
         window cell of each sample (segment_cells), 'trilinear' = interpolated between the 8 surrounding cell centres
-        (centres = the sample points); NaN outside the window, no mirror unfolding; z planes via device_plane when the
-        renderer has it (no volume temporaries); on the physics' own mesh."""
+        (centres = the sample points); tetrahedra, whatever the sampling: the solution itself at the sample points; NaN
+        outside the window, no mirror unfolding; z planes via device_plane when the renderer has it (no volume
+        temporaries); on the physics' own mesh."""
         self._require_open()
         physics = self._owner(component, physics)
         view = self._physics_view(physics)
@@ -622,6 +659,14 @@ class Session:
         if start == end:
             raise ValueError(f'the segment has zero length (start = end = {start!r}): give distinct points')
         return self.access.segment_profile(physics, component, start, end, sampling)
+
+    def cut_line_profile(self, component, start, end, physics=None, plane=None):
+        """LineProfile along the line start -> end [m] given in the axes of a cut plane (axis, position [m]; None =
+        mid-height z), as segment_profile. Tetrahedra only: the solution itself at exactly that position. None on
+        other meshes, where the cut of field() holds the cells a line reads (viz.common.line_profile)."""
+        self._require_open()
+        physics = self._owner(component, physics)
+        return self._physics_view(physics).access.cut_line_profile(physics, component, start, end, plane)
 
     def volume(self, component, physics=None, max_bytes=VOLUME_MAX_BYTES) -> VolumeData:
         """Host float32 (wx, wy, wz) copy of a 3D field on the window cells with their centres (a cylindrical sector:

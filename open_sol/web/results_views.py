@@ -24,9 +24,9 @@ from ..app_state.results_plots import (COMPARED_DASHES, POINT_MARKER, REFERENCE_
                                        compared_file_plots, compared_lines, feature_curve_lines, series_display_x,
                                        unique_tag, unit_group_text, unmatched_file_text, x_scale_of, xy_axis)
 from ..app_state.results_profile import (PROFILE_EMPTY, PROFILE_HINT, ProfileRefused, curve_profile,
-                                         drawn_line_profile, line_curve_fetch, profile_analytic_name,
-                                         profile_export_stem, profile_plots, profile_result, profile_text,
-                                         read_line_curve, segment_profile)
+                                         drawn_line_profile, drawn_line_solution, line_curve_fetch,
+                                         profile_analytic_name, profile_export_stem, profile_plots, profile_result,
+                                         profile_text, read_line_curve, segment_profile)
 from ..app_state.results_study import (CONVERGENCE_EMPTY, CONVERGENCE_REFERENCE_SERIES, ESTIMATION_EMPTY,
                                        ESTIMATION_LINE_SERIES, convergence_plots, convergence_report,
                                        estimation_plots, estimation_report)
@@ -39,7 +39,7 @@ from ..app_state.results_tabs import (FFT_DECIMATED_NOTE, PROBE_PREVIEW_NOTE, cu
                                       table_x_columns, wavelength_labels, xy_table_view_xy)
 from ..app_state.results_text import (BUILD_FAILED_REASON, RUN_DROPPED_REASON, RUN_NOTE, refinement_text,
                                       study_lost_reason, sweep_step_text)
-from ..model.analytic import built_parameters, is_wavelength_xy, parameters_with, split_key
+from ..model.analytic import built_parameters, field_on_tetrahedra, is_wavelength_xy, parameters_with, split_key
 from ..model.result_views import curve_error_notes, evaluate_derived_curves, fetch_feature_results
 from ..viz.result_plots import in_shown_units, table_row_texts, xy_series_groups
 
@@ -570,7 +570,21 @@ def _fetched(context, fetch_key, read):
 
 def _field_mesh(context, field_data):
     """Mesh name of a FieldData of the results ('' with one mesh)."""
-    return field_mesh_name(field_data, context.curve_spec) if several_meshes(context.curve_spec) else ''
+    if field_data is None or not several_meshes(context.curve_spec):
+        return ''
+    return field_mesh_name(field_data, context.curve_spec)
+
+
+def _drawn_solution(context, query, field_data, start, end):
+    """drawn_line_solution of a line over the shown cut of a field on tetrahedra, None where the picture is read: a
+    frame, a kept sweep value, a field shown unfolded, a session that is busy or gone."""
+    if (any(query.get(key) not in (None, '') for key in ('live', 'dft', 'kept')) or context.running
+            or context.refusal is not None or field_data.unfolded or field_data.plane is None
+            or start == end or not field_on_tetrahedra(context.curve_spec, field_data.physics)):
+        return None
+    index = query.get('snapshot')
+    return context.app.worker_call(drawn_line_solution, f'{field_data.physics}.{field_data.component}',
+                                   field_data.plane, None if index in (None, '') else int(index), start, end)
 
 
 def line_profile(context, request):
@@ -592,7 +606,7 @@ def line_profile(context, request):
         if plan['kind'] in ('segment', 'segment_snapshot'):
             return segment_profile(curve, data, context.parameters, False, plan.get('moment'))
         return curve_profile(spec, curve, context.parameters, data, plan.get('moment'), False,
-                             _field_mesh(context, data[0]))
+                             _field_mesh(context, data[0] if isinstance(data, list) else data))
     if line:
         query = request.get('field')
         if not isinstance(query, dict):
@@ -605,7 +619,8 @@ def line_profile(context, request):
             return field_data, display_grid(field_data)
         field_data, display = _fetched(context, key, read)
         return drawn_line_profile(field_data, start, end, mid_run=bool(query.get('live')),
-                                  mesh=_field_mesh(context, field_data), display=display)
+                                  mesh=_field_mesh(context, field_data), display=display,
+                                  solution=_drawn_solution(context, query, field_data, start, end))
     return None
 
 

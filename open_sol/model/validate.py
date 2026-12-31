@@ -16,7 +16,8 @@ from ..materials import REGISTRY as MATERIAL_LIBRARY, TABLE_KINDS, crystal_entri
 from .analytic import (COMPLEX_FIT_OPERATIONS, CURVE_FUNCTION_ARITY, CURVE_RESULT_KINDS, CURVE_VARIABLES,
                        DERIVED_CURVE_VARIABLES, DERIVED_RESULT_KINDS, FFT_SERIES, FIT_QUANTITIES, FOLLOWED_ROW,
                        RATIO_SERIES, RESULT_SAMPLE_NAMES, ROW_DERIVED_OPERATIONS, SEGMENT_SAMPLINGS, complex_fit_series,
-                       curve_variables, fit_problem, is_curve_source, is_segment_3d, split_curve_input, split_key)
+                       curve_variables, field_on_tetrahedra, fit_problem, is_curve_source, is_segment_3d,
+                       split_curve_input, split_key)
 from .expressions import (COORDINATE_NAMES, RESERVED_NAMES, THREE_D_COORDINATE_NAMES, ExpressionError,
                           compile_expression, error_message, evaluate_parameters, evaluate_scalar, is_identifier,
                           is_reserved_name, referenced_names)
@@ -3074,9 +3075,10 @@ class _Validator:
             self.error(path, 'line: the start and end point coincide')
 
     def _check_curve_cut(self, path, curve):
-        """Errors at path for a line curve plane (3D models only, a number, not with a snapshot or a 3D segment) or
-        snapshot (an int or a label); a warning when the snapshot field of a 2D-form line is not among explicit stored
-        fields (a 3D segment's profile is stored with every snapshot); an error for a sampling other than
+        """Errors at path for a line curve plane (3D models only, a number, not with a 3D segment, with a snapshot only
+        on tetrahedra) or snapshot (an int or a label); a warning when the snapshot field of a 2D-form line is not
+        among explicit stored fields (the profile of a 3D segment and of a line on tetrahedra is stored with every
+        snapshot); an error for a sampling other than
         SEGMENT_SAMPLINGS or trilinear without a 3D segment."""
         if curve.sampling not in SEGMENT_SAMPLINGS:
             self.error(path, f"sampling: expected one of {', '.join(SEGMENT_SAMPLINGS)}, got "
@@ -3085,6 +3087,7 @@ class _Validator:
             self.error(path, f"sampling '{curve.sampling}' applies to a 3D segment line [x0, y0, z0, x1, y1, z1] "
                              "only (a line in a cut samples its containing cells); set sampling 'nearest'")
         segment = is_segment_3d(curve.line)
+        profile_stored = segment or field_on_tetrahedra(self.spec, str(curve.field).partition('.')[0])
         if segment and curve.plane is not None:
             self.error(path, 'plane: a 3D segment line gives its own z; clear plane')
         if curve.plane is not None:
@@ -3093,8 +3096,9 @@ class _Validator:
             message = self._scalar(curve.plane)[1]
             if message is not None:
                 self.error(path, f'plane: {message}')
-            if curve.snapshot is not None:
-                self.error(path, 'plane: snapshots hold the mid-height cut only; clear plane or snapshot')
+            if curve.snapshot is not None and not profile_stored:
+                self.error(path, 'plane: snapshots hold the mid-height cut only; clear plane or snapshot, or give a 3D '
+                                 'segment [x0, y0, z0, x1, y1, z1]: its profile is stored with every snapshot')
         snapshot = curve.snapshot
         if snapshot is None:
             return
@@ -3102,7 +3106,7 @@ class _Validator:
             self.error(path, f'snapshot: expected an index (int, negative from the end) or a snapshot label such as '
                              f"'mode 1' or 'resonance 2', got {short_repr(snapshot)}")
         stored = self.spec.study.stored_fields
-        if stored and curve.field not in stored and not segment:
+        if stored and curve.field not in stored and not profile_stored:
             self.warning(path, f"snapshot: field '{curve.field}' is not a stored field of the study (stored: "
                                f"{', '.join(map(str, stored))}), so the profile fails")
 

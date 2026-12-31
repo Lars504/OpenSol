@@ -81,8 +81,9 @@ class FieldData:
 
 @dataclass
 class LineProfile:
-    """Host field profile along a 3D segment (Session.segment_profile): containing-cell (or trilinear) values, NaN
-    outside the window; centres = (x, y, z) [m] of the sampled cells (trilinear: the sample points)."""
+    """Host field profile along a 3D segment (Session.segment_profile, cut_line_profile): containing-cell (or trilinear)
+    values, on tetrahedra the solution at the sample points; NaN outside the window; centres = (x, y, z) [m] of the
+    sampled cells (trilinear, tetrahedra: the sample points)."""
     physics: str
     component: str
     distance: np.ndarray        # float64 [m] from start
@@ -93,6 +94,11 @@ class LineProfile:
     info: FieldInfo
     time: float
     time_label: str | None
+
+    @property
+    def stored_bytes(self) -> int:
+        """Host bytes of its arrays."""
+        return sum(array.nbytes for array in (self.distance, self.values, *self.centres))
 
 
 @dataclass

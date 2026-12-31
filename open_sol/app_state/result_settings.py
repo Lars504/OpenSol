@@ -198,7 +198,7 @@ CURVE_PLANE = Param('plane', 'float', None, label='Cut height (z)', unit='m', op
 CURVE_SNAPSHOT = Param('snapshot', 'str', None, label='Snapshot', optional=True,
                         help="Stored snapshot to sample instead of the final state: its number from 0 (negative from "
                              "the end) or its label such as 'mode 2' or 'resonance 1'; the field must be stored "
-                             '(a line through the volume: any field)')
+                             '(a line through the volume, or on tetrahedra: any field)')
 DERIVED_CURVE_PARAMS = (
     Param('expression', 'expression', None, label='Expression',
           help='Expression of the input aliases, x and the parameters, e.g. transmitted / incident',

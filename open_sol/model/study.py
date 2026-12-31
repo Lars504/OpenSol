@@ -32,11 +32,13 @@ from ..solvers import cudss_factor, rounding
 from ..solvers.cudss_factor import cudss_orderings_kept
 from ..solvers.host_direct import host_analyses_kept
 from ..solvers.roles import resolved_precision
-from .analytic import band_gap_texts, derived_references, is_segment_3d, line_endpoints
+from .analytic import (band_gap_texts, derived_references, field_on_tetrahedra, is_segment_3d, line_endpoints,
+                       line_plane)
 from .builder import build as build_model, external_memory_record, run_memory_record
 from .meshing import element_meshes_kept
 from .definition_helpers import SNAPSHOT_BYTE_LIMIT, SNAPSHOT_PIXELS, around_resonance, wavelength_range_issues
 from .expressions import evaluate_parameters, evaluate_scalar
+from .field_access import cut_plane
 from .schema import (FREQUENCY_DOMAIN_STUDY, FREQUENCY_RESPONSE_STUDY, MODE_ANALYSIS_STUDY, RESULT_KINDS,
                      STATIONARY_STUDY, TIME_DEPENDENT_STUDY, Issue, Param, StudyType, get_registry, known_physics,
                      memory_check_level, node_label, resolve_values, solver_backend)
@@ -946,8 +948,8 @@ def sweep_table_copy(table):
 
 
 def _snapshot_bytes(snapshots):
-    return sum(field_data.stored_bytes for snapshot in snapshots
-               for fields in [snapshot.fields, *snapshot.cuts] for field_data in fields.values())
+    return sum(held.stored_bytes for snapshot in snapshots
+               for fields in [snapshot.fields, *snapshot.cuts, snapshot.segments] for held in fields.values())
 
 
 class _KeptSweepFields:
@@ -2872,8 +2874,8 @@ class _SnapshotRecorder:
     """Appends Snapshots of the stored fields to session.snapshots (Session.stored_field: native window cells up to
     SNAPSHOT_PIXELS cells, graded or not, else the cell under each pixel centre, plus the display image where it
     differs; 3D: the mid-height z cut plus each StudySpec.stored_cuts plane in
-    Snapshot.cuts, and the profile of every 3D-segment line curve in Snapshot.segments); intermediate ones stop above
-    1 GB. With a series_axis ('time' | 'wavelength') every record also
+    Snapshot.cuts, and the profile of the line curves of _segment_curves in Snapshot.segments); intermediate ones
+    stop above 1 GB. With a series_axis ('time' | 'wavelength') every record also
     evaluates the source-free derived values on the live state (derived_series). With session.keep_solutions each
     snapshot also keeps per physics the solution its fields render from (Snapshot.solutions, _solutions)."""
 
@@ -2957,8 +2959,7 @@ class _SnapshotRecorder:
         session.snapshots.append(Snapshot(time=float(session.time), fields=fields, label=label, cuts=cuts,
                                           segments=segments,
                                           solutions=self._solutions(final, blank_physics, selections or {})))
-        self._stored_bytes += sum(field_data.stored_bytes for stored in [fields, *cuts]
-                                  for field_data in stored.values())
+        self._stored_bytes += _snapshot_bytes(session.snapshots[-1:])
         if not (final or self.full) and self._stored_bytes > SNAPSHOT_BYTE_LIMIT:
             self.full = True
             self._emit(LogEvent('warning', f'stored snapshots exceed {SNAPSHOT_BYTE_LIMIT / 2**30:.0f} GB; '
@@ -3065,7 +3066,7 @@ class _SnapshotRecorder:
         return field_data
 
     def _segment(self, segment, blank_physics):
-        """LineProfile of one 3D-segment curve (_segment_curves entry); NaN for a blank physics (as _field_data)."""
+        """LineProfile of one line curve (_segment_curves entry); NaN for a blank physics (as _field_data)."""
         name, physics, component, start, end, sampling = segment
         last = self._last_reads.get(('segment', name))
         if physics in blank_physics and last is not None:
@@ -3078,18 +3079,23 @@ class _SnapshotRecorder:
 
 
 def _segment_curves(session, available, emit):
-    """[(curve name, physics, component, start, end, sampling)] of the 3D-segment line curves a snapshot records
-    (Snapshot.segments); a curve whose field this study does not offer or whose line does not evaluate is skipped
-    with a warning."""
+    """[(curve name, physics, component, start, end, sampling)] of the line curves a snapshot records
+    (Snapshot.segments): every 3D segment and, for fields on tetrahedra, the lines in a z cut as the segment at that
+    height, since the stored cut holds samples of the solution only. A curve whose field this study does not offer or
+    whose line does not evaluate is skipped with a warning."""
     if session.domain.dimensions != 3:
         return []
     segments = []
     for curve in session.spec.analytic_curves:
-        if curve.target != 'line' or not is_segment_3d(curve.line):
-            continue
         physics, _, component = curve.field.partition('.')
+        segment = is_segment_3d(curve.line)
+        if curve.target != 'line' or not (segment or field_on_tetrahedra(session.spec, physics)):
+            continue
         try:
             start, end = line_endpoints(curve.line, session.parameters)
+            if not segment:
+                height = cut_plane(line_plane(curve, session.parameters), session.domain.size_z)[1]
+                start, end = (*start, height), (*end, height)
         except ValueError as exc:
             emit(LogEvent('warning', f"line curve '{curve.name}': not recorded in the snapshots ({exc})"))
             continue

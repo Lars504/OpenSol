@@ -453,7 +453,7 @@ class AnalyticCurveSpec:
     line: list = field(default_factory=list)       # target 'line': [x0, y0, x1, y1] (3D or x0..z0, x1..z1) in m
     field: str = ''                                # target 'line': output field 'physics.component'
     x_column: str = ''                             # 'table' target: numeric abscissa column ('' = row index)
-    plane: float | int | str | None = None         # target 'line', 3D: cut height z [m] (None = default cut)
+    plane: float | int | str | None = None         # target 'line', 3D: height z [m] (None = default cut)
     snapshot: int | str | None = None              # target 'line': snapshot index or label (None = final state)
     tolerance: float | int | None = None           # selftest --examples: passes when curve_error max <= tolerance
     interface: str = ''                            # target 'line' (2D): 'interface' selection sampled one-sided
