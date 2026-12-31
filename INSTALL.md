@@ -12,7 +12,7 @@ Run the commands in an **Anaconda Prompt** (Windows) or a terminal with conda on
 |---|---|---|
 | Essential | numpy, scipy, matplotlib, threadpoolctl (+ PySide6, pyqtgraph for the Qt GUI only; the browser GUI needs neither) | open_sol does not run without them; scipy holds the CPU backend and the host direct solvers (SuperLU, ARPACK), there is no fallback; threadpoolctl lets open_sol set the BLAS threads itself (host SuperLU runs about 3 times slower without it) |
 | Preferred | numba and pydiso (CPU, pydiso on Intel / AMD 64-bit only); cupy and nvmath-python (NVIDIA GPU) | used on their own once installed (Automatic solvers pick them, nothing to set: PARDISO on the CPU for linear solves of 100 000 unknowns or more and most eigenmode searches of 15 000 or more); without them the same models run, slower or on the CPU only |
-| Optional | python-mumps, gmsh, psutil | used only where a solver node or mesh setting selects them (MUMPS, gmsh); psutil only refines a RAM reading |
+| Optional | python-mumps, gmsh, psutil | used only where a solver node or mesh setting selects them (MUMPS, gmsh; on a Linux server gmsh also needs system libraries: 7a); psutil only refines a RAM reading |
 
 Install the essential packages (step 2), then the preferred ones your machine can use (step 3, step 6, pydiso in
 step 7b), and an optional one only when a model asks for it (step 7).
@@ -220,6 +220,16 @@ install one when a model or solver node asks for it.
 conda install -c conda-forge gmsh psutil
 ```
 
+**On Linux gmsh also needs system libraries** for OpenGL and X11. A desktop has them, a plain server, container or cloud
+machine does not: gmsh then does not start, and the first one missing shows as `OSError: libGLU.so.1: cannot open shared
+object file`. On Debian and Ubuntu this brings all of them:
+
+```bash
+sudo apt-get install libglu1-mesa libgl1 libxcursor1 libxinerama1 libxft2 libgomp1
+```
+
+Check it: `gmsh --version` prints a version number.
+
 ### 7b. Multicore direct solvers on the CPU (MUMPS, PARDISO)
 
 Two host sparse direct solvers use several processor cores: MUMPS and Intel MKL PARDISO. A solver node selects them
@@ -301,11 +311,7 @@ Activate the environment again in every new prompt.
   Windows on Intel / AMD 64-bit only. open_sol then uses SuperLU.
 - NVIDIA GPU: `pip install "cupy-cuda12x" "nvmath-python[cu12]"` (step 6: route 2 needs the CUDA Toolkit).
 - `pip install gmsh`, only for models that select it. If open_sol does not find it, set `OPEN_SOL_GMSH` to the path of
-  the gmsh program (from gmsh.info, for example). On Linux it also needs system libraries for OpenGL and X11, which a
-  desktop has and a plain server or container does not: on Debian and Ubuntu
-  `sudo apt-get install libglu1-mesa libgl1 libxcursor1 libxinerama1 libxft2 libgomp1` brings all of them.
-  The first one missing shows as `OSError: libGLU.so.1: cannot open shared object file`;
-  `gmsh --version` tells whether it starts.
+  the gmsh program (from gmsh.info, for example). Linux: its system libraries are listed in 7a.
 - `pip install psutil`, and for the Qt GUI `pip install PySide6 pyqtgraph`, as in the steps above. MUMPS is easier with
   conda (step 7b).
 

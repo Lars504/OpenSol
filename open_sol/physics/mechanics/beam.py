@@ -28,6 +28,7 @@ from ...core.backend import to_host
 from ...core.constants import DTYPE, TENSOR_MESH
 from ...core.monitors import FieldProbe
 from ...core.renderer import FieldInfo, PhysicsRenderer
+from ...core.run_log import modes_text
 from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from ...model.schema import FREQUENCY_RESPONSE_STUDY
 from ...solvers.arpack_shift_invert import arpack_start
@@ -86,8 +87,11 @@ class BeamEigenSolve:
 
     def summary(self) -> str:
         info = self.info
-        return (f"{len(self.resonances)} of {info['n_requested']} beam modes nearest {info['target_frequency']:.6g} Hz: "
-                f"{info['n_free']:,} free dofs ({info['eigen_seconds']:.3g} s)")
+        return (f"{len(self.resonances)} of {info['n_requested']} beam modes nearest {info['target_frequency']:.6g} Hz"
+                + modes_text(self.resonances))
+
+    def solver_summary(self) -> str:
+        return f"{self.info['n_free']:,} free dofs ({self.info['eigen_seconds']:.3g} s)"
 
 
 @dataclass(frozen=True, eq=False)

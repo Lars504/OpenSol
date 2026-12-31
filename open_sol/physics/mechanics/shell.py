@@ -64,6 +64,7 @@ from ...core.constants import TRIANGLE_MESH
 from ...core.model_check import model_check_of
 from ...core.monitors import FieldProbe
 from ...core.renderer import FieldInfo
+from ...core.run_log import modes_text
 from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from ...fem.assembly import scatter_local
 from ...fem.renderer import FEMFieldRenderer
@@ -156,8 +157,11 @@ class ShellEigenSolve:
 
     def summary(self) -> str:
         info = self.info
-        return (f"{len(self.resonances)} of {info['n_requested']} shell modes nearest {info['target_frequency']:.6g} "
-                f"Hz: {info['n_free']:,} free dofs ({info['eigen_seconds']:.3g} s)")
+        return (f"{len(self.resonances)} of {info['n_requested']} shell modes nearest {info['target_frequency']:.6g} Hz"
+                + modes_text(self.resonances))
+
+    def solver_summary(self) -> str:
+        return f"{self.info['n_free']:,} free dofs ({self.info['eigen_seconds']:.3g} s)"
 
 
 @dataclass(eq=False)

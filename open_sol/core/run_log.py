@@ -25,3 +25,13 @@ def told_to(log):
         yield
     finally:
         _ACTIVE.log = previous
+
+
+def modes_text(modes, shown=3) -> str:
+    """': f = 5.1e+09 Hz; f = 5.2e+09 Hz; 4 more' of solved modes (their text()), '' without any: the result in the log
+    line of an eigen solve, whose summary() ends with it. How the solver did it is its solver_summary(), a line of its
+    own (study._log_modes)."""
+    listed = [mode.text() for mode in modes[:shown]]
+    if len(modes) > shown:
+        listed.append(f'{len(modes) - shown} more')
+    return ': ' + '; '.join(listed) if listed else ''

@@ -66,7 +66,7 @@ class TriangleAccess(ElementAccess):
         (display_reduce.reduce_points_into; None = the field's default_reduction)."""
         renderer = self.view.renderer(physics)
         if mode is None:
-            mode = default_reduction(renderer.field_info(component))
+            mode = default_reduction(self.field_info(physics, component))
         return self._field_data(physics, component, renderer, int(max_pixels), plane, mode)
 
     def stored_field(self, physics, component, plane, max_pixels, cells):
@@ -77,7 +77,7 @@ class TriangleAccess(ElementAccess):
             return self.field(physics, component, plane, False)
         renderer = self.view.renderer(physics)
         return self._field_data(physics, component, renderer, int(max_pixels), plane,
-                                default_reduction(renderer.field_info(component)), samples=True)
+                                default_reduction(self.field_info(physics, component)), samples=True)
 
     def fem_field(self, renderer, component, drawn=False):
         """(Lagrange DofMap, host float64 coefficients) of a field of a physics on this triangle mesh, for numbers the
@@ -136,7 +136,7 @@ class TriangleAccess(ElementAccess):
             triangulation = (*self._display_triangulations[key],
                              np.asarray(node_values(dofs, coefficients), dtype=np.float32))
             active = self._active_of(renderer, component, dofs, key)
-        info = renderer.field_info(component)
+        info = self.field_info(physics, component)
         field_data = FieldData(physics, component, np.ascontiguousarray(values, dtype=np.float32),
                                (x_min, x_max, y_min, y_max), info, self.view.time, renderer.time_label(),
                                mesh=self.domain.mesh_name, triangulation=triangulation, active_triangles=active)

@@ -125,6 +125,7 @@ def solve_optical_stage(session, optical, modes, values, emit, control, service)
                 emit(LogEvent('info', f'{name}: {summary}'))
             if count:
                 solver.select_mode(number)
+                session.show_mode_of(name)
         else:
             with run_times.work(name, 'optical modes'):
                 eigen_solve = solver.solve_eigenfrequencies(values['n_optical_resonances'])
@@ -132,6 +133,7 @@ def solve_optical_stage(session, optical, modes, values, emit, control, service)
             tell_unabsorbing_materials(session, name, eigen_solve.resonances, emit)
             if number <= len(eigen_solve.resonances):
                 solver.select_resonance(number)
+                session.show_mode_of(name)
             else:
                 emit(LogEvent('info', f"physics '{name}': the eigen-solve found {len(eigen_solve.resonances)} "
                                       f'resonance(s), so optical mode {number} cannot be shown'))   # its coupling warns
@@ -221,7 +223,8 @@ def solve_mechanical_stage(session, mechanical, values, recorder, live, emit, co
                 for resonance, row in zip(eigen_solve.resonances, tables[0]['rows'])]
 
     return _numbered_snapshots(session, mechanical, solve, lambda solver, number: solver.select_resonance(number),
-                               _reselect_first_resonance, 'mechanical mode', 'eigen solve', recorder, live, emit, control, service)
+                               _reselect_first_resonance, 'mechanical mode', 'eigen solve', recorder, live, emit,
+                               control, service, mode_shapes=True)
 
 
 def _validate_optomechanics(vctx, values):

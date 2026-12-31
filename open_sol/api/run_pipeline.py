@@ -19,12 +19,15 @@ from ..core.picklable_error import PicklableError
 from ..core.renderer import primary_field_info
 from ..core.run_times import checked_level
 from ..core.solver_base import ResultNotApplicable, ResultNotSolved
-from ..io.results_io import LOG_FILE, SUMMARY_FILE, field_digest, json_safe, result_digest, write_json
+from ..io.results_io import (LOG_FILE, RUNNING_FILE, SUMMARY_FILE, field_digest, json_safe, result_digest,
+                             write_json)
+from ..io.run_status import RunStatus
 from ..model.analytic import (built_parameters, curve_error, feature_curve_samples, line_cell_curve_values,
                               parameters_with, sweep_curve_values, sweep_simulated)
 from ..model.builder import build as build_model
 from ..model.conservation import conservation_messages, conservation_record
 from ..model.expressions import error_message
+from ..model.meshing import backend_memory
 from ..model.schema import Issue, get_registry, node_label, solver_backend, with_gui_run_features
 from ..model.study import (LIVE_UPDATE_PARAM, BuildFailed, Built, LiveFrame, LiveResults, LogEvent, Progress,
                            RunControl, StudyFailed, StudyFinished, StudyStarted, SweepStep, cells_text,
@@ -32,6 +35,7 @@ from ..model.study import (LIVE_UPDATE_PARAM, BuildFailed, Built, LiveFrame, Liv
                            run_study, tell_result_warnings)
 from .common import (_apply_backend, _as_spec, _dft_intensity_stack, _dft_max_intensity, _error_text,
                      _host_field_record, _issue_record, _log_line, _model_file, apply_parameters)
+from .field_pictures import beside_texts, picture_record, run_pictures, shown_cuts
 from .results import _LIVE_RESULTS, Results
 
 _LIVE_RESULTS_WARNING_PATTERN = r'\d+ earlier Results still hold a GPU session'   # start of _live_results_warning
@@ -139,6 +143,10 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
             source = _history_origin(input_spec, _model_file(spec) if history is True else history or None)
             if html:
                 input_spec = with_gui_run_features(input_spec, get_registry())
+    if out_dir is not None:   # stays when the system kills the run: 'show' then tells how far it came
+        collector.status_file = RunStatus(out_dir, None if input_spec is None else input_spec.title,
+                                          _model_file(spec), max_wall_time,
+                                          lambda text: collector.add_line('warning', text))
     budget_error = _log_device(collector, solver_backend(input_spec) if input_spec is not None
                                else default_backend_name())
     if budget_error is not None and setup_failure is None:   # never run without a pool limit
@@ -146,7 +154,7 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
             raise RuntimeError(budget_error)
         spec_issues, setup_failure = [Issue('error', ('model',), budget_error)], budget_error
     written_files = {}   # summary 'files' key -> name of each file save_results wrote in this run
-    recorder, tracker = _BuildRecorder(), _SessionTracker()
+    recorder, tracker = _BuildRecorder(collector), _SessionTracker()
     results, interrupted = None, None
     try:
         session = None
@@ -168,11 +176,16 @@ def run(spec, out_dir=None, max_wall_time=None, progress=None, figures=False, sa
         outcome = _RunOutcome(status, message, traceback_text,
                               final.summary if isinstance(final, StudyFinished) else None, issues,
                               _model_file(spec), wall_time, final.run_times if isinstance(final, StudyFailed) else None)
+        collector.new_stage('figures and files')
         _post_run(results, outcome, collector, figures, save_arrays, written_files, html)
         _add_to_history(source, results._data.summary, input_spec)
     except KeyboardInterrupt as exc:
         gpu_memory.drop_exception_frames(exc)
         interrupted = exc
+    except BaseException as exc:   # no report: the process may live on (a notebook), so the file must say so
+        if collector.status_file is not None:
+            collector.status_file.ended(_error_text(exc))
+        raise
     if interrupted is not None:
         _after_interrupt(collector, tracker, results, out_dir, written_files)
         raise interrupted
@@ -256,6 +269,12 @@ class _Collector:
         self.built_summary = None
         self.build_failure = None
         self.final_event = None
+        self.status_file = None             # io.run_status.RunStatus of a run with out_dir
+        self.sweep_text = ''
+
+    def new_stage(self, name, percent=None):
+        if self.status_file is not None:
+            self.status_file.stage(name, percent)
 
     @property
     def errors(self):
@@ -273,6 +292,15 @@ class _Collector:
         elif level == 'warning':
             self.warnings.append(message)
         self.lines.append(_log_line(self.start, level, text))
+        if self.status_file is not None:
+            self.status_file.log(level, text)
+
+    def _progress_stage(self, event):
+        """The stage a Progress event names, for the status file."""
+        named = 0 <= event.stage_index < len(event.stages)
+        stage = 'build' if event.building else event.stages[event.stage_index] if named else 'study'
+        fraction = event.fraction if event.stage_fraction is None else event.stage_fraction
+        self.new_stage(self.sweep_text + stage, None if event.building else 100.0 * fraction)
 
     def add_detail(self, text):
         """Multi-line detail (issues, traceback) indented under the previous line."""
@@ -289,6 +317,7 @@ class _Collector:
             self.add_line(event.level, event.message)
         elif isinstance(event, Built):
             self.built_summary = event.summary
+            self.new_stage('start of the study')
             self.add_line('info', _built_text(event.summary))
         elif isinstance(event, BuildFailed):
             self.build_failure = event
@@ -299,9 +328,13 @@ class _Collector:
                     self.add_detail(f'[{issue.level}] {text}')
             self.add_traceback(event.traceback)
         elif isinstance(event, SweepStep):
+            self.sweep_text = f'{event}, '
+            self.new_stage(f'{self.sweep_text}build')
             self.add_line('info', str(event))
         elif isinstance(event, StudyStarted):
             self.add_line('info', str(event))
+        elif isinstance(event, Progress):
+            self._progress_stage(event)
         elif isinstance(event, StudyFinished):
             self.final_event = event
             self.add_line('info', str(event))
@@ -341,12 +374,22 @@ class _BuildRecorder:
     """build callback of run_study: model.builder.build that keeps the last failure's exception with its frames
     cleared (no GPU arrays) for run() to re-raise, then re-raises it."""
 
-    def __init__(self):
+    def __init__(self, collector):
         self.exception = None
+        self.collector = collector
+
+    def _note_memory(self, spec, estimates):
+        """The memory estimate of the build into the status file."""
+        if self.collector.status_file is not None and estimates.memory is not None:
+            held = backend_memory(spec, estimates.memory)
+            on_gpu = solver_backend(spec) != 'cpu'
+            self.collector.status_file.memory_estimate(held.host, held.device_peak if on_gpu else None,
+                                                       estimates.memory_budget if on_gpu else None)
 
     def __call__(self, spec, registry=None, log=None, **options):
         try:   # options: build keywords such as live_parameters (a reused sweep build)
-            return build_model(spec, registry=registry, log=log, **options)
+            return build_model(spec, registry=registry, log=log,
+                               on_estimates=lambda estimates: self._note_memory(spec, estimates), **options)
         except Exception as exc:
             gpu_memory.drop_exception_frames(exc)
             self.exception = exc
@@ -600,7 +643,8 @@ def session_run_data(spec, session, build_summary, study_summary, log_entries, m
         return ResultsData(summary=data.summary, fields=dict(data.fields), results=dict(data.results),
                            sweep_results=list(data.sweep_results), sector_results=list(data.sector_results),
                            sector_combined_results=dict(data.sector_combined_results),
-                           snapshots=list(data.snapshots), log_lines=list(data.log_lines), spec=spec)
+                           snapshots=list(data.snapshots), pictures=dict(data.pictures),
+                           log_lines=list(data.log_lines), spec=spec)
 
 
 @contextlib.contextmanager
@@ -647,7 +691,8 @@ def _run_summary(results, outcome, collector, stack_dft):
     for text in unsolved.values():   # its zeros are no result
         collector.add_line('info', f'summary: {text}; its fields and results are left out, derived values are NaN')
     stored_keys = [key for key in stored_keys if key.partition('.')[0] not in unsolved]
-    field_digests = {} if session is None else _field_digests(session, stored_keys, data.fields, collector)
+    data.snapshots = [] if session is None else list(session.snapshots)
+    field_digests = {} if session is None else _field_digests(results, stored_keys, collector)
     not_applicable = {}
     result_digests = ({} if session is None or build_summary is None
                       else _result_digests(session, build_summary.feature_results, data.results, stack_dft,
@@ -660,7 +705,6 @@ def _run_summary(results, outcome, collector, stack_dft):
     if sectors is not None:
         data.sector_results = list(sectors['results'])
         data.sector_combined_results = dict(sectors.get('combined_results') or {})
-    data.snapshots = [] if session is None else list(session.snapshots)
     data.meshes = {} if session is None else session.mesh_arrays()   # S7.2: meshes.npz
     mesh_records = study.get('meshes')
     stored_meshes = study.get('field_meshes')
@@ -773,18 +817,37 @@ def _conservation(results, outcome, collector):
     return json_safe(record)
 
 
-def _field_digests(session, keys, records, collector):
+def _field_digests(results, keys, collector):
     """'physics.component' -> field_digest (or {'error'}, logged as a warning; a GPU OOM raises) of each key; the
-    host FieldRecords go into records."""
-    digests = {}
+    host FieldRecords go into the host cache of results."""
+    session, records, digests = results.session, results._data.fields, {}
     for key in keys:
         try:
             physics, _, component = key.partition('.')
             records[key] = _host_field_record(session, physics, component)
-            digests[key] = json_safe(field_digest(records[key], session.field_range(component, physics)))
+            region = session.field_range(component, physics)
+            digests[key] = json_safe(field_digest(records[key], region))
         except Exception as exc:   # one failing field must not cost the rest of the report; text only
             digests[key] = {'error': _digest_failure(collector, f'field {key}', exc)}
+            continue
+        if records[key].plane is not None:
+            try:
+                digests[key].update(json_safe(_picture_digest(results, key, records[key], region, digests[key])))
+            except Exception as exc:
+                _digest_failure(collector, f'cut planes of {key}', exc)
     return digests
+
+
+def _picture_digest(results, key, record, region, digest):
+    """What a 3D field digest says about its pictures: 'pictures' (api.field_pictures), and where the stored cut has no
+    value of the field the statistics of the first picture instead, with 'stored_plane'."""
+    pictures = run_pictures(results, key, record, region)
+    shown = [] if digest['abs_max'] is not None else shown_cuts(results, key, pictures)[0]
+    if not shown or tuple(shown[0].plane) == tuple(record.plane):
+        return {'pictures': pictures}
+    beside = None if region is None else {**region, 'cut_outside': False}
+    return {**field_digest(picture_record(results.session, shown[0]), beside), 'pictures': pictures,
+            'stored_plane': digest['plane']}
 
 
 def _digest_failure(collector, what, exc):
@@ -966,6 +1029,8 @@ def _render_figures(results, collector):
     if results.out_dir is None:
         collector.add_line('warning', 'figures=True needs out_dir; no figures were written')
     else:
+        for text in beside_texts(results):
+            collector.add_line('warning', text)
         for key, render in results._figure_jobs():
             relative = f'figures/{key}.png'
             try:
@@ -1013,6 +1078,7 @@ def _write_fallback_report(out_dir, status, message, errors, traceback_text, wri
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / LOG_FILE).write_text(''.join(f'{line}\n' for line in log_lines), encoding='utf-8', newline='\n')
         write_json(out_dir / SUMMARY_FILE, summary)
+        (out_dir / RUNNING_FILE).unlink(missing_ok=True)
     except Exception as exc:   # run() must still return its Results (or re-raise the interrupt), session intact
         summary['errors'].append(f'report not written to {out_dir}: {_error_text(exc)}')
         summary['files'] = None

@@ -23,7 +23,8 @@ from ..materials import effective_material_data
 from ..simulation import Simulation
 from ..solvers.roles import SolverRequest
 from .expressions import (FIELD_COORDINATE_NAMES, THREE_D_COORDINATE_NAMES, TIME_NAMES, Expression, ExpressionError,
-                          compile_expression, error_message, evaluate_parameters, evaluate_scalar)
+                          compile_expression, error_message, evaluate_parameters, evaluate_scalar,
+                          follow_on_groups, follow_on_text)
 from .build_masks import mesh_masks
 from .definition_helpers import uses_time
 from .geometry import (GEOMETRY_KINDS, cross_section_runs, domain_map, domain_object_rasterizer, expand_entities,
@@ -56,12 +57,17 @@ CHECK_MESHING_STAGE = 'element meshes for the memory check'   # the meshes built
 
 
 class ModelError(PicklableError, Exception):
-    """The model cannot be built; `issues` holds the errors (Issue with GUI node paths), str() summarises them."""
+    """The model cannot be built; `issues` holds the errors (Issue with GUI node paths), str() summarises them: the
+    causes, with the number of errors that only follow from each."""
 
     def __init__(self, issues):
         self.issues = list(issues)
-        lines = [f'{node_label(issue.path)}: {issue.message}' for issue in self.issues]
-        count = len(self.issues)
+        labels, lines = [node_label(issue.path) for issue in self.issues], []
+        for cause, followers in follow_on_groups([issue.message for issue in self.issues]):
+            lines.append(f'{labels[cause]}: {self.issues[cause].message}')
+            if followers:
+                lines[-1] += f'; {follow_on_text(len(followers), [labels[index] for index in followers])}'
+        count = len(lines)
         super().__init__(f"{count} model error{'' if count == 1 else 's'}: " + '; '.join(lines))
 
 
@@ -621,16 +627,17 @@ class BuildContext:
         return evaluate
 
 
-def build(spec, registry=None, log=None, live_parameters=()) -> Session:
+def build(spec, registry=None, log=None, live_parameters=(), on_estimates=None) -> Session:
     """Validate and build spec into a Session (GPU); ModelError lists the problems at their node paths.
-    live_parameters: a reused sweep build's swept parameter and its dependents (BuildContext.follow_parameters)."""
+    live_parameters: a reused sweep build's swept parameter and its dependents (BuildContext.follow_parameters).
+    on_estimates(ModelEstimates): called with the final estimates, before the memory is judged and used."""
     from .meshing import element_meshes_kept
     # an element mesh made for the memory judgement is the one the domain stage uses
     with element_meshes_kept(), BuildProgress(log if log is not None else _print_log) as progress:
-        return _build(spec, registry, progress, live_parameters)
+        return _build(spec, registry, progress, live_parameters, on_estimates)
 
 
-def _build(spec, registry, progress, live_parameters):
+def _build(spec, registry, progress, live_parameters, on_estimates=None):
     """build() inside its element mesh scope and with its progress lines."""
     from .validate import validate
     start = time.perf_counter()
@@ -668,6 +675,8 @@ def _build(spec, registry, progress, live_parameters):
                 estimates = _built_estimates(spec, registry, estimates, log)
             meshing_seconds = time.perf_counter() - meshing_start
             progress.begin('checks and estimates')
+        if on_estimates is not None:
+            on_estimates(estimates)
         issues = validate(spec, registry, memory_budget=budget, host_budget=host_budget, estimates=estimates)
         _raise_errors(issues, log)
         _log_issues(issues, log)

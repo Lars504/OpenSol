@@ -22,6 +22,14 @@ def length_unit(size_m):
     return 1e-9, 'nm'
 
 
+def plane_text(plane) -> str:
+    """'z = 110 nm' of a cut plane (axis, position [m])."""
+    scale, unit = length_unit(abs(float(plane[1])))
+    if not plane[1]:
+        return f'{plane[0]} = 0'
+    return f"{plane[0]} = {float(plane[1]) / scale:.6g} {unit.replace('µ', 'u')}"
+
+
 def time_unit(t_s):
     """(scale [s], unit) for times of about t_s: s, ms, µs, ns, ps or fs."""
     for scale, unit in ((1.0, 's'), (1e-3, 'ms'), (1e-6, 'µs'), (1e-9, 'ns'), (1e-12, 'ps')):

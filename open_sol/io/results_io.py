@@ -30,6 +30,7 @@ _NONFINITE_FLOATS = {text: number for number, text in NONFINITE_STRINGS.items()}
 _MAX_JSON_ARRAY_ELEMENTS = 10_000
 _MAX_DIGEST_TABLE_ROWS, _HINT_ARRAY_NAMES = 50, 3
 SUMMARY_FILE = 'summary.json'
+RUNNING_FILE = 'running.json'           # io.run_status: only while a run is under way, or after one that was killed
 LOG_FILE = 'log.txt'
 _ARRAYS_FILE = 'results.npz'
 _MODEL_FILE = 'model.json'
@@ -164,6 +165,8 @@ class ResultsData:
     spec: ModelSpec | None = None
     figure_files: list = field(default_factory=list)    # relative 'figures/<name>.png'
     page_files: list = field(default_factory=list)      # web pages run(html=) wrote: names in the directory, else paths
+    pictures: dict = field(default_factory=dict)        # 3D 'physics.component' -> [FieldRecord] of planes shown but
+                                                        # held by neither fields nor final snapshot (field_pictures)
     meshes: dict = field(default_factory=dict)          # mesh name -> {kind, arrays} (Session.mesh_arrays; meshes.npz)
 
 
@@ -184,6 +187,8 @@ def field_digest(record, region=None):
               'unit': record.info.unit, 'shape': [int(n) for n in values.shape], 'min': None, 'max': None,
               'mean': None, 'abs_max': None, 'abs_max_at': None, 'n_nonfinite': int(values.size - n_finite),
               'time': float(record.time), 'time_label': record.time_label}
+    if record.info.normalised:   # a mode shape: 'unit' is that of the scaled values, no amplitude
+        digest['normalised'] = record.info.normalised
     if record.plane is not None:
         digest['plane'] = [record.plane[0], float(record.plane[1])]
     if region is not None:
@@ -326,6 +331,7 @@ def save_results(directory, data, save_arrays=True, written_files=None):
         save_model(_with_kept_files(data.spec, data.results), directory / _MODEL_FILE, atomic=False)
         written_files['model'] = _MODEL_FILE
     write_json(directory / SUMMARY_FILE, data.summary)
+    (directory / RUNNING_FILE).unlink(missing_ok=True)
     return files
 
 
@@ -358,7 +364,8 @@ def _write_exports(directory, results) -> list:
         if not isinstance(result, dict) or not result.get('export_file'):
             continue
         name = str(result['export_file'])
-        if PurePath(name).name != name or name.startswith('.') or name in (SUMMARY_FILE, LOG_FILE, _ARRAYS_FILE,
+        if PurePath(name).name != name or name.startswith('.') or name in (SUMMARY_FILE, LOG_FILE, RUNNING_FILE,
+                                                                           _ARRAYS_FILE,
                                                                          _MODEL_FILE, _MESHES_FILE):
             raise ValueError(f"result {key}: export_file {name!r} must be a plain new file name")
         if name in written:
@@ -388,6 +395,10 @@ def load_summary(directory):
     strings back as floats (as live); FileNotFoundError when absent."""
     summary_path = Path(directory) / SUMMARY_FILE
     if not summary_path.is_file():
+        from .run_status import read_run_status, run_status_lines
+        status = read_run_status(directory)
+        if status is not None:
+            raise FileNotFoundError(f"{directory} has no results: {'; '.join(run_status_lines(status, log=False))}")
         raise FileNotFoundError(f'{summary_path} not found: {directory} is not an open_sol results directory')
     return loaded_summary(read_json(summary_path))
 
@@ -555,18 +566,9 @@ def _results_arrays(data):
                 'sweep_results': [], 'sector_results': [], 'sector_combined_results': {}, 'snapshots': [],
                 'sweep_snapshots': [], 'mapped_grids': digests.setdefault('mapped_grids', {})}
     for key, record in data.fields.items():
-        prefix, entry = f'field/{key}/', {'physics': record.physics, 'component': record.component}
-        if isinstance(record, MappedFieldRecord):
-            entry.update(_mapped_entry(record.stored, prefix, arrays, digests))
-        else:
-            _put_values(entry, prefix, 'values', record.values, arrays)
-            arrays[prefix + 'x_edges'] = np.asarray(record.x_edges, dtype=np.float64)
-            arrays[prefix + 'y_edges'] = np.asarray(record.y_edges, dtype=np.float64)
-        entry.update(info=asdict(record.info), time=record.time, time_label=record.time_label, plane=record.plane,
-                     mesh=record.mesh,
-                     triangulation=_triangulation_entry(record.triangulation, prefix, arrays, digests),
-                     active_triangles=_active_entry(record.active_triangles, arrays, digests))
-        metadata['fields'][key] = entry
+        metadata['fields'][key] = _record_entry(record, f'field/{key}/', arrays, digests)
+    metadata['pictures'] = {key: [_record_entry(record, f'picture/{key}/{index}/', arrays, digests)
+                                  for index, record in enumerate(records)] for key, records in data.pictures.items()}
     for key, result in data.results.items():
         metadata['results'][key] = _split_result(result, f'result/{_npz_name_part(key)}/', arrays)
     for index, value_results in enumerate(data.sweep_results):
@@ -588,8 +590,25 @@ def _results_arrays(data):
     return arrays, metadata
 
 
+def _record_entry(record, prefix, arrays, digests):
+    """Metadata entry of a FieldRecord (_field_record reads it); its arrays go into arrays under prefix."""
+    entry = {'physics': record.physics, 'component': record.component}
+    if isinstance(record, MappedFieldRecord):
+        entry.update(_mapped_entry(record.stored, prefix, arrays, digests))
+    else:
+        _put_values(entry, prefix, 'values', record.values, arrays)
+        arrays[prefix + 'x_edges'] = np.asarray(record.x_edges, dtype=np.float64)
+        arrays[prefix + 'y_edges'] = np.asarray(record.y_edges, dtype=np.float64)
+    entry.update(info=asdict(record.info), time=record.time, time_label=record.time_label, plane=record.plane,
+                 mesh=record.mesh,
+                 triangulation=_triangulation_entry(record.triangulation, prefix, arrays, digests),
+                 active_triangles=_active_entry(record.active_triangles, arrays, digests))
+    return entry
+
+
 def _snapshot_entries(snapshot, prefix, arrays, digests):
-    """Metadata entry {time, label, fields, cuts, segments} of one Snapshot; its arrays go into arrays under prefix."""
+    """Metadata entry {time, label, live, fields, cuts, segments} of one Snapshot; its arrays go into arrays under
+    prefix."""
     segments = {}
     for name, profile in snapshot.segments.items():   # 3D-segment line profiles: arrays under prefix segment/<name>/
         segment_prefix = f'{prefix}segment/{_npz_name_part(name)}/'
@@ -599,7 +618,7 @@ def _snapshot_entries(snapshot, prefix, arrays, digests):
             arrays[f'{segment_prefix}centre_{axis}'] = np.asarray(centres, dtype=np.float64)
         segments[name] = {'physics': profile.physics, 'component': profile.component, 'start': list(profile.start),
                           'end': list(profile.end), 'info': asdict(profile.info), 'time_label': profile.time_label}
-    return {'time': snapshot.time, 'label': snapshot.label,
+    return {'time': snapshot.time, 'label': snapshot.label, 'live': bool(snapshot.live),
             'fields': _snapshot_field_entries(snapshot.fields, prefix, arrays, digests),
             'cuts': [_snapshot_field_entries(fields, f'{prefix}cut{cut}/', arrays, digests)
                      for cut, fields in enumerate(snapshot.cuts)],
@@ -817,7 +836,10 @@ def _read_arrays(path, data):
         _check_format(path, metadata)
         grids = _read_grids(metadata, npz)
         for key, field_entries in metadata['fields'].items():
-            data.fields[key] = _field_record(key, field_entries, npz, grids)
+            data.fields[key] = _field_record(f'field/{key}/', field_entries, npz, grids)
+        for key, records in metadata.get('pictures', {}).items():   # older saves: none
+            data.pictures[key] = [_field_record(f'picture/{key}/{index}/', entries, npz, grids)
+                                  for index, entries in enumerate(records)]
         buckets = _result_array_buckets(npz.files)
         data.results = {key: _restore_nonfinite(_join_result(entries, f'result/{key}/', buckets, npz))
                         for key, entries in metadata['results'].items()}
@@ -839,9 +861,8 @@ def _read_arrays(path, data):
                                 for value, value_entries in enumerate(metadata['sweep_snapshots'])]
 
 
-def _field_record(key, field_entries, npz, grids):
-    """FieldRecord of one results.npz 'fields' metadata entry and its arrays (grids: _read_grids)."""
-    prefix = f'field/{key}/'
+def _field_record(prefix, field_entries, npz, grids):
+    """FieldRecord of one results.npz 'fields' metadata entry and its arrays under prefix (grids: _read_grids)."""
     if 'mapped' in field_entries:
         return MappedFieldRecord(_read_mapped(field_entries['physics'], field_entries['component'], field_entries,
                                               prefix, float(field_entries['time']), npz, grids))
@@ -883,7 +904,8 @@ class ResultsArchive:
         if entries is None:
             raise KeyError(f"{self.path} holds no field {key!r} (it has {', '.join(self.field_keys) or 'none'})")
         with np.load(self.path, allow_pickle=False) as npz:
-            return _field_record(key, entries, npz, _read_grids(self._metadata, npz) if 'mapped' in entries else {})
+            return _field_record(f'field/{key}/', entries, npz,
+                                 _read_grids(self._metadata, npz) if 'mapped' in entries else {})
 
     def result(self, key) -> dict:
         """Result dict of feature result `key` (as load_results' ResultsData.results); KeyError when absent."""
@@ -909,7 +931,7 @@ def _read_snapshot(snapshot_entries, prefix, npz, array_names, grids):
             tuple(float(value) for value in entries['start']), tuple(float(value) for value in entries['end']),
             FieldInfo(**entries['info']), snapshot_time, entries['time_label'])
     return Snapshot(time=snapshot_time, fields=fields, cuts=cuts, segments=segments,
-                    label=snapshot_entries['label'])
+                    label=snapshot_entries['label'], live=bool(snapshot_entries.get('live')))   # older saves: unknown
 
 
 def _reduction(entry):

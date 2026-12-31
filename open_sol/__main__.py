@@ -19,14 +19,17 @@ from .api.photonic_circuits import RESULT_FILE, VARIATION_FILE, save_circuit_fai
 from .core import host_memory
 from .core.run_times import LEVELS as TIMING_LEVELS
 from .io.results_io import json_safe, load_summary, write_json
+from .io.run_status import ENDED as RUN_ENDED
+from .io.run_status import read_run_status, run_status_lines
 from .model.describe import SELFTEST_ABOUT, SHORT_VIEW_CHARS, UnknownTopicError, package_source, reference_files
-from .model.expressions import error_message, evaluate_parameters
+from .model.expressions import error_message, evaluate_parameters, follow_on_groups, follow_on_text
 from .model.layout_rules import RULES, rule_of_text, violation_text
 from .model.parameter_study import yield_text
 from .model.process_stack import UNLISTED_CHOICES
 from .model.schema import get_registry
 from .model.structure_index import CONVENTIONS_PATH, STRUCTURE_INDEX_PATH, structure_index_text
 from .model.study import cells_text
+from .viz.common import plane_text
 
 _MAX_ISSUE_LINES = 30
 _MAX_ERROR_LINES = 10
@@ -1011,6 +1014,14 @@ def _show_times(path, args):
 def _show_results(path, args):
     stream = sys.stderr if args.json else sys.stdout
     out_dir = Path(args.out) if args.out else path
+    run_status = read_run_status(path)
+    if run_status is not None:   # a run under way, or one that the system stopped
+        print(f'results {path}', file=stream)
+        for line in run_status_lines(run_status):
+            print(f'  {line}', file=stream)
+        if not run_status['earlier_results']:
+            _write_show_report(out_dir, _show_report('results', path, None, None, run_status), args.json, stream)
+            return 1 if run_status['state'] == RUN_ENDED else 0
     try:   # results.npz and model.json are read only to draw figures
         results = api.Results.load(path) if args.figures or args.html is not None else None
         summary = results.summary() if results is not None else load_summary(path)
@@ -1022,7 +1033,7 @@ def _show_results(path, args):
         _write_show_report(out_dir, _show_report('results', path, None, None, {'error': error_text}), args.json,
                            stream)
         return 1
-    print(f'results {path}', file=stream)
+    print(f"{'results' if run_status is None else 'earlier results in'} {path}", file=stream)
     for line in _summary_lines(summary):
         print(f'  {line}', file=stream)
     if args.figures:   # the figures of api.run(figures=True); --series only where the result has it
@@ -1082,6 +1093,7 @@ def _write_figure(name, draw, target, stream):
     try:
         draw(target)
     except Exception as exc:   # report it and go on with the other figures
+        Path(target).unlink(missing_ok=True)   # an earlier picture would pass as this one
         print(f'  figure {name} not written: {type(exc).__name__}: {error_message(exc)}', file=stream)
     else:
         print(f'  wrote {target}', file=stream)
@@ -1522,7 +1534,10 @@ def _print_case(record, stream):
 
 def _check_lines(report, model_path):
     """'check <file>: N errors, M warnings, K infos; mesh ...' then the first issues."""
-    counts = f"{report['n_errors']} errors, {report['n_warnings']} warnings, {report['n_infos']} infos"
+    messages = [issue['message'] for issue in report['issues']]
+    following = sum(len(followers) for _, followers in follow_on_groups(messages))
+    counts = (f"{report['n_errors']} errors{f' ({following} of them follow from others)' if following else ''}, "
+              f"{report['n_warnings']} warnings, {report['n_infos']} infos")
     mesh, study = report['mesh'], report['study'] or {}
     if mesh is None:
         mesh_text = f"mesh not estimated ({report['mesh_error'] or 'see the issues'})"
@@ -1594,8 +1609,7 @@ def _summary_lines(summary):
     untold = [text for text in errors if text not in (message or '')]   # the status line has the message
     lines.extend(f'error: {text}' for text in untold[:_MAX_ERROR_LINES])
     told = '\n'.join([message or '', *untold[:_MAX_ERROR_LINES]])
-    lines.extend(_issue_lines([issue for issue in summary.get('issues') or []
-                               if f"{issue['node']}: {issue['message']}" not in told]))
+    lines.extend(_issue_lines(summary.get('issues') or [], told))
     files = summary.get('files') or {}
     written = [name for key, value in files.items() if key != 'figures' and value
                for name in (value if isinstance(value, list) else [value])]   # pages / exports are lists
@@ -1635,15 +1649,25 @@ def _digest_text(digest):
     """Scalar entries of a field / result digest; just the error when it failed."""
     if 'error' in digest:
         return f"error: {digest['error']}"
+    if digest.get('normalised'):
+        digest = {**digest, 'unit': _unit_text(digest)}
     return ', '.join(f'{key} {_number(value)}' for key, value in digest.items()
-                     if key not in ('kind', 'physics', 'component', 'label') and not isinstance(value, (list, dict)))
+                     if key not in ('kind', 'physics', 'component', 'label', 'normalised')
+                     and not isinstance(value, (list, dict)))
+
+
+def _unit_text(digest):
+    """'m'; of a mode shape 'm at peak |u| = 1 m (a mode shape, no amplitude)'."""
+    if not digest.get('normalised'):
+        return digest['unit']
+    return f"{digest['unit']} at {digest['normalised']} (a mode shape, no amplitude)".lstrip()
 
 
 def _field_text(digest):
     """Line of a field digest with a 'region': the range over the whole field first, then what its picture shows."""
-    region, plane = digest['region'], digest.get('plane')
+    region, plane, pictures = digest['region'], digest.get('plane'), digest.get('pictures') or []
     place = ', '.join(_number(value) for value in region['abs_max_at'])
-    whole = (f"unit {digest['unit']}, min {_number(region['min'])}, max {_number(region['max'])}, "
+    whole = (f"unit {_unit_text(digest)}, min {_number(region['min'])}, max {_number(region['max'])}, "
              f"largest at ({place}) m "
              f"(all {region['where']} of the {'mesh' if region['cut_outside'] is None else 'field'})")
     picture = 'picture' if plane is None else f'cut {plane[0]} = {_number(plane[1])} m'
@@ -1653,14 +1677,29 @@ def _field_text(digest):
         shown = 'shows 0 everywhere, not the field'
     else:
         shown = ', '.join(f'{key} {_number(digest[key])}' for key in ('min', 'max', 'mean', 'n_nonfinite'))
+    others = [entry['plane'] for entry in pictures if not entry['outside'] and entry['plane'] != plane]
+    beside = [entry['plane'] for entry in pictures if entry['outside']]
+    for text, planes in (('figures at', others), ('no values on the cuts' if beside[1:] else 'no values on the cut',
+                                                  beside)):
+        if planes:
+            shown += f"; {text} {', '.join(plane_text(plane) for plane in planes)}"
     return f"{whole}; {picture}: {shown}; time {_number(digest['time'])}, time_label {digest['time_label']}"
 
 
-def _issue_lines(issues):
-    """'[level] node: message' of the first 30 issue records."""
-    lines = [f"[{issue['level']}] {issue['node']}: {issue['message']}" for issue in issues[:_MAX_ISSUE_LINES]]
-    if len(issues) > _MAX_ISSUE_LINES:
-        lines.append(f'... {len(issues) - _MAX_ISSUE_LINES} more issues in the report')
+def _issue_lines(issues, told=''):
+    """'[level] node: message' of the first 30 issue records that the text `told` does not hold; those that only follow
+    from a failed parameter are a count behind it (the report has them all)."""
+    lines = []
+    for cause, followers in follow_on_groups([issue['message'] for issue in issues]):
+        issue = issues[cause]
+        if told and f"{issue['node']}: {issue['message']}" in told:
+            continue
+        lines.append(f"[{issue['level']}] {issue['node']}: {issue['message']}")
+        if followers:
+            lines.append(f"    {follow_on_text(len(followers), [issues[index]['node'] for index in followers])}; "
+                         'each is in the report')
+    if len(lines) > _MAX_ISSUE_LINES:
+        lines[_MAX_ISSUE_LINES:] = [f'... {len(lines) - _MAX_ISSUE_LINES} more lines in the report']
     return lines
 
 

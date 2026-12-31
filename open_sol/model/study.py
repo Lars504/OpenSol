@@ -24,7 +24,7 @@ from ..core.mirror import mirror_faces, parity_tag, sector_specs
 from ..core.monitors import park_probe_rows
 from ..core.renderer import primary_field_info
 from ..core.solver_base import ResultNotSolved
-from ..core.time_estimate import format_seconds, merge_time_checks, time_check, time_check_warnings
+from ..core.time_estimate import merge_time_checks, time_check, time_check_text
 from ..core.wavelengths import resolved_wavelengths, wavelength_label
 from ..coupling.runner import LoopTimes, coupling_span
 from ..fem.domain3d import CutTooFine
@@ -534,6 +534,8 @@ def _run_study(spec, emit, control, build, service, on_session, times):
         summary['session_live'] = latest_session is not None   # False: a sweep's last value failed, nothing to query
         summary['iteration_history'] = iteration_log.saved()
         summary['run_times'] = times.record()
+        if summary.get('time_check'):
+            emit(LogEvent('info', time_check_text(summary['time_check'])))
         emit(StudyFinished(summary))
     return latest_session
 
@@ -1143,7 +1145,7 @@ def _run_built(session, spec, registry, emit, control, service):
                'external_memory': external_memory, 'phase_memory': session.phase_memory,
                'parameters': {name: float(value) for name, value in session.parameters.items()}}
     summary.update(additions)
-    summary['time_check'] = _time_check(session, summary, emit)
+    summary['time_check'] = _time_check(session, summary)
     session.run_finished = True
     tell_result_warnings(session, {})   # what the solvers added while the derived values were computed
     _tell_driven_rounding(session, [derived[value.name] for value in spec.derived_values
@@ -1151,20 +1153,13 @@ def _run_built(session, spec, registry, emit, control, service):
     return summary
 
 
-def _time_check(session, summary, emit):
-    """summary time_check of the build's run-time estimate against this run (None without one); its warnings and a
-    one-line comparison go to the log."""
+def _time_check(session, summary):
+    """summary time_check of the build's run-time estimate against this run (None without one); run_study logs it, once
+    for all runs of the study."""
     estimate = getattr(session, 'time_estimate', None)
     if estimate is None or summary.get('status') != 'completed':
         return None
-    record = time_check(estimate, summary)
-    ratio = record['total_ratio']
-    emit(LogEvent('info', f"run time {format_seconds(record['study_seconds'])}, estimated "
-                          f"{format_seconds(record['predicted_seconds'])}"
-                          + (f' ({ratio:.2g}x)' if ratio is not None else '')))
-    for message in time_check_warnings(record):
-        emit(LogEvent('warning', message))
-    return record
+    return time_check(estimate, summary)
 
 
 def field_meshes(session, keys):
@@ -2169,11 +2164,11 @@ def _solve_mode_snapshots(session, mode_physics, recorder, live, emit, control, 
 
     return _numbered_snapshots(session, mode_physics, solve, lambda solver, number: solver.select_mode(number),
                                reselect, 'mode', 'mode solve', recorder, live, emit, control, service,
-                               final_last=final_last, solve_phase=EIGEN_SOLVE_PHASE)
+                               final_last=final_last, solve_phase=EIGEN_SOLVE_PHASE, mode_shapes=True)
 
 
 def _numbered_snapshots(session, names, solve, select, reselect, noun, tick_unit, recorder, live, emit, control,
-                        service, final_last=True, solve_phase=None, select_phase=None):
+                        service, final_last=True, solve_phase=None, select_phase=None, mode_shapes=False):
     """solve(name, solver) of every named physics -> its numbered solutions' label texts (cancel checks between
     solves, and inside those of an EigenProgressSolver; measured as run phase solve_phase, each
     select as select_phase: measured_phase), then per number k one
@@ -2182,7 +2177,8 @@ def _numbered_snapshots(session, names, solve, select, reselect, noun, tick_unit
     k-th solution, the fields of the others NaN (they hold another number); the last final unless final_last is
     False; then reselect(solver, count) -> the number left selected (None: none), whose snapshot is flagged live when
     every physics left the same one (final_last False: a later snapshot holds the live state) -> (status, largest
-    count)."""
+    count). mode_shapes: the solutions are eigenmodes, whose fields are shapes of a given scale (Session.
+    show_mode_of)."""
     runner = session.runner
     solvers = {name: runner.physics[name] for name in names}
     solver_warnings = _SolverWarnings(solvers, emit)
@@ -2222,6 +2218,8 @@ def _numbered_snapshots(session, names, solve, select, reselect, noun, tick_unit
         for name, solver in solvers.items():
             if number <= len(texts[name]):
                 _select(session, name, solver, select, number, select_phase)
+                if mode_shapes:
+                    session.show_mode_of(name)
                 selections[name] = (select, number)
                 text = texts[name][number - 1]
                 parts.append(text if len(solvers) == 1 else f'{name} {text}')
@@ -2435,8 +2433,11 @@ def _log_eigen_solve(session, name, eigen_solve, emit):
 
 
 def _log_modes(name, eigen_solve, emit) -> None:
-    """Info line of an eigen solve's summary() and a warning per info['warnings'] entry of physics `name`."""
+    """Info line of an eigen solve's summary() (the result), then a '<name>: solver: ' line of how it was solved, which
+    a short view can leave out by that mark, and a warning per info['warnings'] entry of physics `name`."""
     emit(LogEvent('info', f'{name}: {eigen_solve.summary()}'))
+    if hasattr(eigen_solve, 'solver_summary'):   # a small dense solve tells no details
+        emit(LogEvent('info', f'{name}: solver: {eigen_solve.solver_summary()}'))
     for warning in eigen_solve.info['warnings']:
         emit(LogEvent('warning', f"physics '{name}': {warning}"))
 
