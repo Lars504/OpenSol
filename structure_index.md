@@ -30,26 +30,26 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/fluid/: lines 1159-1190
 - open_sol/physics/heat/: lines 1192-1236
 - open_sol/physics/magnetic/: lines 1238-1404
-- open_sol/physics/mechanics/: lines 1406-1694
-- open_sol/physics/membrane/: lines 1696-1732
-- open_sol/physics/migration/: lines 1734-1742
-- open_sol/physics/moisture/: lines 1744-1752
-- open_sol/physics/nlfd/: lines 1754-1787
-- open_sol/physics/particles/: lines 1789-1797
-- open_sol/physics/pde/: lines 1799-1811
-- open_sol/physics/potential/: lines 1813-1906
-- open_sol/physics/semiconductor/: lines 1908-1980
-- open_sol/physics/species/: lines 1982-1991
-- open_sol/physics/superfluid/: lines 1993-2123
-- open_sol/plane_wave/: lines 2125-2131
-- open_sol/quantum/: lines 2133-2149
-- open_sol/quantum_well/: lines 2151-2158
-- open_sol/rcwa/: lines 2160-2169
-- open_sol/solvers/: lines 2171-2200
-- open_sol/thin_film/: lines 2202-2208
-- open_sol/times_report/: lines 2210-2218
-- open_sol/viz/: lines 2220-2239
-- open_sol/web/: lines 2241-2280
+- open_sol/physics/mechanics/: lines 1406-1695
+- open_sol/physics/membrane/: lines 1697-1733
+- open_sol/physics/migration/: lines 1735-1743
+- open_sol/physics/moisture/: lines 1745-1753
+- open_sol/physics/nlfd/: lines 1755-1788
+- open_sol/physics/particles/: lines 1790-1798
+- open_sol/physics/pde/: lines 1800-1812
+- open_sol/physics/potential/: lines 1814-1907
+- open_sol/physics/semiconductor/: lines 1909-1981
+- open_sol/physics/species/: lines 1983-1992
+- open_sol/physics/superfluid/: lines 1994-2124
+- open_sol/plane_wave/: lines 2126-2132
+- open_sol/quantum/: lines 2134-2150
+- open_sol/quantum_well/: lines 2152-2159
+- open_sol/rcwa/: lines 2161-2170
+- open_sol/solvers/: lines 2172-2201
+- open_sol/thin_film/: lines 2203-2209
+- open_sol/times_report/: lines 2211-2219
+- open_sol/viz/: lines 2221-2240
+- open_sol/web/: lines 2242-2281
 
 ## open_sol/
 
@@ -1520,6 +1520,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `material_params.py`: Material property Params shared verbatim by solid_mechanics and elastic_waves (one help text per name: the library youngs_modulus / poisson_ratio / photoelastic data serve both); definition-layer module (imports model.schema).
 - `material_points.py`: Quadrature points of a nonlinear solid with several materials (nonlinear_solid.py, nonlinear_solid3d.py): MaterialGroup (the points of one material law with its constants and temperature factors), MaterialPoints (all groups of a mesh: the ...
 - `materials.py`: Material vocabulary of the solid (2D plane strain and 3D): Young's modulus, Poisson ratio, the anisotropic c_ij (2D ten, 3D 21), the piezoelectric e and clamped permittivity (2D in-plane, 3D full), the thermal expansion arrays (the ...
+- `mesh_gap.py`: The gap between a tetrahedra solid and samples of light that lie on another mesh of the same drawing: which body a sample belongs to, the nearest point of the solid for one that fell between the two surfaces, and the share of the light ...
 - `modal.py`: Vibration modes (eigenfrequencies) K u = omega^2 M u on the free dofs, host numpy / scipy: shift-invert Lanczos of an assembled host pencil about the target (the 'eigen' role: SuperLU, or cuDSS LDL^T on the GPU), or matrix-free at sigma = ...
 - `modal_superposition.py`: Superposition of the vibration modes a FEM solid found last: participation factors, effective masses and Coriolis coupling (ModalBasis), the combination of modal amplitudes given by a covariance (or by absolute values) into nodal ...
 - `mode_shapes.py`: Surface mode shapes of the tetrahedra solid (feature mode_shapes, result kind 'mode_shapes'): the boundary triangles of the solid window elements at the displacement's Lagrange resolution and the complex nodal displacement of every ...
@@ -1619,7 +1620,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_nonlinear_thermal.py`: Self-tests of material laws per domain, thermal strain and temperature-dependent constants of the nonlinear solids (definition_nonlinear_solid registers them), each against a closed form on a few P1 elements: free thermal expansion of ...
 - `selftests_optical_force.py`: Self-test of em_solid_optical_force: the total radiation force on a lossless dielectric slab against the momentum balance 2 (P_inc - P_trans) / c of the flux monitors; run only inside selftests_backend.solid_optics_cpu_gpu (the standalone ...
 - `selftests_optomechanics.py`: Self-tests of the optomechanical g0 overlap (optomechanics.py; CPU: photoelastic exactness, Hellmann-Feynman against eigen-solve differences, moving-boundary convergence to the slab / cavity relations, effective mass identity, shear ...
-- `selftests_optomechanics_3d.py`: Self-test of the optomechanics study with em_fdfd_3d optics beside PEC walls (optomechanics_3d.yee_overlap): the moving-boundary rate of a dielectric slab in a closed box on the Yee grid, the solid on its own tetrahedra mesh, against the ...
+- `selftests_optomechanics_3d.py`: Self-tests of the 3D optomechanical overlap: beside PEC walls (optomechanics_3d.yee_overlap) the moving-boundary rate of a dielectric slab in a closed box on the Yee grid, the solid on its own tetrahedra mesh, against the layered-cavity ...
 - `selftests_optomechanics_bor.py`: Self-tests of the optomechanics study with em_fdfd_bor optics on triangles (optomechanics_fem wiring): the silica sphere WGM moving-boundary rate of a uniform expansion and the symmetry zeros of a microdisk's flapping and crown modes ...
 - `selftests_optomechanics_crystal.py`: Self-test of the crystal photoelastic tensor in the g0 overlap (optomechanics.py): the em_modes / em_fdfd_hz / em_fdfd_ez photoelastic sums of a rotated lithium niobate region beside isotropic cells against an independent four-index ...
 - `selftests_optomechanics_fem.py`: Self-tests of the FEM / axisymmetric optomechanical overlaps (optomechanics_fem): a dielectric sphere in a PEC shell (exact TE / TM fields) vs the derivative of its characteristic roots, the photoelastic dilation coefficient and hoop / ...
