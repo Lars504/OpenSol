@@ -131,6 +131,38 @@ def buckling_text(rates, cause='') -> str:
             + (cause or 'a compressive tension or prestress beyond the buckling load, or a negative stiffness'))
 
 
+def searched_text(ranges, above_q=0.0, beyond=(), counted=False, left_out=0) -> str:
+    """What a search for vibrations covered: ranges [(low, high)] [Hz] in which nothing is missing (for modes of Q above
+    above_q, 0: undamped), beyond: the nearest modes [Hz] found outside them and not listed; counted: checked by an
+    inertia count; left_out: modes of absorbing layers left out. '' when nothing is known."""
+    if not ranges:
+        return ''
+    parts = ' and '.join(f'up to f = {high:.6g} Hz' if low <= 0.0 else f'from f = {low:.6g} to {high:.6g} Hz'
+                         for low, high in ranges)
+    text = f'the list of vibrations is complete {parts}'
+    if counted:
+        text += ' (checked by a count)'
+    if above_q:
+        text += f' for modes of Q above {above_q:.2g}'
+    text += '; the search does not tell what vibrates outside'
+    if beyond:
+        text += f" (the next one it met, not listed: {', '.join(f'{frequency:.6g}' for frequency in beyond)} Hz)"
+    if left_out:
+        text += f'. {left_out} mode(s) that live in the absorbing layer are left out'
+    return text
+
+
+def merged_ranges(ranges) -> list:
+    """Overlapping (low, high) joined, ascending."""
+    joined = []
+    for low, high in sorted(ranges):
+        if joined and low <= joined[-1][1]:
+            joined[-1] = (joined[-1][0], max(joined[-1][1], high))
+        else:
+            joined.append((low, high))
+    return joined
+
+
 def merged_rates(shift_rates) -> list:
     """Growth rates of the distinct buckled modes found by several shifts (a list per shift; one found by two shifts
     counts once, a degenerate pair of one shift twice)."""

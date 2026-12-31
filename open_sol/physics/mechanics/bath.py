@@ -182,8 +182,8 @@ def tensor_mode_weights(solver, number, weighting, plane_stress):
 def tensor_resonance_quality(solver, number):
     """MechanicalBathSolver.resonance_quality of a 2D SolidMechanicsPhysics: the pencil's Q (undamped: inf) with the
     mechanical_loss_factor perturbatively, 1 / Q += u^H (eta K) u / (omega^2 u^H M u) (thermoelastic.mode_damping's
-    q_other without the gas part); ValueError for guided / piezoelectric modes of a lossy solid (their pencil drops
-    eta)."""
+    q_other without the gas part; guided modes: K at their k_z); ValueError for piezoelectric modes of a lossy solid
+    (their pencil drops eta)."""
     system = solver.system
     label = system.label()
     resonance = _resonance(solver, number, label)
@@ -191,8 +191,10 @@ def tensor_resonance_quality(solver, number):
     eta = _tensor_eta(solver)
     if not np.any(eta > 0.0) or resonance.frequency_imag:
         return _quality(inverse)
-    _tensor_refusals(solver, label)
-    operators = solver._harmonic_operators
+    if getattr(solver, 'piezoelectric', False):
+        raise ValueError(f'{label}: the vibration modes of a piezoelectric solid are solved without its '
+                         'mechanical_loss_factor')
+    operators = (None, solver.guided_loss(eta)) if solver.guided else solver._harmonic_operators
     if operators is None or operators[1] is None or solver.modal_mass is None:
         raise ValueError(f'{label}: the loss operator eta K of the eigen-solve was dropped since (a material or '
                          'assembly change): re-run the study for the damped Q')

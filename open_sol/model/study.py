@@ -32,7 +32,7 @@ from ..solvers import cudss_factor, rounding
 from ..solvers.cudss_factor import cudss_orderings_kept
 from ..solvers.host_direct import host_analyses_kept
 from ..solvers.roles import resolved_precision
-from .analytic import derived_references, is_segment_3d, line_endpoints
+from .analytic import band_gap_texts, derived_references, is_segment_3d, line_endpoints
 from .builder import build as build_model, external_memory_record, run_memory_record
 from .meshing import element_meshes_kept
 from .definition_helpers import SNAPSHOT_BYTE_LIMIT, SNAPSHOT_PIXELS, around_resonance, wavelength_range_issues
@@ -869,6 +869,8 @@ class _SweepTable:
         summary.update(summed_runs(self.value_runs))
         summary['status'] = status
         summary['sweep'], summary['sweep_index'] = self.table, self.last_index
+        for text in band_gap_texts(self.table):
+            emit(LogEvent('info', text))
         return summary
 
 
@@ -2433,9 +2435,12 @@ def _log_eigen_solve(session, name, eigen_solve, emit):
 
 
 def _log_modes(name, eigen_solve, emit) -> None:
-    """Info line of an eigen solve's summary() (the result), then a '<name>: solver: ' line of how it was solved, which
-    a short view can leave out by that mark, and a warning per info['warnings'] entry of physics `name`."""
+    """Info line of an eigen solve's summary() (the result), one of what it searched completely (info 'searched_text', if
+    any), then a '<name>: solver: ' line of how it was solved, which a short view can leave out by that mark, and a
+    warning per info['warnings'] entry of physics `name`."""
     emit(LogEvent('info', f'{name}: {eigen_solve.summary()}'))
+    if eigen_solve.info.get('searched_text'):
+        emit(LogEvent('info', f"{name}: {eigen_solve.info['searched_text']}"))
     if hasattr(eigen_solve, 'solver_summary'):   # a small dense solve tells no details
         emit(LogEvent('info', f'{name}: solver: {eigen_solve.solver_summary()}'))
     for warning in eigen_solve.info['warnings']:

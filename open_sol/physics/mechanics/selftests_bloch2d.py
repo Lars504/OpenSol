@@ -156,6 +156,12 @@ def _check_bulk(results_by_name):
         tolerances[run] = _BULK_RUNS[run][2]
         details[run] = {'measured_Hz': measured[run], 'expected_Hz': list(expected)}
     builds = results_by_name['strained'].summary()['sweep']['builds']
+    # column band: counted from zero frequency, the two free translations of the zone centre included
+    errors['band numbers'], tolerances['band numbers'] = float(sum(
+        int(row[-1] != number) for run, results in results_by_name.items()
+        for number, row in enumerate(sorted(results.result(_SOLID, _TABLE)['rows'],
+                                            key=lambda row: row[_FREQUENCY_COLUMN]),
+                                     3 if run.startswith('gamma') else 1))), 0.5
     errors['builds of the reused sweep'], tolerances['builds of the reused sweep'] = float(builds - 1), 0.5
     return scaled_worst_result(errors, tolerances, **details)
 
@@ -587,7 +593,8 @@ BLOCH_2D_CASES = (
                      'initial stress along x and a cooling, both kept by the cell of fixed size, against rho omega^2 = '
                      'rho c^2 |q|^2 + q . sigma q, q = k + G; strained as the last value of a sweep 0, k / 2, k with '
                      'reuse_build: one build). Pins both periodic identifications (sides, corners), the complex '
-                     'Hermitian pencil, the periodic rigid-mode counts and the guided Bloch pencil. measured = error = '
+                     'Hermitian pencil, the periodic rigid-mode counts and the guided Bloch pencil; the '
+                     'column band counts from zero frequency, the free translations included. measured = error = '
                      'the worst deviation in tolerance units, tolerance 1.'),
         specs=lambda: {run: _bulk_spec(run) for run in _BULK_RUNS}, check=_check_bulk),
     SelfTestCase(

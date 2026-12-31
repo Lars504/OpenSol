@@ -260,7 +260,7 @@ def volume_export_text(volume, path):
 # ---- derived values ----
 def derived_definition(derived, curves):
     """What a DerivedValueSpec's value depends on (expression, selection, operation, source, at, window, wavelength,
-    fit, degree, point; a derived-curve source adds that curve's expression and inputs, curves = {name:
+    fit, degree, point, by; a derived-curve source adds that curve's expression and inputs, curves = {name:
     DerivedCurveSpec}): a stored value is shown only while it is unchanged (reference / tolerance are judged at
     display)."""
     from ..model.analytic import is_curve_source
@@ -272,7 +272,7 @@ def derived_definition(derived, curves):
     return (str(derived.expression), tuple(derived.selection), str(derived.operation), derived.source,
             _optional_text(derived.at), tuple(str(bound) for bound in derived.window or ()),
             _optional_text(derived.wavelength), str(derived.fit), str(derived.degree), str(derived.point),
-            curve_definition)
+            str(derived.by), curve_definition)
 
 
 def _optional_text(value):

@@ -2,6 +2,7 @@
 of resonances 1e-7 apart: one merge cluster, both kept) against their closed-form discrete frequencies: a counted band,
 a lossy uncounted band and the union of two targets."""
 import math
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -13,7 +14,7 @@ from .selftests_harmonic import _checker
 # K = (T / h) tridiag(-1, 2, -1), M = (h / 6) tridiag(1, 4, 1): lambda_k = T (6 / h^2) (1 - cos t) / (2 + cos t), t = k
 # pi / (_NODES + 1)
 _NODES = 60
-_TENSION_SPLIT = 1e-7        # relative: the pairs fall in one merge cluster (MERGE_TOLERANCE 1e-6) yet are distinct
+_TENSION_SPLIT = 1e-7        # relative: the pairs fall in one merge cluster (MERGE_TOLERANCE 1e-5) yet are distinct
 _BAND_ORDERS = (3, 14)       # mode orders k inside the band (both strings: 2 x 12 resonances)
 _PER_SHIFT = 4
 _MAX_RESONANCES = 100
@@ -67,7 +68,7 @@ def _band_edges(frequencies):
 
 def _check_search(_):
     from ..solvers.arpack_shift_invert import ArpackShiftInvertSolver
-    from .resonance_search import solve_resonances_at_targets, solve_resonances_in_band
+    from .resonance_search import merged_resonances, solve_resonances_at_targets, solve_resonances_in_band
     checks, add = _checker()
     frequencies = np.stack([_string_frequencies(1.0), _string_frequencies(1.0 + _TENSION_SPLIT)])
     f_lo, f_hi = _band_edges(frequencies)
@@ -104,6 +105,12 @@ def _check_search(_):
     add('targets_shifts', abs(union.info['shifts'] - len(targets)), 0.0)
     details['targets'] = {'targets_Hz': targets, 'measured_Hz': union_measured,
                           'expected_Hz': sorted(float(every[index]) for index in kept)}
+    # a shift that cut the pair met one mixture of both, nearer to it than the shift that met the pair
+    met = [SimpleNamespace(omega=omega, field=np.array(field)) for omega, field in (
+        (1.0, [1.0, 0.0, 0.0]), (1.0 + _TENSION_SPLIT, [0.0, 1.0, 0.0]),
+        (1.0 + 0.3 * _TENSION_SPLIT, [0.8, 0.6, 1e-5]))]
+    merged = merged_resonances([(met[0], 0.2, 0), (met[1], 0.2, 0), (met[2], 0.1, 1)])
+    add('mixture_of_a_pair', float([id(resonance) for resonance in merged] != [id(met[0]), id(met[1])]), 0.0)
     return checks_result(checks, **details)
 
 
@@ -118,7 +125,8 @@ RESONANCE_SEARCH_SELFTEST_CASES = (
                     f'closed-form discrete frequency once (relative {_FREQUENCY_TOLERANCE:g}) in frequency order, its '
                     'inertia count equals the pair count; the same band of the lossy pencil K (1 + j '
                     f'{_LOSS:g}) returns Re of the complex frequencies without a count; targets 1.01 f_5 and 0.99 f_6 '
-                    f'return the union of the {_PER_SHIFT} nearest of each (shared modes once). error = number of '
+                    f'return the union of the {_PER_SHIFT} nearest of each (shared modes once); a third '
+                    'field that mixes a pair is no mode of its own. error = number of '
                     'failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_search,

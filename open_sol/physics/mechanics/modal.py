@@ -25,9 +25,16 @@ assembled host pencil about the target (the 'eigen' role: SuperLU, or cuDSS LDL^
 # r (its farthest eigenvalue from sigma) covers [sigma - r, sigma + r]; uncovered gaps get a shift at their middle; for a
 # 'symmetric' pencil Sylvester inertia counts at the band edges and at every shift give the mode count per interval, and
 # an interval short of its count gets a repair solve (doubled basis, other start vector). Damped / PML / loaded pencils
-# (and Hermitian ones on cuDSS) march with 50 % overlap and no count (warning). Merge: by Re lambda; a cluster within
-# MERGE_TOLERANCE relative keeps only its independent vectors (M-orthonormalised for 'symmetric'), nearest-shift first,
-# so degenerate pairs survive and duplicates of two shifts go. Results of several shifts are in frequency order.
+# (and Hermitian ones on cuDSS) march with 50 % overlap and no count (warning). Merge: as in
+# fem/resonance_search (header), the vectors M-orthonormalised for 'symmetric'. Results of several shifts are in
+# frequency order.
+# What was searched (info 'searched' [(low, high)] [Hz], 'searched_text'): the eigenvalues of a shift are the nearest to
+# its sigma, so nothing is missing within r, their largest distance; of a list cut to n modes, up to the nearest one cut
+# off. Complex eigenvalues fill a circle: TRUSTED_WIDTH of r on the real axis is complete for Q > sigma / (r sqrt(1 -
+# width^2)). Band numbers (Bloch cells and guided modes, MechanicalResonance.band): counted from the lowest eigenvalue,
+# rigid modes included, so that bands keep their number along k: n_below(sigma) by the inertia of the factor at hand,
+# else (a Hermitian pencil on a library without one) by a factorisation of its own (ArpackShiftInvertSolver.own_count),
+# the eigenvalues of the shift in order around sigma.
 import math
 import time
 from dataclasses import dataclass, replace
@@ -35,8 +42,11 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from ...core.run_log import modes_text
-from ...fem.harmonic_resonances import buckling_text, merged_rates, negative_stiffness
-from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, SINGLE_BASIS_MIN_TOLERANCE, ArpackShiftInvertSolver
+from ...fem.harmonic_resonances import (buckling_text, merged_ranges, merged_rates, negative_stiffness,
+                                        searched_text)
+from ...fem.resonance_search import DUPLICATE_RESIDUAL, MERGE_TOLERANCE, independent_members, linked_clusters
+from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, EIGSH_SHIFT_RELATIVE_OFFSET,
+                                            SINGLE_BASIS_MIN_TOLERANCE, ArpackShiftInvertSolver)
 from ...solvers.cudss_factor import release_factor
 from ...solvers.direct_estimates import runtime_superlu_sized
 from ...solvers.host_direct import HostDirectAccuracyError, factor_label
@@ -52,6 +62,10 @@ DAMPED_TABLE_UNITS = ('Hz', '1', '1/s')
 # = 0, e.g. k_z = 0: a standing mode has no propagation loss)
 GUIDED_TABLE_COLUMNS = ('group_velocity', 'loss_db_per_cm')
 GUIDED_TABLE_UNITS = ('m/s', 'dB/cm')
+# appended for Bloch cells and guided modes: number of the band, counted from the lowest frequency, rigid modes included
+# (nan where it cannot be counted, with a note)
+BAND_TABLE_COLUMNS = ('band',)
+BAND_TABLE_UNITS = ('1',)
 _DB_PER_NEPER = 20.0 / math.log(10.0)   # 20 log10(e): field amplitude e-folds -> power dB
 # loaded modes: Newton steps on the Rayleigh functional of each frozen-pencil mode, stop at |d omega| <= this x |omega|
 NEWTON_STEPS = 30
@@ -75,14 +89,16 @@ _START_VECTOR_SEED = 6         # deterministic Lanczos start vector
 LANCZOS_TOLERANCE_PER_CG = 1e3
 MAX_LANCZOS_RESTARTS = 100
 # Several shifts (module header)
-MERGE_TOLERANCE = 1e-8         # |lambda_i - lambda_j| <= this x |lambda|: one cluster of the merge
-LOADED_MERGE_TOLERANCE = 1e-5  # loaded modes: Newton on frozen pencils of two shifts agrees to second order only
-DUPLICATE_RESIDUAL = 1e-3      # a cluster vector whose part outside the kept ones is below this (relative): a duplicate
 BAND_STEP_FRACTION = 0.5       # counted band: next shift = covered edge + this x the last trusted radius
 BAND_FIRST_SHIFT_FRACTION = 1e-2   # band from 0 on a pencil needing a shift > 0: first shift at this x omega_hi
 BAND_SHIFTS_PER_SLICE = 4      # marching budget: this x ceil(max_modes / n_per_slice) shifts (+ MAX_GAP_SHIFTS)
 MAX_GAP_SHIFTS = 8             # shifts filling uncovered gaps, per band solve
 MAX_COUNT_REPAIRS = 4          # repair solves of intervals short of their inertia count, per band solve
+TRUSTED_WIDTH = 0.9            # share of a complex shift's trusted circle taken on the real axis (module header)
+_NO_BANDS = ('the column band is empty: bands are counted for undamped modes only (no loss factor, absorbing layer or '
+             'resistive electrode)')
+_NO_COUNT = ('the column band is empty: the eigenvalues below the target could not be counted here (a search that did '
+             'not converge or was not verified, or a factorisation without a count)')
 _UNCOUNTED_BAND = ('band coverage not verified (no inertia count for a damped, PML, loaded or complex Bloch pencil on '
                    'this factorization): shifts overlap by half their trusted radius, modes may be missing')
 _TINY = 1e-300
@@ -92,11 +108,13 @@ _TINY = 1e-300
 class MechanicalResonance:
     """One vibration mode: omega = Re omega [rad/s], frequency [Hz], the nodal displacement (host float64 over every dof,
     0 on held ones; complex128 for a Bloch or a loaded mode) scaled to a peak node |u| of 1 m, its largest component
-    there real positive; frequency_imag = Im f [Hz] (> 0 decays, exp(+j omega t); 0 undamped)."""
+    there real positive; frequency_imag = Im f [Hz] (> 0 decays, exp(+j omega t); 0 undamped); band: its number from the
+    lowest eigenvalue (module header), None: not counted."""
     omega: float
     frequency: float
     displacement: np.ndarray
     frequency_imag: float = 0.0
+    band: int | None = None
 
     @property
     def q_factor(self) -> float:
@@ -188,13 +206,41 @@ class ModalSolve:
 @dataclass(frozen=True, eq=False)
 class _Candidate:
     """One usable eigenpair of a shift solve: lambda = omega^2, omega (complex; Newton-refined when loaded), the reduced
-    eigenvector, |Re omega - omega_shift| (rank), the loaded Newton residual and the vector's norm (_inner, once)."""
+    eigenvector, |Re omega - omega_shift| (rank), the loaded Newton residual, the vector's norm (_inner, once) and its
+    place (shift, column) in ModalPencil.shifts."""
     eigenvalue: complex
     omega: complex
     vector: np.ndarray
     distance: float
     residual: float = 0.0
     norm: float = 0.0
+    place: tuple = (0, 0)
+
+
+@dataclass(eq=False)
+class _Shift:
+    """One shift solve of a ModalPencil: sigma, its eigenvalues lambda, whether all of them converged, eigenvalues below
+    sigma (None: not counted)."""
+    sigma: float
+    eigenvalues: np.ndarray
+    converged: bool
+    n_below: int | None = None
+
+    @property
+    def radius(self) -> float:
+        """|lambda - sigma| within which nothing is missing; 0: not known."""
+        values = self.eigenvalues[np.isfinite(self.eigenvalues)]
+        return float(np.abs(values - self.sigma).max()) if self.converged and values.size else 0.0
+
+    def bands(self):
+        """(k,) number of every eigenvalue from the lowest one, None without a count that fits."""
+        values = np.real(self.eigenvalues)
+        below = int(np.count_nonzero(values < self.sigma))
+        if self.n_below is None or not self.converged or below > self.n_below:
+            return None
+        numbers = np.empty(values.size, dtype=np.int64)
+        numbers[np.argsort(values, kind='stable')] = np.arange(values.size) + self.n_below - below + 1
+        return numbers
 
 
 class ModalPencil:
@@ -219,6 +265,8 @@ class ModalPencil:
         self.loads = list(loads or ())
         self.n_dofs = int(stiffness.shape[0])
         self.factor = None
+        self.numbered = bool(bloch_text) or axial_wavenumber is not None    # band numbers (module header)
+        self.shifts, self.shell_modes = [], []     # _Shift of every solve; frequencies [Hz] of the PML modes dropped
         self.buckled_rates = []    # per shift the growth rates [1/s] of its buckled modes (_kept_warnings)
         self.shift_pencil = None   # the eigen solver's ShiftPencil (cuDSS: a DevicePencil), kept with the factor
         self.prolongation = None if prolongation is None else prolongation.tocsr()
@@ -317,16 +365,73 @@ class ModalPencil:
         warnings = list(self.size_warnings)
         n_wanted = self._n_wanted(n_resonances)
         eigenvalues, vectors, _ = self._shift_solve(omega_target, n_wanted, warnings)
-        kept = sorted(self._candidates(eigenvalues, vectors, omega_target, warnings,
-                                       RIGID_EIGENVALUE_FRACTION * omega_target ** 2),
-                      key=lambda candidate: candidate.distance)[:n_resonances]
+        ranked = sorted(self._candidates(eigenvalues, vectors, omega_target, warnings,
+                                         RIGID_EIGENVALUE_FRACTION * omega_target ** 2),
+                        key=lambda candidate: candidate.distance)
+        kept = ranked[:n_resonances]
         resonances = [self._resonance(candidate) for candidate in kept]
         self._kept_warnings(warnings)
         if len(resonances) < n_resonances:
             warnings.append(_too_few_text(len(resonances), n_resonances, omega_target))
         info = self._info(started, before, n_resonances, omega_target / (2.0 * math.pi), n_wanted,
                           int(np.size(eigenvalues)), warnings, kept)
-        return ModalSolve(resonances=resonances, info=info)
+        listed, beyond = self._listed_range(self.shifts[-1], omega_target, ranked, n_resonances)
+        self._tell_searched(info, listed, beyond)
+        return ModalSolve(resonances=self._with_bands(resonances, kept, info), info=info)
+
+    def _listed_range(self, shift, omega_target, ranked, n_kept) -> tuple:
+        """([(low, high)] [Hz] in which the list of the n_kept nearest of the candidates `ranked` misses nothing, [Hz]
+        of the nearest one cut off) of one shift solve (module header)."""
+        radius = shift.radius * (1.0 if self.kind == 'symmetric' else TRUSTED_WIDTH)
+        low, high = _hertz(shift.sigma - radius), _hertz(shift.sigma + radius)
+        cut = [candidate.omega.real for candidate in ranked[n_kept:]]
+        low = max([low, *(omega / (2.0 * math.pi) for omega in cut if omega <= omega_target)])
+        high = min([high, *(omega / (2.0 * math.pi) for omega in cut if omega > omega_target)])
+        searched = [(low, high)] if shift.radius > 0.0 and high > low else []
+        return searched, [omega / (2.0 * math.pi) for omega in cut[:1]]
+
+    def _tell_searched(self, info, ranges, beyond=(), counted=False) -> None:
+        """info 'searched' and 'searched_text' (module header) of the shifts so far."""
+        above_q = 0.0
+        if self.kind != 'symmetric' and ranges:
+            above_q = max((shift.sigma / (shift.radius * math.sqrt(1.0 - TRUSTED_WIDTH ** 2))
+                           for shift in self.shifts if shift.radius > 0.0), default=0.0)
+        info['searched'] = merged_ranges(ranges)
+        info['searched_text'] = searched_text(info['searched'], above_q, beyond, counted,
+                                              _distinct_count(self.shell_modes))
+
+    def _with_bands(self, resonances, kept, info) -> list:
+        """The resonances of the candidates `kept` with their band numbers; info 'band_note': why there are none ('':
+        there are), only for pencils that number bands."""
+        if not self.numbered:
+            return resonances
+        numbers = {}
+        if self.kind == 'symmetric':
+            numbers = {place: self._counted(shift).bands() for place, shift in enumerate(self.shifts)
+                       if any(candidate.place[0] == place for candidate in kept)}
+        found = [numbers.get(candidate.place[0]) for candidate in kept]
+        info['band_note'] = (_NO_BANDS if self.kind != 'symmetric' else
+                             _NO_COUNT if any(bands is None for bands in found) else '')
+        return [resonance if bands is None else replace(resonance, band=int(bands[candidate.place[1]]))
+                for resonance, candidate, bands in zip(resonances, kept, found)]
+
+    def _counted(self, shift):
+        """The _Shift, its eigenvalues below counted by a factorisation of its own unless the factor at hand has
+        told."""
+        if shift.n_below is None and shift.converged:
+            self._drop_factor()                    # never two factors at once
+            try:
+                count = self.eigen_solver.own_count(self._pencil(), shift.sigma)
+            except RuntimeError:                   # singular at the shift: no number, said in the notes
+                count = None
+            shift.n_below = None if count is None else count.n_below - self.massless
+        return shift
+
+    @property
+    def massless(self) -> int:
+        """Unknowns without mass: the potentials of a piezoelectric pencil, one negative pivot each at every shift
+        (their block is negative definite), so not counted as eigenvalues below."""
+        return int(np.count_nonzero(self.mass.diagonal() == 0.0))
 
     def count_below(self, eigenvalue):
         """ShiftInertia (eigenvalues omega^2 below `eigenvalue`) of a 'symmetric' pencil, None when uncountable (other
@@ -395,6 +500,12 @@ class ModalPencil:
             warnings.append(f'ARPACK converged {np.size(eigenvalues)} of {n_wanted} eigenvalues near f = '
                             f'{omega_target / (2.0 * math.pi):.6g} Hz; modes may be missing')
         shift_inertia = result[5] if self.kind == 'symmetric' and inertia else None
+        self.shifts.append(_Shift(omega_target ** 2 * (1.0 + EIGSH_SHIFT_RELATIVE_OFFSET), np.asarray(eigenvalues),
+                                  bool(converged)))
+        if self.numbered and self.kind == 'symmetric':     # the factor at hand, where it can be counted
+            counts = (None if shift_inertia is not None else self.factor.inertia())
+            below = shift_inertia.n_below if shift_inertia is not None else None if counts is None else counts[1]
+            self.shifts[-1].n_below = None if below is None else int(below) - self.massless
         return eigenvalues, np.asarray(vectors), shift_inertia
 
     def _failure_text(self, exc, omega_target) -> str:
@@ -431,7 +542,8 @@ class ModalPencil:
             values = np.asarray(eigenvalues, dtype=np.float64)
             usable = _usable_eigenvalues(values, rigid_floor, warnings, rates)
             return [_Candidate(complex(value), complex(math.sqrt(value)), vectors[:, column],
-                               abs(math.sqrt(value) - omega_target), norm=self._norm(vectors[:, column]))
+                               abs(math.sqrt(value) - omega_target), norm=self._norm(vectors[:, column]),
+                               place=(len(self.shifts) - 1, column))
                     for column, value in enumerate(values) if usable[column]]
         candidates, n_pml, n_invalid, n_rigid = [], 0, 0, 0
         buckled_floor = _buckled_floor(np.asarray(eigenvalues), rigid_floor)
@@ -448,6 +560,7 @@ class ModalPencil:
                 continue
             if self._mostly_shell(vectors[:, column]):
                 n_pml += 1
+                self.shell_modes.append(math.sqrt(value.real) / (2.0 * math.pi))
                 continue
             residual = 0.0
             if self.kind == 'loaded':
@@ -456,7 +569,7 @@ class ModalPencil:
             else:
                 omega = complex(np.sqrt(complex(value)))
             candidates.append(_Candidate(complex(value), omega, vectors[:, column], abs(omega.real - omega_target),
-                                         residual, self._norm(vectors[:, column])))
+                                         residual, self._norm(vectors[:, column]), (len(self.shifts) - 1, column)))
         if n_rigid:
             warnings.append(_rigid_warning(n_rigid))
         if n_pml:
@@ -494,31 +607,20 @@ class ModalPencil:
         return math.sqrt(max(float(np.real(self._inner(vector, vector))), 0.0))
 
     def _merged(self, candidates):
-        """Candidates in Re omega order with each cluster (|d lambda| <= the merge tolerance x |lambda|) reduced to its
-        independent vectors, nearest-shift first ('symmetric': M-orthonormalised; a singleton cluster reuses the
-        candidate's norm, no product)."""
-        tolerance = LOADED_MERGE_TOLERANCE if self.kind == 'loaded' else MERGE_TOLERANCE
-        clusters = []
-        for candidate in sorted(candidates, key=lambda item: item.eigenvalue.real):
-            previous = clusters[-1][-1].eigenvalue if clusters else None
-            if previous is not None and (abs(candidate.eigenvalue - previous)
-                                         <= tolerance * max(abs(candidate.eigenvalue), _TINY)):
-                clusters[-1].append(candidate)
-            else:
-                clusters.append([candidate])
+        """Candidates in Re omega order, each cluster (MERGE_TOLERANCE) reduced to its independent vectors ('symmetric':
+        M-orthonormalised; a singleton cluster reuses the candidate's norm, no product)."""
         kept = []
-        for cluster in clusters:
-            basis = []
-            for candidate in sorted(cluster, key=lambda item: item.distance):
-                residual, original = candidate.vector, candidate.norm
-                for direction in basis:
-                    residual = residual - direction * self._inner(direction, residual)
-                size = self._norm(residual) if basis else original
-                if not size > DUPLICATE_RESIDUAL * original:
-                    continue
-                basis.append(residual / size)
-                kept.append(replace(candidate, vector=residual / size, norm=1.0) if self.kind == 'symmetric'
-                            else candidate)
+        for cluster in linked_clusters([candidate.eigenvalue for candidate in candidates], MERGE_TOLERANCE):
+            members = [candidates[index] for index in cluster]
+            if len(members) == 1:
+                found = [(0, members[0].vector / members[0].norm)] if members[0].norm > 0.0 else []
+            else:
+                found = independent_members(
+                    [member.vector for member in members], [member.norm for member in members],
+                    [member.place[0] for member in members], [member.distance for member in members], self._inner,
+                    DUPLICATE_RESIDUAL)
+            kept.extend(replace(members[index], vector=direction, norm=1.0) if self.kind == 'symmetric'
+                        else members[index] for index, direction in found)
         kept.sort(key=lambda item: item.omega.real)
         return kept
 
@@ -539,6 +641,7 @@ class ModalPencil:
                 'seconds': time.perf_counter() - started, 'operator_applications': applications,
                 'eigenvalues_requested': int(eigenvalues_requested), 'eigenvalues_converged': int(eigenvalues_converged),
                 'axial_wavenumber': self.axial_wavenumber, 'bloch': self.bloch_text, 'warnings': warnings,
+                'rigid_motions': self.rigid_motions,
                 **_cudss_timing(factor, applications)}
         if self.kind == 'damped':
             info.update(pml=self.pml_text, loss=self.loss_text, damped=True)
@@ -594,13 +697,15 @@ def solve_modes_at_shifts(pencil, omega_targets, n_per_shift):
         before = _solver_tally(pencil.eigen_solver)
         warnings = list(pencil.size_warnings)
         n_wanted = pencil._n_wanted(n_per_shift)
-        candidates, n_converged = [], 0
+        candidates, n_converged, ranges = [], 0, []
         for omega_target in targets:
             eigenvalues, vectors, _ = pencil._shift_solve(omega_target, n_wanted, warnings)
             n_converged += int(np.size(eigenvalues))
-            found = sorted(pencil._candidates(eigenvalues, vectors, omega_target, warnings,
-                                              RIGID_EIGENVALUE_FRACTION * omega_target ** 2),
-                           key=lambda candidate: candidate.distance)[:n_per_shift]
+            ranked = sorted(pencil._candidates(eigenvalues, vectors, omega_target, warnings,
+                                               RIGID_EIGENVALUE_FRACTION * omega_target ** 2),
+                            key=lambda candidate: candidate.distance)
+            ranges += pencil._listed_range(pencil.shifts[-1], omega_target, ranked, n_per_shift)[0]
+            found = ranked[:n_per_shift]
             if len(found) < n_per_shift:
                 warnings.append(_too_few_text(len(found), n_per_shift, omega_target))
             candidates.extend(found)
@@ -610,7 +715,8 @@ def solve_modes_at_shifts(pencil, omega_targets, n_per_shift):
         info = pencil._info(started, before, n_per_shift * len(targets), math.nan, n_wanted * len(targets),
                             n_converged, warnings, kept)
         info.update(targets=[target / (2.0 * math.pi) for target in targets], shifts=len(targets))
-        return ModalSolve(resonances=resonances, info=info)
+        pencil._tell_searched(info, ranges)
+        return ModalSolve(resonances=pencil._with_bands(resonances, kept, info), info=info)
     finally:
         pencil.release()
 
@@ -637,6 +743,13 @@ def solve_band_modes(pencil, f_lo, f_hi, n_per_slice, max_modes):
                             search.warnings, kept)
         info.update(band=(f_lo, f_hi), expected_count=search.expected, shifts=len(search.shift_frequencies),
                     shift_frequencies=list(search.shift_frequencies))
+        pencil._tell_searched(info, search.searched, counted=search.counted)
+        if pencil.numbered:
+            info['band_note'] = (_NO_BANDS if pencil.kind != 'symmetric' else '' if search.bands_from is not None else
+                                 _NO_COUNT)
+            if search.bands_from is not None:
+                resonances = [replace(resonance, band=search.bands_from + place)
+                              for place, resonance in enumerate(resonances, 1)]
         return ModalSolve(resonances=resonances, info=info)
     finally:
         pencil.release()
@@ -662,6 +775,8 @@ class _BandSearch:
         self.n_requested = self.n_converged = 0
         self.expected = None
         self.kept = []
+        self.searched = []       # [(low, high)] [Hz] without a gap, as far as the list goes
+        self.bands_from = None   # eigenvalues below the band, once every count agrees
 
     def run(self):
         """Counts at the edges, the upward march, gap shifts, count repairs; leaves self.kept."""
@@ -683,12 +798,16 @@ class _BandSearch:
         if self.counted:   # verified up to the upper edge, or up to the last trusted window when stopped early
             limit = covered if capped else self.lambda_hi
             points = [lower] + [point for point in self.inertias if lower.sigma < point.sigma < limit]
-            self._repair_counts(points if capped else points + [upper])
+            agreed = self._repair_counts(points if capped else points + [upper])
+            self.bands_from = lower.n_below - pencil.massless if agreed else None
         kept = self._in_band(pencil._merged(self.candidates))
         if len(kept) > self.max_modes:
             self.warnings.append(f'{len(kept)} modes found in the band: the lowest {self.max_modes} kept (max_modes)')
             kept = kept[:self.max_modes]
+            covered = min(covered, kept[-1].omega.real ** 2)
         self.kept = kept
+        if self.unbroken and (self.bands_from is not None or not self.counted) and covered > self.lambda_start:
+            self.searched = [(self.omega_lo / (2.0 * math.pi), min(_hertz(covered), self.omega_hi / (2.0 * math.pi)))]
 
     def _in_band(self, candidates):
         return [candidate for candidate in candidates if self.omega_lo <= candidate.omega.real < self.omega_hi]
@@ -748,13 +867,15 @@ class _BandSearch:
                 self.gaps.append((low, middle - radius))
             if middle + radius < high:
                 self.gaps.append((middle + radius, high))
+        self.unbroken = not self.gaps and all(shift.converged for shift in self.pencil.shifts)
         for low, high in self.gaps:
             self.warnings.append(f'band search: f = {_hertz(low):.6g} - {_hertz(high):.6g} Hz not reached by any shift '
                                  '(gap budget spent): modes there may be missing')
 
     def _repair_counts(self, points):
         """Compare found modes with the inertia count per interval of sorted points; short intervals get a repair solve
-        at their middle (doubled basis, new start vector) within MAX_COUNT_REPAIRS; remaining mismatches warned."""
+        at their middle (doubled basis, new start vector) within MAX_COUNT_REPAIRS; remaining mismatches warned ->
+        whether every count agrees."""
         repairs = 0
         while True:
             points = sorted(points, key=lambda point: point.sigma)
@@ -783,6 +904,13 @@ class _BandSearch:
         if not all(point.exact for point in points):
             self.warnings.append('inertia counts from a float32 / complex64 factor (a mixed eigen factorization): a '
                                  'pivot near a shift may be miscounted')
+        return not mismatches
+
+
+def _distinct_count(frequencies) -> int:
+    """Modes among the frequencies that several shifts met (one of two shifts counts once)."""
+    ordered = np.sort(np.asarray(frequencies, dtype=np.float64))
+    return int(ordered.size and 1 + np.count_nonzero(np.diff(ordered) > MERGE_TOLERANCE * ordered[1:]))
 
 
 def _hertz(eigenvalue) -> float:
@@ -867,7 +995,7 @@ def solve_lowest_modes_matrix_free(inverse_stiffness, mass, free_dofs, n_dofs, n
             'eigen_seconds': eigen_done - started, 'seconds': time.perf_counter() - started,
             'operator_applications': applications, 'lanczos_tolerance': tolerance,
             'eigenvalues_requested': n_wanted, 'eigenvalues_converged': int(np.size(eigenvalues)),
-            'warnings': warnings}
+            'warnings': warnings, **_lowest_searched(eigenvalues, n_resonances, converged)}
     return ModalSolve(resonances=resonances, info=info)
 
 
@@ -898,8 +1026,17 @@ def solve_lowest_modes_block(stiffness, mass, precondition, free, n_resonances, 
             'block_double_iterations': result.double_iterations,
             'block_residual': float(np.max(result.residuals)) if np.size(result.residuals) else 0.0,
             'block_tolerance': eigen_solver.tolerance, 'eigenvalues_requested': n_wanted,
-            'eigenvalues_converged': n_wanted if result.converged else converged, 'warnings': warnings}
+            'eigenvalues_converged': n_wanted if result.converged else converged, 'warnings': warnings,
+            **_lowest_searched(result.eigenvalues, n_resonances, result.converged)}
     return ModalSolve(resonances=resonances, info=info)
+
+
+def _lowest_searched(eigenvalues, n_kept, converged) -> dict:
+    """info 'searched' and 'searched_text' of the lowest modes, the list cut to n_kept."""
+    values = np.sort(np.asarray(eigenvalues, dtype=np.float64))
+    highest = _hertz(values[min(n_kept, values.size - 1)]) if converged and values.size else 0.0
+    ranges = [(0.0, highest)] if highest > 0.0 else []
+    return {'searched': ranges, 'searched_text': searched_text(ranges)}
 
 
 def _ranked_resonances(eigenvalues, vectors, omega_target, n_resonances, spread, components_per_node, warnings,
@@ -1040,12 +1177,19 @@ def modal_table_result(table, physics) -> dict:
             velocity = velocities[number - 1]
             row += [velocity, propagation_loss_db_per_cm(resonance.frequency_imag, velocity)]
         rows.append(row)
-    guided = velocities is not None
-    columns = MODAL_TABLE_COLUMNS + (DAMPED_TABLE_COLUMNS if damped else ()) + (GUIDED_TABLE_COLUMNS if guided else ())
-    units = MODAL_TABLE_UNITS + (DAMPED_TABLE_UNITS if damped else ()) + (GUIDED_TABLE_UNITS if guided else ())
+    guided, numbered = velocities is not None, 'band_note' in solve.info
+    if numbered:
+        for row, resonance in zip(rows, solve.resonances):
+            row.append(math.nan if resonance.band is None else resonance.band)
+    columns = (MODAL_TABLE_COLUMNS + (DAMPED_TABLE_COLUMNS if damped else ()) + (GUIDED_TABLE_COLUMNS if guided else ())
+               + (BAND_TABLE_COLUMNS if numbered else ()))
+    units = (MODAL_TABLE_UNITS + (DAMPED_TABLE_UNITS if damped else ()) + (GUIDED_TABLE_UNITS if guided else ())
+             + (BAND_TABLE_UNITS if numbered else ()))
     band = solve.info.get('band')
     return {'kind': 'table', 'columns': list(columns), 'units': list(units), 'rows': rows,
             'target_frequency': float(solve.info['target_frequency']), 'selected_resonance': physics.selected_resonance,
             'axial_wavenumber': solve.info.get('axial_wavenumber'), 'targets': solve.info.get('targets'),
+            'rigid_modes': physics.eigen_solve.info.get('rigid_motions', 0),
             'band': None if band is None else list(band), 'expected_count': solve.info.get('expected_count'),
-            'warnings': list(solve.info['warnings'])}
+            'warnings': list(solve.info['warnings']),
+            'notes': [text for text in (solve.info.get('searched_text'), solve.info.get('band_note')) if text]}

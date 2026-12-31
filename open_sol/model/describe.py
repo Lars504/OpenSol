@@ -644,7 +644,9 @@ _SPEC_FIELD_HELP = {
                                   'neighbours), fwhm = full width at half the largest peak (linear crossings; '
                                   'baseline 0: subtract one in the expression), the fits = the quantity fit (see '
                                   'fit), last = the last sample (the final time of a timeseries), at = linear '
-                                  'interpolation at the abscissa value at. far_field angles wrap (at, window, a peak '
+                                  'interpolation at the abscissa value at, at_max / at_min = the expression in the '
+                                  'sample (table row) where the expression by is largest / smallest (one row, nothing '
+                                  'interpolated). far_field angles wrap (at, window, a peak '
                                   'at 0 rad; argmax in [0, 2 pi) without a window).',
     'DerivedValueSpec.source': "null = fields over the selection (operation 'expression': no fields, the other values); "
                                "'physics.feature' = the 1D result of that enabled "
@@ -699,6 +701,12 @@ _SPEC_FIELD_HELP = {
                            'timeseries, x in the x unit of an xy result, the 0-based row of a table, or followed_row: '
                            'the row of the resonance that follow_resonance of an eigenfrequency study follows); '
                            'outside the sampled range the value is NaN plus a warning.',
+    'DerivedValueSpec.by': "Operations 'at_max' / 'at_min' over a source: expression of the sample names (table "
+                           'columns) and parameters that chooses the row, e.g. {"expression": "frequency", '
+                           '"operation": "at_max", "by": "abs(g0)"} = the frequency of the vibration of largest |g0|. '
+                           'Rows where it is no number are skipped, the first of equal ones is taken; it reads only '
+                           'the rows inside window. To read several columns of that row, use the same by in each '
+                           'derived value.',
     'DerivedValueSpec.reference': 'Optional analytic value (number or expression of parameters only, in the unit '
                                   'of the derived value); summary.json derived_reference and derived_error = '
                                   '|value - reference| / |reference| (|value - reference| for a zero reference); '
@@ -724,8 +732,8 @@ _SPEC_FIELD_HELP = {
                                 "column name, 'ratio' (Spectra ratio-to-reference plot of a flux_spectrum / "
                                 "wavelength xy target), 'fft' (probe FFT of a timeseries: |FFT| * dt, value unit "
                                 "times s); for sweep the derived value name, 'physics.feature' of a timeseries (its "
-                                "final value) or '<column>_<k>' of a per-value table (band k: the k-th smallest "
-                                "value, as Results.sweep_xy); '' = every quantity of the target.",
+                                "final value) or '<column>_<k>' of a per-value table (band k by its number, "
+                                "or the k-th smallest value, as Results.sweep_xy); '' = every quantity of the target.",
     'AnalyticCurveSpec.line': "Target 'line' only: [x0, y0, x1, y1] in m (numbers or parameter expressions), two "
                               'distinct points (the Line profile tab plots field along it). 3D models also take a 3D '
                               'segment [x0, y0, z0, x1, y1, z1] in any direction, sampled from the final state of the '
@@ -2237,7 +2245,11 @@ _RESULTS_NOTES = (
         "sweep_xy(physics, feature=None, column='frequency', sort=True) -> 'xy' result of a "
         "per-value 'table' result vs the swept parameter, series '<column>_<k>' = the k-th smallest value of that "
         'column per sweep value (sort=False: the k-th row), NaN where missing (e.g. the bands of a '
-        "resonance_monitor over a Bloch k sweep); sweep() -> copy of the sweep table {parameter, values, derived, "
+        "resonance_monitor over a Bloch k sweep); where the tables number their bands (column band of a solid's "
+        'modes), k is the band number; '
+        "sweep_gaps(physics, feature=None) -> [{below_band, from, to, relative_width}] [Hz], the complete gaps of such "
+        'bands within the swept values solved (also a line of the log); '
+        "sweep() -> copy of the sweep table {parameter, values, derived, "
         'reference, error, converged, failed, derived_series}; sweep_field(index, name, snapshot=-1, physics=None, '
         'plane=None, native=False) -> FieldData of a kept snapshot of sweep value index (keep_fields; the others as '
         "snapshot_field); sweep_figure(quantity, path, series=None, title='') -> PNG of a sweep: quantity "
@@ -2830,9 +2842,10 @@ def _spec_notes():
             'draws them dashed in the colour of the simulated curve they belong to; a failing curve is reported in '
             'the Results panel message line.',
             'Sweep tab: each numeric column of a per-value table result is offered as bands vs the swept parameter '
-            "('<column>_<k>', sorted per value as Results.sweep_xy); the per-value result overlays also draw the "
-            'curves targeting that result, evaluated at each swept value. Curves & tables: a table result is also '
-            'plotted versus a chosen numeric column (x_column of its curves). Headless figures (figures=True) draw '
+            "('<column>_<k>', by band number or sorted per value as Results.sweep_xy); the per-value result overlays "
+            'also draw the curves targeting that result, evaluated at each swept value. Curves & tables: a table '
+            'result is also plotted versus a chosen numeric column (x_column of its curves). Headless figures '
+            '(figures=True) draw '
             "feature curves except series 'ratio' and 'fft' (no FFT figure; a flux spectrum only series '' and "
             "'power', its one panel), a table's curves into "
             'figures/<key>_vs_<x_column or row>.png and line curves into figures/curve_<name>.png.',

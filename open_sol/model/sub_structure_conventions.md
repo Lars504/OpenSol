@@ -158,6 +158,8 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 - Derived curves are computed from final results only, never per sweep value. Consumers pass `fetch(key)`.
 - A derived value whose source has no '.' reads a derived curve (`is_curve_source`), so sweeps get it per value.
 - A new fit adds its names to FIT_QUANTITIES / PEAK_FIT_QUANTITIES only (`fit_quantities` serves validate, run and GUI).
+- A field of a derived value that holds an expression (`expression`, `by`) goes through `analytic.derived_names`,
+  the renames of `spec` and `validate`: a new one needs all three.
 - A derived value reads only those listed before it: whoever evaluates a list passes `earlier=`. A series keeps only
   values whose references are in the series too (`session.earlier_derived_names`).
 - Operation 'expression' is branched in `Session.derived_value` before `evaluate`, so every consumer takes it. Figures

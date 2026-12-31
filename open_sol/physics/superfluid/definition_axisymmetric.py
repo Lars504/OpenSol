@@ -5,10 +5,10 @@ from ...model.definition_helpers import (AXISYMMETRIC, AXISYMMETRIC_SPACE_SETTIN
                                          axisymmetric_issues, enabled_feature_entities, on_triangles)
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, FeatureType, Issue, Param,
                              PhysicsType, feature_path)
-from .definition_common import (AXISYMMETRIC_TYPE_NAME, AZIMUTHAL_ORDER, COMMON_SETTINGS, FILM_FEATURE, LOAD_FEATURES,
-                                MATERIAL_PROPERTIES, PROFILE_FEATURE, RESULT_FEATURES, SOLVER_ROLES,
-                                UNCOATED_FEATURE, contact_issues, film_feature, film_validation, held_edge_feature, scalar_names,
-                                scalars_help, solver_settings, substrate_masks, typed_alpha)
+from .definition_common import (AXISYMMETRIC_TYPE_NAME, AZIMUTHAL_ORDER, COMMON_SETTINGS, FILM_FEATURE, FILM_SEARCHES,
+                                LOAD_FEATURES, MATERIAL_PROPERTIES, PROFILE_FEATURE, RESULT_FEATURES, SOLVER_ROLES,
+                                UNCOATED_FEATURE, contact_issues, film_feature, film_validation, held_edge_feature,
+                                scalar_names, scalars_help, solver_settings, substrate_masks, typed_alpha)
 from .definition_estimates import memory_estimate, time_estimate
 from .definition_topics import (AUTOMATIC_RESULTS, set_up_topics, topic_features, topic_issues, topic_scalars,
                                 topic_settings, topic_slots, topic_studies)
@@ -147,6 +147,7 @@ AXISYMMETRIC_FILM = PhysicsType(
     state_fields=tuple(_FIELDS[name] for name in STATE_FIELD_NAMES),
     output_fields=tuple(_FIELDS.values()),
     source_slots=topic_slots(),
+    eigen_searches=FILM_SEARCHES,
     supported_studies=(EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY,
                        *topic_studies(AXISYMMETRIC_TYPE_NAME)),
     default_study={'type': EIGENFREQUENCY_STUDY},

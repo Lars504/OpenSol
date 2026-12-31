@@ -3,14 +3,15 @@ of every solver with solve_eigenfrequencies (em_fdfd_ez / _hz / _bor, solid_mech
 plate, shell, magnetostrictive_vibration(_3d), superfluid_film(_axisymmetric, _3d)), one labelled snapshot per resonance
 number."""
 import math
+from dataclasses import replace
 
 from ..core import run_times
 from ..core.memory_estimate import EIGEN_SOLVE_PHASE, SELECT_RESONANCE_PHASE
 from .definition_quantum import NONLINEAR_COUPLING_FEATURE, feature_records
 from .resonance_follow import begin as begin_following, follow_issues, follow_params
 from .schema import EIGENFREQUENCY_STUDY, STATIONARY_STUDY, Issue, Param, StudyType
-from .solver_hooks import (DispersionSweepSolver, EigenfrequencySolver, ModalNonlinearitySolver, ModeCouplingSolver,
-                           MultiShiftEigenSolver)
+from .solver_hooks import (BandEigenSolver, DispersionSweepSolver, EigenfrequencySolver, ModalNonlinearitySolver,
+                           ModeCouplingSolver, MultiShiftEigenSolver)
 from .study import (_PARITY_SECTORS_PARAM, Cancelled, LogEvent, _background_fixed_point_params, _background_stage,
                     _count_progress, _log_eigen_solve, _numbered_snapshots, _physics_text, _reselect_first_resonance,
                     _scipy_issues, _selected_physics, _solve_static_states, _solver_roles, _study_solved_types,
@@ -170,7 +171,7 @@ def _solve_dispersion_sweeps(session, names, emit_stage, emit, control, service)
     return 'completed'
 
 
-def _search_solve(name, solver, values, target=None):
+def search_solve(name, solver, values, target=None):
     """The eigen solve of one physics as the search setting asks: solve_eigenfrequencies (nearest; with a target [Hz]
     nearest that), or the MultiShiftEigenSolver hooks (targets / band; ValueError for a solver without them)."""
     search = values['search']
@@ -179,9 +180,9 @@ def _search_solve(name, solver, values, target=None):
         return solver.solve_eigenfrequencies_targets(n_resonances, [float(target)])
     if search == 'nearest':
         return solver.solve_eigenfrequencies(n_resonances)
-    if not isinstance(solver, MultiShiftEigenSolver):
-        raise ValueError(f"eigenfrequency search '{search}': physics '{name}' ({type(solver).__name__}) solves the "
-                         "resonances nearest its target only; use search 'nearest'")
+    if not isinstance(solver, MultiShiftEigenSolver if search == 'targets' else BandEigenSolver):
+        raise ValueError(f"eigenfrequency search '{search}': physics '{name}' ({type(solver).__name__}) does not have "
+                         "this search; use search 'nearest'")
     if search == 'targets':
         return solver.solve_eigenfrequencies_targets(n_resonances, [float(target) for target in
                                                                     values['target_frequencies']])
@@ -197,7 +198,7 @@ def _solve_resonance_snapshots(session, solved, values, recorder, live, emit, co
     def solve(name, solver):
         join_modes(name, solver, session.runner.physics, emit)
         followed = follow is not None and name == follow.name
-        eigen_solve = _search_solve(name, solver, values, follow.target() if followed else None)
+        eigen_solve = search_solve(name, solver, values, follow.target() if followed else None)
         _log_eigen_solve(session, name, eigen_solve, emit)
         tell_unabsorbing_materials(session, name, eigen_solve.resonances, emit)
         if followed:
@@ -219,14 +220,15 @@ def _solve_resonance_snapshots(session, solved, values, recorder, live, emit, co
 
 def _validate_eigenfrequency(vctx, values):
     """Error when scipy (the host shift-invert eigensolver) is missing (find_spec only, nothing imported); search
-    checks (_search_issues), the followed resonance (resonance_follow)."""
-    return (_scipy_issues(STUDY_NAME, 'host shift-invert eigensolver') + _search_issues(vctx, values)
+    checks (search_issues), the followed resonance (resonance_follow)."""
+    return (_scipy_issues(STUDY_NAME, 'host shift-invert eigensolver')
+            + search_issues(vctx, values, _study_solved_types(vctx, STUDY_NAME))
             + follow_issues(vctx, values, [physics.name for physics, _ in _study_solved_types(vctx, STUDY_NAME)]))
 
 
-def _search_issues(vctx, values):
-    """Errors for an empty target list, a band whose end does not exceed its start, and a search a solved physics'
-    type does not list in eigen_searches (at that physics)."""
+def search_issues(vctx, values, solved):
+    """Errors for an empty target list, a band whose end does not exceed its start, and a search that the type of a
+    solved physics ([(PhysicsSpec, PhysicsType)]) does not list in eigen_searches (at that physics)."""
     search = values['search']
     if search == 'nearest':
         return []
@@ -236,13 +238,50 @@ def _search_issues(vctx, values):
     if search == 'band' and not values['frequency_max'] > values['frequency_min']:
         issues.append(Issue('error', ('study',), f"search 'band': frequency_max {values['frequency_max']:.6g} Hz must "
                                                  f"exceed frequency_min {values['frequency_min']:.6g} Hz"))
-    for physics, physics_type in _study_solved_types(vctx, STUDY_NAME):
+    for physics, physics_type in solved:
         if search not in physics_type.eigen_searches:
             issues.append(Issue('error', ('physics', physics.name),
                                 f"eigenfrequency search '{search}': physics '{physics.name}' ({physics_type.label}) "
-                                f"supports {', '.join(physics_type.eigen_searches)} only (one shift-invert about its "
-                                "own target); use search 'nearest' or leave it out of solved_physics"))
+                                f"supports {' and '.join(physics_type.eigen_searches)} only; use search 'nearest' or "
+                                'leave it out of solved_physics'))
     return issues
+
+
+def most_resonances(values, n_resonances) -> int:
+    """Upper bound of the resonances a search lists, n_resonances per shift."""
+    if values['search'] == 'targets':
+        return n_resonances * max(len(values.get('target_frequencies') or ()), 1)
+    return int(values['max_resonances']) if values['search'] == 'band' else n_resonances
+
+
+def vibration_search_params(count) -> tuple:
+    """The search settings of this study for the vibrations of an optomechanical one, whose setting `count` is the
+    number of modes (search_solve, search_issues and search_counts read them)."""
+    texts = {
+        'search': dict(
+            help=f"Of the vibrations only; the light keeps its own search. 'nearest': {count} nearest target_frequency "
+                 'of the solid or film; the log and the notes of the coupling tables say from which to which frequency '
+                 f"that list is complete. 'targets': the union of the {count} nearest each of target_frequencies. "
+                 "'band': "
+                 'every vibration with frequency_min <= Re f <= frequency_max (at most max_resonances, the lowest), '
+                 f'{count} per shift: for an undamped solid checked by a count of the eigenvalues, else (loss factor, '
+                 'absorbing layer, Bloch phase) searched with overlapping shifts and a warning. Targets and band list '
+                 'in frequency order. Each vibration found gets its couplings, its snapshot and its rows. Not '
+                 'available: the band of a piezoelectric solid, targets of a superfluid film, a film with '
+                 'vortex_splitting, vortex_count or swing (nearest only).',
+            tip='Which vibrations to find.\n\n'
+                '- Nearest the target of each physics: the vibrations closest to the target frequency of the solid. '
+                'One that couples strongly to the light but lies farther away is missed.\n'
+                '- Nearest several targets: the vibrations closest to each frequency of a list.\n'
+                '- Every resonance in a band: all vibrations between two frequencies. Best when you do not know which '
+                'vibration couples to the light, for example with many waveguide modes nearby.'),
+        'target_frequencies': dict(help='0 = the lowest vibrations of a supported solid without loss; else > 0. '
+                                        'Overrides the target_frequency setting of every solid.'),
+        'max_resonances': dict(
+            help='The search stops once reached (warning). Bounds the run time and the stored mode shapes (one host '
+                 'vector each, and one snapshot).')}
+    names = ('search', 'target_frequencies', 'frequency_min', 'frequency_max', 'max_resonances')
+    return tuple(replace(param, **texts.get(param.name, {})) for param in _EIGENFREQUENCY_PARAMS if param.name in names)
 
 
 _EIGENFREQUENCY_PARAMS = (
@@ -282,14 +321,16 @@ _EIGENFREQUENCY_PARAMS = (
                "band list in frequency order and leave the resonance_table's target_frequency NaN (it carries "
                'targets / band / expected_count). They serve solid_mechanics and solid_mechanics_3d on tetrahedra '
                '(piezoelectric: targets only), membrane (PML strength at pml_frequency, else the mean target / '
-               'the band centre), em_fdfd_ez / _hz, em_fdfd_bor, em_fdfd_conical and em_fdfd_3d; the other types take '
-               'nearest only.',
+               'the band centre), em_fdfd_ez / _hz, em_fdfd_bor, em_fdfd_conical and em_fdfd_3d; superfluid films: '
+               'band only, searched window by window without gaps, damped waves too (not with vortex_splitting, '
+               'vortex_count or swing); the other types take nearest only.',
           tip='Which resonances to find.\n\n'
               '- Nearest the target of each physics: the resonances closest to the target set in the physics.\n'
               '- Nearest several targets: the resonances closest to each frequency of a list, from one build.\n'
               '- Every resonance in a band: all resonances between two frequencies, checked by a count where '
               'possible.\n\n'
-              'The last two serve solid mechanics, membranes and optics (not the layered sphere). For light, choose '
+              'The last two serve solid mechanics, membranes and optics (not the layered sphere), the band also '
+              'superfluid films. For light, choose '
               'the band when most resonances near the target are poor ones: frequency = 2.998e8 m/s / wavelength.'),
     Param('target_frequencies', 'float_list', None, label='Target frequencies', unit='Hz', min=0.0, optional=True,
           visible_if=_TARGETS_SEARCH,
@@ -367,8 +408,13 @@ def _time_counts(values):
     count factorisations, resonances kept and their upper bound max_resonances (band: guesses; definition_helpers.
     eigen_search_counts and kept_resonance_count read them), the background iteration limit."""
     n_resonances = int(values['n_resonances'])
-    counts = {'eigenpairs': n_resonances, 'eigen_shifts': 1, 'resonances': n_resonances,
-              'fixed_point_limit': int(values['max_iterations'])}
+    return {'eigenpairs': n_resonances, **search_counts(values, n_resonances),
+            'fixed_point_limit': int(values['max_iterations'])}
+
+
+def search_counts(values, n_resonances) -> dict:
+    """The counts of the search setting for n_resonances per shift (_time_counts)."""
+    counts = {'eigen_shifts': 1, 'resonances': n_resonances}
     search = values['search']
     if search == 'targets':
         shifts = max(len(values.get('target_frequencies') or ()), 1)

@@ -1182,6 +1182,8 @@ def resonance_eigenpairs(context, optical=True) -> int:
 def over_shifts(context, estimate):
     """The items of one resonance search times the shifts of the eigenfrequency search 'targets' / 'band' (a band: a
     guess, _band_shifts)."""
+    if context.count('optical_eigenpairs'):         # an optomechanical study: the search setting is of the vibrations
+        return estimate
     band = bool(context.count('eigen_band'))
     shifts = _band_shifts(context) if band else float(context.count('eigen_shifts', 1) or 1)
     if shifts == 1.0 and not band:

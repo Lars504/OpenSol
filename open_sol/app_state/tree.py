@@ -31,6 +31,8 @@ DERIVED_OPERATION_LABELS = (('mean', 'Mean'), ('max', 'Maximum'), ('min', 'Minim
                             ('two_wave_fit', 'Two-wave fit (complex)'), ('richardson', 'Richardson extrapolation'),
                             ('multi_lorentz_fit', 'Several Lorentzian peaks'),
                             ('pole_fit', 'Resonance poles (complex)'),
+                            ('at_max', 'Value where another is largest'),
+                            ('at_min', 'Value where another is smallest'),
                             ('mode_volume', 'Mode volume'), ('expression', 'Expression of other values'))
 _CATEGORY_LABELS = {'source': 'Sources', 'probe': 'Probes', 'monitor': 'Monitors',
                     'boundary_condition': 'Boundary conditions', 'domain_condition': 'Domain conditions'}

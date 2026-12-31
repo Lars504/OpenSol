@@ -8,10 +8,10 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STA
                              feature_path)
 from .definition_3d import SURFACE_FILM
 from .definition_axisymmetric import AXISYMMETRIC_FILM
-from .definition_common import (COMMON_SETTINGS, FILM_GRIDS, FILM_TYPE_NAME, LOAD_FEATURES, MATERIAL_PROPERTIES,
-                                PROFILE_FEATURE, RESULT_FEATURES, SOLVER_ROLES, empty_regions, factor_size_issues,
-                                film_feature, film_validation, held_edge_feature, on_vibrating_solid, scalar_names,
-                                scalars_help, solver_settings)
+from .definition_common import (COMMON_SETTINGS, FILM_GRIDS, FILM_SEARCHES, FILM_TYPE_NAME, LOAD_FEATURES,
+                                MATERIAL_PROPERTIES, PROFILE_FEATURE, RESULT_FEATURES, SOLVER_ROLES, empty_regions,
+                                factor_size_issues, film_feature, film_validation, held_edge_feature,
+                                on_vibrating_solid, scalar_names, scalars_help, solver_settings)
 from .definition_estimates import memory_estimate, time_estimate
 from .definition_goals import VORTEX_GOALS
 from .definition_topics import (AUTOMATIC_RESULTS, set_up_topics, topic_features, topic_issues, topic_scalars,
@@ -121,6 +121,7 @@ SUPERFLUID_FILM = PhysicsType(
     state_fields=tuple(_FIELDS[name] for name in STATE_FIELD_NAMES),
     output_fields=tuple(_FIELDS.values()),
     source_slots=topic_slots(),
+    eigen_searches=FILM_SEARCHES,
     supported_studies=(EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY,
                        *topic_studies(FILM_TYPE_NAME)),
     default_study={'type': EIGENFREQUENCY_STUDY},

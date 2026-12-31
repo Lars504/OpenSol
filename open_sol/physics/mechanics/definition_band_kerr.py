@@ -122,11 +122,12 @@ def band_dispersion_feature():
             'Convention: u(x + L) = u(x) e^{-j k L}, exp(+j omega t), so a wave e^{j(omega t - k x)}; group_velocity '
             '> 0 carries energy towards +axis. These are derivatives of the discrete band (same mesh and holds): a '
             'centred difference of solves at k +- dk converges to them. Result \'table\', one row per resonance: '
-            f"{', '.join(TABLE_COLUMNS)} (1, Hz, rad/m, m/s, m^2/s, s^2/m, 1): wavenumber = bloch_k<axis>, "
+            f"{', '.join(TABLE_COLUMNS)} (1, Hz, rad/m, m/s, m^2/s, s^2/m, 1, 1): wavenumber = bloch_k<axis>, "
             'group_velocity = d omega / dk, dispersion_curvature = d^2 omega / dk^2, gvd_beta2 = d^2 k / d omega^2 = '
             '-curvature / v_g^3 (< 0 anomalous; NaN where v_g = 0: k L = 0 or pi gives real modes and v_g = 0 '
             'exactly), relative_gap = the gap |omega_j^2 - omega^2| / omega^2 to the nearest other band (the listed '
-            f'ones, or an upper bound from {DEGENERACY_ITERATIONS} inverse iterations on the bordered factor). A '
+            f'ones, or an upper bound from {DEGENERACY_ITERATIONS} inverse iterations on the bordered factor), band = '
+            'the number of the band counted from zero frequency, by which a sweep over k joins the rows. A '
             'degenerate pair (relative_gap < degeneracy_tolerance or a singular bordered factor) gives NaN with a '
             "warning naming it. Extras axis, period [m], degeneracy_tolerance, warnings, selected_resonance. Needs "
             'undamped modes: not with piezoelectric, an elastic PML or a mechanical_loss_factor. Versus a swept k: a '

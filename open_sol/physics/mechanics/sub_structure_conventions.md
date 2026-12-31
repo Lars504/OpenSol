@@ -250,6 +250,9 @@ discretisations are in the module headers and are not repeated here.
 - A cell with a PML on the other axis gives a pencil that is neither complex symmetric nor Hermitian: general LU.
 - ARPACK can miss copies of an exactly degenerate band (4-fold at Gamma came back 3-fold with n = 4). A case asks for a
   few more modes than it grades, or grades at a k off the symmetry point.
+- `band` is the last column of `resonance_table`: insert new columns before it. It counts from zero frequency, the rigid
+  motions of Gamma included (not listed there: table extra `rigid_modes`). Join a sweep by it (`analytic.band_rows`),
+  never by the row number. Where the modes below cannot be counted it is NaN with a note, never a guess.
 
 ## Optomechanical g0 (`optomechanics.py`, `optomechanics_fem.py`, `optomechanics_3d.py`, `optomechanics_open.py`)
 - A new overlap needs both forms, closed |E|^2 and open unconjugated (`overlap.open`): take `squared` /

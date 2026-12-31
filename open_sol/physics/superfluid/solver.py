@@ -44,13 +44,14 @@ solver_surface (faces of solids in 3D)."""
 # Phasors exp(+j omega t), peak values; a resonance is scaled to a largest thickness change of 1 m.
 import math
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
 from ...core.backend import to_host
 from ...core.constants import DTYPE
 from ...core.solver_base import ONE_LONG_STEP, SUB_STEPS, PhysicsSolver, ResultNotSolved, quasi_static_step
+from ...fem.harmonic_resonances import searched_text
 from .convex_edges import edge_force, sharp_edges_of
 from .corners import check_feet, check_speed, corner_lines, missed_text, volume_with_corners
 from .filling import (FACET_TURN, LARGEST_SLOPE, SMALL_SLOPE, FilledVolumes, VolumeEmpties, check_mouths,
@@ -60,7 +61,7 @@ from .helium_cell import MEASURED_POINT, dose_state, gas_deficit
 from .laws import (NoFiniteFilm, SurfaceLaw, VanDerWaals, WallFills, atomic_layers, crossover_wavelength,
                    dispersion_wavenumber, healing_length, pressure_deficit, third_sound_speed)
 from .linear import DrivenFilm, film_about
-from .modes import SearchReport, solve_film_modes
+from .modes import SearchReport, solve_film_band, solve_film_modes
 from .renderer import STATE_FIELD_NAMES
 from .static_profile import solve_static_profile
 from .thin_film import thickness_texts
@@ -81,6 +82,8 @@ LOST_ELEMENTS = 2.0                        # below: no wave of that length on th
 QUIET_ENERGY = 1e-3                        # energy per area / its largest, below which a wave needs no fine mesh there
 RESOLVED_EDGE, RESOLVED_VORTEX = 1.1, 1.5  # elements at a convex edge, x the healing length: across it; along it
 RESOLVED_HEALING = 1.0                     # elements longer than this x the healing length blur a thickness step
+NEAREST_ONLY = ('vortex_splitting, vortex_count and swing compare the waves nearest target_frequency with and without '
+                'the flow: they need the search nearest the target, not a band')
 SUPERFLUID_BULK = 0.99                     # smallest rho_s / rho of helium in filled volumes with vibrating walls
 FIRST_SOUND_SPEED = 238.0                  # [m/s] of bulk helium at low temperature
 COMPRESSIBLE = 0.01                        # (omega l / c1)^2 of a filled volume above which a warning follows
@@ -144,8 +147,10 @@ class FilmResonance:
 @dataclass(frozen=True, eq=False)
 class FilmResonanceSolve:
     """Resonances of one eigen solve, nearest the target first; info: target_frequency [Hz], requested, n_unknowns,
-    operator_applications, warnings (list of texts). beyond: FilmModes behind the requested ones (solver.partner_modes),
-    as the search found them: only to know the partner of a resonance, in no table and not stored."""
+    operator_applications, warnings (list of texts), searched [(low, high)] [Hz] in which no wave is missing and its
+    searched_text; of a band (ascending in frequency): band, shifts, target_frequency nan. beyond: FilmModes behind the
+    requested ones (solver.partner_modes), as the search found them: only to know the partner of a resonance, in no
+    table and not stored."""
     label: str
     resonances: tuple
     info: dict = field(default_factory=dict)
@@ -159,7 +164,9 @@ class FilmResonanceSolve:
     def summary(self) -> str:
         info = self.info
         found = ', '.join(resonance.text() for resonance in self.resonances) or 'none'
-        return (f"{len(self.resonances)} film resonance(s) nearest {info['target_frequency']:.6g} Hz: {found} "
+        where = (f"nearest {info['target_frequency']:.6g} Hz" if info.get('band') is None else
+                 f"in f = {info['band'][0]:.6g} - {info['band'][1]:.6g} Hz, {info['shifts']} shifts")
+        return (f"{len(self.resonances)} film resonance(s) {where}: {found} "
                 f"({info['n_unknowns']:,} unknowns, {info['operator_applications']} operator applications)"
                 + info.get('at_rest', ''))
 
@@ -1250,6 +1257,10 @@ class SuperfluidFilmBase(PhysicsSolver):
             return []
         from .wall_motion import solid_modes
         solid = self._checked_solid(physics_by_name)
+        if solid.eigen_solve is not None and not solid.eigen_solve.resonances:
+            raise ValueError(f"{self.label}: the search found no vibration of the solid '{self.solid_name}' in its "
+                             'range, so there is nothing to join to the waves of the film: widen it, or disable the '
+                             'coupling')
         bare = solid_modes(solid, self.solid_name)
         self.solid_physics, self.solid_modes = solid, bare if self.solid_face is None else self.solid_face.modes(bare)
         self._film = self.wall_motion = None
@@ -1262,7 +1273,14 @@ class SuperfluidFilmBase(PhysicsSolver):
         # the solid has the modes nearest its own target: all of them within `reach`, none known beyond
         centre, wanted = float(solid.target_frequency), self.target_frequency
         reach = float(np.abs(frequencies - centre).max())
-        if abs(wanted - centre) > max(reach, _NEAR_TARGET * wanted):
+        listed = solid.eigen_solve.info.get('band') or solid.eigen_solve.info.get('targets')
+        if listed:                             # a search of its own range: not about the target of the solid
+            searched = solid.eigen_solve.info['searched']
+            if not any(low <= wanted <= high for low, high in searched):
+                notes.append(('warning', f"'{self.solid_name}' was not searched for vibrations near {wanted:.6g} Hz, "
+                                         'the target_frequency of the film: modes there may be missing here. Widen the '
+                                         'search'))
+        elif abs(wanted - centre) > max(reach, _NEAR_TARGET * wanted):
             notes.append(('warning', f"modes are wanted near {wanted:.6g} Hz, but '{self.solid_name}' was solved near "
                                      f'{centre:.6g} Hz and knows all its vibrations only from '
                                      f'{max(centre - reach, 0.0):.6g} to {centre + reach:.6g} Hz: one near the wanted '
@@ -1370,7 +1388,18 @@ class SuperfluidFilmBase(PhysicsSolver):
 
     def solve_eigenfrequencies(self, n_resonances) -> FilmResonanceSolve:
         """The n resonances nearest target_frequency (0: the lowest), nearest first; resonance 1 is shown."""
-        requested, notes = int(n_resonances), []
+        return self._solve_waves(int(n_resonances))
+
+    def solve_eigenfrequencies_band(self, f_lo, f_hi, n_per_slice, max_resonances) -> FilmResonanceSolve:
+        """model.solver_hooks.BandEigenSolver: every resonance with f_lo <= f < f_hi [Hz], the lowest max_resonances,
+        ascending (modes.solve_film_band); resonance 1 is shown."""
+        if self.splitting_record is not None or self.vortex_count is not None:
+            raise ValueError(f'{self.label}: {NEAREST_ONLY}')
+        return self._solve_waves(int(n_per_slice), (float(f_lo), float(f_hi), int(max_resonances)))
+
+    def _solve_waves(self, requested, band=None) -> FilmResonanceSolve:
+        """The eigen solve of both searches; band: (f_lo, f_hi [Hz], most resonances), `requested` then per shift."""
+        notes = []
         if self.light_heating is not None:
             notes += [text for level, text in self.light_heating.rest_state(self) if level == 'warning']
         if self.warm_solid is not None:        # searched with the solid at rest, settled below
@@ -1383,10 +1412,19 @@ class SuperfluidFilmBase(PhysicsSolver):
                                                                                     self.wave_searches)
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always', RuntimeWarning)
-            found = solve_film_modes(film, self.target_frequency, requested, eigen_solver=self.eigen_solver,
-                                     report=self.search_report, beyond=self.partner_modes)
+            if band is None:
+                found = solve_film_modes(film, self.target_frequency, requested, eigen_solver=self.eigen_solver,
+                                         report=self.search_report, beyond=max(self.partner_modes, 1))
+                own, left_out = found.listed_window()
+                searched, least_quality = [] if own is None else [own], found.least_quality()
+                found = replace(found, beyond=found.beyond[:self.partner_modes])
+            else:
+                found, info = solve_film_band(film, *band[:2], requested, band[2], eigen_solver=self.eigen_solver,
+                                              report=self.search_report)
+                notes += info['warnings']
+                searched, left_out, least_quality = info['searched'], [], info['least_quality']
         notes += [str(entry.message) for entry in caught if issubclass(entry.category, RuntimeWarning)]
-        if len(found.modes) < requested and not found.crowded:
+        if band is None and len(found.modes) < requested and not found.crowded:
             notes.append(f'only {len(found.modes)} of the {requested} wanted resonances exist on this mesh '
                          f'({found.n_unknowns} unknowns): refine it to get more')
         if found.cut_multiplet and not found.beyond:      # else vortex_splitting has the partner, or says that it has not
@@ -1395,7 +1433,8 @@ class SuperfluidFilmBase(PhysicsSolver):
         modes = found.modes if self.film_heat is None else self.film_heat.own_frequencies(self, found.modes)
         if self.warm_solid is not None:
             modes = self.warm_solid.settled(self, modes)
-        modes = sorted(modes, key=lambda mode: abs(mode.frequency - self.target_frequency))
+        modes = sorted(modes, key=lambda mode: (abs(mode.frequency - self.target_frequency) if band is None else
+                                                mode.frequency))
         if self.wall_motion is not None:
             from .wall_motion import compression_texts
             notes += compression_texts(self, modes, FIRST_SOUND_SPEED)
@@ -1417,9 +1456,11 @@ class SuperfluidFilmBase(PhysicsSolver):
         self.response = None
         self.eigen_solve = FilmResonanceSolve(
             self.label, tuple(FilmResonance(number, mode) for number, mode in enumerate(modes, 1)),
-            {'target_frequency': self.target_frequency, 'requested': requested, 'n_unknowns': found.n_unknowns,
-             'operator_applications': found.operator_applications, 'converged': found.converged,
-             'warnings': notes}, found.beyond)
+            {'target_frequency': self.target_frequency if band is None else math.nan, 'requested': requested,
+             'n_unknowns': found.n_unknowns, 'operator_applications': found.operator_applications,
+             'converged': found.converged, 'warnings': notes, 'searched': searched,
+             'searched_text': searched_text(searched, least_quality, left_out),
+             **({} if band is None else {'band': band[:2], 'shifts': info['shifts']})}, found.beyond)
         warm = {} if self.light_heating is None else self.light_heating.rest_numbers
         if warm:                               # the only word on it where a study makes no g0 table
             self.eigen_solve.info['at_rest'] = (f"; steady heat of {warm['steady_photons']:.4g} photons, helium of "

@@ -13,9 +13,9 @@ from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTE
                                      solver_item, window_cell_count)
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...fem.diffusion import FEM_FILL_FACTOR, active_dofs, lagrange_entries_per_dof, painted_fraction
-from ...model.definition_helpers import (eigen_factorization, element_order, frequency_sweep_counts,
-                                         linear_solver_cudss, numpy_calls, plain_number, possible_material_names,
-                                         resolved_back_end)
+from ...model.definition_helpers import (eigen_factorization, eigen_search_counts, element_order,
+                                         frequency_sweep_counts, linear_solver_cudss, numpy_calls, plain_number,
+                                         possible_material_names, resolved_back_end)
 from ...model.definition_quantum import LIGHT_HEATING_FEATURE
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES,
                              QUANTUM_NOISE_STUDY, TIME_DEPENDENT_STUDY)
@@ -25,8 +25,8 @@ from ...solvers.solve_steps import PencilNotation, direct_solve_steps, frequency
 from ...solvers.direct_estimates import time_item_labels
 from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, DAMPING_FEATURES, DRIVE_FEATURES,
                                 EIGEN_STUDIES, EVAPORATION_FEATURE, FILM_TEMPERATURE_FEATURE, LIGHT_DRIVE_FEATURE,
-                                MOTION_COUPLING, SURFACE_TYPE_NAME, TENSOR_FEATURE, _expected_film, coated_area,
-                                enabled, film_fields, helium_state, study_values, wanted_resonances)
+                                MOTION_COUPLING, SURFACE_TYPE_NAME, TENSOR_FEATURE, _expected_film, band_searched,
+                                coated_area, enabled, film_fields, helium_state, study_values, wanted_resonances)
 from .laws import dispersion_omega
 from .definition_filling import AUTOMATIC, filled_size
 from .definition_vortices import (COUNT_FEATURE, FEATURES as VORTEX_RESULTS, FLOW_FEATURES, MAKING_SPEEDS, MOTION_FEATURE,
@@ -67,6 +67,7 @@ _VECTORS, _STATIC_FACTOR = 'film vectors and shown wave', 'factor of the static 
 _SHAPES, WALL_ITEM = 'shapes of the vibrating solid (float64)', 'helium on the vibrating solid (shapes, forces)'
 _MODES_IN_TIME = 6                # wall_in_time: guess of the modes of a solid in a run in time, both partners
 _DRIVEN_SHAPES, _DRIVEN_VALUES = 15, 400   # driven_wall: vectors of the solid; values per point and drive for the force
+_BAND_WAVES = 'waves of the band (two fields each)'
 _LIGHT, LIGHT_ITEM = 'light on the film (samples and coupling)', 'coupling of the film waves to the light'
 _LIGHT_VALUES = 60               # float64 per quadrature point: complex fields, points, weights, sampling rows
 _OPTICAL_DEFORMATION = 'optical_deformation'     # = definition_optomechanics.DEFORMATION_FEATURE
@@ -166,10 +167,11 @@ def _pencil_factor_bytes(size, damped, solvers) -> int:
 
 def _pairs(settings_values, context) -> int:
     """Eigenpairs modes._Search asks for first."""
-    wanted = wanted_resonances(study_values(context.spec, context.registry, context.parameters))
+    study = study_values(context.spec, context.registry, context.parameters)
+    wanted = wanted_resonances(study)
     if enabled(context.physics_spec, *SPLITTING_FEATURES):                                       # the larger search, at rest
         wanted += _EXTRA_MODES
-    return (1 if settings_values['target_frequency'] > 0.0 else 2) * wanted + EXTRA_PAIRS
+    return (1 if settings_values['target_frequency'] > 0.0 or band_searched(study) else 2) * wanted + EXTRA_PAIRS
 
 
 def _damped(context) -> bool:
@@ -412,6 +414,10 @@ def memory_estimate(settings_values, mesh, context) -> MemoryEstimate:
         host += [(names['factor'], _pencil_factor_bytes(size, damped, context.solvers)),
                  (names['basis'], (basis + 2 * pairs) * size.unknowns
                   * (COMPLEX128_BYTES if damped else FLOAT64_BYTES))]
+        search = study_values(context.spec, context.registry, context.parameters)
+        if band_searched(search):                # modes.solve_film_band keeps the waves of every shift
+            host.append((_BAND_WAVES, int(search['max_resonances']) * size.unknowns
+                         * (COMPLEX128_BYTES if damped else FLOAT64_BYTES)))
         heated = _heated_solid(context, mesh)
         if heated:
             names['warm'] = solver_item('eigen', _WARM_FACTOR)
@@ -547,12 +553,13 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
             study == QUANTUM_NOISE_STUDY and _ring_flow(context) and _flowing(context) and any(
                 isinstance(feature.params, dict) and feature.params.get('scattering') == 'counter_propagating'
                 for feature in enabled(context.physics_spec, COUPLING_FEATURE)))
-        searches, wanted = 1.0 + split + against, float(wanted_resonances(
-            study_values(context.spec, context.registry, context.parameters)))
+        shift_work, wanted = eigen_search_counts(context)            # one search per shift of a band
+        searches = (1.0 + split + against) * shift_work['solves']
         parts.append(context.solver_work(
             'eigen', unknowns=float(size.unknowns), nnz=float(size.fields ** 2 * size.entries),
             value_bytes=16 if _damped(context) else 8, applications_per_basis=APPLICATIONS_PER_BASIS[size.fields],
             eigenpairs=_pairs(settings_values, context), solves=searches, factorizations=searches,
+            factorizations_kind=shift_work['factorizations_kind'],
             symmetric=not _damped(context),
             **{**common, 'solve_scale': scale * (1.0 if size.on_curve else _FILLED_NODES[size.fields])},
             **({} if cudss else {'backend': 'cpu'})))
@@ -777,7 +784,11 @@ def _warm_step(names) -> tuple:
 def _eigen_method(settings_values, context, size, names) -> SolveMethod:
     target = float(settings_values['target_frequency'])
     wanted = wanted_resonances(study_values(context.spec, context.registry, context.parameters))
+    study = study_values(context.spec, context.registry, context.parameters)
     asked = f'the {wanted} nearest {target:.6g} Hz' if target > 0.0 else f'the {wanted} lowest'
+    if band_searched(study):
+        asked = (f"every wave from {study['frequency_min']:.6g} to {study['frequency_max']:.6g} Hz, {wanted} around "
+                 'each of several shifts until their windows cover the range')
     eigen, damped = (context.solvers or {}).get('eigen'), _damped(context)
     search = MethodStep(
         'transform', f'What is searched: {asked}',
