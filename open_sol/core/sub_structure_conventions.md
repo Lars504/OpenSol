@@ -272,6 +272,7 @@ Ops:
 - Beyond its last point a host direct curve goes on as a n + b n^p, p counted from the elimination order
   (`_DISSECTION_GROWTH`, `_MINIMUM_DEGREE_GROWTH`), never by the slope of its last points: a new curve takes a prefix of
   HOST_DIRECT_CURVE_PREFIXES.
+- Several vectors solved in one call are `HostSolve(rhs=all, together=k)`: the '_x4' / '_x16' curves.
 - Host direct curves come from the cpu profile only: `profile --backend gpu` alone leaves those items not estimated.
 
 Profiles:

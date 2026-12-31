@@ -59,10 +59,14 @@ cudss_factor helpers at module level, so the names and helpers here are GUI-thre
 # factorisation / solve of a HostDirectFactorization, and consumers iterating around such a factor wrap their loop
 # in it (arpack_shift_invert's ARPACK runs); MKL's own pool is never touched, MUMPS never limited (its BLAS may be
 # that OpenBLAS).
+# Digits: repeated runs give the same ones on any number of threads. MUMPS orders by METIS, else PORD, else AMF (its own
+# choice may be the threaded SCOTCH, another order in every run) and solves without its tree threads (ICNTL(48));
+# PARDISO runs with MKL_CBWR=AUTO unless the user set it.
 # No automatic fallback: an explicit host node raises (HOST_DIRECT_REFUSALS).
 # Library calls live only in the adapter section at the end (_MumpsFactor, _PardisoFactor): PARDISO run against
 # pydiso 0.3.1 / oneMKL 2026.2, MUMPS against python-mumps 0.0.6 / MUMPS 5.8.2 (conda-forge, sequential MPI).
 import contextlib
+import ctypes
 import functools
 import importlib.metadata
 import importlib.util
@@ -128,7 +132,27 @@ class HostDirectMemoryError(MemoryRefusedError):
     HOST_FRACTION of the available RAM, or an allocation failure of the library."""
 
 
-HOST_DIRECT_REFUSALS = (HostDirectSingularError, HostDirectAccuracyError, HostDirectMemoryError)
+class NonFiniteOperatorError(RuntimeError):
+    """A direct solver whose factorisation or check failed because its matrix holds NaN or infinite values: a fault of
+    the model's data or of the assembly, which no other back end cures (no fall_back)."""
+
+
+def non_finite_error(values, rows, names=None):
+    """NonFiniteOperatorError when the stored matrix values (their rows beside them; names: the caller's number of each
+    row) hold NaN or inf, else None. One pass over the values: asked only once a factorisation has failed."""
+    bad = np.flatnonzero(~np.isfinite(values))
+    if not bad.size:
+        return None
+    bad_rows = np.asarray(rows)[bad]
+    bad_rows = np.unique(bad_rows if names is None else np.asarray(names)[bad_rows])
+    kind = 'NaN' if np.isnan(np.asarray(values)[bad]).all() else 'NaN or infinite'
+    return NonFiniteOperatorError(
+        f'the matrix of the linear system holds {bad.size:,} {kind} value{"s" if bad.size > 1 else ""} in '
+        f'{bad_rows.size:,} of its rows, the first in row {int(bad_rows[0]):,} (counted from 0): a material value, a '
+        'coefficient or a field it is built from is not a finite number')
+
+
+HOST_DIRECT_REFUSALS = (HostDirectSingularError, HostDirectAccuracyError, HostDirectMemoryError, NonFiniteOperatorError)
 
 # equilibration E = R S R of every (re)factorisation (next-gains N6): a numba row loop writing the scaled values into
 # the new array from this many stored entries when numba is already imported (below, or else: the numpy gathers; heat
@@ -243,6 +267,106 @@ def automatic_library() -> str:
     return next((library for library in AUTOMATIC_LIBRARIES if host_direct_available(library)), '')
 
 
+# How many times faster MUMPS must be than SuperLU on the machine profile's grid curves to be even on element meshes
+# (1.3e4 .. 6.5e4 rows: 2.3 - 5.5 x on 7-point grids, 1.2 - 2 x on quadratic tetrahedra of as many rows)
+_GRID_OVER_ELEMENTS = 2.0
+# 3D rows from which a MUMPS on the reference BLAS is taken unmeasured: it factorises 3 - 6 x slower, SuperLU on scipy's
+# own BLAS does not, so that it took 1 - 1.9 x SuperLU's time from 8e3 to 1.1e5 rows (one thread, tetrahedra). From here
+# on its smaller factor counts, as in 2D
+SLOW_BLAS_MIN_UNKNOWNS = 100_000
+
+
+def automatic_takes_library(n_unknowns, limit, dimensions=2) -> bool:
+    """Whether an 'auto' of the cpu backend takes automatic_library() for an operator of n_unknowns rows in `dimensions`
+    whose caller's `limit` (SuperLU below; None: always) holds for a fast BLAS. A MUMPS on the reference BLAS
+    (slow_mumps_blas) starts later in 3D: slow_blas_min_unknowns. The one rule of the runtimes, the estimates and the
+    validation."""
+    if limit is None or int(n_unknowns) < limit or not automatic_library():
+        return False
+    if dimensions != 3 or int(n_unknowns) >= SLOW_BLAS_MIN_UNKNOWNS or automatic_library() != 'mumps':
+        return True
+    if not slow_mumps_blas() or int(n_unknowns) >= max(slow_blas_min_unknowns(), limit):
+        return True
+    _libraries_used.add('avoided mumps')
+    return False
+
+
+@functools.lru_cache(maxsize=None)
+def slow_blas_min_unknowns() -> int:
+    """3D rows from which a MUMPS on the reference BLAS is worth it: from the cpu machine profile's grid curves, where
+    they are current, else SLOW_BLAS_MIN_UNKNOWNS (also the largest answer). Asked once per process, so that a profile
+    written meanwhile changes nothing."""
+    from ..core.time_profile import load_profile
+    profile, _ = load_profile('cpu')
+    names = ('host_lu_3d', 'host_solve_3d', 'mumps_analysis_3d', 'mumps_solve_3d')
+    if profile is None or not all(profile.has(name) for name in names):
+        return SLOW_BLAS_MIN_UNKNOWNS
+    smallest = SLOW_BLAS_MIN_UNKNOWNS
+    for size in range(SLOW_BLAS_MIN_UNKNOWNS, 1000, -1000):
+        superlu, superlu_solve, mumps, mumps_solve = (profile.seconds(name, size) for name in names)
+        if superlu + superlu_solve < _GRID_OVER_ELEMENTS * (mumps + mumps_solve):
+            break
+        smallest = size
+    return smallest
+
+
+class _SymbolInfo(ctypes.Structure):
+    """Dl_info of dladdr."""
+    _fields_ = [('file', ctypes.c_char_p), ('base', ctypes.c_void_p), ('name', ctypes.c_char_p),
+                ('address', ctypes.c_void_p)]
+
+
+# what an optimised BLAS shows: a symbol of its own, or its path (Apple's libBLAS.dylib)
+_FAST_BLAS_SYMBOLS = ('openblas_get_config', 'openblas_get_config64_', 'mkl_get_max_threads', 'MKL_Get_Max_Threads',
+                      'bli_info_get_version_str', 'armplversion', 'nvpl_blas_get_version', 'flexiblas_get_version',
+                      'ATL_buildinfo')
+_FAST_BLAS_PATHS = ('accelerate', 'veclib', 'atlas', 'openblas', 'mkl', 'blis', 'flexiblas')
+
+
+@functools.lru_cache(maxsize=None)
+def mumps_blas_file() -> str:
+    """File of the library whose dgemm the installed MUMPS calls (imports mumps): the dynamic linker's answer for the
+    process (a preloaded BLAS comes first), then for python-mumps' extension and what it depends on. '' without MUMPS or
+    where the system does not tell (Windows)."""
+    if not host_direct_available('mumps'):
+        return ''
+    try:
+        import mumps
+        extension = ctypes.CDLL(sys.modules[mumps.__name__ + '._mumps'].__file__)
+        process, found = ctypes.CDLL(None), _SymbolInfo()
+        dladdr = process.dladdr
+        dladdr.argtypes, dladdr.restype = (ctypes.c_void_p, ctypes.POINTER(_SymbolInfo)), ctypes.c_int
+        address = ctypes.cast((process if hasattr(process, 'dgemm_') else extension).dgemm_, ctypes.c_void_p)
+        return os.path.realpath(os.fsdecode(found.file)) if dladdr(address, ctypes.byref(found)) and found.file else ''
+    except (ImportError, KeyError, OSError, AttributeError, TypeError):
+        return ''
+
+
+@functools.lru_cache(maxsize=None)
+def slow_mumps_blas() -> str:
+    """File of the reference BLAS (netlib's libblas) under the installed MUMPS, which then factorises 3 - 6 x slower and
+    gains nothing from more threads; '' with an optimised BLAS, one it does not know, or without MUMPS."""
+    file = mumps_blas_file()
+    if not os.path.basename(file).lower().startswith(('libblas', 'librefblas')):
+        return ''
+    if any(name in file.lower() for name in _FAST_BLAS_PATHS):
+        return ''
+    library = ctypes.CDLL(file)
+    return '' if any(hasattr(library, name) for name in _FAST_BLAS_SYMBOLS) else file
+
+
+def slow_blas_text() -> str:
+    """What slow_mumps_blas means for the user, with the remedy; '' without one."""
+    file = slow_mumps_blas()
+    if not file:
+        return ''
+    debian = file.startswith('/usr/lib/') and os.path.exists('/etc/debian_version')
+    remedy = ('sudo apt-get install libopenblas0-pthread (nothing to rebuild: the system then links MUMPS to OpenBLAS)'
+              if debian else 'link MUMPS to an optimised BLAS such as OpenBLAS')
+    return (f'MUMPS runs on the slow reference BLAS ({file}): its factorisations take 3 to 6 times longer and more '
+            f'processor cores do not help. Remedy: {remedy}; INSTALL.md 7b')
+
+
 def host_library_remedy() -> str:
     """The multicore host library of this machine for a text on a SuperLU factor that is too large: the one installed
     (automatic_library), else the one to install, with its command (PARDISO where pydiso has builds: Linux and Windows
@@ -328,14 +452,14 @@ def front_stack_share(cube=64) -> float:
     return peak / entries
 
 
-def sized_direct(direct, n_unknowns):
-    """`direct` of an estimator (definition_helpers.linear_solver_direct) for an operator of n_unknowns rows: its
-    'auto', the undecided choice of the cpu backend, as the run decides it (sparse_direct.expected_back_end); any
-    other value as it is."""
+def sized_direct(direct, n_unknowns, dimensions=2):
+    """`direct` of an estimator (definition_helpers.linear_solver_direct) for an operator of n_unknowns rows in
+    `dimensions`: its 'auto', the undecided choice of the cpu backend, as the run decides it
+    (sparse_direct.expected_back_end); any other value as it is."""
     if direct != 'auto':
         return direct
     from .sparse_direct import expected_back_end   # sparse_direct imports this module at module level
-    return expected_back_end('auto', 'cpu', int(n_unknowns))
+    return expected_back_end('auto', 'cpu', int(n_unknowns), dimensions)
 
 
 def _host_scale(symmetric, complex_values, mixed, library='pardiso') -> float:
@@ -529,11 +653,31 @@ def host_analyses_kept():
         yield
         return
     _kept_analyses = []
+    _libraries_used.clear()
     try:
         yield
     finally:
         entries, _kept_analyses = _kept_analyses, None
         _release_kept(entries)
+
+
+# since the last host_analyses_kept began: library names with an analysis, 'avoided mumps': automatic_takes_library kept
+# SuperLU for its slow BLAS
+_libraries_used = set()
+
+
+def library_notes() -> list:
+    """(level, text) of what the host libraries used in this run have to say to the user (run_study's log)."""
+    notes = []
+    if _libraries_used and slow_mumps_blas():
+        avoided = ('' if 'mumps' in _libraries_used else
+                   ". Automatic took SuperLU for this run's 3D system instead; a MUMPS on OpenBLAS would be faster")
+        notes.append(('warning', slow_blas_text() + avoided))
+    if 'mumps' in _libraries_used and mumps_ordering() != MUMPS_ORDERINGS[0][0]:
+        notes.append(('info', f'this MUMPS was built without {MUMPS_ORDERING_LABELS[MUMPS_ORDERINGS[0][0]]}: '
+                              f'{MUMPS_ORDERING_LABELS[mumps_ordering()]} orders its equations, which can take up to '
+                              'a third more memory in 3D'))
+    return notes
 
 
 def kept_analysis_bytes() -> int:
@@ -620,6 +764,7 @@ class HostDirectFactorization(ProbedFactor):
         self.host_bytes = 0               # library factor bytes (MUMPS INFOG(19) MB, PARDISO iparm[15] + iparm[16] KiB)
         self.peak_bytes = 0               # the library's estimate after the analysis, the kept analysis included
         self.lu_entries = 0               # factor entries (MUMPS INFOG(29), PARDISO iparm[17])
+        self.factor_flops = None          # MUMPS: operations of the factorisation by its analysis (RINFOG(1))
         self.perturbed_pivots = 0         # PARDISO iparm[13]; MUMPS INFOG(25) + INFOG(28) (static / null pivots)
         self.threads = None               # library thread count when known
         self.openblas_pools = 0           # OpenBLAS pools held at one thread during this factor's calls
@@ -718,9 +863,12 @@ class HostDirectFactorization(ProbedFactor):
                     if attempt_kind is None:
                         raise rejected.error from None
                     retried = True
-        except Exception:
+        except Exception as error:
+            unusable = self._non_finite_error()
             self._free_library()   # a failed factor is never parked
             self.release()
+            if unusable is not None:
+                raise unusable from error
             raise
         self.last_plan_reused = (reuse and not retried) or self.last_analysis_kept
         if self.last_plan_reused:
@@ -868,6 +1016,7 @@ class HostDirectFactorization(ProbedFactor):
             raise _FactorRejected(error) from None
         self.host_bytes = self._library.factor_bytes()
         self.lu_entries = self._library.lu_entries()
+        self.factor_flops = self._library.expected_flops()
         self.perturbed_pivots = self._library.perturbed_pivots()
         self.threads = self._library.threads()
         if deferred:
@@ -1005,11 +1154,14 @@ class HostDirectFactorization(ProbedFactor):
         solution = self._solve_equilibrated(rhs, transpose, stall_test=True)
         self.refinement_steps = self.last_refinements
         if not self._solve_accepted(rhs, solution, transpose):
-            error = self._double_accuracy_error()
+            error = self._non_finite_error() or self._double_accuracy_error()
             self.release()
             raise error
         self._describe()
         return solution
+
+    def _non_finite_error(self):
+        return None if self._operator is None else non_finite_error(self._operator.data, self._pattern_rows)
 
     def _double_accuracy_error(self) -> HostDirectAccuracyError:
         return HostDirectAccuracyError(
@@ -1273,11 +1425,22 @@ def host_direct_values_factorization(values, indptr, indices, back_end, previous
 # MUMPS (python-mumps): Context.set_matrix(a, symmetric) takes scipy.sparse.triu itself for symmetric=True (SYM=2:
 # general symmetric, complex symmetric in c/zmumps, not Hermitian) and creates the s/d/c/z instance from the data dtype
 # only when the dtype changes (SYM stays that of its first call: one Context per analysis here); analyze() = JOB 1
-# (ordering 'auto'), factor(reuse_analysis=True) = JOB 2 (it retries INFO -8 / -9 itself, doubling ICNTL(14)),
+# (ordering: mumps_ordering), factor(reuse_analysis=True) = JOB 2 (it retries INFO -8 / -9 itself, doubling ICNTL(14)),
 # solve(b) = JOB 3 on a copy of b; mumps_instance.icntl / infog are 1-based; ICNTL(9) != 1 solves A^T x = b
 # (transposed, believed unconjugated for complex as the MUMPS guide states; checked by selftest
 # solver_host_direct_cpu_gpu); INFOG(12) = negative pivots for SYM != 0; MUMPSError(RuntimeError).error = INFOG(1);
 # dropping the instance runs JOB -2 (dealloc). The call releases the GIL.
+# Identical digits in repeated runs need two settings:
+# - a serial ordering (ICNTL(7)). SCOTCH, which 'auto' takes in Ubuntu's build, runs on several threads and gave another
+#   factor in every run. METIS filled least of all on 10 operators of 1.6e4 .. 1.4e5 rows (factor entries over METIS's:
+#   PORD 1.01 - 1.35, SCOTCH 0.96 - 1.07, minimum fill 1.2 - 1.5); PORD comes with every MUMPS. Our own dissection
+#   (fem.dissection; 1.00 - 1.28, no analysis time) would need PERM_IN, which python-mumps 0.0.6 does not expose
+# - solves without the threads over the elimination tree (ICNTL(48) = 0): they add up their parts in the order in which
+#   they finish. The factorisation keeps them (its digits repeat): 1.3 - 1.6 x faster on 4 threads. The price is a solve
+#   1.4 - 2 x slower on 2 - 4 threads
+MUMPS_ORDERINGS = (('metis', 5), ('pord', 4), ('amf', 2))   # (python-mumps name, ICNTL(7) = INFOG(7)), best first
+MUMPS_ORDERING_LABELS = {'metis': 'METIS', 'pord': 'PORD', 'amf': 'minimum fill'}
+_MUMPS_TREE_THREADS = 48   # ICNTL
 _MUMPS_SINGULAR = (-10, -6)
 _MUMPS_MEMORY = (-5, -7, -8, -9, -13, -17, -19, -20)
 
@@ -1299,6 +1462,22 @@ def _environment_threads(name):
         return None
 
 
+@functools.lru_cache(maxsize=None)
+def mumps_ordering() -> str:
+    """The first of MUMPS_ORDERINGS the installed MUMPS was built with (imports mumps): MUMPS takes one it lacks as
+    'auto', which INFOG(7) of a tiny analysis shows."""
+    import mumps
+    import scipy.sparse
+    for name, number in MUMPS_ORDERINGS:
+        context = mumps.Context(verbose=False)
+        context.set_matrix(scipy.sparse.identity(2, format='csr'))
+        context.analyze(ordering=name)
+        if int(context.mumps_instance.infog[7]) == number:
+            return name
+    raise RuntimeError('this MUMPS has none of the orderings ' + ', '.join(name for name, _ in MUMPS_ORDERINGS)
+                       + ', whose results repeat; ' + _TO_SUPERLU)
+
+
 class _MumpsFactor:
     """One python-mumps Context: analysed at construction (one triangle for a symmetric kind)."""
 
@@ -1311,7 +1490,9 @@ class _MumpsFactor:
         self.kind = kind
         self._context = mumps.Context(verbose=False)
         self._call(lambda: self._context.set_matrix(matrix, symmetric=self.symmetric), 'analysis')
-        self._call(lambda: self._context.analyze(ordering='auto'), 'analysis')
+        self.ordering = mumps_ordering()
+        _libraries_used.add('mumps')
+        self._call(lambda: self._context.analyze(ordering=self.ordering), 'analysis')
 
     def _call(self, function, phase):
         try:
@@ -1338,11 +1519,14 @@ class _MumpsFactor:
 
     def solve(self, rhs, transpose=False):
         instance = self._context.mumps_instance
+        tree_threads = instance.icntl[_MUMPS_TREE_THREADS]
+        instance.icntl[_MUMPS_TREE_THREADS] = 0
         if transpose:
             instance.icntl[9] = 2   # A^T x = b
         try:
             return self._call(lambda: self._context.solve(rhs), 'solve')
         finally:
+            instance.icntl[_MUMPS_TREE_THREADS] = tree_threads
             if transpose:
                 instance.icntl[9] = 1
 
@@ -1351,6 +1535,11 @@ class _MumpsFactor:
 
     def lu_entries(self) -> int:
         return _mumps_count(self._infog(29))       # INFOG(29): entries in the factors
+
+    def expected_flops(self) -> float:
+        """Operations of the factorisation as the analysis counts them (RINFOG(1); of the value type: a complex one is
+        about 4 real ones)."""
+        return float(self._context.mumps_instance.rinfog[1])
 
     def perturbed_pivots(self) -> int:
         return int(self._infog(25)) + int(self._infog(28))   # static-pivoting tiny pivots + null pivots
@@ -1416,6 +1605,9 @@ class _PardisoFactor:
     """One pydiso MKLPardisoSolver: analysed at construction (phase 11), factorised by factor() (phase 22)."""
 
     def __init__(self, matrix, kind, real):
+        # the same digits in every run also on several threads (its default differs in the last ones), at no cost in
+        # time; MKL reads it at its first call. MKL_CBWR of the user's environment stays
+        os.environ.setdefault('MKL_CBWR', 'AUTO')
         from pydiso import mkl_solver
         self._module = mkl_solver
         self.kind = kind
@@ -1582,6 +1774,9 @@ class _PardisoFactor:
     def inertia(self, n_unknowns):
         iparm = self._iparm()
         return int(iparm[21]), int(iparm[22])
+
+    def expected_flops(self):
+        return None   # iparm[18] is filled only when asked for before the analysis
 
     def threads(self):
         try:

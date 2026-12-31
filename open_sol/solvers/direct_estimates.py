@@ -8,7 +8,8 @@ import math
 
 from . import cudss_factor
 from .cudss_factor import GMRES_RESTART
-from .host_direct import HOST_DIRECT_BACK_ENDS, factor_label, host_library_remedy
+from .host_direct import (HOST_DIRECT_BACK_ENDS, HOST_DIRECT_MIXED_BACK_ENDS, factor_label, host_library_remedy,
+                          library_of)
 from .sparse_direct import (CUDSS_BACK_ENDS, HOST_FACTOR_BACK_ENDS, expected_back_end, qr_band_order,
                             scipy_available)
 
@@ -43,12 +44,12 @@ _QR_BYTES_PER_BAND_ENTRY = 64
 _QR_DEVICE_FRACTION = 0.5             # largest share of the free device memory the QR workspace may claim
 _SMALLER_MODEL = ('coarsen the mesh or shrink the domain (large models: em_fdtd_ez / em_fdtd_hz in a time_dependent '
                   'study, DFT-based monitors)')
-# run-time recipe of the mixed host direct back ends: the SuperLU items (HostLU / HostSolve on the cpu profile) times
-# these (uncalibrated; the double ones have profile curves), and solves of a *_mixed factor x
-# HOST_DIRECT_MIXED_FULL_SOLVES (low-precision solves + refinement, as CUDSS_MIXED_FULL_SOLVES; uncalibrated)
-HOST_DIRECT_FACTOR_TIME = 1.0
-HOST_DIRECT_SOLVE_TIME = 1.0
-HOST_DIRECT_MIXED_FULL_SOLVES = 4.0
+# run-time recipe of a mixed host direct factor: the library's own curves, measured on double factors. Its
+# factorisation with the probe took 0.8 - 1.2 x the double one's (3D solid, piezo, heat, light, Yee, 2D solid; MUMPS and
+# PARDISO on one thread), a fully refined solve 2.0 - 4.3 x a double solve (the large 3D factors least), one with a
+# single refinement step (the eigen polish) 1.0 - 1.9 x
+HOST_DIRECT_MIXED_SOLVES = 3.0
+HOST_DIRECT_POLISH_SOLVES = 1.4
 # run-time recipe of the cuDSS back ends (2D: the profile's complex 5-point cudss curves; 3D: the arpack_shift_invert
 # fit of complex 3D curl-curl factors), scaled for real operators by these value-size / flop ratios (uncalibrated
 # guesses: scalar 7-point and FEM fills differ from the curl-curl one), and (3D only; the 2D mixed solve curve holds its
@@ -529,22 +530,24 @@ def factor_time_scales(entries, n_unknowns, dimensions=3) -> tuple:
 
 
 def host_curve_library(back_end) -> str:
-    """HostLU / HostSolve library of a host back end: 'pardiso' / 'mumps' (double) on their own profile curves, else
-    'superlu'."""
-    return back_end if back_end in ('pardiso', 'mumps') else 'superlu'
+    """HostLU / HostSolve library of a host back end: 'pardiso' / 'mumps' (both precisions: a mixed factor's solves take
+    HOST_DIRECT_MIXED_SOLVES) on their own profile curves, else 'superlu'."""
+    return library_of(back_end) if back_end in HOST_DIRECT_BACK_ENDS else 'superlu'
 
 
-def host_direct_factor_ops(library, n_unknowns, dimensions, complex_values, factor_scale, analysis_share=1.0) -> tuple:
+def host_direct_factor_ops(library, n_unknowns, dimensions, complex_values, factor_scale, analysis_share=1.0,
+                           symmetric=True) -> tuple:
     """HostLU ops of one factorisation on the profile's curves of `library` whose flops are factor_scale x the curve
     operator's. SuperLU: the curve x factor_scale. PARDISO / MUMPS: the slower of two bounds (te.Slowest): its rows (the
     analysis curve at equal unknowns, unscaled: PARDISO is row-bound up to ~1e6 unknowns in 2D) or its flops (all of
     them on the 3D refactorisation curve, the flop-bound one, at the cube that takes as many, + the analysis share at
-    equal unknowns)."""
+    equal unknowns). Their curves are LDL^T factors: symmetric False, a general LU, takes twice the flops."""
     from ..core import time_estimate as te
     n_unknowns, factor_scale = float(n_unknowns), float(factor_scale)
     if library == 'superlu':
         return (te.HostLU(n_unknowns, dimensions, complex_values, scale=factor_scale),)
     from ..core.factor_count import grid_factor_flops
+    factor_scale *= 1.0 if symmetric else 2.0
     curve = te.HostLU(n_unknowns, dimensions, complex_values, scale=min(factor_scale, 1.0), library=library,
                       analysis_share=analysis_share)
     if factor_scale <= 1.0:
@@ -619,29 +622,27 @@ def time_estimate(values, work):
     """Run-time recipe of a sparse_direct role (core.time_estimate.SolverWork): host SuperLU factorisations (+ the
     CSR transfer on the gpu) and triangular solves (+ rhs / solution transfers), the grid curves times
     work.factor_scale (flops) / solve_scale (fill); cuDSS by _cudss_time_items from work.nnz, without those two; 'auto'
-    as the runtime decides it (expected_back_end: PARDISO / MUMPS on the cpu from AUTO_HOST_MIN_UNKNOWNS
-    work.auto_unknowns); PARDISO and MUMPS (double) on their own profile curves (one analysis per sweep of
-    factorizations, the rest refactors; factor_scale by host_direct_factor_ops); the mixed host back ends by the SuperLU
-    items x HOST_DIRECT_FACTOR_TIME / HOST_DIRECT_SOLVE_TIME (mixed solves x HOST_DIRECT_MIXED_FULL_SOLVES;
-    uncalibrated); cusolver_qr is not estimated."""
+    as the runtime decides it (expected_back_end: PARDISO / MUMPS on the cpu from its limit, by
+    work.auto_unknowns); PARDISO and MUMPS on their own profile curves (one analysis per sweep of
+    factorizations, the rest refactors; factor_scale by host_direct_factor_ops), their mixed kinds with
+    solves x HOST_DIRECT_MIXED_SOLVES; cusolver_qr is not estimated."""
     from ..core import time_estimate as te
-    back_end = expected_back_end(values.get('back_end', 'auto'), work.backend,
+    back_end = expected_back_end(values, work.backend,
                                  n_unknowns=work.auto_unknowns or work.unknowns)
     if back_end in CUDSS_BACK_ENDS and work.dimensions in (2, 3):
         return te.TimeEstimate(_cudss_time_items(back_end, work))
     if back_end not in HOST_FACTOR_BACK_ENDS:
         return te.TimeEstimate(not_estimated=(f"sparse_direct back_end '{back_end}' ({work.dimensions}D)",))
     library = host_curve_library(back_end)
-    mixed = back_end in HOST_DIRECT_BACK_ENDS and library == 'superlu'
     label = factor_label(back_end)   # 'SuperLU' for scipy_splu
-    factor_scale = work.factor_scale * (HOST_DIRECT_FACTOR_TIME if mixed else 1.0)
-    solve_scale = work.solve_scale * (HOST_DIRECT_SOLVE_TIME * HOST_DIRECT_MIXED_FULL_SOLVES if mixed else 1.0)
+    solve_scale = work.solve_scale * (HOST_DIRECT_MIXED_SOLVES if back_end in HOST_DIRECT_MIXED_BACK_ENDS else 1.0)
     gpu = work.backend == 'gpu'
     solve = (te.HostSolve(work.unknowns, work.dimensions, work.complex, work.rhs, scale=solve_scale,
                           library=library),) + (
         (te.Transfer(2.0 * work.unknowns * work.value_bytes * work.rhs),) if gpu else ())
-    factor = host_direct_factor_ops(library, work.unknowns, work.dimensions, work.complex, factor_scale,
-                                    analysis_share=1.0 / max(float(work.factorizations), 1.0))
+    factor = host_direct_factor_ops(library, work.unknowns, work.dimensions, work.complex, work.factor_scale,
+                                    analysis_share=1.0 / max(float(work.factorizations), 1.0),
+                                    symmetric=work.symmetric)
     labels = time_item_labels(back_end)
     items = [te.TimeItem(labels['factorisations'], 'factorisation', float(work.factorizations),
                          work.factorizations_kind, factor,

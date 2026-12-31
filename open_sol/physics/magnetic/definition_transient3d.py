@@ -959,7 +959,7 @@ def _transient_method(settings_values, context, dofs, rows, labels, moving, satu
     from ...solvers.sparse_direct import expected_back_end
     linear = context.solvers.get('linear')
     back_end = ('scipy_splu' if linear is None else
-                expected_back_end(linear.values.get('back_end', 'auto'), solver_backend(context.spec),
+                expected_back_end(linear.values, solver_backend(context.spec),
                                   n_unknowns=int(dofs) + int(rows)))
     order = element_order(settings_values)
     bdf2 = settings_values.get('time_scheme') == 'bdf2'
@@ -1337,7 +1337,7 @@ def _periodic_memory_estimate(settings_values, mesh, context, dofs, entries, bui
     fields = ((f'element fields ({_N_FIELDS} x float32)', _N_FIELDS * FLOAT32_BYTES * elements),)
     linear = context.solvers.get('linear')
     back_end = ('scipy_splu' if linear is None else
-                expected_back_end(linear.values.get('back_end', 'auto'), solver_backend(context.spec),
+                expected_back_end(linear.values, solver_backend(context.spec),
                                   n_unknowns=int(dofs)))
     method = periodic_method_3d(
         context, back_end, counts, dofs, voltage_coils, saturating,

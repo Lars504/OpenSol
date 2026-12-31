@@ -273,11 +273,11 @@ def _pardiso_price_checks(add, te, profile, superlu_lu) -> None:
 
 
 def _extrapolation_checks(add, te, profile) -> None:
-    """Host direct curves beyond their last point: a n + b n^2.35 (3D SuperLU, core.time_profile) continued exactly
-    from two points on it, and a last point measured twice too long stays twice too long (the slope of the last segment
+    """Host direct curves beyond their last point: a n + b n^2 (3D, core.time_profile) continued exactly from
+    two points on it, and a last point measured twice too long stays twice too long (the slope of the last segment
     would grow with the size). A guessed mesh is named in the caveat and widens the band."""
     def law(size):
-        return 1e-6 * size + 1e-9 * size ** 2.35
+        return 1e-6 * size + 1e-9 * size ** 2
     sizes, far = (1e3, 3e3), 1e5
 
     def priced(factor):
@@ -285,7 +285,7 @@ def _extrapolation_checks(add, te, profile) -> None:
         return replace(profile, curves={**profile.curves, 'host_lu_3d': points}).seconds('host_lu_3d', far)
     exact, noisy = priced(1.0), priced(2.0)
     add('host_direct_extrapolation', math.isclose(exact, law(far), rel_tol=1e-9)
-        and exact < noisy <= 2.001 * law(sizes[1]) * (far / sizes[1]) ** 2.35, [exact, law(far), noisy])
+        and exact < noisy <= 2.001 * law(sizes[1]) * (far / sizes[1]) ** 2, [exact, law(far), noisy])
     built = te.TimeEstimate((te.TimeItem('a', 'factorisation', 1.0, seconds_per_unit=1.0),),
                             profile={'key': 'k', 'date': '2026-01-01'})
     guessed = replace(built, guessed_meshes=('m',))
@@ -654,7 +654,7 @@ TIME_SELFTEST_CASES = (
                     'exact step item of round(duration / dt) counted by ticks; with a resonance_monitor (band 1-2 um) '
                     'swept over 2 values, one output ResonanceFit item per value at its decimated samples (60) and '
                     'core.resonance.analysis_flops; a ResonanceFit priced on a resonance_fit curve x its channel '
-                    'ratio and on host_gemm without that curve; a 3D SuperLU curve continued by a n + b n^2.35, a '
+                    'ratio and on host_gemm without that curve; a 3D SuperLU curve continued by a n + b n^2, a '
                     'guessed mesh named in the text; every template estimates without an '
                     'exception or a failing recipe (unestimated work is recorded only). error = number of failed '
                     'sub-checks, tolerance 0.',

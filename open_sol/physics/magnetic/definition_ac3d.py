@@ -956,7 +956,7 @@ def _memory_estimate(settings_values, mesh, context):
         from ...solvers.sparse_direct import expected_back_end
         linear = context.solvers.get('linear')
         back_end = ('scipy_splu' if linear is None else
-                    expected_back_end(linear.values.get('back_end', 'auto'), solver_backend(context.spec),
+                    expected_back_end(linear.values, solver_backend(context.spec),
                                       n_unknowns=dofs))
         before = (conductor_potential_step(conductors, back_end, [label for label, _ in conductor_items]),)
     else:

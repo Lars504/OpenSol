@@ -1932,7 +1932,7 @@ def conical_memory_estimate(settings_values, mesh, context):
             unknowns=unknowns, row_entries=13, wavelengths=wavelengths,
             occasion=rebuild_occasion(context, len(wavelengths)),
             k_z=settings_values['k_z'], symmetric=not general,
-            back_end=expected_back_end(linear.values.get('back_end', 'auto') if linear is not None else 'auto', 'cpu',
+            back_end=expected_back_end(linear.values if linear is not None else {}, 'cpu',
                                        n_unknowns=unknowns),
             assembled=assembled, assembly_work=(CONICAL_ASSEMBLY_ITEM,), factor=factor_labels, solve=solve_labels,
             shown=())

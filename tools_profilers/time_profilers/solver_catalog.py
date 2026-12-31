@@ -90,10 +90,11 @@ def _resolved_value(values, solver_role, backend, grid):
     role's cuDSS back end when nvmath-python is installed, schema.auto_back_end_values; else host SuperLU)."""
     from open_sol.model.schema import auto_back_end_values
     from open_sol.solvers.arpack_shift_invert import AUTO_BY_SIZE_KEY
-    from open_sol.solvers.sparse_direct import AUTO_BACK_END_KEY, expected_back_end
+    from open_sol.solvers.sparse_direct import AUTO_BACK_END_KEY, AUTO_DIMENSIONS_KEY, expected_back_end
     resolved = dict(auto_back_end_values(values, solver_role, backend, grid))
     resolved.pop(AUTO_BACK_END_KEY, None)
     resolved.pop(AUTO_BY_SIZE_KEY, None)
+    resolved.pop(AUTO_DIMENSIONS_KEY, None)
     if resolved.get('back_end') == 'auto':
         resolved['back_end'] = expected_back_end('auto', backend)
     if resolved.get('factorization') == 'auto':

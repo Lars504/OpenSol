@@ -264,8 +264,9 @@ COMMON_SETTINGS = HELIUM_SETTINGS + FILLING_SETTINGS + (TARGET_FREQUENCY, DISCRE
 # pencil, symmetric but indefinite, so 'auto' stays with SuperLU's pivoting; cuDSS by choice
 SOLVER_ROLES = {
     'linear': SolverRole('general', 'sparse_direct', precisions=('double',),
-                         setting_choices={'back_end': ('auto', 'scipy_splu', 'cudss') + HOST_DIRECT_DOUBLE_BACK_ENDS}),
-    'eigen': eigen_role(EIGEN_STUDIES)}
+                         setting_choices={'back_end': ('auto', 'scipy_splu', 'cudss') + HOST_DIRECT_DOUBLE_BACK_ENDS},
+                         flat_operator=True),   # a film on a surface, in a 3D model too
+    'eigen': eigen_role(EIGEN_STUDIES, flat_operator=True)}
 
 _SCALARS = {'film_area': 'coated area [m^2]', 'film_volume': 'liquid in the film [m^3]',
             'mean_thickness': 'volume / area [m]', 'min_thickness': 'smallest thickness [m]',

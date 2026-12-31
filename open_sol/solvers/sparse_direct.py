@@ -23,10 +23,10 @@ every right-hand side) or the device (cuSOLVER QR 'cusolver_qr', one factorisati
 # 'auto' -> PARDISO, or MUMPS without pydiso (cpu backend, host_direct.automatic_library; 'the library' below): a
 # SparseDirectSolver 'auto' runtime stays undecided (back_end answers 'scipy_splu' without keeping it) until an entry
 # point that knows the operator size (check_size, factorize, factorize_host, pencil, factorize_values, hint_unknowns)
-# decides once: the library from AUTO_HOST_MIN_UNKNOWNS, else 'scipy_splu'; a HOST_DIRECT_REFUSALS refusal then
-# switches it to SuperLU for good (fall_back, as B1b). A caller that branches on back_end before factorising hints first
-# (host_fdfd, system_fem, DiffusionDirectSolver), else it picks the SuperLU branch and the factorisation then runs the
-# decided back end with those options. Solve-time refusals of a deferred check (HostPencil refreshes) are not caught
+# decides once: the library from AUTO_HOST_MIN_UNKNOWNS (2D / 3D), else 'scipy_splu'; a HOST_DIRECT_REFUSALS refusal
+# then switches it to SuperLU for good (fall_back, as B1b). A caller that branches on back_end before factorising hints
+# first (host_fdfd, system_fem, DiffusionDirectSolver), else it picks the SuperLU branch and the factorisation then runs
+# the decided back end with those options. Solve-time refusals of a deferred check (HostPencil refreshes) are not caught
 # (fdfd fell_back_to_superlu: cuDSS only). Validation and the time recipe ask expected_back_end with the role's unknowns
 # (priced on the profile's curves of that library). Eigen solvers decide their 'auto' by a rule of their own
 # (arpack_shift_invert.AUTO_EIGEN_MIN_UNKNOWNS). No fallback to SuperLU (fall_back raises or re-raises) above
@@ -43,9 +43,9 @@ from .cudss_factor import (ACCEPT_RESIDUAL, BACKWARD_ERROR_TOLERANCE, CUDSS_REFU
                            CudssFactorization, CudssSingularError, canonical_csr, csr_rows, cudss_available,
                            is_cudss_factor, relative_asymmetry, release_factor, reusable)
 from .host_direct import (HOST_DIRECT_BACK_ENDS, HOST_DIRECT_MIXED_BACK_ENDS, HOST_DIRECT_REFUSALS,
-                          automatic_library, host_direct_available, host_direct_factorization,
-                          host_direct_values_factorization, is_host_direct_factor, limited_blas_threads, missing_text,
-                          scaled_values)
+                          NonFiniteOperatorError, automatic_library, automatic_takes_library, host_direct_available,
+                          host_direct_factorization, host_direct_values_factorization, is_host_direct_factor,
+                          limited_blas_threads, missing_text, non_finite_error, scaled_values)
 
 CUDSS_BACK_ENDS = ('cudss', 'cudss_mixed')
 BACK_ENDS = ('scipy_splu', 'cusolver_qr') + CUDSS_BACK_ENDS + HOST_DIRECT_BACK_ENDS
@@ -77,14 +77,19 @@ SUPERLU_BLAS_THREADS = 1
 # to 2x), transposed solves unchanged, solutions equal to 1e-13; smaller factors gain nothing and the per-call limit
 # cost up to 17 % of their ~25 us solves
 SUPERLU_SOLVE_BLAS_MIN_ENTRIES = 250_000
-# 'auto' on the cpu backend takes PARDISO, or MUMPS without pydiso, for an operator of at least this many unknowns
-# (module header). Measured 2026-12-01 (24-thread Raptor Lake, MKL 2025.3; SuperLU at 1 thread, PARDISO at 8 / 16), each
-# run's own factor and solve counts: below 1e4 SuperLU 2 - 7x faster (PARDISO's ~2 - 5 ms analysis), 1e4 - 5e4 even (0.3
-# - 1.4x), from 1.2e5 PARDISO 2 - 30x faster (FDFD 2D 2.1x, plane-strain statics 3.4x, solid sweeps 4 - 12x, BOR 30x)
-# MUMPS (python-mumps 0.0.6, 4-core x86-64, one thread, grid operators), factor + one solve against SuperLU: 2D scalar
-# 0.7x at 1e5 and 0.8x at 2.5e5 (0.2 s lost), two components 1.5 - 2x faster, 3D 5 - 6x at 4.6e4 and growing; a
-# refactorisation 2 - 5x (2D) to 10x (3D) faster, residuals alike. One limit serves both libraries
-AUTO_HOST_MIN_UNKNOWNS = 100_000
+# 'auto' on the cpu backend takes PARDISO, or MUMPS without pydiso, for an operator of at least this many unknowns in 2D
+# / 3D (auto_takes_library; 3D: element meshes and grids alike). Measured on one thread (x86-64 server, MKL 2026.2,
+# MUMPS 5.8.2 + OpenBLAS) against SuperLU in the order it runs with, factor + one solve; SuperLU's time over the
+# library's:
+# - 3D (quadratic heat, solid and piezo tetrahedra, Nedelec light, 7-point and Yee grids): 0.6 - 1.6 at 1e3 - 4e3 rows
+#   (a few ms), 0.9 - 2.9 at 4e3 - 6e3, 1.7 - 4.8 at 1.6e4 - 3e4, 2.1 - 7 above; a refactorisation 2 - 10
+# - 2D (triangles, grids): MUMPS 0.5 - 0.7 for one unknown per node, 0.9 - 1.1 for two, PARDISO 0.6 - 1.3, both from 1e4
+#   to 2.8e5 rows without a trend. A refactorisation gains 1.2 - 2.4, the factor takes half the memory at any size, and
+#   on 8 threads PARDISO took 2 - 30 x less from 1.2e5: the limit stays where a model lasts seconds
+AUTO_HOST_MIN_UNKNOWNS = {2: 100_000, 3: 5_000}
+# Resolved-values key of an 'auto' on the cpu backend whose operator fills a volume: 3 (schema.auto_back_end_values;
+# missing: 2)
+AUTO_DIMENSIONS_KEY = 'auto_dimensions'
 HUB_ROW = 20.0   # entries over the median row's from which an expected order (SuperLUOrdering) takes a row last
 # A SuperLU factor of an earlier operator at the same omega (thermo-optic Picard step: A changes slightly) serves as
 # GMRES preconditioner while GMRES reaches RECYCLE_RTOL (true residual ||b - A x|| / ||b||) within this many iterations;
@@ -112,13 +117,27 @@ def scipy_available() -> bool:
     return importlib.util.find_spec('scipy') is not None
 
 
-def expected_back_end(choice, backend='gpu', n_unknowns=None) -> str:
+def auto_takes_library(n_unknowns, dimensions=2) -> bool:
+    """Whether a cpu 'auto' takes automatic_library() for n_unknowns rows in `dimensions` (AUTO_HOST_MIN_UNKNOWNS)."""
+    return automatic_takes_library(n_unknowns, AUTO_HOST_MIN_UNKNOWNS[3 if dimensions == 3 else 2], dimensions)
+
+
+def auto_limits_text() -> str:
+    """AUTO_HOST_MIN_UNKNOWNS for a help text, after 'takes ... for solves'."""
+    return f'from {AUTO_HOST_MIN_UNKNOWNS[3]:,} unknowns in 3D and {AUTO_HOST_MIN_UNKNOWNS[2]:,} in 2D'
+
+
+def expected_back_end(choice, backend='gpu', n_unknowns=None, dimensions=None) -> str:
     """Back end a back_end choice resolves to on this machine, without raising (CPU, estimators / validation): 'auto' ->
     'scipy_splu' when scipy is installed or on the cpu backend, else 'cusolver_qr' (never a cuDSS back end); with
-    n_unknowns, the cpu 'auto' -> PARDISO / MUMPS rule (module header): size rules and time estimates pass them."""
+    n_unknowns, the cpu 'auto' -> PARDISO / MUMPS rule (module header): size rules and time estimates pass them.
+    choice: the name, or the resolved values of a sparse_direct solver ({}: 'auto'), which also know the dimensions of
+    its operator (AUTO_DIMENSIONS_KEY; a bare name: 2 unless given)."""
+    if isinstance(choice, dict):
+        dimensions = choice.get(AUTO_DIMENSIONS_KEY, 2) if dimensions is None else dimensions
+        choice = choice.get('back_end', 'auto')
     if choice == 'auto':
-        if (backend == 'cpu' and n_unknowns is not None and n_unknowns >= AUTO_HOST_MIN_UNKNOWNS
-                and automatic_library()):
+        if backend == 'cpu' and n_unknowns is not None and auto_takes_library(n_unknowns, dimensions or 2):
             return automatic_library()
         return 'scipy_splu' if scipy_available() or backend == 'cpu' else 'cusolver_qr'
     return choice
@@ -784,7 +803,7 @@ def _superlu_factorization(host_csc, value_dtype=np.complex128, ordering=None,
                            pivot_threshold=_SPLU_PIVOT_THRESHOLD) -> Factorization:
     """scipy_splu Factorization of a complex128 (or float64) scipy CSC operator: SuperLU factor plus its L + U host
     bytes; with ordering, host_csc is already permuted by it and SuperLU keeps its index order."""
-    host_lu = _host_superlu(host_csc, pre_ordered=ordering is not None, pivot_threshold=pivot_threshold)
+    host_lu = _host_superlu(host_csc, pre_ordered=ordering is not None, pivot_threshold=pivot_threshold, rows=ordering)
     # SuperLU.nnz counts the L + U store as is; the .L / .U getters would build (and cache) CSC copies of both factors.
     # ~20 B per entry = complex128 value + int32 row index (12 B for float64).
     entry_bytes = 12 if value_dtype == np.float64 else 20
@@ -860,10 +879,11 @@ class CheckedSuperLU:
     relative residual <= ACCEPT_RESIDUAL or backward error <= BACKWARD_ERROR_TOLERANCE). On a miss every solve gets one
     refinement step if that is enough (_SPLU_REFINABLE_ERROR), else the matrix is factorised again with
     _SPLU_STRICTER_THRESHOLDS in turn (told in the run's log); SuperLUAccuracyError when partial pivoting misses too.
-    Later solves are not checked."""
+    Later solves are not checked. rows: the caller's number of each row of matrix, for error texts (None: its own)."""
 
-    def __init__(self, matrix, pivot_threshold, column_order):
-        self._lu = _scipy_splu(matrix, pivot_threshold, column_order)   # sums duplicates and sorts matrix in place
+    def __init__(self, matrix, pivot_threshold, column_order, rows=None):
+        self._rows = rows
+        self._lu = _scipy_splu(matrix, pivot_threshold, column_order, rows)   # sums duplicates, sorts matrix in place
         self._threshold, self._column_order = pivot_threshold, column_order
         # until the check (after it: only for refinement). Own values: callers may refill theirs before the first solve
         self._matrix = type(matrix)((matrix.data.copy(), matrix.indices, matrix.indptr), shape=matrix.shape, copy=False)
@@ -933,12 +953,18 @@ class CheckedSuperLU:
         for threshold in (self._threshold, *(limit for limit in _SPLU_STRICTER_THRESHOLDS if limit > self._threshold)):
             if threshold != self._threshold:
                 self._lu = None   # release the rejected factor first
-                self._lu = _scipy_splu(self._matrix, threshold, self._column_order if threshold < 1.0 else 'COLAMD')
+                self._lu = _scipy_splu(self._matrix, threshold, self._column_order if threshold < 1.0 else 'COLAMD',
+                                       self._rows)
                 self._threshold = threshold
                 self.n_repeats += 1
                 solution = self._lu.solve(rhs, trans=trans)
             error = self._backward_error(one(rhs), one(solution), trans)
-            first = error if first is None else first
+            if first is None:
+                first = error
+                unusable = None if math.isfinite(error) else non_finite_error(self._matrix.data, self._matrix.indices,
+                                                                              self._rows)
+                if unusable is not None:
+                    raise unusable
             if BACKWARD_ERROR_TOLERANCE < error <= _SPLU_REFINABLE_ERROR:
                 solution = self._refinement(rhs, solution, trans)
                 error = self._backward_error(one(rhs), one(solution), trans)
@@ -969,21 +995,27 @@ class CheckedSuperLU:
         warnings.warn(text, RuntimeWarning, stacklevel=2)
 
 
-def _scipy_splu(matrix, pivot_threshold, column_order):
+def _scipy_splu(matrix, pivot_threshold, column_order, rows=None):
     try:
         import scipy.sparse.linalg
     except ImportError as exc:
         raise ImportError(f"the 'scipy_splu' solver could not import scipy ({exc}); {_SCIPY_ALTERNATIVES}") from exc
     options = {} if pivot_threshold >= 1.0 else {'SymmetricMode': True}
     with limited_blas_threads(SUPERLU_BLAS_THREADS):   # after the scipy import: the pool lookup sees _superlu
-        return scipy.sparse.linalg.splu(matrix, permc_spec=column_order, diag_pivot_thresh=pivot_threshold,
-                                        options=options)
+        try:
+            return scipy.sparse.linalg.splu(matrix, permc_spec=column_order, diag_pivot_thresh=pivot_threshold,
+                                            options=options)
+        except RuntimeError as error:   # 'Factor is exactly singular'
+            unusable = non_finite_error(matrix.data, matrix.indices, rows)
+            if unusable is not None:
+                raise unusable from error
+            raise
 
 
-def _host_superlu(host_csc, pre_ordered=False, pivot_threshold=_SPLU_PIVOT_THRESHOLD) -> CheckedSuperLU:
+def _host_superlu(host_csc, pre_ordered=False, pivot_threshold=_SPLU_PIVOT_THRESHOLD, rows=None) -> CheckedSuperLU:
     """Checked scipy SuperLU of a host scipy CSC operator with the FDFD ordering / pivot options (pre_ordered: the
     caller's symmetric permutation, kept by permc_spec NATURAL; pivot_threshold 0: the diagonal whenever nonzero; 1:
-    partial pivoting, in COLAMD's order whatever the caller's)."""
+    partial pivoting, in COLAMD's order whatever the caller's; rows: CheckedSuperLU's)."""
     # The Helmholtz matrix is structurally symmetric (5-point stencil; pinned rows and columns alike) except for the
     # first cell of a non-periodic axis, whose row A1 leaves without that axis's coupling, so SuperLU's minimum-degree
     # ordering on A^T + A fits it better than the default COLAMD for unsymmetric patterns (the cross-section mode
@@ -991,7 +1023,7 @@ def _host_superlu(host_csc, pre_ordered=False, pivot_threshold=_SPLU_PIVOT_THRES
     # the low threshold keeps the (dominant) diagonal pivots; with the default threshold 1 off-diagonal row swaps break
     # the ordering and add fill (SuperLU user guide, symmetric mode).
     return CheckedSuperLU(host_csc.tocsc(), pivot_threshold, 'COLAMD' if pivot_threshold >= 1.0 else
-                          'NATURAL' if pre_ordered else 'MMD_AT_PLUS_A')
+                          'NATURAL' if pre_ordered else 'MMD_AT_PLUS_A', rows)
 
 
 def superlu_solve(host_lu, rhs, trans='N'):
@@ -1038,10 +1070,10 @@ class SparseDirectSolver:
     operators) hold their own. fallback_back_end ('scipy_splu' when 'auto' resolved to cuDSS, B1b): a cuDSS refusal
     (CUDSS_REFUSALS) switches the runtime to it for good and the factorisation is redone there (fall_back). setting:
     the node setting the texts name ('factorization' for arpack_shift_invert's private runtime). pivoting (PIVOTING):
-    the pivot threshold of its host SuperLU factors."""
+    the pivot threshold of its host SuperLU factors. dimensions 3: 'auto' decides by the 3D limit."""
 
     def __init__(self, back_end='auto', label=None, backend='gpu', fallback_back_end=None, setting='back_end',
-                 pivoting='auto'):
+                 pivoting='auto', dimensions=2):
         if back_end not in LINEAR_SOLVER_CHOICES:
             raise ValueError(f"back_end must be one of {', '.join(LINEAR_SOLVER_CHOICES)}, got {back_end!r}")
         if backend not in ('gpu', 'cpu'):
@@ -1050,6 +1082,7 @@ class SparseDirectSolver:
             raise ValueError(f"fallback_back_end must be None or 'scipy_splu', got {fallback_back_end!r}")
         if pivoting not in PIVOTING:
             raise ValueError(f"pivoting must be one of {', '.join(PIVOTING)}, got {pivoting!r}")
+        self.dimensions = 3 if dimensions == 3 else 2   # of its operators: the size rule of 'auto'
         self.pivoting = pivoting
         self.pivot_threshold = PIVOTING[pivoting]
         self.backend = backend   # 'cpu': factorize takes scipy operators, solves are numpy (host_arrays)
@@ -1104,6 +1137,7 @@ class SparseDirectSolver:
         self.host_direct_single_residual = None
         self.n_host_direct_double_fallbacks = 0
         self.host_direct_threads = None
+        self.host_direct_factor_flops = None   # MUMPS: operations of the last factorisation, by its analysis
 
     @property
     def back_end(self) -> str:
@@ -1122,13 +1156,14 @@ class SparseDirectSolver:
 
     def hint_unknowns(self, n_unknowns) -> None:
         """Decide an undecided cpu 'auto' from the size of its operator (once; later hints change nothing):
-        automatic_library() from AUTO_HOST_MIN_UNKNOWNS, SuperLU below, a refusal then falling back (fall_back)."""
+        automatic_library() from AUTO_HOST_MIN_UNKNOWNS of its dimensions, SuperLU below, a refusal then falling back
+        (fall_back)."""
         if not self._auto_size_pending or self._back_end is not None:
             return
         resolved = resolve_back_end(self.back_end_choice, self.backend)
         self._auto_size_pending = False
         self.auto_decided_unknowns = int(n_unknowns)
-        if resolved == 'scipy_splu' and int(n_unknowns) >= AUTO_HOST_MIN_UNKNOWNS:
+        if resolved == 'scipy_splu' and auto_takes_library(n_unknowns, self.dimensions):
             resolved = automatic_library()
             self.fallback_back_end = 'scipy_splu'
         self._back_end = resolved
@@ -1227,12 +1262,13 @@ class SparseDirectSolver:
         refusal of an operator within SPLU_LIMIT_UNKNOWNS; True when it switched (warned; the caller redoes its
         factorisation, SuperLU now), else False (re-raise). RuntimeError (the remedy, from the refusal) when the
         fallback_refusal hook refuses SuperLU for this operator (A4). singular False: a CudssSingularError is no reason
-        (re-raise)."""
+        (re-raise); a NonFiniteOperatorError never is."""
         import warnings
         from .direct_estimates import SPLU_LIMIT_UNKNOWNS   # the estimate rules import this module
         refusals = (CUDSS_REFUSALS if self._back_end in CUDSS_BACK_ENDS
                     else HOST_DIRECT_REFUSALS if self._back_end in HOST_DIRECT_BACK_ENDS else ())
         if (self.fallback_back_end is None or not refusals or not isinstance(error, refusals)
+                or isinstance(error, NonFiniteOperatorError)
                 or (not singular and isinstance(error, CudssSingularError))
                 or int(n_unknowns) > SPLU_LIMIT_UNKNOWNS):
             return False
@@ -1489,6 +1525,7 @@ class SparseDirectSolver:
             self.host_direct_single_residual = factor.single_residual
             self.n_host_direct_double_fallbacks += int(factor.last_double_fallback)
             self.host_direct_threads = factor.threads
+            self.host_direct_factor_flops = factor.factor_flops
         elif factor.back_end == 'scipy_splu':
             self.n_superlu_factors += 1
             if isinstance(factor._host_lu, CheckedSuperLU):
@@ -1538,5 +1575,6 @@ class SparseDirectSolver:
                             host_direct_refinement_steps=self.host_direct_refinement_steps,
                             host_direct_single_residual=self.host_direct_single_residual,
                             host_direct_double_fallbacks=self.n_host_direct_double_fallbacks,
-                            host_direct_threads=self.host_direct_threads)
+                            host_direct_threads=self.host_direct_threads,
+                            host_direct_factor_flops=self.host_direct_factor_flops)
         return counters

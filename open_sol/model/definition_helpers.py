@@ -500,8 +500,9 @@ def linear_back_end_at(context, unknowns):
     'auto' as the run decides it: sparse_direct.expected_back_end); None without a back_end setting."""
     from ..solvers.sparse_direct import expected_back_end   # numpy only at module level
     resolved = (context.solvers or {}).get('linear')
-    choice = None if resolved is None else resolved.values.get('back_end')
-    return None if choice is None else expected_back_end(choice, solver_backend(context.spec), int(unknowns))
+    if resolved is None or resolved.values.get('back_end') is None:
+        return None
+    return expected_back_end(resolved.values, solver_backend(context.spec), int(unknowns))
 
 
 def linear_host_direct_at(context, unknowns):
@@ -714,7 +715,7 @@ def superlu_sized(vctx, physics_spec, unknowns, role='linear', symmetric=True) -
     resolved = solvers.get(role)
     if resolved is None or 'back_end' not in resolved.values:
         return True
-    return (expected_back_end(resolved.values['back_end'], solver_backend(vctx.spec), unknowns)
+    return (expected_back_end(resolved.values, solver_backend(vctx.spec), unknowns)
             not in SELF_GUARDED_BACK_ENDS)
 
 
@@ -779,7 +780,8 @@ STEPPER_ROLE = SolverRole('general', 'explicit_kernels', precisions=('single', '
 HALF_STORAGE_STEPPER_ROLE = SolverRole('general', 'explicit_kernels', precisions=('single', 'half_storage'))
 
 
-def eigen_role(studies=(), mixed_factorization=False, auto_factorizations=None, block_eigen=False):
+def eigen_role(studies=(), mixed_factorization=False, auto_factorizations=None, block_eigen=False,
+               flat_operator=False):
     """'eigen' SolverRole (arpack_shift_invert by default) used in `studies` (() = every study); block_eigen: a real
     symmetric pencil whose physics also runs the factor-free 'block_eigen' solver (opt-in, precisions double / mixed:
     operator class 'spd'; solid_mechanics_3d on brick meshes); factorization
@@ -788,7 +790,8 @@ def eigen_role(studies=(), mixed_factorization=False, auto_factorizations=None, 
     solid_mechanics_3d on tetrahedra, refined to full accuracy; em_modes, whose triangle pencil is Rayleigh-polished:
     its validation refuses tensor meshes); the host direct factorizations (MUMPS / PARDISO) always, their mixed ones
     likewise only with mixed_factorization. auto_factorizations: {grid kind: cuDSS factorization} an 'auto'
-    factorization becomes on the gpu with nvmath-python (the runtime falls back to superlu, B1b); other grids: superlu."""
+    factorization becomes on the gpu with nvmath-python (the runtime falls back to superlu, B1b); other grids: superlu.
+    flat_operator: SolverRole's."""
     factorizations = (('auto', 'superlu', 'cudss') + HOST_DIRECT_DOUBLE_BACK_ENDS
                       + ((('cudss_mixed',) + HOST_DIRECT_MIXED_BACK_ENDS) if mixed_factorization else ()))
     return SolverRole('spd' if block_eigen else 'general', 'arpack_shift_invert', studies=tuple(studies),
@@ -798,7 +801,8 @@ def eigen_role(studies=(), mixed_factorization=False, auto_factorizations=None, 
                       opt_in_types=('block_eigen',) if block_eigen else (),
                       # block_eigen mixed runs the physics' own float32 multigrid (solver_misfit / resolved_solvers
                       # would else refuse it or drop it to jacobi); arpack has no preconditioner setting
-                      mixed_preconditioners=('jacobi', 'multigrid') if block_eigen else ('jacobi',))
+                      mixed_preconditioners=('jacobi', 'multigrid') if block_eigen else ('jacobi',),
+                      flat_operator=flat_operator)
 
 
 def resolved_back_end(solvers):

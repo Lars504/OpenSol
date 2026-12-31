@@ -663,7 +663,7 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
             host_items.append((kept_host, amg.kept_host_bytes(cells)))
     if direct:   # solvers.diffusion_direct.DiffusionDirectSolver: one factor per assembly, the previous one dropped
         from ..solvers import host_direct   # numpy only (a function-level exception of the core rule)
-        direct = host_direct.sized_direct(direct, cells)
+        direct = host_direct.sized_direct(direct, cells, dimensions)
         if direct in host_direct.HOST_DIRECT_BACK_ENDS:   # real SPD: PARDISO Cholesky / MUMPS LDL^T
             mixed_factor = host_direct.host_direct_precision(direct) == 'mixed'
             host_items.append((f"host {host_direct.factor_label(direct)} factor "

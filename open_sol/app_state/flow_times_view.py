@@ -61,6 +61,7 @@ COUNTER_LABELS = {
     'host_direct_single_residual': 'Residual of the single precision factorisation (PARDISO, MUMPS)',
     'host_direct_double_fallbacks': 'Factorisations repeated in double precision (PARDISO, MUMPS)',
     'host_direct_threads': 'Processor threads (PARDISO, MUMPS)',
+    'host_direct_factor_flops': 'Arithmetic operations of a factorisation (MUMPS)',
     'eigen_solves': 'Eigenvalue searches', 'eigen_factorizations': 'Factorisations',
     'operator_applications': 'Solves with the factorisation during the search',
     'eigen_unconverged': 'Eigenvalues that did not reach the tolerance', 'eigen_seconds': 'Time in searches',
@@ -75,7 +76,8 @@ COUNTER_LABELS = {
     'eigen_cudss_reused_orderings': 'Orderings used again (cuDSS)', 'eigen_cudss_plan_seconds': 'Time in plans (cuDSS)',
     'eigen_factor_symmetric': 'Symmetric factorisation',
     'eigen_host_direct_analyses': 'Orderings made (PARDISO, MUMPS)',
-    'eigen_host_direct_threads': 'Processor threads (PARDISO, MUMPS)', 'eigen_iterations': 'Iterations',
+    'eigen_host_direct_threads': 'Processor threads (PARDISO, MUMPS)',
+    'eigen_factor_flops': 'Arithmetic operations of a factorisation (MUMPS)', 'eigen_iterations': 'Iterations',
     'eigen_single_iterations': 'Iterations in single precision', 'eigen_double_iterations': 'Iterations in double '
     'precision', 'mass_applications': 'Products with the mass matrix',
     'preconditioner_applications': 'Uses of the preconditioner', 'eigen_dense_solves': 'Small dense eigen solves',

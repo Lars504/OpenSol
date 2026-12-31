@@ -65,6 +65,9 @@ class SolverRole:
     # unknowns of the role's direct operator per window cell (1: cell-centred diffusion) or, above 1, per mesh node (2D
     # solid Q1: 2); the host direct size rule and the fit guard count with it (definition_helpers.direct_unknowns)
     direct_components: int = 1
+    # its operator lives on a surface or a cross-section in a 3D model too (superfluid films, mode sections): the size
+    # rule of an 'auto' on the cpu backend is the 2D one (schema.auto_back_end_values)
+    flat_operator: bool = False
 
     def automatic(self, backend, grid, study) -> tuple:
         """(SolverType name, settings dict) Automatic resolves to in the study on the backend and grid kind: the

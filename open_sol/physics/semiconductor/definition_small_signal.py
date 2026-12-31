@@ -271,7 +271,7 @@ def small_signal_back_end(context, unknowns, newton_back_end) -> str:
         return newton_back_end
     linear = context.solvers.get('linear')
     return ('scipy_splu' if linear is None else
-            expected_back_end(linear.values.get('back_end', 'auto'), 'cpu', n_unknowns=int(unknowns)))
+            expected_back_end(linear.values, 'cpu', n_unknowns=int(unknowns)))
 
 
 def small_signal_steps(context, unknowns, back_end, labels, priced) -> tuple:

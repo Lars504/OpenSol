@@ -1464,9 +1464,9 @@ PRESSURE_ACOUSTICS = PhysicsType(
                 'join each factorisation). Complex Lagrange P2 / P1 on '
                 'triangles (planar or axisymmetric) or tetrahedra (3D). K and M are assembled once; each frequency is '
                 "one complex symmetric factorisation by the linear role (back_end 'auto': cudss_mixed on the gpu "
-                'backend with nvmath-python, pardiso on the cpu backend with pydiso from 1e5 unknowns, else host '
-                'SuperLU; MUMPS opt-in). Outer faces default to sound hard; the symmetry / antisymmetry features make '
-                'outer faces even / odd model mirror '
+                'backend with nvmath-python, pardiso (pydiso) or mumps (python-mumps) on the cpu backend from the '
+                "sizes of sparse_direct's back_end help, else host SuperLU). Outer faces default to sound hard; "
+                'the symmetry / antisymmetry features make outer faces even / odd model mirror '
                 'planes (sound hard / soft); boundary features act on the window edge of outer faces and on object '
                 'outlines (2D) / interfaces (3D). Probe and surface series per frequency are complex: <c>_re / _im / '
                 '_abs / _phase. v_* = j grad p / (omega rho) per element. The structure_coupling feature solves '
