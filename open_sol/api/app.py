@@ -23,7 +23,8 @@ def run_app(model, out_dir, values=None, progress=None, backend=None, max_wall_t
     the input defaults (model.app.app_values: ValueError for a name that is no input or a value out of range), the run
     directory out_dir (summary.json, log.txt, model.json of the run spec; no arrays), the images in out_dir/app and
     app_result.json = the returned record {'title', 'status', 'message', 'inputs', 'values', 'images', 'errors',
-    'out_dir'} (images: {name: {'label', 'path'}}; errors: per output, plus 'run' for a run that did not complete)."""
+    'memory_shortage', 'out_dir'} (images: {name: {'label', 'path'}}; errors: per output, plus 'run' for a run that did
+    not complete; memory_shortage: as in summary.json, None unless only too little free memory stopped it)."""
     spec = _as_spec(model)
     require_app(spec)
     inputs = app_values(spec, values)
@@ -44,7 +45,8 @@ def _run_record(spec, inputs, results, image_dir):
     message under errors['run'])."""
     summary = results.summary()
     record = {'title': app_title(spec), 'status': results.status, 'message': summary.get('message') or '',
-              'inputs': dict(inputs), 'values': {}, 'images': {}, 'errors': {}}
+              'inputs': dict(inputs), 'values': {}, 'images': {}, 'errors': {},
+              'memory_shortage': summary.get('memory_shortage')}
     if results.status not in ('completed', 'partial') or results.session is None:
         record['errors']['run'] = (f"the run ended {results.status}"
                                    + (f": {record['message']}" if record['message'] else '') + ' (see log.txt)')

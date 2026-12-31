@@ -8,48 +8,48 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/api/: lines 60-75
 - open_sol/app_state/: lines 77-130
 - open_sol/circuit/: lines 132-146
-- open_sol/core/: lines 148-234
-- open_sol/coupling/: lines 236-314
-- open_sol/fem/: lines 316-431
-- open_sol/gui/: lines 433-469
-- open_sol/io/: lines 471-480
-- open_sol/laser/: lines 482-489
-- open_sol/materials/: lines 491-560
-- open_sol/mesh_study/: lines 562-572
-- open_sol/method_compare/: lines 574-583
-- open_sol/model/: lines 585-749
-- open_sol/photonic_circuit/: lines 751-770
-- open_sol/photonic_link/: lines 772-786
-- open_sol/physics/: lines 788-792
-- open_sol/physics/acoustics/: lines 794-847
-- open_sol/physics/ale/: lines 849-855
-- open_sol/physics/em/: lines 857-1009
-- open_sol/physics/em/solvers/: lines 1011-1035
-- open_sol/physics/em3d/: lines 1037-1134
-- open_sol/physics/eme/: lines 1136-1157
-- open_sol/physics/fluid/: lines 1159-1190
-- open_sol/physics/heat/: lines 1192-1236
-- open_sol/physics/magnetic/: lines 1238-1404
-- open_sol/physics/mechanics/: lines 1406-1697
-- open_sol/physics/membrane/: lines 1699-1735
-- open_sol/physics/migration/: lines 1737-1745
-- open_sol/physics/moisture/: lines 1747-1755
-- open_sol/physics/nlfd/: lines 1757-1790
-- open_sol/physics/particles/: lines 1792-1800
-- open_sol/physics/pde/: lines 1802-1814
-- open_sol/physics/potential/: lines 1816-1909
-- open_sol/physics/semiconductor/: lines 1911-1983
-- open_sol/physics/species/: lines 1985-1994
-- open_sol/physics/superfluid/: lines 1996-2126
-- open_sol/plane_wave/: lines 2128-2134
-- open_sol/quantum/: lines 2136-2153
-- open_sol/quantum_well/: lines 2155-2162
-- open_sol/rcwa/: lines 2164-2173
-- open_sol/solvers/: lines 2175-2204
-- open_sol/thin_film/: lines 2206-2212
-- open_sol/times_report/: lines 2214-2222
-- open_sol/viz/: lines 2224-2243
-- open_sol/web/: lines 2245-2284
+- open_sol/core/: lines 148-235
+- open_sol/coupling/: lines 237-315
+- open_sol/fem/: lines 317-432
+- open_sol/gui/: lines 434-470
+- open_sol/io/: lines 472-481
+- open_sol/laser/: lines 483-490
+- open_sol/materials/: lines 492-561
+- open_sol/mesh_study/: lines 563-573
+- open_sol/method_compare/: lines 575-584
+- open_sol/model/: lines 586-751
+- open_sol/photonic_circuit/: lines 753-772
+- open_sol/photonic_link/: lines 774-788
+- open_sol/physics/: lines 790-794
+- open_sol/physics/acoustics/: lines 796-849
+- open_sol/physics/ale/: lines 851-857
+- open_sol/physics/em/: lines 859-1011
+- open_sol/physics/em/solvers/: lines 1013-1037
+- open_sol/physics/em3d/: lines 1039-1136
+- open_sol/physics/eme/: lines 1138-1159
+- open_sol/physics/fluid/: lines 1161-1192
+- open_sol/physics/heat/: lines 1194-1238
+- open_sol/physics/magnetic/: lines 1240-1406
+- open_sol/physics/mechanics/: lines 1408-1701
+- open_sol/physics/membrane/: lines 1703-1739
+- open_sol/physics/migration/: lines 1741-1749
+- open_sol/physics/moisture/: lines 1751-1759
+- open_sol/physics/nlfd/: lines 1761-1794
+- open_sol/physics/particles/: lines 1796-1804
+- open_sol/physics/pde/: lines 1806-1818
+- open_sol/physics/potential/: lines 1820-1913
+- open_sol/physics/semiconductor/: lines 1915-1987
+- open_sol/physics/species/: lines 1989-1998
+- open_sol/physics/superfluid/: lines 2000-2130
+- open_sol/plane_wave/: lines 2132-2138
+- open_sol/quantum/: lines 2140-2157
+- open_sol/quantum_well/: lines 2159-2166
+- open_sol/rcwa/: lines 2168-2177
+- open_sol/solvers/: lines 2179-2208
+- open_sol/thin_film/: lines 2210-2216
+- open_sol/times_report/: lines 2218-2226
+- open_sol/viz/: lines 2228-2247
+- open_sol/web/: lines 2249-2288
 
 ## open_sol/
 
@@ -195,6 +195,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `maxwell_stress.py`: Maxwell-stress force densities of a field pair (F, G) = (H, B) magnetic or (E, D) electric on a tensor grid, a triangle or a tetrahedron mesh, real instantaneous or complex peak phasors (xp-generic: numpy / cupy arrays of the field's own ...
 - `memory_estimate.py`: CPU memory estimates made before a build (E8): MemoryEstimate, combine and the shared per-cell counters
 - `memory_guard.py`: The memory guards of the direct factors during a run and their override: with solver_defaults.memory_check 'warning' (guards_overridden, entered by run_study) a factor whose library expects it to be too large starts with a warning.
+- `memory_shortage.py`: NotEnoughMemoryError: common base of every refusal or failure for which too little memory (host RAM or GPU) is the only reason; MemoryShortage: its numbers as run records keep them
 - `mesh.py`: Physics-neutral non-uniform meshing with geometry-aware refinement (cell spacings for any solver).
 - `metric.py`: Coordinate metric of the 2D window (numpy only, GUI-thread safe): the Domain's in-plane grid (Coordinates: Cartesian or polar) times the solve's out-of-plane reduction (planar or axisymmetric) gives exact, separable face areas, physical ...
 - `mirror.py`: Mirror planes on the window edge (symmetry 2.5): the model's mirror faces, the image sign of a field component, the total factor of a selection touching a plane, TFSF boxes opening onto a plane, the unfolded copy of a field and the ...
@@ -610,6 +611,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `describe_brief.py`: Short views of the API reference (describe(topic, brief=True), and what the command shows of a long text): one line per part of a topic, params by name with unit and default, and without a topic every topic in one line.
 - `describe_goals.py`: The chapter 'goals' of the API reference: which physics type, study and features belong together for a goal ('how long does a vortex stay'), one table per family of goals, every name checked against the registry.
 - `describe_search.py`: Looking things up in the API reference without its exact topic name: a bare or partial name ('flux_monitor', 'heat.convection.h'), a name spelled otherwise, or words ('vortex trap light'), ranked over names, labels, help texts, result ...
+- `describe_solvers.py`: describe <physics type>.solvers: the solver roles of one physics type, what Automatic picks and when, and the solver types with the back ends each role takes; all of it read from the registry (SolverRole, SolverType, solver_misfit).
 - `describe_tools.py`: The Python tools of the package for describe: every name that a scripting package exports (its __all__), with signature and docstring, read from the source text: no package is imported and no list of names is kept here.
 - `edge_cells.py`: Cells of a 2D grid that the outline of a drawn object may cross, found from the outlines alone, and the material at the fine samples of such cells: all samples of any other cell share one material, so one of them is enough ...
 - `estimates.py`: One model's CPU estimate sequence (ModelEstimates): parameters and geometry resolved once, the used meshes, the memory estimate fitted to the budgets (plain roles), and the run-time estimates; a stage that raised keeps its message ...
@@ -1468,6 +1470,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_object_surfaces.py`: Model-layer side of fem.object_surfaces, shared by the solids on element meshes: the help text on what counts as the surface of a selected object, and the warning where a load, support, gas film or contact on an object reaches a Roller ...
 - `definition_optomechanics.py`: Model-layer definition of the solid_mechanics feature optomechanical_coupling (the vacuum g0 table of the optomechanics study): params, validation, apply, result, templates and self-tests; registered by definition.py (the templates by ...
 - `definition_piezo.py`: Model-layer pieces of the piezoelectric 2D solid (solid_mechanics with piezoelectric on: piezo.py on a tensor mesh, piezo_triangles.py on triangles): the electrode features with their loads and values of time t, the electrode_signal ...
+- `definition_piezo_mirror.py`: Model-layer rules of a piezoelectric solid with mirror planes (theory: piezo_mirror.py): which Symmetry faces the crystals allow, electrodes on planes with an odd potential, the planes handed to the solver at create
 - `definition_plate.py`: Model-layer definition of the 'plate' physics type (plate.MindlinPlatePhysics: Reissner-Mindlin MITC3 on 2D triangle meshes): settings (thickness, shear correction, eigen target, in-plane prestress, time integration), features (supports, ...
 - `definition_plate_film.py`: Model-layer pieces of the fluid film under a plate (plate_film.PlateFilm; definition_plate adds them to the plate type): the features fluid_film, film_port, film_opening and film_monitor, their validation and the estimate items.
 - `definition_plate_shell_response.py`: Model-layer pieces the plate and shell definitions share for their frequency_response study (plate_shell_response.FrequencyResponse): the loss factor of the materials, the frequency_probe and base_acceleration features, validation and ...
@@ -1540,6 +1543,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `photothermal.py`: Force of the absorbed light on the vibrations of a solid through heat: the light heats the solid, the heat spreads while the solid vibrates, and thermal expansion pushes each mode (host numpy)
 - `piezo.py`: Piezoelectric plane strain (setting piezoelectric of solid_mechanics): a nodal Q1 potential phi on the solid's own nodes, the symmetric coupled operator [[K_uu, K_uphi], [K_phiu, -K_phiphi]], electrodes, the static host SuperLU solve, the ...
 - `piezo_fem3d.py`: Piezoelectric solid_mechanics_3d on tetrahedra (setting piezoelectric): the block-layout coupled operator [[K_uu, K_uphi], [K_uphi^T, -K_phiphi]] with the potential on every window element (void ones dielectric), its massless-potential ...
+- `piezo_mirror.py`: Mirror planes of a piezoelectric solid: which class the crystals give the electric potential on a plane (even or odd), the electrodes and circuits of the unfolded structure and the mixin that hands the planes to the solvers of ...
 - `piezo_triangles.py`: PiezoSolidFEMPhysics: solid_mechanics with piezoelectric on, on a triangle mesh (planar plane strain or axisymmetric): the potential phi beside the displacement of solver_fem, electrodes with loads, static / modal / driven solves with an ...
 - `plate.py`: Reissner-Mindlin plate (type plate, definition_plate.py) on 2D triangle meshes: the flat plate in the x, y plane with deflection w along z and normal rotations (beta_x, beta_y) (in-plane displacement z beta) per node, MITC3 elements (P1 w ...
 - `plate_film.py`: Thin incompressible fluid film between a plate (type plate) and a fixed wall, coupled both ways (feature fluid_film, definition_plate_film.py): the Reynolds lubrication equation with the gap that follows the deflection, solved in one ...

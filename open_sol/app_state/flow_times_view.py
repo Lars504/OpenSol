@@ -52,14 +52,15 @@ COUNTER_LABELS = {
     'cudss_single_residual': 'Residual of the single precision factorisation (cuDSS)',
     'cudss_symmetric_factors': 'Symmetric factorisations (cuDSS)',
     'cudss_double_fallbacks': 'Factorisations repeated in double precision (cuDSS)',
-    'host_direct_analyses': 'Orderings made (PARDISO)', 'host_direct_reused_analyses': 'Orderings used again (PARDISO)',
-    'host_direct_peak_bytes': 'Main memory at its peak (PARDISO)',
-    'host_direct_lu_entries': 'Stored numbers in the factorisation (PARDISO)',
-    'host_direct_symmetric_factors': 'Symmetric factorisations (PARDISO)',
-    'host_direct_refinement_steps': 'Refinement steps (PARDISO)',
-    'host_direct_single_residual': 'Residual of the single precision factorisation (PARDISO)',
-    'host_direct_double_fallbacks': 'Factorisations repeated in double precision (PARDISO)',
-    'host_direct_threads': 'Processor threads (PARDISO)',
+    'host_direct_analyses': 'Orderings made (PARDISO, MUMPS)',
+    'host_direct_reused_analyses': 'Orderings used again (PARDISO, MUMPS)',
+    'host_direct_peak_bytes': 'Main memory at its peak (PARDISO, MUMPS)',
+    'host_direct_lu_entries': 'Stored numbers in the factorisation (PARDISO, MUMPS)',
+    'host_direct_symmetric_factors': 'Symmetric factorisations (PARDISO, MUMPS)',
+    'host_direct_refinement_steps': 'Refinement steps (PARDISO, MUMPS)',
+    'host_direct_single_residual': 'Residual of the single precision factorisation (PARDISO, MUMPS)',
+    'host_direct_double_fallbacks': 'Factorisations repeated in double precision (PARDISO, MUMPS)',
+    'host_direct_threads': 'Processor threads (PARDISO, MUMPS)',
     'eigen_solves': 'Eigenvalue searches', 'eigen_factorizations': 'Factorisations',
     'operator_applications': 'Solves with the factorisation during the search',
     'eigen_unconverged': 'Eigenvalues that did not reach the tolerance', 'eigen_seconds': 'Time in searches',
@@ -72,8 +73,9 @@ COUNTER_LABELS = {
     'eigen_refinement_steps': 'Refinement steps',
     'eigen_double_fallbacks': 'Factorisations repeated in double precision', 'eigen_cudss_plans': 'Plans made (cuDSS)',
     'eigen_cudss_reused_orderings': 'Orderings used again (cuDSS)', 'eigen_cudss_plan_seconds': 'Time in plans (cuDSS)',
-    'eigen_factor_symmetric': 'Symmetric factorisation', 'eigen_host_direct_analyses': 'Orderings made (PARDISO)',
-    'eigen_host_direct_threads': 'Processor threads (PARDISO)', 'eigen_iterations': 'Iterations',
+    'eigen_factor_symmetric': 'Symmetric factorisation',
+    'eigen_host_direct_analyses': 'Orderings made (PARDISO, MUMPS)',
+    'eigen_host_direct_threads': 'Processor threads (PARDISO, MUMPS)', 'eigen_iterations': 'Iterations',
     'eigen_single_iterations': 'Iterations in single precision', 'eigen_double_iterations': 'Iterations in double '
     'precision', 'mass_applications': 'Products with the mass matrix',
     'preconditioner_applications': 'Uses of the preconditioner', 'eigen_dense_solves': 'Small dense eigen solves',
@@ -108,7 +110,9 @@ COUNTER_LABELS = {
     'bias_solves': 'Static solves', 'frequency_solves': 'Frequencies solved', 'traces': 'Particle runs',
     'trace_seconds': 'Time in particle runs', 'particles': 'Particles'}
 _LIBRARIES = {'scipy_splu': 'SuperLU (scipy)', 'superlu': 'SuperLU (scipy)', 'cudss': 'cuDSS (NVIDIA)',
-              'cudss_single': 'cuDSS (NVIDIA), single precision', 'pardiso': 'PARDISO', 'auto': 'Automatic'}
+              'cudss_single': 'cuDSS (NVIDIA), single precision', 'pardiso': 'PARDISO', 'mumps': 'MUMPS',
+              'pardiso_mixed': 'PARDISO, single precision', 'mumps_mixed': 'MUMPS, single precision',
+              'auto': 'Automatic'}
 _YES_NO = ('eigen_factor_symmetric',)
 
 e = html.escape

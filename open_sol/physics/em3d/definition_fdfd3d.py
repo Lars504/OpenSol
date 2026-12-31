@@ -1125,7 +1125,7 @@ def _counted_nedelec_entries(dissection, order, unknowns):
 
 
 def _operator_factor_entries(settings_values, mesh, order, unknowns) -> float:
-    """direct_estimates.mesh_factor_entries of the Nedelec operator (counted on the built mesh, before it on a cube of
+    """direct_estimates.mesh_factor_entries of the Nedelec operator (counted on the built mesh, before it on a box of
     its vertices), its periodic axes closed."""
     from ...solvers.direct_estimates import mesh_factor_entries
     config = _boundary_config(settings_values)
@@ -1135,7 +1135,7 @@ def _operator_factor_entries(settings_values, mesh, order, unknowns) -> float:
 
 def _counted_on(mesh) -> str:
     return ('counted on the built mesh: nested dissection of the Nedelec dof sites'
-            if getattr(mesh, 'dissection', None) is not None else 'counted on a cube of the estimated elements')
+            if getattr(mesh, 'dissection', None) is not None else 'counted on a box of the estimated elements')
 
 
 def _slow_superlu_text(entries, unknowns, role='eigen'):
@@ -1461,18 +1461,13 @@ def _curl_curl_factor_scale(unknowns):
 def _nedelec_factor_work(settings_values, mesh, cudss) -> dict:
     """SolverWork sizes of a direct factor of the Nedelec operator: its own rows and entries (cuDSS: the 3D recipe holds
     at them; host: the 'auto' back end decides on them), a host factor with the scales of its counted fill
-    (factor_time_scales, periodic_fill_ratio); {} for a host factor without a built mesh (the Yee-equivalent recipe)."""
-    from ...solvers.direct_estimates import factor_time_scales, periodic_fill_ratio
+    (_operator_factor_entries, factor_time_scales)."""
+    from ...solvers.direct_estimates import factor_time_scales
     order = element_order(settings_values)
     rows = nedelec_unknowns(mesh, settings_values)
     if cudss:   # em3d_fem_driven_dipole, 78,494 rows: plan 0.81 s, factor 0.25 s predicted, 0.51-0.77 / 0.24 s measured
         return dict(unknowns=float(rows), nnz=float(_NEDELEC_ROW_ENTRIES[order] * rows))
-    counted = nedelec_factor_entries(mesh, order, rows)
-    if counted is None:
-        return {}
-    config = _boundary_config(settings_values)
-    ring = periodic_fill_ratio(mesh.extent, rows, tuple(bool(config.periodic(name)) for name in AXES))
-    factor_scale, solve_scale = factor_time_scales(counted * ring, rows)
+    factor_scale, solve_scale = factor_time_scales(_operator_factor_entries(settings_values, mesh, order, rows), rows)
     return dict(unknowns=float(rows), nnz=float(_NEDELEC_ROW_ENTRIES[order] * rows), factor_scale=factor_scale,
                 solve_scale=solve_scale)
 
@@ -1483,8 +1478,8 @@ def _time_estimate(settings_values, mesh, context):
     application (rhs 2), basis as fdfd3d, the factor growing with the grid as fitted above. Applications: the polished
     search counted from its restarts (POLISHED_RESTARTS_GUESS), else (cpml) per basis vector growing with the grid as
     fitted above.
-    Tetrahedra: the factor by _nedelec_factor_work, else the same recipe at the Yee-equivalent unknowns of the Nedelec
-    unknowns (uncalibrated); the per-axis PML growth taken at the cube root of the elements; a frequency_domain study:
+    Tetrahedra: the factor by _nedelec_factor_work; the per-axis PML growth taken at the cube root of the elements; a
+    frequency_domain study:
     _driven_time_estimate."""
     if mesh.kind == TETRAHEDRON_MESH and context.study.type in DRIVEN_STUDIES:
         return _driven_time_estimate(settings_values, mesh, context)
@@ -1544,8 +1539,8 @@ def _time_estimate(settings_values, mesh, context):
 
 def _driven_time_estimate(settings_values, mesh, context):
     """frequency_domain on tetrahedra: per study wavelength one host assembly and one factorisation of the 'linear'
-    role with one solve per right-hand side (_driven_columns): a direct factor by _nedelec_factor_work, else
-    (nedelec_krylov, no built mesh) the Yee-equivalent unknowns with the curl-curl scale of the eigen recipe. Every
+    role with one solve per right-hand side (_driven_columns): a direct factor by _nedelec_factor_work,
+    nedelec_krylov by the Yee-equivalent unknowns with the curl-curl scale of the eigen recipe. Every
     harmonic_generation adds one assembly, factorisation and solve per wavelength (fem_nonlinear3d), every
     nonlinear_mixing one per further channel and its guessed channel solves (mixing_time_counts: the nlfd guesses,
     kind 'guess'; its polarisation evaluations are not priced); a beam envelope adds its element blocks to the

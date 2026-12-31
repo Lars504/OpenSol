@@ -637,6 +637,8 @@ def solve_flow(spec, registry, parameters, meshes, memory=None, plain_roles=froz
         notes += method_notes
     builder.place_set_up_actions()
     builder.add_unplaced_step(lanes)
+    if run_time is not None and run_time.guessed_meshes:
+        notes.append(f'Sizes and times{run_time.guessed_mesh_text()}: they follow the real number once it is meshed.')
     if builder.bad_times:
         notes.append('Time items with a non-finite estimate (an estimate bug; counted as 0 s here): '
                      + '; '.join(builder.bad_times))

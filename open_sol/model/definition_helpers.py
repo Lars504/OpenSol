@@ -739,9 +739,9 @@ def _direct_diffusion_size_issues(vctx, physics_spec, path, components=1):
 
 
 # ---- direct / eigen / stepper solver roles (solvers.sparse_direct, arpack_shift_invert, explicit_kernels) ----
-# The host direct back ends (solvers.host_direct: MUMPS / PARDISO, opt-in, never 'auto') join every role whose
-# consumers hold a generic factor (solve / solve_host, transposed solves, recycling, inertia: all supported); tuples
-# derive from host_direct.HOST_DIRECT_* only, so dropping a value there needs no edit here.
+# The host direct back ends (solvers.host_direct: MUMPS / PARDISO; 'auto' takes one by size on the cpu) join every role
+# whose consumers hold a generic factor (solve / solve_host, transposed solves, recycling, inertia: all supported);
+# tuples derive from host_direct.HOST_DIRECT_* only, so dropping a value there needs no edit here.
 # 'linear' of magnetic_fields_ac: host SuperLU, MUMPS / PARDISO or a cuDSS LDL^T of the complex symmetric bordered system
 # (circuit.RecycledFactor, plan reused across operator changes); back_end 'auto' = cudss on triangles on the gpu
 # backend (B1a: double, mu contrasts and circuit rows make complex64 doubtful, so no mixed back end; 1.7e5 P2 unknowns

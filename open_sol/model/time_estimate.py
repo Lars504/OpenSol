@@ -425,8 +425,9 @@ def profile_state(backend) -> str:
 
 
 def measure_computer(backend) -> None:
-    """Measure and store the quick machine profile of the backend (about 10 s, on the thread that owns the graphics
-    card); for the graphics card the processor's too when none is stored: the host solvers are priced from it."""
+    """Measure and store the quick machine profile of the backend (about 10 s, 20 s with PARDISO or MUMPS, on the thread
+    that owns the graphics card); for the graphics card the processor's too when none is stored: the host solvers are
+    priced from it."""
     if backend == 'gpu' and profile_state('cpu') == 'missing':
         run_profile('cpu', quick=True)
     run_profile(backend, quick=True)
@@ -436,7 +437,7 @@ def profile_command_text(backend) -> str:
     """How to get a machine profile for the backend, with the command."""
     from ..core.backend import default_backend_name
     choice = '' if backend == default_backend_name() else f' --backend {backend}'
-    return (f'`python -m open_sol profile --quick{choice}` measures this machine once, in 5 to 10 seconds; from then '
+    return (f'`python -m open_sol profile --quick{choice}` measures this machine once, in 10 to 20 seconds; from then '
             'on the estimates are given')
 
 
@@ -585,7 +586,12 @@ def _run_estimate(spec, parameters, registry, mesh_estimate, backend, ordering_k
     missing = tuple(f"coupling '{coupling.name}' transfers" for coupling in spec.couplings if coupling.enabled)
     if spec.study.cut_samples is not None and any(mesh.kind == TETRAHEDRON_MESH for mesh in meshes.values()):
         missing += ('pictures of the cut planes (study cut_samples)',)
-    return combine((estimate, TimeEstimate(not_estimated=missing)))
+    return combine((estimate, TimeEstimate(not_estimated=missing, guessed_meshes=_guessed(meshes))))
+
+
+def _guessed(meshes) -> tuple:
+    """Names of the meshes whose number of elements is estimated from its sizes (TimeEstimate.guessed_meshes)."""
+    return tuple(name for name, mesh in meshes.items() if meshing.has_estimated_counts(mesh))
 
 
 def _snapshot_count(study) -> tuple:
@@ -662,6 +668,7 @@ def estimate_overheads(spec, parameters, registry=None, mesh_estimate=None, prof
         if profile is None:
             return {}
     build_items, physics_parts, kept_bytes, kept_keys = [], [], 0.0, dict(kept_mesh_keys or {})
+    guessed = []
     if per_run:
         runs = [('', spec, parameters, mesh_estimate)]
     elif runs is None:
@@ -680,12 +687,13 @@ def estimate_overheads(spec, parameters, registry=None, mesh_estimate=None, prof
         memory = (given_memory if given_memory is not None
                   else meshing.estimate_memory(run_spec, run_parameters, registry, meshes, shapes=run_shapes))
         kept_bytes = float(memory.gpu_steady)   # the last run's arrays are the ones written
+        guessed += _guessed(meshes)
         prefix = f'{run_label}: ' if run_label else ''
         build_items += _build_owner_items(memory, prefix)
         build_items += mesh_build_items(run_spec, run_parameters, meshes, kept_keys, prefix, run_shapes)
         physics_parts.append(_subpixel_build_part(run_spec, run_parameters, registry, meshes, prefix, run_shapes))
         physics_parts.append(_physics_build_part(run_spec, run_parameters, registry, meshes, prefix, run_shapes))
-    build = combine((TimeEstimate(tuple(build_items)), *physics_parts))
+    build = combine((TimeEstimate(tuple(build_items), guessed_meshes=tuple(dict.fromkeys(guessed))), *physics_parts))
     repeats, name = repeated_runs(spec)
     # one build per estimation / parameter study run (its mesh items too: an upper bound), one with reuse_build
     if not per_run and getattr(spec.study.parameter_study, 'reuse_build', False) is not True:
@@ -772,9 +780,10 @@ def mesh_build_items(spec, parameters, meshes, kept_keys, prefix='', shapes=None
     """TimeItems of making one run's meshes, labelled "<prefix>mesh '<name>': ...": per 'tensor' estimate its grid
     set-up (one generic build stage: the grid plan and 1D grading, no arrays); per 'triangles' estimate
     the mesher and element tagging (left out when kept_keys {mesh name: element_mesh_key} holds its key, as
-    meshing.element_mesh reuses it; kept_keys updated in place) and the TriangleDomain set-up (every build); per swept
-    'tetrahedra' estimate (sweep_axis 'z') only the footprint triangle mesher (polar_segments: the polar footprint, one
-    pass; same key rule). shapes: the resolved geometry (None = resolved here when needed)."""
+    meshing.element_mesh reuses it; kept_keys updated in place) and the TriangleDomain set-up (every build); per
+    'tetrahedra' estimate the gmsh mesher, or, swept (sweep_axis 'z'), only the footprint triangle mesher
+    (polar_segments: the polar footprint, one pass; same key rule). shapes: the resolved geometry (None = resolved here
+    when needed)."""
     items = []
     for name, mesh in meshes.items():
         kind = mesh.kind
@@ -783,7 +792,8 @@ def mesh_build_items(spec, parameters, meshes, kept_keys, prefix='', shapes=None
                                   (PythonCalls(BUILD_CALLS_PER_STAGE_GUESS),)))
             continue
         swept = kind == TETRAHEDRON_MESH and bool(getattr(mesh.sizing, 'sweep_axis', ''))
-        if kind != TRIANGLE_MESH and not swept:
+        solid = kind == TETRAHEDRON_MESH and not swept
+        if kind != TRIANGLE_MESH and not swept and mesh.sizing.mesher != 'gmsh':
             continue
         label = f"{prefix}mesh '{name}': "
         n_elements = float(mesh.n_elements)
@@ -794,11 +804,15 @@ def mesh_build_items(spec, parameters, meshes, kept_keys, prefix='', shapes=None
             if swept:   # footprint nodes = swept nodes / layer planes (fem.prism_layers.swept_counts); no mirrors
                 meshed_nodes = float(mesh.n_nodes) / max(len(mesh.sizing.layer_edges), 1)
             else:       # mirrors mesh a half / quarter
-                meshed_nodes = float(mesh.n_nodes) / 2 ** len(mesh.sizing.mirror_axes)
+                meshed_nodes = float(mesh.n_nodes) / 2 ** len(getattr(mesh.sizing, 'mirror_axes', ()))
             if swept and mesh.sizing.polar_segments:   # structured: one vectorised pass, no refinement rounds
                 items.append(TimeItem(f'{label}polar footprint', 'mesh', 1.0, 'guess',
                                       (HostStream(MESHER_HOST_BYTES_PER_NODE_ROUND * meshed_nodes),
                                        PythonCalls(MESHER_CALLS_PER_ROUND))))
+                continue
+            if solid:   # 7.4e3 nodes (3.7e4 tetrahedra) in 0.4 s, gmsh's start included
+                items.append(TimeItem(f'{label}tetrahedron mesher', 'mesh', 1.0, 'guess',
+                                      (HostStream(GMSH_HOST_BYTES_PER_NODE * meshed_nodes),)))
                 continue
             rounds = mesher_rounds(mesh.sizing, mesh.dx_min)
             mesher_ops = ((HostStream(GMSH_HOST_BYTES_PER_NODE * meshed_nodes),) if mesh.sizing.mesher == 'gmsh' else
@@ -811,10 +825,22 @@ def mesh_build_items(spec, parameters, meshes, kept_keys, prefix='', shapes=None
             items += [TimeItem(f'{label}triangle mesher', 'mesh', 1.0, 'guess', mesher_ops),
                       TimeItem(f'{label}mesh tagging', 'object', float(objects), 'exact',
                                (HostStream(TAGGING_HOST_BYTES_PER_ELEMENT * n_elements),))]
-        if not swept:
+        if not swept and not solid:
             items.append(TimeItem(f'{label}TriangleDomain set-up', 'setup', 1.0, 'exact',
                                   (HostStream(DOMAIN_SETUP_HOST_BYTES_PER_ELEMENT * n_elements),)))
     return items
+
+
+def meshing_seconds(spec, parameters, meshes, shapes=None) -> float:
+    """Estimated seconds of making the element meshes among `meshes` whose elements are still a guess, on the stored
+    machine profile (0 without one)."""
+    backend = solver_backend(spec)
+    profile, _ = stored_profile(backend)
+    guessed = {name: mesh for name, mesh in meshes.items() if meshing.has_estimated_counts(mesh)}
+    if profile is None or not guessed:
+        return 0.0
+    return TimeEstimate(tuple(mesh_build_items(spec, parameters, guessed, {}, shapes=shapes))).priced(
+        profile, backend).seconds_guess
 
 
 def mesher_rounds(sizing, dx_min) -> float:

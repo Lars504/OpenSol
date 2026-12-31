@@ -34,6 +34,7 @@ from .bloch2d import tensor_bloch_cell
 from .modal import ModalPencil, MultiShiftModes
 from .piezo import (DISPLACEMENT_COMPONENTS, ELECTRODE_CONNECTIONS, PIEZO_COMPONENTS, Electrode, PiezoSystem,
                     coupled_mass, coupled_operator, interleaved_layout, node_potential_dofs, polarisation_load)
+from .piezo_mirror import PotentialMirrors
 from .renderer import SolidRenderer
 from .safety import tensor_samples
 from .solver_common import SolidMechanicsBase
@@ -121,7 +122,8 @@ class PhysicsDriveHooks:
         return counters
 
 
-class SolidMechanicsPhysics(DrivenPowerRecords, PhysicsDriveHooks, MultiShiftModes, SolidMechanicsBase):
+class SolidMechanicsPhysics(PotentialMirrors, DrivenPowerRecords, PhysicsDriveHooks, MultiShiftModes,
+                            SolidMechanicsBase):
     """2D static elasticity on the physical window (Q1 elements on the cells, displacement on the cell corners,
     block-Jacobi PCG; piezoelectric: + nodal phi, host SuperLU): planar plane strain / stress / generalized plane strain
     or axisymmetric (r, z); outputs at the cell centres, 0 in void cells (phi / E on every window cell), edge-extended
@@ -1174,7 +1176,13 @@ class SolidMechanicsPhysics(DrivenPowerRecords, PhysicsDriveHooks, MultiShiftMod
                                      'it inside the cell, or use connection voltage)')
         self._piezo_system = PiezoSystem(operator, self._electrodes, displacement_dofs, potential_dofs,
                                          np.array(to_host(system.held)), system.label,
-                                         require_ground=bloch is None or bloch.trivial)
+                                         require_ground=bloch is None or bloch.trivial, planes=self.potential_planes())
+
+    def _plane_potential_dofs(self, face) -> np.ndarray:
+        """PotentialMirrors hook: phi on the nodes of an outer face."""
+        nodes = np.zeros(self.system.node_shape, dtype=bool)
+        nodes[FACE_NODES[face]] = True
+        return node_potential_dofs(nodes)
 
     def _solve_system(self):
         """PCG of the plane-strain system; piezoelectric: the host SuperLU solve of the coupled system (u into the

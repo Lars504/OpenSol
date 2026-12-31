@@ -64,10 +64,11 @@ class RunStatus:
                 'host_bytes': host_bytes, 'gpu_bytes': device_bytes, 'gpu_budget_bytes': device_budget})
         self._write()
 
-    def ended(self, message):
-        """The run ends with an exception that leaves no report, while this process may live on."""
+    def ended(self, message, memory_shortage=None):
+        """The run ends with an exception that leaves no report, while this process may live on; memory_shortage: the
+        record of a MemoryShortage when too little memory is the reason."""
         with self._lock:
-            self._record.update(status=ENDED, message=message)
+            self._record.update(status=ENDED, message=message, memory_shortage=memory_shortage)
         self._write()
 
     def _write(self):

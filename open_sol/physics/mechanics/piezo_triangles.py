@@ -42,6 +42,7 @@ from .bloch2d import triangle_bloch_cell
 from .materials import LOSS_ARRAYS, PERMITTIVITY_ARRAYS, PIEZO_DEFAULTS, PYROELECTRIC_ARRAYS
 from .frequency_response import FrequencyPoint
 from .piezo import ELECTRODE_CONNECTIONS, RESISTIVE_LOAD, Electrode, PiezoSystem
+from .piezo_mirror import PotentialMirrors
 from .pml2d import ring_only_dofs
 from .solver import PLANE_STRAIN
 from .solver_common import DTYPE, PHASE_ONE_TEXT, HarmonicOperators, _copy_or_none, host_array
@@ -105,7 +106,7 @@ class PiezoDynamics(LinearDynamics):
                 'dissipated_energy': self.dissipated * depth}
 
 
-class PiezoSolidFEMPhysics(SolidMechanicsFEMPhysics):
+class PiezoSolidFEMPhysics(PotentialMirrors, SolidMechanicsFEMPhysics):
     """SolidMechanicsFEMPhysics with the coupled potential (module header); constructor arguments as there. Electrode
     API of the tetrahedra solid: add_face_electrode / add_cell_electrode, electrodes, electrode_values; 2D charges in
     C per m of depth (axisymmetric: C, whole rings)."""
@@ -213,8 +214,13 @@ class PiezoSolidFEMPhysics(SolidMechanicsFEMPhysics):
             np.arange(n_vector), n_vector + np.arange(full.n_dofs), system.held[system.dofs.global_ids], self._label,
             potential_active=potential_active, runtime=system.runtime, previous=previous,
             require_ground=self._needs_ground(), components=COMPONENTS,
-            bloch=self._bloch_ties)
+            bloch=self._bloch_ties, planes=self.potential_planes())
         self._coupled_pencil = None
+
+    def _plane_potential_dofs(self, face) -> np.ndarray:
+        """PotentialMirrors hook: phi on the line of a window face, an elastic PML ring of the other axis included."""
+        edges = np.union1d(self.system.face_edges(face), np.asarray(self.domain.mesh.edge_tags[face], dtype=np.int64))
+        return self._n_vector + self.system.global_ids_of_edges(edges)
 
     def _needs_ground(self) -> bool:
         """A constant potential is free: a trivial phase, or a static state (at phase 1 whatever bloch_k is)."""

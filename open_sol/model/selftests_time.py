@@ -199,7 +199,7 @@ def _short_quick_profile():
         return tuple((dimensions, axes[:_PROFILE_GRID_SIZES], dtype, suffix) for dimensions, axes, dtype, suffix in grids)
     with mock.patch.multiple(time_profile, _best_seconds=short_best_seconds, QUICK_SCALE=_PROFILE_SCALE,
                              SUPERLU_GRIDS=smallest(time_profile.SUPERLU_GRIDS),
-                             PARDISO_GRIDS=smallest(time_profile.PARDISO_GRIDS)), \
+                             HOST_DIRECT_GRIDS=smallest(time_profile.HOST_DIRECT_GRIDS)), \
             mock.patch.object(resonance, 'FIT_BENCHMARK_SAMPLES', resonance.FIT_BENCHMARK_SAMPLES[:_PROFILE_GRID_SIZES]):
         return time_profile.run_profile('cpu', quick=True, save=False)
 
@@ -272,6 +272,28 @@ def _pardiso_price_checks(add, te, profile, superlu_lu) -> None:
         and math.isclose(solve, expected_solve, rel_tol=_PRICE_RTOL), [lu, expected, solve, expected_solve])
 
 
+def _extrapolation_checks(add, te, profile) -> None:
+    """Host direct curves beyond their last point: a n + b n^2.35 (3D SuperLU, core.time_profile) continued exactly
+    from two points on it, and a last point measured twice too long stays twice too long (the slope of the last segment
+    would grow with the size). A guessed mesh is named in the caveat and widens the band."""
+    def law(size):
+        return 1e-6 * size + 1e-9 * size ** 2.35
+    sizes, far = (1e3, 3e3), 1e5
+
+    def priced(factor):
+        points = (sizes[0], law(sizes[0])), (sizes[1], factor * law(sizes[1]))
+        return replace(profile, curves={**profile.curves, 'host_lu_3d': points}).seconds('host_lu_3d', far)
+    exact, noisy = priced(1.0), priced(2.0)
+    add('host_direct_extrapolation', math.isclose(exact, law(far), rel_tol=1e-9)
+        and exact < noisy <= 2.001 * law(sizes[1]) * (far / sizes[1]) ** 2.35, [exact, law(far), noisy])
+    built = te.TimeEstimate((te.TimeItem('a', 'factorisation', 1.0, seconds_per_unit=1.0),),
+                            profile={'key': 'k', 'date': '2026-01-01'})
+    guessed = replace(built, guessed_meshes=('m',))
+    add('guessed_mesh_named', "mesh 'm' is not built yet" in guessed.text() and 'not built' not in built.text()
+        and guessed.price_band > built.price_band and guessed.seconds_guess == built.seconds_guess,
+        [built.text(), guessed.text()])
+
+
 def _check_recipes(results_by_name):
     """Every sub-check pass / fail plus one per template whose estimate fails; tolerance 0."""
     from ..api.check_report import _time_report
@@ -294,6 +316,7 @@ def _check_recipes(results_by_name):
     add('price_complex_lu', math.isclose(complex_lu, te.COMPLEX_LU_FACTOR * real, rel_tol=_PRICE_RTOL),
         [real, complex_lu])
     _pardiso_price_checks(add, te, profile, real)
+    _extrapolation_checks(add, te, profile)
     add('price_sync_cpu', te.price(te.Sync(3), profile, 'cpu') == 0.0
         and math.isclose(te.price(te.Sync(3), profile, 'gpu'), 3 * _SCALARS['sync'], rel_tol=_PRICE_RTOL))
     guess = te.TimeItem('g', 'iteration', 10.0, 'guess', limit=20.0).counts()
@@ -631,7 +654,8 @@ TIME_SELFTEST_CASES = (
                     'exact step item of round(duration / dt) counted by ticks; with a resonance_monitor (band 1-2 um) '
                     'swept over 2 values, one output ResonanceFit item per value at its decimated samples (60) and '
                     'core.resonance.analysis_flops; a ResonanceFit priced on a resonance_fit curve x its channel '
-                    'ratio and on host_gemm without that curve; every template estimates without an '
+                    'ratio and on host_gemm without that curve; a 3D SuperLU curve continued by a n + b n^2.35, a '
+                    'guessed mesh named in the text; every template estimates without an '
                     'exception or a failing recipe (unestimated work is recorded only). error = number of failed '
                     'sub-checks, tolerance 0.',
         specs=lambda: {},

@@ -609,7 +609,7 @@ def _status(result, summaries, ended, limit, slow, folder) -> tuple:
     last = summaries[-1]
     if last.get('status') != 'completed':
         text = ' '.join((last.get('message') or '; '.join(last.get('errors') or ()) or last['status']).split())
-        if 'MemoryError' in (last.get('traceback') or '') or 'MemoryError' in text:
+        if last.get('memory_shortage') or 'MemoryError' in (last.get('traceback') or '') or 'MemoryError' in text:
             return 'out_of_memory', text
         return 'failed', text
     trouble = report.unconverged(last)

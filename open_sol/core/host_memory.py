@@ -1,14 +1,18 @@
 """Host RAM status shared by every backend (no cupy, GUI-thread safe): the available physical memory that bounds CPU
 factorisations, from psutil when installed, else the Windows / Linux system query, else None (unknown); and the peak
-memory of this process during a run (PeakMemory: standard library only)."""
+memory of this process during a run (PeakMemory: standard library only); freed memory back to the system."""
 import ctypes
 import functools
+import os
 import sys
+from typing import NamedTuple
 
-__all__ = ['PEAK_METHODS', 'PeakMemory', 'available_bytes', 'current_and_peak_bytes', 'total_bytes']
+__all__ = ['PEAK_METHODS', 'PeakMemory', 'available_bytes', 'current_and_peak_bytes', 'return_freed_memory',
+           'total_bytes']
 
 # how PeakMemory knows its peak: 'reset' the system's mark was set back at the start (Linux): exact; 'raised' the run
 # rose above every earlier peak of the process: exact; 'bound' it did not: at most this; 'process' only it is known
+FREED_HEAP_BYTES = 32 * 2 ** 20   # return_freed_memory: below it the search for pages to return is not worth its time
 PEAK_RESET, PEAK_RAISED, PEAK_BOUND, PEAK_PROCESS = PEAK_METHODS = ('reset', 'raised', 'bound', 'process')
 
 
@@ -63,6 +67,21 @@ def current_and_peak_bytes() -> tuple:
     return current, peak if peak is not None else _largest_resident_bytes()
 
 
+def return_freed_memory(at_least=FREED_HEAP_BYTES) -> bool:
+    """Hand the memory that was freed but that the C library keeps for later back to the system (glibc malloc_trim),
+    when it holds at_least [bytes] of it; True when some went back. Elsewhere (musl, macOS, Windows, no such call)
+    nothing happens. Never raises."""
+    library = _glibc()
+    if library is None:
+        return False
+    try:
+        if library.held is not None and library.held().fordblks < at_least:
+            return False
+        return bool(library.trim(0))
+    except Exception:   # never raises (module contract)
+        return False
+
+
 # cgroup v2 (unified) then v1 memory controller files of the process's cgroup root view: (limit, usage)
 _CGROUP_FILES = (('/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory.current', '/sys/fs/cgroup/memory.stat',
                   'inactive_file'),
@@ -72,6 +91,36 @@ _CGROUP_UNLIMITED = 1 << 60   # v1 writes ~2^63 (page-rounded) for no limit
 
 
 # ---- helpers ----
+class _HeapCounts(ctypes.Structure):
+    """glibc struct mallinfo2; fordblks: free bytes the heap holds."""
+    _fields_ = [(name, ctypes.c_size_t) for name in ('arena', 'ordblks', 'smblks', 'hblks', 'hblkhd', 'usmblks',
+                                                     'fsmblks', 'uordblks', 'fordblks', 'keepcost')]
+
+
+class _Glibc(NamedTuple):
+    trim: object   # malloc_trim(pad) -> 1 when memory went back
+    held: object   # mallinfo2() -> _HeapCounts; None before glibc 2.33
+
+
+@functools.lru_cache(maxsize=1)
+def _glibc():
+    """The heap calls of the C library this process runs on; None where it is not glibc."""
+    if not sys.platform.startswith('linux'):
+        return None
+    try:
+        if not os.confstr('CS_GNU_LIBC_VERSION'):   # ValueError / OSError: another C library (musl)
+            return None
+        library = ctypes.CDLL(None)
+        trim = library.malloc_trim
+        trim.argtypes, trim.restype = [ctypes.c_size_t], ctypes.c_int
+        held = getattr(library, 'mallinfo2', None)
+        if held is not None:
+            held.argtypes, held.restype = [], _HeapCounts
+        return _Glibc(trim, held)
+    except Exception:   # never raises (module contract)
+        return None
+
+
 def _first_answer(queries):
     for query in queries:
         try:

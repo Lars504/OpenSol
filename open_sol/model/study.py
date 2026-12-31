@@ -20,6 +20,7 @@ from ..core.kernels import axis_first_reduce, twin
 from ..core.machine import machine_record
 from ..core.memory_estimate import EIGEN_SOLVE_PHASE
 from ..core.memory_guard import guards_overridden
+from ..core.memory_shortage import shortage_of, worst_shortage
 from ..core.mirror import mirror_faces, parity_tag, sector_specs
 from ..core.monitors import park_probe_rows
 from ..core.renderer import primary_field_info
@@ -206,12 +207,15 @@ class Built:
 @dataclass
 class BuildFailed:
     """A build failed; issues are model.schema.Issue (empty for non-model errors); out_of_memory: GPU OOM;
-    build_memory: the builder's ledger so far + estimate (Session.build_memory layout), None before any GPU stage."""
+    build_memory: the builder's ledger so far + estimate (Session.build_memory layout), None before any GPU stage;
+    memory_shortage: the core.memory_shortage.MemoryShortage when too little memory (host or GPU, refused beforehand
+    or run out) is the only reason, else None."""
     message: str
     traceback: str
     issues: list
     out_of_memory: bool = False
     build_memory: dict | None = None
+    memory_shortage: object = None
 
     def __str__(self):
         return f'[error] build failed: {self.message}'
@@ -255,13 +259,15 @@ class StudyFailed:
     """A study failed; out_of_memory: a GPU out-of-memory closed a session of this study; session_live: a session of
     this run is still open to query (False: the worker holds none); build_memory: on OOM the ledger + estimate of the
     build that ran out (or of the session whose run did), else None; run_times: where the time went until then
-    (core.run_times), None when the run never started."""
+    (core.run_times), None when the run never started; memory_shortage: as BuildFailed (a sweep or parameter study:
+    the largest one when every value failed for memory)."""
     message: str
     traceback: str
     out_of_memory: bool = False
     session_live: bool = False
     build_memory: dict | None = None
     run_times: dict | None = None
+    memory_shortage: object = None
 
     def __str__(self):
         return f'[error] study failed: {self.message}'
@@ -587,7 +593,7 @@ def _build_session(spec, emit, on_session, build, registry, live_parameters):
             message = _failure_message(exc)
         build_memory = getattr(exc, 'build_memory', None) or getattr(session, 'build_memory', None)
         failure = BuildFailed(message, traceback.format_exc(), issues, out_of_memory=out_of_memory,
-                              build_memory=build_memory)
+                              build_memory=build_memory, memory_shortage=shortage_of(exc))
     if failure is not None:
         if failure.build_memory is not None:   # where the failed build spent its time (and memory, after an OOM)
             if failure.out_of_memory:
@@ -647,7 +653,8 @@ def _run_single(spec, registry, build, emit, control, service, on_session):
     if failure is not None:
         emit(StudyFailed(f'build failed: {failure.message}', failure.traceback,
                          out_of_memory=failure.out_of_memory,
-                         build_memory=failure.build_memory if failure.out_of_memory else None))
+                         build_memory=failure.build_memory if failure.out_of_memory else None,
+                         memory_shortage=failure.memory_shortage))
         return None
     emit(StudyStarted())
     summary = _run_built(session, spec, registry, emit, control, service)
@@ -761,11 +768,11 @@ def _run_sweep(spec, registry, build, emit, control, service, on_session):
 
 
 def _break_branch(sweep, spec, parameter, values, failed):
-    """Rows of the values after the failed one of a continued sweep: lost, with the reason."""
+    """Rows of the values after the failed one of a continued sweep: lost, with the reason (too little memory too)."""
     from .sweep_continue import SWEEP_BROKEN
     text = SWEEP_BROKEN.format(parameter=parameter, value=values[failed])
     for index in range(failed + 1, len(values)):
-        sweep.fail(index, values[index], _RunFailure(text, '', False, None))
+        sweep.fail(index, values[index], _RunFailure(text, '', False, None, sweep.shortages[-1]))
         sweep.append(index, values[index], sweep_value_spec(spec, parameter, values[index]))
 
 
@@ -823,7 +830,7 @@ class _SweepTable:
         self.table = {'parameter': parameter, 'values': [], 'derived': {name: [] for name in self.derived_names},
                       'reference': {name: [] for name in self.reference_names},   # also failed values (parameters)
                       'error': {name: [] for name in self.reference_names},
-                      'results': [], 'failed': [],   # failed: [{index, value, message}] of the values with NaN / {}
+                      'results': [], 'failed': [],   # failed: [{index, value, message, memory_shortage}], NaN / {}
                       'converged': [],   # per value: fixed_point converged, None (failed value or no fixed point)
                       'derived_series': [],   # per value: the run's derived_series xy, or None
                       'builds': 0,   # model builds of the sweep (1 with reuse_build; sectors: every sector build)
@@ -840,6 +847,7 @@ class _SweepTable:
         self.first_run_failure = None     # _RunFailure of the first value that reached its run
         self.first_build_failure = None   # ... of the first value whose build failed
         self.out_of_memory = False        # some value's session was closed after a GPU OOM
+        self.shortages = []               # MemoryShortage or None of every failed value
 
     def computed(self, index, value, summary) -> bool:
         """Record a computed value's run summary (a cancelled one too) -> True when it was cancelled (no row)."""
@@ -850,7 +858,9 @@ class _SweepTable:
     def fail(self, index, value, failure, ran=True):
         """Record a failed value (_RunFailure; ran: it reached its run, else its build failed); its row follows."""
         self.emit(LogEvent('error', lost_run_text(f'sweep {self.parameter} =', f'{value:g}', failure.message)))
-        self.table['failed'].append({'index': index, 'value': value, 'message': failure.message})
+        self.table['failed'].append({'index': index, 'value': value, 'message': failure.message,
+                                     'memory_shortage': _shortage_record(failure.memory_shortage)})
+        self.shortages.append(failure.memory_shortage)
         self.last_live = False
         self.out_of_memory = self.out_of_memory or failure.out_of_memory
         if ran and self.first_run_failure is None:
@@ -887,12 +897,13 @@ class _SweepTable:
             failure = self.first_run_failure or self.first_build_failure
             if status == 'cancelled':
                 message, failure_traceback = 'the sweep was cancelled before any value was computed', ''
+                self.shortages.clear()
             else:
                 verb = 'computed' if self.first_run_failure is not None else 'built'
                 message = f"no value of the sweep over '{parameter}' could be {verb}; first error: {failure.message}"
                 failure_traceback = failure.traceback
             emit(StudyFailed(message, failure_traceback, out_of_memory=self.out_of_memory,
-                             session_live=session is not None))
+                             session_live=session is not None, memory_shortage=worst_shortage(self.shortages)))
             return None
         if not self.last_live:   # the last processed value failed: last_summary's snapshots went with its session
             _drop_live_results(summary, session, on_session, emit)
@@ -1011,21 +1022,23 @@ def _fail_sweep_setup(spec, registry, build, emit, on_session, setup_failure, wh
     release_session(on_session)
     session, failure = build_session(spec, emit, on_session, build=build, registry=registry)
     if failure is not None:
-        emit(StudyFailed(f'build failed: {failure.message}', failure.traceback, out_of_memory=failure.out_of_memory))
+        emit(StudyFailed(f'build failed: {failure.message}', failure.traceback, out_of_memory=failure.out_of_memory,
+                         memory_shortage=failure.memory_shortage))
         return
     release_session(on_session, session, emit)   # a build callback that skips validation: drop the base build
     emit(StudyFailed(f'{what} set-up failed: {setup_failure.message}', setup_failure.traceback,
-                     out_of_memory=setup_failure.out_of_memory))
+                     out_of_memory=setup_failure.out_of_memory, memory_shortage=setup_failure.memory_shortage))
 
 
 class _RunFailure(NamedTuple):
     """A failed build or run as text (the exception is not kept: its traceback holds the run's GPU arrays): message,
-    traceback text, out_of_memory (GPU OOM) and, after an OOM, the ledger + estimate of the build that ran out (or of
-    the session whose run did), else None."""
+    traceback text, out_of_memory (GPU OOM), after an OOM the ledger + estimate of the build that ran out (or of
+    the session whose run did), else None, and the MemoryShortage when memory is the only reason (BuildFailed)."""
     message: str
     traceback: str
     out_of_memory: bool
     build_memory: dict | None = None
+    memory_shortage: object = None
 
 
 @dataclass
@@ -1078,7 +1091,8 @@ def _build_and_run(spec, registry, build, emit, control, service, on_session, pr
             oom = build_failure.out_of_memory
             return _RunOutcome(None, None, None, _RunFailure(f'{label}build failed: {build_failure.message}',
                                                              build_failure.traceback, oom,
-                                                             build_failure.build_memory if oom else None),
+                                                             build_failure.build_memory if oom else None,
+                                                             build_failure.memory_shortage),
                                started, True, False)
         if on_built is not None:
             on_built(session)
@@ -1111,7 +1125,8 @@ def _emit_study_failed(emit, failure, session=None, prefix=''):
     """StudyFailed of a _RunFailure (message prefixed by `prefix`); session_live while `session` (a non-OOM failed
     run's) is still open."""
     emit(StudyFailed(prefix + failure.message, failure.traceback, out_of_memory=failure.out_of_memory,
-                     session_live=session is not None, build_memory=failure.build_memory))
+                     session_live=session is not None, build_memory=failure.build_memory,
+                     memory_shortage=failure.memory_shortage))
 
 
 def _run_built(session, spec, registry, emit, control, service):
@@ -3878,4 +3893,9 @@ def _record_failure(exc):
     run's GPU arrays)."""
     out_of_memory = gpu_memory.is_out_of_memory(exc)
     message = gpu_memory.out_of_memory_message(exc) if out_of_memory else _failure_message(exc)
-    return _RunFailure(message, traceback.format_exc(), out_of_memory)
+    return _RunFailure(message, traceback.format_exc(), out_of_memory, memory_shortage=shortage_of(exc))
+
+
+def _shortage_record(shortage):
+    """The JSON record of a MemoryShortage in a run table, None without one."""
+    return None if shortage is None else shortage.record()

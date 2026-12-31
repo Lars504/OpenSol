@@ -39,6 +39,7 @@ from ...solvers.arpack_shift_invert import (APPLICATIONS_PER_BASIS_GUESS, CUDSS_
                                             LANCZOS_APPLICATIONS_PER_BASIS, arnoldi_basis_size)
 from ...solvers.pcg import workspace_bytes
 from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS
+from ...solvers.host_direct import host_library_remedy
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .definition_band_kerr import (BAND_ITEM, KERR_ITEM, band_dispersion_feature, band_kerr_time,
                                    kerr_coefficients_feature)
@@ -109,6 +110,7 @@ from .definition_electromechanical import (electromechanical_coupling_feature, p
                                           transducer_feature)
 from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_time
 from .definition_modal_response import modal_field_issues, modal_response_features
+from .definition_piezo_mirror import CUTS_HELP, grounded_by_plane, plane_issues, solid_mirror_planes
 from .definition_point_hold import hold_points, point_constraint_feature, point_held
 from .definition_process_steps import process_features, process_issues, with_process_time
 from .definition_reduced_model import reduced_model_features
@@ -162,11 +164,10 @@ _TET_FILL_FACTOR = {1: 4.0, 2: 6.0}
 # SuperLU entries of the linear solid (core.memory_estimate.host_element_lu_bytes) per order and number of periodic
 # axes: the largest measured + about 10 % (cubes, the worst shape; 2e3 to 4.5e4 unknowns)
 _TET_LU_FILL = {1: (3.3, 11.0, 11.0, 13.0), 2: (4.0, 8.0, 8.0, 12.0)}
-# Host factor / solve seconds of the vector stiffness (and K - sigma M) over the 7-point 3D curves at equal unknowns
-# without a built mesh (else counted: _tetrahedra_factor_scales): a compact body with 3 dofs per node holds (3 dofs)^2
+# Host factor / solve seconds of the nonlinear solid's tangent over the 7-point 3D curves at equal unknowns (the linear
+# solid: counted, _tetrahedra_factor_scales): a compact body with 3 dofs per node holds (3 dofs)^2
 # (n / 3)^(4/3) / n^(4/3) = 3^(2/3) the fill (solves), its ^1.5 the flops (solid_fem3d_roller_box_modes, 24k dofs:
-# factor 3.1, solve 3.0)
-_TET_SOLVE_TIME_SCALE = {1: 3.0 ** (2.0 / 3.0), 2: 3.0 ** (2.0 / 3.0)}
+# factor 3.1)
 _TET_LU_TIME_SCALE = {1: 3.0, 2: 3.0}
 # solver_fem3d output groups: host float64 nodal arrays u_x, u_y, u_z, u_abs, the mechanical point outputs (strains,
 # elastic strains, stresses, von Mises, pressure, pressure_im: computed in every study) and the two energy densities
@@ -228,7 +229,8 @@ _PIEZOELECTRIC_PARAM = Param(
          'discretization) on every window element (void ones dielectric) couples through the 18 piezo_e* entries '
          '(solid elements), clamped permittivity eps0 eps_dc (six eps_dc_* entries, unset = 1): T = c S - e^T E, D = e '
          'S + eps E, E = -grad phi, div D = 0. Electrode features hold phi (connection voltage; at least one, the '
-         'ground), float with a net charge [C] or load a resistor (resistive_load); other boundaries are insulating '
+         'ground, unless a Symmetry face makes phi odd), float with a net charge [C] or load a resistor '
+         '(resistive_load); other boundaries are insulating '
          "(D . n = 0). The symmetric indefinite operator is factorised once per assembly by the 'linear' sparse_direct "
          'solver (potential scaled to balance the blocks). With every e = 0: 3D anisotropic electrostatics (capacitance '
          'with fringing). Outputs electric_potential, electric_field_*, electric_displacement_*; stress includes -e^T E. '
@@ -647,7 +649,8 @@ def _anisotropic_materials(vctx):
 
 def _piezo_issues(vctx, physics_spec, settings_values, path, tetrahedra):
     """Electrodes without piezoelectric (warning); with it: errors on a rectangular-cell mesh and without a
-    voltage electrode (unless a periodic axis has bloch_k != 0: no constant potential then); in the
+    voltage electrode (unless a periodic axis has bloch_k != 0 or a mirror plane holds phi: no constant potential then)
+    and those of mirror planes (definition_piezo_mirror); in the
     optomechanics studies piezo_optomechanics_issues; warnings for no material with piezo_e*, per piezo material
     without youngs_modulus / c11 and for unused pyroelectric coefficients."""
     electrodes = [feature for feature in physics_spec.features
@@ -670,7 +673,8 @@ def _piezo_issues(vctx, physics_spec, settings_values, path, tetrahedra):
         grounded = grounded or values is None or values['connection'] == 'voltage'
         if values is not None and values['connection'] == 'resistive_load':
             issues.extend(_load_issues(vctx, physics_spec, feature, values, settings_values))
-    if not grounded and _trivial_bloch_phase(settings_values):
+    issues.extend(plane_issues(vctx, physics_spec, path, SOLID_MECHANICS_3D.feature_type))
+    if not grounded and _trivial_bloch_phase(settings_values) and not grounded_by_plane(vctx, physics_spec):
         issues.append(Issue('error', path, 'piezoelectric needs at least one Electrode or Electrode (domain) with '
                                            'connection voltage (0 V = ground): otherwise the potential has no '
                                            'reference and the coupled system is singular (a Bloch cell with some '
@@ -807,12 +811,13 @@ def _tetrahedra_issues(vctx, physics_spec, settings_values, path):
         remedy = ("eigen factorization 'cudss' on a GPU, " if vctx.study_type in MODAL_STUDIES
                   else "linear solver back_end 'cudss' on a GPU, ")
         return [Issue('error', path, f'~{unknowns:,} {what} exceed the {SPLU_3D_LIMIT_UNKNOWNS:,} limit of the host '
-                                     f'SuperLU factor of {where} (uncalibrated for 3D elasticity): use {remedy}a '
+                                     f'SuperLU factor of {where} (uncalibrated for 3D elasticity): use {remedy}'
+                                     f'{host_library_remedy()}, a '
                                      'coarser mesh or discretization linear')]
     if unknowns > SPLU_3D_WARN_UNKNOWNS:
         return [Issue('warning', path, f'~{unknowns:,} {what} exceed ~{SPLU_3D_WARN_UNKNOWNS:,}, the practical size of '
                                        f'the host SuperLU factor of {where}: factor memory and time grow faster '
-                                       'than the unknowns')]
+                                       f'than the unknowns; consider {host_library_remedy()}')]
     return []
 
 
@@ -834,19 +839,15 @@ def _trivial_bloch_phase(settings_values) -> bool:
 
 def _tetrahedra_factor_scales(settings_values, mesh, context) -> tuple:
     """(factor, solve) scales of a host factor of the tetrahedra operator on the 7-point 3D curves: from its counted fill
-    on a built mesh (the memory estimate's count, direct_estimates.factor_time_scales), else _TET_LU_TIME_SCALE /
-    _TET_SOLVE_TIME_SCALE; periodic axes (Bloch cells) by periodic_fill_ratio."""
+    (the memory estimate's count, before the build on a box of the mesh's size; direct_estimates.factor_time_scales);
+    periodic axes (Bloch cells) by periodic_fill_ratio."""
     from ...solvers.direct_estimates import factor_time_scales, periodic_fill_ratio
-    order = element_order(settings_values)
     unknowns = _tetrahedra_unknowns(settings_values, mesh, context.spec)
     viscoelastic = _viscoelastic_counts(settings_values, mesh, context.spec, context.parameters)
-    if getattr(mesh, 'dissection', None) is None:
-        factor, solve = _TET_LU_TIME_SCALE[order], _TET_SOLVE_TIME_SCALE[order]
-    else:
-        fill = scaled_fill(factor_fill(mesh, order, unknowns - viscoelastic.pressure_dofs,
-                                       4 if settings_values.get('piezoelectric') else 3,
-                                       part=solid_part(context.spec, mesh, settings_values)), viscoelastic)
-        factor, solve = factor_time_scales(fill.entries, unknowns)
+    fill = scaled_fill(factor_fill(mesh, element_order(settings_values), unknowns - viscoelastic.pressure_dofs,
+                                   4 if settings_values.get('piezoelectric') else 3,
+                                   part=solid_part(context.spec, mesh, settings_values)), viscoelastic)
+    factor, solve = factor_time_scales(fill.entries, unknowns)
     periodic_axes = _periodic_axes(settings_values)
     ring = periodic_fill_ratio(mesh.extent, _tetrahedra_scalar_dofs(settings_values, mesh),
                                tuple(axis in periodic_axes for axis in _AXES))
@@ -1013,7 +1014,8 @@ def _mirror_issues(vctx, physics_spec):
                         f"if roller '{feature.name}' stands for a mirror plane (half model), note that material "
                         f"'{name}' is not symmetric under {_AXES[axis]} -> -{_AXES[axis]} ({entry} changes sign, "
                         f'{relative:.3g} of its tensor\'s largest entry): the half model then differs from the full '
-                        'one (a crystal cut such as X-cut LN generally has no such mirror); mesh the full width')))
+                        'one (a crystal cut such as X-cut LN generally has no such mirror); mesh the full width (or '
+                        'use a Symmetry feature, which knows the potential of either class)')))
     return issues
 
 
@@ -1190,6 +1192,8 @@ def _create_solid_3d(ctx, physics_spec, values):
                                           tangent_update=values['tangent_update'],
                                           formulation=values['formulation'],
                                           dynamics=dynamics_settings(ctx, physics_spec, values))
+        if values['piezoelectric']:
+            solid.set_mirror_planes(solid_mirror_planes(ctx, physics_spec))
         follow_bloch_k(ctx, solid, physics_spec, values, _AXES)
         return solid
     from .solver3d import SolidMechanics3DPhysics   # lazy: the solver imports cupy
@@ -2374,18 +2378,20 @@ _ELECTRODE_PARAMS = (
           help=ELECTRODE_VOLTAGE_HELP,
           tip='Voltage applied to the electrode; 0 is ground.'),
     Param('charge', 'float', 0.0, label='Charge', unit='C',
-          help='Net free charge on a floating electrode in a static solve (its voltage follows); ignored otherwise '
-               '(eigenfrequency: 0).',
+          help='Net free charge on a floating electrode in a static solve (its voltage follows), of the whole one '
+               'where a Symmetry plane cuts it; ignored otherwise (eigenfrequency: 0).',
           tip='Electric charge put on an isolated electrode.'),
     Param('load_resistance', 'float', 50.0, label='Load resistance', unit='Ohm', min=0.0,
           visible_if=(('connection', ('resistive_load',)),),
-          help='Resistance of a resistive_load electrode to ground, > 0 (typical: 50 Ohm, a matched line).',
+          help='Resistance of a resistive_load electrode to ground, > 0 (typical: 50 Ohm, a matched line); of the '
+               'whole electrode where a Symmetry plane cuts it.',
           tip='Resistance between the electrode and ground, for example 50 Ohm for a transmission line.'),
 )
 _ELECTRODE_RESULT_TEXT = (
     "Result 'table' of the latest static solve or shown mode (per its 1 m peak displacement), row [feature, V, Q] (V, "
     'C), extras V, Q: the potential and the net free charge (Q = -sum of the potential rows of A x over its nodes, the '
-    'discrete Gauss law; a driven electrode against ground: Q / V = its capacitance, fringing included; a mode: the '
+    'discrete Gauss law; a driven electrode against ground: Q / V = its capacitance, fringing included; of the whole '
+    'electrode where a Symmetry plane cuts it; a mode: the '
     'short-circuit charge of a voltage electrode, the open-circuit voltage of a floating one).')
 _ELECTRODE_TEXT = (
     'Piezoelectric only (else ignored, validation warning): one equipotential, connection voltage, floating or '
@@ -2539,6 +2545,7 @@ _FEATURES = (
                             'displacement 0, zero shear traction), the mirror image of a body deforming '
                             'symmetrically about it, and becomes a model mirror plane (core.mirror). '
                             + SYMMETRY_HELP.format(
+                                cuts=CUTS_HELP,
                                 own_results=', squeeze-film gas_damping / gas_stiffness (gamma_gas and q_gas are '
                                             'ratios: unfolded) and the mode_shapes surface (the plane face '
                                             'included), the duffing_coefficients table (modal_mass, '

@@ -220,6 +220,7 @@ from ...fem.quadrature import triangle_rule
 from ...fem.quadrature3d import tetrahedron_rule
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, runtime_superlu_sized
+from ...solvers.host_direct import host_library_remedy
 from ...solvers.sparse_direct import SparseDirectSolver
 from .circuit import RecycledFactor, newton_reuse_tolerance
 from .coils_general3d import patch_labels
@@ -1020,7 +1021,8 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
             raise ValueError(f'{self._label()}: every edge is held: nothing to solve')
         if n_free > SPLU_VECTOR_3D_LIMIT_UNKNOWNS and runtime_superlu_sized(self.host_solver, n_free):
             raise ValueError(f'{self._label()}: {n_free:,} unknowns exceed the {SPLU_VECTOR_3D_LIMIT_UNKNOWNS:,} limit '
-                             'of the host direct solver: coarsen the mesh or run on the gpu with cuDSS')
+                             'of the host direct solver: coarsen the mesh or run on the gpu with cuDSS, or take '
+                             f'{host_library_remedy()}')
         groups = [self._element_dofs] + ([self._element_dofs[self._sc_positions]] if self._superconducting else [])
         if self._saturable is not None:   # their tangent blocks per Newton iteration
             groups.append(self._saturable.dofs)

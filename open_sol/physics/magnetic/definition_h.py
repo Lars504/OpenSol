@@ -25,6 +25,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, MAGNETIC_A
                                          validate_points_inside)
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, resolve_values
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS, mesh_factor_entries
+from ...solvers.host_direct import host_library_remedy
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, DEFAULT_TIME_TOLERANCE, EXTERNAL_CIRCUIT_FEATURE,
@@ -601,7 +602,7 @@ def _validate_h(vctx, physics_spec, settings_values):
             if unknowns > SPLU_LIMIT_UNKNOWNS:
                 issues.append(Issue('error', path, f'{unknowns:,} unknowns exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of '
                                                    'the host direct solver: coarsen the mesh or run on the gpu with '
-                                                   'cuDSS'))
+                                                   f'cuDSS, or take {host_library_remedy()}'))
             elif unknowns > SPLU_WARN_UNKNOWNS:
                 issues.append(Issue('warning', path, f'{unknowns:,} unknowns: a Newton iteration whose CG '
                                                      're-solve on the kept factor fails refactorises a host '

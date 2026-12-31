@@ -5,13 +5,14 @@ import math
 from dataclasses import replace
 
 from ..core import run_times
+from ..core.memory_shortage import worst_shortage
 from .expressions import evaluate_parameters
 from .parameter_study import RUN_STATES, report_message, resolve_parameter_study, study_report
 from .schema import refusal_issue, resolve_values
 from .study import (LogEvent, Progress, StudyFailed, _append_derived_row, _build_and_run, _build_takes_every_value,
                     _clamped_fraction, _collect_baseline, _drop_live_results, _emit_study_failed, _fail_sweep_setup,
                     _parity_sectors_requested, _record_failure, _reusable_parameters, _seed_warm_start,
-                    _warm_start_state, lost_run_text, parameter_set_spec, run_clock, summed_runs)
+                    _shortage_record, _warm_start_state, lost_run_text, parameter_set_spec, run_clock, summed_runs)
 
 _STAGE = 'Parameter study'
 _TIME_CHECKED_RUNS = 20   # runs whose time check enters the summary (one merged item per run and phase)
@@ -55,7 +56,7 @@ class _ParameterStudy:
         self.count = len(resolved.labels)
         self.derived_names = [derived.name for derived in spec.derived_values]
         self.reference_names = [derived.name for derived in spec.derived_values if derived.reference is not None]
-        self.table = {'label': [], 'kind': [], 'status': [], 'message': [],
+        self.table = {'label': [], 'kind': [], 'status': [], 'message': [], 'memory_shortage': [],
                       'parameters': {name: [] for name in resolved.names},
                       'derived': {name: [] for name in self.derived_names},
                       'reference': {name: [] for name in self.reference_names},
@@ -65,6 +66,7 @@ class _ParameterStudy:
         self.summary, self.run_index = None, None   # of the last computed run
         self.last_live = False                      # the last run was computed: its session is the live one
         self.failure, self.out_of_memory = None, False
+        self.shortages = []                         # MemoryShortage or None of every failed run
         self.wall_start = run_clock()               # Progress clock: pauses excluded
 
     def run(self):
@@ -154,12 +156,14 @@ class _ParameterStudy:
         self.last_live, self.reused_session = False, None   # a failed run's state is not rerun
         self.failure = self.failure or failure
         self.out_of_memory = self.out_of_memory or failure.out_of_memory
-        self._append(index, _FAILED, failure.message, {})
+        self.shortages.append(failure.memory_shortage)
+        self._append(index, _FAILED, failure.message, {}, failure.memory_shortage)
 
-    def _append(self, index, status, message, derived):
+    def _append(self, index, status, message, derived, shortage=None):
         values = self.resolved.run_values(index)
         for key, entry in (('label', self.resolved.labels[index]), ('kind', self.resolved.kinds[index]),
-                           ('status', status), ('message', message)):
+                           ('status', status), ('message', message),
+                           ('memory_shortage', _shortage_record(shortage))):
             self.table[key].append(entry)
         for name, value in values.items():
             self.table['parameters'][name].append(value)
@@ -180,7 +184,8 @@ class _ParameterStudy:
             message = ('the parameter study was cancelled before any run was computed' if cancelled else
                        f'no run of the parameter study could be computed; first error: {self.failure.message}')
             self.emit(StudyFailed(message, '' if cancelled or self.failure is None else self.failure.traceback,
-                                  out_of_memory=self.out_of_memory, session_live=self.session is not None))
+                                  out_of_memory=self.out_of_memory, session_live=self.session is not None,
+                                  memory_shortage=None if cancelled else worst_shortage(self.shortages)))
             return None
         if not self.last_live:
             _drop_live_results(summary, self.session, self.on_session, self.emit)

@@ -1,7 +1,8 @@
 """Command line python -m open_sol describe | template | check | profile | run | compare | app | show | circuit |
 selftest | times | mesh-study | export | import-layout | check-layout; every command leaves a file (app --list and compare
 --list only print).
-Exit codes: 0 success, 1 model errors / run not completed / selftest not passed, 2 usage errors (incl. missing files)."""
+Exit codes: 0 success, 1 model errors / run not completed / selftest not passed, 2 usage errors (incl. missing files),
+NO_MEMORY_EXIT (check, run, app): too little free memory at that moment is the only reason, a later try can pass."""
 import argparse
 import json
 import os
@@ -31,6 +32,7 @@ from .model.structure_index import CONVENTIONS_PATH, STRUCTURE_INDEX_PATH, struc
 from .model.study import cells_text
 from .viz.common import plane_text
 
+NO_MEMORY_EXIT = 3
 _MAX_ISSUE_LINES = 30
 _MAX_ERROR_LINES = 10
 _MAX_VIOLATION_LINES = 10   # per layout rule; the report file has all
@@ -110,7 +112,7 @@ def _build_parser():
     profile_parser.add_argument('--backend', choices=('gpu', 'cpu'),
                                 help='backend to measure (default: every available backend, cpu and gpu when a '
                                      'CUDA device answers)')
-    profile_parser.add_argument('--quick', action='store_true', help='coarser curves in ~5 s instead of ~30 s')
+    profile_parser.add_argument('--quick', action='store_true', help='coarser curves in ~10 s instead of ~30 s')
     profile_parser.set_defaults(handler=_profile)
 
     run_parser = commands.add_parser('run', help='build and run a model -> summary.json, log.txt, results.npz, '
@@ -645,7 +647,8 @@ def _template(args):
 
 
 def _check(args):
-    """check: CPU-only report -> <out>/check.json; exit 1 on model errors."""
+    """check: CPU-only report -> <out>/check.json; exit 1 on model errors, NO_MEMORY_EXIT when too little free memory is
+    every one of them."""
     overrides = dict(args.overrides)   # --set pairs, the last one wins
     model_path = Path(args.model)
     out_dir = _default_out(model_path, args.out)
@@ -657,7 +660,10 @@ def _check(args):
         for line in _check_lines(report, model_path):
             print(line)
         print(f"report: {out_dir / 'check.json'}")
-    return 1 if report['n_errors'] else 0
+    errors = [issue for issue in report['issues'] if issue['level'] == 'error']
+    if errors and all(issue.get('memory_shortage') for issue in errors):
+        return NO_MEMORY_EXIT
+    return 1 if errors else 0
 
 
 def _profile(args):
@@ -674,7 +680,8 @@ def _profile(args):
 
 
 def _run(args):
-    """run: blocking api.run with progress lines; the Results is closed before exiting (exit 0 only if completed)."""
+    """run: blocking api.run with progress lines; the Results is closed before exiting (exit 0 only if completed,
+    NO_MEMORY_EXIT when only too little free memory stopped it)."""
     if args.max_wall_time is not None and not args.max_wall_time > 0.0:
         return _usage_error(f'--max-wall-time must be > 0 s, got {args.max_wall_time:g}')
     if (args.model is None) == (args.module is None):
@@ -725,7 +732,9 @@ def _run(args):
         results.close(copy_to_host=False)   # the process exits; nothing reads a host copy
         for line in results.log[n_log_lines:]:   # close-time warnings (also appended to log.txt)
             print(line, file=sys.stderr)
-    return 0 if results.status == 'completed' else 1
+    if results.status == 'completed':
+        return 0
+    return NO_MEMORY_EXIT if summary.get('memory_shortage') else 1
 
 
 def _run_module(args):
@@ -967,6 +976,8 @@ def _app(args):
     for name, message in record['errors'].items():
         print(f'  error {name}: {message}', file=stream)
     print(f'report: {out_dir / APP_RESULT_FILE}', file=stream)
+    if record['memory_shortage']:
+        return NO_MEMORY_EXIT
     return 0 if record['status'] == 'completed' and not record['errors'] else 1
 
 

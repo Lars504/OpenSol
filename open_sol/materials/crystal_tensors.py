@@ -358,17 +358,19 @@ def voigt_piezo(full):
     return np.array([[full[i, j, k] for j, k in VOIGT_PAIRS] for i in range(3)])
 
 
-def mirror_violation(values, axis) -> tuple:
+def mirror_violation(values, axis, piezo_sign=1) -> tuple:
     """(relative size, name) of the largest 3D entry of `values` (c_IJ, piezo_e*, eps_dc_*: name -> number) that changes
     sign under the reflection axis -> -axis (0 x, 1 y, 2 z), relative to its tensor's largest entry; (0.0, '') when
-    every such entry is below MIRROR_RELATIVE (a mirror plane normal to that axis is then a symmetry of the material)."""
+    every such entry is below MIRROR_RELATIVE (a mirror plane normal to that axis is then a symmetry of the material).
+    piezo_sign -1: the piezo_e* entries that keep their sign count instead (a reflection that reverses every e)."""
     def count(pair):
         return sum(index == axis for index in pair)
 
     parities = (
         {name: count(VOIGT_PAIRS[int(name[1]) - 1]) + count(VOIGT_PAIRS[int(name[2]) - 1])
          for name in FULL_STIFFNESS_PROPERTIES},
-        {name: (int(name[7]) - 1 == axis) + count(VOIGT_PAIRS[int(name[8]) - 1]) for name in FULL_PIEZO_PROPERTIES},
+        {name: (int(name[7]) - 1 == axis) + count(VOIGT_PAIRS[int(name[8]) - 1]) + (piezo_sign < 0)
+         for name in FULL_PIEZO_PROPERTIES},
         {name: count(pair) for name, pair in FULL_PERMITTIVITY_PROPERTIES.items()})
     worst = (0.0, '')
     for tensor_parities in parities:

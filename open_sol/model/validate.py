@@ -9,6 +9,7 @@ import numpy as np
 
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.gpu_memory import format_bytes
+from ..core.memory_shortage import gpu_shortage, host_shortage
 from ..core.metric import ring_angle
 from ..core.model_check import ERROR, STRICT, reported_elsewhere
 from ..fem.domain3d import SAMPLES_PER_LONGEST_SIDE
@@ -36,7 +37,7 @@ from .geometry import (CAD_KIND, DOMAIN_COORDINATES, GEOMETRY_KINDS, POLAR_CURVE
 from .estimates import estimate_model, internal_error_text
 from .app import app_issues
 from .meshing import (MESH_ESTIMATE_ERRORS, PHYSICS_BASE_DIVISOR, PHYSICS_OBJECT_DIVISOR,
-                      backend_memory, boundary_config_difference_text, estimate_meshes,
+                      backend_memory, boundary_config_difference_text, element_mesh_bytes, estimate_meshes,
                       awaits_built_mesh, fitted_memory_estimate, has_estimated_counts, largest_adjacent_ratio,
                       memory_by_owner, memory_owner_text, mesh_memory_problem, plain_roles_text, size_point_values,
                       with_smallest_counts)
@@ -1560,7 +1561,8 @@ class _Validator:
             return
         mesh_problem = mesh_memory_problem(mesh, self.host_budget)
         if mesh_problem:   # no mesh, no real counts: the one size refusal that stands on the estimated counts
-            self.add(memory_check_level(self.spec), path, mesh_problem)
+            self.append(Issue(memory_check_level(self.spec), tuple(path), mesh_problem,
+                              memory=host_shortage(element_mesh_bytes(mesh), self.host_budget)))
         if mesh.note:   # meshing: why the grid differs from the requested mode
             self.info(path, mesh.note)
         self._check_element_floor(path, mesh_spec, mesh)
@@ -1840,9 +1842,9 @@ class _Validator:
         refuses = memory_check_level(self.spec) == 'error'
         awaits = refuses and bool(verdict.pending)
 
-        def over_issue(issue_path, message):
+        def over_issue(issue_path, message, shortage):
             self.append(Issue('error' if refuses and not awaits else 'warning', issue_path, message,
-                              awaits_mesh=awaits))
+                              awaits_mesh=awaits, memory=shortage))
 
         if not refuses:
             override = " (Solvers memory_check 'warning': running anyway)"
@@ -1868,12 +1870,16 @@ class _Validator:
                     f'Reduce the cell count (mesh cell size, domain size), DFT / far-field boxes or their '
                     f'n_wavelengths, close other GPU programs, or set the Solvers memory_check to warning (GUI: '
                     f'Override memory warning, on this mesh node) when the estimate is known to be high')
-            (over_issue if over else self.warning)(path, text + (override if over else ''))
+            if over:
+                over_issue(path, text + override, gpu_shortage(estimate.device_peak, budget))
+            else:
+                self.warning(path, text)
         if host_close:
-            over = verdict.host_over
-            (over_issue if over else self.warning)(path, _host_memory_text(estimate, host_budget, self.spec,
-                                                                     self.vctx.meshes.values())
-                                                   + (override if over else ''))
+            text = _host_memory_text(estimate, host_budget, self.spec, self.vctx.meshes.values())
+            if verdict.host_over:
+                over_issue(path, text + override, host_shortage(estimate.host, host_budget))
+            else:
+                self.warning(path, text)
         elif host_large:
             self.warning(path, _host_memory_text(estimate, None, self.spec, self.vctx.meshes.values()))
 
@@ -2249,10 +2255,10 @@ class _Validator:
             problem, ok = self._call(path, 'the parameter set check', self._sweep_value_problem,
                                      resolved.run_values(index))
             if ok and problem is not None:
-                text, level = problem
+                text, level, shortage = problem
                 values = ', '.join(f'{name} = {value:g}' for name, value in resolved.run_values(index).items())
-                (self.error if level == 'error' and not resolved.sampled else self.warning)(
-                    path, f'parameter study: {resolved.labels[index]} ({values}): {text}')
+                self.append(Issue(level if not resolved.sampled else 'warning', tuple(path),
+                                  f'parameter study: {resolved.labels[index]} ({values}): {text}', memory=shortage))
 
     def _sweep_base_ok(self) -> bool:
         """Whether the base model evaluates, so that the problems of other parameter values are theirs."""
@@ -2577,9 +2583,9 @@ class _Validator:
                 problem, ok = self._call(path, 'the sweep value check', self._sweep_value_problem,
                                          {sweep.parameter: value})
                 if ok and problem is not None:
-                    text, level = problem
-                    (self.error if level == 'error' else self.warning)(
-                        path, f'sweep value {index + 1} ({sweep.parameter} = {value:g}): {text}')
+                    text, level, shortage = problem
+                    self.append(Issue(level, tuple(path), f'sweep value {index + 1} ({sweep.parameter} = {value:g}): '
+                                                          f'{text}', memory=shortage))
 
     def _sweep_range_ok(self, path, sweep):
         """Report a bad linear / log sweep range (count, lower / upper, a log range through or at zero); True when ok."""
@@ -2604,21 +2610,22 @@ class _Validator:
         return True
 
     def _sweep_value_problem(self, values):
-        """(text, issue level) of the first model problem the swept parameters' values {name: value} bring to a valid
-        base model (parameters, geometry, domain size, mesh estimate: 'error'; memory estimate over memory_budget /
-        host_budget: memory_check_level, a warning while the value's element meshes await their build, which decides on
-        the built counts), as the study builds it (expressions replaced by the values); None without one."""
+        """(text, issue level, MemoryShortage or None) of the first model problem the swept parameters' values {name:
+        value} bring to a valid base model (parameters, geometry, domain size, mesh estimate: 'error'; memory
+        estimate over memory_budget / host_budget: memory_check_level, a warning while the value's element
+        meshes await their build, which decides on the built counts), as the study builds it (expressions replaced
+        by the values); None without one."""
         parameter_errors, geometry_errors = {}, {}
         parameters = evaluate_parameters([(item.name, repr(float(values[item.name])) if item.name in values
                                            else item.expression) for item in self.spec.parameters],
                                          errors=parameter_errors)
         if parameter_errors:
             name, message = next(iter(parameter_errors.items()))
-            return f"parameter '{name}': {message}", 'error'
+            return f"parameter '{name}': {message}", 'error', None
         parameters = with_switches(self.spec, parameters)
         problem = self._followed_setting_problem(values, parameters)
         if problem is not None:
-            return problem, 'error'
+            return problem, 'error', None
         reach = getattr(self, '_sweep_reach', None)   # (parameters, reach the build): one answer per validation
         if reach is None or reach[0] != tuple(values):
             from .sweep_reuse import reaches_build
@@ -2628,20 +2635,21 @@ class _Validator:
         shapes = resolve_geometry(self.spec, parameters, errors=geometry_errors)
         if geometry_errors:
             name, message = next(iter(geometry_errors.items()))
-            return f"geometry object '{name}': {message}", 'error'
+            return f"geometry object '{name}': {message}", 'error', None
         try:
             domain_map(self.spec, parameters)   # the size, and a polar / spherical angle range
         except ValueError as exc:   # ExpressionError included
-            return error_message(exc), 'error'
+            return error_message(exc), 'error', None
         try:
             meshes = estimate_meshes(self.spec, parameters, self.registry, shapes)
         except MESH_ESTIMATE_ERRORS as exc:
-            return f'mesh estimate failed: {error_message(exc)}', 'error'
+            return f'mesh estimate failed: {error_message(exc)}', 'error', None
         level = memory_check_level(self.spec)
         for name, mesh in meshes.items():
             mesh_problem = mesh_memory_problem(mesh, self.host_budget)
             if mesh_problem:
-                return f"mesh '{name}': {mesh_problem}", level
+                return (f"mesh '{name}': {mesh_problem}", level,
+                        host_shortage(element_mesh_bytes(mesh), self.host_budget))
         gpu_budget = None if solver_backend(self.spec) == 'cpu' else self.memory_budget   # check_memory's rule
         if not gpu_budget and self.host_budget is None:
             return None
@@ -2650,7 +2658,7 @@ class _Validator:
                                                                         gpu_budget, shapes=shapes,
                                                                         host_budget=self.host_budget)[0])
         except MESH_ESTIMATE_ERRORS as exc:
-            return f'memory estimate failed: {error_message(exc)}', 'error'
+            return f'memory estimate failed: {error_message(exc)}', 'error', None
         pending = ''
         if level == 'error' and any(awaits_built_mesh(mesh) for mesh in meshes.values()):
             level, pending = 'warning', ('. Not refused yet: estimated without the built mesh; the sweep makes the mesh '
@@ -2659,10 +2667,11 @@ class _Validator:
             return (f'estimated GPU memory {format_bytes(estimate.device_peak)} at the peak exceeds the GPU budget '
                     f'{format_bytes(self.memory_budget)} (held at the peak by '
                     f'{_memory_steps_text(estimate.peak_items())}); narrow the sweep range or reduce the cell '
-                    f'count{pending}'), level
+                    f'count{pending}'), level, gpu_shortage(estimate.device_peak, gpu_budget)
         if self.host_budget is not None and estimate.host > self.host_budget:
             text = _host_memory_text(estimate, self.host_budget, self.spec, meshes.values())
-            return f'{text}; or narrow the sweep range{pending}', level
+            return (f'{text}; or narrow the sweep range{pending}', level,
+                    host_shortage(estimate.host, self.host_budget))
         return None
 
     def _check_reuse(self, path, varied):
@@ -3349,8 +3358,13 @@ def _host_memory_text(estimate, host_budget, spec, meshes):
         verb = 'exceeds' if over else 'is close to'
         judged = (f' {verb} the available RAM {format_bytes(host_budget)} (swap space is not counted): the CPU '
                   'factorisation may fail or swap to disk')
+    library = ''
+    if any('SuperLU' in item_label for _owner, _size, held in memory_by_owner(estimate.host_items)
+           for item_label, _bytes in held):
+        from ..solvers.host_direct import host_library_remedy   # numpy only at module level
+        library = f' take {host_library_remedy()} where the solver offers it,'
     return (f'estimated host memory {format_bytes(estimate.host)} ({largest}; {_count_basis(meshes)})'
-            f'{judged}; reduce the cell count, use a GPU linear solver where offered or close other programs'
+            f'{judged}; reduce the cell count,{library} use a GPU linear solver where offered or close other programs'
             f"{_memory_override_text(spec) if over else ''}")
 
 

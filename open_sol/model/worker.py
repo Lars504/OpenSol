@@ -14,6 +14,7 @@ from ..core import gpu_memory
 from ..core.backend import gpu_available
 from ..core.gpu_memory import DeviceInfo, MemoryStatus
 from ..core.iteration_log import IterationLog, activated
+from ..core.memory_shortage import shortage_of
 from ..core.run_times import checked_level
 from ..solvers.cudss_factor import remember_cudss_orderings
 from .meshing import remember_element_meshes
@@ -235,13 +236,13 @@ class BackendWorker:
     def _run_job(self, kind, spec, timing='basic', timing_runs=1):
         """Close the previous session, recompute the GPU budget, then execute one queued job; a budget failure and
         errors escaping run_study / build_session become BuildFailed / StudyFailed."""
-        failure = None   # (message, traceback text, out_of_memory): the exception itself is not kept
+        failure = None   # (message, traceback text, out_of_memory, memory_shortage): the exception itself is not kept
         issues = []
         try:
             release_session(self._set_session, self.session, self._emit)
             budget_error = self._refresh_budget() if solver_backend(spec) == 'gpu' else None   # cpu: host RAM only
             if budget_error is not None:
-                failure, issues = (budget_error, '', False), [Issue('error', ('model',), budget_error)]
+                failure, issues = (budget_error, '', False, None), [Issue('error', ('model',), budget_error)]
             elif kind == 'build':
                 build_session(spec, self._emit, self._set_session)
             else:
@@ -249,14 +250,16 @@ class BackendWorker:
                 run_study(spec, self._emit, self.control, service=self._checkpoint_service,
                           on_session=self._set_session)
         except Exception as exc:
-            failure = (f'{type(exc).__name__}: {exc}', traceback.format_exc(), gpu_memory.is_out_of_memory(exc))
+            failure = (f'{type(exc).__name__}: {exc}', traceback.format_exc(), gpu_memory.is_out_of_memory(exc),
+                       shortage_of(exc))
         if failure is not None:
-            message, failure_traceback, out_of_memory = failure
+            message, failure_traceback, out_of_memory, shortage = failure
             if kind == 'build' or issues:   # a run job reports the budget failure as its build's too
-                self._emit(BuildFailed(message, failure_traceback, issues, out_of_memory=out_of_memory))
+                self._emit(BuildFailed(message, failure_traceback, issues, out_of_memory=out_of_memory,
+                                       memory_shortage=shortage))
             if kind == 'run':   # release_session ran on_session(None) before any failure it raised
                 self._emit(StudyFailed(message, failure_traceback, out_of_memory=out_of_memory,
-                                       session_live=self.session is not None))
+                                       session_live=self.session is not None, memory_shortage=shortage))
 
     def _refresh_budget(self):
         """gpu_memory.set_budget() between jobs (the pool is nearly empty after release_session, so free + reserved

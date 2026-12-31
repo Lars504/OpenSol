@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
+from ...solvers.host_direct import host_library_remedy
 from ...solvers.pcg import kept_factor_krylov
 from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS
 
@@ -104,10 +105,11 @@ def triangle_size_issue(n_unknowns, order):
     text = f'{int(n_unknowns):,} complex unknowns (P{order} vector potential dofs and circuit rows)'
     if n_unknowns > SPLU_LIMIT_UNKNOWNS:
         return 'error', (f'{text} exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of the host SuperLU solver: its L + U '
-                         f'factors would fill the host memory; {_SMALLER_TRIANGLE_MODEL}')
+                         f'factors would fill the host memory; {_SMALLER_TRIANGLE_MODEL}, or take '
+                         f'{host_library_remedy()}')
     if n_unknowns > SPLU_WARN_UNKNOWNS:
         return 'warning', (f'{text} exceed ~{SPLU_WARN_UNKNOWNS:,}, the practical size of host SuperLU; '
-                           f'{_SMALLER_TRIANGLE_MODEL}')
+                           f'{_SMALLER_TRIANGLE_MODEL}, or take {host_library_remedy()}')
     return None
 
 

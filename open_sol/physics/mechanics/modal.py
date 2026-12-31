@@ -50,7 +50,7 @@ from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, EIGSH_SHIFT_RE
                                             SINGLE_BASIS_MIN_TOLERANCE, ArpackShiftInvertSolver)
 from ...solvers.cudss_factor import release_factor
 from ...solvers.direct_estimates import runtime_superlu_sized
-from ...solvers.host_direct import HostDirectAccuracyError, factor_label
+from ...solvers.host_direct import HostDirectAccuracyError, factor_label, host_library_remedy
 
 MODAL_TABLE_COLUMNS = ('resonance_number', 'frequency', 'angular_frequency')
 MODAL_TABLE_UNITS = ('1', 'Hz', 'rad/s')
@@ -937,9 +937,10 @@ def _check_size(n_free, eigen_solver, warnings, symmetric):
     if n_free > SPLU_WARN_DOFS and runtime_superlu_sized(eigen_solver, n_free, symmetric=symmetric):
         if n_free > SPLU_LIMIT_DOFS:
             raise ValueError(f'eigenfrequency solve: {n_free:,} free dofs exceed the {SPLU_LIMIT_DOFS:,} limit of the '
-                             'host SuperLU factor (its factors would fill the host memory): use a coarser mesh')
+                             'host SuperLU factor (its factors would fill the host memory): use a coarser mesh '
+                             f'or {host_library_remedy()}')
         warnings.append(f'{n_free:,} free dofs exceed ~{SPLU_WARN_DOFS:,}, the practical size of the host SuperLU '
-                        'factor: expect a long solve and much host memory')
+                        f'factor: expect a long solve and much host memory, or take {host_library_remedy()}')
     if n_free < 3:
         raise ValueError(f'solve_modes: only {n_free} free dofs remain outside the supports')
     return getattr(eigen_solver, 'factorization', 'superlu') in CUDSS_FACTORIZATIONS

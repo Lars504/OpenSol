@@ -5,18 +5,25 @@ import importlib
 import pickle
 import re
 
+from ..core.memory_shortage import MemoryShortage
 from .schema import Issue, SelfTestCase
 
 _CLASS = re.compile(r'^([ \t]*)class (\w+)\(([^)]*)\)', re.MULTILINE)
 _ISSUE = Issue('error', ('physics', 'heat', 'features', 'top'), 'a message')
+_MEMORY_ISSUE = Issue('error', ('mesh', 'mesh'), 'a message', memory=MemoryShortage('host', 2, 1, 4))
 # arguments of the classes with an __init__ of their own
 _ARGUMENTS = {
     'CircuitError': ([_ISSUE],),
+    'CircuitMemoryError': ([_MEMORY_ISSUE],),
     'ModePageTooLarge': ({'displacement': 2e6}, 1e6),
     'ModelError': ([_ISSUE, _ISSUE],),
+    'ModelMemoryError': ([_MEMORY_ISSUE],),
+    'NotEnoughMemoryError': ('a message', _MEMORY_ISSUE.memory),
     'ProfileRefused': ('a message', True),
     'ResultNotApplicable': ('a message', ('stationary',), 'an effect'),
     'RunError': ('a message', 'a traceback', ('a warning',), ('an error',), {'closed': 'Results'}),
+    'RunMemoryError': ('a message', 'a traceback', (), (), None, _MEMORY_ISSUE.memory),
+    'SnapAhead': (0.5, 1.0, None, None, 'a reason'),
     'UnknownTopicError': ('a message', {'query': 'q'}),
     'WorkerCallError': ('a message', 'a traceback'),
     '_FactorRejected': (ValueError('a message'),),

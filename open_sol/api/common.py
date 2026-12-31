@@ -308,9 +308,11 @@ def _dft_intensity_stack(session, physics, feature, result):
 
 
 def _issue_record(issue):
-    """JSON record of an Issue: level, path (list of str), node label, message."""
+    """JSON record of an Issue: level, path (list of str), node label, message, and where too little free memory is the
+    only reason 'memory_shortage' (core.memory_shortage.MemoryShortage.record)."""
     return {'level': issue.level, 'path': [str(part) for part in issue.path], 'node': node_label(issue.path),
-            'message': issue.message}
+            'message': issue.message,
+            **({} if issue.memory is None else {'memory_shortage': issue.memory.record()})}
 
 
 def _log_line(start, level, message):
