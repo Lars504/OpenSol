@@ -25,10 +25,12 @@ from ..core.circuit_devices import MODEL_PARAMETERS, MODEL_TYPES
 from ..core.circuit_lines import MAX_DIVISIONS, STEPS_PER_DELAY, step_divisions
 from ..core.circuit_mna import ERROR_CURRENT_ATOL, ERROR_VOLTAGE_ATOL
 from ..core.circuit_netlist import SWITCH_ON_LEVEL, line_step_text
+from ..core.circuit_sources import SwitchControl
 from ..core.model_check import ModelCheck, reported_elsewhere
 from ..core.sub_steps import MAX_TIME_TOLERANCE
 from ..model.schema import (PERIODIC_STEADY_STATE_STUDY, FeatureType, Issue, Param, feature_path,
                             model_check_level)
+from ..model.switches import model_switches, switches_of
 
 EXTERNAL_CIRCUIT_FEATURE = 'external_circuit'
 CIRCUIT_PROBE_FEATURE = 'circuit_probe'
@@ -72,7 +74,9 @@ _NETLIST_HELP = (
     'feature of this physics with drive circuit (current from n+ into the device). Nonlinear (each names a '
     '.model of its device): D<name> anode cathode model; S<name> n+ n- nc+ nc- model '
     '(voltage-controlled: RON above VT + VH, ROFF below VT - VH); S<name> n+ n- model PULSE(...) | PWM(...) '
-    '(time-controlled: RON while the waveform > {on_level}); M<name> drain gate source bulk model (level 1); '
+    '(time-controlled: RON while the waveform > {on_level}); S<name> n+ n- model CONTROL(<switch>) (RON while that '
+    'threshold_switch of the model is on: a result of the run opens and closes it; in series with a source it turns '
+    'the source on and off); M<name> drain gate source bulk model (level 1); '
     'Q<name> collector base emitter model (Gummel-Poon lite); J<name> drain gate source model (JFET, level 1; VTO < 0 '
     'is a depletion device for NJF and PJF alike). Cards: .model <name> <type>(NAME=value ...) with type: '
     'parameters=defaults (SI units; omitted ones keep the default) {models}; .param NAME=value ... (a value position '
@@ -106,6 +110,14 @@ def _make_apply(port_form):
                                reported_elsewhere(),   # the build's validation refused or reported the netlist
                                port_form=port_form)
         solver.circuit = circuit
+        names = frozenset(control.name for control in circuit.system.outside_controls)
+        if names:
+            switches = switches_of(ctx.parameters)   # {name: (off, on) factor}
+
+            def refresh():
+                circuit.system.set_controls({name: ctx.parameters[name] == switches[name][1] for name in names})
+            refresh()
+            ctx.follow_switches(names, (solver.name,), refresh)
         return circuit
     return apply
 
@@ -149,6 +161,11 @@ def _make_validate(device_feature_types, analyses):
                                                lambda text: issues.append(Issue('warning', path, text))))
         except ValueError as exc:
             return issues + [Issue('error', path, str(exc))]
+        switches = {feature.name for _, feature in model_switches(vctx.spec)}
+        for element in netlist.elements:
+            if isinstance(element.source, SwitchControl) and element.source.name not in switches:
+                issues.append(Issue('error', path, f'{element.name} is controlled by {element.source.name!r}, which '
+                                                   'is no enabled threshold_switch feature of the model'))
         features = {feature.name: feature for feature in physics_spec.features if feature.enabled}
         for element in netlist.devices:
             feature = features.get(element.device)

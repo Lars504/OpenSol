@@ -50,6 +50,7 @@ from .solver_hooks import (AbsorptionReporter, BiasedSolver, EigenProgressSolver
                            HarmonicSolver, JointModeSolver, ModeSolver, PrestressSolver, PulsedHarmonicSolver,
                            ReducedWavelengthSolver, SolutionStateSolver, SourceReadingSolver, SteadyStateStopSolver,
                            WarmStartSolver, hook_names)
+from .switches import switches_of
 from ..solvers.reduced_basis import SWEEP_METHODS as WAVELENGTH_SWEEP_METHODS
 
 __all__ = [
@@ -1147,7 +1148,8 @@ def _run_built(session, spec, registry, emit, control, service):
                'solvers': _solver_records(session),
                'solvers_at_study_start': solvers_at_start, 'rerun': session.reruns > 0, 'run_memory': run_memory,
                'external_memory': external_memory, 'phase_memory': session.phase_memory,
-               'parameters': {name: float(value) for name, value in session.parameters.items()}}
+               'parameters': {name: float(value) for name, value in session.parameters.items()
+                              if name not in switches_of(session.parameters)}}
     summary.update(additions)
     summary['time_check'] = _time_check(session, summary)
     session.run_finished = True

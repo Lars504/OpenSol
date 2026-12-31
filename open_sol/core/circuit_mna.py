@@ -82,6 +82,7 @@ from . import circuit_devices as devices
 from . import time_stepping
 from .circuit_lines import MAX_DIVISIONS, DelayLines, step_divisions
 from .circuit_netlist import MODEL_DEVICES, SWITCH_ON_LEVEL, TRANSISTOR_KINDS, Netlist, line_step_text
+from .circuit_sources import SwitchControl
 
 RELTOL = 1e-3                 # Newton relative tolerance (also the default LTE rtol)
 VNTOL = 1e-6                  # [V] Newton absolute tolerance of voltages (and branch-row residuals)
@@ -482,6 +483,7 @@ class CircuitSystem:
                                   + self._switch_terminals[:, None, :]).ravel()
         self._timed = np.array([element.source is not None for element in switches], dtype=bool)
         self._controlled = np.flatnonzero(~self._timed)
+        self._control_restart = False   # set_controls changed a switch at the committed time
         self._control_nodes = np.array([[ext(node) for node in switches[k].control] for k in self._controlled],
                                        dtype=np.intp).reshape(-1, 2)
 
@@ -536,6 +538,34 @@ class CircuitSystem:
         for k in np.flatnonzero(self._timed):
             states[k] = float(self._switches[k].source.value(time)) > SWITCH_ON_LEVEL
         return states
+
+    @property
+    def outside_controls(self) -> tuple:
+        """The SwitchControl of every S element that a switch outside the netlist controls."""
+        return tuple(self._switches[k].source for k in np.flatnonzero(self._timed)
+                     if isinstance(self._switches[k].source, SwitchControl))
+
+    def set_controls(self, states) -> None:
+        """Sets the outside_controls to {switch name: on}: from the committed time on (the next step restarts:
+        take_restart), or from the start before the first step."""
+        if self._pending:
+            raise RuntimeError(f'{self.label}: set_controls with a pending step')
+        changed = False
+        for control in self.outside_controls:
+            if self._rate is None:
+                control.reset(states[control.name])
+            else:
+                changed |= control.set(states[control.name], self.time)
+        if changed:
+            if self._lines is not None:
+                self._lines.mark_corner()
+            self.counters['switch_flips'] += 1
+            self._control_restart = True
+
+    def take_restart(self) -> bool:
+        """True once after set_controls changed a switch: the committed point is a restart point."""
+        restart, self._control_restart = self._control_restart, False
+        return restart
 
     def _next_states(self, x, states) -> np.ndarray:
         """States the control voltages at x imply (voltage-controlled switches; time-controlled ones unchanged)."""
@@ -804,6 +834,9 @@ class CircuitSystem:
         """Transient start without a solve (SPICE UIC): capacitor charges C IC, inductor currents IC (0 without
         IC=), node voltages 0, device charges at 0 V, voltage-controlled switches in the state their control voltage
         0 implies from off; no history (the first step is backward Euler); pending dropped."""
+        for control in self.outside_controls:
+            control.reset(control.on)
+        self._control_restart = False
         x = np.zeros(self.size)
         for element in self.netlist.elements:
             if element.kind == 'L' and not math.isnan(element.ic):

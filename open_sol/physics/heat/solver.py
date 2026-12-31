@@ -12,6 +12,7 @@ from ...core.fv_adjoint import DiffusionDesignMixin
 from ...core.fv_diffusion import DiffusionPhysicsBase, host_copies, write_host_copies
 from ...core.iteration_log import IterationStream, active_log
 from ...core.kernels import twin
+from ...core.monitors import probe_counts, rewind_probes
 from ...solvers.line_block import LineBlockSolver
 from ...solvers.sparse_direct import SparseDirectSolver
 
@@ -377,6 +378,21 @@ class HeatPhysics(DiffusionDesignMixin, DiffusionPhysicsBase):
 
     def dt_limit(self) -> float:
         return self.time_step if self.time_mode == 'transient' else math.inf
+
+    # --- steps taken back (PhysicsSolver.repeat_refusal) ---
+    def repeat_refusal(self) -> str:
+        return ''
+
+    def step_state(self):
+        """(rise, T, time, probe sample counts): radiation, contact layers and phase change restart from the rise."""
+        return self._current_rise().copy(), self.fields.T.copy(), self.time, probe_counts(self.probes)
+
+    def restore_step(self, state) -> None:
+        rise, temperature, self.time, samples = state
+        self.xp.copyto(self.system.unknown2d, rise)
+        self.xp.copyto(self.fields.T, temperature)
+        self._theta_stale = False
+        rewind_probes(self.probes, samples)
 
     def state(self) -> dict:
         fields = self.fields

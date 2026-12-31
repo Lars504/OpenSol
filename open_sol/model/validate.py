@@ -57,6 +57,7 @@ from .schema import (ADAPTATION_METHODS, BACKENDS, DERIVED_OPERATIONS, EIGENFREQ
 from .spec import (OUTER_FACES, OUTER_FACES_3D, PART_SEPARATOR, REFINEMENT_PLACES, RESERVED_ENTITY_NAMES, SWEEP_SPACINGS,
                    outer_faces)
 from .periodic_sides import periodic_side_issues
+from .switches import with_switches
 from .symmetry_check import symmetry_issues
 from .unset_values import unset_value_issues
 from .triangle_meshing import mirror_mismatch
@@ -2589,6 +2590,7 @@ class _Validator:
         if parameter_errors:
             name, message = next(iter(parameter_errors.items()))
             return f"parameter '{name}': {message}", 'error'
+        parameters = with_switches(self.spec, parameters)
         problem = self._followed_setting_problem(values, parameters)
         if problem is not None:
             return problem, 'error'

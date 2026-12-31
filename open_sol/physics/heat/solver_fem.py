@@ -10,6 +10,7 @@ from ...core.backend import to_host, write_host_into
 from ...core.constants import DTYPE, STEFAN_BOLTZMANN
 from ...core.fv_diffusion import BCSide, host_copies, write_host_copies
 from ...core.iteration_log import active_log
+from ...core.monitors import probe_counts, rewind_probes
 from ...fem.diffusion import EdgeCondition, FEMDiffusionPhysicsBase, coefficient_tensor, element_means
 from ...fem.indicators import CarriedFlux, diffusion_indicator
 from ...fem.renderer import FEMFieldRenderer
@@ -204,6 +205,21 @@ class FEMHeatMixin:
 
     def dt_limit(self) -> float:
         return self.time_step if self.time_mode == 'transient' else math.inf
+
+    # --- steps taken back (PhysicsSolver.repeat_refusal) ---
+    def repeat_refusal(self) -> str:
+        return ''
+
+    def step_state(self):
+        """(nodal rise, T, time, probe sample counts): radiation, contact layers and phase change restart from it."""
+        return self.system.values.copy(), self.T.copy(), self.time, probe_counts(self.probes)
+
+    def restore_step(self, state) -> None:
+        values, temperature, self.time, samples = state
+        self.system.values[...] = values
+        self.xp.copyto(self.T, temperature)
+        self._flux_stale = True
+        rewind_probes(self.probes, samples)
 
     def state(self) -> dict:
         return heat_state(self.T, self._T0_device, self.Q, self.Q_ext, self.domain.materials)

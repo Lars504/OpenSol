@@ -1341,9 +1341,9 @@ def pyroelectric_params() -> tuple:
 
 
 def uses_time(value) -> bool:
-    """True for a resolved feature value that is an expression of time t (a time_dependent param; BuildContext
-    follow_time re-sets it before every step)."""
-    return isinstance(value, Expression) and not value.names.isdisjoint(TIME_NAMES)
+    """True for a resolved feature value that is an expression of time t or of a threshold switch (a time_dependent
+    param; BuildContext follow_time re-sets it before every step, when a switch acts)."""
+    return isinstance(value, Expression) and bool(value.switch_names or not value.names.isdisjoint(TIME_NAMES))
 
 
 def time_following_values(physics_spec, feature_types=None) -> int:

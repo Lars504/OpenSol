@@ -34,13 +34,15 @@ from .field_laws import FIELD_MAGNITUDE, field_laws
 from .meshing import make_domain, mesh_material_types, optional_material_arrays, physics_settings
 from .mesh_transfer import make_transfer, transfer_kind, transform_side
 from .boundary_locator import geometry_locator
-from .schema import (Issue, ResolvedSolver, conformal_boundaries_physics, effective_coupling_every, get_registry,
-                     interface_cells_physics, model_check_level, node_label, resolve_values, resolved_solvers,
-                     soft_bound_problem, solver_backend, state_field_names, subpixel_smoothing_physics)
+from .schema import (Issue, ResolvedSolver, conformal_boundaries_physics, effective_coupling_every, fill_defaults,
+                     get_registry, interface_cells_physics, model_check_level, node_label, param_visible,
+                     resolve_values, resolved_solvers, soft_bound_problem, solver_backend, state_field_names,
+                     subpixel_smoothing_physics, TIME_DEPENDENT_STUDY)
 from .session import Session
 from .solver_hooks import RerunSolver, check_study_hooks
 from .subpixel_geometry import interface_geometry
-from .sweep_reuse import ParameterFollower, value_names
+from .sweep_reuse import EXPRESSION_KINDS, ParameterFollower, value_names
+from .switches import switches_of
 from .spec import OUTER_FACES_3D, RESERVED_ENTITY_NAMES
 
 _DEFERRED_RANGE_CHECK_CALLS = 100   # host read of a time-stepped dynamic material update's running range
@@ -114,6 +116,8 @@ class _SharedBuild:
         self.range_checks = []           # per dynamic material update: host check of its running range (study end)
         self.live_parameters = frozenset()   # reused sweep build: the swept parameter and those depending on it
         self.parameter_followers = []    # sweep_reuse.ParameterFollower of follow_parameters (Session.set_sweep_value)
+        self.switch_followers = []       # (switch names, physics names, refresh()) of the values a switch changes
+        self.followed_values = []        # the resolved Expressions of switches that follow_time follows
         self.conformal_locators = {}     # honouring physics names -> the build's GeometryLocator
         self.transfers = {}              # (source mesh, target mesh, kind, axisymmetric) -> GridTransfer
         # (transfer key, transform side) -> {physics name: TransferredPhysics} shared by every coupling term and
@@ -174,6 +178,11 @@ class BuildContext:
         return self._shared.time_updates
 
     @property
+    def switch_followers(self) -> list:
+        """(switch names, physics names, refresh()) of every value a threshold switch changes (follow_switches)."""
+        return self._shared.switch_followers
+
+    @property
     def parameter_followers(self) -> list:
         return self._shared.parameter_followers
 
@@ -201,6 +210,8 @@ class BuildContext:
         shared.transfer_views = {}
         shared.time_updates.clear()
         shared.parameter_followers.clear()
+        shared.switch_followers.clear()
+        shared.followed_values.clear()
         shared.range_checks.clear()
 
     # ---- meshes (S7.2) ----
@@ -325,7 +336,8 @@ class BuildContext:
         set at the runner time (0 at the build) and again before every step of `solver` (its runner stride) by a
         TimeDependentUpdate attached after the features; setter runs only when the value changed (setters are
         incremental, so a repeat is a no-op: ramps that level off, steps). ExpressionError for a value outside
-        bounds_param's range, the overridable refusal outside its soft range."""
+        bounds_param's range, the overridable refusal outside its soft range. A value of a threshold switch is set
+        again whenever the switch acts (follow_switches)."""
         if not uses_time(value):
             setter(self.eval_scalar(value) if isinstance(value, (str, Expression)) else value)
             return
@@ -350,8 +362,21 @@ class BuildContext:
                 setter(number)
 
         set_changed(value_at(float(runner.t)))
-        self.time_updates.append(TimeDependentUpdate(label, solver.name, value_at, set_changed, runner,
-                                                     every=runner.strides[solver.name]))
+        if not value.names.isdisjoint(TIME_NAMES):
+            self.time_updates.append(TimeDependentUpdate(label, solver.name, value_at, set_changed, runner,
+                                                         every=runner.strides[solver.name]))
+        if value.switch_names:
+            def refresh():
+                namespace.update({name: self.parameters[name] for name in value.switch_names})
+                set_changed(value_at(float(runner.t)))
+
+            self._shared.followed_values.append(value)
+            self.follow_switches(value.switch_names, (solver.name,), refresh)
+
+    def follow_switches(self, names, physics_names, refresh) -> None:
+        """refresh() re-sets a value of the threshold switches `names` from self.parameters (their factors, changed in
+        place) whenever one of them acts (coupling.threshold_switch); it changes an input of physics_names."""
+        self._shared.switch_followers.append((frozenset(names), tuple(physics_names), refresh))
 
     def follow_parameters(self, raw_params, values, names, setter, solver, label) -> bool:
         """Feature values / physics settings `names` (Param.follows_parameters) on a reused sweep build: when the raw
@@ -360,8 +385,9 @@ class BuildContext:
         parameter and solver is a RerunSolver, registers a sweep_reuse.ParameterFollower whose setter(*values of
         names) Session.set_sweep_value calls when one changed (the others pass their resolved `values` object
         unchanged; incremental: the apply set the build values itself, keeping host data only, never build caches).
-        True when registered."""
-        live = self._shared.live_parameters
+        True when registered. A threshold switch counts as a live parameter: the setter runs when it acts."""
+        switches = frozenset(switches_of(self.parameters))
+        live = self._shared.live_parameters | switches
         if not live or not isinstance(solver, RerunSolver):
             return False
         raw = raw_params if isinstance(raw_params, dict) else {}
@@ -370,9 +396,13 @@ class BuildContext:
         if all(entry is None for entry in followed):
             return False
         keys = [(id(raw_params), name) for name, entry in zip(names, followed) if entry is not None]
-        self.parameter_followers.append(ParameterFollower(
-            label, followed, [values[name] for name in names],
-            self._soft_checked(setter, raw_params, names, followed, label), self.parameters, keys))
+        follower = ParameterFollower(label, followed, [values[name] for name in names],
+                                     self._soft_checked(setter, raw_params, names, followed, label), self.parameters,
+                                     keys)
+        self.parameter_followers.append(follower)
+        used = switches.intersection(frozenset().union(*map(value_names, followed)))
+        if used:
+            self.follow_switches(used, (solver.name,), lambda: follower.update(self.parameters))
         return True
 
     def _soft_checked(self, setter, raw_params, names, followed, label):
@@ -610,8 +640,12 @@ class BuildContext:
         self._shared.range_checks.append(
             lambda: _check_running_range(text, bounds_param, running_extremes, ' inside its region', model_check))
 
+        switched = names.intersection(switches_of(self.parameters))
+
         def evaluate(physics_by_name):
             namespace = dict(base)
+            for name in switched:
+                namespace[name] = self.parameters[name]
             if clock is not None:
                 namespace['t'] = float(clock.t)
             namespace.update(read_state(physics_by_name))
@@ -689,7 +723,8 @@ def _build(spec, registry, progress, live_parameters, on_estimates=None):
         if estimates.inputs.geometry_errors:
             raise ModelError([Issue('error', ('geometry', name), message)
                               for name, message in estimates.inputs.geometry_errors.items()])
-        parameters, shapes, plain_roles = estimates.parameters, estimates.shapes, estimates.plain_roles
+        # a copy: the estimates may be kept by their caller, and a switch changes the factors in place
+        parameters, shapes, plain_roles = estimates.parameters.copy(), estimates.shapes, estimates.plain_roles
 
         estimate = _memory_estimate(estimates, log, budget)
         from .meshing import kept_element_mesh_keys
@@ -898,7 +933,8 @@ def _build_on_gpu(spec, registry, parameters, shapes, log, ledger, start, live_p
                 if update is None:   # a field law of |E| alone: nothing to transfer
                     continue
                 update.apply_now(sim.runner.physics)
-                updates.append(update)
+                if update.source_fields or update.time_dependent:   # else a switch alone sets it (follow_switches)
+                    updates.append(update)
     for name in sim.physics:
         with ledger.track(f"physics '{name}' finalize"), _issue_at(('physics', name)):
             try:
@@ -924,8 +960,27 @@ def _build_on_gpu(spec, registry, parameters, shapes, log, ledger, start, live_p
     with ledger.track('build temporaries freed'):
         for context in contexts.values():
             context.release_caches()
-    return Session(spec, registry, parameters, ctx.domain, sim, ctx, features,
-                   time.perf_counter() - start, warnings=ctx.warnings)
+    session = Session(spec, registry, parameters, ctx.domain, sim, ctx, features,
+                      time.perf_counter() - start, warnings=ctx.warnings)
+    if spec.study.type == TIME_DEPENDENT_STUDY:
+        _prepare_time_run(session)
+    return session
+
+
+def _prepare_time_run(session):
+    """The threshold switches of a time_dependent model on its runner; log lines of a run whose switches act late, and
+    of the coupling loops that hand news on late (coupling.loop_delays)."""
+    runner, log = session.runner, session.context.log
+    if switches_of(session.parameters):
+        from .switch_run import attach_switches   # models with switches only
+        switching = attach_switches(session)
+        runner.prepare()
+        late = switching.delay_text(runner.dt_sync)
+        if late:
+            log('warning', late)
+    for delay in runner.loop_delays():
+        if delay.level is not None:
+            log(delay.level, delay.text(runner.dt_sync))
 
 
 def _build_model_check(spec, log, warnings) -> ModelCheck:
@@ -1029,7 +1084,7 @@ def _apply_static_materials(ctx, present_types):
     ctx.material_regions = regions
 
     materials = ctx.domain.materials
-    state_names = ctx._state_names
+    state_names = ctx._state_names.keys() | switches_of(ctx.parameters).keys()
     deferred = []
     for region in regions:
         with _issue_at(('material', region.name)):
@@ -1078,7 +1133,8 @@ def _follow_material(ctx, region, name, param, owned_arrays, raw_value):
 
 
 def _is_dynamic(expression, state_names):
-    """True for a material expression of physics state fields or time t (a DynamicMaterialUpdate writes it)."""
+    """True for a material expression of physics state fields or threshold switches (state_names) or time t (a
+    DynamicMaterialUpdate writes it)."""
     return not (expression.names.isdisjoint(state_names) and expression.names.isdisjoint(TIME_NAMES))
 
 
@@ -1137,7 +1193,7 @@ def _apply_static_materials_3d(ctx, property_params, expanded_selections, materi
                                             'all' in entities)
 
     materials = domain.materials
-    state_names = ctx._state_names
+    state_names = ctx._state_names.keys() | switches_of(ctx.parameters).keys()
     deferred = []
     for region in regions:
         with _issue_at(('material', region.name)):
@@ -1233,7 +1289,29 @@ def _apply_feature(ctx, physics_type, solver, feature_spec):
                  if feature_type.selection_kind is not None else None)
     if feature_type.apply is None:
         return None
-    return feature_type.apply(ctx, solver, feature_spec, values, selection)
+    runtime = feature_type.apply(ctx, solver, feature_spec, values, selection)
+    _check_switched_values(ctx, feature_type, feature_spec, values)
+    return runtime
+
+
+def _check_switched_values(ctx, feature_type, feature_spec, values) -> None:
+    """ValueError when a value of the feature names a threshold switch but its apply registered no follower for it: it
+    would keep the value of the initial state."""
+    switches = switches_of(ctx.parameters)
+    if not switches:
+        return
+    filled = fill_defaults(feature_type.params, feature_spec.params)
+    followed = {key for follower in ctx.parameter_followers for key in follower.keys}
+    for param in feature_type.params:
+        used = value_names(filled[param.name]).intersection(switches) if param.kind in EXPRESSION_KINDS else ()
+        if not used or not param_visible(param, filled):
+            continue
+        value = values[param.name]
+        if (not any(value is other for other in ctx._shared.followed_values)
+                and (id(feature_spec.params), param.name) not in followed):
+            raise ValueError(f"{param.name} uses the switch {', '.join(sorted(used))}, but in this model the value is "
+                             'read only once, when the model is built, so the switch cannot act on it; switch another '
+                             'drive, source or load')
 
 
 def _dynamic_update(ctx, region, property_param, expression, grid_properties):
@@ -1253,8 +1331,14 @@ def _dynamic_update(ctx, region, property_param, expression, grid_properties):
     notify = None
     if len(ctx.spec.used_meshes()) > 1:
         notify = [physics_spec.name for physics_spec in ctx.spec.physics_on(ctx.mesh_name)]
-    return DynamicMaterialUpdate(ctx.domain.materials, grid_properties, region.mask, evaluate, every=every,
-                                 name=name, source_fields=source_fields, time_dependent=time_dependent, notify=notify)
+    update = DynamicMaterialUpdate(ctx.domain.materials, grid_properties, region.mask, evaluate, every=every,
+                                   name=name, source_fields=source_fields, time_dependent=time_dependent,
+                                   notify=notify)
+    switched = expression.names.intersection(switches_of(ctx.parameters))
+    if switched:
+        ctx.follow_switches(switched, [physics_spec.name for physics_spec in ctx.spec.physics_on(ctx.mesh_name)],
+                            lambda: update.apply_now(runner.physics))
+    return update
 
 
 def _field_law_update(ctx, region, property_param, law, grid_properties):

@@ -44,6 +44,12 @@ rules".
   Villari writer work only at relaxation 1 without Anderson.
 - The convergence monitor of that loop compares the primary output field of each physics only: with the free-carrier
   feedback it sees V and e_abs, not N.
+- Threshold switches (`threshold_switch.py`): with `runner.switching` set, that object runs the ticks. It takes steps
+  back by the solver hooks `repeat_refusal` / `step_state` / `restore_step`; one physics that steps in time without
+  them, or with every > 1, makes every switch act at the end of a common step, with a warning. In located mode the
+  couplings and the quasi-static physics follow at the end of each part of a step, so nothing lags.
+- The order of a tick is stated once more in `runner.tick_order` for `loop_delays.py`, which counts how long news goes
+  round a loop: a change of the schedule goes into both. A term whose transfer solves its target sets `solves_target`.
 - Run times: `LoopTimes` opens the spans of the tick loop. On the gpu below level 'split' solvers that step nearly every
   tick share the step `loop:<a>+<b>` and their couplings stay in it: a wait per tick would change what is measured.
 - The runner never calls `solver.prepare` / `finalize`: `Simulation.finalize` does.

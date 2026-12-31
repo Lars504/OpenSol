@@ -1,6 +1,7 @@
 """Independent-source waveforms of the external circuits (numpy only): SourceSpec (DC value, AC phasor and at most one
 transient waveform SIN / PWL / PULSE / PWM) with vectorized values and corner times (breakpoints) a stepper lands on,
-parse_source (the source tokens of a V / I netlist line) and parse_value (SPICE numbers).
+parse_source (the source tokens of a V / I netlist line) and parse_value (SPICE numbers); SwitchControl, the control of
+an S element by a switch of the model.
 
 Source tokens after the nodes of a V / I element (case-insensitive; waveform values separated by spaces or commas, each
 a SPICE number of parse_value):
@@ -55,6 +56,55 @@ _ARITY = {'SIN': (3, 6, 'SIN(vo va freq [td [theta [phase]]])'),
 _ROUNDING = 16.0 * float(np.finfo(np.float64).eps)   # relative: times this close to a jump / corner are at it
 _FIT = 1e-12            # relative slack of the parameter checks (1u + 3u + 1u > 5u in floating point)
 _MAX_PERIODS = 1_000_000   # breakpoints() refuses windows over more periods (memory): ask for shorter windows
+
+
+class SwitchControl:
+    """Control of an S element by a switch of the model (CONTROL(<name>)): 1 while that switch is on, else 0, in the
+    interface of SourceSpec that the time-controlled switches use. set(on, time) records a change; like an ideal edge
+    it is left-continuous (the old level holds at `time`), and nothing is known of the future."""
+
+    sin = pwl = pulse = pwm = None
+    period = 1.0   # any length: the level is flat after the last change
+
+    def __init__(self, name):
+        self.name = name
+        self.reset(False)
+
+    def reset(self, on) -> None:
+        """The state `on` from the start, no changes."""
+        self._first = bool(on)
+        self._changes = np.zeros(0)
+
+    @property
+    def on(self) -> bool:
+        return self._first ^ bool(self._changes.size % 2)
+
+    @property
+    def is_constant(self) -> bool:
+        """No change so far: what a study that does not step in time reads."""
+        return not self._changes.size
+
+    def set(self, on, time) -> bool:
+        """The switch is `on` after `time` (not before the last change); returns whether that is a change."""
+        if bool(on) == self.on:
+            return False
+        if self._changes.size and time < self._changes[-1]:
+            raise ValueError(f'CONTROL({self.name}): changes at t = {time:.9g} s, before its last change')
+        self._changes = np.append(self._changes, float(time))
+        return True
+
+    def value(self, times):
+        """1.0 (on) / 0.0 at `times`."""
+        changes = np.searchsorted(self._changes, times, side='left')
+        return ((changes % 2 == 1) ^ self._first) * 1.0
+
+    def time_tolerance(self, t) -> float:
+        return 2.0 * _ROUNDING * abs(t)
+
+    def breakpoints(self, t0, t1) -> np.ndarray:
+        """The recorded changes in (t0, t1], both ends within rounding."""
+        return self._changes[(self._changes > t0 + self.time_tolerance(t0))
+                             & (self._changes <= t1 + self.time_tolerance(t1))]
 
 
 def parse_value(text, what='value') -> float:
