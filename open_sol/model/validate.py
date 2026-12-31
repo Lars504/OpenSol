@@ -579,17 +579,33 @@ class _Validator:
             elif selection.side != '':
                 self.error(path, "side applies to 'interface' selections only; clear it")
 
-    def _check_selection(self, path, selection, kind, *entity_rules, outside_quiet=False):
+    def _check_selection(self, path, selection, kind, *entity_rules, outside_quiet=False, point_advice=''):
         """'selection: ...' errors at path for an entity list (_entity_problems; entity_rules: object_kinds,
         allow_outer_faces, allow_interior), then the empty-object warnings of its domain / boundary objects; returns
         (problems, expanded entity list or None). outside_quiet: objects wholly outside the domain are not warned about
-        (materials: a layout larger than the simulated region; the canvas notes it once)."""
+        (materials: a layout larger than the simulated region; the canvas notes it once). point_advice:
+        FeatureType.point_advice."""
         problems, expanded = self._entity_problems(selection, kind, *entity_rules)
+        advice = f'. {point_advice}' if point_advice and problems and self._names_point(selection) else ''
         for problem in problems:
-            self.error(path, f'selection: {problem}')
+            self.error(path, f'selection: {problem}{advice}')
         if expanded and not problems and kind in ('domain', 'boundary'):
             self._check_object_cells(path, expanded, outside_quiet)
         return problems, expanded
+
+    def _names_point(self, entities) -> bool:
+        """Whether a list names a point: a point object or a selection of points."""
+        for name in entities if isinstance(entities, (list, tuple)) else ():
+            if not isinstance(name, str):
+                continue
+            if name in self.selections:
+                kind = self.selections[name].kind
+            else:
+                geometry_kind = GEOMETRY_KINDS.get(self.objects[name].kind) if name in self.objects else None
+                kind = None if geometry_kind is None else geometry_kind.entity_kind
+            if kind == 'point':
+                return True
+        return False
 
     def _entity_problems(self, entities, kind, object_kinds=(), allow_outer_faces=True, allow_interior=True):
         """(messages, expanded entity list or None) for an entity list that must hold `kind` entities."""
@@ -1281,7 +1297,8 @@ class _Validator:
                 self.warning(path, f'{feature_type.label} takes no selection; the selection is ignored')
             return
         _, expanded = self._check_selection(path, selection, kind, feature_type.object_kinds,
-                                            feature_type.allow_outer_faces, feature_type.allow_interior)
+                                            feature_type.allow_outer_faces, feature_type.allow_interior,
+                                            point_advice=feature_type.point_advice)
         if expanded is None:
             return
         count = len(expanded)

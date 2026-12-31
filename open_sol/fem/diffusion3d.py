@@ -60,6 +60,11 @@ class FEMDiffusionSystem3D(FEMDiffusionSystemCommon):
         self._window_faces = {}
         self._shell = None
 
+    @property
+    def solved_elements(self):
+        """Bool per element of the last assembly, None before one (as the 2D system; here no other elements join it)."""
+        return self.active
+
     def _full_ids(self, ids) -> np.ndarray:
         return ids   # the system numbering is the full-mesh one
 

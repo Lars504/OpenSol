@@ -48,6 +48,13 @@ rules".
   back by the solver hooks `repeat_refusal` / `step_state` / `restore_step`; one physics that steps in time without
   them, or with every > 1, makes every switch act at the end of a common step, with a warning. In located mode the
   couplings and the quasi-static physics follow at the end of each part of a step, so nothing lags.
+- A stepped physics with `follows_inputs` steps last, after the couplings that feed it: otherwise its answer to a step
+  does not depend on the length of the step, and the search for the moment finds nothing. A coupling that counts
+  across steps (`MeanInelasticPower`) needs `step_state` / `restore_step` as well (`_recorders`).
+- What a step says is held back until it stays (`StepMessages`: ModelCheck reports, `runtime_warnings` lists, counts of
+  unconverged solves). A solver that tells something another way needs a line there. Work counters count every repeat.
+- A value that jumps has no moment within MOMENT_TOLERANCE of its level: the bracket is halved instead, to the same
+  share of the step or for MAX_RETAKES repeats, and its later end is used.
 - The order of a tick is stated once more in `runner.tick_order` for `loop_delays.py`, which counts how long news goes
   round a loop: a change of the schedule goes into both. A term whose transfer solves its target sets `solves_target`.
 - Run times: `LoopTimes` opens the spans of the tick loop. On the gpu below level 'split' solvers that step nearly every

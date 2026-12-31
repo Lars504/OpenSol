@@ -51,7 +51,7 @@ from .definition_dynamics import (DYNAMICS_PARAMS, SCALARS_HELP, dynamics_issues
                                  follow_time_held, follow_time_loads, initial_values_feature, scalar_outputs,
                                  steps_in_time, time_values, timed, with_dynamics_memory, with_dynamics_time)
 from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_CONNECTION_HELP, ELECTRODE_VOLTAGE_HELP,
-                                OUTLINE_SHARE,
+                                OUTLINE_SHARE, POINT_CONSTRAINT_FEATURE, POINT_HOLD_ADVICE,
                                 FORMULATION_PARAM, GEOMETRIC_NONLINEARITY_PARAMS, INITIAL_STRESS_PROPERTIES_3D,
                                 LAYER_EDGE_TEXT,
                                 LOSS_PROPERTIES, MATERIAL_PROPERTIES, MODAL_STUDIES, PHOTOELASTIC_P44_PARAM,
@@ -108,6 +108,7 @@ from .definition_electromechanical import (electromechanical_coupling_feature, p
                                           transducer_feature)
 from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_time
 from .definition_modal_response import modal_field_issues, modal_response_features
+from .definition_point_hold import hold_points, point_constraint_feature, point_held
 from .definition_process_steps import process_features, process_issues, with_process_time
 from .definition_reduced_model import reduced_model_features
 from .definition_rigid_connector import connector_held, connector_issues, rigid_connector_feature
@@ -409,6 +410,15 @@ def _follow_held(ctx, solver, feature_spec, values, functions, held):
         follow_held_values(ctx, solver, feature_spec, values, _DISPLACEMENTS, held)
 
 
+def _apply_point_constraint(ctx, solver, feature_spec, values, selection):
+    """Prescribed u_x / u_y / u_z at the mesh nodes of the point objects (tetrahedra)."""
+    values, functions = time_values(ctx, values, _DISPLACEMENTS)
+    region, held = hold_points(ctx, solver, feature_spec, selection,
+                               lambda nodes: solver.system.hold(nodes, *(values[name] for name in _DISPLACEMENTS)))
+    _follow_held(ctx, solver, feature_spec, values, functions, held)
+    return region
+
+
 def _apply_fixed_domain(ctx, solver, feature_spec, values, selection):
     """u = 0 on every corner node of the selected cells (tetrahedra: every dof of the selected elements)."""
     return _support(solver, feature_spec, [solver.hold_cells(ctx.domain_mask(selection.entities))])
@@ -557,6 +567,8 @@ def _held_components(vctx, feature):
         return spring_held(vctx, SOLID_MECHANICS_3D, feature, _AXES)
     if feature.type == RIGID_CONNECTOR_FEATURE:
         return connector_held(vctx, SOLID_MECHANICS_3D, feature, _AXES)
+    if feature.type == POINT_CONSTRAINT_FEATURE:
+        return point_held(vctx, SOLID_MECHANICS_3D, feature, _AXES)
     if feature.type == 'prescribed_displacement_domain':
         values = vctx.values(SOLID_MECHANICS_3D.feature_type(feature.type).params, feature.params)
         return [] if values is None else [('domain', axis) for axis in _AXES if values[f'u_{axis}'] is not None]
@@ -2501,6 +2513,7 @@ MODE_SHAPES_FEATURE = FeatureType(
 # ---- type ----
 _FEATURES = (
     FeatureType('fixed', 'Fixed', 'boundary_condition', 'boundary', result_kind='table',
+                point_advice=POINT_HOLD_ADVICE,
                 summary='Clamps the selected domain faces: they cannot move in any direction.',
                 description=f'u_x = u_y = u_z = 0. {_FACE_ONLY_TEXT} {LAYER_EDGE_TEXT} {_SUPPORT_RESULT_TEXT}',
                 apply=_apply_fixed, result=_support_result, memory_estimate=_support_memory, grids=_GRIDS),
@@ -2538,6 +2551,7 @@ _FEATURES = (
                 apply=_apply_roller, result=_support_result, validate=_validate_symmetry,
                 memory_estimate=_support_memory, grids=_GRIDS),
     FeatureType('displacement', 'Displacement', 'boundary_condition', 'boundary',
+                point_advice=POINT_HOLD_ADVICE,
                 params=timed(following(tuple(displacement_param(f'u_{axis}', axis) for axis in _AXES))),
                 result_kind='table',
                 summary='Moves the selected domain faces by a given displacement, for example to stretch a sample.',
@@ -2682,6 +2696,9 @@ _FEATURES = (
     light_heating_feature((TETRAHEDRON_MESH,)),
     initial_values_feature((TETRAHEDRON_MESH,), 'xyz'),
     *solid_design_features(TETRAHEDRON_MESH, 3),
+    point_constraint_feature(TETRAHEDRON_MESH, timed(following(tuple(displacement_param(f'u_{axis}', axis)
+                                                                     for axis in _AXES))),
+                             _apply_point_constraint, _support_result, _SUPPORT_RESULT_REF),
     *WAVEGUIDE_PORT_FEATURES,   # elastic waveguide ports of the frequency response (definition_ports3d)
 )
 _FEATURES = with_constant_loads(

@@ -208,8 +208,8 @@ def _point_value(parameters, value, axes):
 
 
 def _apply_initial_values(ctx, solver, feature_spec, values, selection, axes):
-    """Initial u / v components on every dof of the selected elements (DynamicSolid.add_initial_values)."""
-    if not isinstance(solver, DynamicSolid):
+    """Initial u / v components on every dof of the selected elements (add_initial_values of the solver)."""
+    if not hasattr(solver, 'add_initial_values'):   # DynamicSolid, the nonlinear solids
         raise ValueError(f"initial_values '{feature_spec.name}' needs the solid on a triangle or tetrahedron mesh")
     mask = ctx.domain_mask(selection.entities)
     solver.add_initial_values(mask, tuple(_point_value(ctx.parameters, values[f'u_{axis}'], axes) for axis in axes),
@@ -350,13 +350,18 @@ def dynamics_issues(vctx, physics_spec, settings_values, path, fem_mesh, mesh_te
         refused.append('out_of_plane generalized_plane_strain')
     issues.extend(Issue('error', path, f'time_integration {scheme} is not available with {text}') for text in refused)
     issues.extend(_material_issues(vctx, physics_spec, scheme, plane_stress))
-    if settings_values.get('initial_state') == 'static_equilibrium':
-        for feature in initial:
-            if any(feature.params.get(f'u_{axis}') is not None for axis in 'xyz'):
-                issues.append(Issue('error', feature_path(physics_spec, feature),
-                                    'initial_state static_equilibrium takes no initial displacement (u_*): its u0 is '
-                                    'the static solve; set velocities only or use initial_state initial_values'))
-    return issues
+    return issues + equilibrium_start_issues(physics_spec, settings_values)
+
+
+def equilibrium_start_issues(physics_spec, settings_values) -> list:
+    """Errors of initial_values features that set a displacement beside initial_state static_equilibrium."""
+    if settings_values.get('initial_state') != 'static_equilibrium':
+        return []
+    return [Issue('error', feature_path(physics_spec, feature),
+                  'initial_state static_equilibrium takes no initial displacement (u_*): its u0 is the static solve; '
+                  'set velocities only or use initial_state initial_values')
+            for feature in physics_spec.features if feature.enabled and feature.type == INITIAL_VALUES_FEATURE
+            and any(feature.params.get(f'u_{axis}') is not None for axis in 'xyz')]
 
 
 def _material_issues(vctx, physics_spec, scheme, plane_stress) -> list:

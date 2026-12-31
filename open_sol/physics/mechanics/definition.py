@@ -52,7 +52,8 @@ from .definition_buckling import (BUCKLING_STUDIES, buckling_issues, buckling_ta
 from .definition_dynamics import (DYNAMICS_PARAMS, SCALARS_HELP, dynamics_issues, dynamics_settings,
                                  follow_time_held, follow_time_loads, initial_values_feature, scalar_outputs,
                                  steps_in_time, time_values, timed, with_dynamics_memory, with_dynamics_time)
-from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, OUTLINE_SHARE,
+from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, OUTLINE_SHARE, POINT_CONSTRAINT_FEATURE,
+                                POINT_HOLD_ADVICE,
                                 FORMULATION_PARAM, GEOMETRIC_NONLINEARITY_PARAMS, INITIAL_STRESS_PROPERTIES,
                                 LAYER_EDGE_TEXT,
                                 LOSS_PROPERTIES, MATERIAL_PROPERTIES, MODAL_STUDIES, PHOTOELASTIC_P44_PARAM,
@@ -128,6 +129,7 @@ from .definition_electromechanical import (electromechanical_coupling_feature, p
 from .definition_quantum_mech import feedback_cooling_feature, mechanical_bath_feature
 from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_time
 from .definition_modal_response import modal_field_issues, modal_response_features
+from .definition_point_hold import hold_points, point_constraint_feature, point_held
 from .definition_process_steps import process_features, process_issues, with_process_time
 from .definition_reduced_model import reduced_model_features
 from .definition_rigid_connector import connector_held, connector_issues, rigid_connector_feature
@@ -490,6 +492,18 @@ def _follow_held(ctx, solver, feature_spec, values, functions, held):
         follow_held_values(ctx, solver, feature_spec, values, _HELD_DISPLACEMENTS, held)
 
 
+def _apply_point_constraint(ctx, solver, feature_spec, values, selection):
+    """Prescribed u_x and / or u_y at the mesh nodes of the point objects (triangles)."""
+    if solver.azimuthal_order:
+        raise ValueError(f"point_constraint '{feature_spec.name}': an azimuthal order has no point holds (a point is a "
+                         'ring there)')
+    values, functions = time_values(ctx, {**values, 'u_z': None}, _HELD_DISPLACEMENTS)
+    region, held = hold_points(ctx, solver, feature_spec, selection,
+                               lambda nodes: solver.system.hold(nodes, values['u_x'], values['u_y']))
+    _follow_held(ctx, solver, feature_spec, values, functions, held)
+    return region
+
+
 def _apply_fixed_domain(ctx, solver, feature_spec, values, selection):
     """u = 0 on every corner node of the selected cells."""
     return _support(solver, feature_spec, solver.hold_cells(ctx.domain_mask(selection.entities)))
@@ -780,6 +794,8 @@ def _held_components(vctx, feature):
         values = vctx.values(SOLID_MECHANICS.feature_type(feature.type).params, feature.params)
         return [] if values is None else [('domain', component) for component in _HELD_COMPONENT_NAMES
                                           if values[f'u_{component}'] is not None]
+    if feature.type == POINT_CONSTRAINT_FEATURE:
+        return point_held(vctx, SOLID_MECHANICS, feature, _COMPONENT_NAMES)
     try:
         faces = [entity for entity in expand_entities(vctx.spec, feature.selection) if entity in FACES]
     except (ValueError, TypeError):
@@ -2619,6 +2635,7 @@ _FREQUENCY_PROBE_2D = replace(_FREQUENCY_PROBE_BASE, description=_FREQUENCY_PROB
 # ---- type ----
 _FEATURES = (
     FeatureType('fixed', 'Fixed', 'boundary_condition', 'boundary', result_kind='table',
+                point_advice=POINT_HOLD_ADVICE,
                 summary='Clamps the selected edges: they cannot move in any direction.',
                 description=f'u_x = u_y = 0 (and u_z of guided modes). {_OUTLINE_TEXT} {LAYER_EDGE_TEXT} '
                             f'{_SUPPORT_RESULT_TEXT}',
@@ -2660,6 +2677,7 @@ _FEATURES = (
                             + f' {_SUPPORT_RESULT_TEXT}',
                 apply=_apply_roller, result=_support_result, validate=_validate_symmetry, grids=_BOTH_GRIDS),
     FeatureType('displacement', 'Displacement', 'boundary_condition', 'boundary',
+                point_advice=POINT_HOLD_ADVICE,
                 params=timed(following((displacement_param('u_x', 'x'), displacement_param('u_y', 'y'),
                                         _U_PHI_PARAM))),
                 result_kind='table',
@@ -2816,6 +2834,9 @@ _FEATURES = (
     ELECTRODE_SIGNAL,
     replace(ADMITTANCE_FEATURE, grids=_BOTH_GRIDS),
     initial_values_feature((TRIANGLE_MESH,), 'xy'),
+    point_constraint_feature(TRIANGLE_MESH, timed(following((displacement_param('u_x', 'x'),
+                                                             displacement_param('u_y', 'y')))),
+                             _apply_point_constraint, _support_result, _SUPPORT_RESULT_REF),
     *solid_design_features(TRIANGLE_MESH, 2),
 )
 _FEATURES = with_constant_loads(

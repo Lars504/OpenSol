@@ -2,7 +2,8 @@
 J2 plasticity with isotropic + kinematic hardening through a tension / reverse-compression cycle (uniaxial return map),
 neo-Hookean and Mooney-Rivlin uniaxial stretch (principal-stretch formulas), Norton and Garofalo creep under constant
 stress, a step-loaded bar (1D wave: tip displacement before the reflection returns) with Newmark and generalised-alpha,
-a sweep that continues from the previous value (the same return map), and Hertz contact of a cylinder on a rigid plane
+a sweep that continues from the previous value (the same return map), a motion that starts from the static equilibrium
+(plane strain Hooke), and Hertz contact of a cylinder on a rigid plane
 (penalty and augmented Lagrangian)."""
 import math
 
@@ -408,6 +409,57 @@ def _check_wave(results_by_name):
     return scaled_worst_result(errors, tolerances, **details)
 
 
+# ---- nonlinear_solid_equilibrium_start: a warm plane-strain plate pulled along x at both ends, without any support but
+# u_x = u_y = 0 at one point and u_y = 0 at another (no force on either: silent). Newmark from initial_state
+# static_equilibrium: it stays where Hooke's law puts it, u_x = ((1 - nu^2) sigma / E + (1 + nu) alpha dT) x and
+# u_y = (1 + nu) (alpha dT - nu sigma / E) y, at the speed 0 (against the speed of sound x strain of a plate that starts
+# undeformed).
+_REST_PLATE = (4e-3, 2e-3)
+_REST_CELL = 1e-3
+_REST_STRESS = 100e6
+_REST_WARMING = (1e-5, 50.0)   # 1/K, K
+_REST_STEP = 0.2e-6
+_REST_TOLERANCE = 1e-6
+
+
+def _rest_specs():
+    youngs, poisson = _STEEL
+    size_x, size_y = _REST_PLATE
+    features = [FeatureSpec('corner', 'point_constraint', ['corner_point'], {'u_x': 0.0, 'u_y': 0.0}),
+                FeatureSpec('level', 'point_constraint', ['level_point'], {'u_x': None, 'u_y': 0.0}),
+                FeatureSpec('right', 'boundary_load', ['x_hi'], {'t_x': _REST_STRESS, 't_y': 0.0}),
+                FeatureSpec('left', 'boundary_load', ['x_lo'], {'t_x': -_REST_STRESS, 't_y': 0.0}),
+                FeatureSpec('warm', 'temperature_change', ['all'], {'delta_T': _REST_WARMING[1]}),
+                *_probes(('u_x', 'u_y', 'v_x'))]
+    return {'plate': _spec(
+        'motion from the static equilibrium', _REST_PLATE,
+        {'discretization': 'linear', 'time_integration': 'newmark', 'time_step': _REST_STEP, 'tolerance': 1e-11,
+         'initial_state': 'static_equilibrium'},
+        features, {'youngs_modulus': youngs, 'poisson_ratio': poisson, 'rho': _WAVE_DENSITY,
+                   'alpha': _REST_WARMING[0]}, _REST_CELL,
+        StudySpec(type=TIME_DEPENDENT_STUDY, settings={'duration': 10 * _REST_STEP}),
+        geometry=[GeometrySpec('corner_point', 'point', {'x': 0.0, 'y': 0.0}),
+                  GeometrySpec('level_point', 'point', {'x': size_x, 'y': 0.0}),
+                  GeometrySpec(_POINT, 'point', {'x': size_x, 'y': size_y})])}
+
+
+def _check_rest(results_by_name):
+    results = results_by_name['plate']
+    youngs, poisson = (float32_value(value) for value in _STEEL)
+    warming, elastic = float32_value(_REST_WARMING[0]) * _REST_WARMING[1], _REST_STRESS / youngs
+    strain_x = (1.0 - poisson ** 2) * elastic + (1.0 + poisson) * warming
+    strain_y = (1.0 + poisson) * (warming - poisson * elastic)
+    expected = {'u_x': strain_x * _REST_PLATE[0], 'u_y': strain_y * _REST_PLATE[1], 'v_x': 0.0}
+    scale = {'u_x': expected['u_x'], 'u_y': expected['u_x'], 'v_x': math.sqrt(youngs / _WAVE_DENSITY) * strain_x}
+    errors = {}
+    for name, value in expected.items():
+        samples = _series(results, name)[1]
+        errors[name] = float(np.max(np.abs(samples - value))) / scale[name] if samples.size else math.inf
+    told = [text for text in results.warnings if 'point' in text or 'shock' in text]
+    errors['false alarms'] = float(len(told))
+    return scaled_worst_result(errors, {name: _REST_TOLERANCE for name in errors}, told=told)
+
+
 # ---- nonlinear_solid_hertz_contact: a plane-strain steel cylinder R = 10 mm (quarter disk: symmetry roller on
 # x_lo, the centre plane y = R pushed down by 0.15 mm) on a rigid plane y = 0, linear elastic, P2 h 80 um at the contact
 # (x <= 1.3 mm, 0.4 mm deep; a = 0.96 mm) and 1 mm elsewhere, 4 load steps. Hertz with the measured load P = 2 F_n
@@ -510,6 +562,14 @@ NONLINEAR_SOLID_CASES = (
                      f'({_SPIN_TOLERANCE:g} of the start) and its warning. measured = error in tolerance units, '
                      'tolerance 1.'),
         specs=_wave_specs, check=_check_wave),
+    SelfTestCase(
+        name='nonlinear_solid_equilibrium_start',
+        label='Nonlinear solid: motion that starts from the static equilibrium, body held by points',
+        description=('A warm plane-strain plate pulled at both ends, held by point_constraint features only, with '
+                     'Newmark dynamics from initial_state static_equilibrium (10 steps): it stays at the displacement '
+                     "of Hooke's law without moving, and no warning tells of a shock or of a loaded point; within "
+                     f'{_REST_TOLERANCE:g}. measured = error in tolerance units, tolerance 1.'),
+        specs=_rest_specs, check=_check_rest),
     SelfTestCase(
         name='nonlinear_solid_hertz_contact',
         label='Nonlinear solid: Hertz contact of a cylinder on a rigid plane (penalty, augmented Lagrangian)',

@@ -1,7 +1,7 @@
-"""Coupling types of the moving mesh (physics/ale): solid_moving_mesh (solid_mechanics / solid_mechanics_3d ->
-moving_mesh: the solid displacement drives the mesh), moving_mesh_deformation (moving_mesh -> coefficient_form_pde,
-general_form_pde, weak_form_pde, electrostatics, electric_currents, electric_currents_ac, electric_currents_transient
-or heat: the target assembles on the deformed mesh), pde_solid_electrostatic_force
+"""Coupling types of the moving mesh (physics/ale): solid_moving_mesh (solid_mechanics, nonlinear_solid and
+their 3D types -> moving_mesh: the solid displacement drives the mesh), moving_mesh_deformation (moving_mesh ->
+coefficient_form_pde, general_form_pde, weak_form_pde, electrostatics, electric_currents, electric_currents_ac,
+electric_currents_transient or heat: the target assembles on the deformed mesh), pde_solid_electrostatic_force
 (coefficient_form_pde -> solid_mechanics: the Maxwell stress of an electric potential loads the solid's surface) and
 electrostatic_solid_force (electrostatics -> solid_mechanics / solid_mechanics_3d: the same with the electrostatics
 physics and its permittivity). Together they close the MEMS electrostatic actuation loop (the stationary study's
@@ -28,7 +28,15 @@ CURRENTS_TRANSIENT_TYPE_NAME = 'electric_currents_transient'   # = physics.poten
 HEAT_TYPE_NAME = 'heat'                      # = physics.heat.definition.PHYSICS_TYPE_NAME
 GENERAL_PDE_TYPE_NAME = 'general_form_pde'   # = physics.pde.definition_forms.GENERAL_TYPE_NAME
 WEAK_PDE_TYPE_NAME = 'weak_form_pde'         # = physics.pde.definition_forms.WEAK_TYPE_NAME
-SOLID_TYPES = (SOLID_TYPE_NAME, SOLID_3D_TYPE_NAME)
+NONLINEAR_SOLID_TYPE_NAME = 'nonlinear_solid'        # = physics.mechanics.definition_nonlinear_solid (not imported)
+NONLINEAR_SOLID_3D_TYPE_NAME = 'nonlinear_solid_3d'  # = physics.mechanics.definition_nonlinear_solid3d (not imported)
+PLANE_SOLID_TYPES = (SOLID_TYPE_NAME, NONLINEAR_SOLID_TYPE_NAME)
+SOLID_TYPES = (SOLID_TYPE_NAME, SOLID_3D_TYPE_NAME, NONLINEAR_SOLID_TYPE_NAME, NONLINEAR_SOLID_3D_TYPE_NAME)
+_LARGE_TEXT = ('A nonlinear solid moves the mesh by its whole displacement (u at the material point), right at any '
+               'size while the mesh does not fold.')
+_NOMINAL_TEXT = ('The force is that of the deformed facet, handed over per undeformed length / area, so it is right at '
+                 'large displacements too (nonlinear solids; within a time step it grows to its new value, one step '
+                 'behind the field).')
 DEFORMED_TYPES = (PDE_TYPE_NAME, GENERAL_PDE_TYPE_NAME, WEAK_PDE_TYPE_NAME, ELECTROSTATICS_TYPE_NAME,
                   CURRENTS_TYPE_NAME, CURRENTS_AC_TYPE_NAME, CURRENTS_TRANSIENT_TYPE_NAME,
                   HEAT_TYPE_NAME)   # set_mesh_displacement
@@ -214,8 +222,9 @@ def _validate_force(vctx, coupling_spec, values):
             issues.append(Issue('error', path, f"variable '{values['variable']}' but '{pde_spec.name}' has "
                                                f'n_variables = {n_variables}'))
     solid_spec, solid_type = physics_and_type(vctx, coupling_spec.target)
-    if solid_spec is not None and solid_spec.type != SOLID_TYPE_NAME:
-        issues.append(Issue('error', path, f"target '{solid_spec.name}' must be a {SOLID_TYPE_NAME} (triangles)"))
+    if solid_spec is not None and solid_spec.type not in PLANE_SOLID_TYPES:
+        issues.append(Issue('error', path, f"target '{solid_spec.name}' must be a {' or '.join(PLANE_SOLID_TYPES)} "
+                                           '(triangles)'))
     elif solid_spec is not None and is_axisymmetric(vctx.values(solid_type.settings, solid_spec.settings) or {}):
         issues.append(Issue('error', path, f"solid '{solid_spec.name}' is axisymmetric: the planar PDE's force is per "
                                            'unit depth (use a planar solid)'))
@@ -250,8 +259,8 @@ SOLID_MOVING_MESH = CouplingType(
     description='Each transfer writes the solid nodal displacement u_x / u_y (/ u_z) (0 off the solid) at every mesh '
                 'node as coupled_x / coupled_y (/ coupled_z) of the moving mesh (expressions of its '
                 'prescribed_deformation and prescribed_mesh_displacement features; warning when none reads them). '
-                'solid_mechanics on triangles or solid_mechanics_3d on tetrahedra; both physics share one mesh; '
-                'stationary (fixed point) or time_dependent (quasi-static) studies.',
+                'solid_mechanics and nonlinear_solid on triangles, their 3D types on tetrahedra; both physics share '
+                'one mesh; stationary (fixed point) or time_dependent (quasi-static) studies. ' + _LARGE_TEXT,
     create=_create_solid_mesh, validate=_validate_solid_mesh, writes=_writes)
 
 MOVING_MESH_DEFORMATION = CouplingType(
@@ -283,7 +292,8 @@ MOVING_MESH_DEFORMATION = CouplingType(
     create=_create_deformation, validate=_validate_deformation, writes=_writes)
 
 PDE_SOLID_ELECTROSTATIC_FORCE = CouplingType(
-    FORCE_COUPLING, 'Electrostatic force (coefficient form PDE -> solid mechanics)', PDE_TYPE_NAME, SOLID_TYPE_NAME,
+    FORCE_COUPLING, 'Electrostatic force (coefficient form PDE -> solid mechanics)', PDE_TYPE_NAME,
+    PLANE_SOLID_TYPES,
     params=(Param('relative_permittivity', 'float', 1.0, label='Relative permittivity', unit='1', min=0.0,
                   min_exclusive=True,
                   help='eps_r of the medium the PDE solves (the gap): T = eps0 eps_r (E E - |E|^2 I / 2).',
@@ -300,8 +310,8 @@ PDE_SOLID_ELECTROSTATIC_FORCE = CouplingType(
                 '(solid.set_coupled_traction, added to the static load). Use with solid_moving_mesh and '
                 'moving_mesh_deformation for the two-way coupled problem (stationary: Picard fixed point of the three '
                 'physics, which has no solution past pull-in: the gap closes and the mesh inverts, an error). The PDE '
-                'must not cover the solid; edges facing void elements load nothing. Triangles only (3D: '
-                'electrostatic_solid_force).',
+                'must not cover the solid; edges facing void elements load nothing. ' + _NOMINAL_TEXT + ' Triangles '
+                'only (3D: electrostatic_solid_force).',
     create=_create_force, validate=_validate_force, writes=_writes)
 
 ELECTROSTATIC_SOLID_FORCE = CouplingType(
@@ -318,7 +328,8 @@ ELECTROSTATIC_SOLID_FORCE = CouplingType(
                 'the medium around the solid must be solved (eps_dc > 0) and stiffness-free. With solid_moving_mesh '
                 'and moving_mesh_deformation (target: the electrostatics) it closes the MEMS loop; stationary: Picard '
                 'fixed point, which has no solution past pull-in (the gap closes and the mesh inverts, an error). '
-                'List the solid before the electrostatics. Planar or 3D (no axisymmetric partner).',
+                'List the solid before the electrostatics. ' + _NOMINAL_TEXT + ' Planar or 3D (no axisymmetric '
+                'partner).',
     create=_create_electrostatic_force, validate=_validate_electrostatic_force, writes=_writes)
 
 

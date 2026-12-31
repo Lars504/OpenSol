@@ -33,6 +33,11 @@ reactions)."""
 # narrow stick band, eps_T x band = mu pbar, to slip the other way; |R| alone falls on one of the two steps). A
 # pressure that follows the surface (pressure_load.py, run as a contact) has no potential where the rim of its surface
 # is free: the search then only bounds R . du along the step.
+# Start of a step with inertia: the predicted displacement u0 + dt v0 + dt^2 / 2 a0, one iteration ahead where the
+# motion is resolved. After a shock the smallest elements ring in modes with omega dt >> 1, whose a0 = -omega^2 u is
+# not resolved: dt^2 / 2 a0 is then many times their size and turns them inside out, at every halving until dt < 1 /
+# omega. Newton from u0 finds the same step without trouble, so the prediction is dropped where its residual is above
+# that at u0 (or has none).
 # beta_K K0 is a damping of the undeformed shape: it brakes bodies that turn far, measured by turning_loss.py.
 # Reactions: the end-of-step residual at the held dofs (inertia and damping included).
 # Contacts follow the protocol of contact.py: rounds of Newton solves (Uzawa updates, frozen friction bounds) run while
@@ -88,7 +93,8 @@ from .final_temperature import FinalTemperature
 from .materials import EXPANSION_ARRAYS, STIFFNESS_TENSOR_ARRAYS
 from .contact import CONTACT_TOLERANCE, ContactSearchStale, RigidPlaneContact
 from .contact_pair import MortarContactPair
-from .continued_solid import ContinuedSolid
+from .continued_solid import ContinuedSolid, SnapAhead
+from .nonlinear_state import INITIAL_STATES, INITIAL_VALUES, STATIC_EQUILIBRIUM, NonlinearState
 from .self_contact import SelfContact
 from .snap_through import NotConverged as _NotConverged
 from .snap_through import SnapThrough
@@ -112,6 +118,7 @@ DYNAMIC_INTEGRATIONS = ('newmark', 'generalized_alpha')
 _AXIS_TOLERANCE = 1e-9   # x_lo within this fraction of the window size of r = 0: the axis (u_r held)
 ROUND_OFF_STEP = 1e-14   # Newton update / largest node coordinate below which the residual is at round-off (header)
 LINE_SEARCH_BISECTIONS = 8     # bisections of a Newton update that overshoots the potential's minimum (header)
+KNOWN_SNAP_ITERATIONS = 10     # Newton iterations at most in a step taken back whose snap is known (continued_solid.py)
 LINE_SEARCH_CURVATURE = 0.5    # |phi'(alpha)| / |phi'(0)| at which a line-search point is kept (header)
 SOURCE_SLOTS = ('temperature_rise', 'swelling_strain')
 
@@ -181,7 +188,11 @@ def _held(attributes) -> dict:
             for name, value in attributes.items()}
 
 
-class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, NonlinearSolidOutlines,
+class _PoorStart(_NotConverged):
+    """The predicted displacement of a dynamic step is a worse start than the present one."""
+
+
+class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, NonlinearState, NonlinearSolidOutlines,
                             NonlinearPressureLoads, NonlinearSurfaceTerms, FinalTemperature, PhysicsSolver):
     """See the module docstring. Features: hold_edges (prescribed u_x / u_y as callables of t, None = free),
     add_traction (nominal: per reference area, fixed direction), add_pressure_load (normal to the deformed surface),
@@ -198,6 +209,7 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
     element_outputs = ELEMENT_OUTPUTS   # outputs add_average takes
     nodal_outputs = NODAL_OUTPUTS
     field_infos = FIELD_INFOS
+    source_slot_names = SOURCE_SLOTS
     long_step = ONE_LONG_STEP
 
     def __init__(self, domain, material_model='linear_elastic', material_parameters=None, geometry='planar',
@@ -205,7 +217,7 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
                  rho_infinity=0.8, rayleigh_alpha=0.0, rayleigh_beta=0.0, load_steps=1, tolerance=1e-8,
                  max_iterations=25, max_cuts=6, contact_iterations=20, contact_tolerance=CONTACT_TOLERANCE,
                  linear_solver=None, reference_temperature=293.15, temperature_factors=None,
-                 load_path_scales='loads'):
+                 load_path_scales='loads', initial_state=INITIAL_VALUES):
         if not (math.isfinite(float(reference_temperature)) and float(reference_temperature) > 0.0):
             raise ValueError(f'reference_temperature must be finite and > 0 [K], got {reference_temperature!r}')
         if geometry not in GEOMETRIES or discretization not in DISCRETIZATIONS:
@@ -221,6 +233,9 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
             raise ValueError('load_steps, max_iterations and contact_iterations must be >= 1, max_cuts >= 0')
         if not (float(tolerance) > 0.0 and float(contact_tolerance) > 0.0):
             raise ValueError('tolerance and contact_tolerance must be > 0')
+        if initial_state not in INITIAL_STATES:
+            raise ValueError(f"initial_state must be one of {', '.join(INITIAL_STATES)}, got {initial_state!r}")
+        self.initial_state = initial_state   # read with inertia only
         self.load_path_scales = checked_scales(load_path_scales)
         # the law of the elements no add_material_model names
         self._default_material = (material_model, self._checked_constants(domain, material_model, material_parameters),
@@ -301,6 +316,8 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
         self._average_weights = {}  # index in _averages -> share per element (lazy)
         self._temperature = TemperatureInput(n_elements)
         self._swelling = TemperatureInput(n_elements, slot='swelling_strain')   # isotropic free strain of a coupling
+        self._coupled_traction = self._coupled_load = None   # nonlinear_state.py
+        self._initial_values = ()   # (element mask, displacement, velocity) of add_initial_values
         self._swollen = None        # the swelling per element of the committed state (None: none)
         self._expansion = None      # (n_elements, 3) alpha_xx, _yy, _zz (lazy: _expansion_coefficients)
         self._last_step = None      # start of the last quasi_static step of a coupled solid (_step_start)
@@ -356,9 +373,6 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
     def dt_limit(self) -> float:
         return self.time_step if self.stepping else math.inf
 
-    def state(self) -> dict:
-        return {}
-
     def step(self, t: float = 0.0, dt: float = math.inf) -> None:
         """Stationary (dt None / inf): the load-stepped solve at t once (probes sampled); time_dependent (finite dt, the
         stepping mode): one quasi-static or dynamic step to t + dt, probes sampled at t + dt."""
@@ -373,15 +387,17 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
         if self._dirty:
             self._assemble()
         end = t + float(dt)
-        inputs = self._temperature, self._swelling
+        inputs = self._slots
         if not self.dynamic:
             self._last_step = self._step_start(t, end)
         elif self._a is None:   # the initial state holds the start temperature
-            for slot in inputs:
-                slot.start_at_slot()
+            self._start_dynamics(t, end)
         for slot in inputs:
             slot.open_step(t, end)
-        self._march(t, end, 0, self._dynamic_increment if self.dynamic else self._quasi_static_increment)
+        if self.dynamic:
+            self._march(t, end, 0, self._dynamic_increment)
+        else:
+            self._step_march(t, end)
         for slot in inputs:
             slot.close_step()
         if self._last_step is not None:
@@ -394,7 +410,7 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
     def _step_start(self, start, end):
         """What _solve_last_step needs to take the quasi_static step [start, end] again; None without a coupled
         temperature or swelling. The displacement and the history are never changed in place: kept by reference."""
-        inputs = self._temperature, self._swelling
+        inputs = self._slots
         if not any(slot.coupled for slot in inputs):
             return None
         return SimpleNamespace(start=start, end=end, displacement=self._u, history=self._history,
@@ -403,33 +419,35 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
 
     def _temperature_changed(self) -> bool:
         """FinalTemperature: a temperature or a swelling arrived that the last step does not hold."""
-        return self._temperature.behind or self._swelling.behind
+        return any(slot.behind for slot in self._slots)
 
     def _solve_last_step(self) -> None:
         """FinalTemperature: the last step again from the state at its start, over the temperature it ended at to the
         present one (module header). May run again when another input arrives (swelling after temperature)."""
         last = self._last_step
         if last is None:
-            raise RuntimeError(f'{self._label()}: a temperature or swelling arrived after the last step, which was '
-                               'taken without any: couple it before the run starts (initial_transfer)')
+            raise RuntimeError(f'{self._label()}: a temperature, swelling or surface traction arrived for the first '
+                               'time after the last step, so no step of the run has seen it. In a script inject it '
+                               'before the first step; a coupling of the model does so by itself')
         self._u, self._history = last.displacement, last.history
         for contact, attributes in zip(self.contacts, last.contacts):
             vars(contact).clear()
             vars(contact).update(_held(attributes))
         if self.contacts:
             self._contacts_rebound()   # the candidates of the step's start
-        inputs = self._temperature, self._swelling
+        inputs = self._slots
         middle = 0.5 * (last.start + last.end)
         for slot, committed, reached in zip(inputs, last.committed, last.reached):
             slot.start_from(committed)
             slot.open_step_to(last.start, middle, reached)
-        self._march(last.start, middle, 0, self._quasi_static_increment)
+        self._step_march(last.start, middle)
         for slot in inputs:
             slot.close_step()
             slot.open_step(middle, last.end)
-        self._march(middle, last.end, 0, self._quasi_static_increment)
+        self._step_march(middle, last.end)
         for slot in inputs:
             slot.close_step()
+        self.n_solves += 1   # another state for whoever reads it (state)
 
     def renderer(self):
         return FEMFieldRenderer(self, self.name, {**FIELD_INFOS, **checked_fields(self)}, self._time_label)
@@ -500,10 +518,13 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
     def hold_edges(self, edges, u_x=None, u_y=None) -> np.ndarray:
         """Hold u_x / u_y [m] (callables of t or numbers; None = free) on every dof of mesh edges (later holds win);
         returns the held dof mask (n_global, 2)."""
+        return self.hold_nodes(self.system.global_ids_of_edges(edges), u_x, u_y)
+
+    def hold_nodes(self, dofs, *displacement) -> np.ndarray:
+        """The same on scalar dofs of the whole mesh (a mesh node: its index)."""
         values = tuple(None if value is None else (value if callable(value) else _constant(value))
-                       for value in (u_x, u_y))
-        system = self.system
-        mask = system.hold(system.global_ids_of_edges(edges), *(None if value is None else 0.0 for value in values))
+                       for value in displacement)
+        mask = self.system.hold(dofs, *(None if value is None else 0.0 for value in values))
         self._holds.append((mask, values))
         self._dirty = True
         return mask
@@ -632,7 +653,9 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
         # curved obstacles and mortar pairs add geometric stiffness (p H_g, q H_s): an indefinite tangent, LDL^T
         system.linear_solver.positive_definite = not (self._maybe_indefinite()
                                                       or any(contact.curved for contact in self.contacts))
+        self._bind_coupled_traction(assembler.n_vector)
         self._reference_state()
+        self._place_initial_values()
         self._elastic_stiffness()
         self._loads = []   # (unit load vector, its factor t -> float): _external
         for edges, t_x, t_y in self._tractions:
@@ -700,8 +723,8 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
         self._cauchy = np.zeros((assembler.n_points, 3, 3))
         self._rise = None   # dT per element of the committed state (None: no temperature input)
         self._swollen = None
-        self._temperature.reset()
-        self._swelling.reset()
+        for slot in self._slots:
+            slot.reset()
         self._last_step = None
         self._outputs = None
         self._turning_loss = None   # dynamics with rayleigh_beta > 0: _new_turning_loss
@@ -748,13 +771,13 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
 
     @property
     def runtime_warnings(self) -> list:
-        """The turning loss of rayleigh_beta so far once it counts (turning_loss.py), else empty: the study logs it when
-        it appears and, with its final size, at the end."""
-        loss = self._turning_loss
+        """Points that carry a force (point_hold.py), and the turning loss of rayleigh_beta so far once it counts
+        (turning_loss.py): the study logs a text when it appears and, with its final size, at the end."""
+        loss, points = self._turning_loss, self.point_hold_warnings()
         if loss is None or loss.share < REPORTED_SHARE:
-            return []
+            return points
         unit = 'J' if self.force_unit == 'N' else 'J/m'
-        return [f'rayleigh_beta has taken {loss.energy:.3g} {unit} out of the turning of the solid up to t = '
+        return points + [f'rayleigh_beta has taken {loss.energy:.3g} {unit} out of the turning of the solid up to t = '
                 f'{self.time:.4g} s, {100.0 * loss.share:.3g} % of its largest kinetic + strain energy. This damping '
                 'belongs to the undeformed shape and wrongly brakes parts that turn far. Lower rayleigh_beta, or set '
                 'it to 0 and damp the vibrations with time_integration generalized_alpha (rho_infinity below 1); '
@@ -809,7 +832,20 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
         load = np.zeros(self._assembler.n_vector)
         for unit, value in self._loads:
             load += (scale * value(t)) * unit
-        return load
+        coupled = None if self._coupled_load is None else self._coupled_load.rise(t)
+        return load if coupled is None else load + scale * coupled
+
+    def _traction_vector(self, edges, values) -> np.ndarray:
+        """Flat load vector of tractions per mesh edge (n_edges,) [Pa of the undeformed length] on `edges`."""
+        return assemble_edge_traction(self.system.dofs, edges, *values, axisymmetric=self.axisymmetric)
+
+    def _solid_dofs(self):
+        """Dof map of the unknown vector."""
+        return self.system.dofs
+
+    def _display_dofs(self):
+        """Dof map of the nodal outputs."""
+        return self.system.full_dofs
 
     def _set_held(self, t, scale=1.0) -> None:
         """Held values of every feature hold at time t (x scale; later holds win)."""
@@ -850,31 +886,58 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
         self.n_solves += 1
 
     def _contacts_rebound(self) -> None:
-        """The pattern and constant stiffness after contacts were bound again (their candidates are the reference
-        configuration's)."""
+        """The pattern and the constant matrices on it after contacts were bound or set back (their candidates are those
+        of the state they now have)."""
         self._assembler.set_extra_groups(self._contact_groups())
         self._elastic_stiffness()
+        if self._density is not None:
+            self._dynamic_matrices()
 
     def _march(self, start, end, depth, increment) -> None:
-        """increment(start, end), halved recursively on a Newton failure (at most max_cuts halvings deep)."""
+        """increment(start, end), halved recursively (at most max_cuts halvings deep) on a Newton failure and where it
+        left an equilibrium that still exists (Jump.left)."""
+        before = self._static_state() if self._may_snap else None
         try:
             jump = self._watched(start, end, increment)
         except _NotConverged as exc:
+            steps_on = self._may_snap and not self._ramps and self._branch_times is None
+            if steps_on and (depth >= self.max_cuts or self._known_snap) and self._limit_text(start):
+                raise SnapAhead(start, end, before, reason=str(exc)) from None
             if depth >= self.max_cuts:
                 limit = self._limit_text(start)
                 if limit:
                     raise RuntimeError(f'{self._label()}: {limit}. Newton did not converge on [{start:.6g}, '
                                        f'{end:.6g}] after {depth} step halvings ({exc})') from None
                 raise RuntimeError(f'{self._label()}: Newton did not converge on [{start:.6g}, {end:.6g}] after '
-                                   f'{depth} step halvings ({exc}); raise max_cuts or max_iterations, use more '
-                                   'load_steps / a smaller time_step, or refine the mesh') from None
-            self.n_step_cuts += 1
-            middle = 0.5 * (start + end)
-            self._march(start, middle, depth + 1, increment)
-            self._march(middle, end, depth + 1, increment)
-            return
-        if jump is not None:
-            self._tell_jump(jump, start, end)
+                                   f'{depth} step halvings ({exc}); {self._failure_advice(start)}') from None
+        else:
+            if jump is not None and not jump.left and not self._ramps:
+                raise SnapAhead(start, end, before, jump)
+            if jump is None or not jump.left or depth >= self.max_cuts:
+                self._tell_unstable(end)
+                if jump is not None:
+                    self._tell_jump(jump, start, end)
+                return
+            self._put_state(before)
+        self.n_step_cuts += 1
+        middle = 0.5 * (start + end)
+        self._march(start, middle, depth + 1, increment)
+        self._march(middle, end, depth + 1, increment)
+
+    def _failure_advice(self, start) -> str:
+        """What helps when the increment that starts at `start` (a load factor or a time) fails at the smallest step."""
+        if self._ramps:
+            return 'raise max_cuts or max_iterations, use more load_steps, or refine the mesh'
+        advice = 'raise max_cuts or max_iterations, use a smaller time_step, or refine the mesh'
+        if not self._shock:
+            return advice
+        return ('what acts at the start of the run hit the undeformed body as a shock: set initial_state to '
+                f'{STATIC_EQUILIBRIUM} to start in equilibrium, or let it grow from zero. Else {advice}')
+
+    @property
+    def _ramps(self) -> bool:
+        """The running solve goes over a load factor, not over time."""
+        return not self.stepping or self._static_phase
 
     def _load_increment(self, t, start, scale):
         """Stationary increment from load factor `start` to `scale` (creep inactive, viscoelastic branches relaxed)."""
@@ -896,17 +959,27 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
         self._increment(predicted, end, self._external(end), material, None, 1.0)
 
     def _dynamic_increment(self, start, end):
-        """Generalised-alpha / Newmark step [start, end] (module header)."""
-        dt = end - start
+        """Generalised-alpha / Newmark step [start, end] (module header): Newton from the predicted displacement, from
+        the present one where the prediction is the worse start."""
         if self._a is None:
             self._set_held(start)
             self._refresh_contacts(self._with_held(self._u))
             self._initial_state(start)
+            self._tell_sudden_start(start, end)
+        self._set_held(end)
+        dt = end - start
+        try:
+            self._dynamic_solve(start, end, self._with_held(self._u + dt * self._v + 0.5 * dt * dt * self._a), True)
+        except _PoorStart:
+            self._dynamic_solve(start, end, self._with_held(self._u), False)
+
+    def _dynamic_solve(self, start, end, guess, predicted):
+        """The step from the displacement `guess`; predicted: _PoorStart where it is a worse start than the present
+        displacement."""
+        dt = end - start
         alpha_m, alpha_f, gamma, beta = self._alpha_m, self._alpha_f, self._gamma, self._beta
         u0, v0, a0 = self._u, self._v, self._a
-        self._set_held(end)
-        predicted = self._with_held(u0 + dt * v0 + 0.5 * dt * dt * a0)
-        self._refresh_contacts(predicted)   # before the pattern data below
+        self._refresh_contacts(guess)   # before the pattern data below
         mass_data, mass = self._mass
         damping_data, damping = self._damping if self._damping is not None else (None, None)
         committed = alpha_f * (self._internal0 - self._contact0 - self._external0)
@@ -927,10 +1000,14 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
             return inertia + committed, acceleration, velocity, end_forces
 
         external = self._external(end)
-        dynamic = SimpleNamespace(terms=terms, base_data=base, dt=dt, weight=1.0 - alpha_f, inertial=True)
+        dynamic = SimpleNamespace(terms=terms, base_data=base, dt=dt, weight=1.0 - alpha_f, inertial=True,
+                                  largest_error=None)
+        if predicted:   # the residual at the present displacement, with the forces it had
+            balance = (1.0 - alpha_f) * (self._internal0 - self._contact0 - external) + terms(u0)[0]
+            dynamic.largest_error = float(np.linalg.norm(balance[self.system.free]))
         material = self._material_step(dt, self._temperature.rise(start), self._temperature.rise(end),
                                        self._swelling.rise(end))
-        self._increment(predicted, end, external, material, dynamic, 1.0)
+        self._increment(guess, end, external, material, dynamic, 1.0)
 
     def _initial_state(self, t0):
         """Held values, internal / contact / external forces and the acceleration M_ff a0 = (f_ext - f_int + f_c - C
@@ -1011,8 +1088,12 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
         free = self.system.free
         weight = 1.0 if dynamic is None else dynamic.weight
         damped = dynamic is not None and not dynamic.inertial   # continued_solid.DampedStep
+        limit = self.max_iterations
+        if self._known_snap and dynamic is None:   # a repeated step: the damped motion takes over soon
+            limit = min(limit, KNOWN_SNAP_ITERATIONS)
         u = displacement
         first_error = 0.0
+        largest_error = None if dynamic is None else dynamic.largest_error
         round_off_step = ROUND_OFF_STEP * float(np.abs(self.domain.mesh.points).max())
         last_step = math.inf
         base, step, descent = u, None, 0.0   # the last Newton update `step` from `base`, phi'(0) (line search)
@@ -1029,7 +1110,7 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
                 try:
                     first, moduli, trial, cauchy = self._points.evaluate(deformation, self._history, material)
                 except FloatingPointError as exc:
-                    raise _NotConverged(str(exc)) from None
+                    raise (_NotConverged if largest_error is None else _PoorStart)(str(exc)) from None
                 internal = assembler.force(first)
             contact_force = np.zeros(assembler.n_vector)
             contacts, contact_tangents = [], []
@@ -1037,7 +1118,7 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
                 try:
                     force, contact_tangent, record = contact.evaluate(u, t, assembler.n_vector, motion_scale)
                 except ContactSearchStale as exc:
-                    raise _NotConverged(str(exc)) from None
+                    raise (_NotConverged if largest_error is None else _PoorStart)(str(exc)) from None
                 contact_force += force
                 contacts.append(record)
                 contact_tangents.append(contact_tangent)   # built below, only where a tangent is factorised
@@ -1053,6 +1134,10 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
                 reactions = balance + end_forces
                 scale = max(scale, np.linalg.norm(inertia))
             error = float(np.linalg.norm(residual[free]))
+            if largest_error is not None:
+                if not error <= largest_error:
+                    raise _PoorStart('the predicted displacement is a poor start')
+                dynamic.largest_error = largest_error = None   # judged once per step
             if not math.isfinite(error):
                 raise _NotConverged('non-finite residual')
             if step is None:
@@ -1061,8 +1146,8 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
             if error <= self.tolerance * scale or last_step <= round_off_step:
                 return SimpleNamespace(u=u, internal=internal, contact_force=contact_force, contacts=contacts,
                                        trial=trial, cauchy=cauchy, deformation=deformation, acceleration=acceleration,
-                                       velocity=velocity, reactions=reactions)
-            if iteration == self.max_iterations:
+                                       velocity=velocity, reactions=reactions, scale=scale)
+            if iteration == limit:
                 raise _NotConverged(f'residual {error:.3g} above the target {self.tolerance * scale:.3g} (tolerance x '
                                     f'force scale {scale:.3g}) after {iteration} iterations')
             if descent < 0.0 and bisections < LINE_SEARCH_BISECTIONS:
@@ -1137,6 +1222,9 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
             self._internal0, self._contact0, self._external0 = solution.internal, solution.contact_force, external
         self.system.accept_solution(solution.u.reshape(-1, self.system.components), external,
                                     residual=solution.reactions)
+        if self.point_holds:
+            pushes = np.linalg.norm(solution.contact_force.reshape(-1, self.system.components), axis=1)
+            self._contact_size, self._force_scale = float(pushes.sum()), float(solution.scale)
         self.n_increments += 1
         self._at_reference = False
         self._outputs = None
@@ -1194,9 +1282,12 @@ class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, Nonlinea
                       else self._ensure_outputs()[component])
         if component in NODAL_OUTPUTS:
             return self.system.full_dofs, values
+        return self._p0_dofs(), values
+
+    def _p0_dofs(self):
         if self._element_map is None:
             self._element_map = lagrange_dofs(self.domain.mesh, 0)
-        return self._element_map, values
+        return self._element_map
 
     def _record_averages(self, t, replace_same_time) -> None:
         """Sample every add_average at time t."""

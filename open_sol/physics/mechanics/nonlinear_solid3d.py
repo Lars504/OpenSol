@@ -141,7 +141,8 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
                  stepping=False, time_integration='quasi_static', time_step=1e-3, rho_infinity=0.8, rayleigh_alpha=0.0,
                  rayleigh_beta=0.0, load_steps=1, tolerance=1e-8, max_iterations=25, max_cuts=6,
                  contact_iterations=20, contact_tolerance=CONTACT_TOLERANCE, linear_solver=None,
-                 reference_temperature=293.15, temperature_factors=None, load_path_scales='loads'):
+                 reference_temperature=293.15, temperature_factors=None, load_path_scales='loads',
+                 initial_state='initial_values'):
         super().__init__(domain, material_model=material_model, material_parameters=material_parameters,
                          geometry='planar', discretization=discretization, stepping=stepping,
                          time_integration=time_integration, time_step=time_step, rho_infinity=rho_infinity,
@@ -149,7 +150,8 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
                          tolerance=tolerance, max_iterations=max_iterations, max_cuts=max_cuts,
                          contact_iterations=contact_iterations, contact_tolerance=contact_tolerance,
                          linear_solver=linear_solver, reference_temperature=reference_temperature,
-                         temperature_factors=temperature_factors, load_path_scales=load_path_scales)
+                         temperature_factors=temperature_factors, load_path_scales=load_path_scales,
+                         initial_state=initial_state)
 
     def _label(self):
         return f"nonlinear solid 3D '{self.name}'"
@@ -196,14 +198,7 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
     def hold_faces(self, faces, u_x=None, u_y=None, u_z=None) -> np.ndarray:
         """Hold u_x / u_y / u_z [m] (callables of t or numbers; None = free) on every dof of mesh faces (later holds
         win); returns the held dof mask (n_dofs, 3)."""
-        values = tuple(None if value is None else (value if callable(value) else _constant(value))
-                       for value in (u_x, u_y, u_z))
-        system = self.system
-        mask = system.hold(system.dofs_of_faces(faces),
-                           *(None if value is None else 0.0 for value in values))
-        self._holds.append((mask, values))
-        self._dirty = True
-        return mask
+        return self.hold_nodes(self.system.dofs_of_faces(faces), u_x, u_y, u_z)
 
     def hold_edges(self, edges, u_x=None, u_y=None):
         raise NotImplementedError(f'{self._label()}: holds act on mesh faces (hold_faces)')
@@ -297,14 +292,14 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
         system.linear_solver.positive_definite = not (self._maybe_indefinite()   # a softening interface: LDL^T
                                                       or any(getattr(contact, 'curved', False)
                                                              for contact in self.contacts))
+        self._bind_coupled_traction(assembler.n_vector)
         self._reference_state()
+        self._place_initial_values()
         self._elastic_stiffness()
         self._loads = []   # (unit load vector, its factor t -> float): _external
         units = np.eye(COMPONENTS)
-        adjacent = self.domain.mesh.face_elements
         for faces, values in self._tractions:
-            sides = adjacent[faces].astype(np.int64)
-            kept = faces[solid[sides[:, 0]] | ((sides[:, 1] >= 0) & solid[np.maximum(sides[:, 1], 0)])]
+            kept = self._faces_beside_solid(faces)
             if not kept.size:
                 raise ValueError(f'{self._label()}: a traction acts on faces that bound no solid element')
             self._loads += [(assemble_face_traction_3d(full, kept, tuple(unit)), value)
@@ -325,6 +320,18 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
         self._turning_loss = self._new_turning_loss()
         self._internal0 = self._contact0 = self._external0 = None
         self._dirty = False
+
+    def _faces_beside_solid(self, faces) -> np.ndarray:
+        sides, solid = self.domain.mesh.face_elements[faces].astype(np.int64), self._solid
+        return faces[solid[sides[:, 0]] | ((sides[:, 1] >= 0) & solid[np.maximum(sides[:, 1], 0)])]
+
+    def _traction_vector(self, faces, values) -> np.ndarray:
+        return assemble_face_traction_3d(self.system.full, self._faces_beside_solid(faces), values)
+
+    def _solid_dofs(self):
+        return self.system.full
+
+    _display_dofs = _solid_dofs
 
     def _bind_contacts(self) -> None:
         for contact in self.contacts:
@@ -408,11 +415,14 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
                       else self._ensure_outputs()[component])
         if component in NODAL_OUTPUTS_3D:
             return self.system.full, values
-        if self._element_map is None:
-            self._element_map = lagrange_dofs_3d(self.domain.mesh, 0)
-        return self._element_map, values
+        return self._p0_dofs(), values
 
     fem_field = lagrange_field
+
+    def _p0_dofs(self):
+        if self._element_map is None:
+            self._element_map = lagrange_dofs_3d(self.domain.mesh, 0)
+        return self._element_map
 
     def _record_probes(self, t, replace_same_time):
         if self._solved:

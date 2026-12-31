@@ -14,8 +14,8 @@ absolute temperature: backward Euler, consistent tangent), chaboche_plasticity (
 Voce isotropic hardening and up to three Armstrong-Frederick back stresses: backward Euler, symmetrised tangent); the
 equations of the last two: inelastic_laws.py; viscoelastic (small strain, generalised Maxwell solid with temperature
 shift and cure: exact update of a linear strain path; viscoelastic_laws.py). Small-strain models are geometrically
-linear (eps = sym grad u, P := sigma); the hyperelastic ones are total Lagrangian at any strain, their tangent by
-complex-step differentiation of the analytic P(F) (one complex evaluation per component: exact to round-off). LAWS
+linear (eps = sym grad u, P := sigma); the hyperelastic ones are total Lagrangian at any strain, stress and tangent in
+closed form (hyperelastic_laws.py). LAWS
 holds one Law per model (its constants, history arrays, response function); material_points.py assigns laws to points
 and adds thermal strain and temperature-dependent constants. Every law is isotropic; linear_elastic alone also takes an
 anisotropic C (Parameters.stiffness: anisotropic_elasticity.PointStiffness)."""
@@ -55,13 +55,12 @@ from typing import Callable
 import numpy as np
 
 from . import viscoelastic_laws
+from .hyperelastic_laws import mooney_rivlin, neo_hookean
 
 REDUCED = 5   # F_xx, F_xy, F_yx, F_yy, F_zz
 FULL = 9      # F_iJ at 3 i + J (3D)
 PAIRS = ((0, 0), (0, 1), (1, 0), (1, 1), (2, 2))
 FULL_PAIRS = tuple((i, j) for i in range(3) for j in range(3))
-COMPLEX_STEP = 1e-30
-COMPLEX_STEP_POINTS = 65_536   # points per slice of the 3D complex-step tangent (9 complex evaluations per slice)
 CREEP_TOLERANCE = 1e-12      # relative residual of the scalar creep Newton (on the increment)
 CREEP_MAX_ITERATIONS = 60
 SOFTENING_CONSEQUENCE = ('the softening law is used as given: where H_iso + H_kin is negative the plastic strain '
@@ -263,12 +262,19 @@ def _linear_elastic_law(deformation, parameters, history, step) -> tuple:
     return _pairs(stress, layout), _elastic_tangent(bulk, shear, len(stress), layout), {}, stress
 
 
-def _hyperelastic_law(reduced_stress, full_stress, deformation, parameters, history, step) -> tuple:
-    if _layout(deformation).size == FULL:
-        first, tangent = _complex_step_3d(full_stress, deformation, parameters)
-        return first, tangent, {}, _cauchy_3d(deformation, first)
-    first, tangent = _complex_step(reduced_stress, deformation, parameters)
-    return first, tangent, {}, _cauchy(deformation, first)
+def _hyperelastic(first, tangent, deformation) -> tuple:
+    cauchy = _cauchy_3d if _layout(deformation).size == FULL else _cauchy
+    return first, tangent, {}, cauchy(deformation, first)
+
+
+def _neo_hookean_law(deformation, parameters, history, step) -> tuple:
+    bulk, shear = lame(parameters.youngs_modulus, parameters.poisson_ratio)
+    return _hyperelastic(*neo_hookean(deformation, bulk, shear), deformation)
+
+
+def _mooney_rivlin_law(deformation, parameters, history, step) -> tuple:
+    return _hyperelastic(*mooney_rivlin(deformation, parameters.c10, parameters.c01, parameters.bulk_modulus),
+                         deformation)
 
 
 def _j2_law(deformation, parameters, history, step) -> tuple:
@@ -391,7 +397,7 @@ def _small_strain_moduli(parameters) -> tuple:
     return lame(parameters.youngs_modulus, parameters.poisson_ratio)
 
 
-# ---- hyperelastic models (block form: in-plane 2 x 2 and the zz stretch; complex-safe) ----
+# ---- true stress of the hyperelastic models: reduced F (in-plane 2 x 2 and the zz stretch), full F ----
 def _blocks(deformation):
     """(F2 (N, 2, 2), F_zz (N,), J2 = det F2, F2^-1 (N, 2, 2))."""
     planar = deformation[:, :4].reshape(-1, 2, 2)
@@ -404,74 +410,6 @@ def _blocks(deformation):
     return planar, deformation[:, 4], determinant, inverse
 
 
-def _reduced(planar, zz) -> np.ndarray:
-    return np.concatenate([planar.reshape(-1, 4), zz[:, None]], axis=1)
-
-
-def _neo_hookean(deformation, parameters):
-    """P of the compressible neo-Hookean solid, mu = G, lambda = K - 2 G / 3 of E, nu."""
-    bulk, shear = lame(parameters.youngs_modulus, parameters.poisson_ratio)
-    lam = bulk - 2.0 * shear / 3.0
-    planar, zz, determinant, inverse = _blocks(deformation)
-    volume = determinant * zz
-    if np.any(np.real(volume) <= 0.0):
-        raise FloatingPointError('neo_hookean: J <= 0 (an element inverted); use more load steps or a finer mesh')
-    log_volume = np.log(volume)
-    inverse_t = np.swapaxes(inverse, 1, 2)
-    shear, lam = np.asarray(shear), np.asarray(lam)
-    shear_p = shear[:, None, None] if shear.ndim else shear
-    lam_p = lam[:, None, None] if lam.ndim else lam
-    planar_stress = shear_p * (planar - inverse_t) + lam_p * log_volume[:, None, None] * inverse_t
-    zz_stress = shear * (zz - 1.0 / zz) + lam * log_volume / zz
-    return _reduced(planar_stress, zz_stress)
-
-
-def _mooney_rivlin(deformation, parameters):
-    """P = F S of the decoupled Mooney-Rivlin solid (C10, C01 [Pa], bulk_modulus kappa [Pa])."""
-    c10, c01, kappa = (np.asarray(value) for value in (parameters.c10, parameters.c01, parameters.bulk_modulus))
-    planar, zz, determinant, _ = _blocks(deformation)
-    volume = determinant * zz
-    if np.any(np.real(volume) <= 0.0):
-        raise FloatingPointError('mooney_rivlin: J <= 0 (an element inverted); use more load steps or a finer mesh')
-    right = np.swapaxes(planar, 1, 2) @ planar   # C2 = F2^T F2
-    right_zz = zz * zz
-    c_det = right[:, 0, 0] * right[:, 1, 1] - right[:, 0, 1] * right[:, 1, 0]
-    right_inverse = np.empty_like(right)
-    right_inverse[:, 0, 0] = right[:, 1, 1] / c_det
-    right_inverse[:, 1, 1] = right[:, 0, 0] / c_det
-    right_inverse[:, 0, 1] = -right[:, 0, 1] / c_det
-    right_inverse[:, 1, 0] = -right[:, 1, 0] / c_det
-    inverse_zz = 1.0 / right_zz
-    first_invariant = right[:, 0, 0] + right[:, 1, 1] + right_zz
-    square_trace = np.einsum('nij,nji->n', right, right) + right_zz * right_zz
-    second_invariant = 0.5 * (first_invariant * first_invariant - square_trace)
-    j23, j43 = volume ** (-2.0 / 3.0), volume ** (-4.0 / 3.0)
-    eye = np.eye(2)
-
-    def column(value):
-        return value[:, None, None] if np.ndim(value) else value
-
-    planar_s = (2.0 * column(c10 * j23) * (eye - column(first_invariant / 3.0) * right_inverse)
-                + 2.0 * column(c01 * j43) * (column(first_invariant) * eye - right
-                                             - column(2.0 / 3.0 * second_invariant) * right_inverse)
-                + column(kappa * (volume - 1.0) * volume) * right_inverse)
-    zz_s = (2.0 * c10 * j23 * (1.0 - first_invariant / 3.0 * inverse_zz)
-            + 2.0 * c01 * j43 * (first_invariant - right_zz - 2.0 / 3.0 * second_invariant * inverse_zz)
-            + kappa * (volume - 1.0) * volume * inverse_zz)
-    return _reduced(planar @ planar_s, zz * zz_s)
-
-
-def _complex_step(stress_function, deformation, parameters) -> tuple:
-    """(P (N, 5), A (N, 5, 5)) with A[:, a, b] = Im P(F + i h e_b)_a / h."""
-    first = np.real(stress_function(deformation, parameters))
-    tangent = np.empty((len(deformation), REDUCED, REDUCED))
-    for column in range(REDUCED):
-        perturbed = deformation.astype(np.complex128)
-        perturbed[:, column] += 1j * COMPLEX_STEP
-        tangent[:, :, column] = np.imag(stress_function(perturbed, parameters)) / COMPLEX_STEP
-    return first, tangent
-
-
 def _cauchy(deformation, first) -> np.ndarray:
     """(N, 3, 3) sigma = P F^T / J of reduced P and F."""
     planar, zz, determinant, _ = _blocks(deformation)
@@ -482,7 +420,6 @@ def _cauchy(deformation, first) -> np.ndarray:
     return stress
 
 
-# ---- hyperelastic models, full 3D F (9 columns F_iJ at 3 i + J; written-out cofactors, complex-safe) ----
 def _cofactor_3d(f) -> tuple:
     """(cof F as 9 columns at 3 i + J (dJ / dF_iJ; F^-T = cof / J), J = det F) of full F rows (N, 9)."""
     f00, f01, f02, f10, f11, f12, f20, f21, f22 = (f[:, index] for index in range(9))
@@ -490,79 +427,6 @@ def _cofactor_3d(f) -> tuple:
                 f02 * f21 - f01 * f22, f00 * f22 - f02 * f20, f01 * f20 - f00 * f21,
                 f01 * f12 - f02 * f11, f02 * f10 - f00 * f12, f00 * f11 - f01 * f10]
     return cofactor, f00 * cofactor[0] + f01 * cofactor[1] + f02 * cofactor[2]
-
-
-def _neo_hookean_3d(deformation, parameters):
-    """P = mu (F - F^-T) + lambda ln J F^-T (N, 9) of the compressible neo-Hookean solid (mu = G, lambda = K -
-    2 G / 3)."""
-    bulk, shear = lame(parameters.youngs_modulus, parameters.poisson_ratio)
-    lam = bulk - 2.0 * shear / 3.0
-    cofactor, volume = _cofactor_3d(deformation)
-    if np.any(np.real(volume) <= 0.0):
-        raise FloatingPointError('neo_hookean: J <= 0 (an element inverted); use more load steps or a finer mesh')
-    inverse_t = np.stack(cofactor, axis=1) / volume[:, None]
-    return (np.asarray(shear)[..., None] * (deformation - inverse_t)
-            + (np.asarray(lam)[..., None] * np.log(volume)[:, None]) * inverse_t)
-
-
-def _mooney_rivlin_3d(deformation, parameters):
-    """P = F S (N, 9) of the decoupled Mooney-Rivlin solid: S = 2 c10 J^-2/3 (I - I1 / 3 C^-1) + 2 c01 J^-4/3 (I1 I - C
-    - 2 / 3 I2 C^-1) + kappa (J - 1) J C^-1 (I1, I2 of C = F^T F)."""
-    c10, c01, kappa = (np.asarray(value) for value in (parameters.c10, parameters.c01, parameters.bulk_modulus))
-    f = deformation
-    _, volume = _cofactor_3d(f)
-    if np.any(np.real(volume) <= 0.0):
-        raise FloatingPointError('mooney_rivlin: J <= 0 (an element inverted); use more load steps or a finer mesh')
-
-    def right(row, column):   # C_IJ = sum_k F_kI F_kJ
-        return sum(f[:, 3 * k + row] * f[:, 3 * k + column] for k in range(3))
-    c00, c11, c22, c01_, c02, c12 = right(0, 0), right(1, 1), right(2, 2), right(0, 1), right(0, 2), right(1, 2)
-    first_invariant = c00 + c11 + c22
-    square_trace = c00 * c00 + c11 * c11 + c22 * c22 + 2.0 * (c01_ * c01_ + c02 * c02 + c12 * c12)
-    second_invariant = 0.5 * (first_invariant * first_invariant - square_trace)
-    determinant = volume * volume   # det C = J^2
-    inverse = {(0, 0): (c11 * c22 - c12 * c12) / determinant, (1, 1): (c00 * c22 - c02 * c02) / determinant,
-               (2, 2): (c00 * c11 - c01_ * c01_) / determinant, (0, 1): (c02 * c12 - c01_ * c22) / determinant,
-               (0, 2): (c01_ * c12 - c02 * c11) / determinant, (1, 2): (c01_ * c02 - c00 * c12) / determinant}
-    right_values = {(0, 0): c00, (1, 1): c11, (2, 2): c22, (0, 1): c01_, (0, 2): c02, (1, 2): c12}
-    first_scale = 2.0 * c10 * volume ** (-2.0 / 3.0)
-    second_scale = 2.0 * c01 * volume ** (-4.0 / 3.0)
-    volume_scale = kappa * (volume - 1.0) * volume
-    second = {}
-    for key, inverse_value in inverse.items():
-        identity_part = 1.0 if key[0] == key[1] else 0.0
-        second[key] = (first_scale * (identity_part - first_invariant / 3.0 * inverse_value)
-                       + second_scale * (first_invariant * identity_part - right_values[key]
-                                         - 2.0 / 3.0 * second_invariant * inverse_value)
-                       + volume_scale * inverse_value)
-
-    def s(row, column):
-        return second[(row, column) if row <= column else (column, row)]
-    return np.stack([sum(f[:, 3 * i + k] * s(k, j) for k in range(3)) for i in range(3) for j in range(3)], axis=1)
-
-
-def _sliced(parameters, rows, count):
-    """Parameters with every per-point array (count,) cut to rows (numbers kept)."""
-    return Parameters(**{name: (value[rows] if np.ndim(value) and np.shape(value)[0] == count else value)
-                         for name, value in vars(parameters).items()})
-
-
-def _complex_step_3d(stress_function, deformation, parameters) -> tuple:
-    """(P (N, 9), A (N, 9, 9)) with A[:, a, b] = Im P(F + i h e_b)_a / h, over point slices of COMPLEX_STEP_POINTS."""
-    count = len(deformation)
-    first = np.empty((count, FULL))
-    tangent = np.empty((count, FULL, FULL))
-    for start in range(0, count, COMPLEX_STEP_POINTS):
-        rows = slice(start, min(start + COMPLEX_STEP_POINTS, count))
-        local = _sliced(parameters, rows, count)
-        values = deformation[rows]
-        first[rows] = np.real(stress_function(values, local))
-        perturbed = values.astype(np.complex128)
-        for column in range(FULL):
-            perturbed[:, column] += 1j * COMPLEX_STEP
-            tangent[rows, :, column] = np.imag(stress_function(perturbed, local)) / COMPLEX_STEP
-            perturbed[:, column] = values[:, column]
-    return first, tangent
 
 
 def _cauchy_3d(deformation, first) -> np.ndarray:
@@ -740,9 +604,9 @@ _CHABOCHE = ('yield_stress', 'isotropic_hardening', 'voce_stress', 'voce_rate',
              *(f'kinematic_{kind}_{index}' for index in (1, 2, 3) for kind in ('modulus', 'recovery')))
 LAWS = MappingProxyType({
     'linear_elastic': Law(_linear_elastic_law, factors=ELASTIC_FACTORS),
-    'neo_hookean': Law(partial(_hyperelastic_law, _neo_hookean, _neo_hookean_3d), finite=True,
+    'neo_hookean': Law(_neo_hookean_law, finite=True,
                        factors=ELASTIC_FACTORS),
-    'mooney_rivlin': Law(partial(_hyperelastic_law, _mooney_rivlin, _mooney_rivlin_3d),
+    'mooney_rivlin': Law(_mooney_rivlin_law,
                          constants=('c10', 'c01', 'bulk_modulus'), finite=True, check=_check_mooney,
                          elastic_constants=False),
     'j2_plasticity': Law(

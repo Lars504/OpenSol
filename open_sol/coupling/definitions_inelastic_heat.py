@@ -6,6 +6,8 @@ d eps_in [J per m^3 of the undeformed body, the volume heat integrates over], be
 time between two transfers is the time heat applies q for, so beta x the work of every window reaches heat whole
 (MeanInelasticPower keeps the last work and time; the solver is not touched, so several readers do not disturb each
 other)."""
+import numpy as np
+
 from ..model.schema import TIME_DEPENDENT_STUDY, CouplingType, Issue, Param, effective_coupling_every, valid_every
 from ..physics.mechanics.constitutive import LAWS
 from ..physics.mechanics.definition_material_laws import used_laws
@@ -22,7 +24,7 @@ DEFAULT_FRACTION = 0.9
 
 class MeanInelasticPower(CouplingTerm):
     """'sum' contributor of fraction x the mean inelastic power [W/m^3] per element since the previous transfer, from
-    the solid's element_history and time (a nonlinear solid has no state fields); None (the slot keeps its value) when
+    the solid's element_history (float64) and time; None (the slot keeps its value) when
     the solid has not advanced since."""
 
     def __init__(self, coupling_spec, slot, fraction, xp, every, after_source):
@@ -31,6 +33,15 @@ class MeanInelasticPower(CouplingTerm):
         self.fraction = float(fraction)
         self.xp = xp
         self._work, self._time = 0.0, 0.0   # of the last transfer (the solid starts at t = 0 without inelastic work)
+        self._power, self._again = 0.0, False   # what it handed over; put back into the slot after a step taken back
+
+    def step_state(self) -> tuple:
+        """For restore_step (coupling.threshold_switch takes a step of the solid back)."""
+        return self._work, self._time, self._power
+
+    def restore_step(self, state) -> None:
+        self._work, self._time, self._power = state
+        self._again = True
 
     def transfer_value(self, physics_by_name, transform=None):
         solid = _lookup(physics_by_name, self.source, self)
@@ -39,10 +50,11 @@ class MeanInelasticPower(CouplingTerm):
             raise RuntimeError(f"coupling '{self.name}': the time of '{self.source}' went back from {self._time:g} s "
                                f'to {solid.time:g} s: its inelastic work cannot be followed')
         if window == 0.0:
-            return None
+            again, self._again = self._again, False
+            return self.xp.asarray(self._power * np.ones(solid.domain.n_elements)) if again else None
         work = solid.element_history(_WORK_OUTPUT)
         power = self.fraction * (work - self._work) / window
-        self._work, self._time = work, solid.time
+        self._work, self._time, self._power, self._again = work, solid.time, power, False
         return self.xp.asarray(power)
 
 
