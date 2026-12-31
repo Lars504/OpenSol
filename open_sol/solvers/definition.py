@@ -493,12 +493,12 @@ _HOST_FACTORIZATION_MIXED_TIP = (
 
 ARPACK_PARAMS = (
     Param('tolerance', 'float', 0.0, label='Eigenvalue tolerance', unit='1', min=0.0,
-          help='Relative accuracy ARPACK asks of each eigenvalue (scipy eigs tol); 0 = machine precision (default). '
+          help='Relative accuracy the search asks of each eigenvalue; 0 = machine precision (default). '
                'solid_mechanics_3d (inexact PCG inner solves) raises it to at least 1e3 x its linear CG tolerance.',
           tip='How accurately eigenvalues are converged; 0 means as accurately as the computer can.'),
     Param('subspace_size', 'int', 0, label='Subspace size', min=0,
-          help='Arnoldi vectors ARPACK keeps (scipy eigs ncv), raised to the eigenpairs wanted + 2; 0 = scipy\'s '
-               'default max(2 k + 1, 20) for k wanted eigenpairs. A larger basis converges in fewer operator '
+          help='Arnoldi vectors the search keeps, raised to the eigenpairs wanted + 2; 0 = max(2 k + 1, 20) for k '
+               'wanted eigenpairs, more where vectors are solved together. A larger basis converges in fewer operator '
                'applications but holds that many complex128 vectors of the system size on the host.',
           tip='Working vectors of the eigenvalue search; 0 picks a suitable number. More vectors can be faster but '
               'need more memory.'),
@@ -518,12 +518,13 @@ ARPACK_PARAMS = (
                "nvmath-python with cuDSS): a double-precision device factor (LDL^T where the scaled operator is "
                "complex symmetric: em_fdfd_3d, 2D em_fdfd without Bloch phase, solid_mechanics) outside the cupy pool "
                "(refused when cuDSS's own estimate exceeds 80 % of the free device memory; no host SuperLU size "
-               "rule); ARPACK stays on the host, moving one vector per operator application; a probe solve turns on "
-               "cuDSS refinement when its residual misses 1e-10. cudss_mixed: the equilibrated operator factorised "
-               "in single precision (~10x faster factorisation on GPUs with slow double arithmetic, half the GPU "
-               "memory, ~2x cheaper solves); the optics resonance and em_modes solves add one float64 residual step "
-               "per solve (~3e-8), stop ARPACK at ~1e-6 and re-evaluate each eigenvalue by its float64 Rayleigh "
-               "quotient (~1e-14; with a Bloch phase full float64 refinement per solve instead); the solid_mechanics "
+               "rule); the search of a real pencil stays on the host, moving one vector per operator application; a "
+               "probe solve turns on cuDSS refinement when its residual misses 1e-10. cudss_mixed: the equilibrated "
+               "operator factorised in single precision (~10x faster factorisation on GPUs with slow double "
+               "arithmetic, half the GPU memory, ~2x cheaper solves); the optics resonance and em_modes solves add "
+               "one float64 residual step per solve (~3e-8), stop the search at ~1e-6 and re-evaluate each eigenvalue "
+               "by its float64 Rayleigh quotient (~1e-14; with a Bloch phase full float64 refinement per solve "
+               "instead); the solid_mechanics "
                f"pencils refine every solve to 1e-12. {_HOST_DIRECT_DOUBLE_NAMES}: the host MUMPS / Intel MKL "
                "PARDISO factor (rules: solvers notes) with the cudss equilibration, LDL^T where the scaled operator is "
                "(complex) symmetric, else LU; inertia counts of target / band searches from its LDL^T pivots (a "
@@ -551,10 +552,11 @@ ARPACK_PARAMS = (
           help='Vectors the eigenvalue search solves for in one call of a double-precision SuperLU, MUMPS or PARDISO '
                'factor (block Krylov-Schur): a solve of b vectors reads the factor once, but the search then needs '
                'about 12 - 18 more vectors per vector added. 0 = automatic: from the eigenpairs wanted and the time of '
-               'one more vector in a solve (the machine profile where measured), one at a time unless a block promises '
-               f'a search {block_krylov.BLOCK_MIN_GAIN:g}x faster, and on pencils with loss or an '
-               'elastic PML (no clear gain). '
-               '1 = one at a time (ARPACK). n = that many. Mode solves of waveguides, cuDSS and mixed-precision '
+               'one more vector in a solve (the machine profile where measured): the cheaper of 1 and 2, more where '
+               f'that promises a search {block_krylov.BLOCK_MIN_GAIN:g}x faster still. Several modes of one frequency '
+               '(a symmetric or periodic model) are all found with any setting: a search of one vector at a time '
+               f'looks for them with about {block_krylov.PROBE_APPLICATIONS:g} more solves at its end. '
+               '1 = one at a time. n = that many. Mode solves of waveguides, cuDSS and mixed-precision '
                'factors always solve one at a time. The run summary names a block used (eigen_block_size).',
           tip='How many trial vectors the eigenvalue search sends through the direct solver at once. Several at once '
               'take much less time per vector, but the search needs more of them and more memory; the frequencies '
@@ -603,10 +605,11 @@ def _eigen_package_issues(values, path):
 ARPACK_SHIFT_INVERT = SolverType(
     'arpack_shift_invert', 'Eigensolver near a target', roles=('eigen',), params=ARPACK_PARAMS,
     description='Eigenpairs nearest a target: a factorisation of the operator shifted to the target (see '
-                'factorization) and ARPACK (scipy eigs) in double precision, the ARPACK basis on the host. Used by '
+                'factorization) and a Krylov-Schur search in double precision that leaves no copy of a degenerate '
+                'eigenvalue out, its basis on the host (gpu backend: on the device for complex problems). Used by '
                 'em_modes (modes near the effective-index guess) and the frequency-domain EM types in an '
                 'eigenfrequency study (resonances nearest the wavelength setting). solid_mechanics: symmetric '
-                'shift-invert Lanczos (scipy eigsh) on a real factor of K - sigma M; solid_mechanics_3d on bricks: '
+                'shift-invert Lanczos on a real factor of K - sigma M; solid_mechanics_3d on bricks: '
                 "Lanczos on K^-1 M at 0 without a factor, each K^-1 one PCG solve of its 'linear' solver.",
     summary='Finds the modes or resonances closest to a target value.',
     operators=('spd', 'complex_symmetric', 'general'), backends=('gpu', 'cpu'), precisions=('double',),

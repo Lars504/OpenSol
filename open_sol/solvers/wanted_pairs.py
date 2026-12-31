@@ -208,8 +208,8 @@ def search_beside(search, matvec, first, start_vectors):
     theta, vectors, condition = (first.theta[first.answer], first.vectors[:, first.answer],
                                  first.condition[first.answer])
     applications = 0
-    if theta.size == 0 or np.all(first.relative <= first.tolerance):   # no pair whose second eigenvector could hide, or
-        return theta, vectors, applications, True                      # every pair accurate: the full search's own end
+    if theta.size == 0:   # no pair whose second eigenvector could hide
+        return theta, vectors, applications, True
     for _ in range(MAX_SEARCHES):
         rank_values = first.value_of(theta)
         last = first.last_value(rank_values)

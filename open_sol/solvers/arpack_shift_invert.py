@@ -1,6 +1,7 @@
 """'arpack_shift_invert' solver type runtime (role 'eigen'): SuperLU (host) or cuDSS (device) LU of the shifted operator
-and scipy ARPACK (eigs, 'LM') on its inverse, symmetric shift-invert Lanczos of a host pencil (solid_mechanics), or
-factor-free eigsh on a caller's inverse (matrix-free solid_mechanics_3d); counted. numpy only at module level."""
+and a Krylov-Schur search on its inverse (block_krylov on the host, eigs_device on the GPU) that leaves no copy of a
+degenerate eigenvalue out, also of a symmetric host pencil (solid_mechanics) or of a caller's inverse without a factor
+(matrix-free solid_mechanics_3d); counted. numpy only at module level."""
 import functools
 import inspect
 import math
@@ -35,7 +36,7 @@ from .timed_direct import TimedDirectSolver
 # combination of the values, a cuDSS factorization one DevicePencil (uploaded and symmetry-checked once, through a
 # private sparse_direct runtime) refreshed by factorize_pencil on the device (host CSR, asymmetry check and lower take
 # skipped; a refreshed factor, double or mixed, is checked by its first solve: a miss raises CudssAccuracyError from
-# the ARPACK call, reworded there as the shift's factorisation failure); there the ARPACK M products run on the device
+# the search, reworded there as the shift's factorisation failure); there the search's M products run on the device
 # too (the DevicePencil's M term; with a host complex M x, E5 200 nm took ~70 ms per application). The terms are K's
 # own pattern (index arrays copied: cuDSS matches them by identity) when M (and B) lie inside it (FEM), else the
 # merged one. Callers with several shifts keep the pencil next to the factor (modal.ModalPencil); without one, each
@@ -62,9 +63,11 @@ from .timed_direct import TimedDirectSolver
 # from HOST_MATVEC_DEVICE_MIN_ENTRIES basis entries: host ARPACK costs 2-5 ns per basis entry and application, the device
 # path a fixed cost per application that grew with the host solve between reads (the GPU idles there: the read after
 # a 0.5 ms solve took ~0.15 ms, after a 30 ms one ~6.6 ms; 15:51 profiles, three reads per application then).
-# Host Krylov-Schur (eigs_host, _HostKrylovSchur): the same algorithm on numpy rows for solve_resonances around a host-only
-# factor, so its widening resumes too (host ARPACK restarted from a new start: the PARDISO Mie run's pass 2 at basis 160
-# was the larger part of ~620 applications of 80 ms); CGS2 costs ~4 basis passes per application on the host BLAS.
+# One start vector shows one copy of a degenerate eigenvalue: _probe looks for the others (block_krylov, "Copies").
+# Host Krylov-Schur: block_krylov (eigsh_shifted, eigs_shifted, eigs, eigs_host; a widening resumes it), and
+# _HostKrylovSchur, the same algorithm as on the device on numpy rows, for the judged searches of wanted_pairs. scipy's
+# ARPACK served the host until 2026-12: it showed one copy (silently), restarted a widening from a new start and
+# stopped the pairs of an elastic pencil by an absolute floor (relative residuals up to 5e-8).
 # labels of the recipe's run-time items (time_estimate), named by the solve methods whose steps they price
 # (core.solve_method.MethodStep.work)
 APPLICATIONS_ITEM = 'Arnoldi operator applications'
@@ -153,10 +156,10 @@ class HermitianFactor:
 
 
 def _shift_factor_error(error, sigma) -> CudssAccuracyError:
-    """The CudssAccuracyError of a shift factor that missed its accuracy check in an ARPACK solve (factorize_pencil
+    """The CudssAccuracyError of a shift factor that missed its accuracy check in the search (factorize_pencil
     defers a refreshed factor's check to its first solve), worded as the factorisation failure it is."""
     return CudssAccuracyError(f'the cuDSS factorisation of K - sigma M at sigma = {sigma:.6g} failed its accuracy check '
-                              f'(made at its first solve, inside ARPACK): {error}')
+                              f'(made at its first solve, inside the search): {error}')
 
 
 MERGE_COLD_ENTRIES = 2_000_000   # pattern entries from which the numba row merge runs although numba is not loaded yet
@@ -432,7 +435,7 @@ CUDSS_MIXED_SOLVES_PER_SOLVE = 2.0
 # the double factorisation costs ~0.3 s more and ~600 solves save ~0.9 s; the Mie sphere (6.5e4) still gains from
 # mixed (~3 s less factorisation). A guess between the two (uncalibrated); script runtimes keep 0 (mixed as asked).
 MIXED_EIGEN_MIN_UNKNOWNS = 20_000
-# S5b: device Krylov-Schur (eigs_device): the smallest unknowns / basis ratio it runs at (else host ARPACK)
+# S5b: device Krylov-Schur (eigs_device): the smallest unknowns / basis ratio it runs at (else on the host)
 DEVICE_ARNOLDI_MIN_RATIO = 4
 # eigs around a host matvec: the device Krylov-Schur from this many basis entries n (m + 1). 15:51 profiles (three reads
 # per application, host SuperLU), device vs host ARPACK ms per application: em_fdtd_3d ports 2.2e5 1.8 vs 1.05,
@@ -453,6 +456,10 @@ HOST_ARPACK_BLAS_MAX_UNKNOWNS = 30_000
 # E5: share (by norm) of a seeded random vector added to a warm ARPACK start (earlier modes as v0), so an eigenvector
 # the warm start lacks still has a component (missed-mode guard)
 WARM_START_RANDOM_SHARE = 0.1
+MISS_CHANCE = 1e-5         # that the probe of a search overlooks a copy of a degenerate eigenvalue (miss_limit)
+PROBE_STEPS = 4            # Arnoldi steps between two looks of a device probe (_KrylovSchur._probe)
+PROBE_SHARE = 1e-2         # a probe that had to restart: the residual at which its best theta outside is known
+COPY_DISTANCE = 1.5e-8     # sqrt(eps): relative distance of values taken for copies of one
 
 
 def host_blas_limit(n_unknowns, factorization=None):
@@ -498,6 +505,23 @@ def guarded_start_vector(warm, seed, real=False):
     return warm.ravel() + (WARM_START_RANDOM_SHARE * norm / float(np.linalg.norm(noise))) * noise
 
 
+def field_sizes(matvec, fields, start) -> np.ndarray:
+    """(n,) typical size of each unknown's field in the leading eigenvectors of a host `matvec` (geometric mean over two
+    applications to the random vector `start`: about 0 Hz one of them swaps the parts of (u, omega u)); fields: (n,)
+    field number of each unknown. A general map is searched in the 2-norm of its vectors: where fields of different
+    units differ by 1e6, so do their errors, and rounding alone moves an eigenvalue by many linewidths. Such a caller
+    searches D^-1 S D, D = these sizes, and multiplies the vectors by D."""
+    vector, sizes = np.asarray(start), 1.0
+    for _ in range(2):
+        vector = matvec(vector)
+        if not np.all(np.isfinite(vector)):
+            raise RuntimeError('a solve of the eigenvalue search returned numbers that are not finite')
+        vector = vector / (float(np.max(np.abs(vector))) or 1.0)
+        found = np.sqrt(np.bincount(fields, np.abs(vector) ** 2) / np.maximum(np.bincount(fields), 1))
+        sizes = sizes * np.where(found > 1e-30, found, 1.0)   # a field that stays 0: any size
+    return np.sqrt(sizes)[fields]
+
+
 def device_arnoldi_fits(n_unknowns, basis_size, host_matvec=False) -> bool:
     """True when eigs runs the device Krylov-Schur for a basis of basis_size (CPU, estimators too): n_unknowns >=
     DEVICE_ARNOLDI_MIN_RATIO x (basis + 1), around a host matvec also n (basis + 1) >= HOST_MATVEC_DEVICE_MIN_ENTRIES."""
@@ -510,10 +534,11 @@ def device_arnoldi_fits(n_unknowns, basis_size, host_matvec=False) -> bool:
 def arnoldi_basis_bytes(n_unknowns, basis_size, backend, device_matvec=False, real=False, single_basis=False):
     """(on_device, bytes) of an eigs caller's Arnoldi basis (memory estimators): the device Krylov-Schur's (basis + 1)
     complex128 rows + its product and packed-read vectors on the gpu backend when device_arnoldi_fits (device_matvec: a
-    cuDSS solve; single_basis: complex64 rows and vectors + the complex128 operand the matvec gets), else ARPACK's host
-    basis (real: float64, eigs(real=True))."""
+    cuDSS solve; single_basis: complex64 rows and vectors + the complex128 operand the matvec gets), else the host
+    basis and the working rows of a search of one vector (block_krylov; real: float64, eigs(real=True))."""
+    from .block_krylov import WORK_BLOCKS
     on_device = backend == 'gpu' and device_arnoldi_fits(n_unknowns, basis_size, host_matvec=not device_matvec)
-    rows = int(basis_size) + (3 if on_device else 0)
+    rows = int(basis_size) + (3 if on_device else 1 + WORK_BLOCKS)
     if on_device and single_basis:
         return on_device, (8 * rows + 16) * int(n_unknowns)
     return on_device, rows * (8 if real and not on_device else 16) * int(n_unknowns)
@@ -537,7 +562,7 @@ def device_factor_matvec(factorization, mass, symmetric=False, **solve_options):
 
 
 def arnoldi_basis_size(n_wanted, n_unknowns, subspace_size=0, default_basis=0) -> int:
-    """Arnoldi vectors ARPACK keeps for n_wanted eigenpairs (CPU, memory estimators): the subspace_size setting raised
+    """Arnoldi vectors a search keeps for n_wanted eigenpairs (CPU, memory estimators): the subspace_size setting raised
     to n_wanted + 2, else the caller's default_basis (likewise), else scipy's default; at most n_unknowns."""
     if subspace_size or default_basis:
         return int(min(n_unknowns, max(int(subspace_size or default_basis), int(n_wanted) + 2)))
@@ -555,18 +580,6 @@ def krylov_schur_applications(n_wanted, basis_size, restarts) -> float:
     """Operator applications of one Krylov-Schur pass from a start vector (eigs_device / eigs_host): the basis expanded
     once, then its (basis - keep) dropped vectors again per restart."""
     return float(basis_size) + float(restarts) * (int(basis_size) - krylov_schur_keep(n_wanted, basis_size))
-
-
-def _dense_eigs(matvec, n_unknowns, n_wanted, dtype):
-    """(theta, vectors) of the n_wanted largest-|theta| eigenpairs of a small linear map from its dense matrix (one
-    application per unit vector), for maps whose Arnoldi basis would span the whole space."""
-    identity = np.eye(n_unknowns, dtype=dtype)
-    matrix = np.empty((n_unknowns, n_unknowns), dtype=np.result_type(dtype, np.complex128))
-    for column in range(n_unknowns):
-        matrix[:, column] = matvec(identity[column])
-    theta, vectors = np.linalg.eig(matrix)
-    order = np.argsort(-np.abs(theta), kind='stable')[:n_wanted]
-    return theta[order], vectors[:, order]
 
 
 def backend_misfit(values, backend) -> str:
@@ -682,8 +695,8 @@ class ArpackShiftInvertSolver:
         self.device_pencil_min_entries = DEVICE_PENCIL_MIN_ENTRIES
         self.mixed_min_unknowns = int(mixed_min_unknowns)   # S5c: cudss_mixed below this factors in double
         self.device_arnoldi = bool(device_arnoldi)
-        # 'ARPACK' ('ARPACK (real)'), 'dense' (basis = whole space), 'device Krylov-Schur', 'host Krylov-Schur' or 'host
-        # Krylov-Schur, <b> vectors at a time' (logs)
+        # 'dense' (a tiny problem), 'device Krylov-Schur', 'host Krylov-Schur' or 'host Krylov-Schur, <b> vectors at a
+        # time' (logs)
         self.last_arnoldi = ''
         self.largest_block = 1             # vectors of the largest block solved together
         self.single_basis_polished = 0     # complex64-basis pairs re-evaluated in float64 (polished_theta)
@@ -827,7 +840,7 @@ class ArpackShiftInvertSolver:
                            device_min_entries=self.device_pencil_min_entries, symmetric_known=symmetric_known)
 
     def _fall_back(self, error, n_unknowns, pencil) -> bool:
-        """B1b after a refreshed factor's deferred check missed inside an ARPACK solve: the runtime's fall_back (True:
+        """B1b after a refreshed factor's deferred check missed inside a search: the runtime's fall_back (True:
         SuperLU from now on, the pencil's DevicePencil dropped; RuntimeError when fallback_refusal refuses it)."""
         if not self._runtime.fall_back(error, n_unknowns):
             return False
@@ -1008,15 +1021,14 @@ class ArpackShiftInvertSolver:
         shift of a real symmetric (or complex Hermitian) host scipy pencil, M positive definite: counted factor of K -
         sigma M (its ShiftPencil `pencil`, None: one is built; float64 for a real pencil, sigma = shift (1 +
         EIGSH_SHIFT_RELATIVE_OFFSET); cuDSS equilibration row_scale, None = ShiftPencil.row_scale; previous: a factor to
-        refactorise, plan reused) and scipy eigsh shift-invert about the same sigma; RuntimeError when that factor is
-        singular. inertia=True appends a sixth item: ShiftInertia at that sigma, or None (uncountable), read from the
-        same factor where it can tell (_factorize_shift counted)."""
-        import scipy.sparse.linalg
+        refactorise, plan reused) and the search of block_krylov about the same sigma, which leaves out no copy of a
+        degenerate eigenvalue; RuntimeError when that factor is singular. inertia=True appends a sixth item:
+        ShiftInertia at that sigma, or None (uncountable), read from the same factor where it can tell (_factorize_shift
+        counted)."""
         hermitian = np.issubdtype(stiffness.dtype, np.complexfloating) or np.issubdtype(mass.dtype, np.complexfloating)
         dtype = np.complex128 if hermitian else np.float64
         stiffness = stiffness.tocsr().astype(dtype, copy=False)
         pencil = self._checked_pencil(pencil, (stiffness,), mass, dtype, symmetric=not hermitian)
-        mass = pencil.mass_operator()   # cuDSS: products on the device
         sigma = float(shift) * (1.0 + EIGSH_SHIFT_RELATIVE_OFFSET)
         factor, operator = self._factorize_shift(pencil, pencil.coefficients(None, sigma), row_scale, previous,
                                                  counted=inertia)
@@ -1025,37 +1037,24 @@ class ArpackShiftInvertSolver:
         except BaseException:
             release_factor(factor)
             raise
-        applications = [0]
-
-        def shifted_inverse(vector):
-            applications[0] += 1
-            return factor.solve_host(vector)
-
         n_unknowns = int(stiffness.shape[0])
-        inverse = scipy.sparse.linalg.LinearOperator((n_unknowns, n_unknowns), matvec=shifted_inverse, dtype=dtype)
-        ncv = arnoldi_basis_size(n_wanted, n_unknowns, self.subspace_size) if self.subspace_size else None
-        start = time.perf_counter()
-        converged, fallen_back = True, False
-        block = self._block_for(factor, n_unknowns, n_wanted, 'self-adjoint') if pencil.device is None else 1
-        try:
-            if block > 1:   # M-orthonormal rows, a self-adjoint map: real for a real pencil
-                theta, vectors, search, converged = self._block_search(
-                    block, factor.solve_host_block, n_unknowns, n_wanted, start_vector,
-                    mass_product=lambda rows: host_product(pencil.mass, rows), dtype=dtype, kind='self-adjoint')
-                applications[0] = search.applications
-                order = np.argsort(sigma + 1.0 / theta)
-                eigenvalues, vectors = (sigma + 1.0 / theta)[order], vectors[:, order]
-            else:   # a complex Hermitian pencil goes through scipy eigs (mode 3, M inner product) inside eigsh
-                self.last_arnoldi = 'ARPACK (Lanczos)'
-                with quiet_openblas(self.factorization):   # ARPACK's BLAS between PARDISO solves (host_direct header)
-                    eigenvalues, vectors = scipy.sparse.linalg.eigsh(stiffness, k=n_wanted, M=mass, sigma=sigma,
-                                                                     which='LM', OPinv=inverse, ncv=ncv,
-                                                                     tol=self.tolerance, maxiter=MAX_RESTARTS,
-                                                                     **arpack_start(n_unknowns, start_vector, dtype))
-        except scipy.sparse.linalg.ArpackNoConvergence as exc:
-            eigenvalues, vectors = exc.eigenvalues, exc.eigenvectors
-            converged = False
-            self.n_unconverged += 1
+        fallen_back = False
+        if pencil.device is None:
+            def mass_product(rows):
+                return host_product(pencil.mass, rows)
+        else:   # products on the device
+            from .block_krylov import one_by_one
+            mass_product = one_by_one(pencil.mass_operator().matvec)
+        try:   # M-orthonormal rows, a self-adjoint map: real for a real pencil
+            theta, vectors, search, converged = self._block_search(
+                self._block_for(factor, n_unknowns, n_wanted, 'self-adjoint', hermitian), factor.solve_host_block,
+                n_unknowns, n_wanted, start_vector, mass_product=mass_product, dtype=dtype, kind='self-adjoint')
+            applications = n_unknowns if search is None else search.applications
+            nonzero = theta != 0.0
+            eigenvalues = np.full(theta.shape, np.inf)
+            eigenvalues[nonzero] = sigma + 1.0 / theta[nonzero]
+            order = np.argsort(eigenvalues)
+            eigenvalues, vectors = eigenvalues[order], vectors[:, order]
         except CudssAccuracyError as exc:   # a refreshed factor's deferred check missed in its first solve
             release_factor(factor)
             fallen_back = self._fall_back(exc, n_unknowns, pencil)
@@ -1064,14 +1063,10 @@ class ArpackShiftInvertSolver:
         except BaseException:
             release_factor(factor)
             raise
-        if fallen_back:   # 'auto': this shift again, on SuperLU (after the except: ARPACK's basis is freed first)
+        if fallen_back:   # 'auto': this shift again, on SuperLU (after the except: the Krylov basis is freed first)
             return self.eigsh_shifted(stiffness, pencil.mass, shift, n_wanted, start_vector=start_vector,
                                       inertia=inertia, pencil=pencil)
-        if block <= 1:   # else counted by _block_search
-            self.total_eigen_seconds += time.perf_counter() - start
-            self.n_eigen_solves += 1
-            self.operator_applications += applications[0]
-        result = (np.real(eigenvalues), vectors, applications[0], converged, factor)
+        result = (eigenvalues, vectors, applications, converged, factor)
         return result + (shift_inertia,) if inertia else result
 
     @timed(SEARCH)
@@ -1082,7 +1077,8 @@ class ArpackShiftInvertSolver:
         an elastic PML; a caller's general pencil, symmetric False, factors by LU):
         counted complex symmetric factor of K - sigma M (sigma, pencil and previous as eigsh_shifted; with a pencil of
         several stiffness terms K = sum a_i K_i, a_i = stiffness_coefficients, and stiffness unused; cuDSS LDL^T with
-        row_scale, None = ShiftPencil.row_scale) and Arnoldi (eigs) on (K - sigma M)^-1 M; massless rows give theta = 0
+        row_scale, None = ShiftPencil.row_scale) and the search of block_krylov (gpu runtime:
+        eigs_device) on (K - sigma M)^-1 M; massless rows give theta = 0
         (lambda infinite: NaN); RuntimeError when that factor is singular. single_basis: eigs(single_basis=True), a
         complex64 device basis (ValueError, before any factorisation, below SINGLE_BASIS_MIN_TOLERANCE or on a general
         pencil), its far pairs re-evaluated in float64 by polished_theta (the B-form Rayleigh quotient needs the
@@ -1115,19 +1111,28 @@ class ArpackShiftInvertSolver:
                 return cp.asnumpy(device_apply(cp.asarray(vector)))
         fallen_back = False
         try:
-            block = 1   # with a device basis (a gpu run) as it is
-            if device_apply is None and not self.device_arnoldi:
-                block = self._block_for(factor, n_unknowns, n_wanted, 'complex symmetric')
-            if block > 1:
-                theta, vectors, search, converged = self._block_search(
-                    block, lambda rows: factor.solve_host_block(host_product(pencil.mass, rows)), n_unknowns, n_wanted,
-                    start_vector, kind='complex symmetric')
-                applications = search.applications
+            basis_size = arnoldi_basis_size(n_wanted, n_unknowns, self.subspace_size)
+            if ((device_apply is not None or self.device_arnoldi)
+                    and device_arnoldi_fits(n_unknowns, basis_size, host_matvec=device_apply is None)):
+                theta, vectors, applications, converged, _ = self.eigs_device(
+                    apply if device_apply is None else device_apply, n_unknowns, n_wanted, start_vector,
+                    matvec_on_host=device_apply is None, single_basis=single_basis)
             else:
-                theta, vectors, applications, converged = self.eigs(apply, n_unknowns, n_wanted,
-                                                                    start_vector=start_vector,
-                                                                    device_matvec=device_apply,
-                                                                    single_basis=single_basis)
+                from .block_krylov import one_by_one
+                if device_apply is None:
+                    def apply_block(rows):
+                        return factor.solve_host_block(host_product(pencil.mass, rows))
+
+                    def symmetric_mass(rows):
+                        return host_product(pencil.mass, rows)
+                else:
+                    apply_block, symmetric_mass = one_by_one(apply), one_by_one(pencil.mass_operator().matvec)
+                symmetric = pencil.device.symmetric if pencil.device is not None else pencil.symmetric
+                kind = 'complex symmetric' if symmetric else 'general'
+                theta, vectors, search, converged = self._block_search(
+                    self._block_for(factor, n_unknowns, n_wanted, kind, True), apply_block, n_unknowns, n_wanted,
+                    start_vector, kind=kind, symmetric_mass=symmetric_mass if symmetric else None)
+                applications = n_unknowns if search is None else search.applications
         except CudssAccuracyError as exc:   # a refreshed factor's deferred check missed in its first solve
             release_factor(factor)
             fallen_back = self._fall_back(exc, n_unknowns, pencil)
@@ -1156,13 +1161,14 @@ class ArpackShiftInvertSolver:
     def eigs(self, matvec, n_unknowns, n_wanted, start_vector=None, tolerance_floor=0.0, max_restarts=MAX_RESTARTS,
              default_basis=0, device_matvec=None, real=False, single_basis=False):
         """(theta, host vectors, operator applications, converged) of the n_wanted largest-|theta| eigenpairs of the
-        linear map `matvec` (numpy complex128, n_unknowns), tolerance = max(node, tolerance_floor), at most max_restarts
-        restarts, basis = the node's subspace_size, else default_basis, else scipy's; without convergence the converged
-        part. The device Krylov-Schur (eigs_device) instead of host ARPACK when device_arnoldi_fits: on device_matvec
+        linear map `matvec` (numpy complex128, n_unknowns), every copy of a degenerate one included, tolerance =
+        max(node, tolerance_floor), at most max_restarts restarts, basis = the node's subspace_size, else default_basis,
+        else scipy's; without convergence the converged part. On the host block_krylov (one vector at a time), the
+        device Krylov-Schur (eigs_device) when device_arnoldi_fits: on device_matvec
         (cupy -> cupy, e.g. device_factor_matvec), else on a device_arnoldi runtime around matvec. real (E1): a real map
-        (matvec real -> real, start_vector real): host ARPACK runs the real dnaupd (one real solve per application
-        instead of two); the Krylov-Schur paths stay complex (matvec then gets complex vectors). single_basis: the
-        device Krylov-Schur keeps a complex64 basis (eigs_device; host ARPACK ignores it), refused (ValueError) on every
+        (matvec real -> real, start_vector real): real rows on the host (one real solve per application instead of two);
+        the device path stays complex (matvec then gets complex vectors). single_basis: the
+        device Krylov-Schur keeps a complex64 basis (eigs_device; the host ignores it), refused (ValueError) on every
         path when the tolerance is below SINGLE_BASIS_MIN_TOLERANCE."""
         _check_single_basis(single_basis, max(self.tolerance, float(tolerance_floor)))
         basis_size = arnoldi_basis_size(n_wanted, n_unknowns, self.subspace_size, default_basis)
@@ -1200,47 +1206,14 @@ class ArpackShiftInvertSolver:
 
     def _host_eigs(self, matvec, n_unknowns, n_wanted, start_vector, tolerance_floor, max_restarts, default_basis,
                    real=False):
-        """eigs by scipy ARPACK (host basis; real: float64 operator and v0, dnaupd), counted."""
-        import scipy.sparse.linalg
-        self.last_arnoldi = 'ARPACK (real)' if real else 'ARPACK'
-        applications = [0]
-
-        def counted(vector):
-            applications[0] += 1
-            return matvec(vector)
-
-        dtype = np.float64 if real else np.complex128
-        operator = scipy.sparse.linalg.LinearOperator((n_unknowns, n_unknowns), matvec=counted, dtype=dtype)
-        if real and start_vector is not None:
-            start_vector = np.real(start_vector)
-        # dnaupd needs ncv >= k + 2 (arnoldi_basis_size keeps it; scipy's own default too)
-        basis_size = arnoldi_basis_size(n_wanted, n_unknowns, self.subspace_size, default_basis)
-        ncv = basis_size if self.subspace_size or default_basis else None
-        start = time.perf_counter()
-        converged = True
-        if basis_size >= n_unknowns:   # the basis is the whole space: ARPACK may find no restart shifts (error 3)
-            self.last_arnoldi = 'dense'
-            with quiet_openblas(self.factorization), host_blas_limit(n_unknowns, self.factorization):
-                theta, vectors = _dense_eigs(counted, n_unknowns, n_wanted, dtype)
-            self.total_eigen_seconds += time.perf_counter() - start
-            self.n_eigen_solves += 1
-            self.operator_applications += applications[0]
-            return theta, vectors, applications[0], converged
-        try:
-            # ARPACK's BLAS between the PARDISO solves (host_direct header); E6 thread limit on small runs
-            with quiet_openblas(self.factorization), host_blas_limit(n_unknowns, self.factorization):
-                theta, vectors = scipy.sparse.linalg.eigs(operator, k=n_wanted, which='LM', ncv=ncv,
-                                                          tol=max(self.tolerance, float(tolerance_floor)),
-                                                          maxiter=max_restarts,
-                                                          **arpack_start(n_unknowns, start_vector, dtype))
-        except scipy.sparse.linalg.ArpackNoConvergence as exc:
-            theta, vectors = exc.eigenvalues, exc.eigenvectors
-            converged = False
-            self.n_unconverged += 1
-        self.total_eigen_seconds += time.perf_counter() - start
-        self.n_eigen_solves += 1
-        self.operator_applications += applications[0]
-        return theta, vectors, applications[0], converged
+        """eigs on the host: the search of block_krylov, one vector at a time in a basis of arnoldi_basis_size (real:
+        real rows)."""
+        from . import block_krylov
+        block = 1 if block_krylov.block_search_fits(n_wanted, 1, n_unknowns) else 0
+        theta, vectors, search, converged = self._block_search(
+            block, block_krylov.one_by_one(matvec), n_unknowns, n_wanted, start_vector, tolerance_floor, max_restarts,
+            default_basis, dtype=np.float64 if real else np.complex128, spare=False)
+        return theta, vectors, n_unknowns if search is None else search.applications, converged
 
     @timed(SEARCH)
     def eigs_device(self, matvec, n_unknowns, n_wanted, start_vector=None, tolerance_floor=0.0,
@@ -1283,27 +1256,26 @@ class ArpackShiftInvertSolver:
     def eigs_host(self, matvec, n_unknowns, n_wanted, start_vector=None, tolerance_floor=0.0,
                   max_restarts=MAX_RESTARTS, default_basis=0, resume=None, reserve_basis=0, judge=None, factor=None,
                   block_matvec=None):
-        """eigs_device on the host (_HostKrylovSchur, numpy matvec): the same 5-tuple, so a widening resumes the last
-        decomposition instead of a host ARPACK restart; below the DEVICE_ARNOLDI_MIN_RATIO size host ARPACK, state None.
+        """eigs_device on the host (block_krylov, numpy matvec): the same 5-tuple, so a widening resumes the last
+        decomposition (state None: a tiny problem, solved as a dense matrix).
         judge: a judge of solvers/wanted_pairs decides at every restart instead of the tolerance and keeps the pairs
         (theta and vectors None here; ValueError below that size). block_matvec, factor: matvec of several vectors, host
-        (n, b) -> (n, b), and the factor it solves with: the search of block_krylov where that factor solves blocks (not
-        with a judge or a block_size setting of 1)."""
-        if judge is None and block_matvec is not None and (resume is None or not isinstance(resume, tuple)):
-            block = resume.block if resume is not None else self._block_for(factor, n_unknowns, n_wanted,
-                                                                            default_basis=default_basis)
-            if block > 1:
-                theta, vectors, search, converged = self._block_search(
-                    block, block_matvec, n_unknowns, n_wanted, start_vector, tolerance_floor, max_restarts,
-                    default_basis, resume=resume)
-                return theta, vectors, search.applications, converged, search
+        (n, b) -> (n, b), and the factor it solves with: solved together where that is cheaper."""
+        if judge is None:
+            from . import block_krylov
+            if resume is not None and not block_krylov.block_search_fits(n_wanted, resume.block, n_unknowns):
+                resume = None   # widened to nearly the whole space: the dense matrix
+            before = 0 if resume is None else resume.applications
+            block = resume.block if resume is not None else self._block_for(
+                factor if block_matvec is not None else None, n_unknowns, n_wanted, complex_values=True)
+            theta, vectors, search, converged = self._block_search(
+                block, block_krylov.one_by_one(matvec) if block_matvec is None else block_matvec, n_unknowns, n_wanted,
+                start_vector, tolerance_floor, max_restarts, default_basis, resume=resume)
+            applications = n_unknowns if search is None else search.applications - before
+            return theta, vectors, applications, converged, search
         basis_size = arnoldi_basis_size(n_wanted, n_unknowns, self.subspace_size, default_basis)
         if not device_arnoldi_fits(n_unknowns, basis_size):
-            if judge is not None:
-                raise ValueError('eigs_host: a judge needs the Krylov-Schur search (device_arnoldi_fits)')
-            theta, vectors, applications, converged = self._host_eigs(
-                matvec, n_unknowns, n_wanted, start_vector, tolerance_floor, max_restarts, default_basis)
-            return theta, vectors, applications, converged, None
+            raise ValueError('eigs_host: a judge needs the Krylov-Schur search (device_arnoldi_fits)')
         self.last_arnoldi = 'host Krylov-Schur'
         start = time.perf_counter()
         tolerance = max(self.tolerance, float(tolerance_floor)) or float(np.finfo(np.float64).eps)
@@ -1321,44 +1293,54 @@ class ArpackShiftInvertSolver:
             self.n_unconverged += 1
         return theta, vectors, search.applications, converged, search.state()
 
-    def _block_for(self, factor, n_unknowns, n_wanted, kind='general', default_basis=0) -> int:
-        """Vectors that a search on `factor` solves together (block_krylov.search_block_size); 1: the search of one
-        vector (the block_size setting 1, a factor that solves them one by one, a problem hardly larger than the basis,
-        no gain)."""
+    def _block_for(self, factor, n_unknowns, n_wanted, kind='general', complex_values=False) -> int:
+        """Vectors that a search on `factor` (None: a map of one vector) solves together
+        (block_krylov.search_block_size); 0: a problem hardly larger than the basis, solved as a dense matrix."""
         from . import block_krylov
-        library = '' if self.block_size == 1 else block_krylov.solving_library(factor)
-        if not library:
-            return 1
-        present = 0
-        if kind == 'general':   # tested when its basis is full
-            present = arnoldi_basis_size(n_wanted, n_unknowns, self.subspace_size, default_basis)
-        block = block_krylov.search_block_size(n_wanted, library, factor.host_bytes, self.block_size, kind, present)
-        return block if block_krylov.block_search_fits(n_wanted, block, n_unknowns) else 1
+        library = '' if factor is None else block_krylov.solving_library(factor)
+        costs = block_krylov.vector_costs(library, n_unknowns, self.dimensions, complex_values,
+                                          getattr(factor, 'host_bytes', None))
+        block = block_krylov.search_block_size(n_wanted, costs, self.block_size, kind)
+        while block and not block_krylov.block_search_fits(n_wanted, block, n_unknowns):
+            block //= 2
+        return block
 
     def _block_search(self, block, apply_block, n_unknowns, n_wanted, start_vector, tolerance_floor=0.0,
                       max_restarts=MAX_RESTARTS, default_basis=0, resume=None, mass_product=None, dtype=np.complex128,
-                      kind='general'):
-        """(theta, host vectors, the search, converged) of a block_krylov.BlockKrylovSchur, counted."""
+                      kind='general', spare=True, **options):
+        """(theta, host vectors, the search, converged) of a block_krylov.BlockKrylovSchur, counted; block 0: of the
+        dense matrix, no search."""
         from . import block_krylov
-        basis_size = block_krylov.block_basis_size(n_wanted, block, n_unknowns, self.subspace_size, default_basis, kind)
-        self.last_arnoldi = f'host Krylov-Schur, {block} vectors at a time'
-        self.largest_block = max(self.largest_block, block)
         start = time.perf_counter()
         search, before = resume, 0 if resume is None else resume.applications
+        applications = 0
         try:
             with quiet_openblas(self.factorization), host_blas_limit(n_unknowns, self.factorization):
+                if not block:
+                    self.last_arnoldi, applications = 'dense', n_unknowns
+                    if mass_product is None:
+                        pairs = block_krylov.dense_general_pairs(apply_block, n_unknowns, n_wanted, dtype)
+                    else:
+                        pairs = block_krylov.dense_self_adjoint_pairs(apply_block, mass_product, n_unknowns, n_wanted,
+                                                                      dtype, **options)
+                    return *pairs, None, True
+                self.last_arnoldi = ('host Krylov-Schur' if block == 1
+                                     else f'host Krylov-Schur, {block} vectors at a time')
+                self.largest_block = max(self.largest_block, block)
+                basis_size = block_krylov.block_basis_size(n_wanted, block, n_unknowns, self.subspace_size,
+                                                           default_basis, kind, spare)
                 if search is None:
                     search = block_krylov.BlockKrylovSchur(
                         apply_block, n_unknowns, n_wanted, block, basis_size,
                         max(self.tolerance, float(tolerance_floor)), start_vector, mass_product=mass_product,
-                        dtype=dtype)
+                        dtype=dtype, **options)
                 else:
                     search.widen(n_wanted, basis_size)
                 theta, vectors, converged = search.run(int(max_restarts))
         finally:
             self.total_eigen_seconds += time.perf_counter() - start
             self.n_eigen_solves += 1
-            self.operator_applications += 0 if search is None else search.applications - before
+            self.operator_applications += applications if search is None else search.applications - before
         if not converged:
             self.n_unconverged += 1
         return theta, vectors, search, converged
@@ -1368,50 +1350,30 @@ class ArpackShiftInvertSolver:
                       tolerance_floor=0.0, max_restarts=MAX_RESTARTS):
         """(lambda, vectors, applications, converged, tolerance) of the n_wanted eigenpairs K x = lambda M x nearest 0 of
         an SPD pencil known only by inverse_matvec(b) ~ K^-1 b (an inexact inner solve, no factor) and mass_matvec(x) =
-        M x (float64 host vectors): scipy eigsh shift-invert at sigma = 0, tolerance = max(node, tolerance_floor), at
-        most max_restarts Lanczos restarts."""
-        import scipy.sparse.linalg
-        applications = [0]
-
-        def counted(vector):
-            applications[0] += 1
-            return inverse_matvec(vector)
-
-        def unused(vector):
-            raise RuntimeError('eigsh_inverse: shift-invert mode never applies the stiffness itself')
-
-        shape = (n_unknowns, n_unknowns)
-        stiffness = scipy.sparse.linalg.LinearOperator(shape, matvec=unused, dtype=np.float64)
-        mass = scipy.sparse.linalg.LinearOperator(shape, matvec=mass_matvec, dtype=np.float64)
-        inverse = scipy.sparse.linalg.LinearOperator(shape, matvec=counted, dtype=np.float64)
+        M x (float64 host vectors): the search of block_krylov about 0, one vector at a time, tolerance = max(node,
+        tolerance_floor), at most max_restarts restarts."""
+        from . import block_krylov
         tolerance = max(self.tolerance, float(tolerance_floor))
-        ncv = arnoldi_basis_size(n_wanted, n_unknowns, self.subspace_size) if self.subspace_size else None
-        start = time.perf_counter()
-        converged = True
-        try:
-            eigenvalues, vectors = scipy.sparse.linalg.eigsh(stiffness, k=n_wanted, M=mass, sigma=0.0, which='LM',
-                                                             OPinv=inverse, ncv=ncv, maxiter=max_restarts,
-                                                             tol=tolerance, **arpack_start(n_unknowns, start_vector))
-        except scipy.sparse.linalg.ArpackNoConvergence as exc:
-            eigenvalues, vectors = exc.eigenvalues, exc.eigenvectors
-            converged = False
-            self.n_unconverged += 1
-        self.total_eigen_seconds += time.perf_counter() - start
-        self.n_eigen_solves += 1
-        self.operator_applications += applications[0]
-        return eigenvalues, vectors, applications[0], converged, tolerance
+        block = 1 if block_krylov.block_search_fits(n_wanted, 1, n_unknowns) else 0
+        theta, vectors, search, converged = self._block_search(
+            block, block_krylov.one_by_one(inverse_matvec), n_unknowns, n_wanted, start_vector, tolerance_floor,
+            max_restarts, mass_product=block_krylov.one_by_one(mass_matvec), dtype=np.float64, kind='self-adjoint',
+            spare=False)
+        eigenvalues = 1.0 / theta
+        order = np.argsort(eigenvalues)
+        return (eigenvalues[order], vectors[:, order], n_unknowns if search is None else search.applications, converged,
+                tolerance)
 
     @timed(SEARCH)
     def eigsh_buckling(self, stiffness, geometric, n_wanted, start_vector=None, unstable=''):
         """(mu, vectors, applications, converged, factor) of the n_wanted largest algebraic mu of -K_sigma x = mu K x
         (linear buckling: the load factors lambda = 1 / mu of (K + lambda K_sigma) x = 0, smallest positive first) of
         real symmetric host scipy matrices, K positive definite (supports hold every rigid motion), K_sigma indefinite:
-        one counted real symmetric factor of K (factorize_host; the caller releases it) and scipy eigsh in ARPACK
-        regular inverse mode (mode 2, K inner product: OP = K^-1 (-K_sigma), Minv by the factor), no shift. A shift
+        one counted real symmetric factor of K (factorize_host; the caller releases it) and the search of block_krylov
+        on -K^-1 K_sigma (K inner product), no shift. A shift
         -invert about sigma = 0 would need -K_sigma definite; buckling mode needs sigma != 0 and a guessed load.
         unstable (K with the geometric stiffness of loads that stay constant, which may not be positive definite): the
         text of the ValueError for a factor with negative pivots (_shift_inertia), counted before the iteration."""
-        import scipy.sparse.linalg
         stiffness = stiffness.tocsr().astype(np.float64, copy=False)
         geometric = geometric.tocsr().astype(np.float64, copy=False)
         n_unknowns = int(stiffness.shape[0])
@@ -1427,38 +1389,16 @@ class ArpackShiftInvertSolver:
             except BaseException:
                 getattr(factor, 'release', lambda: None)()
                 raise
-        applications = [0]
-
-        def inverse(vector):
-            applications[0] += 1
-            return factor.solve_host(vector)
-
-        shape = (n_unknowns, n_unknowns)
-        operator = scipy.sparse.linalg.LinearOperator(shape, matvec=lambda vector: -(geometric @ vector),
-                                                      dtype=np.float64)
-        stiffness_operator = scipy.sparse.linalg.LinearOperator(shape, matvec=lambda vector: stiffness @ vector,
-                                                                dtype=np.float64)
-        inverse_operator = scipy.sparse.linalg.LinearOperator(shape, matvec=inverse, dtype=np.float64)
-        ncv = arnoldi_basis_size(n_wanted, n_unknowns, self.subspace_size) if self.subspace_size else None
-        start = time.perf_counter()
-        converged = True
-        try:
-            with quiet_openblas(self.factorization):
-                mu, vectors = scipy.sparse.linalg.eigsh(operator, k=n_wanted, M=stiffness_operator,
-                                                        Minv=inverse_operator, which='LA', ncv=ncv,
-                                                        tol=self.tolerance, maxiter=MAX_RESTARTS,
-                                                        **arpack_start(n_unknowns, start_vector))
-        except scipy.sparse.linalg.ArpackNoConvergence as exc:
-            mu, vectors = exc.eigenvalues, exc.eigenvectors
-            converged = False
-            self.n_unconverged += 1
+        try:   # -K^-1 K_sigma is self-adjoint in the K inner product
+            mu, vectors, search, converged = self._block_search(
+                self._block_for(factor, n_unknowns, n_wanted, 'self-adjoint'),
+                lambda rows: factor.solve_host_block(-(geometric @ rows)), n_unknowns, n_wanted, start_vector,
+                mass_product=lambda rows: stiffness @ rows, dtype=np.float64, kind='self-adjoint', algebraic=True,
+                takes_rows=True)
         except BaseException:
             getattr(factor, 'release', lambda: None)()
             raise
-        self.total_eigen_seconds += time.perf_counter() - start
-        self.n_eigen_solves += 1
-        self.operator_applications += applications[0]
-        return np.real(mu), np.real(vectors), applications[0], converged, factor
+        return mu, vectors, n_unknowns if search is None else search.applications, converged, factor
 
     def _require_definite(self, factor, stiffness, text):
         """ValueError(text) for negative pivots of the factor of a real symmetric matrix (exactly singular: too)."""
@@ -1598,6 +1538,31 @@ def _gram_schmidt(basis, vector, coefficients, correction):
     coefficients += correction
 
 
+def miss_bound(outside, coupling, values):
+    """The largest share that the starting vectors of a Krylov decomposition S V = V outside + V_next coupling (V[:, :b]
+    the starting ones, b rows of coupling, no restart since) can have along the left eigenvector u of an eigenvalue of S
+    equal to one of `values` that the decomposition does not show: u^H V_1 = -(u^H V_next) coupling (outside -
+    value)^-1 E_1 and |u^H V_next| <= 1. 0 without values, inf where the decomposition does show one."""
+    if not np.size(values):
+        return 0.0
+    size, block = outside.shape[0], coupling.shape[0]
+    if size < block:
+        return math.inf
+    shifted = outside[None] - np.asarray(values)[:, None, None] * np.eye(size)
+    try:
+        solved = np.linalg.solve(shifted, np.broadcast_to(np.eye(size, block), (len(shifted), size, block)))
+    except np.linalg.LinAlgError:
+        return math.inf
+    bound = float(np.max(np.linalg.norm(coupling @ solved, axis=(1, 2))))
+    return bound if math.isfinite(bound) else math.inf
+
+
+def miss_limit(n_unknowns, complex_values) -> float:
+    """miss_bound below which a random start of n_unknowns numbers shows every copy but for a chance of MISS_CHANCE: a
+    unit vector's share along a given one is below e with chance n e^2 (complex) or 0.8 sqrt(n) e (real)."""
+    return math.sqrt(MISS_CHANCE / n_unknowns) if complex_values else MISS_CHANCE / math.sqrt(n_unknowns)
+
+
 class _KrylovSchur:
     """One eigs_device run: the Krylov decomposition A V_p = V_{p+1} H (rows of V on the device, H (p+1, p) on the host)
     expanded to the basis size, Schur-ordered, checked and truncated per restart (module header); matvec_on_host: a
@@ -1674,7 +1639,7 @@ class _KrylovSchur:
         (ARPACK's test: Ritz estimate <= tol max(eps^(2/3), |theta|)), else the converged part after max_restarts; judge
         (wanted_pairs.PairJudge) decides instead: (None, None, whether it stopped the search), it keeps the pairs."""
         floor = float(np.finfo(np.float64).eps) ** (2.0 / 3.0)
-        restarts = 0
+        restarts, locked = 0, None   # locked: the values of the last _probe
         while True:
             self._expand()
             schur, unitary, residual_row = self._sorted_schur()
@@ -1688,24 +1653,85 @@ class _KrylovSchur:
                 continue
             values, ritz = np.linalg.eig(schur[:self.keep, :self.keep])   # unit columns
             estimates = np.abs(residual_row[:self.keep] @ ritz)
-            wanted = np.argsort(-np.abs(values), kind='stable')[:self.n_wanted]
+            order = np.argsort(-np.abs(values), kind='stable')
+            wanted, following = order[:self.n_wanted], order[self.n_wanted]
             met = estimates[wanted] <= self.tolerance * np.maximum(np.abs(values[wanted]), floor)
             converged = bool(np.all(met))
             if converged or restarts >= max_restarts:
-                self._state = (self.basis, self.hessenberg.copy())
                 if not converged:
                     wanted = wanted[met]
-                return values[wanted], self._vectors(unitary[:, :self.keep] @ ritz[:, wanted]), converged
+                answer = values[wanted], self._vectors(unitary[:, :self.keep] @ ritz[:, wanted])
+                if converged and (locked is None or self._new_copies(answer[0], locked)):
+                    locked = answer[0]
+                    if not self._probe(locked):   # a copy was missed: on with it
+                        restarts += 1
+                        continue
+                elif converged and restarts < max_restarts and estimates[following] > PROBE_SHARE * abs(
+                        values[following]):   # nothing new since the probe, but the best theta outside is not known
+                    self._truncate(schur, unitary, residual_row)
+                    restarts += 1
+                    continue
+                self._state = (self.basis, self.hessenberg[:self.size + 1, :self.size].copy())
+                return *answer, converged
             self._truncate(schur, unitary, residual_row)
             restarts += 1
 
-    def _expand(self):
-        """Arnoldi steps from column p to m (one operator application and one packed host read each; a device matvec:
-        _expand_device)."""
+    def _copy_distance(self):
+        """Relative distance of values taken for copies of one: a loose tolerance knows them no better."""
+        return max(COPY_DISTANCE, self.tolerance)
+
+    def _new_copies(self, values, locked) -> bool:
+        """Whether a value that could push the last one out has more copies among `values` than among `locked`."""
+        sizes = np.abs(values)
+        reach = self._copy_distance() * sizes
+        gained = [np.count_nonzero(np.abs(known[None, :] - values[:, None]) <= reach[:, None], axis=1)
+                  for known in (values, locked)]
+        return bool(np.any((gained[0] > gained[1])[sizes > sizes.min() + reach]))
+
+    def _probe(self, values):
+        """After the wanted pairs `values` met the test: lock them and look for further copies from a new random vector
+        (one start shows one copy; block_krylov header "Copies"): True when there are none that could enter the answer,
+        False when one was missed and the search has to go on."""
+        sizes = np.abs(values)
+        edge = float(sizes.min()) * (1.0 + self._copy_distance())
+        matters = values[sizes > edge]
+        if not matters.size:
+            return True
+        keep, first = self.keep, self.n_wanted
+        schur, unitary, residual_row = self._sorted_schur(first)
+        self.keep = first
+        self._truncate(schur, unitary, np.zeros_like(residual_row))
+        self.keep = keep
+        self.basis[first], self._host_row = self._fresh_direction(first), None
+        limit = miss_limit(self.n_unknowns, True)
+        while self.size < self.basis_size:
+            self._expand(min(self.size + PROBE_STEPS, self.basis_size))
+            outside = self.hessenberg[first:self.size, first:self.size]
+            if float(np.max(np.abs(np.linalg.eigvals(outside)))) > edge:
+                return False
+            if miss_bound(outside, self.hessenberg[self.size:self.size + 1, first:self.size], matters) <= limit:
+                return True
+        for _ in range(MAX_RESTARTS):   # the basis is full: restarted until the best theta outside is known
+            schur, unitary, residual_row = self._sorted_schur()
+            found, ritz = np.linalg.eig(schur[:keep, :keep])
+            order = np.argsort(-np.abs(found), kind='stable')
+            if np.count_nonzero(np.abs(found) > edge) > matters.size:
+                return False
+            best = order[first]
+            if abs(residual_row[:keep] @ ritz[:, best]) <= PROBE_SHARE * abs(found[best]):
+                return True
+            self._truncate(schur, unitary, residual_row)
+            self._expand()
+        raise RuntimeError('the search for further copies of the eigenvalues found did not settle')
+
+    def _expand(self, stop=None):
+        """Arnoldi steps from column p to `stop` (m; one operator application and one packed host read each; a device
+        matvec: _expand_device)."""
+        stop = self.basis_size if stop is None else stop
         if not self.matvec_on_host:
-            self._expand_device()
+            self._expand_device(stop)
             return
-        for column in range(self.size, self.basis_size):
+        for column in range(self.size, stop):
             # the next row came with the previous read (else one transfer: restarts, resume)
             product = self.matvec(np.asarray(self._host_vector(column), dtype=np.complex128))
             self._product.set(np.ascontiguousarray(product, dtype=self.basis_dtype))
@@ -1717,17 +1743,17 @@ class _KrylovSchur:
                 self._host_row = None
             else:
                 self.hessenberg[column + 1, column] = norm
-        self.size = self.basis_size
+        self.size = stop
 
-    def _expand_device(self):
-        """Arnoldi steps from column p to m on a device matvec (E4): CGS2, |w|^2 and the next unit row on the device per
-        step, the H columns read once afterwards; a breakdown found in that read gets a fresh direction and the steps
-        after it are redone (they were built on a round-off row)."""
+    def _expand_device(self, stop):
+        """Arnoldi steps from column p to `stop` on a device matvec (E4): CGS2, |w|^2 and the next unit row on the
+        device per step, the H columns read once afterwards; a breakdown found in that read gets a fresh direction and
+        the steps after it are redone (they were built on a round-off row)."""
         from .pcg import device_vector_dot
         row_slots = self.basis_size + 2
-        while self.size < self.basis_size:
+        while self.size < stop:
             first = self.size
-            for column in range(first, self.basis_size):
+            for column in range(first, stop):
                 self._product[...] = self.matvec(self._operand(column))   # complex64 basis: the product cast down
                 self.applications += 1
                 rows = column + 1
@@ -1738,10 +1764,10 @@ class _KrylovSchur:
                 device_vector_dot(flat, flat, out=self._columns_real[squared_slot])
                 _unit_row_kernel(self.basis_dtype)(self._product, self._columns_real, np.int64(squared_slot),
                                                    self.basis[rows])
-            host = self._host_columns[first:self.basis_size]
-            self._columns[first:self.basis_size].get(out=host)
-            self.size = self.basis_size
-            for column in range(first, self.basis_size):
+            host = self._host_columns[first:stop]
+            self._columns[first:stop].get(out=host)
+            self.size = stop
+            for column in range(first, stop):
                 line = host[column - first]
                 coefficients = line[:column + 1]
                 norm = math.sqrt(max(float(line[self._norm_slot].real), 0.0))
@@ -1815,7 +1841,7 @@ class _KrylovSchur:
     def _truncate(self, schur, unitary, residual_row):
         """Keep the leading `keep` Schur vectors: V_keep = V_m Q[:, :keep], H = [T_keep; (b Q)_keep], p = keep."""
         import cupy as cp
-        keep, size = self.keep, self.basis_size
+        keep, size = self.keep, self.size
         coefficient_rows = cp.asarray(np.ascontiguousarray(unitary[:, :keep].T), dtype=self.basis_dtype)
         for start, stop in _column_chunks(self.n_unknowns, size):   # in place: each chunk read before it is written
             self.basis[:keep, start:stop] = coefficient_rows @ self.basis[:size, start:stop]
@@ -1878,9 +1904,10 @@ class _HostKrylovSchur(_KrylovSchur):
             raise ValueError('eigs_host needs a nonzero start vector')
         self.basis[0] = vector / norm
 
-    def _expand(self):
-        """Arnoldi steps from column p to m (one operator application each)."""
-        for column in range(self.size, self.basis_size):
+    def _expand(self, stop=None):
+        """Arnoldi steps from column p to `stop` (m; one operator application each)."""
+        stop = self.basis_size if stop is None else stop
+        for column in range(self.size, stop):
             self._product[...] = self.matvec(self.basis[column])
             self.applications += 1
             coefficients, norm = self._orthogonalized(column + 1)
@@ -1889,7 +1916,7 @@ class _HostKrylovSchur(_KrylovSchur):
                 self.basis[column + 1] = self._fresh_direction(column + 1)   # invariant subspace: H[column + 1] = 0
             else:
                 self.hessenberg[column + 1, column] = norm
-        self.size = self.basis_size
+        self.size = stop
 
     @staticmethod
     def _host_gram_schmidt(rows, vector):
@@ -1948,10 +1975,12 @@ def time_estimate(values, work):
     forces it: solve_resonances' own factor; work.single_basis: its complex64 basis, half the CGS2 bytes, single-rate
     flops); cudss_mixed below MIXED_EIGEN_MIN_UNKNOWNS rows (work.operator_rows, else work.unknowns) priced as cudss
     (S5c); PARDISO and MUMPS on their own curves (direct_estimates.host_direct_factor_ops).
-    Applications per eigen solve: work.restarts of a Krylov-Schur search counted as the code runs it
-    (krylov_schur_applications), else applications_per_basis x the basis."""
+    Applications per eigen solve: a host search block_krylov.search_applications, on the device work.restarts of the
+    Krylov-Schur search counted as the code runs it (krylov_schur_applications); a caller's own count
+    (applications_per_basis x the basis: judged searches, factor-free inverses) before both."""
     from dataclasses import replace
     from ..core import time_estimate as te
+    from . import block_krylov
     # the runtime's size rules read the rows of the factored operator (factorization_for), not an equivalent size
     mixed_rule_rows = float(work.operator_rows or work.unknowns)
     factorization = expected_factorization(values, mixed_rule_rows, work.symmetric)
@@ -1965,11 +1994,6 @@ def time_estimate(values, work):
     wanted = max(int(work.eigenpairs), 1)
     basis = arnoldi_basis_size(wanted, max(int(n_unknowns), 1), int(values.get('subspace_size', 0)),
                                work.default_basis)
-    block, kind = _estimated_block(values, work, factorization, wanted, basis)
-    if block > 1:
-        from . import block_krylov
-        basis = block_krylov.block_basis_size(wanted, block, max(int(n_unknowns), 1),
-                                              int(values.get('subspace_size', 0)), work.default_basis, kind)
     complex_factor = 4.0 if work.complex else 1.0
     # plan_reused: a ShiftPencil caller (modal.ModalPencil): one M product per application (scipy mode 3 / eigs on
     # (K - sigma M)^-1 M); per shift a one-pass host combination of K and M (+ SuperLU's CSC copy), or with a
@@ -1986,6 +2010,12 @@ def time_estimate(values, work):
     device_matvec = on_device and (not pencil_caller or device_pencil)
     device_arnoldi = (not lanczos and (work.device_arnoldi or work.run_backend == 'gpu')
                       and device_arnoldi_fits(n_unknowns, basis, host_matvec=not device_matvec))
+    block, kind = 1, 'general'
+    if not device_arnoldi and (pencil_caller or not work.applications_per_basis):
+        block, kind, basis = _estimated_search(values, work, factorization, wanted, pencil_caller)
+        host_applications = block_krylov.search_applications(wanted, block, kind)
+    else:
+        host_applications = 0.0
     plan = ()
     if on_device:
         cudss_work = replace(work, device_values=True) if device_pencil else work
@@ -2039,13 +2069,13 @@ def time_estimate(values, work):
                    te.DenseFlops(4.0 * complex_factor * n_unknowns * basis, host=True))
     application = apply + arnoldi
     solves = float(work.solves)
-    if block > 1:   # tested while the basis grows
-        per_solve = block_krylov.search_applications(wanted, block, kind)
+    if host_applications:   # tested while the basis grows
+        per_solve = host_applications
         per_solve_limit = float(basis * MAX_RESTARTS)
     elif work.restarts is not None:   # a Krylov-Schur search (the caller knows its path): the count the code runs
         if work.applications_per_basis:
             raise ValueError(f"arpack_shift_invert time recipe of physics '{work.physics}': restarts (a Krylov-Schur "
-                             'search) and applications_per_basis (host ARPACK / Lanczos) are alternatives, got both')
+                             'search) and applications_per_basis (host searches) are alternatives, got both')
         per_solve = krylov_schur_applications(wanted, basis, work.restarts)
         per_solve_limit = krylov_schur_applications(wanted, basis, MAX_RESTARTS)
     else:
@@ -2076,19 +2106,21 @@ def time_estimate(values, work):
     return te.TimeEstimate(tuple(items))
 
 
-def _estimated_block(values, work, factorization, wanted, basis) -> tuple:
-    """(vectors a search of the recipe solves together on the host factor, its block_krylov.SEARCH_VECTORS kind): the
-    pencil callers and the Krylov-Schur searches (work.restarts) of the cpu backend; 1 where they are solved one by
-    one. A complex Hermitian pencil is priced as a complex symmetric one."""
+def _estimated_search(values, work, factorization, wanted, pencil) -> tuple:
+    """(vectors solved together, block_krylov.SEARCH_VECTORS kind, basis rows) of a host search of the recipe: of a
+    pencil (eigsh_shifted, eigs_shifted) or on a caller's factor (eigs_host, work.restarts), else (eigs) a map of one
+    vector. A complex Hermitian pencil is priced as a complex symmetric one."""
     from . import block_krylov
-    pencil = work.plan_reused and work.restarts is None
     kind = 'general' if not pencil else 'complex symmetric' if work.complex else 'self-adjoint'
-    if (work.product_ops or factorization not in block_krylov.COLUMN_SHARE or not (pencil or work.restarts is not None)
-            or (kind != 'self-adjoint' and (work.device_arnoldi or work.run_backend == 'gpu'))):
-        return 1, kind
-    block = block_krylov.search_block_size(wanted, factorization, setting=int(values.get('block_size', 0)), kind=kind,
-                                           present=basis if kind == 'general' else 0)
-    return (block if block_krylov.block_search_fits(wanted, block, work.unknowns) else 1), kind
+    unknowns, block = max(int(work.unknowns), 1), 1
+    own_factor = not work.product_ops and (pencil or work.restarts is not None)
+    if own_factor and factorization in block_krylov.COLUMN_SHARE:
+        costs = block_krylov.vector_costs(factorization, unknowns, work.dimensions, work.complex)
+        block = block_krylov.search_block_size(wanted, costs, int(values.get('block_size', 0)), kind)
+        while block > 1 and not block_krylov.block_search_fits(wanted, block, unknowns):
+            block //= 2
+    return block, kind, block_krylov.block_basis_size(wanted, block, unknowns, int(values.get('subspace_size', 0)),
+                                                      work.default_basis, kind, own_factor)
 
 
 def _cudss_ops(factorization, work):

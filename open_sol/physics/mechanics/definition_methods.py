@@ -728,7 +728,7 @@ def lowest_modes_method(context, *, unknowns, n_resonances, n_wanted, n_basis, l
                         'lowest ones come out first when every round applies the inverse of the stiffness.',
                         role='eigen', terms=('eigenvector', 'shift_invert'), **_shift_teaching('the lowest modes')),
              prepare,
-             MethodStep('iterate', 'Iterate towards the lowest modes (Lanczos, ARPACK)',
+             MethodStep('iterate', 'Iterate towards the lowest modes (Lanczos)',
                         'Start from a random field; each round solves the static problem once with it as the load '
                         f'(the next step) and brings the lowest modes out more clearly. Up to {int(n_basis)} fields '
                         f'are kept on the processor as the basis; it stops when the {int(n_wanted)} candidates pass '
@@ -1251,7 +1251,7 @@ def buckling_method(base, context, *, unknowns, n_modes, n_basis, stiffened=(), 
                             (r'\mathbf{L}, \mathbf{D}' if ldlt else r'\mathbf{L}, \mathbf{U}',
                              'its triangular (and diagonal) factors')),
                    diagram=f"factorisation:kind={'ldlt' if ldlt else 'lu'}"),
-        MethodStep('buckling_iterate', 'Iterate towards the smallest load factors (Lanczos, ARPACK)',
+        MethodStep('buckling_iterate', 'Iterate towards the smallest load factors (Lanczos)',
                    'Start from a random field; each round multiplies it by the stress stiffness and solves with the '
                    'factors of K, so the shapes with the smallest positive load factors come out first. Up to '
                    f'{int(n_basis)} fields are kept on the processor as the basis; it stops when the {n_modes} '

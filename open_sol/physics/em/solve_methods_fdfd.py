@@ -567,7 +567,7 @@ def sphere_resonance_method(*, n_shells, nodes, n_terms, target_wavelength, n_re
                    + (' The open boundary in K is taken at the target wavenumber here; the last step corrects it.'
                       if radiation else ''), role='eigen', terms=('eigenvector', 'shift_invert'),
                    equation=_SHIFT_INVERT_EQUATION, symbols=_SHIFT_INVERT_SYMBOLS, diagram='eigen_spectrum'),
-        MethodStep('iterate', 'Iterate towards the resonances of each term (Arnoldi, ARPACK)',
+        MethodStep('iterate', 'Iterate towards the resonances of each term (Arnoldi)',
                    "The term's matrix is factorised once; starting from a random field, solves with the factors "
                    f'bring the resonances out round by round, with up to {int(n_basis)} fields kept as the basis. The '
                    'factors are freed when the search ends.',

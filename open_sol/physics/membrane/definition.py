@@ -1825,15 +1825,19 @@ def _memory_estimate(settings_values, mesh, context):
         # SINGLE_BASIS_MIN_TOLERANCE (Rayleigh-polished); a Bloch phase (the general pencil) keeps complex128
         from ...solvers.arpack_shift_invert import SINGLE_BASIS_MIN_TOLERANCE
         single = cudss is not None and not bloch and _eigen_tolerance(context) >= SINGLE_BASIS_MIN_TOLERANCE
-        if _viscous(context):   # harmonic_resonances.solve_damped_resonances: host ARPACK on 2 n complex rows
+        if _viscous(context):   # harmonic_resonances.solve_damped_resonances: a host search of 2 n complex rows
             basis = arnoldi_basis_size(wanted, 2 * dofs)
-            on_device, basis_bytes = False, basis * COMPLEX128_BYTES * 2 * dofs
+            on_device, basis_bytes = arnoldi_basis_bytes(2 * dofs, basis, 'cpu')
         else:
             if not complex_pencil:   # float64 rows, or the Ritz vectors beside them
                 basis = eigen_search_rows(context.solvers, wanted, dofs, kind='self-adjoint')
-            on_device, basis_bytes = ((False, basis * COMPLEX128_BYTES * dofs) if not complex_pencil
+            on_device, basis_bytes = ((False, 0) if not complex_pencil
                                       else arnoldi_basis_bytes(dofs, basis, solver_backend(context.spec),
                                                                device_matvec=cudss is not None, single_basis=single))
+            if not on_device:
+                if complex_pencil:
+                    basis = eigen_search_rows(context.solvers, wanted, dofs, kind='complex symmetric')
+                basis_bytes = basis * COMPLEX128_BYTES * dofs
         if on_device:
             # and the device M of its matvec (device_matrix: float64 unless a PML / Bloch phase makes it complex, its
             # lower triangle unless a Bloch reduction makes the pencil general)
@@ -1849,7 +1853,7 @@ def _memory_estimate(settings_values, mesh, context):
                                     + device_product_bytes(dofs, symmetric=not bloch, real=real_mass)))
                 names['solve'].append(eigen_items[-1][0])
         else:
-            host_items.append((solver_item(role, 'ARPACK basis (complex128)'), basis_bytes))
+            host_items.append((solver_item(role, 'basis of the search (complex128)'), basis_bytes))
             names['basis'].append(host_items[-1][0])
         search = {'n_wanted': wanted, 'n_basis': basis, 'basis_on_device': on_device}
         if triangles and _feature_count(context, 'port'):

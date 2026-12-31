@@ -1080,7 +1080,7 @@ def solve_prepared_modes(problem, n_modes, start_vector=None, eigen_solver=None,
             applications += wide_applications
         del state   # the narrow decomposition (device rows) before the modes are built
     if not converged:
-        warnings.append(f'ARPACK converged {n_converged} of {n_wanted} eigenvalues near n_eff = {guess:.6g}; modes '
+        warnings.append(f'the search converged {n_converged} of {n_wanted} eigenvalues near n_eff = {guess:.6g}; modes '
                         f'may be missing (set the effective index guess near the wanted mode)')
     if faint:   # the wanted ones (a degenerate partner may follow them): the last of a search are not converged
         ranked = _rank_order(np.array([candidate[0] for candidate in candidates], dtype=np.complex128), system.k0)

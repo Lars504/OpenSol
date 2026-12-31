@@ -909,7 +909,15 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
                         return real.reshape(-1) + 1j * imaginary.reshape(-1)
                     return real.reshape(-1)
 
-                theta, vectors, applications, converged = self.eigen_solver.eigs(matvec, n_free, wanted, real=True)
+                sizes = 1.0
+                if count > 1:   # variables in units of their own: searched at one size
+                    from ...solvers.arpack_shift_invert import field_sizes
+                    sizes = field_sizes(matvec, np.flatnonzero(self.free) % count,
+                                        np.random.default_rng(0).standard_normal(n_free))
+                theta, vectors, applications, converged = self.eigen_solver.eigs(
+                    lambda vector: matvec(sizes * vector) / sizes, n_free, wanted, real=True)
+                vectors = np.reshape(sizes, (-1, 1)) * vectors
+                applications += 2 if count > 1 else 0
             finally:
                 _release(factor)
             theta = np.asarray(theta, dtype=np.complex128)
@@ -919,8 +927,8 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
         self.counters['eigen_solves'] += 1
         self.counters['factorizations'] += 1
         if not converged:
-            warnings.append(f'ARPACK converged {len(eigenvalues)} of {wanted} eigenvalues near {shift:.6g}; modes may '
-                            'be missing')
+            warnings.append(f'the search converged {len(eigenvalues)} of {wanted} eigenvalues near {shift:.6g}; modes '
+                            'may be missing')
         order = np.argsort(np.abs(eigenvalues - shift), kind='stable')
         resonances = []
         free_ids = np.flatnonzero(self.free)

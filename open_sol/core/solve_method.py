@@ -74,10 +74,10 @@ TERMS = {
                          'candidates and continues.',
                          r'\mathbf{V} = [\mathbf{v}, \mathbf{A}\mathbf{v}, \mathbf{A}^{2}\mathbf{v}, '
                          r'\ldots]'),
-    'arnoldi': Term('Arnoldi iteration (ARPACK)',
-                    'The standard iteration for a few eigenvalues of a large matrix, from the ARPACK '
-                    'library. It builds a set of fields V (the basis) from repeated solves, finds the'
-                    ' best candidates in it and restarts when the basis is full.',
+    'arnoldi': Term('Arnoldi iteration',
+                    'The standard iteration for a few eigenvalues of a large matrix. It builds a set '
+                    'of fields V (the basis) from repeated solves, finds the best candidates in it '
+                    'and restarts when the basis is full.',
                     r'\mathbf{V} = [\mathbf{v}, \mathbf{A}\mathbf{v}, \mathbf{A}^{2}\mathbf{v}, '
                     r'\ldots]'),
     'rayleigh_quotient': Term('Rayleigh quotient',
@@ -234,10 +234,10 @@ TERMS = {
                        'together on the graphics card.',
                        r'\mathbf{A}_{i,i-1}\mathbf{u}_{i-1} + \mathbf{A}_{i,i}\mathbf{u}_{i} + '
                        r'\mathbf{A}_{i,i+1}\mathbf{u}_{i+1} = \mathbf{b}_{i}'),
-    'lanczos': Term('Lanczos iteration (ARPACK)',
-                    'The standard iteration for a few eigenvalues of a large symmetric matrix, from '
-                    'the ARPACK library. It builds a set of fields V (the basis) from repeated '
-                    'solves, finds the best candidates in it and restarts when the basis is full.',
+    'lanczos': Term('Lanczos iteration',
+                    'The standard iteration for a few eigenvalues of a large symmetric matrix. It '
+                    'builds a set of fields V (the basis) from repeated solves, finds the best '
+                    'candidates in it and restarts when the basis is full.',
                     r'\mathbf{V} = [\mathbf{v}, \mathbf{A}\mathbf{v}, \mathbf{A}^{2}\mathbf{v}, '
                     r'\ldots]'),
     'block_jacobi': Term('Block-Jacobi preconditioner',

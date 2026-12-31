@@ -6,7 +6,7 @@ from dataclasses import replace
 from ...core import time_estimate as te
 from ...core.memory_estimate import FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, combine, solver_item
 from ...fem.diffusion import lagrange_entries_per_dof
-from ...model.definition_helpers import element_order
+from ...model.definition_helpers import eigen_search_rows, element_order
 from ...model.schema import LINEAR_BUCKLING_STUDY, FeatureType, Issue
 from ...solvers.direct_estimates import mesh_superlu_bytes
 from .buckling import BUCKLING_TABLE_COLUMNS, BucklingTable, buckling_table_result
@@ -21,12 +21,10 @@ BUCKLING_STUDIES = (LINEAR_BUCKLING_STUDY,)
 _CONSTANT_SETTINGS = (CONSTANT_INITIAL_STRESS, CONSTANT_COUPLED)   # of the solids
 # host passes of the K_sigma assembly and the free-dof restrictions of K and K_sigma (bytes per stored entry, guess)
 _GEOMETRIC_BYTES_PER_ENTRY = 6 * FLOAT64_CSR_ENTRY_BYTES
-# ARPACK basis of the buckling solve: 2 n + 1 Lanczos vectors (scipy's default ncv, at least 20)
-_MIN_BASIS = 20
 # memory / run-time item labels of the buckling additions, named by the steps of definition_methods.buckling_method
 GEOMETRIC_ITEM = 'linear buckling: K_sigma and the free-dof K, K_sigma (host CSR)'
 FACTOR_ITEM = solver_item('eigen', 'K factor (host estimate)')
-BASIS_ITEM = solver_item('eigen', 'ARPACK basis')
+BASIS_ITEM = solver_item('eigen', 'basis of the search')
 GEOMETRIC_WORK_ITEM = 'linear buckling: K_sigma assembly and free-dof restrictions'
 
 
@@ -117,8 +115,8 @@ def with_buckling_memory(estimate, fem_kind, dimensions):
     """memory_estimate of a solid type: `estimate` (which prices the static solve of a linear_buckling study as a
     stationary one) + on a fem_kind mesh in that study the buckling items: K_sigma and the free-dof copies of K and
     K_sigma (host CSR), the eigen runtime's K factor (host, counted; cuDSS keeps it outside the pool instead) and the
-    ARPACK basis; its solve method (definition_methods.buckling_method) replaces the static one of `estimate`, whose
-    steps it reuses."""
+    basis of the search; its solve method (definition_methods.buckling_method) replaces the static one of `estimate`,
+    whose steps it reuses."""
     def memory_estimate(settings_values, mesh, context):
         base = estimate(settings_values, mesh, context)
         if mesh.kind != fem_kind or not _is_buckling(context):
@@ -128,7 +126,7 @@ def with_buckling_memory(estimate, fem_kind, dimensions):
                              'expected the static one')
         unknowns, entries = _counts(settings_values, mesh, dimensions, context.spec)
         n_modes = int(context.spec.study.settings.get('n_modes', 3) or 3)
-        basis = max(2 * n_modes + 1, _MIN_BASIS)
+        basis = eigen_search_rows(context.solvers, n_modes, unknowns, kind='self-adjoint')
         split = has_constant_part(context.physics_spec, settings_values, LINEAR_BUCKLING_STUDY, _CONSTANT_SETTINGS)
         extra = MemoryEstimate.from_items(host_items=(   # constant loads: their K_sigma, the scaled one, K + the first
             (GEOMETRIC_ITEM, (6 if split else 3) * FLOAT64_CSR_ENTRY_BYTES * entries),

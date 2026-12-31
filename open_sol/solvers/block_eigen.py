@@ -54,8 +54,14 @@ from .step_times import SEARCH, timed
 # Rayleigh-Ritz with fewer than b directions: there (only with start rows) the directions that DROP removes are
 # replaced by further random rows, and a second Rayleigh-Ritz on b rows follows. n >= DENSE_MAX_RATIO b keeps random
 # rows well independent of the rest; a second collapse is an error as in every other Rayleigh-Ritz.
+# Accurate start rows can lack a mode (a copy of a degenerate one, a mode that moved below the others): the wanted rows
+# are then converged at once, all of them eigenvectors, one of them the wrong one. Only the random rows hold the missing
+# one, so with start rows the search also waits for the best random row (watched_row, at least one is kept): its
+# relative residual at WATCHED_RESIDUAL r leaves its value an error of about r^2, and a mode below the wanted ones would
+# have moved among them. Without start rows every row is random and none can be missing.
 
 DEFAULT_TOLERANCE = 1e-8       # relative residual ||K x - lambda M x|| / (|lambda| ||M x||) of every wanted pair
+WATCHED_RESIDUAL = 0.1         # relative residual of the best random row beside start rows (module notes)
 DEFAULT_MAX_ITERATIONS = 1000  # max_iterations 0 and no caller default
 GUARD_FRACTION = 0.25          # guard vectors (auto) = max(MIN_GUARD_VECTORS, ceil(GUARD_FRACTION x wanted))
 MIN_GUARD_VECTORS = 2
@@ -206,8 +212,8 @@ class BlockEigenSolver:
         conjugated), m <= block_size(n_wanted, guard_vectors), real or (complex_rows) complex, of any scale; masked
         here, never written. The missing rows are random, dependent ones are replaced by random ones (module notes).
         Leave rows random: only those find an eigenvector that the start rows are orthogonal to (another symmetry, a
-        mode that moved below the others), and start rows accurate to the tolerance can end the search before they do. A
-        problem small enough for the dense path ignores start_rows (still checked).
+        mode that moved below the others), and the search waits for the best of them (module notes). A problem small
+        enough for the dense path ignores start_rows (still checked).
 
         Exact zero modes: the residual is relative to |lambda| ||M x||, so a wanted pair with lambda = 0 never reaches
         the tolerance. The caller must mask such modes out, or shift the pencil (K + s M: every lambda plus s)."""
@@ -357,7 +363,8 @@ class _Lobpcg:
         """Start rows (masked) in S[:b]: the caller's, then random ones."""
         xp = self.xp
         basis = self.store[0]
-        given = 0 if self.start_rows is None else self.start_rows.shape[0]
+        given = 0 if self.start_rows is None else min(self.start_rows.shape[0], self.b - 1)   # one row stays random
+        self.watched_row = max(self.k, given) if given else None
         self._random_rows(given, self.b)
         tiny = float(np.finfo(np.float64).tiny)
         for row in range(given):
@@ -521,6 +528,8 @@ class _Lobpcg:
             worst = float(np.max(relative[:k]))
             if log is not None and (iterations or not first_iteration):
                 log.add(stream, first_iteration + iterations, worst)
+            if self.watched_row is not None:   # the best random row, on the scale of the tolerance (module notes)
+                worst = max(worst, tolerance * float(relative[self.watched_row]) / WATCHED_RESIDUAL)
             if worst <= tolerance:
                 return iterations, relative[:k], True, False
             history.append(worst)   # stalled: the best of the last window gained less than STALL_RATIO on the best before
@@ -581,8 +590,14 @@ class _Lobpcg:
             reason = ('the residual stalled (rounding floor: loosen the tolerance)' if stalled
                       else f'{limit} iterations were not enough (raise max_iterations, or use the multigrid '
                            'preconditioner)')
-            self.warnings.append(f'{owner.label()}: block eigensolver stopped with relative residual '
-                                 f'{float(np.max(relative)):.2e} above the tolerance {self.tolerance:.1e}: {reason}')
+            if np.max(relative) <= self.tolerance:   # only the watched random row is unfinished
+                self.warnings.append(f'{owner.label()}: every eigenpair meets the tolerance, but the search from the '
+                                     'given start rows stopped before it could exclude a missing one: raise '
+                                     'max_iterations')
+            else:
+                self.warnings.append(f'{owner.label()}: block eigensolver stopped with relative residual '
+                                     f'{float(np.max(relative)):.2e} above the tolerance {self.tolerance:.1e}: '
+                                     f'{reason}')
         vectors = _host(self.store[0][:self.k]).astype(self.double, copy=False).T
         eigenvalues = np.asarray(self.theta[:self.k], dtype=np.float64)
         self.store = self._buffers = None

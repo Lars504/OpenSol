@@ -27,8 +27,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.constants import C0, MU0
-from ...solvers.arpack_shift_invert import (MAX_RESTARTS, ArpackShiftInvertSolver, arnoldi_basis_size, arpack_start,
-                                            device_arnoldi_fits, guarded_start_vector, host_blas_limit)
+from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver, arnoldi_basis_size, guarded_start_vector
 from ...solvers.sparse_direct import factorize_host
 from .body_of_revolution import _WALL_KINDS, BORMaterials, _full_offsets, assemble_bor
 from .boundaries import BCType, BoundaryConfig
@@ -157,34 +156,16 @@ def _target_index(line_materials, n_window):
                for name in ('r', 'phi', 'z'))
 
 
-def _line_eigenpairs(linear_operator, n_wanted, start_vector):
+def _line_eigenpairs(matvec, n_wanted, start_vector):
     """(theta, vectors, relative residuals) of the n_wanted largest-|theta| pairs of the line's map. Residuals 0: every
-    pair met ARPACK's test at machine precision. When ARPACK stops at MAX_RESTARTS, a Krylov-Schur search with twice the
-    basis (small lines: the dense matrix) starts afresh; where that stops too, all n_wanted Ritz pairs come back with
-    their residuals, so that the caller can name what is missing (ARPACK drops those pairs without a word)."""
-    import scipy.sparse.linalg
+    pair met the test at machine precision. Where the search stops before, all n_wanted Ritz pairs come back with their
+    residuals, so that the caller can name what is missing."""
     size = int(start_vector.size)
-    try:
-        with host_blas_limit(size):   # E6 (a SuperLU factor: factorize_host)
-            theta, vectors = scipy.sparse.linalg.eigs(linear_operator, k=n_wanted, which='LM', maxiter=MAX_RESTARTS,
-                                                      **arpack_start(size, start_vector, np.complex128))
-        return np.asarray(theta, dtype=np.complex128), vectors, np.zeros(np.size(theta))
-    except scipy.sparse.linalg.ArpackNoConvergence:
-        pass
-    basis_size = 2 * arnoldi_basis_size(n_wanted, size)
-    if not device_arnoldi_fits(size, basis_size):
-        basis_size = size
-    theta, vectors, _, converged, state = ArpackShiftInvertSolver().eigs_host(
-        linear_operator.matvec, size, n_wanted, start_vector, default_basis=basis_size)
+    theta, vectors, _, converged, search = ArpackShiftInvertSolver().eigs_host(
+        matvec, size, n_wanted, start_vector, default_basis=2 * arnoldi_basis_size(n_wanted, size))
     if converged:
         return np.asarray(theta, dtype=np.complex128), vectors, np.zeros(np.size(theta))
-    basis, hessenberg = state
-    basis_size = hessenberg.shape[1]
-    theta, ritz = np.linalg.eig(hessenberg[:basis_size])
-    nearest = np.argsort(-np.abs(theta), kind='stable')[:n_wanted]
-    theta, ritz = theta[nearest], ritz[:, nearest]
-    residuals = np.abs(hessenberg[basis_size] @ ritz) / np.maximum(np.abs(theta), np.finfo(np.float64).tiny)
-    return theta, basis[:basis_size].T @ ritz, residuals
+    return search.closest()
 
 
 def solve_port_modes(dr_cells, row_width, end_kind, boundary_config, pml_dx, line_materials, omega, azimuthal_order,

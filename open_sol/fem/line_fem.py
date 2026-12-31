@@ -26,9 +26,9 @@ __all__ = ('LINE_FAMILIES', 'LineDofMap', 'line_dofs', 'assemble_line_matrix', '
 
 LINE_FAMILIES = {'lagrange': (1, 2), 'hermite': (3,)}   # family -> allowed orders (= polynomial degree)
 POSITION_TOLERANCE = 1e-9    # x line length: points this far outside the line are clamped onto it, farther ones miss
-DENSE_EIGEN_DOFS = 200       # line_eigenpairs solves densely up to this many kept dofs (ARPACK above)
+DENSE_EIGEN_DOFS = 200       # line_eigenpairs solves densely up to this many kept dofs (a shift-invert search above)
 SHIFT_PIVOT_FLOOR = 1e-14    # smallest / largest |U_ii| of the equilibrated K - target M below this: singular
-EIGEN_RESIDUAL_LIMIT = 1e-6  # |K x - lambda M x| / (|K| |x|)_max of an ARPACK pair above this: refused
+EIGEN_RESIDUAL_LIMIT = 1e-6  # |K x - lambda M x| / (|K| |x|)_max of a pair found above this: refused
 
 # Reference bases on t in [0, 1] (x = x_left + h t) as ascending power coefficients, in local dof order; Hermite slope
 # functions are per unit h (the physical slope basis is h times them).
@@ -433,8 +433,6 @@ def _shift_inverse(stiffness, mass, shift):
     """LinearOperator of (K - shift M)^-1 for eigsh (real symmetric host matrices): one host SuperLU of the shifted
     matrix equilibrated by its own diagonal; ValueError when it is singular to round-off. Without OPinv scipy factorises
     the unscaled shifted matrix itself, unchecked and with every BLAS thread."""
-    from scipy.sparse.linalg import LinearOperator
-
     from ..solvers.sparse_direct import _host_superlu, superlu_solve
     shifted = pattern_sum([stiffness, -shift * mass])
     scale = _equilibration(shifted)
@@ -447,8 +445,7 @@ def _shift_inverse(stiffness, mass, shift):
     pivots = np.abs(factor.U.diagonal())
     if not pivots.min() > SHIFT_PIVOT_FLOOR * pivots.max():
         raise ValueError(f'{singular} (pivot ratio {pivots.min() / pivots.max():.1e})')
-    return LinearOperator(shifted.shape, dtype=np.float64, matvec=lambda vector: scale * superlu_solve(
-        factor, scale * np.asarray(vector, dtype=np.float64).reshape(-1)))
+    return lambda rows: scale[:, None] * superlu_solve(factor, scale[:, None] * rows)
 
 
 def _check_pairs(stiffness, mass, eigenvalues, vectors):
@@ -491,13 +488,12 @@ def member_curves(moves, turns, length, samples, truss=None) -> tuple:
 def line_eigenpairs(stiffness, mass, keep, count, target=0.0):
     """(eigenvalues (count,), vectors (n_dofs, count)) of K u = lambda M u on the kept dofs (bool mask or indices),
     nearest to target (lambda = omega^2 for K - omega^2 M), sorted by |lambda - target|; removed dofs are 0 in the
-    vectors. Dense up to DENSE_EIGEN_DOFS kept dofs, else ARPACK shift-invert (eigsh when K and M are real symmetric,
-    else eigs on the explicit operator (K - target M)^-1 M with M=None: ARPACK's M= inner product needs a real SPD M,
-    which a complex PML mass is not); both on the equilibrated pencil S K S, S M S. The real symmetric route factorises
+    vectors. Dense up to DENSE_EIGEN_DOFS kept dofs, else a shift-invert search of block_krylov (self-adjoint in M
+    when K and M are real symmetric, else general: a complex PML mass is no inner product), every copy of a
+    degenerate one included; both on the equilibrated pencil S K S, S M S. The real symmetric route factorises
     K - target M itself (_shift_inverse: equilibrated, BLAS-limited; ValueError when singular to round-off) and refuses
     pairs that miss the pencil by EIGEN_RESIDUAL_LIMIT."""
     import scipy.linalg
-    import scipy.sparse.linalg
     n_dofs = stiffness.shape[0]
     keep = np.asarray(keep)
     kept = np.flatnonzero(keep) if keep.dtype == bool else np.unique(keep.astype(np.int64))
@@ -520,21 +516,18 @@ def line_eigenpairs(stiffness, mass, keep, count, target=0.0):
         else:
             eigenvalues, vectors = scipy.linalg.eig(reduced_stiffness.toarray(), reduced_mass.toarray())
     elif hermitian:
-        from ..solvers.arpack_shift_invert import arpack_start
-        eigenvalues, vectors = scipy.sparse.linalg.eigsh(
-            reduced_stiffness.tocsc(), k=count, M=reduced_mass.tocsc(), sigma=float(target), which='LM',
-            OPinv=_shift_inverse(reduced_stiffness, reduced_mass, float(target)), **arpack_start(kept.size))
+        from ..solvers.block_krylov import self_adjoint_pairs
+        theta, vectors = self_adjoint_pairs(_shift_inverse(reduced_stiffness, reduced_mass, float(target)),
+                                            lambda rows: reduced_mass @ rows, kept.size, count)
+        eigenvalues = float(target) + 1.0 / theta
         _check_pairs(reduced_stiffness, reduced_mass, eigenvalues, vectors)
     else:   # nu = 1 / (lambda - target) of (K - target M)^-1 M: the largest nu are the lambda nearest target
-        from ..solvers.arpack_shift_invert import arpack_start
+        from ..solvers.block_krylov import general_pairs
         from ..solvers.sparse_direct import _host_superlu, superlu_solve
         shift = complex(target)
         mass_csr = reduced_mass.astype(np.complex128).tocsr()
         factor = _host_superlu((reduced_stiffness.astype(np.complex128) - shift * mass_csr).tocsc())
-        operator = scipy.sparse.linalg.LinearOperator((kept.size, kept.size), dtype=np.complex128,
-                                                      matvec=lambda vector: superlu_solve(factor, mass_csr @ vector))
-        inverted, vectors = scipy.sparse.linalg.eigs(operator, k=count, which='LM',
-                                                          **arpack_start(kept.size, dtype=np.complex128))
+        inverted, vectors = general_pairs(lambda rows: superlu_solve(factor, mass_csr @ rows), kept.size, count)
         eigenvalues = shift + 1.0 / inverted
     chosen = np.argsort(np.abs(eigenvalues - target), kind='stable')[:count]
     full = np.zeros((n_dofs, count), dtype=vectors.dtype)

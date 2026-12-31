@@ -115,7 +115,7 @@ def eme_method(*, axis, slices, section_text, n_modes, wavelengths, repeats, cac
         nearest = 2 * int(n_modes) + 10
         arpack = int(line_cells) > DENSE_COMPLEX_MAX_CELLS and nearest < int(line_cells) - 1
         how = (' Its small matrix is solved directly for the largest beta^2 when it is real; with absorbing layers or '
-               f'loss, as the line has more than {DENSE_COMPLEX_MAX_CELLS} cells, by shift-invert (ARPACK) for the '
+               f'loss, as the line has more than {DENSE_COMPLEX_MAX_CELLS} cells, by shift-invert for the '
                f'{nearest} beta^2 nearest the highest index of its materials.' if arpack
                else ' Its small matrix is solved directly for the largest beta^2.')
         steps.append(MethodStep(

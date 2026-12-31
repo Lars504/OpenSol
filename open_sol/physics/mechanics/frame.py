@@ -42,7 +42,7 @@ from ...core.monitors import FieldProbe
 from ...core.renderer import FieldInfo, PhysicsRenderer
 from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from ...model.schema import FREQUENCY_RESPONSE_STUDY
-from ...solvers.arpack_shift_invert import arpack_start
+from ...solvers.block_krylov import self_adjoint_pairs
 from .beam import THEORIES, TIME_INTEGRATIONS, BeamEigenSolve, BeamResonance
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
 from .buckling_loads import SplitLoads, require_stable, split_pencil
@@ -1382,7 +1382,6 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPath
         dense eigh up to DENSE_BUCKLING_DOFS free dofs, else ARPACK 'LA' with the cached K_ff factor); mode 1 shown.
         Constant loads: K + K_G of their state in place of K, K_G that of the others (buckling_loads)."""
         import scipy.linalg
-        import scipy.sparse.linalg
 
         from ...fem.line_fem import _equilibration, _scaled, restrict
         count = int(n_modes)
@@ -1411,7 +1410,7 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPath
             mu, vectors = scipy.linalg.eigh(_scaled(pencil, scale).toarray(), _scaled(stiffness, scale).toarray())
             vectors = scale[:, None] * vectors
         else:
-            if np.any(self.springs < 0.0):   # ARPACK with an indefinite M returns wrong factors without a sign of it
+            if np.any(self.springs < 0.0):   # an indefinite inner product: wrong factors without a sign of it
                 raise ValueError(f'{self._label()}: linear buckling with a negative spring stiffness is solved up to '
                                  f'{DENSE_BUCKLING_DOFS} free dofs only, got {free.size} (its eigensolver needs a '
                                  'positive definite stiffness)')
@@ -1422,11 +1421,9 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPath
                 lu, scale = factor.lu, factor.scale
                 require_stable(self._label(), _scaled(stiffness, scale), lu)
             from ...solvers.sparse_direct import superlu_solve
-            inverse = scipy.sparse.linalg.LinearOperator(
-                (free.size, free.size), dtype=np.float64, matvec=lambda vector: scale * superlu_solve(
-                    lu, scale * np.asarray(vector).reshape(-1)))
-            mu, vectors = scipy.sparse.linalg.eigsh(pencil.tocsc(), k=wanted, M=stiffness.tocsc(), Minv=inverse,
-                                                    which='LA', **arpack_start(free.size))
+            mu, vectors = self_adjoint_pairs(
+                lambda rows: scale[:, None] * superlu_solve(lu, scale[:, None] * (pencil @ rows)),
+                lambda rows: stiffness @ rows, free.size, wanted, algebraic=True)
         top = float(np.max(np.abs(mu))) if mu.size else 0.0
         positive = np.flatnonzero(mu > MU_FLOOR * top)
         order = positive[np.argsort(-mu[positive])][:count]

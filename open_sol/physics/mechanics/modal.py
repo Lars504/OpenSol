@@ -498,7 +498,7 @@ class ModalPencil:
             raise ValueError(self._failure_text(exc, omega_target)) from None
         eigenvalues, vectors, _applications, converged, self.factor = result[:5]
         if not converged:
-            warnings.append(f'ARPACK converged {np.size(eigenvalues)} of {n_wanted} eigenvalues near f = '
+            warnings.append(f'the search converged {np.size(eigenvalues)} of {n_wanted} eigenvalues near f = '
                             f'{omega_target / (2.0 * math.pi):.6g} Hz; modes may be missing')
         shift_inertia = result[5] if self.kind == 'symmetric' and inertia else None
         self.shifts.append(_Shift(omega_target ** 2 * (1.0 + EIGSH_SHIFT_RELATIVE_OFFSET), np.asarray(eigenvalues),
