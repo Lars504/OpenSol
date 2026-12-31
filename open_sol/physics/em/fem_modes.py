@@ -65,6 +65,7 @@ from ...fem.mesh import FACE_BITS
 from ...fem.quadrature import triangle_rule
 from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver, device_factor_matvec
 from ...solvers.direct_estimates import operator_copy_bytes, solve_buffer_bytes, solve_peak_bytes
+from ...solvers.host_direct import host_library_remedy
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
 from ...solvers.sparse_direct import SparseDirectSolver
 from ...solvers.wanted_pairs import search_answer
@@ -146,10 +147,10 @@ def size_issue_for_unknowns(n_unknowns, remedy=_SIZE_REMEDY):
             f'so ~{int(equivalent):,} grid unknowns)')
     if equivalent > SPLU_LIMIT_UNKNOWNS:
         return 'error', (f'{text} exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of the host SuperLU solver: its '
-                         f'factors would fill the host memory; {remedy}')
+                         f'factors would fill the host memory; {remedy}; or take {host_library_remedy()}')
     if equivalent > SPLU_WARN_UNKNOWNS:
         return 'warning', (f'{text} exceed ~{SPLU_WARN_UNKNOWNS:,}, the practical size of the host SuperLU solver; '
-                           f'{remedy}')
+                           f'{remedy}; or take {host_library_remedy()}')
     return None
 
 

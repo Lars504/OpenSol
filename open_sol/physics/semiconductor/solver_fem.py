@@ -15,6 +15,7 @@ from ...fem.outline_fields import OutlineFieldsMixin
 from ...fem.renderer import FEMFieldRenderer
 from ...fem.sampling import evaluate
 from ...solvers.direct_estimates import SELF_GUARDED_BACK_ENDS, SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
+from ...solvers.host_direct import host_library_remedy
 from .drift_diffusion import COMPONENTS, TRIGGER_FIELDS
 from .drift_diffusion_fem import NODAL_OUTPUTS, FEMDriftDiffusionSystem
 from .magnetic_transport import HALL_FEATURE
@@ -41,10 +42,10 @@ def fem_linear_size_issue(back_end, n_nodes):
     text = f'{unknowns:,} unknowns ({int(n_nodes):,} mesh nodes x 3: potential, electrons, holes)'
     if unknowns > SPLU_LIMIT_UNKNOWNS:
         return 'error', (f'{text} exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of the host SuperLU solver: its factors '
-                         f'would fill the host memory; {_SMALLER_MODEL}')
+                         f'would fill the host memory; {_SMALLER_MODEL}, or take {host_library_remedy()}')
     if unknowns > SPLU_WARN_UNKNOWNS:
         return 'warning', (f'{text} exceed ~{SPLU_WARN_UNKNOWNS:,}, the practical size of host SuperLU; '
-                           f'{_SMALLER_MODEL}')
+                           f'{_SMALLER_MODEL}, or take {host_library_remedy()}')
     return None
 
 

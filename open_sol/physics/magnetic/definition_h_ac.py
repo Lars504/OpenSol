@@ -21,6 +21,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, MAGNETIC_A
                                          selected_material_data, superlu_sized, validate_points_inside)
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS, mesh_factor_entries
+from ...solvers.host_direct import host_library_remedy
 from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import EXTERNAL_CIRCUIT_FEATURE, external_circuit_feature, validate_circuit_drive
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
@@ -228,7 +229,7 @@ def _validate_h_ac(vctx, physics_spec, settings_values):
             if unknowns > SPLU_LIMIT_UNKNOWNS:
                 issues.append(Issue('error', path, f'{unknowns:,} unknowns exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of '
                                                    'the host direct solver: coarsen the mesh or run on the gpu with '
-                                                   'cuDSS'))
+                                                   f'cuDSS, or take {host_library_remedy()}'))
             elif unknowns > SPLU_WARN_UNKNOWNS:
                 issues.append(Issue('warning', path, f'{unknowns:,} unknowns: a complex host factor of many GB'))
         issues.extend(h_ac_air_issues(mesh, settings_values, path))

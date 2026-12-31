@@ -36,7 +36,7 @@ from ...model.schema import (LINEAR_BUCKLING_STUDY, OPTIMIZATION_STUDY, STATIONA
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, LANCZOS_APPLICATIONS_PER_BASIS
 from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, FactorFill,
                                          box_dissection_entries)
-from ...solvers.host_direct import sized_direct
+from ...solvers.host_direct import host_library_remedy, sized_direct
 from ...solvers.pcg import workspace_bytes
 from . import (definition3d, definition_beam, definition_frame, definition_nonlinear_solid,
                definition_nonlinear_solid3d, definition_plate, definition_shell)
@@ -991,12 +991,13 @@ def _triangle_issues(vctx, physics_spec, settings_values, path):
             remedy = ("eigen factorization 'cudss' on a GPU, " if vctx.study_type in MODAL_STUDIES
                       else "linear solver back_end 'cudss' on a GPU, ")
             issues.append(Issue('error', path, f'~{unknowns:,} displacement unknowns exceed the {SPLU_LIMIT_UNKNOWNS:,} '
-                                               f'limit of the host SuperLU factor: use {remedy}a coarser triangle '
+                                               f'limit of the host SuperLU factor: use {remedy}'
+                                               f'{host_library_remedy()}, a coarser triangle '
                                                'mesh or discretization linear'))
         elif unknowns > SPLU_WARN_UNKNOWNS:
             issues.append(Issue('warning', path, f'~{unknowns:,} displacement unknowns exceed ~{SPLU_WARN_UNKNOWNS:,}, '
                                                  f'the practical size of the host SuperLU factor (memory and time '
-                                                 'grow faster than the unknowns)'))
+                                                 f'grow faster than the unknowns); consider {host_library_remedy()}'))
     return issues
 
 

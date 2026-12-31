@@ -929,7 +929,7 @@ def _memory_estimate(settings_values, mesh, context):
                         (solver_item('linear', f'{label} solver copies (equilibrated operator, row scale; mixed: GMRES '
                                                'vectors)'),
                          solver_host_bytes(dofs, entries, complex_values=complex_pencil, symmetric=True,
-                                           mixed=host_direct_precision(host_direct) == 'mixed'))]
+                                           library=host_direct, mixed=host_direct_precision(host_direct) == 'mixed'))]
         # fem.harmonic's sparse_direct.HostPencil: the reduced term values in their own dtype, full pattern (the zero
         # damping term is not kept)
         pencil_items = [(solver_item('linear', f'{label} host pencil terms (K, M (+ C) values on the free pattern)'),

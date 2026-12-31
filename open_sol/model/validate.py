@@ -3358,8 +3358,13 @@ def _host_memory_text(estimate, host_budget, spec, meshes):
         verb = 'exceeds' if over else 'is close to'
         judged = (f' {verb} the available RAM {format_bytes(host_budget)} (swap space is not counted): the CPU '
                   'factorisation may fail or swap to disk')
+    library = ''
+    if any('SuperLU' in item_label for _owner, _size, held in memory_by_owner(estimate.host_items)
+           for item_label, _bytes in held):
+        from ..solvers.host_direct import host_library_remedy   # numpy only at module level
+        library = f' take {host_library_remedy()} where the solver offers it,'
     return (f'estimated host memory {format_bytes(estimate.host)} ({largest}; {_count_basis(meshes)})'
-            f'{judged}; reduce the cell count, use a GPU linear solver where offered or close other programs'
+            f'{judged}; reduce the cell count,{library} use a GPU linear solver where offered or close other programs'
             f"{_memory_override_text(spec) if over else ''}")
 
 

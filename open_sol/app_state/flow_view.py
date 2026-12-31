@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from ..core.gpu_memory import format_bytes
 from ..core.run_times import NOT_COVERED, WHOLE_RUN
 from ..core.solve_method import TERMS
-from ..core.time_estimate import format_seconds
+from ..core.time_estimate import format_seconds, units_text
 from ..model.flow_times import NOT_COVERED_LIMIT, seconds_range
 from ..model.solve_flow import (MEMORY_GROUPS, NOT_COVERED_ROW, TIME_SOURCES, memory_group_heading, op_text,
                                 solve_flow)
@@ -51,6 +51,8 @@ TIME_BAR_COLOR = '#d9822b'
 BAR_TRACK_RGBA = (0, 0, 0, 22)
 TAG_COLOR = '#6b7480'
 MEASURED_COLOR = '#22663a'
+# how certain the count of a time item is (TimeItem.count_kind)
+_COUNT_TEXTS = {'exact': 'this number is certain', 'bounded': 'at most this many', 'guess': 'a guess'}
 _MEASURED_WORD = 'measured '   # starts a measured line that holds a value
 # row kind shown in the corner of each box
 KIND_TAGS = {'model': 'MODEL', 'mesh': 'MESH', 'materials': 'MATERIALS', 'setup': 'SET-UP',
@@ -449,14 +451,6 @@ span.eq { font-family: serif; font-style: italic; }
 '''
 
 
-def _units(count, unit) -> str:
-    """'1 upload', '8 passes', '2.5e+04 iterations'."""
-    if count == 1:
-        return f'1 {unit}'
-    plural = unit + ('es' if unit.endswith(('s', 'sh', 'ch', 'x')) else 's')
-    return f'{count:.4g} {plural}'
-
-
 def build_steps(flow) -> list:
     """The build boxes in build order (model.builder: every mesh, then every mesh's materials, then the physics'
     set-ups, then the couplings): by row, then lane."""
@@ -677,7 +671,7 @@ def _method_steps_html(flow, step, method) -> str:
             per_unit = (entry.seconds / entry.count if entry.repeats and entry.count > 0
                         else entry.item.seconds_per_unit or 0.0)
             line = (f'{html.escape(entry.label)} <b>{format_seconds(entry.seconds)}</b><br><span class="small">'
-                    f'{html.escape(_units(count, entry.item.unit))} x {format_seconds(per_unit)}</span>')
+                    f'{html.escape(units_text(count, entry.item.unit))} x {format_seconds(per_unit)}</span>')
             if flow.measured:
                 line += (f'<br><span class="measured">measured: '
                          f'{_measured_time_text(entry, flow.repeat_noun).replace("<br>", ", ")}</span>')
@@ -907,15 +901,15 @@ def _time_html(flow, step) -> str:
     for entry in sorted(step.time, key=lambda entry: -entry.seconds):
         item = entry.item
         low, guess, high = item.counts()
-        count = _units(guess, item.unit)
-        spread = f'{item.count_kind}; {low:.3g} - {high:.3g}' if item.count_kind != 'exact' else item.count_kind
+        count = units_text(guess, item.unit)
+        spread = _COUNT_TEXTS[item.count_kind] + (f', {low:.3g} - {high:.3g}' if item.count_kind != 'exact' else '')
         if item.limit is not None:
             spread += f'; at most {item.limit:.4g}'
         ops = '<br>'.join(f'<code>{html.escape(op_text(op))}</code>' for op in item.ops) or '—'
         counter = '.'.join(str(part) for part in item.counter) if item.counter else ''
         per_unit = item.seconds_per_unit or 0.0
         if entry.repeats:   # the whole run: every pass's count, at their mean price per unit
-            count = _units(entry.count, item.unit)
+            count = units_text(entry.count, item.unit)
             per_unit = entry.seconds / entry.count if entry.count > 0 else per_unit
             parts = ' / '.join(f'{part:.4g}' for _label, part, _seconds in entry.repeats)
             spread = f'every {flow.repeat_noun}: {parts}; one {flow.repeat_noun}: {spread}'
@@ -931,7 +925,7 @@ def _time_html(flow, step) -> str:
     header = ('<tr><th>Item</th><th>Estimated</th><th>Count x per unit</th>'
               + ('<th>Measured</th>' if flow.measured else '') + '<th>Operations per unit</th></tr>')
     note = ('<p class="note">time = count x time per unit; each unit costs the listed operations, priced on this '
-            'computer\'s profile.'
+            'computer\'s profile. The time per unit is always an estimate, also where the count is certain.'
             + (' Measured: the units the run counted (the times are in the table above).'
                if flow.run is not None else
                ' Measured: the counted units of the run and its time, which is timed per solver timer (or the rest of '
@@ -957,7 +951,7 @@ def _measured_time_text(entry, repeat_noun='') -> str:
     count = entry.measured_count
     if count is not None:
         ratio = record.get('count_ratio')
-        parts.append(html.escape(_units(count, entry.item.unit))
+        parts.append(html.escape(units_text(count, entry.item.unit))
                      + (f' <span class="small">(count x{ratio:.2g})</span>' if ratio is not None else ''))
     elif entry.item.counter:   # build / output items and run items without a counter are timed as a group only
         parts.append('<span class="small">count not recorded</span>')

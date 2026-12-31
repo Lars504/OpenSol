@@ -55,6 +55,7 @@ from ...fem.renderer import FEMFieldRenderer
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_lagrange_3d
 from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_LIMIT_UNKNOWNS, runtime_superlu_sized
+from ...solvers.host_direct import host_library_remedy
 from ...solvers.sparse_direct import SparseDirectSolver
 from ..magnetic.circuit import RecycledFactor
 from .boundary_currents import CurrentSourceHost, SourceRegion
@@ -274,7 +275,8 @@ def held_reduction(solver, constraints, tied, unknowns='unknowns') -> tuple:
     limit = SPLU_3D_LIMIT_UNKNOWNS if solver.dimensions == 3 else SPLU_LIMIT_UNKNOWNS
     if size > limit and runtime_superlu_sized(solver.host_solver, size):
         raise ValueError(f'{solver._label()}: {size:,} {unknowns} exceed the {limit:,} limit of the host direct '
-                         'solver: coarsen the mesh, use linear elements or run on the gpu with cuDSS')
+                         'solver: coarsen the mesh, use linear elements or run on the gpu with cuDSS, or take '
+                         f'{host_library_remedy()}')
     return held, seed, free, fixed, roots, reduction
 
 

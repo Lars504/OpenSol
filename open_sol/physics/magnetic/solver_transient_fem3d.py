@@ -114,6 +114,7 @@ from ...fem.quadrature3d import tetrahedron_rule
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_nedelec_3d
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, runtime_superlu_sized
+from ...solvers.host_direct import host_library_remedy
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, SparseDirectSolver
 from .circuit import RecycledFactor, newton_reuse_tolerance
 from .coils_general3d import coil_per_ampere, open_terminal
@@ -2298,7 +2299,8 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         if n_unknowns > SPLU_VECTOR_3D_LIMIT_UNKNOWNS and runtime_superlu_sized(self.host_solver, n_unknowns):
             raise ValueError(f'{self._label()}: {n_unknowns:,} unknowns exceed the '
                              f'{SPLU_VECTOR_3D_LIMIT_UNKNOWNS:,} limit of the host direct solver: coarsen the mesh '
-                             'away from the conductors, use linear elements or shrink the domain')
+                             'away from the conductors, use linear elements, shrink the domain or take '
+                             f'{host_library_remedy()}')
         groups = [dofs.element_dofs[nonlinear[start:start + NONLINEAR_CHUNK]]
                   for start in range(0, nonlinear.size, NONLINEAR_CHUNK)]
         self._surface_group = len(groups)

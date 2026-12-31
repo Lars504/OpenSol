@@ -159,19 +159,22 @@ Records, recipes and steps:
 
 ## sparse_direct (`SparseDirectSolver`, `DiffusionDirectSolver`, cudss_factor, direct_estimates)
 Choosing the back end:
-- 'auto' -> PARDISO (cpu, pydiso) from AUTO_PARDISO_MIN_UNKNOWNS = 1e5 unknowns, SuperLU below: PARDISO was 2-30x faster
-  above 1.2e5, SuperLU 2-7x below 1e4. Size and memory rules keep SuperLU's numbers for 'auto' (conservative).
+- 'auto' -> `host_direct.automatic_library()` (cpu: PARDISO with pydiso, else MUMPS with python-mumps) from
+  AUTO_HOST_MIN_UNKNOWNS = 1e5 unknowns, SuperLU below: PARDISO was 2-30x faster above 1.2e5, SuperLU 2-7x below 1e4;
+  MUMPS 5x and more in 3D, 1.5-2x on 2D vector systems, 0.7-0.8x on 2D scalar ones (a refactorisation 2-10x). Never test
+  for 'pardiso' where a rule holds for either library. Size and memory rules keep SuperLU's numbers for 'auto'
+  (conservative).
 - Call `hint_unknowns(n)` before branching on `back_end`: an undecided cpu 'auto' answers 'scipy_splu', so the caller
   would take the SuperLU branch. The factorize entry points and check_size hint themselves.
-- Eigen 'auto' -> PARDISO (cpu, pydiso) by its own rule, `ArpackShiftInvertSolver.hint_unknowns`: a symmetric shifted
-  operator (LDL^T) from AUTO_EIGEN_MIN_UNKNOWNS = 1.5e4. Its solves are 1.1-3x faster than SuperLU's in 2D (even at
-  the threshold), 2-8x in 3D and Yee bodies of revolution. A general LU (em_modes on tensor meshes, EME, Bloch phases)
-  stays SuperLU: the winner depends on the machine (0.6 to 2.3x).
+- Eigen 'auto' -> the same library by its own rule, `ArpackShiftInvertSolver.hint_unknowns`: a symmetric shifted
+  operator (LDL^T) from AUTO_EIGEN_MIN_UNKNOWNS = 1.5e4. PARDISO's solves are 1.1-3x faster than SuperLU's in 2D (even
+  at the threshold), 2-8x in 3D and Yee bodies of revolution; MUMPS's 0.7-1.6x in 2D, 1.5-2x in 3D. A general LU
+  (em_modes on tensor meshes, EME, Bloch phases) stays SuperLU: the winner depends on the machine (0.6 to 2.3x).
 - `eigen_factorization(solvers)` answers 'auto' as set; `eigen_factorization(solvers, unknowns, symmetric)` the run's
   choice: memory items, time recipes and method texts of a host factor use the second, size limits the first (SuperLU's
   numbers: a refusal ends there). A time recipe passes `SolverWork.symmetric`.
 - pardiso_mixed is never a good 'auto': its refinement makes mechanics solves 6-8x slower than the double factor's.
-- Unmeasured: real SPD diffusion on PARDISO, MUMPS in eigen searches.
+- The text of a SuperLU size or memory limit names the library that would help: `host_direct.host_library_remedy()`.
 - 'auto' -> cuDSS only where the role has `auto_back_ends` (gpu with nvmath). `expected_back_end` / `resolve_back_end`
   without a role give SuperLU.
 - A library refusal switches an 'auto' runtime to SuperLU for good (`fall_back`), and the entry point factorises again.
@@ -239,10 +242,10 @@ Memory items of a cuDSS factor (eigen role too), only through the direct_estimat
 - The factor is an external item, `factor_device_bytes`, with a counted `FactorFill` wherever the mesh gives one.
 - On MUMPS / PARDISO a pencil sweep books the copied terms of its HostPencil as a host item.
 - A MUMPS / PARDISO factor is two items, both booked: its values (the counted fill x `host_direct.superlu_bytes_scale`)
-  and `solver_host_bytes` (what the library keeps beside them: PARDISO_*_BYTES per stored entry and row, read off its
-  iparm counters on patterns of known fill, and our own copies).
+  and `solver_host_bytes` (what the library keeps beside them: PARDISO_*_BYTES, MUMPS_BYTES per stored entry and row,
+  read off its own counters on patterns of known fill, and our own copies). Pass the back end as `library`.
 - An estimator that names a cpu 'auto' passes the unknowns (`linear_host_direct_at`, `host_direct.sized_direct`): the
-  run takes PARDISO from AUTO_PARDISO_MIN_UNKNOWNS on, and the estimate must book the same library.
+  run takes a host library from AUTO_HOST_MIN_UNKNOWNS on, and the estimate must book the same library.
 - Refit the factor rule from cudss_permanent_bytes / eigen_permanent_bytes and *_lu_entries, never from
   *_factor_device_bytes: those include the copies booked above.
 
@@ -342,8 +345,7 @@ Time recipe:
   for large 3D.
 - Works on both backends: a cupyx operator is pulled to the host and solutions return as cupy.
 - Not yet: out-of-core, MUMPS BLR, MPI, user orderings, a HostPencil route for the em FDFD sweeps (host_fdfd and
-  fdfd_2d_fem rebuild A(omega)), PARDISO Hermitian types, a thread-count setting, calibrated MUMPS and *_mixed
-  constants.
+  fdfd_2d_fem rebuild A(omega)), PARDISO Hermitian types, a thread-count setting, calibrated *_mixed constants.
 
 ## explicit_kernels (`StepperConfig`; role 'stepper')
 - A create reads `stepper_precision(ctx.solvers(name))`. fp16 storage: core sub file "Half storage"; double in em_fdtd:

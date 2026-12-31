@@ -43,6 +43,7 @@ from ...fem.quadrature import TRIANGLE_DEGREES, triangle_rule
 from ...fem.sampling import locator
 from ...solvers.arpack_shift_invert import ArpackShiftInvertSolver
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
+from ...solvers.host_direct import host_library_remedy
 from .boundaries import BCType
 from .eigenfrequency import element_region_rows, solve_resonances
 from .fem_modes import _LOCAL_NODES, pml_ring
@@ -83,10 +84,11 @@ def fem_fdfd_size_issue(n_unknowns, order):
             f'so ~{int(equivalent):,} grid unknowns)')
     if equivalent > SPLU_LIMIT_UNKNOWNS:
         return 'error', (f'{text} exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of the host SuperLU solver: its '
-                         f'factors would fill the host memory; {FEM_FDFD_SIZE_REMEDY}')
+                         f'factors would fill the host memory; {FEM_FDFD_SIZE_REMEDY}; or '
+                         f'take {host_library_remedy()}')
     if equivalent > SPLU_WARN_UNKNOWNS:
         return 'warning', (f'{text} exceed ~{SPLU_WARN_UNKNOWNS:,}, the practical size of the host SuperLU solver; '
-                           f'{FEM_FDFD_SIZE_REMEDY}')
+                           f'{FEM_FDFD_SIZE_REMEDY}; or take {host_library_remedy()}')
     return None
 
 

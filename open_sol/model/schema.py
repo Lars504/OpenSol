@@ -1793,7 +1793,7 @@ def auto_back_end_values(values, solver_role, backend, grid) -> dict:
     when nvmath-python is installed (find_spec: GUI-thread safe), marked by sparse_direct.AUTO_BACK_END_KEY True (the
     runtime falls back to host SuperLU when cuDSS refuses an operator, B1b). An eigen factorization 'auto' on the cpu
     backend stays 'auto', marked by arpack_shift_invert.AUTO_BY_SIZE_KEY: the size of its operator decides between
-    SuperLU and PARDISO (expected_factorization). Else values unchanged."""
+    SuperLU and PARDISO / MUMPS (expected_factorization). Else values unchanged."""
     key = next((name for name in ('back_end', 'factorization') if values.get(name) == 'auto'), None)
     if key == 'factorization' and backend == 'cpu':
         from ..solvers.arpack_shift_invert import AUTO_BY_SIZE_KEY   # numpy only at module level
@@ -1809,7 +1809,7 @@ def auto_back_end_values(values, solver_role, backend, grid) -> dict:
 def expected_auto_choice(values, solver_role, backend, grid):
     """(setting name, value) a back_end / factorization 'auto' in values runs as on this machine (auto_back_end_values,
     then sparse_direct.expected_back_end; arpack's unresolved 'auto' is superlu, on the cpu below the size at which it
-    takes PARDISO); None without an 'auto' setting. find_spec only: GUI-thread safe."""
+    takes PARDISO / MUMPS); None without an 'auto' setting. find_spec only: GUI-thread safe."""
     key = next((name for name in ('back_end', 'factorization') if values.get(name) == 'auto'), None)
     if key is None:
         return None

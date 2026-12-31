@@ -334,7 +334,7 @@ class HostFDFDBase:
         diagonal pivots (diagonal_pivot_factorization; its row swaps only when that misses the accuracy);
         host_factor_bytes (None on cuDSS) and last_factor_seconds."""
         linear = self.linear_solver
-        linear.hint_unknowns(operator.shape[0])   # a cpu 'auto' decides SuperLU / PARDISO before the branch below
+        linear.hint_unknowns(operator.shape[0])   # a cpu 'auto' decides SuperLU / PARDISO / MUMPS before the branch
         if symmetric_by_construction and not operator.has_canonical_format:
             operator.sum_duplicates()   # sorted, no duplicates: what symmetric_known vouches for (same matrix)
         if self._linear_symmetric_options:

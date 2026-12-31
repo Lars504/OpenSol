@@ -226,8 +226,8 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
 - A host SuperLU factor goes through `SparseDirectSolver`, or a direct `splu` runs inside
   `host_direct.limited_blas_threads(sparse_direct.SUPERLU_BLAS_THREADS)` and solves by `sparse_direct.superlu_solve`:
   with threaded BLAS it is 3x slower on an idle machine, 50 to 300x on a loaded one.
-- 'auto' may become PARDISO: code that branches on `runtime.back_end`, or on the `factorization` of an eigen solver,
-  calls `hint_unknowns(n)` (eigen: `hint_unknowns(n, symmetric=...)`) first.
+- 'auto' may become PARDISO or MUMPS: code that branches on `runtime.back_end`, or on the `factorization` of an eigen
+  solver, calls `hint_unknowns(n)` (eigen: `hint_unknowns(n, symmetric=...)`) first.
 - Refactor one pencil at many frequencies by `SparseDirectSolver.pencil` and `factorize_pencil`, never by building
   A(omega) on the host for `factorize_host`: its host checks cost more than the factorisation (250 of 370 ms).
 

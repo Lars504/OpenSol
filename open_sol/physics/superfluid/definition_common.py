@@ -18,7 +18,7 @@ from ...model.geometry import expand_entities
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES,
                              TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path, resolve_values)
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
-from ...solvers.host_direct import HOST_DIRECT_DOUBLE_BACK_ENDS
+from ...solvers.host_direct import HOST_DIRECT_DOUBLE_BACK_ENDS, host_library_remedy
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
 from . import helium_data
@@ -957,7 +957,8 @@ def factor_size_issues(vctx, physics_spec, values, path, points=None, where='fil
                          symmetric=not enabled(physics_spec, *DAMPING_FEATURES)):
         return []
     text = f'up to ~{unknowns:,} unknowns ({where})'
-    remedy = f"set {setting} 'cudss' in the film's {role} solver (GPU), or coarsen the mesh"
+    remedy = (f"set {setting} 'cudss' in the film's {role} solver (GPU), coarsen the mesh or take "
+              + host_library_remedy())
     if unknowns > SPLU_LIMIT_UNKNOWNS:
         return [Issue('error', path, f'{text} exceed the {SPLU_LIMIT_UNKNOWNS:,} limit of the host SuperLU factor: '
                                      f'its factors would fill the host memory; {remedy}')]

@@ -12,7 +12,7 @@ import numpy as np
 from .cudss_factor import CudssAccuracyError, canonical_csr, csr_rows, is_cudss_factor, release_factor
 from .device_matrices import device_matrix
 from .direct_estimates import LOWER_STORED_FRACTION
-from .host_direct import (HOST_DIRECT_FACTORIZATIONS, HOST_DIRECT_MIXED_BACK_ENDS, double_of, host_direct_available,
+from .host_direct import (HOST_DIRECT_FACTORIZATIONS, HOST_DIRECT_MIXED_BACK_ENDS, automatic_library, double_of,
                           is_host_direct_factor, quiet_openblas)
 from .sparse_direct import SparseDirectSolver
 from .step_times import FACTORISE, SEARCH, timed
@@ -357,7 +357,7 @@ class ShiftPencil:
 # float64 refinement (only roles whose setting_choices accept it: callers that ask for loose solves, em_fdfd_3d).
 # 'auto' (B1a): the role's auto_back_ends[grid] on the gpu with nvmath-python (schema.auto_back_end_values, marked by
 # sparse_direct.AUTO_BACK_END_KEY: the runtime then falls back to SuperLU on a cuDSS refusal, B1b), else SuperLU
-# (on the cpu backend PARDISO by size: AUTO_EIGEN_MIN_UNKNOWNS).
+# (on the cpu backend PARDISO / MUMPS by size: AUTO_EIGEN_MIN_UNKNOWNS).
 # Host direct factorizations (solvers.host_direct: MUMPS / MKL PARDISO, + _mixed): opt-in like cuDSS, on both backends;
 # factorize_host returns a HostDirectFactorization (host solves, LDL^T of a symmetric request, inertia from the
 # library's pivots); a refusal of a chosen one raises (no fallback); *_mixed below mixed_min_unknowns factors in double
@@ -367,15 +367,16 @@ CUDSS_FACTORIZATIONS = ('cudss', 'cudss_mixed')
 LDLT_FACTORIZATIONS = CUDSS_FACTORIZATIONS + HOST_DIRECT_FACTORIZATIONS   # an own factor honouring symmetric /
                                                                          # symmetrizer / row_scale (SuperLU: LU)
 MIXED_FACTORIZATIONS = ('cudss_mixed',) + HOST_DIRECT_MIXED_BACK_ENDS   # a float32 / complex64 factor + refinement
-# 'auto' of a model runtime on the cpu backend with pydiso (schema.auto_back_end_values marks it by AUTO_BY_SIZE_KEY)
-# takes AUTO_EIGEN_BACK_END for a symmetric shifted operator (its LDL^T) of at least AUTO_EIGEN_MIN_UNKNOWNS rows, else
-# SuperLU: ArpackShiftInvertSolver.hint_unknowns. Measured on a loaded 4-core machine at 1.2e4 to 3e5 unknowns:
-# LDL^T solves in 2D even with SuperLU's near 1.5e4, from 3e4 1.1-2x faster on one thread and 1.6-3x on four; on Yee
-# bodies of revolution and in 3D about 2-4x and 3-8x. A general LU gained 1.2-2.3x there but lost on a fast 24-thread
-# desktop (0.6-0.94x at 1.6e5): it stays SuperLU. pardiso_mixed never: its refinement makes a solve slower than the
-# double factor's
+# 'auto' of a model runtime on the cpu backend with PARDISO, else MUMPS, installed (host_direct.automatic_library;
+# schema.auto_back_end_values marks it by AUTO_BY_SIZE_KEY) takes that library for a symmetric shifted operator (its
+# LDL^T) of at least AUTO_EIGEN_MIN_UNKNOWNS rows, else SuperLU: ArpackShiftInvertSolver.hint_unknowns. PARDISO measured
+# on a loaded 4-core machine at 1.2e4 to 3e5 unknowns: LDL^T solves in 2D even with SuperLU's near 1.5e4, from 3e4
+# 1.1-2x faster on one thread and 1.6-3x on four; on Yee bodies of revolution and in 3D about 2-4x and 3-8x. A general
+# LU gained 1.2-2.3x there but lost on a fast 24-thread desktop (0.6-0.94x at 1.6e5): it stays SuperLU. pardiso_mixed
+# never: its refinement makes a solve slower than the double factor's. MUMPS (one thread, factor + 50 solves) against
+# SuperLU: 2D with two components 1.1 - 1.5x faster at 1.5e4 to 2.5e5 rows (complex 0.8 - 1.7x), 2D scalar 0.75 - 0.8x
+# at 1e5 and 2.5e5, 3D piezo 4.8e4 rows 2.2x
 AUTO_BY_SIZE_KEY = 'factorization_by_size'
-AUTO_EIGEN_BACK_END = 'pardiso'
 AUTO_EIGEN_MIN_UNKNOWNS = 15_000
 SCIPY_DEFAULT_BASIS = 20   # scipy eigs ncv default: min(n, max(2 k + 1, 20))
 # Arnoldi / Lanczos restarts of eigs / eigsh_shifted / eigsh_inverse: converging solves need tens; scipy's own default
@@ -570,9 +571,9 @@ def backend_misfit(values, backend) -> str:
 
 
 def auto_by_size_available() -> bool:
-    """Whether the size rule of 'auto' can pick AUTO_EIGEN_BACK_END here (pydiso installed; metadata only: GUI-thread
-    safe)."""
-    return host_direct_available(AUTO_EIGEN_BACK_END)
+    """Whether the size rule of 'auto' can pick a host library here (PARDISO or MUMPS installed; metadata only:
+    GUI-thread safe)."""
+    return bool(automatic_library())
 
 
 def expected_factorization(values, n_unknowns, symmetric=True) -> str:
@@ -584,7 +585,7 @@ def expected_factorization(values, n_unknowns, symmetric=True) -> str:
         return factorization
     by_size = (values.get(AUTO_BY_SIZE_KEY) and symmetric and int(n_unknowns) >= AUTO_EIGEN_MIN_UNKNOWNS
                and auto_by_size_available())
-    return AUTO_EIGEN_BACK_END if by_size else 'superlu'
+    return automatic_library() if by_size else 'superlu'
 
 
 def _back_end_of(factorization) -> str:
@@ -679,18 +680,18 @@ class ArpackShiftInvertSolver:
         self._flow_step = self._runtime.flow_step = key
 
     def hint_unknowns(self, n_unknowns, symmetric=True) -> None:
-        """Decide an undecided 'auto' (auto_by_size) from its first shifted operator, once: AUTO_EIGEN_BACK_END for a
-        symmetric one (real or complex symmetric, by the caller's symmetrizer too) of AUTO_EIGEN_MIN_UNKNOWNS rows, a
-        refusal then falling back to SuperLU with a warning; else SuperLU. factorize_host and the shifted searches hint
-        themselves; a caller that branches on `factorization` before them (symmetrizer, elimination order) hints
-        first."""
+        """Decide an undecided 'auto' (auto_by_size) from its first shifted operator, once: automatic_library()
+        for a symmetric one (real or complex symmetric, by the caller's symmetrizer too) of AUTO_EIGEN_MIN_UNKNOWNS
+        rows, a refusal then falling back to SuperLU with a warning; else SuperLU. factorize_host and the shifted
+        searches hint themselves; a caller that branches on `factorization` before them (symmetrizer, elimination order)
+        hints first."""
         if not self._size_pending:
             return
         self._size_pending = False
         if symmetric and int(n_unknowns) >= AUTO_EIGEN_MIN_UNKNOWNS:
             refusal_hook = self._runtime.fallback_refusal
             self.fallback_factorization = 'superlu'
-            self._runtime = self._private_runtime(AUTO_EIGEN_BACK_END)   # nothing is counted yet on the first one
+            self._runtime = self._private_runtime(automatic_library())   # nothing is counted yet on the first one
             self._runtime.fallback_refusal = refusal_hook
 
     @property
@@ -1874,12 +1875,13 @@ def time_estimate(values, work):
             shifts = max(float(work.factorizations), 1.0)
             factorisation = (((1.0 + (shifts - 1.0) * kept_share) / shifts, *plan), *factorisation)
             plan = ()
-    else:   # host SuperLU, double PARDISO on the profile's pardiso curves (each shift a new analysis: conservative),
-        # or MUMPS / pardiso_mixed priced as SuperLU x direct_estimates.HOST_DIRECT_* (uncalibrated; a mixed factor's
+    else:   # host SuperLU, double PARDISO / MUMPS on their profile curves (each shift a new analysis: conservative),
+        # or a mixed one priced as SuperLU x direct_estimates.HOST_DIRECT_* (uncalibrated; a mixed factor's
         # solves x CUDSS_MIXED_SOLVES_PER_SOLVE as cudss_mixed: the eigen polish)
-        from .direct_estimates import HOST_DIRECT_FACTOR_TIME, HOST_DIRECT_SOLVE_TIME, pardiso_factor_ops
-        library = 'pardiso' if factorization == 'pardiso' else 'superlu'
-        host_direct = factorization in HOST_DIRECT_FACTORIZATIONS and library != 'pardiso'
+        from .direct_estimates import HOST_DIRECT_FACTOR_TIME, HOST_DIRECT_SOLVE_TIME, host_curve_library, \
+            host_direct_factor_ops
+        library = host_curve_library(factorization)
+        host_direct = factorization in HOST_DIRECT_FACTORIZATIONS and library == 'superlu'
         factor_scale = work.factor_scale * (HOST_DIRECT_FACTOR_TIME if host_direct else 1.0)
         solve_scale = work.solve_scale * ((HOST_DIRECT_SOLVE_TIME * (CUDSS_MIXED_SOLVES_PER_SOLVE
                                                                      if factorization in MIXED_FACTORIZATIONS
@@ -1888,9 +1890,7 @@ def time_estimate(values, work):
                                           if host_direct else 1.0)
         apply = work.product_ops or (te.HostSolve(n_unknowns, work.dimensions, work.complex, rhs=work.rhs,
                                                   scale=solve_scale, library=library),)
-        factorisation = (pardiso_factor_ops(n_unknowns, work.dimensions, work.complex, factor_scale)
-                         if library == 'pardiso' else
-                         (te.HostLU(n_unknowns, work.dimensions, work.complex, scale=factor_scale, library=library),))
+        factorisation = host_direct_factor_ops(library, n_unknowns, work.dimensions, work.complex, factor_scale)
         if pencil_caller:   # SuperLU's CSC copy of the shifted operator
             factorisation += (te.HostStream(2.0 * (value_bytes + te.INDEX_BYTES) * entries),)
     if pencil_caller and not device_pencil:   # the one-pass host combination (every term read, 1 written)

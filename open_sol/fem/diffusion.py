@@ -1907,7 +1907,7 @@ def direct_factor_item(direct, mesh, order, n_active, unsymmetric=False, part=No
     superlu_bytes = (host_counted_lu_bytes(mesh_factor_entries(mesh, order, n_active, part=part), n_active)
                      * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES)
     detail = ('counted on the built mesh' if getattr(mesh, 'dissection', None) is not None
-              else 'counted on a cube of the estimated elements' if mesh.kind == TETRAHEDRON_MESH
+              else 'counted on a box of the estimated elements' if mesh.kind == TETRAHEDRON_MESH
               else 'counted on a square of the estimated elements')
     back_end = host_direct_name(direct)
     if back_end is None:
@@ -1973,6 +1973,7 @@ def fem_system_estimate(n_dofs, entries_per_dof, local_dofs, n_elements, element
             host_items.append((solver_item('linear', 'host direct solver copies (equilibrated operator, row scale; '
                                                      'mixed: GMRES vectors)'),
                                solver_host_bytes(n_active, entries, complex_values=False, symmetric=not unsymmetric,
+                                                 library=host_direct,
                                                  mixed=host_direct_precision(host_direct) == 'mixed')))
         build_extra = refactor_extra = csr_bytes
     else:   # pcg keeps the run-backend operator; a re-assembly releases the old binding before the new copy (_factorize)

@@ -73,11 +73,10 @@ Step-by-step conda setup (separate environment, optional cupy / GPU): `INSTALL.m
   GUIs' Examples menu reads `examples/` beside the package.
 - MUMPS and PARDISO are optional host back ends of the direct and eigen solvers (`sparse_direct` back_end /
   `arpack_shift_invert` factorization `mumps`, `pardiso`, each also `_mixed`), chosen per solver node on both backends;
-  Automatic takes PARDISO on the CPU backend for linear solves from 100 000 unknowns and for eigen searches of a
-  symmetric operator from 15 000. python-mumps (BSD wrapper of the
-  CeCILL-C MUMPS library) is best installed from
-  conda-forge; pydiso (MIT wrapper of Intel oneMKL, Intel Simplified Software License) runs on x86-64 only. Neither
-  is bundled or required (`INSTALL.md` step 7b).
+  Automatic takes PARDISO, or MUMPS where PARDISO is not installed, on the CPU backend for linear solves from 100 000
+  unknowns and for eigen searches of a symmetric operator from 15 000. python-mumps (BSD wrapper of the CeCILL-C MUMPS
+  library) is best installed from conda-forge; pydiso (MIT wrapper of Intel oneMKL, Intel Simplified Software License)
+  runs on x86-64 only. Neither is bundled or required (`INSTALL.md` step 7b).
 - Without installing, run everything from the repository root (`python -m open_sol ...`); the example scripts put
   the root on `sys.path` themselves.
 - scipy is required: the CPU backend, the host direct solvers (Automatic `sparse_direct` = SuperLU for FDFD, NLFD,

@@ -38,6 +38,7 @@ from ...model.schema import (TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, Ph
                              model_check_level, resolve_values, state_field_names)
 from ...solvers.direct_estimates import (SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS, SPLU_LIMIT_UNKNOWNS,
                                          SPLU_WARN_UNKNOWNS, mesh_factor_entries)
+from ...solvers.host_direct import host_library_remedy
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEATURE, TIME_TOLERANCE_SETTING,
@@ -460,11 +461,11 @@ def _validate_transient(vctx, physics_spec, settings_values):
         if unknowns > limit:
             issues.append(Issue('error', path, f'{unknowns:,} unknowns exceed the {limit:,} limit of the host direct '
                                                'solver: coarsen the mesh, use linear elements or run on the gpu with '
-                                               'cuDSS'))
+                                               f'cuDSS, or take {host_library_remedy()}'))
         elif unknowns > warn:
             issues.append(Issue('warning', path, f'{unknowns:,} unknowns: each host direct factor (one per distinct '
                                                  'step length, a few kept) needs many GB; consider cuDSS on the gpu '
-                                                 'backend'))
+                                                 f'backend or {host_library_remedy()}'))
     return issues
 
 
