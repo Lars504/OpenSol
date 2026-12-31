@@ -72,8 +72,8 @@ from ...solvers.arpack_shift_invert import arpack_start
 from .buckling import MU_FLOOR, BucklingMode, BucklingSolve
 from .buckling_loads import require_stable, split_pencil
 from .final_temperature import FinalTemperature
-from .laminate import LAYER_FIELD_INFOS, TEMPERATURE_SLOT, Conditions, LaminateSection, LayerStack, curvature_fit
-from .load_path import LoadPathFollowing
+from .laminate import LAYER_FIELD_INFOS, TEMPERATURE_SLOT, LaminateSection, LayerStack, curvature_fit
+from .load_path import SCALE_LOADS, SCALE_TEMPERATURE, LoadPathFollowing, checked_scales
 from .plate import mitc3_blocks
 from .plate_shell_dynamics import (TIME_INTEGRATIONS, CoupledLoads, LinearDynamics, check_rigid_motions,
                                    base_acceleration_load, check_structure_poisson, checked_nodes, energy_monitor,
@@ -268,7 +268,8 @@ class ShellPhysics(FrequencyResponse, LoadPathFollowing, FinalTemperature, Physi
                  time_integration='newmark', time_step=1e-4, rho_infinity=0.8, rayleigh_alpha=0.0, rayleigh_beta=0.0,
                  stack_reference='middle', stack_offset=0.0, stress_layer='', stress_position='extreme',
                  large_deflection=False, load_steps=1, newton_tolerance=1e-6, max_iterations=30, max_cuts=6,
-                 prestressed_modes=False, patches=(), joints=()):
+                 prestressed_modes=False, patches=(), joints=(),
+                 load_path_scales='loads'):
         """patches (shell_patches.ShellPatch), joints (shell_patches.Joint): the placement in space, known before any
         feature applies."""
         if surface not in SURFACES:
@@ -286,6 +287,7 @@ class ShellPhysics(FrequencyResponse, LoadPathFollowing, FinalTemperature, Physi
         if time_integration not in TIME_INTEGRATIONS:
             raise ValueError(f"shell: time_integration must be one of {', '.join(TIME_INTEGRATIONS)}, got "
                              f'{time_integration!r}')
+        self.load_path_scales = checked_scales(load_path_scales)
         self.surface = surface
         self.radius = float(radius)
         self.height = height
@@ -1008,7 +1010,10 @@ class ShellPhysics(FrequencyResponse, LoadPathFollowing, FinalTemperature, Physi
     def _update_initial(self, t, constant=False):
         """Initial-stress values, resultants (m, 6) and load vector of the layers at time t (constant: without the
         voltages that drive a frequency response)."""
-        self._conditions = self.layers.conditions(t, driven=not constant)
+        self._set_initial(self.layers.conditions(t, driven=not constant))
+
+    def _set_initial(self, conditions):
+        self._conditions = conditions
         self._initial = np.concatenate(self._section.initial_resultants(self._conditions), axis=1)
         self._initial_load = self._resultant_load(self._initial)
 
@@ -1069,12 +1074,7 @@ class ShellPhysics(FrequencyResponse, LoadPathFollowing, FinalTemperature, Physi
             self._assemble()
         loads = self._external(t, constant)
         if self.large_deflection:
-            if self._newton.accepted is None:
-                self._check_rigid_motions()
-            initial = np.zeros((len(self.elements), 6)) if self._initial is None else self._initial
-            solution = self._newton.solve(loads, initial)
-            self._accept_static(solution, self._newton.internal_forces(solution, initial) - loads)
-            return
+            return self._large_static(loads)
         free = self._free()
         if self._static_factor is None:
             self._check_rigid_motions()
@@ -1085,6 +1085,13 @@ class ShellPhysics(FrequencyResponse, LoadPathFollowing, FinalTemperature, Physi
         solution = np.zeros(self.n_dofs)
         solution[free] = host_solve(self._static_factor, loads[free], self._label())
         self._accept_static(solution, self.stiffness @ solution - loads)
+
+    def _large_static(self, loads):
+        if self._newton.accepted is None:
+            self._check_rigid_motions()
+        initial = np.zeros((len(self.elements), 6)) if self._initial is None else self._initial
+        solution = self._newton.solve(loads, initial)
+        self._accept_static(solution, self._newton.internal_forces(solution, initial) - loads)
 
     def _accept_static(self, solution, reaction):
         self._u = solution
@@ -1233,11 +1240,18 @@ class ShellPhysics(FrequencyResponse, LoadPathFollowing, FinalTemperature, Physi
         if self._dirty:
             self._assemble()
         self._newton.shown_only = True   # from the unloaded shell
-        self._static_solve(constant=True)
-        self._path_conditions = self._conditions
+        loads = self.load_path_scales != SCALE_TEMPERATURE
+        constant = self._external(0.0, constant=loads)
+        live = self._driving_loads()[0] if loads else np.zeros(self.n_dofs)
+        driven = np.zeros((len(self.elements), 6))
+        if self.layers:
+            fixed, scaled = self._path_conditions = self.layers.path_conditions(loads,
+                                                                                self.load_path_scales != SCALE_LOADS)
+            self._set_initial(fixed)
+            driven = np.concatenate(self._section.initial_resultants(scaled), axis=1)
+        self._large_static(constant)
         _, load, initial = self._newton.accepted
-        live, driven = self._driving_loads()
-        return self._newton, (load, initial), (live, np.zeros_like(initial) if driven is None else driven), True
+        return self._newton, (load, initial), (live, driven), True
 
     def _path_weight(self) -> np.ndarray:
         """Share of the shell's area per translation, x h^2 / 12 per rotation (h the thickness or stack height)."""
@@ -1248,10 +1262,8 @@ class ShellPhysics(FrequencyResponse, LoadPathFollowing, FinalTemperature, Physi
 
     def _show_path_state(self, u, loads, reaction, load_factor) -> None:
         if self.layers:
-            constant, drive = self._path_conditions, self.layers.drive_conditions(0.0)
-            self._conditions = Conditions(tuple(fixed + load_factor * scaled for fixed, scaled in
-                                                zip(constant.voltages, drive.voltages)),
-                                          constant.temperature, constant.gradient)
+            fixed, scaled = self._path_conditions
+            self._conditions = fixed.plus(scaled, load_factor)
             self._initial = loads[1]
             self._initial_load = self._resultant_load(self._initial)
         self._u, self._v, self._a, self._reaction = u, np.zeros(self.n_dofs), None, reaction

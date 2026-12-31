@@ -294,7 +294,8 @@ SWEEP_SPACINGS = ('list', 'linear', 'log')   # SweepSpec.spacing: the values as 
 class SweepSpec:
     """spacing 'list': the values in order; 'linear' / 'log': count points from lower to upper. keep_fields (default
     True): keep the snapshots of every sweep value (summary sweep 'snapshots'), False only the last one's. reuse_build:
-    build once and re-set the following feature values per value (model.sweep_reuse)."""
+    build once and re-set the following feature values per value (model.sweep_reuse). continue_previous: every value
+    starts from the converged state of the one before (hysteresis; model.sweep_continue)."""
     parameter: str
     values: list = field(default_factory=list)   # spacing 'list' only (kept, unused otherwise): read point_values()
     keep_fields: bool = True
@@ -303,6 +304,7 @@ class SweepSpec:
     upper: float | int | str | None = None
     count: int = 5
     reuse_build: bool = False
+    continue_previous: bool = False
 
     def point_values(self) -> list:
         """Sweep values (numbers or expressions) in run order: the listed values, or count evenly / geometrically
@@ -413,7 +415,7 @@ class StudySpec:
     solved_physics: list = field(default_factory=list)
     parameter_study: ParameterStudySpec | None = None   # samples, corners or grids of several parameters
     cut_samples: int | None = None                      # shown pictures only: no result reads them
-    # the whole study's SweepSpec / ParameterStudySpec when this study is one value of a reused sweep build
+    # the whole study's SweepSpec / ParameterStudySpec when this study is one value of a reused or continued sweep
     # (study.sweep_value_spec / parameter_set_spec): a plain class attribute, no field (as ModelSpec.source_folder), so
     # never saved; copy() keeps it
     reused_sweep = None

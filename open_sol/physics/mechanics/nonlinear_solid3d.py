@@ -135,12 +135,13 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
     tensor_arrays = STIFFNESS_TENSOR_ARRAYS_3D
     element_outputs = ELEMENT_OUTPUTS_3D
     nodal_outputs = NODAL_OUTPUTS_3D
+    field_infos = FIELD_INFOS_3D
 
     def __init__(self, domain, material_model='linear_elastic', material_parameters=None, discretization='quadratic',
                  stepping=False, time_integration='quasi_static', time_step=1e-3, rho_infinity=0.8, rayleigh_alpha=0.0,
                  rayleigh_beta=0.0, load_steps=1, tolerance=1e-8, max_iterations=25, max_cuts=6,
                  contact_iterations=20, contact_tolerance=CONTACT_TOLERANCE, linear_solver=None,
-                 reference_temperature=293.15, temperature_factors=None):
+                 reference_temperature=293.15, temperature_factors=None, load_path_scales='loads'):
         super().__init__(domain, material_model=material_model, material_parameters=material_parameters,
                          geometry='planar', discretization=discretization, stepping=stepping,
                          time_integration=time_integration, time_step=time_step, rho_infinity=rho_infinity,
@@ -148,7 +149,7 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
                          tolerance=tolerance, max_iterations=max_iterations, max_cuts=max_cuts,
                          contact_iterations=contact_iterations, contact_tolerance=contact_tolerance,
                          linear_solver=linear_solver, reference_temperature=reference_temperature,
-                         temperature_factors=temperature_factors)
+                         temperature_factors=temperature_factors, load_path_scales=load_path_scales)
 
     def _label(self):
         return f"nonlinear solid 3D '{self.name}'"
@@ -418,8 +419,13 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
             record_fatigue(self, t)
         if self._averages and self._assembler is not None:
             self._record_averages(t, replace_same_time)
+        for probe, value in self._sampled_probes():
+            probe.record_value(np.float32(value), t, replace_same_time)
+
+    def _sampled_probes(self) -> list:
         if not self.probes or self._assembler is None:
-            return
+            return []
+        sampled = []
         for number, (probe, element, reference) in enumerate(self.probes):
             dofs, values = self.lagrange_field(probe.field_component)
             value = None
@@ -431,4 +437,5 @@ class NonlinearSolid3DPhysics(NonlinearSolidPhysics):
                 if void is not None:
                     located = beside_walls(self.domain.mesh, *located, void)
                 value = evaluate_lagrange_3d(dofs, values, *located, gradients=False)[0][0]
-            probe.record_value(np.float32(value), t, replace_same_time)
+            sampled.append((probe, value))
+        return sampled

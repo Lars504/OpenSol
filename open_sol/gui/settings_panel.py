@@ -30,6 +30,7 @@ from ..app_state.study_form import (ADAPTATION_MAX_LEVELS, ADAPTATION_METHOD_LAB
                                     MAX_SPIN_INT as _MAX_SPIN_INT, STORED_CUTS as _STORED_CUTS, STORED_FIELDS_HINT,
                                     STUDY_TYPE_TIP, SWEEP_FORM_PARAMS as _SWEEP_FORM_PARAMS, SWEEP_KEEP_FIELDS_LABEL,
                                     SWEEP_KEEP_FIELDS_TIP, SWEEP_REUSE_BUILD_LABEL, SWEEP_REUSE_BUILD_TIP,
+                                    SWEEP_CONTINUE_LABEL, SWEEP_CONTINUE_TIP,
                                     adaptation_attribute_edit, adaptation_blocker as _adaptation_blocker,
                                     adaptation_meshes_shown, adaptation_target_entries, adaptation_toggle,
                                     stored_cuts_hint, stored_cuts_shown, stored_field_entries,
@@ -884,6 +885,11 @@ class SettingsPanel(EstimationFormMixin, MeshFormMixin, MaterialFormMixin, Resul
             reuse_check.setToolTip(rich_tooltip(SWEEP_REUSE_BUILD_TIP))
             reuse_check.clicked.connect(_slot(self._set_sweep_attribute, 'reuse_build'))
             form.addRow('', reuse_check)
+            continue_check = QtWidgets.QCheckBox(SWEEP_CONTINUE_LABEL)
+            continue_check.setChecked(bool(sweep.continue_previous))
+            continue_check.setToolTip(rich_tooltip(SWEEP_CONTINUE_TIP))
+            continue_check.clicked.connect(_slot(self._set_sweep_attribute, 'continue_previous'))
+            form.addRow('', continue_check)
         layout.addWidget(box)
 
     def _add_adaptation(self, layout, spec):

@@ -28,7 +28,8 @@ tangent, an exact line search and load steps that are halved when an increment f
 # an equilibrium beyond a bifurcation, e.g. a flat film under compression, which a real one leaves. The factor of the
 # last iteration, one update old, stands in for it only when that update was below STALE_UPDATE of the solution and it
 # has no negative pivot: a straight sheet in compression converges in one iteration, whose tangent is that of the
-# unloaded shell. A path that jumps to a far stable branch within one increment is not recognised.
+# unloaded shell. A path that jumps to a far stable branch within one increment is
+# found by bisecting an increment that went much further than its first update (_find_jump, snap_through.py) and told.
 from dataclasses import dataclass
 
 import numpy as np
@@ -37,11 +38,13 @@ from ...core.model_check import STRICT
 from ...fem.assembly import scatter_local
 from ...fem.fixed_pattern import FixedPatternCsr
 from .plate_shell_dynamics import equilibrated_superlu
+from .snap_through import JUMP_RATIO, SMALLEST_JUMP, locate_jump
 
 LINE_SEARCH_SLOPE = 0.5       # |slope of the potential after / before| a full Newton step may leave
 UPDATE_FLOOR = 1e-8           # scaled update / scaled solution that counts as converged
 ROUND_OFF = 1e-13             # scaled residual / scaled forces that counts as zero
 STALE_UPDATE = 1e-3           # last update / solution up to which its tangent's pivot signs count for the solution
+LIMIT_RATE = 1.0 / 0.3        # first update per load against the first increment's: at a limit point
 ROTATION_WARNING = 0.3        # rad: largest bending rotation of a node before the curvature error (~4.5 %) is reported
 _ELEMENT_NODES = 3
 _COMPONENTS = 6
@@ -108,6 +111,9 @@ class LargeDeflection:
         self.shown_only = False   # it is a point of a load path (load_path.py): no start for the next solve
         self._factor = None       # HostFactor of the last Newton iteration of the running solve
         self._last_change = 0.0   # weighted size of its update / of the state it gave
+        self._first_update = 0.0  # weighted size of the first update of the last increment
+        self._rates = []          # first update per load of every increment of the running solve
+        self._jumps = []          # (low, high, size [m], left) of the running solve (_find_jump)
 
     # --- element quantities -------------------------------------------------------
 
@@ -178,22 +184,32 @@ class LargeDeflection:
         first = self.accepted is None or self.shown_only
         start = (np.zeros(self.n_dofs), np.zeros(self.n_dofs), np.zeros((self.m, 6))) if first else self.accepted
         steps = self.load_steps if first else 1
-        self._factor, self._reached = None, 0.0
+        self._factor, self._reached, self._jumps, self._rates = None, 0.0, [], []
         u = start[0]
         try:
             for index in range(steps):
                 u = self._march(u, start, (external, initial), index / steps, (index + 1) / steps, 0)
         except _NotConverged as exc:
             origin = 'zero load' if first else 'the last converged state'
+            failed = self._first_update / 0.5 ** self.max_cuts * steps   # rate of the smallest increment
+            if self._rates and failed > LIMIT_RATE * self._rates[0] > 0.0:
+                advice = ('The structure gives way much faster there than at first: it snaps, buckles or collapses at '
+                          'about this load, where no nearby static state exists and smaller load steps cannot help. A '
+                          'load_path study follows the equilibria beyond the limit point, a prescribed displacement in '
+                          'place of the load holds the structure there, a time_dependent study with inertia computes '
+                          'the jump')
+            else:
+                advice = ('Either the load passes a limit point (snap-through, buckling collapse), where no nearby '
+                          'static state exists, or the increments are too coarse: raise load_steps or max_iterations, '
+                          'or load it gradually in a quasi-static time-dependent study; a load_path study follows the '
+                          'equilibria beyond a limit point')
             raise ValueError(
                 f'{self.label}: {self.topic}: no equilibrium found beyond {100.0 * self._reached:.4g} % of the '
-                f'load from {origin} after {self.max_cuts} halvings of the load step ({exc}). Either the load passes a '
-                'limit point (snap-through, buckling collapse), where no nearby static state exists, or the increments '
-                'are too coarse: raise load_steps or max_iterations, or load it gradually in a quasi-static '
-                'time-dependent study; a load_path study follows the equilibria beyond a limit point') from None
+                f'load from {origin} after {self.max_cuts} halvings of the load step ({exc}). {advice}') from None
         finally:
             factor, self._factor = self._factor, None
         self._check_stable(u, initial, factor)
+        self._tell_jumps('zero load' if first else 'the last converged state')
         self.accepted, self.shown_only = (u, external.copy(), initial.copy()), False
         self._note_rotation(u)
         return u
@@ -203,9 +219,17 @@ class LargeDeflection:
         self.accepted, self.shown_only = (u, external, initial), True
 
     def _march(self, u, start, target, low, high, depth):
+        before = u
         try:
             u = self._increment(u, (1.0 - high) * start[1] + high * target[0],
                                 (1.0 - high) * start[2] + high * target[1])
+            first = self._first_update
+            rate = first / (high - low)
+            if first > 0.0 and (self._weight(u - before) > JUMP_RATIO * first
+                                or self._rates and rate > JUMP_RATIO * self._rates[-1]):
+                self._find_jump(before, u, start, target, low, high)
+            if first > 0.0:
+                self._rates.append(rate)
         except _NotConverged:
             if depth >= self.max_cuts:
                 raise
@@ -216,6 +240,45 @@ class LargeDeflection:
         self._reached = high
         return u
 
+    def _find_jump(self, before, after, start, target, low, high) -> None:
+        """Bisect the increment [low, high], which went much further than its first Newton update or started at a
+        near limit point (snap_through.locate_jump), and keep a jump for _tell_jumps."""
+        factor, change = self._factor, self._last_change
+
+        def advance(u, first, last):
+            share = low + last * (high - low)
+            try:
+                return self._increment(u, (1.0 - share) * start[1] + share * target[0],
+                                       (1.0 - share) * start[2] + share * target[1])
+            except _NotConverged:
+                return None
+        translations = self._translations
+        jump = locate_jump(advance, before, after,
+                           lambda a, b: float(np.abs(translations(a) - translations(b)).max(initial=0.0)))
+        self._factor, self._last_change = factor, change
+        if jump is not None:
+            size = float(np.linalg.norm(translations(jump.after - jump.before), axis=1).max())
+            if size >= SMALLEST_JUMP * float(np.abs(translations(jump.after)).max()):
+                self._jumps.append((low + jump.low * (high - low), low + jump.high * (high - low), size, jump.left))
+
+    def _translations(self, u) -> np.ndarray:
+        """(nodes, 3) displacements [m] of the unknowns."""
+        return u.reshape(-1, _COMPONENTS)[:, :3]
+
+    def _tell_jumps(self, origin) -> None:
+        for low, high, size, left in self._jumps:
+            place = f'{100.0 * low:.5g} and {100.0 * high:.5g} % of the load from {origin}'
+            told = f'{self.label}: {self.topic}'
+            if left:
+                self.model_check.warn(f'{told}: between {place} the load step left the equilibrium it came from and '
+                                      f'landed on another one, up to {size:.3g} m away; the first one still exists '
+                                      'there: raise load_steps')
+            else:
+                self.model_check.warn(f'{told}: snap-through: between {place} the equilibrium ends and the structure '
+                                      f'jumps by up to {size:.3g} m to another one. The result is a static '
+                                      'equilibrium too, but the motion in between is not computed; a load_path study '
+                                      'follows the whole path with its unstable part')
+
     def _norm(self, vector) -> float:
         return float(np.linalg.norm(self.scale * vector))
 
@@ -223,6 +286,7 @@ class LargeDeflection:
         """Newton iterations from u (not modified) at fixed loads."""
         if not (np.any(external) or np.any(initial) or np.any(u)):
             return u   # unloaded and undeformed: its internal forces are round-off, with no load to measure them by
+        self._first_update = 0.0
         applied = max(self._norm(external), self._norm(self._initial_forces(initial)))
         for iteration in range(self.max_iterations + 1):
             operator, resultants = self.tangent_operator(u), self.resultants(u, initial)
@@ -244,6 +308,7 @@ class LargeDeflection:
             u = self._moved(u, fraction * update)
             self.n_iterations += 1
             size, moved = self._weight(update), self._weight(u)
+            self._first_update = self._first_update or size
             self._last_change = fraction * size / moved if moved > 0.0 else 1.0
             if fraction == 1.0 and size <= UPDATE_FLOOR * moved:
                 return u

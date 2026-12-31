@@ -180,9 +180,11 @@ def kept_sweep_values(summary):
     sweep = (summary or {}).get('sweep') or {}
     kept = sweep.get('snapshots') or []
     choices = [(CURRENT_SWEEP_VALUE, None)]
-    for index, (value, snapshots) in enumerate(zip(sweep.get('values') or [], kept)):
+    values = [float(value) for value in sweep.get('values') or []]
+    for index, (value, snapshots) in enumerate(zip(values, kept)):
         if snapshots:
-            choices.append((f"{sweep['parameter']} = {float(value):.6g}", index))
+            again = f' (value {index + 1})' if values.count(value) > 1 else ''   # a sweep that turns back
+            choices.append((f"{sweep['parameter']} = {value:.6g}{again}", index))
     return choices
 
 

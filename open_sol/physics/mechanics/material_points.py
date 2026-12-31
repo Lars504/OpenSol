@@ -193,6 +193,25 @@ class MaterialPoints:
             entries.append((group.parameters_at(end), LawStep(time_step, start, end, relaxed), local))
         return MaterialStep(entries, rise_end, expands, swelling)
 
+    def free_strain_rate(self, deformation, first, tangent, step, strain_rate, heated) -> np.ndarray:
+        """(N, k) exact rate of P at fixed F rows when the free strain grows at strain_rate (n_elements, 3): first,
+        tangent of evaluate(deformation, ., step) (solid_load_path.py, header). heated: the temperature moves,
+        ValueError where a group's constants follow it."""
+        rate = np.empty_like(first)
+        for group, (_, _, strain) in zip(self.groups, step.entries):
+            if heated and group.factors:
+                raise ValueError(f"{group.label}: {', '.join(group.factors)} follow the temperature: no exact rate")
+            rows = slice(None) if group.rows is None else group.rows
+            layout, change = constitutive._layout(deformation), strain_rate[group.elements]
+            if not group.law.finite:
+                rate[rows] = -np.einsum('nab,nb->na', tangent[rows][:, :, layout.diagonal], change)
+                continue
+            relative = change if strain is None else change / (1.0 + strain)
+            columns = relative[:, layout.columns]
+            rate[rows] = (first[rows] * (relative.sum(axis=1)[:, None] - columns)
+                          - np.einsum('nab,nb->na', tangent[rows], deformation[rows] * columns))
+        return rate
+
     def initial_history(self) -> tuple:
         return tuple(constitutive.initial_history(group.model, group.count, group.constants) for group in self.groups)
 

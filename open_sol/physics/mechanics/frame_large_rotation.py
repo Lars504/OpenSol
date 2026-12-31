@@ -167,7 +167,8 @@ class LargeRotation(LargeDeflection):
         self.n_factorizations = self.n_iterations = self.n_cuts = 0
         self.accepted = None      # (u, nodal loads, element loads) of the last converged state
         self.shown_only = False
-        self._factor, self._last_change = None, 0.0
+        self._factor, self._last_change, self._first_update = None, 0.0, 0.0
+        self._rates, self._jumps = [], []
 
     # --- unknowns -----------------------------------------------------------------
 
@@ -378,6 +379,9 @@ class LargeRotation(LargeDeflection):
         if not float(residual @ update) > 0.0:
             raise _NotConverged('the tangent stiffness is indefinite: a limit or bifurcation point')
         return 1.0
+
+    def _translations(self, u) -> np.ndarray:
+        return self._spread(u[self.dofs].reshape(2 * self.m, self.width))[:, :3]
 
     def _note_rotation(self, u):
         largest = float(np.sqrt(np.sum(self.tangent_operator(u).turns ** 2, axis=2).max()))

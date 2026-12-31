@@ -339,6 +339,17 @@ class WarmStartSolver(Protocol):
 
 
 @runtime_checkable
+class ContinuedSweepSolver(Protocol):
+    """Optional (SweepSpec.continue_previous, PhysicsType.continues_sweep): continued_state() -> host copies of the
+    converged static state with its material history and the loads it balances; continue_from(state, parameter, start,
+    end) on the next value's build (same mesh): every stationary solve starts from that state and ramps the inputs from
+    those of the value `start` of the swept parameter to those of `end`, never from rest and never extrapolated.
+    ValueError for what cannot carry over (another material, support or contact)."""
+    def continued_state(self): ...
+    def continue_from(self, carried, parameter, start, end): ...
+
+
+@runtime_checkable
 class SolutionStateSolver(Protocol):
     """Optional (snapshot solutions, GUI runs): solution_state(materials) -> dict of host copies of everything its
     renderer reads that a study changes (materials: also the material arrays couplings write); restore_solution(state)

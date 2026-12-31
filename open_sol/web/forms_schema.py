@@ -47,6 +47,7 @@ from ..app_state.study_form import (ADAPTATION_MAX_LEVELS, ADAPTATION_METHOD_LAB
                                     STORED_CUTS, STORED_CUTS_PLACEHOLDER,
                                     STORED_FIELDS_HINT, STUDY_TYPE_TIP, SWEEP_FORM_PARAMS, SWEEP_KEEP_FIELDS_LABEL,
                                     SWEEP_KEEP_FIELDS_TIP, SWEEP_REUSE_BUILD_LABEL, SWEEP_REUSE_BUILD_TIP,
+                                    SWEEP_CONTINUE_LABEL, SWEEP_CONTINUE_TIP,
                                     adaptation_attribute_edit, adaptation_blocker, adaptation_meshes_shown,
                                     adaptation_target_entries, adaptation_toggle, cut_samples_shown, stored_cuts_hint,
                                     stored_cuts_shown, stored_field_entries, study_type_edit, sweep_attribute_edit,
@@ -594,6 +595,9 @@ def _sweep_section(form, spec):
                       'value': bool(sweep.keep_fields), 'tip': SWEEP_KEEP_FIELDS_TIP}, set_attribute('keep_fields'))
     form.add(fields, {'key': 'sweep.reuse_build', 'label': SWEEP_REUSE_BUILD_LABEL, 'kind': 'bool',
                       'value': bool(sweep.reuse_build), 'tip': SWEEP_REUSE_BUILD_TIP}, set_attribute('reuse_build'))
+    form.add(fields, {'key': 'sweep.continue_previous', 'label': SWEEP_CONTINUE_LABEL, 'kind': 'bool',
+                      'value': bool(sweep.continue_previous), 'tip': SWEEP_CONTINUE_TIP},
+             set_attribute('continue_previous'))
 
 
 def _parameter_study_section(form, spec):

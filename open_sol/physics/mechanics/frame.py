@@ -37,6 +37,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...core.constants import DTYPE, TENSOR_MESH
+from ...core.model_check import model_check_of
 from ...core.monitors import FieldProbe
 from ...core.renderer import FieldInfo, PhysicsRenderer
 from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
@@ -49,7 +50,7 @@ from .final_temperature import FinalTemperature
 from .line_dynamics import DRIVING, EVERY, PRESTRESS_SOURCES, LineFrequencyResponse, prestressed_stiffness, takes
 from .line_settlement import settled_displacement, static_only
 from .line_thermal import EXPANSION_ARRAYS, TEMPERATURE_SLOT, LineTemperature, end_vectors, material_cells
-from .load_path import LoadPathFollowing
+from .load_path import SCALE_LOADS, SCALE_TEMPERATURE, LoadPathFollowing, checked_scales
 from .materials import LOSS_ARRAYS
 from .plate_shell_dynamics import (KEPT_STEP_FACTORS, check_structure_poisson, checked_rayleigh, equilibrated_superlu,
                                    kept_step_size, pivot_ratio, validated_check)
@@ -360,7 +361,7 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPath
     def __init__(self, domain, theory='euler_bernoulli', rotary_inertia=True, stepping=False,
                  time_integration='newmark', time_step=1e-3, rho_infinity=0.8, rayleigh_alpha=0.0, rayleigh_beta=0.0,
                  target_frequency=0.0, prestressed_modes=False, large_rotation=False, load_steps=1,
-                 newton_tolerance=1e-6, max_iterations=30, max_cuts=6):
+                 newton_tolerance=1e-6, max_iterations=30, max_cuts=6, load_path_scales='loads'):
         if theory not in THEORIES:
             raise ValueError(f"frame: theory must be one of {', '.join(THEORIES)}, got {theory!r}")
         if time_integration not in TIME_INTEGRATIONS:
@@ -383,6 +384,7 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPath
         self.target_frequency = float(target_frequency)
         self.prestressed_modes = bool(prestressed_modes)
         self.large_rotation = bool(large_rotation)
+        self.load_path_scales = checked_scales(load_path_scales)
         self._newton = {'load_steps': load_steps, 'tolerance': newton_tolerance, 'max_iterations': max_iterations,
                         'max_cuts': max_cuts}
         if self.large_rotation and self.dynamic:
@@ -902,7 +904,7 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPath
             (nodes[:, None] * self.per_node + np.arange(self.per_node), springs),
             np.concatenate([self.stiffness.diagonal(), own]),
             np.concatenate([~self.held, np.ones(elements.size, dtype=bool)]),
-            model_check=validated_check(self.domain), **self._newton)
+            model_check=model_check_of(self.domain), **self._newton)
 
     def _global(self, blocks):
         """Host CSR (n_dofs, n_dofs) of element blocks (m, d, d)."""
@@ -1170,16 +1172,17 @@ class FramePhysics(SplitLoads, LineFrequencyResponse, FinalTemperature, LoadPath
     # --- load path (load_path.LoadPathFollowing) ------------------------------------
 
     def _path_loads(self, constant) -> tuple:
-        """(nodal loads over the unknowns, element loads (m, 6)) at t = 0 of the constant loads, with every temperature,
-        or of the others."""
+        """(nodal loads over the unknowns, element loads (m, 6)) at t = 0 of what a load path keeps constant, or of what
+        it scales (load_path_scales)."""
+        scales = self.load_path_scales
         nodal, elements = np.zeros(self._large.n_dofs), np.zeros((self.n_elements, 6))
         for (unit, element_q, value), fixed in zip(self._load_terms, self._constant_terms):
-            if fixed == constant:
+            if (fixed or scales == SCALE_TEMPERATURE) == constant:
                 if element_q is None:
                     nodal[:self.n_dofs] += float(value(0.0)) * unit
                 else:
                     elements[:, :3] += float(value(0.0)) * element_q
-        thermal = self.temperature.resultants(0.0) if constant else None
+        thermal = self.temperature.resultants(0.0) if constant == (scales == SCALE_LOADS) else None
         if thermal is not None:
             elements[:, 3:] = thermal
         return nodal, elements

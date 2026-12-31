@@ -692,6 +692,13 @@ Masks and paint order:
   when `definition_helpers.material_follows_sweep` says so (potential and heat do; the others still only for
   materials that follow a state).
 
+### Continued sweeps (`sweep_continue.py`, SweepSpec.continue_previous)
+- Every value is a build of its own that takes the last state (`ContinuedSweepSolver`); a type that can says so with
+  `PhysicsType.continues_sweep`. Geometry, mesh and materials may not follow the parameter.
+- Two results at the same value are two results. The table carries 'continued': True; whatever draws or stores over
+  the parameter keeps the row order then ('ordered' of an xy), and looks values up by index, never by value.
+- A failed value breaks the branch: the later ones are recorded as failed too, never started from the undeformed shape.
+
 ## Parity sectors (`study_sectors`, setting `study._PARITY_SECTORS_PARAM`)
 - `run_study` dispatches to them before the sweep. The merge assumes a linear model; enabled couplings only warn.
 - The model's own signs run last, so the live session and plain feature results are those of the last sector.

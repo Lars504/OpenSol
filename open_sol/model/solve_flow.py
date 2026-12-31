@@ -2187,8 +2187,9 @@ def _loops(spec, builder):
             count = None
         reuse = getattr(study.sweep, 'reuse_build', False) is True
         what = f'{count} values of {study.sweep.parameter}' if count is not None else f'values of {study.sweep.parameter}'
+        goes_on = ', each from the state of the previous value' if study.sweep.continue_previous is True else ''
         loops.append(FlowLoop('Parameter sweep', f'{what}: ' + ('one build, the study reruns per value' if reuse
-                                                                else 'a build and a run per value'),
+                                                                else f'a build and a run per value{goes_on}'),
                               first_study if reuse else first_build, last_study))
     if study.parameter_study is not None:
         reuse = _reuses_build(spec)

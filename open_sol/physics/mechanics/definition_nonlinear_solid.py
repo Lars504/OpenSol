@@ -18,8 +18,8 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DIFFUSION_
                                          merged_materials, own_mirror_face_conflicts, selected_material_data,
                                          uses_time, validate_points_inside, held_face_issues)
 from ...model.expressions import Expression, evaluate_scalar
-from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
-                             SolverRole, feature_path)
+from ...model.schema import (LOAD_PATH_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param,
+                             PhysicsType, SolverRole, feature_path)
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .constitutive import HYPERELASTIC, REDUCED
 from .contact import CONTACT_TOLERANCE
@@ -40,6 +40,9 @@ from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_t
 from .definition_object_surfaces import CUT_TEXT, roller_cut_issues
 from .definition_pressure_load import PRESSURE_FEATURE, pressure_load_feature
 from .definition_safety import derived_field_issues, safety_factor_feature
+from .definition_load_path import LOAD_PATH_SCALES_PARAM
+from .definition_solid_load_path import (path_and_snap_memory, path_time_items,
+                                         snap_time_items, solid_path_issues, with_load_path)
 from .definition_unset import solid_unset_values
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .materials import OPTIONAL_STIFFNESS_SCHEMA, OPTIONAL_STIFFNESS_SCHEMA_3D
@@ -125,7 +128,10 @@ _SETTINGS = (
           tip='Stiffness-proportional damping; also brakes bodies that turn far.'),
     Param('load_steps', 'int', 1, label='Load steps', min=1, max=10000,
           help='Stationary study: equal increments of every load, prescribed displacement and contact plane motion '
-               '(path-dependent models follow the ramp). Each increment is halved recursively where Newton fails.',
+               '(path-dependent models follow the ramp). Each increment is halved recursively where Newton fails. A '
+               'warning says when the body snapped inside an increment (load factor, size of the jump) or stands on an '
+               'unstable equilibrium (hyperelastic laws); more steps cannot carry it over the end of an equilibrium, a '
+               'load_path study can. In a sweep with continue_previous the ramp starts at the previous value.',
           tip='How many increments a stationary solve ramps the loads in.'),
     Param('tolerance', 'float', 1e-8, label='Newton tolerance', unit='1', min=0.0, min_exclusive=True,
           help='Converged when |R_free| <= tolerance x max(|f_int|, |f_ext|, |f_contact|, |inertia|) over all dofs '
@@ -136,7 +142,8 @@ _SETTINGS = (
           help='Newton iterations per increment before it is halved.', tip='Newton iterations per increment.'),
     Param('max_cuts', 'int', 6, label='Step halvings', min=0, max=40,
           help='Largest depth of recursive halving of a failed increment (load or time step); beyond it the solve '
-               'fails with an error.', tip='How often a failed increment may be halved.'),
+               'fails with an error. At a limit point (snap-through, buckling, collapse) the error says so and names '
+               'the load.', tip='How often a failed increment may be halved.'),
     Param('contact_iterations', 'int', 20, label='Contact iterations', min=1, max=1000,
           help='Contact rounds per increment (one Newton solve each): Uzawa updates of the augmented-Lagrangian '
                'pressures and updates of the frozen friction bound mu p; error when they still change by more than '
@@ -147,6 +154,7 @@ _SETTINGS = (
           help='Largest change of the contact pressures and friction tractions between rounds, relative to the '
                'largest pressure, that ends the rounds (friction: |F_t| / F_n of gross sliding is mu to about this).',
           tip='Relative pressure change at which the contact loop stops.'),
+    LOAD_PATH_SCALES_PARAM,
 )
 
 _RHO_PARAM = replace(
@@ -183,12 +191,12 @@ def _time_function(ctx, value):
     return lambda t: number
 
 
-def _support(feature_spec, mask):
-    return SupportRegion(feature_spec.name, mask)
+def _support(solver, feature_spec, mask):
+    return solver.register_support(SupportRegion(feature_spec.name, mask))
 
 
 def _apply_fixed(ctx, solver, feature_spec, values, selection):
-    return _support(feature_spec, solver.hold_edges(selected_facets(ctx, solver, selection), 0.0, 0.0))
+    return _support(solver, feature_spec, solver.hold_edges(selected_facets(ctx, solver, selection), 0.0, 0.0))
 
 
 def _apply_roller(ctx, solver, feature_spec, values, selection):
@@ -196,11 +204,11 @@ def _apply_roller(ctx, solver, feature_spec, values, selection):
     masks = [solver.hold_edges(solver.system.face_edges(face), **({'u_x': 0.0} if face in ('x_lo', 'x_hi')
                                                                     else {'u_y': 0.0}))
              for face in selection.outer_faces]
-    return _support(feature_spec, union_masks(masks))
+    return _support(solver, feature_spec, union_masks(masks))
 
 
 def _apply_displacement(ctx, solver, feature_spec, values, selection):
-    return _support(feature_spec, solver.hold_edges(selected_facets(ctx, solver, selection),
+    return _support(solver, feature_spec, solver.hold_edges(selected_facets(ctx, solver, selection),
                                                     _time_function(ctx, values['u_x']),
                                                     _time_function(ctx, values['u_y'])))
 
@@ -274,7 +282,8 @@ def symmetry_feature(grid, apply, result, support_text) -> FeatureType:
 def _apply_probe(ctx, solver, feature_spec, values, selection):
     if len(selection.objects) != 1:
         raise ValueError(f"probe '{feature_spec.name}' needs exactly one point object, got {len(selection.objects)}")
-    return solver.add_node_probe(ctx.point_node(selection.objects[0]), values['component'])
+    return solver.register_probe(feature_spec.name,
+                                 solver.add_node_probe(ctx.point_node(selection.objects[0]), values['component']))
 
 
 def _probe_result(session, solver, probe, feature_spec, options):
@@ -294,7 +303,7 @@ def _time_displacement(name, axis):
 _SUPPORT_TEXT = ("Result 'table' [feature, F_x, F_y] (extras F_x, F_y): the force the support exerts on the solid at "
                  'the end of the last solve (internal minus external and contact forces, with dynamics the inertia '
                  'and damping forces, summed over its held dofs), N/m per m of depth, N axisymmetric.')
-_FEATURES = (
+_FEATURES = with_load_path((
     FeatureType('fixed', 'Fixed', 'boundary_condition', 'boundary', result_kind='table',
                 summary='Clamps the selected edges: they cannot move.',
                 description='u_x = u_y = 0 on every dof of the selected outer faces / object outlines. '
@@ -352,7 +361,7 @@ _FEATURES = (
     elastic_layer_feature(TRIANGLE_MESH),
     cohesive_interface_feature(TRIANGLE_MESH),
     *fatigue_features(TRIANGLE_MESH, 2, nonlinear=True),
-)
+), TRIANGLE_MESH, 'N per m of depth, axisymmetric N of the whole ring, F_x the sum of the radial forces')
 
 
 # ---- validation ----
@@ -370,6 +379,7 @@ def _validate(vctx, physics_spec, settings_values):
     issues.extend(mirror_rules(vctx, physics_spec, path, FACES, is_axisymmetric(settings_values)))
     issues.extend(derived_field_issues(vctx, physics_spec, ()))
     issues.extend(fatigue_issues(vctx, physics_spec))
+    issues.extend(solid_path_issues(vctx, physics_spec, settings_values))
     time_integration = settings_values.get('time_integration')
     if vctx.study_type == TIME_DEPENDENT_STUDY and time_integration in DYNAMIC_INTEGRATIONS:
         for material, properties, _ in merged_materials(vctx):
@@ -411,7 +421,7 @@ def _create(ctx, physics_spec, values):
         contact_iterations=values['contact_iterations'], contact_tolerance=values['contact_tolerance'],
         linear_solver=ctx.solvers(physics_spec.name).get('linear'),
         reference_temperature=values['reference_temperature'],
-        temperature_factors=factors)
+        temperature_factors=factors, load_path_scales=values['load_path_scales'])
 
 
 # ---- estimates ----
@@ -481,6 +491,9 @@ def _memory_estimate(settings_values, mesh, context):
             rows = _PAIR_ROW_GUESS * math.sqrt(float(mesh.n_elements))
             host_items.append((f"nonlinear solid: contact pair '{feature.name}' node-row slots (host int32, guess)",
                                int(rows * width * width * INT32_BYTES)))
+    superlu_bytes = int(_FILL_FACTOR * host_real_lu_bytes(unknowns, 2))
+    host_items.extend(path_and_snap_memory('nonlinear solid', context, settings_values, unknowns, entries, points,
+                                           REDUCED, superlu_bytes))
     back_end = linear_back_end(context, unknowns)
     on_gpu = context.spec.solver_defaults.backend != 'cpu'
     fill = factor_fill(mesh, order, unknowns, 2, part=solid_part(context.spec, mesh, settings_values))
@@ -488,7 +501,7 @@ def _memory_estimate(settings_values, mesh, context):
                                                               refreshed=True)
     if back_end not in CUDSS_BACK_ENDS:
         host_items.extend(host_factor_items(back_end, 'SuperLU factor of the tangent (float64, heuristic)',
-                                            int(_FILL_FACTOR * host_real_lu_bytes(unknowns, 2)), unknowns, entries,
+                                            superlu_bytes, unknowns, entries,
                                             fill=fill))
     return MemoryEstimate.from_items(host_items=tuple(host_items), run_items=tuple(run_items),
                                      transient_items=tuple(transient_items), **cudss_external(factors))
@@ -519,6 +532,9 @@ def _time_estimate(settings_values, mesh, context):
         items.append(te.TimeItem('nonlinear solid: tangent pattern of changed contact candidates', 'setup', increments,
                                  'guess', (te.HostStream(rebuild_bytes), te.PythonCalls(FEM_ASSEMBLY_CALLS)),
                                  per_step=stepping))
+    items.extend(snap_time_items('nonlinear solid', context, settings_values, unknowns, increments, 2,
+                                 _FILL_FACTOR, stepping))
+    items.extend(path_time_items('nonlinear solid', context, unknowns, items[0].ops, 2, _FILL_FACTOR))
     dt_limit = float(settings_values.get('time_step') or math.inf) if stepping else math.inf
     return te.combine((te.TimeEstimate(tuple(items), dt_limit=dt_limit), context.solver_work(
         'linear', unknowns=float(unknowns), nnz=float(entries), value_bytes=FLOAT64_BYTES, dimensions=2,
@@ -564,7 +580,10 @@ NONLINEAR_SOLID = PhysicsType(
                 '(penalty or augmented Lagrangian, optional Coulomb friction) with rigid moving planes, discs and '
                 'bores (rigid_contact) and between bodies of the physics (contact_pair: mortar, bodies apart by a '
                 'void clearance; self_contact: an outline against itself); pressure that follows the deformed surface (pressure_load); stationary: load_steps '
-                'increments; time_dependent: quasi-static steps (history, creep) or implicit dynamics with the '
+                'increments, snap-through reported with its load; load_path: the whole path over the loads or the '
+                'temperature through limit points, unstable states included (linear elastic and hyperelastic laws, no '
+                'contact); a sweep with continue_previous starts every value from the state of the one before and so '
+                'shows hysteresis; time_dependent: quasi-static steps (history, creep) or implicit dynamics with the '
                 'consistent mass and Rayleigh damping (Newmark average acceleration, generalized-alpha). Outputs: '
                 'u (nodal), v (dynamics), Cauchy stress, von Mises, '
                 'principal stresses, pressure, strain (Green-Lagrange for the hyperelastic models, sym(F - I) '
@@ -588,7 +607,8 @@ NONLINEAR_SOLID = PhysicsType(
     optional_material_schema=dict(OPTIONAL_STIFFNESS_SCHEMA),
     source_slots=SOURCE_SLOT_DOCS,
     output_fields=(*FIELD_INFOS.values(), *SAFETY_FIELD_INFOS.values(), *FATIGUE_FIELD_INFOS.values()),
-    supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY),
+    supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, LOAD_PATH_STUDY),
+    continues_sweep=True,
     default_study={'type': STATIONARY_STUDY},
     solver_roles={'linear': NONLINEAR_SOLID_LINEAR_ROLE},
     backends=('gpu', 'cpu'),   # host numpy assembly on both; the 'linear' factor on the run backend's direct solver

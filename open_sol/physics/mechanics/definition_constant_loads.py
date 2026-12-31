@@ -1,7 +1,7 @@
 """Model-layer pieces of the loads that stay constant while the others are scaled (linear_buckling, every structural
-type: buckling_loads.py; load_path of shell and frame: load_path.py) or vibrate (frequency_response of shell, beam and
-frame): the switch constant_load of the load features, the settings for inputs that are no feature, their validation
-and estimate items."""
+type: buckling_loads.py; load_path of shell, frame and nonlinear solids: load_path.py) or vibrate (frequency_response
+of shell, beam and frame): the switch constant_load of the load features, the settings for inputs that are no feature,
+their validation and estimate items."""
 # One switch per load feature rather than a setting that lists feature names: it stands beside the load it describes,
 # survives a rename or copy, and is seen where the load is edited. Inputs that no feature of the physics makes (coupled
 # sources, the initial stress of the materials, the plate's prestress) have a setting of the physics each.

@@ -305,6 +305,7 @@ class NonlinearPressureLoads:
         loads = [(contact, record) for contact, record in zip(self.contacts, records)
                  if isinstance(contact, PressureLoad) and contact.follows and record['pressure'] != 0.0]
         skew = skew_operator(loads, self.system.free, weight) if loads else None
+        self._unsymmetric_load = skew is not None
         if skew is None:
             return update
         from ...solvers.pcg import kept_factor_krylov

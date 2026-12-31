@@ -183,7 +183,7 @@ def numeric_table_columns(result):
 
 def table_xy(result, x_column=''):
     """'xy' result of a 'table': x = numeric column x_column ('' = the 0-based row), series = the other numeric
-    columns, rows sorted by x."""
+    columns, rows sorted by x (a table with 'ordered' True, a load path: rows as they are, the curve turns back)."""
     columns = numeric_table_columns(result)
     names = [str(column) for column in result['columns']]
     units = dict(zip(names, (str(unit) for unit in (result.get('units') or [''] * len(names)))))
@@ -194,10 +194,11 @@ def table_xy(result, x_column=''):
         x = columns[x_column]
     else:
         x = np.arange(len(result['rows']), dtype=np.float64)
-    order = np.argsort(x, kind='stable')
+    order = np.arange(x.size) if result.get('ordered') else np.argsort(x, kind='stable')
     series = {name: values[order] for name, values in columns.items() if name != x_column}
     return {'kind': 'xy', 'x': x[order], 'x_label': x_column or 'row', 'x_unit': units.get(x_column, ''),
-            'y_label': '', 'series': series, 'series_units': {name: units.get(name, '') for name in series}}
+            'y_label': '', 'series': series, 'series_units': {name: units.get(name, '') for name in series},
+            **({'ordered': True} if result.get('ordered') else {})}
 
 
 def is_curve_source(source):
@@ -1060,11 +1061,12 @@ def sweep_table_xy(parameter, sweep_values, results, column, sort=True):
             'y_label': column, 'series': series, 'series_units': dict.fromkeys(series, unit), 'sorted': bool(sort)}
 
 
-def sweep_derived_xy(parameter, sweep_values, derived):
+def sweep_derived_xy(parameter, sweep_values, derived, in_order=False):
     """'xy' result of a sweep's derived values ({name: value per sweep value}: summary sweep 'derived'; None / 'nan' =
-    NaN) vs the swept values, sorted: e.g. the source of a richardson reduction over a refinement sweep."""
+    NaN) vs the swept values, sorted: e.g. the source of a richardson reduction over a refinement sweep. in_order (a
+    continued sweep, sweep table 'continued'): in the order of the sweep, so that a loop draws both its branches."""
     x = np.asarray(sweep_values, dtype=np.float64)
-    order = np.argsort(x, kind='stable')
+    order = np.arange(x.size) if in_order else np.argsort(x, kind='stable')
     series = {}
     for name, values in derived.items():
         values = np.array([math.nan if value is None else float(value) for value in values], dtype=np.float64)
@@ -1072,7 +1074,7 @@ def sweep_derived_xy(parameter, sweep_values, derived):
             raise ValueError(f'derived value {name!r}: {values.size} values for {x.size} sweep values')
         series[str(name)] = values[order]
     return {'kind': 'xy', 'x': x[order], 'x_label': str(parameter), 'x_unit': '', 'y_label': '', 'series': series,
-            'series_units': dict.fromkeys(series, '')}
+            'series_units': dict.fromkeys(series, ''), **({'ordered': True} if in_order else {})}
 
 
 def sweep_richardson(parameter, sweep_values, derived, name):

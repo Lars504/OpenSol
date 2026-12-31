@@ -1,0 +1,95 @@
+{
+  "title": "Snap-disc thermostat: bimetal disc with two switching temperatures",
+  "description": "A shallow domed disc of two metals flips when it is heated and flips back only when it has cooled well below that temperature: the element of a snap-disc thermostat, which opens at about 90 C and closes at about 70 C.\n\n### Model\n- Free bimetal disc, radius `a_disc` 11.2 mm, thickness `t_disc` 0.2 mm in two equal layers, dome height `h_dome` 0.49 mm, stress-free at `T_free` 20 C. Axisymmetric (r, z) section, quadratic triangles.\n- The metal with the high thermal expansion lies on the hollow (lower) side, so heating bends the disc against its dome.\n- Metal data are rounded typical values, not those of a certain bimetal: an iron-nickel-manganese-like steel (190 GPa, 19e-6 1/K) on an iron-nickel alloy like Invar (140 GPa, 1.5e-6 1/K), both with Poisson ratio 0.3. A real design needs the data sheet of its bimetal.\n- Large rotations with a hyperelastic law (`neo_hookean`; the strains are small). The disc is held on its axis only (u_z = 0).\n- `load_path` study with `load_path_scales` = temperature: the load factor f multiplies the temperature change, so f stands for the temperature T_free + f (T_disc - T_free).\n\n### What happens\nHeating flattens the dome slowly. At the first limit point there is no equilibrium close by any more and the disc jumps to the inverted dome (the switch opens). Cooled again it stays inverted down to the second limit point, where it jumps back (the switch closes). Between the two temperatures both shapes are stable; the states on the curve between the limit points are unstable and never seen.\n\n### Reference\nA free bimetal disc without its dome bends to the curvature k1 (T - T_free) with Timoshenko's `k1 = 6 (alpha_1 - alpha_2) (1 + m)^2 / (t (3 (1 + m)^2 + (1 + m n)(m^2 + 1 / (m n))))`, m = 1 the ratio of the layer thicknesses, `n = E_1 / E_2`. In the theory of shallow shells the two snaps lie symmetric about the temperature at which this curvature undoes the dome, 2 h / a^2. So the mean of the two temperatures is T_free + 2 h / (a^2 k1); the distance between them has no closed form (a separate layered-shell model of a similar disc agrees within 0.3 K).\n\n### Derived values tab\n| Value | Meaning | Expected |\n|---|---|---|\n| `T_open` | temperature of the snap on heating | 89.6 C |\n| `T_close` | temperature of the snap back on cooling | 69.9 C |\n| `rise_mean` | mean of both above T_free | reference within 1 % |\n| `lift` | largest displacement along z [m], that of the rim | - |\n\n### Results tab\nThe table `path` lists load factor, displacement of the rim (`rim`) and unstable motions of every state; draw `rim` over `load_factor` for the S-shaped curve. One snapshot per state.\n\n### The hysteresis loop itself\nSet the study to Stationary and sweep `T_disc` over 60, 80, 100, 80, 60 with `Continue from the previous value`: each value starts from the state of the one before, so 80 C appears twice with two shapes, and the messages name both snap temperatures. The sweep plot of `lift` draws the loop; the temperatures above belong to the load path study only.\n\n### Run time\nA few seconds on a CPU (the load path); about 20 s for the sweep.",
+  "version": 1,
+  "parameters": [
+    {"name": "T_free", "expression": 20.0, "description": "stress-free temperature [C]"},
+    {"name": "T_disc", "expression": 100.0, "description": "temperature of the disc at load factor 1 [C]"},
+    {"name": "a_disc", "expression": "11.2*mm", "description": "disc radius [m]"},
+    {"name": "t_disc", "expression": "0.2*mm", "description": "total thickness, two equal layers [m]"},
+    {"name": "h_dome", "expression": "0.49*mm", "description": "height of the dome in the middle [m]"},
+    {"name": "y_rim", "expression": "0.5*mm", "description": "height of the rim in the window [m]"},
+    {"name": "E_high", "expression": 190000000000.0, "description": "Young's modulus of the layer with the high expansion [Pa], rounded typical value"},
+    {"name": "alpha_high", "expression": 1.9e-05, "description": "its thermal expansion [1/K], rounded typical value"},
+    {"name": "E_low", "expression": 140000000000.0, "description": "Young's modulus of the layer with the low expansion [Pa], rounded typical value"},
+    {"name": "alpha_low", "expression": 1.5e-06, "description": "its thermal expansion [1/K], rounded typical value"},
+    {"name": "nu_metal", "expression": 0.3, "description": "Poisson ratio of both"},
+    {"name": "dx_mesh", "expression": "0.25*mm", "description": "triangle size [m]"},
+    {"name": "n_ratio", "expression": "E_high/E_low", "description": "modulus ratio of the layers"},
+    {"name": "k_1", "expression": "24*(alpha_high - alpha_low)/(t_disc*(12 + (1 + n_ratio)*(1 + 1/n_ratio)))", "description": "Timoshenko curvature per kelvin for equal layers [1/(m K)]"}
+  ],
+  "domain": {"size_x": "1.05*a_disc", "size_y": "2*y_rim + h_dome + t_disc"},
+  "geometry": [
+    {"name": "layer_high", "kind": "polygon", "params": {"points": [
+      [0.0, "y_rim + h_dome*(1 - (0/16)**2)"], ["a_disc*1/16", "y_rim + h_dome*(1 - (1/16)**2)"], ["a_disc*2/16", "y_rim + h_dome*(1 - (2/16)**2)"],
+      ["a_disc*3/16", "y_rim + h_dome*(1 - (3/16)**2)"], ["a_disc*4/16", "y_rim + h_dome*(1 - (4/16)**2)"], ["a_disc*5/16", "y_rim + h_dome*(1 - (5/16)**2)"],
+      ["a_disc*6/16", "y_rim + h_dome*(1 - (6/16)**2)"], ["a_disc*7/16", "y_rim + h_dome*(1 - (7/16)**2)"], ["a_disc*8/16", "y_rim + h_dome*(1 - (8/16)**2)"],
+      ["a_disc*9/16", "y_rim + h_dome*(1 - (9/16)**2)"], ["a_disc*10/16", "y_rim + h_dome*(1 - (10/16)**2)"], ["a_disc*11/16", "y_rim + h_dome*(1 - (11/16)**2)"],
+      ["a_disc*12/16", "y_rim + h_dome*(1 - (12/16)**2)"], ["a_disc*13/16", "y_rim + h_dome*(1 - (13/16)**2)"], ["a_disc*14/16", "y_rim + h_dome*(1 - (14/16)**2)"],
+      ["a_disc*15/16", "y_rim + h_dome*(1 - (15/16)**2)"], ["a_disc", "y_rim + h_dome*(1 - (16/16)**2)"], ["a_disc", "y_rim + h_dome*(1 - (16/16)**2) + t_disc/2"],
+      ["a_disc*15/16", "y_rim + h_dome*(1 - (15/16)**2) + t_disc/2"], ["a_disc*14/16", "y_rim + h_dome*(1 - (14/16)**2) + t_disc/2"], ["a_disc*13/16", "y_rim + h_dome*(1 - (13/16)**2) + t_disc/2"],
+      ["a_disc*12/16", "y_rim + h_dome*(1 - (12/16)**2) + t_disc/2"], ["a_disc*11/16", "y_rim + h_dome*(1 - (11/16)**2) + t_disc/2"], ["a_disc*10/16", "y_rim + h_dome*(1 - (10/16)**2) + t_disc/2"],
+      ["a_disc*9/16", "y_rim + h_dome*(1 - (9/16)**2) + t_disc/2"], ["a_disc*8/16", "y_rim + h_dome*(1 - (8/16)**2) + t_disc/2"], ["a_disc*7/16", "y_rim + h_dome*(1 - (7/16)**2) + t_disc/2"],
+      ["a_disc*6/16", "y_rim + h_dome*(1 - (6/16)**2) + t_disc/2"], ["a_disc*5/16", "y_rim + h_dome*(1 - (5/16)**2) + t_disc/2"], ["a_disc*4/16", "y_rim + h_dome*(1 - (4/16)**2) + t_disc/2"],
+      ["a_disc*3/16", "y_rim + h_dome*(1 - (3/16)**2) + t_disc/2"], ["a_disc*2/16", "y_rim + h_dome*(1 - (2/16)**2) + t_disc/2"], ["a_disc*1/16", "y_rim + h_dome*(1 - (1/16)**2) + t_disc/2"],
+      [0.0, "y_rim + h_dome*(1 - (0/16)**2) + t_disc/2"]
+    ]}},
+    {"name": "layer_low", "kind": "polygon", "params": {"points": [
+      [0.0, "y_rim + h_dome*(1 - (0/16)**2) + t_disc/2"], ["a_disc*1/16", "y_rim + h_dome*(1 - (1/16)**2) + t_disc/2"], ["a_disc*2/16", "y_rim + h_dome*(1 - (2/16)**2) + t_disc/2"],
+      ["a_disc*3/16", "y_rim + h_dome*(1 - (3/16)**2) + t_disc/2"], ["a_disc*4/16", "y_rim + h_dome*(1 - (4/16)**2) + t_disc/2"], ["a_disc*5/16", "y_rim + h_dome*(1 - (5/16)**2) + t_disc/2"],
+      ["a_disc*6/16", "y_rim + h_dome*(1 - (6/16)**2) + t_disc/2"], ["a_disc*7/16", "y_rim + h_dome*(1 - (7/16)**2) + t_disc/2"], ["a_disc*8/16", "y_rim + h_dome*(1 - (8/16)**2) + t_disc/2"],
+      ["a_disc*9/16", "y_rim + h_dome*(1 - (9/16)**2) + t_disc/2"], ["a_disc*10/16", "y_rim + h_dome*(1 - (10/16)**2) + t_disc/2"], ["a_disc*11/16", "y_rim + h_dome*(1 - (11/16)**2) + t_disc/2"],
+      ["a_disc*12/16", "y_rim + h_dome*(1 - (12/16)**2) + t_disc/2"], ["a_disc*13/16", "y_rim + h_dome*(1 - (13/16)**2) + t_disc/2"], ["a_disc*14/16", "y_rim + h_dome*(1 - (14/16)**2) + t_disc/2"],
+      ["a_disc*15/16", "y_rim + h_dome*(1 - (15/16)**2) + t_disc/2"], ["a_disc", "y_rim + h_dome*(1 - (16/16)**2) + t_disc/2"], ["a_disc", "y_rim + h_dome*(1 - (16/16)**2) + t_disc"],
+      ["a_disc*15/16", "y_rim + h_dome*(1 - (15/16)**2) + t_disc"], ["a_disc*14/16", "y_rim + h_dome*(1 - (14/16)**2) + t_disc"], ["a_disc*13/16", "y_rim + h_dome*(1 - (13/16)**2) + t_disc"],
+      ["a_disc*12/16", "y_rim + h_dome*(1 - (12/16)**2) + t_disc"], ["a_disc*11/16", "y_rim + h_dome*(1 - (11/16)**2) + t_disc"], ["a_disc*10/16", "y_rim + h_dome*(1 - (10/16)**2) + t_disc"],
+      ["a_disc*9/16", "y_rim + h_dome*(1 - (9/16)**2) + t_disc"], ["a_disc*8/16", "y_rim + h_dome*(1 - (8/16)**2) + t_disc"], ["a_disc*7/16", "y_rim + h_dome*(1 - (7/16)**2) + t_disc"],
+      ["a_disc*6/16", "y_rim + h_dome*(1 - (6/16)**2) + t_disc"], ["a_disc*5/16", "y_rim + h_dome*(1 - (5/16)**2) + t_disc"], ["a_disc*4/16", "y_rim + h_dome*(1 - (4/16)**2) + t_disc"],
+      ["a_disc*3/16", "y_rim + h_dome*(1 - (3/16)**2) + t_disc"], ["a_disc*2/16", "y_rim + h_dome*(1 - (2/16)**2) + t_disc"], ["a_disc*1/16", "y_rim + h_dome*(1 - (1/16)**2) + t_disc"],
+      [0.0, "y_rim + h_dome*(1 - (0/16)**2) + t_disc"]
+    ]}},
+    {"name": "rim_point", "kind": "point", "params": {"x": "0.999*a_disc", "y": "y_rim + t_disc/2"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "high_expansion", "library": null,
+     "properties": {"youngs_modulus": "E_high", "poisson_ratio": "nu_metal", "alpha": "alpha_high"},
+     "dispersion": null, "selection": ["layer_high"]},
+    {"name": "low_expansion", "library": null,
+     "properties": {"youngs_modulus": "E_low", "poisson_ratio": "nu_metal", "alpha": "alpha_low"},
+     "dispersion": null, "selection": ["layer_low"]}
+  ],
+  "physics": [
+    {
+      "name": "solid",
+      "type": "nonlinear_solid",
+      "settings": {"geometry": "axisymmetric", "discretization": "quadratic", "material_model": "neo_hookean",
+                   "load_steps": 4, "load_path_scales": "temperature"},
+      "features": [
+        {"name": "hold", "type": "displacement", "selection": ["x_lo"], "params": {"u_x": null, "u_y": 0.0},
+         "enabled": true},
+        {"name": "heating", "type": "temperature_change", "selection": ["layer_high", "layer_low"],
+         "params": {"delta_T": "T_disc - T_free"}, "enabled": true},
+        {"name": "rim", "type": "solid_probe", "selection": ["rim_point"], "params": {"component": "u_y"},
+         "enabled": true},
+        {"name": "path", "type": "equilibrium_path", "selection": [], "params": {}, "enabled": true}
+      ],
+      "every": 1
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {"name": "triangles", "kind": "triangles", "mode": "uniform", "dx": "dx_mesh", "mesher": "builtin"}
+  ],
+  "study": {"type": "load_path", "settings": {"load_factor_max": 1.0, "load_factor_min": 0.0, "largest_load_step": 0.1},
+            "stored_fields": ["solid.u_abs", "solid.u_y", "solid.stress_xx", "solid.von_mises"]},
+  "derived_values": [
+    {"name": "T_open", "expression": "T_free + first_limit_load_factor*(T_disc - T_free)", "operation": "last",
+     "source": "solid.path"},
+    {"name": "T_close", "expression": "T_free + second_limit_load_factor*(T_disc - T_free)", "operation": "last",
+     "source": "solid.path"},
+    {"name": "rise_mean", "expression": "(T_open + T_close)/2 - T_free", "selection": [], "operation": "expression",
+     "reference": "2*h_dome/(a_disc**2*k_1)", "tolerance": 0.01},
+    {"name": "lift", "expression": "solid_u_y", "selection": ["layer_high", "layer_low"], "operation": "max"}
+  ]
+}

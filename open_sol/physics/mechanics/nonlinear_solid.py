@@ -88,12 +88,17 @@ from .final_temperature import FinalTemperature
 from .materials import EXPANSION_ARRAYS, STIFFNESS_TENSOR_ARRAYS
 from .contact import CONTACT_TOLERANCE, ContactSearchStale, RigidPlaneContact
 from .contact_pair import MortarContactPair
+from .continued_solid import ContinuedSolid
 from .self_contact import SelfContact
+from .snap_through import NotConverged as _NotConverged
+from .snap_through import SnapThrough
 from .interface_solids import NonlinearSurfaceTerms
 from .plate_shell_dynamics import checked_rayleigh, validated_check
 from .pressure_load import NonlinearPressureLoads
 from .safety import (SAFETY_FIELDS, UTILISATION, checked_fields, element_utilisation, point_stress_samples,
                      require_solution, shown_field)
+from .load_path import checked_scales
+from .solid_load_path import SolidLoadPath
 from .solid_outlines import NonlinearSolidOutlines
 from .stress_measures import (PRINCIPAL_DIRECTIONS, STRESS_COMPONENTS_2D, STRESS_MEASURES_2D, measure_field,
                               measure_field_infos, plane_measure)
@@ -176,12 +181,8 @@ def _held(attributes) -> dict:
             for name, value in attributes.items()}
 
 
-class _NotConverged(Exception):
-    """A Newton loop of one increment failed (the caller halves the increment)."""
-
-
-class NonlinearSolidPhysics(NonlinearSolidOutlines, NonlinearPressureLoads, NonlinearSurfaceTerms, FinalTemperature,
-                            PhysicsSolver):
+class NonlinearSolidPhysics(SolidLoadPath, ContinuedSolid, SnapThrough, NonlinearSolidOutlines,
+                            NonlinearPressureLoads, NonlinearSurfaceTerms, FinalTemperature, PhysicsSolver):
     """See the module docstring. Features: hold_edges (prescribed u_x / u_y as callables of t, None = free),
     add_traction (nominal: per reference area, fixed direction), add_pressure_load (normal to the deformed surface),
     add_body_force (per reference volume), add_contact (RigidPlaneContact), add_contact_pair (MortarContactPair),
@@ -196,13 +197,15 @@ class NonlinearSolidPhysics(NonlinearSolidOutlines, NonlinearPressureLoads, Nonl
     tensor_arrays = STIFFNESS_TENSOR_ARRAYS   # optional: linear_elastic domains read them (anisotropic_elasticity)
     element_outputs = ELEMENT_OUTPUTS   # outputs add_average takes
     nodal_outputs = NODAL_OUTPUTS
+    field_infos = FIELD_INFOS
     long_step = ONE_LONG_STEP
 
     def __init__(self, domain, material_model='linear_elastic', material_parameters=None, geometry='planar',
                  discretization='quadratic', stepping=False, time_integration='quasi_static', time_step=1e-3,
                  rho_infinity=0.8, rayleigh_alpha=0.0, rayleigh_beta=0.0, load_steps=1, tolerance=1e-8,
                  max_iterations=25, max_cuts=6, contact_iterations=20, contact_tolerance=CONTACT_TOLERANCE,
-                 linear_solver=None, reference_temperature=293.15, temperature_factors=None):
+                 linear_solver=None, reference_temperature=293.15, temperature_factors=None,
+                 load_path_scales='loads'):
         if not (math.isfinite(float(reference_temperature)) and float(reference_temperature) > 0.0):
             raise ValueError(f'reference_temperature must be finite and > 0 [K], got {reference_temperature!r}')
         if geometry not in GEOMETRIES or discretization not in DISCRETIZATIONS:
@@ -218,6 +221,7 @@ class NonlinearSolidPhysics(NonlinearSolidOutlines, NonlinearPressureLoads, Nonl
             raise ValueError('load_steps, max_iterations and contact_iterations must be >= 1, max_cuts >= 0')
         if not (float(tolerance) > 0.0 and float(contact_tolerance) > 0.0):
             raise ValueError('tolerance and contact_tolerance must be > 0')
+        self.load_path_scales = checked_scales(load_path_scales)
         # the law of the elements no add_material_model names
         self._default_material = (material_model, self._checked_constants(domain, material_model, material_parameters),
                                   dict(temperature_factors or {}))
@@ -290,7 +294,8 @@ class NonlinearSolidPhysics(NonlinearSolidOutlines, NonlinearPressureLoads, Nonl
             system.hold(system.global_ids_of_edges(system.face_edges('x_lo')), u_x=0.0)
 
     def _prepare_materials(self, n_elements) -> None:
-        """No law assignments, temperature input or averages (prepare)."""
+        """No law assignments, temperature input, averages or load path (prepare)."""
+        self._prepare_load_path()
         self._materials = []        # (label, host bool element mask, model, constants, factors); later ones win
         self._averages = []         # (FieldProbe, host bool element mask)
         self._average_weights = {}  # index in _averages -> share per element (lazy)
@@ -456,6 +461,12 @@ class NonlinearSolidPhysics(NonlinearSolidOutlines, NonlinearPressureLoads, Nonl
         counters = {'newton_iterations': self.n_newton_iterations, 'increments': self.n_increments,
                     'step_cuts': self.n_step_cuts, 'contact_rounds': self.n_contact_rounds,
                     'line_search_steps': self.n_line_search_steps}
+        if self.n_snap_checks:   # increments of the bisections of a suspected jump (snap_through.py)
+            counters['snap_check_increments'] = self.n_snap_checks
+        if self.n_flow_steps:   # damped steps of the snaps of a continued sweep (continued_solid.py)
+            counters['snap_flow_steps'] = self.n_flow_steps
+        if self.n_path_factorizations:   # host SuperLU of a load path (solid_load_path.py)
+            counters['path_factorizations'] = self.n_path_factorizations
         if self.n_load_stiffness_solves:   # a pressure load with a free rim (pressure_load.py)
             counters['load_stiffness_solves'] = self.n_load_stiffness_solves
         if self.linear_solver is None and self.system.runtime.n_factorizations:
@@ -694,6 +705,7 @@ class NonlinearSolidPhysics(NonlinearSolidOutlines, NonlinearPressureLoads, Nonl
         self._last_step = None
         self._outputs = None
         self._turning_loss = None   # dynamics with rayleigh_beta > 0: _new_turning_loss
+        self._forget_snaps()
 
     def _contact_groups(self) -> list:
         """Extra pattern groups of every contact, in contact order (_newton adds their blocks in the same order)."""
@@ -818,18 +830,21 @@ class NonlinearSolidPhysics(NonlinearSolidOutlines, NonlinearPressureLoads, Nonl
 
     def _stationary_solve(self, t):
         """Ramp every load, held value, plane motion and temperature change at t over load_steps increments from the
-        reference state."""
+        reference state (a continued sweep: from the previous value's, continued_solid.py)."""
         if self._dirty:
             self._assemble()
-        elif self._solved:   # the temperature changed (a coupling iteration): start again
+        elif self._solved and self._branch is None:   # the temperature changed (a coupling iteration): start again
             self._reference_state()
             if self.contacts:
                 self._bind_contacts()
                 self._contacts_rebound()
         self._load_time = t   # error_indicator: the loads and obstacles of the shown state
-        for index in range(self.load_steps):
-            self._march(index / self.load_steps, (index + 1) / self.load_steps, 0,
-                        lambda start, end: self._load_increment(t, start, end))
+        if self._branch is not None:
+            self._continued_solve(t)
+        else:
+            for index in range(self.load_steps):
+                self._march(index / self.load_steps, (index + 1) / self.load_steps, 0,
+                            lambda start, end: self._load_increment(t, start, end))
         self._solved = True
         self._loads_dirty = False
         self.n_solves += 1
@@ -843,9 +858,13 @@ class NonlinearSolidPhysics(NonlinearSolidOutlines, NonlinearPressureLoads, Nonl
     def _march(self, start, end, depth, increment) -> None:
         """increment(start, end), halved recursively on a Newton failure (at most max_cuts halvings deep)."""
         try:
-            increment(start, end)
+            jump = self._watched(start, end, increment)
         except _NotConverged as exc:
             if depth >= self.max_cuts:
+                limit = self._limit_text(start)
+                if limit:
+                    raise RuntimeError(f'{self._label()}: {limit}. Newton did not converge on [{start:.6g}, '
+                                       f'{end:.6g}] after {depth} step halvings ({exc})') from None
                 raise RuntimeError(f'{self._label()}: Newton did not converge on [{start:.6g}, {end:.6g}] after '
                                    f'{depth} step halvings ({exc}); raise max_cuts or max_iterations, use more '
                                    'load_steps / a smaller time_step, or refine the mesh') from None
@@ -853,6 +872,9 @@ class NonlinearSolidPhysics(NonlinearSolidOutlines, NonlinearPressureLoads, Nonl
             middle = 0.5 * (start + end)
             self._march(start, middle, depth + 1, increment)
             self._march(middle, end, depth + 1, increment)
+            return
+        if jump is not None:
+            self._tell_jump(jump, start, end)
 
     def _load_increment(self, t, start, scale):
         """Stationary increment from load factor `start` to `scale` (creep inactive, viscoelastic branches relaxed)."""
@@ -905,7 +927,7 @@ class NonlinearSolidPhysics(NonlinearSolidOutlines, NonlinearPressureLoads, Nonl
             return inertia + committed, acceleration, velocity, end_forces
 
         external = self._external(end)
-        dynamic = SimpleNamespace(terms=terms, base_data=base, dt=dt)
+        dynamic = SimpleNamespace(terms=terms, base_data=base, dt=dt, weight=1.0 - alpha_f, inertial=True)
         material = self._material_step(dt, self._temperature.rise(start), self._temperature.rise(end),
                                        self._swelling.rise(end))
         self._increment(predicted, end, external, material, dynamic, 1.0)
@@ -976,7 +998,7 @@ class NonlinearSolidPhysics(NonlinearSolidOutlines, NonlinearPressureLoads, Nonl
             for contact, state in zip(self.contacts, saved):
                 contact.restore(state)
             raise
-        self._commit(solution, external, material, dynamic)
+        self._commit(solution, external, material, dynamic if dynamic is not None and dynamic.inertial else None)
 
     def _newton(self, displacement, t, external, material, dynamic, motion_scale):
         """Newton on the free dofs from `displacement` (held values set) at time t; SimpleNamespace of the converged
@@ -987,7 +1009,8 @@ class NonlinearSolidPhysics(NonlinearSolidOutlines, NonlinearPressureLoads, Nonl
         trial = self._history
         thermal_scale = float(np.linalg.norm(material.thermal_force)) if material.expands else 0.0
         free = self.system.free
-        weight = 1.0 if dynamic is None else 1.0 - self._alpha_f
+        weight = 1.0 if dynamic is None else dynamic.weight
+        damped = dynamic is not None and not dynamic.inertial   # continued_solid.DampedStep
         u = displacement
         first_error = 0.0
         round_off_step = ROUND_OFF_STEP * float(np.abs(self.domain.mesh.points).max())
@@ -1074,6 +1097,10 @@ class NonlinearSolidPhysics(NonlinearSolidOutlines, NonlinearPressureLoads, Nonl
             last_step = float(np.abs(update).max(initial=0.0))
             step = update
             descent = float(residual[free] @ update)   # phi'(0) = -du^T K du: < 0 for a positive definite tangent
+            if damped and descent > 0.0:
+                raise _NotConverged('the damped tangent is not positive definite')
+            if self._trace is not None:
+                self._trace.note(u - self._u, free, update, descent)
             iteration += 1
             u = u.copy()
             u[free] += update
@@ -1111,6 +1138,7 @@ class NonlinearSolidPhysics(NonlinearSolidOutlines, NonlinearPressureLoads, Nonl
         self.system.accept_solution(solution.u.reshape(-1, self.system.components), external,
                                     residual=solution.reactions)
         self.n_increments += 1
+        self._at_reference = False
         self._outputs = None
 
     # --- outputs -------------------------------------------------------------------
@@ -1198,9 +1226,14 @@ class NonlinearSolidPhysics(NonlinearSolidOutlines, NonlinearPressureLoads, Nonl
             record_fatigue(self, t)
         if self._averages and self._assembler is not None:
             self._record_averages(t, replace_same_time)
+        for probe, value in self._sampled_probes():
+            probe.record_value(np.float32(value), t, replace_same_time)
+
+    def _sampled_probes(self) -> list:
+        """[(probe, its value in the shown state)] of the point probes."""
         if not self.probes or self._assembler is None:
-            return
-        outputs = self._ensure_outputs()
+            return []
+        outputs, sampled = self._ensure_outputs(), []
         node_means = {}
 
         def side_mean(name, elements):
@@ -1224,7 +1257,8 @@ class NonlinearSolidPhysics(NonlinearSolidOutlines, NonlinearPressureLoads, Nonl
                 if name not in node_means:
                     node_means[name] = self._node_mean(outputs[name])
                 value = node_means[name][probe.ix]
-            probe.record_value(np.float32(value), t, replace_same_time)
+            sampled.append((probe, value))
+        return sampled
 
     def _node_mean(self, element_values) -> np.ndarray:
         """(n_points,) mean of per-element values over the solid elements at each mesh node."""

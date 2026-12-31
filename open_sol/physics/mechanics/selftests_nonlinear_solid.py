@@ -2,7 +2,8 @@
 J2 plasticity with isotropic + kinematic hardening through a tension / reverse-compression cycle (uniaxial return map),
 neo-Hookean and Mooney-Rivlin uniaxial stretch (principal-stretch formulas), Norton and Garofalo creep under constant
 stress, a step-loaded bar (1D wave: tip displacement before the reflection returns) with Newmark and generalised-alpha,
-and Hertz contact of a cylinder on a rigid plane (penalty and augmented Lagrangian)."""
+a sweep that continues from the previous value (the same return map), and Hertz contact of a cylinder on a rigid plane
+(penalty and augmented Lagrangian)."""
 import math
 
 import numpy as np
@@ -10,8 +11,8 @@ import numpy as np
 from ...core.constants import TRIANGLE_MESH
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, SelfTestCase
 from ...model.selftest_helpers import cpu_defaults, float32_value, scaled_worst_result
-from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
-                           RefinementSpec, StudySpec)
+from ...model.spec import (DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
+                           ParameterSpec, PhysicsSpec, RefinementSpec, StudySpec, SweepSpec)
 
 _PHYSICS = 'structure'
 _TYPE = 'nonlinear_solid'   # = definition_nonlinear_solid.NONLINEAR_SOLID_TYPE_NAME (selftests import no definition)
@@ -130,6 +131,33 @@ def _check_j2(results_by_name):
     details.update(times=times.tolist(), measured_stress=stress.tolist(), expected_stress=expected[:, 0].tolist(),
                    force=force, expected_force=expected_force)
     return scaled_worst_result(errors, tolerances, **details)
+
+
+# ---- nonlinear_solid_continued_sweep: the bar and law of nonlinear_solid_j2_cycle, stationary, in a sweep of its axial
+# strain that starts every value from the previous one's state (continue_previous): up, back through two values that
+# come twice, and up again. One load step per value: the backward-Euler return of the same strain samples; a sweep of
+# independent values would give the same stress wherever the strain is the same.
+_SWEEP_STRAINS = (_J2_STRAIN, 0.0, -_J2_STRAIN, 0.0, _J2_STRAIN)
+
+
+def _continued_sweep_specs():
+    model = _bar_spec('J2 plasticity, axisymmetric bar, continued sweep', {**_J2_SETTINGS, 'load_steps': 1},
+                      [FeatureSpec('pull', 'displacement', ['y_hi'], {'u_x': None, 'u_y': f'strain*{_BAR[1]!r}'})],
+                      StudySpec(type=STATIONARY_STUDY,
+                                sweep=SweepSpec('strain', list(_SWEEP_STRAINS), continue_previous=True)))
+    model.parameters = [ParameterSpec('strain', _J2_STRAIN)]
+    model.derived_values = [DerivedValueSpec('force', 'F_y', operation='last', source=f'{_PHYSICS}.pull')]
+    return {'sweep': model}
+
+
+def _check_continued_sweep(results_by_name):
+    youngs = float32_value(_STEEL[0])
+    measured = np.asarray(results_by_name['sweep'].sweep()['derived']['force'], dtype=np.float64)
+    expected = uniaxial_j2(_SWEEP_STRAINS, youngs, _J2_SETTINGS['yield_stress'], _J2_SETTINGS['isotropic_hardening'],
+                           _J2_SETTINGS['kinematic_hardening'])[:, 0] * math.pi * _BAR[0] ** 2
+    error = float(np.abs(measured - expected).max() / np.abs(expected).max())
+    return scaled_worst_result({'force': error}, {'force': _J2_TOLERANCE}, measured_force=measured.tolist(),
+                               expected_force=expected.tolist())
 
 
 # ---- nonlinear_solid_hyperelastic_stretch: stationary uniaxial stretch lambda = 1.3 of the axisymmetric bar (4 load
@@ -450,6 +478,14 @@ NONLINEAR_SOLID_CASES = (
                      f'reaction against the uniaxial return map, within {_J2_TOLERANCE:g}. measured = error in '
                      'tolerance units, tolerance 1.'),
         specs=_j2_specs, check=_check_j2),
+    SelfTestCase(
+        name='nonlinear_solid_continued_sweep',
+        label='Nonlinear solid: hysteresis of a sweep that continues from the previous value (J2 plasticity)',
+        description=('An axisymmetric P1 bar in a stationary sweep of its axial strain, 0.5 %, 0, -0.5 %, 0, 0.5 %, '
+                     'each value from the state of the one before: the axial force against the uniaxial return map '
+                     f'over that strain history, within {_J2_TOLERANCE:g}. measured = error in tolerance units, '
+                     'tolerance 1.'),
+        specs=_continued_sweep_specs, check=_check_continued_sweep),
     SelfTestCase(
         name='nonlinear_solid_hyperelastic_stretch',
         label='Nonlinear solid: neo-Hookean and Mooney-Rivlin uniaxial stretch to 1.3',
