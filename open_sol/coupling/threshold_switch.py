@@ -13,6 +13,39 @@ LOGGED_SWITCHINGS = 6            # log lines per switch and run
 _CHATTER_ADVICE = ('set the on and off levels further apart (hysteresis), or let the switch act once (latching)')
 
 
+class StepMessages:
+    """What a step that may be taken back has to say is held back: the reports of the ModelChecks of the solvers'
+    domains, their runtime_warnings lists and their counts of unconverged solves. discard(): the step was taken back;
+    release(): what is left belongs to steps that stay."""
+
+    def __init__(self, solvers):
+        self._solvers = tuple(solvers)
+        checks = [getattr(getattr(solver, 'domain', None), 'model_check', None) for solver in self._solvers]
+        self._checks = list({id(check): check for check in checks if check is not None}.values())
+        self._logs = [(log, len(log)) for log in (vars(solver).get('runtime_warnings') for solver in self._solvers)
+                      if log is not None]   # append-only lists; a property tells the state of the moment
+        self._unconverged = [(solver, self._count(solver)) for solver in self._solvers
+                             if hasattr(solver, 'n_unconverged')]
+        for check in self._checks:
+            check.hold()
+
+    @staticmethod
+    def _count(solver) -> int:
+        return solver.n_unconverged - solver.n_unconverged_taken_back
+
+    def discard(self) -> None:
+        for check in self._checks:
+            check.discard()
+        for log, length in self._logs:
+            del log[length:]
+        for solver, count in self._unconverged:
+            solver.n_unconverged_taken_back = solver.n_unconverged - count
+
+    def release(self) -> None:
+        for check in self._checks:
+            check.release()
+
+
 class ThresholdSwitch:
     """One switch: read() -> watched value (None: not solved yet), watched = names of the physics it depends on. With
     both levels it turns off at off_level and on at on_level, from the side the other one lies on; latching: it leaves
@@ -65,8 +98,12 @@ class ThresholdSwitching:
     Located (every time-stepping physics steps at every tick and can repeat a step): a tick in which a watched value
     reaches its level is taken again up to that moment, the switch acts there, and the rest of the tick follows. The
     quasi-static physics and the couplings follow at the end of each step, so the watched value, the couplings and the
-    next step see one state. Otherwise the switches are judged at the end of the ticks at which every physics with a
-    stride has stepped, and act from there on: late by up to that span (`delay_ticks`)."""
+    next step see one state. A stepped physics that takes its inputs at the end of a step (`follows_inputs`: the
+    nonlinear solids, whose history needs the time, a linear solid with inertia) steps after the others,
+    on what they just reached; with the values of the step before, its answer would not depend on the length of the
+    step.
+    Otherwise the switches are judged at the end of the ticks at which every physics with a stride has stepped, and act
+    from there on: late by up to that span (`delay_ticks`)."""
 
     def __init__(self, runner, switches, followers, parameters, report):
         self.runner = runner
@@ -87,17 +124,28 @@ class ThresholdSwitching:
         """Decides where the switches act, and the order the quasi-static physics follow in."""
         physics, strides = self.runner.physics, self.runner.strides
         finite = {name: math.isfinite(solver.dt_limit()) for name, solver in physics.items()}
-        self._movers = [(name, solver) for name, solver in physics.items() if finite[name]]
         still = [name for name in physics if not finite[name]]
         self._couplings = [(coupling, int(coupling.every), read_physics(coupling),
                             written_physics(coupling, physics)) for coupling in self.runner.couplings]
         self._still = [(name, physics[name], strides[name]) for name in self._solve_order(still)]
+        led = [name for name in physics if finite[name] and getattr(physics[name], 'follows_inputs', False)]
+        self._movers = [(name, solver) for name, solver in physics.items() if finite[name] and name not in led]
+        self._led = []   # (name, solver, couplings that feed it from the physics that stepped before it)
+        stepped = {name for name, _ in self._movers}
+        for name in self._solve_order(led):
+            feeding = [coupling for coupling, every, sources, targets in self._couplings
+                       if every == 1 and name in targets and sources and sources <= stepped]
+            self._led.append((name, physics[name], feeding))
+            stepped.add(name)
+        self._stepped = [*self._movers, *((name, solver) for name, solver, _ in self._led)]
+        self._recorders = [term for coupling, *_ in self._couplings for term in getattr(coupling, 'terms', (coupling,))
+                           if hasattr(term, 'restore_step')]   # couplings that remember their last transfer
         self._still_names = frozenset(still)
         # a watched value of the time-stepping physics alone is there right after their step
-        self._follows = any(not switch.watched <= {name for name, _ in self._movers} for switch in self.switches)
+        self._follows = any(not switch.watched <= stepped for switch in self.switches)
         self.refusal = self._refusal()
         self.located = not self.refusal
-        self._judged_ticks = math.lcm(1, *(strides[name] for name, _ in self._movers))
+        self._judged_ticks = math.lcm(1, *(strides[name] for name, _ in self._stepped))
         self.delay_ticks = 0 if self.located else self._judged_ticks
 
     def _solve_order(self, still):
@@ -115,7 +163,7 @@ class ThresholdSwitching:
 
     def _refusal(self) -> str:
         strides = self.runner.strides
-        repeated = list(self._movers)
+        repeated = list(self._stepped)
         if self._follows:
             repeated += [(name, solver) for name, solver, _ in self._still]
         for name, solver in repeated:
@@ -144,6 +192,10 @@ class ThresholdSwitching:
         """The actions of a located tick (runner.tick_order): steps, couplings, quasi-static solves and what they
         feed."""
         for name, _ in self._movers:
+            yield True, name
+        for name, _, feeding in self._led:
+            for coupling in feeding:
+                yield False, coupling
             yield True, name
         after = tick + 1
         due = [coupling for coupling, every, _, _ in self._couplings if after % every == 0]
@@ -222,6 +274,12 @@ class ThresholdSwitching:
             with self._times.of(solver):
                 solver.step(begin, span)
         self.runner.t = end
+        for _, solver, feeding in self._led:
+            for coupling in feeding:
+                with self._times.of(coupling):
+                    coupling.apply(self.runner.physics)
+            with self._times.of(solver):
+                solver.step(begin, span)
         if self._follows:
             self._follow(end, whole)
 
@@ -277,8 +335,17 @@ class ThresholdSwitching:
 
     def _step_to_moment(self, begin, tick_end):
         """Steps from `begin` to the end of the tick, or to the first moment a switch reaches its level; returns the
-        time reached (self._values: the watched values there, self._near: which switches are at their level)."""
-        kept = [(solver, solver.step_state()) for _, solver in self._movers]
+        time reached (self._values: the watched values there, self._near: which switches are at their level). Only the
+        step that stays says something."""
+        self._messages = StepMessages(self.runner.physics.values())
+        try:
+            return self._located_step(begin, tick_end)
+        finally:   # also of a step that fails
+            self._messages.release()
+
+    def _located_step(self, begin, tick_end):
+        """_step_to_moment's search."""
+        kept = [(item, item.step_state()) for item in (*(solver for _, solver in self._stepped), *self._recorders)]
         if self._follows:
             kept += [(solver, solver.step_state()) for _, solver, _ in self._still]
         span = tick_end - begin
@@ -289,6 +356,7 @@ class ThresholdSwitching:
         crossing = [index for index, excess in enumerate(after) if excess >= 0.0]
         self._near = [excess >= 0.0 for excess in after]
         if not crossing or any(before[index] == -math.inf for index in crossing):   # none, or no value to start from
+            self._accept(kept)
             return tick_end
         scales = {index: max(after[index] - before[index], 1e-300) for index in crossing}
 
@@ -299,7 +367,7 @@ class ThresholdSwitching:
         here, value = span, at_high
         last_side = 0
         for retake in range(MAX_RETAKES):
-            if abs(value) <= MOMENT_TOLERANCE:
+            if abs(value) <= MOMENT_TOLERANCE or high - low <= MOMENT_TOLERANCE * span:
                 break
             if retake % 3 == 2:   # a jump or a bend: halve the bracket
                 target = 0.5 * (low + high)
@@ -321,14 +389,19 @@ class ThresholdSwitching:
                 low, at_low = here, value
                 at_high *= 0.5 if last_side == side else 1.0
             last_side = side
-        else:   # a jump of the value: its bracket is span / 2^(MAX_RETAKES / 3) or shorter
-            if here != high:
-                here = high
-                self._retake(kept, begin, here, tick_end, measure)
+        if abs(value) > MOMENT_TOLERANCE and here != high:   # a jump: the bracket is at most span / 2^(MAX_RETAKES / 3)
+            here = high
+            self._retake(kept, begin, here, tick_end, measure)
         excesses = self._excesses(self._values)
         self._near = [index in scales and excess >= -2.0 * MOMENT_TOLERANCE * scales[index] or excess >= 0.0
                       for index, excess in enumerate(excesses)]
+        self._accept(kept)
         return self._end(begin, here, tick_end)
+
+    def _accept(self, kept):
+        states = {id(item): state for item, state in kept}
+        for _, solver in self._stepped:
+            solver.accept_step(states[id(solver)])
 
     def _end(self, begin, span, tick_end):
         """begin + span, or the end of the tick when hardly anything is left of it."""
@@ -341,6 +414,7 @@ class ThresholdSwitching:
             solver.restore_step(state)
         if self._follows:
             self._follow(begin, False, again=True)
+        self._messages.discard()
 
     def _retake(self, kept, begin, span, tick_end, measure):
         self.retakes += 1

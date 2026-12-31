@@ -10,6 +10,8 @@ Rules:
 - The consequence says what the overridden run computes instead and what is unreliable in it.
 - A function without a build or domain (circuit, materials formulas) takes model_check=SCRIPT_STRICT, whose refusals
   name the argument instead of the solver setting.
+- A step that may be taken back reports nothing before it is accepted: hold() keeps the reports, discard() forgets those
+  of a step taken back (told anew when they come again), release() makes the others.
 - The builder hangs one ModelCheck per build on every mesh's domain (domain.model_check): each text once per build, in
   the build / run log and summary()['warnings']. model_check_of(domain) is STRICT without a build; a script sets
   domain.model_check = ModelCheck('warning') (reported as RuntimeWarning)."""
@@ -47,6 +49,19 @@ class ModelCheck:
         self._remember = remember
         self._override = override
         self._reported = set()
+        self._held = None   # [(text, key)] while hold() is on
+
+    def hold(self) -> None:
+        self._held = []
+
+    def discard(self) -> None:
+        self._reported.difference_update(key for _, key in self._held)
+        self._held.clear()
+
+    def release(self) -> None:
+        held, self._held = self._held, None
+        for text, _ in held:
+            self._report(text)
 
     def refuse(self, message, consequence, key=None) -> None:
         """Raise ValueError (level 'error'), or report message and consequence once per key (default: the text; give
@@ -69,7 +84,10 @@ class ModelCheck:
             return
         if self._remember:
             self._reported.add(key)
-        self._report(text)
+        if self._held is None:
+            self._report(text)
+        else:
+            self._held.append((text, key))
 
 
 STRICT = ModelCheck(remember=False)

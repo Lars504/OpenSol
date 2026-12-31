@@ -139,11 +139,12 @@ def _check_pull_in(results):
 
 # ---- parallel-plate pull-in with the electrostatics physics (2D and 3D) ----
 ES_PULL_IN_FRACTIONS = (0.5, 0.9)
+NONLINEAR_FRACTION = 0.9   # one run with nonlinear_solid (linear_elastic) in place of solid_mechanics
 ACTUATOR_FRACTION = 0.8
 ACTUATOR_WIDTH = 4e-6    # 3D: square plate of side ACTUATOR_WIDTH (uniform fields: the width does not matter)
 
 
-def electrostatic_pull_in_spec(fraction, three_d=False, title=None) -> ModelSpec:
+def electrostatic_pull_in_spec(fraction, three_d=False, title=None, solid_type=None) -> ModelSpec:
     """pull_in_spec with the electrostatics physics (eps_dc = 1 default: vacuum gap; the plate a 0 V terminal, the
     electrode face at fraction * V_pi) and electrostatic_solid_force; three_d: the same on a square plate of side
     ACTUATOR_WIDTH (tetrahedra, solid_mechanics_3d, sides slip in x and y)."""
@@ -151,7 +152,7 @@ def electrostatic_pull_in_spec(fraction, three_d=False, title=None) -> ModelSpec
     lateral = ('x_lo', 'x_hi', 'y_lo', 'y_hi') if three_d else ('x_lo', 'x_hi')
     bottom, anchor_face = ('z_lo', 'z_hi') if three_d else ('y_lo', 'y_hi')
     component = 'u_z' if three_d else 'u_y'
-    solid = PhysicsSpec('solid', SOLID_3D_TYPE if three_d else SOLID_TYPE, features=[
+    solid = PhysicsSpec('solid', solid_type or (SOLID_3D_TYPE if three_d else SOLID_TYPE), features=[
         FeatureSpec('anchor', 'fixed', [anchor_face]),
         FeatureSpec('tip_u', 'solid_probe', ['tip'], {'component': component})])
     mesh = PhysicsSpec('mesh', MESH_TYPE, settings={'stiffening': False}, features=[
@@ -199,11 +200,13 @@ def _deflection_result(results, runs):
 
 
 def _es_pull_in_runs():
-    return {f'r_{fraction:g}': electrostatic_pull_in_spec(fraction) for fraction in ES_PULL_IN_FRACTIONS}
+    return {**{f'r_{fraction:g}': electrostatic_pull_in_spec(fraction) for fraction in ES_PULL_IN_FRACTIONS},
+            'nonlinear': electrostatic_pull_in_spec(NONLINEAR_FRACTION, solid_type='nonlinear_solid')}
 
 
 def _check_es_pull_in(results):
-    return _deflection_result(results, {f'r_{fraction:g}': fraction for fraction in ES_PULL_IN_FRACTIONS})
+    return _deflection_result(results, {**{f'r_{fraction:g}': fraction for fraction in ES_PULL_IN_FRACTIONS},
+                                        'nonlinear': NONLINEAR_FRACTION})
 
 
 def _actuator_runs():
@@ -404,7 +407,8 @@ ALE_CASES = (
                      'and electrostatic_solid_force (Maxwell stress E (D . n) - (E . D) n / 2 from the field-side '
                      'elements on the deformed mesh): the stationary fixed point at V = '
                      f"{', '.join(f'{f:g}' for f in ES_PULL_IN_FRACTIONS)} V_pi against the stable root of "
-                     f'xi (1 - xi)^2 = (4 / 27) (V / V_pi)^2. Relative tolerance {PULL_IN_TOLERANCE:g}.'),
+                     f'xi (1 - xi)^2 = (4 / 27) (V / V_pi)^2, at {NONLINEAR_FRACTION:g} V_pi also with a '
+                     f'nonlinear_solid as the plate. Relative tolerance {PULL_IN_TOLERANCE:g}.'),
         specs=_es_pull_in_runs, check=_check_es_pull_in),
     SelfTestCase(
         name='ale_parallel_plate_actuator_3d', label='Moving mesh: 3D parallel-plate actuator (tetrahedra)',

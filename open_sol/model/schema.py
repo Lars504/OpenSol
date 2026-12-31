@@ -286,6 +286,7 @@ class FeatureType:
     # ((study types, sentence), ...): what the feature still does in studies outside result_studies, a full sentence in
     # plain words; without it the texts there read as if the feature did nothing. Only what is true in that study.
     effect_elsewhere: tuple = ()
+    point_advice: str = ''           # what to do instead, ending the selection error where a point was selected
 
     def result_applies(self, study, physics_name) -> bool:
         """False when the StudySpec runs another study than result_studies or does not solve the physics; True without

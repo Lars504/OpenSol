@@ -1,15 +1,16 @@
 """Coupling transforms of the moving mesh (coupling/definitions_ale.py builds the CouplingTerms): each calls a hook of
 its target and returns None (nothing injected into a slot), so the partners are duck-typed:
 
-- SolidDisplacementTransfer (solid_mechanics / solid_mechanics_3d -> moving_mesh): the solid's nodal u_x / u_y (/ u_z)
+- SolidDisplacementTransfer (solid_mechanics, nonlinear_solid, their 3D types -> moving_mesh): nodal u_x / u_y (/ u_z)
   (fem_field / lagrange_field, 0 off the solid) -> target.set_coupled_displacement (coupled_x / _y / _z of the mesh
   constraints);
 - MeshDeformationTransfer (moving_mesh -> coefficient / general / weak form PDE, electrostatics, electric_currents,
   electric_currents_ac, electric_currents_transient, heat): nodal_displacement() -> target.set_mesh_displacement (the
   target re-assembles on the deformed elements);
-- MaxwellStressTraction (coefficient_form_pde -> solid_mechanics, triangles): the electrostatic traction of the
-  potential u on the interface between the PDE's solved elements and the rest -> target.set_coupled_traction;
-- ElectrostaticForceTraction (electrostatics -> solid_mechanics / solid_mechanics_3d): the Maxwell stress of the
+- MaxwellStressTraction (coefficient_form_pde -> solid_mechanics, nonlinear_solid; triangles): the electrostatic
+  traction of the potential u on the interface between the PDE's solved elements and the rest ->
+  target.set_coupled_traction;
+- ElectrostaticForceTraction (electrostatics -> the same solids): the Maxwell stress of the
   electrostatics physics on the facets between the solid's elements and the solved non-solid elements ->
   target.set_coupled_traction.
 

@@ -23,7 +23,8 @@ from ...model.schema import (LOAD_PATH_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_S
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .constitutive import HYPERELASTIC, REDUCED
 from .contact import CONTACT_TOLERANCE
-from .definition_common import (CIJ_ONLY, DENSITY_PARAM, STIFFNESS_TENSOR_PROPERTIES, SYMMETRY_FEATURE,
+from .definition_common import (CIJ_ONLY, DENSITY_PARAM, POINT_CONSTRAINT_FEATURE, POINT_HOLD_ADVICE,
+                                STIFFNESS_TENSOR_PROPERTIES, SYMMETRY_FEATURE,
                                 background_context, material_issues, model_mirror_issues, plain_value,
                                 solid_part, solid_scalar_dofs, solid_share, solid_study,
                                 support_result, symmetry_issues, union_masks)
@@ -40,21 +41,24 @@ from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_t
 from .definition_object_surfaces import CUT_TEXT, roller_cut_issues
 from .definition_pressure_load import PRESSURE_FEATURE, pressure_load_feature
 from .definition_safety import derived_field_issues, safety_factor_feature
+from .definition_dynamics import INITIAL_VALUES_FEATURE, equilibrium_start_issues, initial_values_feature
 from .definition_load_path import LOAD_PATH_SCALES_PARAM
-from .definition_solid_load_path import (path_and_snap_memory, path_time_items,
-                                         snap_time_items, solid_path_issues, with_load_path)
+from .definition_point_hold import hold_points, point_constraint_feature
+from .definition_solid_load_path import (kept_step_items, path_and_snap_memory, path_time_items, shown_field_items,
+                                         snap_time_items, solid_path_issues, switching_work, with_load_path)
 from .definition_unset import solid_unset_values
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .materials import OPTIONAL_STIFFNESS_SCHEMA, OPTIONAL_STIFFNESS_SCHEMA_3D
-from .nonlinear_solid import (DYNAMIC_INTEGRATIONS, ELEMENT_OUTPUTS, FIELD_INFOS, SOURCE_SLOTS, TIME_INTEGRATIONS,
-                              NonlinearSolidPhysics)
+from .nonlinear_solid import (DYNAMIC_INTEGRATIONS, ELEMENT_OUTPUTS, FIELD_INFOS, NODAL_OUTPUTS, SOURCE_SLOTS,
+                              TIME_INTEGRATIONS, NonlinearSolidPhysics)
+from .nonlinear_state import INITIAL_STATES, INITIAL_VALUES, STATIC_EQUILIBRIUM, published_fields
 from .plate_shell_dynamics import RAYLEIGH_CONSEQUENCE
 from .fatigue import FATIGUE_FIELD_INFOS
 from .safety import SAFETY_FIELD_INFOS
 from .solver_common import SupportRegion
 
 NONLINEAR_SOLID_TYPE_NAME = 'nonlinear_solid'
-_SUPPORT_FEATURES = ('fixed', 'roller', SYMMETRY_FEATURE, 'displacement', SPRING_FEATURE)
+_SUPPORT_FEATURES = ('fixed', 'roller', SYMMETRY_FEATURE, 'displacement', SPRING_FEATURE, POINT_CONSTRAINT_FEATURE)
 # features acting on selected outer faces: none may share a face with the solid's own symmetry feature
 _FACE_FEATURES = ('fixed', 'roller', 'displacement', 'boundary_load', PRESSURE_FEATURE, SPRING_FEATURE,
                   *(feature.name for feature in CONTACT_FEATURES))
@@ -97,8 +101,10 @@ _SETTINGS = (
           choice_labels=(('quasi_static', 'Quasi-static (no inertia)'), ('newmark', 'Newmark (average acceleration)'),
                          ('generalized_alpha', 'Generalized-alpha')),
           help='time_dependent study only (stationary: a load-stepped equilibrium). quasi_static: equilibrium at the '
-               'end of every step (history and creep advance). newmark: implicit dynamics with the consistent mass '
-               '(rho > 0 on every solid element), average acceleration (gamma 1/2, beta 1/4: no numerical damping). '
+               'end of every step (history and creep advance); where it ends inside a step, a strongly damped motion '
+               'carries the body to the next one (snap-through, told with its moment). newmark: implicit dynamics with '
+               'the consistent mass (rho > 0 on every solid element), average acceleration (gamma 1/2, beta 1/4: no '
+               'numerical damping). '
                'generalized_alpha: Chung-Hulbert, second order, damping the highest frequencies by rho_infinity. '
                'Rayleigh damping C = rayleigh_alpha M + rayleigh_beta K0 (K0: the tangent at the reference state) in '
                'both dynamic schemes.',
@@ -127,16 +133,19 @@ _SETTINGS = (
                '(rayleigh_alpha brakes every motion).',
           tip='Stiffness-proportional damping; also brakes bodies that turn far.'),
     Param('load_steps', 'int', 1, label='Load steps', min=1, max=10000,
-          help='Stationary study: equal increments of every load, prescribed displacement and contact plane motion '
-               '(path-dependent models follow the ramp). Each increment is halved recursively where Newton fails. A '
-               'warning says when the body snapped inside an increment (load factor, size of the jump) or stands on an '
+          help='Stationary study (and initial_state static_equilibrium): equal increments of every load, '
+               'prescribed displacement and contact plane motion (path-dependent models follow the ramp). Each '
+               'increment is halved recursively where Newton fails. A warning says when the body '
+               'snapped inside an increment (load factor, size of the jump) or stands on an '
                'unstable equilibrium (hyperelastic laws); more steps cannot carry it over the end of an equilibrium, a '
                'load_path study can. In a sweep with continue_previous the ramp starts at the previous value.',
           tip='How many increments a stationary solve ramps the loads in.'),
     Param('tolerance', 'float', 1e-8, label='Newton tolerance', unit='1', min=0.0, min_exclusive=True,
           help='Converged when |R_free| <= tolerance x max(|f_int|, |f_ext|, |f_contact|, |inertia|) over all dofs '
                '(and at least the solve\'s first |R_free|), or when an update moved no node by more than 1e-14 x the '
-               'largest node coordinate (the residual is at its round-off floor, e.g. under stiff contact).',
+               'largest node coordinate (the residual is at its round-off floor, e.g. under stiff contact). It also '
+               'decides how late a snap-through is found, because the forces nearly balance close to the end of an '
+               'equilibrium: a bimetal disc snapped 2 K late at 1e-6, 0.03 K at 1e-8, below 0.001 K at 1e-10.',
           tip='Relative residual at which Newton stops.'),
     Param('max_iterations', 'int', 25, label='Newton iterations', min=1, max=1000,
           help='Newton iterations per increment before it is halved.', tip='Newton iterations per increment.'),
@@ -155,6 +164,20 @@ _SETTINGS = (
                'largest pressure, that ends the rounds (friction: |F_t| / F_n of gross sliding is mu to about this).',
           tip='Relative pressure change at which the contact loop stops.'),
     LOAD_PATH_SCALES_PARAM,
+    Param('initial_state', 'choice', INITIAL_VALUES, label='Initial state', choices=INITIAL_STATES,
+          choice_labels=((INITIAL_VALUES, 'Initial values (rest unless set)'),
+                         (STATIC_EQUILIBRIUM, 'Static equilibrium of the start loads')),
+          visible_if=_DYNAMIC_VISIBLE,
+          help='time_dependent study with inertia. initial_values: displacement and velocity from the initial_values '
+               'features, 0 elsewhere (the undeformed body at rest). A load, a pressure, a prescribed displacement or '
+               'a temperature that is already there at t = 0 then acts as a shock and the body swings about its '
+               'equilibrium (a warning says so). static_equilibrium: first the static equilibrium under every input '
+               'at t = 0 (loads, held values, temperature and swelling of features and couplings), ramped over '
+               'load_steps increments as in a stationary study, snap-through reported; then the motion starts from '
+               'there, at rest or with the velocity of the initial_values features (no initial displacement then). '
+               'Creep has not acted yet and viscoelastic laws are relaxed. A sample of the probes at t = 0 shows it.',
+          tip='How the body starts moving: undeformed, so that a load or heat already there hits it suddenly, or in '
+              'balance with everything that acts at the start.'),
 )
 
 _RHO_PARAM = replace(
@@ -205,6 +228,12 @@ def _apply_roller(ctx, solver, feature_spec, values, selection):
                                                                     else {'u_y': 0.0}))
              for face in selection.outer_faces]
     return _support(solver, feature_spec, union_masks(masks))
+
+
+def _apply_point_constraint(ctx, solver, feature_spec, values, selection):
+    return hold_points(ctx, solver, feature_spec, selection,
+                       lambda nodes: solver.hold_nodes(nodes, *(_time_function(ctx, values[f'u_{axis}'])
+                                                                for axis in ('x', 'y'))))[0]
 
 
 def _apply_displacement(ctx, solver, feature_spec, values, selection):
@@ -303,8 +332,15 @@ def _time_displacement(name, axis):
 _SUPPORT_TEXT = ("Result 'table' [feature, F_x, F_y] (extras F_x, F_y): the force the support exerts on the solid at "
                  'the end of the last solve (internal minus external and contact forces, with dynamics the inertia '
                  'and damping forces, summed over its held dofs), N/m per m of depth, N axisymmetric.')
+FIELD_PLACE_TEXT = (
+    'Every field is a function of the material point: values are stored and shown at its place in the undeformed body, '
+    'also where a material expression of another physics reads them (structure_u_x, one value per element). A physics '
+    'that lives in the space the body moves through (a gap, a gas, light) needs the moved mesh instead: '
+    'solid_moving_mesh hands the displacement on and moving_mesh_deformation solves on the deformed mesh, right at any '
+    'displacement as long as the mesh does not fold; electrostatic_solid_force returns the force.')
 _FEATURES = with_load_path((
     FeatureType('fixed', 'Fixed', 'boundary_condition', 'boundary', result_kind='table',
+                point_advice=POINT_HOLD_ADVICE,
                 summary='Clamps the selected edges: they cannot move.',
                 description='u_x = u_y = 0 on every dof of the selected outer faces / object outlines. '
                             f'{CUT_TEXT} {_SUPPORT_TEXT}',
@@ -315,7 +351,8 @@ _FEATURES = with_load_path((
                 description=f'Normal displacement 0 on outer faces (u_x on x faces, u_y on y faces). {_SUPPORT_TEXT}',
                 apply=_apply_roller, result=_support_result, grids=(TRIANGLE_MESH,)),
     symmetry_feature(TRIANGLE_MESH, _apply_roller, _support_result, _SUPPORT_TEXT),
-    FeatureType('displacement', 'Displacement', 'boundary_condition', 'boundary', result_kind='table',
+    FeatureType('displacement', 'Displacement', 'boundary_condition', 'boundary',
+                result_kind='table', point_advice=POINT_HOLD_ADVICE,
                 params=(_time_displacement('u_x', 'x'), _time_displacement('u_y', 'y')),
                 summary='Moves the selected edges by a given (possibly time-dependent) displacement.',
                 description='Prescribed u_x and / or u_y (empty = free; expressions of time t evaluated at the end of '
@@ -361,10 +398,24 @@ _FEATURES = with_load_path((
     elastic_layer_feature(TRIANGLE_MESH),
     cohesive_interface_feature(TRIANGLE_MESH),
     *fatigue_features(TRIANGLE_MESH, 2, nonlinear=True),
+    initial_values_feature((TRIANGLE_MESH,), 'xy'),
+    point_constraint_feature(TRIANGLE_MESH, (_time_displacement('u_x', 'x'), _time_displacement('u_y', 'y')),
+                             _apply_point_constraint, _support_result, _SUPPORT_TEXT),
 ), TRIANGLE_MESH, 'N per m of depth, axisymmetric N of the whole ring, F_x the sum of the radial forces')
 
 
 # ---- validation ----
+def start_issues(vctx, physics_spec, settings_values) -> list:
+    """Of both nonlinear solids: initial_values features outside a run with inertia, an initial displacement beside
+    static_equilibrium."""
+    if vctx.study_type == TIME_DEPENDENT_STUDY and settings_values.get('time_integration') in DYNAMIC_INTEGRATIONS:
+        return equilibrium_start_issues(physics_spec, settings_values)
+    return [Issue('error', feature_path(physics_spec, feature),
+                  f'initial_values needs time_integration {" or ".join(DYNAMIC_INTEGRATIONS)} in a '
+                  f'{TIME_DEPENDENT_STUDY} study: a body without inertia follows its loads at once')
+            for feature in physics_spec.features if feature.enabled and feature.type == INITIAL_VALUES_FEATURE]
+
+
 def _validate(vctx, physics_spec, settings_values):
     """Supports, stiff materials, densities of the dynamic schemes, settings a study does not read."""
     vctx = background_context(vctx, physics_spec)
@@ -397,6 +448,7 @@ def _validate(vctx, physics_spec, settings_values):
             issues.append(Issue('info', path, f'time_integration {time_integration} is read only by a '
                                               f'{TIME_DEPENDENT_STUDY} study (this one solves a load-stepped '
                                               'equilibrium)'))
+    issues.extend(start_issues(vctx, physics_spec, settings_values))
     issues.extend(law_issues(vctx, physics_spec, settings_values, path))
     finite = sorted({model for model, _, _ in used_laws(physics_spec, settings_values) if model in HYPERELASTIC})
     if finite and element_order(settings_values) == 1:
@@ -421,7 +473,8 @@ def _create(ctx, physics_spec, values):
         contact_iterations=values['contact_iterations'], contact_tolerance=values['contact_tolerance'],
         linear_solver=ctx.solvers(physics_spec.name).get('linear'),
         reference_temperature=values['reference_temperature'],
-        temperature_factors=factors, load_path_scales=values['load_path_scales'])
+        temperature_factors=factors, load_path_scales=values['load_path_scales'],
+        initial_state=values['initial_state'])
 
 
 # ---- estimates ----
@@ -438,6 +491,14 @@ def _counts(settings_values, mesh, spec) -> tuple:
 
 def _stepping(context, settings_values) -> bool:
     return context.spec.study.type == TIME_DEPENDENT_STUDY
+
+
+def start_increments(context, settings_values) -> float:
+    """Load steps of the static equilibrium a run with inertia starts from (0: none)."""
+    if (_stepping(context, settings_values) and settings_values.get('time_integration') in DYNAMIC_INTEGRATIONS
+            and settings_values.get('initial_state') == STATIC_EQUILIBRIUM):
+        return float(settings_values.get('load_steps') or 1)
+    return 0.0
 
 
 def _contact_features(context) -> list:
@@ -494,6 +555,11 @@ def _memory_estimate(settings_values, mesh, context):
     superlu_bytes = int(_FILL_FACTOR * host_real_lu_bytes(unknowns, 2))
     host_items.extend(path_and_snap_memory('nonlinear solid', context, settings_values, unknowns, entries, points,
                                            REDUCED, superlu_bytes))
+    host_items.extend(kept_step_items('nonlinear solid', context, settings_values, unknowns, points, REDUCED))
+    full_dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
+    shown, handed = shown_field_items('nonlinear solid', context, int(mesh.n_elements), full_dofs,
+                                      len(ELEMENT_OUTPUTS), len(NODAL_OUTPUTS))
+    host_items.extend(shown)
     back_end = linear_back_end(context, unknowns)
     on_gpu = context.spec.solver_defaults.backend != 'cpu'
     fill = factor_fill(mesh, order, unknowns, 2, part=solid_part(context.spec, mesh, settings_values))
@@ -503,7 +569,7 @@ def _memory_estimate(settings_values, mesh, context):
         host_items.extend(host_factor_items(back_end, 'SuperLU factor of the tangent (float64, heuristic)',
                                             superlu_bytes, unknowns, entries,
                                             fill=fill))
-    return MemoryEstimate.from_items(host_items=tuple(host_items), run_items=tuple(run_items),
+    return MemoryEstimate.from_items(host_items=tuple(host_items), run_items=(*run_items, *handed),
                                      transient_items=tuple(transient_items), **cudss_external(factors))
 
 
@@ -532,15 +598,24 @@ def _time_estimate(settings_values, mesh, context):
         items.append(te.TimeItem('nonlinear solid: tangent pattern of changed contact candidates', 'setup', increments,
                                  'guess', (te.HostStream(rebuild_bytes), te.PythonCalls(FEM_ASSEMBLY_CALLS)),
                                  per_step=stepping))
-    items.extend(snap_time_items('nonlinear solid', context, settings_values, unknowns, increments, 2,
-                                 _FILL_FACTOR, stepping))
+    ramp = start_increments(context, settings_values)   # of the equilibrium a run with inertia starts from
+    if ramp:
+        items.append(replace(items[0], label='nonlinear solid: Newton assembly of the start equilibrium',
+                             count=ramp * iterations, per_step=False, counter=()))
+    items.extend(snap_time_items('nonlinear solid', context, settings_values, unknowns, ramp or increments, 2,
+                                 _FILL_FACTOR, stepping and not ramp))
     items.extend(path_time_items('nonlinear solid', context, unknowns, items[0].ops, 2, _FILL_FACTOR))
     dt_limit = float(settings_values.get('time_step') or math.inf) if stepping else math.inf
-    return te.combine((te.TimeEstimate(tuple(items), dt_limit=dt_limit), context.solver_work(
-        'linear', unknowns=float(unknowns), nnz=float(entries), value_bytes=FLOAT64_BYTES, dimensions=2,
-        solves=iterations, solves_kind='guess', factorizations=iterations, factorizations_kind='guess',
-        per_step=stepping, factorizations_per_step=stepping, plans=increments if pairs else 1.0,
-        plans_per_step=stepping and pairs, factor_scale=_FILL_FACTOR, solve_scale=_FILL_FACTOR)))
+    linear = dict(unknowns=float(unknowns), nnz=float(entries), value_bytes=FLOAT64_BYTES, dimensions=2,
+                  solves_kind='guess', factorizations_kind='guess', factor_scale=_FILL_FACTOR,
+                  solve_scale=_FILL_FACTOR)
+    work = [context.solver_work('linear', solves=iterations, factorizations=iterations, per_step=stepping,
+                                factorizations_per_step=stepping, plans=increments if pairs else 1.0,
+                                plans_per_step=stepping and pairs, **linear)]
+    if ramp:
+        work.append(context.solver_work('linear', solves=ramp * iterations, factorizations=ramp * iterations,
+                                        plans=0.0, **linear))
+    return te.combine((te.TimeEstimate(tuple(items), dt_limit=dt_limit, not_estimated=switching_work(context)), *work))
 
 
 def _build_time_estimate(settings_values, mesh, context, shapes):
@@ -591,7 +666,8 @@ NONLINEAR_SOLID = PhysicsType(
                 'work density int sigma : d eps_in (solid_average: its mean over domains; with kinematic hardening '
                 'the stored part counts; viscoelastic: the energy its branches dissipate), the degree of cure and the '
                 'temperature change per element; fatigue life '
-                '(cycle_fatigue, stress_fatigue, history_fatigue). A coupled time_dependent run uses '
+                '(cycle_fatigue, stress_fatigue, history_fatigue). ' + FIELD_PLACE_TEXT + ' A coupled time_dependent '
+                'run uses '
                 'the temperature of the heat physics one step earlier (first order in the time step; a quasi_static '
                 'run ends with its last step taken again up to the final temperature); the coupling '
                 'solid_heat_inelastic_work returns the heat of the inelastic work. Not here: plane '
@@ -606,6 +682,7 @@ NONLINEAR_SOLID = PhysicsType(
     material_schema={'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0, **EXPANSION_SCHEMA},
     optional_material_schema=dict(OPTIONAL_STIFFNESS_SCHEMA),
     source_slots=SOURCE_SLOT_DOCS,
+    state_fields=published_fields(FIELD_INFOS.values()),
     output_fields=(*FIELD_INFOS.values(), *SAFETY_FIELD_INFOS.values(), *FATIGUE_FIELD_INFOS.values()),
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, LOAD_PATH_STUDY),
     continues_sweep=True,

@@ -43,8 +43,11 @@ STRONG_LAYER_TEXT = (
     'A plate or beam that runs into the layer: a thin, strong layer (beta well above 1) lets evanescent guided waves '
     'whose phase runs backward grow in it, which gives modes a wrong or a negative Q. Thicken the layer (pml_cells) '
     'until Q no longer changes; a pml_reflection of 1e-3 needs less thickness.')
+POINT_CONSTRAINT_FEATURE = 'point_constraint'   # definition_point_hold.py
+POINT_HOLD_ADVICE = ('To hold a single point of the solid use the feature point_constraint (triangle and '
+                     'tetrahedron meshes)')
 SUPPORT_FEATURES = frozenset({'fixed', 'roller', SYMMETRY_FEATURE, 'displacement', 'fixed_domain',
-                              'prescribed_displacement_domain', 'spring_support'})
+                              'prescribed_displacement_domain', 'spring_support', POINT_CONSTRAINT_FEATURE})
 RIGID_CONNECTOR_FEATURE = 'rigid_connector'   # its prescribed components hold the solid too (support_holders)
 LOAD_FEATURES = frozenset({'boundary_load', 'body_force', 'temperature_change', 'acceleration_load',
                            'centrifugal_load'})

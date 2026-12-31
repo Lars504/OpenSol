@@ -231,7 +231,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         self.frequency_points = []       # frequency_response.FrequencyPoint per solved frequency, in solve order
         self.boundary_terms = []         # driven_terms3d.ElasticBoundaryTerm3D (waveguide ports), apply order
         self.scattering_records = []     # driven_terms3d.ScatteringRecord3D per solved frequency, in solve order
-        self.runtime_warnings = []       # append-only (boundary-term warnings per frequency); the studies log them
+        self._driven_warnings = []       # append-only (boundary-term warnings per frequency): runtime_warnings
         self.finalize_warnings = []
         self.finalize_notes = []         # info lines the builder logs: the assembly time by part
         self._assembly_seconds = {}      # part -> wall s of the last _assemble
@@ -1511,7 +1511,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
     def _solve_boundary_terms(self, omega) -> None:
         """Every boundary term prepared at omega [rad/s], their excitation loads solved as one block on the factor of
         this frequency's column-0 solve (HarmonicSystem.solve_block), the ScatteringRecord3D appended and its warnings
-        added to runtime_warnings (driven_terms3d header)."""
+        added to _driven_warnings (driven_terms3d header)."""
         if self.piezoelectric or self.formulation == MIXED or self.harmonic_coupling is not None:
             raise ValueError(f'{self._label()}: boundary terms (waveguide ports) need the elastic displacement '
                              'frequency response solved alone (no piezoelectric, formulation mixed or acoustic '
@@ -1540,7 +1540,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
                      else np.zeros((n_vector, 0), dtype=np.complex128))
         record = scattering_record(terms, omega, solutions, owners, model_check=model_check_of(self.domain))
         self.scattering_records.append(record)
-        self.runtime_warnings.extend(record.warnings)   # each text names its frequency
+        self._driven_warnings.extend(record.warnings)   # each text names its frequency
 
     def _show_frequency_response(self, solution, omega):
         """Show a response over every unknown (mixed: x = [u; p], the pressure unknowns on the operators' space)."""

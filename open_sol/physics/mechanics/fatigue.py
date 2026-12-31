@@ -17,6 +17,7 @@ the counting: fatigue_laws.py."""
 # The sign of a scalar: signed_von_mises takes that of the trace, signed_max_principal is the principal stress of the
 # largest magnitude. Both flip at random in a state near pure shear and then count cycles that do not exist, or halve
 # real ones; the largest such value per point is kept and reported (a stress component has no such ambiguity).
+import copy
 import math
 from typing import NamedTuple
 
@@ -137,6 +138,13 @@ class CycleFatigue:
         self._time, self._last = 0.0, None   # the last sample (None: the undeformed state, 0, at t = 0)
         self._ends, self._captured = [], 0   # the last three cycle ends, how many there were
         self._before = None   # (_time, _last, _ends, _captured) before the last sample
+
+    def recorded(self) -> tuple:
+        """The history so far, for put_back (a step taken back)."""
+        return self._time, self._last, self._ends, self._captured, self._before   # none is changed in place
+
+    def put_back(self, recorded) -> None:
+        self._time, self._last, self._ends, self._captured, self._before = recorded
 
     def _select(self, physics) -> None:
         volumes = physics.element_volumes()
@@ -274,6 +282,15 @@ class StressFatigue:
     def reset(self) -> None:
         self._counter = self._pending = self._ambiguous = self._evaluated = None
         self._first_time = self._time = None
+
+    def recorded(self) -> tuple:
+        """The history so far, for put_back (a step taken back)."""
+        return copy.deepcopy((self._counter, self._ambiguous)), (self._pending, self._first_time, self._time)
+
+    def put_back(self, recorded) -> None:
+        self._counter, self._ambiguous = copy.deepcopy(recorded[0])
+        self._pending, self._first_time, self._time = recorded[1]
+        self._evaluated = None
 
     def _scalar(self, physics) -> tuple:
         """signed_stress at the selected points of the shown state."""

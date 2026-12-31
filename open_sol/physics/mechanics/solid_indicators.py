@@ -175,6 +175,9 @@ def nonlinear_solid_indicator(solver) -> np.ndarray:
     for facets, *functions in solver._tractions:
         functions = functions[0] if volumetric else functions
         known.add_traction(facets, [float(function(t)) for function in functions])
+    if solver._coupled_traction is not None:
+        facets, values = solver._coupled_traction
+        known.add_traction(facets, np.stack([np.asarray(value, dtype=np.float64) for value in values], axis=1))
     for contact in solver.contacts:
         if isinstance(contact, PressureLoad):
             known.add_pressure_load(contact)

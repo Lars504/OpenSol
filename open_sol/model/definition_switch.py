@@ -195,8 +195,10 @@ THRESHOLD_SWITCH = FeatureType(
                 'The moment is found inside the time step: a step in which the watched value reaches the level is '
                 'taken again up to that moment, the switch acts, and the rest of the step follows, so on and off '
                 'times converge at the order of the time integration. This needs every physics that steps in time to '
-                'step at every time step (every = 1) and to be able to repeat a step (heat transfer); quasi-static '
-                'physics and couplings then follow at the end of each step. In other models the switch acts at the '
+                'step at every time step (every = 1) and to be able to repeat a step (heat transfer, solids); '
+                'quasi-static physics and couplings then follow at the end of each step. When the watched value jumps '
+                "because a solid snaps through, the solid's Newton tolerance decides how late the snap is found "
+                '(a bimetal disc: 2 K late at 1e-6, 0.03 K at 1e-8). In other models the switch acts at the '
                 'end of the step in which the level is reached (with strides: at the next common step), and a '
                 'warning names the delay. A level crossed and crossed back within one step is not seen. Studies other '
                 "than time_dependent keep the initial state. Result 'xy': state (0 / 1) versus time; numbers for "

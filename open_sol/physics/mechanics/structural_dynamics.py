@@ -310,6 +310,9 @@ class LinearDynamics:
                 'dissipated_energy': self.dissipated * depth}
 
 
+STEPPED = ('u', 'v', 'a', 'load', 'time', 'dissipated')   # of LinearDynamics: what the next step starts from
+
+
 class DynamicSolid:
     """Mixin of SolidMechanicsFEMPhysics / SolidMechanicsFEMPhysics3D (module header). The solver calls
     _init_dynamics(dynamics) before its prepare, _reset_dynamics() in prepare, _dynamic_step(t, dt) first in step
@@ -562,8 +565,14 @@ class DynamicSolid:
         return total.tocsr()
 
     def _publish_dynamic(self) -> None:
-        """Show the integrator state: system unknown / load / held-row residual (reactions), outputs pending, the rate
-        fields in _nodal, probes at its time."""
+        """Show the integrator state, probes at its time."""
+        self._show_dynamic()
+        self._loads_dirty = False
+        self._record_probes(self._integrator.time, False)
+
+    def _show_dynamic(self) -> None:
+        """The integrator state as the shown one: system unknown / load / held-row residual (reactions), outputs
+        pending, the rate fields in _nodal."""
         integrator = self._integrator
         system = self.system
         system.accept_solution(integrator.u.reshape(-1, system.components), integrator.load,
@@ -573,8 +582,11 @@ class DynamicSolid:
         self.selected_resonance = None
         self._write_outputs()
         self._nodal.update(self._rate_nodal())
-        self._loads_dirty = False
-        self._record_probes(integrator.time, False)
+
+    @property
+    def follows_inputs(self) -> bool:
+        """A step balances the loads of its end (coupling.threshold_switch lets the physics that feed it step first)."""
+        return self.dynamics is not None
 
     def _rate_nodal(self) -> dict:
         """{v_* / a_*: host full-map nodal values} of the integrator state (_dynamic_nodal per dimension)."""

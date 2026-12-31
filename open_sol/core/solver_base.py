@@ -80,6 +80,11 @@ class PhysicsSolver(ABC):
         (dt_limit inf) must solve the same state again from the same inputs, whatever it solved in between."""
         return 'its solver cannot take a step back'
 
+    @property
+    def follows_inputs(self) -> bool:
+        """A step balances the inputs of its end, so the physics that feed it step first where steps are taken back."""
+        return False
+
     def step_state(self):
         """What restore_step needs to take back the steps made after this call (inputs excluded: sources, materials
         and drives stay as they are); on the run backend, never a host copy of device arrays."""
@@ -88,6 +93,12 @@ class PhysicsSolver(ABC):
     def restore_step(self, state) -> None:
         """Back to step_state's state, probe samples included; `state` stays usable for another call."""
         raise NotImplementedError(f'{type(self).__name__}: {self.repeat_refusal()}')
+
+    def accept_step(self, state) -> None:
+        """The step made since step_state gave `state` stays: a message that its repeats left out is made now.
+        Changes no result."""
+
+    n_unconverged_taken_back = 0   # of n_unconverged: solves of steps taken back, which nobody is told of
 
     def scalars(self) -> dict:
         """{name: float} of the current solution (PhysicsType.scalar_outputs names; derived values read them as

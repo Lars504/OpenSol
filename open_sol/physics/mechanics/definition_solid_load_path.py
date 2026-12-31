@@ -1,12 +1,14 @@
 """The load_path study of the nonlinear solids (nonlinear_solid, nonlinear_solid_3d; solid_load_path.py): the switch
 constant_load of the load features, the equilibrium_path feature, validation, and the estimate items of the path and of
 the snap search (snap_through.py, continued_solid.py)."""
+import re
 from dataclasses import replace
 from functools import wraps
 
 from ...core import time_estimate as te
-from ...core.memory_estimate import FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES
+from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES
 from ...model.schema import (LOAD_PATH_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, Issue, Param, feature_path)
+from ...model.switches import model_switches
 from .constitutive import FULL, HYPERELASTIC, initial_history
 from .definition_common import plain_value
 from .definition_constant_loads import CONSTANT_LOAD
@@ -111,7 +113,8 @@ def _snaps_watched(context, settings_values, curved_features) -> bool:
     """SnapThrough._may_snap from the model data, in a solve that ramps the loads."""
     study = context.spec.study.type
     if study not in (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, LOAD_PATH_STUDY) or (
-            study == TIME_DEPENDENT_STUDY and settings_values.get('time_integration') != 'quasi_static'):
+            study == TIME_DEPENDENT_STUDY and settings_values.get('time_integration') != 'quasi_static'
+            and settings_values.get('initial_state') != 'static_equilibrium'):
         return False
     return bool(curved_features) or any(model in HYPERELASTIC
                                         for model, _, _ in used_laws(context.physics_spec, settings_values))
@@ -157,6 +160,36 @@ def path_and_snap_memory(what, context, settings_values, unknowns, entries, poin
         items.append((f'{what}: tangent of the load path and its scaled copy (host CSR)',
                       2 * FLOAT64_CSR_ENTRY_BYTES * entries))
     return items
+
+
+def kept_step_items(what, context, settings_values, unknowns, points, columns) -> list:
+    """Host items of a solid that steps in time beside threshold switches: the start of the running step
+    (nonlinear_state.step_state: point data and six vectors), kept until the next one."""
+    if context.spec.study.type != TIME_DEPENDENT_STUDY or not model_switches(context.spec):
+        return []
+    state = (columns + 9 + _history_floats(context, settings_values)) * points + 6 * unknowns
+    return [(f'{what}: start of the time step kept for threshold switches (host)', FLOAT64_BYTES * int(state))]
+
+
+def switching_work(context) -> tuple:
+    """What the run-time estimate leaves out beside threshold switches."""
+    if context.spec.study.type != TIME_DEPENDENT_STUDY or not model_switches(context.spec):
+        return ()
+    return ('switchings of the threshold switches (each takes about 2 to 4 more time steps to find its moment, up to '
+            '12 where the solid snaps)',)
+
+
+def shown_field_items(what, context, elements, full_dofs, element_outputs, nodal_outputs) -> tuple:
+    """(host items, run-backend items): the output fields of the shown state (float64, on every mesh element / dof)
+    and the per-element float32 arrays of those another physics reads (state())."""
+    spec, name = context.spec, context.physics_spec.name
+    host = [(f'{what}: output fields of the shown state (host float64)',
+             FLOAT64_BYTES * (element_outputs * elements + nodal_outputs * full_dofs))]
+    words = set(re.findall(r'\w+', repr((spec.materials, spec.physics, spec.couplings))))
+    published = context.registry.physics_type(context.physics_spec.type).state_fields
+    read = [info.name for info in published if info.name in words or f'{name}_{info.name}' in words]
+    return host, ([(f'{what}: fields handed to other physics (float32 per element)',
+                    FLOAT32_BYTES * len(read) * elements)] if read else [])
 
 
 def snap_time_items(what, context, settings_values, unknowns, increments, dimensions, solve_scale, per_step) -> tuple:

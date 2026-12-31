@@ -26,11 +26,13 @@ from .interface_solids import LinearSurfaceTerms
 from .materials import (EXPANSION_ARRAYS, LOSS_ARRAYS, MECHANICAL_SCHEMA, PHOTOELASTIC_ARRAYS, SOLVER_PRECISIONS,
                         STIFFNESS_ARRAYS, lame_coefficients, lame_from_moduli)
 from .nonlinear_start import LAST_START, MAX_STEP_CUTS, solve_from_start
+from .point_hold import PointHolds
 from .safety import UTILISATION, element_utilisation, require_solution
 from .solid_design import SolidDesign
 from .solid_outlines import SolidOutlines
 from .stress_measures import STRESS_COMPONENTS_2D, STRESS_MEASURES_2D, plane_measure
 from .sweep_state import SweptSolid
+from .structural_dynamics import STEPPED
 from .tangent_update import newton_proposer
 from .thermoelastic import gas_inverses
 from .viscoelastic import DISPLACEMENT, MIXED, element_moduli, group_indices, harmonic_parts, parameter_groups
@@ -188,7 +190,7 @@ def _copy_or_none(array):
 
 
 class FEMSolidCommon(SplitLoads, LinearSurfaceTerms, GasFilmSolver, SolidDesign, SolidOutlines, SweptSolid,
-                     HostInputCache, DrivenPowerRecords):
+                     HostInputCache, DrivenPowerRecords, PointHolds):
     """The FEM solids' shared layer (SolidMechanicsFEMPhysics on triangles, SolidMechanicsFEMPhysics3D on tetrahedra):
     records and Newton reporting, element masks / values, the temperature change, density and loss reads, the loads
     flag, and the template methods of both kinds (relaxed Lame pair, viscoelastic moduli and group terms, harmonic
@@ -373,10 +375,11 @@ class FEMSolidCommon(SplitLoads, LinearSurfaceTerms, GasFilmSolver, SolidDesign,
     def dt_limit(self) -> float:
         return math.inf
 
-    # --- steps taken back (PhysicsSolver.repeat_refusal): the linear static state follows from the inputs alone ---
+    # --- steps taken back (PhysicsSolver.repeat_refusal): the linear static state follows from the inputs alone, a
+    # moving one also from the vectors of its last step ---
     def repeat_refusal(self) -> str:
-        if self.transient_coupling is not None or math.isfinite(self.dt_limit()):
-            return 'a solid that moves in time cannot take a step back'
+        if self.transient_coupling is not None:
+            return 'a solid that steps together with a fluid or a film cannot take a step back'
         for name, what in (('geometric_nonlinearity', 'geometric nonlinearity'),
                            ('electrostatic_bias', 'an electrostatic bias'), ('process_steps', 'process steps')):
             if getattr(self, name, None):
@@ -384,10 +387,27 @@ class FEMSolidCommon(SplitLoads, LinearSurfaceTerms, GasFilmSolver, SolidDesign,
         return ''
 
     def step_state(self):
-        return probe_counts(self.probes)
+        """Probe samples and fatigue counts; a moving solid: also the vectors its next step starts from (None before
+        the first one, which then starts anew)."""
+        integrator = self._integrator
+        moving = None if integrator is None else {name: getattr(integrator, name) for name in STEPPED}
+        return (probe_counts(self.probes), [check.recorded() for check in getattr(self, 'fatigue_checks', ())],
+                moving)
 
     def restore_step(self, state) -> None:
-        rewind_probes(self.probes, state)
+        counts, fatigue, moving = state
+        rewind_probes(self.probes, counts)
+        for check, recorded in zip(getattr(self, 'fatigue_checks', ()), fatigue):
+            check.put_back(recorded)
+        if self.dynamics is None:
+            return
+        if moving is None:
+            self._reset_dynamic_state()
+            return
+        for name, value in moving.items():
+            setattr(self._integrator, name, value)
+        self._show_dynamic()
+        self._loads_dirty = True   # the load inputs hold the end of the step that is gone
 
     def state(self) -> dict:
         """Per-element arrays (n_elements,): the outputs at the element centroids (every pending group computed), the

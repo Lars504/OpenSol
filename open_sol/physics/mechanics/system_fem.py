@@ -315,6 +315,16 @@ class DirectElasticSystem:
         self.residual = None if residual is None else np.asarray(residual, dtype=np.float64).reshape(-1)
         self.n_solves += 1
 
+    def force_sizes(self) -> tuple:
+        """(sum over the nodes of |f_ext|, of |f_int|) of the last static solve (thermal loads count as f_ext of a
+        linear solve)."""
+        if self.load is None:
+            raise ResultNotSolved(f'{self.label()}: forces need a static solve first')
+        internal = (self._static_matrix() @ self.unknown.reshape(-1) if self.residual is None
+                    else self.residual + self.load)
+        return tuple(float(np.linalg.norm(np.asarray(vector).reshape(-1, self.components), axis=1).sum())
+                     for vector in (self.load, internal))
+
     def reaction(self, dof_mask) -> tuple:
         """(F_x, F_y[, F_z]): sum of K u - f (a nonlinear solve: of its residual f_int - f_ext, the nominal force) over
         the held dofs of dof_mask in the last static solve (the force the support exerts on the solid)."""

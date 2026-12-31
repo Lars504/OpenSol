@@ -3,6 +3,7 @@ tetrahedron meshes): the settings of nonlinear_solid without its 2D geometry, 3D
 prescribed displacements and loads, contact on faces (definition_contact3d), point probes), validation, estimates and
 the self-test loader. Registered by definition_nonlinear_solid.register."""
 import math
+from dataclasses import replace
 
 from ...core import time_estimate as te
 from ...core.constants import FACES_3D, TETRAHEDRON_MESH
@@ -18,7 +19,8 @@ from ...model.schema import (LOAD_PATH_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_S
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .constitutive import FULL, INELASTIC
 from .definition3d import _TET_FILL_FACTOR, _TET_LU_TIME_SCALE
-from .definition_common import (CIJ_ONLY, STIFFNESS_TENSOR_PROPERTIES_3D, SYMMETRY_FEATURE, background_context,
+from .definition_common import (CIJ_ONLY, POINT_CONSTRAINT_FEATURE, POINT_HOLD_ADVICE, STIFFNESS_TENSOR_PROPERTIES_3D,
+                                SYMMETRY_FEATURE, background_context,
                                 material_issues, plain_value, solid_part, solid_share, solid_study, support_result,
                                 union_masks)
 from .definition_contact3d import CONTACT_FEATURES_3D
@@ -34,21 +36,25 @@ from .definition_object_surfaces import CUT_TEXT
 from .definition_pressure_load import pressure_load_feature
 from .definition_safety import derived_field_issues, safety_factor_feature
 from .definition_nonlinear_solid import (_CONTACT_ROUNDS_GUESS, _ELASTIC_ENTRY_PASSES, _RHO_PARAM, _SETTINGS,
-                                         SOURCE_SLOT_DOCS, _contact_features, _contact_rounds, _time_function,
-                                         group_point_items, mirror_rules, symmetry_feature)
-from .definition_solid_load_path import (path_and_snap_memory, path_time_items, snap_time_items, solid_path_issues,
-                                         with_load_path)
+                                         FIELD_PLACE_TEXT, SOURCE_SLOT_DOCS, _contact_features, _contact_rounds,
+                                         _time_function, group_point_items, mirror_rules, start_increments,
+                                         start_issues, symmetry_feature)
+from .definition_dynamics import initial_values_feature
+from .definition_point_hold import hold_points, point_constraint_feature
+from .definition_solid_load_path import (kept_step_items, path_and_snap_memory, path_time_items, shown_field_items,
+                                         snap_time_items, solid_path_issues, switching_work, with_load_path)
 from .definition_unset import solid_unset_values
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .materials import OPTIONAL_STIFFNESS_SCHEMA_3D
 from .nonlinear_solid import DYNAMIC_INTEGRATIONS
-from .nonlinear_solid3d import ELEMENT_OUTPUTS_3D, FIELD_INFOS_3D, NonlinearSolid3DPhysics
+from .nonlinear_solid3d import ELEMENT_OUTPUTS_3D, FIELD_INFOS_3D, NODAL_OUTPUTS_3D, NonlinearSolid3DPhysics
+from .nonlinear_state import published_fields
 from .fatigue import FATIGUE_FIELD_INFOS
 from .safety import SAFETY_FIELD_INFOS
 from .solver_common import SupportRegion
 
 NONLINEAR_SOLID_3D_TYPE_NAME = 'nonlinear_solid_3d'
-_SUPPORT_FEATURES = ('fixed', 'roller', SYMMETRY_FEATURE, 'displacement', SPRING_FEATURE)
+_SUPPORT_FEATURES = ('fixed', 'roller', SYMMETRY_FEATURE, 'displacement', SPRING_FEATURE, POINT_CONSTRAINT_FEATURE)
 _AXES = ('x', 'y', 'z')
 _NEWTON_ITERATIONS_GUESS = 4          # residual evaluations / tangent factorisations per increment (guess)
 _POINTS_PER_ELEMENT = {1: 1, 2: 4}    # fem.finite_strain3d rules (one point, the 4-point degree-2 rule)
@@ -94,6 +100,12 @@ def _apply_roller(ctx, solver, feature_spec, values, selection):
     if not masks:
         raise ValueError(f"roller '{feature_spec.name}' needs an outer face of the window")
     return _support(solver, feature_spec, union_masks(masks))
+
+
+def _apply_point_constraint(ctx, solver, feature_spec, values, selection):
+    return hold_points(ctx, solver, feature_spec, selection,
+                       lambda nodes: solver.hold_nodes(nodes, *(_time_function(ctx, values[f'u_{axis}'])
+                                                                for axis in _AXES)))[0]
 
 
 def _apply_displacement(ctx, solver, feature_spec, values, selection):
@@ -148,6 +160,7 @@ _SUPPORT_TEXT = ("Result 'table' [feature, F_x, F_y, F_z] (extras F_x, F_y, F_z)
                  'inertia and damping forces, summed over its held dofs), N.')
 _FEATURES = with_load_path((
     FeatureType('fixed', 'Fixed', 'boundary_condition', 'boundary', result_kind='table',
+                point_advice=POINT_HOLD_ADVICE,
                 summary='Clamps the selected faces: they cannot move.',
                 description='u_x = u_y = u_z = 0 on every dof of the selected outer faces / object interface faces. '
                             f'{CUT_TEXT} {_SUPPORT_TEXT}',
@@ -159,7 +172,8 @@ _FEATURES = with_load_path((
                             f'{_SUPPORT_TEXT}',
                 apply=_apply_roller, result=_support_result, grids=(TETRAHEDRON_MESH,)),
     symmetry_feature(TETRAHEDRON_MESH, _apply_roller, _support_result, _SUPPORT_TEXT),
-    FeatureType('displacement', 'Displacement', 'boundary_condition', 'boundary', result_kind='table',
+    FeatureType('displacement', 'Displacement', 'boundary_condition', 'boundary',
+                result_kind='table', point_advice=POINT_HOLD_ADVICE,
                 params=tuple(_time_displacement(axis) for axis in _AXES),
                 summary='Moves the selected faces by a given (possibly time-dependent) displacement.',
                 description='Prescribed u_x, u_y and / or u_z (empty = free; expressions of time t evaluated at the '
@@ -210,6 +224,9 @@ _FEATURES = with_load_path((
     elastic_layer_feature(TETRAHEDRON_MESH),
     cohesive_interface_feature(TETRAHEDRON_MESH),
     *fatigue_features(TETRAHEDRON_MESH, 3, nonlinear=True),
+    initial_values_feature((TETRAHEDRON_MESH,), 'xyz'),
+    point_constraint_feature(TETRAHEDRON_MESH, tuple(_time_displacement(axis) for axis in _AXES),
+                             _apply_point_constraint, _support_result, _SUPPORT_TEXT),
 ), TETRAHEDRON_MESH, 'N')
 
 
@@ -282,6 +299,7 @@ def _validate(vctx, physics_spec, settings_values):
             issues.append(Issue('info', path, f'time_integration {time_integration} is read only by a '
                                               f'{TIME_DEPENDENT_STUDY} study (this one solves a load-stepped '
                                               'equilibrium)'))
+    issues.extend(start_issues(vctx, physics_spec, settings_values))
     issues.extend(law_issues(vctx, physics_spec, settings_values, path))
     judged = set()
     for model, values, feature in used_laws(physics_spec, settings_values):
@@ -308,7 +326,8 @@ def _create(ctx, physics_spec, values):
         contact_iterations=values['contact_iterations'], contact_tolerance=values['contact_tolerance'],
         linear_solver=ctx.solvers(physics_spec.name).get('linear'),
         reference_temperature=values['reference_temperature'],
-        temperature_factors=factors, load_path_scales=values['load_path_scales'])
+        temperature_factors=factors, load_path_scales=values['load_path_scales'],
+        initial_state=values['initial_state'])
 
 
 # ---- estimates ----
@@ -361,6 +380,11 @@ def _memory_estimate(settings_values, mesh, context):
     superlu_bytes = int(_TET_FILL_FACTOR[order] * host_real_lu_bytes(unknowns, dimensions=3))
     host_items.extend(path_and_snap_memory('nonlinear solid 3D', context, settings_values, unknowns, entries,
                                            points, FULL, superlu_bytes))
+    host_items.extend(kept_step_items('nonlinear solid 3D', context, settings_values, unknowns, points, FULL))
+    full_dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
+    shown, handed = shown_field_items('nonlinear solid 3D', context, int(mesh.n_elements), full_dofs,
+                                      len(ELEMENT_OUTPUTS_3D), len(NODAL_OUTPUTS_3D))
+    host_items.extend(shown)
     back_end = linear_back_end(context, unknowns)
     on_gpu = context.spec.solver_defaults.backend != 'cpu'
     fill = factor_fill(mesh, order, unknowns, 3, part=solid_part(context.spec, mesh, settings_values))
@@ -370,7 +394,7 @@ def _memory_estimate(settings_values, mesh, context):
         host_items.extend(host_factor_items(back_end, 'SuperLU factor of the tangent (float64, heuristic)',
                                             superlu_bytes,
                                             unknowns, entries, fill=fill))
-    return MemoryEstimate.from_items(host_items=tuple(host_items), run_items=tuple(run_items),
+    return MemoryEstimate.from_items(host_items=tuple(host_items), run_items=(*run_items, *handed),
                                      transient_items=tuple(transient_items), **cudss_external(factors))
 
 
@@ -433,16 +457,25 @@ def _time_estimate(settings_values, mesh, context):
             ops += _tangent_ops(order, entries, elements, points)
         items.append(te.TimeItem('nonlinear solid 3D: tangent pattern of changed contact candidates', 'setup',
                                  increments, 'guess', ops, per_step=stepping))
-    items.extend(snap_time_items('nonlinear solid 3D', context, settings_values, unknowns, increments, 3,
-                                 _TET_LU_TIME_SCALE[order], stepping))
+    ramp = start_increments(context, settings_values)   # of the equilibrium a run with inertia starts from
+    if ramp:
+        items.append(replace(items[0], label='nonlinear solid 3D: Newton assembly of the start equilibrium',
+                             count=ramp * iterations, per_step=False, counter=()))
+    items.extend(snap_time_items('nonlinear solid 3D', context, settings_values, unknowns, ramp or increments, 3,
+                                 _TET_LU_TIME_SCALE[order], stepping and not ramp))
     items.extend(path_time_items('nonlinear solid 3D', context, unknowns, iteration_ops, 3, _TET_LU_TIME_SCALE[order]))
     dt_limit = float(settings_values.get('time_step') or math.inf) if stepping else math.inf
-    return te.combine((te.TimeEstimate(tuple(items), dt_limit=dt_limit), context.solver_work(
-        'linear', unknowns=float(unknowns), nnz=float(entries), value_bytes=FLOAT64_BYTES, dimensions=3,
-        solves=solves, solves_kind='guess', factorizations=1.0 if linear else solves, factorizations_kind='guess',
-        per_step=stepping, factorizations_per_step=stepping and not linear, plans=increments if n_pairs else 1.0,
-        plans_per_step=stepping and bool(n_pairs), factor_scale=_TET_LU_TIME_SCALE[order],
-        solve_scale=_TET_LU_TIME_SCALE[order])))
+    system = dict(unknowns=float(unknowns), nnz=float(entries), value_bytes=FLOAT64_BYTES, dimensions=3,
+                  solves_kind='guess', factorizations_kind='guess', factor_scale=_TET_LU_TIME_SCALE[order],
+                  solve_scale=_TET_LU_TIME_SCALE[order])
+    work = [context.solver_work('linear', solves=solves, factorizations=1.0 if linear else solves, per_step=stepping,
+                                factorizations_per_step=stepping and not linear,
+                                plans=increments if n_pairs else 1.0, plans_per_step=stepping and bool(n_pairs),
+                                **system)]
+    if ramp:
+        work.append(context.solver_work('linear', solves=ramp * solves, factorizations=1.0 if linear else ramp * solves,
+                                        plans=0.0, **system))
+    return te.combine((te.TimeEstimate(tuple(items), dt_limit=dt_limit, not_estimated=switching_work(context)), *work))
 
 
 def _steps_in_time(settings_values):
@@ -480,7 +513,7 @@ NONLINEAR_SOLID_3D = PhysicsType(
                 'components, thermal part included), the equivalent plastic / creep / inelastic strain, the inelastic '
                 'work density int sigma : d eps_in (solid_average: its mean over domains; with kinematic hardening '
                 'the stored part counts; viscoelastic: the energy its branches dissipate), the degree of cure and the '
-                'temperature change per element. A coupled time_dependent run uses '
+                'temperature change per element. ' + FIELD_PLACE_TEXT + ' A coupled time_dependent run uses '
                 'the temperature of the heat physics one step earlier (first order in the time step; a quasi_static '
                 'run ends with its last step taken again up to the final temperature); the coupling '
                 'solid_heat_inelastic_work returns the heat of the inelastic work. No mean '
@@ -497,6 +530,7 @@ NONLINEAR_SOLID_3D = PhysicsType(
     material_schema={'youngs_modulus': 0.0, 'poisson_ratio': 0.0, 'rho': 0.0, **EXPANSION_SCHEMA},
     optional_material_schema=dict(OPTIONAL_STIFFNESS_SCHEMA_3D),
     source_slots=SOURCE_SLOT_DOCS,
+    state_fields=published_fields(FIELD_INFOS_3D.values()),
     output_fields=(*FIELD_INFOS_3D.values(), *SAFETY_FIELD_INFOS.values(), *FATIGUE_FIELD_INFOS.values()),
     supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, LOAD_PATH_STUDY),
     continues_sweep=True,

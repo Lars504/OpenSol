@@ -12,10 +12,11 @@ values, temperatures and obstacle positions of a state); locate_jump, the bisect
 #   - p^T K p / p^T p fell by JUMP_RATIO since the last increment (its start lies close to a limit point),
 #   - an update had p^T K p <= 0.
 # Proof: the increment is bisected on its loads from the state at its start (locate_jump) and the state it ended at is
-# put back, so no result changes. A smooth response shrinks with the interval (a linear one to 1/4 in two halvings, one
+# put back. A smooth response shrinks with the interval (a linear one to 1/4 in two halvings, one
 # that ends at a limit point like its square root), a jump does not. Stiffening, contact that closes, plastic flow and
 # softening without a jump end the search after two to four halvings. If a last tiny step from the lower side stays
-# there, the equilibrium did not end: the increment was too coarse and left it (another text: load_steps helps).
+# there, the equilibrium did not end: the increment was too coarse and left it. It is then taken back and halved like
+# one that fails (_march; told only when max_cuts halvings do not help).
 # The inputs are bisected, not the time: a load that is there at once at t = 0 is no jump of the body.
 # Unstable states: a perfect structure stays on its path beyond the buckling load, where Newton converges. The last
 # tangent factor gives STABILITY_SOLVES Lanczos vectors of K^-1; a negative Ritz value proves a negative eigenvalue on
@@ -36,6 +37,7 @@ KEPT_SHARE = 0.8          # of the jump that must survive the last two halvings 
 SMALLEST_JUMP = 0.02      # x the largest displacement: smaller ones are not told
 LIMIT_CURVATURE = 0.3     # curvature at the last state against the stiffest one of the ramp: at a limit point
 STABILITY_SOLVES = 10     # Lanczos vectors of K^-1 per accepted increment
+TOLD_SNAPS = 4            # of a run in time steps: a part that snaps back and forth
 RATE_LAWS = (*CREEP, 'anand', 'viscoelastic')
 RITZ_FLOOR = 1e-8         # a negative Ritz value below this share of the largest is round-off
 
@@ -174,12 +176,16 @@ class SnapThrough:
     _blended_rise = None       # temperature rise of a blended increment (_input_increment)
     _at_reference = True       # nothing committed yet
     _unstable_told = False
+    _unstable_here = False     # the state of the running increment (_is_unstable), told when it is kept
+    _told_start = None         # start of the last time step whose snap was told [s]
+    _snaps_told = 0            # of the time steps
     n_snap_checks = 0          # increments of the bisections
 
     def _forget_snaps(self) -> None:
         """The reference state: nothing known of its increments."""
         self._trace, self._last_curvature, self._largest_curvature = None, 0.0, 0.0
         self._at_reference, self._unstable_told = True, False
+        self._told_start, self._snaps_told = None, 0
 
     # ---- inputs of a state ----
     def _inputs(self, t, scale=1.0) -> EquilibriumInputs:
@@ -255,13 +261,15 @@ class SnapThrough:
     # ---- increments ----
     @property
     def _may_snap(self) -> bool:
-        return not self.dynamic and (any(group.law.finite for group in self._points.groups) or self._maybe_indefinite()
-                                     or any(getattr(contact, 'curved', False) for contact in self.contacts))
+        moves = self.dynamic and not self._static_phase
+        return not moves and (any(group.law.finite for group in self._points.groups) or self._maybe_indefinite()
+                              or any(getattr(contact, 'curved', False) for contact in self.contacts))
 
     def _watched(self, start, end, increment):
         """increment(start, end) with a look at what it did (module header) -> its Jump or None; NotConverged leaves
         the trace for the error text (_limit_text)."""
         self._trace = trace = IncrementTrace()
+        self._unstable_here = False
         if not self._may_snap:
             increment(start, end)
             self._largest_curvature = max(self._largest_curvature, trace.curvature or 0.0)
@@ -271,13 +279,15 @@ class SnapThrough:
         if trace.curvature is None:
             return None
         self._trace = None
-        self._warn_unstable(end)
+        self._unstable_here = self._is_unstable()
         fell = 0.0 < self._last_curvature > JUMP_RATIO * trace.curvature
         self._last_curvature = trace.curvature
         self._largest_curvature = max(self._largest_curvature, trace.curvature)
         length = float(np.linalg.norm(self._u - before['_u']))
         if not (trace.negative or fell or length > JUMP_RATIO * trace.prediction):
             return None
+        if self._known_snap and not self._ramps:
+            return Jump(0.0, 1.0, before, None, False)
         after = self._static_state()
         counts = self.n_increments, self.system.n_solves
         try:
@@ -296,7 +306,7 @@ class SnapThrough:
             self.n_snap_checks += 1
             try:
                 self._input_increment(begin.blended(final, low), begin.blended(final, high),
-                                      times[0] + high * duration, (high - low) * duration, relaxed=not self.stepping)
+                                      times[0] + high * duration, (high - low) * duration, relaxed=self._ramps)
             except (NotConverged, ValueError):   # ValueError: contact rounds that do not settle
                 return None
             return self._static_state()
@@ -314,10 +324,11 @@ class SnapThrough:
 
     def _increment_inputs(self, start, end, before) -> tuple:
         """(inputs at the start, at the end, (time at the start, at the end)) of an increment."""
-        t = 0.0 if self.stepping else self._load_time
+        t = self._load_time if self._ramps else 0.0
         if self._branch_ends is not None:
             begin, final = self._branch_ends
-            return begin.blended(final, start), begin.blended(final, end), (t, t)
+            return (begin.blended(final, start), begin.blended(final, end),
+                    (self._branch_time(start), self._branch_time(end)))
         if self.stepping:
             final = self._inputs(end)
             return (final.unloaded if before['_at_reference'] else self._inputs(start)), final, (start, end)
@@ -326,13 +337,17 @@ class SnapThrough:
     # ---- texts ----
     def _place(self, value) -> str:
         """Where a solve stands: a load factor or a time."""
-        return f't = {value:.5g} s' if self.stepping else f'load factor {value:.4g}'
+        return f'load factor {value:.4g}' if self._ramps else f't = {value:.5g} s'
 
     def _place_value(self, value) -> float:
         """The number _place shows."""
         return value
 
     def _tell_jump(self, jump, start, end) -> None:
+        if not self._ramps:
+            self._snaps_told += 1
+            if self._snaps_told > TOLD_SNAPS:
+                return
         difference = (jump.after['_u'] - jump.before['_u']).reshape(-1, self.system.components)
         size = np.linalg.norm(difference, axis=1)
         moved = difference[int(np.argmax(size))]
@@ -349,23 +364,29 @@ class SnapThrough:
                    f'{self._place_value(low):.6g} and {self._place_value(high):.6g}) the equilibrium ends and the '
                    f'solid jumps by up to {size.max():.3g} m ({names} m) to another one',
                    'the states after it are static equilibria too, but the motion in between is not computed, and a '
-                   'structure with several other equilibria may land on a different one. ' + self._snap_remedies())
+                   'structure with several other equilibria may land on a different one. ' + self._snap_remedies()
+                   + ('. Further snaps of this run are not told' if self._snaps_told == TOLD_SNAPS else ''))
 
     def _snap_remedies(self) -> str:
         return ('A load_path study follows the whole path with its unstable part (elastic and hyperelastic laws), a '
                 'prescribed displacement instead of the load holds the body all the way, a time_dependent study with '
-                'time_integration newmark or generalized_alpha computes the jump')
+                'time_integration newmark or generalized_alpha computes the jump (initial_state static_equilibrium '
+                'starts it at rest under the loads of t = 0)')
 
-    def _warn_unstable(self, value) -> None:
-        """Tell once when the state just accepted is an unstable equilibrium (module header)."""
+    def _is_unstable(self) -> bool:
+        """Whether the state of the last tangent is an unstable equilibrium (module header); False once told."""
         if (self._unstable_told or self._unsymmetric_load or self._maybe_indefinite()
                 or getattr(self.system, 'iterative', False)   # its CG refuses an indefinite tangent
                 or not any(group.law.finite for group in self._points.groups)
                 or any(getattr(contact, 'curved', False) and not hasattr(contact, 'follows')
                        for contact in self.contacts)):
-            return
-        if negative_curvature(self.system.solve_last_tangent, int(np.count_nonzero(self.system.free))):
-            self._unstable_told = True
+            return False
+        return negative_curvature(self.system.solve_last_tangent, int(np.count_nonzero(self.system.free)))
+
+    def _tell_unstable(self, value) -> None:
+        """Tell once that the state an increment ended at, now kept, is unstable."""
+        if self._unstable_here:
+            self._unstable_told, self._unstable_here = True, False
             model_check_of(self.domain).warn(
                 f'{self._label()}: the equilibrium at {self._place(value)} is unstable (its stiffness has a negative '
                 'direction)', 'the structure has passed a buckling load or a limit point; a real one leaves such a '
@@ -375,9 +396,11 @@ class SnapThrough:
     def _limit_text(self, start) -> str:
         """What to say of a ramp that failed at `start` with the smallest step: '' unless it stands at a limit point."""
         trace = self._trace
+        if self.dynamic and not self._static_phase:   # with inertia there is a next state beyond every static one
+            return ''
         if trace is None or trace.curvature is None or not self._largest_curvature > 0.0:
             return ''
-        if self.stepping and any(group.model in RATE_LAWS for group in self._points.groups):
+        if not self._ramps and any(group.model in RATE_LAWS for group in self._points.groups):
             return ''   # a flowing body is soft over a long step: a shorter one does help
         if trace.curvature > LIMIT_CURVATURE * self._largest_curvature:
             return ''

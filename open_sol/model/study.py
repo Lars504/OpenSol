@@ -3269,14 +3269,18 @@ class _SolverWarnings:
 
     def __init__(self, physics, emit):
         self._emit = emit
-        self._baseline = {name: (solver, solver.n_unconverged) for name, solver in physics.items()
+        self._baseline = {name: (solver, self._unconverged(solver)) for name, solver in physics.items()
                           if hasattr(solver, 'n_unconverged')}
         self._runtime_logged = {name: (solver, len(solver.runtime_warnings)) for name, solver in physics.items()
                                 if hasattr(solver, 'runtime_warnings')}
 
+    @staticmethod
+    def _unconverged(solver) -> int:
+        return solver.n_unconverged - getattr(solver, 'n_unconverged_taken_back', 0)
+
     def check(self):
         for name, (solver, count_before) in list(self._baseline.items()):
-            if solver.n_unconverged > count_before:
+            if self._unconverged(solver) > count_before:
                 del self._baseline[name]
                 self._emit(LogEvent('warning', f"{solver.last_warning}; further unconverged solves of '{name}' "
                                                f"in this run are not reported"))

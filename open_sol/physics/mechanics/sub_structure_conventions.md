@@ -594,6 +594,22 @@ discretisations are in the module headers and are not repeated here.
 - Newton converges also when the update falls below ROUND_OFF_STEP: with stiff contact 1e-9 is the practical floor of
   the tolerance. The line search bisects R . du of the potential; it breaks the two-cycles of friction and of a flipping
   contact set.
+- Tangents of the finite laws are closed forms (`hyperelastic_laws.py`, F in 5 or 9 columns), evaluated in blocks of
+  points that stay in the cache. A new finite law brings its own; check it against a complex step.
+- `nonlinear_state.py` is the part that other physics and the runner see: published fields, coupled traction, start of a
+  motion, steps taken back. Every coupled input that arrives between steps is a slot (`_slots`), a `TemperatureInput`
+  that ramps from the committed to the present value; an input kept elsewhere is missed by the start from the static
+  equilibrium, by the retake and by the search for a snap.
+- `step_state` keeps the arrays by reference, which rests on the rule above (replaced, never written in place). State
+  that a step changes joins `_static_state` or `_STEPPED`, else a repeated step differs silently: compare a run in which
+  every step is taken twice with a plain one, the difference must be 0.0.
+- A step with inertia starts Newton at the predicted displacement only where that is the better start (`_PoorStart`):
+  the acceleration of small elements that ring after a shock turns them inside out. Elements that invert at every
+  halving point to the start, not to the scheme: check the energy first (Newmark kept it within 4 % over 15 periods).
+- Fields are functions of the material point. A physics in the space the body moves through takes `solid_moving_mesh`,
+  never `structure_u_x` in an expression.
+- A sudden start is told from the inputs at t = 0 against those one step later (`_tell_sudden_start`), so a load that
+  begins at zero is silent. A load kind that is not in `_external` needs its own line there.
 - Tangents are factorised as symmetric. An unsymmetric remainder (`pressure_load`) is completed by GMRES on the held
   factor in `_with_load_stiffness`: put no second linear solve between `solve_tangent_reduced` and that call.
 - Rayleigh damping is beta K0 (undeformed solid) without contact stiffness: a new contact pattern gives the same C.
@@ -615,6 +631,8 @@ discretisations are in the module headers and are not repeated here.
 - Unstable equilibria are found with back substitutions on the factor of the last tangent (Lanczos on K^-1), never with
   the inertia of a back end, which not all of them tell. It needs a symmetric tangent without contact jumps.
 - `_tell_jump` is called by the owner of the march, not by `_watched`: a continued sweep first redoes the jump.
+- An increment that left an equilibrium which still exists (`Jump.left`) is halved, not told.
+- An unstable state is told when it is kept (`_tell_unstable`), not when an attempt meets it.
 
 ### Continued sweep (`continued_solid.py`, model `sweep_continue.py`)
 - The state handed on is the committed one with the inputs it balances, so the ramp starts at the previous loads,
@@ -623,6 +641,17 @@ discretisations are in the module headers and are not repeated here.
 - Coupling iterations of one value start from the previous value's state each time, or history would count twice.
 - Newton never picks the branch behind a snap: damped steps (sigma M beside K) go there downhill, refused where the
   damped tangent is not positive definite.
+- A quasi-static time step passes a snap the same way (`_step_march`), outside of time. The repeats of a threshold
+  switch need its end again and again: `_known_snap` goes there in one motion, never for laws with a rate. The one that
+  stays is searched for its own moment afterwards (`accept_step`).
+- Close to the end of an equilibrium of a thin body the forces nearly balance: with a loose Newton tolerance it stays
+  too long (snap disc: 2 K at 1e-6, 0.03 K at 1e-8, exact to 5 digits at 1e-10).
+
+### Points held in place (`point_hold.py`, `definition_point_hold.py`: point_constraint of FEM and nonlinear solids)
+- A feature of its own, as in the shells: a `FeatureType` has one selection kind, so `fixed` cannot take faces and
+  points.
+- The held dofs of a point count in `point_hold_warnings`: its reaction against the larger of the sums of the nodal
+  loads and internal forces (`_force_sizes`). A new force kind that enters neither makes the warning false.
 
 ### Load path of the solids (`solid_load_path.py`, `definition_solid_load_path.py`)
 - `response_at` is the one public evaluation at a given displacement and temperature; the path uses nothing else. It
