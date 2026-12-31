@@ -1,7 +1,7 @@
 """The 'load_path' StudyType: background physics to a stationary fixed point, then per structure with solve_load_path
-(shell with large_deflection, frame with large_rotation) its equilibria over the load factor of all loads that are not
-constant, through limit points (snap-through, snap-back); one labelled snapshot per equilibrium, the last one stays
-shown."""
+(shell with large_deflection, frame with large_rotation, nonlinear solid) its equilibria over the load factor of all
+loads that are not constant or of the temperature, through limit points (snap-through, snap-back); one labelled snapshot
+per equilibrium, the last one stays shown."""
 from ..core.memory_estimate import EIGEN_SOLVE_PHASE, SELECT_RESONANCE_PHASE
 from .schema import LOAD_PATH_STUDY, STATIONARY_STUDY, Issue, Param, StudyType
 from .solver_hooks import LoadPathSolver
@@ -11,7 +11,7 @@ from .study import (Cancelled, LogEvent, _background_fixed_point_params, _backgr
 STUDY_NAME = LOAD_PATH_STUDY
 _STAGE = 'Load path'
 _TICK_UNIT = 'path point'
-_SOLVED_TYPES_TEXT = 'shell with large_deflection or frame with large_rotation'
+_SOLVED_TYPES_TEXT = 'shell with large_deflection, frame with large_rotation or nonlinear solid'
 
 
 def _run_load_path(session, values, emit, control, service):
@@ -114,13 +114,17 @@ _PARAMS = (
 _DESCRIPTION = (
     f'Equilibrium path of every {_SOLVED_TYPES_TEXT} (StudySpec.solved_physics restricts them; the others run as '
     'stationary background physics whose couplings apply once). The static state of the constant loads comes first '
-    '(loads with constant_load, film stress, temperature, bias voltages, coupled forces on a shell with '
-    'constant_coupled_loads); all other loads, taken at t = 0, are then '
+    '(loads with constant_load, film stress, bias voltages, coupled forces on a shell with constant_coupled_loads, and '
+    'the temperature); all other loads, taken at t = 0, are then '
     'multiplied by one load factor that is found together with the displacement (cylindrical arc-length method), so '
     'the path passes limit points, where a static solve at a given load fails (snap-through), and points where the '
     'displacement turns back (snap-back). Limit points are located and added to the curve. Unstable equilibria are '
     'part of the path: every point reports its number of unstable motions (negative eigenvalues of the tangent '
-    'stiffness). A crossed branch point (buckling of a perfect structure) is reported as a warning; the path stays on '
+    'stiffness). The physics setting load_path_scales puts the temperature under the load factor, alone (all loads '
+    'constant) or together with the loads: the limit points are then the temperatures at which the structure snaps, '
+    'for a bimetal disc those of switching on and off. Nonlinear solids need laws without a history (linear elastic, '
+    'hyperelastic) and no contact; for these use a stationary sweep that continues from the previous value. A crossed '
+    'branch point (buckling of a perfect structure) is reported as a warning; the path stays on '
     'its branch, so give the model a small imperfection to follow the buckled one. Newton tolerance and iterations are '
     'those of the physics. Results: one snapshot per point labelled "path point k: load factor = ..., stable"; the '
     'equilibrium_path feature lists load factor, probes, unstable motions and support reactions and holds the limit '
@@ -131,8 +135,8 @@ def register(registry):
     """Register the 'load_path' StudyType (background study 'stationary')."""
     registry.register_study(StudyType(
         STUDY_NAME, 'Load path (snap-through)',
-        summary='Follows how a thin structure deforms as its load grows, past the peak load where it snaps through, '
-                'and finds that peak.',
+        summary='Follows how a structure deforms as its load or temperature grows, past the peak where it snaps '
+                'through, and finds that peak.',
         description=_DESCRIPTION,
         params=_PARAMS, background_study=STATIONARY_STUDY, run=_run_load_path, validate=_validate_load_path,
         supports_solved_physics=True, time_counts=_time_counts, solver_protocols=(LoadPathSolver,)))

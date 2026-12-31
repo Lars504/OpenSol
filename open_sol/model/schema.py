@@ -524,6 +524,8 @@ class PhysicsType:
     # eigenfrequency search values the type's solver serves ('targets' / 'band': solver_hooks MultiShiftEigenSolver);
     # the study's validate refuses the others
     eigen_searches: tuple = ('nearest',)
+    # the type's solver is a solver_hooks ContinuedSweepSolver: a sweep with continue_previous goes on from its state
+    continues_sweep: bool = False
 
     def __post_init__(self):
         owner = f"PhysicsType '{self.name}'"

@@ -124,6 +124,16 @@ class Conditions:
     driven: bool = False
     film: tuple | None = None
 
+    def plus(self, other, factor):
+        """The conditions self + factor x other (other driven: voltages and temperatures alone)."""
+        def add(first, second):
+            if second is None:
+                return first
+            return factor * second if first is None else first + factor * second
+        return Conditions(tuple(first + factor * second for first, second in zip(self.voltages, other.voltages)),
+                          add(self.temperature, other.temperature), add(self.gradient, other.gradient), self.driven,
+                          self.film)
+
     def copied(self):
         return Conditions(self.voltages, *(None if values is None else values.copy()
                                            for values in (self.temperature, self.gradient)), self.driven,
@@ -217,6 +227,18 @@ class LayerStack:
         """The voltages at t as amplitudes of a harmonic drive (the bias voltages, film stresses and temperatures are
         constant: conditions(t, driven=False))."""
         return Conditions(self._voltages(t), driven=True)
+
+    def path_conditions(self, loads, temperature) -> tuple:
+        """(constant, scaled) Conditions at t = 0 of a load path that scales the voltages (loads) and / or the
+        temperatures not marked constant (temperature). Bias and film stress are constant."""
+        self.changed = False
+        voltages, still = self._voltages(0.0), (0.0,) * len(self.layers)
+        kept, scaled = (self.thermal_loads, []) if not temperature else (
+            [load for load in self.thermal_loads if load[-1]], [load for load in self.thermal_loads if not load[-1]])
+        bias = tuple(layer.bias + (0.0 if loads else voltage) for layer, voltage in zip(self.layers, voltages))
+        return (Conditions(bias, *self._temperatures(0.0, kept, None if temperature else self.injected)),
+                Conditions(voltages if loads else still,
+                           *self._temperatures(0.0, scaled, self.injected if temperature else None), driven=True))
 
     def _voltages(self, t) -> tuple:
         return tuple(0.0 if layer.voltage is None else float(layer.voltage(t)) for layer in self.layers)

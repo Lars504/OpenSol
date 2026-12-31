@@ -740,11 +740,15 @@ class FEMSolidCommon(SplitLoads, LinearSurfaceTerms, GasFilmSolver, SolidDesign,
                                       floor, latest)
         self._take_full_seed()
         steps = self.load_steps if load_steps is None else int(load_steps)
+        jumps = []
+        self._nonlinear_start.on_jump = None if extra_load is not None else lambda *jump: jumps.append(jump)
         state, self._nonlinear_record = solve_from_start(self._nonlinear_start, with_loads, self._newton, steps,
                                                          propose_for, scale, external, target,
                                                          on_cold_ramp=policy.reset, active=active,
                                                          cold_fallback=cold_fallback, max_cuts=max_cuts)
         policy.reset()            # release the held tangent values
+        if self._nonlinear_record[0]:
+            self._tell_jumps(jumps)
         if latest and latest.get('fraction') == 1.0 and np.array_equal(latest['state'], state):
             force = latest['force']   # an unconverged cold ramp may have stopped short of the full fixed stress
         else:
@@ -753,6 +757,24 @@ class FEMSolidCommon(SplitLoads, LinearSurfaceTerms, GasFilmSolver, SolidDesign,
         free = np.asarray(system.free, dtype=bool)
         self._nonlinear_residual = (float(np.linalg.norm(residual[free])), float(np.linalg.norm(external[free])))
         return state.reshape(-1, held.shape[1]), residual
+
+    def _tell_jumps(self, jumps) -> None:
+        """Warn of the jumps to another equilibrium (nonlinear_start.ramp) of a converged nonlinear solve."""
+        for low, high, size, left in jumps:
+            if left:
+                model_check_of(self.domain).warn(
+                    f'{self._label()}: the load step up to {high:.4g} of the full load left the equilibrium it came '
+                    f'from and landed on another one, up to {size:.3g} m away',
+                    'the first one still exists there, so a slowly loaded body would not have moved to it; raise '
+                    'load_steps')
+                continue
+            model_check_of(self.domain).warn(
+                f'{self._label()}: snap-through: at about {0.5 * (low + high):.4g} of the full load (between {low:.6g} '
+                f'and {high:.6g}) the equilibrium ends and the solid jumps by up to {size:.3g} m to another one',
+                'the result is a static equilibrium too, but the motion in between is not computed, and a structure '
+                'with several other equilibria may land on a different one. nonlinear_solid (material_model '
+                'neo_hookean) takes a load_path study, which follows the whole path with its unstable part; a '
+                'prescribed displacement in place of the load holds the solid all the way')
 
     def _take_full_seed(self) -> None:
         """Hook: hand a pending sweep seed to the NonlinearStart (triangles map it onto the solid map here; tetrahedra

@@ -48,16 +48,18 @@ def count_text(count, noun) -> str:
 
 
 # ---- curve xy ----
-def curve_xy(curves, x_label, x_unit, y_label='', **extra):
-    """xy dict of curves [(series name, x, y, unit)], each sorted by x: x of the first curve; a curve on other abscissae
-    keeps its own in series_x {name: x}. extra: further keys (log_x, log_y, preview, ...)."""
+def curve_xy(curves, x_label, x_unit, y_label='', in_order=False, **extra):
+    """xy dict of curves [(series name, x, y, unit)], each sorted by x (in_order: as given, a path or a continued
+    sweep): x of the first curve; a curve on other abscissae keeps its own in series_x {name: x}. extra: further keys
+    (log_x, log_y, preview, ...)."""
     xy = {'kind': 'xy', 'x': np.empty(0), 'x_label': x_label, 'x_unit': x_unit, 'y_label': y_label, 'series': {},
-          'series_units': {}, **extra}
+          'series_units': {}, **({'ordered': True} if in_order else {}), **extra}
     series_x = {}
     for index, (name, x, y, unit) in enumerate(curves):
         x, y = np.asarray(x, dtype=np.float64), np.asarray(y, dtype=np.float64)
-        order = np.argsort(x, kind='stable')
-        x, y = x[order], y[order]
+        if not in_order:
+            order = np.argsort(x, kind='stable')
+            x, y = x[order], y[order]
         if index == 0:
             xy['x'] = x
         elif not np.array_equal(x, xy['x']):
@@ -75,9 +77,11 @@ def series_x(xy, series):
 
 
 def sorted_xy(xy, **extra):
-    """curve_xy of an analytic xy (every series sorted by its x, series_x kept), extra keys added."""
+    """curve_xy of an analytic xy (every series sorted by its x unless it is 'ordered', series_x kept), extra keys
+    added."""
     return curve_xy([(name, series_x(xy, name), values, xy['series_units'].get(name, ''))
-                     for name, values in xy['series'].items()], xy['x_label'], xy['x_unit'], xy['y_label'], **extra)
+                     for name, values in xy['series'].items()], xy['x_label'], xy['x_unit'], xy['y_label'],
+                    bool(xy.get('ordered')), **extra)
 
 
 # ---- sweep plots ----
@@ -123,6 +127,7 @@ def sweep_xy(sweep, quantity_kind, name, series):
     name: analytic.sweep_overlay_xy; ValueError for a table the bands cannot be built from). value_results: per-value
     curves {curve name: (parameter value, that value's result)} (the Qt overlays), None for scalars and tables."""
     parameter, parameter_values = sweep['parameter'], np.asarray(sweep['values'], dtype=np.float64)
+    in_order = bool(sweep.get('continued'))
     per_value_results = list(sweep.get('results') or [])[:parameter_values.size]
     per_value_results += [None] * (parameter_values.size - len(per_value_results))
     if quantity_kind == 'table':
@@ -130,7 +135,8 @@ def sweep_xy(sweep, quantity_kind, name, series):
         tables = [table if isinstance(table, dict) and table.get('kind') == 'table' else None for table in tables]
         bands = sweep_table_xy(parameter, parameter_values, tables, series)
         return curve_xy([(band, bands['x'], values, bands['series_units'].get(band, ''))
-                         for band, values in bands['series'].items()], parameter, '', f'{name} {series}'), None
+                         for band, values in bands['series'].items()], parameter, '', f'{name} {series}',
+                        in_order), None
     if quantity_kind in ('derived', 'final'):
         if quantity_kind == 'derived':
             scalars, curve_name, unit = sweep['derived'][name], name, ''
@@ -139,10 +145,11 @@ def sweep_xy(sweep, quantity_kind, name, series):
             scalars = [final_value(result) for result in results]
             curve_name = f'{name} (final value)'
             unit = next((result.get('unit', '') for result in results if isinstance(result, dict)), '')
-        xy = sweep_derived_xy(parameter, parameter_values, {curve_name: scalars})
+        xy = sweep_derived_xy(parameter, parameter_values, {curve_name: scalars}, in_order)
         values = xy['series'][curve_name]
         finite = np.isfinite(values)
-        return curve_xy([(curve_name, xy['x'][finite], values[finite], unit)], parameter, '', curve_name), None
+        return curve_xy([(curve_name, xy['x'][finite], values[finite], unit)], parameter, '', curve_name,
+                        in_order), None
     if quantity_kind == 'series':   # each value's derived_series xy, its series `name`
         results, series = list(sweep.get('derived_series') or []), name
     else:

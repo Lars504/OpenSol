@@ -428,7 +428,7 @@ def sweep_overlay_lines(sweep, quantity, drawn, x_scale, value_results, curve_sp
         stored = (sweep.get('reference') or {}).get(name)
         if not drawn_reference and stored is not None:   # definition removed or failing: the run's references
             values = np.asarray(sweep['values'], dtype=np.float64)
-            order = np.argsort(values)
+            order = np.arange(values.size) if sweep.get('continued') else np.argsort(values)
             lines.append((f'{name} reference (run)', values[order], np.asarray(stored, dtype=np.float64)[order],
                           REFERENCE_COLOR, 'reference', None))
         analytic = [curve for curve in curves_of('sweep') if curve.series in ('', name)]

@@ -120,7 +120,8 @@ def _plots(results, what) -> list:
             CurvePlot(f'Spread of {name}', xy) for name, xy in results._spread_plots()]
     if what == 'sweep_derived':
         sweep = summary['sweep']
-        xy = {**sweep_derived_xy(sweep['parameter'], sweep['values'], sweep['derived']), 'y_label': 'Derived value'}
+        xy = {**sweep_derived_xy(sweep['parameter'], sweep['values'], sweep['derived'],
+                                 in_order=bool(sweep.get('continued'))), 'y_label': 'Derived value'}
         return [CurvePlot(f"Derived values vs {sweep['parameter']}", xy, warnings=_failures(sweep))]
     if what == 'derived_series':
         return [CurvePlot('Derived values along the study', summary['derived_series'])]

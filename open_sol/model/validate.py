@@ -2531,6 +2531,14 @@ class _Validator:
             self.error(path, f'sweep reuse_build must be true or false, got {short_repr(sweep.reuse_build)}')
         else:
             self._check_reuse(path, sweep)
+        if not isinstance(sweep.continue_previous, bool):
+            self.error(path, 'sweep continue_previous must be true or false, got '
+                             f'{short_repr(sweep.continue_previous)}')
+        elif sweep.continue_previous:
+            from .sweep_continue import continue_issues
+            issues, ok = self._call(path, 'the continue_previous check', continue_issues, self.spec, self.registry)
+            for issue in (issues if ok else ()):
+                self.append(issue)
         if not isinstance(sweep.values, list):
             self.error(path, f'the sweep values must be a list of numbers, got {short_repr(sweep.values)}')
             return

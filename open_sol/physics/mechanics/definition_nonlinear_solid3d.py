@@ -13,8 +13,8 @@ from ...fem.diffusion import lagrange_entries_per_dof
 from ...fem.object_surfaces import selected_facets
 from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, cg_solver_issues, cudss_external, element_order,
                                          merged_materials, validate_points_inside)
-from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
-                             SolverRole, feature_path)
+from ...model.schema import (LOAD_PATH_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param,
+                             PhysicsType, SolverRole, feature_path)
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .constitutive import FULL, INELASTIC
 from .definition3d import _TET_FILL_FACTOR, _TET_LU_TIME_SCALE
@@ -36,6 +36,8 @@ from .definition_safety import derived_field_issues, safety_factor_feature
 from .definition_nonlinear_solid import (_CONTACT_ROUNDS_GUESS, _ELASTIC_ENTRY_PASSES, _RHO_PARAM, _SETTINGS,
                                          SOURCE_SLOT_DOCS, _contact_features, _contact_rounds, _time_function,
                                          group_point_items, mirror_rules, symmetry_feature)
+from .definition_solid_load_path import (path_and_snap_memory, path_time_items, snap_time_items, solid_path_issues,
+                                         with_load_path)
 from .definition_unset import solid_unset_values
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
 from .materials import OPTIONAL_STIFFNESS_SCHEMA_3D
@@ -77,12 +79,12 @@ if _SETTINGS_3D[0].name != 'discretization':
 
 
 # ---- runtime helpers ----
-def _support(feature_spec, mask):
-    return SupportRegion(feature_spec.name, mask)
+def _support(solver, feature_spec, mask):
+    return solver.register_support(SupportRegion(feature_spec.name, mask))
 
 
 def _apply_fixed(ctx, solver, feature_spec, values, selection):
-    return _support(feature_spec, solver.hold_faces(selected_facets(ctx, solver, selection), 0.0, 0.0, 0.0))
+    return _support(solver, feature_spec, solver.hold_faces(selected_facets(ctx, solver, selection), 0.0, 0.0, 0.0))
 
 
 def _apply_roller(ctx, solver, feature_spec, values, selection):
@@ -91,11 +93,11 @@ def _apply_roller(ctx, solver, feature_spec, values, selection):
              for face in selection.outer_faces]
     if not masks:
         raise ValueError(f"roller '{feature_spec.name}' needs an outer face of the window")
-    return _support(feature_spec, union_masks(masks))
+    return _support(solver, feature_spec, union_masks(masks))
 
 
 def _apply_displacement(ctx, solver, feature_spec, values, selection):
-    return _support(feature_spec, solver.hold_faces(selected_facets(ctx, solver, selection),
+    return _support(solver, feature_spec, solver.hold_faces(selected_facets(ctx, solver, selection),
                                                     *(_time_function(ctx, values[f'u_{axis}']) for axis in _AXES)))
 
 
@@ -123,7 +125,8 @@ def _validate_displacement(vctx, physics_spec, feature_spec, values):
 def _apply_probe(ctx, solver, feature_spec, values, selection):
     if len(selection.objects) != 1:
         raise ValueError(f"probe '{feature_spec.name}' needs exactly one point object, got {len(selection.objects)}")
-    return solver.add_probe_at(ctx.point_position(selection.objects[0]), values['component'])
+    return solver.register_probe(feature_spec.name,
+                                 solver.add_probe_at(ctx.point_position(selection.objects[0]), values['component']))
 
 
 def _probe_result(session, solver, probe, feature_spec, options):
@@ -143,7 +146,7 @@ def _time_displacement(axis):
 _SUPPORT_TEXT = ("Result 'table' [feature, F_x, F_y, F_z] (extras F_x, F_y, F_z): the force the support exerts on the "
                  'solid at the end of the last solve (internal minus external and contact forces, with dynamics the '
                  'inertia and damping forces, summed over its held dofs), N.')
-_FEATURES = (
+_FEATURES = with_load_path((
     FeatureType('fixed', 'Fixed', 'boundary_condition', 'boundary', result_kind='table',
                 summary='Clamps the selected faces: they cannot move.',
                 description='u_x = u_y = u_z = 0 on every dof of the selected outer faces / object interface faces. '
@@ -207,7 +210,7 @@ _FEATURES = (
     elastic_layer_feature(TETRAHEDRON_MESH),
     cohesive_interface_feature(TETRAHEDRON_MESH),
     *fatigue_features(TETRAHEDRON_MESH, 3, nonlinear=True),
-)
+), TETRAHEDRON_MESH, 'N')
 
 
 # ---- validation ----
@@ -260,6 +263,7 @@ def _validate(vctx, physics_spec, settings_values):
     issues.extend(mirror_rules(vctx, physics_spec, path, FACES_3D))
     issues.extend(derived_field_issues(vctx, physics_spec, ()))
     issues.extend(fatigue_issues(vctx, physics_spec))
+    issues.extend(solid_path_issues(vctx, physics_spec, settings_values))
     issues.extend(cg_solver_issues(vctx, physics_spec, path))
     time_integration = settings_values.get('time_integration')
     if vctx.study_type == TIME_DEPENDENT_STUDY and time_integration in DYNAMIC_INTEGRATIONS:
@@ -304,7 +308,7 @@ def _create(ctx, physics_spec, values):
         contact_iterations=values['contact_iterations'], contact_tolerance=values['contact_tolerance'],
         linear_solver=ctx.solvers(physics_spec.name).get('linear'),
         reference_temperature=values['reference_temperature'],
-        temperature_factors=factors)
+        temperature_factors=factors, load_path_scales=values['load_path_scales'])
 
 
 # ---- estimates ----
@@ -354,6 +358,9 @@ def _memory_estimate(settings_values, mesh, context):
     if _dynamic(context, settings_values):
         host_items.append(('nonlinear solid 3D: mass and damping matrices (host CSR)',
                            4 * FLOAT64_CSR_ENTRY_BYTES * entries))
+    superlu_bytes = int(_TET_FILL_FACTOR[order] * host_real_lu_bytes(unknowns, dimensions=3))
+    host_items.extend(path_and_snap_memory('nonlinear solid 3D', context, settings_values, unknowns, entries,
+                                           points, FULL, superlu_bytes))
     back_end = linear_back_end(context, unknowns)
     on_gpu = context.spec.solver_defaults.backend != 'cpu'
     fill = factor_fill(mesh, order, unknowns, 3, part=solid_part(context.spec, mesh, settings_values))
@@ -361,7 +368,7 @@ def _memory_estimate(settings_values, mesh, context):
                                                               refreshed=True)
     if back_end not in CUDSS_BACK_ENDS:
         host_items.extend(host_factor_items(back_end, 'SuperLU factor of the tangent (float64, heuristic)',
-                                            int(_TET_FILL_FACTOR[order] * host_real_lu_bytes(unknowns, dimensions=3)),
+                                            superlu_bytes,
                                             unknowns, entries, fill=fill))
     return MemoryEstimate.from_items(host_items=tuple(host_items), run_items=tuple(run_items),
                                      transient_items=tuple(transient_items), **cudss_external(factors))
@@ -426,6 +433,9 @@ def _time_estimate(settings_values, mesh, context):
             ops += _tangent_ops(order, entries, elements, points)
         items.append(te.TimeItem('nonlinear solid 3D: tangent pattern of changed contact candidates', 'setup',
                                  increments, 'guess', ops, per_step=stepping))
+    items.extend(snap_time_items('nonlinear solid 3D', context, settings_values, unknowns, increments, 3,
+                                 _TET_LU_TIME_SCALE[order], stepping))
+    items.extend(path_time_items('nonlinear solid 3D', context, unknowns, iteration_ops, 3, _TET_LU_TIME_SCALE[order]))
     dt_limit = float(settings_values.get('time_step') or math.inf) if stepping else math.inf
     return te.combine((te.TimeEstimate(tuple(items), dt_limit=dt_limit), context.solver_work(
         'linear', unknowns=float(unknowns), nnz=float(entries), value_bytes=FLOAT64_BYTES, dimensions=3,
@@ -459,7 +469,11 @@ NONLINEAR_SOLID_3D = PhysicsType(
                 'fixed sparse pattern and recursive halving of failed increments; '
                 'contact of faces with rigid moving planes, spheres and cylinders (solid outside or inside) and '
                 'between two bodies (mortar), penalty or augmented Lagrangian, with Coulomb friction; pressure that follows the deformed faces (pressure_load); '
-                'stationary: load_steps increments; time_dependent: quasi-static steps (history, creep) or implicit '
+                'stationary: load_steps increments, snap-through reported with its load; load_path: the whole path '
+                'over the loads or the temperature through limit points, unstable states included (linear elastic and '
+                'hyperelastic laws, no contact); a sweep with continue_previous starts every value from the state of '
+                'the one before and so shows hysteresis; time_dependent: quasi-static steps (history, creep) or '
+                'implicit '
                 'dynamics with the consistent mass and Rayleigh damping (Newmark average acceleration, '
                 'generalized-alpha). Outputs: u (nodal), v (dynamics), Cauchy stress, von Mises, principal stresses, '
                 'pressure, strain (Green-Lagrange for the hyperelastic models, sym(F - I) otherwise; tensor shear '
@@ -484,7 +498,8 @@ NONLINEAR_SOLID_3D = PhysicsType(
     optional_material_schema=dict(OPTIONAL_STIFFNESS_SCHEMA_3D),
     source_slots=SOURCE_SLOT_DOCS,
     output_fields=(*FIELD_INFOS_3D.values(), *SAFETY_FIELD_INFOS.values(), *FATIGUE_FIELD_INFOS.values()),
-    supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY),
+    supported_studies=(STATIONARY_STUDY, TIME_DEPENDENT_STUDY, LOAD_PATH_STUDY),
+    continues_sweep=True,
     default_study={'type': STATIONARY_STUDY},
     solver_roles={'linear': NONLINEAR_SOLID_3D_LINEAR_ROLE},
     backends=('gpu', 'cpu'),   # host numpy assembly on both; the 'linear' factor on the run backend's direct solver

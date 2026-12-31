@@ -48,7 +48,8 @@ _FACTOR_FILL = 4.0               # SuperLU L + U entries per stored K entry of a
 _DENSE_EIGEN_DOFS = 600          # frame.DENSE_BUCKLING_DOFS (line_fem.DENSE_EIGEN_DOFS is below it)
 
 _NEWTON_ITERATIONS = 8           # iterations per load step of the time estimate (guess)
-_NEWTON_SETTINGS = ('load_steps', 'newton_tolerance', 'max_iterations', 'max_cuts')   # as the shell's
+# as the shell's
+_NEWTON_SETTINGS = ('load_steps', 'newton_tolerance', 'max_iterations', 'max_cuts', 'load_path_scales')
 
 _SETTINGS = (
     Param('theory', 'choice', 'euler_bernoulli', label='Beam theory', choices=THEORIES,
@@ -540,8 +541,8 @@ def _validate(vctx, physics_spec, settings_values):
                                 'study or self_weight needs the member mass'))
     if settings_values.get('large_rotation'):
         issues += _large_rotation_issues(vctx, physics_spec, settings_values, members)
-    issues += load_path_issues(vctx, physics_spec, settings_values.get('large_rotation'), 'large_rotation',
-                               'frame_probe', scaled_loads(vctx, physics_spec, _SCALED_LOADS))
+    issues += load_path_issues(vctx, physics_spec, settings_values, 'large_rotation', 'frame_probe',
+                               scaled_loads(vctx, physics_spec, _SCALED_LOADS))
     issues += settlement_issues(vctx, physics_spec, settings_values, tuple(_SETTLEMENTS),
                                 lambda raw: _plain(raw, vctx))
     issues += line_constant_issues(vctx, physics_spec, settings_values, _SETTLEMENTS, _SCALED_LOADS,

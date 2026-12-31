@@ -679,6 +679,10 @@ def _run_sweep(spec, registry, build, emit, control, service, on_session):
                                       evaluate_parameters(spec.parameters))
         warm_start = bool(study_values.get('warm_start'))   # absent (time_dependent) = cold
         reuse_build = spec.study.sweep.reuse_build is True   # build once, re-set the following loads per value
+        goes_on = spec.study.sweep.continue_previous is True   # hysteresis: from the previous value's state
+        if goes_on:
+            from .sweep_continue import refuse_misfits
+            refuse_misfits(spec, registry)
         live_parameters = _reusable_parameters(spec, registry, emit) if reuse_build else frozenset()
         reuse_build = bool(live_parameters)
     except Exception as exc:   # text only; reported below through the build path
@@ -687,9 +691,12 @@ def _run_sweep(spec, registry, build, emit, control, service, on_session):
         _fail_sweep_setup(spec, registry, build, emit, on_session, setup_failure)
         return None
     sweep = _SweepTable(spec, parameter, len(sweep_values), emit)
+    if goes_on:
+        sweep.table['continued'] = True
     unavailable_results = set()   # result keys already reported as not available (warned once per sweep)
     started, status = False, 'completed'
     session = None          # the previous value's session (on_session holds it too), closed before the next build
+    carried = None          # sweep_continue.carried_state of the last value (continue_previous only)
     warm_state = None       # host state of the last computed value (warm_start only), seeds the next build
     reused_session = None   # reuse_build: the kept session that takes the next value (None: build it)
 
@@ -716,11 +723,19 @@ def _run_sweep(spec, registry, build, emit, control, service, on_session):
                     run_session.reset_run_records()
                 if warm_state is not None:
                     _seed_warm_start(run_session, warm_state, emit, value)
+                if carried is not None:
+                    from .sweep_continue import continue_session
+                    continue_session(run_session, carried, parameter, value,
+                                     _same_mesh_key(carried['mesh_key'], _mesh_key(run_session)))
 
             def finish(run_session, summary):   # -> (feature results, warm state for the next value)
+                nonlocal carried
                 if summary['status'] == 'cancelled':
                     return {}, warm_state
                 results = _feature_results(run_session, emit, unavailable_results, summary)
+                if goes_on:
+                    from .sweep_continue import carried_state
+                    carried = carried_state(run_session, value, _mesh_key(run_session))
                 return results, _warm_start_state(run_session, value, warm_state) if warm_start else warm_state
 
             with run_times.pass_(f'{parameter} = {value:g}', reused_build=kept is not None):
@@ -733,6 +748,9 @@ def _run_sweep(spec, registry, build, emit, control, service, on_session):
                 sweep.fail(index, value, outcome.failure, ran=outcome.ran)
                 reused_session = None   # a failed run's state is not rerun: the next value builds anew
                 sweep.append(index, value, value_spec)
+                if goes_on:   # no later value has the state it should start from
+                    _break_branch(sweep, spec, parameter, sweep_values, index)
+                    break
                 continue
             if sweep.computed(index, value, outcome.summary):   # cancelled: a partial run, not a sweep point
                 status = 'cancelled'
@@ -740,6 +758,15 @@ def _run_sweep(spec, registry, build, emit, control, service, on_session):
             results, warm_state = outcome.extra
             sweep.append(index, value, value_spec, outcome.summary, results, session)
         return sweep.finish(status, session, on_session)
+
+
+def _break_branch(sweep, spec, parameter, values, failed):
+    """Rows of the values after the failed one of a continued sweep: lost, with the reason."""
+    from .sweep_continue import SWEEP_BROKEN
+    text = SWEEP_BROKEN.format(parameter=parameter, value=values[failed])
+    for index in range(failed + 1, len(values)):
+        sweep.fail(index, values[index], _RunFailure(text, '', False, None))
+        sweep.append(index, values[index], sweep_value_spec(spec, parameter, values[index]))
 
 
 def _reusable_parameters(spec, registry, emit) -> frozenset:
@@ -909,8 +936,9 @@ def summed_runs(labelled_summaries):
 
 def sweep_value_spec(spec, parameter, value):
     """Copy of spec at one sweep value: the parameter set to it, no sweep, no analytic curves targeting 'sweep' (they
-    belong to the whole sweep: api / GUI draw them from spec, else each value warns about them). A reuse_build sweep
-    stays readable as study.reused_sweep (definition_helpers.reused_sweep: the estimates' per-value re-setups)."""
+    belong to the whole sweep: api / GUI draw them from spec, else each value warns about them). A reuse_build or
+    continue_previous sweep stays readable as study.reused_sweep (definition_helpers.reused_sweep,
+    definition_solid_load_path.path_and_snap_memory: the estimates)."""
     return parameter_set_spec(spec, {parameter: value})
 
 
@@ -921,7 +949,7 @@ def parameter_set_spec(spec, values):
         value_spec.parameter(name).expression = repr(float(value))
     study = value_spec.study
     varied = study.sweep if study.sweep is not None else study.parameter_study
-    if varied is not None and varied.reuse_build is True:
+    if varied is not None and (varied.reuse_build is True or getattr(varied, 'continue_previous', False) is True):
         study.reused_sweep = varied
     study.sweep = study.parameter_study = None
     value_spec.analytic_curves = [curve for curve in value_spec.analytic_curves if curve.target != 'sweep']

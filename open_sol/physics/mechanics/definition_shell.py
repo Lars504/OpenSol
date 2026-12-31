@@ -31,8 +31,8 @@ from .definition_constant_loads import (CONSTANT_COUPLED, SHELL_CONSTANT_COUPLED
 from .definition_laminate import (HEAT_LAYERED_THERMAL_STRAIN, TEMPERATURE_SLOT_DOC, initial_stress_sources,
                                   layer_features, layer_memory_items, layer_time_items, layer_without_load,
                                   layers_carry_mass, stack_issues, stack_kwargs, stack_settings)
-from .definition_load_path import (equilibrium_path_feature, load_path_issues, path_iterations, path_memory_items,
-                                   scaled_loads)
+from .definition_load_path import (LOAD_PATH_SCALES_PARAM, equilibrium_path_feature, load_path_issues,
+                                   path_iterations, path_memory_items, scaled_loads)
 from .definition_plate_shell_response import (LOSS_FACTOR_PARAM, LOSS_SCHEMA, response_features, response_issues,
                                               response_memory_items, response_support_result, response_time_items)
 from .definition_shell_structure import (STRUCTURE_FEATURES, placement, structure_issues, structure_memory_items,
@@ -44,13 +44,14 @@ from .definition_structural_dynamics import (DYNAMIC_INTEGRATIONS, ENERGY_SCALAR
 from .laminate import LAYER_FIELD_INFOS, TEMPERATURE_SLOT
 from .definition_unset import PLATE_UNSET_VALUES
 from .material_params import POISSON_RATIO_PARAM, YOUNGS_MODULUS_PARAM
+from .load_path import SCALE_LOADS
 from .plate_shell_response import SWEEP_METHODS
 from .shell import CLOSABLE_SURFACES, DOF_NAMES, FIELD_INFOS, RESPONSE_FIELD_INFOS, SURFACES, ShellPhysics
 
 SHELL_TYPE_NAME = 'shell'
 _ALL_FIELDS = {**FIELD_INFOS, **LAYER_FIELD_INFOS}
 _NEWTON_SETTINGS = ('large_deflection', 'load_steps', 'newton_tolerance', 'max_iterations', 'max_cuts',
-                    'prestressed_modes')
+                    'prestressed_modes', 'load_path_scales')
 _LARGE = (('large_deflection', (True,)),)
 _NEWTON_ITERATIONS = 8          # iterations per load step of the time estimate (guess)
 _DYNAMIC_ITERATIONS = 3         # the same per time step with inertia, which often keeps its factor (guess)
@@ -153,6 +154,7 @@ _SETTINGS = (
     SHELL_CONSTANT_COUPLED_PARAM,
     *time_settings('shell'),
     *stack_settings('shell'),
+    replace(LOAD_PATH_SCALES_PARAM, visible_if=_LARGE),
 )
 _RHO_PARAM = replace(DENSITY_PARAM, help='Mass density: rho h per area and rho h^3 / 12 rotary inertia in the '
                                          'eigenfrequency and frequency_response studies and the dynamic time '
@@ -456,12 +458,13 @@ def _validate(vctx, physics_spec, settings_values):
     driven = [feature.name for feature in physics_spec.features if feature.enabled and feature.type == 'layer'
               and (feature.params or {}).get('voltage')]
     constant_coupled = bool(settings_values.get(CONSTANT_COUPLED))
-    issues.extend(load_path_issues(vctx, physics_spec, settings_values.get('large_deflection'), 'large_deflection',
-                                   'shell_probe',
+    issues.extend(load_path_issues(vctx, physics_spec, settings_values, 'large_deflection', 'shell_probe',
                                    scaled_loads(vctx, physics_spec, _SCALED_LOADS, constant_coupled) + driven))
+    heats = settings_values.get('load_path_scales') != SCALE_LOADS
+    path_read = (*_SCALED_LOADS, 'thermal_load') if heats else _SCALED_LOADS
     issues.extend(constant_load_issues(vctx, physics_spec, settings_values, constant_settings=(CONSTANT_COUPLED,),
                                        no_load=layer_without_load, read_by={
-                                           FREQUENCY_RESPONSE_STUDY: _SCALED_LOADS, LOAD_PATH_STUDY: _SCALED_LOADS},
+                                           FREQUENCY_RESPONSE_STUDY: _SCALED_LOADS, LOAD_PATH_STUDY: path_read},
                                        settings_read_by=(FREQUENCY_RESPONSE_STUDY, LOAD_PATH_STUDY)))
     issues.extend(response_constant_issues(vctx, physics_spec, settings_values.get('prestressed_modes')
                                            or settings_values.get('large_deflection'), _SCALED_LOADS,

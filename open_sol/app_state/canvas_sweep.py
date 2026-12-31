@@ -88,7 +88,8 @@ def slider_rows(axes, choice, parameters, running=None, results_value=None):
         index = choice.get(parameter)
         if running is not None and running[0] == parameter:
             index = nearest_index(values, running[1])
-            text = f'running value {index + 1} of {len(values)}: {running[1]:.6g}'
+            number = f'{index + 1} of {len(values)}' if values.count(values[index]) == 1 else ''   # repeated: unknown
+            text = f'running value {number}: {running[1]:.6g}'.replace(' :', ':')
         elif running is None and results_value is not None and results_value[0] == parameter:
             index = nearest_index(values, results_value[1])
             text = f'results at {results_value[1]:.6g}'

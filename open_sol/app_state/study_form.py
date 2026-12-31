@@ -35,6 +35,13 @@ SWEEP_KEEP_FIELDS_LABEL = 'Keep fields of every value'
 SWEEP_KEEP_FIELDS_TIP = ('Keep the stored snapshots of every sweep value, not only those of the last one, so the Field '
                          'tab can show each value.\n\n'
                          'Takes memory: past 1 GB in total only the final snapshot of each value is kept.')
+SWEEP_CONTINUE_LABEL = 'Continue from the previous value (hysteresis)'
+SWEEP_CONTINUE_TIP = ('Start each value from the converged state of the value before and change the loads, held '
+                      'displacements and temperatures from there, with the plastic strain, contact and friction the '
+                      'body has by then.\n\n'
+                      'Values that go up and down again (60, 80, 100, 80, 60) show both branches of a snap disc or a '
+                      'buckling beam. Off: every value starts from the undeformed body and does not depend on the '
+                      'order. For nonlinear solids in a stationary study.')
 SWEEP_REUSE_BUILD_LABEL = 'Keep the build between values'
 SWEEP_REUSE_BUILD_TIP = ('Build the model once and only change the loads for each value, which saves the build and the '
                          'meshing of every later value.\n\n'

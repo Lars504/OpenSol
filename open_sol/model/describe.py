@@ -596,6 +596,21 @@ _SPEC_FIELD_HELP = {
                              '1); followed material values are range-checked per value, followed feature values and '
                              'settings only where their setter checks them. A physics that cannot rerun rebuilds per '
                              'value (info). false (default): one build per value.',
+    'SweepSpec.continue_previous': 'true: hysteresis. Every value starts from the converged state of the value before '
+                                   'it, with its displacement, plastic and creep strain, contact, friction and '
+                                   'interface damage, and moves the loads, held values, temperatures and obstacle '
+                                   'displacements from those of that value to its own in load_steps increments (never '
+                                   'from the undeformed body, nothing extrapolated). The values run in list order and '
+                                   'may turn back and repeat: [60, 80, 100, 80, 60] gives both branches of a snap '
+                                   'disc. Where the equilibrium ends between two values the solid moves on to the '
+                                   'state a slow, strongly damped body reaches, and a warning tells the value, the '
+                                   'direction and the size of the jump. A value that fails breaks the branch: it and '
+                                   'every later value are recorded as failed. Curves over the parameter keep the '
+                                   'order of the sweep (sweep table: continued true). Needs a stationary study of '
+                                   'nonlinear_solid / nonlinear_solid_3d; other physics in the model are solved anew '
+                                   'per value. Refused: a parameter that reaches the geometry, a mesh, the domain or '
+                                   'a material, warm_start, reuse_build, parity_sectors, adaptation. false (default): '
+                                   'no value depends on another. To speed up an ordinary sweep use warm_start.',
     'DerivedValueSpec.name': 'Identifier, unique among derived values; its key in summary.json derived.',
     'DerivedValueSpec.expression': 'source null: expression of parameters, x, y (3D: z), t and output fields '
                                    '(<physics>_<field>, or <field> when one physics alone provides it); over an '
@@ -1398,7 +1413,8 @@ _RESULTS_NOTES = (
         '{name: [curve_error record per sweep value]} of the analytic curves on a feature result, derived_series '
         '[derived_series record or null per sweep value], builds (model builds of the sweep: 1 with '
         'SweepSpec.reuse_build, else one per value), with SweepSpec.keep_fields also snapshot_times [[s] per '
-        'value] and snapshot_labels [[text or null] per value] of the kept snapshots (results.npz sweep_snapshot)}.',
+        'value] and snapshot_labels [[text or null] per value] of the kept snapshots (results.npz sweep_snapshot); '
+        'with SweepSpec.continue_previous continued true (rows in run order, values may repeat)}.',
         'derived_series null or {kind xy, x [time s or wavelength m per stored snapshot, in record order], x_label '
         'Time | Wavelength, x_unit, y_label, series {name: [value per point]}, series_units}: every derived value '
         'without a source evaluated on the live state at each snapshot of a time_dependent or frequency_domain run '

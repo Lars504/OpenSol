@@ -1,11 +1,13 @@
 """Load path of the large-deflection shell and the large-rotation frame (load_path study): their Newton solver
 (shell_large_deflection.LargeDeflection) as an arc_length.PathProblem, the hooks solve_load_path / select_path_point
-(LoadPathFollowing, a mixin of the two physics) and the table of the points."""
+(LoadPathFollowing, a mixin of the two physics and, with the problem of solid_load_path.py, of the nonlinear solids)
+and the table of the points."""
 # The equations: f_int(u; s_c + lambda s_l) = f_c + lambda f_l. The constant part (f_c, s_c: loads with constant_load,
-# film stress, temperature, bias voltages) is applied first by the ordinary static solve, whose refusal of an unstable
-# state stays in force there; the rest, taken at t = 0, is multiplied by lambda from 0 on. s are the element loads the
-# Newton solver takes beside the nodal ones: initial stress resultants of a shell, member and thermal loads of a frame;
-# f_int is affine in them, so the drive is dr/dlambda = f_l - (f_int(u; s_l) - f_int(u; 0)).
+# film stress, bias voltages, and what load_path_scales leaves constant) is applied first by the ordinary static solve,
+# whose refusal of an unstable state stays in force there; the rest, taken at t = 0, is multiplied by lambda from 0 on.
+# s are the element loads the Newton solver takes beside the nodal ones: initial stress resultants of a shell, member
+# and thermal loads of a frame; f_int is affine in them, so the drive is
+# dr/dlambda = f_l - (f_int(u; s_l) - f_int(u; 0)).
 # States on the path are never refused as unstable: the number of unstable motions is reported per point. The Newton
 # solver keeps its rule (LargeDeflection.show marks a path state as shown only: the next static solve starts from the
 # unloaded structure).
@@ -16,6 +18,9 @@ import numpy as np
 from .arc_length import LIMIT_KIND, PathOptions, PathProblem, StepFailed, follow_path
 from .plate_shell_dynamics import equilibrated_superlu
 from .shell_large_deflection import _NotConverged
+
+# what the load factor multiplies: the loads (the temperature is constant), the temperature (the loads are), or both
+SCALE_LOADS, SCALE_TEMPERATURE, SCALE_ALL = LOAD_PATH_SCALES = ('loads', 'temperature', 'all')
 
 
 class _PathFactor:
@@ -94,11 +99,58 @@ class NewtonPathProblem(PathProblem):
     def advance(self, state, increment):
         return self.newton._moved(state, increment)
 
+    # what LoadPathFollowing asks beside
+    @property
+    def start(self):
+        return self.newton.accepted[0]
+
+    @property
+    def tolerance(self) -> float:
+        return self.newton.tolerance
+
+    @property
+    def max_iterations(self) -> int:
+        return self.newton.max_iterations
+
+    @property
+    def scales_nothing(self) -> bool:
+        return not (np.any(self.live[0]) or np.any(self.live[1]))
+
+    def finish(self, path) -> None:
+        """Take the work of a followed path into the solver's counters."""
+        newton = self.newton
+        newton.n_iterations += path.n_iterations
+        newton.n_cuts += path.n_cuts
+        newton._note_rotation(max((point.state for point in path.points),
+                                  key=lambda state: float(np.abs(state).max())))
+
+
+class _ShownProblem(NewtonPathProblem):
+    """NewtonPathProblem of a physics (LoadPathFollowing), which shows its states."""
+
+    def __init__(self, physics, *args):
+        super().__init__(*args)
+        self.physics = physics
+
+    def show(self, state, load_factor) -> None:
+        """The physics at a point of the path."""
+        nodal, elements = self.loads(load_factor)
+        reaction = self.newton.internal_forces(state, elements) - nodal
+        self.newton.show(state, nodal, elements)
+        self.physics._show_path_state(state, (nodal, elements), reaction, load_factor)
+
+
+def checked_scales(value) -> str:
+    """The setting load_path_scales of a physics."""
+    if value not in LOAD_PATH_SCALES:
+        raise ValueError(f"load_path_scales must be one of {', '.join(LOAD_PATH_SCALES)}, got {value!r}")
+    return value
+
 
 @dataclass(eq=False)
 class LoadPathSolve:
     """A followed path: the EquilibriumPath (points filled while it runs) and one row of numbers per point."""
-    problem: NewtonPathProblem
+    problem: PathProblem
     points: list = field(default_factory=list)
     rows: list = field(default_factory=list)   # {'largest_displacement', 'probes': {name}, 'reactions': {name: {..}}}
     path: object = None
@@ -136,13 +188,17 @@ class PathStop:
 
 
 class LoadPathFollowing:
-    """solve_load_path / select_path_point of a physics with a LargeDeflection solver. The physics provides
+    """solve_load_path / select_path_point of a physics with a LargeDeflection solver (a nonlinear solid:
+    solid_load_path.py, with its own _path_problem). The physics provides
       _path_start() -> (LargeDeflection, (nodal, element) constant loads, the same scaled ones, symmetric): solves the
           static state of the constant loads first; ValueError without its large-deflection setting,
       _path_weight() -> PathProblem.weight over the unknowns,
       _show_path_state(u, loads, reaction, load_factor): loads = (nodal, element); reaction over the unknowns,
       _path_reactions() -> {support: {column: force}}, _largest_displacement() [m],
-      _probe_values() -> {probe feature: value of the shown state}, _probe_unit(probe feature) -> str."""
+      _probe_values() -> {probe feature: value of the shown state}, _probe_unit(probe feature) -> str,
+      _reaction_unit: of the forces of _path_reactions."""
+
+    _reaction_unit = 'N'
 
     def _prepare_load_path(self) -> None:
         self.path_solve, self.selected_path_point, self.path_stops = None, None, []
@@ -153,15 +209,14 @@ class LoadPathFollowing:
     def solve_load_path(self, options, progress=None) -> LoadPathSolve:
         """The path of the load_path study (options: its settings by name); progress(points kept, label) after every
         point (raise to cancel). The last point stays shown."""
-        newton, constant, live, symmetric = self._path_start()
-        if not (np.any(live[0]) or np.any(live[1])):
-            raise ValueError(f'{self._label()}: the load path needs a load to scale: every load is constant or zero at '
-                             't = 0')
+        problem = self._path_problem()
+        if problem.scales_nothing:
+            raise ValueError(f'{self._label()}: the load path has nothing to scale with load_path_scales '
+                             f'{self.load_path_scales}: it is constant or zero at t = 0')
         for stop in self.path_stops:
             if stop.probe not in self._probe_values():
                 raise ValueError(f"{self._label()}: '{stop.name}' stops at '{stop.probe}', which is no probe of it")
-        solve = self.path_solve = LoadPathSolve(NewtonPathProblem(newton, constant, live, self._path_weight(),
-                                                                  symmetric))
+        solve = self.path_solve = LoadPathSolve(problem)
         largest = float(options['largest_displacement'])
 
         def keep(point):
@@ -181,26 +236,26 @@ class LoadPathFollowing:
                     return f"'{entry.probe}' = {row['probes'][entry.probe]:.6g} reached ('{entry.name}')"
             return None
 
-        solve.path = follow_path(solve.problem, newton.accepted[0], PathOptions(
+        solve.path = follow_path(problem, problem.start, PathOptions(
             load_max=float(options['load_factor_max']), load_min=float(options['load_factor_min']),
             first_load_step=float(options['first_load_step']), largest_load_step=float(options['largest_load_step']),
-            max_points=int(options['max_points']), tolerance=newton.tolerance, max_iterations=newton.max_iterations,
+            max_points=int(options['max_points']), tolerance=problem.tolerance, max_iterations=problem.max_iterations,
             max_cuts=int(options['max_step_cuts'])), stop, keep)
-        newton.n_iterations += solve.path.n_iterations
-        newton.n_cuts += solve.path.n_cuts
-        newton._note_rotation(max((point.state for point in solve.points),
-                                  key=lambda state: float(np.abs(state).max())))
+        problem.finish(solve.path)
         return solve
+
+    def _path_problem(self) -> PathProblem:
+        """The PathProblem of the study with what NewtonPathProblem adds to it (start, show, ...), after the static
+        state of the constant loads."""
+        newton, constant, live, symmetric = self._path_start()
+        return _ShownProblem(self, newton, constant, live, self._path_weight(), symmetric)
 
     def select_path_point(self, number) -> None:
         """Show point `number` (1-based) of the followed path."""
         if self.path_solve is None or not 1 <= int(number) <= len(self.path_solve.points):
             raise ValueError(f'{self._label()}: no point {number} on a load path')
-        point, problem = self.path_solve.points[int(number) - 1], self.path_solve.problem
-        nodal, elements = problem.loads(point.load_factor)
-        reaction = problem.newton.internal_forces(point.state, elements) - nodal
-        problem.newton.show(point.state, nodal, elements)
-        self._show_path_state(point.state, (nodal, elements), reaction, point.load_factor)
+        point = self.path_solve.points[int(number) - 1]
+        self.path_solve.problem.show(point.state, point.load_factor)
         self.selected_path_point = int(number)
 
     def path_label(self) -> str:
@@ -219,12 +274,14 @@ class LoadPathFollowing:
             units.append(self._probe_unit(probe))
         for support, forces in first['reactions'].items():
             columns += [f'{support}_{name}' for name in forces]
-            units += ['N' if name.startswith('F') else 'N*m' for name in forces]
+            units += [self._reaction_unit if name.startswith('F') else 'N*m' for name in forces]
         rows = [[index + 1, point.load_factor, point.negative,
                  int(point.kind == LIMIT_KIND), row['largest_displacement'], *row['probes'].values(),
                  *(value for forces in row['reactions'].values() for value in forces.values())]
                 for index, (point, row) in enumerate(zip(solve.points, solve.rows))]
         limits = [limit.load_factor for limit in solve.path.limits]
         return {'kind': 'table', 'columns': columns, 'units': units, 'rows': rows, 'ended': solve.path.ended,
+                'ordered': True,   # curves over a column follow the path (analytic.table_xy)
                 'limit_load_factors': limits, 'first_limit_load_factor': limits[0] if limits else float('nan'),
+                'second_limit_load_factor': limits[1] if len(limits) > 1 else float('nan'),
                 'last_load_factor': solve.points[-1].load_factor}

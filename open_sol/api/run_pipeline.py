@@ -1004,6 +1004,7 @@ def _sweep_record(sweep, curve_errors, collector):
             'derived_series': list(sweep.get('derived_series') or []), **kept_record,
             **({'resonance_window': list(sweep['resonance_window'])} if 'resonance_window' in sweep else {}),
             **({'builds': int(sweep['builds'])} if 'builds' in sweep else {}),
+            **({'continued': True} if sweep.get('continued') else {}),
             **({'sector_derived': [{name: list(values) for name, values in per_value.items()}
                                    for per_value in sweep['sector_derived']]} if 'sector_derived' in sweep else {})}
 

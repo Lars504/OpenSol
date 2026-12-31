@@ -428,10 +428,11 @@ class Results(ResultsPages):
 
     def sweep(self) -> dict:
         """Copy of the summary's sweep table: parameter, values, derived (+ reference / error), converged, failed and
-        derived_series per value; KeyError without a sweep."""
+        derived_series per value (+ continued: true of a sweep with continue_previous); KeyError without a sweep."""
         sweep = self._sweep_summary()
-        return copy.deepcopy({key: sweep.get(key) for key in ('parameter', 'values', 'derived', 'reference', 'error',
-                                                              'converged', 'failed', 'derived_series')})
+        keys = ('parameter', 'values', 'derived', 'reference', 'error', 'converged', 'failed', 'derived_series',
+                *(('continued',) if 'continued' in sweep else ()))
+        return copy.deepcopy({key: sweep.get(key) for key in keys})
 
     def convergence(self) -> dict:
         """Copy of the mesh refinement report of a StudySpec.adaptation run (convergence.json: target, levels, Richardson
@@ -503,7 +504,8 @@ class Results(ResultsPages):
         sweep = self._sweep_summary()
         parameter, values = sweep['parameter'], sweep['values']
         if quantity == 'derived':
-            xy = (dict(sweep_derived_xy(parameter, values, sweep['derived']), y_label='Derived value')
+            xy = (dict(sweep_derived_xy(parameter, values, sweep['derived'],
+                                        in_order=bool(sweep.get('continued'))), y_label='Derived value')
                   if sweep['derived'] else None)
             heading = f'Derived values vs {parameter}'
         elif quantity.startswith(_DERIVED_SERIES_QUANTITY):

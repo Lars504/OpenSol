@@ -500,9 +500,11 @@ discretisations are in the module headers and are not repeated here.
   constant part counts twice; and it must alter nothing there that a second application may not repeat. A later support
   that sets the value of a dof takes it out of the constant part (`drop_constant_hold`).
 - Beam, frame and shell also keep a `constant` flag per load: load_path and frequency_response read that, not the
-  swapped inputs. Layers and thermal loads have one for buckling only.
+  swapped inputs. Layers have one for buckling only; a thermal load of the shell also keeps its value on a load path
+  that raises the temperature.
 - `constant_coupled_loads` of the shell holds in buckling, load_path and frequency_response. A coupled temperature is
-  constant outside buckling anyway, so whoever counts couplings as loads asks `force_couplings`.
+  constant outside buckling and a load path with load_path_scales temperature / all, so whoever counts couplings as
+  loads asks `force_couplings`.
 - Springs belong to K; the pressure in a crack always scales. `constant_n_xx / _yy / _xy` of the plate add to the
   prestress in every study.
 
@@ -604,6 +606,31 @@ discretisations are in the module headers and are not repeated here.
   (validation warns). Curved meshes are refused.
 - Estimates count unknowns, elements and points of the stiff materials only (`definition_common.solid_share`), since
   contact models surround the body with void.
+
+### Snap-through (`snap_through.py`; shells and frames in `shell_large_deflection.py`, linear solids in `solver_common`)
+- Told are jumps that a bisection of the increment proves (`locate_jump`) and unstable equilibria. Suspicion (a step
+  far beyond its linear prediction, a curvature that fell, a descent of the wrong sign) only starts the bisection, so a
+  new law or contact that stiffens, slides or flows raises no alarm. The bisection evaluates increments between
+  blended inputs: a new load kind joins `EquilibriumInputs`, else the search misses it.
+- Unstable equilibria are found with back substitutions on the factor of the last tangent (Lanczos on K^-1), never with
+  the inertia of a back end, which not all of them tell. It needs a symmetric tangent without contact jumps.
+- `_tell_jump` is called by the owner of the march, not by `_watched`: a continued sweep first redoes the jump.
+
+### Continued sweep (`continued_solid.py`, model `sweep_continue.py`)
+- The state handed on is the committed one with the inputs it balances, so the ramp starts at the previous loads,
+  held values and temperature. A new state array joins `_STATE` / `_static_state`; one that cannot be carried is
+  refused in `_refuse_changes`.
+- Coupling iterations of one value start from the previous value's state each time, or history would count twice.
+- Newton never picks the branch behind a snap: damped steps (sigma M beside K) go there downhill, refused where the
+  damped tangent is not positive definite.
+
+### Load path of the solids (`solid_load_path.py`, `definition_solid_load_path.py`)
+- `response_at` is the one public evaluation at a given displacement and temperature; the path uses nothing else. It
+  has the exact derivative over the temperature (`MaterialPoints.free_strain_rate`), checked against differences to
+  1e-9: a finite law that is no isotropic split F = F_e theta needs its own.
+- A surface term without memory whose force depends on an input gives its derivative in `SolidPathProblem.equilibrium`;
+  every other contact is refused. A new load kind joins `_split_inputs`, and its feature `LOAD_FEATURES`.
+- Always the host SuperLU, whatever the 'linear' solver is: only its signs count the unstable motions.
 
 ## Material laws (`constitutive`, `material_points`, `*_laws`, `cure`, `inelastic_data`, `anisotropic_elasticity`)
 - A new law is one `constitutive.Law` entry plus its Params in `definition_material_laws` (LAW_CONSTANT_PARAMS, choice
@@ -760,6 +787,10 @@ discretisations are in the module headers and are not repeated here.
   that differentiates numerically.
 
 ### Load path beyond limit points (`arc_length.py`, `load_path.py`, `definition_load_path.py`)
+- `load_path_scales` (loads, temperature, all) is a setting of the physics, not of the study: each type splits its
+  inputs into a constant and a scaled part itself. Film stress and bias voltages are always constant.
+- `LoadPathFollowing` asks its problem for start, tolerance, max_iterations, scales_nothing, show and finish beside the
+  PathProblem; shell and frame give them through `NewtonPathProblem`, the solids through `SolidPathProblem`.
 - `arc_length.follow_path` never adds an update itself: it calls `advance`, so that rotation vectors stay composed.
 - The constant part goes through the ordinary static solve and its refusal of unstable states. After `show` the next
   static solve starts from the unloaded structure.
