@@ -42,7 +42,8 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 - The description of a feature with a result names the series, columns or extra keys as they are spelled in the dict.
 - A new kind of entry in `describe._reference` is found by a search only after an `_add_*` line in
   `describe_search._entries`. `SYNONYMS` holds only words that no text has; `SENSES` those that mean something else
-  beside a certain word ('vortex lifetime').
+  beside a certain word ('vortex lifetime'); `PURPOSES` leads a whole phrase to the topic that does it when its words
+  are names of other things ('tolerances', 'yield').
 - Which features belong together for a goal is a `GoalTable` a definition module registers (`register_goals`; chapter
   'goals', `describe_goals`). Names in its texts go in backticks: describe checks those against the parts of the goal. A
   search with none of the `subjects` of a table ranks its goals behind the best other hit.

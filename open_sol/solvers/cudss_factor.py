@@ -155,6 +155,8 @@ import time
 
 import numpy as np
 
+from ..core.memory_shortage import MemoryRefusedError, gpu_shortage
+
 DEVICE_FRACTION = 0.8          # largest share of the free device memory cuDSS's peak estimate may claim
 ACCEPT_RESIDUAL = 1e-10        # probe-solve relative residual ||b - A x|| / ||b|| accepted without refinement
 REFINEMENT_STEPS = 2           # cuDSS iterative refinement steps per solve once the probe misses ACCEPT_RESIDUAL
@@ -212,9 +214,11 @@ class CudssAccuracyError(RuntimeError):
     """cuDSS solves that miss the probe accuracy (an ill-conditioned operator)."""
 
 
-class CudssMemoryError(ValueError):
+class CudssMemoryError(MemoryRefusedError):
     """A cuDSS plan refused before it could overrun the device (its peak estimate over DEVICE_FRACTION of the free
     memory; with memory_check 'warning' over all of it), or a factorisation that ran out of device memory."""
+
+    place = 'gpu'
 
 
 CUDSS_REFUSALS = (CudssSingularError, CudssAccuracyError, CudssMemoryError)   # what an 'auto' back end falls back on
@@ -1054,7 +1058,7 @@ def _check_device_memory(n_unknowns, peak_bytes, free_bytes) -> None:
         return
     override = ", set the Solvers memory_check to 'warning'" if fits else ''
     raise CudssMemoryError(f'{need}, {limit}: refused before it could overrun the device; {_TO_SUPERLU}{override}, or '
-                           'coarsen the mesh')
+                           'coarsen the mesh', gpu_shortage(peak_bytes, free_bytes))
 
 
 def _out_of_memory(error) -> bool:

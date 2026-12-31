@@ -6,6 +6,7 @@ from .. import __version__
 from ..core.backend import default_backend_name, gpu_available
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH
 from ..core.gpu_memory import format_bytes
+from ..core.memory_shortage import shortage_of
 from ..core.time_estimate import format_seconds
 from ..core.time_profile import profile_path, profile_text, run_profile
 from ..core.wavelengths import resolved_wavelengths
@@ -143,7 +144,7 @@ def _built_mesh_estimates(spec, registry, estimates, cached_only=False):
                                      cached_only=cached_only)
     except Exception as exc:   # a mesher failure (gmsh, a refused geometry) is reported, never raised
         return None, Issue('error', ('meshes',), 'the element meshes could not be built for the size and memory '
-                                                 f'checks: {error_message(exc)}')
+                                                 f'checks: {error_message(exc)}', memory=shortage_of(exc))
     if all(built[name] is mesh for name, mesh in estimates.meshes.items()):
         return estimates, None
     return estimates.with_meshes(built), None
