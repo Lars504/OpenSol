@@ -2397,6 +2397,23 @@ _RESULTS_NOTES = (
         'directories, search.json (the record: table, best {run, parameters, values}, evaluations, converged, '
         'stop_reason, expected_gain) after every step and surrogate.json. Density or outline optimisation with '
         'gradients: the optimization study.',
+        "optimize_function(function, bounds, out_dir, result='objective', goal='minimize', limits=None, "
+        "evaluations=40, "
+        "initial=None, batch=1, tolerance=0.001, kernel='matern52', log=(), start=None, seed=0) -> record: the same "
+        'search for a figure of merit that one model does not give: function({parameter: value}) runs what it likes '
+        '(several models with open_sol.api.run, other programs) and returns {name: number} with result and every '
+        'limited '
+        'name, or one number. An exception makes a failed run that the search avoids; search.json is rewritten after '
+        'every '
+        'call, and start=<that file> with the same arguments goes on after an interruption.',
+        "SurrogateSearch(bounds, result, goal='minimize', limits=None, initial=None, tolerance=0.001, "
+        "kernel='matern52', "
+        'log=(), seed=0): the proposals alone, for a loop of your own (runs in parallel, on other machines): rows = '
+        'ask(count) (array, one row per run, one column per entry of names), compute there, tell(rows, {result: '
+        'values, '
+        'NaN = failed}), until finished or the runs are used up; best(), expected_gain, surrogate(). Example: search = '
+        "SurrogateSearch({'x': (0, 1)}, 'loss'); rows = search.ask(4); search.tell(rows, {'loss': [f(x) for x, in "
+        "rows]}).",
         'app_page(model, path, points=5, out_dir=None, progress=None, backend=None, max_wall_time=None) -> {path, '
         'runs, n_failed}: run_app over the grid of points values per slider / number input over [min, max] (each '
         'needs both) and every value of a combo / checkbox input (at most 64 runs; run directories out_dir/run_<k>, '

@@ -178,6 +178,16 @@ def thermal_occupation(omega, temperature):
     return float(result) if result.ndim == 0 else result
 
 
+def occupation_temperature(omega, occupation):
+    """Temperature [K] at which a mode at omega > 0 [rad/s] holds `occupation` thermal quanta (the inverse of
+    thermal_occupation; 0: 0 K)."""
+    omega, occupation = float(omega), float(occupation)
+    if not (math.isfinite(omega) and omega > 0.0 and math.isfinite(occupation) and occupation >= 0.0):
+        raise ValueError(f'occupation_temperature needs omega > 0 rad/s and an occupation >= 0, got {omega!r}, '
+                         f'{occupation!r}')
+    return HBAR * omega / (K_B * math.log1p(1.0 / occupation)) if occupation > 0.0 else 0.0
+
+
 def fdt_energy(omega, temperature):
     """hbar |omega| coth(hbar |omega| / (2 k_B T)) = hbar |omega| (2 n_th + 1) [J]: the quantum replacement of the
     classical 2 k_B T (its limit for hbar omega << k_B T; hbar |omega| at T = 0; 2 k_B T at omega = 0)."""

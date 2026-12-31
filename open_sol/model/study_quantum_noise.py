@@ -19,7 +19,7 @@ from .definition_quantum import (COOLING_COLUMNS, COOLING_UNITS, DISPLACEMENT_SE
                                  FEEDBACK_SERIES, OUTPUT_NOISE_SERIES, QUANTUM_READOUT_FEATURE, READOUT_PARAM,
                                  add_power_split, hz_to_rad, mode_series_name)
 from .definition_quantum import (BARE_WITH_HEAT, HEAT_COLUMNS, HEAT_LEFT_OUT, HEAT_SERIES, LIGHT_HEATING_FEATURE,
-                                 SQUEEZED_WITH_HEAT)
+                                 LIT_BATH_SERIES, SQUEEZED_WITH_HEAT)
 from .definition_quantum import (ELECTROMECHANICAL_PARAM, TRANSDUCER_CIRCUIT_RESONATOR, TRANSDUCER_FEATURE,
                                  TRANSDUCER_SERIES, WAVE_SENSES)
 from .definition_quantum import (COUPLING_PARAM, PARAMETRIC_COUPLING_PROCESS, PARAMETRIC_KERR, PARAMETRIC_KERR_PAIR,
@@ -287,9 +287,11 @@ _HEATLESS = 'The steady heating is not in the working point:'
 
 
 def _cooling_rows(run, mechanical, numbers, notes):
-    """Append COOLING_COLUMNS, and HEAT_COLUMNS where absorbed light heats, at the main detuning to every
-    mechanical_bath table (NaN for a mode the drive does not couple, with a note)."""
-    heat = HEAT_COLUMNS if 'heat_damping' in numbers else ()
+    """Append COOLING_COLUMNS, HEAT_COLUMNS where absorbed light heats and LIT_BATH_SERIES where a bath follows the
+    photon number, at the main detuning to every mechanical_bath table (NaN for a mode the drive does not couple, with a
+    note)."""
+    heat = (HEAT_COLUMNS if 'heat_damping' in numbers else ()) + (LIT_BATH_SERIES if 'bath_occupation' in numbers
+                                                                   else ())
     index = {(mode.physics, mode.mode): column for column, mode in enumerate(mechanical)}
     for bath in run.records_of(MECHANICAL_BATH_FEATURE):
         table = bath.result
@@ -395,8 +397,9 @@ def _solve_cavity_drive(run, records):
                   for column, mode in enumerate(mechanical)]}
     powers = add_power_split(record.result, run.summary['drive'], *power_split(
         optical, numbers['photon_number'], numbers['laser_frequency'], drive.power), order)
-    for column, mode in enumerate(mechanical if heated else ()):
-        for name, unit in HEAT_SERIES:                    # nan where a wave grows: no rad_to_hz, which refuses it
+    further = (HEAT_SERIES if heated else ()) + (LIT_BATH_SERIES if 'bath_occupation' in numbers else ())
+    for column, mode in enumerate(mechanical):
+        for name, unit in further:                        # nan where a wave grows: no rad_to_hz, which refuses it
             key = mode_series_name(name, mode.physics, mode.mode)
             series[key], units[key] = numbers[name][order, column] / (2.0 * math.pi if unit == 'Hz' else 1.0), unit
     run.emit(LogEvent('info', f"{record.physics}: cavity drive '{record.feature}': resonance {optical.mode}, "

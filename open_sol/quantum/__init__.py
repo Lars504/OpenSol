@@ -10,8 +10,8 @@ from .gaussian import (DecayChannel, GaussianSystem, LinearModel, NoiseInput, Un
                        physical_check, rotated_input, squeezed_input, thermal_input, vacuum_input)
 from .levitated import (LevitatedAxis, dipole_detection_efficiency, dipole_recoil_heating, epstein_damping)
 from .measures import (extremes_over_angle, fdt_energy, fdt_prefactor, fdt_sideband_prefactors, from_db,
-                       logarithmic_negativity, occupation, purity, quadrature_variance, symplectic_eigenvalues,
-                       symplectic_form, thermal_occupation, to_db, variance_extremes)
+                       logarithmic_negativity, occupation, occupation_temperature, purity, quadrature_variance,
+                       symplectic_eigenvalues, symplectic_form, thermal_occupation, to_db, variance_extremes)
 from .optomechanics import (Drive, MechanicalMode, OptomechanicalSystem, classical_steady_state,
                             dissipative_force_noise, dissipative_spring_weak, optical_damping_weak,
                             optical_spring_weak, optomechanics, resolved_sideband_limit,
@@ -19,6 +19,7 @@ from .optomechanics import (Drive, MechanicalMode, OptomechanicalSystem, classic
 from .parametric import (LightSource, after_loss, degenerate_parametric_oscillator, dpo_spectrum_reference,
                          kerr_parametric_pair, kerr_squeezer, nondegenerate_parametric_oscillator,
                          nondegenerate_threshold, squeezing_after_loss_db, total_efficiency)
+from .photon_bath import PhotonBath
 from .photothermal import (ABSORPTION_CHANNEL, Oscillation, PhotothermalSystem, heat_gain, heat_number,
                            heated_occupation, heated_rates, onset_photon_number, oscillation,
                            signed_onset_photon_number, vibration_response)
@@ -31,7 +32,8 @@ __all__ = [
     'GaussianSystem', 'LinearModel', 'NoiseInput', 'DecayChannel', 'UnstableSystemError',
     'vacuum_input', 'thermal_input', 'squeezed_input', 'input_covariance', 'rotated_input', 'physical_check',
     'occupation', 'quadrature_variance', 'variance_extremes', 'extremes_over_angle', 'to_db', 'from_db', 'purity',
-    'symplectic_eigenvalues', 'symplectic_form', 'logarithmic_negativity', 'thermal_occupation', 'fdt_energy',
+    'symplectic_eigenvalues', 'symplectic_form', 'logarithmic_negativity', 'thermal_occupation',
+    'occupation_temperature', 'PhotonBath', 'fdt_energy',
     'fdt_prefactor', 'fdt_sideband_prefactors',
     'optomechanics', 'OptomechanicalSystem', 'MechanicalMode', 'Drive', 'classical_steady_state', 'static_pull',
     'sideband_rates', 'optical_damping_weak', 'optical_spring_weak', 'sideband_cooling_occupation',

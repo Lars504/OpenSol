@@ -1,0 +1,1023 @@
+{
+  "title": "Microwave-to-optical transducer: a piezoelectric film stack with a silicon light guide (quantum_noise, analytic)",
+  "description": "A gigahertz vibration of a piezoelectric film stack turns microwave photons into light; efficiency, bandwidth and added noise are checked against closed forms.\n\n### Model\n- A stack of layers, 1.2 um high along x and the same everywhere along y: aluminium nitride (400 nm), a silicon core that guides the light (300 nm), aluminium nitride (400 nm) and an aluminium electrode (100 nm). `x_lo` is a grounded mirror for sound and light (a real device stands on alternating layers that reflect sound), the electrode is free to move. Mass, charge and light count a `length` of 10 um out of the drawing.\n- `solid` (`solid_mechanics`, `piezoelectric` on): the lowest thickness vibration, near 2.1 GHz. The crystal axis of the nitride points along x, so stretching the film makes a voltage between the ground and the electrode.\n- `em` (`em_fdfd_ez`): the light resonance near 1.55 um, a wave that runs along the layers between two walls half a wavelength apart (the drawn `width`). The electrode is a perfect mirror for it (`metal`).\n- `g0` (`optomechanical_coupling`): the shift of the light resonance by one quantum of motion. The moving faces of the core and the strain in the silicon act against each other. `circuit` (`electromechanical_coupling`): the exchange rate of the vibration and a microwave resonator of capacitance `C_total` on the electrode.\n- `laser` (`cavity_drive`): light tuned one vibration frequency below the resonance, where a vibration quantum lifts a laser photon into the resonance. `transducer` (`microwave_optical_transducer`) joins the three parts.\n- `energy`, `all_losses`, `metal_loss` (`mode_energy`): how much of the vibration energy sits in each material, and what each brings to the loss 1 / Q. No quality factor is typed: `bath` takes it from the loss factors of the materials.\n- `photon_bath` of `bath` (`mechanical_bath`): light that is absorbed warms the vibration far above the refrigerator. No field solver here predicts by how much, so the table asks for a measurement: thermal quanta and added linewidth against the number of photons inside. **The table and the loss factors of this example are invented** (of a plausible size): replace them.\n\n### Analytic\nWith g_em and g_om the exchange rates of the vibration with the microwaves and with the light (g_om = `g0` times the square root of the photon number), kappa_e and kappa_o the two linewidths, eta_e and eta_o the parts of them that lead to the line and to the output, and Gamma the linewidth of the vibration:\n- cooperativities (exchange against loss) C_em = 4 g_em^2 / (kappa_e Gamma), C_om = 4 g_om^2 / (kappa_o Gamma)\n- efficiency at the peak: eta_e eta_o 4 C_em C_om / (1 + C_em + C_om)^2, bandwidth Gamma (1 + C_em + C_om)\n- added noise, microwave to light, in quanta at the input: (n_b + C_om (kappa_o / (4 f_m))^2) / (eta_e C_em) + n_line kappa_i / kappa_ex: the thermal quanta n_b of the vibration, the quanta that the light adds by the wrong sideband, and the heat of the resonator's own loss\n- loss: 1 / Q = sum over the materials of loss factor times energy share\n- between the rows of `photon_bath`, n_b and the added linewidth follow a power law of the photon number\n\nThe first two hold for linewidths that are small beside the vibration frequency, and for Gamma small beside kappa_e and kappa_o.\n\n### Derived values tab\n\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `loss_ratio` | 1 / Q of the `mode_energy` table over the sum of loss factor times share | 1e-6 |\n| `Q_ratio` | quality factor in the bath over 1 / `loss_all` | round-off |\n| `n_bath_ratio`, `gamma_ratio` | bath in the light over the power law | round-off |\n| `g_micro_ratio` | g_em over (f_m / 2) sqrt(C_motion / C_total) | round-off |\n| `C_micro_ratio`, `C_light_ratio` | cooperativities over their definition | round-off |\n| `efficiency_ratio` | peak conversion efficiency over the formula | 0.1 % |\n| `bandwidth_ratio` | full width at half the peak over the formula | 0.3 % |\n| `noise_ratio` | added noise over the formula | 2 % (small remaining sidebands, most at low power) |\n\n`strain_metal` and `kinetic_metal` show why the electrode, where the metal is ten times lossier than the film, costs little: it moves (16 % of the kinetic energy) but is hardly strained (0.2 %).\n\n### Sweep tab\n`efficiency` and `noise_to_light` against the laser power `P_in`: more light converts more, up to 55 % at 1 mW, but it also heats the vibration. Above one added quantum the noise hides a single microwave photon, so this device would be run near 0.3 mW, not at full power.\n\n### Curves & tables tab\n`solid.transducer`: conversion efficiency and added noise against the microwave frequency. `solid.energy`: the energy shares.\n\n### Notes\nAbout 5 s on a cpu for all six powers. For another bath, change the rows of `photon_bath`; a photon number outside them stops the run instead of guessing. Not in the model: heating of the microwave resonator by the light (`temperature` of `transducer`), the photoelastic effect of the nitride (no data in the library), the index change by the electric field, and the side faces of a real device.",
+  "version": 2,
+  "parameters": [
+    {
+      "name": "t_piezo",
+      "expression": "400*nm",
+      "description": "thickness of each aluminium nitride layer [m]"
+    },
+    {
+      "name": "t_core",
+      "expression": "300*nm",
+      "description": "thickness of the silicon core that guides the light [m]"
+    },
+    {
+      "name": "t_metal",
+      "expression": "100*nm",
+      "description": "thickness of the aluminium electrode [m]"
+    },
+    {
+      "name": "width",
+      "expression": "260*nm",
+      "description": "width of the drawn cell [m]: half a wavelength of the light along the layers"
+    },
+    {
+      "name": "length",
+      "expression": "10*um",
+      "description": "length of the device out of the drawing plane [m]; mass, charge and g0 count it"
+    },
+    {
+      "name": "dx_mesh",
+      "expression": "10*nm",
+      "description": "cell size [m]; the layer thicknesses are whole multiples"
+    },
+    {
+      "name": "thickness",
+      "expression": "2*t_piezo + t_core + t_metal",
+      "description": "thickness of the whole stack [m]; derived"
+    },
+    {
+      "name": "lambda0",
+      "expression": "1.55*um",
+      "description": "vacuum wavelength near which the light resonance is sought [m]"
+    },
+    {
+      "name": "f_target",
+      "expression": 2000000000.0,
+      "description": "frequency near which vibrations are sought [Hz]"
+    },
+    {
+      "name": "P_in",
+      "expression": 0.0001,
+      "description": "laser power at the optical input [W]; swept"
+    },
+    {
+      "name": "lw_light_ex",
+      "expression": 150000000.0,
+      "description": "optical linewidth through the input / output [Hz]; the absorption of the layers comes on top"
+    },
+    {
+      "name": "lw_micro_ex",
+      "expression": 100000000.0,
+      "description": "linewidth of the microwave resonator through its line [Hz]"
+    },
+    {
+      "name": "lw_micro_in",
+      "expression": 20000000.0,
+      "description": "linewidth of the microwave resonator by its own loss [Hz]"
+    },
+    {
+      "name": "C_total",
+      "expression": 1e-12,
+      "description": "capacitance of the microwave circuit at the electrode, the device included [F]"
+    },
+    {
+      "name": "T_fridge",
+      "expression": 0.02,
+      "description": "temperature of the microwave line and resonator, and of the vibration without light [K]"
+    },
+    {
+      "name": "eta_metal",
+      "expression": 0.0002,
+      "description": "mechanical loss factor of the aluminium (assumed)"
+    },
+    {
+      "name": "eta_piezo",
+      "expression": 2e-05,
+      "description": "mechanical loss factor of the aluminium nitride (assumed)"
+    },
+    {
+      "name": "eta_core",
+      "expression": 2e-06,
+      "description": "mechanical loss factor of the silicon (assumed)"
+    },
+    {
+      "name": "tan_piezo",
+      "expression": 1e-05,
+      "description": "dielectric loss tangent of the aluminium nitride (assumed)"
+    },
+    {
+      "name": "n_first",
+      "expression": 10.0,
+      "description": "photon number of the first row of the heating table"
+    },
+    {
+      "name": "n_last",
+      "expression": 100000.0,
+      "description": "photon number of its last row"
+    },
+    {
+      "name": "nb_first",
+      "expression": 0.05,
+      "description": "bath occupation in the first row (invented; put in your measurement)"
+    },
+    {
+      "name": "nb_exponent",
+      "expression": 0.5,
+      "description": "growth of the bath occupation: ~ photon number ^ nb_exponent (invented)"
+    },
+    {
+      "name": "lb_first",
+      "expression": 1000.0,
+      "description": "linewidth that the light adds in the first row [Hz] (invented)"
+    },
+    {
+      "name": "lb_exponent",
+      "expression": 0.4,
+      "description": "growth of that linewidth: ~ photon number ^ lb_exponent (invented)"
+    }
+  ],
+  "domain": {
+    "size_x": "thickness",
+    "size_y": "width",
+    "size_z": null,
+    "coordinates": "cartesian",
+    "radius_min": 0.0,
+    "angle_min": 0.0,
+    "angle_wrap": "none"
+  },
+  "geometry": [
+    {
+      "name": "piezo_inner",
+      "kind": "rectangle",
+      "params": {
+        "x0": 0.0,
+        "y0": 0.0,
+        "x1": "t_piezo",
+        "y1": "width"
+      }
+    },
+    {
+      "name": "core",
+      "kind": "rectangle",
+      "params": {
+        "x0": "t_piezo",
+        "y0": 0.0,
+        "x1": "t_piezo + t_core",
+        "y1": "width"
+      }
+    },
+    {
+      "name": "piezo_outer",
+      "kind": "rectangle",
+      "params": {
+        "x0": "t_piezo + t_core",
+        "y0": 0.0,
+        "x1": "thickness - t_metal",
+        "y1": "width"
+      }
+    },
+    {
+      "name": "electrode",
+      "kind": "rectangle",
+      "params": {
+        "x0": "thickness - t_metal",
+        "y0": 0.0,
+        "x1": "thickness",
+        "y1": "width"
+      }
+    }
+  ],
+  "selections": [],
+  "materials": [
+    {
+      "name": "silicon",
+      "library": "silicon",
+      "properties": {
+        "mechanical_loss_factor": "eta_core"
+      },
+      "dispersion": null,
+      "selection": [
+        "core"
+      ]
+    },
+    {
+      "name": "aluminum_nitride",
+      "library": "aluminum_nitride_z_cut",
+      "properties": {
+        "eps_zz": 4.494,
+        "mechanical_loss_factor": "eta_piezo",
+        "dielectric_loss_tangent": "tan_piezo"
+      },
+      "dispersion": [
+        {
+          "model": "crystal",
+          "crystal": "aluminum_nitride",
+          "euler_deg": [
+            0.0,
+            90.0,
+            90.0
+          ]
+        }
+      ],
+      "selection": [
+        "piezo_inner",
+        "piezo_outer"
+      ]
+    },
+    {
+      "name": "aluminum",
+      "library": null,
+      "properties": {
+        "youngs_modulus": 70000000000.0,
+        "poisson_ratio": 0.35,
+        "rho": 2700.0,
+        "mechanical_loss_factor": "eta_metal"
+      },
+      "dispersion": null,
+      "selection": [
+        "electrode"
+      ]
+    }
+  ],
+  "physics": [
+    {
+      "name": "em",
+      "type": "em_fdfd_ez",
+      "settings": {
+        "bc_x_lo": "pec",
+        "bc_x_hi": "pec",
+        "bc_y_lo": "pec",
+        "bc_y_hi": "pec",
+        "wavelength": "lambda0"
+      },
+      "features": [
+        {
+          "name": "metal",
+          "type": "pec_domain",
+          "selection": [
+            "electrode"
+          ],
+          "params": {},
+          "enabled": true
+        },
+        {
+          "name": "light_modes",
+          "type": "resonance_table",
+          "selection": [],
+          "params": {},
+          "enabled": true
+        },
+        {
+          "name": "laser",
+          "type": "cavity_drive",
+          "selection": [],
+          "params": {
+            "power": "P_in",
+            "external_linewidth": "lw_light_ex",
+            "detuning": -1.0,
+            "detuning_unit": "mechanical"
+          },
+          "enabled": true
+        }
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    },
+    {
+      "name": "solid",
+      "type": "solid_mechanics",
+      "settings": {
+        "piezoelectric": true,
+        "target_frequency": "f_target"
+      },
+      "features": [
+        {
+          "name": "rails",
+          "type": "roller",
+          "selection": [
+            "y_lo",
+            "y_hi"
+          ],
+          "params": {},
+          "enabled": true
+        },
+        {
+          "name": "mirror",
+          "type": "roller",
+          "selection": [
+            "x_lo"
+          ],
+          "params": {},
+          "enabled": true
+        },
+        {
+          "name": "ground",
+          "type": "electrode",
+          "selection": [
+            "x_lo"
+          ],
+          "params": {
+            "connection": "voltage",
+            "voltage": 0.0
+          },
+          "enabled": true
+        },
+        {
+          "name": "drive",
+          "type": "electrode_domain",
+          "selection": [
+            "electrode"
+          ],
+          "params": {
+            "connection": "voltage",
+            "voltage": 0.0
+          },
+          "enabled": true
+        },
+        {
+          "name": "energy",
+          "type": "mode_energy",
+          "selection": [],
+          "params": {},
+          "enabled": true
+        },
+        {
+          "name": "all_losses",
+          "type": "mode_energy",
+          "selection": [],
+          "params": {
+            "rows": "selection"
+          },
+          "enabled": true
+        },
+        {
+          "name": "metal_loss",
+          "type": "mode_energy",
+          "selection": [
+            "electrode"
+          ],
+          "params": {
+            "rows": "selection"
+          },
+          "enabled": true
+        },
+        {
+          "name": "g0",
+          "type": "optomechanical_coupling",
+          "selection": [],
+          "params": {
+            "optical_physics": "em",
+            "optical_mode": 1,
+            "length": "length"
+          },
+          "enabled": true
+        },
+        {
+          "name": "circuit",
+          "type": "electromechanical_coupling",
+          "selection": [],
+          "params": {
+            "electrode": "drive",
+            "length": "length",
+            "total_capacitance": "C_total"
+          },
+          "enabled": true
+        },
+        {
+          "name": "bath",
+          "type": "mechanical_bath",
+          "selection": [],
+          "params": {
+            "bath_temperature": "T_fridge",
+            "photon_bath": [
+              [
+                "n_first",
+                "nb_first",
+                "lb_first"
+              ],
+              [
+                "n_last",
+                "nb_first*(n_last/n_first)**nb_exponent",
+                "lb_first*(n_last/n_first)**lb_exponent"
+              ]
+            ]
+          },
+          "enabled": true
+        },
+        {
+          "name": "transducer",
+          "type": "microwave_optical_transducer",
+          "selection": [],
+          "params": {
+            "external_linewidth": "lw_micro_ex",
+            "internal_linewidth": "lw_micro_in",
+            "temperature": "T_fridge"
+          },
+          "enabled": true
+        }
+      ],
+      "every": 1,
+      "solvers": {},
+      "mesh": ""
+    }
+  ],
+  "couplings": [],
+  "meshes": [
+    {
+      "name": "mesh",
+      "kind": "tensor",
+      "mode": "uniform",
+      "dx": "dx_mesh",
+      "max_ratio": null,
+      "wavelength_min": null,
+      "points_per_wavelength": null,
+      "refinements": [],
+      "outer_dx": null,
+      "outer_ratio": null,
+      "axes": [],
+      "h_min": null,
+      "curvature_factor": 0.3,
+      "mesher": "builtin",
+      "sweep_axis": "none",
+      "polar_segments": 0,
+      "geometry_order": 1,
+      "pml_layers": 8,
+      "mirror_x": false,
+      "mirror_y": false,
+      "size_points": [],
+      "face_sizes": [],
+      "boundary_layers": [],
+      "film_only": false
+    }
+  ],
+  "solvers": [],
+  "solver_defaults": {
+    "backend": "cpu",
+    "precision": "auto",
+    "subpixel_smoothing": false,
+    "conformal_boundaries": false,
+    "memory_check": "error",
+    "model_check": "error"
+  },
+  "study": {
+    "type": "quantum_noise",
+    "settings": {
+      "n_mechanical_modes": 1,
+      "n_optical_resonances": 1,
+      "frequency_start": 100000000.0,
+      "frequency_stop": 10000000000.0,
+      "n_frequencies": 11
+    },
+    "stored_fields": [],
+    "sweep": {
+      "parameter": "P_in",
+      "values": [
+        1e-06,
+        1e-05,
+        3e-05,
+        0.0001,
+        0.0003,
+        0.001
+      ],
+      "keep_fields": true,
+      "spacing": "list",
+      "lower": null,
+      "upper": null,
+      "count": 5,
+      "reuse_build": false,
+      "continue_previous": false
+    },
+    "stored_cuts": [],
+    "adaptation": null,
+    "estimation": null,
+    "solved_physics": [],
+    "parameter_study": null
+  },
+  "derived_values": [
+    {
+      "name": "f_m",
+      "expression": "frequency",
+      "selection": [],
+      "operation": "at",
+      "source": "solid.bath",
+      "at": 0,
+      "reference": null,
+      "tolerance": null,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "strain_silicon",
+      "expression": "strain_share",
+      "selection": [],
+      "operation": "at",
+      "source": "solid.energy",
+      "at": 0,
+      "reference": null,
+      "tolerance": null,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "strain_nitride",
+      "expression": "strain_share",
+      "selection": [],
+      "operation": "at",
+      "source": "solid.energy",
+      "at": 1,
+      "reference": null,
+      "tolerance": null,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "electric_nitride",
+      "expression": "electric_share",
+      "selection": [],
+      "operation": "at",
+      "source": "solid.energy",
+      "at": 1,
+      "reference": null,
+      "tolerance": null,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "strain_metal",
+      "expression": "strain_share",
+      "selection": [],
+      "operation": "at",
+      "source": "solid.metal_loss",
+      "at": 0,
+      "reference": null,
+      "tolerance": null,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "kinetic_metal",
+      "expression": "kinetic_share",
+      "selection": [],
+      "operation": "at",
+      "source": "solid.metal_loss",
+      "at": 0,
+      "reference": null,
+      "tolerance": null,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "loss_all",
+      "expression": "inverse_q",
+      "selection": [],
+      "operation": "at",
+      "source": "solid.all_losses",
+      "at": 0,
+      "reference": null,
+      "tolerance": null,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "loss_ratio",
+      "expression": "loss_all/(eta_core*strain_silicon + eta_piezo*strain_nitride + tan_piezo*electric_nitride + eta_metal*strain_metal)",
+      "selection": [],
+      "operation": "expression",
+      "source": null,
+      "at": null,
+      "reference": 1.0,
+      "tolerance": 1e-06,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "Q_m",
+      "expression": "quality_factor",
+      "selection": [],
+      "operation": "at",
+      "source": "solid.bath",
+      "at": 0,
+      "reference": null,
+      "tolerance": null,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "Q_ratio",
+      "expression": "Q_m/(1/loss_all)",
+      "selection": [],
+      "operation": "expression",
+      "source": null,
+      "at": null,
+      "reference": 1.0,
+      "tolerance": 1e-09,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "n_cav",
+      "expression": "photon_number",
+      "selection": [],
+      "operation": "last",
+      "source": "solid.transducer",
+      "at": null,
+      "reference": null,
+      "tolerance": null,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "n_bath",
+      "expression": "bath_occupation",
+      "selection": [],
+      "operation": "at",
+      "source": "solid.bath",
+      "at": 0,
+      "reference": null,
+      "tolerance": null,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "n_bath_ratio",
+      "expression": "n_bath/(nb_first*(n_cav/n_first)**nb_exponent)",
+      "selection": [],
+      "operation": "expression",
+      "source": null,
+      "at": null,
+      "reference": 1.0,
+      "tolerance": 1e-09,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "gamma_m",
+      "expression": "bath_linewidth",
+      "selection": [],
+      "operation": "at",
+      "source": "solid.bath",
+      "at": 0,
+      "reference": null,
+      "tolerance": null,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "gamma_ratio",
+      "expression": "gamma_m/(f_m/Q_m + lb_first*(n_cav/n_first)**lb_exponent)",
+      "selection": [],
+      "operation": "expression",
+      "source": null,
+      "at": null,
+      "reference": 1.0,
+      "tolerance": 1e-09,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "g0_hz",
+      "expression": "g0",
+      "selection": [],
+      "operation": "at",
+      "source": "solid.bath",
+      "at": 0,
+      "reference": null,
+      "tolerance": null,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "kappa_o",
+      "expression": "linewidth",
+      "selection": [],
+      "operation": "last",
+      "source": "em.laser",
+      "at": null,
+      "reference": null,
+      "tolerance": null,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "C_motion",
+      "expression": "motional_capacitance",
+      "selection": [],
+      "operation": "at",
+      "source": "solid.circuit",
+      "at": 0,
+      "reference": null,
+      "tolerance": null,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "g_micro",
+      "expression": "abs(electromechanical_coupling_rate)",
+      "selection": [],
+      "operation": "last",
+      "source": "solid.transducer",
+      "at": null,
+      "reference": null,
+      "tolerance": null,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "g_micro_ratio",
+      "expression": "g_micro/(f_m/2*sqrt(C_motion/C_total))",
+      "selection": [],
+      "operation": "expression",
+      "source": null,
+      "at": null,
+      "reference": 1.0,
+      "tolerance": 0.0001,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "C_micro",
+      "expression": "cooperativity_microwave",
+      "selection": [],
+      "operation": "last",
+      "source": "solid.transducer",
+      "at": null,
+      "reference": null,
+      "tolerance": null,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "C_micro_ratio",
+      "expression": "C_micro/(4*g_micro**2/((lw_micro_ex + lw_micro_in)*gamma_m))",
+      "selection": [],
+      "operation": "expression",
+      "source": null,
+      "at": null,
+      "reference": 1.0,
+      "tolerance": 1e-06,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "C_light",
+      "expression": "cooperativity_optical",
+      "selection": [],
+      "operation": "last",
+      "source": "solid.transducer",
+      "at": null,
+      "reference": null,
+      "tolerance": null,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "C_light_ratio",
+      "expression": "C_light/(4*g0_hz**2*n_cav/(kappa_o*gamma_m))",
+      "selection": [],
+      "operation": "expression",
+      "source": null,
+      "at": null,
+      "reference": 1.0,
+      "tolerance": 1e-06,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "escape_micro",
+      "expression": "lw_micro_ex/(lw_micro_ex + lw_micro_in)",
+      "selection": [],
+      "operation": "expression",
+      "source": null,
+      "at": null,
+      "reference": null,
+      "tolerance": null,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "escape_light",
+      "expression": "lw_light_ex/kappa_o",
+      "selection": [],
+      "operation": "expression",
+      "source": null,
+      "at": null,
+      "reference": null,
+      "tolerance": null,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "efficiency",
+      "expression": "peak_efficiency",
+      "selection": [],
+      "operation": "last",
+      "source": "solid.transducer",
+      "at": null,
+      "reference": null,
+      "tolerance": null,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "efficiency_ratio",
+      "expression": "efficiency/(escape_micro*escape_light*4*C_micro*C_light/(1 + C_micro + C_light)**2)",
+      "selection": [],
+      "operation": "expression",
+      "source": null,
+      "at": null,
+      "reference": 1.0,
+      "tolerance": 0.01,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "bandwidth_hz",
+      "expression": "bandwidth",
+      "selection": [],
+      "operation": "last",
+      "source": "solid.transducer",
+      "at": null,
+      "reference": null,
+      "tolerance": null,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "bandwidth_ratio",
+      "expression": "bandwidth_hz/(gamma_m*(1 + C_micro + C_light))",
+      "selection": [],
+      "operation": "expression",
+      "source": null,
+      "at": null,
+      "reference": 1.0,
+      "tolerance": 0.01,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "n_line",
+      "expression": "1/(exp(hbar_const*2*pi*f_m/(kB_const*T_fridge)) - 1)",
+      "selection": [],
+      "operation": "expression",
+      "source": null,
+      "at": null,
+      "reference": null,
+      "tolerance": null,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "noise_to_light",
+      "expression": "added_noise_up",
+      "selection": [],
+      "operation": "last",
+      "source": "solid.transducer",
+      "at": null,
+      "reference": null,
+      "tolerance": null,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    },
+    {
+      "name": "noise_ratio",
+      "expression": "noise_to_light/((n_bath + C_light*(kappa_o/(4*f_m))**2)/(escape_micro*C_micro) + n_line*lw_micro_in/lw_micro_ex)",
+      "selection": [],
+      "operation": "expression",
+      "source": null,
+      "at": null,
+      "reference": 1.0,
+      "tolerance": 0.03,
+      "window": [],
+      "wavelength": null,
+      "fit": "",
+      "degree": 1,
+      "point": "",
+      "by": ""
+    }
+  ],
+  "analytic_curves": [],
+  "derived_curves": [],
+  "app": null
+}

@@ -192,10 +192,11 @@ class TransmissionLine:
 @dataclass(frozen=True)
 class TransducerMode:
     """One vibration: frequency [Hz] in its circuit (loaded_frequency of electromechanical_coupling, or short_frequency
-    + the line's shift), internal linewidth = frequency / Q [Hz], temperature [K] of its bath (give the raised value
-    under optical absorption: the heating itself is not modelled), optical_coupling g0 sqrt(n_cav) [Hz] and either
-    microwave_coupling g_em [Hz] (MicrowaveResonator) or line_linewidth [Hz] (TransmissionLine; negative: the electrode
-    charge has the other sign). Signs matter between several modes only."""
+    + the line's shift), internal linewidth = frequency / Q [Hz], temperature [K] of its bath (absorbed
+    light raises it and may add linewidth: PhotonBath.at and occupation_temperature turn a measured table into both),
+    optical_coupling g0 sqrt(n_cav) [Hz] and either microwave_coupling g_em [Hz] (MicrowaveResonator) or line_linewidth
+    [Hz] (TransmissionLine; negative: the electrode charge has the other sign). Signs matter between several modes
+    only."""
     name: str
     frequency: float
     linewidth: float

@@ -20,7 +20,8 @@ from ...model.definition_quantum import (LOSS_BUDGET_COLUMNS, LOSS_BUDGET_FEATUR
 from ...model.definition_quantum import (CAVITY_DRIVE_FEATURE, COOLING_COLUMNS, DISPLACEMENT_SERIES,
                                          DRIVE_EXTERNAL_PORT, DRIVE_MODE_SERIES, DRIVE_PARAMS, DRIVE_PORT_PARAM,
                                          DRIVE_SERIES, QUANTUM_READOUT_FEATURE, READOUT_PARAMS, SCATTERING_COLUMNS,
-                                         HEAT_COLUMNS, HEAT_SERIES, LIGHT_HEATING_FEATURE, SCATTERING_DRIVE_PARAMS,
+                                         HEAT_COLUMNS, HEAT_SERIES, LIGHT_HEATING_FEATURE, LIT_BATH_SERIES,
+                                         PHOTON_BATH_PARAM, SCATTERING_DRIVE_PARAMS,
                                          SCATTERING_HEAT_SERIES, SCATTERING_SERIES, SCATTERING_WAVE_SERIES,
                                          SIDEBAND_PARAMS, SIDEBAND_SPECTRUM_FEATURE)
 from ...model.definition_quantum import (COUPLING_PARAM, PARAMETRIC_COUPLING_PROCESS, PARAMETRIC_DEGENERATE,
@@ -515,7 +516,10 @@ _DRIVE_DESCRIPTION = (
     'random arrival of the absorbed photons adds (a part of occupation), and how far the resonance swings to either '
     'side once a vibration has grown by itself into a steady oscillation (0: it does not grow; nan: two grow, or no '
     'steady amplitude). A detuning with a growing vibration then stays in the result, its occupations nan. '
-    f"The bath tables get {', '.join(name for name, _ in HEAT_COLUMNS)} behind their other columns. The steady heating "
+    f"The bath tables get {', '.join(name for name, _ in HEAT_COLUMNS)} behind their other columns. A mechanical_bath "
+    f"with a {PHOTON_BATH_PARAM} adds {', '.join(f'{name} [{unit}]' for name, unit in LIT_BATH_SERIES)} per mode: its "
+    'measured bath at the photon number of each detuning, which the occupations are calculated with. The steady '
+    'heating '
     'also shifts the resonance; it is not in the working point, so detuning_reference must be effective. Refused with '
     'this heat: squeezed light, readout, feedback and transducer. Without the feature the heat is left out, which the '
     'run says (a warning for a superfluid film on a resonance that absorbs). '
