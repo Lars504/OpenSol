@@ -71,6 +71,10 @@ class MembraneTriangleSystem(ScalarHarmonicSystem):
         self.bending = (np.asarray(rigidity).copy(), np.asarray(poisson, dtype=np.float64).copy())
         self.operator_dirty = True
 
+    @property
+    def dissection_element(self):
+        return None if self.bending is None else 'penalty'
+
     def set_bending_damping(self, rigidity) -> None:
         """Viscous bending damping beta D per element (real; None or all 0 = none): the plate form of D with rigidity
         beta D, assembled into the damping C."""

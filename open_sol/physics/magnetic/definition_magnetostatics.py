@@ -26,6 +26,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CG_DIFFUSI
                                          single_precision_contrast_issues, validate_points_inside)
 from ...model.geometry import expand_entities
 from ...model.definition_force import force_scalars_help, with_force_scalars
+from ...model.definition_periodic import closed_axes
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path, resolve_values)
 from .definition_curie import CURIE_PARAMS, curie_issues
@@ -1138,7 +1139,8 @@ def _triangle_memory_estimate(settings_values, mesh, context):
                                     direct=linear_solver_direct(context), multigrid=linear_solver_multigrid(context),
                                     cudss=cudss_back_end(context.solvers), refactorizes=bool(saturation),
                                     kept_terms=False, precision=linear_solver_precision(context),
-                                    mixed=linear_solver_mixed(context), symmetric_known=False)
+                                    mixed=linear_solver_mixed(context), symmetric_known=False,
+                                    periodic=closed_axes(context.physics_spec, 2))
     point_state = ('quadrature point state of one evaluation (float64)',
                    _FEM_POINT_STATE * points * FLOAT64_BYTES * elements)
     own = MemoryEstimate.from_items(host_items=(

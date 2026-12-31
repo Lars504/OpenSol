@@ -146,6 +146,7 @@ def reduce_component(physics, label, interfaces, n_modes, points=()) -> CraigBam
     if not interior.any():
         raise ValueError(f'{label}: every free node lies on an interface')
 
+    physics.system.expect_order(physics.eigen_solver, free=interior)
     pencil = ModalPencil(stiffness, mass, interior, d, physics.eigen_solver)
     try:
         found = pencil.solve_at(0.0, n_modes)

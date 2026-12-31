@@ -51,9 +51,10 @@ class BorderedFactor:
     equilibrated (S = 1 / sqrt|a_ii|, the border columns scaled to a unit largest entry: K and mass-weighted modes
     differ by ~1e20 in SI units, which SuperLU's pivot test would mistake for a zero pivot). solve(rhs (n,) / (n, r))
     -> the first n unknowns of [[A, W], [W^H, 0]] [x; mu] = [rhs; 0], i.e. A x = rhs - W mu with W^H x = 0. A
-    RuntimeError of an exactly singular factor passes through."""
+    RuntimeError of an exactly singular factor passes through. ordering (n,): the elimination order of A (None: minimum
+    degree), the border last."""
 
-    def __init__(self, matrix, border):
+    def __init__(self, matrix, border, ordering=None):
         import scipy.sparse
         from ...solvers.sparse_direct import _host_superlu
         matrix = matrix.tocsr()
@@ -79,7 +80,10 @@ class BorderedFactor:
         else:
             full = scaled.tocsc()
         self.complex = bool(np.iscomplexobj(full.data))
-        self.lu = _host_superlu(full)
+        self._ordering = None if ordering is None else np.concatenate([ordering, np.arange(self.n, full.shape[0])])
+        if self._ordering is not None:
+            full = full[self._ordering][:, self._ordering].tocsc()
+        self.lu = _host_superlu(full, pre_ordered=ordering is not None)
 
     def solve(self, rhs) -> np.ndarray:
         from ...solvers.sparse_direct import superlu_solve
@@ -88,6 +92,8 @@ class BorderedFactor:
         block = rhs.reshape(self.n, -1)
         padded = np.zeros((self.n + self.n_border, block.shape[1]), dtype=np.result_type(block, np.float64))
         padded[:self.n] = self.scale[:, None] * block
+        if self._ordering is not None:
+            padded = padded[self._ordering]
         if np.iscomplexobj(padded) and not self.complex and not np.any(padded.imag):
             padded = np.ascontiguousarray(padded.real)
         if np.iscomplexobj(padded) and not self.complex:   # a real factor: real and imaginary parts as two blocks
@@ -98,6 +104,8 @@ class BorderedFactor:
         else:
             solved = np.asarray(superlu_solve(self.lu, padded.astype(np.complex128 if self.complex else padded.dtype,
                                                                       copy=False))).reshape(padded.shape)
+        if self._ordering is not None:
+            solved[self._ordering] = solved.copy()
         result = self.scale[:, None] * solved[:self.n]
         return result[:, 0] if single else result
 
@@ -248,6 +256,7 @@ def band_rows(solver, axis, tolerance, label) -> tuple:
         raise ValueError(f"{label}: band_dispersion needs undamped modes; resonance(s) {', '.join(map(str, damped))} "
                          'are complex')
     modes = [operators.mode(resonance.displacement) for resonance in resonances]
+    ordering = system.cell_order(operators.prolongation)
     eigenvalues = np.array([mode[2] for mode in modes])
     warnings = []
     rows = []
@@ -275,7 +284,7 @@ def band_rows(solver, axis, tolerance, label) -> tuple:
             continue
         operator = (operators.stiffness_reduced - eigenvalue * operators.mass_reduced).tocsr()
         try:
-            factor = BorderedFactor(operator, operators.mass_reduced @ reduced)
+            factor = BorderedFactor(operator, operators.mass_reduced @ reduced, ordering)
         except RuntimeError:
             warnings.append(f'resonance {number}: the bordered pencil is exactly singular (a degenerate partner not '
                             'among the listed modes): NaN')

@@ -631,7 +631,6 @@ def _mixing_memory(values, n_selected_cells, mesh, context):
     complex128 store vectors, and the quadrature chunk (one medium's slot fields and products)."""
     if mesh is None or mesh.kind != TETRAHEDRON_MESH:
         return MemoryEstimate.from_items(())
-    from ...core.memory_estimate import host_counted_lu_bytes
     from ...solvers.direct_estimates import mesh_factor_entries
     from ...model.definition_helpers import element_order, linear_host_direct_at, linear_solver_cudss
     from ..em.memory_estimates import cudss_factor_items, host_factor_items
@@ -658,9 +657,8 @@ def _mixing_memory(values, n_selected_cells, mesh, context):
             external_items += items
             external_extra = max(external_extra, more)
             continue
-        superlu = host_counted_lu_bytes(counted, unknowns)
         host_items += host_factor_items(linear_host_direct_at(context, unknowns) or 'superlu',
-                                        f'SuperLU L + U factors of the {label} operator', superlu, unknowns, entries,
+                                        f'SuperLU L + U factors of the {label} operator', counted, unknowns, entries,
                                         symmetric=False, role='linear')
         host_items.append((f'{label}: operator, row scale and border (complex128)',
                            _NEDELEC_ROW_ENTRIES[order] * (COMPLEX128_BYTES + 4) * unknowns))

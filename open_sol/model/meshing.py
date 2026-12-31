@@ -775,6 +775,26 @@ def with_built_counts(estimate, counts):
                    dissection=counts.get('dissection'), outline_edges=dict(counts.get('outline_edges') or {}))
 
 
+# triangles up to which their factor entries are always counted (at most 0.2 s): with_known_fills
+COUNTED_TRIANGLES = 20_000
+
+
+def with_known_fills(estimates) -> dict:
+    """The mesh estimates {name: ...}, of which built meshes of more than COUNTED_TRIANGLES answer only with the factor
+    entries counted by now, else with the upper bound for their size (direct_estimates.triangle_factor_bound): the count
+    can take longer than the factorisation. Tetrahedra are always counted: a small share of their factorisation, and
+    SuperLU gets the order."""
+    return {name: replace(estimate, dissection=estimate.dissection.known_only())
+            if (getattr(estimate, 'kind', None) == TRIANGLE_MESH and estimate.dissection is not None
+                and estimate.n_elements > COUNTED_TRIANGLES) else estimate
+            for name, estimate in estimates.items()}
+
+
+def missing_fills(estimate) -> int:
+    """How often a mesh estimate (with_known_fills, a GUI's) was asked for a factor fill that is not counted."""
+    return getattr(getattr(estimate, 'dissection', None), 'missing', 0)
+
+
 def has_estimated_counts(estimate) -> bool:
     """True for an element mesh estimate whose counts are still size-based; tensor estimates, the builtin
     tetrahedra (grid boxes split into 6) and the polar swept footprint (polar_segments) are exact."""
@@ -3112,6 +3132,10 @@ def _mesh_memory(spec, parameters, registry, shapes, mesh, mesh_name, on_mesh, s
     if mesh.kind == TENSOR_MESH:   # subpixel smoothing and conformal boundaries are moot on triangles
         parts += [subpixel_memory_estimate(view, registry, shapes, mesh),
                   conformal_memory_estimate(view, registry, shapes, mesh)]
+
+    def fills_named(estimate, missing_before):   # a fill it asked for was not counted: its labels say so
+        return estimate.with_bounded_fill() if missing_fills(mesh) > missing_before else estimate
+
     for physics_spec in on_mesh:
         physics_type = _registered_physics_type(registry, physics_spec)
         if physics_type is None or mesh.kind not in physics_type.grids:
@@ -3122,12 +3146,15 @@ def _mesh_memory(spec, parameters, registry, shapes, mesh, mesh_name, on_mesh, s
             settings = physics_settings(physics_type, physics_spec, parameters)
             solvers = resolved_solvers(spec, registry, physics_spec, spec.study.type, parameters, plain_roles)
             context = MemoryContext(spec, physics_spec, parameters, registry, regions, solvers, mesh=mesh)
+            missing = missing_fills(mesh)
             estimate = physics_type.memory_estimate(settings, mesh, context)
-            parts.append(estimate.labelled(f"physics '{physics_spec.name}'"))
-            parts.append(window_memory(spec, registry, physics_spec, parameters, lambda other, roles:
+            parts.append(fills_named(estimate, missing).labelled(f"physics '{physics_spec.name}'"))
+            missing = missing_fills(mesh)
+            window = window_memory(spec, registry, physics_spec, parameters, lambda other, roles:
                                        physics_type.memory_estimate(settings, mesh, MemoryContext(
                                            other, physics_spec, parameters, registry, regions, roles, mesh=mesh)),
-                                       estimate).labelled(f"physics '{physics_spec.name}'"))
+                                   estimate)
+            parts.append(fills_named(window, missing).labelled(f"physics '{physics_spec.name}'"))
         for feature_spec in physics_spec.features:
             if not feature_spec.enabled:
                 continue
@@ -3139,6 +3166,7 @@ def _mesh_memory(spec, parameters, registry, shapes, mesh, mesh_name, on_mesh, s
             values = resolve_values(feature_type.params, feature_spec.params, parameters)
             n_cells = (selection_cells(spec, feature_spec.selection, shapes, mesh)
                        if feature_type.selection_kind is not None else 0)
+            missing = missing_fills(mesh)
             if feature_type.memory_estimate_context:
                 if context is None:
                     raise ValueError(f"feature type '{feature_type.name}' estimates memory with its physics' "
@@ -3146,7 +3174,7 @@ def _mesh_memory(spec, parameters, registry, shapes, mesh, mesh_name, on_mesh, s
                 estimate = feature_type.memory_estimate(values, n_cells, mesh, context)
             else:
                 estimate = feature_type.memory_estimate(values, n_cells, mesh)
-            parts.append(estimate.labelled(f"feature '{physics_spec.name}.{feature_spec.name}'"))
+            parts.append(fills_named(estimate, missing).labelled(f"feature '{physics_spec.name}.{feature_spec.name}'"))
         if by_physics is not None:
             by_physics[physics_spec.name] = combine(parts[first_part:])
     return combine(parts), _build_cache_bytes(mesh, regions)

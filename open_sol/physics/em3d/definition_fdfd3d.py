@@ -29,7 +29,7 @@ from ...model.schema import (FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY, OPTOMEC
 from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, LDLT_FACTORIZATIONS, MIXED_EIGEN_MIN_UNKNOWNS,
                                             MIXED_FACTORIZATIONS, arnoldi_basis_size)
 from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, SELF_GUARDED_BACK_ENDS,
-                                         vector_3d_size_issue)
+                                         joined_entries, mesh_factor_entries, vector_3d_size_issue)
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ...solvers.nedelec_krylov import COARSE_FACTOR_ITEM as KRYLOV_COARSE_FACTOR_ITEM
 from ...solvers.nedelec_krylov import GMRES_BASIS_ITEM, SMOOTHER_VECTORS_ITEM
@@ -128,12 +128,11 @@ APPLICATIONS_PER_BASIS_PER_AXIS_CELL = 0.22
 # only from the run. With 3 resonances asked the same model took 192 = 80 + 32 + 80, the Yee example 320; the guess
 # range covers one widening
 POLISHED_RESTARTS_GUESS = 1.5
-# A4: counted host SuperLU bytes (host_counted_lu_bytes of nedelec_factor_entries: the nested-dissection fill; SuperLU
-# orders by MMD, so its real factor is larger) of a tetrahedral Nedelec operator from which its host SuperLU factor
-# takes tens of seconds: the cpu default warns, and a gpu 'auto' runtime raises with the remedy instead of falling
-# back to SuperLU after a cuDSS refusal (em3d_fdfd_tetrahedra, 44k unknowns: gstrf 47.5 s; Mie examples 35-48 s).
-# Uncalibrated: compare the check's counted 'eigen solver: SuperLU L + U factors' item with a measured @cpu factor time
-NEDELEC_SUPERLU_SLOW_BYTES = 256 * 2 ** 20
+# A4: counted host SuperLU bytes (host_counted_lu_bytes of nedelec_factor_entries: the order SuperLU is handed) of a
+# tetrahedral Nedelec operator from which its host SuperLU factor takes ten seconds and more: the cpu default warns, and
+# a gpu 'auto' runtime raises with the remedy instead of falling back to SuperLU after a cuDSS refusal (measured, one
+# core: 47k unknowns 3.9 s for 0.6 GiB, a complex scalar operator 14 s for 1.3 GiB)
+NEDELEC_SUPERLU_SLOW_BYTES = 2 ** 30
 
 # ---- settings ----
 _BC_HELP = ('The em_fdtd_3d faces on the same Yee grid: cpml = complex stretch s = kappa + sigma / (alpha + j omega '
@@ -918,8 +917,8 @@ def _memory_estimate(settings_values, mesh, context):
     cudss_counted = _box_fill(grid_shape, unknowns / max(n_cells, 1), True)
     factor_items = () if factorization in CUDSS_FACTORIZATIONS else tuple(host_factor_items(
         factorization, 'SuperLU L + U factors (3D curl-curl, counted box nested dissection)',
-        host_counted_lu_bytes(counted, unknowns), unknowns, _ROW_ENTRIES * unknowns, symmetric=not general,
-        eigen=True, role=EIGEN_ROLE, fill=cudss_counted))
+        counted if factorization == 'superlu' else cudss_counted, unknowns, _ROW_ENTRIES * unknowns,
+        symmetric=not general, eigen=True, role=EIGEN_ROLE))
     from ...solvers.direct_estimates import FactorFill
     cudss_items, external_items, external_extra = _cudss_eigen_items(factorization, unknowns, _ROW_ENTRIES * unknowns,
                                                                      general, 'the curl-curl operator',
@@ -977,9 +976,9 @@ def _memory_estimate(settings_values, mesh, context):
                                                  filter_entries=_ROW_ENTRIES * unknowns, scaled_block=False,
                                                  single_basis=_single_basis(False))
         if factorization not in CUDSS_FACTORIZATIONS:
-            host = host + host_factor_items(factorization, 'SuperLU L + U factors', host_counted_lu_bytes(
-                counted, unknowns), unknowns, _ROW_ENTRIES * unknowns, symmetric=False, eigen=True, role=EIGEN_ROLE,
-                fill=cudss_counted)
+            host = host + host_factor_items(factorization, 'SuperLU L + U factors',
+                                            counted if factorization == 'superlu' else cudss_counted, unknowns,
+                                            _ROW_ENTRIES * unknowns, symmetric=False, eigen=True, role=EIGEN_ROLE)
         return host + [('resonance vectors', modes * vector_bytes)], pool + tuple(transient), external
     band_host, band_transient, band_external, band_steps = band_sweep_items(
         context, unknowns, _ROW_ENTRIES * unknowns, full_solve,
@@ -1048,8 +1047,8 @@ def live_unknowns_estimate(mesh, config) -> int:
 
 
 def _box_fill(shape, unknowns_per_cell, yee_faces=False):
-    """direct_estimates.box_dissection_entries of a grid shape."""
-    from ...solvers.direct_estimates import box_dissection_entries
+    """core.factor_count.box_dissection_entries of a grid shape."""
+    from ...core.factor_count import box_dissection_entries
     return box_dissection_entries(shape, unknowns_per_cell, yee_faces=yee_faces)
 
 
@@ -1146,8 +1145,8 @@ def _slow_superlu_text(entries, unknowns, role='eigen'):
     if lu_bytes <= NEDELEC_SUPERLU_SLOW_BYTES:
         return ''
     return (f'the host SuperLU factor of the {int(unknowns):,}-unknown Nedelec operator holds >= '
-            f'{lu_bytes / 2 ** 30:.2f} GiB (counted nested-dissection fill; SuperLU orders by MMD, more) and takes tens '
-            f'of seconds to minutes (44k unknowns: 47.5 s); use the gpu backend (Automatic: cudss_mixed), a {role} '
+            f'{lu_bytes / 2 ** 30:.2f} GiB (counted nested-dissection fill) and takes ten '
+            f'seconds to minutes; use the gpu backend (Automatic: cudss_mixed), a {role} '
             f'solver node with {setting} {HOST_DIRECT_NAMES} (host LDL^T), or coarsen the mesh / halve it by '
             'mirror faces')
 
@@ -1206,8 +1205,11 @@ def _driven_memory_estimate(settings_values, mesh, context):
     krylov_transient, krylov_external, krylov_extra = (), (), 0
     if krylov is not None:   # solvers.nedelec_krylov: the degree-1 coarse factor and the Krylov work instead
         # a cuDSS coarse factor outside the pool (external, with its plan's pool and phase items), else host items
-        pieces = krylov_memory_items(krylov.values, unknowns, mesh.n_edges, solver_backend(context.spec),
-                                     pml_shell_fraction(mesh), symmetric=symmetric,
+        shell = pml_shell_fraction(mesh)
+        coarse_fill = joined_entries(mesh_factor_entries(mesh, 1, mesh.n_edges, element='nedelec'),
+                                     shell * mesh_factor_entries(mesh, 2, unknowns, element='nedelec'))
+        pieces = krylov_memory_items(krylov.values, unknowns, mesh.n_edges, solver_backend(context.spec), shell,
+                                     coarse_fill=coarse_fill, symmetric=symmetric,
                                      refactorises=bool(later_factorisations(context)))
         factor_items = tuple(solver_items('linear', pieces['host_items']))
         krylov_run = tuple(solver_items('linear', pieces['run_items']))
@@ -1227,7 +1229,7 @@ def _driven_memory_estimate(settings_values, mesh, context):
     else:
         factor_items = tuple(host_factor_items(
             back_end, f'SuperLU L + U factors of the driven operator ({_counted_on(mesh)})',
-            host_counted_lu_bytes(counted, unknowns), unknowns, entries, symmetric=symmetric,
+            counted, unknowns, entries, symmetric=symmetric,
             role='linear'))
     run_items, transient_items, external_items, external_extra = [], [], [], 0
     if on_device:   # one factor kept across the frequencies, refactorised in place (FEMPhysics3D._kept_factors)
@@ -1407,7 +1409,7 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
     else:
         factor_items = tuple(host_factor_items(
             factorization, f'SuperLU L + U factors ({_counted_on(mesh)})',
-            host_counted_lu_bytes(counted, unknowns), unknowns, row_entries * unknowns,
+            counted, unknowns, row_entries * unknowns,
             symmetric=symmetric, eigen=True, role=EIGEN_ROLE))
     from ...solvers.direct_estimates import FactorFill
     fill = FactorFill(counted)

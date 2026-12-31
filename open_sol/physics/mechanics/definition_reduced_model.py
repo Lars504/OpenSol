@@ -3,14 +3,16 @@ eigenfrequency study to a small model: reduced_model (oscillators with an electr
 or a Verilog-A module; runtime reduced_model.py, reduced_model_export.py) and component_reduction (Craig-Bampton
 matrices on interface faces; runtime craig_bampton.py): params, apply, results, validation, memory."""
 from ...core.constants import TETRAHEDRON_MESH
-from ...core.memory_estimate import FLOAT64_BYTES, MemoryEstimate, host_real_lu_bytes
+from ...core.memory_estimate import FLOAT64_BYTES, MemoryEstimate
 from ...core.verilog_a_text import RESERVED_WORDS
-from ...model.definition_helpers import EXPORT_CLASH_NOTE
+from ...fem.diffusion import lagrange_entries_per_dof
+from ...model.definition_helpers import EXPORT_CLASH_NOTE, element_order
 from ...model.geometry import expand_entities
 from ...model.schema import EIGENFREQUENCY_STUDY, FeatureType, Issue, Param, feature_path
+from ...solvers.direct_estimates import mesh_superlu_bytes
 from .craig_bampton import FREQUENCY_MARGIN
 from .craig_bampton import TABLE_COLUMNS as COMPONENT_COLUMNS
-from .definition_common import SUPPORT_FEATURES, _solid_settings, background_context, modal_kept_count
+from .definition_common import SUPPORT_FEATURES, _solid_settings, background_context, modal_kept_count, solid_part
 from .definition_electromechanical import _electrode_connections
 from .definition_piezo_mirror import CIRCUIT_HELP, circuit_issues, grounded_by_plane
 from .definition_interface_layer import SPRING_FEATURE
@@ -232,11 +234,13 @@ def _validate_component(vctx, physics_spec, feature_spec, values):
 
 # ---- memory ----
 def _factor_items(mesh, context) -> list:
-    dimensions = 3 if mesh.kind == TETRAHEDRON_MESH else 2
     nodes = displacement_dofs(mesh, context)[0]
     settings = context.physics_spec.settings if isinstance(context.physics_spec.settings, dict) else {}
-    unknowns = (dimensions + bool(settings.get('piezoelectric'))) * nodes
-    return [('reduced model: factor of the static shapes (host estimate)', host_real_lu_bytes(unknowns, dimensions))]
+    components = (3 if mesh.kind == TETRAHEDRON_MESH else 2) + bool(settings.get('piezoelectric'))
+    order, unknowns = element_order(settings), components * nodes
+    return [('reduced model: factor of the static shapes (host, counted fill)', mesh_superlu_bytes(
+        mesh, order, unknowns, components * lagrange_entries_per_dof(mesh, order) * unknowns, components,
+        part=solid_part(context.spec, mesh, settings)))]
 
 
 def _model_memory(values, n_selected_cells, mesh, context):

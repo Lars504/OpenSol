@@ -8,10 +8,11 @@ from typing import NamedTuple
 
 from ...core import time_estimate as te
 from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ...core.factor_count import box_dissection_entries
 from ...core.mirror import mirror_faces
 from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES,
-                                     MemoryEstimate, host_counted_lu_bytes, host_lu_bytes, phase_before_items,
-                                     solver_items)
+                                     MemoryEstimate, host_counted_lu_bytes, phase_before_items, solver_items,
+                                     superlu_host_bytes)
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...fem.diffusion import FEM_FILL_FACTOR
 from ...fem.diffusion3d import FEM_FILL_FACTOR_3D
@@ -25,9 +26,9 @@ from ...model.expressions import ExpressionError, is_identifier, referenced_name
 from ...model.schema import (FREE_MESH_KINDS, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
                              FeatureType, Issue, Param, PhysicsType, UnsetValue, coupling_writes, resolve_values,
                              solver_backend)
-from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, factor_device_bytes, index_map_bytes,
-                                         mesh_factor_entries, operator_copy_bytes, refresh_peak_bytes,
-                                         solve_buffer_bytes, solve_peak_bytes, time_item_labels)
+from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, factor_device_bytes,
+                                         index_map_bytes, mesh_factor_entries, operator_copy_bytes,
+                                         refresh_peak_bytes, solve_buffer_bytes, solve_peak_bytes, time_item_labels)
 from ...solvers.host_direct import factor_label, host_direct_precision, solver_host_bytes, superlu_bytes_scale
 from ...solvers.solve_steps import direct_solve_steps
 from ...solvers.sparse_direct import expected_back_end
@@ -690,8 +691,8 @@ _COO_ENTRIES_PER_FACE, _COO_ENTRIES_PER_SITE = 20, 7
 _COO_ARRAYS = 3
 # field-driven generation features extend newton_layout: impact ionisation 24 face blocks (+48 COO per cell; the
 # neighbour n / p columns of both continuity rows: +8 CSR entries), band-to-band tunnelling 16 face blocks (+32 COO, no
-# new CSR entry), trap-assisted tunnelling 8 face blocks (+16 COO, no new CSR entry); the host LU heuristic scales with
-# the CSR entries (uncalibrated). Per face of a cell (x 3 in 3D):
+# new CSR entry), trap-assisted tunnelling 8 face blocks (+16 COO, no new CSR entry); the host LU keeps the
+# counted fill of the blocks. Per face of a cell (x 3 in 3D):
 _IMPACT_COO_PER_FACE, _IMPACT_CSR_PER_FACE = 24, 4
 _TUNNELING_COO_PER_FACE = 16
 _TRAP_TUNNELING_COO_PER_FACE = 8
@@ -760,8 +761,7 @@ def _newton_system(mesh, context) -> _NewtonSystem:
 
 
 # Triangle meshes (FEMDriftDiffusionSystem): COO entries of one Newton Jacobian per mesh edge (Poisson 4 + electron 8 +
-# hole 8) and per node (charge 2 + recombination 4 + diagonal 1); SuperLU fill of the nodal 3 x 3 block system over the
-# scalar 5-point heuristic (fem.diffusion FEM_FILL_FACTOR 2 x the tensor's 3): uncalibrated
+# hole 8) and per node (charge 2 + recombination 4 + diagonal 1)
 _COO_ENTRIES_PER_EDGE = 20
 _COO_ENTRIES_PER_NODE = 7
 # CSR entries (duplicates summed) with s = 2 edges + nodes stored entries of the node graph: Poisson row s V + n + p,
@@ -772,11 +772,8 @@ _CSR_ENTRIES_PER_EDGE, _CSR_ENTRIES_PER_NODE = 10, 9
 _ELEMENT_FIELD_COO_PER_EDGE, _ELEMENT_FIELD_COO_PER_NODE = 12, 2
 _ELEMENT_FIELD_CSR_PER_EDGE = 4
 _ELEMENT_FIELD_ARRAYS_PER_ELEMENT = 100   # float64 element data + the per-call 3 x 3 x 3 local derivatives (rough)
-_TRIANGLE_LU_FILL = 6.0
 _TRIANGLE_HOST_ARRAYS_PER_NODE = 42      # float64 nodal state, inputs and outputs
 _TRIANGLE_HOST_ARRAYS_PER_ELEMENT = 42   # float64 gradients, weights, least-squares map, element outputs
-# host_lu_bytes prices complex128 entries; the Jacobian LU is real float64 (factorize_host real=True)
-_REAL_LU_SCALE = FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES
 
 
 def _cudss_items(context, unknowns, csr_entries, poisson_unknowns, poisson_entries) -> dict:
@@ -825,7 +822,8 @@ def _newton_estimate(settings_values, context, items, coo_item, inputs_item, sit
     """MemoryEstimate of a Newton solve over `items` (the device fields), the host COO arrays and per-site arrays
     (inputs_item) and the 'linear' job's factor, with its solve method (_newton_method; sites = (count, 'cells' / 'mesh
     nodes'), priced: _time_estimate prices it). sizes: unknowns, coo_entries, csr_entries (cuDSS / cusolver_qr),
-    poisson_unknowns / _entries (cuDSS cold start), superlu_label / _bytes and factor_entries (host LU)."""
+    poisson_unknowns / _entries (cuDSS cold start), fill (counted entries of one factor triangle) and factor_entries
+    (host LU)."""
     host_items = [coo_item, inputs_item] + transient_memory_items(settings_values, context.spec.study.type, sites[0])
     circuit_items = circuit_memory_items(context.physics_spec, context.spec.study.type, sizes['unknowns'])
     light_items = light_memory_items(context.physics_spec, sites[0], context.mesh)
@@ -852,8 +850,7 @@ def _newton_estimate(settings_values, context, items, coo_item, inputs_item, sit
         priced = False
         newton_factor_bytes = 0
     else:
-        factor_items =_host_factor_items(context, sizes['superlu_label'], sizes['superlu_bytes'], sizes['unknowns'],
-                                          sizes['factor_entries'], sizes.get('fill'))
+        factor_items = _host_factor_items(context, sizes['fill'], sizes['unknowns'], sizes['factor_entries'])
         matrix_item = ('host sparse matrix (float64)', FLOAT64_CSR_ENTRY_BYTES * sizes['coo_entries'])
         host_items += factor_items + [matrix_item]
         labels['factor'] = [label for label, _ in factor_items]
@@ -870,9 +867,10 @@ def _newton_estimate(settings_values, context, items, coo_item, inputs_item, sit
     groups['external_items'] = groups['external_items'] + geiger['external_items']
     groups['external_extra'] = max(groups['external_extra'], geiger['external_extra'])
     labels['geiger'] = geiger['labels']
-    # frequency_response: the complex small-signal LU (the SuperLU heuristic priced complex) and its host arrays
+    # frequency_response: the complex small-signal LU (host SuperLU: of the same fill) and its host arrays
     small_signal = small_signal_memory_items(context, sizes['unknowns'], sizes['csr_entries'],
-                                             sizes['superlu_bytes'] / _REAL_LU_SCALE, newton_factor_bytes)
+                                             superlu_host_bytes(sizes['fill'], sizes['unknowns'], sizes['csr_entries']),
+                                             newton_factor_bytes)
     host_items += small_signal['host_items']
     groups['external_items'] = groups['external_items'] + small_signal['external_items']
     labels['circuit'] = [label for label, _ in circuit_items]
@@ -1077,21 +1075,20 @@ def _triangle_memory_estimate(settings_values, mesh, context):
                             {'unknowns': COMPONENTS * nodes, 'coo_entries': system.coupled_coo,
                              'csr_entries': system.coupled_csr,
                              'poisson_unknowns': nodes, 'poisson_entries': system.poisson_csr,
-                             'superlu_label': 'SuperLU L + U factors (heuristic, uncalibrated on triangles)',
                              'fill': mesh_factor_entries(mesh, 1, COMPONENTS * nodes, COMPONENTS),
-                             'superlu_bytes': _TRIANGLE_LU_FILL * _REAL_LU_SCALE * host_lu_bytes(COMPONENTS * nodes),
                              'factor_entries': system.coupled_csr})
 
 
 # Tetrahedron meshes (TetDriftDiffusionSystem): the triangle entry counts per mesh edge and node (~7 edges per node, the
-# 3D Kuhn split: 7 exactly); host LU the 3D n^(4/3) heuristic x the coupled block system (as the voxel rule, scaled by
-# the CSR entries per node over the voxel ones); element arrays ~2x the triangle ones (6 edges, 4 corners): uncalibrated
+# 3D Kuhn split: 7 exactly); host LU: the counted fill x the block size squared; element arrays ~2x the triangle ones
+# (6 edges, 4 corners): uncalibrated
 _TETRAHEDRON_HOST_ARRAYS_PER_ELEMENT = 84
 
 
 def _tetrahedron_memory_estimate(settings_values, mesh, context):
     """TetDriftDiffusionPhysics: float32 per-element fields (with the z components) on the run backend; host Newton COO
-    arrays, float64 matrix and the 3D SuperLU heuristic of 3 unknowns per P1 node (cuDSS: _cudss_items, 3D), nodal and
+    arrays, float64 matrix and the SuperLU factor (counted fill) of 3 unknowns per P1 node (cuDSS: _cudss_items, 3D),
+    nodal and
     element float64 arrays (uncalibrated)."""
     system, elements = _newton_system(mesh, context), int(mesh.n_elements)
     nodes = system.sites
@@ -1108,28 +1105,23 @@ def _tetrahedron_memory_estimate(settings_values, mesh, context):
                             {'unknowns': unknowns, 'coo_entries': system.coupled_coo,
                              'csr_entries': system.coupled_csr,
                              'poisson_unknowns': nodes, 'poisson_entries': system.poisson_csr,
-                             'superlu_label': 'SuperLU L + U factors (3D n^(4/3) heuristic, uncalibrated on '
-                                              'tetrahedra)',
                              'fill': mesh_factor_entries(mesh, 1, unknowns, COMPONENTS),
-                             'superlu_bytes': (3 * _REAL_LU_SCALE * host_lu_bytes(unknowns, 3) * system.coupled_csr
-                                               / (max(nodes, 1) * _base_csr_entries(3))),
                              'factor_entries': system.coupled_csr})
 
 
-def _host_factor_items(context, superlu_label, superlu_bytes, unknowns, entries, fill=None) -> list:
-    """Host items of the coupled Newton LU: SuperLU at its heuristic; a MUMPS / PARDISO back end (the kept factor per
-    unknown count) that heuristic, or the counted entries of one factor triangle `fill`, x
-    host_direct.superlu_bytes_scale (real LU; float32 values when mixed)
-    + its own copies (host_direct.solver_host_bytes); the cold start's Poisson factor is released before the coupled
+def _host_factor_items(context, fill, unknowns, entries) -> list:
+    """Host items of the coupled Newton LU of `fill` counted entries in one triangle: SuperLU's
+    (core.memory_estimate.superlu_host_bytes) or that of a MUMPS / PARDISO back end (the kept factor per unknown
+    count) x host_direct.superlu_bytes_scale (real LU; float32 values when mixed) + its own
+    copies (host_direct.solver_host_bytes); the cold start's Poisson factor is released before the coupled
     one is factored and stays below it."""
     back_end = linear_host_direct_at(context, unknowns)
     if back_end is None:
-        return [(superlu_label, int(superlu_bytes))]
+        return [('SuperLU L + U factors (counted fill)',
+                 superlu_host_bytes(fill, unknowns, entries, complex_values=False))]
     label, mixed = factor_label(back_end), host_direct_precision(back_end) == 'mixed'
-    if fill is not None:
-        superlu_bytes = host_counted_lu_bytes(fill, unknowns) * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES
-    counted = 'fill of the SuperLU heuristic' if fill is None else 'counted fill'
-    return [(f"{label} LU factor ({'float32' if mixed else 'float64'}, {counted})",
+    superlu_bytes = host_counted_lu_bytes(fill, unknowns) * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES
+    return [(f"{label} LU factor ({'float32' if mixed else 'float64'}, counted fill)",
              int(superlu_bytes * superlu_bytes_scale(back_end, symmetric=False, complex_values=False))),
             (f'{label} solver copies (equilibrated operator, row scale; mixed: GMRES vectors)',
              solver_host_bytes(unknowns, entries, complex_values=False, mixed=mixed, symmetric=False,
@@ -1150,7 +1142,6 @@ def _memory_estimate(settings_values, mesh, context):
     quantum = quantum_count(context.physics_spec)
     unknowns = (COMPONENTS + quantum) * window_cells
     coo_per_cell, csr_per_cell = _coupled_entries(context.physics_spec, dimensions)
-    base_csr = _base_csr_entries(dimensions)
     entries = coo_per_cell * window_cells
     field_count = (len(SEMICONDUCTOR_FIELD_INFOS) + (len(SEMICONDUCTOR_3D_FIELD_INFOS) if dimensions == 3 else 0)
                    + (len(QUANTUM_FIELD_INFOS) if quantum else 0))
@@ -1162,18 +1153,16 @@ def _memory_estimate(settings_values, mesh, context):
                     + _THERMAL_HOST_ARRAYS * bool(settings_values['temperature_laws'])
                     + _MOVING_TEMPERATURE_HOST_ARRAYS * _temperature_moves(settings_values, context)
                     + QUANTUM_HOST_ARRAYS * quantum) * FLOAT64_BYTES * window_cells)
-    # cuDSS Poisson: the 5-point (3D: 7-point) window system; host LU: dense 3 x 3 cell blocks, ~9 entries per scalar
-    # fill entry of the window grid, i.e. ~3x the scalar heuristic at 3 unknowns per cell (3D: the n^(4/3) curve)
-    label = ('SuperLU L + U factors (heuristic)' if dimensions == 2 else
-             'SuperLU L + U factors (3D n^(4/3) heuristic, uncalibrated for drift-diffusion)')
+    # cuDSS Poisson: the 5-point (3D: 7-point) window system; host LU: dense 3 x 3 cell blocks in the factor of the
+    # window grid
+    fill = (COMPONENTS + quantum) ** 2 * box_dissection_entries(
+        mesh.window_axis_cells, ordered_leaves=linear_host_direct_at(context, unknowns) is None)
     return _newton_estimate(settings_values, context, items, coo_item, inputs_item,
                             (window_cells, 'cells' if dimensions == 2 else 'voxels'), True,
                             {'unknowns': unknowns, 'coo_entries': entries,
                              'csr_entries': csr_per_cell * window_cells,
                              'poisson_unknowns': window_cells, 'poisson_entries': (2 * dimensions + 1) * window_cells,
-                             'superlu_label': label,
-                             'superlu_bytes': (3 * _REAL_LU_SCALE * host_lu_bytes(unknowns, dimensions) * csr_per_cell
-                                               / base_csr),
+                             'fill': fill,
                              'factor_entries': csr_per_cell * window_cells})
 
 

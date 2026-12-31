@@ -26,6 +26,7 @@ import time
 import numpy as np
 
 from ...core.model_check import model_check_of
+from ...fem.dissection import dof_sites, expect_order, solved_rows
 from ...fem.elements import edge_geometry, edge_reference_points, lagrange_values
 from ...fem.quadrature import gauss_line
 from ...solvers.cudss_factor import release_factor
@@ -246,6 +247,17 @@ class StructureCoupling:
         self._coupling_blocks = (key, rows[:, fluid_free].tocsr(), rows)
         return self._coupling_blocks[1:]
 
+    def _expect_order(self, runtime, solid_free, fluid_ids) -> None:
+        """The counted elimination order (fem.dissection) of the block system for a runtime's SuperLU: the solid
+        unknowns solid_free, then the pressures of the full-numbering dofs fluid_ids."""
+        solid, fluid = self.solid.system, self.acoustics.full
+        dofs = solid.dof_map()
+        n_solid = solid.components * dofs.n_dofs
+        rows = solved_rows(n_solid + fluid.n_dofs, np.concatenate([solid_free, n_solid + fluid_ids]))
+        sites = np.concatenate([np.repeat(dof_sites(dofs), solid.components), dof_sites(fluid)])
+        expect_order(runtime, max(dofs, fluid, key=lambda one: one.order), rows, site_of_dof=sites,
+                     elements=np.ones(fluid.mesh.n_elements, dtype=bool))
+
     # --- the monolithic solve -------------------------------------------------
     def _solve(self, omega) -> dict:
         """One monolithic factorisation and solve at omega [rad/s] (module header) -> the cache entry."""
@@ -309,6 +321,7 @@ class StructureCoupling:
         diagonal[~positive] = diagonal[positive].min()   # equilibration only (a zero pivot is the factor's business)
         started = time.perf_counter()
         runtime = system.linear_solver
+        self._expect_order(runtime, solid_free, system.global_ids[pencil.free])
         self._factor = runtime.factorize_host(matrix, symmetric=True, row_scale=1.0 / np.sqrt(diagonal),
                                               scale_superlu=True, previous=self._factor)
         solution = np.asarray(self._factor.solve_host(np.concatenate([rhs_solid, rhs_fluid])), dtype=np.complex128)

@@ -10,7 +10,7 @@ from ...core.backend import to_host
 from ...core.constants import FREE_MESH_KINDS, TRIANGLE_MESH
 from ...core.harmonic_probe import SERIES_PARTS, harmonic_probe_result, series_name
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
-                                     MemoryEstimate, host_lu_bytes, solver_item)
+                                     MemoryEstimate, solver_item, superlu_host_bytes)
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
 from ...model.definition_helpers import (AXISYMMETRIC, AXISYMMETRIC_SPACE_SETTINGS, MAGNETIC_AC_DIRECT_BACK_ENDS,
                                          axisymmetric_issues, cudss_external, frequency_response_values,
@@ -19,6 +19,7 @@ from ...model.definition_helpers import (AXISYMMETRIC, AXISYMMETRIC_SPACE_SETTIN
                                          reports_model_checks, resolved_back_end, selected_material_data,
                                          study_frequency_band, validate_points_inside, face_conflicts, held_face_issues)
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, Param, PhysicsType, SolverRole, feature_path
+from ...solvers.direct_estimates import joined_entries, mesh_factor_entries
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from .definition_harmonic import _BULK_VISCOSITY_PARAM, _FLUID_PARAMS, _MATERIAL_PROPERTIES
 from .solver_thermoviscous import (DEFAULT_TEMPERATURE, FIELD_INFOS, PROBE_UNITS, STATE_NAMES, THERMOVISCOUS_SCHEMA)
@@ -249,8 +250,8 @@ def _size(mesh) -> tuple:
 
 def _memory_estimate(settings_values, mesh, context):
     """Bounded (the whole mesh fluid, thermal coupling on): per-element state; host S0 / S1 / B CSRs, their aligned
-    copies and a frequency's values, the complex vectors and the assembly COO; the 'linear' factor (host SuperLU
-    heuristic x the FEM fill, or the cuDSS factor outside the pool). Uncalibrated."""
+    copies and a frequency's values, the complex vectors and the assembly COO; the 'linear' factor (host SuperLU,
+    counted fill, or the cuDSS factor outside the pool). Uncalibrated."""
     if mesh.kind not in _GRIDS:
         return MemoryEstimate()
     unknowns, entries = _size(mesh)
@@ -264,8 +265,11 @@ def _memory_estimate(settings_values, mesh, context):
                    _HOST_VECTORS_PER_UNKNOWN * COMPLEX128_BYTES * unknowns),
                   ('assembly COO (transient)', 3 * FLOAT64_BYTES * _LOCAL_BLOCK * _LOCAL_BLOCK * elements)]
     if not cudss:
-        host_items.insert(0, (solver_item('linear', 'complex factor (SuperLU FEM heuristic, uncalibrated)'),
-                              int(FEM_FILL_FACTOR * host_lu_bytes(unknowns, dimensions=2))))
+        nodes = int(mesh.n_nodes)
+        fill = joined_entries(mesh_factor_entries(mesh, 2, unknowns - nodes, _UNKNOWNS_PER_DOF),
+                              mesh_factor_entries(mesh, 1, nodes))
+        host_items.insert(0, (solver_item('linear', 'complex factor (SuperLU, counted fill)'),
+                              superlu_host_bytes(fill, unknowns, entries)))
     return MemoryEstimate.from_items(
         ((f'element state ({len(STATE_NAMES)} x float32)', len(STATE_NAMES) * FLOAT32_BYTES * elements),),
         host_items=tuple(host_items), **cudss_external(factors))

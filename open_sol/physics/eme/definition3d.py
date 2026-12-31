@@ -5,7 +5,7 @@ from dataclasses import replace
 
 from ...core import time_estimate as te
 from ...core.memory_estimate import (BOOL_BYTES, COMPLEX64_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES,
-                                     FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, host_lu_bytes, solver_item)
+                                     FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, solver_item)
 from ...core.solve_method import HeldObject
 from ...model.definition_helpers import eigen_factorization, eigen_role, eigen_subspace_size, superlu_size_issues
 from ...model.expressions import referenced_names
@@ -13,7 +13,8 @@ from ...model.geometry import expand_entities
 from ...model.schema import (OPTIMIZATION_STUDY, STATIONARY_STUDY, DomainRequirements, FeatureType, Issue, Param,
                              PhysicsType, array_owner, feature_path, solver_backend)
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, arnoldi_basis_bytes, arnoldi_basis_size
-from ...solvers.direct_estimates import factor_device_bytes, operator_copy_bytes, solve_buffer_bytes, solve_peak_bytes
+from ...solvers.direct_estimates import (factor_device_bytes, grid_fill, operator_copy_bytes, solve_buffer_bytes,
+                                         solve_peak_bytes)
 from ...solvers.host_direct import HOST_DIRECT_DOUBLE_BACK_ENDS
 from ...solvers.sparse_direct import scipy_available
 from ..em.cross_section_modes import mode_eigen_count, size_issue_for
@@ -305,10 +306,11 @@ def _memory_estimate(settings_values, mesh, context):
     mode_set_bytes = COMPLEX128_BYTES * (n_modes * 7 + 2) * points
     on_device = eigen_factorization(context.solvers) in CUDSS_FACTORIZATIONS
     entries = cross_section_row_entries(context, _bent(context)) * unknowns
-    # eigen mumps / pardiso: a host LU (not complex symmetric) at the SuperLU heuristic x superlu_bytes_scale
+    # eigen mumps / pardiso: a host LU (not complex symmetric) at the counted fill x superlu_bytes_scale
     factor_items = () if on_device else tuple(host_factor_items(
-        eigen_factorization(context.solvers), 'cross-section SuperLU L + U factors (heuristic)',
-        host_lu_bytes(unknowns), unknowns, entries, symmetric=False, eigen=True, role='eigen'))
+        eigen_factorization(context.solvers), 'cross-section SuperLU L + U factors (counted)',
+        grid_fill(unknowns, eigen_factorization(context.solvers), 2), unknowns, entries, symmetric=False, eigen=True,
+        role='eigen'))
     # one mode solve at a time (cross_section_modes.solve_prepared_modes: the factor is local, freed on return), so its
     # device vectors are one transient phase. cuDSS general LU in double (the transverse-H operator is not complex
     # symmetric): the equilibrated CSR copy, rhs / equilibration / solution / applied vectors and the diagonal B of

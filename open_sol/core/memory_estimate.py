@@ -1,6 +1,5 @@
 """CPU memory estimates made before a build (E8): MemoryEstimate, combine and the shared per-cell counters.
 Pure Python (no cupy): GUI-thread safe. Physics / feature estimators count their own allocations from the code."""
-import math
 import re
 from dataclasses import dataclass, replace
 
@@ -13,19 +12,6 @@ INT64_BYTES = 8
 BOOL_BYTES = 1
 # One CSR entry of a complex128 sparse matrix: value + int32 column index.
 COMPLEX128_CSR_ENTRY_BYTES = COMPLEX128_BYTES + INT32_BYTES
-# Host SuperLU fill-in heuristic (2D 5-point stencil, MMD ordering): nnz(L + U) ~ this x n log2 n. Calibrate against
-# the FDFD / em_modes host_factor_bytes the study log reports (solvers.direct_estimates.SPLU_LIMIT_UNKNOWNS: ~10 GB at
-# 2e6).
-LU_ENTRIES_PER_UNKNOWN_LOG2 = 10.0
-# ... of a real 3D 7-point system: nnz(L + U) ~ this x n^(4/3) (nested-dissection order of growth; uncalibrated:
-# compare with summary.json solvers <physics>.roles.linear.counters.host_factor_bytes)
-LU_3D_ENTRIES_PER_UNKNOWN_4_3 = 30.0
-# ... of a complex 3D curl-curl system (em_fdfd_3d, 13 entries per row): the same order of growth, a larger constant
-# (uncalibrated guess: compare with the eigen solve's factor_host_bytes in the study log)
-LU_VECTOR_3D_ENTRIES_PER_UNKNOWN_4_3 = 60.0
-# ... of finite elements on triangles (2) / tetrahedra (3): nnz(L + U) = coefficient x n^this under SuperLU's minimum
-# degree ordering, within 15 % over 4e3 .. 6e5 (2D) and 2e3 .. 4.5e4 (3D) unknowns (host_element_lu_bytes)
-LU_ELEMENT_GROWTH = {2: 1.25, 3: 1.6}
 FLOAT64_CSR_ENTRY_BYTES = FLOAT64_BYTES + INT32_BYTES
 # Run phases (transient_items) the studies measure around their hook calls (model.study.measured_phase): an estimator
 # naming one of these must book exactly the arrays of that hook call (eigen solve: solve_eigenfrequencies* /
@@ -40,6 +26,9 @@ CAPACITY_REFRESH_PHASE = 'capacity refresh'
 # (solver_item); the solve flow books tagged items at that job's box (model sub file "Solve flow")
 SOLVER_ITEM_PREFIX = "solver '{role}': "
 _SOLVER_ITEM = re.compile(r"^solver '([^']+)': (.*)$", re.S)
+# what the labels of factor items on element meshes say of the fill (MemoryEstimate.with_bounded_fill)
+_COUNTED_FILL = re.compile(r'(?:FEM )?counted fill|counted on the built mesh|counted nested dissection')
+_FACTOR = re.compile(r'\bfactors?\b|\bL and U\b|\bresonance search\b')
 # MemoryEstimate.peak_items labels of the device bytes no item lists: the build's temporaries on top of the kept
 # arrays, and the largest factorisation's bytes on top of its factor (external_extra)
 BUILD_TEMPORARIES_LABEL = 'build temporaries (build caches and the largest build step)'
@@ -320,6 +309,20 @@ class MemoryEstimate:
                        methods=tuple(method.labelled(prefix) for method in self.methods),
                        room_sized=tuple(entry.labelled(prefix) for entry in self.room_sized))
 
+    def with_bounded_fill(self):
+        """Copy whose labels of factors say that their fill is an upper bound, not counted (before the owner prefixes of
+        labelled, as its methods' steps name the items)."""
+        def text(label):
+            named = _COUNTED_FILL.sub('upper bound of the fill', label)
+            return f'{label} (upper bound of the fill)' if named == label and _FACTOR.search(label) else named
+        groups = {name: tuple((*entry[:-2], text(entry[-2]), entry[-1]) for entry in getattr(self, name))
+                  for name in ('items', 'host_items', 'run_items', 'external_items', 'transient_items',
+                               'external_transient_items')}
+        return replace(self, **groups, methods=tuple(method.with_texts(text) for method in self.methods),
+                       room_sized=tuple(replace(entry, label=text(entry.label),
+                                                replaces=tuple(map(text, entry.replaces)))
+                                        for entry in self.room_sized))
+
     def as_dict(self) -> dict:
         """JSON-ready record (check.json memory_estimate): byte totals and the items, largest first."""
         def records(group):
@@ -397,15 +400,62 @@ def window_cell_count(mesh) -> int:
     return (int(mesh.nx) - sides['x_lo'] - sides['x_hi']) * (int(mesh.ny) - sides['y_lo'] - sides['y_hi'])
 
 
-def host_lu_bytes(n_unknowns, dimensions=2) -> int:
-    """Heuristic host bytes of a complex128 SuperLU factor (L + U) of a 2D 5-point system (n log2 n fill) or a 3D
-    curl-curl system (dimensions 3: n^(4/3) fill)."""
-    n_unknowns = max(int(n_unknowns), 2)
-    if dimensions == 3:
-        entries = LU_VECTOR_3D_ENTRIES_PER_UNKNOWN_4_3 * n_unknowns ** (4.0 / 3.0)
-    else:
-        entries = LU_ENTRIES_PER_UNKNOWN_LOG2 * n_unknowns * math.log2(n_unknowns)
-    return int(entries * COMPLEX128_CSR_ENTRY_BYTES)
+# what SuperLU allocates beside the factor (SRC/dmemory.c, sp_ienv.c as scipy builds it: panel 20, maxsuper = rowblk
+# 200): int work arrays of 51 per row (iwork 2 x panel + 3 + NO_MARKER, xplore, xprune; etree, column ends of the
+# permuted operator, inverse permutations, relaxed ends), dense and tempv of panel + 1 values per row; kept: 11 ints per
+# row (xsup, supno, xlsub, xlusup, xusub, perm_r, perm_c; SuperLUOrdering's order and two column pointers); first
+# lengths of its arrays = this x the stored entries of the operator, then x 1.5 each time one is full, the old one
+# copied over
+_SUPERLU_WORK_INTEGERS = 51
+_SUPERLU_ROW_INTEGERS = 11
+_SUPERLU_WORK_VALUES = 21
+_SUPERLU_FIRST_LENGTH = 30
+_SUPERLU_GROWTH = 1.5
+_HEAP_KEPT_BYTES = 2 ** 26   # of freed arrays, by glibc: its trim threshold is at most 2 x 32 MiB
+
+
+def superlu_host_bytes(triangle_entries, n_unknowns, entries, complex_values=True) -> int:
+    """Host bytes of one SuperLU factorisation (float64 or complex128) of `entries` stored operator entries with this
+    many counted entries in one factor triangle (diagonal included), at its peak: L and U (LU without symmetric storage,
+    value + int32 row per entry: U's own subscripts and supernode rows), the kept copies of the operator
+    (sparse_direct.SuperLUOrdering: its pattern, the permuted pattern, the gather; the values in the elimination order
+    and as given for the check of the first solve) and the larger of the sorting of the kept order (48 B per stored
+    entry) and what lives only while it factorises (work arrays, an array that grows beside its old copy, the heap the
+    sorting leaves)."""
+    if entries < n_unknowns:
+        raise ValueError(f'superlu_host_bytes: {entries:g} stored entries in {n_unknowns:g} rows (entries per row?)')
+    n_unknowns, entries = max(int(n_unknowns), 1), float(entries)
+    value_bytes = COMPLEX128_BYTES if complex_values else FLOAT64_BYTES
+    triangle = max(float(triangle_entries), float(n_unknowns))
+    length, copied = _SUPERLU_FIRST_LENGTH * max(entries, 1.0), 0.0
+    while length < triangle:   # both triangles fill alike: at the last growth `length` of each, one of them twice
+        copied, length = length, length * _SUPERLU_GROWTH
+    growing = max(3.0 * copied - 2.0 * triangle, 0.0) * (value_bytes + INT32_BYTES)
+    work = n_unknowns * (_SUPERLU_WORK_INTEGERS * INT32_BYTES + _SUPERLU_WORK_VALUES * value_bytes)
+    sorting = 48.0 * entries
+    return int((2.0 * triangle - n_unknowns) * (value_bytes + INT32_BYTES)
+               + _SUPERLU_ROW_INTEGERS * INT32_BYTES * n_unknowns + (4 * INT32_BYTES + 2 * value_bytes) * entries
+               + max(work + growing + min(sorting, _HEAP_KEPT_BYTES), sorting))
+
+
+def superlu_copy_bytes(triangle_entries, n_unknowns, complex_values=True) -> int:
+    """Host bytes of the CSC copies of L and U that scipy builds and keeps at the first read of a SuperLU's .L or .U
+    (superlu_host_bytes entries)."""
+    n_unknowns = max(int(n_unknowns), 1)
+    value_bytes = COMPLEX128_BYTES if complex_values else FLOAT64_BYTES
+    return int((2.0 * max(float(triangle_entries), float(n_unknowns)) - n_unknowns) * (value_bytes + INT32_BYTES))
+
+
+def host_lu_bytes(n_unknowns, dimensions=2, components=1, complex_values=True, periodic=False) -> int:
+    """superlu_host_bytes of an operator of +-1 cell coupling on a square / cube of n_unknowns / components cells, the
+    shape that fills most: counted nested dissection (factor_count.grid_factor_entries), which minimum degree stays
+    below on 2D grids (0.5 .. 1.0 of it: 5- and 9-point, 1e3 .. 5e5 cells); in 3D the solver orders by it. periodic:
+    one axis closes on itself."""
+    from .factor_count import grid_factor_entries   # imports numpy
+    dimensions = 3 if dimensions == 3 else 2
+    cells = max(float(n_unknowns) / components, 1.0)
+    triangle = components ** 2 * grid_factor_entries(cells, dimensions, ordered_leaves=True, periodic=periodic)
+    return superlu_host_bytes(triangle, n_unknowns, (2 * dimensions + 1) * components * n_unknowns, complex_values)
 
 
 def host_counted_lu_bytes(triangle_entries, n_unknowns) -> int:
@@ -415,23 +465,9 @@ def host_counted_lu_bytes(triangle_entries, n_unknowns) -> int:
     return int(max(2.0 * float(triangle_entries) - n_unknowns, n_unknowns) * COMPLEX128_CSR_ENTRY_BYTES)
 
 
-def host_real_lu_bytes(n_unknowns, dimensions=2) -> int:
-    """Heuristic host bytes of a float64 SuperLU factor (L + U) of a 2D 5-point (n log2 n fill) or 3D 7-point (n^(4/3)
-    fill) diffusion system."""
-    n_unknowns = max(int(n_unknowns), 2)
-    if dimensions == 3:
-        entries = LU_3D_ENTRIES_PER_UNKNOWN_4_3 * n_unknowns ** (4.0 / 3.0)
-    else:
-        entries = LU_ENTRIES_PER_UNKNOWN_LOG2 * n_unknowns * math.log2(n_unknowns)
-    return int(entries * FLOAT64_CSR_ENTRY_BYTES)
-
-
-def host_element_lu_bytes(n_unknowns, coefficient, dimensions=2, complex_values=True) -> int:
-    """Host bytes of a SuperLU factor (L + U) of a finite element operator on triangles or tetrahedra: coefficient x
-    n^LU_ELEMENT_GROWTH entries. The coefficient is that of the operator (unknowns per node, reach of its terms,
-    periodic faces), measured by its physics with a margin."""
-    entries = coefficient * max(int(n_unknowns), 2) ** LU_ELEMENT_GROWTH[dimensions]
-    return int(entries * (COMPLEX128_CSR_ENTRY_BYTES if complex_values else FLOAT64_CSR_ENTRY_BYTES))
+def host_real_lu_bytes(n_unknowns, dimensions=2, components=1, periodic=False) -> int:
+    """host_lu_bytes of a float64 operator."""
+    return host_lu_bytes(n_unknowns, dimensions, components, complex_values=False, periodic=periodic)
 
 
 # Window arrays (solve dtype) of the flux post-processing after a solve (DiffusionSystem.flux_at_centres): face flows
@@ -640,9 +676,12 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
                                host_direct.solver_host_bytes(cells, entries_per_row * cells, complex_values=False,
                                                              mixed=mixed_factor, symmetric=True, library=direct)))
         else:
-            host_items.append(('host SuperLU factor L + U (float64)', host_real_lu_bytes(cells, dimensions)))
-            host_items.append(('host CSC copy of the operator (float64)',
-                               FLOAT64_CSR_ENTRY_BYTES * entries_per_row * cells + INT32_BYTES * cells))
+            from .factor_count import grid_factor_entries
+            triangle = grid_factor_entries(cells, dimensions, ordered_leaves=True, periodic=bool(wrap))
+            if factor_entries is not None and not wrap:   # counted on the window's shape
+                triangle = min(triangle, factor_entries)
+            host_items.append(('host SuperLU factor L + U (float64)',
+                               superlu_host_bytes(triangle, cells, entries_per_row * cells, complex_values=False)))
     # build peak, as bytes above the kept total (the items): the first assembly's largest stage, reached before the
     # solver allocates anything (so compared with that total, which holds the CG workspace, mixed copies and hierarchy,
     # never added to it); a pcg / mixed / direct setup allocates only kept arrays and ends at the total, with the

@@ -570,7 +570,8 @@ def _run_estimate(spec, parameters, registry, mesh_estimate, backend, ordering_k
     meshes = mesh_estimate if given_meshes else meshing.estimate_meshes(spec, parameters, registry, shapes)
     if memory_parts is None or not given_meshes:
         memory_parts = {}
-        meshing.estimate_memory(spec, parameters, registry, meshes, by_physics=memory_parts, shapes=shapes,
+        meshing.estimate_memory(spec, parameters, registry, meshing.with_known_fills(meshes), by_physics=memory_parts,
+                                shapes=shapes,
                                 plain_roles=plain_roles)
     study = study_counts(spec, parameters, registry)
     coupled = {name for coupling in spec.couplings if coupling.enabled for name in (coupling.source, coupling.target)}
@@ -685,7 +686,8 @@ def estimate_overheads(spec, parameters, registry=None, mesh_estimate=None, prof
         meshes = (run_meshes if isinstance(run_meshes, dict) and run_meshes
                   else meshing.estimate_meshes(run_spec, run_parameters, registry, run_shapes))
         memory = (given_memory if given_memory is not None
-                  else meshing.estimate_memory(run_spec, run_parameters, registry, meshes, shapes=run_shapes))
+                  else meshing.estimate_memory(run_spec, run_parameters, registry,
+                                               meshing.with_known_fills(meshes), shapes=run_shapes))
         kept_bytes = float(memory.gpu_steady)   # the last run's arrays are the ones written
         guessed += _guessed(meshes)
         prefix = f'{run_label}: ' if run_label else ''

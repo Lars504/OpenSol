@@ -1,6 +1,6 @@
 """Model-layer pieces of the 2D solid_mechanics frequency response and anisotropic stiffness: the
 admittance feature, their validation rules and the host memory items; imported by definition.py."""
-from ...core.memory_estimate import FLOAT64_BYTES, INT32_BYTES, host_lu_bytes
+from ...core.memory_estimate import FLOAT64_BYTES, INT32_BYTES, superlu_host_bytes
 from ...model.definition_helpers import (evaluates_to, is_axisymmetric, merged_materials, moves_with_a_film,
                                          on_tetrahedra,
                                          on_triangles)
@@ -195,14 +195,15 @@ def _unread_loss_factor(vctx, physics_spec, piezoelectric) -> str:
 
 
 # ---- memory estimate (CPU) ----
-def frequency_response_host_items(dofs, complex_factor=True):
+def frequency_response_host_items(dofs, fill, complex_factor=True):
     """Host items of one frequency of the frequency response on `dofs` unknowns (2 or 3 per node): the float64 K /
-    loss / M copies, the complex total and reduced operators and the SuperLU factor (heuristic; complex_factor False:
+    loss / M copies,
+    the complex total and reduced operators and the SuperLU factor (fill: its counted FactorFill; complex_factor False:
     a lossless pencil without a resistive load, HarmonicSystem's real factor)."""
     entries = _ENTRIES_PER_DOF * dofs
     real_entry, complex_entry = FLOAT64_BYTES + INT32_BYTES, _COMPLEX_BYTES + INT32_BYTES
     return (('frequency response host K, loss, M (float64 CSR)', 3 * real_entry * entries),
             ('frequency response complex operator copies', 3 * complex_entry * entries),
-            (f"frequency response {'complex' if complex_factor else 'real'} SuperLU L + U (heuristic)",
-             host_lu_bytes(dofs) // (1 if complex_factor else 2)),
+            (f"frequency response {'complex' if complex_factor else 'real'} SuperLU L + U (counted fill)",
+             superlu_host_bytes(fill.entries, dofs, entries, complex_factor)),
             ('frequency response solution vectors (complex)', 4 * _COMPLEX_BYTES * dofs))

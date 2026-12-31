@@ -13,7 +13,7 @@ from ...core.constants import (FACES, FACES_3D, FACE_LABELS, FREE_MESH_KINDS, TE
 from ...core.harmonic_probe import harmonic_probe_result
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
                                      FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, MemoryEstimate, host_counted_lu_bytes,
-                                     host_lu_bytes, solver_item)
+                                     solver_item)
 from ...core.mirror import feature_mirror_faces, mirror_faces
 from ...core.model_check import reported_elsewhere
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
@@ -40,7 +40,7 @@ from ...model.schema import (FREQUENCY_RESPONSE_STUDY, DomainRequirements, Featu
                              SolverRole, feature_path, refusal_issue)
 from ...solvers.host_direct import factor_label, host_direct_precision, solver_host_bytes, superlu_bytes_scale
 from ...solvers.direct_estimates import (CUDSS_SOLVE_PHASE, device_pencil_bytes, mesh_factor_entries,
-                                         solve_buffer_bytes, solve_peak_bytes)
+                                         mesh_superlu_bytes, solve_buffer_bytes, solve_peak_bytes)
 from ...solvers.solve_steps import frequency_sweep_steps
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from ..mechanics.pml3d import DEFAULT_PML_CELLS, PMLPadding
@@ -899,7 +899,6 @@ def _memory_estimate(settings_values, mesh, context):
         return MemoryEstimate()
     order, three_d, dofs, entries = _counts(settings_values, mesh)
     elements = int(mesh.n_elements)
-    fill = FEM_FILL_FACTOR_3D[order] if three_d else FEM_FILL_FACTOR
     back_end = resolved_back_end(context.solvers)
     cudss = back_end in CUDSS_BACK_ENDS
     mixed_factor = back_end == 'cudss_mixed'
@@ -911,12 +910,12 @@ def _memory_estimate(settings_values, mesh, context):
                  COMPLEX128_BYTES if complex_pencil else FLOAT64_BYTES, dimensions, mixed_factor),)
                if cudss else ())
     local = _LOCAL_DOFS[(dimensions, order)]
-    factor = 0 if cudss else int(fill * host_lu_bytes(dofs, dimensions=dimensions))
+    factor = 0 if cudss else mesh_superlu_bytes(mesh, order, dofs, entries, complex_values=True)
     # a MUMPS / PARDISO back end: the symmetric LDL^T of the HostPencil values (real without PML / impedance) at the
     # counted fill + its own copies (refactorised per frequency on its
     # analysis, factorize_pencil previous=)
     host_direct = linear_host_direct_at(context, dofs)
-    factor_items = [(solver_item('linear', 'complex SuperLU factor (FEM heuristic, uncalibrated)'), factor)]
+    factor_items = [(solver_item('linear', 'complex SuperLU factor (counted fill)'), factor)]
     pencil_items = []   # the job's copies of the K, C, M values the factorisations combine per frequency
     if host_direct is not None:
         label, kind = factor_label(host_direct), 'complex' if complex_pencil else 'real'

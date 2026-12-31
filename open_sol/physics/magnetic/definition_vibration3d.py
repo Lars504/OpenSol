@@ -11,7 +11,7 @@ from ...core import time_estimate as te
 from ...core.constants import FACES_3D, TETRAHEDRON_MESH
 from ...core.harmonic_probe import harmonic_probe_result
 from ...core.memory_estimate import (BOOL_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_BYTES,
-                                     FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES, MemoryEstimate, host_lu_bytes)
+                                     FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES, MemoryEstimate)
 from ...core.mirror import mirror_faces
 from ...model.definition_bem_exterior import selected_entities
 from ...model.definition_helpers import (DISCRETIZATION_PARAM, DISCRETIZATION_SETTING, element_order,
@@ -23,7 +23,7 @@ from ...model.geometry import material_paint_order, material_selections
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, FeatureType, Issue,
                              Param, PhysicsType, feature_path)
 from ...solvers.arpack_shift_invert import LANCZOS_APPLICATIONS_PER_BASIS, arnoldi_basis_size
-from ...solvers.direct_estimates import SPLU_VECTOR_3D_WARN_UNKNOWNS
+from ...solvers.direct_estimates import SPLU_VECTOR_3D_WARN_UNKNOWNS, joined_entries, mesh_factor_entries
 from ...solvers.host_direct import host_library_remedy
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from ..mechanics.definition_beam import resonance_table_feature
@@ -519,13 +519,13 @@ def _memory_estimate(settings_values, mesh, context):
         built += (('magnetostrictive_vibration_3d: eigen solve (inertia, Lanczos basis and mode vectors, host)',
                    FLOAT64_CSR_ENTRY_BYTES * entries + FLOAT64_BYTES * (basis + 2 * modes) * unknowns),)
     value_bytes, value_text = (FLOAT64_BYTES, 'float64') if eigen else (COMPLEX128_BYTES, 'complex128')
-    factor_bytes = factors * host_lu_bytes(unknowns, dimensions=3)
-    if eigen:
-        factor_bytes = factor_bytes * FLOAT64_CSR_ENTRY_BYTES // COMPLEX128_CSR_ENTRY_BYTES
-    factor_items = host_ldlt_factor_items(
-        context, f'magnetostrictive_vibration_3d: LU factors ({value_text}, 3D curl-curl heuristic, uncalibrated)',
-        factor_bytes, unknowns, entries, value_bytes=value_bytes)
-    return MemoryEstimate.from_items(host_items=built + tuple(factor_items), **cudss_ldlt_estimate_items(
+    moving = 3 * (int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0))
+    fill = joined_entries(mesh_factor_entries(mesh, order, moving, 3),
+                          mesh_factor_entries(mesh, order, unknowns - moving, element='nedelec'))
+    factor_items = tuple((label, factors * size) for label, size in host_ldlt_factor_items(
+        context, f'magnetostrictive_vibration_3d: LU factors ({value_text}, counted fill)', fill, unknowns, entries,
+        value_bytes=value_bytes))
+    return MemoryEstimate.from_items(host_items=built + factor_items, **cudss_ldlt_estimate_items(
         context, unknowns, entries, _OPERATOR_PROPERTY_NAMES, value_bytes=value_bytes, dimensions=3))
 
 

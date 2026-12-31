@@ -25,6 +25,7 @@ from ...core.constants import DTYPE
 from ...core.monitors import FieldProbe
 from ...core.solver_base import ONE_LONG_STEP, PhysicsSolver, quasi_static_step
 from ...fem.coefficient_pde import BoundaryTrace, CoefficientSpace, DeformedMesh
+from ...fem.dissection import expect_order, solved_rows
 from ...fem.elements import lagrange_basis, physical_gradients
 from ...fem.renderer import FEMFieldRenderer
 from ...fem.renderer3d import LagrangeSampleRenderer
@@ -190,6 +191,8 @@ class CoefficientFormPDEPhysics(PhysicsSolver):
         if not free.any():
             raise ValueError(f'{self.label}: every unknown is fixed by a Dirichlet boundary')
         space.build_pattern(free)
+        for runtime in (self.linear_solver, self.eigen_solver):
+            expect_order(runtime, space.full, solved_rows(n, free), components=space.n_fields, elements=space.active)
         self._set_dirichlet_values(0.0)
         self.fields = {}
         self._publish()

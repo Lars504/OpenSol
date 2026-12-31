@@ -32,7 +32,6 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ...core.constants import C0, EPS0, MU0
-from ...core.memory_estimate import host_lu_bytes
 from ...fem.assembly import CHUNK_ELEMENTS, assemble_mass, assemble_stiffness, restrict
 from ...fem.dofs import bloch_masters, lagrange_dofs, on_elements
 from ...fem.elements import element_geometry, lagrange_basis, physical_gradients
@@ -56,8 +55,8 @@ FEM_FDFD_DEGREE = TRIANGLE_DEGREES[-1]   # rule of every assembly: the PML stret
 SAMPLE_DEGREE = 4                        # rule of the element means (state fields, q_abs)
 _CENTROID = np.array([[1.0 / 3.0, 1.0 / 3.0]])
 _WINDOW_TOLERANCE = 1e-9                 # x the longest window side: a dof point on the window edge is inside
-# nonzeros per row of the assembled scalar operator and SuperLU L + U over the 5-point heuristic of
-# core.memory_estimate.host_lu_bytes: uncalibrated first figures (compare the summary 'solvers' factor_host_bytes)
+# nonzeros per row of the assembled scalar operator and SuperLU L + U over a 5-point grid's of as many unknowns (size
+# limits, run time; the memory estimate counts its fill): uncalibrated first figures
 FEM_FDFD_ENTRIES_PER_ROW = {1: 7, 2: 13}
 FEM_FDFD_LU_FILL = {1: 1.5, 2: 3.0}
 FEM_FDFD_SIZE_REMEDY = ('coarsen the triangle mesh (larger maximum element size), use discretization linear, or halve '
@@ -68,11 +67,6 @@ FEM_FDFD_SIZE_REMEDY = ('coarsen the triangle mesh (larger maximum element size)
 def scalar_unknowns(n_nodes, n_edges, order) -> int:
     """Lagrange unknowns of a mesh of these counts (walls and PEC elements remove some): nodes, + edges at degree 2."""
     return int(n_nodes + (n_edges if order == 2 else 0))
-
-
-def fem_fdfd_lu_bytes(n_unknowns, order) -> int:
-    """Heuristic host bytes of the complex SuperLU factor of the scalar operator."""
-    return int(FEM_FDFD_LU_FILL[order] * host_lu_bytes(n_unknowns))
 
 
 def fem_fdfd_size_issue(n_unknowns, order):

@@ -85,8 +85,7 @@ SUPERLU_SOLVE_BLAS_MIN_ENTRIES = 250_000
 # 0.7x at 1e5 and 0.8x at 2.5e5 (0.2 s lost), two components 1.5 - 2x faster, 3D 5 - 6x at 4.6e4 and growing; a
 # refactorisation 2 - 5x (2D) to 10x (3D) faster, residuals alike. One limit serves both libraries
 AUTO_HOST_MIN_UNKNOWNS = 100_000
-# grid_nested_dissection: boxes of at most this many cells (or < 3 cells along every axis) stay in index order
-ND_LEAF_CELLS = 64
+HUB_ROW = 20.0   # entries over the median row's from which an expected order (SuperLUOrdering) takes a row last
 # A SuperLU factor of an earlier operator at the same omega (thermo-optic Picard step: A changes slightly) serves as
 # GMRES preconditioner while GMRES reaches RECYCLE_RTOL (true residual ||b - A x|| / ||b||) within this many iterations;
 # the caller refactorises otherwise. 25 back-substitutions cost far less than one O(N^1.5) factorisation.
@@ -418,10 +417,7 @@ def factorize_host(host_operator, real=False, ordering=None, orderings=None, row
     if ordering is None:
         factor = _ordered_superlu(host_operator, value_dtype, orderings, pivot_threshold)
     else:
-        ordering = np.asarray(ordering, dtype=np.int64)
-        if ordering.shape != (n_rows,) or not np.array_equal(np.bincount(ordering, minlength=n_rows),
-                                                             np.ones(n_rows)):
-            raise ValueError(f'factorize_host: ordering must be a permutation of the {n_rows} unknowns')
+        ordering = _permutation(ordering, n_rows)
         if pivot_threshold >= 1.0:
             factor = _ordered_superlu(host_operator, value_dtype, None, pivot_threshold)
         else:
@@ -430,6 +426,14 @@ def factorize_host(host_operator, real=False, ordering=None, orderings=None, row
                 value_dtype=value_dtype, ordering=ordering, pivot_threshold=pivot_threshold)
     factor._row_scale = row_scale
     return factor
+
+
+def _permutation(ordering, n_rows):
+    """The int64 elimination order, ValueError unless it is a permutation of the n_rows unknowns."""
+    ordering = np.asarray(ordering, dtype=np.int64)
+    if ordering.shape != (n_rows,) or not np.array_equal(np.bincount(ordering, minlength=n_rows), np.ones(n_rows)):
+        raise ValueError(f'SuperLU: ordering must be a permutation of the {n_rows} unknowns')
+    return ordering
 
 
 def _equilibrated_host(host_operator, row_scale, value_dtype):
@@ -457,15 +461,31 @@ class SuperLUOrdering:
         self.ordering = None    # (n,) int64 elimination order (factorize_host ordering)
         self._permuted = None   # H2: (CSC indices, CSC indptr, gather) of the permuted pattern; None with duplicates
         self.n_reused = 0
+        self._expected = {}     # rows -> callable of the order of such an operator (expect)
+
+    def expect(self, n_rows, make_order) -> None:
+        """make_order() -> (n_rows,) elimination order (None: minimum degree) of the operators of n_rows rows to come:
+        a mesh's counted dissection (fem.dissection.expect_order) in place of the minimum degree pass."""
+        self._expected.pop(n_rows, None)   # the latest last
+        self._expected[n_rows] = make_order
+        while len(self._expected) > 8:     # they hold their mesh
+            del self._expected[next(iter(self._expected))]
 
     def lookup(self, host_csr):
-        """The kept order when host_csr has the remembered pattern, else None."""
-        if self.ordering is None or self.ordering.size != host_csr.shape[0]:
+        """The order kept for host_csr's pattern, else the expected one of its size (kept now), else None."""
+        if self.ordering is not None and self.ordering.size == host_csr.shape[0]:
+            indptr, indices = self._pattern
+            if np.array_equal(indptr, host_csr.indptr) and np.array_equal(indices, host_csr.indices):
+                self.n_reused += 1
+                return self.ordering
+        make_order = self._expected.get(int(host_csr.shape[0]))
+        ordering = None if make_order is None else make_order()
+        if ordering is None:
             return None
-        indptr, indices = self._pattern
-        if not (np.array_equal(indptr, host_csr.indptr) and np.array_equal(indices, host_csr.indices)):
-            return None
-        self.n_reused += 1
+        # a row coupled to very many others (an electrode, a multiplier, a port) would join them early: last
+        degrees = np.diff(host_csr.indptr)
+        hubs = (degrees > HUB_ROW * max(float(np.median(degrees)), 1.0))[ordering]
+        self.remember(host_csr, _permutation(np.concatenate([ordering[~hubs], ordering[hubs]]), host_csr.shape[0]))
         return self.ordering
 
     def remember(self, host_csr, ordering) -> None:
@@ -772,12 +792,17 @@ def _superlu_factorization(host_csc, value_dtype=np.complex128, ordering=None,
                          value_dtype=value_dtype, ordering=ordering)
 
 
-def grid_nested_dissection(shape, leaf_cells=ND_LEAF_CELLS):
+def grid_nested_dissection(shape, leaf_cells=None, periodic=()):
     """(n_cells,) int64 flat C-order cell indices of a structured grid in geometric nested-dissection order: each box
-    splits at the middle plane of its longest axis, both halves first and the plane last (recursively)."""
+    splits at the middle plane of its longest axis, both halves first and the plane last (recursively). periodic (one
+    bool per axis): the first plane of an axis that closes on itself is taken out before the rest is split. Boxes of at
+    most leaf_cells cells (None: core.factor_count.ND_LEAF_CELLS, whose count of this order the estimates use) stay in
+    index order."""
+    if leaf_cells is None:
+        from ..core.factor_count import ND_LEAF_CELLS as leaf_cells
     # A one-cell plane separates the halves when a cell's unknowns couple only to cells within +-1 per axis (the 2D / 3D
-    # Yee curl-curl and 5- / 7-point stencils). Periodic wraps and mirror images couple across it: still correct, just
-    # more fill. For 3D grids the George bound (fill ~ n^(4/3), work ~ n^2) beats minimum degree on large grids.
+    # Yee curl-curl and 5- / 7-point stencils). Other couplings (mirror images) cross it: still correct, just more fill.
+    # For 3D grids the George bound (fill ~ n^(4/3), work ~ n^2) beats minimum degree on large grids.
     shape = tuple(int(count) for count in shape)
     flat_index = np.arange(math.prod(shape), dtype=np.int64).reshape(shape)
     pieces = []
@@ -793,8 +818,21 @@ def grid_nested_dissection(shape, leaf_cells=ND_LEAF_CELLS):
             dissect(box[:axis] + (half,) + box[axis + 1:])
         pieces.append(flat_index[box[:axis] + (slice(middle, middle + 1),) + box[axis + 1:]].ravel())
 
-    dissect(tuple(slice(0, count) for count in shape))
-    return np.concatenate(pieces)
+    box, opened = [slice(0, count) for count in shape], []
+    for axis, wraps in enumerate(periodic):
+        if wraps and shape[axis] > 2:
+            opened.append(flat_index[tuple(box[:axis] + [slice(0, 1)] + box[axis + 1:])].ravel())
+            box[axis] = slice(1, shape[axis])
+    dissect(tuple(box))
+    return np.concatenate(pieces + opened[::-1])
+
+
+def closed_grid_axes(operator, shape) -> tuple:
+    """A bool per axis of a structured grid (flat C order): whether the CSR operator couples its first plane to its
+    last."""
+    flat_index = np.arange(math.prod(shape), dtype=np.int64).reshape(shape)
+    return tuple(count > 2 and operator[flat_index.take(0, axis=axis).ravel()][
+        :, flat_index.take(-1, axis=axis).ravel()].nnz > 0 for axis, count in enumerate(shape))
 
 
 def _column_major_operator(operator, nx, ny):
@@ -980,10 +1018,17 @@ def superlu_inertia(host_lu):
     return int(np.count_nonzero(pivots > 0.0)), int(np.count_nonzero(pivots < 0.0))
 
 
-def superlu_counting_inertia(host_matrix):
+def superlu_counting_inertia(host_matrix, orderings=None):
     """superlu_inertia of a SuperLU taken for counting only: symmetric mode, diagonal pivots whenever nonzero
-    (diag_pivot_thresh 0); None when a zero diagonal forced a row swap. RuntimeError when singular."""
-    return superlu_inertia(_host_superlu(host_matrix.tocsc(), pivot_threshold=0.0))
+    (diag_pivot_thresh 0); None when a zero diagonal forced a row swap. RuntimeError when singular. orderings: a
+    SuperLUOrdering whose order of the pattern it takes (any gives the same signs)."""
+    host_csr = host_matrix.tocsr()
+    ordering = None if orderings is None else orderings.lookup(host_csr)
+    if ordering is not None:
+        permuted = orderings.permuted(host_csr, host_csr.dtype)
+        if permuted is not None:
+            return superlu_inertia(_host_superlu(permuted, pre_ordered=True, pivot_threshold=0.0))
+    return superlu_inertia(_host_superlu(host_csr.tocsc(), pivot_threshold=0.0))
 
 
 class SparseDirectSolver:
@@ -1070,6 +1115,10 @@ class SparseDirectSolver:
                 return resolved
             self._back_end = resolved
         return self._back_end
+
+    def expect_order(self, n_rows, make_order) -> None:
+        """Elimination order of the operators of n_rows rows to come, for SuperLU (SuperLUOrdering.expect)."""
+        self.orderings.expect(n_rows, make_order)
 
     def hint_unknowns(self, n_unknowns) -> None:
         """Decide an undecided cpu 'auto' from the size of its operator (once; later hints change nothing):

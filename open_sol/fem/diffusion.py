@@ -25,6 +25,7 @@ from .assembly import (SplitCoefficient, _element_groups, _lagrange_at, _weights
                        assemble_edge_mass, assemble_load, assemble_mass, assemble_stiffness, element_basis_integrals,
                        element_gradient_integrals, pattern_sum, scatter_local, stiffness_degree)
 from .coefficient_pde import DeformedMesh
+from .dissection import expect_order, solved_rows
 from .dofs import lagrange_dofs
 from .elements import element_geometry, lagrange_basis
 from .mesh import one_sided, side_members
@@ -724,6 +725,11 @@ class FEMDiffusionSystemCommon:
     def _solve_dtype(self):
         return np.float32 if getattr(self.linear_solver, 'precision', 'double') == 'single' else np.float64
 
+    def expect_order(self, runtime) -> None:
+        """The counted elimination order (fem.dissection) of the reduced operator for a runtime's SuperLU."""
+        rows = solved_rows(self.full.n_dofs, self._full_ids(self._free), self.reduction)
+        expect_order(runtime, self.full, rows, elements=self.solved_elements)
+
     def _factorize(self) -> None:
         """Factorise (bind) the reduced operator on the run backend; the free values seed the iterative solution."""
         self._solution = None
@@ -736,6 +742,7 @@ class FEMDiffusionSystemCommon:
             release()
         # gpu: one device copy (no host cast copy of a float64 operator first); cpu: an owned copy for the solver
         operator = sparse_module(self.backend).csr_matrix(self._reduced.astype(dtype, copy=self.backend != 'gpu'))
+        self.expect_order(self.linear_solver)
         self.linear_solver.factorize(operator)
         start = self.values[self._full_ids(self._free)]
         if self.reduction is not None:
@@ -1866,18 +1873,19 @@ def lagrange_entries_per_dof(mesh, order) -> float:
 
 def fem_diffusion_estimate(mesh, order, element_fields, nodal_fields=1, direct=False, multigrid=False, cudss=None,
                            refactorizes=False, active_fraction=1.0, kept_terms=True, *, precision,
-                           mixed, symmetric_known=True, unsymmetric=False, part=None) -> MemoryEstimate:
+                           mixed, symmetric_known=True, unsymmetric=False, part=None,
+                           periodic=()) -> MemoryEstimate:
     """FEMDiffusionSystem + its physics on a TriangleMeshEstimate (fem_system_estimate; direct: direct_factor_item);
     cudss = the 'linear' cuDSS back end (cudss_back_end) or None;
     kept_terms False: a system of its own without KeptTerms / SlotSum / ReducedSplit (magnetostatics on triangles);
     symmetric_known False: a system whose cuDSS factor checks symmetry (cudss_diffusion_estimate); unsymmetric: a
     general LU (set_unsymmetric); part: definition_helpers.material_part of the elements active_fraction is the share
-    of (None: all)."""
+    of (None: all); periodic: model.definition_periodic.closed_axes."""
     n_dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
     n_active = active_dofs(n_dofs, active_fraction)
     from ..solvers.host_direct import sized_direct   # numpy only at module level
     direct = sized_direct(direct, n_active)
-    direct_factor = direct_factor_item(direct, mesh, order, n_active, unsymmetric, part)
+    direct_factor = direct_factor_item(direct, mesh, order, n_active, unsymmetric, part, periodic)
     return fem_system_estimate(n_dofs, lagrange_entries_per_dof(mesh, order), 6 if order == 2 else 3,
                                int(mesh.n_elements),
                                element_fields, nodal_fields, 2, direct_factor=direct_factor, multigrid=multigrid,
@@ -1894,25 +1902,26 @@ def host_direct_name(direct):
     return direct if isinstance(direct, str) and direct in HOST_DIRECT_BACK_ENDS else None
 
 
-def direct_factor_item(direct, mesh, order, n_active, unsymmetric=False, part=None):
+def direct_factor_item(direct, mesh, order, n_active, unsymmetric=False, part=None, periodic=()):
     """(label, bytes) host item of a DiffusionDirectSolver's factor of n_active Lagrange dofs, None when `direct` is
-    falsy, at the fill direct_estimates.mesh_factor_entries counts on the mesh or its active `part`
-    (SuperLU's minimum degree order fills more: up to 1.3 x on tetrahedra of 1e4 dofs): float64 L + U of SuperLU, or
+    falsy, at the fill direct_estimates.mesh_factor_entries counts on the mesh or its active `part` (periodic: its): the
+    float64 L + U of SuperLU (core.memory_estimate.superlu_host_bytes), or
     for a MUMPS / PARDISO back end (host_direct_name) its values (host_direct.superlu_bytes_scale: real Cholesky /
     LDL^T, unsymmetric: LU, float32 values when mixed)."""
     if not direct:
         return None
-    from ..core.memory_estimate import COMPLEX128_CSR_ENTRY_BYTES, host_counted_lu_bytes
+    from ..core.memory_estimate import COMPLEX128_CSR_ENTRY_BYTES, host_counted_lu_bytes, superlu_host_bytes
     from ..solvers.direct_estimates import mesh_factor_entries
-    superlu_bytes = (host_counted_lu_bytes(mesh_factor_entries(mesh, order, n_active, part=part), n_active)
-                     * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES)
+    counted = mesh_factor_entries(mesh, order, n_active, periodic=periodic, part=part)
     detail = ('counted on the built mesh' if getattr(mesh, 'dissection', None) is not None
               else 'counted on a box of the estimated elements' if mesh.kind == TETRAHEDRON_MESH
               else 'counted on a square of the estimated elements')
     back_end = host_direct_name(direct)
     if back_end is None:
-        return f'host SuperLU factor L + U (float64, {detail})', int(superlu_bytes)
+        return (f'host SuperLU factor L + U (float64, {detail})', superlu_host_bytes(
+            counted, n_active, lagrange_entries_per_dof(mesh, order) * n_active, complex_values=False))
     from ..solvers.host_direct import factor_label, host_direct_precision, superlu_bytes_scale
+    superlu_bytes = host_counted_lu_bytes(counted, n_active) * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES
     dtype = 'float32' if host_direct_precision(back_end) == 'mixed' else 'float64'
     return (f'host {factor_label(back_end)} factor ({dtype}, {detail})',
             int(superlu_bytes * superlu_bytes_scale(back_end, symmetric=not unsymmetric, complex_values=False)))

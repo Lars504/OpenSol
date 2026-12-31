@@ -31,7 +31,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZA
 from ...model.definition_force import (EVERY_PARAM, FORCE_FEATURE, force_scalars_help, force_time_items,
                                        with_force_scalars)
 from ...model.definition_infinite import has_infinite_elements
-from ...model.definition_periodic import apply_periodic_conditions, enabled_periodic, periodic_mesh_axes
+from ...model.definition_periodic import apply_periodic_conditions, closed_axes, enabled_periodic, periodic_mesh_axes
 from ...model.expressions import ExpressionError, referenced_names
 from ...model.field_laws import field_laws, rebuilt_by_state
 from ...model.schema import (TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path,
@@ -683,8 +683,8 @@ def _memory_estimate(settings_values, mesh, context):
     source) and a piezoresistive target's kept tensor plus definition.piezoresistive_memory; the infinite_elements
     feature books its own items; with ferroelectrics the CG vectors of the tangents' kept-factor re-solves:
     magnetic.circuit.kept_factor_krylov_item), kept_factor_count
-    real LDL^T factors (SuperLU heuristic:
-    2D FEM fill, 3D n^(4/3), float64; MUMPS / PARDISO scaled; cuDSS: harmonic_direct.cudss_ldlt_items per factor);
+    real LDL^T factors (float64
+    SuperLU at its counted fill; MUMPS / PARDISO scaled; cuDSS: harmonic_direct.cudss_ldlt_items per factor);
     device: the float32 element state."""
     from .solver_transient_fem import kept_factor_count, transient_memory_items   # lazy: the solver imports cupy
     from ..magnetic.circuit import kept_factor_krylov_item, newton_reuse_tolerance
@@ -730,9 +730,10 @@ def _memory_estimate(settings_values, mesh, context):
                                                           or moving_mesh_target(context)),
                                    pyroelectric_points=pyroelectric_points)
     kept = f' x {factors} kept step lengths' if factors > 1 else ''
+    fill = mesh_factor_entries(mesh, order, dofs, periodic=closed_axes(
+        context.physics_spec, 3 if mesh.kind == TETRAHEDRON_MESH else 2))
     factor_items = tuple((f'{label}{kept}', factors * size) for label, size in host_ldlt_factor_items(
-        context, 'SuperLU L + U factors (float64, FEM heuristic, uncalibrated)', 0, dofs, entries,
-        value_bytes=FLOAT64_BYTES, fill=mesh_factor_entries(mesh, order, dofs)))
+        context, 'SuperLU L + U factors (float64, FEM counted fill)', fill, dofs, entries, value_bytes=FLOAT64_BYTES))
     cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES, value_bytes=FLOAT64_BYTES,
                                       dimensions=dimensions)
     for group in ('run_items', 'external_items'):   # every kept operator holds its own cuDSS factor and copies

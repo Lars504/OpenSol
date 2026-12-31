@@ -2,13 +2,14 @@
 with a solid_mechanics physics in the frequency_response study): param, validation, apply and the bounded memory /
 run-time items; joined to the pressure_acoustics features by definition_harmonic. Runtime: structure_coupling.py
 (imported by the apply only: the definitions never load the mechanics solver)."""
-from ...core.memory_estimate import COMPLEX128_CSR_ENTRY_BYTES, MemoryEstimate, host_lu_bytes, solver_item
+from ...core.memory_estimate import COMPLEX128_CSR_ENTRY_BYTES, MemoryEstimate, solver_item
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.model_check import reported_elsewhere
-from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
-from ...fem.diffusion3d import FEM_FILL_FACTOR_3D
+from ...fem.diffusion import lagrange_entries_per_dof
 from ...model.definition_helpers import azimuthal_order_of, is_axisymmetric
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, Param, feature_path, refusal_issue
+from ...core.memory_estimate import superlu_host_bytes
+from ...solvers.direct_estimates import joined_entries, mesh_factor_entries
 
 FEATURE = 'structure_coupling'
 _SOLID_TYPE = 'solid_mechanics'   # = mechanics.definition.SOLID_TYPE_NAME (the triangles solid)
@@ -30,7 +31,7 @@ _ENTRIES_PER_ENTRY = {2: 5, 3: 10}
 # host CSR copies of a frequency: the solid's summed free block, the fluid block, bmat's result and the equilibrated
 # copy of factorize_host
 _MONOLITHIC_COPIES = 4
-_FACTOR_ITEM = 'structure coupling: monolithic fluid-solid factor (complex SuperLU FEM heuristic, bounded)'
+_FACTOR_ITEM = 'structure coupling: monolithic fluid-solid factor (complex SuperLU, counted fill, bounded)'
 _COPIES_ITEM = 'structure coupling: monolithic system copies per frequency (bounded)'
 
 _PARAMS = (
@@ -51,6 +52,23 @@ def coupled_size(mesh, order) -> tuple:
     dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if int(order) == 2 else 0)
     entries = lagrange_entries_per_dof(mesh, order) * dofs
     return float(_UNKNOWNS_PER_DOF[dimensions] * dofs), float(_ENTRIES_PER_ENTRY[dimensions] * entries)
+
+
+def coupled_factor(values, mesh, context, complex_values=False) -> tuple:
+    """(unknowns, stored entries, SuperLU bytes) of the monolithic system of a structure_coupling, quadratic: the solid
+    on its own elements, the pressure on all of the mesh (bounded), the interface blocks as if at every solid dof."""
+    from ..mechanics.definition_common import solid_part, solid_scalar_dofs
+    dimensions = 3 if mesh.kind == TETRAHEDRON_MESH else 2
+    dofs = int(mesh.n_nodes) + int(mesh.n_edges)
+    solid = _physics_named(context.spec, values['solid_physics'])
+    settings = {**((solid.settings if solid is not None else None) or {}), 'discretization': 'quadratic'}
+    solid_dofs = solid_scalar_dofs(context.spec, mesh, settings)
+    unknowns = dofs + dimensions * solid_dofs
+    entries = lagrange_entries_per_dof(mesh, 2) * (dofs + dimensions * (dimensions + 2) * solid_dofs)
+    fill = joined_entries(mesh_factor_entries(mesh, 2, dofs),
+                          mesh_factor_entries(mesh, 2, dimensions * solid_dofs, dimensions,
+                                              part=solid_part(context.spec, mesh, settings)))
+    return unknowns, entries, superlu_host_bytes(fill, unknowns, entries, complex_values)
 
 
 def validate_impedance(vctx, physics_spec, feature_spec, values):
@@ -173,15 +191,12 @@ def validate_coupling(vctx, physics_spec, feature_spec, values, study_type):
 
 
 def _memory_estimate(values, n_selected_cells, mesh, context):
-    """Bounded (the whole mesh as both fluid and solid, quadratic): the host complex SuperLU factor of the monolithic
+    """Bounded (coupled_factor): the host complex SuperLU factor of the monolithic
     system (on a cuDSS / MUMPS / PARDISO back end it is that back end's factor: booked as the host bound) and its
     per-frequency CSR copies (uncalibrated)."""
     if mesh is None or mesh.kind not in (TRIANGLE_MESH, TETRAHEDRON_MESH):
         return MemoryEstimate()
-    dimensions = 3 if mesh.kind == TETRAHEDRON_MESH else 2
-    unknowns, entries = coupled_size(mesh, 2)
-    fill = FEM_FILL_FACTOR_3D[2] if dimensions == 3 else FEM_FILL_FACTOR
-    factor = int(fill * host_lu_bytes(int(unknowns), dimensions=dimensions))
+    _, entries, factor = coupled_factor(values, mesh, context, complex_values=True)
     return MemoryEstimate.from_items(host_items=(
         (solver_item('linear', _FACTOR_ITEM), factor),
         (_COPIES_ITEM, int(_MONOLITHIC_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries))))

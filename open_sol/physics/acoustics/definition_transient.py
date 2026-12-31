@@ -6,7 +6,7 @@ import math
 from ...core import time_estimate as te
 from ...core.backend import to_host
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
-from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, host_real_lu_bytes, solver_item
+from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, solver_item
 from ...core.model_check import reported_elsewhere
 from ...core.monitors import probe_result
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
@@ -17,11 +17,12 @@ from ...model.definition_helpers import (AXISYMMETRIC, AXISYMMETRIC_SPACE_SETTIN
                                          reports_model_checks, resolved_back_end, selected_material_data,
                                          tetrahedron_term_ops, validate_points_inside, face_conflicts)
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, SolverRole, feature_path
+from ...solvers.direct_estimates import mesh_superlu_bytes
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from .definition import ELASTIC_WAVES
 from .definition_coupling import FEATURE as COUPLING_FEATURE
 from .definition_coupling import SOLID_PHYSICS_PARAMS as _COUPLING_SOLID_PARAMS
-from .definition_coupling import coupled, coupled_size, validate_coupling, validate_impedance
+from .definition_coupling import coupled, coupled_factor, coupled_size, validate_coupling, validate_impedance
 from .signals import SIGNAL_KINDS, Signal
 from .solver_harmonic_fem import ACOUSTIC_HARMONIC_SCHEMA
 from .solver_transient_fem import FIELD_INFOS, MOTION_QUANTITIES, SCHEMES, STATE_NAMES
@@ -159,7 +160,7 @@ _COUPLING_PARAMS = _COUPLING_SOLID_PARAMS + (
                'only the fluid features drive the system.',
           tip='Whether the loads set on the solid push it over time, following the signal below.'),
 ) + _signal_params('scale of the solid loads and prescribed displacements', '1', 1.0)
-_COUPLING_FACTOR_ITEM = 'structure coupling: monolithic Newmark factor (real SuperLU FEM heuristic, bounded)'
+_COUPLING_FACTOR_ITEM = 'structure coupling: monolithic Newmark factor (real SuperLU, counted fill, bounded)'
 _COUPLING_COPIES_ITEM = 'structure coupling: monolithic M, C, K and Newmark matrix copies (CSR, bounded)'
 _INITIAL_PARAMS = (
     Param('pressure', 'float', 0.0, label='Initial pressure', unit='Pa', field_dependent=True,
@@ -264,17 +265,14 @@ def _validate_structure_coupling(vctx, physics_spec, feature_spec, values):
 
 
 def _coupling_memory_estimate(values, n_selected_cells, mesh, context):
-    """Bounded (the whole mesh as fluid and solid, quadratic): the real unsymmetric SuperLU factor of the monolithic
-    Newmark matrix (host heuristic x the FEM fill; booked as the host bound on every back end) and the CSR copies of M,
+    """Bounded (coupled_factor): the real unsymmetric SuperLU factor of the monolithic
+    Newmark matrix (counted fill; booked as the host bound on every back end) and the CSR copies of M,
     C, K, their free rows and the Newmark matrix (uncalibrated)."""
     if mesh is None or mesh.kind not in _GRIDS:
         return MemoryEstimate()
-    dimensions = _mesh_dimensions(mesh)
-    fill = FEM_FILL_FACTOR_3D[2] if dimensions == 3 else FEM_FILL_FACTOR
-    unknowns, entries = coupled_size(mesh, 2)
+    unknowns, entries, factor = coupled_factor(values, mesh, context)
     return MemoryEstimate.from_items(host_items=(
-        (solver_item('linear', _COUPLING_FACTOR_ITEM), int(fill * host_real_lu_bytes(int(unknowns),
-                                                                                      dimensions=dimensions))),
+        (solver_item('linear', _COUPLING_FACTOR_ITEM), factor),
         (_COUPLING_COPIES_ITEM, int(_HOST_CSR_COPIES * _CSR_ENTRY_BYTES * entries)),
         ('structure coupling: Newmark state x, v, a and step vectors (float64)',
          int(_HOST_VECTORS_PER_DOF * FLOAT64_BYTES * unknowns))))
@@ -415,13 +413,12 @@ def _counts(settings_values, mesh) -> tuple:
 
 def _memory_estimate(settings_values, mesh, context):
     """Per-element state; host K, M, (C) copies and step vectors; Newmark: the real factor of c0 M + c3 C + K (host
-    SuperLU heuristic x the FEM fill (3D: FEM_FILL_FACTOR_3D), or a cuDSS factor outside the pool) and transiently the
+    SuperLU, counted fill, or a cuDSS factor outside the pool) and transiently the
     M_ff factor of the initial acceleration (uncalibrated)."""
     if mesh.kind not in _GRIDS:   # refused by validation
         return MemoryEstimate()
     order, dofs, entries = _counts(settings_values, mesh)
     dimensions = _mesh_dimensions(mesh)
-    fill = FEM_FILL_FACTOR_3D[order] if dimensions == 3 else FEM_FILL_FACTOR
     elements = int(mesh.n_elements)
     host_items = [('operators K, M (+ C) and their restricted blocks (CSR)', _HOST_CSR_COPIES * 12 * entries),
                   ('step vectors (float64 per active dof)', _HOST_VECTORS_PER_DOF * FLOAT64_BYTES * dofs)]
@@ -432,9 +429,8 @@ def _memory_estimate(settings_values, mesh, context):
             factors = ((solver_item('linear', 'cuDSS factor of c0 M + c3 C + K'), dofs, entries, FLOAT64_BYTES,
                         dimensions, False),)
         else:
-            host_items.append((solver_item('linear', 'real SuperLU factor of c0 M + c3 C + K (FEM heuristic, '
-                                                     'uncalibrated)'),
-                               int(fill * host_real_lu_bytes(dofs, dimensions=dimensions))))
+            host_items.append((solver_item('linear', 'real SuperLU factor of c0 M + c3 C + K (counted fill)'),
+                               mesh_superlu_bytes(mesh, order, dofs, entries)))
     return MemoryEstimate.from_items(
         (('element state (1 x float32)', FLOAT32_BYTES * elements),), host_items=tuple(host_items),
         **cudss_external(factors))

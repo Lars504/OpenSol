@@ -7,10 +7,11 @@ import numpy as np
 from ...core import time_estimate as te
 from ...core.backend import to_host
 from ...core.constants import TRIANGLE_MESH
-from ...core.memory_estimate import FLOAT64_CSR_ENTRY_BYTES, host_real_lu_bytes
+from ...core.memory_estimate import FLOAT64_CSR_ENTRY_BYTES
 from ...core.monitors import probe_result
 from ...model.schema import (FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue,
                              Param, feature_path, refusal_issue)
+from ...solvers.direct_estimates import mesh_superlu_bytes
 from .definition_common import plain_value
 from .definition_structural_dynamics import node_values, time_function, time_param
 from .plate_film import (FILM_FIELD_INFOS, FILM_IGNORED, MONITOR_UNITS, PORT_QUANTITIES, PORT_SOURCES, SIDES, VALVES,
@@ -253,8 +254,9 @@ def film_memory_items(physics_spec, mesh) -> tuple:
     if not _enabled(physics_spec, FILM_FEATURE):
         return ()
     nodes = int(mesh.n_nodes)
-    return (('plate: fluid film, joint matrices and SuperLU factor (host heuristic)',
-             4 * _FILM_ENTRIES_PER_NODE * nodes * FLOAT64_CSR_ENTRY_BYTES + int(3 * host_real_lu_bytes(4 * nodes, 2))),)
+    return (('plate: fluid film, joint matrices and SuperLU factor (host, counted fill)',
+             4 * _FILM_ENTRIES_PER_NODE * nodes * FLOAT64_CSR_ENTRY_BYTES
+             + mesh_superlu_bytes(mesh, 1, 4 * nodes, _FILM_ENTRIES_PER_NODE * nodes, components=4)),)
 
 
 def film_time_items(physics_spec, mesh, stepping) -> tuple:

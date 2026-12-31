@@ -21,6 +21,7 @@ from ...core.backend import to_host
 from ...core.constants import DTYPE
 from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver, quasi_static_step
+from ...fem.dissection import expect_order, solved_rows
 from ...fem.dofs import lagrange_dofs
 from ...fem.dofs3d import lagrange_dofs_3d
 from ...fem.mesh import one_sided
@@ -350,6 +351,8 @@ class MovingMeshPhysics(PhysicsSolver):
         free_rows = matrix[self.free]
         self._coupling_block = free_rows[:, self.fixed].tocsr()
         operator = free_rows[:, self.free].tocsr()
+        points = lagrange_dofs_3d(mesh, 1) if dimension == 3 else lagrange_dofs(mesh, 1, geometry_order=1)
+        expect_order(self.linear_solver, points, solved_rows(n, self.free), components=dimension, elements=self.window)
         try:
             self._factor = self.linear_solver.factorize_host(operator, real=True)
         except RuntimeError as error:

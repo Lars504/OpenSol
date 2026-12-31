@@ -22,6 +22,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, MAGNETIC_A
                                          plain_number, possible_material_names, reports_model_checks,
                                          selected_material_data, static_permittivity_param, superlu_sized,
                                          validate_points_inside)
+from ...model.definition_periodic import closed_axes
 from ...model.expressions import ExpressionError, compile_expression, error_message
 from ...model.schema import (PERIODIC_STEADY_STATE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path, resolve_values)
@@ -929,7 +930,7 @@ _SUPERCONDUCTOR_VALUES = 6 * 8 + 3 * 3 + 8   # per element: 6 points x (weights,
 
 
 def _memory_estimate(settings_values, mesh, context):
-    """Host: the CSR copies of one Newton operator, the factor (float64 SuperLU on the FEM heuristic; MUMPS / PARDISO
+    """Host: the CSR copies of one Newton operator, the factor (float64 SuperLU, counted fill; MUMPS / PARDISO
     scaled; cuDSS: harmonic_direct.cudss_ldlt_items; the harmonic balance's per-order factors complex128) and the
     GMRES basis of its kept-factor re-solves (circuit.kept_factor_krylov_item; not on cuDSS), the rule-point and
     element arrays (1 point per element planar, 6 axisymmetric), the live constitutive evaluations, A and its history, loads and Newton vectors, the element
@@ -944,13 +945,12 @@ def _memory_estimate(settings_values, mesh, context):
     points = elements * _rule_points()[is_axisymmetric(settings_values)]
     entries = int(round(lagrange_entries_per_dof(mesh, 1) * dofs))
     moving = bool(motion_term_features(context.physics_spec))   # the motion term makes the operator an LU
-    fill = mesh_factor_entries(mesh, 1, dofs)
-    factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (float64, FEM heuristic, uncalibrated)',
-                                          0, dofs, entries, value_bytes=FLOAT64_BYTES, symmetric=not moving,
-                                          fill=fill)
+    fill = mesh_factor_entries(mesh, 1, dofs, periodic=closed_axes(context.physics_spec, 2))
+    factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (float64, FEM counted fill)',
+                                          fill, dofs, entries, value_bytes=FLOAT64_BYTES, symmetric=not moving)
     # one operator's complex factor: the harmonic balance's per order (periodic_fem)
-    single_factor = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, FEM heuristic, uncalibrated)',
-                                           0, dofs, entries, symmetric=not moving, fill=fill)
+    single_factor = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, FEM counted fill)',
+                                           fill, dofs, entries, symmetric=not moving)
     built_items = (('host matrices (CSR copies)', _CSR_COPIES * FLOAT64_CSR_ENTRY_BYTES * entries),
                    ('rule-point arrays (host float64)', _POINT_VALUES * FLOAT64_BYTES * points),
                    ('element blocks, integrals and dof maps (host)', _ELEMENT_VALUES * FLOAT64_BYTES * elements

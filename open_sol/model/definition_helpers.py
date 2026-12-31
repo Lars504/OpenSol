@@ -488,10 +488,10 @@ def linear_solver_direct(context) -> str:
 
 def window_factor_entries(context, mesh):
     """factor_entries of core.memory_estimate.diffusion_system_estimate: the counted nested dissection of the window
-    cells (direct_estimates.box_dissection_entries), None without a sparse_direct host 'linear' solver."""
+    cells (core.factor_count.box_dissection_entries), None without a sparse_direct host 'linear' solver."""
     if not linear_solver_direct(context):
         return None
-    from ..solvers.direct_estimates import box_dissection_entries   # numpy only at module level
+    from ..core.factor_count import box_dissection_entries
     return box_dissection_entries(mesh.window_axis_cells)
 
 

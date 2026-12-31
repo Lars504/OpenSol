@@ -54,9 +54,10 @@ A new accepted sync joins this list.
   call.
 - Outside the pool: the cusolver_qr workspace, every cuDSS factor (gpu_external), MUMPS / PARDISO factors (host memory
   that neither numpy nor tracemalloc sees). They need their own estimate items.
-- A new factor item counts its fill (`direct_estimates.mesh_factor_entries`, `box_dissection_entries`,
-  `grid_factor_entries`): no growth law with a fitted coefficient. The laws left (`host_lu_bytes`,
-  `host_real_lu_bytes`, `host_element_lu_bytes`) hold for SuperLU's minimum degree order only, which no count covers.
+- A new factor item counts its fill (`direct_estimates.mesh_factor_entries`, `factor_count.box_dissection_entries` /
+  `grid_factor_entries`): no growth law with a fitted coefficient. Turn a counted triangle into SuperLU's bytes
+  with `superlu_host_bytes` (both triangles, the kept operator copies, its work and growing arrays), entries = all
+  stored ones, not those per row; coupled fields: `direct_estimates.joined_entries`.
 - Host bytes that live only in a part's own eigen search go to `MemoryEstimate.from_items(host_search_labels=...)`: the
   searches of several physics run one after another, so `combine` counts the largest. Kept modes are not among them.
 - core cannot price a cuDSS factor: the caller of `diffusion_system_estimate` adds

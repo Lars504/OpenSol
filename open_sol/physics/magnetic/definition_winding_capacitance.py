@@ -3,10 +3,11 @@ the turns of a coil, from its geometry and wire data, across the coil's terminal
 the terminals of several such coils. Physics: winding_capacitance.py; placement and results: solver_ac_fem3d
 (add_winding_capacitance, winding_capacitance_results and their _matrix twins)."""
 from ...core.constants import TETRAHEDRON_MESH
-from ...core.memory_estimate import FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, host_real_lu_bytes
+from ...core.memory_estimate import FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate
 from ...fem.diffusion import lagrange_entries_per_dof
 from ...model.definition_helpers import element_order, linear_solver_cudss, plain_number
 from ...model.schema import FeatureType, Issue, Param, feature_path
+from ...solvers.direct_estimates import mesh_superlu_bytes
 from .winding_capacitance import (CAPACITANCE_RESULT_KEYS, GROUNDED_TERMINALS, LAYER_ORDERS, POSITIVE_TERMINALS,
                                   SURROUNDINGS, WindingLayout, matrix_value_names)
 
@@ -157,8 +158,7 @@ def _validate(vctx, physics_spec, feature_spec, values):
 
 def _memory(values, n_selected_cells, mesh, context):
     """Host only, transient (freed before the field factor): the Lagrange map, stiffness and its reduced copies on the
-    whole mesh, and the real factor (the 3D SuperLU heuristic, an upper figure; on cuDSS nothing, as the solid
-    conductors' potential)."""
+    whole mesh, and the real factor (SuperLU's, counted; on cuDSS nothing, as the solid conductors' potential)."""
     order = element_order(context.physics_spec.settings if isinstance(context.physics_spec.settings, dict) else {})
     dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
     matrix = FLOAT64_CSR_ENTRY_BYTES * lagrange_entries_per_dof(mesh, order) * dofs
@@ -166,7 +166,7 @@ def _memory(values, n_selected_cells, mesh, context):
               'transient)', int(3.0 * matrix) + 3 * FLOAT64_BYTES * dofs)]
     if not linear_solver_cudss(context.solvers):
         items.append(('winding capacitance: electrostatic factor (float64, host, transient)',
-                      host_real_lu_bytes(dofs, dimensions=3)))
+                      mesh_superlu_bytes(mesh, order, dofs, lagrange_entries_per_dof(mesh, order) * dofs)))
     return MemoryEstimate.from_items(host_items=tuple(items))
 
 

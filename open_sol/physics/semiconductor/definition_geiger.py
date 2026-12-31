@@ -63,7 +63,7 @@ def geiger_memory(context, sites, csr_entries, cudss, host_factor_bytes) -> dict
     host = [('avalanche probabilities: rates and vectors (float64)', _SITE_ARRAYS * FLOAT64_BYTES * int(sites)),
             ('avalanche probabilities: host matrix (float64)', 2 * FLOAT64_CSR_ENTRY_BYTES * int(csr_entries))]
     if not cudss:
-        factor = ('avalanche probabilities: LU factor (heuristic, scaled from the Newton one)', int(host_factor_bytes))
+        factor = ('avalanche probabilities: LU factor (scaled from the Newton one)', int(host_factor_bytes))
         return {'host_items': host + [factor], 'run_items': [], 'external_items': [], 'external_extra': 0,
                 'labels': [label for label, _ in host + [factor]]}
     permanent, extra = factor_device_bytes(2 * sites, csr_entries, FLOAT64_BYTES, 3 if context.spec.is_3d else 2,

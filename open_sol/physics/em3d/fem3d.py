@@ -48,6 +48,7 @@ import numpy as np
 from ...core.constants import C0, EPS0, MU0
 from ...core.model_check import model_check_of
 from ...fem.assembly3d import assemble_nedelec_parts_3d, nedelec_blocks_3d
+from ...fem.dissection import expect_order, prolongation_rows, solved_rows
 from ...fem.dofs import bloch_master_map, bloch_prolongation
 from ...fem.dofs3d import (axis_dof_partners, bloch_masters, nedelec_degree_prolongation, nedelec_dofs_3d,
                            nedelec_gradient_matrix)
@@ -576,6 +577,13 @@ class FEMPhysics3D:
                 symmetric = symmetric and bool(term.symmetric)
         return (curl if not frozen else pattern_sum([curl.astype(np.complex128)] + frozen)), symmetric
 
+    def expect_order(self, runtime, system, n_rows) -> None:
+        """The counted elimination order (fem.dissection) of a system's operator with its port border behind (n_rows in
+        all) for a runtime's SuperLU."""
+        rows = (solved_rows(self.dofs.n_dofs, system.free) if system.prolongation is None
+                else prolongation_rows(system.prolongation))
+        expect_order(runtime, self.dofs, rows, n_rows=n_rows)
+
     # ---- eigenfrequency study ----
     def solve_eigenfrequencies(self, n_resonances, shift_request=None):
         """Up to n_resonances resonances nearest the wavelength (squared-Cayley shift-invert of A on the free dofs;
@@ -595,6 +603,7 @@ class FEMPhysics3D:
             touched = np.zeros(self.dofs.n_dofs, dtype=bool)
             touched[self.dofs.element_dofs[np.asarray(region.cells, dtype=bool)].ravel()] = True
             region_options = {'in_region': touched[system.free], 'min_region_fraction': region.min_fraction}
+        self.expect_order(self.eigen_solver, system, n_free)
         self.eigen_solve = solve_resonances(
             system.operator, system.mass, system.omega, system.energy, system.in_window, n_resonances,
             spectral_map='squared_cayley', warnings=() if issue is None else (issue[1],), eigen_solver=self.eigen_solver,

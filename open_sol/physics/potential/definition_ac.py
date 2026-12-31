@@ -11,10 +11,10 @@ from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.dielectric_dispersion import (ACTIVE_MEDIUM_CONSEQUENCE, DEBYE_POLE_COLUMNS,
                                            LORENTZ_POLE_COLUMNS)
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
-                                     FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES, MemoryEstimate, combine, host_real_lu_bytes)
+                                     FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES, MemoryEstimate, combine)
 from ...core.mirror import feature_mirror_faces, mirror_faces
 from ...core.model_check import ERROR
-from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof, painted_fraction
+from ...fem.diffusion import lagrange_entries_per_dof, painted_fraction
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZATION_PARAM, DISCRETIZATION_SETTING,
                                          MAGNETIC_AC_DIRECT_BACK_ENDS, coupling_target, element_order, face_conflicts,
                                          geometry_param, is_axisymmetric, linear_solver_cudss, merged_materials,
@@ -23,7 +23,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZA
                                          validate_points_inside)
 from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.definition_infinite import has_infinite_elements
-from ...model.definition_periodic import apply_periodic_conditions, enabled_periodic, periodic_mesh_axes
+from ...model.definition_periodic import apply_periodic_conditions, closed_axes, enabled_periodic, periodic_mesh_axes
 from ...model.field_laws import field_laws, rebuilt_by_state
 from ...model.schema import (STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, model_check_level,
                              refusal_issue, resolve_values)
@@ -593,8 +593,8 @@ _POINT_VALUES = 8      # complex128 rule-point values per element of one post-pr
 
 
 def _memory_estimate(settings_values, mesh, context):
-    """Host: the complex CSR copies of one assembly and reduction, the factor (SuperLU heuristic: 2D FEM fill, 3D
-    n^(4/3); MUMPS / PARDISO scaled; cuDSS: harmonic_direct.cudss_ldlt_items, its refactor items keyed to this type's
+    """Host: the complex CSR copies of one assembly and reduction, the factor (SuperLU at its counted fill;
+    MUMPS / PARDISO scaled; cuDSS: harmonic_direct.cudss_ldlt_items, its refactor items keyed to this type's
     operator properties), V and its reactions, the element results and materials, one post-processing chunk, the
     admittance_matrix columns (definition_matrices.admittance_memory_items: host block, cuDSS block solve as its own
     phase), the periodic_condition ties, the dielectric dispersion evaluation of an assembly (dispersion_items; the
@@ -608,8 +608,10 @@ def _memory_estimate(settings_values, mesh, context):
     order = element_order(settings_values)
     entries = int(round(lagrange_entries_per_dof(mesh, order) * dofs))
     n_fields = len(element_field_names(3 if three_d else 2))
-    factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, FEM heuristic, uncalibrated)',
-                                          0, dofs, entries, fill=mesh_factor_entries(mesh, order, dofs))
+    factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, FEM counted fill)',
+                                          mesh_factor_entries(mesh, order, dofs,
+                                                              periodic=closed_axes(context.physics_spec,
+                                                                                   3 if three_d else 2)), dofs, entries)
     local = (4 if order == 1 else 10) if three_d else (3 if order == 1 else 6)
     built_items = (('host matrices (complex128 CSR copies)', _CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
                    ('element blocks of the assembly (complex128)', COMPLEX128_BYTES * local * local * elements),
@@ -639,22 +641,24 @@ def _memory_estimate(settings_values, mesh, context):
     parts = [estimate]
     if strained:
         parts.append(piezoresistive_memory(mesh))
-    lines = line_memory(context.physics_spec, dofs)
+    lines = line_memory(context.physics_spec, mesh, order, dofs, entries)
     if lines is not None:
         parts.append(lines)
     law_item = field_law_memory_item(context, mesh, order)
     if law_item is not None:
-        parts.extend((law_item, _field_law_memory(context, dofs, entries, dimensions)))
+        parts.extend((law_item, _field_law_memory(context, mesh, order, dofs, entries, dimensions)))
     return combine(parts) if len(parts) > 1 else estimate
 
 
-def _field_law_memory(context, dofs, entries, dimensions) -> MemoryEstimate:
+def _field_law_memory(context, mesh, order, dofs, entries, dimensions) -> MemoryEstimate:
     """The real system of a solved field law (2 unknowns per potential, 4 entries per complex one) and its LU, alive
     beside the complex factor."""
     size, stored = 2 * dofs, 4 * entries
-    superlu = host_real_lu_bytes(size, dimensions=dimensions) * (1.0 if dimensions == 3 else FEM_FILL_FACTOR)
-    label = 'field-dependent material: SuperLU L + U of its real system (float64, uncalibrated)'
-    factor = host_ldlt_factor_items(context, label, superlu, size, stored, value_bytes=FLOAT64_BYTES, symmetric=False)
+    label = 'field-dependent material: SuperLU L + U of its real system (float64, counted fill)'
+    factor = host_ldlt_factor_items(context, label, mesh_factor_entries(mesh, order, size, 2,
+                                                                        periodic=closed_axes(context.physics_spec,
+                                                                                             dimensions)), size, stored,
+                                    value_bytes=FLOAT64_BYTES, symmetric=False)
     matrices = ('field-dependent material: its real operator (float64 blocks and CSR) and law matrices',
                 (2 * FLOAT64_CSR_ENTRY_BYTES + FLOAT64_BYTES) * stored + 6 * COMPLEX128_CSR_ENTRY_BYTES * entries)
     return MemoryEstimate.from_items((), host_items=(*factor, matrices), **cudss_ldlt_estimate_items(

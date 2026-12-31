@@ -5,13 +5,13 @@ import numpy as np
 
 from ...core.backend import to_host
 from ...core.constants import TRIANGLE_MESH
-from ...core.memory_estimate import COMPLEX128_BYTES, MemoryEstimate, host_lu_bytes
+from ...core.memory_estimate import COMPLEX128_BYTES, MemoryEstimate
 from ...core.model_check import model_check_of
 from ...core.sparameters import SParameters, sparameter_result
-from ...fem.diffusion import FEM_FILL_FACTOR
 from ...model.definition_helpers import EXPORT_CLASH_NOTE, is_axisymmetric, subckt_export, subckt_name_issues
 from ...model.geometry import GEOMETRY_KINDS
 from ...model.schema import FeatureType, Issue, Param, feature_path
+from ...solvers.direct_estimates import mesh_superlu_bytes
 
 LINE_PARAMETERS_FEATURE = 'line_parameters'
 EXPORTS = ('none', 'subcircuit', 'touchstone')
@@ -157,14 +157,14 @@ def _enabled(physics_spec) -> list:
             if feature.enabled and feature.type == LINE_PARAMETERS_FEATURE]
 
 
-def line_memory(physics_spec, dofs) -> MemoryEstimate | None:
+def line_memory(physics_spec, mesh, order, dofs, entries) -> MemoryEstimate | None:
     """Host arrays of one extraction beside the kept solve; None without the feature."""
     if not _enabled(physics_spec):
         return None
     columns = len(_conductor_features(physics_spec, ('terminal',))) + 1
     return MemoryEstimate.from_items(host_items=(
-        ('line parameters: factor at one frequency (complex128, FEM heuristic, per result)',
-         FEM_FILL_FACTOR * host_lu_bytes(dofs)),
+        ('line parameters: factor at one frequency (complex128, counted fill, per result)',
+         mesh_superlu_bytes(mesh, order, dofs, entries, complex_values=True)),
         ('line parameters: loads, solutions and unit potentials (host, per result)',
          6 * columns * COMPLEX128_BYTES * int(dofs))))
 

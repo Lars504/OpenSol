@@ -372,6 +372,7 @@ class VibrationStudies(DrivenPowerRecords):
                 raise ValueError(f'{self._label()}: the bias tangent has a zero diagonal entry (an unsupported or '
                                  'disconnected part)')
             scale = 1.0 / np.sqrt(diagonal)
+            system.expect_order(self.linear_solver, free)
             factor = self.linear_solver.factorize_host(restricted, real=True, symmetric=True, row_scale=scale,
                                                        scale_superlu=True)
             try:
@@ -473,6 +474,7 @@ class VibrationStudies(DrivenPowerRecords):
         real = not np.iscomplexobj(K_ff.data) or not np.any(K_ff.data.imag)
         matrix = scipy.sparse.csr_matrix(K_ff.real) if real else K_ff
         previous = self._blocked_factor if blocked else self._factor
+        self.system.expect_order(self.linear_solver, free[keep])
         factor = self.linear_solver.factorize_host(matrix, real=real, symmetric=True, row_scale=scale,
                                                    scale_superlu=True, previous=previous)
         if blocked:
@@ -638,6 +640,7 @@ class VibrationStudies(DrivenPowerRecords):
         shift = (2.0 * math.pi * self.target_frequency) ** 2
         pencil = _combine((stiffness, inertia), (1.0, -shift))
         diagonal = np.abs(_combine((stiffness, inertia), (1.0, shift)).diagonal())
+        self.system.expect_order(self.linear_solver, free)
         factor = self.linear_solver.factorize_host(pencil, real=True, symmetric=True,
                                                    row_scale=1.0 / np.sqrt(diagonal), scale_superlu=True)
 

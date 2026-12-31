@@ -8,7 +8,7 @@ from ...core.box_values import BoxValues
 from ...core.constants import FREE_MESH_KINDS, N_A, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, RoomSized,
                                      combine, diffusion_full_operator_bytes, diffusion_system_estimate, host_lu_bytes,
-                                     solver_item, window_cell_count)
+                                     host_real_lu_bytes, solver_item, window_cell_count)
 from ...core.mirror import MIRROR_SIGNS, feature_mirror_faces, mirror_faces, touch_factor
 from ...core.model_check import ERROR
 from ...core.renderer import FieldInfo
@@ -46,6 +46,7 @@ from ...model.schema import (OPTIMIZATION_STUDY, PERMITTIVITY_PROPERTY_NAMES, ST
                              feature_path, model_check_level, refusal_issue, resolve_values)
 from ...model.spec import RESERVED_ENTITY_NAMES
 from ...model.switches import model_switches
+from ...solvers.direct_estimates import mesh_superlu_bytes
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ...solvers.line_block import (MAX_CHUNK_SHIFTS, MEMORY_FRACTION as LINE_BLOCK_MEMORY_FRACTION,
                                    operator_bytes as line_block_operator_bytes,
@@ -1544,11 +1545,12 @@ def _memory_estimate(settings_values, mesh, context):
                              active_fraction=fraction,
                              part=None if names is None else material_part(context.spec, names),
                              precision=linear_solver_precision(context), mixed=linear_solver_mixed(context))
-        n_dofs, entries = fem_time_system(mesh, order)
+        n_dofs, entries = fem_time_system(mesh, order)   # entries per row
         if _peltier_coupled(context):
             estimate = combine([estimate, _peltier_memory(mesh, order)])
+        active = active_dofs(n_dofs, fraction)
         estimate = combine([estimate, network_memory(
-            context.physics_spec, active_dofs(n_dofs, fraction), 3 if mesh.kind == TETRAHEDRON_MESH else 2)])
+            context.physics_spec, active, lambda: mesh_superlu_bytes(mesh, order, active, entries * active))])
         return _with_heat_method(estimate, settings_values, mesh, context, transient, follows_state,
                                  active_dofs(n_dofs, fraction), FEM_UNKNOWNS_TEXTS[order], entries,
                                  sources_work=(FEM_HOST_WORK_ITEM,), fem_order=order, swept=swept, phase=phase)
@@ -1582,7 +1584,8 @@ def _memory_estimate(settings_values, mesh, context):
                                            azimuthal=azimuthal_order_of(settings_values) != 0, wrap=wrap, polar=polar,
                                            **solver_options)
     parts = [fields, system,
-             network_memory(context.physics_spec, window_cells, 3 if context.spec.is_3d else 2)]
+             network_memory(context.physics_spec, window_cells,
+                           lambda: host_real_lu_bytes(window_cells, 3 if context.spec.is_3d else 2, periodic=wrap))]
     row_entries = 7 if context.spec.is_3d else 9 if cross_term else 5
     if cudss:   # DiffusionDirectSolver factorises the kept A_solve
         parts.append(cudss_diffusion_estimate(window_cells, row_entries * window_cells,

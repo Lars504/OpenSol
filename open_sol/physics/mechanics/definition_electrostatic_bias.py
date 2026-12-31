@@ -6,11 +6,13 @@ import numpy as np
 
 from ...core import time_estimate as te
 from ...core.constants import TETRAHEDRON_MESH
-from ...core.memory_estimate import FLOAT64_BYTES, MemoryEstimate, host_real_lu_bytes
+from ...core.memory_estimate import FLOAT64_BYTES, MemoryEstimate
+from ...fem.diffusion import lagrange_entries_per_dof
 from ...model.definition_helpers import element_order
 from ...model.expressions import TIME_NAMES, ExpressionError, referenced_names
 from ...model.schema import (EIGENFREQUENCY_STUDY, ELECTROSTATIC_PULL_IN_STUDY, FREQUENCY_RESPONSE_STUDY,
                              STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path)
+from ...solvers.direct_estimates import mesh_superlu_bytes
 from .definition_common import background_context
 from .definition_dynamics import time_values
 from .electrostatic_bias import CONSTANT_CHARGE, CONSTANT_VOLTAGE, MAX_FORCE_DOFS, SMALL_SIGNALS
@@ -282,14 +284,14 @@ def _memory(values, n_selected_cells, mesh, context):
     dimensions = 3 if mesh.kind == TETRAHEDRON_MESH else 2
     nodes = int(mesh.n_nodes)
     fields = 40 * dimensions ** 2 * FLOAT64_BYTES * nodes
-    items = [('electrostatic transducer: gap mesh motion factors (host estimate)',
-              dimensions * host_real_lu_bytes(nodes, dimensions)),
+    factor = mesh_superlu_bytes(mesh, 1, nodes, lagrange_entries_per_dof(mesh, 1) * nodes)   # scalar, one component
+    items = [('electrostatic transducer: gap mesh motion factors (host, counted fill)', dimensions * factor),
              ('electrostatic transducer: element fields and vertex forces', fields)]
     if context.spec.study.type in (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY):
         order = element_order(context.physics_spec.settings if isinstance(context.physics_spec.settings, dict) else {})
         dofs = min(dimensions * _surface_nodes(mesh) * (1 if order == 1 else 2 ** (dimensions - 1)), MAX_FORCE_DOFS)
         items += [('electrostatic transducer: dense electrostatic stiffness', 3 * FLOAT64_BYTES * dofs ** 2),
-                  ('electrostatic transducer: field factor (host estimate)', host_real_lu_bytes(nodes, dimensions))]
+                  ('electrostatic transducer: field factor (host, counted fill)', factor)]
     return MemoryEstimate.from_items(host_items=tuple(items))
 
 

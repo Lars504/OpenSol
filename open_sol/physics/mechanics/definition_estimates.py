@@ -4,7 +4,8 @@ kept HarmonicSystem's cuDSS pencil items, the MUMPS / PARDISO host factor items,
 pattern_sum stream; imported by both definitions at module level (mechanics sub file "Memory estimates")."""
 from ...core import time_estimate as te
 from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, EIGEN_SOLVE_PHASE, FLOAT64_BYTES,
-                                     FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, host_counted_lu_bytes)
+                                     FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, host_counted_lu_bytes, superlu_copy_bytes,
+                                     superlu_host_bytes)
 from ...model.definition_helpers import eigen_factorization, eigen_search_counts, eigen_subspace_size
 from ...model.schema import EIGENFREQUENCY_STUDY, solver_backend
 from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, DEVICE_PENCIL_MIN_ENTRIES, MIXED_EIGEN_MIN_UNKNOWNS,
@@ -238,26 +239,22 @@ def pattern_sum_stream(parts, value_bytes, entries):
     return te.HostStream(2 * CSR_REBUILD_PASSES * parts * (value_bytes + 2 * INT32_BYTES) * entries)
 
 
-def host_factor_items(name, superlu_label, superlu_bytes, n_unknowns, entries, symmetric=True,
-                      complex_values=False, fill=None) -> tuple:
-    """Host items of a factor booked by its SuperLU heuristic: ((superlu_label, bytes),) for any name but a MUMPS /
-    PARDISO back end / factorization (host_direct.HOST_DIRECT_BACK_ENDS; eigen names through eigen_host_direct first),
-    which gets its values at that fill (host_direct.superlu_bytes_scale) with the library's factor kind in place of
-    'SuperLU L + U' in the label, plus what is kept beside them (host_direct.solver_host_bytes of n_unknowns and the
-    stored entries: equilibrated operator, row scale, the library's index arrays; mixed: GMRES vectors), as
-    fem_system_estimate books them. fill: a counted direct_estimates.FactorFill (factor_fill on a built mesh) replaces
-    the SuperLU heuristic bytes for MUMPS / PARDISO (nested-dissection orderings, as the count)."""
+def host_factor_items(name, superlu_label, n_unknowns, entries, symmetric=True, complex_values=False, *,
+                      fill) -> tuple:
+    """Host items of a factor of n_unknowns rows and `entries` stored operator entries at its counted fill (a
+    direct_estimates.FactorFill: factor_fill of a mesh): ((superlu_label, core.memory_estimate.superlu_host_bytes),) for
+    any name but a MUMPS / PARDISO back end / factorization (host_direct.HOST_DIRECT_BACK_ENDS; eigen names through
+    eigen_host_direct first), which gets its values (host_direct.superlu_bytes_scale) with the library's factor kind in
+    place of 'SuperLU L + U' in the label, plus what is kept beside them (host_direct.solver_host_bytes: equilibrated
+    operator, row scale, the library's index arrays; mixed: GMRES vectors), as fem_system_estimate books them."""
     if name not in HOST_DIRECT_BACK_ENDS:
-        return ((superlu_label, int(superlu_bytes)),)
+        return ((superlu_label, superlu_host_bytes(fill.entries, n_unknowns, entries, complex_values)),)
     library = factor_label(name)
     kind = f"{library} {'LDL^T' if symmetric else 'LU'}"
     label = superlu_label.replace('SuperLU L + U', kind).replace('SuperLU', kind)
-    counted_entries = getattr(fill, 'entries', None)
-    if counted_entries is not None:
-        superlu_bytes = host_counted_lu_bytes(counted_entries, n_unknowns)   # complex128 L + U of the counted triangle
-        if not complex_values:
-            superlu_bytes = superlu_bytes * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES
-        label = label.replace('heuristic', 'counted fill')
+    superlu_bytes = host_counted_lu_bytes(fill.entries, n_unknowns)   # complex128 L + U of the counted triangle
+    if not complex_values:
+        superlu_bytes = superlu_bytes * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES
     return ((label,
              int(superlu_bytes * superlu_bytes_scale(name, symmetric=symmetric, complex_values=complex_values))),
             (f'{library} solver copies (equilibrated operator, row scale; mixed: GMRES vectors)',
@@ -290,9 +287,9 @@ def numbers_bands(context, settings_values, undamped=True) -> bool:
     return undamped and (guided or any(settings_values.get(f'periodic_{axis}') for axis in 'xyz'))
 
 
-def shift_count_items(context, unknowns, entries, symmetric, superlu_bytes, first, fill=None) -> tuple:
+def shift_count_items(context, unknowns, entries, symmetric, complex_values, first, fill) -> tuple:
     """Host items of the counts of counts_vibrations beside `first`, the items of the pencil's factor
-    (host_factor_items; () on cuDSS); superlu_bytes: of that pencil on SuperLU, fill: its counted FactorFill. SuperLU
+    (host_factor_items; () on cuDSS); fill: its counted FactorFill. SuperLU
     tells its pivots only with copies of L and U, kept with it. A library tells the signs of a real factor, not of a
     Hermitian (Bloch) one, so it factorises the real symmetric [[A, -B], [B, A]] of twice the rows and 4 x the entries
     (arpack_shift_invert.HermitianFactor, in double): in place of the complex factor in a band search, once that one is
@@ -300,20 +297,19 @@ def shift_count_items(context, unknowns, entries, symmetric, superlu_bytes, firs
     'auto' in a band search: a counting SuperLU at the ends of the band, before the first factor."""
     name = eigen_factorization(context.solvers, unknowns, symmetric)
     if name == 'superlu':
-        return (('copies of L and U read for the counts of modes (heuristic)', int(superlu_bytes)),)
+        return (('copies of L and U read for the counts of modes',
+                 superlu_copy_bytes(fill.entries, unknowns, complex_values)),)
     if symmetric:
         return ()
     if vibration_search(context.spec) == 'band' and name in CUDSS_FACTORIZATIONS:
         if not context.solvers['eigen'].values.get(AUTO_BACK_END_KEY):
             return ()   # no count there
-        return (('counting SuperLU L + U factors with their copies (complex128, heuristic)', int(2 * superlu_bytes)),)
+        return (('counting SuperLU L + U factors with their copies (complex128)',
+                 superlu_host_bytes(fill.entries, unknowns, entries) + superlu_copy_bytes(fill.entries, unknowns)),)
     doubled = COMPLEX128_CSR_ENTRY_BYTES * entries + FLOAT64_CSR_ENTRY_BYTES * 4 * entries   # K - sigma M, doubled
     if name in HOST_DIRECT_BACK_ENDS:
-        counted_entries = getattr(fill, 'entries', None)
-        second = host_factor_items(
-            double_of(name), 'SuperLU factor (heuristic)',
-            4 * superlu_bytes * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES, 2 * unknowns, 4 * entries,
-            fill=None if counted_entries is None else type(fill)(4 * counted_entries))
+        second = host_factor_items(double_of(name), 'SuperLU factor', 2 * unknowns, 4 * entries,
+                                   fill=type(fill)(4 * fill.entries))
         doubled += sum(size for _, size in second) - sum(size for _, size in first)
     return (('real operator of twice the rows for the counts of modes, beyond the complex factor',
              max(int(doubled), 0)),)

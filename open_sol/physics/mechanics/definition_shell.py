@@ -14,13 +14,14 @@ import numpy as np
 from ...core import time_estimate as te
 from ...core.backend import to_host
 from ...core.constants import TRIANGLE_MESH
-from ...core.memory_estimate import FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, host_real_lu_bytes
+from ...core.memory_estimate import FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate
 from ...core.monitors import probe_result
 from ...model.definition_helpers import validate_points_inside, held_face_issues
 from ...model.expressions import Expression, compile_expression
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY, LOAD_PATH_STUDY,
                              STATIONARY_STUDY, TIME_DEPENDENT_STUDY, DomainRequirements, FeatureType, Issue, Param,
                              PhysicsType, feature_path)
+from ...solvers.direct_estimates import mesh_superlu_bytes
 from .definition_beam import mode_shapes_feature, resonance_table_feature
 from .definition_buckling import buckling_table_feature
 from .definition_common import DENSITY_PARAM, background_context, plain_value, solid_study, stiff_material_names
@@ -519,18 +520,19 @@ def _unknowns(mesh) -> int:
 
 def _memory_estimate(settings_values, mesh, context):
     """Host: K and M (or K_sigma; C and the effective matrix in dynamics) CSR with the free-dof copies, and the
-    SuperLU factors (2D heuristic x 6 dofs per node; the dynamics keep up to two)."""
+    SuperLU factors (counted, 6 dofs per node; the dynamics keep up to two)."""
     context = background_context(context, context.physics_spec)
     unknowns = _unknowns(mesh)
     entries = _ENTRIES_PER_NODE * int(mesh.n_nodes)
     stepping = context.spec.study.type == TIME_DEPENDENT_STUDY
+    factor = mesh_superlu_bytes(mesh, 1, unknowns, entries, components=6)
     items = (('shell: K, M / K_sigma (C, effective) and their free-dof copies (host CSR)',
               (6 if stepping else 4) * FLOAT64_CSR_ENTRY_BYTES * entries),
-             ('shell: SuperLU factors (host heuristic)', (12 if stepping else 6) * host_real_lu_bytes(unknowns, 2)),
+             ('shell: SuperLU factors (host, counted fill)', (2 if stepping else 1) * factor),
              *layer_memory_items('shell', context.physics_spec, mesh),
              *structure_memory_items(context.physics_spec, mesh, entries),
              *constant_memory_items('shell', context, settings_values, entries),
-             *response_memory_items('shell', context, settings_values, unknowns, entries, 6),
+             *response_memory_items('shell', context, settings_values, mesh, unknowns, entries, 6),
              *path_memory_items('shell', context, unknowns))
     if settings_values.get('large_deflection'):   # rest, operator, tangent blocks and their slots per element
         items += (('shell: large-deflection element arrays (host)',

@@ -23,6 +23,7 @@ from ...model.definition_helpers import (MAGNETIC_AC_DIRECT_BACK_ENDS, build_ref
                                          face_conflicts, linear_solver_cudss, material_follows_state,
                                          mirror_feature_issues, numpy_calls, plain_number, selected_material_data,
                                          superlu_sized, validate_points_inside)
+from ...model.definition_periodic import closed_axes
 from ...model.geometry import resolve_geometry
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS, mesh_factor_entries
@@ -422,7 +423,7 @@ H3D_TIE_ENTRY_BYTES = 40
 
 
 def _memory_estimate(settings_values, mesh, context):
-    """Host: the real SPD factor (SuperLU 3D curl-curl heuristic, real share; MUMPS / PARDISO scaled; cuDSS:
+    """Host: the real SPD factor (SuperLU at its counted fill; MUMPS / PARDISO scaled; cuDSS:
     cudss_ldlt_estimate_items at 8 B on the 3D fill law), the pattern and its data arrays, the full mass and the reduced
     tangent, the element and dof arrays, one build chunk, the superconductors' tangent arrays (all elements: an upper
     figure), the transport conductors' held profiles (no Schur columns: the held boundary carries their currents), per
@@ -440,10 +441,11 @@ def _memory_estimate(settings_values, mesh, context):
     dofs = h3d_unknowns(mesh)
     elements = int(mesh.n_elements)
     entries = h3d_operator_entries(mesh)
-    factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (float64, 3D curl-curl heuristic, '
-                                          'uncalibrated)',
-                                          0, dofs, entries, value_bytes=FLOAT64_BYTES,
-                                          fill=mesh_factor_entries(mesh, 1, dofs, element='nedelec'))
+    factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (float64, 3D curl-curl counted fill)',
+                                          mesh_factor_entries(mesh, 1, dofs, element='nedelec',
+                                                              periodic=closed_axes(context.physics_spec, 3)), dofs,
+                                                              entries,
+                                          value_bytes=FLOAT64_BYTES)
     built_items = (('operator pattern (indices, slots) and its float64 data arrays (host)',
                     2 * INT64_BYTES * entries + _PATTERN_DATA * FLOAT64_BYTES * entries
                     + 36 * INT64_BYTES * elements),

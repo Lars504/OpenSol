@@ -11,8 +11,7 @@ from ...core import time_estimate as te
 from ...core.constants import FACES_3D, TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.mirror import feature_mirror_faces, mirror_faces
 from ...core.memory_estimate import (BOOL_BYTES, EIGEN_SOLVE_PHASE, FLOAT32_BYTES, FLOAT64_BYTES,
-                                     FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, MemoryEstimate, combine,
-                                     host_element_lu_bytes, host_real_lu_bytes)
+                                     FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, MemoryEstimate, combine, superlu_host_bytes)
 from ...fem.curved3d import curved_estimates
 from ...fem.diffusion import lagrange_entries_per_dof
 from ...core.kernels import numba_available
@@ -38,7 +37,7 @@ from ...model.schema import (LINEAR_BUCKLING_STUDY, OPTIMIZATION_STUDY, STATIONA
 from ...solvers.arpack_shift_invert import (APPLICATIONS_PER_BASIS_GUESS, CUDSS_FACTORIZATIONS,
                                             LANCZOS_APPLICATIONS_PER_BASIS, arnoldi_basis_size)
 from ...solvers.pcg import workspace_bytes
-from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS
+from ...solvers.direct_estimates import SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS, size_factor_entries
 from ...solvers.host_direct import host_library_remedy
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .definition_band_kerr import (BAND_ITEM, KERR_ITEM, band_dispersion_feature, band_kerr_time,
@@ -157,13 +156,6 @@ _SURFACE_LOADS = _TRACTIONS + ('pressure',)   # boundary_load
 _BODY_FORCES = ('f_x', 'f_y', 'f_z')
 _GRIDS = (TENSOR_MESH, TETRAHEDRON_MESH)   # tetrahedra: solver_fem3d.SolidMechanicsFEMPhysics3D (create dispatches)
 _INTERFACE_FEATURES = ('fixed', 'displacement', 'boundary_load')   # also on object interface faces (tetrahedra)
-# tetrahedra: SuperLU fill of the vector P1 / P2 stiffness (3 x 3 node blocks) over the 7-point 3D heuristic at equal
-# unknowns: fem.diffusion3d.FEM_FILL_FACTOR_3D x ~2.1 (9 block entries vs 3^(4/3)); nodal display outputs kept on the
-# host (the nonlinear solid's estimate; the linear solid: _TET_LU_FILL)
-_TET_FILL_FACTOR = {1: 4.0, 2: 6.0}
-# SuperLU entries of the linear solid (core.memory_estimate.host_element_lu_bytes) per order and number of periodic
-# axes: the largest measured + about 10 % (cubes, the worst shape; 2e3 to 4.5e4 unknowns)
-_TET_LU_FILL = {1: (3.3, 11.0, 11.0, 13.0), 2: (4.0, 8.0, 8.0, 12.0)}
 # Host factor / solve seconds of the nonlinear solid's tangent over the 7-point 3D curves at equal unknowns (the linear
 # solid: counted, _tetrahedra_factor_scales): a compact body with 3 dofs per node holds (3 dofs)^2
 # (n / 3)^(4/3) / n^(4/3) = 3^(2/3) the fill (solves), its ^1.5 the flops (solid_fem3d_roller_box_modes, 24k dofs:
@@ -796,9 +788,11 @@ def _tetrahedra_issues(vctx, physics_spec, settings_values, path):
     else:
         if iterative_solid(vctx.solvers(physics_spec)):   # no factor, no size limit
             from ...model.schema import solver_backend
-            factor_bytes = _tet_lu_bytes(settings_values, unknowns)
-            return iterative_size_issues(settings_values, mesh, path, unknowns,
-                                         _tetrahedra_entries(settings_values, mesh, vctx.spec), factor_bytes,
+            entries = _tetrahedra_entries(settings_values, mesh, vctx.spec)
+            fill = factor_fill(mesh, element_order(settings_values), unknowns, 3, periodic_axes_of(settings_values),
+                               part=solid_part(vctx.spec, mesh, settings_values))
+            factor_bytes = superlu_host_bytes(fill.entries, unknowns, entries, complex_values=False)
+            return iterative_size_issues(settings_values, mesh, path, unknowns, entries, factor_bytes,
                                          solver_backend(vctx.spec) == 'gpu')
         if vctx.study_type == FREQUENCY_RESPONSE_STUDY:
             where = 'the complex pencil per frequency (linear)'
@@ -1290,12 +1284,6 @@ def _tetrahedra_unknowns(settings_values, mesh, spec) -> int:
     return _viscoelastic_counts(settings_values, mesh, spec).unknowns
 
 
-def _tet_lu_bytes(settings_values, unknowns) -> int:
-    """Host bytes of a float64 SuperLU factor of the tetrahedral solid's stiffness (_TET_LU_FILL)."""
-    fill = _TET_LU_FILL[element_order(settings_values)][len(periodic_axes_of(settings_values))]
-    return host_element_lu_bytes(unknowns, fill, dimensions=3, complex_values=False)
-
-
 def _tetrahedra_entries(settings_values, mesh, spec) -> int:
     """Stored entries of the factorised CSR: per unknown, components x the scalar Lagrange entries per dof of the mesh
     (fem.diffusion.lagrange_entries_per_dof; 3 for the vector stiffness, 4 for the coupled (u, phi) operator); mixed:
@@ -1640,14 +1628,15 @@ def _squeeze_film_time(mesh, context):
 
 def _squeeze_film_memory(values, n_selected_cells, mesh):
     """Host items of one squeeze film (tetrahedra): the footprint mesh and maps, the complex P2 pressure operator with
-    its reduced copy and vectors, and its complex SuperLU factor (heuristic, uncalibrated)."""
+    its reduced copy and vectors, and its complex SuperLU factor (that of a square film: the shape that fills most)."""
     unknowns = _squeeze_film_unknowns(mesh)
     entries = _FILM_ENTRIES_PER_DOF * unknowns
     return MemoryEstimate.from_items(host_items=(
         ('squeeze film footprint mesh and dof maps', 12 * _INT64_BYTES * unknowns),
         ('squeeze film complex pressure operator, reduced copy and vectors',
          2 * (_COMPLEX_BYTES + INT32_BYTES) * entries + 6 * _COMPLEX_BYTES * unknowns),
-        ('squeeze film complex SuperLU factor (heuristic)', 2 * host_real_lu_bytes(unknowns, dimensions=2))))
+        ('squeeze film complex SuperLU factor', superlu_host_bytes(
+            size_factor_entries(unknowns / 4, 2), unknowns, entries))))   # P2: a vertex and 3 edges per vertex
 
 
 def _curved_estimates(settings_values, mesh) -> tuple:
@@ -1847,8 +1836,6 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
         transient_items += passing
         parts[newton_part] += held + passing
     coo_entries = elements * (3 * local) ** 2
-    factor_bytes = int(_tet_lu_bytes(settings_values, displacement_factored)
-                       * viscoelastic.fill_scale)   # mixed: the saddle point fills as (dofs per node)^2
     solid_elements = int(round(elements * solid_share(spec, mesh, settings_values)))   # the output elements
     host_items = [('dof maps (P1 / P2, P0)', _INT64_BYTES * (local + 1) * elements),
                   ('element arrays, loads and holds',
@@ -1964,14 +1951,14 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
         if factorization not in CUDSS_FACTORIZATIONS:
             kind = 'complex128' if complex_factor > 1 else 'float64'
             factor_items = host_factor_items(eigen_host_direct(context.solvers, factored, symmetric),
-                                             f'SuperLU factor of {pencil} ({kind}, heuristic)',
-                                             complex_factor * factor_bytes, factored, factored_entries,
+                                             f'SuperLU factor of {pencil} ({kind}, counted fill)', factored,
+                                             factored_entries,
                                              complex_values=complex_factor > 1,
                                              symmetric=symmetric, fill=fill)
         if counts_vibrations(context, settings_values, not (_pml_faces(settings_values) or loaded or _lossy_pencil(
                 settings_values, context))):
-            factor_items += shift_count_items(context, factored, factored_entries, symmetric,
-                                              complex_factor * factor_bytes, factor_items, fill)
+            factor_items += shift_count_items(context, factored, factored_entries, symmetric, complex_factor > 1,
+                                              factor_items, fill)
         host_items.extend(factor_items)
         parts['factor'] += factor_items
         # a PML, loss or resistive load: the complex symmetric pencil runs eigs_shifted (device Krylov-Schur on a
@@ -2040,8 +2027,7 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
             complex_factor = _complex_response_factor(settings_values, context, viscoelastic)
             factor_items = host_factor_items(linear_back_end,
                                              ('complex' if complex_factor else 'real')
-                                             + ' SuperLU factor of the pencil (heuristic)',
-                                             (2 if complex_factor else 1) * factor_bytes, factored,
+                                             + ' SuperLU factor of the pencil (counted fill)', factored,
                                              factored_entries, complex_values=complex_factor, fill=fill)
             host_items.extend(factor_items)
             parts['factor'] += factor_items
@@ -2056,8 +2042,8 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
     elif host_factor:
         what = 'the coupled operator' if piezoelectric else 'K'
         # piezoelectric: the coupled operator is real symmetric indefinite (LDL^T on MUMPS / PARDISO as well)
-        factor_items = host_factor_items(linear_back_end, f'SuperLU factor of {what} (float64, heuristic)',
-                                         factor_bytes, factored, factored_entries, fill=fill)
+        factor_items = host_factor_items(linear_back_end, f'SuperLU factor of {what} (float64, counted fill)',
+                                         factored, factored_entries, fill=fill)
         host_items.extend(factor_items)
         parts['factor'] += factor_items
     estimate = MemoryEstimate.from_items(device_items, host_items=host_items, run_items=run_items,

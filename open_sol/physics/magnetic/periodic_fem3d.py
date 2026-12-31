@@ -875,6 +875,7 @@ class PeriodicSteadyState3D(PeriodicSteadyState):
             if host.back_end not in CUDSS_BACK_ENDS and host.back_end not in HOST_DIRECT_BACK_ENDS:
                 release_factor(previous)
                 previous = None
+            solver._expect_order(solver._free, matrix.shape[0] - self.n_field)
             factor = host.factorize_host(matrix, real=dc, symmetric=True, previous=previous)
             self._factors[position] = factor
             if self.devices is not None:

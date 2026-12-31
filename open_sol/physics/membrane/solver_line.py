@@ -196,6 +196,9 @@ class LineHarmonicSystem(HarmonicSystemBase):
         """The physical (unscaled) full-numbering values of scaled system values (HarmonicSystemBase hook)."""
         return full * self.dof_scale
 
+    def expect_order(self, runtime) -> None:
+        """A chain of cells: minimum degree leaves no fill to save."""
+
     def eigen_pencil(self, region_elements=None, damped=False) -> ScaledEigenPencil:
         """The scaled eigen pencil whose spread gives physical fields."""
         pencil = super().eigen_pencil(region_elements, damped=damped)

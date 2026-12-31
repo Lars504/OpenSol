@@ -2324,6 +2324,8 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
             _, _, sigma_blocks = nedelec_blocks_3d(dofs, None, sigma_eddy, chunk)
             pattern.add_elements(sigma_data, dofs.element_dofs[chunk], sigma_blocks)
         self._pattern = pattern
+        self._border_rows = n_unknowns - self._n_unknowns
+        self._expect_order(free, self._border_rows)
         self._curl_data, self._gauge_data, self._sigma_data = curl_data, gauge_data, sigma_data
         self._layer_curl = self._layer_gauge = None
         if self._infinite is not None:   # the gauge mass too beside external fields (their background load)
@@ -2590,6 +2592,7 @@ class MagneticTransientFEMPhysics3D(SubStepLoop, NedelecMagnetics3D):
         if slot == self._slide_slot:
             return
         _, self._reduction = self._slide_reduction(slot)
+        self._expect_order(self._free, self._border_rows)
         self._slide_slot = slot
         self._operator_key = None
         self._voltage_responses = None

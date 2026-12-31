@@ -535,7 +535,8 @@ def _mode_source_memory(values, n_selected_cells, mesh):
     cells = math.prod(port_cell_counts(values, mesh))
     return MemoryEstimate.from_items((('mode source planes (11 x float32)', 11 * FLOAT32_BYTES * cells),),
                                      build_extra=4 * FLOAT32_BYTES * cells,
-                                     host_items=(('cross-section mode solve (SuperLU factor)', host_lu_bytes(2 * cells)),))
+                                     host_items=(('cross-section mode solve (SuperLU factor)',
+                                                  host_lu_bytes(2 * cells, components=2)),))
 
 
 def resolved_spectrum_precision(solvers) -> str:
@@ -570,7 +571,7 @@ def _mode_monitor_memory(values, n_selected_cells, mesh, context):
     full = math.prod(port_cell_counts(values, mesh))
     window = min(plane_cells(mesh, AXES.index(values['normal']), window=True), full)
     return spectra_memory('plane', n_wavelengths, window, context, host_items=(
-        ('cross-section mode solves (SuperLU factor, one at a time)', host_lu_bytes(2 * full)),
+        ('cross-section mode solves (SuperLU factor, one at a time)', host_lu_bytes(2 * full, components=2)),
         (f'followed modes ({n_wavelengths} x 8 complex128 planes)', n_wavelengths * 8 * COMPLEX128_BYTES * full)))
 
 

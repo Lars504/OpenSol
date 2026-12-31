@@ -229,7 +229,7 @@ def small_signal_memory_items(context, unknowns, csr_entries, superlu_bytes, new
         return {'host_items': host + noise + [csr], 'external_items': [factor], 'external_extra': extra,
                 'linearise': [host[0][0]], 'assemble': [csr[0]], 'factor': [factor[0]],
                 'noise': [label for label, _ in noise]}
-    factor = ('small-signal complex LU beyond the Newton LU freed before it (SuperLU heuristic)',
+    factor = ('small-signal complex LU beyond the Newton LU freed before it (SuperLU)',
               max(int(superlu_bytes - newton_factor_bytes), 0))
     return {'host_items': host + noise + [factor], 'external_items': [], 'external_extra': 0,
             'linearise': [host[0][0]], 'assemble': [], 'factor': [factor[0]], 'noise': [label for label, _ in noise]}

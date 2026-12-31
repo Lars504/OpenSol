@@ -11,8 +11,7 @@ from ...core import time_estimate as te
 from ...core.constants import C0, EPS0, TENSOR_MESH, TRIANGLE_MESH
 from ...core.mirror import feature_mirror_faces, mirror_faces
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
-                                     INT64_BYTES, MemoryEstimate, combine, diffusion_system_estimate, host_lu_bytes,
-                                     window_cell_count)
+                                     INT64_BYTES, MemoryEstimate, combine, diffusion_system_estimate, window_cell_count)
 from ...core.solve_method import SolveMethod
 from ...fem.diffusion import lagrange_entries_per_dof
 from ...fem.magnetostatics import PLANAR_DEGREES
@@ -20,13 +19,15 @@ from ...fem.quadrature import triangle_rule
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZATION_PARAM, DISCRETIZATION_SETTING,
                                          MAGNETIC_AC_LINEAR_ROLE, conducts, coupling_target, dof_map_bytes,
                                          element_order, element_term_ops, evaluates_to, is_axisymmetric,
-                                         linear_solver_cudss, make_point_probe, material_follows_state, numpy_calls,
-                                         on_triangles, optional_material_param, own_mirror_face_conflicts, plain_number,
-                                         reports_model_checks, resolve_values, selected_material_data,
-                                         static_permittivity_param, superlu_size_issues, validate_points_inside)
+                                         linear_host_direct_at, linear_solver_cudss, make_point_probe,
+                                         material_follows_state, numpy_calls, on_triangles, optional_material_param,
+                                         own_mirror_face_conflicts, plain_number, reports_model_checks, resolve_values,
+                                         selected_material_data, static_permittivity_param, superlu_size_issues,
+                                         validate_points_inside)
 from ...model.definition_force import force_scalars_help, with_force_scalars
+from ...model.definition_periodic import closed_axes
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
-from ...solvers.direct_estimates import mesh_factor_entries, size_issue
+from ...solvers.direct_estimates import grid_fill, mesh_factor_entries, size_issue
 from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS, scipy_available
 from ..circuit_feature import circuit_port_count, external_circuit_feature, validate_circuit_drive
 from ..harmonic_direct import (FIELD_UPDATE_ITEM, HOST_BUILD_ITEM, REBUILD_ITEM, RECYCLED_ITEM, cudss_ldlt_items,
@@ -839,7 +840,7 @@ def _ac_teaching(axisymmetric, triangles, frequency, rows) -> dict:
 
 def _triangle_memory_estimate(settings_values, mesh, context):
     """MagneticACFEMPhysics: per-element float32 fields on the run backend; host complex CSR copies, the SuperLU factor
-    (FEM fill over the 2D heuristic; cuDSS: _cudss_estimate), nodal values, the curl quadrature cache and the point
+    (counted fill; cuDSS: _cudss_estimate), nodal values, the curl quadrature cache and the point
     values of one post-processing (uncalibrated)."""
     order = element_order(settings_values)
     dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
@@ -849,9 +850,11 @@ def _triangle_memory_estimate(settings_values, mesh, context):
     local = 6 if order == 2 else 3
     entries = int(round(lagrange_entries_per_dof(mesh, order) * dofs))
     moving = bool(motion_term_features(context.physics_spec))   # the motion term makes the operator an LU
-    factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, FEM heuristic, uncalibrated)',
-                                          0, unknowns, entries, symmetric=not moving,
-                                          fill=mesh_factor_entries(mesh, order, unknowns))
+    factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, FEM counted fill)',
+                                          mesh_factor_entries(mesh, order, unknowns,
+                                                              periodic=closed_axes(context.physics_spec, 2)), unknowns,
+                                                              entries,
+                                          symmetric=not moving)
     built_items = (('host matrices (complex128 CSR copies)', _FEM_CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
                    ('nodal A, B and loads (complex128)', 5 * COMPLEX128_BYTES * dofs),
                    ('curl quadrature cache (float64)', (2 * local + 3) * points * FLOAT64_BYTES * elements),
@@ -887,8 +890,10 @@ def _memory_estimate(settings_values, mesh, context):
         return _triangle_memory_estimate(settings_values, mesh, context)
     window_cells = window_cell_count(mesh)
     n_rows = _circuit_rows(context.physics_spec)
-    factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (heuristic)',
-                                      host_lu_bytes(window_cells + n_rows), window_cells + n_rows, 5 * window_cells)
+    unknowns = window_cells + n_rows   # a circuit row couples every cell of its coil: full rows of the factor
+    fill = grid_fill(window_cells, linear_host_direct_at(context, unknowns)) + n_rows * unknowns
+    factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (counted)', fill, unknowns,
+                                          (5 + 2 * n_rows) * window_cells)
     built_items = (('host matrices (kept stencil and eliminated; operator and rows while building, bordered per '
                     'solve; complex128)', 4 * 5 * COMPLEX128_CSR_ENTRY_BYTES * window_cells),
                    ('host window arrays (complex128)', _HOST_WINDOW_ARRAYS * COMPLEX128_BYTES * window_cells),

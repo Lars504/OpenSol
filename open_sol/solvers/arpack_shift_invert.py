@@ -689,10 +689,14 @@ class ArpackShiftInvertSolver:
             return
         self._size_pending = False
         if symmetric and int(n_unknowns) >= AUTO_EIGEN_MIN_UNKNOWNS:
-            refusal_hook = self._runtime.fallback_refusal
+            refusal_hook, orderings = self._runtime.fallback_refusal, self._runtime.orderings
             self.fallback_factorization = 'superlu'
             self._runtime = self._private_runtime(automatic_library())   # nothing is counted yet on the first one
-            self._runtime.fallback_refusal = refusal_hook
+            self._runtime.fallback_refusal, self._runtime.orderings = refusal_hook, orderings
+
+    def expect_order(self, n_rows, make_order) -> None:
+        """Elimination order of the operators of n_rows rows to come, for SuperLU (SuperLUOrdering.expect)."""
+        self._runtime.expect_order(n_rows, make_order)
 
     @property
     def factorization(self) -> str:
@@ -885,7 +889,7 @@ class ArpackShiftInvertSolver:
                 exact = True   # the counting SuperLU is double
             from .sparse_direct import superlu_counting_inertia
             start = time.perf_counter()
-            counts = superlu_counting_inertia(operator)
+            counts = superlu_counting_inertia(operator, self._runtime.orderings)
             self._own_factor_seconds += time.perf_counter() - start
             self._own_factorizations += 1
         if counts is None:
@@ -955,7 +959,8 @@ class ArpackShiftInvertSolver:
         for attempt in range(2):
             start = time.perf_counter()
             try:
-                counts = superlu_counting_inertia(pencil.operator(pencil.coefficients(None, sigma)))
+                counts = superlu_counting_inertia(pencil.operator(pencil.coefficients(None, sigma)),
+                                                  self._runtime.orderings)
             except RuntimeError:
                 if attempt:
                     raise

@@ -210,6 +210,11 @@ Factorising:
 - SuperLU ignores `row_scale` unless `scale_superlu=True`. Pass it only for operators whose rows have different units
   (saddle points, port borders, coupled structures): the pivot test compares |a_jj| with its column. bead_drag unscaled
   had 105x fill instead of 5.2x.
+- SuperLU's estimate is the count of `fem.dissection`, which holds for the order counted. A new SuperLU factor on
+  tetrahedra therefore calls `dissection.expect_order(runtime, ...)` before it factorises (n_rows = its rows, border
+  included; else it silently orders by minimum degree, 1.5 to 2.5x the count and up to 7x slower) or multiplies its
+  estimate by `direct_estimates.MINIMUM_DEGREE_FILL_3D`. Triangles take a counted
+  order from `dissection.TRIANGLE_ORDER_ROWS` rows, and one of their own pass only where `dissection.order_pays`.
 - DiffusionDirectSolver: call `release_factor()` before another large factorisation, or `detach_factor()` to own the
   factor. Set `positive_definite = False` before factorising a shifted pencil.
 - The 'linear' runtime of solid_mechanics_3d on tetrahedra also gets indefinite and complex symmetric operators,

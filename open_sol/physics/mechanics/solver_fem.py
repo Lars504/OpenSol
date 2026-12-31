@@ -1133,6 +1133,7 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         prolongation = (system.prolongation if bloch is None
                         else bloch_prolongation(*bloch.vector_masters(components), system.free)[1])
         bloch_text = '' if bloch is None else bloch.text()
+        system.expect_order(self.eigen_solver, prolongation)
         if loss is not None or system.pml is not None:   # complex pencil: K_el (1 + j eta) (K_sigma lossless), PML
             if loss is not None:
                 stiffness = pattern_sum([stiffness.astype(np.complex128), 1j * loss])

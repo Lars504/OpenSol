@@ -28,6 +28,7 @@ from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIREC
                                          linear_solver_cudss, numpy_calls, plain_number, possible_material_names,
                                          reports_model_checks, selected_material_data, static_permittivity_param,
                                          superlu_sized, validate_points_inside)
+from ...model.definition_periodic import closed_axes
 from ...model.schema import (PERIODIC_STEADY_STATE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path, resolve_values)
 from ...model.expressions import ExpressionError
@@ -1120,8 +1121,8 @@ def _core_loss_time_items(context, mesh, time_step, samples=None) -> list:
 
 
 def _memory_estimate(settings_values, mesh, context):
-    """Host: the pattern (indices) and its float64 data arrays, the factor (real SuperLU from the 3D curl-curl
-    heuristic, an LU anyway; MUMPS / PARDISO scaled, LDL^T or with moving conductors LU; cuDSS: harmonic_direct items
+    """Host: the pattern (indices) and its float64 data arrays, the factor (real SuperLU at its counted
+    fill, an LU anyway; MUMPS / PARDISO scaled, LDL^T or with moving conductors LU; cuDSS: harmonic_direct items
     at 8 B on the 3D fill law, LU with moving conductors), one assembly chunk of element blocks, A and its history,
     the element results, materials and loss window, the motion term, the saturating elements' rule-point tangents and
     the Jiles-Atherton state when a material saturates / is hysteretic (and the Krylov vectors of the tangents'
@@ -1149,10 +1150,10 @@ def _memory_estimate(settings_values, mesh, context):
     entries = int(round(_ROW_ENTRIES[order] * unknowns))
     local = _LOCAL_DOFS[order]
     moving = bool(_enabled(context.physics_spec, 'moving_conductor'))
-    factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (float64, 3D curl-curl heuristic, '
-                                          'uncalibrated)',
-                                          0, unknowns, entries, value_bytes=FLOAT64_BYTES, symmetric=not moving,
-                                          fill=mesh_factor_entries(mesh, order, unknowns, element='nedelec'))
+    factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (float64, 3D curl-curl counted fill)',
+                                          mesh_factor_entries(mesh, order, unknowns, element='nedelec',
+                                                              periodic=closed_axes(context.physics_spec, 3)), unknowns,
+                                          entries, value_bytes=FLOAT64_BYTES, symmetric=not moving)
     # a BEM exterior's own items (bem_exterior._memory) hold its block and the fill of one factor; this in each other
     trace_dofs = exterior_trace_dofs(mesh, context, order)
     exterior_fill = int(_EXTERIOR_FILL_BYTES * trace_dofs ** 2)
@@ -1305,9 +1306,10 @@ def _periodic_memory_estimate(settings_values, mesh, context, dofs, entries, bui
     copies = counts[0]
     factor_items = tuple(
         (f'{label} x {copies} harmonic orders', copies * size) for label, size in host_ldlt_factor_items(
-            context, 'SuperLU L + U factors (complex128, 3D curl-curl heuristic, uncalibrated)',
-            0, dofs, entries, value_bytes=COMPLEX128_BYTES, symmetric=True,
-            fill=mesh_factor_entries(mesh, order, dofs, element='nedelec')))
+            context, 'SuperLU L + U factors (complex128, 3D curl-curl counted fill)',
+            mesh_factor_entries(mesh, order, dofs, element='nedelec', periodic=closed_axes(context.physics_spec, 3)),
+            dofs, entries, value_bytes=COMPLEX128_BYTES,
+            symmetric=True))
     saturating = _saturates(context)
     nonlinear, laws = _periodic_law_counts(mesh, context, order)
     conductors = len(_enabled(context.physics_spec, 'solid_conductor'))

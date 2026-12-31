@@ -13,10 +13,11 @@ from .definition_homogenization import impedance_matrix_feature, laminated_core_
 from ...core import time_estimate as te
 from ...core.constants import C0, FACES_3D, TETRAHEDRON_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
-                                     FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES, MemoryEstimate, host_real_lu_bytes)
+                                     FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES, MemoryEstimate, superlu_host_bytes)
 from ...core.solve_method import MethodStep
 from ...core.mirror import mirror_faces
 from ...fem.assembly3d import nedelec_stream_bytes
+from ...fem.diffusion import lagrange_entries_per_dof
 from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS, build_refusal_issues,
                                          conducts, coupling_target, element_order, enabled_feature_entities,
                                          face_conflicts, linear_solver_cudss, material_follows_state,
@@ -24,10 +25,11 @@ from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIREC
                                          reports_model_checks, selected_material_data, static_permittivity_param,
                                          superlu_sized, validate_points_inside)
 from ...model.definition_force import force_scalars_help, with_force_scalars
-from ...model.definition_periodic import enabled_periodic
+from ...model.definition_periodic import closed_axes, enabled_periodic
 from ...model.geometry import SHEET_KIND
 from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
-from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS, mesh_factor_entries
+from ...solvers.direct_estimates import (SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS,
+                                         mesh_factor_entries, size_factor_entries)
 from ...solvers.host_direct import host_library_remedy
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
@@ -604,14 +606,17 @@ _NODES_PER_ELEMENT = {1: 0.2, 2: 1.4}   # Lagrange nodes per tetrahedron of a co
 def conductor_memory_3d(values, n_selected_cells, mesh, context):
     """Host factor of a solid conductor of the 3D A types: its terminal potential phi0 is solved once on the conductor's
     Lagrange nodes (degree of the physics' discretization) by a real Cholesky factor of the role's solver, freed
-    before the field factor (the 3D SuperLU real heuristic, an upper figure; uncalibrated). On cuDSS nothing: the
+    before the field factor (SuperLU's, counted on a cube of its vertices). On cuDSS nothing: the
     factor leaves the device before the much larger one of the field system (its external item) exists."""
     if linear_solver_cudss(context.solvers):
         return MemoryEstimate()
     order = element_order(context.physics_spec.settings if isinstance(context.physics_spec.settings, dict) else {})
     nodes = max(int(_NODES_PER_ELEMENT[order] * int(n_selected_cells)), 2)
+    fill = size_factor_entries(_NODES_PER_ELEMENT[1] * int(n_selected_cells), order, dimensions=3)
     return MemoryEstimate.from_items(host_items=(('terminal potential factor (float64, host, transient)',
-                                                  host_real_lu_bytes(nodes, dimensions=3)),))
+                                                  superlu_host_bytes(
+                                                      fill, nodes, lagrange_entries_per_dof(mesh, order) * nodes,
+                                                      complex_values=False)),))
 
 
 def conductor_potential_step(conductors, back_end, creates=()) -> MethodStep:
@@ -882,7 +887,7 @@ _TANGENT_POINTS = 14   # rule points of a small-signal tangent block (upper figu
 
 def _memory_estimate(settings_values, mesh, context):
     """Host: the complex CSR copies of one assembly, the streamed assembly (a chunk of blocks, the kept slot map),
-    the factor (SuperLU 3D curl-curl heuristic; MUMPS / PARDISO scaled; cuDSS: harmonic_direct.cudss_ldlt_items; the
+    the factor (SuperLU at its counted fill; MUMPS / PARDISO scaled; cuDSS: harmonic_direct.cudss_ldlt_items; the
     unknowns include the conductor border rows), the element results and materials, dof maps, one post-processing
     chunk, with solid conductors their potentials and couplings, the bordered copy of the free block and the kept
     eddy conductivities; device: the float32 element state (uncalibrated)."""
@@ -894,9 +899,11 @@ def _memory_estimate(settings_values, mesh, context):
     entries = int(round(_ROW_ENTRIES[order] * dofs))
     local = _LOCAL_DOFS[order]
     moving = bool(motion_term_features(context.physics_spec))   # a motion term: nonsymmetric, an LU
-    factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, 3D curl-curl heuristic, '
-                                          'uncalibrated)', 0, dofs, entries, symmetric=not moving,
-                                          fill=mesh_factor_entries(mesh, order, dofs, element='nedelec'))
+    factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, 3D curl-curl counted fill)',
+                                          mesh_factor_entries(mesh, order, dofs, element='nedelec',
+                                                              periodic=closed_axes(context.physics_spec, 3)), dofs,
+                                                              entries,
+                                          symmetric=not moving)
     displacement = bool(settings_values.get(DISPLACEMENT_SETTING))
     london = bool(settings_values.get(SUPERCONDUCTIVITY_SETTING))
     copies = _CSR_COPIES + _DISPLACEMENT_CSR_COPIES * (int(displacement) + int(london))

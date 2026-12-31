@@ -7,8 +7,7 @@ import numpy as np
 
 from ...core import time_estimate as te
 from ...core.constants import FACES, FARADAY, TRIANGLE_MESH
-from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate,
-                                     host_real_lu_bytes, solver_item)
+from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, solver_item
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof, window_face_edges
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, axisymmetric_issues, coupling_target,
                                          enabled_feature_entities, geometry_param, is_axisymmetric,
@@ -17,6 +16,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, axisymmetr
 from ...model.expressions import Expression, ExpressionError, compile_expression, evaluate_scalar
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path)
+from ...solvers.direct_estimates import mesh_superlu_bytes
 from ...solvers.host_direct import HOST_DIRECT_DOUBLE_BACK_ENDS
 from ...solvers.roles import SolverRole
 from .records import (AMOUNT, BINDING_UNITS, MEAN_CONCENTRATION, OCCUPANCY, AmountRecord, BindingRecord,
@@ -694,8 +694,8 @@ def _memory_estimate(settings_values, mesh, context):
                    3 * FLOAT64_CSR_ENTRY_BYTES * entries),
                   ('edge block slots of the pattern (int32) and edge blocks', count * edges * (16 + 32)),
                   ('species vectors (10 x float64 per unknown)', 10 * FLOAT64_BYTES * unknowns),
-                  (solver_item('linear', 'host SuperLU factor L + U (float64, FEM fill heuristic)'),
-                   int(FEM_FILL_FACTOR * count * host_real_lu_bytes(int(mesh.n_nodes))))]
+                  (solver_item('linear', 'host SuperLU factor L + U (float64, counted fill)'),
+                   mesh_superlu_bytes(mesh, 1, unknowns, entries, components=count))]
     fields = count + 2
     return MemoryEstimate.from_items([(f'species element fields ({fields} x float32)',
                                        fields * FLOAT32_BYTES * elements)], host_items=host_items)

@@ -8,9 +8,8 @@ from functools import lru_cache
 from ...core.constants import C0, EPS0, TRIANGLE_MESH
 from ...core.memory_estimate import (BOOL_BYTES, COMPLEX64_BYTES, COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES,
                                      EIGEN_SOLVE_PHASE, FLOAT32_BYTES, FLOAT64_BYTES, INT32_BYTES, MemoryEstimate,
-                                     RoomSized, host_counted_lu_bytes, host_lu_bytes, phase_before_items, solver_item,
-                                     solver_items,
-                                     window_cell_count)
+                                     RoomSized, host_counted_lu_bytes, phase_before_items, solver_item, solver_items,
+                                     superlu_host_bytes, window_cell_count)
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...model.definition_helpers import (eigen_factorization, eigen_search, eigen_subspace_size,
                                          linear_back_end_at, resolved_stepper_precision,
@@ -25,8 +24,8 @@ from ...solvers.arpack_shift_invert import (APPLICATIONS_ITEM, CUDSS_FACTORIZATI
 from ...solvers.bloch_basis import bloch_basis_bytes
 from ...solvers.device_matrices import device_matrix_bytes
 from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, FactorFill, factor_device_bytes,
-                                         fused_index_map_bytes, fused_refresh_peak_bytes, grid_factor_entries,
-                                         index_map_bytes,
+                                         fused_index_map_bytes, fused_refresh_peak_bytes, grid_fill,
+                                         index_map_bytes, joined_entries, mesh_factor_entries,
                                          operator_copy_bytes, refresh_peak_bytes, solve_buffer_bytes, solve_peak_bytes)
 from ...solvers.host_direct import (HOST_DIRECT_BACK_ENDS, HOST_DIRECT_FACTORIZATIONS, factor_label,
                                     host_direct_precision, solver_host_bytes,
@@ -135,8 +134,7 @@ _EIGEN_HOST_VECTORS = 6   # solve_resonances: mass, b_diagonal, start vector (+ 
 # -> material properties without which they inject nothing (None: always data)
 _OFF_DIAGONAL_WRITERS = {'acoustics_em_acousto_optic': None,
                          'electrostatics_em_pockels': ('pockels_r61', 'pockels_r62')}
-_OFF_DIAGONAL_EXTRA_FILL = 0.5   # SuperLU L + U of the 9-point eps_xy operator over the 5-point heuristic (rough;
-# booked at SuperLU size for a MUMPS / PARDISO factor too)
+_FACTOR_ENTRY_COPIES = 96   # bytes per stored complex128 entry (core.memory_estimate.superlu_host_bytes)
 
 
 def _bor_entries_per_row(largest_order) -> float:
@@ -624,16 +622,27 @@ def host_factorization(solvers, eigen, unknowns=None, symmetric=True, backend=No
     return name if name in CUDSS_BACK_ENDS + HOST_DIRECT_BACK_ENDS else 'superlu'
 
 
-def host_factor_items(name, superlu_label, superlu_bytes, unknowns, entries, symmetric=True, eigen=False, *,
-                      role, fill=None) -> list:
-    """Host items of a factor booked at a SuperLU heuristic: [(superlu_label, superlu_bytes)] unless `name` (the
-    resolved back end or eigen factorization) is a host_direct one; then the MUMPS / PARDISO factor = that heuristic x
+def host_factor_items(name, superlu_label, fill, unknowns, entries, symmetric=True, eigen=False, *, role,
+                      complex_values=True) -> list:
+    """Host items of a factor of `fill` counted entries in one triangle (direct_estimates): [(superlu_label,
+    core.memory_estimate.superlu_host_bytes)] unless `name` (the resolved back end or eigen factorization) is a
+    host_direct one; then the MUMPS / PARDISO factor x
     host_direct.superlu_bytes_scale (symmetric: an LDL^T of D A / of the complex symmetric pencil; complex64 values when
     mixed, an eigen mixed request below MIXED_EIGEN_MIN_UNKNOWNS factors in double) + its solver copies
     and the library's index arrays (host_direct.solver_host_bytes). role: the solver job holding the
     factor (solver_item tag), None when no one job does (left untagged)."""
-    return _tagged(role, _host_factor_items(name, superlu_label, superlu_bytes, unknowns, entries, symmetric, eigen,
-                                            fill))
+    return _tagged(role, _host_factor_items(name, superlu_label, fill, unknowns, entries, symmetric, eigen,
+                                            complex_values))
+
+
+def vector_fem_fill(mesh, order) -> float:
+    """Counted factor entries of one triangle of the [e_t; e_z] operator: edge and Lagrange elements on one mesh."""
+    from .fem_modes import estimated_transverse_unknowns, estimated_unknowns
+    n_elements, n_edges = int(mesh.n_elements), int(mesh.n_edges)
+    transverse = estimated_transverse_unknowns(n_elements, n_edges, order)
+    axial = estimated_unknowns(n_elements, n_edges, int(mesh.n_nodes), order) - transverse
+    return joined_entries(mesh_factor_entries(mesh, order, transverse, element='nedelec'),
+                          mesh_factor_entries(mesh, order, axial))
 
 
 def _tagged(role, items) -> list:
@@ -641,18 +650,15 @@ def _tagged(role, items) -> list:
     return list(items) if role is None else solver_items(role, items)
 
 
-def _host_factor_items(name, superlu_label, superlu_bytes, unknowns, entries, symmetric, eigen, fill) -> list:
+def _host_factor_items(name, superlu_label, fill, unknowns, entries, symmetric, eigen, complex_values) -> list:
     if name not in HOST_DIRECT_FACTORIZATIONS:
-        return [(superlu_label, int(superlu_bytes))]
+        return [(superlu_label, superlu_host_bytes(fill, unknowns, entries, complex_values))]
     if eigen and host_direct_precision(name) == 'mixed' and int(unknowns) < MIXED_EIGEN_MIN_UNKNOWNS:
         name = name.removesuffix('_mixed')   # ArpackShiftInvertSolver.factorization_for (S5c)
     mixed = host_direct_precision(name) == 'mixed'
     library, kind = factor_label(name), 'LDL^T' if symmetric else 'LU'
-    if fill is not None:
-        superlu_bytes = host_counted_lu_bytes(fill, unknowns)
-    counted = ('counted on the built mesh' if 'built mesh' in superlu_label
-               else 'counted nested dissection' if fill is not None or 'counted' in superlu_label
-               else 'fill of the SuperLU heuristic')
+    superlu_bytes = host_counted_lu_bytes(fill, unknowns)
+    counted = 'counted on the built mesh' if 'built mesh' in superlu_label else 'counted nested dissection'
     return [(f"{library} {kind} factor ({'complex64' if mixed else 'complex128'}, {counted})",
              int(superlu_bytes * superlu_bytes_scale(name, symmetric=symmetric, complex_values=True))),
             (f'{library} solver copies (equilibrated operator, row scale; mixed: GMRES vectors)',
@@ -700,8 +706,8 @@ def _off_diagonal_items(context, n_cells, sparse_row):
                  ('eps_xy operator entries (4 per row) and eta transients (3 x complex128)',
                   (4 * COMPLEX128_CSR_ENTRY_BYTES + 3 * COMPLEX128_BYTES) * n_cells),
                  ('assembled eps_xy kept on the system (float64)', FLOAT64_BYTES * n_cells)]
-    host_items = [('SuperLU fill of the 9-point eps_xy operator (heuristic)',
-                   int(_OFF_DIAGONAL_EXTRA_FILL * host_lu_bytes(n_cells)))]
+    # the counted fill holds for 9 points as for 5; superlu_host_bytes' copies and sort keys of the added entries
+    host_items = [('factor copies of the eps_xy entries', 4 * _FACTOR_ENTRY_COPIES * n_cells)]
     return run_items, host_items
 
 
@@ -1021,8 +1027,8 @@ def fdfd_memory_estimate(polarization):
         elif back_end in HOST_FACTOR_BACK_ENDS:
             # MUMPS / PARDISO: the LDL^T of D A (an LU with a Bloch phase or gyration_z), recyclable like SuperLU (one
             # kept factor)
-            host_items = [*host_factor_items(back_end, 'SuperLU L + U factors (heuristic)', host_lu_bytes(n_cells),
-                                             n_cells, entries, fill=grid_factor_entries(n_cells),
+            host_items = [*host_factor_items(back_end, 'SuperLU L + U factors (counted)',
+                                             grid_fill(n_cells, back_end), n_cells, entries,
                                              symmetric=not fdfd_general_lu(settings_values, context, polarization),
                                              role='linear'),
                           ('host operator copy', operator_copy)]
@@ -1277,7 +1283,7 @@ def has_adjoint_objective(context) -> bool:
 def _fdfd_fem_memory_estimate(settings_values, mesh, context):
     """em_fdfd_* on a triangles mesh (solvers/fdfd_2d_fem, fem_fdfd): 3 float32 per-element state fields; the host
     SuperLU factor (or a cuDSS one: external, pool copies kept / eigen phase), host blocks, vectors, eigen Arnoldi work."""
-    from .fem_fdfd import FEM_FDFD_ENTRIES_PER_ROW, fem_fdfd_lu_bytes, scalar_unknowns
+    from .fem_fdfd import FEM_FDFD_ENTRIES_PER_ROW, scalar_unknowns
     from .fem_modes import DISCRETIZATION_ORDERS
     order = DISCRETIZATION_ORDERS[settings_values.get('discretization', 'quadratic')]
     general = bool(bloch_active_axes(settings_values))   # a Bloch phase: no complex symmetric pencil, an LU
@@ -1294,7 +1300,9 @@ def _fdfd_fem_memory_estimate(settings_values, mesh, context):
     # an LU with a Bloch phase)
     role = EIGEN_ROLE if eigen else 'linear'
     factor_items = [] if on_device else host_factor_items(
-        factorization, 'SuperLU L + U factors (scalar FEM fill, heuristic)', fem_fdfd_lu_bytes(unknowns, order),
+        factorization, 'SuperLU L + U factors (counted fill)',
+        mesh_factor_entries(mesh, order, unknowns, periodic=tuple(
+            settings_values.get(f'bc_{axis}_lo') == 'periodic' for axis in 'xy')),
         unknowns, entries, symmetric=not general, eigen=eigen, role=role)
     # periodic faces: + the product with the phases (P^H K P) on its way
     blocks_item = ('assembled K, M, energy matrix and operator (sparse, rough)',
@@ -1427,9 +1435,8 @@ def _eigen_items(context, n_cells, sparse_row, superlu=True, ldlt=True, polished
         factorization = eigen_factorization(context.solvers, n_cells, symmetric=ldlt and not general)
     own_cudss = superlu and factorization in CUDSS_FACTORIZATIONS   # a symmetrized LDL^T of D A, freed after the solve
     # MUMPS / PARDISO: the symmetrized LDL^T of D A on the host (an LU with a Bloch phase or eps_xy: booked as LDL^T)
-    factor = (host_factor_items(factorization, 'SuperLU L + U factors (heuristic)', host_lu_bytes(n_cells), n_cells,
-                                5 * n_cells, symmetric=not general, eigen=True, role=EIGEN_ROLE,
-                                fill=grid_factor_entries(n_cells))
+    factor = (host_factor_items(factorization, 'SuperLU L + U factors (counted)', grid_fill(n_cells, factorization),
+                                n_cells, 5 * n_cells, symmetric=not general, eigen=True, role=EIGEN_ROLE)
               if superlu and not own_cudss else [])
     # any factor may be Rayleigh-polished (E2: a complex A with a measured symmetrizer): the D v block booked always
     search_host, transient_items, search = _resonance_search(context, n_resonances, n_cells, own_cudss, 5 * n_cells,
@@ -1579,13 +1586,12 @@ def modes_memory_estimate(settings_values, mesh, context):
                                                   'B, A)'), (n_operators - 1) * operator_bytes))
         factor_labels += [run_items[-1][0], host_items[-1][0]]
     elif not on_device:   # MUMPS / PARDISO: an LU (the Yee cross-section operator is not complex symmetric)
-        from ...core.memory_estimate import host_real_lu_bytes
         real_superlu = real and factorization not in HOST_DIRECT_FACTORIZATIONS   # host direct: kept complex (scaled)
-        factor_items = host_factor_items(factorization, 'SuperLU L + U factors (float64, heuristic)' if real_superlu
-                                         else 'SuperLU L + U factors (heuristic)',
-                                         host_real_lu_bytes(unknowns) if real_superlu else host_lu_bytes(unknowns),
-                                         unknowns, row_entries * unknowns, symmetric=False, eigen=True,
-                                         role=EIGEN_ROLE, fill=2 ** 2 * grid_factor_entries(unknowns // 2))
+        factor_items = host_factor_items(factorization, 'SuperLU L + U factors (float64, counted)' if real_superlu
+                                         else 'SuperLU L + U factors (counted)',
+                                         grid_fill(unknowns, factorization, 2), unknowns, row_entries * unknowns,
+                                         symmetric=False, eigen=True, role=EIGEN_ROLE,
+                                         complex_values=not real_superlu)
         host_items[:0] = factor_items
         factor_labels += [label for label, _ in factor_items]
     from .cross_section_modes import GROUP_RELATIVE_STEP, MODE_ARPACK_TOLERANCE_FLOOR
@@ -1628,7 +1634,7 @@ def _modes_fem_memory_estimate(settings_values, mesh, context):
     (or a per-solve cuDSS LDL^T: external), blocks, Arnoldi basis, sample bases, mode candidates, display fields."""
     from ...solvers.device_matrices import device_matrix_bytes, device_product_bytes
     from .fem_modes import (DISCRETIZATION_ORDERS, FEM_ENTRIES_PER_ROW, SAMPLE_POINTS, cudss_operator_bytes,
-                            estimated_transverse_unknowns, estimated_unknowns, fem_lu_bytes, operator_bytes,
+                            estimated_transverse_unknowns, estimated_unknowns, operator_bytes,
                             sample_basis_bytes)
     order = DISCRETIZATION_ORDERS[settings_values.get('discretization', 'quadratic')]
     n_elements = int(mesh.n_elements)
@@ -1648,7 +1654,7 @@ def _modes_fem_memory_estimate(settings_values, mesh, context):
               and judged_mode_search(transverse, n_eigen, on_device, subspace_size))
     arnoldi_vectors = arnoldi_basis_size(n_eigen, transverse, subspace_size, pml_basis(n_eigen) if judged else 0)
     factor_items = [] if on_device else host_factor_items(   # MUMPS / PARDISO: LDL^T of the complex symmetric pencil
-        factorization, 'SuperLU L + U factors (FEM fill, heuristic)', fem_lu_bytes(unknowns), unknowns,
+        factorization, 'SuperLU L + U factors (counted fill)', vector_fem_fill(mesh, order), unknowns,
         FEM_ENTRIES_PER_ROW[order] * unknowns, symmetric=True, eigen=True, role='eigen')
     mixed = eigen_mixed(factorization, unknowns)
     # fem_modes.solve_fem_modes: an own LDL^T per solve (no plan reuse), dropped after it, and device_factor_matvec's B
@@ -1852,16 +1858,15 @@ def conical_memory_estimate(settings_values, mesh, context):
     n_cells = int(mesh.n_cells)
     unknowns = 3 * n_cells
     eigen = eigen_solved(context.spec, context.physics_spec.name)
-    # MUMPS / PARDISO: the LDL^T of D A (an LU with a Bloch phase) at the SuperLU heuristic x superlu_bytes_scale
+    # MUMPS / PARDISO: the LDL^T of D A (an LU with a Bloch phase) at the counted fill x superlu_bytes_scale
     general = bool(bloch_active_axes(settings_values))
     factorization = host_factorization(context.solvers, eigen, unknowns, symmetric=not general,
                                        backend=solver_backend(context.spec))
     on_device = factorization in CUDSS_FACTORIZATIONS
     role = EIGEN_ROLE if eigen else 'linear'
     host_items = ([] if on_device else
-                  host_factor_items(factorization, 'SuperLU L + U factors (heuristic, x2 for the curl-curl fill)',
-                                    2 * host_lu_bytes(unknowns), unknowns, 13 * unknowns,
-                                    fill=3 ** 2 * grid_factor_entries(n_cells),
+                  host_factor_items(factorization, 'SuperLU L + U factors (counted)',
+                                    grid_fill(unknowns, factorization, 3), unknowns, 13 * unknowns,
                                     symmetric=not general, eigen=eigen, role=role))
     factor_labels = [label for label, _ in host_items]
     # fdfd_conical._conical_materials: float32 copies of the six arrays, one component's temporaries
@@ -1979,7 +1984,7 @@ def _fem_resonance_memory_estimate(settings_values, mesh, context, n_resonances,
     order's search and its own factor at a time. method(**parts) -> SolveMethod of the search (None: none): parts =
     unknowns, order, factorization, n_wanted, n_basis, search (resonance_search_parts) and the labels of the items
     as booked (assembled, factor, kept_vectors, shown)."""
-    from .fem_modes import (DISCRETIZATION_ORDERS, FEM_ENTRIES_PER_ROW, estimated_unknowns, fem_lu_bytes,
+    from .fem_modes import (DISCRETIZATION_ORDERS, FEM_ENTRIES_PER_ROW, estimated_unknowns,
                             operator_bytes, sample_basis_bytes)
     order = DISCRETIZATION_ORDERS[settings_values.get('discretization', 'quadratic')]
     n_elements = int(mesh.n_elements)
@@ -1994,7 +1999,7 @@ def _fem_resonance_memory_estimate(settings_values, mesh, context, n_resonances,
     vectors_label, n_vectors = (f'{n_kept}', n_kept) if n_orders is None else (
         f'{n_orders} x {n_kept}', n_orders * n_kept)
     factor_items = [] if on_device else host_factor_items(
-        factorization, 'SuperLU L + U factors (FEM fill, heuristic)', fem_lu_bytes(unknowns), unknowns,
+        factorization, 'SuperLU L + U factors (counted fill)', vector_fem_fill(mesh, order), unknowns,
         fem_entries, symmetric=True, eigen=True, role=EIGEN_ROLE)
     blocks_item = (blocks_label, 2 * operator_bytes(unknowns, order))
     vectors_item = (f'resonance vectors ({vectors_label} x complex128)', n_vectors * COMPLEX128_BYTES * unknowns)
@@ -2053,9 +2058,9 @@ def bor_memory_estimate(settings_values, mesh, context):
     role = EIGEN_ROLE if eigen else 'linear'
     factor_items = ([] if on_device else
                     host_factor_items(factorization if not line_block else 'superlu',
-                                      'SuperLU L + U factors (heuristic, x2 for the curl-curl fill)',
-                                      2 * host_lu_bytes(unknowns), unknowns, entries, symmetric=True, eigen=eigen,
-                                      role=None if line_block else role, fill=3 ** 2 * grid_factor_entries(n_cells)))
+                                      'SuperLU L + U factors (counted)',
+                                      grid_fill(unknowns, 'superlu' if line_block else factorization, 3), unknowns,
+                                      entries, symmetric=True, eigen=eigen, role=None if line_block else role))
     assembled_items = [('curl, operator and assembly transients (sparse complex128, rough)',
                         30 * COMPLEX128_CSR_ENTRY_BYTES * unknowns),
                        ('kept BORAssembly (curl split C0 / C1, K0 / K1 / K2 of the axis class; sparse complex128, '

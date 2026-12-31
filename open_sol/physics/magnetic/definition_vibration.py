@@ -10,7 +10,7 @@ from ...core import time_estimate as te
 from ...core.backend import to_host
 from ...core.constants import TRIANGLE_MESH
 from ...core.harmonic_probe import harmonic_probe_result, phasor_series
-from ...core.memory_estimate import COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, MemoryEstimate, host_lu_bytes
+from ...core.memory_estimate import COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, MemoryEstimate
 from ...core.mirror import mirror_faces
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZATION_PARAM, DISCRETIZATION_SETTING,
                                          MAGNETIC_AC_LINEAR_ROLE, element_order, geometry_param, is_axisymmetric,
@@ -18,6 +18,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZA
                                          selected_material_data, validate_points_inside, held_face_issues)
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, FeatureType, Issue,
                              Param, PhysicsType, feature_path)
+from ...solvers.direct_estimates import mesh_superlu_bytes
 from ..mechanics.definition_beam import resonance_table_feature
 from ..mechanics.definition_common import DENSITY_PARAM, LOSS_PROPERTIES
 from ..mechanics.definition_unset import VIBRATION_UNSET_VALUES
@@ -466,7 +467,8 @@ def _memory_estimate(settings_values, mesh, context):
     solves = 3 * (1 + columns) * COMPLEX128_BYTES * unknowns if columns else 0   # block, its solver copy, solutions
     items = (('magnetostrictive_vibration: operator parts and sums (host CSR)',
               9 * COMPLEX128_CSR_ENTRY_BYTES * entries),
-             ('magnetostrictive_vibration: LU factors (host heuristic)', factors * 3 * host_lu_bytes(unknowns, 2)),
+             ('magnetostrictive_vibration: LU factors (host, counted fill)', factors * mesh_superlu_bytes(
+                 mesh, order, unknowns, entries, components=3, complex_values=True)),
              *((('magnetostrictive_vibration: voltage-driven coil solves (host)', solves),) if solves else ()))
     return MemoryEstimate.from_items(host_items=items)
 

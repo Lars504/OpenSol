@@ -208,6 +208,7 @@ from ...core.monitors import FieldProbe
 from ...core.sub_steps import FieldNotConverged, check_time_tolerance
 from ...core.time_stepping import BDF_SCHEMES, bdf_coefficients
 from ...fem.assembly import scatter_local
+from ...fem.dissection import expect_order, solved_rows
 from ...fem.dofs3d import _face_edges, lagrange_dofs_3d, nedelec_dofs_3d
 from ...fem.elements3d import (LOCAL_EDGES, LOCAL_FACES, REFERENCE_GRADIENTS_3D, piola_vectors_3d,
                                tetrahedron_geometry)
@@ -1054,6 +1055,8 @@ class MagneticHTransientFEMPhysics3D(HTransientBase):
         self._mass = pattern.full(mass_data)
         self._free = free
         self._free_index = np.flatnonzero(free)
+        expect_order(self.host_solver, self.dofs, solved_rows(self.dofs.n_dofs, self._free_index, self._reduction),
+                     elements=self.window)
         self._constant = None
         self._linear_key = None
         self._response_cache = None

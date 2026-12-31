@@ -118,6 +118,7 @@ from ...core.sub_steps import (FieldNotConverged, SubStepLoop, check_step_contro
 from ...core.time_stepping import BDF_SCHEMES, StepController, bdf_coefficients
 from ...fem.assembly import assemble_edge_load, blocks_csr, element_basis_integrals, pattern_sum, scatter_local
 from ...fem.diffusion import window_face_edges
+from ...fem.dissection import expect_order, solved_rows
 from ...fem.dofs import lagrange_dofs
 from ...fem.elements import element_geometry, lagrange_basis, physical_gradients
 from ...fem.fixed_pattern import FixedPatternCsr
@@ -2381,6 +2382,7 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
         self._bind_superconductors(winding)
         self._bind_motion(winding)
         self._bind_held()
+        self._expect_order()
         self._hysteretic_curl_norm = self._curl_mass_norm(self._hysteretic)
         for coil in self.coils:
             positions = coil.winding[self.elements]
@@ -2973,6 +2975,15 @@ class MagneticTransientFEMPhysics(SubStepLoop, MirrorTotals, PhysicsSolver):
             conductor.conductance = float(np.sum(sigma * self._conductor_weights[positions].sum(axis=1)))
             conductor.resistance = self.depth / (conductor.current_factor * conductor.conductance)
         self._bordered = [conductor for conductor in self.conductors if conductor.drive == 'current']
+
+    def _expect_order(self) -> None:
+        """The counted elimination order (fem.dissection) of the free block, alone and with the conductor border, for
+        the host solver's SuperLU (a moving band ties dofs across the gap: minimum degree)."""
+        if self.band is not None:
+            return
+        rows = solved_rows(self.dofs.n_dofs, self._free, self._reduction)
+        for n_rows in {self._n_unknowns, self._n_unknowns + len(self._bordered)}:
+            expect_order(self.host_solver, self.dofs, rows, n_rows=n_rows)
 
     def _bind_band(self, winding, names) -> None:
         """Check the band (air: mu_dc 1 and no sigma_dc, overridable; no hysteresis, saturation or remanence, no coil,

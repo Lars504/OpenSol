@@ -4,12 +4,14 @@ the g0 table (photothermal.add_heat). No cupy at module level."""
 
 from ...core import time_estimate as te
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
-from ...core.memory_estimate import MemoryEstimate, host_real_lu_bytes
+from ...core.memory_estimate import MemoryEstimate
 from ...fem.object_surfaces import selected_facets
-from ...model.definition_helpers import coupled_optical_name, evaluates_to, merged_materials
+from ...model.definition_helpers import coupled_optical_name, element_order, evaluates_to, merged_materials
 from ...model.definition_quantum import LIGHT_HEATING_FEATURE, light_is_absorbed
 from ...model.schema import FeatureType, Issue, Param, feature_path, refusal_issue, resolve_values
-from .definition_common import OPTOMECHANICAL_STUDIES, _solid_settings, modal_resonance_count, solid_scalar_dofs
+from ...solvers.direct_estimates import mesh_superlu_bytes
+from .definition_common import (OPTOMECHANICAL_STUDIES, _solid_settings, modal_resonance_count, solid_part,
+                                solid_scalar_dofs)
 
 _COUPLING_FEATURE = 'optomechanical_coupling'
 CLAMP_FEATURES = ('fixed', 'fixed_domain')        # supports that hold every component: attached to something large
@@ -211,15 +213,17 @@ def _validate(vctx, physics_spec, feature_spec, values):
 
 # ---- estimates ----
 def _memory(values, n_selected_cells, mesh, context):
-    """Host items (heuristic, uncalibrated): the thermal operators of the solid's scalar dofs and one complex factor."""
+    """Host items (uncalibrated): the thermal operators of the solid's scalar dofs and one complex factor (counted)."""
     if values.get('absorption_rate') == 0.0:
         return MemoryEstimate.from_items()
-    unknowns = solid_scalar_dofs(context.spec, mesh, _solid_settings(context, context.physics_spec))
-    dimensions = 3 if mesh.kind == TETRAHEDRON_MESH else 2
+    settings_values = _solid_settings(context, context.physics_spec)
+    unknowns = solid_scalar_dofs(context.spec, mesh, settings_values)
     return MemoryEstimate.from_items(host_items=(
         ('heat of the light: thermal operators (conductance, capacity, complex sum)',
          4 * 12 * _MESH_ENTRIES[mesh.kind] * unknowns),
-        ('heat of the light: one complex factor (heuristic)', 2 * host_real_lu_bytes(unknowns, dimensions))))
+        ('heat of the light: one complex factor (counted fill)', mesh_superlu_bytes(
+            mesh, element_order(settings_values), unknowns, _MESH_ENTRIES[mesh.kind] * unknowns,
+            part=solid_part(context.spec, mesh, settings_values), complex_values=True))))
 
 
 def light_heating_time(settings_values, mesh, context):

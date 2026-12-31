@@ -5,10 +5,10 @@ from dataclasses import replace
 
 from ...core import time_estimate as te
 from ...core.constants import TRIANGLE_MESH
-from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_CSR_ENTRY_BYTES, host_lu_bytes,
-                                    host_real_lu_bytes)
+from ...core.memory_estimate import COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_CSR_ENTRY_BYTES
 from ...model.definition_helpers import frequency_sweep_counts, reduced_sweep_memory_items
 from ...model.schema import FREQUENCY_RESPONSE_STUDY, FeatureType, Issue, feature_path
+from ...solvers.direct_estimates import mesh_superlu_bytes
 from .definition_common import LOSS_PROPERTIES, frequency_probe_feature
 from .definition_structural_dynamics import time_function, time_param
 from .materials import OPTIONAL_LOSS_SCHEMA
@@ -82,17 +82,17 @@ def _damped(context, settings_values) -> bool:
                 or context.material_sets('mechanical_loss_factor'))
 
 
-def response_memory_items(what, context, settings_values, unknowns, entries, scale) -> tuple:
+def response_memory_items(what, context, settings_values, mesh, unknowns, entries, components) -> tuple:
     """Host items of the harmonic system: the scaled K, L, M, C and the operator (full and free dofs), its SuperLU
-    factor (2D heuristic x scale) and a reduced sweep's basis; () for the other studies."""
+    factor (counted, P1 of so many components) and a reduced sweep's basis; () for the other studies."""
     if context.spec.study.type != FREQUENCY_RESPONSE_STUDY:
         return ()
-    kind, entry_bytes, lu_bytes = (('complex', COMPLEX128_CSR_ENTRY_BYTES, host_lu_bytes)
-                                   if _damped(context, settings_values) else
-                                   ('real', FLOAT64_CSR_ENTRY_BYTES, host_real_lu_bytes))
+    damped = _damped(context, settings_values)
+    kind, entry_bytes = ('complex', COMPLEX128_CSR_ENTRY_BYTES) if damped else ('real', FLOAT64_CSR_ENTRY_BYTES)
     return ((f'{what}: scaled K, loss, M, C and {kind} operator (host CSR)',
              (8 * FLOAT64_CSR_ENTRY_BYTES + 3 * entry_bytes) * entries),
-            (f'{what}: {kind} SuperLU factor of a frequency (host heuristic)', scale * lu_bytes(unknowns, 2)),
+            (f'{what}: {kind} SuperLU factor of a frequency (host, counted fill)', mesh_superlu_bytes(
+                mesh, 1, unknowns, entries, components, complex_values=damped)),
             *reduced_sweep_memory_items(context, unknowns, entries))
 
 

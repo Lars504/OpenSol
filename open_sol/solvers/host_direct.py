@@ -305,7 +305,7 @@ def factor_label(name) -> str:
 def front_stack_share(cube=64) -> float:
     """Largest front stack of a multifrontal LDL^T over its factor entries for the nested dissection of a cube of
     cube^3 unknowns cut in halves along its longest side (all six faces of every inner box border: the count of
-    direct_estimates.box_dissection_entries): a front holds its separator and border, S + B, and is assembled while the
+    core.factor_count.box_dissection_entries): a front holds its separator and border, S + B, and is assembled while the
     border blocks of both halves wait; the second half runs while the first one's block waits."""
     @functools.lru_cache(maxsize=None)
     def box(sides, faces):   # faces: how many of the two faces normal to each side are borders
@@ -361,11 +361,11 @@ def factor_host_bytes(n_unknowns, dimensions=2, complex_values=True, symmetric=F
                       counted_triangle_entries=None, library='pardiso') -> int:
     """Host bytes of the values of a factor of `library` (any host direct name; MUMPS: its fronts and relaxation too):
     counted_triangle_entries of one factor triangle, by default those of a scalar +-1 cell operator on a square / cube
-    of n_unknowns cells (direct_estimates.grid_factor_entries); solver_host_bytes comes on top."""
+    of n_unknowns cells (core.factor_count.grid_factor_entries); solver_host_bytes comes on top."""
     from ..core import memory_estimate
     n_unknowns = int(n_unknowns)
     if counted_triangle_entries is None:
-        from .direct_estimates import grid_factor_entries   # imports this module at module level
+        from ..core.factor_count import grid_factor_entries
         counted_triangle_entries = grid_factor_entries(n_unknowns, dimensions)
     superlu = memory_estimate.host_counted_lu_bytes(counted_triangle_entries, n_unknowns)
     if not complex_values:

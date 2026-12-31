@@ -47,6 +47,7 @@ from ...core.damped_iteration import DampingSettings
 from ...core.model_check import STRICT
 from ...fem.assembly import assemble_edge_load, assemble_load, nodal_average, pattern_sum
 from ...fem.diffusion import floating_region_count, ring_dof_locations, window_face_edges
+from ...fem.dissection import expect_order, solved_rows
 from ...fem.dofs import lagrange_dofs
 from ...fem.elasticity import CENTROID, local_dof_points
 from ...fem.elements import lagrange_basis
@@ -578,6 +579,7 @@ class MagneticFEMSystem:
             raise ValueError(f'{self.label()}: every vector-potential dof is held, nothing is solved')
         self._fixed_values = fixed_value[self._fixed]
         self.reduction = None if self.periodic is None else self.periodic.reduction(self._free)
+        self.expect_order(self.linear_solver)
         self._linear_matrix = None
         self.operator_dirty = False
 
@@ -1005,6 +1007,14 @@ class MagneticFEMSystem:
         laws = [self.constitutive(block.elements, block_flux, tangent=False) for block, block_flux
                 in zip(self.blocks, flux)]
         return flux, None, [law[0] for law in laws], [law[2] for law in laws]
+
+    def expect_order(self, runtime, border=0) -> None:
+        """The counted elimination order (fem.dissection) of the free operator, alone and with `border` rows behind,
+        for a runtime's SuperLU."""
+        rows = solved_rows(self.dofs.n_dofs, self._free, self.reduction)
+        n_field = int(rows.max(initial=-1)) + 1
+        for n_rows in {n_field, n_field + border}:
+            expect_order(runtime, self.dofs, rows, n_rows=n_rows)
 
     def check_anchors(self, reduced) -> None:
         """Planar only (the axisymmetric A / r term anchors every region): a free region of row sums ~0 is singular."""
