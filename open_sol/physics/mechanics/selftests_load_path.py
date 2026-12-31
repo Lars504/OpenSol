@@ -479,7 +479,7 @@ LOAD_PATH_CASES = (
         description=('A load_path study of a shallow two-bar truss with a constant part of the load: points, limit '
                      f'loads and support reactions against the exact curve ({_TRUSS_TOLERANCE:g}), stability, the stop '
                      'at a probe value; a bent beam in space against the ordinary static solve before its limit '
-                     'point, with its reactions; a coupled temperature alone is no load to raise. error = number of '
+                     'point, with its reactions; a coupled temperature alone is nothing to raise by default. error = number of '
                      'failed sub-checks, tolerance 0.'),
         specs=_truss_specs, check=_check_truss),
     SelfTestCase(
