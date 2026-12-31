@@ -55,7 +55,8 @@ def _solve_buckling_snapshots(session, solved, values, recorder, live, emit, con
 
     return _numbered_snapshots(session, solved, solve, lambda solver, number: solver.select_buckling_mode(number),
                                _reselect_first_mode, 'buckling mode', 'buckling solve', recorder, live, emit, control,
-                               service, solve_phase=EIGEN_SOLVE_PHASE, select_phase=SELECT_RESONANCE_PHASE)
+                               service, solve_phase=EIGEN_SOLVE_PHASE, select_phase=SELECT_RESONANCE_PHASE,
+                               mode_shapes=True)
 
 
 def _validate_buckling(vctx, values):

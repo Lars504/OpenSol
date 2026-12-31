@@ -27,19 +27,21 @@ from ..model.analytic import (CURVE_RESULT_KINDS, FFT_SERIES, RATIO_SERIES, band
 from ..model.field_data import CUTS_ARE_SAMPLED, finer_picture
 from ..model.interface_sampling import interface_line_profile, line_curve_field_keys, projected_info
 from ..model.parameter_study import histogram_xy
+from ..io.run_status import read_run_status, run_status_lines
 from ..model.scene_3d import build_scene, object_cut_targets
 from ..model.schema import get_registry
 from ..model.session import VOLUME_MAX_BYTES, analysis_data, display_data
 from ..model.study import LogEvent, not_solved_text, release_session, sweep_value_spec
 from ..model.study_sectors import ordered_sector_specs
 from ..model.surrogate_study import surrogate_from_report
-from ..viz.common import line_profile
+from ..viz.common import line_profile, plane_text
 from ..viz.film_figure import film_pictures, save_film_figure
 from ..viz.film_scene import FilmScene
 from ..viz.result_plots import (VECTOR_STYLES, far_field_wavelengths, save_field_figure, save_line_profile_figure,
                                 save_result_figure)
 from .common import (_dft_intensity_stack, _dft_max_intensity, _error_text, _host_field_record, _log_line,
                      _save_scene_figure)
+from .field_pictures import holds_values, picture_entries, picture_names, shown_cuts
 from .pages import ResultsPages, flow_label, flow_plan, flow_vectors
 
 _BUILD_SEQUENCE = itertools.count(1)   # build order of live Results (leak check on close)
@@ -52,11 +54,11 @@ _OUTCOME_TEXT_LENGTH = 400              # characters of a run's message that an 
 
 
 def _scene_figure_jobs(results):
-    """[('scene_3d', render(key, path))] of a 3D run: Results.scene_figure of the first saved field (objects only
-    without one); [] in 2D."""
+    """[('scene_3d', render(key, path))] of a 3D run: Results.scene_figure of the first saved field with a cut to show
+    (objects only without one); [] in 2D."""
     if results.spec is None or results.spec.domain.size_z is None:
         return []
-    field = next(iter(results._data.fields), None)
+    field = next((key for key in results._data.fields if shown_cuts(results, key)[0]), None)
     return [('scene_3d', lambda key, path: results.scene_figure(path, field=field))]
 
 
@@ -126,6 +128,7 @@ class Results(ResultsPages):
         self._log_start = time.perf_counter() if log_start is None else log_start
         self._left_out = {}                 # result key -> why the run summary has no such result (reason text)
         self._told_unfinished = False       # _check_solved has warned
+        self._cut_targets = None            # scene_3d.object_cut_targets of the built model
         self._is_sweep_value = False        # made by sweep_value_results: fields without feature results
         self.build_sequence = None
         if session is not None:
@@ -134,9 +137,14 @@ class Results(ResultsPages):
 
     @staticmethod
     def load(path) -> 'Results':
-        """CPU-only Results of a saved run directory (FileNotFoundError without summary.json)."""
+        """CPU-only Results of a saved run directory (FileNotFoundError without summary.json). A RuntimeWarning if
+        a later run in that directory is still under way or ended without a report: these are the earlier results."""
         directory = Path(path)
         data = load_results(directory)
+        run_status = read_run_status(directory)
+        if run_status is not None:
+            warnings.warn(f"{directory}: {'; '.join(run_status_lines(run_status, log=False))}", RuntimeWarning,
+                          stacklevel=2)
         return Results(data.summary.get('status', 'unknown'), data.spec, directory, None, None,
                        list(data.log_lines), data=data)
 
@@ -542,8 +550,9 @@ class Results(ResultsPages):
         derived_series = data.summary.get('derived_series')
         xy_with_series = {key for key, result in data.results.items()
                           if series and result.get('kind') == 'xy' and series in result.get('series', {})}
-        return ([(key, lambda path, key=key: self._field_figure(key, path, vectors=field_vectors[key]))
-                 for key in data.fields if key not in replaced]
+        return ([(name, lambda path, key=key, cut=cut: self._field_figure(key, path, vectors=field_vectors[key],
+                                                                           cut=cut))
+                 for key in data.fields if key not in replaced for name, cut in self._field_pictures(key)]
                 + [(key, lambda path, key=key: self._result_figure(
                     key, path, series=series if key in xy_with_series else None))
                    for key, result in data.results.items() if result.get('kind') != 'film_view']
@@ -565,6 +574,13 @@ class Results(ResultsPages):
                    for curve in line_curves]
                 + [(stem, lambda path, stem=stem, render=render: render(stem, path))
                    for stem, render in _scene_figure_jobs(self)])
+
+    def _field_pictures(self, key):
+        """[(figure name, FieldData of the cut)] of the 3D field `key` (api.field_pictures); [(key, None)] in 2D."""
+        if self.spec is None or self.spec.domain.size_z is None:
+            return [(key, None)]
+        cuts = shown_cuts(self, key)[0]
+        return list(zip(picture_names(key, cuts), cuts)) or [(key, None)]   # _field_figure says why there is none
 
     def _film_figure_jobs(self):
         """[(figure stem '<physics>.film_view_<picture>', result key, picture)] of the helium films."""
@@ -634,8 +650,9 @@ class Results(ResultsPages):
         return derived_curve_plots(self.spec.derived_curves, self._cached_result, self._built_parameters())
 
     def figure(self, what, path, title='', freq_index=None, series=None, vectors=None) -> str:
-        """PNG (viz.result_plots) of a field ('physics.component' or a unique component; fields win) or a feature
-        result 'physics.feature' (freq_index: DFT frequency, default the brightest; series: only that series of an xy
+        """PNG (viz.result_plots) of a field ('physics.component' or a unique component; fields win; in 3D its
+        first cut, another one by the name figures=True gives it, 'physics.component_x_2.5um') or a feature result
+        'physics.feature' (freq_index: DFT frequency, default the brightest; series: only that series of an xy
         result). A helium film's result 'physics.film_view' has several pictures (viz.film_figure.film_pictures):
         'physics.film_view_thickness' (the plain name too), '.._flow', '.._wave_<number>', '.._time'. The format
         follows the path's suffix (.png, .svg, .pdf); returns the path. vectors (2D Cartesian field figures):
@@ -653,6 +670,11 @@ class Results(ResultsPages):
             raise ValueError(f'vectors applies to field figures, not to the result {what!r}')
         if what in self.result_names():
             return self._result_figure(what, path, title, freq_index, series)
+        for key in self.field_names() if vectors is None else ():
+            if what.startswith(f'{key}_'):
+                cut = dict(self._field_pictures(key)).get(what)
+                if cut is not None:
+                    return self._field_figure(key, path, title, cut=cut)
         film, found, picture = what.partition('.film_view_')
         if found and f'{film}.film_view' in self.result_names():
             if freq_index is not None or series is not None:
@@ -664,9 +686,9 @@ class Results(ResultsPages):
 
     def scene_figure(self, path, field=None, physics=None, planes=None, z_stretch=1.0, view=None) -> str:
         """3D models: api.scene_figure of the run's model (built parameters) with field (name as in field(); None =
-        objects only) on cut planes in one colour scale: live, planes [(axis, position [m])] (default an x, y and z cut
-        through the structure: _default_cut_planes); closed / loaded, the saved mid-height z cut plus the stored cuts
-        of a last snapshot at the same time."""
+        objects only) on cut planes in one colour scale: live, planes [(axis, position [m])] (default the stored cuts
+        and, on the other axes, a cut through the structure); closed / loaded, the planes of its figures
+        (api.field_pictures) and a saved z cut that holds the field."""
         if self.spec is None:
             raise ValueError('scene_figure needs the model spec of the run (missing from this run directory)')
         if self.spec.domain.size_z is None:
@@ -681,7 +703,9 @@ class Results(ResultsPages):
         material objects not spanning the window along it (scene_3d.object_cut_targets), else the window middle."""
         targets, mirrored_hi = {}, {}
         if self.spec is not None:
-            targets = object_cut_targets(build_scene(self.spec, self._built_parameters(), get_registry()))
+            if self._cut_targets is None:
+                self._cut_targets = object_cut_targets(build_scene(self.spec, self._built_parameters(), get_registry()))
+            targets = self._cut_targets
             matches = self._field_matches(name, physics) if name is not None else []
             if len(matches) == 1 and self.spec.domain.coordinates == 'cartesian':
                 for face in mirror_faces(self._state_spec(), matches[0].partition('.')[0]):
@@ -715,23 +739,28 @@ class Results(ResultsPages):
         """FieldData cuts of scene_figure (see there); ValueError when none is available."""
         if self.is_live:
             if planes is None:
-                planes = self._default_cut_planes(name, physics)
+                planes = self._shown_planes(self._field_matches(name, physics)[0])
             return [display_data(self.session.with_picture(self.field(name, physics, plane=tuple(plane))))
                     for plane in planes]
         if planes is not None:
             raise ValueError('planes= needs live Results (saved fields are the mid-height z cut; the study '
                              'stored_cuts planes come with the snapshots)')
-        field_planes = [self._stored_picture(self._field_matches(name, physics), self.field(name, physics))]
-        stored = self._stored_snapshots()
-        same_state = bool(stored) and stored[-1].time == field_planes[0].time   # never mix times in one picture
-        for cut in stored[-1].cuts if same_state else ():
-            matches = self._field_matches(name, physics, list(cut))
-            if len(matches) == 1:
-                field_planes.append(display_data(cut[matches[0]]))   # a figure of what is shown
-        field_planes = [field_data for field_data in field_planes if field_data.plane is not None]
-        if not field_planes:
+        saved = self.field(name, physics)
+        key = f'{saved.physics}.{saved.component}'
+        cuts = [cut for cut in shown_cuts(self, key)[0] if cut.plane is not None]
+        if all(cut.plane[0] != 'z' for cut in cuts) and saved.plane is not None and holds_values(saved):
+            cuts.insert(0, self._stored_picture([key], saved))
+        if not cuts:
             raise ValueError(f'no saved cut plane of field {name!r} (an older run directory without plane records)')
-        return field_planes
+        return cuts
+
+    def _shown_planes(self, key):
+        """Live cuts of the 3D field `key` in a scene or page: the planes of its figures (api.field_pictures) and, on
+        every other axis, the cut through the structure."""
+        planes = [(plane[0], float(plane[1])) for entry in picture_entries(self, key) if not entry['outside']
+                  for plane in [entry['plane']]]
+        axes = {axis for axis, _ in planes}
+        return sorted([*planes, *(plane for plane in self._default_cut_planes(key) if plane[0] not in axes)])
 
     def save(self, path, save_arrays=True) -> Path:
         """Write summary.json, log.txt, model.json and (save_arrays) results.npz into the directory path, copying the
@@ -941,9 +970,10 @@ class Results(ResultsPages):
             return self.session.snapshots
         return self._data.snapshots
 
-    def _field_figure(self, key, path, title='', vectors=None):
-        """Field PNG from the host cache (else fetched live); default title the field label and time label, as the
-        GUI; vectors: 'streamlines' / 'arrows' of the field's in-plane vector (figure)."""
+    def _field_figure(self, key, path, title='', vectors=None, cut=None):
+        """Field PNG from the host cache (else fetched live), in 3D of cut (default the first of _field_pictures);
+        default title the field label, time label and cut plane; ValueError without a finite value to draw; vectors:
+        'streamlines' / 'arrows' of the field's in-plane vector (figure)."""
         def field_data(field_key):
             record = self._data.fields.get(field_key)
             if record is None:
@@ -953,7 +983,18 @@ class Results(ResultsPages):
             return record.field_data()
 
         several_meshes = self.spec is not None and len(self.spec.used_meshes()) > 1   # S7.2: name the field's mesh
-        shown = self._stored_picture([key], field_data(key))
+        if cut is None and self.spec is not None and self.spec.domain.size_z is not None:
+            self._check_solved(key.partition('.')[0])
+            cuts, beside = shown_cuts(self, key)
+            if not cuts:
+                raise ValueError(f"no saved cut plane holds a value of {key!r}"
+                                 + (f" ({', '.join(plane_text(plane) for plane in beside)})" if beside else '')
+                                 + ': give the study stored_cuts through the objects that hold it, and run again')
+            cut = cuts[0]
+        shown = self._stored_picture([key], field_data(key) if cut is None else cut)
+        if not np.any(np.isfinite(shown.values)):
+            where = '' if shown.plane is None else f' on the cut {plane_text(shown.plane)}'
+            raise ValueError(f'{key!r} has no finite value{where}: nothing to draw')
         if vectors is None:
             return save_field_figure(shown, path, title=title, show_mesh=several_meshes)
         if vectors not in VECTOR_STYLES:
@@ -1047,7 +1088,7 @@ class Results(ResultsPages):
         profile = self._line_profile(curve, parameters)
         curve_distance, curve_values = line_curve(curve.expression, parameters, profile.start, profile.end,
                                                   z=profile.height)
-        return save_line_profile_figure(profile.distance, profile.samples, profile.info.label, profile.info.unit,
+        return save_line_profile_figure(profile.distance, profile.samples, profile.info.label, profile.info.shown_unit,
                                         path, title=profile.title, curves=[(curve.name, curve_distance, curve_values)])
 
     def _line_profile(self, curve, parameters):

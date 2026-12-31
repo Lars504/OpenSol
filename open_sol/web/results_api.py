@@ -455,7 +455,7 @@ class _ResultsRoutes:
                 spec = app.document.spec.copy()
         return {'available': True, 'physics': field.physics, 'component': field.component,
                 'shape': list(values.shape),
-                'extent': [float(value) for value in extent], 'axes': list(field.axes), 'unit': field.info.unit,
+                'extent': [float(value) for value in extent], 'axes': list(field.axes), 'unit': field.info.shown_unit,
                 'label': field.info.label, 'cmap': field.info.cmap,
                 'title': field_title(field, spec, _level_text(bridge, field, spec)),
                 'levels': field_color_levels(values if native is None else native.values, field.info.signed),

@@ -241,7 +241,7 @@ def field_title(field_data, spec, level_text='', reduction=_DISPLAY_GRID):
     reduction: the DisplayReduction of the shown image (a canvas view image's: view_image; default: the display grid's,
     canvas_scene.display_reduction), its reduction_text shown when a pixel shows several cells."""
     info = field_data.info
-    unit = f' ({info.unit})' if info.unit and info.unit != '1' else ''
+    unit = f' ({info.shown_unit})' if info.shown_unit not in ('', '1') else ''
     moment = field_moment(field_data)
     moment = f'  |  {moment}' if moment else ''
     mesh_name = field_mesh_name(field_data, spec) if several_meshes(spec) else ''
@@ -267,7 +267,7 @@ def field_readout(field_data, values, extent, native, x, y):
         n_x, n_y = values.shape
         value = values[min(int((x - x0) / (x1 - x0) * n_x), n_x - 1), min(int((y - y0) / (y1 - y0) * n_y), n_y - 1)]
     info = field_data.info
-    unit = f' {info.unit}' if info.unit and info.unit != '1' else ''
+    unit = f' {info.shown_unit}' if info.shown_unit not in ('', '1') else ''
     reduction = display_data(field_data).reduction
     reduced = f'  ({reduction_text(reduction)})' if reduction is not None and reduction.mode in DISPLAY_REDUCTIONS else ''
     return f'{info.label} = {float(value):.4g}{unit}{reduced}'

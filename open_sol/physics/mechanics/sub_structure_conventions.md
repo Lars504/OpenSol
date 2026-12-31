@@ -102,7 +102,10 @@ discretisations are in the module headers and are not repeated here.
 - A new signed output needs its `FieldInfo.parity`, else unfolding raises.
 - Tables the solid reports itself stay those of the drawn part (reactions, squeeze-film c / k). m_eff of the
   optomechanics and the Brillouin psd are those of the unfolded body (`mirror_factor` from `mirror_faces(ctx.spec)`).
-- The hold covers the window face only: the edge of a PML of another axis on the plane is traction free.
+- A mirror plane goes on through an elastic PML of other axes: `hold_in_layers` (Symmetry, a Roller on any mirror plane
+  of the model, a Roller with continue_in_pml) holds the mesh's outer face there, as the PEC mirrors of em_fdfd_3d on
+  tetrahedra do. Every other hold, load and the reaction regions keep the window face (`face_faces`, `face_edges`). A
+  new condition of a mirror plane must reach the layer too.
 - An outline facet inside an absorbing layer, on a periodic side, the axis or a mirror plane of the whole model is a cut
   through the body, not a surface. A new feature on object outlines takes its facets from
   `fem.object_surfaces.selected_facets` / `object_facets` and joins
@@ -387,6 +390,9 @@ discretisations are in the module headers and are not repeated here.
   `periodic_layout()` or `_static_correction`, never `operator` (the stretched pencil K) or `_solve_free` directly. Its
   factor is never handed to a pencil, which has another pattern. geometric_nonlinearity stays linear there: a phased or
   stretched pencil has no tangent form.
+- A mode with Q < 0, or a Q that follows the PML settings, in a plate or beam that runs into the shell: backward
+  evanescent guided waves grow in a strong layer (beta ~ 10 and more), in the whole model as in the reduced one. It is
+  no assembly error; a thicker layer cures it (triangles too).
 - Not built: stationary / time_dependent steps of a PML; geometric_nonlinearity in those of a periodic cell; piezoelectric with periodic axes plus a PML,
   stress_stiffening, driven Bloch cells or time steps (triangles have them).
 - Free bodies (triangles too): the rigid check counts motions (`n_rigid_motions`) instead of refusing. Static solves

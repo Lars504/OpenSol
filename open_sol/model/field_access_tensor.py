@@ -66,7 +66,7 @@ class TensorAccess(FieldAccess):
         windows, centres = self.domain.physical_window(), self.domain.cell_centers()
         u_index, v_index = (COORDINATE_AXES.index(axis) for axis in axes)
         return FieldData(physics, component, host_float32(device_values), self._plane_extent(plane),
-                         renderer.field_info(component), self.view.time, renderer.time_label(),
+                         self.field_info(physics, component), self.view.time, renderer.time_label(),
                          x_centers=np.array(centres[u_index][windows[u_index]]),
                          y_centers=np.array(centres[v_index][windows[v_index]]), plane=plane, axes=axes,
                          mesh=self.domain.mesh_name)
@@ -81,7 +81,7 @@ class TensorAccess(FieldAccess):
         their display_reduce reduction on the run backend before the host copy (mode None: the field's
         default_reduction; native_shape and reduction set)."""
         n_window_u, n_window_v = device_values.shape
-        info = renderer.field_info(component)
+        info = self.field_info(physics, component)
         native_shape = reduction = None
         if not self.domain.non_uniform and n_window_u * n_window_v <= max_pixels:
             values = host_float32(device_values)
@@ -121,7 +121,7 @@ class TensorAccess(FieldAccess):
             u_index, v_index, reduction = self._sample_indices(max_pixels, axes)
             values = host_float32(device_values[u_index[:, None], v_index[None, :]])
             native_shape = (int(n_window_u), int(n_window_v))
-        return FieldData(physics, component, values, self._plane_extent(plane), renderer.field_info(component),
+        return FieldData(physics, component, values, self._plane_extent(plane), self.field_info(physics, component),
                          self.view.time, renderer.time_label(), native_shape=native_shape, plane=plane, axes=axes,
                          mesh=self.domain.mesh_name, reduction=reduction)
 
@@ -158,8 +158,8 @@ class TensorAccess(FieldAccess):
                 values[inside] = self._nearest_samples(plane, [axis_cells[inside] for axis_cells in cells])
                 for axis_centres, centres_all, window, axis_cells in zip(centres, all_centres, windows, cells):
                     axis_centres[inside] = centres_all[window.start + axis_cells[inside]]
-        return LineProfile(physics, component, distance, values, centres, start, end, renderer.field_info(component),
-                           self.view.time, renderer.time_label())
+        return LineProfile(physics, component, distance, values, centres, start, end,
+                           self.field_info(physics, component), self.view.time, renderer.time_label())
 
     def _nearest_samples(self, plane, cells):
         """float64 values of the window cells (x, y, z index arrays), one device plane per z layer."""
@@ -203,7 +203,7 @@ class TensorAccess(FieldAccess):
         values = np.empty(window_shape, dtype=np.float32)
         for layer in range(window_shape[2]):
             values[:, :, layer] = to_host(plane('z', layer))
-        return VolumeData(physics, component, values, self._volume_centres(), renderer.field_info(component),
+        return VolumeData(physics, component, values, self._volume_centres(), self.field_info(physics, component),
                           self.view.time, renderer.time_label())
 
     def field_range(self, physics, component, plane):
@@ -734,7 +734,7 @@ class MappedAccess(TensorAccess):
         """The containing-cell image with the cells whose drawing-plane centres lie in each pixel reduced into it by
         mode (None: the field's default_reduction; _mapped_field_data)."""
         if mode is None:
-            mode = default_reduction(renderer.field_info(component))
+            mode = default_reduction(self.field_info(physics, component))
         return self._mapped_field_data(physics, component, renderer, device_values, max_pixels, plane, mode)
 
     def _sampled_data(self, physics, component, renderer, device_values, max_pixels, plane, axes):
@@ -747,7 +747,7 @@ class MappedAccess(TensorAccess):
         cells). Above STORED_MAPPED_CELLS cells (without `cells`) the two pictures only."""
         renderer = self.view.renderer(physics)
         device_values, plane, _axes = self._plane_field(renderer, component, plane)
-        info = renderer.field_info(component)
+        info = self.field_info(physics, component)
         if not cells and device_values.size > STORED_MAPPED_CELLS:
             return self._mapped_field_data(physics, component, renderer, device_values, int(max_pixels), plane,
                                            default_reduction(info), samples=True)
@@ -835,7 +835,7 @@ class MappedAccess(TensorAccess):
         each pixel also takes the cells whose drawing-plane centres lie in it (a one-cell peak survives; 'mean' weighted
         by the cells' areas); samples (with mode): the containing-cell values with that reduction as their display image
         (FieldData.display) when a pixel holds several cell centres."""
-        grid, info = self._mapped_grid(), renderer.field_info(component)
+        grid, info = self._mapped_grid(), self.field_info(physics, component)
         cells = host_float32(device_values)
         (shape, reduction), values = grid.picture_shape(max_pixels), grid.picture(cells, max_pixels)
         field_data = FieldData(physics, component, values, self.domain_map.extent(), info,
@@ -854,8 +854,8 @@ class MappedAccess(TensorAccess):
         """FieldData of window values on the polar / spherical cells themselves (MappedGrid.native_field; a sector: its
         z cut `plane`)."""
         return self._mapped_grid().native_field(physics, component, host_float32(device_values),
-                                                renderer.field_info(component), self.view.time, renderer.time_label(),
-                                                plane, self.domain.mesh_name)
+                                                self.field_info(physics, component), self.view.time,
+                                                renderer.time_label(), plane, self.domain.mesh_name)
 
 
 class LineAccess(MappedAccess):
@@ -880,7 +880,7 @@ class LineAccess(MappedAccess):
         y_centers [0] (the x axis), extent the DomainMap strip, so line profiles along y = 0 read the cells."""
         x_centres, _ = self._mapped_centres()
         return FieldData(physics, component, host_float32(device_values), self.domain_map.extent(),
-                         renderer.field_info(component), self.view.time, renderer.time_label(),
+                         self.field_info(physics, component), self.view.time, renderer.time_label(),
                          x_centers=np.array(x_centres[:, 0], dtype=np.float64), y_centers=np.zeros(1),
                          mesh=self.domain.mesh_name)
 

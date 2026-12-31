@@ -175,7 +175,7 @@ WAVELENGTH_UNIT = (1e-9, 'nm')   # (scale [m], unit) of every wavelength axis an
 
 def _field_label(info):
     """Colour-bar label of a FieldInfo: 'label (unit)', unit dropped when dimensionless."""
-    return _with_unit(info.label, info.unit)
+    return _with_unit(info.label, info.shown_unit)
 
 
 def _field_title(renderer, info):

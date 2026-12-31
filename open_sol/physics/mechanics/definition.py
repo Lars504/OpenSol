@@ -51,10 +51,12 @@ from .definition_dynamics import (DYNAMICS_PARAMS, SCALARS_HELP, dynamics_issues
                                  steps_in_time, time_values, timed, with_dynamics_memory, with_dynamics_time)
 from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, OUTLINE_SHARE,
                                 FORMULATION_PARAM, GEOMETRIC_NONLINEARITY_PARAMS, INITIAL_STRESS_PROPERTIES,
+                                LAYER_EDGE_TEXT,
                                 LOSS_PROPERTIES, MATERIAL_PROPERTIES, MODAL_STUDIES, PHOTOELASTIC_P44_PARAM,
                                 PIEZO_MATERIAL_PROPERTIES, PML_FACE_CONSEQUENCE, PYROELECTRIC_PROPERTIES,
                                 RIGID_CONNECTOR_FEATURE, ROLLER_FEATURES,
                                 STIFFNESS_TENSOR_PROPERTIES, STRESS_STIFFENING_PARAM, SUPPORT_FEATURES,
+                                STRONG_LAYER_TEXT, CONTINUE_IN_PML_PARAM, hold_in_layers, roller_layer_issues,
                                 SYMMETRY_FEATURE, SYMMETRY_HELP,
                                 TED_MATERIAL_PROPERTIES, VISCOELASTIC_PROPERTIES, apply_body_force,
                                 apply_temperature_change, background_context, displacement_param,
@@ -64,7 +66,7 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, OUTLINE_SHA
                                 mixed_formulation, modal_kept_count, modal_resonance_count, modal_study_issues,
                                 model_mirror_issues, nonlinear_state_infos, outer_faces, piezo_material_issues,
                                 pyroelectric_solid_issues,
-                                pml_crossing_issues, pml_sweep_issues, prestress_issues, register_support,
+                                pml_sweep_issues, prestress_issues, register_support,
                                 resonance_table_feature, shown_state_count, solid_linear_solver, solid_outline_edges,
                                 solid_scalar_dofs, solid_share, solid_study, static_background,
                                 stiff_material_names, stiffness_follows_state, support_holders, support_result,
@@ -370,7 +372,8 @@ def _pml_params():
               '(not modal). beta is frequency independent, so absorption weakens below target_frequency (R^(f / '
               'target) at f). Shown fields in the ring are not physical. stress_stiffening treats the ring as an '
               'unstretched elastic continuation, clamped outside (its K_sigma stretched like K). Supports and loads '
-              'stay off this face; not on x_lo of an axisymmetric solid (the axis).'),
+              'stay off this face; a Symmetry plane that meets it goes on through the ring; not on x_lo of an '
+              'axisymmetric solid (the axis).'),
         tip=(f'Adds a perfectly matched layer (PML) on {face}: an absorbing layer, as if the solid continued '
              'forever there.\n\nGives each resonance a radiation quality factor, or lets a driven vibration radiate '
              'away without echo. Only for an eigenfrequency or frequency response study on a triangle mesh.'))
@@ -385,7 +388,8 @@ def _pml_params():
                        min_exclusive=True, max=1.0,
                        help='Round-trip reflection of the elastic PML for the fastest wave at the target frequency '
                             '(beta = 3 ln(1 / R) c / (2 omega_t w)); slower waves are absorbed more. Too small a value '
-                            'steepens the profile, which the discretisation reflects: 1e-4 to 1e-8 typical.',
+                            'steepens the profile, which the discretisation reflects: 1e-4 to 1e-8 typical. '
+                            + STRONG_LAYER_TEXT,
                        tip='Fraction of a wave that returns after crossing the absorbing layer and back: smaller '
                            'absorbs better, but too small a value reflects at the layer itself.\n\n1e-6 is typical.')
     return faces + (cells, reflection)
@@ -459,9 +463,11 @@ def _hold_selection(ctx, solver, selection, u_x, u_y, u_z):
 
 
 def _apply_roller(ctx, solver, feature_spec, values, selection):
-    """Normal displacement 0 on the selected outer faces (u_x on x faces, u_y on y faces)."""
+    """Normal displacement 0 on the selected outer faces (u_x on x faces, u_y on y faces); a mirror plane also inside an
+    elastic PML ring that crosses it (hold_in_layers), outside the reaction region."""
     masks = [solver.hold_face(face, u_x=0.0) if face in ('x_lo', 'x_hi') else solver.hold_face(face, u_y=0.0)
              for face in selection.outer_faces]
+    hold_in_layers(ctx, solver, values, selection.outer_faces)
     return _support(solver, feature_spec, union_masks(masks))
 
 
@@ -693,8 +699,7 @@ _GPS_TERM_AXES = {1: 'x', 2: 'y'}   # generalized plane strain terms h_1 = x - x
 
 def _validate_symmetry(vctx, physics_spec, feature_spec, values):
     """symmetry: the shared solid rules (definition_common.symmetry_issues; mirror_feature_issues refuses x_lo / x_hi
-    of geometry axisymmetric), then an error for a generalized plane strain bending term varying across the plane and a
-    warning for an elastic PML (triangles) on a face meeting it."""
+    of geometry axisymmetric), then an error for a generalized plane strain bending term varying across the plane."""
     issues = symmetry_issues(vctx, physics_spec, feature_spec, SOLID_MECHANICS.settings, FACES,
                              STIFFNESS_TENSOR_ARRAYS)
     settings = vctx.values(SOLID_MECHANICS.settings, physics_spec.settings)
@@ -713,9 +718,15 @@ def _validate_symmetry(vctx, physics_spec, feature_spec, values):
                                                'unfolded body is even: set bending to '
                                                f"'{keep}' (the moments and the axial force stay those of the drawn "
                                                'part)'))
-    if on_triangles(vctx, physics_spec):
-        issues.extend(pml_crossing_issues(path, faces, _pml_faces(settings)))
     return issues
+
+
+def _validate_roller(vctx, physics_spec, feature_spec, values):
+    """roller: warning where an elastic PML ring crosses a face the hold does not follow (roller_layer_issues)."""
+    settings = vctx.values(SOLID_MECHANICS.settings, physics_spec.settings)
+    if not settings or not on_triangles(vctx, physics_spec):
+        return []
+    return roller_layer_issues(vctx, physics_spec, feature_spec, values, FACES, _pml_faces(settings))
 
 
 def _segment_plane_issues(vctx, physics_spec, own_mirrors):
@@ -2588,9 +2599,11 @@ _FREQUENCY_PROBE_2D = replace(_FREQUENCY_PROBE_BASE, description=_FREQUENCY_PROB
 _FEATURES = (
     FeatureType('fixed', 'Fixed', 'boundary_condition', 'boundary', result_kind='table',
                 summary='Clamps the selected edges: they cannot move in any direction.',
-                description=f'u_x = u_y = 0 (and u_z of guided modes). {_OUTLINE_TEXT} {_SUPPORT_RESULT_TEXT}',
+                description=f'u_x = u_y = 0 (and u_z of guided modes). {_OUTLINE_TEXT} {LAYER_EDGE_TEXT} '
+                            f'{_SUPPORT_RESULT_TEXT}',
                 apply=_apply_fixed, result=_support_result, grids=_BOTH_GRIDS),
-    FeatureType('roller', 'Roller', 'boundary_condition', 'boundary', allow_interior=False, result_kind='table',
+    FeatureType('roller', 'Roller', 'boundary_condition', 'boundary', allow_interior=False,
+                params=(CONTINUE_IN_PML_PARAM,), result_kind='table',
                 summary='Lets the selected domain edges slide along themselves but not move away from or into the '
                         'domain. For a mirror-symmetric model use Symmetry, which holds the same and unfolds the '
                         'results.',
@@ -2598,7 +2611,7 @@ _FEATURES = (
                             'traction; u_z of guided modes free); the Symmetry feature holds the same and makes the '
                             'face a model mirror plane. Rollers on one x and one y face hold a solid. '
                             f'{_FACE_ONLY_TEXT} {_SUPPORT_RESULT_REF}',
-                apply=_apply_roller, result=_support_result, grids=_BOTH_GRIDS),
+                apply=_apply_roller, result=_support_result, validate=_validate_roller, grids=_BOTH_GRIDS),
     FeatureType(SYMMETRY_FEATURE, 'Symmetry', 'boundary_condition', 'boundary', allow_interior=False,
                 result_kind='table',
                 summary='Makes the selected domain edges mirror planes, so only half (or a quarter) of a structure '
@@ -2633,7 +2646,7 @@ _FEATURES = (
                 description='Prescribed u_x and / or u_y (and u_z = U_phi of an azimuthal_order m >= 1); an empty '
                             'component stays free (all empty: validation error; u_z of guided modes free). A later '
                             f'support on the same component sets its value (warning). {_OUTLINE_TEXT} '
-                            f'{_SUPPORT_RESULT_REF}',
+                            f'{LAYER_EDGE_TEXT} {_SUPPORT_RESULT_REF}',
                 apply=_apply_displacement, result=_support_result, validate=_validate_displacement,
                 grids=_BOTH_GRIDS),
     FeatureType('fixed_domain', 'Fixed (domain)', 'domain_condition', 'domain', result_kind='table',

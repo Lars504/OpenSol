@@ -117,7 +117,7 @@ class TetrahedraAccess(ElementAccess):
         u_index, v_index = (COORDINATE_AXES.index(name) for name in PLANE_AXES[axis])
         return FieldData(physics, component, values, (extent[2 * u_index], extent[2 * u_index + 1],
                                                       extent[2 * v_index], extent[2 * v_index + 1]),
-                         renderer.field_info(component), self.view.time, renderer.time_label(),
+                         self.field_info(physics, component), self.view.time, renderer.time_label(),
                          plane=(axis, float(centres[index])), axes=PLANE_AXES[axis], mesh=self.domain.mesh_name)
 
     def segment_profile(self, physics, component, start, end, sampling):
@@ -135,7 +135,7 @@ class TetrahedraAccess(ElementAccess):
         values[outside] = np.nan
         points[outside] = np.nan
         return LineProfile(physics, component, distance, values, tuple(points.T.copy()), start, end,
-                           renderer.field_info(component), self.view.time, renderer.time_label())
+                           self.field_info(physics, component), self.view.time, renderer.time_label())
 
     def volume(self, physics, component):
         """The sample lattice, one z plane at a time."""
@@ -145,7 +145,7 @@ class TetrahedraAccess(ElementAccess):
         for layer in range(window_shape[2]):
             values[:, :, layer] = self._plane(renderer, component, 'z', layer)
         centres = tuple(np.array(axis_centres) for axis_centres in self.domain.sample_centres)
-        return VolumeData(physics, component, values, centres, renderer.field_info(component), self.view.time,
+        return VolumeData(physics, component, values, centres, self.field_info(physics, component), self.view.time,
                           renderer.time_label())
 
     def cut_centers(self, axis):

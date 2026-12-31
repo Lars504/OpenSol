@@ -71,7 +71,8 @@ def export_field(field_data, path):
     plane = getattr(field_data, 'plane', None)   # duck-typed field objects without one: 2D
     axes = [str(axis) for axis in getattr(field_data, 'axes', ('x', 'y'))]   # side cuts: ['x', 'z'] / ['y', 'z']
     metadata = {'physics': field_data.physics, 'component': field_data.component, 'label': info.label,
-                'unit': info.unit, 'time': field_data.time, 'time_label': field_data.time_label,
+                'unit': info.unit, 'normalised': info.normalised, 'time': field_data.time,
+                'time_label': field_data.time_label,
                 'extent': list(extent), 'resampled': field_data.native_shape is not None,
                 'plane': None if plane is None else list(plane), 'axes': axes,   # 3D: [normal axis, position m]
                 'mesh': str(getattr(field_data, 'mesh', '') or '')}
@@ -121,7 +122,7 @@ def export_volume(volume, path):
     info = volume.info
     _write_npz(path, {'values': values, 'x_centers': centres[0], 'y_centers': centres[1], 'z_centers': centres[2]},
                {'kind': 'volume', 'physics': volume.physics, 'component': volume.component, 'label': info.label,
-                'unit': info.unit, 'time': volume.time, 'time_label': volume.time_label})
+                'unit': info.unit, 'normalised': info.normalised, 'time': volume.time, 'time_label': volume.time_label})
 
 
 def export_result(result, path):

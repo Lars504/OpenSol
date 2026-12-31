@@ -843,6 +843,19 @@ class SolidMechanicsFEMPhysics(DynamicSolid, PhysicsDriveHooks, FEMSolidCommon, 
         self._hold_axial(ids, u_z)
         return system.hold(ids, u_x, u_y, u_z)
 
+    def hold_mirror_layer(self, face: str) -> None:
+        """Hold the normal displacement at 0 where the line of a window face goes on through an elastic PML ring on
+        faces of the other axis (the mesh's outer edges there), so that the ring is mirrored as the window. Nothing
+        without such a ring, or on a PML face itself. hold_face keeps the window face and its reaction."""
+        if face not in FACES:
+            raise ValueError(f'unknown face {face!r}; expected one of {FACES}')
+        if not self.pml_faces or face in self.pml_faces:
+            return
+        system = self.system
+        line = system.global_ids_of_edges(np.asarray(self.domain.mesh.edge_tags[face], dtype=np.int64))
+        system.hold(np.setdiff1d(line, system.global_ids_of_edges(system.face_edges(face))),
+                    **{f'u_{face[0]}': 0.0})
+
     def hold_outline(self, edges, u_x=None, u_y=None, u_z=None):
         """hold_face on the dofs of an object's outline (mesh edges, the surface part: fem.object_surfaces);
         returns the held dof mask."""

@@ -75,10 +75,14 @@ class PDEEigenSolve:
     def summary(self) -> str:
         info = self.info
         found = ', '.join(f'{resonance.value.real:.6g}' for resonance in self.resonances[:6])
-        return (f"{len(self.resonances)} eigenvalue(s) of K x = lambda M x (M from {info['kind']}, "
-                f"{'symmetric shift-invert Lanczos' if info['symmetric'] else 'shift-invert Arnoldi'} about "
-                f"{info['shift']:.6g}, {info['unknowns']} unknowns, {info['applications']} operator applications): "
-                f'{found}')
+        return (f"{len(self.resonances)} eigenvalue(s) of K x = lambda M x (M from {info['kind']}) near "
+                f"{info['shift']:.6g}: {found}")
+
+    def solver_summary(self) -> str:
+        info = self.info
+        return (f"{info['unknowns']:,} unknowns "
+                f"({'symmetric shift-invert Lanczos' if info['symmetric'] else 'shift-invert Arnoldi'}, "
+                f"{info['applications']} operator applications)")
 
 
 def _release(factor) -> None:

@@ -45,12 +45,17 @@ class BucklingSolve:
     info: dict
 
     def summary(self) -> str:
-        """One line for the study log: modes found, the lowest load factor, dofs, factor and Lanczos counts."""
+        """The result, for the study log: modes found, the lowest load factor."""
         info = self.info
         lowest = f', lowest {self.modes[0].text()}' if info.get('constant_loads') and self.modes else (
             f', lowest load factor {self.modes[0].load_factor:.6g}' if self.modes else '')
-        return (f"{len(self.modes)} of {info['n_requested']} buckling modes{lowest}: {info['n_free']:,} free dofs "
-                f"(K factor {info['factor_seconds']:.3g} s, {info['operator_applications']} K^-1 K_sigma products in "
+        return (f"{len(self.modes)} of {info['n_requested']} buckling modes{lowest}")
+
+    def solver_summary(self) -> str:
+        """How it was solved: dofs, factor and Lanczos counts."""
+        info = self.info
+        return (f"{info['n_free']:,} free dofs (K factor {info['factor_seconds']:.3g} s, "
+                f"{info['operator_applications']} K^-1 K_sigma products in "
                 f"{info['eigen_seconds']:.3g} s, {info['eigenvalues_converged']} of {info['eigenvalues_requested']} "
                 f"eigenvalues, {info['negative']} negative / zero mu dropped)")
 
