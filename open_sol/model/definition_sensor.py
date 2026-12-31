@@ -11,8 +11,8 @@ import numpy as np
 
 from ..core.model_check import model_check_of
 from ..core.sensor_noise import SensorNoise, Table
-from .analytic import derived_curve_result, is_curve_source, split_curve_input, split_key
-from .expressions import ExpressionError, referenced_names
+from .analytic import derived_curve_result, derived_names, is_curve_source, split_curve_input, split_key
+from .expressions import ExpressionError
 from .schema import MESH_KINDS, FeatureType, Issue, Param, feature_path, resolve_values
 
 NOISE_FEATURE = 'noise_equivalent_input'
@@ -210,7 +210,7 @@ def needed_derived_values(spec, name):
         if derived.name in wanted:
             needed.append(derived)
             try:
-                wanted |= set(referenced_names(derived.expression))
+                wanted |= derived_names(derived)
             except ExpressionError:   # reported by the evaluation
                 continue
     return needed[::-1]

@@ -8,7 +8,7 @@ from dataclasses import replace
 from ...core.constants import FACES, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import MemoryEstimate, host_real_lu_bytes
 from ...core.mirror import mirror_faces
-from ...model.definition_helpers import (MODAL_NONLINEARITY_FEATURES, conducting_fraction, eigen_search, element_order,
+from ...model.definition_helpers import (MODAL_NONLINEARITY_FEATURES, conducting_fraction, element_order,
                                          enabled_feature_entities, evaluates_to, material_follows_state,
                                          merged_materials, mirror_feature_issues, on_triangles, optional_material_param,
                                          pyroelectric_params, reports_model_checks, spec_merged_materials,
@@ -277,8 +277,11 @@ LOSS_PROPERTIES = (
     _material_property('mechanical_loss_factor', 'Mechanical loss factor', '1', 0.0,
                        help_text='Isotropic structural loss factor eta: every stiffness of the cell becomes c (1 + j '
                                  'eta) (exp(+j omega t)), so Q ~ 1 / eta. Read by the frequency_response study (3D: '
-                                 'tetrahedra) and by the eigenfrequency study on triangle / tetrahedron meshes (damped '
-                                 'complex modes, Q in the resonance table; not with piezoelectric). The '
+                                 'tetrahedra) and by the studies that solve vibration modes (eigenfrequency, '
+                                 'optomechanics, quantum_noise) on triangle / tetrahedron meshes (damped complex '
+                                 'modes, Q in the resonance table; not with piezoelectric); on a 2D tensor mesh the '
+                                 'modes are undamped and optomechanical_coupling, mechanical_bath and '
+                                 'thermoelastic_damping take their Q from it. The '
                                  'stress_stiffening geometric stiffness stays lossless (dissipation dilution: Q above '
                                  '1 / eta). With viscoelastic moduli (viscosity, relaxation branches; see '
                                  'shear_relaxation_modulus_1) it multiplies only the relaxed G0 and K0. Triangle / '
@@ -286,8 +289,8 @@ LOSS_PROPERTIES = (
                                  'the loss part included. Unset = 0; typical 1e-4 (quartz, LN) to 1e-2 (metals; '
                                  'polymers higher).',
                        tip='Damping of the vibration as a fraction of the stiffness; the quality factor of a resonance '
-                           'is about 1 divided by it. Used by the frequency response study and, on triangle or '
-                           'tetrahedron meshes, by the eigenfrequency study.'),
+                           'is about 1 divided by it. Used by the frequency response study and by the studies '
+                           'that find vibration modes (eigenfrequency, optomechanics, quantum noise).'),
     _material_property('dielectric_loss_tangent', 'Dielectric loss tangent', '1', 0.0,
                        help_text='Dielectric loss tangent tan delta: the static permittivity becomes eps0 eps_dc (1 - j '
                                  'tan delta) (exp(+j omega t)), a conductance omega C tan delta parallel to the '
@@ -1098,12 +1101,21 @@ def modal_resonance_count(context) -> int:
     return int(study_values.get('n_resonances') or study_values.get('n_mechanical_modes') or 1)
 
 
+def vibration_search(spec) -> str:
+    """The search setting for vibration modes of a ModelSpec: of the eigenfrequency study or an optomechanical one."""
+    study = spec.study
+    if study.type not in (EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES):
+        return 'nearest'
+    search = (study.settings if isinstance(study.settings, dict) else {}).get('search', 'nearest')
+    return search if isinstance(search, str) else 'nearest'
+
+
 def modal_kept_count(context) -> int:
     """Mode shapes the solve keeps (memory estimators): modal_resonance_count, x the targets of search 'targets',
     max_resonances of search 'band'."""
     study_values = _study_values(context)
     count = int(study_values.get('n_resonances') or study_values.get('n_mechanical_modes') or 1)
-    search = study_values.get('search', 'nearest') if context.spec.study.type == EIGENFREQUENCY_STUDY else 'nearest'
+    search = vibration_search(context.spec)
     if search == 'targets':
         return count * max(len(study_values.get('target_frequencies') or ()), 1)
     if search == 'band':
@@ -1131,8 +1143,8 @@ def shown_state_count(context) -> int:
 def eigen_search_issues(vctx, path, piezoelectric, tensor_mesh_3d=False):
     """Errors for an eigenfrequency search 'targets' / 'band' the solid cannot serve: a 3D tensor mesh (lowest modes
     only), 'band' of a piezoelectric solid (indefinite coupled pencil: no inertia count)."""
-    search = eigen_search(vctx.spec)
-    if vctx.study_type != EIGENFREQUENCY_STUDY or search == 'nearest':
+    search = vibration_search(vctx.spec)
+    if search == 'nearest':
         return []
     if tensor_mesh_3d:
         return [Issue('error', path, f"eigenfrequency search '{search}' needs a tetrahedron mesh: on a tensor mesh "
@@ -1165,8 +1177,13 @@ def resonance_table_feature(order_text):
                      'kappa_e of a resistive load); guided modes (axial_wavenumber) append '
                      f"{', '.join(GUIDED_TABLE_COLUMNS)} (m/s, Re d omega / d k_z by Hellmann-Feynman; dB/cm, 20 "
                      'log10(e) Im omega / |v_g| / 100: the power loss along the guide, 0 undamped, NaN at v_g = 0 as '
-                     'at k_z = 0). Extras target_frequency (Hz; NaN for several targets or a band), '
-                     'targets, band, expected_count, selected_resonance, axial_wavenumber (rad/m; None = plane strain). '
+                     'at k_z = 0). A periodic (Bloch) cell and guided modes add the last column band: the number of '
+                     'the band counted from zero frequency (the rigid motions at the zone centre, which are not '
+                     'listed, count too), so that the bands of a sweep over the wavenumber join by it (sweep plots, '
+                     'sweep_xy, sweep_gaps); empty (NaN) with a note where it cannot be counted (loss, absorbing '
+                     'layers). notes say from which to which frequency the list is complete. Extras target_frequency '
+                     '(Hz; NaN for several targets or a band), targets, band, expected_count, selected_resonance, '
+                     'axial_wavenumber (rad/m; None = plane strain). '
                      "Frequency versus a parameter: a derived value with source '<physics>.<this feature>', expression "
                      'frequency, operation at, at = 0 (the first mode).'),
         summary="Lists the vibration frequencies found by an 'Eigenfrequency' study.",

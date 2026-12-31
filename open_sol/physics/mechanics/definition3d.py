@@ -76,10 +76,10 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 support_result, symmetry_issues, thermoelastic_damping_feature, union_masks,
                                 periodic_axes_of)
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, LINEAR_STATIC_STATE_PHASE,
-                                   PERIODIC_STATIC_ITEM,
+                                   PERIODIC_STATIC_ITEM, band_number_factorizations, band_number_items,
                                    eigen_basis_counts, eigen_device_items, eigen_host_direct, factor_fill,
-                                   harmonic_pencil_items, host_factor_items, linear_factor_items, pattern_sum_stream,
-                                   split_eigen_items, split_linear_items)
+                                   harmonic_pencil_items, host_factor_items, linear_factor_items, numbers_bands,
+                                   pattern_sum_stream, split_eigen_items, split_linear_items)
 from .definition_frequency_response import ADMITTANCE_FEATURE, FREQUENCY_RESPONSE_STUDY, frequency_response_issues
 from .definition_interface_layer import (SPRING_FEATURE, elastic_layer_feature, spring_held, spring_support_feature,
                                          with_interface_layers)
@@ -515,9 +515,11 @@ def _resonance_table_result(session, solver, table, feature_spec, options):
     totals = gas_damping_totals(getattr(solver, 'squeeze_films', ()))
     if totals is None or len(totals) != len(result['rows']):
         return result
-    result['columns'] = result['columns'] + list(GAS_TABLE_COLUMNS)
-    result['units'] = result['units'] + list(GAS_TABLE_UNITS)
-    result['rows'] = [row + total for row, total in zip(result['rows'], totals)]
+    before = len(result['columns']) - ('band' in result['columns'])      # the band number stays the last column
+    result['columns'][before:before] = GAS_TABLE_COLUMNS
+    result['units'][before:before] = GAS_TABLE_UNITS
+    for row, total in zip(result['rows'], totals):
+        row[before:before] = total
     return result
 
 
@@ -1513,6 +1515,9 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
         if not (loaded or _pml_faces(settings_values) or _lossy_pencil(settings_values, context)):
             factor = dict(factor, applications_per_basis=LANCZOS_APPLICATIONS_PER_BASIS)
         shift_work, _ = eigen_search_counts(context)   # one shift-invert per shift of the eigenfrequency search
+        shift_work['factorizations'] += band_number_factorizations(
+            context, settings_values, unknowns, _trivial_bloch_phase(settings_values),
+            not (loaded or _pml_faces(settings_values) or _lossy_pencil(settings_values, context)))
         parts = [context.solver_work('eigen', unknowns=unknowns, eigenpairs=eigenpairs, plan_reused=True,
                                      symmetric=_trivial_bloch_phase(settings_values),
                                      pencil_terms=3 if loaded else 2, **shift_work, **factor), *prestress]
@@ -1932,6 +1937,9 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
                                              complex_factor * factor_bytes, factored, factored_entries,
                                              complex_values=complex_factor > 1,
                                              symmetric=symmetric, fill=fill)
+            if numbers_bands(context, settings_values, not (_pml_faces(settings_values) or loaded or _lossy_pencil(
+                    settings_values, context))):
+                factor_items += band_number_items(context, factored, symmetric, complex_factor * factor_bytes)
             host_items.extend(factor_items)
             parts['factor'] += factor_items
         # a PML, loss or resistive load: the complex symmetric pencil runs eigs_shifted (device Krylov-Schur on a

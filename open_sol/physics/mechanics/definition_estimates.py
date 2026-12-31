@@ -5,13 +5,13 @@ pattern_sum stream; imported by both definitions at module level (mechanics sub 
 from ...core import time_estimate as te
 from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, EIGEN_SOLVE_PHASE, FLOAT64_BYTES,
                                      FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, host_counted_lu_bytes)
-from ...model.definition_helpers import eigen_factorization, eigen_subspace_size
-from ...model.schema import solver_backend
+from ...model.definition_helpers import eigen_factorization, eigen_search_counts, eigen_subspace_size
+from ...model.schema import EIGENFREQUENCY_STUDY, solver_backend
 from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, DEVICE_PENCIL_MIN_ENTRIES, MIXED_EIGEN_MIN_UNKNOWNS,
                                             SINGLE_BASIS_MIN_TOLERANCE, arnoldi_basis_bytes, arnoldi_basis_size)
 from ...solvers.host_direct import (HOST_DIRECT_BACK_ENDS, double_of, factor_label, host_direct_precision,
                                     solver_host_bytes, superlu_bytes_scale)
-from .definition_common import modal_resonance_count
+from .definition_common import modal_resonance_count, vibration_search
 from .modal import EXTRA_EIGENVALUES
 
 # FEM host assembly price of the run-time recipes (solver_fem / solver_fem3d, host float64; uncalibrated: compare with
@@ -277,3 +277,29 @@ def eigen_host_direct(solvers, unknowns, symmetric=True):
     if host_direct_precision(name) == 'mixed' and int(unknowns) < MIXED_EIGEN_MIN_UNKNOWNS:
         return double_of(name)
     return name
+
+
+def numbers_bands(context, settings_values, undamped=True) -> bool:
+    """The modal solve numbers its bands (modal.ModalPencil.numbered: a Bloch cell or a guided wave), which takes a
+    count: a lossless pencil without absorbing layers."""
+    guided = context.spec.study.type == EIGENFREQUENCY_STUDY and settings_values.get('axial_wavenumber') is not None
+    return undamped and (guided or any(settings_values.get(f'periodic_{axis}') for axis in 'xyz'))
+
+
+def band_number_items(context, unknowns, symmetric, factor_bytes) -> tuple:
+    """Host items of the count behind the band numbers: SuperLU hands out its pivots only with copies of L and U beside
+    the factor (factor_bytes again). The libraries tell the signs themselves; for a Hermitian pencil their second factor
+    (ArpackShiftInvertSolver.own_count, as large as the first) comes after the first is released: no more at once."""
+    if eigen_factorization(context.solvers, unknowns, symmetric) != 'superlu':
+        return ()
+    return (('copies of L and U read for the band numbers (heuristic)', int(factor_bytes)),)
+
+
+def band_number_factorizations(context, settings_values, unknowns, symmetric, undamped=True) -> float:
+    """Factorisations beside those of the shifts: one per shift of a Hermitian (Bloch) pencil on a library. A band
+    search counts at its ends anyway."""
+    if symmetric or vibration_search(context.spec) == 'band' or not numbers_bands(context, settings_values, undamped):
+        return 0.0
+    if eigen_factorization(context.solvers, unknowns, symmetric) == 'superlu':
+        return 0.0
+    return eigen_search_counts(context)[0]['solves']

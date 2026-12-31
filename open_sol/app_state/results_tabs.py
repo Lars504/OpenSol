@@ -6,8 +6,8 @@ import numpy as np
 
 from ..core.renderer import FieldInfo
 from ..core.wavelengths import wavelength_label
-from ..model.analytic import (FAR_FIELD_DB_FLOOR, is_iteration_series, numeric_table_columns, result_curves,
-                              sweep_curve, table_xy)
+from ..model.analytic import (FAR_FIELD_DB_FLOOR, band_gap_texts, is_iteration_series, numeric_table_columns,
+                              result_curves, sweep_curve, table_xy)
 from ..model.expressions import error_message
 from ..model.result_views import curve_xy, sorted_xy, sweep_plots, sweep_xy
 from ..viz.common import normalised_db, probe_spectrum, safe_ratio
@@ -367,7 +367,8 @@ def sweep_info_text(sweep, running):
     if not sweep:
         return 'No sweep in the last study.'
     return (f"Sweep over {sweep['parameter']}: {len(sweep['values'])} values"
-            + (' done so far (running)' if running else ''))
+            + (' done so far (running)' if running else '')
+            + ''.join(f'. {text}' for text in (() if running else band_gap_texts(sweep))))
 
 
 def sweep_view_plots(sweep):

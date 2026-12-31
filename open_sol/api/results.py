@@ -19,7 +19,8 @@ from ..core.solver_base import ResultNotSolved
 from ..core.wavelengths import wavelength_label
 from ..io.model_io import export_volume
 from ..io.results_io import ResultsData, arrays_hint, load_results, save_results
-from ..model.analytic import (CURVE_RESULT_KINDS, FFT_SERIES, RATIO_SERIES, built_parameters, derived_curve_plots,
+from ..model.analytic import (CURVE_RESULT_KINDS, FFT_SERIES, RATIO_SERIES, band_rows, built_parameters,
+                              complete_band_gaps, derived_curve_plots,
                               feature_curve, field_plane_height, is_segment_3d, line_curve, line_endpoints, line_plane,
                               snapshot_index, split_key, sweep_derived_xy, sweep_overlay_xy, sweep_quantities,
                               sweep_richardson, sweep_table_xy, table_xy)
@@ -394,9 +395,20 @@ class Results(ResultsPages):
 
     def sweep_xy(self, physics, feature=None, column='frequency', sort=True) -> dict:
         """'xy' result of a per-sweep-value 'table' result vs the swept parameter (analytic.sweep_table_xy): series
-        '<column>_<k>' = the k-th smallest (sort) or k-th row value, e.g. the bands of a resonance_monitor k sweep."""
+        '<column>_<k>' = the k-th smallest (sort) or k-th row value, e.g. the bands of a resonance_monitor k sweep;
+        sort, and tables with a column band (a solid's Bloch cells): k is that number."""
         sweep = self._sweep_summary()
         return sweep_table_xy(sweep['parameter'], sweep['values'], self.sweep_result(physics, feature), column, sort)
+
+    def sweep_gaps(self, physics, feature=None) -> list:
+        """Complete band gaps of a sweep over a Bloch wavenumber (analytic.complete_band_gaps) from a table with band
+        numbers: [{below_band, from, to, relative_width}], within the swept values solved."""
+        results = self.sweep_result(physics, feature)
+        if band_rows(results) is None or any('rigid_modes' not in table for table in results if table is not None):
+            raise ValueError(f"{'.'.join(_result_key_parts(physics, feature))}: not every table of the sweep numbers "
+                             "its bands (column band in the resonance_table of a lossless solid with a periodic cell "
+                             "or an axial wavenumber)")
+        return complete_band_gaps(results)
 
     def sweep_richardson(self, name) -> dict:
         """Richardson fit (analytic.richardson_fit: extrapolated, order, coefficient, error estimates) of derived value

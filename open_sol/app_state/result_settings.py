@@ -5,7 +5,8 @@ from dataclasses import replace
 
 from ..model.analytic import (CURVE_RESULT_KINDS, CURVE_TARGETS, CURVE_VARIABLES, DEGREE_FIT_OPERATIONS,
                               DERIVED_CURVE_VARIABLES, DERIVED_RESULT_KINDS, FIT_QUANTITIES, MAX_FIT_DEGREE,
-                              RESULT_SAMPLE_NAMES, curve_variables, fit_quantities, is_curve_source)
+                              RESULT_SAMPLE_NAMES, ROW_DERIVED_OPERATIONS, curve_variables, fit_quantities,
+                              is_curve_source)
 from ..model.expressions import COORDINATE_NAMES
 from ..model.schema import (GLOBAL_DERIVED_OPERATION, INTERFACE_OPERATIONS, INTERFACE_VARIABLES,
                             SOURCE_DERIVED_OPERATIONS, SOURCE_FREE_DERIVED_OPERATIONS, Param, known_physics,
@@ -21,6 +22,14 @@ DERIVED_AT = Param('at', 'float', None, label='At', optional=True, visible_if=((
                     tip='Position along the result where the value is read, interpolated between samples: a '
                         'wavelength in metres for a spectrum, a time in seconds for a time trace, an x value in its '
                         'unit for a curve, or a row number counted from 0 for a table.')
+DERIVED_BY = Param('by', 'str', '', label='Where largest or smallest',
+                   visible_if=(('operation', ROW_DERIVED_OPERATIONS),),
+                   help="Operations 'at_max' / 'at_min': column or expression of the sample names that chooses the "
+                        'row, e.g. abs(g0) or q_factor',
+                   tip='Chooses the row: a column of the table, or an expression of its columns and parameters. The '
+                       'value is read in the row where this is largest (or smallest).\n\n'
+                       'Example: expression frequency with abs(g0) here gives the frequency of the vibration that '
+                       'couples most strongly.')
 DERIVED_REFERENCE = Param('reference', 'float', None, label='Reference', optional=True,
                            help='Analytic value (number or expression of parameters, in the unit of the value); the '
                                 'Results panel shows it with the relative error |value - reference| / |reference| '
@@ -86,7 +95,7 @@ RESULT_DERIVED_OPERATION = Param(
     'operation', 'choice', 'mean', label='Operation', choices=SOURCE_DERIVED_OPERATIONS,
     choice_labels=tuple(entry for entry in DERIVED_OPERATION_LABELS if entry[0] in SOURCE_DERIVED_OPERATIONS),
     help='Over the samples: mean / max / min of the finite ones, integral = trapezoid over the abscissa, last sample, '
-         'or the value at an abscissa',
+         'the value at an abscissa, or (at_max / at_min) in the sample where another expression is largest / smallest',
     tip='How the samples of the result are reduced to one number.\n\n'
         '- Mean: average of the samples.\n'
         '- Maximum: largest sample.\n'
@@ -96,6 +105,9 @@ RESULT_DERIVED_OPERATION = Param(
         "- Value at a position: the value at 'At'.\n"
         '- Position of the maximum: where the curve peaks, on its horizontal axis.\n'
         '- Width at half maximum: full width of the highest peak at half its height.\n'
+        "- Value where another is largest or smallest: the value in one row of a table, the one in which 'Where "
+        "largest or smallest' has its largest or smallest value. For example the frequency of the mode with the "
+        'highest quality factor.\n'
         "- Polynomial, exponential and Lorentzian fit: one fitted number, chosen under 'Fitted quantity'.\n"
         '- Several Lorentzian peaks, resonance poles (complex): several lines fitted together; the number of lines '
         "is set under 'Degree or peak count'.")
@@ -367,7 +379,7 @@ def derived_form(document, name) -> dict:
                                  help='Expression of the result sample names and parameters, evaluated per sample '
                                       '(e.g. power, 1 - fraction_positive)',
                                  tip=RESULT_DERIVED_EXPRESSION_TIP)
-        params = [expression_param, RESULT_DERIVED_OPERATION, DERIVED_AT, DERIVED_WINDOW]
+        params = [expression_param, RESULT_DERIVED_OPERATION, DERIVED_AT, DERIVED_BY, DERIVED_WINDOW]
         if source_kind == 'far_field' or derived.wavelength is not None:   # shown elsewhere only to clear it
             params.append(DERIVED_WAVELENGTH)
         params += [fit_param(derived.operation, derived.degree), DERIVED_DEGREE, DERIVED_REFERENCE, DERIVED_TOLERANCE]
@@ -387,7 +399,8 @@ def derived_values(spec, name) -> dict:
     derived = spec.derived_value(name)
     return {'expression': derived.expression, 'operation': derived.operation, 'at': derived.at,
             'reference': derived.reference, 'tolerance': derived.tolerance, 'window': derived.window,
-            'wavelength': derived.wavelength, 'fit': derived.fit, 'degree': derived.degree}
+            'wavelength': derived.wavelength, 'fit': derived.fit, 'degree': derived.degree,
+            'by': derived.by}
 
 
 def output_field_entries(registry, spec) -> list:
@@ -471,6 +484,8 @@ def derived_attribute_edit(name, attribute, value):
     """apply setting one derived value field; an operation change resets fit / degree to suit it."""
     if attribute == 'expression' and value is not None and not isinstance(value, str):
         value = format_number(value)
+    if attribute == 'by' and not isinstance(value, str):
+        value = '' if value is None else format_number(value)
     if attribute == 'window' and value is None:
         value = []
 
@@ -516,7 +531,7 @@ def derived_source_edit(name, source):
             if derived.operation not in SOURCE_FREE_DERIVED_OPERATIONS:
                 derived.operation = 'mean'
             derived.at = None   # fields: 'at' reads the point object instead
-            derived.window, derived.wavelength, derived.fit, derived.degree = [], None, '', 1
+            derived.window, derived.wavelength, derived.fit, derived.degree, derived.by = [], None, '', 1, ''
     return apply
 
 

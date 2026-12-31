@@ -44,7 +44,7 @@ ISSUE_LEVELS = ('error', 'warning', 'info')
 FIELD_DERIVED_OPERATIONS = ('mean', 'max', 'min', 'integral', 'mode_volume', 'at')   # source None (fields)
 SOURCE_DERIVED_OPERATIONS = ('mean', 'max', 'min', 'integral', 'last', 'at', 'argmax', 'fwhm', 'polyfit', 'exp_fit',
                              'lorentz_fit', 'two_exp_fit', 'two_wave_fit', 'richardson', 'multi_lorentz_fit',
-                             'pole_fit')   # a DerivedValueSpec.source (1D result or derived curve)
+                             'pole_fit', 'at_max', 'at_min')   # a DerivedValueSpec.source (1D result or derived curve)
 # source None, no fields: one number from parameters, scalar outputs, t and earlier derived values (a global
 # evaluation of other results, e.g. sqrt(N_int / rho_int))
 GLOBAL_DERIVED_OPERATION = 'expression'

@@ -440,6 +440,7 @@ class DerivedValueSpec:
     fit: str = ''                                  # fit operations: fitted quantity (polyfit 'c<k>', 'fwhm', ...)
     degree: int = 1                                # polyfit: polynomial degree; peak fits: number of lines
     point: str = ''                                # field operations 'at' / 'mode_volume': point object ('' = none)
+    by: str = ''                                   # 'at_max' / 'at_min': the expression that chooses the sample
 
 
 @dataclass
@@ -722,6 +723,7 @@ class ModelSpec:
         derived.name = new
         for later in self.derived_values[index + 1:]:
             later.expression = _rename_value(later.expression, lambda name: new if name == old else None)
+            later.by = _rename_value(later.by, lambda name: new if name == old else None)
         adaptation = self.study.adaptation
         if adaptation is not None and adaptation.target == old:
             adaptation.target = new
@@ -752,6 +754,7 @@ class ModelSpec:
             if derived.source == old:
                 derived.source = new
                 derived.expression = _rename_value(derived.expression, lambda name: new if name == old else None)
+                derived.by = _rename_value(derived.by, lambda name: new if name == old else None)
         for estimated in self._estimation_items('curves'):
             if estimated.source == old:
                 estimated.source = new
@@ -874,7 +877,7 @@ class ModelSpec:
         for item in self.analytic_curves + self.derived_values + self.derived_curves:
             shadowing = shadows[id(item)]
             if (shadowing is not None and new in shadowing and old not in shadowing
-                    and old in _expression_names(item.expression)):
+                    and old in _expression_names(item.expression) | _expression_names(getattr(item, 'by', ''))):
                 raise ValueError(f'{new!r} is a variable of the expression of {item.name!r}, which reads parameter '
                                  f'{old!r}: choose another name')
 
@@ -1146,6 +1149,7 @@ class ModelSpec:
                     for pole in material.dispersion]
         for derived in self.derived_values:
             derived.expression = _rename_value(derived.expression, item_rename(derived))
+            derived.by = _rename_value(derived.by, item_rename(derived))
             derived.at = _rename_value(derived.at, rename)
             derived.reference = _rename_value(derived.reference, rename)
             derived.window = _rename_value(derived.window, rename)

@@ -33,8 +33,10 @@ from .solver_hooks import (EigenfrequencySolver, MechanicalBathSolver, ModeCoupl
 from .study import (Cancelled, LogEvent, _background_fixed_point_params, _background_stage, _count_progress,
                     _frequency_range_issues, _scipy_issues, _selected_physics, _solve_static_states, joint_order,
                     joint_sources, run_clock)
-from .study_optomechanics import (MECHANICAL_STAGE, MODE_COUNT_PARAMS, OPTICAL_STAGE, coupled_optical_modes,
-                                  optomechanical_roles, solve_mechanical_stage, solve_optical_stage)
+from .study_eigenfrequency import most_resonances
+from .study_optomechanics import (MECHANICAL_STAGE, MODE_COUNT_PARAMS, OPTICAL_STAGE, VIBRATION_SEARCH_PARAMS,
+                                  coupled_optical_modes, mode_counts, optomechanical_roles, solve_mechanical_stage,
+                                  solve_optical_stage, vibration_search_issues)
 from .study_quantum_scattering import (COUNTER_PROPAGATING, heat_left_out, held_light_notes, mean_heating_notes,
                                        scattering_couplings, scattering_relation_issues, solve_scattering_drive,
                                        solve_sideband_spectrum, standing_text, steady_photon_notes,
@@ -1147,7 +1149,8 @@ def _validate_quantum_noise(vctx, values):
         physics.name: physics for physics, feature in enabled if feature.type == _COUPLING_FEATURE
         and physics.name not in joined and vctx.spec.study.solves(physics.name)}, {
             name: 'its vibrations are part of the joint modes of the film it is coupled to' for name in joined},
-        values['n_mechanical_modes'])
+        most_resonances(values, values['n_mechanical_modes']))
+    issues += vibration_search_issues(vctx, values, STUDY_NAME)
     return (issues + _drive_relation_issues(vctx, enabled, drives[0] if drives else None, sourced)
             + _parametric_relation_issues(vctx, enabled, sources, drives, sourced))
 
@@ -1407,6 +1410,7 @@ _PARAMS = (
           tip='Analysis frequencies in hertz; when filled, it replaces the range above.'),
     *MODE_COUNT_PARAMS,
     *_background_fixed_point_params('the modes are computed'),
+    *VIBRATION_SEARCH_PARAMS,
 )
 _DESCRIPTION = (
     'Quantum noise of coupled optical and mechanical modes (linearised, Gaussian states): the optical and mechanical '
@@ -1459,7 +1463,7 @@ def _time_counts(values):
     eigenpairs, the background iteration limit) and the analysis frequencies (solve flow text only: the quantum
     numerics are below the time-recipe resolution; never 'harmonic_points', which harmonic-solve recipes read)."""
     listed = values['frequencies']
-    return {'eigenpairs': int(values['n_mechanical_modes']), 'optical_eigenpairs': int(values['n_optical_resonances']),
+    return {**mode_counts(values),
             'fixed_point_limit': int(values['max_iterations']),
             'analysis_frequencies': len(listed) if listed else int(values['n_frequencies'])}
 

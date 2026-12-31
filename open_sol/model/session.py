@@ -11,9 +11,9 @@ from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.gpu_memory import pool_used_bytes
 from ..core.model_check import model_check_of
 from ..core.solver_base import ResultNotApplicable, ResultNotSolved
-from .analytic import SEGMENT_SAMPLINGS, derived_curve_result, is_curve_source, result_value, split_key
+from .analytic import SEGMENT_SAMPLINGS, derived_curve_result, derived_names, is_curve_source, result_value, split_key
 from .definition_helpers import holds_azimuthal_order, ring_angle_conflict, run_export
-from .expressions import ExpressionError, compile_expression, evaluate_parameters, evaluate_scalar, referenced_names
+from .expressions import ExpressionError, compile_expression, evaluate_parameters, evaluate_scalar
 from .field_access import DISPLAY_MAX_PIXELS, sharp_corner_text
 from .field_access_tensor import LineAccess, MappedAccess, TensorAccess
 from .field_access_tetrahedra import TetrahedraAccess
@@ -927,7 +927,7 @@ def earlier_derived_names(spec, derived):
     index = next(index for index, other in enumerate(spec.derived_values) if other is derived)
     earlier = {other.name for other in spec.derived_values[:index]}
     try:
-        names = referenced_names(derived.expression)
+        names = derived_names(derived)
     except ExpressionError:
         return frozenset()
     return frozenset(names & earlier)

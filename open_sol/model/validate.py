@@ -15,8 +15,8 @@ from ..fem.domain3d import SAMPLES_PER_LONGEST_SIDE
 from ..materials import REGISTRY as MATERIAL_LIBRARY, TABLE_KINDS, crystal_entries
 from .analytic import (COMPLEX_FIT_OPERATIONS, CURVE_FUNCTION_ARITY, CURVE_RESULT_KINDS, CURVE_VARIABLES,
                        DERIVED_CURVE_VARIABLES, DERIVED_RESULT_KINDS, FFT_SERIES, FIT_QUANTITIES, FOLLOWED_ROW,
-                       RATIO_SERIES, RESULT_SAMPLE_NAMES, SEGMENT_SAMPLINGS, complex_fit_series, curve_variables,
-                       fit_problem, is_curve_source, is_segment_3d, split_curve_input, split_key)
+                       RATIO_SERIES, RESULT_SAMPLE_NAMES, ROW_DERIVED_OPERATIONS, SEGMENT_SAMPLINGS, complex_fit_series,
+                       curve_variables, fit_problem, is_curve_source, is_segment_3d, split_curve_input, split_key)
 from .expressions import (COORDINATE_NAMES, RESERVED_NAMES, THREE_D_COORDINATE_NAMES, ExpressionError,
                           compile_expression, error_message, evaluate_parameters, evaluate_scalar, is_identifier,
                           is_reserved_name, referenced_names)
@@ -2724,6 +2724,7 @@ class _Validator:
                                  f"valid: {', '.join(INTERFACE_OPERATIONS)}")
             self._check_derived_reduction(path, derived, source_kind)
             self._check_expression_text(path, 'expression', derived.expression, available_names)
+            self._check_derived_by(path, derived, available_names)
             if global_value:
                 self._check_global_expression(path, derived, field_names, earlier_names)
             elif derived.source is None:
@@ -2756,6 +2757,20 @@ class _Validator:
             if derived.tolerance is not None and derived.reference is None:
                 self.warning(path, 'tolerance: applies to derived_error, which needs a reference; set one or clear '
                                    'the tolerance')
+
+    def _check_derived_by(self, path, derived, available_names):
+        """Issues at path for DerivedValueSpec.by, the expression that chooses the sample of 'at_max' / 'at_min'."""
+        given = not isinstance(derived.by, str) or bool(derived.by.strip())
+        if derived.operation in ROW_DERIVED_OPERATIONS:
+            if not given:
+                self.error(path, f"by: operation '{derived.operation}' reads the expression in the row (or sample) "
+                                 f"where by is {'largest' if derived.operation == 'at_max' else 'smallest'}; give a "
+                                 'column of the table or an expression of them, e.g. abs(g0)')
+            else:
+                self._check_expression_text(path, 'by', derived.by, available_names)
+        elif given:
+            self.warning(path, f"by is used only by the operations {', '.join(ROW_DERIVED_OPERATIONS)}; operation "
+                               f"'{derived.operation}' ignores it")
 
     def _check_derived_meshes(self, path, derived):
         """S7.2 D3: an expression naming fields of physics on several meshes is evaluated on the mesh of the first of
@@ -2801,6 +2816,8 @@ class _Validator:
             names = referenced_names(derived.expression)
         except ExpressionError:
             return   # reported by _check_expression_text
+        if derived.operation in ROW_DERIVED_OPERATIONS:
+            names |= _referenced_or_empty(derived.by)
         for name in sorted(names & later_names - earlier_names):
             self.error(path, f"expression: derived value '{name}' is listed after this one; move it above to use "
                              'its value here')

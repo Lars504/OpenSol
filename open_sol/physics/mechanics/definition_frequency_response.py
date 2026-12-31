@@ -4,14 +4,16 @@ from ...core.memory_estimate import FLOAT64_BYTES, INT32_BYTES, host_lu_bytes
 from ...model.definition_helpers import (evaluates_to, is_axisymmetric, merged_materials, moves_with_a_film,
                                          on_tetrahedra,
                                          on_triangles)
-from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue,
-                             Param,
-                             feature_path)
+from ...model.schema import (FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES, TIME_DEPENDENT_STUDY, FeatureType,
+                             Issue, Param, feature_path)
 from .bvd import FIT_KEYS
-from .definition_common import mixed_formulation, modal_study_issues
+from .definition_common import MODAL_STUDIES, mixed_formulation, modal_study_issues
 from .frequency_response import ADMITTANCE_SERIES, AdmittanceMonitor, admittance_result, driven_electrode
 from .materials import LOSS_ARRAYS, SHEAR_COUPLING_ARRAYS, STIFFNESS_TENSOR_ARRAYS
 
+# features that take the Q of the undamped modes of a 2D rectangular mesh from mechanical_loss_factor
+_COUPLING_FEATURE = 'optomechanical_coupling'
+_QUALITY_READERS = ('mechanical_bath', 'thermoelastic_damping', _COUPLING_FEATURE)
 _COMPLEX_BYTES = 16
 _ENTRIES_PER_DOF = 27   # 3 x 3 neighbour nodes x 3 components (the coupled pattern; 18 without piezo)
 
@@ -146,19 +148,40 @@ def frequency_response_issues(vctx, physics_spec, settings_values, path, thermal
             issues.append(Issue('error', path, "sweep_method 'modal' needs a purely elastic pencil (the electrodes "
                                                "couple a massless potential): use sweep_method 'adaptive'"))
     else:
-        lossy = sorted({name for _, properties in _selected_properties(vctx) for name in LOSS_ARRAYS
-                        if properties.get(name) is not None})
-        fem = on_triangles(vctx, physics_spec) or on_tetrahedra(vctx, physics_spec)
-        eigenfrequency = vctx.study_type == EIGENFREQUENCY_STUDY
-        under_film = vctx.study_type == TIME_DEPENDENT_STUDY and moves_with_a_film(vctx, physics_spec)
-        if eigenfrequency and fem and not piezoelectric or under_film:   # the damped modes read eta
-            lossy = [name for name in lossy if name != LOSS_ARRAYS[0]]
-        if lossy:
-            note = ('; on triangle and tetrahedron meshes mechanical_loss_factor damps the modes'
-                    if eigenfrequency and not fem else '')
-            issues.append(Issue('info', path, f"{', '.join(lossy)} play(s) a part only in a {FREQUENCY_RESPONSE_STUDY} "
-                                              f'study (the {vctx.study_type} study is lossless{note})'))
+        set_losses = {name for _, properties in _selected_properties(vctx) for name in LOSS_ARRAYS
+                      if properties.get(name) is not None}
+        if LOSS_ARRAYS[0] in set_losses:
+            reason = _unread_loss_factor(vctx, physics_spec, piezoelectric)
+            if reason:
+                issues.append(Issue('info', path, f'{LOSS_ARRAYS[0]} plays no part here: {reason}'))
+        if LOSS_ARRAYS[1] in set_losses:
+            issues.append(Issue('info', path, f'{LOSS_ARRAYS[1]} plays no part here: only a {FREQUENCY_RESPONSE_STUDY} '
+                                              'study with piezoelectric on reads it'))
     return issues
+
+
+def _unread_loss_factor(vctx, physics_spec, piezoelectric) -> str:
+    """Why a study other than frequency_response does not read mechanical_loss_factor ('': it does): the eigen pencils
+    of the element solids take K (1 + j eta), the undamped modes of a rectangular mesh get their Q from it afterwards
+    (bath.tensor_resonance_quality, thermoelastic.mode_damping), a solid moving with a film its damping in time."""
+    study, solid_3d = vctx.study_type, vctx.spec.dimensions == 3
+    features = {feature.type for feature in physics_spec.features if feature.enabled}
+    if study == TIME_DEPENDENT_STUDY and moves_with_a_film(vctx, physics_spec):
+        return ''
+    if study not in MODAL_STUDIES:
+        return f'the {study} study solves the solid without its losses'
+    if study in OPTOMECHANICAL_STUDIES and _COUPLING_FEATURE not in features:
+        return f'the {study} study solves no vibrations of a solid without an {_COUPLING_FEATURE} feature'
+    if piezoelectric:
+        return (f'the {study} study solves the vibration modes of a piezoelectric solid without its losses (a '
+                f'{FREQUENCY_RESPONSE_STUDY} study reads them)')
+    if on_triangles(vctx, physics_spec) or on_tetrahedra(vctx, physics_spec):
+        return ''
+    if not solid_3d and features & set(_QUALITY_READERS):
+        return ''
+    return ('the vibration modes of a rectangular mesh are solved without their losses'
+            + (': use a tetrahedron mesh' if solid_3d else
+               ': use a triangle mesh, or add a mechanical_bath feature, which takes their quality factor from it'))
 
 
 # ---- memory estimate (CPU) ----

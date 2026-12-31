@@ -241,7 +241,8 @@ def _sweep_plots(results, key) -> list:
                                     if not _is_numbering(name, held))
             plots = [CurvePlot(f'{key} {column} vs {parameter}',
                                sweep_table_xy(parameter, values, per_value, column),
-                               notes=[f'Curve {column}_k: the k-th smallest {column} of the table at each swept value.'])
+                               notes=[f'Curve {column}_k: band k where the table numbers its bands, else the k-th '
+                                      f'smallest {column}, at each swept value.'])
                      for column in list(columns)[:_MAX_OVERLAYS]]
             _note_left_out(plots, len(columns))
     elif sweep_value_curve(held[0]) is None:
