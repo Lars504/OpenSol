@@ -272,7 +272,7 @@ def _check_coupled_force(checks):
     response, modes, path = (StudySpec(type=name) for name in (FREQUENCY_RESPONSE_STUDY, EIGENFREQUENCY_STUDY,
                                                                LOAD_PATH_STUDY))
     drive, alone = 'acts as an amplitude', 'kept constant by constant_coupled_loads, changes nothing here'
-    no_load, nothing_left, unread = 'takes no load', 'no load to raise', 'constant_coupled_loads has no effect'
+    no_load, nothing_left, unread = 'takes no load', 'nothing to raise', 'constant_coupled_loads has no effect'
     texts = (drive, alone, no_load, nothing_left, unread)
     for name, type_name, study, settings, expected in (
             ('plate driven', _PLATE, response, {}, {drive}), ('shell driven', _SHELL, response, {}, {drive}),
