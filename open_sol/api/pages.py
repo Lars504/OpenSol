@@ -26,6 +26,7 @@ from ..viz.field_viewer import (MAX_VOLUME_FRAMES, ViewerFlow, ViewerFrame, View
 from ..viz.film_viewer import FILM_VIEW_KIND, film_viewer_from_results
 from ..viz.mode_player import mode_player_from_results
 from ..viz.page_common import figure_settings
+from .field_pictures import holds_values
 from .curve_pages import CURVE_KINDS, curve_page_names, write_curve_page, write_line_field_page
 
 # web page deformed shapes (2D models): physics type -> (ViewerMotion components, displacement fields, their imaginary
@@ -129,11 +130,11 @@ def flow_label(plan, get):
     if plan[0] == 'gradient':
         info = get(plan[1]).info
         label = 'Heat flux' if plan[2] else f'-grad {info.label}'
-        unit = get(plan[2]).info.unit if plan[2] else f'{info.unit}/m'
+        unit = get(plan[2]).info.shown_unit if plan[2] else f'{info.unit}/m'
         return ViewerFlow(label=label, unit=unit), (info, info)
     x_info, y_info = get(plan[1]).info, get(plan[2]).info
     label = re.sub(r' (x|r)( \(.*\))?$', '', x_info.label)   # 'Magnetic flux density x (axisymmetric: r)'
-    return ViewerFlow(label=label, unit=x_info.unit), (x_info, y_info)
+    return ViewerFlow(label=label, unit=x_info.shown_unit), (x_info, y_info)
 
 
 def _shown(field_data, partner):
@@ -302,10 +303,10 @@ class ResultsPages:
         the deformed body (its displacement u_x / u_y or w_re, plus the imaginary parts when held, per frame; a Deform
         magnification; the solid's void cells, youngs_modulus <= 0, hidden and cropped away; modes and frequency
         responses oscillate, static states ramp their load with Animate); a 3D field is shown on its cut planes in
-        place (live state: an x, y and z cut, each at
-        a mirror plane of the field's physics (drawn on the plane), else through the middle of the material objects
-        not spanning the window on that axis, else the window middle;
-        snapshots and closed / loaded runs: the mid-height z cut plus the study stored_cuts; live Results of a
+        place (live state: the study stored_cuts, and on every other axis one cut at a mirror plane of the field's
+        physics (drawn on the plane), else through the middle of the material objects not spanning the window on that
+        axis, else the window middle; snapshots and closed / loaded runs: the mid-height z cut plus the stored_cuts,
+        without those beside the field; live Results of a
         Cartesian 3D model also put the whole field on the page (viz.field_viewer.ViewerVolume: the current state,
         or every snapshot's kept solution in GUI runs, up to MAX_VOLUME_FRAMES), drawn as movable slices, a lit
         isosurface, nested see-through shells or a glowing cloud); planes [(axis,
@@ -526,18 +527,29 @@ class ResultsPages:
                                  'those planes need live Results')
             if missing:   # live: the current state is there on any plane
                 stored, note = [], f", the snapshots hold no {' / '.join(missing)} cut"
+        three_d = self.spec is not None and self.spec.domain.size_z is not None
+        if len(stored) > 1 and planes is None and three_d:   # a cut beside the field is empty in every snapshot
+            filled = [index for index in range(1 + max(len(snapshot.cuts) for snapshot in stored))
+                      if any(key in fields and holds_values(fields[key]) for snapshot in stored
+                             for fields in [snapshot.fields, *snapshot.cuts][index:index + 1])]
+            if not filled:
+                stored, note = [], ', the cuts of the snapshots lie beside the field'
         parameters = {} if samples is None else self._built_parameters()
         longest = None if samples is None else max(*domain_size(self.spec, parameters),
                                                    domain_size_z(self.spec, parameters))
         partner, partner_sign = phasor_partner(key, self.field_names())   # the canvas animation's rule too
         if len(stored) > 1:
             frames = []
-            three_d = self.spec is not None and self.spec.domain.size_z is not None
             frame_kind = 'time' if all(snapshot.label is None for snapshot in stored) else 'labelled'
 
             def held(snapshot, name):
-                fields = ([snapshot.fields[name]] + [cut[name] for cut in snapshot.cuts if key in cut] if planes is None
-                          else _nearest_held_cuts(snapshot, name, planes))
+                if planes is not None:
+                    fields = _nearest_held_cuts(snapshot, name, planes)
+                elif three_d:
+                    cuts = [snapshot.fields, *snapshot.cuts]
+                    fields = [cuts[index][name] for index in filled if index < len(cuts) and key in cuts[index]]
+                else:
+                    fields = [snapshot.fields[name]]
                 return self._refined_cuts(snapshot, name, fields)
 
             held_fields = [held(snapshot, key) for snapshot in stored]
@@ -565,7 +577,7 @@ class ResultsPages:
             info = fields[0].info
             unfolded = bool(getattr(fields[0], 'unfolded', False))
             source = ('current state' if self.is_live else 'saved state') + note
-        quantity = ViewerQuantity(label=info.label, unit=info.unit, signed=bool(info.signed),
+        quantity = ViewerQuantity(label=info.label, unit=info.shown_unit, signed=bool(info.signed),
                                   phase=str(info.parity or '').startswith('phase_'))
         if not phase_animates(info):   # a '_re' / '_im' name on a field the phase cannot animate
             for frame in frames:
@@ -880,8 +892,8 @@ class ResultsPages:
 
     def _state_fields(self, key, planes=None):
         """FieldData of the field key in the current / saved state: a 2D map, or the 3D cut planes of scene_figure
-        (live: planes, default the cuts through the structure; closed / loaded: the saved z cut plus the stored cuts at
-        the same time, with planes the last snapshot's held cuts nearest them)."""
+        (default its _scene_planes; live also any planes; closed / loaded with planes the last snapshot's held cuts
+        nearest them)."""
         if self.spec is None or self.spec.domain.size_z is None:
             return [self.field(key)]
         if planes is None or self.is_live:

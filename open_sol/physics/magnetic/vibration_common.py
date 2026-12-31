@@ -36,6 +36,7 @@ from ...core.backend import to_host
 from ...core.harmonic_probe import HarmonicProbeRecord
 from ...core.model_check import model_check_of
 from ...core.power_balance import DrivenPowerBalance, DrivenPowerRecords
+from ...core.run_log import modes_text
 from ...core.solver_base import quasi_static_step
 from ...solvers.arpack_shift_invert import arpack_start
 from .vibration_system import LinearMagnetoelasticLaw, magnetostrictive_law
@@ -114,8 +115,12 @@ class VibrationEigenSolve:
     def summary(self) -> str:
         info = self.info
         return (f"{len(self.resonances)} of {info['n_requested']} coupled magneto-elastic modes nearest "
-                f"{info['target_frequency']:.6g} Hz: {info['n_free']:,} free unknowns ({info['n_mechanical']:,} "
-                f"mechanical), shift-invert ARPACK on the magnetically condensed pencil, {info['eigen_seconds']:.3g} s")
+                f"{info['target_frequency']:.6g} Hz" + modes_text(self.resonances))
+
+    def solver_summary(self) -> str:
+        info = self.info
+        return (f"{info['n_free']:,} free unknowns ({info['n_mechanical']:,} mechanical), shift-invert ARPACK "
+                f"on the magnetically condensed pencil, {info['eigen_seconds']:.3g} s")
 
 
 class VibrationStudies(DrivenPowerRecords):

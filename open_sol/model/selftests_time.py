@@ -1,6 +1,6 @@
 """CPU self-tests of the run-time estimate: the quick cpu machine profile (curves, interpolation,
 round trip; never saved) and the recipes on a synthetic profile (pricing, count spans, study steps, sweeps, the
-post-run time_check warnings, every template estimated without a failing recipe)."""
+post-run time_check, every template estimated without a failing recipe)."""
 import math
 from dataclasses import replace
 from types import SimpleNamespace
@@ -435,7 +435,7 @@ def _resonance_fit_checks(add, te, fdtd, registry, profile):
 
 
 def _time_check_checks(add, te):
-    """time_check / time_check_warnings on hand-made summaries: agreement, an exact count off, a slow group, noise."""
+    """time_check / time_check_deviations on hand-made summaries: agreement, an exact count off, a slow group, noise."""
     linear = ('solvers', 'p', 'roles', 'linear', 'counters')
     estimate = te.TimeEstimate((
         te.TimeItem('stepper', 'step', 100.0, 'exact', counter=('ticks',), seconds_per_unit=0.01),
@@ -447,22 +447,22 @@ def _time_check_checks(add, te):
             'iterations': iterations, 'solve_seconds': solve_seconds}}}}}}
 
     agree = te.time_check(estimate, summary(3.2, 100, 60, 1.2))
-    add('time_check_agree', not te.time_check_warnings(agree) and math.isclose(agree['total_ratio'], 1.6)
-        and math.isclose(agree['unaccounted_seconds'], 1.0), te.time_check_warnings(agree))
-    extra_steps = te.time_check_warnings(te.time_check(estimate, summary(3.2, 120, 60, 1.2)))
+    add('time_check_agree', not te.time_check_deviations(agree) and math.isclose(agree['total_ratio'], 1.6)
+        and math.isclose(agree['unaccounted_seconds'], 1.0), te.time_check_deviations(agree))
+    extra_steps = te.time_check_deviations(te.time_check(estimate, summary(3.2, 120, 60, 1.2)))
     add('time_check_exact_count', len(extra_steps) == 1 and 'ran 120' in extra_steps[0], extra_steps)
-    slow = te.time_check_warnings(te.time_check(estimate, summary(14.0, 100, 60, 12.0)))
+    slow = te.time_check_deviations(te.time_check(estimate, summary(14.0, 100, 60, 12.0)))
     add('time_check_slow_group', len(slow) == 1 and 'CG iterations took' in slow[0] and 'x)' in slow[0], slow)
-    noise = te.time_check_warnings(te.time_check(estimate, summary(0.3, 100, 500, 0.01)))
+    noise = te.time_check_deviations(te.time_check(estimate, summary(0.3, 100, 500, 0.01)))
     add('time_check_below_noise', not noise, noise)
     # a rerun of a kept sweep build: cumulative counters minus the study-start ones (100 iterations, 2 s before)
     rerun = dict(summary(3.2, 100, 160, 3.2), rerun=True, solvers_at_study_start=summary(0.0, 0, 100, 2.0)['solvers'])
     rerun_check = te.time_check(estimate, rerun)
     iterations = next(item['measured_count'] for item in rerun_check['items'] if item['label'] == 'CG iterations')
     add('time_check_rerun', iterations == 60.0 and rerun_check['seconds_at_build'] == 0.0
-        and not te.time_check_warnings(rerun_check) and math.isclose(rerun_check['unaccounted_seconds'], 1.0),
+        and not te.time_check_deviations(rerun_check) and math.isclose(rerun_check['unaccounted_seconds'], 1.0),
         {'iterations': iterations, 'seconds_at_build': rerun_check['seconds_at_build'],
-         'warnings': te.time_check_warnings(rerun_check)})
+         'warnings': te.time_check_deviations(rerun_check)})
 
 
 def _triangle_spec(mirror=False, mesher='builtin'):

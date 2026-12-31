@@ -213,7 +213,8 @@ def _solve_resonance_snapshots(session, solved, values, recorder, live, emit, co
 
     return _numbered_snapshots(session, solved, solve, lambda solver, number: solver.select_resonance(number),
                                reselect, 'resonance', 'eigen solve', recorder, live, emit, control, service,
-                               solve_phase=EIGEN_SOLVE_PHASE, select_phase=SELECT_RESONANCE_PHASE)
+                               solve_phase=EIGEN_SOLVE_PHASE, select_phase=SELECT_RESONANCE_PHASE,
+                               mode_shapes=True)
 
 
 def _validate_eigenfrequency(vctx, values):

@@ -141,7 +141,7 @@ def _field_plane_faces(axes, field_planes, scale, cmap, symmetric, plane_cells):
         plane_quads, plane_values = _plane_quads(plane, scale, plane_cells)
         quads.extend(plane_quads)
         colors.extend(colormap(norm(plane_values)))
-    label = f'{info.label} ({info.unit})' if info.unit and info.unit != '1' else info.label
+    label = f'{info.label} ({info.shown_unit})' if info.shown_unit not in ('', '1') else info.label
     axes.figure.colorbar(ScalarMappable(norm, colormap), ax=axes, shrink=0.6, pad=0.12, label=label)
     time_label = field_planes[0].time_label
     axes.set_title(f'{info.label}  |  {time_label}' if time_label else info.label, fontsize='medium')

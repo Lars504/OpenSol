@@ -34,6 +34,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
+from ...core.run_log import modes_text
 from ...fem.harmonic_resonances import buckling_text, merged_rates, negative_stiffness
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, SINGLE_BASIS_MIN_TOLERANCE, ArpackShiftInvertSolver
 from ...solvers.cudss_factor import release_factor
@@ -117,44 +118,21 @@ class ModalSolve:
     info: dict
 
     def summary(self):
-        """One line for the study log: resonances found, dofs, wall times, factor size, Lanczos counts."""
+        """The result, for the study log: the modes found, of which kind and where."""
         info = self.info
-        if info.get('method') == 'block_eigen':
-            return (f"{len(self.resonances)} of {info['n_requested']} lowest vibration modes: {info['n_free']:,} free "
-                    f"dofs ({info['eigen_method']}, {info['preconditioner']}: {info['block_iterations']} iterations "
-                    f"({info['block_single_iterations']} float32), {info['operator_applications']:,} stiffness "
-                    f"products, {info['eigen_seconds']:.3g} s; largest relative residual {info['block_residual']:.1e} "
-                    f"of tolerance {info['block_tolerance']:.1e}, {info['eigenvalues_converged']} of "
-                    f"{info['eigenvalues_requested']} eigenvalues)")
-        if info.get('method') == 'matrix_free':
-            return (f"{len(self.resonances)} of {info['n_requested']} lowest vibration modes: {info['n_free']:,} free "
-                    f"dofs (matrix-free shift-invert at 0: {info['operator_applications']} stiffness PCG solves, "
-                    f"{info.get('cg_iterations', 0):,} CG iterations, {info['eigen_seconds']:.3g} s; Lanczos tolerance "
-                    f"{info['lanczos_tolerance']:.1e}, {info['eigenvalues_converged']} of "
-                    f"{info['eigenvalues_requested']} eigenvalues)")
+        if info.get('method') in ('block_eigen', 'matrix_free'):
+            head = f"{len(self.resonances)} of {info['n_requested']} lowest vibration modes"
+            return head + modes_text(self.resonances)
         guided = info.get('axial_wavenumber')
         kind = '' if guided is None else f'guided (k_z = {guided:.6g} rad/m) '
         if info.get('bloch'):
             kind = f"Bloch ({info['bloch']}) "
-        loads = info.get('electrode_loads')
-        if loads:
+        if info.get('electrode_loads'):
             kind = 'loaded '
         if info.get('loss'):
             kind = f"{kind}damped ({info['loss']}) "
         if info.get('pml'):
             kind = f"PML ({info['pml']}) " + ('damped ' if info.get('loss') else '')
-        driver = 'eigs' if loads or info.get('damped') else 'eigsh'
-        device_bytes = info.get('factor_device_bytes', 0)
-        memory = (f"{device_bytes / 2 ** 20:.4g} MiB of device memory" if device_bytes
-                  else f"L + U factors {info['factor_host_bytes'] / 2 ** 20:.4g} MiB of host memory")
-        split = (f" (cuDSS plan {info['factor_plan_seconds']:.3g} s, numeric {info['factor_numeric_seconds']:.3g} s)"
-                 if 'factor_plan_seconds' in info else '')
-        refinement = (f", {info['refinements_per_solve']:.2g} float64 refinement steps per solve"
-                      if 'refinements_per_solve' in info else '')
-        load_text = ''
-        if loads:
-            load_text = (f"; resistive load on {', '.join(f'{name} ({ohm:.4g} Ohm)' for name, ohm in loads)}: pencil "
-                         f"frozen at the target, Newton per mode, largest residual {info['load_residual']:.1e}")
         if info.get('band') is not None:
             low, high = info['band']
             expected = info.get('expected_count')
@@ -167,12 +145,41 @@ class ModalSolve:
         else:
             head = (f"{len(self.resonances)} of {info['n_requested']} {kind}vibration modes near f = "
                     f"{info['target_frequency']:.6g} Hz")
+        return head + modes_text(self.resonances)
+
+    def solver_summary(self):
+        """How they were solved: dofs, wall times, factor size, Lanczos counts."""
+        info = self.info
+        if info.get('method') == 'block_eigen':
+            return (f"{info['n_free']:,} free dofs ({info['eigen_method']}, {info['preconditioner']}: "
+                    f"{info['block_iterations']} iterations ({info['block_single_iterations']} float32), "
+                    f"{info['operator_applications']:,} stiffness products, {info['eigen_seconds']:.3g} s; largest "
+                    f"relative residual {info['block_residual']:.1e} of tolerance {info['block_tolerance']:.1e}, "
+                    f"{info['eigenvalues_converged']} of {info['eigenvalues_requested']} eigenvalues)")
+        if info.get('method') == 'matrix_free':
+            return (f"{info['n_free']:,} free dofs (matrix-free shift-invert at 0: {info['operator_applications']} "
+                    f"stiffness PCG solves, {info.get('cg_iterations', 0):,} CG iterations, "
+                    f"{info['eigen_seconds']:.3g} s; Lanczos tolerance {info['lanczos_tolerance']:.1e}, "
+                    f"{info['eigenvalues_converged']} of {info['eigenvalues_requested']} eigenvalues)")
+        loads = info.get('electrode_loads')
+        driver = 'eigs' if loads or info.get('damped') else 'eigsh'
+        device_bytes = info.get('factor_device_bytes', 0)
+        memory = (f"{device_bytes / 2 ** 20:.4g} MiB of device memory" if device_bytes
+                  else f"L + U factors {info['factor_host_bytes'] / 2 ** 20:.4g} MiB of host memory")
+        split = (f" (cuDSS plan {info['factor_plan_seconds']:.3g} s, numeric {info['factor_numeric_seconds']:.3g} s)"
+                 if 'factor_plan_seconds' in info else '')
+        refinement = (f", {info['refinements_per_solve']:.2g} float64 refinement steps per solve"
+                      if 'refinements_per_solve' in info else '')
+        load_text = ''
+        if loads:
+            load_text = (f"; resistive load on {', '.join(f'{name} ({ohm:.4g} Ohm)' for name, ohm in loads)}: pencil "
+                         f"frozen at the target, Newton per mode, largest residual {info['load_residual']:.1e}")
         setup = ''
         if 'pencil_seconds' in info:   # the rest: candidates, merge, mode spreading, inertia bookkeeping
             rest = info['seconds'] - info['factor_seconds'] - info['eigen_seconds'] - info['pencil_seconds']
             setup = (f"; free-dof restriction {info['reduction_seconds']:.3g} s, shift pencil "
                      f"{info['pencil_seconds']:.3g} s, rest {rest:.3g} s")
-        return (f"{head}: {info['n_free']:,} free dofs ({info.get('factor', 'SuperLU')} "
+        return (f"{info['n_free']:,} free dofs ({info.get('factor', 'SuperLU')} "
                 f"factorisation {info['factor_seconds']:.3g} s{split}, {memory}; {driver} "
                 f"{info['eigen_seconds']:.3g} s, {info['operator_applications']} operator applications{refinement}, "
                 f"{info['eigenvalues_converged']} of {info['eigenvalues_requested']} eigenvalues{load_text}{setup})")

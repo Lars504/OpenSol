@@ -402,7 +402,7 @@ class _CompareRoutes:
         values = np.ascontiguousarray(values)
         return {'label': label, 'available': True, 'array_id': app.store_array(values), 'shape': list(values.shape),
                 'dtype': values.dtype.name, 'extent': [float(value) for value in extent], 'axes': list(field.axes),
-                'title': field_title(field, spec), 'unit': field.info.unit, 'cmap': field.info.cmap,
+                'title': field_title(field, spec), 'unit': field.info.shown_unit, 'cmap': field.info.cmap,
                 'resampled': _native is not None}
 
     def field(self, app, req):
@@ -447,7 +447,7 @@ class _CompareRoutes:
                                     'message': difference['note']})
                 continue
             image = self._image(app, label, difference['field'], spec)
-            image.update(heading=heading, text=run_compare.difference_text(difference, reference.info.unit),
+            image.update(heading=heading, text=run_compare.difference_text(difference, reference.info.shown_unit),
                          note=difference['note'])
             differences.append(image)
             if np.isfinite(difference['max_abs']):
