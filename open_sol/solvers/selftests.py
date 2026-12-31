@@ -242,29 +242,43 @@ def refusing_solver():
 
 
 def _check_auto_host_rule(failed, back_ends) -> None:
-    """cpu 'auto': a 1e5-unknown hint decides PARDISO, without pydiso MUMPS (with the SuperLU fallback, which a refusal
+    """cpu 'auto' in 2D and 3D: a hint at the size limit decides PARDISO, without pydiso MUMPS (with the SuperLU
+    fallback, which a refusal
     takes), a smaller one SuperLU, and without both libraries both stay SuperLU: every case with the libraries said to
-    be installed, then as on this machine (no factorisation run)."""
+    be installed, then as on this machine; a MUMPS on the reference BLAS starts later in 3D (no factorisation run)."""
     from unittest import mock
     from . import host_direct
-    for installed, expected in ((('pardiso', 'mumps'), 'pardiso'), (('mumps',), 'mumps'), ((), 'scipy_splu')):
-        with mock.patch.object(host_direct, 'host_direct_available', installed.__contains__):
-            _check_auto_host_case(failed, back_ends, expected)
-    _check_auto_host_case(failed, back_ends, host_direct.automatic_library() or 'scipy_splu')
+    from .sparse_direct import AUTO_DIMENSIONS_KEY, AUTO_HOST_MIN_UNKNOWNS, expected_back_end
+    for dimensions in (2, 3):
+        for installed, expected in ((('pardiso', 'mumps'), 'pardiso'), (('mumps',), 'mumps'), ((), 'scipy_splu')):
+            with (mock.patch.object(host_direct, 'host_direct_available', installed.__contains__),
+                  mock.patch.object(host_direct, 'slow_mumps_blas', lambda: '')):
+                _check_auto_host_case(failed, back_ends, expected, dimensions)
+        with mock.patch.object(host_direct, 'slow_mumps_blas', lambda: ''):
+            _check_auto_host_case(failed, back_ends, host_direct.automatic_library() or 'scipy_splu', dimensions)
+    limit = AUTO_HOST_MIN_UNKNOWNS[3]
+    for library, blas, expected in (('mumps', 'libblas.so.3', 'scipy_splu'), ('mumps', '', 'mumps'),
+                                    ('pardiso', 'libblas.so.3', 'pardiso')):
+        with (mock.patch.object(host_direct, 'host_direct_available', (library,).__contains__),
+              mock.patch.object(host_direct, 'slow_mumps_blas', lambda blas=blas: blas),
+              mock.patch.object(host_direct, 'slow_blas_min_unknowns', lambda: host_direct.SLOW_BLAS_MIN_UNKNOWNS)):
+            if expected_back_end({AUTO_DIMENSIONS_KEY: 3}, 'cpu', limit) != expected:
+                failed.append(f'cpu_auto_{library}_on_{blas or "a_fast_blas"}_in_3d_resolves_{expected}')
 
 
-def _check_auto_host_case(failed, back_ends, expected) -> None:
+def _check_auto_host_case(failed, back_ends, expected, dimensions) -> None:
     """_check_auto_host_rule with a large operator expected on the back end `expected`."""
     import warnings
     from .host_direct import HostDirectAccuracyError
     from .sparse_direct import AUTO_HOST_MIN_UNKNOWNS, SparseDirectSolver, expected_back_end
-    small, large = SparseDirectSolver(backend='cpu'), SparseDirectSolver(backend='cpu')
-    small.hint_unknowns(AUTO_HOST_MIN_UNKNOWNS - 1)
-    large.hint_unknowns(AUTO_HOST_MIN_UNKNOWNS)
+    small, large = (SparseDirectSolver(backend='cpu', dimensions=dimensions) for _ in range(2))
+    limit = AUTO_HOST_MIN_UNKNOWNS[dimensions]
+    small.hint_unknowns(limit - 1)
+    large.hint_unknowns(limit)
     back_ends.update(cpu_auto_small_hint=small.back_end, cpu_auto_large_hint=large.back_end)
     if small.back_end != 'scipy_splu':
         failed.append('cpu_auto_small_hint_resolves_scipy_splu')
-    if not large.back_end == expected_back_end('auto', 'cpu', AUTO_HOST_MIN_UNKNOWNS) == expected:
+    if not large.back_end == expected_back_end('auto', 'cpu', limit, dimensions) == expected:
         failed.append(f'cpu_auto_large_hint_resolves_{expected}')
         return
     if expected == 'scipy_splu':
@@ -274,30 +288,42 @@ def _check_auto_host_case(failed, back_ends, expected) -> None:
         return
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', RuntimeWarning)
-        switched = large.fall_back(HostDirectAccuracyError('self-test refusal'), AUTO_HOST_MIN_UNKNOWNS)
+        switched = large.fall_back(HostDirectAccuracyError('self-test refusal'), limit)
     if not switched or large.back_end != 'scipy_splu' or large.work_counters().get('auto_fallbacks') != 1:
         failed.append(f'cpu_auto_{expected}_refusal_falls_back_to_scipy_splu')
 
 
 def _check_auto_eigen_rule(failed, back_ends) -> None:
     """Eigen 'auto' marked by schema.auto_back_end_values on the cpu: the runtime and the estimators'
-    expected_factorization decide alike by size and symmetry, once; a refusal of the host library falls back to SuperLU;
+    expected_factorization decide alike by size, symmetry and dimensions, once; a refusal of the host library falls
+    back to SuperLU;
     an unmarked 'auto' stays SuperLU (no factorisation run)."""
     import warnings
     from ..model.definition_helpers import eigen_role
     from ..model.schema import auto_back_end_values
     from .arpack_shift_invert import (AUTO_BY_SIZE_KEY, AUTO_EIGEN_MIN_UNKNOWNS, ArpackShiftInvertSolver,
                                       expected_factorization)
+    from . import host_direct
     from .host_direct import HostDirectAccuracyError, automatic_library
-    size = AUTO_EIGEN_MIN_UNKNOWNS
+    from .sparse_direct import AUTO_DIMENSIONS_KEY
     large = automatic_library() or 'superlu'
+    size = AUTO_EIGEN_MIN_UNKNOWNS.get(large, AUTO_EIGEN_MIN_UNKNOWNS['mumps'])[2, True]
     values = auto_back_end_values({'factorization': 'auto'}, eigen_role(), 'cpu', 'tensor')
     if not values.get(AUTO_BY_SIZE_KEY) or auto_back_end_values(
             {'factorization': 'auto'}, eigen_role(), 'gpu', 'tensor').get(AUTO_BY_SIZE_KEY):
         failed.append('cpu_auto_eigen_marked_on_the_cpu_only')
-    for name, unknowns, symmetric, expected in (('small', size - 1, True, 'superlu'), ('large', size, True, large),
-                                                ('large_general', size, False, 'superlu')):
-        solver = ArpackShiftInvertSolver(factorization='auto', auto_by_size=True)
+    for flat, grid, marked in ((False, 'tensor', None), (False, 'tensor_3d', 3), (False, 'tetrahedra', 3),
+                               (True, 'tensor_3d', None)):
+        role = eigen_role(flat_operator=flat)
+        if auto_back_end_values({'factorization': 'auto'}, role, 'cpu', grid).get(AUTO_DIMENSIONS_KEY) != marked:
+            failed.append(f'cpu_auto_eigen_dimensions_of_{grid}_{"flat" if flat else "volume"}')
+    volume = AUTO_EIGEN_MIN_UNKNOWNS.get(large, AUTO_EIGEN_MIN_UNKNOWNS['mumps'])[3, False]
+    for name, unknowns, symmetric, dimensions, expected in (
+            ('small', size - 1, True, 2, 'superlu'), ('large', size, True, 2, large),
+            ('large_general', size, False, 2, 'superlu'), ('volume_small_general', volume - 1, False, 3, 'superlu'),
+            ('volume_general', host_direct.SLOW_BLAS_MIN_UNKNOWNS, False, 3, large)):
+        solver = ArpackShiftInvertSolver(factorization='auto', auto_by_size=True, dimensions=dimensions)
+        values[AUTO_DIMENSIONS_KEY] = dimensions
         solver.hint_unknowns(unknowns, symmetric=symmetric)
         solver.hint_unknowns(size, symmetric=True)   # decided: no effect
         back_ends[f'cpu_auto_eigen_{name}'] = solver.factorization

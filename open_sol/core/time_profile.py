@@ -41,18 +41,22 @@ SUPERLU_GRIDS = ((2, (16, 32, 64, 128, 256, 512), 'float64', ''), (2, (16, 32, 6
 
 
 # growth with the unknowns n beyond the last point of a host direct curve, (2D, 3D) exponents of the factor operations
-# and of the stored factor (= the solve): nested dissection (PARDISO, MUMPS: n^1.5 / n^2, factor n log n / n^(4/3)), and
-# counted on SuperLU's minimum degree factors of the benchmark grids up to 512^2 / 46^3 (more fill, growing faster)
+# and of the stored factor (= the solve): nested dissection (PARDISO, MUMPS, SuperLU in 3D: n^1.5 / n^2, factor n log n
+# / n^(4/3)), and counted on SuperLU's minimum degree factors of the 2D benchmark grids up to 512^2 (more fill)
 _DISSECTION_GROWTH = {'factor': (1.5, 2.0), 'solve': (1.1, 4.0 / 3.0)}
-_MINIMUM_DEGREE_GROWTH = {'factor': (1.6, 2.35), 'solve': (1.17, 1.57)}
+_MINIMUM_DEGREE_GROWTH = {'factor': 1.6, 'solve': 1.17}   # 2D
+# vectors solved together (solve_host_block; a block eigen search) of the '..._x<k>' solve curves, seconds per vector
+BLOCK_SOLVE_VECTORS = (4, 16)
 
 
 def _growth_exponent(name):
     """Exponent of the counted work of a host direct curve (HOST_DIRECT_CURVE_PREFIXES), None for the others."""
     if not name.startswith(HOST_DIRECT_CURVE_PREFIXES):
         return None
-    growth = _MINIMUM_DEGREE_GROWTH if name.startswith('host_') else _DISSECTION_GROWTH
-    return growth['solve' if '_solve_' in name else 'factor']['_3d' in name]
+    kind, volume = 'solve' if '_solve_' in name else 'factor', '_3d' in name
+    if name.startswith('host_') and not volume:
+        return _MINIMUM_DEGREE_GROWTH[kind]
+    return _DISSECTION_GROWTH[kind][volume]
 
 
 def _extrapolated(low, high, exponent, size) -> float:
@@ -119,6 +123,18 @@ class MachineProfile:
                 return _extrapolated(points[-2], points[-1], exponent, size)
             return seconds_high * (size / size_high) ** max(slope, 1.0)
         return seconds_low * (size / size_low) ** slope
+
+    def seconds_per_vector(self, name, size, together=1.0) -> float:
+        """Seconds of a host solve curve per vector when one call solves `together` of them: log-log between the curve
+        and its '_x<k>' ones, the last one's beyond; the curve itself on a profile without them."""
+        seconds, before = self.seconds(name, size), 1.0
+        for vectors in BLOCK_SOLVE_VECTORS:
+            if together <= before or not self.has(f'{name}_x{vectors}'):
+                break
+            share = math.log(min(together, vectors) / before) / math.log(vectors / before)
+            seconds *= (self.seconds(f'{name}_x{vectors}', size) / seconds) ** share
+            before = float(vectors)
+        return seconds
 
     def record(self) -> dict:
         """{key, backend, date, quick, outdated} (check.json / summary.json; the run keeps no curves)."""
@@ -196,6 +212,10 @@ def library_versions(backend) -> dict:
     else:
         versions['pydiso'] = _distribution_version('pydiso')   # pardiso_* / mumps_* curves (None: SuperLU pricing)
         versions['python-mumps'] = _distribution_version('python-mumps')
+        if versions['python-mumps'] is not None:
+            from ..solvers.host_direct import slow_mumps_blas   # an OpenBLAS installed since outdates its curves
+            if slow_mumps_blas():
+                versions['BLAS of MUMPS'] = 'reference'
     _LIBRARY_VERSIONS[backend] = dict(versions)
     return versions
 
@@ -620,22 +640,35 @@ def run_profile(backend, quick=False, progress=None, save=True) -> MachineProfil
     return profile
 
 
+def _block_solve_curves(name, unknowns, dtype, solve, points) -> None:
+    """One more point of each '<name>_x<k>' curve (BLOCK_SOLVE_VECTORS) in points {curve: [(unknowns, seconds per
+    vector)]}: solve of a Fortran-ordered (n, k) block."""
+    import numpy as np
+    for vectors in BLOCK_SOLVE_VECTORS:
+        block = np.ones((int(unknowns), vectors), dtype=dtype, order='F')
+        seconds = _best_seconds(lambda: solve(block), lambda: None, repeats=2)   # noqa: B023 (called at once)
+        points.setdefault(f'{name}_x{vectors}', []).append((float(unknowns), seconds / vectors))
+
+
 def _superlu_curves(quick, report) -> dict:
     """Host SuperLU curves (`sparse_direct._host_superlu`, the FDFD / diffusion options; solves by `superlu_solve`, its
-    BLAS rule) on the shifted Laplacians: 'host_lu_<d>d[_complex]' and 'host_solve_...'."""
+    BLAS rule) on the shifted Laplacians, in the orders the runs take (2D minimum degree, 3D nested dissection):
+    'host_lu_<d>d[_complex]', 'host_solve_...' and its _x<k> curves."""
     import numpy as np
-    from ..solvers.sparse_direct import _host_superlu, superlu_solve
+    from ..solvers.sparse_direct import _host_superlu, grid_nested_dissection, superlu_solve, symmetric_permutation
     curves = {}
     for dimensions, axes, dtype, suffix in SUPERLU_GRIDS:
         report(f'host SuperLU {dimensions}D{suffix.replace("_", " ")}')
-        lu_points, solve_points = [], []
+        lu_points, solve_points, block_points = [], [], {}
         for n_per_axis in axes[:-1] if quick and dimensions == 2 else axes:
             csc = _laplacian(n_per_axis, dimensions, dtype).tocsc()
+            if dimensions == 3:
+                csc = symmetric_permutation(csc, grid_nested_dissection((n_per_axis,) * 3))
             unknowns = csc.shape[0]
             kept = {}
 
             def factorize():
-                kept['factor'] = _host_superlu(csc)   # noqa: F821 (called before the del)
+                kept['factor'] = _host_superlu(csc, pre_ordered=dimensions == 3)   # noqa: F821 (called before the del)
             # a warm-up call (first-call imports / allocations), then the best of 2
             repeats = 1 if quick and unknowns >= _QUICK_SINGLE_RUN_UNKNOWNS else 2
             lu_points.append((float(unknowns), _best_seconds(factorize, lambda: None, repeats=repeats,
@@ -644,9 +677,12 @@ def _superlu_curves(quick, report) -> dict:
             rhs = np.ones(unknowns, dtype=dtype)
             solve_points.append((float(unknowns), _best_seconds(lambda: superlu_solve(factor, rhs), lambda: None,   # noqa: F821 (called before the del)
                                                                 repeats=3)))
+            _block_solve_curves(f'host_solve_{dimensions}d{suffix}', unknowns, dtype,
+                                lambda block: superlu_solve(factor, block), block_points)   # noqa: F821
             del factor, csc
         curves[f'host_lu_{dimensions}d{suffix}'] = tuple(lu_points)
         curves[f'host_solve_{dimensions}d{suffix}'] = tuple(solve_points)
+        curves.update({name: tuple(points) for name, points in block_points.items()})
     return curves
 
 
@@ -654,8 +690,8 @@ def _host_direct_curves(library, quick, report) -> dict:
     """Curves of a host direct library ('pardiso' / 'mumps') on the shifted Laplacians, called as the engines do
     (host_direct_factorization symmetric: its thread cap, probe and thread rule included):
     '<library>_analysis_<d>d[_complex]' (a new factor: analysis, factor, probe), '<library>_refactor_...' (new values on
-    the kept analysis: a sweep's), '<library>_solve_...'; {} where it is not installed or fails (pricing then keeps the
-    SuperLU curves)."""
+    the kept analysis: a sweep's), '<library>_solve_...' and its _x<k> curves; {} where it is not
+    installed or fails (pricing then keeps the SuperLU curves)."""
     import numpy as np
     from ..solvers.host_direct import LIBRARY_LABELS, host_direct_available, host_direct_factorization
     if not host_direct_available(library):
@@ -665,7 +701,7 @@ def _host_direct_curves(library, quick, report) -> dict:
         for dimensions, axes, dtype, suffix in HOST_DIRECT_GRIDS:
             report(f'host {LIBRARY_LABELS[library]} {dimensions}D{suffix.replace("_", " ")}')
             real = np.dtype(dtype).kind != 'c'
-            analysis_points, refactor_points, solve_points = [], [], []
+            analysis_points, refactor_points, solve_points, block_points = [], [], [], {}
             for n_per_axis in axes[:-1] if quick else axes:
                 csr = _laplacian(n_per_axis, dimensions, dtype)
                 csr.sum_duplicates()
@@ -691,11 +727,14 @@ def _host_direct_curves(library, quick, report) -> dict:
                 factor = kept['factor']
                 rhs = np.ones(csr.shape[0], dtype=dtype)
                 solve_points.append((unknowns, _best_seconds(lambda: factor.solve_host(rhs), lambda: None, repeats=3)))   # noqa: F821 (called before the del)
+                _block_solve_curves(f'{library}_solve_{dimensions}d{suffix}', unknowns, dtype,
+                                    lambda block: factor.solve_host_block(block), block_points)   # noqa: F821
                 factor.release()
                 del factor, csr, shifted, kept
             curves[f'{library}_analysis_{dimensions}d{suffix}'] = tuple(analysis_points)
             curves[f'{library}_refactor_{dimensions}d{suffix}'] = tuple(refactor_points)
             curves[f'{library}_solve_{dimensions}d{suffix}'] = tuple(solve_points)
+            curves.update({name: tuple(points) for name, points in block_points.items()})
     except Exception:   # a failing library: none of its curves (SuperLU pricing), as the cuDSS curves
         return {}
     return curves

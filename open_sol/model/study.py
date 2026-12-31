@@ -31,7 +31,7 @@ from ..coupling.runner import LoopTimes, coupling_span
 from ..fem.domain3d import CutTooFine
 from ..solvers import cudss_factor, rounding
 from ..solvers.cudss_factor import cudss_orderings_kept
-from ..solvers.host_direct import host_analyses_kept
+from ..solvers.host_direct import host_analyses_kept, library_notes, slow_mumps_blas
 from ..solvers.roles import resolved_precision
 from .analytic import (band_gap_texts, derived_references, field_on_tetrahedra, is_segment_3d, line_endpoints,
                        line_plane)
@@ -464,6 +464,8 @@ def _timed_run(spec, emit, control, build, service, on_session, earlier):
         times.memory = {'host': peak_memory.record(),
                         'steps': {key: {'device_peak_bytes': size} for key, size in times.device_peaks.items()}}
         times.machine = machine_record(backend)
+        if 'mumps' in times.machine['versions'] and slow_mumps_blas():   # its times change with an OpenBLAS
+            times.machine['versions']['mumps'] += ' on the reference BLAS'
 
     with run_times.recording(control.timing, **gpu) as times:
         times.backend, times.describe, times.repeats = backend, describe, earlier
@@ -3356,9 +3358,12 @@ class _WarningLog:
 
 
 def _tell_solver_warnings(session) -> None:
-    """The runtime_warnings and runtime_notes of the solvers that the log of the study does not hold yet."""
+    """The runtime_warnings and runtime_notes of the solvers, and what the host libraries they used have to say, that
+    the log of the study does not hold yet."""
     if session.warning_log is None:
         return
+    for level, text in library_notes():
+        session.warning_log.tell(level, 'Solvers', text)
     for name, solver in session.physics.items():
         for message in list(getattr(solver, 'runtime_warnings', ())):
             session.warning_log.tell_solver(name, message)

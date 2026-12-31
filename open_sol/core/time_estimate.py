@@ -86,13 +86,15 @@ class HostLU:
 @dataclass(frozen=True)
 class HostSolve:
     """Triangular solves on a HostLU factor, `rhs` right-hand sides; scale = measured seconds over the grid curve (as
-    HostLU.scale, for the factor of another operator of the same size); library as HostLU."""
+    HostLU.scale, for the factor of another operator of the same size); library as HostLU; together: how many of them
+    one call solves (a block search; cheaper per vector, by the '_x<k>' curves)."""
     unknowns: float
     dimensions: int = 2
     complex: bool = False
     rhs: float = 1
     scale: float = 1.0
     library: str = 'superlu'
+    together: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -481,8 +483,10 @@ def price(op, profile, backend) -> float:
                 curve = f'{curve}_complex'
             else:
                 factor = COMPLEX_LU_FACTOR
-        seconds = factor * profile.seconds(curve, max(op.unknowns, 1.0))
-        return seconds * op.scale * (op.rhs if isinstance(op, HostSolve) else 1.0)
+        if isinstance(op, HostSolve):
+            return (factor * profile.seconds_per_vector(curve, max(op.unknowns, 1.0), op.together)
+                    * op.scale * op.rhs)
+        return factor * profile.seconds(curve, max(op.unknowns, 1.0)) * op.scale
     if isinstance(op, (DevicePlan, DeviceFactor, DeviceSolve)):
         kind = 'plan' if isinstance(op, DevicePlan) else 'factor' if isinstance(op, DeviceFactor) else 'solve'
         mixed = '_mixed' if getattr(op, 'mixed', False) else ''
@@ -533,7 +537,8 @@ def _host_library_seconds(op, profile) -> float:
             factor = COMPLEX_LU_FACTOR
     unknowns = max(op.unknowns, 1.0)
     if isinstance(op, HostSolve):
-        return factor * profile.seconds(f'{op.library}_solve{suffix}', unknowns) * op.scale * op.rhs
+        return (factor * profile.seconds_per_vector(f'{op.library}_solve{suffix}', unknowns, op.together)
+                * op.scale * op.rhs)
     share = min(max(float(op.analysis_share), 0.0), 1.0)
     seconds = (share * profile.seconds(f'{op.library}_analysis{suffix}', unknowns)
                + (1.0 - share) * profile.seconds(f'{op.library}_refactor{suffix}', unknowns))

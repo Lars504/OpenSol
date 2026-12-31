@@ -108,13 +108,6 @@ _CURL_ENTRIES = 4              # per row of curl_e / curl_h
 # run-time estimate: host bytes moved per stored operator entry by one assembly (scipy krons, curl products, live-map
 # slicing, the face eps; a guess to calibrate from the summary's assembly_seconds)
 ASSEMBLY_BYTES_PER_ENTRY = 600
-# run-time estimate: SuperLU of the 3-component curl-curl (nested dissection) over the 3D 7-point complex curve at the
-# same unknowns n = 3 x cells (theory ~3: denser separators). Mie sphere example: 7.7 at 18^3 and 6.4 at 19^3 cells,
-# 8.7 at 26^3: above ~2.5e4 unknowns the factor grows ~n^0.3 faster than the curve (9.6 s -> 95 s from 19^3 to 26^3,
-# n^2.44 vs the curve's extrapolated 2.12; the profile's 3D curve stops at 27,000 unknowns)
-CURL_CURL_LU_SCALE = 7.0
-CURL_CURL_LU_GROWTH_FROM = 2.5e4
-CURL_CURL_LU_GROWTH_EXPONENT = 0.3
 # run-time estimate, cpml models: Arnoldi operator applications per basis vector per cell along the box (PML modes near
 # the target get denser on finer grids; 5 k basis: 457 / 80 at 26^3 cells (Mie sphere example), 307 / 80 at 19^3 (its
 # staircase eighth-sphere test grid), ~240 / 80 at 18^3 (from 263 with a 3 k basis); linear fits within the guess range)
@@ -1348,7 +1341,7 @@ def _driven_method(settings_values, context, mesh, unknowns, row_entries, symmet
         formulation=curl_curl_formulation(element_order=element_order(settings_values), boundary_terms=on_boundary))
     if krylov is None:
         linear = (context.solvers or {}).get('linear')
-        back_end = expected_back_end('auto' if linear is None else linear.values.get('back_end', 'auto'), backend,
+        back_end = expected_back_end({} if linear is None else linear.values, backend,
                                      n_unknowns=unknowns)   # the runtime's 'auto' rule on the operator rows
         # FEMPhysics3D._kept_factors keeps a cuDSS / MUMPS / PARDISO factor across the wavelengths (refactorised in
         # place); a SuperLU factor lives through its solves only
@@ -1455,9 +1448,15 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
                                      host_search_labels=[label for label, _ in search_only])
 
 
-def _curl_curl_factor_scale(unknowns):
-    """HostLU scale of the Yee curl-curl operator at `unknowns` (3 per cell), growing with the grid as fitted above."""
-    return CURL_CURL_LU_SCALE * max(unknowns / CURL_CURL_LU_GROWTH_FROM, 1.0) ** CURL_CURL_LU_GROWTH_EXPONENT
+def _curl_curl_factor_scales(unknowns, superlu, shape=None) -> dict:
+    """{factor_scale, solve_scale} of the Yee curl-curl operator at `unknowns` (3 per cell) from its counted fill, as
+    the memory estimate counts it (superlu: the cell-wise order, else faces only): shape, the cells per axis (None: a
+    cube)."""
+    from ...solvers.direct_estimates import factor_time_scales
+    if shape is None:
+        shape = (max(int(round((unknowns / 3.0) ** (1.0 / 3.0))), 2),) * 3
+    factor, solve = factor_time_scales(_box_fill(shape, unknowns / math.prod(shape), not superlu), unknowns)
+    return {'factor_scale': factor, 'solve_scale': solve}
 
 
 def _nedelec_factor_work(settings_values, mesh, cudss) -> dict:
@@ -1477,7 +1476,7 @@ def _nedelec_factor_work(settings_values, mesh, cudss) -> dict:
 def _time_estimate(settings_values, mesh, context):
     """One host assembly and one 'eigen' shift-invert (2 n_resonances + 10 eigenpairs, a factorisation; its second
     search: cayley_search_time) on 3 E unknowns per cell; the squared Cayley map does two triangular solves per
-    application (rhs 2), basis as fdfd3d, the factor growing with the grid as fitted above. Applications: the polished
+    application (rhs 2), basis as fdfd3d, the factor by its counted fill. Applications: the polished
     search counted from its restarts (POLISHED_RESTARTS_GUESS), else (cpml) per basis vector growing with the grid as
     fitted above.
     Tetrahedra: the factor by _nedelec_factor_work; the per-axis PML growth taken at the cube root of the elements; a
@@ -1497,9 +1496,12 @@ def _time_estimate(settings_values, mesh, context):
     nnz = _ROW_ENTRIES * unknowns
     eigenpairs = resonance_eigenpairs(context)
     factorization = eigen_factorization(context.solvers, operator_rows, symmetric=not general)
-    size = dict(unknowns=unknowns, nnz=nnz, factor_scale=_curl_curl_factor_scale(unknowns))
+    size = dict(unknowns=unknowns, nnz=nnz)
     if mesh.kind == TETRAHEDRON_MESH:
         size.update(_nedelec_factor_work(settings_values, mesh, factorization in CUDSS_FACTORIZATIONS))
+    else:
+        size.update(_curl_curl_factor_scales(unknowns, factorization == 'superlu',
+                                             (int(mesh.nx), int(mesh.ny), int(mesh.nz))))
     # the polished path (ARPACK floor 1e-6; complex64 basis rows: _single_basis): a mixed factor (small operators
     # factor in double, S5c) or, with cpml (a complex A, floored), any LDL^T of D A (solve_resonances polishes a double
     # one there too); the mixed-size rule (MIXED_EIGEN_MIN_UNKNOWNS) reads operator_rows
@@ -1536,7 +1538,8 @@ def _time_estimate(settings_values, mesh, context):
         return resonance_solve
     return with_band_sweeps(context, resonance_solve, unknowns=unknowns, nnz=nnz,
                             basis_per_wanted=ARNOLDI_BASIS_PER_WANTED, factor_scale=size['factor_scale'],
-                            modes_below=modes_below, applications_per_basis=unpolished_applications, **shared)
+                            solve_scale=size['solve_scale'], modes_below=modes_below,
+                            applications_per_basis=unpolished_applications, **shared)
 
 
 def _driven_time_estimate(settings_values, mesh, context):
@@ -1581,7 +1584,7 @@ def _driven_time_estimate(settings_values, mesh, context):
     reduced = context.study.values.get('sweep_method') == 'reduced'
     mixing = mixing_factorizations > 0.0 or mixing_solves > 0.0
     work = {'device_values': True} if cudss else {} if krylov else {'backend': 'cpu'}
-    work.update(unknowns=unknowns, nnz=nnz, factor_scale=_curl_curl_factor_scale(unknowns))
+    work.update(unknowns=unknowns, nnz=nnz, **_curl_curl_factor_scales(unknowns, not cudss))
     if not krylov:
         work.update(_nedelec_factor_work(settings_values, mesh, cudss))
     return te.combine((te.TimeEstimate((assembly, absorption), not_estimated=(

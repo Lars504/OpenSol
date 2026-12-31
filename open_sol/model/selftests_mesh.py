@@ -320,14 +320,14 @@ def _check_triangle_estimate(results_by_name):
 
 
 def _direct_heat_spec(mesh_kind, element_size=_TRIANGLE_H):
-    """Steady heat conduction on one mesh of parameter size h, cpu backend, on a sparse_direct node (never swapped by
-    the fit guard: the factor stays in the memory estimate)."""
+    """Steady heat conduction on one mesh of parameter size h, cpu backend, on a sparse_direct node of SuperLU (never
+    swapped by the fit guard: the factor stays in the memory estimate; the library with a size limit)."""
     spec = _meshes_spec([PhysicsSpec('heat', 'heat', solvers={'linear': 'direct'}, features=[
         FeatureSpec('cold', 'temperature', ['x_lo'], {'temperature': 293.15})])],
                         [MeshSpec(kind=mesh_kind, mode='uniform', dx='h')])
     spec.parameters = [ParameterSpec('h', element_size)]
     spec.materials = [MaterialSpec('solid', properties={'k': 1.0, 'rho': 1000.0, 'cp': 1000.0}, selection=['all'])]
-    spec.solvers = [SolverSpec('direct', 'sparse_direct', {})]
+    spec.solvers = [SolverSpec('direct', 'sparse_direct', {'back_end': 'scipy_splu'})]
     spec.solver_defaults = SolverDefaultsSpec(backend='cpu')
     spec.study = StudySpec(type=STATIONARY_STUDY)
     return spec
@@ -495,8 +495,8 @@ MESH_SELFTEST_CASES = (
         name='mesh_before_refusal',
         label='A model is refused on its built mesh, not on an estimated element count',
         description='CPU (no run, no GPU): steady heat conduction on a 10 x 4 um window, triangles of 250 nm, on a '
-                    'sparse_direct node. With a RAM budget of twice the mesh arrays (below what the solve needs) '
-                    'validation gives a warning that awaits the mesh (Issue.awaits_mesh) and no error on the '
+                    'sparse_direct node of SuperLU. With a RAM budget of twice the mesh arrays (below what the solve '
+                    'needs) validation gives a warning that awaits the mesh (Issue.awaits_mesh) and no error on the '
                     'estimated counts, an error on the counts of the built mesh; the same for node and edge counts '
                     'above the host SuperLU limit (a missing temperature anchor stays an error beside it). A tensor '
                     'mesh over its budget is an error at once, and so is a mesh whose arrays alone exceed the budget. '

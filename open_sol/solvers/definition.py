@@ -298,9 +298,10 @@ SPARSE_DIRECT_PARAMS = (
                'workspace (~64 B * nx * ny * the cells of the narrower axis, doubled by a periodic wrap of the other '
                'axis) lies outside the GPU budget: validation warns above 512 MiB and refuses above 2 GiB, the '
                'solver refuses more than half the free GPU memory. auto: scipy_splu (cusolver_qr without scipy; '
-               'always scipy_splu on the cpu backend, except: with pydiso installed, pardiso for an operator of at '
-               'least 1e5 unknowns, decided by the first one the solver factorises, a refusal then switching '
-               'it to scipy_splu with a warning; eigen solvers: their factorization setting); on the gpu backend with '
+               'always scipy_splu on the cpu backend, except: pardiso (pydiso installed), else mumps (python-mumps '
+               f'installed) {sparse_direct.auto_limits_text()} (3D: an operator that fills a volume; later for a '
+               'mumps on a slow BLAS), decided by the first one the solver factorises, a refusal then switching it '
+               'to scipy_splu with a warning; eigen solvers: their factorization setting); on the gpu backend with '
                'nvmath-python the cuDSS back end that line names per mesh kind (e.g. drift_diffusion: cudss, '
                'solid_mechanics_3d on tetrahedra: cudss_mixed; none named: scipy_splu; the run summary records the '
                'resolved back end); a cuDSS refusal (zero pivot, missed accuracy, too '
@@ -329,8 +330,9 @@ SPARSE_DIRECT_PARAMS = (
               'mechanics (mixed precision), 2D frequency-domain light, round (axisymmetric) wave and semiconductor '
               'models, and 2D solid mechanics, heat, electric and magnetostatic models on finite element meshes; a '
               'model it refuses goes back to the processor solver. On the processor, Intel PARDISO '
-              '(pydiso installed) or else MUMPS (python-mumps installed) takes models of 100 000 unknowns or more, '
-              'often several times faster there.\n'
+              '(pydiso installed) or else MUMPS (python-mumps installed) takes the larger models: 3D ones from '
+              f'about {sparse_direct.AUTO_HOST_MIN_UNKNOWNS[3]:,} unknowns, 2D ones from about '
+              f'{sparse_direct.AUTO_HOST_MIN_UNKNOWNS[2]:,}, often several times faster there.\n'
               '- Direct solver on the processor: up to about a million unknowns, absorbing layers included.\n'
               '- Direct solver on the graphics card: small models only, about 100 000 unknowns; larger ones run out of '
               'graphics card memory.\n'
@@ -355,7 +357,8 @@ def _create_sparse_direct(ctx, request):
                                           label=lambda: f"{request.physics_name} {request.role} solver",
                                           backend=request.backend,
                                           fallback_back_end='scipy_splu' if from_auto else None,
-                                          pivoting=request.values['pivoting'])
+                                          pivoting=request.values['pivoting'],
+                                          dimensions=request.values.get(sparse_direct.AUTO_DIMENSIONS_KEY, 2))
     runtime.fallback_refusal = _superlu_fallback_refusal(ctx)
     return runtime
 
@@ -503,9 +506,8 @@ ARPACK_PARAMS = (
           choice_labels=tuple((name, _FACTORIZATION_LABELS[name]) for name in arpack_shift_invert.FACTORIZATIONS),
           help="LU of the shifted operator (the choices a role offers: its line under Roles by physics type). auto: "
                "superlu, except: on the cpu backend pardiso (pydiso installed), else mumps (python-mumps installed), "
-               "for a (complex) symmetric operator "
-               f"of at least {arpack_shift_invert.AUTO_EIGEN_MIN_UNKNOWNS:,} unknowns, decided by the first one the "
-               "solver factorises, a refusal then switching it to superlu with a warning (em_modes on tensor "
+               f"{arpack_shift_invert.auto_limits_text()}, decided by the first one the "
+               "solver factorises, a refusal then switching it to superlu with a warning (2D: em_modes on tensor "
                "meshes, EME sections and Bloch phases have no symmetric operator: superlu); on the gpu backend with "
                "nvmath-python the cuDSS factor that line names per mesh kind "
                "(e.g. solid_mechanics_3d on tetrahedra: cudss), where a cuDSS refusal (zero pivot, missed accuracy, "
@@ -530,8 +532,9 @@ ARPACK_PARAMS = (
               '- Automatic: the direct solver on the processor. On the graphics card with nvmath-python installed, '
               'GPU cuDSS takes vibration and membrane modes on finite element meshes, 3D light resonances and '
               'waveguide modes on rectangular meshes; a model it refuses goes back to the processor. On the processor, '
-              'Intel PARDISO (pydiso installed) or else MUMPS (python-mumps installed) takes most searches of '
-              f'{arpack_shift_invert.AUTO_EIGEN_MIN_UNKNOWNS:,} unknowns or more.\n'
+              'Intel PARDISO (pydiso installed) or else MUMPS (python-mumps installed) takes most larger searches: 3D '
+              f'ones from about {arpack_shift_invert.AUTO_EIGEN_MIN_UNKNOWNS["pardiso"][3, True]:,} unknowns, 2D ones '
+              'from some ten thousand.\n'
               '- Direct solver on the processor (SuperLU): works everywhere, limited by computer memory.\n'
               '- GPU cuDSS: often much faster on large 3D models, limited by graphics card memory; needs '
               'nvmath-python.\n'
@@ -558,6 +561,7 @@ def _create_arpack(ctx, request):
         fallback_factorization='superlu' if from_auto else None,
         mixed_min_unknowns=arpack_shift_invert.MIXED_EIGEN_MIN_UNKNOWNS,   # S5c: small cudss_mixed in double
         auto_by_size=bool(values.get(arpack_shift_invert.AUTO_BY_SIZE_KEY)), pivoting=values['pivoting'],
+        dimensions=values.get(sparse_direct.AUTO_DIMENSIONS_KEY, 2),
         device_arnoldi=request.backend == 'gpu')   # eigs: device Krylov-Schur around host solves too
     runtime.fallback_refusal = _superlu_fallback_refusal(ctx)
     return runtime

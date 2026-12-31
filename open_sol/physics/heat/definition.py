@@ -1868,7 +1868,7 @@ def _noise_method(mesh, context, estimate, noise, window_cells, row_entries):
         solve_steps = (cut, replace(solved, work=solved.work + (f'{prefix}: {_NOISE_TRANSFER_ITEM}',) if prefix
                                     else ()))
     else:   # HarmonicHeatOperator.spectral_densities: a host factorisation per shift (the run's backend aside)
-        back_end = expected_back_end((shifted.values if shifted is not None else {}).get('back_end', 'auto'), 'cpu',
+        back_end = expected_back_end(shifted.values if shifted is not None else {}, 'cpu',
                                      n_unknowns=window_cells)
         labels = time_item_labels(back_end)
         solve_steps = direct_solve_steps(

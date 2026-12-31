@@ -3180,9 +3180,10 @@ def _solvers_section(registry, physics_types):
             "sparse_direct back_end / arpack_shift_invert factorization auto: a role's auto_back_end_by_grid (its "
             'line under Roles by physics type) applies on the gpu backend when nvmath-python is installed, for '
             'Automatic and for nodes leaving it auto; else auto is host SuperLU, or on the cpu backend with '
-            f'pydiso PARDISO, else with python-mumps MUMPS: for linear solves from '
-            f'{sparse_direct.AUTO_HOST_MIN_UNKNOWNS:,.0f} unknowns, for '
-            f'eigen searches of a symmetric operator from {arpack_shift_invert.AUTO_EIGEN_MIN_UNKNOWNS:,} unknowns.',
+            f'pydiso PARDISO, else with python-mumps MUMPS: for linear solves {sparse_direct.auto_limits_text()}, for '
+            f'eigen searches {arpack_shift_invert.auto_limits_text()}.'
+            # of this installation: Ubuntu links MUMPS to the reference BLAS until OpenBLAS is there
+            + (f' {host_direct.slow_blas_text()}.' if host_direct.slow_blas_text() else ''),
             'sparse_direct back_end / arpack_shift_invert factorization '
             f"{', '.join(host_direct.HOST_DIRECT_BACK_ENDS)}: the optional multicore host solvers MUMPS "
             '(python-mumps) and Intel MKL PARDISO (pydiso, x86-64 only) on both backends, opt-in (only roles whose '

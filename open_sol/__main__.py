@@ -676,6 +676,9 @@ def _profile(args):
         record = api.profile_machine(backend, quick=args.quick, progress=lambda text: print(f'  {text}'))
         print(record['text'])
         print(f"wrote {record['path']}")
+    from .solvers.host_direct import slow_blas_text
+    if slow_blas_text():
+        print(f'warning: {slow_blas_text()}')
     return 0
 
 

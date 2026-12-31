@@ -1791,13 +1791,17 @@ def study_default_roles(spec, registry, parameters, host=False) -> frozenset:
 def auto_back_end_values(values, solver_role, backend, grid) -> dict:
     """values with back_end 'auto' replaced by the role's auto_back_ends[grid] (a cuDSS back end) on the gpu backend
     when nvmath-python is installed (find_spec: GUI-thread safe), marked by sparse_direct.AUTO_BACK_END_KEY True (the
-    runtime falls back to host SuperLU when cuDSS refuses an operator, B1b). An eigen factorization 'auto' on the cpu
-    backend stays 'auto', marked by arpack_shift_invert.AUTO_BY_SIZE_KEY: the size of its operator decides between
-    SuperLU and PARDISO / MUMPS (expected_factorization). Else values unchanged."""
+    runtime falls back to host SuperLU when cuDSS refuses an operator, B1b). On the cpu backend it stays 'auto': the
+    size of its operator decides between SuperLU and PARDISO / MUMPS (sparse_direct.expected_back_end; an eigen
+    factorization, marked by arpack_shift_invert.AUTO_BY_SIZE_KEY: expected_factorization), by the 3D limits where
+    sparse_direct.AUTO_DIMENSIONS_KEY marks an operator that fills a volume. Else values unchanged."""
     key = next((name for name in ('back_end', 'factorization') if values.get(name) == 'auto'), None)
-    if key == 'factorization' and backend == 'cpu':
+    if key is not None and backend == 'cpu':
         from ..solvers.arpack_shift_invert import AUTO_BY_SIZE_KEY   # numpy only at module level
-        return {**values, AUTO_BY_SIZE_KEY: True}
+        from ..solvers.sparse_direct import AUTO_DIMENSIONS_KEY
+        volume = grid in ('tensor_3d', TETRAHEDRON_MESH) and not solver_role.flat_operator
+        return {**values, **({AUTO_BY_SIZE_KEY: True} if key == 'factorization' else {}),
+                **({AUTO_DIMENSIONS_KEY: 3} if volume else {})}
     back_end = solver_role.auto_back_ends.get(grid)
     if key is None or back_end is None or backend != 'gpu':
         return values

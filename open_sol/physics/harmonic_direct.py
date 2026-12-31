@@ -119,7 +119,7 @@ def harmonic_direct_method(settings_values, context, sites, rows, labels, triang
     from ..solvers.sparse_direct import expected_back_end
     linear = context.solvers.get('linear')   # 'auto' as the runtime resolves it (run backend, size)
     back_end = ('scipy_splu' if linear is None else
-                expected_back_end(linear.values.get('back_end', 'auto'), solver_backend(context.spec),
+                expected_back_end(linear.values, solver_backend(context.spec),
                                   n_unknowns=int(count) + int(rows)))
     rebuilds = material_follows_state(context, tuple(operator_properties))
     on_cudss = linear_solver_cudss(context.solvers)

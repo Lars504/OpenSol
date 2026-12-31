@@ -1671,7 +1671,7 @@ def _memory_estimate(settings_values, mesh, context):
         adjoint=None if not adjoint_run else [label for label, _ in adjoint_run]
         + [HeldObject(label, until='adjoint') for _, label, _ in adjoint_transient])
     linear = (context.solvers or {}).get('linear')
-    back_end = expected_back_end('auto' if linear is None else linear.values.get('back_end', 'auto'),
+    back_end = expected_back_end({} if linear is None else linear.values,
                                  solver_backend(context.spec), n_unknowns=n_cells)   # the runtime's 'auto' rule
     # D A is symmetric unless a channel carries a Bloch phase or a material a gyration (as em_fdfd's driven solve)
     general = (any(wavenumber != 0.0 for channel in channels for wavenumber in channel.bloch_k)

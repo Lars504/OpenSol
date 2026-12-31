@@ -2397,7 +2397,7 @@ def diffusion_solver_steps(linear, backend, *, unknowns, solution, prepare=(), s
                                   factorised=how_often, keys=keys)
     if name != 'sparse_direct':
         raise ValueError(f"diffusion solve method: no steps for a '{name}' linear solver")
-    back_end = expected_back_end(linear.values.get('back_end', 'auto'), backend, n_unknowns=unknowns)
+    back_end = expected_back_end(linear.values, backend, n_unknowns=unknowns)
     factorise, solved = direct_solve_steps('linear', back_end, symmetric=not unsymmetric, solution=solution,
                                            factor=prepare, solve=solve, factorised=how_often, keys=keys)
     # positive_definite: a double Cholesky (mixed: LDL^T, as the runtimes)

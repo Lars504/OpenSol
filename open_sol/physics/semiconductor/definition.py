@@ -573,7 +573,7 @@ def _linear_solver_issues(vctx, physics_spec, settings_values, path):
         return []
     components = COMPONENTS + (quantum_count(physics_spec) if mesh.kind not in FREE_MESH_KINDS else 0)
     sites = int(mesh.n_nodes) if mesh.kind in FREE_MESH_KINDS else math.prod(mesh.window_axis_cells)
-    back_end = expected_back_end(solvers['linear'].values['back_end'], solver_backend(vctx.spec), components * sites)
+    back_end = expected_back_end(solvers['linear'].values, solver_backend(vctx.spec), components * sites)
     if mesh.kind == TRIANGLE_MESH:   # nodal box method: 3 unknowns per P1 node, no cusolver_qr
         issue = fem_linear_size_issue(back_end, mesh.n_nodes)
         return [] if issue is None else [Issue(issue[0], path, issue[1])]
@@ -833,7 +833,7 @@ def _newton_estimate(settings_values, context, items, coo_item, inputs_item, sit
     # as the runtime resolves 'auto' (the run backend, the size: PARDISO on the cpu from its size rule)
     linear = context.solvers.get('linear')
     back_end = ('scipy_splu' if linear is None else
-                expected_back_end(linear.values.get('back_end', 'auto'), solver_backend(context.spec),
+                expected_back_end(linear.values, solver_backend(context.spec),
                                   n_unknowns=sizes['unknowns']))
     if linear_solver_cudss(context.solvers):
         cudss = _cudss_items(context, sizes['unknowns'], sizes['csr_entries'], sizes['poisson_unknowns'],
@@ -1560,8 +1560,9 @@ _DESCRIPTION = (
     'stepping and transient_current run, on the same Newton core); unequal eps_dc components only where every weighted '
     'edge is axis-aligned. Linear solver: host '
     'SuperLU or cuDSS (cusolver_qr: '
-    'tensor only), MUMPS or PARDISO; Automatic = cuDSS on the GPU backend with nvmath-python, PARDISO on the CPU '
-    'backend with pydiso from 1e5 unknowns of the coupled system (a Jacobian either refuses switches the run to host '
+    'tensor only), MUMPS or PARDISO; Automatic = cuDSS on the GPU backend with nvmath-python, PARDISO (pydiso) or '
+    'MUMPS on the CPU backend by the unknowns of the coupled system (a Jacobian either refuses '
+    'switches the run to host '
     'SuperLU, with a warning), else host SuperLU; cudss_mixed falls back to double when float64 refinement misses '
     '1e-12; MUMPS / PARDISO as a chosen back end raise on a refusal.')
 _SLOT_DOCS = {GENERATION_SLOT: ('1/(m^3 s)', 'Pair generation G (field generation) written by '

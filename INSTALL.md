@@ -11,7 +11,7 @@ Run the commands in an **Anaconda Prompt** (Windows) or a terminal with conda on
 | Level | Packages | What it means |
 |---|---|---|
 | Essential | numpy, scipy, matplotlib, threadpoolctl (+ PySide6, pyqtgraph for the Qt GUI only; the browser GUI needs neither) | open_sol does not run without them; scipy holds the CPU backend and the host direct solvers (SuperLU, ARPACK), there is no fallback; threadpoolctl lets open_sol set the BLAS threads itself (host SuperLU runs about 3 times slower without it) |
-| Preferred | numba and pydiso (CPU, pydiso on Intel / AMD 64-bit only; python-mumps on ARM and macOS instead); cupy and nvmath-python (NVIDIA GPU) | used on their own once installed (Automatic solvers pick them, nothing to set: PARDISO, else MUMPS, on the CPU for linear solves of 100 000 unknowns or more and most eigenmode searches of 15 000 or more); without them the same models run, slower or on the CPU only |
+| Preferred | numba and pydiso (CPU, pydiso on Intel / AMD 64-bit only; python-mumps on ARM and macOS instead); cupy and nvmath-python (NVIDIA GPU) | used on their own once installed (Automatic solvers pick them, nothing to set: PARDISO, else MUMPS, on the CPU for 3D models of about 5 000 unknowns or more and large 2D ones: step 7b); without them the same models run, slower or on the CPU only |
 | Optional | python-mumps beside pydiso, gmsh, psutil | used only where a solver node or mesh setting selects them (MUMPS, gmsh; on a Linux server gmsh also needs system libraries: 7a); psutil only refines a RAM reading |
 
 Install the essential packages (step 2), then the preferred ones your machine can use (step 3, step 6, pydiso in
@@ -240,18 +240,18 @@ single-precision variants) where the physics offers them, on both the CPU and th
 host memory). Automatic picks PARDISO by itself on the CPU backend, or MUMPS where PARDISO is not
 installed, in two cases:
 
-- a linear solve of 100 000 unknowns or more (PARDISO: 2 to 30 times faster than SuperLU there);
-- an eigenmode search of 15 000 unknowns or more whose matrix is symmetric (PARDISO: repeated solves up to 3 times
-  faster in 2D, 2 to 8 times in 3D). Waveguide modes on rectangular meshes and models with a Bloch phase have no
-  symmetric matrix and stay on SuperLU.
+- a linear solve: in 3D from 5 000 unknowns, in 2D from 100 000;
+- an eigenmode search: in 3D from 5 000 unknowns (10 000 with a Bloch phase, whose matrix is not symmetric), in 2D with
+  a symmetric matrix from 15 000 (PARDISO) or 100 000 (MUMPS). 2D searches without a symmetric matrix, such as waveguide
+  modes on rectangular meshes, stay on SuperLU.
 
 Smaller models stay on SuperLU, which is as fast for them, and a refusal of either library switches to SuperLU with a
 warning. So install pydiso on Windows and Linux with an Intel or AMD processor, and python-mumps where pydiso has no
 build (ARM processors such as Apple silicon, macOS). With both installed Automatic takes PARDISO. MUMPS needs about as
-much memory as PARDISO, half to three quarters of SuperLU's in 3D; measured on one thread it is 3 to 6 times faster than
-SuperLU in 3D at 50 000 unknowns, and about even in 2D (at most 1.5 times slower for one factorisation of a scalar field
-such as temperature, 2 to 5 times faster when it factorises again). Without the package a node that names it is a
-validation error and its self-tests pass as skipped.
+much memory as PARDISO, half to three quarters of SuperLU's in 3D. Measured on one thread, both are as fast as SuperLU
+in 3D at 5 000 unknowns, 1.5 to 5 times faster at 20 000 and 2 to 7 times from 40 000 on. In 2D they are about even (a
+scalar field such as temperature up to 2 times slower for one factorisation, somewhat faster when it factorises again).
+Without the package a node that names it is a validation error and its self-tests pass as skipped.
 
 **MUMPS (python-mumps).** python-mumps is a BSD-licensed wrapper of MUMPS (CeCILL-C licence, LGPL-like; neither is
 bundled with open_sol). conda-forge ships both prebuilt:
@@ -282,6 +282,21 @@ python -c "from open_sol.solvers.host_direct import host_direct_available; print
 ```
 
 MUMPS runs OpenMP / BLAS threads: set `OMP_NUM_THREADS` to limit them.
+
+*Slow MUMPS on Ubuntu / Debian.* The system's MUMPS uses whichever BLAS the system provides, and that is the slow
+reference BLAS until another one is installed: factorisations then take 3 to 6 times longer and more cores do not help.
+The remedy needs no rebuild:
+
+```bash
+sudo apt-get install libopenblas0-pthread
+```
+
+open_sol notices the reference BLAS: `python -m open_sol profile` and `describe` say so, a run warns once, and Automatic
+stays on SuperLU for 3D models below 100 000 unknowns. The conda-forge packages come with a fast BLAS.
+
+*Orderings.* open_sol has MUMPS order the equations by METIS, or by its own PORD where it was built without METIS (the
+log says so; in 3D it can take up to a third more memory). Left to itself MUMPS may choose the threaded SCOTCH, whose
+order, and with it the last digits of the results, differs from run to run.
 
 **Intel MKL PARDISO (pydiso).** pydiso is an MIT-licensed wrapper of the PARDISO solver in Intel oneMKL (Intel
 Simplified Software License). It runs on x86-64 processors only (Intel or AMD; not on ARM such as Apple silicon).

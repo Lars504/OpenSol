@@ -510,6 +510,6 @@ EM_EME_3D = PhysicsType(
     scalar_outputs=scalar_outputs,
     scalar_outputs_help=SCALAR_OUTPUTS_HELP,
     dimensions=(3,),
-    solver_roles={'eigen': eigen_role()},
+    solver_roles={'eigen': eigen_role(flat_operator=True)},   # modes of cross-sections
     backends=('gpu', 'cpu'),   # host cross-section solves / cascade / E fields, q_abs on the Domain's xp
 )
