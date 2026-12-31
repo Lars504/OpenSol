@@ -23,6 +23,7 @@ _ARGUMENTS = {
     'ResultNotApplicable': ('a message', ('stationary',), 'an effect'),
     'RunError': ('a message', 'a traceback', ('a warning',), ('an error',), {'closed': 'Results'}),
     'RunMemoryError': ('a message', 'a traceback', (), (), None, _MEMORY_ISSUE.memory),
+    'SnapAhead': (0.5, 1.0, None, None, 'a reason'),
     'UnknownTopicError': ('a message', {'query': 'q'}),
     'WorkerCallError': ('a message', 'a traceback'),
     '_FactorRejected': (ValueError('a message'),),
