@@ -22,7 +22,7 @@ from .layout_cells import layout_cell_model, layout_lines_model, simulate_cell
 from .photonic_circuits import (check_circuit, load_circuit, photonic_component_catalogue, run_circuit,
                                 run_circuit_variation, save_circuit, save_circuit_result, tune_circuit_heaters)
 from .results import Results
-from .run_pipeline import ProgressPrinter, RunError, export_session_html, run, save_session_run
+from .run_pipeline import ProgressPrinter, RunError, RunMemoryError, export_session_html, run, save_session_run
 from .selftest_runner import (BUILTIN_SELFTESTS, EXAMPLES_DIR, SELFTEST_REPORT_FILES,  # noqa: F401 (public, not in __all__)
                               selftest, selftest_examples)
 from .surrogates import fit_surrogate, load_surrogate, optimize_parameters, save_surrogate
@@ -33,7 +33,7 @@ __all__ = ['API_REFERENCE_PATH', 'API_TEMPLATES_PATH', 'BUILTIN_SELFTESTS', 'des
            'load_circuit', 'save_circuit', 'check_circuit', 'run_circuit', 'run_circuit_variation',
            'tune_circuit_heaters', 'save_circuit_result', 'photonic_component_catalogue',
            'fit_surrogate', 'save_surrogate', 'load_surrogate', 'optimize_parameters',
-           'selftest', 'selftest_examples', 'profile_machine', 'Results', 'RunError',
+           'selftest', 'selftest_examples', 'profile_machine', 'Results', 'RunError', 'RunMemoryError',
            'ProgressPrinter', 'run_app', 'app_page',
            # run() progress events (open_sol.model.study dataclasses)
            'LogEvent', 'SweepStep', 'SweepValueDone', 'Built', 'BuildFailed', 'StudyStarted', 'Progress',

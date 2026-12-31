@@ -13,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..core import host_memory
 from ..core.mirror import mirror_faces, unfold_faces, unfold_field
 from ..core.renderer import primary_field_info
 from ..core.solver_base import ResultNotSolved
@@ -26,7 +27,7 @@ from ..model.analytic import (CURVE_RESULT_KINDS, FFT_SERIES, RATIO_SERIES, band
                               sweep_richardson, sweep_table_xy, table_xy)
 from ..model.field_data import CUTS_ARE_SAMPLED, finer_picture
 from ..model.interface_sampling import interface_line_profile, line_curve_field_keys, projected_info
-from ..model.parameter_study import histogram_xy
+from ..model.parameter_study import histogram_xy, table_rows
 from ..io.run_status import read_run_status, run_status_lines
 from ..model.scene_3d import build_scene, object_cut_targets
 from ..model.schema import get_registry
@@ -110,6 +111,30 @@ class _CurveProfile:
     info: object
     height: float | None
     title: str
+
+
+class TableRows(list):
+    """The rows of a result table, a list with one dict {column: value} per row; units: {column: unit}."""
+
+    def __init__(self, rows, units):
+        super().__init__(rows)
+        self.units = units
+
+
+def _table_records(key, result) -> TableRows:
+    """TableRows of a table result; ValueError, naming what to read, for a result that is no table."""
+    kind = result.get('kind')
+    if 'columns' in result and 'rows' in result:
+        columns = result['columns']
+        if len(set(columns)) < len(columns):   # a dict would drop one of them
+            raise ValueError(f"{key!r} has two columns of one name: read result({key!r})['columns'] and ['rows']")
+        units = result.get('units') or [''] * len(columns)
+        return TableRows((dict(zip(columns, row, strict=True)) for row in result['rows']),
+                         dict(zip(columns, units, strict=True)))
+    if 'series' in result:
+        raise ValueError(f"{key!r} is a curve (kind {kind}), it has no rows: read result({key!r})['x'] and "
+                         f"['series'][NAME], NAME one of {', '.join(map(str, result['series']))}")
+    raise ValueError(f"{key!r} is a {kind} result, it has no rows: result({key!r}) has {', '.join(result)}")
 
 
 class Results(ResultsPages):
@@ -252,23 +277,35 @@ class Results(ResultsPages):
         return dict(ordered_sector_specs(self.spec))[sectors['labels'][-1]]
 
     def rows(self, physics, feature=None, **options) -> list:
-        """A table result (names and options as for result()) as one dict {column: value} per row; the units are in
-        result()['units']. ValueError, naming what to read, for a result that is no table."""
-        result = self.result(physics, feature, **options)
-        key, kind = '.'.join(_result_key_parts(physics, feature)), result.get('kind')
-        if 'columns' in result and 'rows' in result:
-            columns = result['columns']
-            if len(set(columns)) < len(columns):   # a dict would drop one of them
-                raise ValueError(f"{key!r} has two columns of one name: read result({key!r})['columns'] and ['rows']")
-            return [dict(zip(columns, row, strict=True)) for row in result['rows']]
-        if 'series' in result:
-            raise ValueError(f"{key!r} is a curve (kind {kind}), it has no rows: read result({key!r})['x'] and "
-                             f"['series'][NAME], NAME one of {', '.join(map(str, result['series']))}")
-        raise ValueError(f"{key!r} is a {kind} result, it has no rows: result({key!r}) has {', '.join(result)}")
+        """A table result (names and options as for result()) as a list with one dict {column: value} per row; its
+        .units is {column: unit}. rows('parameter_study'): the runs of a parameter study. ValueError, naming what to
+        read, for a result that is no table."""
+        if (physics, feature) == ('parameter_study', None):
+            columns, rows = table_rows(self.parameter_study())
+            return _table_records(physics, {'columns': columns, 'rows': rows})
+        return _table_records('.'.join(_result_key_parts(physics, feature)),
+                              self.result(physics, feature, **options))
+
+    def sweep_rows(self, physics, feature=None) -> list:
+        """rows() of every sweep value in one list: each dict starts with the swept parameter {parameter: value}; a
+        failed value has no rows."""
+        key, sweep = '.'.join(_result_key_parts(physics, feature)), self._sweep_summary()
+        parameter, found = sweep['parameter'], TableRows([], {})
+        for value, result in zip(sweep['values'], self.sweep_result(physics, feature)):
+            if result is None:
+                continue
+            records = _table_records(key, result)
+            if parameter in records.units:
+                raise ValueError(f"{key!r} has a column with the name of the swept parameter {parameter!r}: read "
+                                 f'sweep_result({key!r})')
+            found.extend({parameter: value, **record} for record in records)
+            found.units = {parameter: '', **records.units}
+        return found
 
     def result(self, physics, feature=None, **options) -> dict:
         """Feature result dict of (physics, feature) or one 'physics.feature' key (names in the model), arrays
-        included: a curve is result('em.through')['series'][NAME] over ['x'], describe <type>.<feature> has the keys.
+        included: a table is easier read as rows(key), a dict per row; a curve is result('em.through')['series'][NAME]
+        over ['x'], describe <type>.<feature> has the keys.
         Live: Session.feature_result(**options); otherwise the saved dict, where only freq_index (dft_fields) is
         accepted (adds freq_index + intensity like the live call). ResultNotSolved (live) / KeyError for a result the
         run does not have; of a run that did not complete they name its first error."""
@@ -391,8 +428,8 @@ class Results(ResultsPages):
 
     def sweep_result(self, physics, feature=None) -> list:
         """Result dict of (physics, feature) or 'physics.feature' per sweep value (summary()['sweep']['values']
-        order; None for a failed value), live, closed or loaded alike: the tables and curves of every value (its
-        fields: sweep_field, sweep_value_results)."""
+        order; None for a failed value), live, closed or loaded alike: the tables and curves of every value (tables
+        as dicts: sweep_rows; its fields: sweep_field, sweep_value_results)."""
         physics, feature = _result_key_parts(physics, feature)
         key = f'{physics}.{feature}'
         sweep_results = self._data.sweep_results
@@ -787,7 +824,8 @@ class Results(ResultsPages):
 
     def close(self, copy_to_host=True):
         """Copy the stored fields and feature results (DFT: every frequency) to host memory unless copy_to_host is
-        False, then close the GPU session (leak check); afterwards CPU-only. Idempotent."""
+        False, then close the GPU session (leak check) and, on Linux, return the freed RAM to the system; afterwards
+        CPU-only. Idempotent."""
         self._close(copy_to_host)
 
     # ---- internal ----
@@ -797,6 +835,7 @@ class Results(ResultsPages):
         problems = self._copy_to_host() if copy_to_host else []
         lines = [_log_line(self._log_start, 'warning', f'before closing: {text}') for text in problems]
         lines += self._release()
+        host_memory.return_freed_memory()
         if lines:
             self.log.extend(lines)
             self._append_to_log_file(lines)

@@ -160,6 +160,8 @@ CONTRACTS = (
              skip=('solvers.definition', *SELFTEST_MODULES)),
     Contract('solver_runtimes_lazy_core', 'solvers runtimes import core inside functions only (numpy at module level)',
              importers=tree('solvers'), scope='module', never=tree('core'),
+             allowed=(('solvers.host_direct', 'core.memory_shortage'),
+                      ('solvers.cudss_factor', 'core.memory_shortage')),
              skip=('solvers.definition', *SELFTEST_MODULES)),
     Contract('solver_roles_pure', 'solvers.roles and solvers/__init__ import no package module but roles, so '
              'model.schema imports (and re-exports) them at module level',
@@ -271,10 +273,12 @@ CONTRACTS = (
              'api, gui or io', importers=tree('plane_wave'),
              only=tree('plane_wave', 'core', 'materials') + ('solvers.block_eigen',),
              skip=SELFTEST_MODULES),
-    Contract('plane_wave_module_level', 'open_sol.plane_wave imports only core.constants, core.model_check (standard '
-             'library only) and itself at module level, plane_wave.operator (kernels: it imports the backend) only '
-             'inside functions: the package imports light', importers=tree('plane_wave'), scope='module',
-             only=('core.constants', 'core.model_check', 'plane_wave.__init__', 'plane_wave.crystal'),
+    Contract('plane_wave_module_level', 'open_sol.plane_wave imports only core.constants, core.model_check, '
+             'core.memory_shortage (standard library only) and itself at module level, plane_wave.operator (kernels: '
+             'it imports the backend) only inside functions: the package imports light',
+             importers=tree('plane_wave'), scope='module',
+             only=('core.constants', 'core.model_check', 'core.memory_shortage', 'plane_wave.__init__',
+                   'plane_wave.crystal'),
              skip=('plane_wave.operator',) + SELFTEST_MODULES),
     Contract('quantum_seam_below_runtime', 'model.quantum_seam / definition_quantum (plain records and calls, imported '
              'by physics definitions and the quantum_noise study) never import the model runtime or physics',
@@ -332,8 +336,8 @@ CONTRACTS = (
              'expression and parameter classes and the run-free sampling and report of parameter studies: never '
              'physics, api, gui or io', importers=tree('photonic_circuit'),
              only=('core.constants', 'core.model_check', 'core.picklable_error', 'core.sparameters',
-                   'core.circuit_export', 'core.host_memory', 'core.kernels', 'model.schema', 'model.expressions',
-                   'model.spec', 'model.sampling', 'model.parameter_study')
+                   'core.circuit_export', 'core.host_memory', 'core.memory_shortage', 'core.kernels',
+                   'model.schema', 'model.expressions', 'model.spec', 'model.sampling', 'model.parameter_study')
              + tree('photonic_circuit', 'circuit', 'photonic_link'),
              skip=SELFTEST_MODULES),
     Contract('photonic_circuit_kernels_lazy', 'open_sol.photonic_circuit imports core.kernels (which imports the '
@@ -395,11 +399,12 @@ CONTRACTS = (
                       ('web.performance_api', 'times_report.*', 'function'),
                       ('app_state.*', 'times_report.history_store', 'function'),
                       ('model.selftests_times_report', 'times_report.*', 'function'))),
-    Contract('selftests_module_level', 'selftests modules import only core.constants / model_check, model.spec / schema '
-             '/ selftest_helpers and sibling selftests modules at module level (physics inside their checks)',
+    Contract('selftests_module_level', 'selftests modules import only core.constants / model_check / memory_shortage, '
+             'model.spec / schema / selftest_helpers and sibling selftests modules at module level (physics inside '
+             'their checks)',
              importers=SELFTEST_MODULES, scope='module',
-             only=('core.constants', 'core.model_check', 'model.spec', 'model.schema', 'model.selftest_helpers',
-                   *SELFTEST_MODULES)),
+             only=('core.constants', 'core.model_check', 'core.memory_shortage', 'model.spec', 'model.schema',
+                   'model.selftest_helpers', *SELFTEST_MODULES)),
     Contract('selftests_lazy', 'get_registry imports no selftests module: definitions import their cases inside a '
              'selftest loader (registry.register_selftests), never at module level or in register(), except the '
              'TEMPLATE_SOURCES that hold templates', importers=('*',), scope='registration', never=SELFTEST_MODULES,

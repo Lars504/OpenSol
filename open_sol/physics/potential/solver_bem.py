@@ -59,6 +59,7 @@ from ...core.backend import host_copy, to_host, write_host_into
 from ...core.constants import DTYPE, EPS0, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.host_memory import available_bytes
 from ...core.iteration_log import IterationStream, active_log
+from ...core.memory_shortage import MemoryRefusedError, host_shortage
 from ...core.renderer import FieldInfo
 from ...core.solver_base import PhysicsSolver, quasi_static_step
 from ...fem.bem_hmatrix import (CG_TOLERANCE_FACTOR, HMatrix, aca_rank_model, block_tree, cluster_tree,
@@ -480,11 +481,12 @@ class ElectrostaticsBEMPhysics(ElementMirrorPlanes, PhysicsSolver):
         room = available_bytes()
         if room is not None and needed > room:
             compress = method == 'dense' and skeleton is None
-            raise ValueError(f"{self._label()}: the {'dense boundary matrix' if method == 'dense' else 'H-matrix'} "
-                             f'needs {needed / 1e9:.3g} GB of host memory, {room / 1e9:.3g} GB are available: coarsen '
-                             'the conductor surfaces' + (", or use method 'aca'" if compress else
-                                                         ', or loosen aca_tolerance' if method == 'aca' else
-                                                         ' and dielectric interfaces'))
+            raise MemoryRefusedError(
+                f"{self._label()}: the {'dense boundary matrix' if method == 'dense' else 'H-matrix'} "
+                f'needs {needed / 1e9:.3g} GB of host memory, {room / 1e9:.3g} GB are available: coarsen '
+                'the conductor surfaces' + (", or use method 'aca'" if compress else
+                                            ', or loosen aca_tolerance' if method == 'aca' else
+                                            ' and dielectric interfaces'), host_shortage(needed, room))
         if self.ground_plane and skeleton is None:   # with dielectrics: _dielectric_skeleton
             extent = float(np.ptp(panels.corners.reshape(-1, self.dimensions), axis=0).max())
             self._check_above_ground(float(panels.corners[:, :, self.dimensions - 1].min()), extent)
