@@ -45,11 +45,11 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/quantum/: lines 2145-2162
 - open_sol/quantum_well/: lines 2164-2171
 - open_sol/rcwa/: lines 2173-2182
-- open_sol/solvers/: lines 2184-2213
-- open_sol/thin_film/: lines 2215-2221
-- open_sol/times_report/: lines 2223-2231
-- open_sol/viz/: lines 2233-2252
-- open_sol/web/: lines 2254-2293
+- open_sol/solvers/: lines 2184-2214
+- open_sol/thin_film/: lines 2216-2222
+- open_sol/times_report/: lines 2224-2232
+- open_sol/viz/: lines 2234-2253
+- open_sol/web/: lines 2255-2294
 
 ## open_sol/
 
@@ -2188,6 +2188,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `banded.py`: Banded direct solver of 1D models (SolverType 'banded', role 'linear'): the PCGSolver protocol of core.fv_diffusion.DiffusionSystem on a window one cell across (unknowns in line order, so the operator is banded), one host banded Cholesky ...
 - `bloch_basis.py`: Reduced Bloch mode expansion: the bands of a periodic structure at many Bloch vectors from full eigen solves at a few of them, L(k) u = lambda M u with a diagonal M, every accepted band checked by its true residual (`solve_bands`)
 - `block_eigen.py`: 'block_eigen' solver type runtime (role 'eigen'): the factor-free preconditioned block eigensolver (LOBPCG with soft locking, row-block storage and chunked in-place updates) of the lowest eigenpairs of a real symmetric or complex Hermitian ...
+- `block_krylov.py`: Block Krylov-Schur search of arpack_shift_invert on a host factor (SuperLU, MUMPS, PARDISO) that solves several vectors together: the largest |theta| of a shift-invert map, the block chosen from the pairs wanted and the price of one more ...
 - `cudss_factor.py`: cuDSS sparse LU / LDL^T / Cholesky on the device (nvmath-python DirectSolver): the 'cudss' / 'cudss_mixed' factorizations of arpack_shift_invert and back ends of sparse_direct, a sparse_direct.Factorization stand-in. numpy only at module ...
 - `definition.py`: SolverType definitions ('pcg', 'line_block', 'sparse_direct', 'banded', 'arpack_shift_invert', 'block_eigen', 'explicit_kernels', 'nedelec_krylov') and register(registry)
 - `device_matrices.py`: Device copies of host sparse matrices for GPU products (DeviceMatrix: real values kept float64, a symmetric matrix as its strict lower triangle + diagonal, a diagonal one as its vector) and their pool bytes for the memory estimators. numpy ...

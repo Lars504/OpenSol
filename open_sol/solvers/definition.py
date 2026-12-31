@@ -3,8 +3,9 @@
 after model.study, before the physics definitions."""
 from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..model.schema import Issue, Param, solver_backend
-from . import (arpack_shift_invert, banded, block_eigen, direct_estimates, elastic_multigrid, explicit_kernels,
-               host_direct, line_block, multigrid, nedelec_krylov, pcg, rounding, sparse_direct, timed_direct)
+from . import (arpack_shift_invert, banded, block_eigen, block_krylov, direct_estimates, elastic_multigrid,
+               explicit_kernels, host_direct, line_block, multigrid, nedelec_krylov, pcg, rounding, sparse_direct,
+               timed_direct)
 from .roles import SolverType
 
 _TOLERANCE_FLOOR = pcg.FLOAT32_TOLERANCE_FLOOR
@@ -546,6 +547,18 @@ ARPACK_PARAMS = (
               'picks one of them for larger models on the processor.'
               f'{_HOST_FACTORIZATION_MIXED_TIP}'),
     _pivoting_param('factorization', ('auto', 'superlu')),
+    Param('block_size', 'int', 0, label='Vectors solved together', unit='1', min=0,
+          help='Vectors the eigenvalue search solves for in one call of a double-precision SuperLU, MUMPS or PARDISO '
+               'factor (block Krylov-Schur): a solve of b vectors reads the factor once, but the search then needs '
+               'about 12 - 18 more vectors per vector added. 0 = automatic: from the eigenpairs wanted and the time of '
+               'one more vector in a solve (the machine profile where measured), one at a time unless a block promises '
+               f'a search {block_krylov.BLOCK_MIN_GAIN:g}x faster, and on pencils with loss or an '
+               'elastic PML (no clear gain). '
+               '1 = one at a time (ARPACK). n = that many. Mode solves of waveguides, cuDSS and mixed-precision '
+               'factors always solve one at a time. The run summary names a block used (eigen_block_size).',
+          tip='How many trial vectors the eigenvalue search sends through the direct solver at once. Several at once '
+              'take much less time per vector, but the search needs more of them and more memory; the frequencies '
+              'found are the same. 0 lets the program choose, 1 solves one at a time.'),
 )
 
 
@@ -561,7 +574,7 @@ def _create_arpack(ctx, request):
         fallback_factorization='superlu' if from_auto else None,
         mixed_min_unknowns=arpack_shift_invert.MIXED_EIGEN_MIN_UNKNOWNS,   # S5c: small cudss_mixed in double
         auto_by_size=bool(values.get(arpack_shift_invert.AUTO_BY_SIZE_KEY)), pivoting=values['pivoting'],
-        dimensions=values.get(sparse_direct.AUTO_DIMENSIONS_KEY, 2),
+        block_size=values['block_size'], dimensions=values.get(sparse_direct.AUTO_DIMENSIONS_KEY, 2),
         device_arnoldi=request.backend == 'gpu')   # eigs: device Krylov-Schur around host solves too
     runtime.fallback_refusal = _superlu_fallback_refusal(ctx)
     return runtime

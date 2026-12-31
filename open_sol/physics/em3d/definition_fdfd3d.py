@@ -27,7 +27,7 @@ from ...model.schema import (FREQUENCY_DOMAIN_STUDY, OPTIMIZATION_STUDY, OPTOMEC
                              FeatureType, Issue, Param, PhysicsType, SolverRole, coupling_reads_absorbed_power,
                              refusal_issue, solver_backend)
 from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, LDLT_FACTORIZATIONS, MIXED_EIGEN_MIN_UNKNOWNS,
-                                            MIXED_FACTORIZATIONS, arnoldi_basis_size)
+                                            MIXED_FACTORIZATIONS)
 from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, SELF_GUARDED_BACK_ENDS,
                                          joined_entries, mesh_factor_entries, vector_3d_size_issue)
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
@@ -1050,10 +1050,7 @@ def _arnoldi_sizes(context, unknowns):
     the optomechanics study's n_optical_resonances)."""
     values = _study_values(context)
     n_resonances = int(values.get('n_resonances') or values.get('n_optical_resonances') or 1)
-    n_wanted = max(min(2 * n_resonances + 10, unknowns - 2), 1)
-    n_basis = arnoldi_basis_size(n_wanted, unknowns, eigen_subspace_size(context.solvers),
-                                 ARNOLDI_BASIS_PER_WANTED * n_wanted)
-    return n_resonances, n_wanted, n_basis
+    return n_resonances, *resonance_search_sizes(context, n_resonances, unknowns, ARNOLDI_BASIS_PER_WANTED)
 
 
 def _single_basis(polished) -> bool:

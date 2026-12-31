@@ -821,6 +821,17 @@ def eigen_subspace_size(solvers):
     return 0 if resolved is None else int(resolved.values.get('subspace_size', 0))
 
 
+def eigen_search_rows(solvers, n_wanted, unknowns, default_basis=0, kind='general') -> int:
+    """Vectors of `unknowns` numbers that a search of the resolved 'eigen' solver on a processor factor holds at most
+    (block_krylov.search_rows: its basis, with the working vectors of a search that solves several together);
+    kind: block_krylov.SEARCH_VECTORS."""
+    from ..solvers.block_krylov import search_rows
+    resolved = (solvers or {}).get('eigen')
+    values = {} if resolved is None else resolved.values
+    return search_rows(n_wanted, unknowns, eigen_factorization(solvers, unknowns), int(values.get('subspace_size', 0)),
+                       default_basis, int(values.get('block_size', 0)), kind)
+
+
 def eigen_factorization(solvers, unknowns=None, symmetric=True):
     """factorization of the resolved 'eigen' solver (arpack_shift_invert.FACTORIZATIONS; 'superlu' also without one).
     With the rows of the shifted operator, and whether it is symmetric (an LDL^T of it or of D A), an 'auto' as the run

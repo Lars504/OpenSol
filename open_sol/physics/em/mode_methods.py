@@ -5,6 +5,7 @@ GUI-thread safe)."""
 from dataclasses import replace
 
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
+from ...model.schema import solver_backend
 from ...solvers.arpack_shift_invert import (APPLICATIONS_PER_BASIS_GUESS, MIXED_EIGEN_MIN_UNKNOWNS,
                                             MIXED_FACTORIZATIONS)
 from ...solvers.line_block import FACTORISATIONS_ITEM as LINE_BLOCK_FACTORISATIONS_ITEM
@@ -264,10 +265,13 @@ def cross_section_mode_method(*, unknowns, unknowns_text, row_entries, wavelengt
 
 def resonance_search_sizes(context, n_resonances, unknowns, basis_per_wanted=0) -> tuple:
     """(n_wanted, n_basis) of memory_estimates._resonance_search (keep both alike): 2 n_resonances + 10 eigenpairs
-    within 1 .. unknowns - 2, the eigen subspace_size basis, else basis_per_wanted x wanted, else scipy's."""
-    from ...model.definition_helpers import eigen_subspace_size
+    within 1 .. unknowns - 2, the eigen subspace_size basis, else basis_per_wanted x wanted, else scipy's; on the cpu
+    backend the vectors of a search that solves several together, where that is more."""
+    from ...model.definition_helpers import eigen_search_rows, eigen_subspace_size
     from ...solvers.arpack_shift_invert import arnoldi_basis_size
     n_wanted = max(min(2 * int(n_resonances) + 10, int(unknowns) - 2), 1)
+    if solver_backend(context.spec) == 'cpu':
+        return n_wanted, eigen_search_rows(context.solvers, n_wanted, int(unknowns), basis_per_wanted * n_wanted)
     return n_wanted, arnoldi_basis_size(n_wanted, int(unknowns), eigen_subspace_size(context.solvers),
                                         basis_per_wanted * n_wanted)
 

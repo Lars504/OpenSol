@@ -2255,7 +2255,7 @@ def _memory_estimate(settings_values, mesh, context):
         # density copy + masked copy, massless mask; free-dof index (int32), Lanczos vector, per-step upload and gather
         transient_items.append((EIGEN_SOLVE_PHASE, 'eigen solve vectors', (2 * FLOAT64_BYTES + BOOL_BYTES) * elements
                                 + (INT32_BYTES + 3 * FLOAT64_BYTES) * dofs))
-        basis, shapes = _eigen_host_items(context, dofs)
+        basis, shapes = _eigen_host_items(context, dofs, factored=False)
         host_items = (basis, shapes)
         parts['applied'].append(transient_items[-1])
         parts['basis'].append(basis)
@@ -2287,7 +2287,7 @@ def _tensor_method(context, parts, *, dofs, nodes, block):
                                   applied=item_labels(parts['applied']), basis=item_labels(parts['basis']),
                                   mode_shapes=item_labels(parts['modes']), set_up=set_up)
     if context.spec.study.type == EIGENFREQUENCY_STUDY:
-        n_wanted, n_basis = eigen_basis_counts(context, dofs)
+        n_wanted, n_basis = eigen_basis_counts(context, dofs, factored=False)
         return lowest_modes_method(context, unknowns=dofs, n_resonances=n_resonances, n_wanted=n_wanted,
                                    n_basis=n_basis, linear_values=values, assembled=item_labels(parts['assembled']),
                                    multigrid_setup=item_labels(parts['setup']),
@@ -2307,12 +2307,12 @@ def _block_eigen_values(context):
     return resolved.values if resolved is not None and resolved.solver_type.name == 'block_eigen' else None
 
 
-def _eigen_host_items(context, dofs, rigid_motions=0, pml=False, basis_on_device=False):
+def _eigen_host_items(context, dofs, rigid_motions=0, pml=False, basis_on_device=False, factored=True):
     """Host items of ElasticSystem3D.lowest_modes / the tetrahedra ModalPencil: the Lanczos basis and eigenvectors
     (eigsh ncv; basis_on_device: the device Krylov-Schur holds the basis, the eigenvectors stay), ARPACK work vectors,
     the free-dof index copy and the kept mode shapes (float64 over every dof); rigid_motions asked on top (pml: the
     shell doubles the asked eigenvalues, ModalPencil._n_wanted)."""
-    n_wanted, n_basis = eigen_basis_counts(context, dofs, rigid_motions, pml)
+    n_wanted, n_basis = eigen_basis_counts(context, dofs, rigid_motions, pml, factored)
     n_resonances = modal_kept_count(context)   # several targets / a band keep more mode shapes
     basis = ((f'eigenvectors ({n_wanted} vectors; the basis is on the device)', n_wanted * FLOAT64_BYTES * dofs)
              if basis_on_device else

@@ -6,7 +6,8 @@ from ...core import time_estimate as te
 from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, EIGEN_SOLVE_PHASE, FLOAT64_BYTES,
                                      FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, host_counted_lu_bytes, superlu_copy_bytes,
                                      superlu_host_bytes)
-from ...model.definition_helpers import eigen_factorization, eigen_search_counts, eigen_subspace_size
+from ...model.definition_helpers import (eigen_factorization, eigen_search_counts, eigen_search_rows,
+                                         eigen_subspace_size)
 from ...model.schema import EIGENFREQUENCY_STUDY, solver_backend
 from ...solvers.arpack_shift_invert import (CUDSS_FACTORIZATIONS, DEVICE_PENCIL_MIN_ENTRIES, MIXED_EIGEN_MIN_UNKNOWNS,
                                             SINGLE_BASIS_MIN_TOLERANCE, arnoldi_basis_bytes, arnoldi_basis_size)
@@ -96,11 +97,16 @@ def linear_factor_items(dofs, entries, back_end, on_gpu, dimensions, kept=True, 
 
 
 
-def eigen_basis_counts(context, dofs, rigid_motions=0, pml=False) -> tuple:
+def eigen_basis_counts(context, dofs, rigid_motions=0, pml=False, factored=True) -> tuple:
     """(n_wanted, n_basis) of one modal.ModalPencil shift solve: n_resonances + EXTRA_EIGENVALUES + rigid motions (+
-    n_resonances again with an elastic PML shell, ModalPencil._n_wanted) and the eigs / eigsh basis."""
+    n_resonances again with an elastic PML shell, ModalPencil._n_wanted) and the eigs / eigsh basis, with a processor
+    factor the vectors of a search that solves several together where that is more (a pencil with loss or a PML at the
+    larger count of a real one); factored False: the inner solves of a matrix-free stiffness."""
     n_resonances = modal_resonance_count(context)
     n_wanted = max(min(n_resonances * (2 if pml else 1) + EXTRA_EIGENVALUES + int(rigid_motions), dofs - 1), 1)
+    if factored:
+        return n_wanted, max(eigen_search_rows(context.solvers, n_wanted, dofs, kind=kind)
+                             for kind in ('self-adjoint', 'complex symmetric'))
     return n_wanted, arnoldi_basis_size(n_wanted, dofs, eigen_subspace_size(context.solvers))
 
 
