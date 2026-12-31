@@ -10,11 +10,13 @@ of the solved pencil."""
 # axisymmetric whole rings (x ring_angle r). Quadrature: tensor 2 x 2 Gauss on Q1 cells, triangles / tetrahedra degree
 # 2 x order (exact for the P1 / P2 densities on straight elements).
 import math
+from types import SimpleNamespace
 
 import numpy as np
 
 from ...core.backend import to_host
 from .materials import LOSS_ARRAYS
+from .mode_energy import material_inverse_q
 from .stiffness import operator_coefficients
 from .thermoelastic import gas_inverses, q1_tables
 
@@ -115,21 +117,14 @@ def _tensor_eta(solver):
     return np.where(solid, _host(getattr(materials, LOSS_ARRAYS[0])[system.window]), 0.0)
 
 
-def tensor_mode_weights(solver, number, weighting, plane_stress):
-    """MechanicalBathSolver.mode_weights of a 2D SolidMechanicsPhysics (planar plane strain / stress or axisymmetric):
-    2 x 2 Gauss points of the solid cells (module header)."""
+def tensor_cells(solver, kept):
+    """Geometry of the window cells `kept` (host bool) at their 2 x 2 Gauss points: SimpleNamespace(i, j (m,) window
+    cells, nodes (m, 4) flat node numbers, shape (q, 4), grad_x / grad_y (m, q, 4) [1/m], points (m, q, 2), weights
+    (m, q), radius (m, q) [m] or None (planar))."""
     system = solver.system
-    label = system.label()
-    check_weighting(weighting, label)
-    _tensor_refusals(solver, label)
-    resonance = _resonance(solver, number, label)
-    if solver._stiffness is None or solver._solid is None:
-        raise ValueError(f'{label}: no assembled stiffness of the eigen-solve')
     shape, d_xi, d_eta, gauss = q1_tables()
-    solid = np.array(to_host(solver._solid), dtype=bool)
-    i_index, j_index = np.nonzero(solid)
+    i_index, j_index = np.nonzero(kept)
     ny_nodes = system.node_shape[1]
-    n_nodes = system.node_shape[0] * ny_nodes
     nodes = np.stack([i_index * ny_nodes + j_index, (i_index + 1) * ny_nodes + j_index,
                       i_index * ny_nodes + j_index + 1, (i_index + 1) * ny_nodes + j_index + 1], axis=1)   # (m, 4)
     dx = np.asarray(system.dx_window, dtype=np.float64)[i_index][:, None]
@@ -145,55 +140,85 @@ def tensor_mode_weights(solver, number, weighting, plane_stress):
     if solver.axisymmetric:
         radius = np.asarray(system.r_nodes, dtype=np.float64)[i_index][:, None] + gauss[None, :, 0] * dx
         weights *= _RING * radius
-    if weighting == 'kinetic':
-        squared = np.zeros(weights.shape)
-        for part in _parts(resonance.displacement):
-            u = part.reshape(n_nodes, 2)
-            squared += (np.einsum('qa,ma->mq', shape, u[nodes, 0]) ** 2
-                        + np.einsum('qa,ma->mq', shape, u[nodes, 1]) ** 2)
-        density = _host(solver.domain.materials.rho[system.window])[i_index, j_index][:, None]
-        return _checked(points, weights * (0.5 * float(resonance.omega) ** 2) * density * squared, label, weighting)
+    return SimpleNamespace(i=i_index, j=j_index, nodes=nodes, shape=shape, grad_x=d_xi[None] / dx[:, :, None],
+                           grad_y=d_eta[None] / dy[:, :, None], points=points, weights=weights, radius=radius)
+
+
+def tensor_kinetic_density(solver, cells, parts, omega):
+    """1/2 rho omega^2 |u|^2 (m, q) at the points of tensor_cells; parts: real nodal displacements (n_nodes, c)."""
+    squared = np.zeros(cells.weights.shape)
+    for nodal in parts:
+        for component in range(nodal.shape[1]):
+            squared += np.einsum('qa,ma->mq', cells.shape, nodal[cells.nodes, component]) ** 2
+    density = _host(solver.domain.materials.rho[solver.system.window])[cells.i, cells.j][:, None]
+    return (0.5 * float(omega) ** 2) * density * squared
+
+
+def tensor_strain_density(solver, cells, parts, plane_stress, wavenumber=None):
+    """1/2 eps : C eps (m, q) at the points of tensor_cells; parts: real nodal displacements (n_nodes, 2), or (u_x, u_y,
+    w) of guided modes at k_z = wavenumber (guided_modes header, isotropic)."""
     stiffness = solver._stiffness
-    c11, c12, c22, c66, c16, c26 = (_host(values)[i_index, j_index][:, None]
+    c11, c12, c22, c66, c16, c26 = (_host(values)[cells.i, cells.j][:, None]
                                     for values in operator_coefficients(stiffness, plane_stress))
-    if radius is not None:
-        c13, c23, c33, c36 = (_host(stiffness.entry(row, column))[i_index, j_index][:, None]
+    if cells.radius is not None or wavenumber is not None:
+        c13, c23, c33, c36 = (_host(stiffness.entry(row, column))[cells.i, cells.j][:, None]
                               for row, column in (('1', '3'), ('2', '3'), ('3', '3'), ('3', '6')))
-    grad_x = d_xi[None] / dx[:, :, None]   # (m, q, 4)
-    grad_y = d_eta[None] / dy[:, :, None]
-    energy = np.zeros(weights.shape)
-    for part in _parts(resonance.displacement):
-        u = part.reshape(n_nodes, 2)
-        u_x, u_y = u[nodes, 0], u[nodes, 1]   # (m, 4)
-        strain_xx = np.einsum('mqa,ma->mq', grad_x, u_x)
-        strain_yy = np.einsum('mqa,ma->mq', grad_y, u_y)
-        shear = np.einsum('mqa,ma->mq', grad_y, u_x) + np.einsum('mqa,ma->mq', grad_x, u_y)
+    energy = np.zeros(cells.weights.shape)
+    for nodal in parts:
+        u_x, u_y = nodal[cells.nodes, 0], nodal[cells.nodes, 1]   # (m, 4)
+        strain_xx = np.einsum('mqa,ma->mq', cells.grad_x, u_x)
+        strain_yy = np.einsum('mqa,ma->mq', cells.grad_y, u_y)
+        shear = np.einsum('mqa,ma->mq', cells.grad_y, u_x) + np.einsum('mqa,ma->mq', cells.grad_x, u_y)
         energy += 0.5 * (c11 * strain_xx ** 2 + 2.0 * c12 * strain_xx * strain_yy + c22 * strain_yy ** 2
                          + c66 * shear ** 2 + 2.0 * c16 * strain_xx * shear + 2.0 * c26 * strain_yy * shear)
-        if radius is not None:
-            hoop = np.einsum('qa,ma->mq', shape, u_x) / radius
-            energy += 0.5 * (2.0 * c13 * strain_xx * hoop + 2.0 * c23 * strain_yy * hoop + c33 * hoop ** 2
-                             + 2.0 * c36 * shear * hoop)
+        if cells.radius is not None:
+            normal = np.einsum('qa,ma->mq', cells.shape, u_x) / cells.radius   # hoop
+        elif wavenumber is not None:
+            axial = nodal[cells.nodes, 2]
+            normal = wavenumber * np.einsum('qa,ma->mq', cells.shape, axial)
+            for gradient, in_plane in ((cells.grad_x, u_x), (cells.grad_y, u_y)):
+                energy += 0.5 * c66 * (np.einsum('mqa,ma->mq', gradient, axial)
+                                       - wavenumber * np.einsum('qa,ma->mq', cells.shape, in_plane)) ** 2
+        else:
+            continue
+        energy += 0.5 * (2.0 * c13 * strain_xx * normal + 2.0 * c23 * strain_yy * normal + c33 * normal ** 2
+                         + 2.0 * c36 * shear * normal)
+    return energy
+
+
+def tensor_mode_weights(solver, number, weighting, plane_stress):
+    """MechanicalBathSolver.mode_weights of a 2D SolidMechanicsPhysics (planar plane strain / stress or axisymmetric):
+    2 x 2 Gauss points of the solid cells (module header)."""
+    label = solver.system.label()
+    check_weighting(weighting, label)
+    _tensor_refusals(solver, label)
+    resonance = _resonance(solver, number, label)
+    if solver._stiffness is None or solver._solid is None:
+        raise ValueError(f'{label}: no assembled stiffness of the eigen-solve')
+    cells = tensor_cells(solver, np.array(to_host(solver._solid), dtype=bool))
+    parts = [part.reshape(-1, 2) for part in _parts(resonance.displacement)]
+    if weighting == 'kinetic':
+        density = tensor_kinetic_density(solver, cells, parts, resonance.omega)
+        return _checked(cells.points, cells.weights * density, label, weighting)
+    energy = tensor_strain_density(solver, cells, parts, plane_stress)
     if weighting == 'dissipation':
-        energy = energy * _dissipation_factor(_tensor_eta(solver)[i_index, j_index], label)[:, None]
-    return _checked(points, weights * energy, label, weighting)
+        energy = energy * _dissipation_factor(_tensor_eta(solver)[cells.i, cells.j], label)[:, None]
+    return _checked(cells.points, cells.weights * energy, label, weighting)
 
 
 def tensor_resonance_quality(solver, number):
     """MechanicalBathSolver.resonance_quality of a 2D SolidMechanicsPhysics: the pencil's Q (undamped: inf) with the
     mechanical_loss_factor perturbatively, 1 / Q += u^H (eta K) u / (omega^2 u^H M u) (thermoelastic.mode_damping's
-    q_other without the gas part; guided modes: K at their k_z); ValueError for piezoelectric modes of a lossy solid
-    (their pencil drops eta)."""
+    q_other without the gas part; guided modes: K at their k_z); piezoelectric: mode_energy.material_inverse_q."""
     system = solver.system
     label = system.label()
     resonance = _resonance(solver, number, label)
     inverse = _inverse(resonance.q_factor)
+    if getattr(solver, 'piezoelectric', False):
+        return _quality(inverse + material_inverse_q(solver, resonance))
     eta = _tensor_eta(solver)
     if not np.any(eta > 0.0) or resonance.frequency_imag:
         return _quality(inverse)
-    if getattr(solver, 'piezoelectric', False):
-        raise ValueError(f'{label}: the vibration modes of a piezoelectric solid are solved without its '
-                         'mechanical_loss_factor')
     operators = (None, solver.guided_loss(eta)) if solver.guided else solver._harmonic_operators
     if operators is None or operators[1] is None or solver.modal_mass is None:
         raise ValueError(f'{label}: the loss operator eta K of the eigen-solve was dropped since (a material or '
@@ -272,8 +297,11 @@ def triangle_mode_weights(solver, number, weighting):
 
 def triangle_resonance_quality(solver, number):
     """MechanicalBathSolver.resonance_quality of a 2D SolidMechanicsFEMPhysics: Q of the damped pencil
-    (mechanical_loss_factor K (1 + j eta), elastic PML radiation; inf undamped)."""
-    return _quality(_inverse(_resonance(solver, number, solver._label()).q_factor))
+    (mechanical_loss_factor K (1 + j eta), elastic PML radiation; inf undamped); piezoelectric: + the material losses,
+    which its pencil does not carry (mode_energy.material_inverse_q)."""
+    resonance = _resonance(solver, number, solver._label())
+    lost = material_inverse_q(solver, resonance) if solver.piezoelectric else 0.0
+    return _quality(_inverse(resonance.q_factor) + lost)
 
 
 # ---- tetrahedron meshes (solid_mechanics_3d) ----
@@ -333,8 +361,9 @@ def tetrahedra_mode_weights(solver, number, weighting):
 def tetrahedra_resonance_quality(solver, number):
     """MechanicalBathSolver.resonance_quality of a SolidMechanicsFEM3DPhysics: Q of the damped pencil
     (mechanical_loss_factor, elastic PML, resistive electrode loads) with the squeeze-film gas damping, 1 / Q += 1 /
-    Q_gas (inf undamped)."""
+    Q_gas (inf undamped); piezoelectric: + the material losses (mode_energy.material_inverse_q)."""
     label = solver._label()
     resonance = _resonance(solver, number, label)
     gas = gas_inverses(solver, len(solver.eigen_solve.resonances))[number - 1]
-    return _quality(_inverse(resonance.q_factor) + gas)
+    lost = material_inverse_q(solver, resonance) if solver.piezoelectric else 0.0
+    return _quality(_inverse(resonance.q_factor) + gas + lost)

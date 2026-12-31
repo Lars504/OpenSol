@@ -936,6 +936,14 @@ discretisations are in the module headers and are not repeated here.
 - Truss bars turn with their chord, not with the node rotations (`line_fem.member_curves(truss=)`, shared with
   frame_figure).
 
+## Energy and loss per material (`mode_energy.py`, `definition_mode_energy.py`; both 2D meshes and tetrahedra)
+- The identity in the header holds with the kinetic energy at Re omega as denominator, for any damping. Strain energy
+  there would be wrong by the dilution of a tension and by 1 / (4 Q^2).
+- `material_inverse_q` is what the pencil lacks: everything of a piezoelectric solid, nothing of an elastic one on
+  element meshes. `bath.resonance_quality` adds it, so a new loss in a pencil must leave it, else it counts twice.
+- A new material loss goes into `lost` of `ElementEnergies`; losses at surfaces and of whole modes (gas, thermoelastic,
+  resistors) stay outside and add as 1 / Q.
+
 ## Thermoelastic damping (`thermoelastic.py`, feature thermoelastic_damping in `definition_common.py`)
 - It reads `modal_mass` of the same solve (stored energy from M, never from K, because of complex pencils) and the beta
   of the last assembly. A new solid variant that lists the modal studies keeps both, or the validation refuses the
@@ -972,7 +980,8 @@ discretisations are in the module headers and are not repeated here.
 - The bath temperature is read at the quadrature points through `Session.values_at`: a point outside an element mesh is
   NaN and raises, a tensor read clamps to the window centres.
 - `resonance_quality` differs per mesh: the tensor pencil drops eta, so Q adds it as a perturbation; triangles take the
-  damped pencil; tetrahedra add the gas films. Q priority: `definition_quantum.mode_quality`.
+  damped pencil; tetrahedra add the gas films; a piezoelectric solid adds `mode_energy.material_inverse_q`. Q priority:
+  `definition_quantum.mode_quality`.
 - Staged quantum records are cleared at run start; the bath stage fills `record.result`, the drive stage the
   `COOLING_COLUMNS`.
 - quantum_noise eigen-solves only solids with an enabled optomechanical_coupling: a bath on another solid is an error.

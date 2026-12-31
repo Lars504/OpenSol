@@ -69,6 +69,11 @@ Formulas, noise models and numerical limits are in the module headers.
 - `oscillation` balances the first harmonic of one wave, exact in kappa / omega. With a Q below about 30 or far above
   the onset the higher harmonics of the wave change the amplitude by a few percent.
 
+## Bath against the light (photon_bath)
+- The table holds the occupation of all baths of the vibration together, optical damping and back-action taken out. A
+  hot bath beside a cold one from the literature is folded into it first (module header), never added to `temperature`.
+- The occupation is a count: at another frequency (loaded by a circuit) convert it again with `occupation_temperature`.
+
 ## Transducer (transducer)
 - The vibration baths are 'lindblad' here, so that the output commutators hold; a Brownian bath would break them.
 - C_m, C_0 and the given frequency belong to the modes with the electrode shorted. A resonator is tuned to

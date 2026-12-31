@@ -746,6 +746,8 @@ Masks and paint order:
 - `extrapolated` tests the range of the runs behind that result, not the search box.
 - Whatever needs y^T Q y or Q y takes `surrogate._whitened_fit`: R^-1 y minus a trend cancels, and swamps results that
   the trend fits exactly.
+- `optimize_parameters` and `optimize_function` (api/surrogates.py) share the loop `_optimize`; both write the record of
+  a parameter study, which `surrogate_from_report` and `start=` read.
 - Yield and Sobol indices refuse a poor Q^2; the search does not, since its first fits are poor by nature. Imputed
   values of failed and pending runs live only inside one proposal, never in the kept runs.
 
@@ -799,6 +801,9 @@ Masks and paint order:
   `STEADY_PHOTONS` has that heat in its waves: `steady_photon_notes` then compares this number with the drive instead.
 - With that heat a growing mode keeps its row (occupations nan), so readers of the drive numbers must expect nan;
   `rad_to_hz` refuses nan. `uncertainty_margin_absent` tells the conservation check that no detuning is steady.
+- A `photon_bath` (occupation and damping measured against the photon number) acts in the seam alone: `_in_light` hands
+  every calculation the modes at its own photon number. A new seam function that reads `bath_temperature` or `gamma`
+  goes through it, or refuses the table.
 - Later stages read the bath only from `run.mechanical_modes`, never the tables of the solid again.
 - A source's numbers are computed once (`_parametric_numbers`). A readout that names a source is filled from them: it
   needs no drive and is not in `run.readouts`.

@@ -258,9 +258,11 @@ _TRANSDUCER_DESCRIPTION = (
     'efficiency_resolved = eta_e eta_o 4 C_em C_om / (1 + C_em + C_om)^2 and bandwidth_resolved = Gamma (1 + C_em + '
     'C_om), exact in tune with narrow linewidths and resolved sidebands. Best conversion: laser one vibration '
     'frequency below the resonance (cavity_drive detuning -1, detuning_unit mechanical), C_em = C_om >> 1. The baths '
-    'are rotating-wave (linewidth << frequency); an unstable system fails the run. Not modelled: heating by absorbed '
-    'light (give the raised temperature in the mechanical_bath), squeezed drive light (error), light that changes the '
-    'optical linewidth, the electro-optic index change by the electric field, and the effect of the circuit on the '
+    'are rotating-wave (linewidth << frequency); an unstable system fails the run. Heating by absorbed light is not '
+    'calculated: give what was measured, in the photon_bath of the mechanical_bath (occupation and damping against the '
+    'photon number) for the vibration, as microwave_temperature for the circuit. Not modelled: squeezed drive light '
+    '(error), light that changes the optical linewidth, the electro-optic index change by the electric field, and the '
+    'effect of the circuit on the '
     'cooling, readout and feedback results.')
 
 

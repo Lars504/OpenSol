@@ -57,7 +57,8 @@ from .model.templates import template_entries
 from .io import export_field, export_result
 
 from . import api
-from .api import describe, template, load, save, check, run, scene_figure, selftest, Results, RunError
+from .api import (describe, template, load, save, check, run, scene_figure, selftest, Results, RunError,
+                  SurrogateSearch, optimize_function, optimize_parameters)
 
 __all__ = [
     'Simulation',
@@ -87,4 +88,5 @@ __all__ = [
     'template_entries',
     'export_field', 'export_result',
     'api', 'describe', 'template', 'load', 'save', 'check', 'run', 'scene_figure', 'selftest', 'Results', 'RunError',
+    'SurrogateSearch', 'optimize_function', 'optimize_parameters',
 ]
