@@ -9,7 +9,8 @@ Host numpy."""
 # reflection) c / (2 omega_t w) gives the round trip exp(-2 k beta_f w / 3) = reflection for the fastest wave (k =
 # omega_t / c, c = the largest sqrt(c_II / rho) of the shell's solid elements); slower waves and higher omega decay
 # more, modes far below the target less. The stretched weak form: d/dx_i -> d/dx_i / s_i and dV -> s_x s_y s_z dV
-# (fem.elasticity3d stretch), unconjugated: K and M complex symmetric. The shell's outer faces are held (u = 0).
+# (fem.elasticity3d stretch), unconjugated: K and M complex symmetric. The shell's outer faces are held (u = 0); a
+# mirror plane that crosses the shell is held in it as in the window (SolidMechanicsFEMPhysics3D.hold_mirror_layer).
 import math
 from dataclasses import dataclass
 
