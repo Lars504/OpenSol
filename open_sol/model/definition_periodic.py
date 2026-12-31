@@ -537,6 +537,16 @@ def lattice_images(point, size, periodic, shift) -> list:
     return images
 
 
+def closed_axes(physics_spec, dimensions) -> tuple:
+    """Bool per axis: an enabled periodic_condition closes the solved domain on itself along it (direct_estimates.
+    mesh_factor_entries periodic; a rotation: the axis its source face is normal to); never raises."""
+    axes = set()
+    for feature in enabled_periodic(physics_spec):
+        params = feature.params if isinstance(feature.params, dict) else {}
+        axes.add(str(params.get('source_face', 'x_lo'))[:1])
+    return tuple(axis in axes for axis in 'xyz'[:dimensions])
+
+
 def periodic_mesh_axes(settings_values, physics_spec) -> tuple:
     """Axes ('x' / 'y' / 'z') of the enabled translational periodic features (PhysicsType.mesh_periodic_axes: the
     mesher matches those opposite window sides); never raises."""

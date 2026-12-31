@@ -6,13 +6,13 @@ from dataclasses import replace
 from functools import wraps
 
 from ...core import time_estimate as te
-from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES
+from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, superlu_copy_bytes,
+                                     superlu_host_bytes)
 from ...model.schema import (LOAD_PATH_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, Issue, Param, feature_path)
 from ...model.switches import model_switches
-from .constitutive import FULL, HYPERELASTIC, initial_history
+from .constitutive import HYPERELASTIC, initial_history
 from .definition_common import plain_value
 from .definition_constant_loads import CONSTANT_LOAD
-from .definition_estimates import host_factor_items
 from .definition_load_path import (equilibrium_path_feature, path_iterations, path_memory_items, probe_table_issues,
                                    scales_unread)
 from .definition_material_laws import used_laws
@@ -138,11 +138,11 @@ def _history_floats(context, settings_values) -> int:
     return max(counts)
 
 
-def path_and_snap_memory(what, context, settings_values, unknowns, entries, points, columns, superlu_bytes) -> list:
+def path_and_snap_memory(what, context, settings_values, unknowns, entries, points, columns, fill) -> list:
     """Host items: the committed states a snap search keeps (deformation, stress and history of the points; five vectors
     of the unknowns) with the Lanczos vectors of the stability test, the mass matrix of a continued sweep, and of a load
-    path the displacements of its points, its SuperLU factor and the copy of U that counts the unstable motions."""
-    dimensions = 3 if columns == FULL else 2
+    path the displacements of its points, its SuperLU factor (fill: counted) and the copies of L and U that
+    count the unstable motions."""
     items = []
     if _snaps_watched(context, settings_values, _curved_features(context)):
         state = (columns + 9 + _history_floats(context, settings_values)) * points + 5 * unknowns
@@ -155,8 +155,9 @@ def path_and_snap_memory(what, context, settings_values, unknowns, entries, poin
                       'pattern of the tangent)', 2 * FLOAT64_BYTES * entries))
     if context.spec.study.type == LOAD_PATH_STUDY:
         items.extend(path_memory_items(what, context, unknowns))
-        items.extend(host_factor_items('scipy_splu', f'{what}: SuperLU factor of the load path, copy of U included '
-                                       f'({dimensions}D heuristic)', int(1.5 * superlu_bytes), unknowns, entries))
+        items.append((f'{what}: SuperLU factor of the load path with the copies of L and U (counted fill)',
+                      superlu_host_bytes(fill.entries, unknowns, entries, complex_values=False)
+                      + superlu_copy_bytes(fill.entries, unknowns, complex_values=False)))
         items.append((f'{what}: tangent of the load path and its scaled copy (host CSR)',
                       2 * FLOAT64_CSR_ENTRY_BYTES * entries))
     return items

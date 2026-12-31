@@ -9,8 +9,8 @@ import numpy as np
 from ...core import time_estimate as te
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
-                                     FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, host_counted_lu_bytes,
-                                     host_lu_bytes, host_real_lu_bytes, solver_item, window_cell_count)
+                                     FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, host_counted_lu_bytes, solver_item,
+                                     superlu_host_bytes, window_cell_count)
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...fem.diffusion import FEM_FILL_FACTOR, active_dofs, lagrange_entries_per_dof, painted_fraction
 from ...model.definition_helpers import (eigen_factorization, eigen_search_counts, element_order, entity_part,
@@ -22,7 +22,9 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, OPT
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, HOST_DIRECT_FACTORIZATIONS, arnoldi_basis_size
 from ...solvers.host_direct import host_direct_precision, solver_host_bytes, superlu_bytes_scale
 from ...solvers.solve_steps import PencilNotation, direct_solve_steps, frequency_sweep_steps, shift_invert_steps
-from ...solvers.direct_estimates import mesh_factor_entries, size_factor_entries, time_item_labels
+from ...solvers.direct_estimates import (MINIMUM_DEGREE_FILL_3D, joined_entries, mesh_factor_entries,
+                                         periodic_fill_ratio,
+                                         size_factor_entries, time_item_labels)
 from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, DAMPING_FEATURES, DRIVE_FEATURES,
                                 EIGEN_STUDIES, EVAPORATION_FEATURE, FILM_TEMPERATURE_FEATURE, LIGHT_DRIVE_FEATURE,
                                 MOTION_COUPLING, SURFACE_TYPE_NAME, TENSOR_FEATURE, _expected_film, band_searched,
@@ -43,6 +45,7 @@ from .nonlinear import STEPS_PER_PERIOD, WAVE_ELEMENTS
 from .renderer import STATE_FIELD_NAMES
 
 _OUTLINE_SIDES = 4.0
+_WRAP = (4.0, 1.5)       # the surface of a cube as one sheet around it: 6 of its faces, closed along the first side
 _FACE_AREA = 0.25 * math.sqrt(3.0)    # of a mesh face, x its edge length squared
 _SURFACE_ENTRIES = {1: 7.0, 2: 11.5}  # stored entries per point of a triangulated surface (linear, quadratic)
 _NEWTON_ITERATIONS_GUESS = 6
@@ -147,18 +150,33 @@ class FilmSize:
     def factor_entries(self, points, waves=False) -> float:
         """Entries of one triangle of a MUMPS / PARDISO factor (nested dissection) over `points` of the film; waves:
         every field there and the filled volumes: banded on a curve, counted on a planar mesh, on the faces of a solid that of
-        a square, in filled volumes of a cube (a cross-section: a square) with as many vertices."""
+        a box's surface (unrolled: _WRAP, closed around), in filled volumes of a cube (a cross-section: a square) with
+        as many vertices."""
         fields = self.fields if waves else 1
         if self.on_curve:
             entries = float(_CURVE_BAND_ENTRIES * fields * points)
         elif self.mesh.kind == TRIANGLE_MESH:
             entries = mesh_factor_entries(self.mesh, self.order, fields * points, fields, part=self.coated)
         else:
-            entries = size_factor_entries(points / (4.0 if self.order == 2 else 1.0), self.order, fields)
+            vertices = points / (4.0 if self.order == 2 else 1.0)
+            entries = (size_factor_entries(vertices, self.order, fields, lengths=_WRAP)
+                       * periodic_fill_ratio((0.0, _WRAP[0], 0.0, _WRAP[1]), vertices, (True, False)))
         if waves and self.bulk:
             dimensions = 3 if self.mesh.kind == TETRAHEDRON_MESH else 2
-            entries += size_factor_entries(self.bulk / (2.0 ** dimensions if self.order == 2 else 1.0), self.order,
-                                           dimensions=dimensions)
+            entries = joined_entries(entries, size_factor_entries(
+                self.bulk / (2.0 ** dimensions if self.order == 2 else 1.0), self.order, dimensions=dimensions))
+        return entries
+
+    def superlu_entries(self, points, waves=False) -> float:
+        """factor_entries as SuperLU makes them: its own order fills more in volumes (direct_estimates)."""
+        own_order = MINIMUM_DEGREE_FILL_3D if waves and self.bulk and self.mesh.kind == TETRAHEDRON_MESH else 1.0
+        return own_order * self.factor_entries(points, waves)
+
+    def stored_entries(self, points, waves=False) -> float:
+        """Stored entries of the operator that factor_entries counts."""
+        entries = self.entries * points / self.points
+        if waves:
+            entries = self.fields ** 2 * entries + (_BULK_ENTRIES[self.order] * self.bulk if self.bulk else 0)
         return entries
 
 
@@ -170,10 +188,13 @@ def surface_counts(mesh, area, order) -> tuple:
     return faces, (2 * faces if order == 2 else faces // 2) + 3
 
 
-def _factor_bytes(size, unknowns, complex_values) -> int:
+def _factor_bytes(size, points, complex_values=False, waves=False) -> int:
+    """One SuperLU over `points` of the film (waves: of the wave system) at its peak; on a curve its band alone."""
+    unknowns = size.unknowns if waves else points
     if size.on_curve and not size.bulk:
         return int(2 * _CURVE_BAND_ENTRIES * unknowns * (COMPLEX128_BYTES if complex_values else FLOAT64_BYTES))
-    return int(FEM_FILL_FACTOR * (host_lu_bytes if complex_values else host_real_lu_bytes)(unknowns))
+    return superlu_host_bytes(size.superlu_entries(points, waves), unknowns, size.stored_entries(points, waves),
+                              complex_values)
 
 
 def _library_factor_bytes(size, points, library, complex_values=False, symmetric=True, waves=False) -> int:
@@ -181,10 +202,8 @@ def _library_factor_bytes(size, points, library, complex_values=False, symmetric
     PARDISO with their counted fill and what they keep beside the factor."""
     unknowns = size.unknowns if waves else points
     if library not in HOST_DIRECT_FACTORIZATIONS:
-        return _factor_bytes(size, unknowns, complex_values)
-    entries = size.entries * points / size.points
-    if waves:
-        entries = size.fields ** 2 * entries + (_BULK_ENTRIES[size.order] * size.bulk if size.bulk else 0)
+        return _factor_bytes(size, points, complex_values, waves)
+    entries = size.stored_entries(points, waves)
     values = host_counted_lu_bytes(size.factor_entries(points, waves), unknowns) * (
         1.0 if complex_values else FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES)
     return int(values * superlu_bytes_scale(library, symmetric=symmetric, complex_values=complex_values)
@@ -270,10 +289,22 @@ def _steady_light(context) -> bool:
     return any(params.get('steady_photons') is not None and params.get('absorption_rate') != 0.0 for params in heating)
 
 
-def _heated_factor_bytes(unknowns, heated, mesh) -> int:
-    """Complex factor of film and solid (measured entries over the curve: 0.5 - 0.6 on triangles, 1.1 on tetrahedra)."""
-    dimensions = 3 if mesh.kind == TETRAHEDRON_MESH and heated > 1 else 2
-    return int(host_real_lu_bytes(unknowns, dimensions) * COMPLEX128_CSR_ENTRY_BYTES / FLOAT64_CSR_ENTRY_BYTES)
+def _solid_factor(heated, mesh) -> tuple:
+    """(entries of one factor triangle as SuperLU makes them, stored entries) of `heated` temperatures of the solid."""
+    order = 2 if heated > int(mesh.n_nodes) else 1
+    own_order = MINIMUM_DEGREE_FILL_3D if mesh.kind == TETRAHEDRON_MESH else 1.0
+    return own_order * mesh_factor_entries(mesh, order, heated), lagrange_entries_per_dof(mesh, order) * heated
+
+
+def _heated_factor_bytes(size, heated) -> int:
+    """Complex SuperLU of film and warming solid (one temperature of the whole solid: a full row and column)."""
+    entries, stored = size.superlu_entries(size.points, waves=True), size.stored_entries(size.points, waves=True)
+    if heated > 1:
+        solid, solid_stored = _solid_factor(heated, size.mesh)
+        entries, stored = joined_entries(entries, solid), stored + 3 * solid_stored     # and what couples the two
+    else:
+        entries, stored = entries + size.unknowns, stored + 2 * size.unknowns
+    return superlu_host_bytes(entries, size.unknowns + heated, stored)
 
 
 def _flow_solves(context) -> float:
@@ -437,7 +468,7 @@ def memory_estimate(settings_values, mesh, context) -> MemoryEstimate:
         host.append((solver_item('linear', _FLOW_FACTOR),
                      flows * linear_bytes(_flow_points(size, context))))
         if _over_solid(context):
-            host.append((solver_item('linear', _CHART_FACTOR), _factor_bytes(size, 2 * size.elements + 3, False)))
+            host.append((solver_item('linear', _CHART_FACTOR), _factor_bytes(size, 2 * size.elements + 3)))
     if _solves_modes(context):
         pairs = _pairs(settings_values, context)
         basis = arnoldi_basis_size(pairs, size.unknowns)
@@ -455,7 +486,7 @@ def memory_estimate(settings_values, mesh, context) -> MemoryEstimate:
         heated = _heated_solid(context, mesh)
         if heated:
             names['warm'] = solver_item('eigen', _WARM_FACTOR)
-            host.append((names['warm'], _heated_factor_bytes(size.unknowns + heated, heated, mesh)))
+            host.append((names['warm'], _heated_factor_bytes(size, heated)))
         if _coupled(context):
             host.append((_LIGHT, _LIGHT_VALUES * _QUADRATURE_POINTS[size.order] * FLOAT64_BYTES * size.elements))
         names.update(pairs=pairs, n_basis=basis)
@@ -467,7 +498,7 @@ def memory_estimate(settings_values, mesh, context) -> MemoryEstimate:
         heated = _heated_solid(context, mesh)
         host.append((names['factor'], films * linear_bytes(
                          size.points, complex_values=damped, symmetric=not damped, waves=True) if heated < 2 else
-                     _heated_factor_bytes(size.unknowns + heated, heated, mesh)))
+                     _heated_factor_bytes(size, heated)))
         if solid:
             host.append((_SHAPES, 2 * _DRIVEN_SHAPES * solid * FLOAT64_BYTES))
         method = _response_method(settings_values, context, size, names)
@@ -480,7 +511,8 @@ def memory_estimate(settings_values, mesh, context) -> MemoryEstimate:
         heated = _heated_solid(context, mesh) if _light_in_time(context) else 0
         if heated > 1:
             names['solid'] = _SOLID_FACTOR
-            host.append((_SOLID_FACTOR, int(host_real_lu_bytes(heated, 2))))
+            entries, stored = _solid_factor(heated, mesh)
+            host.append((_SOLID_FACTOR, superlu_host_bytes(entries, heated, stored, complex_values=False)))
         if _solid_in_time(context):              # shapes, border and, over a flow, their values and slopes
             values = 12 * _flowing(context) + bool(_solves_temperature(context))                 # and what it takes up
             host.append((_SHAPES, _MODES_IN_TIME * FLOAT64_BYTES * (
@@ -541,18 +573,18 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
         if _on_solid(context):                  # found once, then only read
             listed = _DRIFT_BYTES if enabled(context.physics_spec, VORTEX_TABLE_FEATURE) else 0.0
             logs += (_NEAR_BYTES + listed) * flow_sources(context.physics_spec, context.spec.source_folder) / solves
-        factor = _factor_bytes(size, _flow_points(size, context), False) if planar else 0
+        factor = _factor_bytes(size, _flow_points(size, context)) if planar else 0
         items.append(te.TimeItem(FLOW_ITEM, 'solve', solves, 'guess',
                                  (te.HostStream(2.0 * factor + logs), numpy_calls(150))))
     if _over_solid(context):
         points = 2 * size.elements + 3
         items.append(te.TimeItem(CHART_ITEM, 'solve', _CHART_SOLVES_GUESS, 'guess', (
-            te.HostStream(2.0 * _factor_bytes(size, points, False) + _CHART_VALUES * FLOAT64_BYTES * points),
+            te.HostStream(2.0 * _factor_bytes(size, points) + _CHART_VALUES * FLOAT64_BYTES * points),
             numpy_calls(400))))
     parts = []
     if _on_factor(context, size):   # the 'linear' role's items are those of the wave solves
         items.append(te.TimeItem(STATIC_FACTOR_ITEM, 'iteration', iterations, 'guess',
-                                 (te.HostStream(4.0 * _factor_bytes(size, size.points, False)), numpy_calls(60))))
+                                 (te.HostStream(4.0 * _factor_bytes(size, size.points)), numpy_calls(60))))
     if study == FREQUENCY_RESPONSE_STUDY:
         sweep = frequency_sweep_counts(context)
         damped, solid = _damped(context), _driven_solid(context, mesh)

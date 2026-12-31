@@ -24,6 +24,7 @@ import numpy as np
 
 from ...core.backend import to_host
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
+from ...fem.dissection import expect_order, solved_rows
 
 TABLE_COLUMNS = ('resonance_number', 'frequency', 'q_ted', 'ted_frequency_shift', 'q_other', 'q_total')
 TABLE_UNITS = ('1', 'Hz', '1', '1', '1', '1')
@@ -36,9 +37,9 @@ class ThermalProblem:
     """Host pieces of one solid's TED evaluation: source(u) -> b over the scalar dofs, conductance K_T and capacity C_T
     (CSR over the same dofs), the active (thermal) dofs, the mechanical consistent mass M over the mode dofs, an
     optional loss operator eta K (None: no perturbative loss factor) and, on element meshes, the bool per mesh element
-    that conducts."""
+    that conducts and (tetrahedra) the scalar DofMap3D."""
 
-    def __init__(self, source, conductance, capacity, active, mass, loss=None, solid=None):
+    def __init__(self, source, conductance, capacity, active, mass, loss=None, solid=None, dofs=None):
         self.source = source
         self.conductance = conductance
         self.capacity = capacity
@@ -46,6 +47,7 @@ class ThermalProblem:
         self.mass = mass
         self.loss = loss
         self.solid = solid
+        self.dofs = dofs
 
 
 def _host(values):
@@ -241,7 +243,7 @@ def _tetrahedra_problem(solver):
     def source(displacement):
         return assemble_strain_source_3d(dofs, np.asarray(displacement).reshape(-1, 3), beta, elements=solid)
     return ThermalProblem(source, conductance.tocsr(), capacity_matrix.tocsr(), active, solver.modal_mass,
-                          solid=solid)
+                          solid=solid, dofs=dofs)
 
 
 def thermal_problem(solver) -> ThermalProblem:
@@ -279,6 +281,8 @@ def mode_damping(problem, resonance, temperature, linear_solver) -> tuple:
     if omega <= 0.0 or stiffness_energy <= 0.0 or not np.any(coupling):
         return 0.0, 0.0, loss_inverse
     operator = (problem.conductance[active][:, active] + 1j * omega * problem.capacity[active][:, active]).tocsc()
+    if problem.dofs is not None:
+        expect_order(linear_solver, problem.dofs, solved_rows(problem.dofs.n_dofs, active), elements=problem.solid)
     factor = linear_solver.factorize_host(operator.astype(np.complex128))
     try:
         temperature_field = factor.solve_host(-1j * omega * temperature * coupling.astype(np.complex128))

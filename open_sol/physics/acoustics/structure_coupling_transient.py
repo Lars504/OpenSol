@@ -159,6 +159,7 @@ class TransientStructureCoupling(StructureCoupling):
                 ~solid_free)), 'mass_free_rows': mass[free], 'damping_free_rows': None if damping is None
             else damping[free], 'interface': interface, 'ring': ring, 'stiffness_s': stiffness_s, 'mass_s': mass_s}
         self._newmark = None
+        self._expect_order(acoustics.linear_solver, np.flatnonzero(solid_free), acoustics._ids[acoustics._free])
         self._initial_state()
         acoustics._balance_broken = ('structure-coupled: the fluid energy alone is not conserved (it exchanges work '
                                      'with the solid)')

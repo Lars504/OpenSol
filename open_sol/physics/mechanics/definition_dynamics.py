@@ -7,13 +7,13 @@ Light at import (no cupy-importing sibling at module level)."""
 from dataclasses import replace
 
 from ...core import time_estimate as te
-from ...core.memory_estimate import (FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, combine,
-                                     host_real_lu_bytes, solver_item)
+from ...core.memory_estimate import FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, combine, solver_item
 from ...fem.diffusion import lagrange_entries_per_dof
 from ...model.definition_helpers import element_order, merged_materials, uses_time
 from ...model.expressions import TIME_NAMES, Expression, ExpressionError, evaluate_scalar, referenced_names
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, feature_path
-from .definition_common import background_context, plain_value, solid_scalar_dofs, solid_study
+from ...solvers.direct_estimates import mesh_superlu_bytes
+from .definition_common import background_context, plain_value, solid_part, solid_scalar_dofs, solid_study
 from .definition_methods import dynamics_method
 from .materials import SHEAR_BRANCH_ARRAYS, BULK_BRANCH_ARRAYS
 from .plate_shell_dynamics import RAYLEIGH_CONSEQUENCE
@@ -415,7 +415,7 @@ def _is_dynamic(settings_values, mesh, fem_kind, context) -> bool:
 
 def with_dynamics_memory(estimate, fem_kind, dimensions):
     """memory_estimate of a solid type: `estimate` + in a dynamic time_dependent run on a fem_kind mesh the mass and
-    J_FF copies (host CSR), the J_FF factor of the 'linear' role (host heuristic; cuDSS keeps it outside the pool) and
+    J_FF copies (host CSR), the J_FF factor of the 'linear' role (host, counted; cuDSS keeps it outside the pool) and
     the integrator vectors; its solve method (definition_methods.dynamics_method) replaces the static one of
     `estimate`, whose steps it reuses."""
     def memory_estimate(settings_values, mesh, context):
@@ -428,7 +428,9 @@ def with_dynamics_memory(estimate, fem_kind, dimensions):
         unknowns, entries = _counts(settings_values, mesh, dimensions, context.spec)
         extra = MemoryEstimate.from_items(host_items=(
             (COPIES_ITEM, _CSR_COPIES * FLOAT64_CSR_ENTRY_BYTES * entries),
-            (FACTOR_ITEM, host_real_lu_bytes(unknowns, dimensions)),
+            (FACTOR_ITEM, mesh_superlu_bytes(mesh, element_order(settings_values), unknowns, entries,
+                                             dimensions + bool(settings_values.get('piezoelectric')),
+                                             part=solid_part(context.spec, mesh, settings_values))),
             (VECTORS_ITEM, _VECTORS * FLOAT64_BYTES * unknowns)))
         method = dynamics_method(base.methods[0], settings_values, context, unknowns=unknowns, copies=(COPIES_ITEM,),
                                  factor=(FACTOR_ITEM,), vectors=(VECTORS_ITEM,), step_work=(STEP_ITEM,))

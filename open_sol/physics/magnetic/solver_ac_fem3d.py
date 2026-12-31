@@ -2010,6 +2010,7 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         if permittivity is not None or london is not None:
             self._conductor_admittances(admittivity)
         motion = self._bind_motion(sigma_eddy, winding, laminated)
+        self._expect_order(free, n_unknowns - free.size)
         # 'everywhere': -omega^2 eps fixes the gradients of A, with the opposite sign: no gauge term beside it
         alpha = 0.0 if self.displaced_everywhere else self.gauge_regularization / (MU0 * self._diagonal ** 2)
         parts = self._operator_parts(nu, tensors, alpha, sigma_eddy, permittivity, london, motion, free, fixed,

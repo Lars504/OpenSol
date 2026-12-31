@@ -41,6 +41,7 @@ from ...core.solver_base import PhysicsSolver, quasi_static_step
 from ...fem.assembly import SplitCoefficient, assemble_stiffness, pattern_sum, stiffness_degree
 from ...fem.assembly3d import assemble_lagrange_stiffness_3d, rule_values_3d
 from ...fem.diffusion import ReducedSplit, layer_outer_surface, window_face_edges
+from ...fem.dissection import element_mask, expect_order, solved_rows
 from ...fem.dofs import lagrange_dofs
 from ...fem.dofs3d import lagrange_dofs_3d
 from ...fem.elements import barycentric, element_geometry, lagrange_basis
@@ -272,6 +273,9 @@ def held_reduction(solver, constraints, tied, unknowns='unknowns') -> tuple:
     reduction = constraints.reduction(free)
     size = reduction.n_reduced + (0 if solver.circuit is None else solver.circuit.n_rows)
     solver.host_solver.hint_unknowns(size)
+    rows, elements = solved_rows(solver.dofs.n_dofs, free, reduction), element_mask(solver.dofs.mesh, solver.elements)
+    for n_rows in {reduction.n_reduced, size}:
+        expect_order(solver.host_solver, solver.dofs, rows, n_rows=n_rows, elements=elements)
     limit = SPLU_3D_LIMIT_UNKNOWNS if solver.dimensions == 3 else SPLU_LIMIT_UNKNOWNS
     if size > limit and runtime_superlu_sized(solver.host_solver, size):
         raise ValueError(f'{solver._label()}: {size:,} {unknowns} exceed the {limit:,} limit of the host direct '

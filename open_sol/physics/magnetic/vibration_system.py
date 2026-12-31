@@ -196,6 +196,10 @@ class MagnetoelasticFields:
     vector) covering at least the elements of nonlinear laws, and _internal_local(block, state, sigma, field) -> (m, n)
     (state.A None: without the gauge term)."""
 
+    def expect_order(self, runtime, free) -> None:
+        """Hook: the counted elimination order (fem.dissection) of the operator on the unknowns `free` (ids) for a
+        runtime's SuperLU; triangles: its minimum degree."""
+
     def set_laws(self, laws, law_index):
         self.laws = list(laws)
         self.law_index = np.asarray(law_index, dtype=np.int64)

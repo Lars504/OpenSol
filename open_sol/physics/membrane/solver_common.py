@@ -788,6 +788,7 @@ class MembraneBase(PhysicsSolver):
         never the searches."""
         filters = self._region_filters()
         eigen = system.eigen_pencil(filters.get('region_elements'), damped=True)
+        system.expect_order(self.eigen_solver)
         return pencil_shift_solver(eigen.stiffness, eigen.mass, self.eigen_solver, in_window=eigen.in_window,
                                    energy_weights=eigen.energy_weights(), in_region=eigen.in_region,
                                    field_of=eigen.spread, damping=eigen.damping, buckling_cause=self.buckling_cause,

@@ -2,7 +2,7 @@
 (solver_fluid.py, tensor meshes) and FEMHeatFluidPhysics[3D] (solver_fluid_fem.py, triangles / tetrahedra), plus the
 velocity feature; registered by definition.register (heat's definition module)."""
 from ...core.constants import FREE_MESH_KINDS, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
-from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, combine, host_lu_bytes
+from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, combine, host_real_lu_bytes
 from ...core.mirror import feature_mirror_faces, mirror_faces
 from ...fem.diffusion import fem_diffusion_estimate
 from ...fem.diffusion3d import fem_diffusion_estimate_3d
@@ -258,7 +258,7 @@ def _fem_memory_estimate(mesh, context):
 def _memory_estimate(settings_values, mesh, context):
     """Tensor meshes: T, Q, Q_ext and the velocity (float32 per axis, a bool) on the full grid; the float64 window CSR
     (7-point in 3D, 5 in 2D, plus a copy for the convection sum) and the host SuperLU factor
-    (core.memory_estimate.host_lu_bytes, complex128 heuristics: conservative for the real factor). Element meshes:
+    (core.memory_estimate.host_real_lu_bytes). Element meshes:
     _fem_memory_estimate."""
     if mesh.kind in FREE_MESH_KINDS:
         return _fem_memory_estimate(mesh, context)
@@ -269,7 +269,7 @@ def _memory_estimate(settings_values, mesh, context):
         items=(('T, Q, Q_ext and velocity (float32)', (3 + dimensions) * FLOAT32_BYTES * cells + cells),
                ('heat_fluid system vectors (float64)', 6 * FLOAT64_BYTES * cells)),
         host_items=(('heat_fluid CSR and convection sum (host)', 2 * stencil * cells * (FLOAT64_BYTES + 4)),
-                    ('heat_fluid SuperLU factor (host)', host_lu_bytes(cells, dimensions))))
+                    ('heat_fluid SuperLU factor (host)', host_real_lu_bytes(cells, dimensions))))
 
 
 HEAT_FLUID_PHYSICS = PhysicsType(

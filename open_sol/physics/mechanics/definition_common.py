@@ -6,7 +6,7 @@ import math
 from dataclasses import replace
 
 from ...core.constants import FACES, TETRAHEDRON_MESH, TRIANGLE_MESH
-from ...core.memory_estimate import MemoryEstimate, host_real_lu_bytes
+from ...core.memory_estimate import MemoryEstimate, host_lu_bytes
 from ...core.mirror import mirror_faces
 from ...model.definition_helpers import (MODAL_NONLINEARITY_FEATURES, conducting_fraction, element_order,
                                          enabled_feature_entities, evaluates_to, material_follows_state, material_part,
@@ -18,6 +18,7 @@ from ...model.geometry import bounding_box, expand_entities, material_selections
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREE_MESH_KINDS, FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY,
                              OPTOMECHANICAL_STUDIES, STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType,
                              Issue, Param, feature_path, resolve_values)
+from ...solvers.direct_estimates import mesh_superlu_bytes
 from ...solvers.pcg import resolve_max_iterations
 from .material_params import (PHOTOELASTIC_P11_PARAM, PHOTOELASTIC_P12_PARAM, POISSON_RATIO_PARAM,
                               YOUNGS_MODULUS_PARAM)
@@ -1358,21 +1359,23 @@ def solid_scalar_dofs(spec, mesh, settings_values) -> int:
 
 
 def _thermoelastic_damping_memory(values, n_selected_cells, mesh, context):
-    """Host items of one thermoelastic_damping evaluation (heuristic, uncalibrated): the thermal conductance, capacity
+    """Host items of one thermoelastic_damping evaluation (uncalibrated): the thermal conductance, capacity
     and complex operator of the solid's scalar dofs (P2 on element meshes, cell corners on a tensor mesh) and the
-    complex SuperLU factor of one mode at a time."""
+    complex SuperLU factor (counted) of one mode at a time."""
     kind = mesh.kind
     if kind in FREE_MESH_KINDS:
-        unknowns = solid_scalar_dofs(context.spec, mesh, dict(_solid_settings(context, context.physics_spec),
-                                                              discretization='quadratic'))
+        settings_values = dict(_solid_settings(context, context.physics_spec), discretization='quadratic')
+        unknowns = solid_scalar_dofs(context.spec, mesh, settings_values)
         entries = (27 if kind == TETRAHEDRON_MESH else 15) * unknowns
+        factor = mesh_superlu_bytes(mesh, 2, unknowns, entries, part=solid_part(context.spec, mesh, settings_values),
+                                    complex_values=True)
     else:
         unknowns = int(mesh.n_cells)
         entries = 9 * unknowns
-    dimensions = 3 if kind == TETRAHEDRON_MESH else 2
+        factor = host_lu_bytes(unknowns)
     return MemoryEstimate.from_items(host_items=(
         ('thermoelastic damping thermal operators (conductance, capacity, complex sum)', 4 * 12 * entries),
-        ('thermoelastic damping complex SuperLU factor (heuristic)', 2 * host_real_lu_bytes(unknowns, dimensions))))
+        ('thermoelastic damping complex SuperLU factor (counted fill)', factor)))
 
 
 def thermoelastic_damping_feature(grids, where_text):

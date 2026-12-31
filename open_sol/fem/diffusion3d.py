@@ -581,15 +581,15 @@ class FEMDiffusionPhysicsBase3D(FEMDiffusionPhysicsCommon):
 
 def fem_diffusion_estimate_3d(mesh, order, element_fields, nodal_fields=1, direct=False, multigrid=False, cudss=None,
                               refactorizes=False, active_fraction=1.0, *, precision,
-                              mixed, unsymmetric=False, part=None) -> MemoryEstimate:
+                              mixed, unsymmetric=False, part=None, periodic=()) -> MemoryEstimate:
     """FEMDiffusionSystem3D + its physics on a TetrahedronMeshEstimate (fem.diffusion.fem_system_estimate,
     uncalibrated; direct: fem.diffusion.direct_factor_item); cudss = the 'linear' cuDSS back end or None;
-    unsymmetric: a general LU; part: as fem_diffusion_estimate."""
+    unsymmetric: a general LU; part, periodic: as fem_diffusion_estimate."""
     n_dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
     n_active = active_dofs(n_dofs, active_fraction)
     from ..solvers.host_direct import sized_direct   # numpy only at module level
     direct = sized_direct(direct, n_active)
-    direct_factor = direct_factor_item(direct, mesh, order, n_active, unsymmetric, part)
+    direct_factor = direct_factor_item(direct, mesh, order, n_active, unsymmetric, part, periodic)
     return fem_system_estimate(n_dofs, lagrange_entries_per_dof(mesh, order), 10 if order == 2 else 4,
                                int(mesh.n_elements),
                                element_fields, nodal_fields, 3, direct_factor=direct_factor, multigrid=multigrid,

@@ -268,6 +268,9 @@ Estimates and solve method:
   square / cube of the vertices, an upper figure.
 - One `MeshDissection` per mesh (`mesh.dissection`), so a count serves the build, its checks and the GUI. The document's
   thread holds a `CountedPairs`, which never counts: `count` may be None there, so keep a figure for that case.
+- The count's order is the one SuperLU gets (`expect_order`). Clique kinds ('penalty', 'lagrange+nedelec'), `part=` and
+  `periodic=` (`definition_periodic.closed_axes`) of estimate and solver must match: on triangles only an order that was
+  counted is used, anything else falls back to minimum degree without a message.
 - An operator that lives on a part of the mesh passes `part=` to `mesh_factor_entries`
   (`definition_helpers.material_part` / `entity_part`): the share of the whole mesh's count is far too much for a thin
   solid in air. The key names selections only; `model.meshing.part_elements` turns it into elements by the builder's

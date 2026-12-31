@@ -192,7 +192,8 @@ class PiezoSystem:
     require_ground False: no voltage electrode needed (a Bloch cell whose phase excludes a constant phi)."""
 
     def __init__(self, operator, electrodes, displacement_dofs, potential_dofs, held_displacement, label,
-                 potential_active=None, runtime=None, previous=None, require_ground=True, components=None, bloch=None):
+                 potential_active=None, runtime=None, previous=None, require_ground=True, components=None, bloch=None,
+                 order_sites=None):
         operator = operator.tocsr()
         n_dofs = int(operator.shape[0])
         self.displacement_dofs = np.asarray(displacement_dofs, dtype=np.int64)
@@ -236,6 +237,8 @@ class PiezoSystem:
         self._dead_load = None      # and the body forces and tractions of its load (set_static_cell)
         if bloch is not None:
             self._tie_bloch(*bloch)
+        # (DofMap, its site per coupled dof, bool per element that carries phi) of fem.dissection.expect_order, or None
+        self._order_sites = order_sites
         self.pencil_operator = operator   # of the modal and harmonic solves (set_pencil)
         self._runtime = runtime
         self._factor = None
@@ -320,6 +323,17 @@ class PiezoSystem:
             self.pencil_operator = operator
             self._harmonic, self._harmonic_inputs = None, (None, None)
 
+    def _expect_order(self, runtime, column_map, free, prolongation=None) -> None:
+        """The counted elimination order of the operator on the free columns of a map (x = P x_r of them), for the
+        SuperLU factorisations of a runtime."""
+        if self._order_sites is None or runtime is None:
+            return
+        from ...fem.dissection import expect_order, free_rows, prolongation_rows
+        dofs, sites, elements = self._order_sites
+        columns = prolongation_rows(column_map)
+        rows = free_rows(free) if prolongation is None else prolongation_rows(prolongation)
+        expect_order(runtime, dofs, np.where(columns < 0, -1, rows[columns]), site_of_dof=sites, elements=elements)
+
     def set_electrode_drive(self, name, voltage=None, charge=None) -> None:
         """New voltage [V] / net charge of electrode `name` (values of time t): the right-hand side only."""
         self.electrodes = tuple(
@@ -403,6 +417,8 @@ class PiezoSystem:
             if self._static_reduced is None:
                 self._static_reduced = congruence(self._static_map, self.operator)
             matrix = self._static_reduced[free_dofs][:, free_dofs]
+            self._expect_order(self._runtime, self._static_map,
+                               self._drive_free if gauge is None else np.isin(np.arange(n_dofs), free_dofs))
             if self._runtime is None:
                 self._factor = factorize_host(matrix, real=True)
                 counters['piezo_factorizations'] += 1
@@ -442,6 +458,7 @@ class PiezoSystem:
         if (harmonic is None or self._harmonic_inputs[0] is not mass or self._harmonic_inputs[1] is not loss
                 or self._harmonic_gas is not self.gas):
             loads = [(master, value) for _, master, value, _ in self.loads]
+            self._expect_order(self._runtime, self._drive_map, self._drive_free)
             if np.iscomplexobj(self._drive_map.data):
                 if self.gas is not None:
                     raise ValueError(f'{self._label()}: gas films are not available in a Bloch cell')
@@ -552,6 +569,7 @@ class PiezoSystem:
                              'an elastic PML (the frequency response takes both)')
         reduced = (self.reduced if self.pencil_operator is self.operator
                    else congruence(self.column_map, self.pencil_operator))
+        self._expect_order(eigen_solver, self.column_map, self.free, prolongation)
         return ModalPencil(reduced, reduced_mass, self.free, self.components, eigen_solver, prolongation=prolongation,
                            displacement_dofs=self.displacement_dofs, rigid_motions=rigid_motions,
                            loads=self.loads or None, bloch_text=bloch_text, shell_dofs=shell_dofs, pml_text=pml_text)

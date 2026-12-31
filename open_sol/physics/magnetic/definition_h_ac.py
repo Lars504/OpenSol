@@ -19,6 +19,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, MAGNETIC_A
                                          is_axisymmetric, linear_solver_cudss, material_follows_state,
                                          mirror_feature_issues, numpy_calls, reports_model_checks,
                                          selected_material_data, superlu_sized, validate_points_inside)
+from ...model.definition_periodic import closed_axes
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS, mesh_factor_entries
 from ...solvers.host_direct import host_library_remedy
@@ -269,9 +270,10 @@ def _memory_estimate(settings_values, mesh, context):
     responses, the element results, the external circuit's port responses (one operator); device: the float32
     fields."""
     dofs, elements, entries = h_unknowns(mesh, context.physics_spec), int(mesh.n_elements), h_operator_entries(mesh)
-    factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, FEM heuristic, uncalibrated)',
-                                          0, dofs, entries,
-                                          fill=mesh_factor_entries(mesh, 1, dofs, element='nedelec'))
+    factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, FEM counted fill)',
+                                          mesh_factor_entries(mesh, 1, dofs, element='nedelec',
+                                                              periodic=closed_axes(context.physics_spec, 2)), dofs,
+                                                              entries)
     conductors = len(enabled_features(context, 'conductor'))
     built_items = (('host matrices (CSR copies, complex128)', H_CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
                    ('element geometry, Whitney and operator blocks (host)',

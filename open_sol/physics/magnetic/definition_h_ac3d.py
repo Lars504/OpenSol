@@ -15,6 +15,7 @@ from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.definition_helpers import (build_refusal_issues, coupling_target, face_conflicts, linear_solver_cudss,
                                          material_follows_state, mirror_feature_issues, numpy_calls,
                                          reports_model_checks, superlu_sized, validate_points_inside)
+from ...model.definition_periodic import closed_axes
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS, mesh_factor_entries
 from ...solvers.host_direct import host_library_remedy
@@ -194,7 +195,7 @@ _LIFT_DOF_VALUES, _LIFT_ELEMENT_VALUES = 4, 3
 
 
 def _memory_estimate(settings_values, mesh, context):
-    """Host: the complex symmetric factor (SuperLU 3D curl-curl heuristic; MUMPS / PARDISO scaled; cuDSS:
+    """Host: the complex symmetric factor (SuperLU at its counted fill; MUMPS / PARDISO scaled; cuDSS:
     cudss_ldlt_estimate_items on the 3D fill law), the pattern and its data arrays, the full mass and the free-free
     operator, the element and dof arrays, one build chunk, the conductors' held profiles, per ring its section, response
     and the section search, the element results, per circuit-driven conductor its port column and response (one
@@ -203,9 +204,10 @@ def _memory_estimate(settings_values, mesh, context):
     device: the float32 fields (uncalibrated)."""
     from .h_formulation3d import ASSEMBLY_CHUNK   # lazy: the solver imports cupy
     dofs, elements, entries = h3d_unknowns(mesh), int(mesh.n_elements), h3d_operator_entries(mesh)
-    factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, 3D curl-curl heuristic, '
-                                          'uncalibrated)', 0, dofs, entries,
-                                          fill=mesh_factor_entries(mesh, 1, dofs, element='nedelec'))
+    factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, 3D curl-curl counted fill)',
+                                          mesh_factor_entries(mesh, 1, dofs, element='nedelec',
+                                                              periodic=closed_axes(context.physics_spec, 3)), dofs,
+                                                              entries)
     built_items = (('operator pattern (indices, slots) and its data arrays (host)',
                     (2 * INT64_BYTES + _PATTERN_DATA * FLOAT64_BYTES) * entries + 36 * INT64_BYTES * elements),
                    ('full mass and free operator (CSR, host)', 2 * COMPLEX128_CSR_ENTRY_BYTES * entries),

@@ -23,6 +23,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, MAGNETIC_A
                                          mirror_feature_issues, numpy_calls, plain_number, possible_material_names,
                                          reports_model_checks, selected_material_data, superlu_sized,
                                          validate_points_inside)
+from ...model.definition_periodic import closed_axes
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, resolve_values
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS, mesh_factor_entries
 from ...solvers.host_direct import host_library_remedy
@@ -712,9 +713,11 @@ def _memory_estimate(settings_values, mesh, context):
     dofs = h_unknowns(mesh, context.physics_spec)
     elements = int(mesh.n_elements)
     entries = h_operator_entries(mesh)
-    factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (float64, FEM heuristic, uncalibrated)',
-                                          0, dofs, entries, value_bytes=FLOAT64_BYTES,
-                                          fill=mesh_factor_entries(mesh, 1, dofs, element='nedelec'))
+    factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (float64, FEM counted fill)',
+                                          mesh_factor_entries(mesh, 1, dofs, element='nedelec',
+                                                              periodic=closed_axes(context.physics_spec, 2)), dofs,
+                                                              entries,
+                                          value_bytes=FLOAT64_BYTES)
     conductors = len(enabled_features(context, 'conductor'))
     built_items = (('host matrices (CSR copies, float64)', H_CSR_COPIES * FLOAT64_CSR_ENTRY_BYTES * entries),
                    ('element geometry, Whitney blocks and law arrays (host float64)',

@@ -44,6 +44,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from ...core.constants import EPS0
+from ...fem.dissection import expect_order
 from .coils_general3d import patch_labels
 
 # scalars <feature>_<key> and table columns of a winding_capacitance feature
@@ -528,6 +529,7 @@ def outside_matrix(mesh, order, region, windings, conductors, permittivity, grou
 def _charges(exterior, held, floating, odd, host_solver) -> np.ndarray:
     """held^T K u (k, k), u the solutions with the columns of held (n_dofs, k) on the windings."""
     unknown, size = exterior.unknowns(floating, odd)
+    expect_order(host_solver, exterior.dofs, unknown, n_rows=size)
     potentials = _potentials(exterior.stiffness, held, unknown, size, host_solver)
     return held.T @ (exterior.stiffness @ potentials)
 

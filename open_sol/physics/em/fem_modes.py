@@ -53,7 +53,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from ...core.constants import C0, EPS0, MU0
-from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES, host_lu_bytes
+from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES
 from ...fem.assembly import (assemble_curl_curl, assemble_gradient_coupling, assemble_mass, assemble_stiffness,
                              assemble_vector_mass, restrict)
 from ...fem.dofs import lagrange_dofs, nedelec_dofs, on_elements
@@ -82,8 +82,8 @@ SAMPLE_POINTS = 6               # points of that rule per element
 # reference coordinates of the Lagrange local nodes (fem.elements order: corners, then midsides of local edges 0..2)
 _LOCAL_NODES = {1: np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
                 2: np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.5, 0.5], [0.0, 0.5], [0.5, 0.0]])}
-# SuperLU L + U of the FEM pencil over the 5-point heuristic of core.memory_estimate.host_lu_bytes (wider stencils):
-# uncalibrated first figure; the summary 'solvers' factor_host_bytes calibrates it
+# SuperLU L + U of the FEM pencil over a 5-point grid's of as many unknowns (size limits, run time; the memory estimate
+# counts its fill): uncalibrated first figure
 FEM_LU_FILL_FACTOR = 4.0
 FEM_ENTRIES_PER_ROW = {1: 12, 2: 30}   # nonzeros per row of the assembled blocks (estimate)
 # |beta^2| / |shift| at or below which an eigenvector is the spurious A null space (module header); a real mode this
@@ -110,11 +110,6 @@ def estimated_transverse_unknowns(n_elements, n_edges, order) -> int:
     """e_t unknowns of a mesh of these counts (the rows of solve_fem_modes' Arnoldi basis): degree 1 one per edge,
     degree 2 two per edge + two per element."""
     return int(n_edges) if order == 1 else int(2 * n_edges + 2 * n_elements)
-
-
-def fem_lu_bytes(n_unknowns) -> int:
-    """Heuristic host bytes of the complex SuperLU factor of the FEM shift-invert operator."""
-    return int(FEM_LU_FILL_FACTOR * host_lu_bytes(n_unknowns))
 
 
 def operator_bytes(n_unknowns, order) -> int:

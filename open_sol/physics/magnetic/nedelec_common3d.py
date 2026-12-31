@@ -27,6 +27,7 @@ from ...core.monitors import FieldProbe
 from ...core.solver_base import PhysicsSolver
 from ...fem.assembly import pattern_sum
 from ...fem.assembly3d import SplitCoefficient, assemble_nedelec_3d, nedelec_blocks_3d, rule_values_3d
+from ...fem.dissection import element_mask, expect_order, solved_rows
 from ...fem.dofs3d import lagrange_dofs_3d, nedelec_degree_prolongation, nedelec_dofs_3d
 from ...fem.elements3d import nedelec_basis_3d, piola_curls_3d, tetrahedron_geometry
 from ...fem.fixed_pattern import scatter_add
@@ -283,6 +284,15 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         held = ~np.isnan(self._periodic.propagate(values))
         free = np.flatnonzero(~held)
         return np.flatnonzero(held), free, self._periodic.reduction(free)
+
+    def _expect_order(self, free, border=0) -> None:
+        """The counted elimination order (fem.dissection) of the operator on the free dofs (their class roots), alone
+        and with `border` rows behind, for the host solver's SuperLU."""
+        rows = solved_rows(self.dofs.n_dofs, free, self._reduction)
+        n_field = int(rows.max(initial=-1)) + 1
+        elements = element_mask(self.dofs.mesh, self.elements)
+        for n_rows in {n_field, n_field + border}:
+            expect_order(self.host_solver, self.dofs, rows, n_rows=n_rows, elements=elements)
 
     def _restrict(self, vector, absolute=False):
         """A free-set vector in the solve's unknowns: P^T r with periodic ties (absolute: the sum of the members' |r|
@@ -1152,6 +1162,7 @@ class NedelecMagnetics3D(MirrorTotals, PhysicsSolver):
         if interior.size:
             rows = stiffness[interior]
             rhs = -np.asarray(rows[:, plus].sum(axis=1)).ravel()
+            expect_order(self.host_solver, lagrange, solved_rows(lagrange.n_dofs, interior), elements=conductor.mask)
             factor = self.host_solver.factorize_host(rows[:, interior].tocsr(), real=True, symmetric=True,
                                                      positive_definite=True)
             try:

@@ -26,7 +26,7 @@ from ...model.definition_helpers import (CG_DIFFUSION_LINEAR_ROLE, DISCRETIZATIO
                                          validate_points_inside, window_factor_entries)
 from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.definition_infinite import has_infinite_elements
-from ...model.definition_periodic import periodic_faces, spec_window
+from ...model.definition_periodic import closed_axes, periodic_faces, spec_window
 from ...model.geometry import bounding_box, expand_entities, z_extent
 from ...model.schema import (STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path, resolve_values)
@@ -611,7 +611,8 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
     system = fem_diffusion_estimate_3d(mesh, element_order(settings_values), element_fields=n_fields,
                                        direct=linear_solver_direct(context), multigrid=linear_solver_multigrid(context),
                                        cudss=cudss_back_end(context.solvers), refactorizes=bool(saturation or magnets),
-                                       precision=linear_solver_precision(context), mixed=linear_solver_mixed(context))
+                                       precision=linear_solver_precision(context), mixed=linear_solver_mixed(context),
+                                       periodic=closed_axes(context.physics_spec, 3))
     loop_arrays = int(saturation) * (_SATURATION_ARRAYS + (
         ANDERSON_STATE_ARRAYS if settings_values.get('nonlinear_method') in ('auto', 'anderson') else 0))
     # (saturating: the curve energy at the 4 rule points per block element and the int64 row lookup per element)

@@ -101,6 +101,8 @@ class _ShiftedSolver:
         else:
             self.solver = DiffusionDirectSolver(SparseDirectSolver('auto', label=lambda: label, backend='cpu'))
             self.solver.grid_shape = None if thermal.elements else thermal.system.window_shape
+            if thermal.elements:
+                thermal.system.expect_order(self.solver)
 
     def __call__(self, s, loads) -> np.ndarray:
         operator = (self.stiffness + s * self.capacity).tocsr()

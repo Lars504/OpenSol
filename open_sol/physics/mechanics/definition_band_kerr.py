@@ -3,11 +3,13 @@ params, apply / result / validate, memory estimates and the time items definitio
 recipe."""
 from ...core import time_estimate as te
 from ...core.constants import TETRAHEDRON_MESH
-from ...core.memory_estimate import MemoryEstimate, host_real_lu_bytes
+from ...core.memory_estimate import MemoryEstimate
 from ...fem.diffusion import lagrange_entries_per_dof
 from ...model.definition_helpers import element_order, evaluates_to, merged_materials
 from ...model.schema import FeatureType, Issue, Param, feature_path
-from .definition_common import (LOAD_FEATURES, MODAL_STUDIES, _solid_settings, background_context, modal_kept_count)
+from ...solvers.direct_estimates import mesh_superlu_bytes
+from .definition_common import (LOAD_FEATURES, MODAL_STUDIES, _solid_settings, background_context, modal_kept_count,
+                                solid_part)
 from .materials import LOSS_ARRAYS, PRESTRESS_ARRAYS_3D
 
 BAND_FEATURE = 'band_dispersion'
@@ -17,7 +19,6 @@ KERR_ITEM = 'kerr_coefficients static condensation (per Bloch wavenumber)'
 _STUDIES_TEXT = ' / '.join(MODAL_STUDIES)
 _COMPLEX_BYTES = 16
 _INDEX_BYTES = 4
-_VECTOR_FILL_FACTOR = {1: 4.0, 2: 6.0}   # = definition3d._TET_FILL_FACTOR (the same vector stiffness pattern)
 _BAND_VECTORS = 12                        # complex work vectors per mode (mode, drive, response, iteration)
 
 
@@ -91,17 +92,25 @@ def _vector_unknowns(mesh, context) -> tuple:
     return unknowns, int(3 * lagrange_entries_per_dof(mesh, order) * unknowns), order
 
 
+def _factor_bytes(mesh, context, order, unknowns, entries, complex_values) -> int:
+    """Host bytes of one SuperLU of the vector operator."""
+    settings_values = _solid_settings(context, context.physics_spec)
+    return mesh_superlu_bytes(mesh, order, unknowns, entries, components=3,
+                              periodic=tuple(bool(settings_values.get(f'periodic_{axis}')) for axis in 'xyz'),
+                              part=solid_part(context.spec, mesh, settings_values), complex_values=complex_values)
+
+
 def _band_memory(values, n_selected_cells, mesh, context):
-    """Host items of one band_dispersion evaluation (heuristic, uncalibrated): the reduced complex K, M and their
-    shifted copy, the four commutators (a share of K's entries), one complex bordered SuperLU at a time (the vector
-    stiffness fill) and the work vectors."""
+    """Host items of one band_dispersion evaluation (uncalibrated): the reduced complex K, M and their
+    shifted copy, the four commutators (a share of K's entries), one complex bordered SuperLU at a time (counted
+    fill) and the work vectors."""
     unknowns, entries, order = _vector_unknowns(mesh, context)
     csr = (_COMPLEX_BYTES + _INDEX_BYTES) * entries
     return MemoryEstimate.from_items(host_items=(
         ('band_dispersion reduced complex K, M and the shifted pencil', 3 * csr),
         ('band_dispersion commutators [N, K], [N, M] (twice)', csr),
-        ('band_dispersion complex bordered SuperLU factor (heuristic)',
-         int(2 * _VECTOR_FILL_FACTOR[order] * host_real_lu_bytes(unknowns, dimensions=3))),
+        ('band_dispersion complex bordered SuperLU factor (counted fill)',
+         _factor_bytes(mesh, context, order, unknowns, entries, complex_values=True)),
         ('band_dispersion work vectors', _BAND_VECTORS * _COMPLEX_BYTES * unknowns)))
 
 
@@ -219,19 +228,19 @@ def _kerr_counts(values, periodic) -> tuple:
 
 
 def _kerr_memory(values, n_selected_cells, mesh, context):
-    """Host items of one kerr_coefficients evaluation (heuristic, uncalibrated): the quadratic force vectors and their
+    """Host items of one kerr_coefficients evaluation (uncalibrated): the quadratic force vectors and their
     reduced copies and static responses, per Bloch wavenumber space the reduced K(q), M(q) and one bordered SuperLU
     (complex in a cell; both spaces kept while the rows are formed)."""
     unknowns, entries, order = _vector_unknowns(mesh, context)
     periodic = any(_solid_settings(context, context.physics_spec).get(f'periodic_{axis}') for axis in 'xyz')
     modes, forces, spaces = _kerr_counts(values, periodic)
     csr = (_COMPLEX_BYTES + _INDEX_BYTES) * entries
-    factor = int((2 if periodic else 1) * _VECTOR_FILL_FACTOR[order] * host_real_lu_bytes(unknowns, dimensions=3))
+    factor = _factor_bytes(mesh, context, order, unknowns, entries, complex_values=periodic)
     return MemoryEstimate.from_items(host_items=(
         ('kerr_coefficients modes, quadratic forces, reduced forces and static responses',
          (2 * modes + 3 * forces * spaces) * _COMPLEX_BYTES * unknowns),
         ('kerr_coefficients reduced K(q), M(q) per Bloch wavenumber', 3 * csr * spaces),
-        ('kerr_coefficients bordered SuperLU factors (heuristic)', factor * spaces)))
+        ('kerr_coefficients bordered SuperLU factors (counted fill)', factor * spaces)))
 
 
 def kerr_coefficients_feature():

@@ -503,6 +503,7 @@ def solve_system_resonances(system, target_frequency, n_resonances, *, eigen_sol
     C takes solve_damped_resonances (the quadratic eigenproblem; pencil is then ignored); else a damping term raises
     (eigen_pencil)."""
     eigen = system.eigen_pencil(region_elements, damped=damped)
+    system.expect_order(eigen_solver)
     if eigen.damping is not None:
         return solve_damped_resonances(eigen.stiffness, eigen.damping, eigen.mass, target_frequency, n_resonances,
                                        eigen_solver=eigen_solver, in_window=eigen.in_window,

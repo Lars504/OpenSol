@@ -7,8 +7,7 @@ import numpy as np
 
 from ...core import time_estimate as te
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
-from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate,
-                                     host_real_lu_bytes, solver_item)
+from ...core.memory_estimate import FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, solver_item
 from ...core.monitors import probe_result
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof, window_face_edges
 from ...fem.diffusion3d import FEM_FILL_FACTOR_3D
@@ -17,6 +16,7 @@ from ...model.definition_helpers import coupling_target, linear_solver_cudss, nu
 from ...model.expressions import ExpressionError, compile_expression, error_message
 from ...model.geometry import resolve_geometry
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
+from ...solvers.direct_estimates import mesh_superlu_bytes
 from ...solvers.host_direct import HOST_DIRECT_DOUBLE_BACK_ENDS
 from ...solvers.roles import SolverRole
 from .fields import COUPLED_NAMES, COUPLED_NAMES_3D, FIELD_INFOS, NODAL_FIELDS_3D, THREE_D_FIELD_INFOS
@@ -168,12 +168,11 @@ def _memory_estimate(settings_values, mesh, context):
     dimensions = 3 if three_d else 2
     unknowns = dimensions * int(mesh.n_nodes)
     entries = int(lagrange_entries_per_dof(mesh, 1) * unknowns * dimensions)
-    fill = FEM_FILL_FACTOR_3D[1] if three_d else FEM_FILL_FACTOR
     n_fields = dimensions + 2   # components, magnitude, measure ratio
     host_items = [('smoothing CSR (assembly, free block, coupling block)', 3 * FLOAT64_CSR_ENTRY_BYTES * entries),
                   ('displacement and coupled vectors (6 x float64)', 6 * FLOAT64_BYTES * unknowns),
-                  (solver_item('linear', 'host SuperLU factor L + U (float64, FEM fill heuristic)'),
-                   int(fill * host_real_lu_bytes(unknowns, dimensions=dimensions)))]
+                  (solver_item('linear', 'host SuperLU factor L + U (float64, counted fill)'),
+                   mesh_superlu_bytes(mesh, 1, unknowns, entries, components=dimensions))]
     items = [(f'element state ({n_fields} x float32)', n_fields * FLOAT32_BYTES * int(mesh.n_elements))]
     return MemoryEstimate.from_items(items, host_items=host_items)
 

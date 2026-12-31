@@ -15,8 +15,7 @@ from ...core.mirror import mirror_faces
 from ...core.model_check import reported_elsewhere
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, EIGEN_SOLVE_PHASE, FLOAT32_BYTES,
                                      FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, host_counted_lu_bytes,
-                                     host_element_lu_bytes, host_lu_bytes, phase_before_items, solver_item,
-                                     window_cell_count)
+                                     phase_before_items, solver_item, superlu_host_bytes, window_cell_count)
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof, painted_fraction
 from ...fem.harmonic_resonances import PML_RESONANCE_FRACTION, resonance_table
@@ -45,7 +44,8 @@ from ...solvers.arpack_shift_invert import (APPLICATIONS_ITEM, CUDSS_FACTORIZATI
                                             FACTORISATIONS_ITEM, MIXED_EIGEN_MIN_UNKNOWNS, arnoldi_basis_bytes,
                                             arnoldi_basis_size)
 from ...solvers.device_matrices import device_matrix_bytes, device_product_bytes
-from ...solvers.direct_estimates import mesh_factor_entries, operator_copy_bytes, solve_buffer_bytes, solve_peak_bytes
+from ...solvers.direct_estimates import (mesh_factor_entries, operator_copy_bytes, size_factor_entries,
+                                         solve_buffer_bytes, solve_peak_bytes)
 from ...solvers.host_direct import (HOST_DIRECT_BACK_ENDS, double_of, factor_label, host_direct_precision,
                                     host_library_remedy, solver_host_bytes, superlu_bytes_scale)
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS, device_pencil_bytes
@@ -1482,12 +1482,6 @@ BENDING_ENTRY_FACTOR = 2.0
 # element layers wide: fill x width^2 (solves), flops x width^3 (factor) over the membrane operator of equal unknowns
 # (selftest plates: L + U ~4.3 x the membrane's per dof, factor 5-9 x the membrane recipe)
 BENDING_SEPARATOR_WIDTH = 2.0
-# host SuperLU entries (core.memory_estimate.host_element_lu_bytes) of the membrane, its plate and the in-plane operator
-# of a stretched film on triangles, (walled, periodic) domain: the largest measured + 10 to 20 % (square domains, the
-# worst shape; P1 and P2; walled 5.0, 18.6, 9.2, periodic 8.6, 31.4, 14.3)
-_MEMBRANE_LU_FILL = (6.0, 10.0)
-_PLATE_LU_FILL = (22.0, 36.0)
-_IN_PLANE_LU_FILL = (11.0, 16.5)
 HERMITE_ENTRIES_PER_DOF = 6   # w / w' rows of a Hermite line couple both neighbours' two dofs
 PORT_ENTRIES_PER_NODE = 4     # dense DtN block per port ~ (2 sqrt(n_nodes))^2 (uncalibrated)
 # plate ports (plate_ports.py): the block holds every P2 dof of the port elements (~2 x the edge dofs, so 4 x the
@@ -1565,16 +1559,17 @@ def _triangle_dofs(settings_values, mesh, context) -> int:
 
 
 def _discretisation(settings_values, mesh, context):
-    """(unknowns, elements, stored entries, host complex factor bytes, triangles) of the membrane on its mesh."""
+    """(unknowns, elements, stored entries, entries of one factor triangle, triangles) of the membrane on its mesh; the
+    factor counted on the film's elements (a plate: with its edge terms), a port's dense block on top."""
     order = element_order(settings_values)
     plate = _plate(context)
     if mesh.kind == TRIANGLE_MESH:
         dofs = _triangle_dofs(settings_values, mesh, context)
         entries = lagrange_entries_per_dof(mesh, order) * dofs * (BENDING_ENTRY_FACTOR if plate else 1.0)
-        entries += (PORT_ENTRIES_PER_NODE * (PLATE_PORT_ENTRY_FACTOR if plate else 1.0) * int(mesh.n_nodes)
-                    * _feature_count(context, 'port'))
-        fill = (_PLATE_LU_FILL if plate else _MEMBRANE_LU_FILL)[bool(_periodic_axes(settings_values))]
-        return dofs, int(mesh.n_elements), int(entries), host_element_lu_bytes(dofs, fill), True
+        ports = (PORT_ENTRIES_PER_NODE * (PLATE_PORT_ENTRY_FACTOR if plate else 1.0) * int(mesh.n_nodes)
+                 * _feature_count(context, 'port'))
+        fill = _film_fill(settings_values, mesh, context, dofs, 'penalty' if plate else 'lagrange')
+        return dofs, int(mesh.n_elements), int(entries + ports), fill + ports, True
     cells = window_cell_count(mesh)
     if plate:
         dofs = 2 * (cells + 1)
@@ -1582,14 +1577,22 @@ def _discretisation(settings_values, mesh, context):
     else:
         dofs = order * cells + 1
         entries = (2 * order + 1) * dofs                     # banded line operator
-    return dofs, cells, entries, 2 * entries * COMPLEX128_CSR_ENTRY_BYTES, False
+    return dofs, cells, entries, entries, False
 
 
-def _in_plane_factor_bytes(settings_values, dofs, entries) -> int:
+def _film_fill(settings_values, mesh, context, unknowns, element='lagrange', components=1) -> float:
+    """mesh_factor_entries of an operator on the film's triangles."""
+    closed = _periodic_axes(settings_values)
+    return mesh_factor_entries(mesh, element_order(settings_values), unknowns, components, element,
+                               periodic=tuple(axis in closed for axis in _AXES),
+                               part=material_part(context.spec, _film_materials(context.spec)))
+
+
+def _in_plane_factor_bytes(settings_values, mesh, context, dofs, entries) -> int:
     """Host bytes of the real in-plane factor of a stretched film on triangles (two unknowns per node, 4 x the stored
-    entries) and of its kept ordering while it is built (sparse_direct.SuperLUOrdering.remember: 44 per entry)."""
-    fill = _IN_PLANE_LU_FILL[bool(_periodic_axes(settings_values))]
-    return host_element_lu_bytes(2 * dofs, fill, complex_values=False) + 44 * 4 * entries
+    entries)."""
+    return superlu_host_bytes(_film_fill(settings_values, mesh, context, 2 * dofs, components=2), 2 * dofs,
+                              4 * entries, complex_values=False)
 
 
 def _requested_resonances(context) -> int:
@@ -1691,7 +1694,7 @@ def _memory_estimate(settings_values, mesh, context):
     eigenfrequency: transient per solve) and the factor outside the pool; host factor / pencil / basis items (a
     MUMPS / PARDISO factor: _host_direct_factor)."""
     settings_values = bloch_memory_settings(settings_values, context)
-    dofs, elements, entries, factor_bytes, triangles = _discretisation(settings_values, mesh, context)
+    dofs, elements, entries, fill, triangles = _discretisation(settings_values, mesh, context)
     plate = _plate(context)
     if triangles:
         local = 12 if plate else (6 if element_order(settings_values) == 2 else 3)
@@ -1700,14 +1703,15 @@ def _memory_estimate(settings_values, mesh, context):
     shown = _shown_items(settings_values, mesh, context) if triangles else []
     if time_domain(context):   # definition_transient: real K, C, M, one effective factor, the step vectors
         return transient_memory(
-            dofs, entries, factor_bytes, triangles and resolved_back_end(context.solvers) in CUDSS_BACK_ENDS,
+            dofs, entries, superlu_host_bytes(fill, dofs, entries, complex_values=False),
+            triangles and resolved_back_end(context.solvers) in CUDSS_BACK_ENDS,
             ((f'element state and coupled slots ({_N_DEVICE_FIELDS} x float32)',
               _N_DEVICE_FIELDS * FLOAT32_BYTES * elements),),
             (('pencil CSR copies (complex128)', _HOST_CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
              ('dof vectors (complex128)', _HOST_VECTORS * COMPLEX128_BYTES * dofs),
              ('assembly COO (transient, complex128)', 3 * COMPLEX128_BYTES * local * local * elements), *shown), (),
             stretches=context.material_sets(SHEET_MODULUS_ARRAY), triangles=triangles,
-            in_plane_factor=_in_plane_factor_bytes(settings_values, dofs, entries) if triangles else 0)
+            in_plane_factor=_in_plane_factor_bytes(settings_values, mesh, context, dofs, entries) if triangles else 0)
     cudss = _cudss_factor(settings_values, context)
     study = context.spec.study.type
     complex_pencil = _complex_pencil(settings_values, context)
@@ -1725,15 +1729,10 @@ def _memory_estimate(settings_values, mesh, context):
         mixed = host_direct_precision(host_direct) == 'mixed' and not (
             study == EIGENFREQUENCY_STUDY and dofs < MIXED_EIGEN_MIN_UNKNOWNS)
         scaled = host_direct if mixed else double_of(host_direct)
-        plate, library_bytes = _plate(context), factor_bytes
-        if not plate:   # the plate's edge terms reach one element further than the elements the dissection counts
-            closed = _periodic_axes(settings_values)
-            library_bytes = host_counted_lu_bytes(mesh_factor_entries(
-                mesh, element_order(settings_values), dofs, periodic=tuple(axis in closed for axis in _AXES),
-                part=material_part(context.spec, _film_materials(context.spec))), dofs)
+        library_bytes = host_counted_lu_bytes(fill, dofs)
         if not complex_values:   # superlu_bytes_scale scales float64 L + U then
             library_bytes *= FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES
-        host_items = [(solver_item(role, f"{label} LDL^T factor ({'SuperLU plate fill' if plate else 'counted fill'})"),
+        host_items = [(solver_item(role, f'{label} LDL^T factor (counted fill)'),
                        int(library_bytes * superlu_bytes_scale(scaled, symmetric=True, complex_values=complex_values))),
                       (solver_item(role, f'{label} solver copies (equilibrated operator, row scale; mixed: GMRES '
                                          'vectors)'),
@@ -1748,8 +1747,7 @@ def _memory_estimate(settings_values, mesh, context):
         # a real pencil of the eigen solve keeps a real factor; fem.harmonic factors a complex copy per frequency
         real = study == EIGENFREQUENCY_STUDY and not complex_pencil
         host_items = [(solver_item(role, f"{'real' if real else 'complex'} factor L + U"),
-                       int(factor_bytes * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES) if real
-                       else factor_bytes)]
+                       superlu_host_bytes(fill, dofs, entries, complex_values=not real))]
         names['factor'].append(host_items[0][0])
     else:   # cudss_factor.CudssFactorization (LDL^T): rhs / equilibration / solution vectors
         name, value_bytes = cudss
@@ -1853,9 +1851,9 @@ def _memory_estimate(settings_values, mesh, context):
         search = {'n_wanted': wanted, 'n_basis': basis, 'basis_on_device': on_device}
         if triangles and _feature_count(context, 'port'):
             # port_resonances._refine: the physics' own host SuperLU of the complex T(omega) (the seed factor is
-            # released before), T's CSR and the CSC copy SuperLU takes
-            host_items.append(('port resonance refinement: host SuperLU of T(omega) and its CSR / CSC copies '
-                               '(complex128)', factor_bytes + 2 * COMPLEX128_CSR_ENTRY_BYTES * entries))
+            # released before) and T's CSR
+            host_items.append(('port resonance refinement: host SuperLU of T(omega) and its CSR (complex128)',
+                               superlu_host_bytes(fill, dofs, entries) + COMPLEX128_CSR_ENTRY_BYTES * entries))
             names['ports'].append(host_items[-1][0])
     if study == NONLINEAR_VIBRATION_STUDY:
         host_items.extend(steady_state_memory(context, dofs))
@@ -1865,7 +1863,7 @@ def _memory_estimate(settings_values, mesh, context):
         host_items.append((STRETCHING_OPERATORS, stretching_operator_bytes(dofs, triangles)))
         if triangles and cudss is None:
             host_items.append((solver_item(role, STRETCHING_FACTOR),
-                               _in_plane_factor_bytes(settings_values, dofs, entries)))
+                               _in_plane_factor_bytes(settings_values, mesh, context, dofs, entries)))
         elif triangles:
             factors += ((solver_item(role, 'in-plane cuDSS factor of the stretched film (real)'), 2 * dofs, 4 * entries,
                          8, 2, False),)
@@ -2436,13 +2434,14 @@ def _squeeze_film_time(settings_values, mesh, context):
 
 def _squeeze_film_memory(values, n_selected_cells, mesh):
     """Host items of one squeeze film (triangles): dof maps and vectors, the complex pressure operator with its film
-    mass and reduced copy, and its complex SuperLU factor (heuristic, uncalibrated)."""
+    mass and reduced copy, and its complex SuperLU factor (that of a square film: the shape that fills most)."""
     unknowns = _film_unknowns(mesh, n_selected_cells)
     entries = _FILM_ENTRIES_PER_DOF * unknowns
     return MemoryEstimate.from_items(host_items=(
         ('squeeze film dof maps and vectors', 12 * _INT64_BYTES * unknowns + 6 * COMPLEX128_BYTES * unknowns),
         ('squeeze film complex pressure operator, mass and reduced copy', 3 * COMPLEX128_CSR_ENTRY_BYTES * entries),
-        ('squeeze film complex SuperLU factor (heuristic)', int(FEM_FILL_FACTOR * host_lu_bytes(unknowns)))))
+        ('squeeze film complex SuperLU factor', superlu_host_bytes(
+            size_factor_entries(unknowns / 4, 2), unknowns, entries))))   # P2: a vertex and 3 edges per vertex
 
 
 # ---- type ----

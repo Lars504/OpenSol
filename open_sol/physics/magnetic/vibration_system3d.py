@@ -22,6 +22,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...fem.assembly3d import element_chunks_3d
+from ...fem.dissection import dof_sites, element_mask, expect_order, solved_rows
 from ...fem.dofs3d import lagrange_dofs_3d
 from ...fem.elasticity3d import strain_operator_3d, vector_dofs_3d
 from ...fem.elements3d import lagrange_basis_3d, nedelec_basis_3d, piola_curls_3d, piola_vectors_3d
@@ -79,6 +80,11 @@ class VibrationSystem3D(MagnetoelasticFields):
         self._layer_rule = tetrahedron_rule(mapping.quadrature_degree(2 * self.order))
         self._layer_vectors, self._layer_curls = nedelec_basis_3d(self.order, self._layer_rule.points)
         self.pattern = None
+
+    def expect_order(self, runtime, free) -> None:
+        sites = np.concatenate([np.repeat(dof_sites(self.lagrange), 3), self.n_scalar + dof_sites(self.nedelec)])
+        expect_order(runtime, self.nedelec, solved_rows(self.n_unknowns, free), site_of_dof=sites,
+                     elements=element_mask(self.mesh, self.elements), element='lagrange+nedelec')
 
     def set_layout(self, solid, free, gauge) -> None:
         """Fix the solid elements (bool per mesh element: those with u), the free unknowns (bool (n_unknowns,)) and the

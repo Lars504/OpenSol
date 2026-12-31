@@ -11,8 +11,8 @@ from .direct_estimates import SPLU_LIMIT_UNKNOWNS, diffusion_size_issue
 from .host_direct import (HOST_DIRECT_BACK_ENDS, HOST_DIRECT_REFUSALS, host_direct_factorization,
                           host_direct_values_factorization, is_host_direct_factor)
 from .residual_check import remembers_matrix
-from .sparse_direct import (CUDSS_BACK_ENDS, Factorization, SparseDirectSolver, cudss_factorization, factorize_host,
-                            grid_nested_dissection, require_backend_operator)
+from .sparse_direct import (CUDSS_BACK_ENDS, Factorization, SparseDirectSolver, closed_grid_axes, cudss_factorization,
+                            factorize_host, grid_nested_dissection, require_backend_operator)
 from .step_times import FACTORISE, timed
 
 
@@ -95,6 +95,10 @@ class DiffusionDirectSolver(ExactSolveRecord):
     def flow_step(self):
         """Box of the runtime in the run times (step_times), None for one that a physics made itself."""
         return getattr(self.runtime, 'flow_step', None)
+
+    def expect_order(self, n_rows, make_order) -> None:
+        """Elimination order of the operators of n_rows rows to come, for SuperLU (SuperLUOrdering.expect)."""
+        self.runtime.expect_order(n_rows, make_order)
 
     def _kind(self) -> dict:
         """The factorisation options of the operators: general LU, SPD, or symmetric indefinite."""
@@ -202,17 +206,11 @@ class DiffusionDirectSolver(ExactSolveRecord):
         host_csr = host_operator.tocsr()
         start = time.perf_counter()
         orderings = self.runtime.orderings
-        ordering = orderings.lookup(host_csr)
-        if (ordering is None and self.grid_shape is not None and len(self.grid_shape) == 3
-                and math.prod(self.grid_shape) == n_unknowns):
-            ordering = grid_nested_dissection(self.grid_shape)
-            orderings.remember(host_csr, ordering)
-        if ordering is None:   # minimum degree, its order kept
-            factor = factorize_host(host_csr, real=True, orderings=orderings,
-                                    pivot_threshold=self.runtime.pivot_threshold)
-        else:
-            factor = factorize_host(host_csr, real=True, ordering=ordering,
-                                    pivot_threshold=self.runtime.pivot_threshold)
+        shape = self.grid_shape
+        if shape is not None and len(shape) == 3 and math.prod(shape) == n_unknowns:
+            closed = closed_grid_axes(host_csr, shape)
+            orderings.expect(n_unknowns, lambda: grid_nested_dissection(shape, periodic=closed))
+        factor = factorize_host(host_csr, real=True, orderings=orderings, pivot_threshold=self.runtime.pivot_threshold)
         factor.host_arrays = True
         self._factor = self.runtime.counted(factor, start)
         self._host_operator = host_csr if self.compute_residual else None

@@ -638,6 +638,7 @@ def prepare_driven_3d(fem, omega, terms=None, sources=None, excite=True, wave_ve
     if not np.all(diagonal > 0.0):
         raise ValueError(f'driven solve: {int(np.sum(~(diagonal > 0.0)))} free unknowns have a zero diagonal')
     row_scale = 1.0 / np.sqrt(diagonal)
+    fem.expect_order(fem.linear_solver, system, len(free) + (0 if border is None else border.rank))
     # right-hand sides, full numbering: the sources column, then every excitation of every term
     labels, loads, owners = [], [], []   # owners: (term index, excitation) per excitation column, None for sources
     source_moments = {}

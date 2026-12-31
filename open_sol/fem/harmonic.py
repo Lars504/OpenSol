@@ -50,6 +50,7 @@ import numpy as np
 from .assembly import (_coefficient_values, assemble_edge_load, assemble_edge_mass, assemble_load, assemble_mass,
                        assemble_stiffness, pattern_sum)
 from .diffusion import window_face_edges
+from .dissection import expect_order, solved_rows
 from .dofs import lagrange_dofs
 from .elements import lagrange_values
 from .mesh import FACE_BITS
@@ -457,6 +458,17 @@ class HarmonicSystemBase:
         self.clear_reduced()
         self.operator_dirty = False
         self.n_assemblies += 1
+        self.expect_order(self.linear_solver)
+
+    @property
+    def dissection_element(self):
+        """Hook: the kind of fem.dissection cliques of the operator (None: Lagrange elements)."""
+        return None
+
+    def expect_order(self, runtime) -> None:
+        """The counted elimination order (fem.dissection) of the operator on the free dofs for a runtime's SuperLU."""
+        rows = solved_rows(self.full.n_dofs, self.global_ids[self.pencil.free])
+        expect_order(runtime, self.full, rows, elements=self.active_elements(), element=self.dissection_element)
 
     def ensure_assembled(self) -> None:
         """Assemble when a setting changed the operator since the last assembly (or none ran yet)."""

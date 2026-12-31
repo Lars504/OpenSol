@@ -190,7 +190,8 @@ class _Space:
         constraint = np.concatenate(constraints, axis=1) if constraints else np.zeros((self.columns.size, 0))
         from .band_dispersion import BorderedFactor
         try:
-            self.factor = BorderedFactor(self.stiffness, self.mass @ constraint)
+            self.factor = BorderedFactor(self.stiffness, self.mass @ constraint,
+                                         problem.solver.system.cell_order(prolongation))
         except RuntimeError as exc:
             raise ValueError(f'{problem.label}: the static stiffness at q = {self.wavenumber:.6g} rad/m is singular '
                              f'beyond its rigid motions ({exc}): a mechanism') from None

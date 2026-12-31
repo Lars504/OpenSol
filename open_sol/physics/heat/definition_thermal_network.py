@@ -8,7 +8,7 @@ import numpy as np
 
 from ...core.circuit_export import REFERENCE_PIN, lumped_subckt
 from ...core.constants import AZIMUTHAL_ORDER_SETTING, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
-from ...core.memory_estimate import FLOAT64_BYTES, MemoryEstimate, host_real_lu_bytes
+from ...core.memory_estimate import FLOAT64_BYTES, MemoryEstimate
 from ...core.mirror import mirror_faces
 from ...core.model_check import model_check_of
 from ...core.time_estimate import kept_factor_solves
@@ -311,8 +311,9 @@ def _validate_impedance(vctx, physics_spec, feature_spec, values):
 
 
 # ---- estimates ----
-def network_memory(physics_spec, unknowns, dimensions) -> MemoryEstimate:
-    """Host arrays of the enabled network features: loads and solutions (n, m), an impedance's basis and factor."""
+def network_memory(physics_spec, unknowns, factor_bytes) -> MemoryEstimate:
+    """Host arrays of the enabled network features: loads and solutions (n, m), an impedance's basis and factor
+    (factor_bytes(): of one float64 SuperLU of K + s C)."""
     enabled = {feature.type for feature in physics_spec.features if feature.enabled}
     vectors = len(heat_sources(physics_spec)) * FLOAT64_BYTES * int(unknowns)
     items = []
@@ -321,7 +322,7 @@ def network_memory(physics_spec, unknowns, dimensions) -> MemoryEstimate:
     if IMPEDANCE_FEATURE in enabled:
         items += [('thermal impedance: basis of the reduced model (host, per result)', 2 * _SHIFTS_GUESS * vectors),
                   ('thermal impedance: factor at one frequency (host, per result; none with a pcg solver)',
-                   host_real_lu_bytes(unknowns, dimensions))]
+                   factor_bytes())]
     return MemoryEstimate.from_items(host_items=items)
 
 

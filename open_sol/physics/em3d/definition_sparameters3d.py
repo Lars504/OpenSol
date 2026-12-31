@@ -158,7 +158,7 @@ def _memory(values, n_selected_cells, mesh, context):
     return MemoryEstimate.from_items(
         ((f'port source planes ({len(cells)} x 11 x float32)', 11 * FLOAT32_BYTES * sum(cells)),),
         build_extra=4 * FLOAT32_BYTES * max(cells),
-        host_items=(('cross-section mode solve (SuperLU factor)', host_lu_bytes(2 * max(cells))),))
+        host_items=(('cross-section mode solve (SuperLU factor)', host_lu_bytes(2 * max(cells), components=2)),))
 
 
 SPARAMETER_FEATURE = FeatureType(

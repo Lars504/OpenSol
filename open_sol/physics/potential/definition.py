@@ -40,7 +40,7 @@ from ...model.schema import (FREE_MESH_KINDS, OPTIMIZATION_STUDY, STATIONARY_STU
 from ...model.definition_force import FORCE_FEATURE, force_scalars_help, with_force_scalars
 from ...model.definition_infinite import has_infinite_elements
 from ...model.field_laws import FIELD_MAGNITUDE, field_laws
-from ...model.definition_periodic import apply_periodic_conditions, periodic_mesh_axes
+from ...model.definition_periodic import apply_periodic_conditions, closed_axes, periodic_mesh_axes
 from .electrolyte import (ELECTROLYTE_MODELS, ION_CONCENTRATION_FIELDS, MAX_BOLTZMANN_EXPONENT, MAX_SPECIES_FIELDS,
                           charge_symmetric, debye_length, ionic_strength, screening_coefficient, stern_capacitance)
 from .renderer import (DESIGN_DENSITY_INFO, MHD_FIELD_INFOS_3D, THREE_D_FIELD_INFOS, CurrentsRenderer,
@@ -1448,6 +1448,7 @@ def _make_memory_estimate(kind):
                                      direct=linear_solver_direct(context), multigrid=linear_solver_multigrid(context),
                                      cudss=cudss, refactorizes=refactorizes, active_fraction=fraction,
                                      part=None if names is None else material_part(context.spec, names),
+                                     periodic=closed_axes(context.physics_spec, 2 if triangles else 3),
                                      precision=linear_solver_precision(context), mixed=linear_solver_mixed(context),
                                      unsymmetric=kind == 'currents' and enabled_hall(context.physics_spec))
             n_dofs, entries = fem_time_system(mesh, order)

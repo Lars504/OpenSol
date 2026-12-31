@@ -4,13 +4,13 @@ buckling.py)."""
 from dataclasses import replace
 
 from ...core import time_estimate as te
-from ...core.memory_estimate import (FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, combine, host_real_lu_bytes,
-                                     solver_item)
+from ...core.memory_estimate import FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, combine, solver_item
 from ...fem.diffusion import lagrange_entries_per_dof
 from ...model.definition_helpers import element_order
 from ...model.schema import LINEAR_BUCKLING_STUDY, FeatureType, Issue
+from ...solvers.direct_estimates import mesh_superlu_bytes
 from .buckling import BUCKLING_TABLE_COLUMNS, BucklingTable, buckling_table_result
-from .definition_common import background_context, initial_stress_materials, solid_scalar_dofs
+from .definition_common import background_context, initial_stress_materials, solid_part, solid_scalar_dofs
 from .definition_constant_loads import (CONSTANT_COUPLED, CONSTANT_INITIAL_STRESS, constant_load_issues,
                                         has_constant_part, without_displacement)
 from .definition_methods import buckling_method
@@ -116,7 +116,7 @@ def _is_buckling(context):
 def with_buckling_memory(estimate, fem_kind, dimensions):
     """memory_estimate of a solid type: `estimate` (which prices the static solve of a linear_buckling study as a
     stationary one) + on a fem_kind mesh in that study the buckling items: K_sigma and the free-dof copies of K and
-    K_sigma (host CSR), the eigen runtime's K factor (host heuristic; cuDSS keeps it outside the pool instead) and the
+    K_sigma (host CSR), the eigen runtime's K factor (host, counted; cuDSS keeps it outside the pool instead) and the
     ARPACK basis; its solve method (definition_methods.buckling_method) replaces the static one of `estimate`, whose
     steps it reuses."""
     def memory_estimate(settings_values, mesh, context):
@@ -132,7 +132,8 @@ def with_buckling_memory(estimate, fem_kind, dimensions):
         split = has_constant_part(context.physics_spec, settings_values, LINEAR_BUCKLING_STUDY, _CONSTANT_SETTINGS)
         extra = MemoryEstimate.from_items(host_items=(   # constant loads: their K_sigma, the scaled one, K + the first
             (GEOMETRIC_ITEM, (6 if split else 3) * FLOAT64_CSR_ENTRY_BYTES * entries),
-            (FACTOR_ITEM, host_real_lu_bytes(unknowns, dimensions)),
+            (FACTOR_ITEM, mesh_superlu_bytes(mesh, element_order(settings_values), unknowns, entries, dimensions,
+                                             part=solid_part(context.spec, mesh, settings_values))),
             (BASIS_ITEM, basis * FLOAT64_BYTES * unknowns)))
         method = buckling_method(base.methods[0], context, unknowns=unknowns, n_modes=n_modes,
                                  n_basis=min(basis, unknowns), stiffened=(GEOMETRIC_ITEM,),

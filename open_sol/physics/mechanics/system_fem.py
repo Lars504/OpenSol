@@ -151,6 +151,27 @@ class DirectElasticSystem:
         """No K of an assembly (3D: neither assembled nor deferred; reading `operator` there would assemble it)."""
         return self.operator is None
 
+    def expect_order(self, runtime, prolongation=None, free=None) -> None:
+        """The counted elimination order (fem.dissection) of the operator on the free dofs (or on the mask `free`), or
+        of x = P x_r, for the SuperLU factorisations of a runtime."""
+        from ...fem.dissection import expect_order, free_rows, prolongation_rows
+        rows = (prolongation_rows(prolongation) if prolongation is not None
+                else free_rows(self.free if free is None else free))
+        expect_order(runtime, self.dof_map(), rows, components=self.components, elements=self._solid_elements())
+
+    def cell_order(self, prolongation):
+        """The order of expect_order for x = P x_r itself (None: minimum degree)."""
+        from ...fem.dissection import elimination_order, prolongation_rows
+        return elimination_order(self.dof_map(), prolongation_rows(prolongation), prolongation.shape[1],
+                                 components=self.components, elements=self._solid_elements())
+
+    def dof_map(self):
+        """Hook: the DofMap of the operator (2D: that of the solid elements)."""
+        return self.dofs
+
+    def _solid_elements(self):
+        """Hook: bool per mesh element of the operator, None where its map says it."""
+
     def _require_assembled(self) -> None:
         if self.operator_dirty or self._operator_missing():
             raise RuntimeError(f'{self.label()}: assemble before solve')
@@ -266,6 +287,7 @@ class DirectElasticSystem:
         xp = array_module(self.backend)
         if self._solution is None or not self._factor_holds_operator:
             columns = prolongation if kept is None else prolongation[:, np.flatnonzero(kept)]
+            self.expect_order(self.runtime, columns)
             reduced = (columns.T @ self._static_matrix() @ columns).tocsr()
             self.linear_solver.factorize(sparse_module(self.backend).csr_matrix(reduced))
             self._factor_holds_operator = True
@@ -534,6 +556,7 @@ class ElasticFEMSystem(DirectElasticSystem):
         self._factor_holds_operator = False
         self.unknown = self.fixed_values().reshape(-1, self.components)
         self.operator_dirty = False
+        self.expect_order(self.runtime, self.prolongation)
 
     def _solid_cell(self):
         """The BlochCell3D of `periodic` on the solid map, None without periodic axes."""

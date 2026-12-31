@@ -1145,6 +1145,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         loss = self._per_sweep('stiffness loss', self._stiffness_loss)
         prolongation = (system.prolongation if bloch is None   # rigid connectors, else None
                         else bloch_prolongation(*bloch.vector_masters(), system.free)[1])
+        system.expect_order(self.eigen_solver, prolongation)
         if system.pml is not None or loss is not None:   # complex pencil: radiation and / or material Q
             if loss is not None:
                 stiffness = pattern_sum([stiffness.astype(np.complex128), 1j * loss])
@@ -1678,9 +1679,14 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         deviatoric = [matrices[0] for matrices in self._unit_group_stiffness(('shear',), indices, len(groups))]
         space = pressure_space_3d(mesh, indices, len(groups))
         coupling, pressure_masses = assemble_pressure_terms_3d(system.full, space)
-        return mixed_harmonic_operators(groups, deviatoric, coupling, pressure_masses, space,
-                                        system.mass(self._solid_density('a frequency response')), system.free,
-                                        np.ones(space.n_dofs, dtype=bool), None, label)
+        from ...fem.dissection import dof_sites, expect_order, free_rows
+        operators = mixed_harmonic_operators(groups, deviatoric, coupling, pressure_masses, space,
+                                             system.mass(self._solid_density('a frequency response')), system.free,
+                                             np.ones(space.n_dofs, dtype=bool), None, label)
+        # SuperLU's elimination order: a pressure dof lies on its mesh node, a site of its own number
+        sites = np.concatenate([np.repeat(dof_sites(system.full), 3), *space.nodes])
+        expect_order(system.runtime, system.full, free_rows(operators.free), site_of_dof=sites)
+        return operators
 
     def _unit_group_stiffness(self, parts, indices, n_groups):
         """[per group [CSR per part]] of the unit-modulus stiffness ('shear': G = 1 deviatoric, 'bulk': K = 1) of each
@@ -1927,10 +1933,14 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
         coupled = time.perf_counter()
         displacement_dofs, potential_dofs = block_layout(system.n_dofs)
         previous = None if self._piezo_system is None else self._piezo_system.factor
+        sites = system.full.entity_ids()
         self._piezo_system = PiezoSystem(operator, self._electrodes, displacement_dofs, potential_dofs,
                                          system.held & system.active[:, None], self._label,
                                          potential_active=potential_active(system.full, window), runtime=system.runtime,
-                                         previous=previous, require_ground=bloch is None or bloch.trivial)
+                                         previous=previous, require_ground=bloch is None or bloch.trivial,
+                                         order_sites=(system.full, np.concatenate([np.repeat(sites, COMPONENTS),
+                                                                                   sites]),
+                                                      window))
         self._piezo_tensor, self._permittivity = piezo, permittivity
         self._assembly_seconds.update({'piezo coupling, dielectric and block operator': coupled - started,
                                        'electrode reduction G^T A G': time.perf_counter() - coupled})

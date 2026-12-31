@@ -7,8 +7,7 @@ from dataclasses import replace
 
 from ...core import time_estimate as te
 from ...core.constants import FACES_3D, TETRAHEDRON_MESH
-from ...core.memory_estimate import (FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, MemoryEstimate,
-                                     host_real_lu_bytes)
+from ...core.memory_estimate import FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, MemoryEstimate
 from ...core.monitors import probe_result
 from ...fem.diffusion import lagrange_entries_per_dof
 from ...fem.object_surfaces import selected_facets
@@ -18,7 +17,7 @@ from ...model.schema import (LOAD_PATH_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_S
                              PhysicsType, SolverRole, feature_path)
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS
 from .constitutive import FULL, INELASTIC
-from .definition3d import _TET_FILL_FACTOR, _TET_LU_TIME_SCALE
+from .definition3d import _TET_LU_TIME_SCALE
 from .definition_common import (CIJ_ONLY, POINT_CONSTRAINT_FEATURE, POINT_HOLD_ADVICE, STIFFNESS_TENSOR_PROPERTIES_3D,
                                 SYMMETRY_FEATURE, background_context,
                                 material_issues, plain_value, solid_part, solid_share, solid_study, support_result,
@@ -377,9 +376,9 @@ def _memory_estimate(settings_values, mesh, context):
     if _dynamic(context, settings_values):
         host_items.append(('nonlinear solid 3D: mass and damping matrices (host CSR)',
                            4 * FLOAT64_CSR_ENTRY_BYTES * entries))
-    superlu_bytes = int(_TET_FILL_FACTOR[order] * host_real_lu_bytes(unknowns, dimensions=3))
+    fill = factor_fill(mesh, order, unknowns, 3, part=solid_part(context.spec, mesh, settings_values))
     host_items.extend(path_and_snap_memory('nonlinear solid 3D', context, settings_values, unknowns, entries,
-                                           points, FULL, superlu_bytes))
+                                           points, FULL, fill))
     host_items.extend(kept_step_items('nonlinear solid 3D', context, settings_values, unknowns, points, FULL))
     full_dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
     shown, handed = shown_field_items('nonlinear solid 3D', context, int(mesh.n_elements), full_dofs,
@@ -387,12 +386,10 @@ def _memory_estimate(settings_values, mesh, context):
     host_items.extend(shown)
     back_end = linear_back_end(context, unknowns)
     on_gpu = context.spec.solver_defaults.backend != 'cpu'
-    fill = factor_fill(mesh, order, unknowns, 3, part=solid_part(context.spec, mesh, settings_values))
     run_items, transient_items, factors = linear_factor_items(unknowns, entries, back_end, on_gpu, fill,
                                                               refreshed=True)
     if back_end not in CUDSS_BACK_ENDS:
-        host_items.extend(host_factor_items(back_end, 'SuperLU factor of the tangent (float64, heuristic)',
-                                            superlu_bytes,
+        host_items.extend(host_factor_items(back_end, 'SuperLU factor of the tangent (float64, counted fill)',
                                             unknowns, entries, fill=fill))
     return MemoryEstimate.from_items(host_items=tuple(host_items), run_items=(*run_items, *handed),
                                      transient_items=tuple(transient_items), **cudss_external(factors))

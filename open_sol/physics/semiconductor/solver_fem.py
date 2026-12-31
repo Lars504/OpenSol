@@ -9,6 +9,7 @@ from ...core.backend import to_host
 from ...core.constants import DTYPE, TRIANGLE_MESH
 from ...core.model_check import model_check_of
 from ...fem.diffusion import ring_dof_locations
+from ...fem.dissection import element_mask, expect_order
 from ...fem.dofs import lagrange_dofs
 from ...fem.mesher import MERGE_TOLERANCE
 from ...fem.outline_fields import OutlineFieldsMixin
@@ -78,6 +79,7 @@ class FEMDriftDiffusionPhysics(OutlineFieldsMixin, DriftDiffusionPhysics):
                                          linear_solver=self.linear_solver)
         self.system.iteration_physics = lambda: self.name
         self.system.model_check = model_check_of(domain)
+        self._expect_order(self._dof_maps(mesh)[0])
         self.full, self.element_map = self._dof_maps(mesh)   # nodal (P1) fields; per-element fields and slots
         self.nodal = {name: np.zeros(mesh.n_points) for name in NODAL_FIELDS}
         self._ring = None
@@ -97,6 +99,14 @@ class FEMDriftDiffusionPhysics(OutlineFieldsMixin, DriftDiffusionPhysics):
         self._connect_circuit()
         self._finalized = True
         self._dirty = True
+
+    def _expect_order(self, nodes) -> None:
+        """The counted elimination order (fem.dissection) of the Poisson and the coupled operator for SuperLU."""
+        system, elements = self.system, element_mask(self.domain.mesh, self.system.elements)
+        for components in (1, system.components):   # interleaved per site
+            rows = np.full((nodes.n_dofs, components), -1, dtype=np.int64)
+            rows[system.nodes] = np.arange(system.n_cells * components).reshape(-1, components)
+            expect_order(system.linear_solver, nodes, rows.ravel(), components=components, elements=elements)
 
     def renderer(self):
         return FEMFieldRenderer(self, 'semiconductor', self._shown_fields(), lambda: f'solve {self.n_solves}')

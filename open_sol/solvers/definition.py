@@ -196,7 +196,8 @@ def _validate_pcg(vctx, values, path):
 
 def _empty_memory_estimate(values, request):
     """No solver-owned allocation: every role's memory is counted by its physics (pcg.workspace_bytes, line_block
-    *_bytes, host_lu_bytes of the operator, arnoldi_basis_size; banded: ~3 x 8 B per unknown of a 1D window)."""
+    *_bytes, direct_estimates.mesh_superlu_bytes / host_lu_bytes, arnoldi_basis_size; banded: ~3 x 8 B per
+    unknown of a 1D window)."""
     from ..core.memory_estimate import MemoryEstimate
     return MemoryEstimate()
 

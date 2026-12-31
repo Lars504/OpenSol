@@ -252,7 +252,7 @@ class ElementMeshStore:
         element order changed since) are counted on the worker once an estimate asks, never on the document's thread."""
         dissection = counts['dissection']
 
-        def ask(element, order, part):
+        def ask(element, order, part, periodic):
             def done(_count):
                 self._keep_counts(mesh_name, key, counts)
                 self.changed.emit(mesh_name)
@@ -261,7 +261,7 @@ class ElementMeshStore:
                 message = str(getattr(error, 'message', error))
                 self.message.emit(f"Factor entries of mesh '{mesh_name}' not counted: "
                                   f"{message.splitlines()[0] if message else ''}")
-            self._bridge.call_without_session(lambda: dissection.count(element, order, part), on_result=done,
+            self._bridge.call_without_session(lambda: dissection.count(element, order, part, periodic), on_result=done,
                                               on_error=failed)
         self._document.set_element_counts(mesh_name, key, {**counts, 'dissection': CountedPairs(dissection, ask)})
 

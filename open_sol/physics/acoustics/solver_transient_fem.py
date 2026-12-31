@@ -41,6 +41,7 @@ from ...core.renderer import FieldInfo
 from ...core.solver_base import SUB_STEPS, PhysicsSolver
 from ...fem.assembly import assemble_edge_load, assemble_edge_mass, assemble_mass, assemble_stiffness
 from ...fem.diffusion import window_face_edges
+from ...fem.dissection import expect_order, solved_rows
 from ...fem.dofs import lagrange_dofs
 from ...fem.elements import lagrange_basis, lagrange_values
 from ...fem.harmonic import FACES_2D, RING_ANGLE
@@ -423,6 +424,7 @@ class PressureAcousticsTransientPhysics(OutlineFieldsMixin, PhysicsSolver):
         self._mass_held = mass[held] if held.size else None
         self._damping_held = self._damping[held] if (held.size and self._damping is not None) else None
         self._mass_free_rows = mass[free]
+        expect_order(self.linear_solver, full, solved_rows(full.n_dofs, ids[free]), elements=active)
         self._damping_free_rows = None if self._damping is None else self._damping[free]
         self._probe_maps()
         if self.scheme == 'explicit':

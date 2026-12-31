@@ -1278,6 +1278,8 @@ class MagneticACFEMPhysics(TriangleMagneticBase):
         issue = runtime_size_issue(triangle_size_issue(n_unknowns, self.order), self.host_solver, n_unknowns)
         if issue is not None and issue[0] == 'error':
             raise ValueError(f'{self._label()}: {issue[1]}')
+        if surface is None:   # else the split numbering: minimum degree
+            system.expect_order(self.host_solver, n_rows)
         self._surface_matrices, self._surface_blocks = self._surface_terms(surface)
         if self._surface_blocks and self._surface_density is None:
             self._surface_density = self.xp.zeros(self.domain.mesh.n_elements, dtype=DTYPE)

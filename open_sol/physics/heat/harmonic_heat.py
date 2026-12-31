@@ -193,6 +193,8 @@ class HarmonicHeat(HarmonicSolid):
             capacity, stiffness = (matrix[self._kept][:, self._kept] for matrix in (capacity, stiffness + ripple))
         super().__init__(f"heat '{solver.name}'", capacity * measure, stiffness * measure,
                          self.load(np.where(self.solid, self._heat_capacity, 0.0)))
+        if self._thermal.tetrahedra:
+            system.expect_order(self._solver)
         if any(layer['law'] is not None for layer in solver._contact_layers):
             self.notes.append(('info', f'{self.name}: the contact resistance that depends on the temperature stays at '
                                        'its steady value'))

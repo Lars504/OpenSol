@@ -451,10 +451,12 @@ def coarse_yee_unknowns(edges, unknowns=0, shell_fraction=0.0) -> int:
                                                                                            shell_fraction) - window))
 
 
-def memory_items(values, unknowns, edges, backend, shell_fraction=0.0, *, symmetric=True, refactorises=True):
+def memory_items(values, unknowns, edges, backend, shell_fraction=0.0, *, coarse_fill, symmetric=True,
+                 refactorises=True):
     """Memory items of a nedelec_krylov linear role on a degree-2 operator of `unknowns` and a mesh of `edges` edges,
-    shell_fraction of its elements in a PML shell: the coarse factor (host SuperLU / host direct: the 3D heuristic at
-    its Yee-equivalent unknowns, a host item; cuDSS: direct_estimates.factor_device_bytes on the coarse rows, outside
+    shell_fraction of its elements in a PML shell: the coarse factor (host SuperLU / host direct: coarse_fill, the
+    counted entries of one triangle,
+    SuperLU in its own order; a host item; cuDSS: direct_estimates.factor_device_bytes on the coarse rows, outside
     the cupy pool), the coarse operator, the equilibrated operator and prolongation copies, the GMRES basis and
     directions (2 restart + 1 vectors), smoother vectors; the backend's arrays on the gpu are run items.
     Returns a dict of MemoryEstimate.from_items keywords {'host_items', 'run_items', 'transient_items',
@@ -463,11 +465,10 @@ def memory_items(values, unknowns, edges, backend, shell_fraction=0.0, *, symmet
     row scale; index maps when it refactorises, i.e. more than one frequency on the kept plan: the fused route when
     symmetric), labelled from COARSE_FACTOR_ITEM (kept with the factor), and transients (one coarse solve:
     CUDSS_SOLVE_PHASE; a refresh: CUDSS_REFACTOR_PHASE; not kept)."""
-    from ..core.memory_estimate import COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, host_lu_bytes
+    from ..core.memory_estimate import COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, superlu_host_bytes
     from . import direct_estimates as de
     from .sparse_direct import CUDSS_BACK_ENDS, MIXED_BACK_ENDS
     coarse = coarse_unknowns(edges, unknowns, shell_fraction)
-    factor_bytes = host_lu_bytes(coarse_yee_unknowns(edges, unknowns, shell_fraction), dimensions=3)
     restart = int(values.get('restart', 60))
     vector_bytes = COMPLEX128_BYTES * int(unknowns)
     operator_bytes = 45 * COMPLEX128_CSR_ENTRY_BYTES * int(unknowns)          # degree-2 rows (~45 entries)
@@ -482,8 +483,10 @@ def memory_items(values, unknowns, edges, backend, shell_fraction=0.0, *, symmet
                2 * 4 * COMPLEX128_CSR_ENTRY_BYTES * int(unknowns) + 9 * COMPLEX128_CSR_ENTRY_BYTES * int(unknowns)))
     coarse_choice = coarse_back_end(values.get('coarse_back_end', 'auto'), backend)
     coarse_entries = DEGREE1_ROW_ENTRIES * coarse
+    own_order = de.MINIMUM_DEGREE_FILL_3D if coarse_choice == 'scipy_splu' else 1.0
+    factor_bytes = superlu_host_bytes(own_order * coarse_fill, coarse, coarse_entries)
     coarse_item = ((f'{COARSE_FACTOR_ITEM} ({coarse_choice}, {coarse:,} unknowns: window degree 1, PML shell degree '
-                    '2; 3D heuristic, uncalibrated)', factor_bytes),)
+                    '2; counted fill)', factor_bytes),)
     coarse_matrix = (('coarse operator P^T A P', coarse_entries * COMPLEX128_CSR_ENTRY_BYTES),)
     on_device = backend == 'gpu' and coarse_choice in CUDSS_BACK_ENDS
     pieces = {'host_items': coarse_matrix, 'run_items': (), 'transient_items': (), 'external_items': (),

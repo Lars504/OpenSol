@@ -203,6 +203,13 @@ class ElasticFEMSystem3D(DirectElasticSystem):
         self._solution = None   # factorised by the first solve (an eigenfrequency study never factorises K alone)
         self.unknown = self.fixed_values().reshape(-1, COMPONENTS)
         self.operator_dirty = False
+        self.expect_order(self.runtime, self.prolongation)
+
+    def dof_map(self):
+        return self.full
+
+    def _solid_elements(self):
+        return self.solid
 
     def set_bloch_cell(self, cell) -> None:
         """The same periodic cell (bloch3d.bloch_cell_3d of `full`) at other wavenumbers: on an assembled solid its
