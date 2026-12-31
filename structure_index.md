@@ -9,47 +9,47 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/app_state/: lines 77-130
 - open_sol/circuit/: lines 132-146
 - open_sol/core/: lines 148-234
-- open_sol/coupling/: lines 236-312
-- open_sol/fem/: lines 314-429
-- open_sol/gui/: lines 431-467
-- open_sol/io/: lines 469-478
-- open_sol/laser/: lines 480-487
-- open_sol/materials/: lines 489-558
-- open_sol/mesh_study/: lines 560-570
-- open_sol/method_compare/: lines 572-581
-- open_sol/model/: lines 583-742
-- open_sol/photonic_circuit/: lines 744-763
-- open_sol/photonic_link/: lines 765-779
-- open_sol/physics/: lines 781-785
-- open_sol/physics/acoustics/: lines 787-840
-- open_sol/physics/ale/: lines 842-848
-- open_sol/physics/em/: lines 850-1002
-- open_sol/physics/em/solvers/: lines 1004-1028
-- open_sol/physics/em3d/: lines 1030-1127
-- open_sol/physics/eme/: lines 1129-1150
-- open_sol/physics/fluid/: lines 1152-1183
-- open_sol/physics/heat/: lines 1185-1229
-- open_sol/physics/magnetic/: lines 1231-1397
-- open_sol/physics/mechanics/: lines 1399-1679
-- open_sol/physics/membrane/: lines 1681-1717
-- open_sol/physics/migration/: lines 1719-1727
-- open_sol/physics/moisture/: lines 1729-1737
-- open_sol/physics/nlfd/: lines 1739-1772
-- open_sol/physics/particles/: lines 1774-1782
-- open_sol/physics/pde/: lines 1784-1796
-- open_sol/physics/potential/: lines 1798-1891
-- open_sol/physics/semiconductor/: lines 1893-1965
-- open_sol/physics/species/: lines 1967-1976
-- open_sol/physics/superfluid/: lines 1978-2108
-- open_sol/plane_wave/: lines 2110-2116
-- open_sol/quantum/: lines 2118-2134
-- open_sol/quantum_well/: lines 2136-2143
-- open_sol/rcwa/: lines 2145-2154
-- open_sol/solvers/: lines 2156-2185
-- open_sol/thin_film/: lines 2187-2193
-- open_sol/times_report/: lines 2195-2203
-- open_sol/viz/: lines 2205-2224
-- open_sol/web/: lines 2226-2265
+- open_sol/coupling/: lines 236-314
+- open_sol/fem/: lines 316-431
+- open_sol/gui/: lines 433-469
+- open_sol/io/: lines 471-480
+- open_sol/laser/: lines 482-489
+- open_sol/materials/: lines 491-560
+- open_sol/mesh_study/: lines 562-572
+- open_sol/method_compare/: lines 574-583
+- open_sol/model/: lines 585-748
+- open_sol/photonic_circuit/: lines 750-769
+- open_sol/photonic_link/: lines 771-785
+- open_sol/physics/: lines 787-791
+- open_sol/physics/acoustics/: lines 793-846
+- open_sol/physics/ale/: lines 848-854
+- open_sol/physics/em/: lines 856-1008
+- open_sol/physics/em/solvers/: lines 1010-1034
+- open_sol/physics/em3d/: lines 1036-1133
+- open_sol/physics/eme/: lines 1135-1156
+- open_sol/physics/fluid/: lines 1158-1189
+- open_sol/physics/heat/: lines 1191-1235
+- open_sol/physics/magnetic/: lines 1237-1403
+- open_sol/physics/mechanics/: lines 1405-1685
+- open_sol/physics/membrane/: lines 1687-1723
+- open_sol/physics/migration/: lines 1725-1733
+- open_sol/physics/moisture/: lines 1735-1743
+- open_sol/physics/nlfd/: lines 1745-1778
+- open_sol/physics/particles/: lines 1780-1788
+- open_sol/physics/pde/: lines 1790-1802
+- open_sol/physics/potential/: lines 1804-1897
+- open_sol/physics/semiconductor/: lines 1899-1971
+- open_sol/physics/species/: lines 1973-1982
+- open_sol/physics/superfluid/: lines 1984-2114
+- open_sol/plane_wave/: lines 2116-2122
+- open_sol/quantum/: lines 2124-2140
+- open_sol/quantum_well/: lines 2142-2149
+- open_sol/rcwa/: lines 2151-2160
+- open_sol/solvers/: lines 2162-2191
+- open_sol/thin_film/: lines 2193-2199
+- open_sol/times_report/: lines 2201-2209
+- open_sol/viz/: lines 2211-2230
+- open_sol/web/: lines 2232-2271
 
 ## open_sol/
 
@@ -274,6 +274,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definitions_thermoelectric.py`: Thermoelectric coupling types between electric_currents / electric_currents_transient and heat on one triangle / tetrahedron mesh (Seebeck, Peltier, Thomson); discovered and registered by definitions.register.
 - `definitions_two_photon.py`: Couplings between two-photon carriers and drift_diffusion: em_semiconductor_two_photon_generation (the pair rate of the two-photon absorption of em_fdfd_nonlinear -> generation) and semiconductor_em_free_carriers (N, P -> index change and ...
 - `index_terms.py`: E13 index-contributor helpers shared by the coupling definitions and physics/mechanics (imports only coupling_term and physics.em.index_reference, so a physics definition.py may import it); also the off-diagonal eps_xy_update 'sum' term of ...
+- `loop_delays.py`: How long news needs to go round a coupling loop of a time-stepped model, counted from the order in which the runner steps the physics and applies the couplings (a coupling transfers after the steps, so a loop is explicit in time).
 - `material_field.py`: A physics seen only on the cells of some materials of another mesh: MaterialFieldView (its state fields moved by a fem.material_transfer.MaterialTransfer, never mixing materials) and MaterialFieldTerm, the CouplingTerm that reads the raw ...
 - `material_update.py`: DynamicMaterialUpdate (a state- or time-dependent material property rewritten into MaterialGrid arrays under a mask), FieldLawInputs (the other fields and the time a field law solved inside its physics reads) and TimeDependentUpdate ...
 - `runner.py`: MultiphysicsRunner: steps named physics solvers in whole ticks of a shared dt_sync (per-solver stride) and applies the couplings.
@@ -310,6 +311,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_two_photon.py`: Self-tests of definitions_two_photon: the pair rate of two-photon absorption against closed forms, drift_diffusion driven by it against the fixed-lifetime carriers of chi3_medium, the light -> carriers -> light loop, and the refusals. cpu ...
 - `slot_sum.py`: E13 additive source slots: SlotSum, the one writer of a (target, slot) that combines its contributor CouplingTerms, and the helpers MultiphysicsRunner.add_coupling routes contributors with.
 - `standard.py`: Factories of the standard EM <-> heat couplings for scripts; the model types em_heat_joule / heat_em_thermo_optic (definitions.py) create theirs through them
+- `threshold_switch.py`: Threshold switches of a time run: a watched value turns a switch on and off, and the runner's tick is split at the moment it reaches its level (feature threshold_switch, model.definition_switch).
 
 ## open_sol/fem/
 
@@ -603,6 +605,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_resonance.py`: Shared 'resonance_monitor' feature row of the time-stepped physics with a point probe (em_fdtd_ez / _hz / _3d, elastic_waves): band / start Params, apply / result / validate callbacks over a physics' ResonanceProbe declaration, and the ...
 - `definition_sensor.py`: Sensor figures of merit offered by every physics type (registry shared features): 'noise_equivalent_input' (a responsivity and named noise spectra -> noise-equivalent input versus frequency, detection limit) and 'allan_deviation' of its ...
 - `definition_shape.py`: The 'shape_region' feature shared by the EM physics that have it (em_fdfd_ez / em_fdfd_hz, em_fdtd_3d; em_eme_3d with the outline in the zx plane): its params, the core.shape_map.ShapeOutline they describe (tables whose entries are ...
+- `definition_switch.py`: Feature threshold_switch, offered by every physics type: a switch that a result of the run turns on and off (thermostat, relay, fuse, limit switch)
 - `describe.py`: API reference generated from the registry, the spec dataclasses, the expression vocabulary, the material library and the templates: describe() gives markdown text or a JSON-able dict (CPU only, deterministic, ASCII).
 - `describe_brief.py`: Short views of the API reference (describe(topic, brief=True), and what the command shows of a long text): one line per part of a topic, params by name with unit and default, and without a topic every topic in one line.
 - `describe_goals.py`: The chapter 'goals' of the API reference: which physics type, study and features belong together for a goal ('how long does a vortex stay'), one table per family of goals, every name checked against the registry.
@@ -697,6 +700,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_subpixel.py`: Self-tests of subpixel smoothing: interface geometry (with the full normals of the 3D interface cells), the averaged eps of the FDTD / FDFD / em_modes / em_fdtd_3d engines and of the mode ports (builds only, on the cpu backend and the gpu, ...
 - `selftests_surrogate.py`: Self-tests of the surrogate models of parameter studies (model.surrogate, surrogate_study, surrogate_search): CPU checks against closed forms, explicit refits and known functions; one case runs a tiny model through api.
 - `selftests_sweep.py`: Sweep self-tests: the absorbing strip of coupling/selftests as a coupled frequency_domain run against its stationary twin, a two-power sweep of it (derived series, kept fields), the warm-started load sweep of a nonlinear tetrahedral string ...
+- `selftests_switch.py`: Self-test of the threshold switch: a fuse that melts at a moment inside a time step, a relay of an external circuit that opens at the end of one, and the counted delay of a coupling loop
 - `selftests_symmetry_check.py`: Self-test of the symmetry check (symmetry 2.7): validate warns exactly for geometry drawn asymmetrically beyond a mirror plane or the (r, z) axis (2D lo / hi faces, axisymmetric heat, a 3D z mirror); and of the periodic side check ...
 - `selftests_time.py`: CPU self-tests of the run-time estimate: the quick cpu machine profile (curves, interpolation, round trip; never saved) and the recipes on a synthetic profile (pricing, count spans, study steps, sweeps, the post-run time_check, every ...
 - `selftests_times_report.py`: CPU self-test of times_report: the times file of a self-test and the tables of the command `times`, on made-up run summaries with known times (no model runs).
@@ -731,6 +735,8 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `surrogate_study.py`: Surrogate of a parameter study: one Gaussian process per derived value (model.surrogate) over the study's parameters in their own units, with its leave-one-out quality, prediction, yield, Sobol indices and optimum, and its JSON form
 - `sweep_reuse.py`: Reused sweep builds (SweepSpec.reuse_build): the spec values a swept parameter reaches (what refuses the reuse) and the ParameterFollower that re-sets a following feature value, physics setting or material value on the kept build per sweep ...
 - `swept_meshing.py`: Swept prism-layer tetrahedra of 'tetrahedra' MeshSpecs with sweep_axis 'z': the xy footprint meshed by the 2D triangle mesher, extruded through graded z layers and split into tetrahedra (fem.prism_layers); the sizing rules, the ...
+- `switch_run.py`: Threshold switches of a built time_dependent model: attach_switches gives its runner the ThresholdSwitching that reads the watched derived values on the live session and switches the values that name them.
+- `switches.py`: Names of the threshold switches (feature threshold_switch) in the expressions of a model: with_switches puts each switch beside the parameters with the factor it stands for, SwitchedParameters says which names those are.
 - `symmetry_check.py`: Symmetry check of mirror and axisymmetric models (symmetry 2.7; CPU, numpy, GUI-thread safe): geometry drawn beyond a mirror plane or the (r, z) axis must be the mirror image of the half the run solves, else one warning per plane
 - `templates.py`: Ready-made example models ('New from template'): the built-in ones plus those definition modules register; every template validates without errors.
 - `tetrahedral_meshing.py`: Tetrahedron meshes of 'tetrahedra' MeshSpecs: the model's 3D primitives, sheets and CAD imports as gmsh inputs (the only reader of shape internals for the 3D mesher), the gmsh mesher or the builtin Kuhn split, element regions tagged by the ...
