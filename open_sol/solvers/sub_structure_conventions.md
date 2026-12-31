@@ -291,6 +291,11 @@ Time recipe:
 - Recipe: a Krylov-Schur caller passes `SolverWork.restarts`, a host ARPACK one `applications_per_basis` (a judged
   search too: `wanted_pairs.JUDGED_APPLICATIONS_PER_BASIS`, `run_backend='cpu'`); both together
   raise. Only the polished search of em_fdfd_3d passes restarts so far.
+- Several vectors per solve (`block_krylov`): a caller of `eigs_host` with a factor of its own passes `block_matvec=`
+  (the map on (n, b)) and `factor=`; `eigsh_shifted` / `eigs_shifted` do it themselves. The block is chosen from
+  counts and the machine profile, never from a clock: repeated runs give the same digits. Estimators count the vectors
+  with `definition_helpers.eigen_search_rows`, not `arnoldi_basis_size`.
+- A Krylov search from b vectors sees only b copies of a degenerate eigenvalue; keep `_probe` in any change of its stop.
 - Recipe: a caller that sizes by equivalent unknowns also passes `operator_rows`: the *_mixed size rule reads real rows.
 
 ## block_eigen (`BlockEigenSolver`; opt-in 'eigen')

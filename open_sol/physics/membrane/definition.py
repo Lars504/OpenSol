@@ -27,6 +27,7 @@ from ...model.definition_gas_film import (SQUEEZE_FILM_GAS_STATE_PARAMS, film_ga
 from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZATION_SETTING,
                                          KEPT_SOLUTION_BYTES_PER_DOF, bloch_memory_settings, cudss_external,
                                          eigen_factorization, eigen_role, eigen_search, eigen_search_counts,
+                                         eigen_search_rows,
                                          element_order, evaluates_to, harmonic_frequency_items, held_face_issues,
                                          host_direct_back_end, kept_resonance_count, linear_host_direct_at,
                                          material_part, merged_materials, on_triangles,
@@ -1828,6 +1829,8 @@ def _memory_estimate(settings_values, mesh, context):
             basis = arnoldi_basis_size(wanted, 2 * dofs)
             on_device, basis_bytes = False, basis * COMPLEX128_BYTES * 2 * dofs
         else:
+            if not complex_pencil:   # float64 rows, or the Ritz vectors beside them
+                basis = eigen_search_rows(context.solvers, wanted, dofs, kind='self-adjoint')
             on_device, basis_bytes = ((False, basis * COMPLEX128_BYTES * dofs) if not complex_pencil
                                       else arnoldi_basis_bytes(dofs, basis, solver_backend(context.spec),
                                                                device_matvec=cudss is not None, single_basis=single))

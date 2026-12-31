@@ -59,6 +59,7 @@ from ...core.solve_method import WidestSearch
 from ...solvers.arpack_shift_invert import (LDLT_FACTORIZATIONS, ArpackShiftInvertSolver, arnoldi_basis_size,
                                             device_arnoldi_fits)
 from ...solvers.cudss_factor import is_cudss_factor
+from ...solvers.device_matrices import host_product
 from ...solvers.host_direct import is_host_direct_factor, library_solve_text
 from .resonance_shifts import (FAR_FROM_SETTING, covered_fraction, covered_range, search_note, search_text,
                                wavelength_text)
@@ -238,18 +239,6 @@ def _mass_pool():
     return _MASS_POOL[0]
 
 
-def _host_product(matrix, vectors):
-    """matrix @ vectors of a scipy sparse matrix and host (n,) / (n, k) vectors; a real matrix applied to complex vectors
-    through their float64 view (one real product of the interleaved Re / Im columns: scipy would cast the matrix values
-    to complex128 per product)."""
-    if np.iscomplexobj(matrix.data) or not np.iscomplexobj(vectors):
-        return matrix @ vectors
-    vectors = np.ascontiguousarray(vectors, dtype=np.complex128)
-    pairs = vectors.view(np.float64).reshape(vectors.shape[0], -1)   # row i: Re v_i0, Im v_i0, Re v_i1, ...
-    product = np.ascontiguousarray(matrix @ pairs, dtype=np.float64)
-    return product.view(np.complex128).reshape((matrix.shape[0],) + vectors.shape[1:])
-
-
 @dataclass(frozen=True, eq=False)
 class Resonance:
     """One resonance: complex omega [rad/s] (Im > 0 decays), vacuum wavelength 2 pi C0 / Re omega [m], Q, PML share of
@@ -385,17 +374,17 @@ class _PencilMass:
 
     def times(self, vectors):
         """B @ vectors on the host, vectors (n,) or (n, k); a large sparse B by row blocks on _mass_pool threads; a real
-        B through the float64 view of complex vectors (_host_product)."""
+        B through the float64 view of complex vectors (host_product)."""
         if self.matrix is not None:
             blocks = self._row_blocks
             if blocks is None:
-                return _host_product(self.matrix, vectors)
+                return host_product(self.matrix, vectors)
             vectors = np.asarray(vectors)
             out = np.empty((self.matrix.shape[0],) + vectors.shape[1:], dtype=np.result_type(self.matrix.dtype, vectors))
 
             def product(block):
                 start, stop, rows = block
-                out[start:stop] = _host_product(rows, vectors)
+                out[start:stop] = host_product(rows, vectors)
             list(_mass_pool().map(product, blocks))   # list: a worker's exception raises here
             return out
         return self.diagonal.reshape((-1,) + (1,) * (np.ndim(vectors) - 1)) * vectors
@@ -575,13 +564,18 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
                     return factorization.solve_host(vector, refinement_steps=MIXED_EIGS_REFINEMENTS)
             else:
                 solve = factorization.solve_host
-        if spectral_map == 'shift_invert':
-            def apply_on_backend(vector):
-                return solve(b_times(vector))
-        else:
-            def apply_on_backend(vector):   # squared Cayley map (squared_cayley_roots): two solves per application
-                scaled = shift * solve(b_times(vector))   # k_t^2 v / (k^2 - k_t^2)
+
+        def mapped(solve):
+            if spectral_map == 'shift_invert':
+                return lambda vectors: solve(b_times(vectors))
+
+            def squared_cayley(vectors):   # squared_cayley_roots: two solves per application
+                scaled = shift * solve(b_times(vectors))   # k_t^2 v / (k^2 - k_t^2)
                 return scaled + shift * solve(b_times(scaled))
+            return squared_cayley
+        apply_on_backend = mapped(solve)
+        # several vectors in one solve (solvers/block_krylov): not the corrected solves of a mixed factor
+        apply_block = None if on_device or refine else mapped(getattr(factorization, 'solve_host_block', None))
         resonance_filter = _ResonanceFilter(operator, b_mass, energy_weights, in_window, in_region,
                                             row_scale if polish else None,
                                             on_gpu=on_device or eigen_solver.device_arnoldi,
@@ -618,7 +612,8 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
                     basis_kept = basis_kept or kept_decomposition is not None
                     theta, vectors, pass_applications, converged, kept_decomposition = eigs_host(
                         apply_on_backend, n_unknowns, n_wanted, start_vector, tolerance_floor=floor,
-                        default_basis=default_basis, resume=kept_decomposition, reserve_basis=reserve_basis)
+                        default_basis=default_basis, resume=kept_decomposition, reserve_basis=reserve_basis,
+                        factor=factorization, block_matvec=apply_block)
                 else:
                     theta, vectors, pass_applications, converged = eigen_solver.eigs(
                         apply_on_backend, n_unknowns, n_wanted, start_vector, tolerance_floor=floor,
@@ -778,7 +773,7 @@ def _solve_resonances(owned, host_operator, mass, omega_target, energy_weights, 
             (2.0 * math.pi * C0 / omega.real, omega.real / (2.0 * omega.imag)) for omega in dropped['low_q']])
     if first.factor_text is not None:
         info['factor_text'] = first.factor_text
-    if first.arnoldi in ('device Krylov-Schur', 'host Krylov-Schur'):
+    if first.arnoldi.startswith(('device Krylov-Schur', 'host Krylov-Schur')):
         info['arnoldi'] = first.arnoldi
     info['basis_kept'] = basis_kept
     if rayleigh_change is not None:
@@ -894,7 +889,7 @@ def _solve_shifts(search, request, setting_wavelength, n_free, cayley, lossless,
             (2.0 * math.pi * C0 / omega.real, omega.real / (2.0 * omega.imag)) for omega in low_q])
     if first['factor_text'] is not None:
         info.update(factor_text=first['factor_text'], nested_dissection=False)
-    if first['arnoldi'] in ('device Krylov-Schur', 'host Krylov-Schur'):
+    if first['arnoldi'].startswith(('device Krylov-Schur', 'host Krylov-Schur')):
         info['arnoldi'] = first['arnoldi']
     info['search'] = {'targets': list(request.targets) or None, 'band': list(request.band) if in_band else None,
                       'shifts': len(solves), 'shift_frequencies': merged.info.get('shift_frequencies',
@@ -1064,7 +1059,7 @@ def _check_low_search(host_operator, b_mass, target_squared, passes, theta_neede
     for _, omega, *_, vector in passes.candidates:
         k_squared = (omega / C0) ** 2
         weighted = b_mass.times(vector)   # B u = -M u
-        remainder = _host_product(host_operator, vector) + (target_squared - k_squared) * weighted
+        remainder = host_product(host_operator, vector) + (target_squared - k_squared) * weighted
         error = max(error, float(np.linalg.norm(remainder) / np.linalg.norm(k_squared * weighted)))
     if error <= LOW_SEARCH_RESIDUAL and passes.dropped['static_theta'] <= theta_needed:
         return
@@ -1152,14 +1147,14 @@ def _decay_floors(host_operator, b_mass, target_squared, candidates, pass_vector
         for column in range(norms.size):   # one at a time: no second copy of the block
             vector = pass_vectors[:, column]
             left = left_scale * vector
-            norms[column], products[column] = -left @ b_mass.times(vector), left @ _host_product(host_operator, vector)
+            norms[column], products[column] = -left @ b_mass.times(vector), left @ host_product(host_operator, vector)
         others = np.abs(norms) > 0.0
         shifts = np.where(others, products, 0.0) / np.where(others, norms, 1.0)   # mu_i, their Rayleigh quotients
         reach = float(np.max(np.abs(shifts[others]), initial=0.0))
     for _, omega, _, _, _, vector in candidates:
         shift = target_squared - (omega / C0) ** 2   # mu
         weighted = -b_mass.times(vector)             # M u
-        residual = _host_product(host_operator, vector) - shift * weighted
+        residual = host_product(host_operator, vector) - shift * weighted
         left = left_scale * vector if left_scale is not None else vector.conj() * left_weights
         norm = abs(complex(left @ weighted))
         if not norm > 0.0:
@@ -1352,7 +1347,7 @@ class _ResonanceFilter:
                                                   applied_by.bilinear(scaled, columns))))
                     else:
                         applied = (applied_by * columns if diagonal else applied_by @ columns if self.on_gpu
-                                   else _host_product(applied_by, columns))
+                                   else host_product(applied_by, columns))
                         parts = to_host(xp.stack((xp.sum(xp.conj(columns) * applied, axis=0),
                                                   xp.sum(scaled * applied, axis=0))))
                         del applied
