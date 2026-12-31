@@ -7,6 +7,7 @@ import functools
 import importlib
 import keyword
 import math
+import re
 import unicodedata
 
 import numpy as np
@@ -158,6 +159,9 @@ COORDINATE_NAMES = FIELD_COORDINATE_NAMES | TIME_NAMES
 RESERVED_NAMES = frozenset(BUILTIN_CONSTANTS) | FUNCTION_NAMES | COORDINATE_NAMES | frozenset({'value'})
 # the parser NFKC-normalises the micro sign (U+00B5) to Greek mu (U+03BC): '5*µm' then means 5*um
 _NAME_ALIASES = {'μm': 'um', 'μs': 'us'}
+_VARIABLE_DESCRIPTIONS = {   # what a reserved name stands for that is neither a function nor a constant
+    'x': 'x = the coordinate [m]', 'y': 'y = the coordinate [m]', 'z': 'z = the height in 3D models [m]',
+    't': 't = the time [s]', 'value': 'value = the field value a coupling transfers'}
 
 
 def is_reserved_name(name):
@@ -169,8 +173,51 @@ def is_reserved_name(name):
 def reserved_name_message(name):
     """Reserved-name error text naming what the name is (k0 / i0 / j0 meant as wave number or current are traps)."""
     meaning = (FUNCTION_DESCRIPTIONS.get(name) or CONSTANT_DESCRIPTIONS.get(name)
+               or _VARIABLE_DESCRIPTIONS.get(name)
                or (f'spelling of {_NAME_ALIASES[name]!r}' if name in _NAME_ALIASES else None))
     return f"'{name}' is a reserved name" + (f' ({meaning}): choose another name' if meaning else '')
+
+
+_FAILED_DEPENDENCY = re.compile(r"depends on (?:parameter )?'([^']+)', which has an error"
+                                r'|depends on circular parameters (\S+) ->')
+_PARAMETER_ISSUE = re.compile(r"parameter '([^']+)': ")   # the validation issue of a failed parameter
+
+
+def follow_on_groups(messages) -> list:
+    """[(index of a cause, [indices that only follow from it])] of validation messages: what depends on a failed
+    parameter (evaluate_parameters, the validator's 'depends on parameter ...') goes to the issue of the parameter at
+    the start of the chain. The causes with followers first, the others in order."""
+    def dependency(message):
+        found = _FAILED_DEPENDENCY.search(message)
+        return None if found is None else found[1] or found[2]
+
+    place_of = {}
+    for index, message in enumerate(messages):
+        found = _PARAMETER_ISSUE.match(message)
+        if found is not None:
+            place_of.setdefault(found[1], index)
+    groups = {}
+    for index, message in enumerate(messages):
+        cause, seen = index, {index}
+        while True:
+            earlier = place_of.get(dependency(messages[cause]))
+            if earlier is None or earlier in seen:
+                break
+            seen.add(earlier)
+            cause = earlier
+        followers = groups.setdefault(cause, [])
+        if cause != index:
+            followers.append(index)
+    return sorted(((cause, followers) for cause, followers in groups.items()),
+                  key=lambda group: (not group[1], group[0]))
+
+
+def follow_on_text(count, places=()) -> str:
+    """'9 more errors follow from it (geometry beam, study, ...)' behind the issue of a failed parameter."""
+    names = list(dict.fromkeys(places))
+    where = f" ({', '.join(names[:4])}{', ...' if len(names) > 4 else ''})" if names else ''
+    return f"{count} more error{'' if count == 1 else 's'} follow{'s' if count == 1 else ''} from it{where}"
+
 
 _FUNCTION_SPELLINGS = {   # common spelling -> expression function (unknown-function hint)
     'ln': 'log', 'real': 're', 'imag': 'im', 'conjugate': 'conj', 'angle': 'arg', 'phase': 'arg',

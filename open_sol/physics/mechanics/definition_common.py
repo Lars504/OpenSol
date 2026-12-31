@@ -8,7 +8,7 @@ from dataclasses import replace
 from ...core.constants import FACES, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import MemoryEstimate, host_real_lu_bytes
 from ...core.mirror import mirror_faces
-from ...model.definition_helpers import (MODAL_NONLINEARITY_FEATURES, conducting_fraction, eigen_search, element_order,
+from ...model.definition_helpers import (MODAL_NONLINEARITY_FEATURES, conducting_fraction, element_order,
                                          enabled_feature_entities, evaluates_to, material_follows_state,
                                          merged_materials, mirror_feature_issues, on_triangles, optional_material_param,
                                          pyroelectric_params, reports_model_checks, spec_merged_materials,
@@ -37,6 +37,12 @@ MIRROR_HOLDERS = (*ROLLER_FEATURES, 'fixed')     # hold a model mirror plane (th
 PML_FACE_CONSEQUENCE = ('the hold or load acts at the interface between the solid and its absorbing layer: a hold '
                         'there reflects the waves the layer should absorb, a load radiates into the solid and '
                         'straight into the layer')
+LAYER_EDGE_TEXT = ('It holds the window face only: where an elastic PML of a neighbouring face crosses its plane, the '
+                   'edge of the layer stays free (a mirror plane: Symmetry, which goes on in the layer).')
+STRONG_LAYER_TEXT = (
+    'A plate or beam that runs into the layer: a thin, strong layer (beta well above 1) lets evanescent guided waves '
+    'whose phase runs backward grow in it, which gives modes a wrong or a negative Q. Thicken the layer (pml_cells) '
+    'until Q no longer changes; a pml_reflection of 1e-3 needs less thickness.')
 SUPPORT_FEATURES = frozenset({'fixed', 'roller', SYMMETRY_FEATURE, 'displacement', 'fixed_domain',
                               'prescribed_displacement_domain', 'spring_support'})
 RIGID_CONNECTOR_FEATURE = 'rigid_connector'   # its prescribed components hold the solid too (support_holders)
@@ -277,8 +283,11 @@ LOSS_PROPERTIES = (
     _material_property('mechanical_loss_factor', 'Mechanical loss factor', '1', 0.0,
                        help_text='Isotropic structural loss factor eta: every stiffness of the cell becomes c (1 + j '
                                  'eta) (exp(+j omega t)), so Q ~ 1 / eta. Read by the frequency_response study (3D: '
-                                 'tetrahedra) and by the eigenfrequency study on triangle / tetrahedron meshes (damped '
-                                 'complex modes, Q in the resonance table; not with piezoelectric). The '
+                                 'tetrahedra) and by the studies that solve vibration modes (eigenfrequency, '
+                                 'optomechanics, quantum_noise) on triangle / tetrahedron meshes (damped complex '
+                                 'modes, Q in the resonance table; not with piezoelectric); on a 2D tensor mesh the '
+                                 'modes are undamped and optomechanical_coupling, mechanical_bath and '
+                                 'thermoelastic_damping take their Q from it. The '
                                  'stress_stiffening geometric stiffness stays lossless (dissipation dilution: Q above '
                                  '1 / eta). With viscoelastic moduli (viscosity, relaxation branches; see '
                                  'shear_relaxation_modulus_1) it multiplies only the relaxed G0 and K0. Triangle / '
@@ -286,8 +295,8 @@ LOSS_PROPERTIES = (
                                  'the loss part included. Unset = 0; typical 1e-4 (quartz, LN) to 1e-2 (metals; '
                                  'polymers higher).',
                        tip='Damping of the vibration as a fraction of the stiffness; the quality factor of a resonance '
-                           'is about 1 divided by it. Used by the frequency response study and, on triangle or '
-                           'tetrahedron meshes, by the eigenfrequency study.'),
+                           'is about 1 divided by it. Used by the frequency response study and by the studies '
+                           'that find vibration modes (eigenfrequency, optomechanics, quantum noise).'),
     _material_property('dielectric_loss_tangent', 'Dielectric loss tangent', '1', 0.0,
                        help_text='Dielectric loss tangent tan delta: the static permittivity becomes eps0 eps_dc (1 - j '
                                  'tan delta) (exp(+j omega t)), a conductance omega C tan delta parallel to the '
@@ -631,10 +640,22 @@ SYMMETRY_HELP = (   # the part of the symmetry help both solid types share (afte
     'on, a material whose stiffness tensor changes sign under the reflection (its image would be another crystal cut, '
     'e.g. a monoclinic c16), a uniform shear initial stress with an index along the normal, a '
     'periodic face, a polar domain, another physics with mirror bc settings (EM) that does not set the face '
-    'symmetric / antisymmetric, parity_sectors (the solid has no odd mirror feature){own_errors}. Warnings: a uniform '
-    'body force normal to the plane (its image points the other way); an elastic PML on a face meeting the plane (its '
-    'absorbing layer crosses the plane, where the hold covers the window face only: the edge of the layer on the '
-    'plane is traction free, so waves running into the layer along the plane are partly reflected or converted).')
+    'symmetric / antisymmetric, parity_sectors (the solid has no odd mirror feature){own_errors}. Warning: a uniform '
+    'body force normal to the plane (its image points the other way). An elastic PML on faces of other axes: the plane '
+    'goes on through the absorbing layer, which is held there too, so the reduced model is the mirror image of the '
+    'whole one (its reaction table counts the window face only).')
+CONTINUE_IN_PML_PARAM = Param(   # Roller of the solid types with an elastic PML
+    'continue_in_pml', 'bool', False, label='Continue into the absorbing layer',
+    help='Only with an elastic PML on a face of another axis, whose layer crosses the plane of this one. Off: the '
+         'Roller is a support of the window face alone and the edge of the layer on its plane is traction free, which '
+         'reflects or converts waves running into the layer along it (a warning says so). On: the normal displacement '
+         'is 0 on the whole plane, layer included, as for a Roller that stands for a mirror plane (piezoelectric '
+         'models, which take no Symmetry feature) or for a guide that goes on beyond the window. Always on where the '
+         'face is a mirror plane of the model (an EM mirror face or a symmetry feature of another physics). The '
+         'reaction table counts the window face only.',
+    tip='Holds the solid on this plane inside the absorbing layer (PML) of the neighbouring sides too.\n\nTurn it on '
+        'if the roller stands for a symmetry plane or for a guide that goes on for ever. Leave it off for a support '
+        'that ends with the drawn part.')
 
 
 def symmetry_issues(vctx, physics_spec, feature_spec, settings_params, faces_all, tensor_names) -> list:
@@ -742,20 +763,32 @@ def model_mirror_issues(vctx, physics_spec, path, faces_all, axis_held=False, re
             for face in planes if face not in held]
 
 
-def pml_crossing_issues(path, faces, pml_faces) -> list:
-    """Warning per symmetry face (faces) that an elastic PML on a face of another axis meets: its ring / shell crosses
-    the plane, where the hold covers the window face only (as a Roller's), so the absorber's edge on the plane is free
-    and no mirror image."""
-    issues = []
+def hold_in_layers(ctx, solver, values, faces) -> None:
+    """Continue the normal hold of a Roller or Symmetry on the outer `faces` through the elastic PML of other axes
+    (hold_mirror_layer of the FEM solids): on every mirror plane of the model, else where continue_in_pml is on."""
+    if not getattr(solver, 'pml_faces', ()):   # rectangular cells, or no layer
+        return
+    planes = mirror_faces(ctx.spec)
     for face in faces:
+        if face in planes or values.get(CONTINUE_IN_PML_PARAM.name):
+            solver.hold_mirror_layer(face)
+
+
+def roller_layer_issues(vctx, physics_spec, feature_spec, values, faces_all, pml_faces) -> list:
+    """Warning per Roller face whose plane an elastic PML of another axis (pml_faces) crosses, unless its hold goes on
+    there (hold_in_layers): the edge of the layer on the plane is free."""
+    if values.get(CONTINUE_IN_PML_PARAM.name) or not pml_faces:
+        return []
+    planes, issues = mirror_faces(vctx.spec), []
+    for face in outer_faces(vctx, feature_spec, faces_all):
         crossing = [pml for pml in pml_faces if pml[0] != face[0]]
-        if crossing:
-            issues.append(Issue('warning', path,
-                                f"the elastic PML on {', '.join(crossing)} crosses the symmetry plane {face}: the "
-                                'plane is held on the window face only, so the edge of the absorbing layer on it is '
-                                'traction free instead of a mirror image. Waves running into the layer along the plane '
-                                'are partly reflected or converted there, which shifts radiation losses (Q) and driven '
-                                f'amplitudes; model the full width across {face} to check'))
+        if crossing and face not in planes and face not in pml_faces:
+            issues.append(Issue('warning', feature_path(physics_spec, feature_spec), (
+                f"the elastic PML on {', '.join(crossing)} crosses the plane of {face}, which this Roller holds on the "
+                'window face only: the edge of the absorbing layer there is traction free, so waves running into the '
+                'layer along it are partly reflected or converted (Q and driven amplitudes shift). If the Roller '
+                'stands for a mirror plane, use Symmetry, or turn on continue_in_pml (also for a guide that goes on '
+                'beyond the window)')))
     return issues
 
 
@@ -1098,17 +1131,35 @@ def modal_resonance_count(context) -> int:
     return int(study_values.get('n_resonances') or study_values.get('n_mechanical_modes') or 1)
 
 
+def vibration_search(spec) -> str:
+    """The search setting for vibration modes of a ModelSpec: of the eigenfrequency study or an optomechanical one."""
+    study = spec.study
+    if study.type not in (EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES):
+        return 'nearest'
+    search = (study.settings if isinstance(study.settings, dict) else {}).get('search', 'nearest')
+    return search if isinstance(search, str) else 'nearest'
+
+
 def modal_kept_count(context) -> int:
     """Mode shapes the solve keeps (memory estimators): modal_resonance_count, x the targets of search 'targets',
     max_resonances of search 'band'."""
     study_values = _study_values(context)
     count = int(study_values.get('n_resonances') or study_values.get('n_mechanical_modes') or 1)
-    search = study_values.get('search', 'nearest') if context.spec.study.type == EIGENFREQUENCY_STUDY else 'nearest'
+    search = vibration_search(context.spec)
     if search == 'targets':
         return count * max(len(study_values.get('target_frequencies') or ()), 1)
     if search == 'band':
         return int(study_values.get('max_resonances') or count)
     return count
+
+
+def vibration_shifts(context) -> int:
+    """Shifts of the search for vibration modes (memory estimators; a band: the expected ones, as time counts)."""
+    if vibration_search(context.spec) == 'nearest':
+        return 1
+    from ...model.study_eigenfrequency import search_counts   # the studies import the solvers
+    values = _study_values(context)
+    return int(search_counts(values, modal_resonance_count(context))['eigen_shifts']) if values else 1
 
 
 def shown_state_count(context) -> int:
@@ -1131,8 +1182,8 @@ def shown_state_count(context) -> int:
 def eigen_search_issues(vctx, path, piezoelectric, tensor_mesh_3d=False):
     """Errors for an eigenfrequency search 'targets' / 'band' the solid cannot serve: a 3D tensor mesh (lowest modes
     only), 'band' of a piezoelectric solid (indefinite coupled pencil: no inertia count)."""
-    search = eigen_search(vctx.spec)
-    if vctx.study_type != EIGENFREQUENCY_STUDY or search == 'nearest':
+    search = vibration_search(vctx.spec)
+    if search == 'nearest':
         return []
     if tensor_mesh_3d:
         return [Issue('error', path, f"eigenfrequency search '{search}' needs a tetrahedron mesh: on a tensor mesh "
@@ -1165,8 +1216,13 @@ def resonance_table_feature(order_text):
                      'kappa_e of a resistive load); guided modes (axial_wavenumber) append '
                      f"{', '.join(GUIDED_TABLE_COLUMNS)} (m/s, Re d omega / d k_z by Hellmann-Feynman; dB/cm, 20 "
                      'log10(e) Im omega / |v_g| / 100: the power loss along the guide, 0 undamped, NaN at v_g = 0 as '
-                     'at k_z = 0). Extras target_frequency (Hz; NaN for several targets or a band), '
-                     'targets, band, expected_count, selected_resonance, axial_wavenumber (rad/m; None = plane strain). '
+                     'at k_z = 0). A periodic (Bloch) cell and guided modes add the last column band: the number of '
+                     'the band counted from zero frequency (the rigid motions at the zone centre, which are not '
+                     'listed, count too), so that the bands of a sweep over the wavenumber join by it (sweep plots, '
+                     'sweep_xy, sweep_gaps); empty (NaN) with a note where it cannot be counted (loss, absorbing '
+                     'layers). notes say from which to which frequency the list is complete. Extras target_frequency '
+                     '(Hz; NaN for several targets or a band), targets, band, expected_count, selected_resonance, '
+                     'axial_wavenumber (rad/m; None = plane strain). '
                      "Frequency versus a parameter: a derived value with source '<physics>.<this feature>', expression "
                      'frequency, operation at, at = 0 (the first mode).'),
         summary="Lists the vibration frequencies found by an 'Eigenfrequency' study.",

@@ -23,6 +23,15 @@ class FieldInfo:
     #                          physics' face signs when unfolding (nlfd channels; core.mirror.plane_signs_text)
     on_request: bool = False  # derived from other fields at every read: the default 'every field' snapshots leave it
     #                          out; stored when StudySpec.stored_fields names it
+    normalised: str = ''     # of a field read while a solved mode is shown: what the shape is scaled to ('peak |u| = 1
+    #                          m', model.mode_scale); '' = a real amplitude. `unit` stays that of the scaled values
+
+    @property
+    def shown_unit(self) -> str:
+        """The unit every display writes: 'm', for a mode shape 'm at peak |u| = 1 m'."""
+        if not self.normalised:
+            return self.unit
+        return f"{self.unit} at {self.normalised}" if self.unit not in ('', '1') else f'at {self.normalised}'
 
     @property
     def required_studies(self) -> tuple:

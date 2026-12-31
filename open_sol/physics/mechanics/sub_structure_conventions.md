@@ -102,7 +102,10 @@ discretisations are in the module headers and are not repeated here.
 - A new signed output needs its `FieldInfo.parity`, else unfolding raises.
 - Tables the solid reports itself stay those of the drawn part (reactions, squeeze-film c / k). m_eff of the
   optomechanics and the Brillouin psd are those of the unfolded body (`mirror_factor` from `mirror_faces(ctx.spec)`).
-- The hold covers the window face only: the edge of a PML of another axis on the plane is traction free.
+- A mirror plane goes on through an elastic PML of other axes: `hold_in_layers` (Symmetry, a Roller on any mirror plane
+  of the model, a Roller with continue_in_pml) holds the mesh's outer face there, as the PEC mirrors of em_fdfd_3d on
+  tetrahedra do. Every other hold, load and the reaction regions keep the window face (`face_faces`, `face_edges`). A
+  new condition of a mirror plane must reach the layer too.
 - An outline facet inside an absorbing layer, on a periodic side, the axis or a mirror plane of the whole model is a cut
   through the body, not a surface. A new feature on object outlines takes its facets from
   `fem.object_surfaces.selected_facets` / `object_facets` and joins
@@ -247,6 +250,9 @@ discretisations are in the module headers and are not repeated here.
 - A cell with a PML on the other axis gives a pencil that is neither complex symmetric nor Hermitian: general LU.
 - ARPACK can miss copies of an exactly degenerate band (4-fold at Gamma came back 3-fold with n = 4). A case asks for a
   few more modes than it grades, or grades at a k off the symmetry point.
+- `band` is the last column of `resonance_table`: insert new columns before it. It counts from zero frequency, the rigid
+  motions of Gamma included (not listed there: table extra `rigid_modes`). Join a sweep by it (`analytic.band_rows`),
+  never by the row number. Where the modes below cannot be counted it is NaN with a note, never a guess.
 
 ## Optomechanical g0 (`optomechanics.py`, `optomechanics_fem.py`, `optomechanics_3d.py`, `optomechanics_open.py`)
 - A new overlap needs both forms, closed |E|^2 and open unconjugated (`overlap.open`): take `squared` /
@@ -384,6 +390,9 @@ discretisations are in the module headers and are not repeated here.
   `periodic_layout()` or `_static_correction`, never `operator` (the stretched pencil K) or `_solve_free` directly. Its
   factor is never handed to a pencil, which has another pattern. geometric_nonlinearity stays linear there: a phased or
   stretched pencil has no tangent form.
+- A mode with Q < 0, or a Q that follows the PML settings, in a plate or beam that runs into the shell: backward
+  evanescent guided waves grow in a strong layer (beta ~ 10 and more), in the whole model as in the reduced one. It is
+  no assembly error; a thicker layer cures it (triangles too).
 - Not built: stationary / time_dependent steps of a PML; geometric_nonlinearity in those of a periodic cell; piezoelectric with periodic axes plus a PML,
   stress_stiffening, driven Bloch cells or time steps (triangles have them).
 - Free bodies (triangles too): the rigid check counts motions (`n_rigid_motions`) instead of refusing. Static solves
@@ -954,6 +963,8 @@ discretisations are in the module headers and are not repeated here.
   mesh. The fields a run stores are an item of their own (`definition_helpers.shown_field_items`, 2D triangles).
 - Term dtypes follow the code: ShiftPencil keeps a real M float64 in a complex pencil; a frequency-response pencil is
   real or complex by the rule of "Frequency response".
+- A search counts modes for the band numbers and in every band search (`counts_vibrations`): what that holds beside or
+  after the factor is `shift_count_items`, the twin of `ArpackShiftInvertSolver._shift_inertia` / `own_count`.
 - An elastic PML makes the 2D harmonic matrices complex: a new stretched allocation follows the `stretched` flag.
 - Mixed u-p: the factorised pencil is the saddle point, so take unknowns and entries from `ViscoelasticCounts`.
 - A new allocation in brillouin_scattering updates `brillouin_memory_items` / `brillouin_time_items`, which both 2D

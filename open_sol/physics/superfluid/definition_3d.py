@@ -16,11 +16,11 @@ from ...model.geometry import expand_entities
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, FeatureType, Issue, Param,
                              PhysicsType, feature_path)
 from .definition_axisymmetric import UNCOATED_SOLID
-from .definition_common import (COMMON_SETTINGS, EIGEN_STUDIES, EMPTY_MATERIALS, FILM_FEATURE, HELD_EDGE_FEATURE,
-                                LOAD_FEATURES, MATERIAL_PROPERTIES, RESULT_FEATURES, SOLVER_ROLES, SURFACE_TYPE_NAME,
-                                coated_area, contact_issues, enabled, expected_healing_length, factor_size_issues,
-                                film_feature, film_validation, held_edge_feature, is_solid, scalar_names, scalars_help,
-                                solver_settings, substrate_masks, typed_alpha)
+from .definition_common import (COMMON_SETTINGS, EIGEN_STUDIES, EMPTY_MATERIALS, FILM_FEATURE, FILM_SEARCHES,
+                                HELD_EDGE_FEATURE, LOAD_FEATURES, MATERIAL_PROPERTIES, RESULT_FEATURES, SOLVER_ROLES,
+                                SURFACE_TYPE_NAME, coated_area, contact_issues, enabled, expected_healing_length,
+                                factor_size_issues, film_feature, film_validation, held_edge_feature, is_solid,
+                                scalar_names, scalars_help, solver_settings, substrate_masks, typed_alpha)
 from .definition_estimates import memory_estimate, surface_counts, time_estimate
 from .definition_filling import AUTOMATIC, FILLED_FEATURE
 from .definition_topics import (AUTOMATIC_RESULTS, set_up_topics, topic_features, topic_issues, topic_scalars,
@@ -389,6 +389,7 @@ SURFACE_FILM = PhysicsType(
     state_fields=tuple(_FIELDS[name] for name in STATE_FIELD_NAMES),
     output_fields=tuple(_FIELDS.values()),
     source_slots=topic_slots(),
+    eigen_searches=FILM_SEARCHES,
     supported_studies=(EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY,
                        *topic_studies(SURFACE_TYPE_NAME)),
     default_study={'type': EIGENFREQUENCY_STUDY},

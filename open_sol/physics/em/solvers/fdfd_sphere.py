@@ -11,6 +11,7 @@ import numpy as np
 from ....core.backend import check_backend_array, host_copy, to_host
 from ....core.constants import C0, DTYPE
 from ....core.model_check import STRICT, model_check_of, reported_elsewhere
+from ....core.run_log import modes_text
 from ....core.solver_base import PhysicsSolver
 from ....core.wavelengths import wavelength_label
 from ....solvers.arpack_shift_invert import ArpackShiftInvertSolver
@@ -341,8 +342,12 @@ class SphereEigenSolve:
     def summary(self):
         info = self.info
         return (f"{len(self.resonances)} of {info['n_requested']} resonances near lambda = "
-                f"{info['target_wavelength'] * 1e9:.6g} nm over {info['n_terms']} multipole terms "
-                f"({info['n_unknowns']:,} radial unknowns each; shift-invert {info['eigen_seconds']:.3g} s, "
+                f"{info['target_wavelength'] * 1e9:.6g} nm" + modes_text(self.resonances))
+
+    def solver_summary(self):
+        info = self.info
+        return (f"{info['n_terms']} multipole terms ({info['n_unknowns']:,} radial unknowns each; "
+                f"shift-invert {info['eigen_seconds']:.3g} s, "
                 f"{info['operator_applications']} operator applications; exact radiation condition: "
                 f"{info['refine_iterations']} refinement iterations in {info['refine_seconds']:.3g} s, "
                 f"{info['candidates_dropped']} candidates dropped)")

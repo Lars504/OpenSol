@@ -7,8 +7,8 @@ import math
 import numpy as np
 
 from ..core.solver_base import ResultNotSolved
-from .analytic import (DEGREE_FIT_OPERATIONS, derived_curve_plots, relative_error, split_key, sweep_derived_xy,
-                       sweep_overlay_xy, sweep_quantities, sweep_table_xy)
+from .analytic import (DEGREE_FIT_OPERATIONS, ROW_DERIVED_OPERATIONS, derived_curve_plots, relative_error, split_key,
+                       sweep_derived_xy, sweep_overlay_xy, sweep_quantities, sweep_table_xy)
 from .expressions import ExpressionError, error_message, evaluate_scalar
 
 _REFERENCE_ERRORS = (ValueError, KeyError, ExpressionError)   # a failing reference: shown as its error text
@@ -99,7 +99,7 @@ def sweep_plot_label(quantity, parameter, axis, result_series):
         return f'Derived value vs {axis}: {name}'
     if kind == 'final':
         return f'Final value vs {parameter}: {name}'
-    return f'Table column vs {parameter}: {name} {series} (sorted per value)'
+    return f'Table column vs {parameter}: {name} {series} (by band number, else sorted per value)'
 
 
 def sweep_plots(sweep):
@@ -159,6 +159,8 @@ def operation_text(derived, label=str):
     text = label(derived.operation)
     if derived.operation == 'at':   # a source abscissa, or a field's point object
         text += f' {derived.at if derived.at is not None else derived.point}'
+    if derived.operation in ROW_DERIVED_OPERATIONS:
+        text += f' {derived.by}'
     if derived.fit:
         text += f' {derived.fit}'
     if derived.operation in DEGREE_FIT_OPERATIONS:

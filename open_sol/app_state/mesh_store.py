@@ -16,6 +16,8 @@ from dataclasses import dataclass
 
 from ..core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.gpu_memory import ledger_time_text
+from ..fem.dissection import CountedPairs
+from ..model.estimates import count_factor_pairs
 from ..model.geometry import resolve_geometry
 from ..model.meshing import (awaits_built_mesh, built_mesh_counts, element_mesh_key, element_window_size,
                              kept_element_mesh_counts)
@@ -185,7 +187,9 @@ class ElementMeshStore:
             data = mesh_data(mesh, kind)
             seconds = [['geometry', resolved - start], ['mesh', meshed - resolved],
                        ['display data', time.perf_counter() - meshed]]
-            return data, meshed - start, seconds, reused, built_mesh_counts(mesh)
+            counts = built_mesh_counts(mesh)
+            count_factor_pairs(spec, mesh_name, counts)
+            return data, meshed - start, seconds, reused, counts
 
         def done(result):   # callbacks of a replaced document are dropped by the bridge
             data, seconds, stage_seconds, reused, counts = result
@@ -195,7 +199,7 @@ class ElementMeshStore:
             previews[key] = MeshDrawing(mesh_name, key, data, 'preview', seconds, kind, counts)
             while len(previews) > KEPT_PREVIEWS:   # the oldest inputs first (dicts keep insertion order)
                 del previews[next(iter(previews))]
-            self._document.set_element_counts(mesh_name, key, counts)   # before changed: views read the new estimate
+            self._keep_counts(mesh_name, key, counts)   # before changed: views read the new estimate
             self.changed.emit(mesh_name)
             text = (f"Mesh '{mesh_name}'{at_text}: {data.n_elements:,} {ELEMENT_NAMES[kind]}, {data.n_points:,} nodes"
                     + (' (reused: made earlier from the same mesh settings and geometry)' if reused else ''))
@@ -243,6 +247,23 @@ class ElementMeshStore:
         return estimate.n_elements > (AUTO_PREVIEW_MAX_TETRAHEDRA if estimate.kind == TETRAHEDRON_MESH
                                       else AUTO_PREVIEW_MAX_ELEMENTS)
 
+    def _keep_counts(self, mesh_name, key, counts):
+        """Counts of a mesh the worker holds, for the document: with the factor entries counted by now. More of them (an
+        element order changed since) are counted on the worker once an estimate asks, never on the document's thread."""
+        dissection = counts['dissection']
+
+        def ask(element, order):
+            def done(_pairs):
+                self._keep_counts(mesh_name, key, counts)
+                self.changed.emit(mesh_name)
+
+            def failed(error):
+                message = str(getattr(error, 'message', error))
+                self.message.emit(f"Factor entries of mesh '{mesh_name}' not counted: "
+                                  f"{message.splitlines()[0] if message else ''}")
+            self._bridge.call_without_session(lambda: dissection.pairs(element, order), on_result=done, on_error=failed)
+        self._document.set_element_counts(mesh_name, key, {**counts, 'dissection': CountedPairs(dissection, ask)})
+
     def _request_kept_counts(self, mesh_name, estimates=None):
         """Read the counts of a mesh the worker or the gmsh cache on disk holds (no mesher run) into the document, asked
         once per inputs."""
@@ -260,11 +281,13 @@ class ElementMeshStore:
                 mesh, _ = element_mesh(spec, parameters, None, mesh_name, cached_only=True)
             except MeshNotCached:
                 return None
-            return built_mesh_counts(mesh)
+            counts = built_mesh_counts(mesh)
+            count_factor_pairs(spec, mesh_name, counts)
+            return counts
 
         def done(counts):
             if counts is not None:
-                self._document.set_element_counts(mesh_name, key, counts)
+                self._keep_counts(mesh_name, key, counts)
                 self.changed.emit(mesh_name)
 
         def failed(error):
@@ -321,7 +344,7 @@ class ElementMeshStore:
 
         def done(kept):
             for name, (key, counts) in kept.items():
-                self._document.set_element_counts(name, key, counts)
+                self._keep_counts(name, key, counts)
         def failed(error):   # the estimate keeps its own counts: say why the built ones are not used
             message = str(getattr(error, 'message', error))
             first = message.splitlines()[0] if message else ''
@@ -334,7 +357,7 @@ class ElementMeshStore:
             self._built = {name: MeshDrawing(name, key, data, 'built', kind=kind, counts=counts)
                            for name, (key, kind, data, counts) in drawings.items()}
             for name, drawing in self._built.items():
-                self._document.set_element_counts(name, drawing.key, drawing.counts)
+                self._keep_counts(name, drawing.key, drawing.counts)
             for name in sorted(names):
                 self.changed.emit(name)
 

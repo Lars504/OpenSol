@@ -160,6 +160,8 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 - Derived curves are computed from final results only, never per sweep value. Consumers pass `fetch(key)`.
 - A derived value whose source has no '.' reads a derived curve (`is_curve_source`), so sweeps get it per value.
 - A new fit adds its names to FIT_QUANTITIES / PEAK_FIT_QUANTITIES only (`fit_quantities` serves validate, run and GUI).
+- A field of a derived value that holds an expression (`expression`, `by`) goes through `analytic.derived_names`,
+  the renames of `spec` and `validate`: a new one needs all three.
 - A derived value reads only those listed before it: whoever evaluates a list passes `earlier=`. A series keeps only
   values whose references are in the series too (`session.earlier_derived_names`).
 - Operation 'expression' is branched in `Session.derived_value` before `evaluate`, so every consumer takes it. Figures
@@ -470,6 +472,10 @@ Masks and paint order:
   runtime (`physics/potential/forces_bem.py`). A change of `ForceTotal` does not reach it.
 
 ## Session reads (`session`, `field_access*`, `field_data`)
+- FieldData, LineProfile and VolumeData take their info from `FieldAccess.field_info(physics, component)`, never from the
+  renderer: it adds the scale of a shown mode. Displays write `FieldInfo.shown_unit`; `unit` stays the unit of the
+  numbers. A study that shows solved modes passes `mode_shapes=True` to `_numbered_snapshots` or calls
+  `Session.show_mode_of`; a new type with modes, or a new field of one, goes into `model.mode_scale`.
 - Per-mesh Session: a read of a physics' fields enters through `_physics_view(physics)` (expressions:
   `_evaluation_view`), so that it acts on the mesh of that physics; then it delegates to `session.access`. A read across
   meshes asks the view of the SOURCE (`values_on_window`, `values_at`).
@@ -520,6 +526,8 @@ Masks and paint order:
 - LiveResults series above 4000 samples are min / max per bin (`decimation_stride` > 1): never FFT them.
 
 ## Studies: rules of all (`study`, `solver_hooks`)
+- The log line of an eigen solve is its `summary()`: the result, short, ending with `core.run_log.modes_text`. Unknowns,
+  times, memory and counts go into `solver_summary()`, a second line marked '<name>: solver: '.
 - Study catalogue: `study.register` registers the four basic studies, then the `study_*.py` modules. frequency_domain
   scans wavelengths, frequency_response frequencies in Hz.
 - `run_study` never raises for a failed run and returns the last Session that is still alive. A failed sweep value is

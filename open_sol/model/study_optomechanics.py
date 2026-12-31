@@ -7,10 +7,11 @@ import math
 from ..core import run_times
 from .schema import OPTOMECHANICS_STUDY, STATIONARY_STUDY, Issue, Param, StudyType
 from .solver_hooks import EigenfrequencySolver, ModeSolver, OpticalLoadSolver, OptomechanicalSolver
-from .study import (LogEvent, _background_fixed_point_params, _background_stage, _count_progress,
-                    _log_eigen_solve, _numbered_snapshots, _refuse_stepping_background, _reselect_first_resonance,
-                    _scipy_issues, _selected_physics, _solve_static_states, join_modes, joint_order, run_clock,
+from .study import (LogEvent, _background_fixed_point_params, _background_stage, _count_progress, _log_eigen_solve,
+                    _numbered_snapshots, _refuse_stepping_background, _reselect_first_resonance, _scipy_issues,
+                    _selected_physics, _solve_static_states, _study_solved_types, join_modes, joint_order, run_clock,
                     tell_unabsorbing_materials)
+from .study_eigenfrequency import search_counts, search_issues, search_solve, vibration_search_params
 
 STUDY_NAME = OPTOMECHANICS_STUDY
 # progress stage names; the stage helpers below (optomechanical_roles, coupled_optical_modes, solve_optical_stage,
@@ -18,6 +19,7 @@ STUDY_NAME = OPTOMECHANICS_STUDY
 OPTICAL_STAGE = 'Optical solve'
 MECHANICAL_STAGE = 'Mechanical modes'
 _FEATURE = 'optomechanical_coupling'
+_SAME = 1e-6                    # relative distance of two vibrations at one frequency
 
 
 def optomechanical_roles(physics, selected=(), study_name=STUDY_NAME, extra_optical=()):
@@ -125,6 +127,7 @@ def solve_optical_stage(session, optical, modes, values, emit, control, service)
                 emit(LogEvent('info', f'{name}: {summary}'))
             if count:
                 solver.select_mode(number)
+                session.show_mode_of(name)
         else:
             with run_times.work(name, 'optical modes'):
                 eigen_solve = solver.solve_eigenfrequencies(values['n_optical_resonances'])
@@ -132,6 +135,7 @@ def solve_optical_stage(session, optical, modes, values, emit, control, service)
             tell_unabsorbing_materials(session, name, eigen_solve.resonances, emit)
             if number <= len(eigen_solve.resonances):
                 solver.select_resonance(number)
+                session.show_mode_of(name)
             else:
                 emit(LogEvent('info', f"physics '{name}': the eigen-solve found {len(eigen_solve.resonances)} "
                                       f'resonance(s), so optical mode {number} cannot be shown'))   # its coupling warns
@@ -168,15 +172,45 @@ def _empty_table(coupling, sibling, text) -> dict:
             'absent': True, 'notes': [text]}
 
 
+def _edge_text(eigen_solve, table, search) -> str:
+    """Warning when the largest |rate| of a coupling table belongs to the last vibration at an end of the range that was
+    searched completely (info 'searched'): what lies beyond may couple more. '' for one vibration in the range, a lowest
+    one from 0 Hz on, no rate at all."""
+    rate = table.get('rate_column', 'g0')
+    column = table['columns'].index(rate)
+    rates = [abs(row[column]) for row in table['rows']]
+    largest = max((value for value in rates if math.isfinite(value)), default=0.0)
+    if not largest > 0.0:
+        return ''
+    place = rates.index(largest)
+    frequencies = [resonance.frequency for resonance in eigen_solve.resonances]
+    own, ranges = frequencies[place], eigen_solve.info.get('searched') or [(-math.inf, math.inf)]
+    low, high = min(ranges, key=lambda ends: max(ends[0] - own, own - ends[1], 0.0))
+    beside = [value for value in frequencies if low * (1.0 - _SAME) <= value <= high * (1.0 + _SAME)]
+    if not beside or max(beside) - min(beside) <= _SAME * own:
+        return ''
+    if own >= max(beside) * (1.0 - _SAME):
+        side, end = 'above', 'highest'
+    elif own <= min(beside) * (1.0 + _SAME) and low > 0.0:
+        side, end = 'below', 'lowest'
+    else:
+        return ''
+    remedy = 'widen the band' if search == 'band' else "raise n_mechanical_modes, move the target, or set search 'band'"
+    return (f'the largest |{rate}| ({largest:.4g} Hz) belongs to vibration {place + 1} (f = {own:.6g} Hz), the {end} '
+            f'one of the searched range: others {side} it may couple more. To see them {remedy}')
+
+
 def solve_mechanical_stage(session, mechanical, values, recorder, live, emit, control, service):
     """study._numbered_snapshots of the vibration modes: solve_eigenfrequencies, every coupling's g0 table, labels
     'mechanical mode k: f = ... Hz, g0 / 2 pi = ... Hz' (the first coupling; its table may name another rate in
     'rate_column': '<name> / 2 pi') -> (status, largest count). A coupling whose optical resonance was not found
     warns and gets an empty table while another one has its light (_absent_couplings). An OpticalLoadSolver gets the
     solved light first, a JointModeSolver the modes of its solid, whose table is filled by then (mechanical: in
-    joint_order). What is wrong with an optical mode itself (coupling.mode_messages, the same text among the messages of
-    the optical loads) is logged once, not for every coupling to it. Each table also lists the rate with the other
-    resonances of the optical solve (coupling.compare_resonances: a warning where one couples far more)."""
+    joint_order). The vibrations as `search` asks (study_eigenfrequency.search_solve);
+    what their list misses is a note of every table (_edge_text: a warning). What is wrong with an optical mode itself
+    (coupling.mode_messages, the same text among the messages of the optical loads) is logged once, not for every
+    coupling to it. Each table also lists the rate with the other resonances of the optical solve
+    (coupling.compare_resonances: a warning where one couples far more)."""
     runner, told = session.runner, set()
 
     def solve(name, solver):
@@ -195,8 +229,9 @@ def solve_mechanical_stage(session, mechanical, values, recorder, live, emit, co
                     emit(LogEvent(level, f'{name}: {text}'))
                     told.add(text)
         join_modes(name, solver, runner.physics, emit)
-        eigen_solve = solver.solve_eigenfrequencies(values['n_mechanical_modes'])
+        eigen_solve = search_solve(name, solver, {**values, 'n_resonances': values['n_mechanical_modes']})
         _log_eigen_solve(session, name, eigen_solve, emit)
+        searched = eigen_solve.info.get('searched_text')
         tables = [coupling.evaluate(coupled_light(runner.physics, coupling), solver) for coupling in lit]
         read = {}                                          # {optical physics: resonances nobody has to be warned about}
         for coupling in lit:
@@ -215,13 +250,21 @@ def solve_mechanical_stage(session, mechanical, values, recorder, live, emit, co
             told.update(text for _, text in fresh)
             for level, text in (*fresh, *coupling.messages):
                 emit(LogEvent(level, f"{name}: '{coupling.name}': {text}"))
+            if searched:                                   # what the list of vibrations misses
+                coupling.table['notes'] = [*coupling.table['notes'], searched]
+        for coupling in lit:
+            text = _edge_text(eigen_solve, coupling.table, values['search'])
+            if text:
+                coupling.table['notes'].append(text)
+                emit(LogEvent('warning', f"{name}: '{coupling.name}': {text}"))
         rate = tables[0].get('rate_column', 'g0')
         rate_column = tables[0]['columns'].index(rate)
         return [f'{resonance.text()}, {rate} / 2 pi = {row[rate_column]:.4g} Hz'
                 for resonance, row in zip(eigen_solve.resonances, tables[0]['rows'])]
 
     return _numbered_snapshots(session, mechanical, solve, lambda solver, number: solver.select_resonance(number),
-                               _reselect_first_resonance, 'mechanical mode', 'eigen solve', recorder, live, emit, control, service)
+                               _reselect_first_resonance, 'mechanical mode', 'eigen solve', recorder, live, emit,
+                               control, service, mode_shapes=True)
 
 
 def _validate_optomechanics(vctx, values):
@@ -233,7 +276,14 @@ def _validate_optomechanics(vctx, values):
         issues.append(Issue('error', ('study',), f'the {STUDY_NAME} study needs an {_FEATURE} feature on a '
                                                  'solid_mechanics physics or a superfluid film (it names the optical '
                                                  'physics)'))
-    return issues
+    return issues + vibration_search_issues(vctx, values, STUDY_NAME)
+
+
+def vibration_search_issues(vctx, values, study_name) -> list:
+    """study_eigenfrequency.search_issues of the physics that vibrate (with an optomechanical_coupling)."""
+    return search_issues(vctx, values, [
+        (physics, physics_type) for physics, physics_type in _study_solved_types(vctx, study_name)
+        if any(feature.enabled and feature.type == _FEATURE for feature in physics.features)])
 
 
 # the mode counts solve_optical_stage / solve_mechanical_stage read (values['n_optical_resonances'] /
@@ -242,8 +292,12 @@ MODE_COUNT_PARAMS = (
     Param('n_mechanical_modes', 'int', 6, label='Number of vibration modes', min=1, max=100,
           help='Per solid (superfluid film) with an optomechanical_coupling: the n + 4 eigenvalues omega^2 nearest (2 pi '
                'target_frequency)^2 (0 = the lowest), ranked by |omega - omega_target|; one g0 row and one snapshot '
-               'each. 4-20 typical.',
-          tip='How many vibration modes are computed, starting closest to the target frequency of the solid or film.'),
+               'each. 4-20 typical. A vibration farther away is not in the list, however strongly it couples: the log '
+               'says how far the list is complete, search band finds all of a range (search targets: per target; band: '
+               'per shift).',
+          tip='How many vibration modes are computed, starting closest to the target frequency of the solid or '
+              'film.\n\n'
+              "The best coupled one can lie farther away: see 'Search' to find every vibration in a range."),
     Param('n_optical_resonances', 'int', 4, label='Number of optical resonances', min=1, max=100,
           help='em_fdfd_ez / _hz / _bor / _3d optics only: resonances near its wavelength setting (eigenfrequency '
                'study rules; em_fdfd_bor per azimuthal order); optical_mode picks one. em_modes solves its n_modes '
@@ -254,7 +308,9 @@ MODE_COUNT_PARAMS = (
               'Take at least 2: the program can then tell you that another one couples much better to the vibrations '
               'than the one you chose.'),
 )
-_PARAMS = (*MODE_COUNT_PARAMS, *_background_fixed_point_params('the modes are computed'))
+# of the vibrations (solve_mechanical_stage); the last settings of both studies
+VIBRATION_SEARCH_PARAMS = vibration_search_params('n_mechanical_modes')
+_PARAMS = (*MODE_COUNT_PARAMS, *_background_fixed_point_params('the modes are computed'), *VIBRATION_SEARCH_PARAMS)
 _DESCRIPTION = (
     'Vacuum optomechanical coupling g0 between optical and mechanical eigenmodes of one model: every solid_mechanics '
     '(or solid_mechanics_3d) physics with an optomechanical_coupling feature is mechanical, the physics those features '
@@ -286,8 +342,15 @@ _DESCRIPTION = (
 def _time_counts(values):
     """Run-time estimate counts (StudyType.time_counts): the solid's eigenpairs, the optical eigenpairs (optical recipes
     read 'optical_eigenpairs' first), the background iteration limit."""
-    return {'eigenpairs': int(values['n_mechanical_modes']), 'optical_eigenpairs': int(values['n_optical_resonances']),
-            'fixed_point_limit': int(values['max_iterations'])}
+    return {**mode_counts(values), 'fixed_point_limit': int(values['max_iterations'])}
+
+
+def mode_counts(values) -> dict:
+    """Counts of both eigen solves: the vibrations' with those of their search (only beside a search that is not
+    'nearest': study_eigenfrequency.search_counts), 'optical_eigenpairs'."""
+    vibrations = int(values['n_mechanical_modes'])
+    return {'eigenpairs': vibrations, 'optical_eigenpairs': int(values['n_optical_resonances']),
+            **({} if values['search'] == 'nearest' else search_counts(values, vibrations))}
 
 
 def register(registry):

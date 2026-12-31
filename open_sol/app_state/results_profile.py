@@ -241,7 +241,7 @@ def profile_plots(profile) -> list:
         return []
     info = profile['info']
     return [(profile.get('curve') or 'drawn line',
-             curve_xy([(info.label, profile['distance'], profile['values'], info.unit)], DISTANCE_AXIS, 'm',
+             curve_xy([(info.label, profile['distance'], profile['values'], info.shown_unit)], DISTANCE_AXIS, 'm',
                       info.label, **profile_extras(profile)))]
 
 
@@ -259,5 +259,5 @@ def profile_result(profile):
     resampling flag."""
     info = profile['info']
     return ({'kind': 'line_profile', 'distance': profile['distance'], 'values': profile['values'],
-             'component': info.name, 'unit': info.unit, **profile_extras(profile)},
+             'component': info.name, 'unit': info.shown_unit, **profile_extras(profile)},
             f'profile_{file_stem(info.name)}.npz')

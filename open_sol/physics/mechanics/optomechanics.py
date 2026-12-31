@@ -67,6 +67,7 @@ OPTOMECHANICS_TABLE_UNITS = ('1', 'Hz', 'kg', 'm', 'rad/s/m', 'rad/s/m', 'rad/s/
                              '1/(W m)') + DISSIPATIVE_UNITS
 # behind them with counter-propagating light: g of H = hbar g a+^dagger a- (b + b'^dagger) + h.c. and its parts
 TURNING_COLUMNS = (('counter_propagating_rate', 'Hz'), ('rate_moving_boundary', 'Hz'), ('rate_photoelastic', 'Hz'))
+MECHANICAL_QUALITY = 'mechanical_quality'   # last column of every table of a solid (superfluid films: their own)
 _MIRROR_NAMES = ('symmetric', 'antisymmetric')   # BCType values of the EM mirror faces
 
 
@@ -604,7 +605,7 @@ def mode_coupling_row(number, overlap, omega_mechanical, displacement, node_shap
     """OPTOMECHANICS_TABLE_COLUMNS row of one mechanical mode: displacement = flat host nodal dofs [m] (any scale; 3
     per node for a guided mode at k_z = axial_wavenumber, backward overlap), mass = host sparse consistent mass of the
     solve [kg/m], length [m]; reference_node None = the peak node; quality_factor = mechanical Q_m of the Brillouin gain
-    (None, or an in-plane resonance: NaN); crystal_regions as overlap_integrals; scaled = the caller's
+    (None, not finite, or an in-plane resonance: NaN); crystal_regions as overlap_integrals; scaled = the caller's
     scaled_mode_shape of this mode (None: computed here). An overlap with `open` gives g_om and g0 by the open form."""
     components = 2 if axial_wavenumber is None else 3
     if scaled is None:
@@ -630,7 +631,7 @@ def mode_coupling_row(number, overlap, omega_mechanical, displacement, node_shap
         kappa = overlap.beta_scale * (moving + photo)   # d beta / d alpha, backward: the twin coupling [1/m^2]
         beta_rate = kappa.real
         index_rate = beta_rate * C0 / overlap.omega     # d n_eff / d alpha
-        if quality_factor is not None:
+        if quality_factor is not None and math.isfinite(quality_factor):   # undamped, not known: nan
             mass_per_length = effective_mass / float(length)
             strength = abs(kappa) ** 2 if overlap.backward else beta_rate ** 2
             gain = (2.0 * float(quality_factor) * strength
@@ -674,7 +675,7 @@ class OptomechanicalCoupling:
         self.backward = scattering == 'backward'   # guided vibration modes at k_z = 2 Re beta, the twin overlap
         self.counter_propagating = scattering == COUNTER_PROPAGATING
         self.turning = None                        # optomechanics_fem.TurningRates of the last evaluate with such light
-        self.quality_factor = quality_factor   # mechanical Q_m of the Brillouin gain column (None: NaN)
+        self.quality_factor = quality_factor   # mechanical Q_m typed (None: the solid's own, _quality_factors)
         # name of a thermoelastic_damping feature of the solid: its per-mode q_total is Q_m instead (None: not used)
         self.quality_from = quality_from
         self.optical_physics = optical_physics
@@ -691,10 +692,18 @@ class OptomechanicalCoupling:
         return backward_axial_wavenumber(optical, self.optical_mode) if self.backward else None
 
     def _quality_factors(self, solid, count) -> list:
-        """Q_m per mode of the Brillouin gain: q_total of the solid's thermoelastic_damping feature named by
-        quality_from (thermoelastic.ThermoelasticDamping in solid.thermoelastic_dampings), else quality_factor."""
+        """Q_m per mode of the Brillouin gain and of MECHANICAL_QUALITY: q_total of the solid's thermoelastic_damping
+        feature named by quality_from (thermoelastic.ThermoelasticDamping in solid.thermoelastic_dampings), else
+        quality_factor, else the Q the solid itself solves (mechanical_loss_factor, absorbing layers, gas films; inf
+        undamped, nan with a note where it has none)."""
         if not self.quality_from:
-            return [self.quality_factor] * count
+            if self.quality_factor is not None or self.light_only:
+                return [self.quality_factor] * count
+            try:
+                return [float(solid.resonance_quality(number)) for number in range(1, count + 1)]
+            except ValueError as exc:     # a growing mode, a lossy piezoelectric solid
+                self._no_quality = str(exc)
+                return [math.nan] * count
         damping = solid.thermoelastic_dampings.get(self.quality_from)
         if damping is None:
             raise ValueError(f"optomechanical_coupling '{self.name}': quality_from '{self.quality_from}' is no built "
@@ -758,7 +767,10 @@ class OptomechanicalCoupling:
             'scattering': 'backward' if self.backward else 'forward', 'axial_wavenumber': wavenumber,
             'normalisation': 'max' if reference is None else 'point',
             'reference_node': None if reference is None else [int(index) for index in reference]}
-        return finish_table(self.table, self, overlap, optical)
+        finish_table(self.table, self, overlap, optical)
+        if not self.light_only:
+            self._add_quality(solid)
+        return self.table
 
     def _heated(self, optical, solid, data) -> dict:
         """The table, with the columns of the light_heating feature of the solid that names this coupling."""
@@ -771,7 +783,26 @@ class OptomechanicalCoupling:
             add_heat(self.table, self, heating, optical, solid, data)
         else:
             say_heat_left_out(self.table, self, optical)
+        self._add_quality(solid)
         return self.table
+
+    def _add_quality(self, solid) -> None:
+        """Column MECHANICAL_QUALITY behind all others, and why it or the Brillouin gain of a waveguide mode is
+        empty."""
+        self._no_quality = ''
+        table = self.table
+        qualities = self._quality_factors(solid, len(table['rows']))
+        table['rows'] = [[*row, quality] for row, quality in zip(table['rows'], qualities)]
+        table['columns'].append(MECHANICAL_QUALITY)
+        table['units'].append('1')
+        text = f'{MECHANICAL_QUALITY} is empty: {self._no_quality}' if self._no_quality else ''
+        if table['n_eff'] is not None and qualities and not any(map(math.isfinite, qualities)):
+            text = (text or 'the vibrations are undamped') + (
+                '. brillouin_gain needs their quality factor and is empty: set mechanical_loss_factor in the material, '
+                'or mechanical_quality_factor here')
+        if text:
+            self.messages.append(('info', text))
+            table['notes'].append(text)
 
     def solid_sampler(self, points, build):
         """build(): the solid located at the sample points of an optical resonance, kept for copies that compare the

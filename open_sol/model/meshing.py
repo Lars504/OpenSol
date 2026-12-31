@@ -742,9 +742,9 @@ def _refuse_unbuildable_mesh(spec, name, estimate, log):
 
 def built_mesh_counts(mesh) -> dict:
     """{'n_elements', 'n_nodes', 'n_edges'(, 'n_faces': tetrahedra)} of a built fem TriangleMesh / TetrahedronMesh
-    (plain ints) + 'dissection': its fem.dissection.MeshDissection (factor entries counted lazily on first ask) +
+    (plain ints) + 'dissection': its fem.dissection.MeshDissection (factor entries counted on first ask, kept with the
+    mesh) +
     'outline_edges' {domain object name: edges on its outline} and 'ring_elements' (triangles)."""
-    from ..fem.dissection import MeshDissection
     counts = {'n_elements': int(mesh.n_elements), 'n_nodes': int(mesh.n_points), 'n_edges': int(mesh.n_edges)}
     n_faces = getattr(mesh, 'n_faces', None)
     if n_faces is not None:
@@ -752,7 +752,7 @@ def built_mesh_counts(mesh) -> dict:
     else:
         counts['outline_edges'] = {name: len(mesh.edge_tags[name]) for name in mesh.region_names}
         counts['ring_elements'] = int(np.count_nonzero(mesh.pml_faces))
-    counts['dissection'] = MeshDissection(mesh)
+    counts['dissection'] = mesh.dissection
     return counts
 
 

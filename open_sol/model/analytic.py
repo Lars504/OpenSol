@@ -7,7 +7,8 @@ import warnings
 
 import numpy as np
 
-from .expressions import ExpressionError, compile_expression, error_message, evaluate_parameters, evaluate_scalar
+from .expressions import (ExpressionError, compile_expression, error_message, evaluate_parameters, evaluate_scalar,
+                          referenced_names)
 
 DERIVED_RESULT_KINDS = ('timeseries', 'flux_spectrum', 'far_field', 'xy', 'table')   # DerivedValueSpec.source kinds
 CURVE_RESULT_KINDS = ('timeseries', 'flux_spectrum', 'far_field', 'xy', 'table')   # kinds of AnalyticCurveSpec targets
@@ -35,6 +36,7 @@ MAX_FIT_DEGREE = 10
 # shared quantities after them; 'spacing' only for degree >= 2)
 PEAK_FIT_QUANTITIES = {'multi_lorentz_fit': (('center', 'fwhm', 'amplitude', 'q'), ('offset', 'spacing', 'r_squared')),
                        'pole_fit': (('frequency', 'q', 'fwhm', 'residue_abs'), ('spacing', 'r_squared'))}
+ROW_DERIVED_OPERATIONS = ('at_max', 'at_min')   # read the sample where DerivedValueSpec.by is largest / smallest
 DEGREE_FIT_OPERATIONS = ('polyfit',) + tuple(PEAK_FIT_QUANTITIES)   # fit operations that read DerivedValueSpec.degree
 # complex fits: the expression names a '<name>_re' series, paired with '<name>_im' of the same result (the series
 # convention of core.harmonic_probe; analytic imports no core module)
@@ -207,10 +209,17 @@ def _warn(text) -> None:
     warnings.warn(text, RuntimeWarning, stacklevel=3)
 
 
+def derived_names(derived) -> set:
+    """Names a derived value reads: of its expression and of the one that chooses its sample (by)."""
+    names = set(referenced_names(derived.expression))
+    return names | set(referenced_names(derived.by)) if derived.operation in ROW_DERIVED_OPERATIONS else names
+
+
 def result_value(result, derived, parameters, warn=_warn):
     """Derived value (DerivedValueSpec with a source) of a 1D result: its expression of the sample names (they shadow
     parameters) per sample, reduced by its operation over the finite samples inside its window (reduce_samples), last
-    (result order) or at (linear interpolation; far_field angles wrap around). warn(text): a value of doubtful
+    (result order) or at (linear interpolation; far_field angles wrap around), or read in the sample where its `by` is
+    largest / smallest (ROW_DERIVED_OPERATIONS). warn(text): a value of doubtful
     meaning (richardson_fit)."""
     wavelength = None if derived.wavelength is None else evaluate_scalar(derived.wavelength, parameters)
     abscissa_name, abscissa, samples = result_samples(result, wavelength)
@@ -225,6 +234,15 @@ def result_value(result, derived, parameters, warn=_warn):
         _warn_of_bounds(result, derived, parameters, abscissa, warn)
         return float(values[-1])
     period = FAR_FIELD_PERIOD if result.get('kind') == 'far_field' else None
+    if derived.operation in ROW_DERIVED_OPERATIONS:
+        chosen = _chosen_sample(derived, {**parameters, **samples}, parameters, abscissa, period)
+        if chosen is None:
+            return math.nan
+        _warn_of_bounds(result, derived, parameters, abscissa, warn, chosen)
+        if not math.isfinite(values[chosen]):
+            warn(f'{derived.expression} has no value at {abscissa_name} = {abscissa[chosen]:g}, where {derived.by} is '
+                 f"{'largest' if derived.operation == 'at_max' else 'smallest'}")
+        return float(values[chosen])
     _warn_of_bounds(result, derived, parameters, abscissa, warn)
     order = np.argsort(abscissa, kind='stable')
     x, y = abscissa[order], values[order]
@@ -248,6 +266,26 @@ def result_value(result, derived, parameters, warn=_warn):
     return value
 
 
+def _chosen_sample(derived, names, parameters, abscissa, period):
+    """Index of the sample (inside the window) where DerivedValueSpec.by is largest ('at_max') / smallest ('at_min'),
+    the first of equal ones; None without a finite one."""
+    if not (isinstance(derived.by, str) and derived.by.strip()):
+        raise ValueError(f"operation '{derived.operation}' needs by: the column or expression that chooses the row")
+    by = np.broadcast_to(np.asarray(compile_expression(derived.by).evaluate(names), dtype=np.float64), abscissa.shape)
+    allowed = np.isfinite(by)
+    if derived.window:
+        lo, hi = window_bounds(derived.window, parameters)
+        inside = abscissa - lo if period is None else np.mod(abscissa - lo, period)
+        allowed &= (inside >= 0.0) & (inside <= hi - lo)
+        if not allowed.any():
+            raise ValueError(f'no finite sample of {derived.by} inside the window [{lo:g}, {hi:g}]')
+    if not allowed.any():
+        return None
+    if derived.operation == 'at_max':
+        return int(np.argmax(np.where(allowed, by, -math.inf)))
+    return int(np.argmin(np.where(allowed, by, math.inf)))
+
+
 def _at_position(result, derived, parameters) -> float:
     """The abscissa of operation 'at'; FOLLOWED_ROW names the row of the followed resonance (model.resonance_follow)."""
     if derived.at == FOLLOWED_ROW and FOLLOWED_ROW not in result:
@@ -257,8 +295,9 @@ def _at_position(result, derived, parameters) -> float:
                                                          if FOLLOWED_ROW in result else {})})
 
 
-def _warn_of_bounds(result, derived, parameters, abscissa, warn) -> None:
-    """warn(text) when a derived value of a 'table' reads a sample that is only a lower bound (its 'lower_bounds')."""
+def _warn_of_bounds(result, derived, parameters, abscissa, warn, chosen=None) -> None:
+    """warn(text) when a derived value of a 'table' reads a sample that is only a lower bound (its 'lower_bounds');
+    chosen: the only row it reads."""
     bounds = result.get('lower_bounds')
     if not bounds:
         return
@@ -266,7 +305,9 @@ def _warn_of_bounds(result, derived, parameters, abscissa, warn) -> None:
     for name in used.intersection(bounds):
         read = np.zeros(abscissa.size, dtype=bool)
         read[list(bounds[name])] = True
-        if derived.operation == 'last':
+        if chosen is not None:
+            read &= np.arange(abscissa.size) == chosen
+        elif derived.operation == 'last':
             read[:-1] = False
         elif derived.operation == 'at':   # the rows it interpolates between
             read &= np.abs(abscissa - _at_position(result, derived, parameters)) < 1.0
@@ -910,13 +951,86 @@ def pole_fit(x, y, pole_count):
     return record
 
 
+def band_rows(results):
+    """Per sweep value {band number: row} of 'table' results that number their bands (column 'band', counted from zero
+    frequency: a solid's Bloch cell or guided wave), None for a failed value; None altogether unless every table numbers
+    every row, each band once."""
+    per_value, numbered = [], False
+    for result in results:
+        if result is None:
+            per_value.append(None)
+            continue
+        columns = [str(name) for name in result.get('columns', ())]
+        if result.get('kind') != 'table' or 'band' not in columns:
+            return None
+        index = columns.index('band')
+        bands = [row[index] if index < len(row) else None for row in result['rows']]
+        if (any(isinstance(band, bool) or not isinstance(band, numbers.Integral) for band in bands)
+                or len(set(bands)) < len(bands)):
+            return None
+        numbered = numbered or bool(bands)
+        per_value.append(dict(zip(map(int, bands), result['rows'])))
+    return per_value if numbered else None
+
+
+def complete_band_gaps(results) -> list:
+    """[{below_band, from, to, relative_width}] (Hz, Hz, width over the middle) of the frequency ranges without a wave
+    at any sweep value: between the highest frequency of band n and the lowest of band n + 1, both listed at every
+    value. results: per value a 'table' with the columns band and frequency and the number rigid_modes; [] without band
+    numbers, with a failed value or with a single value."""
+    per_value = band_rows(results)
+    if per_value is None or len(per_value) < 2 or any(not rows for rows in per_value):
+        return []
+    columns = [str(name) for name in results[0]['columns']]
+    if 'frequency' not in columns:
+        return []
+    index = columns.index('frequency')
+    # the rigid motions of a free cell at the zone centre are bands 1.. at 0 Hz, not listed
+    per_value = [{**{band: {index: 0.0} for band in range(1, int(result.get('rigid_modes') or 0) + 1)}, **rows}
+                 for rows, result in zip(per_value, results)]
+    listed = set.intersection(*(set(rows) for rows in per_value))
+    gaps = []
+    for band in sorted(listed):
+        if band + 1 not in listed:
+            continue
+        low = max(float(rows[band][index]) for rows in per_value)
+        high = min(float(rows[band + 1][index]) for rows in per_value)
+        if high > low:
+            gaps.append({'below_band': band, 'from': low, 'to': high,
+                         'relative_width': 2.0 * (high - low) / (high + low)})
+    return gaps
+
+
+def band_gap_texts(sweep) -> list:
+    """One line per 'physics.feature' table of a sweep table that numbers its bands: its complete gaps, or that there is
+    none; within the swept values solved."""
+    per_value = list(sweep.get('results') or [])[:len(sweep['values'])]
+    if len(per_value) < 2 or any(not results for results in per_value):
+        return []
+    texts = []
+    for key in per_value[0]:
+        tables = [results.get(key) for results in per_value]
+        if (any(not isinstance(table, dict) or 'rigid_modes' not in table for table in tables)
+                or band_rows(tables) is None):
+            continue
+        gaps = complete_band_gaps(tables)
+        within = f"within the {len(tables)} values of {sweep['parameter']} solved"
+        texts.append(f'{key}: no complete gap between the bands listed at every value, {within}' if not gaps else
+                     f'{key}: complete gaps {within}: ' + '; '.join(
+                         f"{gap['from']:.6g} to {gap['to']:.6g} Hz ({100.0 * gap['relative_width']:.3g}%, above band "
+                         f"{gap['below_band']})" for gap in gaps))
+    return texts
+
+
 def sweep_table_xy(parameter, sweep_values, results, column, sort=True):
     """'xy' result of one numeric 'table' column per sweep value (results: per value a table dict or None): x = the
     swept values, series '<column>_<k>' = the k-th row's value (sort: the k-th smallest, e.g. band k of
-    resonance_monitor frequencies vs Bloch k), NaN where a value has fewer rows or failed."""
+    resonance_monitor frequencies vs Bloch k), NaN where a value has fewer rows or failed. sort, and every table numbers
+    its bands (band_rows): k is the band number instead ('joined_by' 'band')."""
     if len(results) != len(sweep_values):
         raise ValueError(f'{len(results)} sweep results for {len(sweep_values)} sweep values')
     unit, per_value = '', []
+    numbered = band_rows(results) if sort and column != 'band' else None
     for result in results:
         if result is None:
             per_value.append(np.empty(0))
@@ -931,7 +1045,14 @@ def sweep_table_xy(parameter, sweep_values, results, column, sort=True):
         cells = [row[index] if index < len(row) else None for row in result['rows']]
         values = np.array([math.nan if not isinstance(cell, numbers.Real) or isinstance(cell, bool) else float(cell)
                            for cell in cells])
-        per_value.append(np.sort(values) if sort else values)   # NaN sort last
+        per_value.append(np.sort(values) if sort and numbered is None else values)   # NaN sort last
+    if numbered is not None:   # rows in table order; unsorted: each keeps its band number
+        per_band = [{} if rows is None else dict(zip(rows, values)) for rows, values in zip(numbered, per_value)]
+        series = {f'{column}_{band}': np.array([rows.get(band, math.nan) for rows in per_band])
+                  for band in sorted(set().union(*per_band))}
+        return {'kind': 'xy', 'x': np.asarray(sweep_values, dtype=np.float64), 'x_label': str(parameter), 'x_unit': '',
+                'y_label': column, 'series': series, 'series_units': dict.fromkeys(series, unit), 'sorted': False,
+                'joined_by': 'band'}
     n_series = max((values.size for values in per_value), default=0)
     series = {f'{column}_{k + 1}': np.array([values[k] if k < values.size else math.nan for values in per_value])
               for k in range(n_series)}

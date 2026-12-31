@@ -6,7 +6,8 @@ definition requests. Host numpy."""
 # map of physics/mechanics/pml3d): frequency independent, so the stretched pencil K(s) u = omega^2 M(s) u stays linear
 # in omega^2. Axisymmetric: the ring weight r -> r~ beyond x_hi (fem.pml radial_ratio) and the hoop strain u_r / r~; no
 # layer on x_lo (the axis; the axis rule continues through the y rings: solver_fem._axis_ids). The ring's outer side
-# (the mesh's outer face tags) is clamped. The ring carries the material of the window edge (clamped-centroid rule);
+# (the mesh's outer face tags) is clamped; a mirror plane that crosses the ring is held in it as in the window
+# (hold_mirror_layer). The ring carries the material of the window edge (clamped-centroid rule);
 # static solves (the prestress state of stress_stiffening) see it as an ordinary, unstretched elastic continuation
 # clamped at its outer side, the eigen pencil the stretched K, K_sigma, loss and mass. The frequency response takes the
 # same stretch at omega_t = 2 pi target_frequency (its sweep reference: R^(omega / omega_t) at omega, so absorption

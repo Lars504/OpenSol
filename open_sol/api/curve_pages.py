@@ -82,7 +82,7 @@ def write_line_field_page(results, path, key, title='', figure=None) -> str:
         series[name] = np.asarray(field_data.values)[:, 0]
     axes = getattr(states[0][1], 'axes', ('x', 'y'))
     xy = {'kind': 'xy', 'x': x, 'x_label': axes[0], 'x_unit': 'm', 'y_label': info.label, 'series': series,
-          'series_units': dict.fromkeys(series, info.unit), 'series_x': series_x}
+          'series_units': dict.fromkeys(series, info.shown_unit), 'series_x': series_x}
     return write_curve_viewer(path, [CurvePlot(info.label, xy, notes=notes)], title=title or results._page_title('') or info.label,
                               subtitle=f'{key} (open_sol)', figure=figure)
 
@@ -241,7 +241,8 @@ def _sweep_plots(results, key) -> list:
                                     if not _is_numbering(name, held))
             plots = [CurvePlot(f'{key} {column} vs {parameter}',
                                sweep_table_xy(parameter, values, per_value, column),
-                               notes=[f'Curve {column}_k: the k-th smallest {column} of the table at each swept value.'])
+                               notes=[f'Curve {column}_k: band k where the table numbers its bands, else the k-th '
+                                      f'smallest {column}, at each swept value.'])
                      for column in list(columns)[:_MAX_OVERLAYS]]
             _note_left_out(plots, len(columns))
     elif sweep_value_curve(held[0]) is None:

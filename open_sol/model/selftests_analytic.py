@@ -133,7 +133,33 @@ def _check_analytic_calculus(results_by_name):
         math.exp(-4.0 * math.log(2.0) * (0.1 / _BEAM_WIDTH) ** 2), _BEAM_RTOL)
     add('far_field_window_across_zero', derived('p.ff', 'power', 'integral', window=[-0.5, 0.5]),
         _BEAM_WIDTH * math.sqrt(math.pi / (4.0 * math.log(2.0))), 1e-4)
+    _add_table_checks(checks)
     return checks.result()
+
+
+def _add_table_checks(checks):
+    """Reading a column in the row where another is largest / smallest, and the bands of a sweep of two tables: joined
+    by number, one rigid mode at the first value (band 1 at 0 Hz, not listed)."""
+    from .analytic import complete_band_gaps, result_value, sweep_table_xy
+
+    def table(rigid, *rows):
+        return {'kind': 'table', 'columns': ['frequency', 'g0', 'band'], 'units': ['Hz', 'Hz', '1'],
+                'rigid_modes': rigid, 'rows': [list(row) for row in rows]}
+    tables = [table(1, (5.0, 1.0, 3), (2.0, -4.0, 2)), table(0, (4.5, math.nan, 3), (3.0, 2.0, 2), (1.0, -1.0, 1))]
+
+    def read(source, operation, by, **options):
+        return result_value(source, DerivedValueSpec('v', 'frequency', operation=operation, source='p.modes', by=by,
+                                                     **options), {})
+    values = [read(tables[0], 'at_max', 'abs(g0)'), read(tables[0], 'at_max', 'g0'), read(tables[1], 'at_max', 'g0'),
+              read(tables[1], 'at_min', 'g0'), read(tables[1], 'at_min', 'g0', window=[0, 1])]
+    checks.add('value_in_the_best_row', values == [2.0, 5.0, 3.0, 1.0, 3.0], values)
+    bands = sweep_table_xy('k', [0.0, 1.0], tables, 'frequency')['series']
+    expected = {'frequency_1': [math.nan, 1.0], 'frequency_2': [2.0, 3.0], 'frequency_3': [5.0, 4.5]}
+    checks.add('bands_joined_by_number', list(bands) == list(expected) and np.array_equal(
+        np.array(list(bands.values())), list(expected.values()), equal_nan=True),
+               {name: list(band) for name, band in bands.items()})
+    gaps = [(gap['below_band'], gap['from'], gap['to']) for gap in complete_band_gaps(tables)]
+    checks.add('complete_gaps', gaps == [(1, 1.0, 2.0), (2, 3.0, 4.5)], gaps)
 
 
 def _two_wave(y, period, forward, backward):
@@ -767,8 +793,9 @@ ANALYTIC_SELFTEST_CASES = (
                     'of an input interpolated onto a longer abscissa integrating over the overlap only, windowed '
                     'integral (interpolated edges) and max, polyfit / exp_fit / lorentz_fit of exact model curves '
                     '(1e-6), fwhm and argmax of a Lorentzian line, and a Gaussian far-field beam centred on 0 rad: '
-                    'argmax, fwhm (1 %), at a negative angle and a window across 0 (wrap-around). error = number of '
-                    'failed sub-checks, tolerance 0.',
+                    'argmax, fwhm (1 %), at a negative angle and a window across 0 (wrap-around); a table read in the '
+                    'row where another column is largest or smallest; the bands of a sweep joined by number and their '
+                    'complete gaps. error = number of failed sub-checks, tolerance 0.',
         specs=lambda: {},
         check=_check_analytic_calculus,
         max_wall_time=10.0),

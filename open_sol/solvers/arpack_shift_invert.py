@@ -862,6 +862,27 @@ class ArpackShiftInvertSolver:
             return self._shift_inertia(factor, operator, sigma), factor
         raise AssertionError('unreachable')
 
+    def own_count(self, pencil, sigma):
+        """ShiftInertia (or None: no count on this back end) of a real symmetric / Hermitian ShiftPencil at sigma by a
+        factorisation for the count alone, none kept: a Hermitian H = A + j B on a library (cuDSS, MUMPS, PARDISO: no
+        inertia of a complex factor) as the real symmetric [[A, -B], [B, A]], which has every eigenvalue twice and a
+        factor of the same size in bytes as the complex LU; else a counting host SuperLU."""
+        if pencil.dtype.kind == 'c' and self.factorization in CUDSS_FACTORIZATIONS + HOST_DIRECT_FACTORIZATIONS:
+            import scipy.sparse
+            shifted = pencil.operator(pencil.coefficients(None, float(sigma)))
+            doubled = canonical_csr(scipy.sparse.bmat([[shifted.real, -shifted.imag], [shifted.imag, shifted.real]],
+                                                      format='csr'), np.dtype(np.float64))
+            factor = self.factorize_host(doubled, real=True, symmetric=True)
+            try:
+                count = self._shift_inertia(factor, doubled, sigma)
+            finally:
+                release_factor(factor)
+            return None if count is None or count.n_below % 2 else ShiftInertia(count.sigma, count.n_below // 2,
+                                                                                count.exact)
+        if self.factorization in CUDSS_FACTORIZATIONS and self.fallback_factorization is None:
+            return None
+        return self._superlu_count(pencil, float(sigma))
+
     @timed(FACTORISE)
     def _superlu_count(self, pencil, sigma):
         """ShiftInertia (or None: a zero diagonal forced a pivot swap) of a Hermitian ShiftPencil at sigma by one counting

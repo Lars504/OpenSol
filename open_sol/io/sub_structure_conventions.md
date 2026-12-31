@@ -19,6 +19,8 @@ What a format holds is in the module headers and docstrings; for users: `describ
   in `_CSV_TEXT_KEYS` are never decoded, so a key whose text people write by hand belongs there.
 
 ## Run directories (`results_io.py`)
+- `running.json` (`io.run_status`) belongs to a run under way; `save_results` deletes it after writing summary.json. A
+  folder with both files holds the results of an EARLIER run: whoever reads results there says so.
 - Exports: a feature result with 'export_file' and 'export_text' is written into the run directory by `save_results`. A
   new file export uses these two keys, never a writer in a physics module, since physics never imports io.
   - Build the text through the shared function: Touchstone by `core.sparameters.sparameter_result`, SPICE by

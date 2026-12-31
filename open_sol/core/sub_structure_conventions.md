@@ -58,7 +58,7 @@ A new accepted sync joins this list.
   `grid_factor_entries`): no growth law with a fitted coefficient. The laws left (`host_lu_bytes`,
   `host_real_lu_bytes`, `host_element_lu_bytes`) hold for SuperLU's minimum degree order only, which no count covers.
 - Host bytes that live only in a part's own eigen search go to `MemoryEstimate.from_items(host_search_labels=...)`: the
-  searches of several physics run one after another, so `combine` counts the largest.
+  searches of several physics run one after another, so `combine` counts the largest. Kept modes are not among them.
 - core cannot price a cuDSS factor: the caller of `diffusion_system_estimate` adds
   `fem.diffusion.cudss_diffusion_estimate(input_copy=False)`.
 - There is no run-memory record on the cpu: tracing would slow the run. The build is traced (tracemalloc), and the

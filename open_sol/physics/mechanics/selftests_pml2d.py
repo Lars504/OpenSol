@@ -13,8 +13,8 @@ from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, 
                            StudySpec)
 from .selftests_fem import _BOX, _BOX_DENSITY, _BOX_H, _BOX_ORTHOTROPIC
 from .selftests_pml3d import (_BAR_CAVITY, _BAR_DENSITY, _BAR_E_CAVITY, _BAR_E_OUTSIDE, _BAR_LENGTH, _BAR_MODES,
-                              _BAR_PML_CELLS, _BAR_REFLECTION, _BAR_SIDE, _BAR_STEP, _FREQUENCY_TOLERANCE,
-                              _Q_TOLERANCE, _bar_expected)
+                              _BAR_PML_CELLS, _BAR_POISSON, _BAR_REFLECTION, _BAR_SIDE, _BAR_STEP,
+                              _FREQUENCY_TOLERANCE, _Q_TOLERANCE, _bar_expected, _bar_youngs)
 
 UM = 1e-6
 _SOLID = 'solid'
@@ -102,10 +102,11 @@ def _check_operator(_):
 
 
 # ---- solid_fem_pml_bar_radiation: the leaky Fabry-Perot bar of selftests_pml3d in plane strain ----
-# 2 x 0.1 um strip of 50 nm P2 triangles, nu = 0 (plane longitudinal waves need no lateral holds, so the free y sides of
-# the ring match the window's rollers): cavity A (E 100 GPa) on x < 1 um clamped at x_lo, then B (E 400 GPa: Z_A / Z_B =
-# 1 / 2) to 2 um and into a 16-layer elastic PML ring on x_hi (pml_cells 16, MeshSpec pml_layers 16, pml_reflection
-# 1e-4). tan(k_A L) = j r: omega_n = (c_A / L) (n pi + j atanh(r)), f_n = n c_A / (2 L), Q_n = n pi / (2 atanh r).
+# 2 x 0.1 um strip of 50 nm P2 triangles, nu = 0.25, Symmetry on y_lo and a Roller with continue_in_pml on y_hi, both
+# held in the ring too (plane longitudinal waves need that: a ring free there is another guide): cavity A (c11 100 GPa)
+# on x < 1 um clamped at x_lo, then B (c11 400 GPa: Z_A / Z_B = 1 / 2) to 2 um and into a 16-layer elastic PML ring on
+# x_hi (pml_cells 16, MeshSpec pml_layers 16, pml_reflection 1e-4). tan(k_A L) = j r: omega_n = (c_A / L) (n pi + j
+# atanh(r)), f_n = n c_A / (2 L), Q_n = n pi / (2 atanh r).
 # Bar constants, tolerances (f 2e-3, Q 3e-2) and _bar_expected: selftests_pml3d's.
 
 
@@ -117,18 +118,22 @@ def _elastic(youngs_modulus, poisson_ratio, density):
     return {'youngs_modulus': youngs_modulus, 'poisson_ratio': poisson_ratio, 'rho': density}
 
 
-def _bar_spec():
+def _bar_spec(poisson=_BAR_POISSON):
+    """The bar at a Poisson ratio, c11 kept (selftests_guided_modes: 0, where c_s = c / sqrt(2))."""
     settings = {'discretization': 'quadratic', 'target_frequency': 1.5 * _bar_expected()[0][0], 'pml_x_hi': True,
                 'pml_cells': _BAR_PML_CELLS, 'pml_reflection': _BAR_REFLECTION}
-    features = [FeatureSpec('clamp', 'fixed', ['x_lo']), FeatureSpec('sides', 'roller', ['y_lo', 'y_hi']),
+    features = [FeatureSpec('clamp', 'fixed', ['x_lo']), FeatureSpec('plane', 'symmetry', ['y_lo']),
+                FeatureSpec('guide', 'roller', ['y_hi'], {'continue_in_pml': True}),
                 FeatureSpec(_TABLE, 'resonance_table')]
     return ModelSpec(
         title='Self-test: leaky Fabry-Perot bar into a 2D elastic PML',
         domain=DomainSpec(size_x=_BAR_LENGTH, size_y=_BAR_SIDE),
         geometry=[_rectangle('cavity', 0.0, _BAR_CAVITY, _BAR_SIDE),
                   _rectangle('outside', _BAR_CAVITY, _BAR_LENGTH, _BAR_SIDE)],
-        materials=[MaterialSpec('soft', properties=_elastic(_BAR_E_CAVITY, 0.0, _BAR_DENSITY), selection=['cavity']),
-                   MaterialSpec('stiff', properties=_elastic(_BAR_E_OUTSIDE, 0.0, _BAR_DENSITY),
+        materials=[MaterialSpec('soft', properties=_elastic(_bar_youngs(_BAR_E_CAVITY, poisson), poisson, _BAR_DENSITY),
+                                selection=['cavity']),
+                   MaterialSpec('stiff',
+                                properties=_elastic(_bar_youngs(_BAR_E_OUTSIDE, poisson), poisson, _BAR_DENSITY),
                                 selection=['outside'])],
         physics=[PhysicsSpec(_SOLID, _SOLID_TYPE, settings=settings, features=features)],
         meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_BAR_STEP,
@@ -336,9 +341,11 @@ PML_2D_CASES = (
         specs=dict, check=_check_operator),
     SelfTestCase(
         name='solid_fem_pml_bar_radiation', label='Solid mechanics on triangles: PML radiation Q of a leaky bar',
-        description=('eigenfrequency study of solid_mechanics (P2 triangles of 50 nm, plane strain, nu 0) on a 2 x 0.1 '
-                     'um strip: a 1 um cavity (E 100 GPa) clamped at x_lo, then E 400 GPa (impedance ratio 1 / 2) into '
-                     'a 16-layer elastic PML ring on x_hi: the two lowest leaky modes against omega_n = (c_A / L) (n pi '
+        description=('eigenfrequency study of solid_mechanics (P2 triangles of 50 nm, plane strain, nu 0.25) on a 2 x '
+                     '0.1 um strip between a Symmetry plane (y_lo) and a Roller with continue_in_pml (y_hi), both '
+                     'held in the layer too: a 1 um cavity (c11 100 GPa) clamped at x_lo, then c11 400 GPa '
+                     '(impedance ratio 1 / 2) into a 16-layer elastic PML ring on x_hi: the two lowest '
+                     'leaky modes against omega_n = (c_A / L) (n pi '
                      f'+ j atanh(1 / 2)): f_n within {_FREQUENCY_TOLERANCE:g}, Q_n = n pi / (2 atanh(1 / 2)) within '
                      f'{_Q_TOLERANCE:g} (the 3D case solid_fem3d_pml_bar_radiation in 2D). measured = error in '
                      'tolerance units, tolerance 1.'),

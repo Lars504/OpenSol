@@ -54,6 +54,7 @@ import numpy as np
 from ...core import run_log
 from ...core.constants import C0
 from ...core.gpu_memory import format_bytes
+from ...core.run_log import modes_text
 from ...core.solve_method import WidestSearch
 from ...solvers.arpack_shift_invert import (LDLT_FACTORIZATIONS, ArpackShiftInvertSolver, arnoldi_basis_size,
                                             device_arnoldi_fits)
@@ -275,7 +276,15 @@ class EigenSolve:
     info: dict
 
     def summary(self):
-        """One line for the study log: resonances found, unknowns, wall times, factor size, ARPACK counts."""
+        """The result, for the study log: the resonances found and how far down the list is complete."""
+        info, searched = self.info, self.info.get('search')
+        found = (f"{len(self.resonances)} of {info['n_requested']} resonances near lambda = "
+                 f"{info['target_wavelength'] * 1e9:.6g} nm" if searched is None else
+                 f'{len(self.resonances)} resonances {search_text(searched)}')
+        return found + modes_text(self.resonances) + _completeness_text(info)
+
+    def solver_summary(self):
+        """How it was solved: unknowns, times, factor size, ARPACK counts, what was dropped, the second search."""
         info = self.info
         ordering = ' (nested dissection)' if info.get('nested_dissection') else ''
         factor = info.get('factor_text') or (f"SuperLU factorisation{ordering} {info['factor_seconds']:.3g} s, L + U "
@@ -289,16 +298,12 @@ class EigenSolve:
                   f"{info.get('min_region_fraction', 0.0):g} dropped" if info.get('region') else '')
         if info.get('min_q_factor'):
             region += f", {len(info['low_q_dropped'])} below Q = {info['min_q_factor']:g} left out"
-        searched = info.get('search')
-        found = (f"{len(self.resonances)} of {info['n_requested']} resonances near lambda = "
-                 f"{info['target_wavelength'] * 1e9:.6g} nm" if searched is None else
-                 f'{len(self.resonances)} resonances {search_text(searched)}')
-        return (f"{found}: {info['n_unknowns']:,} unknowns ({factor}; "
+        return (f"{info['n_unknowns']:,} unknowns ({factor}; "
                 f"eigs{arnoldi} {info['eigen_seconds']:.3g} s{widened}, {info['operator_applications']} operator "
                 f"applications, "
                 f"{info['eigenvalues_converged']} of {info['eigenvalues_requested']} eigenvalues, "
                 f"{info['pml_resonances_dropped']} PML resonances dropped{region}{rayleigh})"
-                + _completeness_text(info))
+                + _second_search_text(info))
 
 
 def _own_size(matrix):
@@ -929,16 +934,29 @@ def _release_factors(owned):
 
 # ---- completeness of a search (module header) ----
 def _completeness_text(info) -> str:
-    """End of EigenSolve.summary(): the second search and the frequency down to which the list is complete."""
-    if info.get('per_order'):   # body_of_revolution.merge_order_solves
-        texts = [(part['azimuthal_order'], _completeness_text(part)) for part in info['per_order']]
-        return ''.join(f'; m = {order}: {text[2:]}' for order, text in texts if text)
+    """End of EigenSolve.summary(): the frequency down to which the list is complete."""
+    return _text_per_order(info, lambda part: f"; {part['complete_text']}" if part.get('complete_text') else '')
+
+
+def _text_per_order(info, text_of) -> str:
+    """text_of(info), or of every azimuthal order (body_of_revolution.merge_order_solves) with its number."""
+    if not info.get('per_order'):
+        return text_of(info)
+    texts = [(part['azimuthal_order'], text_of(part)) for part in info['per_order']]
+    return ''.join(f'; m = {order}: {text[2:]}' for order, text in texts if text)
+
+
+def _second_search_text(info) -> str:
+    """End of EigenSolve.solver_summary(): the second search."""
+    return _text_per_order(info, _one_second_search_text)
+
+
+def _one_second_search_text(info) -> str:
     second = info.get('second_search')
-    text = '' if second is None else (
+    return '' if second is None else (
         f"; second search near lambda = {second['target_wavelength'] * 1e9:.6g} nm, because modes below the target "
         f"could be missing: {second['added']} added (factorisation {second['factor_seconds']:.3g} s, eigs "
         f"{second['eigen_seconds']:.3g} s, {second['operator_applications']} operator applications)")
-    return text + (f"; {info['complete_text']}" if info.get('complete_text') else '')
 
 
 def _theta_at(omega, shift) -> float:

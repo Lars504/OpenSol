@@ -26,7 +26,7 @@ from .crests import resonance_crests
 from .helium_cell import AREA_SOURCES, CELL_AREA, MEASURED_POINT, HeliumDose, dose_state, gas_deficit
 from .laws import STANDARD_GRAVITY, VanDerWaals, dispersion_wavenumber, pressure_deficit, reservoir_deficit
 from .solver import (ALPHA_ARRAY, FEW_ELEMENTS, FILLINGS, GAS_PRESSURE, HELIUM_DOSE, LOST_ELEMENTS, MEAN_THICKNESS,
-                     PRESSURE_RATIO, RESERVOIR_HEIGHT, VOLUME, Filling, HeliumState)
+                     NEAREST_ONLY, PRESSURE_RATIO, RESERVOIR_HEIGHT, VOLUME, Filling, HeliumState)
 
 FILM_TYPE_NAME, AXISYMMETRIC_TYPE_NAME = 'superfluid_film', 'superfluid_film_axisymmetric'
 SURFACE_TYPE_NAME = 'superfluid_film_3d'
@@ -41,6 +41,9 @@ DAMPING_FEATURES = (DAMPING_FEATURE, FILM_TEMPERATURE_FEATURE)
 LIGHT_DRIVE_FEATURE = 'light_drive'
 DRIVE_FEATURES = ('pressure_drive', HEAT_DRIVE_FEATURE, LIGHT_DRIVE_FEATURE)
 TENSOR_FEATURE = 'response_tensor'
+FILM_SEARCHES = ('nearest', 'band')           # PhysicsType.eigen_searches (solver.solve_eigenfrequencies_band)
+NEAREST_FEATURES = ('vortex_splitting', 'vortex_count', 'swing')      # = definition_vortices.SPLITTING_FEATURES (it
+                                              # imports this module): no band search with them
 MOTION_COUPLING = 'solid_superfluid_motion'           # = coupling.definitions_superfluid_motion's (not imported)
 _SOLID_OF = {AXISYMMETRIC_TYPE_NAME: 'solid_mechanics', SURFACE_TYPE_NAME: 'solid_mechanics_3d'}     # that it joins
 BY_TEMPERATURE, TYPED = 'by_temperature', 'typed'
@@ -614,10 +617,11 @@ def _resonance_table_result(session, solver, point, feature_spec, options):
         normalisation += '; zero-point thickness of a strip 1 m across'
     return {'kind': 'table', 'columns': list(units), 'units': list(units.values()), 'rows': rows,
             'normalisation': normalisation,
-            'target_frequency': solve.info['target_frequency'], 'selected_resonance': solver.selected_resonance,
+            'target_frequency': solve.info['target_frequency'], 'band': solve.info.get('band'),
+            'selected_resonance': solver.selected_resonance,
             'azimuthal_order': solver.azimuthal_order, 'crest_axis': '' if crests is None else crests.axis,
             'warnings': list(solve.info['warnings']),
-            **({'notes': solver.wall_notes()} if solver.wall_notes() else {})}
+            'notes': [text for text in (solve.info.get('searched_text'), *solver.wall_notes()) if text]}
 
 
 FILM_COLUMNS = (('part', '1'), ('area', 'm^2'), ('volume', 'm^3'), ('thickness_min', 'm'), ('thickness_mean', 'm'),
@@ -834,6 +838,11 @@ def wanted_resonances(study) -> int:
     return int(study.get('n_resonances') or study.get('n_mechanical_modes') or 1)
 
 
+def band_searched(study) -> bool:
+    """The study (its resolved settings) finds every wave of a band."""
+    return study.get('search') == 'band'
+
+
 def enabled(physics_spec, *names) -> list:
     """Enabled features of these types."""
     return [feature for feature in physics_spec.features if feature.enabled and feature.type in names]
@@ -921,6 +930,9 @@ def film_validation(vctx, physics_spec, values, order_m=0) -> list:
         if damped:
             issues.append(Issue('error', path, f"'{damped[0].name}' ({damped[0].type}) needs target_frequency > 0 in an "
                                                'eigen solve: at 0 Hz the damped film has relaxations, not waves'))
+    if waves and study in EIGEN_STUDIES and band_searched(study_values(vctx.spec, vctx.registry, vctx.parameters)):
+        issues += [Issue('error', feature_path(physics_spec, feature), NEAREST_ONLY)
+                   for feature in enabled(physics_spec, *NEAREST_FEATURES)[:1]]
     if waves and study == FREQUENCY_RESPONSE_STUDY and not (
             enabled(physics_spec, *DRIVE_FEATURES) or on_vibrating_solid(vctx, physics_spec)):
         issues.append(Issue('error', path, 'nothing drives the film: a frequency response study needs a '
@@ -1108,6 +1120,8 @@ def resolution_issues(vctx, physics_spec, values, path, order_m=0) -> list:
     study = study_values(vctx.spec, vctx.registry, vctx.parameters)
     wavenumber, wanted = 0.0, ''
     frequency = float(values['target_frequency']) if vctx.study_type in EIGEN_STUDIES else 0.0
+    if vctx.study_type in EIGEN_STUDIES and band_searched(study):
+        frequency = float(study['frequency_max'])
     if vctx.study_type == FREQUENCY_RESPONSE_STUDY and study:
         try:
             frequency = max(study_frequencies(study), default=float(values['target_frequency']))

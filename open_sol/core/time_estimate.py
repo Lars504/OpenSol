@@ -905,22 +905,36 @@ def _single_runs(label, record):
              'groups': [dict(group) for group in record['groups']]}]
 
 
-def time_check_warnings(record) -> list:
-    """Warning texts of a time_check record: an 'exact' count that differs, a seconds group whose measured / estimated
-    ratio leaves UNIT_RATIO_BAND (speed-ups as well as slow-downs). 'guess' counts never warn."""
-    messages = []
-    for item in record['items']:
-        measured, predicted = item['measured_count'], item['predicted_count']
-        if (item['count_kind'] == 'exact' and measured is not None
-                and abs(measured - predicted) > max(EXACT_COUNT_TOLERANCE * predicted, 1.0)):
-            messages.append(f"run time: {item['label']} ran {measured:.6g} {item['unit']}s, estimated "
-                            f"{predicted:.6g}")
-    low, high = UNIT_RATIO_BAND
+def time_check_deviations(record) -> list:
+    """Texts of what differs in a time_check record, the parts furthest off first: a seconds group whose measured /
+    estimated ratio leaves UNIT_RATIO_BAND (speed-ups as well as slow-downs), then every 'exact' count that differs.
+    'guess' counts are never told."""
+    (low, high), parts = UNIT_RATIO_BAND, []
     for group in record['groups']:
         ratio, measured = group['unit_ratio'], group['measured_seconds'] or 0.0
         if ratio is None or measured < MIN_CHECK_SECONDS or low <= ratio <= high:
             continue
         what = 'the rest of the study' if group['group'] == 'study' else ', '.join(group['items'])
-        messages.append(f"run time: {what} took {format_seconds(measured)}, estimated "
-                        f"{format_seconds(group['estimated_seconds'])} ({ratio:.2g}x)")
+        parts.append((abs(measured - group['estimated_seconds']),
+                      f"{what} took {format_seconds(measured)}, estimated "
+                      f"{format_seconds(group['estimated_seconds'])} ({ratio:.2g}x)"))
+    messages = [text for _, text in sorted(parts, key=lambda part: -part[0])]
+    for item in record['items']:
+        measured, predicted = item['measured_count'], item['predicted_count']
+        if (item['count_kind'] == 'exact' and measured is not None
+                and abs(measured - predicted) > max(EXACT_COUNT_TOLERANCE * predicted, 1.0)):
+            messages.append(f"{item['label']} ran {measured:.6g} {item['unit']}s, estimated {predicted:.6g}")
     return messages
+
+
+def time_check_text(record) -> str:
+    """The log line of a time_check record, one per run (a sweep: of all its values): the whole study, and the part
+    that differs most in seconds."""
+    ratio, deviations = record['total_ratio'], time_check_deviations(record)
+    text = (f"run time {format_seconds(record['study_seconds'])}, estimated "
+            f"{format_seconds(record['predicted_seconds'])}" + (f' ({ratio:.2g}x)' if ratio is not None else ''))
+    if deviations:
+        text += f'; furthest off: {deviations[0]}'
+        if len(deviations) > 1:
+            text += f' ({len(deviations) - 1} more in summary time_check)'
+    return text

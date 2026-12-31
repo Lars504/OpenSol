@@ -396,8 +396,9 @@ _TRI_SHIFT_TOLERANCE = 1e-7       # omega^2 / complex f of the tensioned / lossy
 _TRI_VELOCITY_TOLERANCE = 1e-6
 _TRI_EIGENVALUE_ROUNDOFF = 1e-9   # absolute omega^2 floor / longitudinal omega^2 (measured ~1.3e-10)
 
-# solid_guided_triangle_pml_bar: the leaky Fabry-Perot bar of selftests_pml2d (nu 0, clamped x_lo, rollers on y,
-# E 100 / 400 GPa, 16-layer PML on x_hi) at axial_wavenumber 0: the guided spectrum is plane strain plus antiplane, so beside the
+# solid_guided_triangle_pml_bar: the leaky Fabry-Perot bar of selftests_pml2d at nu 0 (clamped x_lo, y sides held along
+# y in window and ring, u_z free there, E 100 / 400 GPa, 16-layer PML on x_hi) at axial_wavenumber 0: the guided
+# spectrum is plane strain plus antiplane, so beside the
 # longitudinal leaky modes f_n = n c / (2 L) the shear ones f_n = n c_s / (2 L), c_s = c / sqrt(2) (nu 0: mu = E / 2),
 # both with Q_n = n pi / (2 atanh r) (the shear impedance ratio is the same 1 / 2); the 5 modes nearest 1.5 f_1 are S1,
 # L1, S2, L2, S3. The ring also holds a strongly damped PML mode of each polarisation (Q ~ 0.6, ~ 40 % of |u|^2 in the
@@ -626,7 +627,7 @@ def _check_triangle_rod(results_by_name):
 def _triangle_bar_spec():
     from dataclasses import replace
     from .selftests_pml2d import _bar_spec
-    spec = _bar_spec()
+    spec = _bar_spec(poisson=0.0)   # the closed form's shear speed c / sqrt(2)
     physics = spec.physics[0]
     return {'guided': replace(spec, title='Self-test: guided modes (k_z = 0) of a leaky bar into a 2D elastic PML',
                               physics=[replace(physics, settings=dict(physics.settings, axial_wavenumber=0.0))],
@@ -754,7 +755,7 @@ GUIDED_MODES_CASES = (
     SelfTestCase(
         name='solid_guided_triangle_pml_bar',
         label='Solid mechanics on triangles: guided modes into an elastic PML (leaky bar, k_z = 0)',
-        description='eigenfrequency study of the leaky Fabry-Perot bar of solid_fem_pml_bar_radiation (P2, nu 0, '
+        description='eigenfrequency study of the leaky Fabry-Perot bar of solid_fem_pml_bar_radiation at nu 0 (P2, '
                     'clamped x_lo, E 100 / 400 GPa, 16-layer PML on x_hi) with axial_wavenumber 0 and '
                     f'{_TRI_BAR_MODES + _TRI_BAR_EXTRA_MODES} modes about 1.5 f_1 (rows with Q below '
                     f'{_TRI_BAR_MIN_Q:g}, the ring\'s PML mode, dropped; 5 kept): the longitudinal leaky modes f_n = n c / (2 L) (n = 1, 2) '

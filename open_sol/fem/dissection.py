@@ -278,13 +278,17 @@ class MeshDissection:
             points = np.vstack([points, points[np.asarray(self._edges, dtype=np.int64)].mean(axis=1)])
         return cells, points, self.element_lowest()
 
-    def node_pairs(self, order) -> int:
-        """Factor entries of one triangle in node pairs for Lagrange elements of this order (1 or 2)."""
-        key = 2 if int(order) == 2 else 1
+    def pairs(self, element, order) -> int:
+        """node_pairs (element 'lagrange') / nedelec_pairs ('nedelec'), counted on first use."""
+        key = (element, 2 if int(order) == 2 else 1)
         if key not in self._pairs:
-            cells, points, lowest = self.node_cliques(order)
+            cells, points, lowest = (self.nedelec_cliques if element == 'nedelec' else self.node_cliques)(order)
             self._pairs[key] = element_dissection_pairs(cells, points, element_lowest=lowest)
         return self._pairs[key]
+
+    def node_pairs(self, order) -> int:
+        """Factor entries of one triangle in node pairs for Lagrange elements of this order (1 or 2)."""
+        return self.pairs('lagrange', order)
 
     def n_nedelec_sites(self, order) -> int:
         """Nedelec dof sites of the mesh: its edges (degree 1), edges and faces (degree 2 on tetrahedra) or edges and
@@ -314,8 +318,37 @@ class MeshDissection:
 
     def nedelec_pairs(self, order) -> int:
         """Factor entries of one triangle in dof-site pairs for Nedelec elements of this degree (nedelec_cliques)."""
-        key = ('nedelec', 2 if int(order) == 2 else 1)
-        if key not in self._pairs:
-            cells, sites, lowest = self.nedelec_cliques(order)
-            self._pairs[key] = element_dissection_pairs(cells, sites, element_lowest=lowest)
-        return self._pairs[key]
+        return self.pairs('nedelec', order)
+
+    def counted(self) -> dict:
+        """{(element, order): pairs} counted so far."""
+        return dict(self._pairs)
+
+
+class CountedPairs:
+    """What a MeshDissection has counted by now, for a thread that must not wait for a count (a GUI's): pairs that are
+    not there are None (direct_estimates.mesh_factor_entries: the figure from before the build) and asked of
+    `ask(element, order)` once."""
+
+    def __init__(self, dissection, ask):
+        self.digest, self.known = dissection.digest, dissection.counted()
+        self.n_nodes, self.n_nedelec_sites = dissection.n_nodes, dissection.n_nedelec_sites
+        self._ask, self._asked = ask, set()
+
+    def __eq__(self, other):
+        return isinstance(other, CountedPairs) and (other.digest, other.known) == (self.digest, self.known)
+
+    __hash__ = None
+
+    def pairs(self, element, order):
+        key = (element, 2 if int(order) == 2 else 1)
+        if key not in self.known and key not in self._asked:
+            self._asked.add(key)
+            self._ask(*key)
+        return self.known.get(key)
+
+    def node_pairs(self, order):
+        return self.pairs('lagrange', order)
+
+    def nedelec_pairs(self, order):
+        return self.pairs('nedelec', order)

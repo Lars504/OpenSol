@@ -200,6 +200,7 @@ class SolidMechanicsPhysics(DrivenPowerRecords, PhysicsDriveHooks, MultiShiftMod
         # False: the study the solid runs in never evaluates those couplings (a study outside OPTOMECHANICAL_STUDIES, or
         # a background solid of StudySpec.solved_physics), so it has no om_integrand (optomechanics.integrand_refusal)
         self.optomechanics_study = bool(optomechanics_study)
+        self._guided_loss = None   # (modal mass of the guided solve it belongs to, eta K at its k_z): guided_loss
         self.thermoelastic_dampings = {}   # feature name -> thermoelastic.ThermoelasticDamping (quality_from)
         self.electromechanical_couplings = []   # electromechanical.ElectromechanicalCoupling of the features
         self.quantum_features = []   # model.definition_quantum.QuantumFeatureRecord of mechanical_bath (apply order)
@@ -617,6 +618,16 @@ class SolidMechanicsPhysics(DrivenPowerRecords, PhysicsDriveHooks, MultiShiftMod
         return ModalPencil(stiffness, self.modal_mass, free, GUIDED_COMPONENTS, self.eigen_solver,
                            prolongation=prolongation, rigid_motions=rigid_motions,
                            axial_wavenumber=self.axial_wavenumber, bloch_text='' if bloch is None else bloch.text())
+
+    def guided_loss(self, eta):
+        """Host eta K of the last guided solve at its k_z for the window loss factors eta (bath.
+        tensor_resonance_quality: the guided pencil itself is undamped); kept for the other modes of that solve."""
+        if self._guided_loss is None or self._guided_loss[0] is not self.modal_mass:
+            system = self.system
+            lame_lambda, mu = (to_host(values).astype(np.float64) * eta for values in self._lame)
+            self._guided_loss = (self.modal_mass, guided_operators(
+                lame_lambda, mu, np.zeros_like(mu), system.dx_window, system.dy_window, self.axial_wavenumber)[0])
+        return self._guided_loss[1]
 
     def _guided_finish(self):
         """finish of the guided pencil: the group velocity of every mode (guided_modes.with_group_velocities) with

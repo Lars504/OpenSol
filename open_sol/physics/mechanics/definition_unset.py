@@ -130,5 +130,4 @@ BEAM_UNSET_VALUES = (   # the Euler-Bernoulli theory reads no Poisson ratio
     *FRAME_UNSET_VALUES[1:])
 VIBRATION_UNSET_VALUES = (   # magnetostrictive vibration
     _poisson_unset(), _loss_unset(lambda vctx, physics_spec, settings_values:
-                                  'warning' if vctx.study_type in (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY)
-                                  else ''))
+                                  'warning' if vctx.study_type == FREQUENCY_RESPONSE_STUDY else ''))   # modes: undamped

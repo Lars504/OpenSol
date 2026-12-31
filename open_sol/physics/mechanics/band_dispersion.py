@@ -34,8 +34,8 @@ import math
 import numpy as np
 
 TABLE_COLUMNS = ('resonance_number', 'frequency', 'wavenumber', 'group_velocity', 'dispersion_curvature', 'gvd_beta2',
-                 'relative_gap')
-TABLE_UNITS = ('1', 'Hz', 'rad/m', 'm/s', 'm^2/s', 's^2/m', '1')
+                 'relative_gap', 'band')   # band: counted from zero frequency (modal.MechanicalResonance.band)
+TABLE_UNITS = ('1', 'Hz', 'rad/m', 'm/s', 'm^2/s', 's^2/m', '1', '1')
 AXES = ('x', 'y', 'z')
 DEFAULT_DEGENERACY_TOLERANCE = 1e-6
 DEGENERACY_ITERATIONS = 6
@@ -289,6 +289,8 @@ def band_rows(solver, axis, tolerance, label) -> tuple:
             continue
         second = operators.curvature(full, reduced, eigenvalue, slope, factor)
         rows.append(row_head + [*_derivatives(eigenvalue, slope, second), gap])
+    for row, resonance in zip(rows, resonances):
+        row.append(math.nan if resonance.band is None else resonance.band)
     return rows, warnings
 
 

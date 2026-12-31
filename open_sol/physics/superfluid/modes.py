@@ -81,6 +81,8 @@ MOST_RELAXATIONS = 8           # so many are locked one by one with m > 1
 FEW_RESTARTS = 20              # of a search with m > 1: more mean a cluster of relaxations
 MULTIPLET_TOLERANCE = 1e-3     # relative distance of the first mode left out to the last kept: a cut multiplet
 MAX_COMPLETENESS_ROUNDS = 60
+TRUSTED_WIDTH = 0.9            # of a complete circle around the shift, taken on the real axis for damped waves
+WHOLE = 10 ** 9                # `beyond` of solve_film_modes: every further mode met
 # operator applications of a search and its completeness rounds per basis vector, by the number of fields, for estimates
 # and progress (seen: 5 to 10; 5 to 40, most where waves far above the target are asked for)
 APPLICATIONS_PER_BASIS = {2: 8.0, 3: 18.0}
@@ -148,11 +150,38 @@ class FilmModes:
     crowded: bool = False          # relaxations of a further field lie as near to the target as the farthest waves:
                                    # converged leaves out waves near 0 Hz and strongly damped ones (header)
     beyond: tuple = ()             # FilmModes behind the wanted ones, nearest first (solve_film_modes)
+    shift: float = 0.0             # [rad/s] sigma of the search
+    reach: float = 0.0             # [rad/s] |omega - shift| up to which every wave is in modes or beyond (beyond kept
+                                   # whole); 0: the search did not converge
+    seen_from: float = 0.0         # [rad/s] waves below it may be missing all the same (crowded)
 
     @property
     def frequencies(self) -> np.ndarray:
         """(k,) [Hz]."""
         return np.array([mode.frequency for mode in self.modes])
+
+    @property
+    def damped(self) -> bool:
+        return any(mode.omega.imag != 0.0 for mode in (*self.modes, *self.beyond))
+
+    def window(self, reach=None) -> tuple:
+        """(low, high) [rad/s] of the real axis within `reach` (None: all) of the shift, where nothing is missing;
+        damped waves, a circle in the complex plane: TRUSTED_WIDTH of it, for Q above least_quality()."""
+        width = (self.reach if reach is None else min(reach, self.reach)) * (TRUSTED_WIDTH if self.damped else 1.0)
+        return max(self.shift - width, self.seen_from), self.shift + width
+
+    def least_quality(self) -> float:
+        """Q above which window() is complete; 0 without damping."""
+        if not (self.damped and 0.0 < self.reach < math.inf):
+            return 0.0
+        return self.shift / (2.0 * self.reach * math.sqrt(1.0 - TRUSTED_WIDTH ** 2))
+
+    def listed_window(self) -> tuple:
+        """((low, high) [Hz] or None in which `modes` alone miss nothing, [Hz] of the nearest wave left out, if any)."""
+        left = [abs(mode.omega - self.shift) for mode in self.beyond[:1]]
+        low, high = self.window(min(left, default=None))
+        return (None if self.reach <= 0.0 else (low / (2.0 * math.pi), high / (2.0 * math.pi)),
+                [mode.frequency for mode in self.beyond[:1]])
 
 
 class SearchReport:
@@ -212,8 +241,54 @@ def solve_film_modes(film, target_frequency, n_modes=6, *, eigen_solver=None, re
         warnings.warn(f'{film.name}: {found}. Put target_frequency among the wanted ones or ask for fewer',
                       RuntimeWarning, stacklevel=2)
     return FilmModes(modes=tuple(modes), target_frequency=target_frequency, cut_multiplet=cut, converged=converged,
-                     crowded=search.crowded, beyond=tuple(more),
+                     crowded=search.crowded, beyond=tuple(more), shift=search.sigma,
+                     reach=search.reach if converged else 0.0, seen_from=search.seen_from if search.crowded else 0.0,
                      n_unknowns=system.size, operator_applications=eigen_solver.operator_applications - before)
+
+
+@dataclass(frozen=True, eq=False)
+class _BandMode:
+    """A FilmMode as fem.resonance_search merges the modes of several shifts."""
+    mode: FilmMode
+
+    @property
+    def omega(self) -> complex:
+        return self.mode.omega
+
+    @property
+    def field(self) -> np.ndarray:
+        return np.concatenate([self.mode.eta, self.mode.phi_amplitude])
+
+
+def solve_film_band(film, f_lo, f_hi, n_per_shift, max_modes, *, eigen_solver=None, report=None):
+    """(FilmModes, info) of every wave of a LinearFilm with f_lo <= f < f_hi [Hz], at most the lowest max_modes,
+    ascending: shifts whose complete windows (solve_film_modes, n_per_shift waves each) cover the band without a gap;
+    info of fem.resonance_search.solve_resonances_in_band: warnings, shifts, and searched [(low, high)] [Hz], in which
+    no wave is missing, least_quality, the Q above which that holds (0: undamped)."""
+    from ...fem.harmonic_resonances import HarmonicResonanceSolve
+    from ...fem.resonance_search import solve_resonances_in_band
+    searches = []
+
+    def solve_at(frequency, count):
+        found = solve_film_modes(film, frequency, count, eigen_solver=eigen_solver, report=report, beyond=WHOLE,
+                                 what=f'waves near {frequency:.4g} Hz')
+        searches.append(found)
+        inside = [_BandMode(mode) for mode in (*found.modes, *found.beyond)
+                  if abs(mode.omega - found.shift) <= found.reach]
+        return HarmonicResonanceSolve(inside, {'warnings': [], 'covered': found.window(),
+                                               'operator_applications': found.operator_applications})
+    solve = solve_resonances_in_band(solve_at, f_lo, f_hi, n_per_shift, max_modes,
+                                     covered=lambda solve: solve.info['covered'])
+    end = f_hi if len(solve.resonances) < max_modes else solve.resonances[-1].mode.frequency
+    edges, searched = [f_lo, *(edge for part in sorted(solve.info['unsearched']) for edge in part), end], []
+    for low, high in zip(edges[::2], edges[1::2]):
+        if min(high, end) > low:
+            searched.append((low, min(high, end)))
+    info = {**solve.info, 'searched': searched, 'least_quality': max(found.least_quality() for found in searches)}
+    return FilmModes(modes=tuple(resonance.mode for resonance in solve.resonances), target_frequency=math.nan,
+                     cut_multiplet=False, converged=not info['unsearched'], n_unknowns=searches[0].n_unknowns,
+                     operator_applications=info['operator_applications'],
+                     crowded=any(found.crowded for found in searches)), info
 
 
 class _Search:
@@ -227,6 +302,7 @@ class _Search:
         more = len(system.slices) > 2          # header "Further fields"
         self.positive, self.floor = (FIELD_FRACTION, ZERO_FRACTION * sigma) if more else (POSITIVE_FRACTION, 0.0)
         self.more_fields, self.crowded, self.seen_from = more, False, 0.0
+        self.reach = 0.0                       # |omega - sigma| within which the last round found nothing new
         # further fields: relaxations bar m > 1 (header); the largest m that may be tried, the pairs asked for with it
         self._behind, self._mirror, self._asked = False, np.inf, 1
         phi, eta = system.slices['phi'], system.slices['eta']
@@ -379,6 +455,7 @@ class _Search:
             if len(order) >= self.n_modes:
                 last = omega[order[self.n_modes - 1]]
                 reach = abs(last - self.sigma) + MULTIPLET_TOLERANCE * abs(last)
+            self.reach = reach
             if span.shape[1] >= limit:
                 complete = True
                 break

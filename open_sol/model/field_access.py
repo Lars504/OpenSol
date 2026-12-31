@@ -2,7 +2,7 @@
 reductions), implemented per kind by field_access_tensor, field_access_triangles and field_access_tetrahedra."""
 import itertools
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -62,6 +62,13 @@ class FieldAccess:
         self.view = view
         self.domain = view.domain
         self.domain_map = view.domain_map
+
+    def field_info(self, physics, component):
+        """FieldInfo of what is read now: with the scale of a shown mode (Session.show_mode_of)."""
+        info = self.view.renderer(physics).field_info(component)
+        scale = self.view.shown_modes.get(physics)
+        reference = '' if scale is None else scale.reference_of(component)
+        return replace(info, normalised=reference) if reference else info
 
     def _unsupported(self, what):
         raise ValueError(f'{what} is not available on a {self.domain.grid_kind} mesh')
@@ -134,6 +141,10 @@ class FieldAccess:
 
     def field_range(self, physics, component, plane):
         """Session.field_range; None: the cells of field() are the whole region of the field."""
+        return None
+
+    def cut_outside(self, physics, component, plane):
+        """Session.cut_outside; None: not known."""
         return None
 
     # ---- derived values ----
@@ -274,9 +285,7 @@ class ElementAccess(FieldAccess):
     def field_range(self, physics, component, plane):
         """Over the nodes of the window elements that hold the field (the renderer's field_elements), each element with
         its own values, or the centres of the elements; in 2D only for a field that part of the mesh holds."""
-        renderer = self.view.renderer(physics)
-        read = getattr(renderer, 'field_elements', None)
-        held = None if read is None else read(component)
+        renderer, held = self.view.renderer(physics), self._held_elements(physics, component)
         if self.domain.dimensions == 2 and (held is None or np.all(held)):
             return None
         window = self.domain.window_elements()
@@ -293,6 +302,15 @@ class ElementAccess(FieldAccess):
                 'abs_max_at': [float(value) for value in points(row)[place]],
                 'where': 'element nodes' if values.shape[1] > 1 else 'element centres',
                 'cut_outside': None if held is None else self._cut_misses(held, plane)}
+
+    def _held_elements(self, physics, component):
+        """Bool per element: those that hold the field (the renderer's field_elements); None: not known."""
+        read = getattr(self.view.renderer(physics), 'field_elements', None)
+        return None if read is None else read(component)
+
+    def cut_outside(self, physics, component, plane):
+        held = self._held_elements(physics, component) if self.domain.dimensions == 3 else None
+        return None if held is None else bool(self._cut_misses(held, plane))
 
     def _element_values(self, renderer, component, elements) -> tuple:
         """(values (m, n) of mesh elements (m,) at their nodes or centres, points(row) -> (n, d) [m] of one)."""

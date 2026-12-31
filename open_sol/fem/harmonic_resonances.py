@@ -26,6 +26,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ..core.run_log import modes_text
+
 PENCIL_KINDS = ('auto', 'real_symmetric', 'complex_symmetric', 'general')
 PML_RESONANCE_FRACTION = 0.5          # resonances with a larger energy share outside the window are PML modes
 SHIFT_RELATIVE_OFFSET = 1e-4          # sigma = omega_t^2 (1 + this) of the own factor (complex paths; as eigsh_shifted)
@@ -79,15 +81,9 @@ class HarmonicResonanceSolve:
     info: dict
 
     def summary(self) -> str:
-        """One line for the study log."""
+        """The result, for the study log."""
         info = self.info
-        widened = (f" in {info['widenings'] + 1} ARPACK passes (too few resonances: eigenpairs doubled)"
-                   if info.get('widenings') else '')
         label = f"{info['label']} " if info.get('label') else ''
-        region = (f", {info['region_resonances_dropped']} below the region energy fraction "
-                  f"{info.get('min_region_fraction', 0.0):g}" if info.get('region') else '')
-        rayleigh = (f", complex64 basis, Rayleigh quotients moved lambda by up to {info['rayleigh_change']:.2g}"
-                    if 'rayleigh_change' in info else '')
         if info.get('band') is not None:   # fem.resonance_search: several shifts
             low, high = info['band']
             expected = info.get('expected_count')
@@ -100,7 +96,18 @@ class HarmonicResonanceSolve:
         else:
             head = (f"{len(self.resonances)} of {info['n_requested']} {label}resonances near f = "
                     f"{info['target_frequency']:.6g} Hz")
-        return (f"{head}: {info['n_free']:,} free dofs ({info['pencil']} pencil, "
+        return head + modes_text(self.resonances)
+
+    def solver_summary(self) -> str:
+        """How it was solved: unknowns, times, memory, counts, what was dropped."""
+        info = self.info
+        widened = (f" in {info['widenings'] + 1} ARPACK passes (too few resonances: eigenpairs doubled)"
+                   if info.get('widenings') else '')
+        region = (f", {info['region_resonances_dropped']} below the region energy fraction "
+                  f"{info.get('min_region_fraction', 0.0):g}" if info.get('region') else '')
+        rayleigh = (f", complex64 basis, Rayleigh quotients moved lambda by up to {info['rayleigh_change']:.2g}"
+                    if 'rayleigh_change' in info else '')
+        return (f"{info['n_free']:,} free dofs ({info['pencil']} pencil, "
                 f"{info['factor']} factorisation {info['factor_seconds']:.3g} s, "
                 f"{info['factor_host_bytes'] / 2 ** 20:.4g} MiB; eigs {info['eigen_seconds']:.3g} s{widened}, "
                 f"{info['operator_applications']} operator applications, {info['eigenvalues_converged']} of "
@@ -122,6 +129,38 @@ def buckling_text(rates, cause='') -> str:
             f'vibrate in them (they grow as exp(rate x t), rate up to {max(rates):.4g} 1/s; the resonances listed are '
             'those of the unbuckled state). Cause: '
             + (cause or 'a compressive tension or prestress beyond the buckling load, or a negative stiffness'))
+
+
+def searched_text(ranges, above_q=0.0, beyond=(), counted=False, left_out=0) -> str:
+    """What a search for vibrations covered: ranges [(low, high)] [Hz] in which nothing is missing (for modes of Q above
+    above_q, 0: undamped), beyond: the nearest modes [Hz] found outside them and not listed; counted: checked by an
+    inertia count; left_out: modes of absorbing layers left out. '' when nothing is known."""
+    if not ranges:
+        return ''
+    parts = ' and '.join(f'up to f = {high:.6g} Hz' if low <= 0.0 else f'from f = {low:.6g} to {high:.6g} Hz'
+                         for low, high in ranges)
+    text = f'the list of vibrations is complete {parts}'
+    if counted:
+        text += ' (checked by a count)'
+    if above_q:
+        text += f' for modes of Q above {above_q:.2g}'
+    text += '; the search does not tell what vibrates outside'
+    if beyond:
+        text += f" (the next one it met, not listed: {', '.join(f'{frequency:.6g}' for frequency in beyond)} Hz)"
+    if left_out:
+        text += f'. {left_out} mode(s) that live in the absorbing layer are left out'
+    return text
+
+
+def merged_ranges(ranges) -> list:
+    """Overlapping (low, high) joined, ascending."""
+    joined = []
+    for low, high in sorted(ranges):
+        if joined and low <= joined[-1][1]:
+            joined[-1] = (joined[-1][0], max(joined[-1][1], high))
+        else:
+            joined.append((low, high))
+    return joined
 
 
 def merged_rates(shift_rates) -> list:

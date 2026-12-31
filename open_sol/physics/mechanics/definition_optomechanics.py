@@ -62,10 +62,12 @@ _PARAMS = (
                                                                           'measured.'),
     Param('mechanical_quality_factor', 'float', None, label='Mechanical quality factor', unit='1', min=0.0,
           min_exclusive=True, optional=True,
-          help='Q_m of every vibration mode for the brillouin_gain column (em_modes only); empty: NaN (the modal '
-               'analysis is undamped). Typical 100-1000 (silicon wires at room temperature).',
-          tip='Damping of the vibrations (quality factor), used only for the Brillouin gain of a waveguide mode; '
-              'empty leaves the gain out.'),
+          help='Q_m of every vibration mode: column mechanical_quality and brillouin_gain (em_modes only). Empty: the '
+               'Q the solid itself solves (mechanical_loss_factor of its materials, absorbing layers, gas films; inf '
+               'undamped, brillouin_gain NaN then). Typical 100-1000 (silicon wires at room temperature).',
+          tip='Damping of the vibrations (quality factor), used for the Brillouin gain of a waveguide mode.\n\n'
+              'Empty takes the damping of the solid: the mechanical loss factor of its materials and its absorbing '
+              'layers.'),
     Param('quality_from', 'str', '', label='Quality factor from damping feature',
           help='Name of a thermoelastic_damping feature of this solid whose per-mode q_total is Q_m instead of '
                "mechanical_quality_factor (set one of the two); '' = unused. Forward scattering, em_modes only.",
@@ -153,7 +155,9 @@ _DESCRIPTION = (
     f"{', '.join(OPTOMECHANICS_TABLE_COLUMNS)} (Hz, kg, m, rad/s/m, 1/m; g0 columns = g0 / 2 pi in Hz, signed, total "
     "= moving boundary + photoelastic); brillouin_gain [1/(W m)] = 2 Q_m |kappa|^2 / (omega m' Omega^2), m' = m_eff / "
     'length, kappa = d beta / d alpha (forward; scattering backward: see it), bulk limit g_B / area; em_modes with '
-    'mechanical_quality_factor or quality_from only, else NaN. Extras optical_physics, optical_mode, '
+    'a Q_m only, else NaN. Behind all other columns mechanical_quality, that Q_m (every kind of light): quality_from, '
+    'else mechanical_quality_factor, else the Q of the solid (mechanical_loss_factor, absorbing layers, gas films; '
+    'inf undamped). Extras optical_physics, optical_mode, '
     'optical_frequency, optical_wavelength, n_eff, n_group, length, mirror_factor, scattering, axial_wavenumber (None '
     'forward), normalisation, reference_node, optical_normalisation (the form used), optical_q_factor, notes; '
     'with more optical resonances in the same solve other_resonances: per other one number, wavelength [m], q_factor, '
@@ -610,11 +614,12 @@ def _validate(vctx, physics_spec, feature_spec, values):
                                                "normalised by their power (use 'automatic')"))
     else:
         if values.get('quality_from'):
-            issues.append(Issue('info', path, 'quality_from is read only with an em_modes optical physics (waveguide '
-                                              'Brillouin gain): brillouin_gain reads NaN here'))
+            issues.append(Issue('info', path, 'quality_from enters only the column mechanical_quality here: '
+                                              'brillouin_gain is that of a waveguide mode (em_modes) and reads nan'))
         if values.get('mechanical_quality_factor') is not None:
-            issues.append(Issue('info', path, 'mechanical_quality_factor is read only with an em_modes optical physics '
-                                              '(waveguide Brillouin gain): brillouin_gain reads NaN here'))
+            issues.append(Issue('info', path, 'mechanical_quality_factor enters only the column mechanical_quality '
+                                              'here: brillouin_gain is that of a waveguide mode (em_modes) and reads '
+                                              'nan'))
         if values['scattering'] == 'backward':
             issues.append(Issue('error', path, f"scattering backward needs an em_modes optical physics ('{name}' is "
                                                f'{optical.type}): the phonon k_z = 2 beta of a guided mode'))

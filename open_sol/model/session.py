@@ -11,9 +11,9 @@ from ..core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.gpu_memory import pool_used_bytes
 from ..core.model_check import model_check_of
 from ..core.solver_base import ResultNotApplicable, ResultNotSolved
-from .analytic import SEGMENT_SAMPLINGS, derived_curve_result, is_curve_source, result_value, split_key
+from .analytic import SEGMENT_SAMPLINGS, derived_curve_result, derived_names, is_curve_source, result_value, split_key
 from .definition_helpers import holds_azimuthal_order, ring_angle_conflict, run_export
-from .expressions import ExpressionError, compile_expression, evaluate_parameters, evaluate_scalar, referenced_names
+from .expressions import ExpressionError, compile_expression, evaluate_parameters, evaluate_scalar
 from .field_access import DISPLAY_MAX_PIXELS, sharp_corner_text
 from .field_access_tensor import LineAccess, MappedAccess, TensorAccess
 from .field_access_tetrahedra import TetrahedraAccess
@@ -21,6 +21,7 @@ from .field_access_triangles import TriangleAccess
 from .field_data import (PLANE_AXES, FieldData, LineProfile, VolumeData,  # noqa: F401 (re-exported)
                          analysis_data, blank_field, display_data)  # noqa: F401 (re-exported)
 from .geometry import domain_map
+from .mode_scale import mode_scale
 from .result_views import plain_scalars
 from .schema import FIELD_DERIVED_OPERATIONS, GLOBAL_DERIVED_OPERATION, output_field_names, scalar_output_names
 from .solver_hooks import ScalarFeature
@@ -203,6 +204,7 @@ class Session:
         self.snapshots = []
         self.keep_solutions = False         # snapshots keep Snapshot.solutions (study._run_built: RunControl's flag)
         self.live_selections = {}           # physics -> SelectedSolution it shows now (studies note each select)
+        self.shown_modes = {}               # physics -> mode_scale.ModeScale of the solved mode it shows
         self._cut_samples = spec.study.cut_samples   # the cut_samples property
         self.build_seconds = float(build_seconds)
         self.warnings = list(warnings)
@@ -434,6 +436,12 @@ class Session:
             self._renderers[physics] = renderer
         return renderer
 
+    def show_mode_of(self, physics):
+        """A study made `physics` show a solved mode: its fields are read as a shape of a given scale from now on."""
+        scale = mode_scale(self.spec.physics_by_name(physics).type)
+        if scale is not None:
+            self.shown_modes[physics] = scale
+
     def available_fields(self):
         """[(physics, FieldInfo)] of every renderable component of this study type (FieldInfo.requires_study), physics in
         build order."""
@@ -652,6 +660,13 @@ class Session:
         self._require_open()
         physics = self._owner(component, physics)
         return self._physics_view(physics).access.field_range(physics, component, plane)
+
+    def cut_outside(self, component, physics=None, plane=None):
+        """Whether the cut of field(plane=) of a 3D model passes through none of the elements that hold the field; None:
+        not known (tensor cells, or a renderer that does not tell)."""
+        self._require_open()
+        physics = self._owner(component, physics)
+        return self._physics_view(physics).access.cut_outside(physics, component, plane)
 
     def values_at(self, physics, field_name, points) -> np.ndarray:
         """float64 (n,) values of output field `field_name` of a physics at (n, d) model points [m] on its own mesh
@@ -927,7 +942,7 @@ def earlier_derived_names(spec, derived):
     index = next(index for index, other in enumerate(spec.derived_values) if other is derived)
     earlier = {other.name for other in spec.derived_values[:index]}
     try:
-        names = referenced_names(derived.expression)
+        names = derived_names(derived)
     except ExpressionError:
         return frozenset()
     return frozenset(names & earlier)

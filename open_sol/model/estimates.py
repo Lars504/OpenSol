@@ -7,7 +7,8 @@ from dataclasses import dataclass, field
 
 from .expressions import error_message, evaluate_parameters
 from .geometry import resolve_geometry
-from .meshing import MESH_ESTIMATE_ERRORS, awaits_built_mesh, estimate_memory, estimate_mesh, fitted_memory_estimate
+from .meshing import (MESH_ESTIMATE_ERRORS, awaits_built_mesh, estimate_memory, estimate_mesh, fitted_memory_estimate,
+                      with_built_counts)
 from .schema import get_registry, solver_backend
 
 MEMORY_OWNER = 'the memory estimate'           # internal_error_text owners of the stages (validate reports them)
@@ -78,6 +79,15 @@ def mesh_stage(spec, registry, inputs, name, report_internal=None) -> tuple:
         return estimate_mesh(spec, inputs.parameters, registry, name, inputs.shapes), None
     except Exception as exc:   # kept as the mesh's StageError: validate reports it at ('mesh', name)
         return None, stage_error(MESH_OWNER, exc, report_internal)
+
+
+def count_factor_pairs(spec, mesh_name, counts) -> None:
+    """Count the factor entries that the memory estimate of the model asks of the built mesh `mesh_name`
+    (meshing.built_mesh_counts: kept in their dissection): on the worker, so that a GUI's thread only reads them."""
+    estimates = estimate_model(spec, memory=False)
+    mesh = estimates.meshes.get(mesh_name)
+    if mesh is not None:
+        estimates.with_meshes({**estimates.estimated_meshes(), mesh_name: with_built_counts(mesh, counts)})
 
 
 @dataclass(frozen=True)

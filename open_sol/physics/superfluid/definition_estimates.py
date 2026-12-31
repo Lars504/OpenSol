@@ -9,24 +9,24 @@ import numpy as np
 from ...core import time_estimate as te
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
-                                     FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, host_lu_bytes, host_real_lu_bytes,
-                                     solver_item, window_cell_count)
+                                     FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, host_counted_lu_bytes,
+                                     host_lu_bytes, host_real_lu_bytes, solver_item, window_cell_count)
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...fem.diffusion import FEM_FILL_FACTOR, active_dofs, lagrange_entries_per_dof, painted_fraction
-from ...model.definition_helpers import (eigen_factorization, element_order, frequency_sweep_counts,
-                                         linear_solver_cudss, numpy_calls, plain_number, possible_material_names,
-                                         resolved_back_end)
+from ...model.definition_helpers import (eigen_factorization, eigen_search_counts, element_order,
+                                         frequency_sweep_counts, linear_host_direct_at, linear_solver_cudss,
+                                         numpy_calls, plain_number, possible_material_names, resolved_back_end)
 from ...model.definition_quantum import LIGHT_HEATING_FEATURE
 from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES,
                              QUANTUM_NOISE_STUDY, TIME_DEPENDENT_STUDY)
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, HOST_DIRECT_FACTORIZATIONS, arnoldi_basis_size
 from ...solvers.host_direct import host_direct_precision, solver_host_bytes, superlu_bytes_scale
 from ...solvers.solve_steps import PencilNotation, direct_solve_steps, frequency_sweep_steps, shift_invert_steps
-from ...solvers.direct_estimates import time_item_labels
+from ...solvers.direct_estimates import mesh_factor_entries, size_factor_entries, time_item_labels
 from .definition_common import (AXISYMMETRIC_TYPE_NAME, COUPLING_FEATURE, DAMPING_FEATURES, DRIVE_FEATURES,
                                 EIGEN_STUDIES, EVAPORATION_FEATURE, FILM_TEMPERATURE_FEATURE, LIGHT_DRIVE_FEATURE,
-                                MOTION_COUPLING, SURFACE_TYPE_NAME, TENSOR_FEATURE, _expected_film, coated_area,
-                                enabled, film_fields, helium_state, study_values, wanted_resonances)
+                                MOTION_COUPLING, SURFACE_TYPE_NAME, TENSOR_FEATURE, _expected_film, band_searched,
+                                coated_area, enabled, film_fields, helium_state, study_values, wanted_resonances)
 from .laws import dispersion_omega
 from .definition_filling import AUTOMATIC, filled_size
 from .definition_vortices import (COUNT_FEATURE, FEATURES as VORTEX_RESULTS, FLOW_FEATURES, MAKING_SPEEDS, MOTION_FEATURE,
@@ -67,6 +67,7 @@ _VECTORS, _STATIC_FACTOR = 'film vectors and shown wave', 'factor of the static 
 _SHAPES, WALL_ITEM = 'shapes of the vibrating solid (float64)', 'helium on the vibrating solid (shapes, forces)'
 _MODES_IN_TIME = 6                # wall_in_time: guess of the modes of a solid in a run in time, both partners
 _DRIVEN_SHAPES, _DRIVEN_VALUES = 15, 400   # driven_wall: vectors of the solid; values per point and drive for the force
+_BAND_WAVES = 'waves of the band (two fields each)'
 _LIGHT, LIGHT_ITEM = 'light on the film (samples and coupling)', 'coupling of the film waves to the light'
 _LIGHT_VALUES = 60               # float64 per quadrature point: complex fields, points, weights, sampling rows
 _OPTICAL_DEFORMATION = 'optical_deformation'     # = definition_optomechanics.DEFORMATION_FEATURE
@@ -100,7 +101,7 @@ class FilmSize:
     local (dofs per element), on_curve, bulk (dofs of the potential inside filled volumes)."""
 
     def __init__(self, settings_values, mesh, context):
-        self.order = element_order(settings_values)
+        self.mesh, self.order = mesh, element_order(settings_values)
         self.fields = film_fields(context.physics_spec)
         solid = mesh.kind == TETRAHEDRON_MESH
         self.bulk = 0
@@ -139,6 +140,23 @@ class FilmSize:
         """Of the wave system: every field at every point, and the potential inside filled volumes."""
         return self.fields * self.points + self.bulk
 
+    def factor_entries(self, points, waves=False) -> float:
+        """Entries of one triangle of a MUMPS / PARDISO factor (nested dissection) over `points` of the film; waves:
+        every field there and the filled volumes: banded on a curve, counted on a planar mesh, on the faces of a solid that of
+        a square, in filled volumes of a cube (a cross-section: a square) with as many vertices."""
+        fields = self.fields if waves else 1
+        if self.on_curve:
+            entries = float(_CURVE_BAND_ENTRIES * fields * points)
+        elif self.mesh.kind == TRIANGLE_MESH:
+            entries = mesh_factor_entries(self.mesh, self.order, fields * points, fields)
+        else:
+            entries = size_factor_entries(points / (4.0 if self.order == 2 else 1.0), self.order, fields)
+        if waves and self.bulk:
+            dimensions = 3 if self.mesh.kind == TETRAHEDRON_MESH else 2
+            entries += size_factor_entries(self.bulk / (2.0 ** dimensions if self.order == 2 else 1.0), self.order,
+                                           dimensions=dimensions)
+        return entries
+
 
 def surface_counts(mesh, area, order) -> tuple:
     """(faces, points) of a film of that area [m^2] on an estimated tetrahedron mesh, at its smallest element size."""
@@ -154,22 +172,29 @@ def _factor_bytes(size, unknowns, complex_values) -> int:
     return int(FEM_FILL_FACTOR * (host_lu_bytes if complex_values else host_real_lu_bytes)(unknowns))
 
 
-def _pencil_factor_bytes(size, damped, solvers) -> int:
-    """The factor of the wave search on the library that the run takes; MUMPS / PARDISO: with its operator copies."""
-    library, superlu = eigen_factorization(solvers, size.unknowns, not damped), _factor_bytes(size, size.unknowns, damped)
+def _library_factor_bytes(size, points, library, complex_values=False, symmetric=True, waves=False) -> int:
+    """_factor_bytes over `points` of the film (waves: of the wave system) on the `library` that the run takes: MUMPS /
+    PARDISO with their counted fill and what they keep beside the factor."""
+    unknowns = size.unknowns if waves else points
     if library not in HOST_DIRECT_FACTORIZATIONS:
-        return superlu
-    return int(superlu * superlu_bytes_scale(library, symmetric=not damped, complex_values=damped)) + solver_host_bytes(
-        size.unknowns, size.fields ** 2 * size.entries, complex_values=damped, symmetric=not damped,
-        mixed=host_direct_precision(library) == 'mixed')
+        return _factor_bytes(size, unknowns, complex_values)
+    entries = size.entries * points / size.points
+    if waves:
+        entries = size.fields ** 2 * entries + (_BULK_ENTRIES[size.order] * size.bulk if size.bulk else 0)
+    values = host_counted_lu_bytes(size.factor_entries(points, waves), unknowns) * (
+        1.0 if complex_values else FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES)
+    return int(values * superlu_bytes_scale(library, symmetric=symmetric, complex_values=complex_values)
+               ) + solver_host_bytes(unknowns, entries, complex_values=complex_values, symmetric=symmetric,
+                                     mixed=host_direct_precision(library) == 'mixed')
 
 
 def _pairs(settings_values, context) -> int:
     """Eigenpairs modes._Search asks for first."""
-    wanted = wanted_resonances(study_values(context.spec, context.registry, context.parameters))
+    study = study_values(context.spec, context.registry, context.parameters)
+    wanted = wanted_resonances(study)
     if enabled(context.physics_spec, *SPLITTING_FEATURES):                                       # the larger search, at rest
         wanted += _EXTRA_MODES
-    return (1 if settings_values['target_frequency'] > 0.0 else 2) * wanted + EXTRA_PAIRS
+    return (1 if settings_values['target_frequency'] > 0.0 or band_searched(study) else 2) * wanted + EXTRA_PAIRS
 
 
 def _damped(context) -> bool:
@@ -383,6 +408,11 @@ def memory_estimate(settings_values, mesh, context) -> MemoryEstimate:
     """Host: geometry, matrices, factors and basis; device: the element fields only (a cuDSS factor is not booked: the
     host size of the same factor stands for it)."""
     size, study = FilmSize(settings_values, mesh, context), context.spec.study.type
+
+    def linear_bytes(points, **of_factor):
+        """_library_factor_bytes of the 'linear' role."""
+        unknowns = size.unknowns if of_factor.get('waves') else points
+        return _library_factor_bytes(size, points, linear_host_direct_at(context, unknowns), **of_factor)
     waves, damped = _solves_modes(context) or study == FREQUENCY_RESPONSE_STUDY, _damped(context)
     grid = int(mesh.n_elements) if mesh.kind == TRIANGLE_MESH else int(mesh.n_cells)
     static_factor = solver_item('linear', _STATIC_FACTOR)
@@ -392,7 +422,7 @@ def memory_estimate(settings_values, mesh, context) -> MemoryEstimate:
              * size.elements * (2 if waves and size.on_curve else 1)),
             (_MATRICES, matrices * FLOAT64_CSR_ENTRY_BYTES * (2 if damped and waves else 1)),
             (_VECTORS, 12 * COMPLEX128_BYTES * size.points),
-            (static_factor, _factor_bytes(size, size.points, False))]
+            (static_factor, linear_bytes(size.points))]
     if size.bulk and waves:
         host.append((_BULK_ITEM, 4 * _BULK_ENTRIES[size.order] * size.bulk * FLOAT64_CSR_ENTRY_BYTES))
     names = {'static': static_factor}
@@ -401,7 +431,7 @@ def memory_estimate(settings_values, mesh, context) -> MemoryEstimate:
         flows = 1 if not moving or _on_solid(context) else (
             4 if _light_in_time(context) else 2)                                   # + FlowDivergence, + 2 of FlowShift
         host.append((solver_item('linear', _FLOW_FACTOR),
-                     flows * _factor_bytes(size, _flow_points(size, context), False)))
+                     flows * linear_bytes(_flow_points(size, context))))
         if _over_solid(context):
             host.append((solver_item('linear', _CHART_FACTOR), _factor_bytes(size, 2 * size.elements + 3, False)))
     if _solves_modes(context):
@@ -409,9 +439,15 @@ def memory_estimate(settings_values, mesh, context) -> MemoryEstimate:
         basis = arnoldi_basis_size(pairs, size.unknowns)
         names['factor'] = solver_item('eigen', 'factor of the film pencil')
         names['basis'] = solver_item('eigen', 'basis vectors')
-        host += [(names['factor'], _pencil_factor_bytes(size, damped, context.solvers)),
+        host += [(names['factor'], _library_factor_bytes(
+                     size, size.points, eigen_factorization(context.solvers, size.unknowns, not damped),
+                     complex_values=damped, symmetric=not damped, waves=True)),
                  (names['basis'], (basis + 2 * pairs) * size.unknowns
                   * (COMPLEX128_BYTES if damped else FLOAT64_BYTES))]
+        search = study_values(context.spec, context.registry, context.parameters)
+        if band_searched(search):                # modes.solve_film_band keeps the waves of every shift
+            host.append((_BAND_WAVES, int(search['max_resonances']) * size.unknowns
+                         * (COMPLEX128_BYTES if damped else FLOAT64_BYTES)))
         heated = _heated_solid(context, mesh)
         if heated:
             names['warm'] = solver_item('eigen', _WARM_FACTOR)
@@ -425,7 +461,8 @@ def memory_estimate(settings_values, mesh, context) -> MemoryEstimate:
         solid = _driven_solid(context, mesh)
         films = _driven_cases(context)[0] if solid else 1
         heated = _heated_solid(context, mesh)
-        host.append((names['factor'], films * _factor_bytes(size, size.unknowns, damped) if heated < 2 else
+        host.append((names['factor'], films * linear_bytes(
+                         size.points, complex_values=damped, symmetric=not damped, waves=True) if heated < 2 else
                      _heated_factor_bytes(size.unknowns + heated, heated, mesh)))
         if solid:
             host.append((_SHAPES, 2 * _DRIVEN_SHAPES * solid * FLOAT64_BYTES))
@@ -435,7 +472,7 @@ def memory_estimate(settings_values, mesh, context) -> MemoryEstimate:
         host += [(_STEP_BLOCKS, 14 * FLOAT64_BYTES * size.elements * size.local ** 2
                   + 8 * FLOAT64_CSR_ENTRY_BYTES * size.entries),
                  (names['factor'], 2 * _BAND_ROWS * FLOAT64_BYTES * size.unknowns if size.on_curve
-                  else _factor_bytes(size, size.unknowns, False))]
+                  else linear_bytes(size.points, symmetric=False, waves=True))]
         heated = _heated_solid(context, mesh) if _light_in_time(context) else 0
         if heated > 1:
             names['solid'] = _SOLID_FACTOR
@@ -449,7 +486,10 @@ def memory_estimate(settings_values, mesh, context) -> MemoryEstimate:
         method = SolveMethod((*_static_steps(size, names, context, last=True),), set_up=_set_up(size), **_teaching())
     return MemoryEstimate.from_items(((f'film element state ({len(STATE_FIELD_NAMES)} x float32)',
                                        len(STATE_FIELD_NAMES) * FLOAT32_BYTES * grid),),
-                                     host_items=tuple(host), methods=(method,))
+                                     host_items=tuple(host), methods=(method,),
+                                     # released by the end of the search for waves
+                                     host_search_labels=[names[name] for name in ('factor', 'basis', 'warm')
+                                                         if name in names and _solves_modes(context)])
 
 
 def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
@@ -547,12 +587,13 @@ def time_estimate(settings_values, mesh, context) -> te.TimeEstimate:
             study == QUANTUM_NOISE_STUDY and _ring_flow(context) and _flowing(context) and any(
                 isinstance(feature.params, dict) and feature.params.get('scattering') == 'counter_propagating'
                 for feature in enabled(context.physics_spec, COUPLING_FEATURE)))
-        searches, wanted = 1.0 + split + against, float(wanted_resonances(
-            study_values(context.spec, context.registry, context.parameters)))
+        shift_work, wanted = eigen_search_counts(context)            # one search per shift of a band
+        searches = (1.0 + split + against) * shift_work['solves']
         parts.append(context.solver_work(
             'eigen', unknowns=float(size.unknowns), nnz=float(size.fields ** 2 * size.entries),
             value_bytes=16 if _damped(context) else 8, applications_per_basis=APPLICATIONS_PER_BASIS[size.fields],
             eigenpairs=_pairs(settings_values, context), solves=searches, factorizations=searches,
+            factorizations_kind=shift_work['factorizations_kind'],
             symmetric=not _damped(context),
             **{**common, 'solve_scale': scale * (1.0 if size.on_curve else _FILLED_NODES[size.fields])},
             **({} if cudss else {'backend': 'cpu'})))
@@ -777,7 +818,11 @@ def _warm_step(names) -> tuple:
 def _eigen_method(settings_values, context, size, names) -> SolveMethod:
     target = float(settings_values['target_frequency'])
     wanted = wanted_resonances(study_values(context.spec, context.registry, context.parameters))
+    study = study_values(context.spec, context.registry, context.parameters)
     asked = f'the {wanted} nearest {target:.6g} Hz' if target > 0.0 else f'the {wanted} lowest'
+    if band_searched(study):
+        asked = (f"every wave from {study['frequency_min']:.6g} to {study['frequency_max']:.6g} Hz, {wanted} around "
+                 'each of several shifts until their windows cover the range')
     eigen, damped = (context.solvers or {}).get('eigen'), _damped(context)
     search = MethodStep(
         'transform', f'What is searched: {asked}',

@@ -3,9 +3,12 @@ union of the resonances nearest several targets, and every resonance of a freque
 callable; merged, frequency order. Host numpy."""
 # solve_at(target_frequency [Hz], n) -> HarmonicResonanceSolve (resonances nearest the target first, info as
 # harmonic_resonances); count_below(lambda) -> eigenvalues below lambda = omega^2 (Sylvester inertia of a real symmetric
-# pencil) or None. Merge: by Re omega; a cluster within MERGE_TOLERANCE x |omega^2| keeps only the fields independent of
-# those kept (residual above DUPLICATE_RESIDUAL relative, Hermitian inner products: two shifts give the same mode up to
-# a phase), nearest-shift first, so degenerate pairs survive and duplicates go. Band (f_lo <= Re f < f_hi, half-open as
+# pencil) or None. Merge (linked_clusters, independent_members, also of physics/mechanics/modal): a cluster linked by
+# steps within MERGE_TOLERANCE x |omega^2| keeps only the fields independent of those kept (residual above
+# DUPLICATE_RESIDUAL relative, Hermitian inner products), so degenerate pairs survive and duplicates go. Of a nearly
+# degenerate set every shift may return other mixtures, one with too few pairs a single mixture of all: hence the test
+# against the whole span of the kept ones, a cluster much wider than the splitting that the eigen solver resolves, and
+# first the shift that met most of the set. Band (f_lo <= Re f < f_hi, half-open as
 # the inertia count): shifts march upward from f_lo; a shift trusts |Re omega - omega_s| out to its farthest kept
 # resonance and the next shift sits at the covered edge (windows overlap by about half); a window starting above the
 # covered edge leaves a gap, filled by a shift at its middle (at most MAX_GAP_SHIFTS); with count_below the merged
@@ -23,7 +26,7 @@ import numpy as np
 
 from .harmonic_resonances import HarmonicResonanceSolve, buckling_text, merged_rates
 
-MERGE_TOLERANCE = 1e-6         # |omega_i^2 - omega_j^2| <= this x |omega^2|: one cluster of the merge
+MERGE_TOLERANCE = 1e-5         # |omega_i^2 - omega_j^2| <= this x |omega^2|: one cluster of the merge
 DUPLICATE_RESIDUAL = 1e-3      # a cluster field whose part outside the kept ones is below this (relative): a duplicate
 BAND_SHIFTS_PER_SLICE = 4      # marching budget: this x ceil(max_resonances / n_per_slice) shifts (+ MAX_GAP_SHIFTS)
 MAX_GAP_SHIFTS = 8             # shifts filling uncovered gaps, per band solve
@@ -46,8 +49,8 @@ def solve_resonances_at_targets(solve_at, target_frequencies, n_per_target, same
     if not targets:
         raise ValueError('the resonance search needs at least one target frequency')
     solves = [solve_at(target, n_per_target) for target in targets]
-    candidates = [(resonance, abs(resonance.omega.real - 2.0 * math.pi * target))
-                  for target, solve in zip(targets, solves) for resonance in solve.resonances]
+    candidates = [(resonance, abs(resonance.omega.real - 2.0 * math.pi * target), number)
+                  for number, (target, solve) in enumerate(zip(targets, solves)) for resonance in solve.resonances]
     info = _combined_info(solves, started, [])
     info.update(targets=targets, shifts=len(targets))
     return HarmonicResonanceSolve(resonances=merged_resonances(candidates, same), info=info)
@@ -83,7 +86,8 @@ def solve_resonances_in_band(solve_at, f_lo, f_hi, n_per_slice, max_resonances, 
         solves.append(solve)
         shift_frequencies.append(omega_shift / (2.0 * math.pi))
         distances = [abs(resonance.omega.real - omega_shift) for resonance in solve.resonances]
-        candidates.extend(zip(solve.resonances, distances))
+        candidates.extend((resonance, distance, len(solves) - 1)
+                          for resonance, distance in zip(solve.resonances, distances))
         return max(distances) if distances else 0.0
 
     def merged_in_band():
@@ -207,31 +211,69 @@ def _band_count(count_below, omega_lo, omega_hi):
     return int(upper) - int(lower)
 
 
-def merged_resonances(candidates, same=None):
-    """[(resonance with omega and field, distance to its shift)] -> resonances in Re omega order, each cluster reduced
-    to its independent fields (nearest-shift first); same: (MERGE_TOLERANCE, DUPLICATE_RESIDUAL) unless given."""
-    tolerance, duplicate = (MERGE_TOLERANCE, DUPLICATE_RESIDUAL) if same is None else same
-    clusters = []
-    for resonance, distance in sorted(candidates, key=lambda item: item[0].omega.real):
-        if clusters:
-            previous = clusters[-1][-1][0].omega
-            if abs(resonance.omega ** 2 - previous ** 2) <= tolerance * max(abs(resonance.omega) ** 2, _TINY):
-                clusters[-1].append((resonance, distance))
-                continue
-        clusters.append([(resonance, distance)])
+def linked_clusters(values, tolerance) -> list:
+    """Index lists of the complex values linked by steps |a - b| <= tolerance x |a|, ascending in the real part."""
+    clusters, values = [], [complex(value) for value in values]
+    for index in sorted(range(len(values)), key=lambda item: values[item].real):
+        value = values[index]
+        reach = tolerance * max(abs(value), _TINY)
+        joined, first = [index], len(clusters)
+        while first and value.real - max(values[item].real for item in clusters[first - 1]) <= reach:
+            first -= 1
+        apart = []
+        for cluster in clusters[first:]:
+            if any(abs(value - values[item]) <= reach for item in cluster):
+                joined = cluster + joined
+            else:
+                apart.append(cluster)
+        clusters[first:] = [*apart, joined]
+    return clusters
+
+
+def independent_members(vectors, norms, shifts, distances, inner, duplicate) -> list:
+    """[(index, unit direction)] of the members of one cluster that are independent of those kept before: the part
+    outside their span is more than `duplicate` of the vector. First the shift that met most members (then the nearest
+    one), of one shift the member with the largest part outside. inner(left, right): Hermitian inner product."""
+    def norm(vector):
+        return math.sqrt(max(float(np.real(inner(vector, vector))), 0.0))
+    groups = {}
+    for index, shift in enumerate(shifts):
+        groups.setdefault(shift, []).append(index)
     kept = []
-    for cluster in clusters:
-        basis = []
-        for resonance, _ in sorted(cluster, key=lambda item: item[1]):
-            field = np.asarray(resonance.field, dtype=np.complex128).ravel()
-            residual = field.copy()
-            for direction in basis:
-                residual -= direction * np.vdot(direction, residual)
-            size, original = float(np.linalg.norm(residual)), float(np.linalg.norm(field))
-            if not size > duplicate * original:
-                continue
-            basis.append(residual / size)
-            kept.append(resonance)
+    for group in sorted(groups.values(), key=lambda group: (-len(group), min(distances[index] for index in group))):
+        outside = {}
+        for index in group:
+            residual = vectors[index]
+            for _, direction in kept:
+                residual = residual - direction * inner(direction, residual)
+            outside[index] = residual, norm(residual) if kept else norms[index]
+        while outside:
+            index = max(outside, key=lambda item: outside[item][1] / max(norms[item], _TINY))
+            residual, size = outside.pop(index)
+            if not size > duplicate * norms[index]:
+                break
+            direction = residual / size
+            kept.append((index, direction))
+            for other, (residual, _) in outside.items():
+                residual = residual - direction * inner(direction, residual)
+                outside[other] = residual, norm(residual)
+    return kept
+
+
+def merged_resonances(candidates, same=None):
+    """[(resonance with omega and field, distance to its shift, number of the shift)] -> resonances in Re omega order,
+    each cluster reduced to its independent fields; same: (MERGE_TOLERANCE, DUPLICATE_RESIDUAL) unless given."""
+    tolerance, duplicate = (MERGE_TOLERANCE, DUPLICATE_RESIDUAL) if same is None else same
+    kept = []
+    for cluster in linked_clusters([resonance.omega ** 2 for resonance, _, _ in candidates], tolerance):
+        members = [candidates[index] for index in cluster]
+        if len(members) > 1:
+            fields = [np.asarray(resonance.field, dtype=np.complex128).ravel() for resonance, _, _ in members]
+            found = independent_members(fields, [float(np.linalg.norm(field)) for field in fields],
+                                        [shift for _, _, shift in members], [distance for _, distance, _ in members],
+                                        np.vdot, duplicate)
+            members = [members[index] for index, _ in found]
+        kept.extend(resonance for resonance, _, _ in members)
     kept.sort(key=lambda resonance: resonance.omega.real)
     return kept
 

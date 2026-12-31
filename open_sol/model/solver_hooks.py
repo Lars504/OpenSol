@@ -83,11 +83,17 @@ class EigenProgressSolver(Protocol):
 
 
 @runtime_checkable
-class MultiShiftEigenSolver(Protocol):
-    """Optional on an EigenfrequencySolver (eigenfrequency search 'targets' / 'band'): the union of the n nearest each
-    target [Hz], or every resonance in [f_lo, f_hi] [Hz]; both set eigen_solve (frequency order) like the single solve."""
-    def solve_eigenfrequencies_targets(self, n_resonances, target_frequencies): ...
+class BandEigenSolver(Protocol):
+    """Optional on an EigenfrequencySolver (search 'band'): every resonance in [f_lo, f_hi] [Hz]; sets eigen_solve
+    (frequency order) like the single solve."""
     def solve_eigenfrequencies_band(self, f_lo, f_hi, n_per_slice, max_resonances): ...
+
+
+@runtime_checkable
+class MultiShiftEigenSolver(BandEigenSolver, Protocol):
+    """A BandEigenSolver that also serves search 'targets': the union of the n nearest each target [Hz], frequency
+    order."""
+    def solve_eigenfrequencies_targets(self, n_resonances, target_frequencies): ...
 
 
 @runtime_checkable

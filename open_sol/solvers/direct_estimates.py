@@ -418,27 +418,33 @@ _LAYER_UNKNOWNS = {('lagrange', 1): {2: 1.0, 3: 1.0}, ('lagrange', 2): {2: 2.0, 
                    ('nedelec', 1): {2: 1.0, 3: 3.0}, ('nedelec', 2): {2: 2.0, 3: 10.0}}
 
 
+def size_factor_entries(vertices, order, components=1, element='lagrange', dimensions=2) -> float:
+    """grid_factor_entries of a finite element operator on a square / cube of so many mesh vertices: its separators are
+    layers of element faces (_LAYER_UNKNOWNS)."""
+    layer = _LAYER_UNKNOWNS[element, 2 if int(order) == 2 else 1][dimensions] * components
+    return grid_factor_entries(max(float(vertices), 1.0), dimensions) * layer ** 2
+
+
 def mesh_factor_entries(mesh, order, unknowns, components=1, element='lagrange', periodic=()) -> float:
     """Entries of one factor triangle (diagonal included) of a finite element operator of `unknowns` factorised dofs on
     a triangle / tetrahedron MeshEstimate, components per Lagrange node or a 'nedelec' field of degree `order`:
     counted on the built mesh (MeshEstimate.dissection: site pairs x dofs per site^2 x the factored share of its
-    dofs), before the build the box nested dissection of a square / cube of its vertices whose separators are layers of
-    element faces (_LAYER_UNKNOWNS). periodic: a bool per axis, True for one closed on itself (periodic_fill_ratio)."""
+    dofs), before the build size_factor_entries of its vertices. periodic: a bool per axis, True for one closed on
+    itself (periodic_fill_ratio)."""
     order = 2 if int(order) == 2 else 1
     ratio = periodic_fill_ratio(mesh.extent, mesh.n_nodes, tuple(periodic)) if any(periodic) else 1.0
     dissection = getattr(mesh, 'dissection', None)
-    if dissection is None:
-        dimensions = 3 if mesh.kind == TETRAHEDRON_MESH else 2
-        layer = _LAYER_UNKNOWNS[element, order][dimensions] * components
-        vertices = max(float(mesh.n_nodes), 1.0)
-        entries = grid_factor_entries(vertices, dimensions) * layer ** 2
+    pairs = None if dissection is None else dissection.pairs(element, order)   # None: a GUI, not counted yet
+    if pairs is None:
+        entries = size_factor_entries(mesh.n_nodes, order, components, element,
+                                      3 if mesh.kind == TETRAHEDRON_MESH else 2)
         full = _mesh_dofs(mesh, order, components, element)
     elif element == 'nedelec':
         per_site = order
-        entries = per_site ** 2 * dissection.nedelec_pairs(order)
+        entries = per_site ** 2 * pairs
         full = per_site * dissection.n_nedelec_sites(order)
     else:
-        entries = components ** 2 * dissection.node_pairs(order)
+        entries = components ** 2 * pairs
         full = components * dissection.n_nodes(order)
     return max(entries * min(float(unknowns) / max(full, 1), 1.0) * ratio, float(unknowns))
 

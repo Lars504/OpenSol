@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...model.definition_helpers import frequency_response_values, study_frequencies
-from ...model.schema import EIGENFREQUENCY_STUDY
+from ...model.schema import EIGENFREQUENCY_STUDY, OPTOMECHANICAL_STUDIES
 from ...solvers.block_eigen import ITERATIONS_ITEMS as BLOCK_EIGEN_ITEMS
 from ...solvers.solve_steps import (STIFFNESS_MASS_PENCIL, direct_solve_steps, frequency_sweep_steps,
                                     pcg_solve_steps, shift_invert_steps)
@@ -586,7 +586,8 @@ def static_method(*, unknowns, row_entries, solve_steps, assembled=(), assembly_
 
 def _search(context, target_frequency, n_resonances) -> tuple:
     """(what the search brings out, its title, shifts) of the study's search for the solid."""
-    values = _study_values(context) if context.spec.study.type == EIGENFREQUENCY_STUDY else {}
+    searches = context.spec.study.type in (EIGENFREQUENCY_STUDY, *OPTOMECHANICAL_STUDIES)
+    values = _study_values(context) if searches else {}
     search = values.get('search', 'nearest')
     if search == 'targets' and values.get('target_frequencies'):
         targets = [float(value) for value in values['target_frequencies']]

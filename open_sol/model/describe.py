@@ -500,7 +500,8 @@ _SPEC_FIELD_HELP = {
                              'parameter expression)] each snapshot stores besides the mid-height z cut (window cell '
                              'containing the position; same fields and 1 GB limit), e.g. [["y", 1e-6]] for an xz cut. '
                              'Read with Results.snapshot_field(index, name, plane=(axis, position) or the cut index); '
-                             'summary.json stored_cuts lists them. [] = none.',
+                             'summary.json stored_cuts lists them. The figures, web pages and the summary show the '
+                             'field on these planes; [] = none: on a z plane through the structure.',
     'StudySpec.cut_samples': '3D tetrahedron meshes only: points along the longest window side of the pictures of cut '
                              'planes (whole number above 96; null = the 96 every cut has). Pictures only: '
                              'FieldData.display of stored fields, web pages, figures, the GUI; values, line curves, '
@@ -643,7 +644,9 @@ _SPEC_FIELD_HELP = {
                                   'neighbours), fwhm = full width at half the largest peak (linear crossings; '
                                   'baseline 0: subtract one in the expression), the fits = the quantity fit (see '
                                   'fit), last = the last sample (the final time of a timeseries), at = linear '
-                                  'interpolation at the abscissa value at. far_field angles wrap (at, window, a peak '
+                                  'interpolation at the abscissa value at, at_max / at_min = the expression in the '
+                                  'sample (table row) where the expression by is largest / smallest (one row, nothing '
+                                  'interpolated). far_field angles wrap (at, window, a peak '
                                   'at 0 rad; argmax in [0, 2 pi) without a window).',
     'DerivedValueSpec.source': "null = fields over the selection (operation 'expression': no fields, the other values); "
                                "'physics.feature' = the 1D result of that enabled "
@@ -698,6 +701,12 @@ _SPEC_FIELD_HELP = {
                            'timeseries, x in the x unit of an xy result, the 0-based row of a table, or followed_row: '
                            'the row of the resonance that follow_resonance of an eigenfrequency study follows); '
                            'outside the sampled range the value is NaN plus a warning.',
+    'DerivedValueSpec.by': "Operations 'at_max' / 'at_min' over a source: expression of the sample names (table "
+                           'columns) and parameters that chooses the row, e.g. {"expression": "frequency", '
+                           '"operation": "at_max", "by": "abs(g0)"} = the frequency of the vibration of largest |g0|. '
+                           'Rows where it is no number are skipped, the first of equal ones is taken; it reads only '
+                           'the rows inside window. To read several columns of that row, use the same by in each '
+                           'derived value.',
     'DerivedValueSpec.reference': 'Optional analytic value (number or expression of parameters only, in the unit '
                                   'of the derived value); summary.json derived_reference and derived_error = '
                                   '|value - reference| / |reference| (|value - reference| for a zero reference); '
@@ -723,8 +732,8 @@ _SPEC_FIELD_HELP = {
                                 "column name, 'ratio' (Spectra ratio-to-reference plot of a flux_spectrum / "
                                 "wavelength xy target), 'fft' (probe FFT of a timeseries: |FFT| * dt, value unit "
                                 "times s); for sweep the derived value name, 'physics.feature' of a timeseries (its "
-                                "final value) or '<column>_<k>' of a per-value table (band k: the k-th smallest "
-                                "value, as Results.sweep_xy); '' = every quantity of the target.",
+                                "final value) or '<column>_<k>' of a per-value table (band k by its number, "
+                                "or the k-th smallest value, as Results.sweep_xy); '' = every quantity of the target.",
     'AnalyticCurveSpec.line': "Target 'line' only: [x0, y0, x1, y1] in m (numbers or parameter expressions), two "
                               'distinct points (the Line profile tab plots field along it). 3D models also take a 3D '
                               'segment [x0, y0, z0, x1, y1, z1] in any direction, sampled from the final state of the '
@@ -1065,7 +1074,8 @@ _RESULTS_NOTES = (
         '[--timing basic|split|functions] '
         '[--set NAME=EXPR ...] [--backend auto|gpu|cpu] [--no-history] [--json]: build and run on the model\'s backend (GPU or CPU) -> summary.json, log.txt, '
         'results.npz (not with --no-arrays), model.json (the model as given) and '
-        'figures/*.png (with --figures: <key>.png per saved field and feature result, derived_<plot>.png per '
+        'figures/*.png (with --figures: <key>.png per saved field and feature result, <key>_<axis>_<position>.png per '
+        'further cut plane of a 3D field, derived_<plot>.png per '
         'derived curve plot, <result>_vs_<column or row>.png per table x_column of its curves, curve_<name>.png per '
         'line curve, scene_3d.png for a 3D model: perspective picture of the objects with the first saved field on '
         'the x, y and z cut planes through the window middle); --html writes a self-contained web page to turn, colour '
@@ -1123,7 +1133,7 @@ _RESULTS_NOTES = (
         'overlays; --series NAME draws only that series of xy results and sweep overlays; --vectors draws '
         'streamlines or arrows of the in-plane vector over every 2D field figure that has one; a 3D run directory '
         'draws '
-        'scene_3d.png with its saved cut planes: the mid-height z cut and the stored cuts of the last snapshot) -> '
+        'scene_3d.png with the planes of its figures: the stored cuts, else the z plane through the structure) -> '
         'show.json. A 3D model file with --figures gets <out>/figures/scene_3d.png, the objects only (CPU, no run; '
         'api.scene_figure). --html [FILE] (results directory) writes the self-contained web page of --what NAME '
         '(Results.export_html: a field, a dft_fields, mode_shapes or film_view result, or a result of curves or a '
@@ -1720,8 +1730,14 @@ _RESULTS_NOTES = (
     ('Digests', (
         'field: {physics, component, label, unit, shape [nx, ny], min, max, mean (area-weighted over the cell '
         'areas), abs_max, abs_max_at [x, y] (cell centre of the largest |value|, m), n_nonfinite, time, '
-        'time_label}; statistics over the finite cells, null when none is finite. 3D models: of the cut `plane` '
-        '[axis, position] (the mid-height z cut), null too where that cut lies outside the field; region {min, max, '
+        'time_label}; statistics over the finite cells, null when none is finite. normalised (only of a field '
+        'that shows a solved mode: resonance, waveguide or buckling mode): what it is scaled to, as "peak |u| = 1 m"; '
+        'unit and the numbers are those of that scale, no amplitude of a real motion. 3D models: of the cut `plane` '
+        '[axis, position] (the mid-height z cut; where that one has no value of the field the first picture, and '
+        'stored_plane is the cut Results.field returns); pictures [{plane, outside (true: the cut lies beside the '
+        'field and gets no figure; null = not known)}] the cuts the figures and web pages show: the study '
+        'stored_cuts, without one that meets the field a z plane through the structure, else through the largest '
+        '|value| (a run saved before this has none); region {min, max, '
         'abs_max, abs_max_at [x, y, z], where (element nodes, element centres or cells), cut_outside (true / false; '
         'null = not known)} is the range over the whole field in the drawn part of the domain: read that one. 2D: '
         'region only for a field that part of a triangle mesh holds.',
@@ -1796,6 +1812,15 @@ _RESULTS_NOTES = (
         '(k, 3)) and <mesh>/pml_faces (uint8 per element, bits x_lo 1, x_hi 2, y_lo 4, y_hi 8; 0 inside the window) '
         'of a triangle mesh, or <mesh>/points (float64 (n, 3) m) and <mesh>/tets (int32 (k, 4)) of a tetrahedron '
         "mesh; metadata {format (open_sol.meshes), version (1), meshes {name: {kind}}}.",
+    )),
+    ('running.json', (
+        'Only while a run is under way, and after one that ended without a report (out of memory, the system '
+        'stops a program): status running, model {title, file}, process {id, computer, started}, started, '
+        'updated (local time of the last write), stage and stage_percent, available_host_bytes and memory_estimate '
+        '{host_bytes, gpu_bytes, gpu_budget_bytes} (null before the build has one), max_wall_time, log (last lines). '
+        'Written at the start and at each new stage, deleted once summary.json is there. A summary.json beside it is '
+        'that of an EARLIER run. python -m open_sol show FOLDER tells whether the run still goes on (exit 0) or in '
+        'which stage it ended (exit 1 without earlier results).',
     )),
     ('log.txt', (
         "One line per event, '[<elapsed s>] [<level>] <message>': log events, the build (Built, or BuildFailed with "
@@ -2048,7 +2073,8 @@ _RESULTS_NOTES = (
         "slower) or 'functions' (a table of Python functions per step: slower); the results are the same. "
         'timing_runs > 1 runs the model so often in a row (run_times repeats). history: a run of a model file (its path as '
         'spec, or as history for a ModelSpec) joins the run history of this machine (times --history); False: not. '
-        'With out_dir it always writes summary.json and log.txt. A run that fails completely (invalid model, failed '
+        'With out_dir it always writes summary.json and log.txt (before them running.json, which stays when the system '
+        'kills the run: show tells). A run that fails completely (invalid model, failed '
         "build, failed study: status 'failed') then raises RunError with .errors and the closed .results; 'partial' "
         "(failed sweep values), 'timeout' and 'cancelled' return: look at Results.status and Results.warnings first. "
         "raise_on_failure=True raises for 'partial' too, False never (with out_dir a failed run returns with status "
@@ -2138,9 +2164,10 @@ _RESULTS_NOTES = (
         'in-plane vector; 2D solid_mechanics / membrane fields drawn on the deformed body; a map of an axisymmetric '
         '(r, z) physics or a spherical (r, theta) domain opens revolved about its rotation axis: a 3D view inside '
         'see-through surfaces of revolution of the domain and the objects, the far half its mirror image across the '
-        'axis where core.mirror.unfold_faces gives one). 3D: cut planes (live: an x, y and z cut at '
-        'a mirror plane of its physics, else through the objects that do not span the window, else the window '
-        'middle; snapshots and closed / loaded runs: the mid-height z cut and stored_cuts); planes [(axis, '
+        'axis where core.mirror.unfold_faces gives one). 3D: cut planes (live: the '
+        'study stored_cuts and, on every other axis, a cut at a mirror plane of its physics, else through the objects '
+        'that do not span the window, else the window middle; snapshots and closed / loaded runs: the mid-height z cut '
+        'and stored_cuts, without those beside the field); planes [(axis, '
         'position m)]: the live state on exactly those planes, a snapshot its held cut nearest each, ValueError in '
         '2D or for an axis no snapshot holds when not live; samples=N (tetrahedra): cuts with N points along the '
         'longest window side, sampled from the live or a kept solution, ValueError where only a coarser stored cut is '
@@ -2219,7 +2246,11 @@ _RESULTS_NOTES = (
         "sweep_xy(physics, feature=None, column='frequency', sort=True) -> 'xy' result of a "
         "per-value 'table' result vs the swept parameter, series '<column>_<k>' = the k-th smallest value of that "
         'column per sweep value (sort=False: the k-th row), NaN where missing (e.g. the bands of a '
-        "resonance_monitor over a Bloch k sweep); sweep() -> copy of the sweep table {parameter, values, derived, "
+        "resonance_monitor over a Bloch k sweep); where the tables number their bands (column band of a solid's "
+        'modes), k is the band number; '
+        "sweep_gaps(physics, feature=None) -> [{below_band, from, to, relative_width}] [Hz], the complete gaps of such "
+        'bands within the swept values solved (also a line of the log); '
+        "sweep() -> copy of the sweep table {parameter, values, derived, "
         'reference, error, converged, failed, derived_series}; sweep_field(index, name, snapshot=-1, physics=None, '
         'plane=None, native=False) -> FieldData of a kept snapshot of sweep value index (keep_fields; the others as '
         "snapshot_field); sweep_figure(quantity, path, series=None, title='') -> PNG of a sweep: quantity "
@@ -2812,9 +2843,10 @@ def _spec_notes():
             'draws them dashed in the colour of the simulated curve they belong to; a failing curve is reported in '
             'the Results panel message line.',
             'Sweep tab: each numeric column of a per-value table result is offered as bands vs the swept parameter '
-            "('<column>_<k>', sorted per value as Results.sweep_xy); the per-value result overlays also draw the "
-            'curves targeting that result, evaluated at each swept value. Curves & tables: a table result is also '
-            'plotted versus a chosen numeric column (x_column of its curves). Headless figures (figures=True) draw '
+            "('<column>_<k>', by band number or sorted per value as Results.sweep_xy); the per-value result overlays "
+            'also draw the curves targeting that result, evaluated at each swept value. Curves & tables: a table '
+            'result is also plotted versus a chosen numeric column (x_column of its curves). Headless figures '
+            '(figures=True) draw '
             "feature curves except series 'ratio' and 'fft' (no FFT figure; a flux spectrum only series '' and "
             "'power', its one panel), a table's curves into "
             'figures/<key>_vs_<x_column or row>.png and line curves into figures/curve_<name>.png.',

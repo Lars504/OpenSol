@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from ..core.wavelengths import wavelength_label
-from .common import color_limits, length_unit, normalised_db, time_unit
+from .common import color_limits, length_unit, normalised_db, plane_text, time_unit
 from .visualization import (_STYLE, WAVELENGTH_UNIT, _ascii_unit, _blank, _contour_color, _draw_far_field_panel,
                             _draw_flux_panel, _draw_map, _draw_timeseries, _extent_length_unit, _new_figure, _with_unit,
                             dft_map_edges, field_data_axes, field_data_edges)
@@ -82,10 +82,12 @@ def save_field_figure(field_data, path, title='', show_mesh=False, contours=0, v
     extent = tuple(float(edge) for edge in field_data.extent)
     mesh = getattr(field_data, 'mesh', '')
     named = f'mesh {mesh}' if show_mesh and mesh else ''
-    parts = [info.label] + [text for text in (_time_text(field_data.time_label), named) if text]
+    further = (_time_text(field_data.time_label), named, _plane_text(field_data),
+               f'mode shape at {info.normalised}' if info.normalised else '')
+    parts = [info.label] + [text for text in further if text]
     if np.ndim(field_data.values) == 2 and np.shape(field_data.values)[1] == 1:   # a 1D model: a curve, not a sliver
         return _save_field_curve(field_data, path, title or '  |  '.join(parts))
-    fig, (value_scale, unit) = _new_figure(_STYLE['figsize_single']), (1.0, info.unit)
+    fig, (value_scale, unit) = _new_figure(_STYLE['figsize_single']), (1.0, _figure_unit(info))
     limits = color_limits(field_data.values, info.signed)
     if unit == 'm' and 0.0 < np.abs(limits).max() < 1e-3:                      # a film in nm
         value_scale, unit = _ascii_unit(length_unit(float(np.abs(limits).max())))
@@ -100,6 +102,21 @@ def save_field_figure(field_data, path, title='', show_mesh=False, contours=0, v
         if drawn and vector_label:
             ax.set_title(f'{ax.get_title()}  |  {vector_style} of {vector_label}')
     return _save_png(fig, path)
+
+
+def _figure_unit(info):
+    """Unit beside a colour bar; of a mode shape 'm, scaled' (the title has room for the scale, a short bar has not)."""
+    if not info.normalised:
+        return info.unit
+    return f'{info.unit}, scaled' if info.unit not in ('', '1') else 'scaled'
+
+
+def _plane_text(field_data):
+    """'z = 110 nm' of a 3D cut, noted where it shows only zeros; '' in 2D."""
+    if getattr(field_data, 'plane', None) is None:
+        return ''
+    empty = not np.any(np.nan_to_num(field_data.values))
+    return plane_text(field_data.plane) + (' (0 everywhere on this cut)' if empty else '')
 
 
 def _time_text(label):
@@ -121,7 +138,7 @@ def _save_field_curve(field_data, path, title):
         centres = x0 + (np.arange(len(values)) + 0.5) * (x1 - x0) / len(values)
     scale, unit = _ascii_unit(length_unit(x1 - x0))
     value_scale, value_unit = _ascii_unit(length_unit(float(np.nanmax(np.abs(values))))) \
-        if info.unit == 'm' and np.any(np.abs(values) > 0.0) else (1.0, info.unit)
+        if _figure_unit(info) == 'm' and np.any(np.abs(values) > 0.0) else (1.0, _figure_unit(info))
     fig = _new_figure((9, 4))
     ax = fig.add_subplot()
     ax.plot(np.asarray(centres) / scale, values / value_scale, '-', linewidth=1.4, color='#2166AC')

@@ -53,10 +53,11 @@ from .definition_dynamics import (DYNAMICS_PARAMS, SCALARS_HELP, dynamics_issues
 from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_CONNECTION_HELP, ELECTRODE_VOLTAGE_HELP,
                                 OUTLINE_SHARE,
                                 FORMULATION_PARAM, GEOMETRIC_NONLINEARITY_PARAMS, INITIAL_STRESS_PROPERTIES_3D,
+                                LAYER_EDGE_TEXT,
                                 LOSS_PROPERTIES, MATERIAL_PROPERTIES, MODAL_STUDIES, PHOTOELASTIC_P44_PARAM,
                                 PIEZO_MATERIAL_PROPERTIES_3D, PML_FACE_CONSEQUENCE,
                                 PYROELECTRIC_PROPERTIES, RIGID_CONNECTOR_FEATURE, ROLLER_FEATURES,
-                                REUSED_SWEEP_HELP, STATIC_CELL_HELP, STATIC_CELL_STUDIES,
+                                REUSED_SWEEP_HELP, STATIC_CELL_HELP, STATIC_CELL_STUDIES, STRONG_LAYER_TEXT,
                                 STIFFNESS_TENSOR_PROPERTIES_3D,
                                 STRESS_STIFFENING_PARAM,
                                 SUPPORT_FEATURES, SYMMETRY_FEATURE, SYMMETRY_HELP, TED_MATERIAL_PROPERTIES,
@@ -64,11 +65,12 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 displacement_param, duffing_features, duffing_static_solves, eigen_search_issues,
                                 electrode_result, follow_bloch_k, follow_held_values, follow_load, following,
                                 free_body_allowed,
+                                CONTINUE_IN_PML_PARAM, hold_in_layers, roller_layer_issues,
                                 frequency_probe_feature, material_issues, materials_setting, mixed_formulation,
                                 modal_kept_count, modal_resonance_count, modal_study_issues, model_mirror_issues,
                                 nonlinear_state_infos, outer_faces, piezo_material_issues, plain_value,
                                 pyroelectric_solid_issues,
-                                pml_crossing_issues, pml_sweep_issues, prestress_issues, register_support,
+                                pml_sweep_issues, prestress_issues, register_support,
                                 resonance_table_feature, solid_linear_solver, solid_scalar_dofs, solid_share,
                                 solid_study, static_background, static_cell_issues,
                                 stiff_material_names,
@@ -77,10 +79,11 @@ from .definition_common import (DENSITY_PARAM, EIGENFREQUENCY_STUDY, ELECTRODE_C
                                 support_result, symmetry_issues, thermoelastic_damping_feature, union_masks,
                                 periodic_axes_of)
 from .definition_estimates import (FEM_ASSEMBLY_BYTES_PER_COO, FEM_ASSEMBLY_CALLS, LINEAR_STATIC_STATE_PHASE,
-                                   PERIODIC_STATIC_ITEM,
+                                   PERIODIC_STATIC_ITEM, band_number_factorizations, counts_vibrations,
+                                   earlier_shift_items,
                                    eigen_basis_counts, eigen_device_items, eigen_host_direct, factor_fill,
                                    harmonic_pencil_items, host_factor_items, linear_factor_items, pattern_sum_stream,
-                                   split_eigen_items, split_linear_items)
+                                   shift_count_items, split_eigen_items, split_linear_items)
 from .definition_frequency_response import ADMITTANCE_FEATURE, FREQUENCY_RESPONSE_STUDY, frequency_response_issues
 from .definition_interface_layer import (SPRING_FEATURE, elastic_layer_feature, spring_held, spring_support_feature,
                                          with_interface_layers)
@@ -284,7 +287,7 @@ def _pml_params():
               'sweep_method direct or adaptive (not modal); waveguide_port features need it on their face. beta is '
               'frequency independent, so absorption weakens below target_frequency (R^(f / target) at f): set it at '
               'or just below the lowest swept frequency. Shown fields in the shell are not physical. Supports, '
-              'loads and electrodes stay off this face.'),
+              'loads and electrodes stay off this face; a Symmetry plane that meets it goes on through the shell.'),
         tip=(f'Adds a perfectly matched layer (PML) on {face}: an absorbing layer, as if the solid continued '
              'forever there.\n\nGives each resonance a radiation quality factor, or lets a driven vibration radiate '
              'away without echo. Only for an eigenfrequency or frequency response study on a tetrahedron mesh.'))
@@ -299,7 +302,7 @@ def _pml_params():
                        help='Round-trip reflection of the elastic PML for the fastest wave at target_frequency '
                             '(beta = 3 ln(1 / R) c / (2 omega_t w)); slower waves and higher frequencies are absorbed '
                             'more (R^(f / target) at f). Too small a value steepens the profile, which the '
-                            'discretisation reflects: 1e-4 to 1e-8 typical.',
+                            'discretisation reflects: 1e-4 to 1e-8 typical. ' + STRONG_LAYER_TEXT,
                        tip='Fraction of a wave that returns after crossing the absorbing layer and back: smaller '
                            'absorbs better, but too small a value reflects at the layer itself.\n\n1e-6 is typical.')
     return faces + (cells, reflection)
@@ -382,9 +385,11 @@ def _apply_fixed(ctx, solver, feature_spec, values, selection):
 
 
 def _apply_roller(ctx, solver, feature_spec, values, selection):
-    """Normal displacement 0 on the selected outer faces (u_x on x faces, u_y on y faces, u_z on z faces)."""
-    return _support(solver, feature_spec,
-                    [solver.hold_face(face, **{f'u_{face[0]}': 0.0}) for face in selection.outer_faces])
+    """Normal displacement 0 on the selected outer faces (u_x on x faces, u_y on y faces, u_z on z faces); a mirror
+    plane also inside an elastic PML shell that crosses it (hold_in_layers), outside the reaction region."""
+    masks = [solver.hold_face(face, **{f'u_{face[0]}': 0.0}) for face in selection.outer_faces]
+    hold_in_layers(ctx, solver, values, selection.outer_faces)
+    return _support(solver, feature_spec, masks)
 
 
 def _apply_displacement(ctx, solver, feature_spec, values, selection):
@@ -516,9 +521,11 @@ def _resonance_table_result(session, solver, table, feature_spec, options):
     totals = gas_damping_totals(getattr(solver, 'squeeze_films', ()))
     if totals is None or len(totals) != len(result['rows']):
         return result
-    result['columns'] = result['columns'] + list(GAS_TABLE_COLUMNS)
-    result['units'] = result['units'] + list(GAS_TABLE_UNITS)
-    result['rows'] = [row + total for row, total in zip(result['rows'], totals)]
+    before = len(result['columns']) - ('band' in result['columns'])      # the band number stays the last column
+    result['columns'][before:before] = GAS_TABLE_COLUMNS
+    result['units'][before:before] = GAS_TABLE_UNITS
+    for row, total in zip(result['rows'], totals):
+        row[before:before] = total
     return result
 
 
@@ -931,19 +938,13 @@ def _ring_optics(vctx, feature) -> bool:
 
 
 def _validate_symmetry(vctx, physics_spec, feature_spec, values):
-    """symmetry: the shared solid rules (definition_common.symmetry_issues), then a warning for an elastic PML
-    (tetrahedra) on a face meeting the plane and errors for an optomechanical_coupling with em_fdfd_bor optics (its
-    ring sampling about the axis needs the whole body; em_fdfd_3d optics take half / quarter models) and a squeeze
-    film whose gap side is the plane (the gap would lie beyond the mirror)."""
+    """symmetry: the shared solid rules (definition_common.symmetry_issues), then errors for an optomechanical_coupling
+    with em_fdfd_bor optics (its ring sampling about the axis needs the whole body; em_fdfd_3d optics take half /
+    quarter models) and a squeeze film whose gap side is the plane (the gap would lie beyond the mirror)."""
     issues = symmetry_issues(vctx, physics_spec, feature_spec, SOLID_MECHANICS_3D.settings, FACES_3D,
                              STIFFNESS_TENSOR_ARRAYS_3D)
-    settings = vctx.values(SOLID_MECHANICS_3D.settings, physics_spec.settings)
-    if not settings:   # reported at the physics
-        return issues
     path = feature_path(physics_spec, feature_spec)
     faces = outer_faces(vctx, feature_spec, FACES_3D)
-    if on_tetrahedra(vctx, physics_spec):
-        issues.extend(pml_crossing_issues(path, faces, _pml_faces(settings)))
     for feature in physics_spec.features:
         if not feature.enabled:
             continue
@@ -959,6 +960,14 @@ def _validate_symmetry(vctx, physics_spec, feature_spec, values):
                                                    f'face {side} (gap_side): a mirror plane has no gap; select the '
                                                    'film face on another side'))
     return issues
+
+
+def _validate_roller(vctx, physics_spec, feature_spec, values):
+    """roller: warning where an elastic PML shell crosses a face the hold does not follow (roller_layer_issues)."""
+    settings = vctx.values(SOLID_MECHANICS_3D.settings, physics_spec.settings)
+    if not settings or not on_tetrahedra(vctx, physics_spec):
+        return []
+    return roller_layer_issues(vctx, physics_spec, feature_spec, values, FACES_3D, _pml_faces(settings))
 
 
 def _mirror_issues(vctx, physics_spec):
@@ -1515,6 +1524,9 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
         if not (loaded or _pml_faces(settings_values) or _lossy_pencil(settings_values, context)):
             factor = dict(factor, applications_per_basis=LANCZOS_APPLICATIONS_PER_BASIS)
         shift_work, _ = eigen_search_counts(context)   # one shift-invert per shift of the eigenfrequency search
+        shift_work['factorizations'] += band_number_factorizations(
+            context, settings_values, unknowns, _trivial_bloch_phase(settings_values),
+            not (loaded or _pml_faces(settings_values) or _lossy_pencil(settings_values, context)))
         parts = [context.solver_work('eigen', unknowns=unknowns, eigenpairs=eigenpairs, plan_reused=True,
                                      symmetric=_trivial_bloch_phase(settings_values),
                                      pencil_terms=3 if loaded else 2, **shift_work, **factor), *prestress]
@@ -1926,22 +1938,26 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
             host_items.append(('Bloch masters, phases and prolongation', (2 * _INT64_BYTES + 2 * _COMPLEX_BYTES)
                                * factored))
             parts['assembled'].append(host_items[-1])
+        symmetric, factor_items = _trivial_bloch_phase(settings_values), ()
         if factorization not in CUDSS_FACTORIZATIONS:
             kind = 'complex128' if complex_factor > 1 else 'float64'
-            symmetric = _trivial_bloch_phase(settings_values)
             factor_items = host_factor_items(eigen_host_direct(context.solvers, factored, symmetric),
                                              f'SuperLU factor of {pencil} ({kind}, heuristic)',
                                              complex_factor * factor_bytes, factored, factored_entries,
                                              complex_values=complex_factor > 1,
                                              symmetric=symmetric, fill=fill)
-            host_items.extend(factor_items)
-            parts['factor'] += factor_items
+        if counts_vibrations(context, settings_values, not (_pml_faces(settings_values) or loaded or _lossy_pencil(
+                settings_values, context))):
+            factor_items += shift_count_items(context, factored, factored_entries, symmetric,
+                                              complex_factor * factor_bytes, factor_items, fill)
+        host_items.extend(factor_items)
+        parts['factor'] += factor_items
         # a PML, loss or resistive load: the complex symmetric pencil runs eigs_shifted (device Krylov-Schur on a
         # DevicePencil); a real or Hermitian (Bloch phase) one eigsh_shifted
         pml = bool(_pml_faces(settings_values))
         complex_eigs = pml or loaded or _lossy_pencil(settings_values, context)
         rigid_motions = _estimated_rigid_motions(settings_values, context)
-        _, n_basis = eigen_basis_counts(context, factored, rigid_motions, pml)
+        n_wanted, n_basis = eigen_basis_counts(context, factored, rigid_motions, pml)
         # the ShiftPencil (DevicePencil, mass product, factor), released after each solve
         eigen_transient, eigen_host_items, eigen_factors, eigen_phases, basis_on_device = eigen_device_items(
             context, factored, factored_entries, eigen_bytes, terms=3 if loaded else 2,
@@ -1956,15 +1972,17 @@ def _tetrahedra_memory_estimate(settings_values, mesh, context):
             mass_bytes=_COMPLEX_BYTES if _complex_pencil(settings_values) else FLOAT64_BYTES)
         eigen_host = _eigen_host_items(context, factored, rigid_motions, pml, basis_on_device)
         host_items.extend((name, complex_factor * value) for name, value in eigen_host)
+        other_shifts = earlier_shift_items(context, n_wanted, complex_factor * FLOAT64_BYTES * factored)
+        host_items.extend(other_shifts)
         host_items.extend(eigen_host_items)
         parts['device'] = (eigen_transient, eigen_host_items, eigen_factors)
-        parts['eigen_host'] = eigen_host
+        parts['eigen_host'], parts['other_shifts'] = eigen_host, other_shifts
         # the static factor's phase (solve_static_state releases it before the pencil's is planned)
         phases = {**{factor[0]: LINEAR_STATIC_STATE_PHASE for factor in factors}, **eigen_phases}
         estimate = MemoryEstimate.from_items(device_items, host_items=host_items, run_items=run_items,
                                              transient_items=transient_items + list(eigen_transient),
                                              host_search_labels=[label for label, _ in (
-                                                 *parts['factor'], *eigen_host, *eigen_host_items)],
+                                                 *parts['factor'], *eigen_host[:1], *other_shifts, *eigen_host_items)],
                                              **cudss_external(factors + list(eigen_factors), phases=phases))
         method = _tetrahedra_method(settings_values, context, parts, viscoelastic_steps, unknowns=factored,
                                     entries=factored_entries, scalar_dofs=scalar_dofs, viscoelastic=viscoelastic,
@@ -2083,7 +2101,7 @@ def _tetrahedra_method(settings_values, context, parts, viscoelastic_steps, *, u
             assembled=assembled, before=before,
             factor=item_labels(parts['factor'], device_host, device_factors) + device_factor,
             applied=device_applied, basis=() if eigen['basis_on_device'] else item_labels([basis_item]),
-            eigenvectors=item_labels([basis_item]) if eigen['basis_on_device'] else (),
+            eigenvectors=item_labels([basis_item] if eigen['basis_on_device'] else (), parts['other_shifts']),
             mode_shapes=item_labels([shapes_item]) + outputs, sort_work=(SQUEEZE_FILM_ITEM, BAND_ITEM, KERR_ITEM),
             set_up=where,
             element=element, formulation=formulation)
@@ -2481,9 +2499,10 @@ MODE_SHAPES_FEATURE = FeatureType(
 _FEATURES = (
     FeatureType('fixed', 'Fixed', 'boundary_condition', 'boundary', result_kind='table',
                 summary='Clamps the selected domain faces: they cannot move in any direction.',
-                description=f'u_x = u_y = u_z = 0. {_FACE_ONLY_TEXT} {_SUPPORT_RESULT_TEXT}',
+                description=f'u_x = u_y = u_z = 0. {_FACE_ONLY_TEXT} {LAYER_EDGE_TEXT} {_SUPPORT_RESULT_TEXT}',
                 apply=_apply_fixed, result=_support_result, memory_estimate=_support_memory, grids=_GRIDS),
-    FeatureType('roller', 'Roller', 'boundary_condition', 'boundary', allow_interior=False, result_kind='table',
+    FeatureType('roller', 'Roller', 'boundary_condition', 'boundary', allow_interior=False,
+                params=(CONTINUE_IN_PML_PARAM,), result_kind='table',
                 summary='Lets the selected domain faces slide along themselves but not move away from or into the '
                         'domain. For a mirror-symmetric model use Symmetry, which holds the same and unfolds the '
                         'results.',
@@ -2491,7 +2510,8 @@ _FEATURES = (
                             'traction); the Symmetry feature holds the same and makes the face a model mirror plane '
                             '(warning on a face of a crystal not mirror symmetric there). Rollers on one x, one y and '
                             f'one z face hold a solid. {_OUTER_FACES_TEXT} {_SUPPORT_RESULT_REF}',
-                apply=_apply_roller, result=_support_result, memory_estimate=_support_memory, grids=_GRIDS),
+                apply=_apply_roller, result=_support_result, validate=_validate_roller,
+                memory_estimate=_support_memory, grids=_GRIDS),
     FeatureType(SYMMETRY_FEATURE, 'Symmetry', 'boundary_condition', 'boundary', allow_interior=False,
                 result_kind='table',
                 summary='Makes the selected domain faces mirror planes, so only half (or a quarter, an eighth) of a '
@@ -2520,7 +2540,7 @@ _FEATURES = (
                 summary='Moves the selected domain faces by a given displacement, for example to stretch a sample.',
                 description='Prescribed u_x, u_y and / or u_z; an empty component stays free (all empty: validation '
                             'error). A later support on the same component sets its value (warning). '
-                            f'{_FACE_ONLY_TEXT} {_SUPPORT_RESULT_REF}',
+                            f'{_FACE_ONLY_TEXT} {LAYER_EDGE_TEXT} {_SUPPORT_RESULT_REF}',
                 apply=_apply_displacement, result=_support_result, validate=_validate_displacement,
                 memory_estimate=_support_memory, grids=_GRIDS),
     FeatureType('fixed_domain', 'Fixed (domain)', 'domain_condition', 'domain', result_kind='table',
