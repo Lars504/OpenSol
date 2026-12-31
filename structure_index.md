@@ -8,48 +8,48 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/api/: lines 60-75
 - open_sol/app_state/: lines 77-130
 - open_sol/circuit/: lines 132-146
-- open_sol/core/: lines 148-235
-- open_sol/coupling/: lines 237-315
-- open_sol/fem/: lines 317-432
-- open_sol/gui/: lines 434-470
-- open_sol/io/: lines 472-481
-- open_sol/laser/: lines 483-490
-- open_sol/materials/: lines 492-561
-- open_sol/mesh_study/: lines 563-573
-- open_sol/method_compare/: lines 575-584
-- open_sol/model/: lines 586-751
-- open_sol/photonic_circuit/: lines 753-772
-- open_sol/photonic_link/: lines 774-788
-- open_sol/physics/: lines 790-794
-- open_sol/physics/acoustics/: lines 796-849
-- open_sol/physics/ale/: lines 851-857
-- open_sol/physics/em/: lines 859-1012
-- open_sol/physics/em/solvers/: lines 1014-1038
-- open_sol/physics/em3d/: lines 1040-1139
-- open_sol/physics/eme/: lines 1141-1162
-- open_sol/physics/fluid/: lines 1164-1195
-- open_sol/physics/heat/: lines 1197-1241
-- open_sol/physics/magnetic/: lines 1243-1409
-- open_sol/physics/mechanics/: lines 1411-1705
-- open_sol/physics/membrane/: lines 1707-1743
-- open_sol/physics/migration/: lines 1745-1753
-- open_sol/physics/moisture/: lines 1755-1763
-- open_sol/physics/nlfd/: lines 1765-1798
-- open_sol/physics/particles/: lines 1800-1808
-- open_sol/physics/pde/: lines 1810-1822
-- open_sol/physics/potential/: lines 1824-1917
-- open_sol/physics/semiconductor/: lines 1919-1991
-- open_sol/physics/species/: lines 1993-2002
-- open_sol/physics/superfluid/: lines 2004-2134
-- open_sol/plane_wave/: lines 2136-2142
-- open_sol/quantum/: lines 2144-2161
-- open_sol/quantum_well/: lines 2163-2170
-- open_sol/rcwa/: lines 2172-2181
-- open_sol/solvers/: lines 2183-2212
-- open_sol/thin_film/: lines 2214-2220
-- open_sol/times_report/: lines 2222-2230
-- open_sol/viz/: lines 2232-2251
-- open_sol/web/: lines 2253-2292
+- open_sol/core/: lines 148-236
+- open_sol/coupling/: lines 238-316
+- open_sol/fem/: lines 318-433
+- open_sol/gui/: lines 435-471
+- open_sol/io/: lines 473-482
+- open_sol/laser/: lines 484-491
+- open_sol/materials/: lines 493-562
+- open_sol/mesh_study/: lines 564-574
+- open_sol/method_compare/: lines 576-585
+- open_sol/model/: lines 587-752
+- open_sol/photonic_circuit/: lines 754-773
+- open_sol/photonic_link/: lines 775-789
+- open_sol/physics/: lines 791-795
+- open_sol/physics/acoustics/: lines 797-850
+- open_sol/physics/ale/: lines 852-858
+- open_sol/physics/em/: lines 860-1013
+- open_sol/physics/em/solvers/: lines 1015-1039
+- open_sol/physics/em3d/: lines 1041-1140
+- open_sol/physics/eme/: lines 1142-1163
+- open_sol/physics/fluid/: lines 1165-1196
+- open_sol/physics/heat/: lines 1198-1242
+- open_sol/physics/magnetic/: lines 1244-1410
+- open_sol/physics/mechanics/: lines 1412-1706
+- open_sol/physics/membrane/: lines 1708-1744
+- open_sol/physics/migration/: lines 1746-1754
+- open_sol/physics/moisture/: lines 1756-1764
+- open_sol/physics/nlfd/: lines 1766-1799
+- open_sol/physics/particles/: lines 1801-1809
+- open_sol/physics/pde/: lines 1811-1823
+- open_sol/physics/potential/: lines 1825-1918
+- open_sol/physics/semiconductor/: lines 1920-1992
+- open_sol/physics/species/: lines 1994-2003
+- open_sol/physics/superfluid/: lines 2005-2135
+- open_sol/plane_wave/: lines 2137-2143
+- open_sol/quantum/: lines 2145-2162
+- open_sol/quantum_well/: lines 2164-2171
+- open_sol/rcwa/: lines 2173-2182
+- open_sol/solvers/: lines 2184-2213
+- open_sol/thin_film/: lines 2215-2221
+- open_sol/times_report/: lines 2223-2231
+- open_sol/viz/: lines 2233-2252
+- open_sol/web/: lines 2254-2293
 
 ## open_sol/
 
@@ -170,6 +170,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `domain.py`: Domain: a 2D tensor grid (uniform or graded) with its MaterialGrid, per-side PML padding, cartesian or polar window coordinates, cell masks and the run backend.
 - `domain3d.py`: 3D Domain (B1): Grid3D + MaterialGrid (nx, ny, nz) + per-face PML padding over FACES_3D; the 2D Domain's coordinate rules per axis (physical origin at the window's lower corner, float64 read-only widths / edges / centres).
 - `error_indicators.py`: Mesh error indicators of the S7.7 refinement levels (host numpy, no cupy): the default interpolation-error indicator eta^2 = sum_axis (h_axis^2 d2u / d axis^2)^2 V on graded tensor cells, split per axis; the A2 physics indicators: Kelly ...
+- `factor_count.py`: Counted factor entries and flops of structured grids: nested dissection of a box of cells, box by box, the fill of a sparse direct factor where there is no built mesh to count on. numpy only.
 - `field_lines.py`: Field lines of a 2D / 3D vector field traced from seed points (adaptive Dormand-Prince 5(4) on arc length, many lines at once) and the Townsend ionisation integral K = int (alpha - eta)^+ ds along them: a pressure-scaled Townsend gas model ...
 - `film_scene.py`: What a picture of a helium film shows: FilmScene (the film, its waves, snapshots, flow, vortices, their traps, corners and the solid under it) as plain arrays in SI units, filled by the film physics, stored with the results, drawn by the ...
 - `foster_network.py`: Passive multiport Foster networks (numpy only): the step response Z(t) = sum_k g_k g_k^T (1 - exp(-t / tau_k)) of a reduced symmetric diffusion model (thermal impedances between heat sources) and its SPICE subcircuit.
@@ -2191,7 +2192,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition.py`: SolverType definitions ('pcg', 'line_block', 'sparse_direct', 'banded', 'arpack_shift_invert', 'block_eigen', 'explicit_kernels', 'nedelec_krylov') and register(registry)
 - `device_matrices.py`: Device copies of host sparse matrices for GPU products (DeviceMatrix: real values kept float64, a symmetric matrix as its strict lower triangle + diagonal, a diagonal one as its vector) and their pool bytes for the memory estimators. numpy ...
 - `diffusion_direct.py`: DiffusionDirectSolver, the PCGSolver protocol of the DiffusionSystem / FEM systems over a sparse_direct runtime (one real factor per assembly, exact solves), and ExactSolveRecord, the record it shares with banded. numpy only at module ...
-- `direct_estimates.py`: Size, memory, fill and run-time rules of the sparse direct back ends: the host size limits and the cusolver_qr workspace (validation and solver refusals), DevicePencil and cuDSS pool / factor bytes, the box nested-dissection fill count and ...
+- `direct_estimates.py`: Size, memory, fill and run-time rules of the sparse direct back ends: the host size limits and the cusolver_qr workspace (validation and solver refusals), DevicePencil and cuDSS pool / factor bytes, the factor entries of meshes (grids: ...
 - `elastic_multigrid.py`: Algebraic multigrid for assembled 3D elasticity, and ElasticMultigridSolver, the static solver of a solid on tetrahedra without a factorisation: the CG of pcg.PCGSolver on the 3 x 3 node-block stiffness, preconditioned by one V-cycle of ...
 - `explicit_kernels.py`: 'explicit_kernels' solver type runtime (role 'stepper'): the settings bundle of an explicit time-stepping engine; the engine stays the loop. single = float32 fields; double = float64 fields and arithmetic (em_fdtd_ez / em_fdtd_hz); ...
 - `host_direct.py`: Host multicore sparse direct factors by MUMPS (python-mumps) and MKL PARDISO (pydiso): back ends mumps / pardiso (+ _mixed) of sparse_direct and arpack_shift_invert
