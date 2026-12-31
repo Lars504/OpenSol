@@ -245,14 +245,14 @@ def _check_truss(results_by_name):
 
 
 def _check_heated_only(checks, spec):
-    """A coupled temperature is constant, so it is no load to raise."""
+    """By default (load_path_scales loads) a coupled temperature is constant, so it is nothing to raise."""
     from ...model.validate import validate
     spec = copy.deepcopy(spec)
     frame = spec.physics[0]
     frame.features = [feature for feature in frame.features if feature.name != 'push']
     spec.physics.append(PhysicsSpec('heat', 'heat'))
     spec.couplings.append(CouplingSpec('hot', 'heat_beam_thermal_strain', 'heat', _PHYSICS))
-    messages = [issue.message for issue in validate(spec) if 'no load to raise' in issue.message]
+    messages = [issue.message for issue in validate(spec) if 'nothing to raise' in issue.message]
     checks.add('refused: only a temperature', len(messages) == 1, messages)
 
 
