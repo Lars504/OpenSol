@@ -5,51 +5,51 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 ## Contents
 
 - open_sol/: lines 54-58
-- open_sol/api/: lines 60-74
-- open_sol/app_state/: lines 76-129
-- open_sol/circuit/: lines 131-145
-- open_sol/core/: lines 147-233
-- open_sol/coupling/: lines 235-311
-- open_sol/fem/: lines 313-428
-- open_sol/gui/: lines 430-466
-- open_sol/io/: lines 468-476
-- open_sol/laser/: lines 478-485
-- open_sol/materials/: lines 487-556
-- open_sol/mesh_study/: lines 558-568
-- open_sol/method_compare/: lines 570-579
-- open_sol/model/: lines 581-739
-- open_sol/photonic_circuit/: lines 741-760
-- open_sol/photonic_link/: lines 762-776
-- open_sol/physics/: lines 778-782
-- open_sol/physics/acoustics/: lines 784-837
-- open_sol/physics/ale/: lines 839-845
-- open_sol/physics/em/: lines 847-999
-- open_sol/physics/em/solvers/: lines 1001-1025
-- open_sol/physics/em3d/: lines 1027-1124
-- open_sol/physics/eme/: lines 1126-1147
-- open_sol/physics/fluid/: lines 1149-1180
-- open_sol/physics/heat/: lines 1182-1226
-- open_sol/physics/magnetic/: lines 1228-1394
-- open_sol/physics/mechanics/: lines 1396-1676
-- open_sol/physics/membrane/: lines 1678-1714
-- open_sol/physics/migration/: lines 1716-1724
-- open_sol/physics/moisture/: lines 1726-1734
-- open_sol/physics/nlfd/: lines 1736-1769
-- open_sol/physics/particles/: lines 1771-1779
-- open_sol/physics/pde/: lines 1781-1793
-- open_sol/physics/potential/: lines 1795-1888
-- open_sol/physics/semiconductor/: lines 1890-1962
-- open_sol/physics/species/: lines 1964-1973
-- open_sol/physics/superfluid/: lines 1975-2105
-- open_sol/plane_wave/: lines 2107-2113
-- open_sol/quantum/: lines 2115-2131
-- open_sol/quantum_well/: lines 2133-2140
-- open_sol/rcwa/: lines 2142-2151
-- open_sol/solvers/: lines 2153-2182
-- open_sol/thin_film/: lines 2184-2190
-- open_sol/times_report/: lines 2192-2200
-- open_sol/viz/: lines 2202-2221
-- open_sol/web/: lines 2223-2262
+- open_sol/api/: lines 60-75
+- open_sol/app_state/: lines 77-130
+- open_sol/circuit/: lines 132-146
+- open_sol/core/: lines 148-234
+- open_sol/coupling/: lines 236-312
+- open_sol/fem/: lines 314-429
+- open_sol/gui/: lines 431-467
+- open_sol/io/: lines 469-478
+- open_sol/laser/: lines 480-487
+- open_sol/materials/: lines 489-558
+- open_sol/mesh_study/: lines 560-570
+- open_sol/method_compare/: lines 572-581
+- open_sol/model/: lines 583-742
+- open_sol/photonic_circuit/: lines 744-763
+- open_sol/photonic_link/: lines 765-779
+- open_sol/physics/: lines 781-785
+- open_sol/physics/acoustics/: lines 787-840
+- open_sol/physics/ale/: lines 842-848
+- open_sol/physics/em/: lines 850-1002
+- open_sol/physics/em/solvers/: lines 1004-1028
+- open_sol/physics/em3d/: lines 1030-1127
+- open_sol/physics/eme/: lines 1129-1150
+- open_sol/physics/fluid/: lines 1152-1183
+- open_sol/physics/heat/: lines 1185-1229
+- open_sol/physics/magnetic/: lines 1231-1397
+- open_sol/physics/mechanics/: lines 1399-1679
+- open_sol/physics/membrane/: lines 1681-1717
+- open_sol/physics/migration/: lines 1719-1727
+- open_sol/physics/moisture/: lines 1729-1737
+- open_sol/physics/nlfd/: lines 1739-1772
+- open_sol/physics/particles/: lines 1774-1782
+- open_sol/physics/pde/: lines 1784-1796
+- open_sol/physics/potential/: lines 1798-1891
+- open_sol/physics/semiconductor/: lines 1893-1965
+- open_sol/physics/species/: lines 1967-1976
+- open_sol/physics/superfluid/: lines 1978-2108
+- open_sol/plane_wave/: lines 2110-2116
+- open_sol/quantum/: lines 2118-2134
+- open_sol/quantum_well/: lines 2136-2143
+- open_sol/rcwa/: lines 2145-2154
+- open_sol/solvers/: lines 2156-2185
+- open_sol/thin_film/: lines 2187-2193
+- open_sol/times_report/: lines 2195-2203
+- open_sol/viz/: lines 2205-2224
+- open_sol/web/: lines 2226-2265
 
 ## open_sol/
 
@@ -64,6 +64,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `check_report.py`: check (the CPU-only model report: issues, meshes, memory, run-time, study and solver estimates -> check.json) and profile_machine (the machine profile of the run-time estimate).
 - `common.py`: Shared helpers of the api package (spec coercion and overrides, host field records, DFT stacks, issue records, log and error texts) and its model-file entry points: template / load / save, the 3D scene_figure, export_layout / import_layout ...
 - `curve_pages.py`: The curves and tables of a run as web pages: `curve_page_names` lists them, `write_curve_page` writes one (viz.curve_viewer)
+- `field_pictures.py`: The cut planes on which a run shows a 3D field: the study's stored cuts, else a plane through the structure.
 - `layout_cells.py`: Layout cells simulated from a script: layout_cell_model (a gdsfactory / kfactory / KLayout cell and a process stack -> the em_fdtd_3d model of its S matrix, CPU only), simulate_cell (that model run -> SParameters at its ports) and ...
 - `layout_check.py`: check_layout: the design-rule check of a layout file or a layout cell in memory (model.layout_rules, CPU only).
 - `pages.py`: Web page data of Results (export_html): the field, flow, deformed-shape, body-of-revolution, volume, mirror and DFT page builders (ResultsPages), their raster helpers and the per-physics field tables they read; curves and tables come from ...
@@ -473,6 +474,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `layout_tools.py`: Cells of layout programs read in memory (CPU, no files): a klayout.db Cell or Layout, a kfactory cell or a gdsfactory Component flattened into a model.fab_layout Layout (metres; every layer one region on the exact database grid) and its ...
 - `model_io.py`: Model files (UTF-8 JSON) and result export (.npz / .csv); CPU only (numpy), safe on the GUI thread.
 - `results_io.py`: Saved run results: summary.json (digests), results.npz (arrays), log.txt and model.json; CPU only (numpy).
+- `run_status.py`: The status file of a run under way (running.json in its folder): what a run leaves behind that the system stopped.
 - `stack_io.py`: Process stack files (UTF-8 JSON; the format: model.process_stack), read and written as a pair; CPU only.
 
 ## open_sol/laser/
@@ -633,6 +635,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `mesh_refinement.py`: Refined MeshSpecs of the S7.7 refinement levels (CPU, no GPU work): a mesh frozen to explicit numeric sizes, the 'uniform' sequence (every size x factor), the 'adaptive' axis bands from marked indicator cells (tensor meshes in 1D / 2D / 3D ...
 - `mesh_transfer.py`: S7.2 grid transfers between the meshes of one build: the transfer factory (tensor <-> tensor: core.grid_transfer; a triangle mesh: fem.transfer through TriangleTransfer; a tetrahedron mesh: fem.transfer3d through TetrahedronTransfer) and ...
 - `meshing.py`: Mesh planning from a ModelSpec, per mesh (S7.2: ModelSpec.meshes, PhysicsSpec.mesh): merged domain requirements of the physics on a mesh, CPU mesh estimates (no GPU work) and the Domain
+- `mode_scale.py`: What the fields of a solved mode are scaled to: a mode has a shape and no amplitude, so 'u_abs = 1 m' is a scale.
 - `narrow_features.py`: Triangles that the builtin 2D mesher adds at narrow places, for the element-count estimate: gaps between outlines (thin plates and films, slots) and outline pieces shorter than the element size, which no size rule asks for.
 - `parameter_study.py`: Parameter study parts that need no model run (StudySpec.parameter_study): the resolved run list of random samples, corners, grids and lists with its checks (shared by validate and model.study_sampling), and the report of the finished runs: ...
 - `periodic_sides.py`: Check of periodic models (validation; CPU, numpy, no mesh): what lies along one side of a periodic / Bloch pair must continue on the other. side_mismatch compares the two sides of a PeriodicCondition through its SymmetryMap (translation, ...
@@ -695,7 +698,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `selftests_surrogate.py`: Self-tests of the surrogate models of parameter studies (model.surrogate, surrogate_study, surrogate_search): CPU checks against closed forms, explicit refits and known functions; one case runs a tiny model through api.
 - `selftests_sweep.py`: Sweep self-tests: the absorbing strip of coupling/selftests as a coupled frequency_domain run against its stationary twin, a two-power sweep of it (derived series, kept fields), the warm-started load sweep of a nonlinear tetrahedral string ...
 - `selftests_symmetry_check.py`: Self-test of the symmetry check (symmetry 2.7): validate warns exactly for geometry drawn asymmetrically beyond a mirror plane or the (r, z) axis (2D lo / hi faces, axisymmetric heat, a 3D z mirror); and of the periodic side check ...
-- `selftests_time.py`: CPU self-tests of the run-time estimate: the quick cpu machine profile (curves, interpolation, round trip; never saved) and the recipes on a synthetic profile (pricing, count spans, study steps, sweeps, the post-run time_check warnings, ...
+- `selftests_time.py`: CPU self-tests of the run-time estimate: the quick cpu machine profile (curves, interpolation, round trip; never saved) and the recipes on a synthetic profile (pricing, count spans, study steps, sweeps, the post-run time_check, every ...
 - `selftests_times_report.py`: CPU self-test of times_report: the times file of a self-test and the tables of the command `times`, on made-up run summaries with known times (no model runs).
 - `selftests_unset_values.py`: Self-test of the messages about unset material values (model.unset_values): validate names exactly the materials that leave a value unset which counts, and stays silent for an explicit 0 and for neutral properties
 - `session.py`: A built model on the GPU (worker thread only): field sampling, feature results and derived-value evaluation, each on the mesh of the physics concerned (S7.2); close() releases its GPU data.
