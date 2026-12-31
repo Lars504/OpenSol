@@ -30,26 +30,26 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/fluid/: lines 1161-1192
 - open_sol/physics/heat/: lines 1194-1238
 - open_sol/physics/magnetic/: lines 1240-1406
-- open_sol/physics/mechanics/: lines 1408-1699
-- open_sol/physics/membrane/: lines 1701-1737
-- open_sol/physics/migration/: lines 1739-1747
-- open_sol/physics/moisture/: lines 1749-1757
-- open_sol/physics/nlfd/: lines 1759-1792
-- open_sol/physics/particles/: lines 1794-1802
-- open_sol/physics/pde/: lines 1804-1816
-- open_sol/physics/potential/: lines 1818-1911
-- open_sol/physics/semiconductor/: lines 1913-1985
-- open_sol/physics/species/: lines 1987-1996
-- open_sol/physics/superfluid/: lines 1998-2128
-- open_sol/plane_wave/: lines 2130-2136
-- open_sol/quantum/: lines 2138-2155
-- open_sol/quantum_well/: lines 2157-2164
-- open_sol/rcwa/: lines 2166-2175
-- open_sol/solvers/: lines 2177-2206
-- open_sol/thin_film/: lines 2208-2214
-- open_sol/times_report/: lines 2216-2224
-- open_sol/viz/: lines 2226-2245
-- open_sol/web/: lines 2247-2286
+- open_sol/physics/mechanics/: lines 1408-1701
+- open_sol/physics/membrane/: lines 1703-1739
+- open_sol/physics/migration/: lines 1741-1749
+- open_sol/physics/moisture/: lines 1751-1759
+- open_sol/physics/nlfd/: lines 1761-1794
+- open_sol/physics/particles/: lines 1796-1804
+- open_sol/physics/pde/: lines 1806-1818
+- open_sol/physics/potential/: lines 1820-1913
+- open_sol/physics/semiconductor/: lines 1915-1987
+- open_sol/physics/species/: lines 1989-1998
+- open_sol/physics/superfluid/: lines 2000-2130
+- open_sol/plane_wave/: lines 2132-2138
+- open_sol/quantum/: lines 2140-2157
+- open_sol/quantum_well/: lines 2159-2166
+- open_sol/rcwa/: lines 2168-2177
+- open_sol/solvers/: lines 2179-2208
+- open_sol/thin_film/: lines 2210-2216
+- open_sol/times_report/: lines 2218-2226
+- open_sol/viz/: lines 2228-2247
+- open_sol/web/: lines 2249-2288
 
 ## open_sol/
 
@@ -1470,6 +1470,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_object_surfaces.py`: Model-layer side of fem.object_surfaces, shared by the solids on element meshes: the help text on what counts as the surface of a selected object, and the warning where a load, support, gas film or contact on an object reaches a Roller ...
 - `definition_optomechanics.py`: Model-layer definition of the solid_mechanics feature optomechanical_coupling (the vacuum g0 table of the optomechanics study): params, validation, apply, result, templates and self-tests; registered by definition.py (the templates by ...
 - `definition_piezo.py`: Model-layer pieces of the piezoelectric 2D solid (solid_mechanics with piezoelectric on: piezo.py on a tensor mesh, piezo_triangles.py on triangles): the electrode features with their loads and values of time t, the electrode_signal ...
+- `definition_piezo_mirror.py`: Model-layer rules of a piezoelectric solid with mirror planes (theory: piezo_mirror.py): which Symmetry faces the crystals allow, electrodes on planes with an odd potential, the planes handed to the solver at create
 - `definition_plate.py`: Model-layer definition of the 'plate' physics type (plate.MindlinPlatePhysics: Reissner-Mindlin MITC3 on 2D triangle meshes): settings (thickness, shear correction, eigen target, in-plane prestress, time integration), features (supports, ...
 - `definition_plate_film.py`: Model-layer pieces of the fluid film under a plate (plate_film.PlateFilm; definition_plate adds them to the plate type): the features fluid_film, film_port, film_opening and film_monitor, their validation and the estimate items.
 - `definition_plate_shell_response.py`: Model-layer pieces the plate and shell definitions share for their frequency_response study (plate_shell_response.FrequencyResponse): the loss factor of the materials, the frequency_probe and base_acceleration features, validation and ...
@@ -1542,6 +1543,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `photothermal.py`: Force of the absorbed light on the vibrations of a solid through heat: the light heats the solid, the heat spreads while the solid vibrates, and thermal expansion pushes each mode (host numpy)
 - `piezo.py`: Piezoelectric plane strain (setting piezoelectric of solid_mechanics): a nodal Q1 potential phi on the solid's own nodes, the symmetric coupled operator [[K_uu, K_uphi], [K_phiu, -K_phiphi]], electrodes, the static host SuperLU solve, the ...
 - `piezo_fem3d.py`: Piezoelectric solid_mechanics_3d on tetrahedra (setting piezoelectric): the block-layout coupled operator [[K_uu, K_uphi], [K_uphi^T, -K_phiphi]] with the potential on every window element (void ones dielectric), its massless-potential ...
+- `piezo_mirror.py`: Mirror planes of a piezoelectric solid: which class the crystals give the electric potential on a plane (even or odd), the electrodes and circuits of the unfolded structure and the mixin that hands the planes to the solvers of ...
 - `piezo_triangles.py`: PiezoSolidFEMPhysics: solid_mechanics with piezoelectric on, on a triangle mesh (planar plane strain or axisymmetric): the potential phi beside the displacement of solver_fem, electrodes with loads, static / modal / driven solves with an ...
 - `plate.py`: Reissner-Mindlin plate (type plate, definition_plate.py) on 2D triangle meshes: the flat plate in the x, y plane with deflection w along z and normal rotations (beta_x, beta_y) (in-plane displacement z beta) per node, MITC3 elements (P1 w ...
 - `plate_film.py`: Thin incompressible fluid film between a plate (type plate) and a fixed wall, coupled both ways (feature fluid_film, definition_plate_film.py): the Reynolds lubrication equation with the gap that follows the deflection, solved in one ...
