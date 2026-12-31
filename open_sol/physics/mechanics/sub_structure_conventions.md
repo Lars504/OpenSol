@@ -157,6 +157,14 @@ discretisations are in the module headers and are not repeated here.
   subtracts it too. p is the constant-strain coefficient, because the secondary effect is solved; modal and harmonic
   systems are linear about that state and omit it.
 - K_sigma holds the linear stress c S - e^T E only: no third-order constants, electrostriction or Maxwell stress.
+- Mirror planes (`piezo_mirror.py`: theory and circuit factors in its header; `definition_piezo_mirror.py`: rules,
+  table of cuts): the crystals make phi even or odd about a Symmetry face; the solid has no choice. A new outer
+  condition of phi leaves an odd plane at 0 V, the absorbing layer included (`_plane_potential_dofs`).
+- `PiezoSystem.electrode_values` gives the charge of the whole electrode that a plane cuts. A new circuit on an
+  electrode takes `drawn=True` and the factors of `planes.circuit(name)` (mass x copies, charge, voltage), else the
+  images across the planes are left out. A new electric field output needs parity 'scalar' or 'polar_*' and a name that
+  starts with `electric_`: `potential_infos` gives it the signs of an odd plane.
+- A piezoelectric solid needs its own Symmetry on every mirror plane of the model (error, no warning as elsewhere).
 - The recorded current of a time step is dQ / dt over the step, so that its sum is the charge; it is no nodal rate.
 - Y(k) of a Bloch cell is the harmonic admittance per period: its poles are the shorted modes at k, its zeros the open.
 

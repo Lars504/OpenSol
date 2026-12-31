@@ -239,7 +239,8 @@ class _StaticSolver:
         return solution if fixed is None else solution + fixed
 
     def charge(self, solution, electrode) -> float:
-        return self.piezo.electrode_values(solution, self.operator @ solution)[electrode][1]
+        """Of the electrode's drawn part."""
+        return self.piezo.electrode_values(solution, self.operator @ solution, drawn=True)[electrode][1]
 
     def unit_voltage(self, electrode) -> tuple:
         """(displacement (n d,), charge) at 1 V on a piezoelectric electrode, the others as in `displaced`."""
@@ -259,7 +260,7 @@ def _checked_electrode(physics, electrode, label):
             state = f'has connection {names[electrode]}' if electrode in names else 'is no electrode of the solid'
             raise ValueError(f"{label}: '{electrode}' {state}; it must be one with connection voltage (electrodes: "
                              f"{', '.join(names) or 'none'})")
-        if list(names.values()).count('voltage') < 2:
+        if list(names.values()).count('voltage') < 2 and not piezo.planes.odd_dofs.size:
             raise ValueError(f"{label}: '{electrode}' is the only voltage electrode: a second one (the ground) must "
                              'take the opposite charge')
         return None
@@ -334,7 +335,10 @@ def reduce_solid(physics, label, *, mode_numbers=None, damping_ratio=0.01, dampi
         raise ValueError(f'{label}: no input: set base_acceleration, loads or an electrode')
 
     # factors of the whole device: the drawn part x mirror images x depth
-    whole = basis.depth * (1.0 if bias is None else bias.field.scale)
+    whole, volts, images = basis.depth * (1.0 if bias is None else bias.field.scale), 1.0, ''
+    if electrode and bias is None:   # port volts per volt of the drawn electrode (piezo_mirror header)
+        copies, _, volts, images = physics._piezo_system.planes.circuit(electrode)
+        whole *= copies
     modes = [basis.modes[index] for index in kept]
     masses = basis.masses[kept] * (whole / basis.depth)
     stiffnesses = omega ** 2 * masses
@@ -368,8 +372,10 @@ def reduce_solid(physics, label, *, mode_numbers=None, damping_ratio=0.01, dampi
         if electrode:
             if bias is None:
                 static, charge = solver.unit_voltage(electrode)
-                charges = whole * np.array([solver.charge(basis.full_modes[index], electrode) for index in kept])
-                total = whole * charge
+                static = static / volts
+                charges = whole / volts * np.array([solver.charge(basis.full_modes[index], electrode)
+                                                    for index in kept])
+                total = whole / volts ** 2 * charge
             else:
                 point = bias.state[1]
                 static = solver.displaced(point.transduction)
@@ -395,6 +401,8 @@ def reduce_solid(physics, label, *, mode_numbers=None, damping_ratio=0.01, dampi
         direction=None if direction is None else tuple(float(value) for value in direction),
         per_depth=basis.per_depth, **port)
     _add_notes(model, physics, bias, electrode)
+    if images:
+        model.notes.append(f'Mirror planes: {images}.')
     return model
 
 

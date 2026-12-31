@@ -75,7 +75,7 @@ class SolidRenderer(PhysicsRenderer):
                                   parity='polar_y'),
         # piezoelectric only (0 otherwise): nodal Q1 potential at the cell centres and E = -grad phi
         'electric_potential': FieldInfo('electric_potential', 'Electric potential (piezoelectric)', unit='V',
-                                        signed=True, cmap='RdBu_r', parity='even'),
+                                        signed=True, cmap='RdBu_r', parity='scalar'),
         'electric_field_x': FieldInfo('electric_field_x', 'Electric field x (piezoelectric)', unit='V/m',
                                       signed=True, cmap='RdBu_r', parity='polar_x'),
         'electric_field_y': FieldInfo('electric_field_y', 'Electric field y (piezoelectric)', unit='V/m',
@@ -109,7 +109,8 @@ class SolidRenderer(PhysicsRenderer):
                 if 'u_z_im' in infos:
                     infos['u_z_im'] = _AZIMUTHAL_U_PHI_IM
         infos.update(checked_fields(physics))   # a safety_factor feature: its two fields
-        self.field_infos = infos
+        signed = getattr(physics, 'potential_infos', None)   # a mirror plane with an odd potential
+        self.field_infos = infos if signed is None else signed(infos)
 
     def field_info(self, component):
         """The listed FieldInfo; ValueError naming the physics and the reason for an om_integrand it does not have
