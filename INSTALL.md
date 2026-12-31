@@ -11,8 +11,8 @@ Run the commands in an **Anaconda Prompt** (Windows) or a terminal with conda on
 | Level | Packages | What it means |
 |---|---|---|
 | Essential | numpy, scipy, matplotlib, threadpoolctl (+ PySide6, pyqtgraph for the Qt GUI only; the browser GUI needs neither) | open_sol does not run without them; scipy holds the CPU backend and the host direct solvers (SuperLU, ARPACK), there is no fallback; threadpoolctl lets open_sol set the BLAS threads itself (host SuperLU runs about 3 times slower without it) |
-| Preferred | numba and pydiso (CPU, pydiso on Intel / AMD 64-bit only); cupy and nvmath-python (NVIDIA GPU) | used on their own once installed (Automatic solvers pick them, nothing to set: PARDISO on the CPU for linear solves of 100 000 unknowns or more and most eigenmode searches of 15 000 or more); without them the same models run, slower or on the CPU only |
-| Optional | python-mumps, gmsh, psutil | used only where a solver node or mesh setting selects them (MUMPS, gmsh; on a Linux server gmsh also needs system libraries: 7a); psutil only refines a RAM reading |
+| Preferred | numba and pydiso (CPU, pydiso on Intel / AMD 64-bit only; python-mumps on ARM and macOS instead); cupy and nvmath-python (NVIDIA GPU) | used on their own once installed (Automatic solvers pick them, nothing to set: PARDISO, else MUMPS, on the CPU for linear solves of 100 000 unknowns or more and most eigenmode searches of 15 000 or more); without them the same models run, slower or on the CPU only |
+| Optional | python-mumps beside pydiso, gmsh, psutil | used only where a solver node or mesh setting selects them (MUMPS, gmsh; on a Linux server gmsh also needs system libraries: 7a); psutil only refines a RAM reading |
 
 Install the essential packages (step 2), then the preferred ones your machine can use (step 3, step 6, pydiso in
 step 7b), and an optional one only when a model asks for it (step 7).
@@ -203,8 +203,8 @@ python -c "from open_sol.solvers.cudss_factor import cudss_available; print(cuds
 
 ## 7. Optional packages
 
-Apart from PARDISO (pydiso, picked by Automatic for larger CPU models: 7b), none of these is chosen on its own:
-install one when a model or solver node asks for it.
+Apart from PARDISO and MUMPS (Automatic picks one of them for larger CPU models: 7b), none of these is chosen on its
+own: install one when a model or solver node asks for it.
 
 ### 7a. gmsh and psutil
 
@@ -235,16 +235,21 @@ Check it: `gmsh --version` prints a version number.
 Two host sparse direct solvers use several processor cores: MUMPS and Intel MKL PARDISO. A solver node selects them
 (`sparse_direct` back_end / `arpack_shift_invert` factorization `mumps` or `pardiso`, and their `_mixed`
 single-precision variants) where the physics offers them, on both the CPU and the GPU backend (the factor stays in
-host memory). Automatic picks PARDISO by itself on the CPU backend in two cases:
+host memory). Automatic picks PARDISO by itself on the CPU backend, or MUMPS where PARDISO is not
+installed, in two cases:
 
-- a linear solve of 100 000 unknowns or more (2 to 30 times faster than SuperLU there);
-- an eigenmode search of 15 000 unknowns or more whose matrix is symmetric (repeated solves up to 3 times faster in
-  2D, 2 to 8 times in 3D). Waveguide modes on rectangular meshes and models with a Bloch phase have no symmetric matrix
-  and stay on SuperLU.
+- a linear solve of 100 000 unknowns or more (PARDISO: 2 to 30 times faster than SuperLU there);
+- an eigenmode search of 15 000 unknowns or more whose matrix is symmetric (PARDISO: repeated solves up to 3 times
+  faster in 2D, 2 to 8 times in 3D). Waveguide modes on rectangular meshes and models with a Bloch phase have no
+  symmetric matrix and stay on SuperLU.
 
-Smaller models stay on SuperLU, which is as fast for them, and a PARDISO refusal switches to SuperLU with a warning. So
-pydiso is worth installing on any x86-64 machine; MUMPS is never picked by Automatic. Without the package a node that
-names it is a validation error and its self-tests pass as skipped. Install either, both or neither.
+Smaller models stay on SuperLU, which is as fast for them, and a refusal of either library switches to SuperLU with a
+warning. So install pydiso on Windows and Linux with an Intel or AMD processor, and python-mumps where pydiso has no
+build (ARM processors such as Apple silicon, macOS). With both installed Automatic takes PARDISO. MUMPS needs about as
+much memory as PARDISO, half to three quarters of SuperLU's in 3D; measured on one thread it is 3 to 6 times faster than
+SuperLU in 3D at 50 000 unknowns, and about even in 2D (at most 1.5 times slower for one factorisation of a scalar field
+such as temperature, 2 to 5 times faster when it factorises again). Without the package a node that names it is a
+validation error and its self-tests pass as skipped.
 
 **MUMPS (python-mumps).** python-mumps is a BSD-licensed wrapper of MUMPS (CeCILL-C licence, LGPL-like; neither is
 bundled with open_sol). conda-forge ships both prebuilt; `pip install python-mumps` builds the wrapper against a MUMPS

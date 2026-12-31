@@ -140,7 +140,7 @@ def time_estimate_text(estimate, message=''):
     text = f'Run time on this computer: about {format_seconds(estimate.seconds_guess)}'
     text += (f' (between {format_seconds(estimate.seconds_low)} and {format_seconds(estimate.seconds_high)}: '
              'a rough guess, not a measurement)')
-    text += estimate.outdated_text()
+    text += estimate.caveat_text()
     if estimate.not_estimated:
         text += f"; without {', '.join(estimate.not_estimated)}"
     return text

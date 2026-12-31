@@ -102,7 +102,8 @@ def host_ldlt_factor_items(context, superlu_label, superlu_bytes, n_unknowns, en
     return ((f'{label} {kind} factor ({_value_label(value_bytes)}, {counted})',
              int(superlu_bytes * superlu_bytes_scale(back_end, symmetric=symmetric, complex_values=complex_values))),
             (f'{label} solver copies (equilibrated operator, row scale)',
-             solver_host_bytes(n_unknowns, entries, complex_values=complex_values, symmetric=symmetric)))
+             solver_host_bytes(n_unknowns, entries, complex_values=complex_values, symmetric=symmetric,
+                               library=back_end)))
 
 
 def harmonic_direct_method(settings_values, context, sites, rows, labels, triangles, operator_properties,

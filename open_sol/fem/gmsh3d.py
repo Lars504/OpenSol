@@ -353,9 +353,10 @@ def wall_pieces(solids, curvature_factor, h_min, spacing, low, high) -> tuple:
         parts.append((points, *measures))
     if not parts:
         return np.zeros((0, 3)), np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(0)
-    points, areas, along, up, ends, arcs, curved = (np.concatenate(columns) for columns in zip(*parts))
+    points, areas, along, up, ends, arcs, curved, rims = (np.concatenate(columns) for columns in zip(*parts))
     factor = np.where(curved, curvature_factor, 1.0)
     floor = np.where(curved, h_min, 0.0)   # a chord is an element edge however short
+    areas = areas * np.where(rims, np.maximum(factor * along, floor), 1.0)   # a rim: one row as wide as its elements
     # an arc shorter than its curvature size is one element edge
     return points, areas, np.minimum(np.maximum(factor * along, floor), arcs), np.maximum(factor * up, floor), ends
 
@@ -368,18 +369,17 @@ def _sphere_pieces(radius, spacing) -> tuple:
     points = radius * np.column_stack([np.sin(polar) * np.cos(turn), np.sin(polar) * np.sin(turn), np.cos(polar)])
     radii = np.full(len(points), radius)
     return points, (radius * np.pi / count) ** 2 * np.sin(polar), radii, radii, np.zeros(len(points)), np.full(
-        len(points), np.inf), np.ones(len(points), dtype=bool)
+        len(points), np.inf), np.ones(len(points), dtype=bool), np.zeros(len(points), dtype=bool)
 
 
 def _loft_pieces(loops, origin, ends, spacing, low, high) -> tuple:
-    """(points (n, 3) about `origin`, areas, radii of curvature or chord lengths along, .. up (inf: flat), edge
-    lengths to flat neighbours, lengths of the whole arc, bool curved) of the walls between the two loops of a prism
-    (Solid) and of its rims, cut at low .. high along the axis."""
+    """(points (n, 3) about `origin`, areas (a rim: its length), radii of curvature or chord lengths along, .. up (inf:
+    flat), edge lengths to flat neighbours, lengths of the whole arc, bool curved, bool rim) of the walls between the
+    two loops of a prism (Solid) and of its rims, cut at low .. high along the axis."""
     start, end = ends
     bottom, top = max(start, low), min(end, high)
     if not top > bottom:
-        return np.zeros((0, 3)), np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(
-            0, dtype=bool)
+        return np.zeros((0, 3)), *(np.zeros(0) for _ in range(5)), np.zeros(0, dtype=bool), np.zeros(0, dtype=bool)
     straight = loops[0] is loops[1] or loops[0] == loops[1]
     layers = max(int(np.ceil((top - bottom) / spacing)), 1 if straight else _LOFT_LAYERS)
     heights = np.array([bottom, *(bottom + (np.arange(layers) + 0.5) * (top - bottom) / layers), top])
@@ -418,7 +418,7 @@ def _loft_pieces(loops, origin, ends, spacing, low, high) -> tuple:
         else:   # a leaning wall is curved less than its section, its rim is not
             turning = np.abs(frames[..., 0, 0] * frames[..., 1, 1] - frames[..., 0, 1] * frames[..., 1, 0])
             along = up = speed ** 3 / turning * np.where(rim, 1.0, slant / speed)
-        areas = np.where(rim, speed * along, slant * steps) * step
+        areas = np.where(rim, speed, slant * steps) * step
         edges = np.zeros(speed.shape)
         whole = np.broadcast_to(speed.sum(axis=1, keepdims=True) * step if centre is not None else np.inf, speed.shape)
         if centre is not None:
@@ -428,7 +428,7 @@ def _loft_pieces(loops, origin, ends, spacing, low, high) -> tuple:
         parts.append((np.concatenate([at, np.broadcast_to(heights[:, None, None], (*at.shape[:2], 1))],
                                      axis=2).reshape(-1, 3), areas.ravel(), along.ravel(), up.ravel(), edges.ravel(),
                       whole.ravel(),
-                      np.full(areas.size, centre is not None)))
+                      np.full(areas.size, centre is not None), rim.ravel()))
     return tuple(np.concatenate(columns) for columns in zip(*parts))
 
 

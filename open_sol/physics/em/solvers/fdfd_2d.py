@@ -623,7 +623,7 @@ class FDFDPhysics(MultiShiftResonances, FocusedBeamDrive, HarmonicEMShell, Physi
     def _eigen_symmetrizer(self, omega):
         """_symmetrizer for an eigen solver whose own factorization is an LDL^T (cuDSS, MUMPS, PARDISO), else None."""
         symmetrizer = self._symmetrizer(omega)
-        if self._line_block is None:   # a cpu 'auto' decides SuperLU / PARDISO before the branch
+        if self._line_block is None:   # a cpu 'auto' decides SuperLU / PARDISO / MUMPS before the branch
             self.eigen_solver.hint_unknowns(self.system.operator.shape[0], symmetric=symmetrizer is not None)
         return symmetrizer if getattr(self.eigen_solver, 'factorization', None) in LDLT_FACTORIZATIONS else None
 

@@ -110,7 +110,7 @@ def _build_parser():
     profile_parser.add_argument('--backend', choices=('gpu', 'cpu'),
                                 help='backend to measure (default: every available backend, cpu and gpu when a '
                                      'CUDA device answers)')
-    profile_parser.add_argument('--quick', action='store_true', help='coarser curves in ~5 s instead of ~30 s')
+    profile_parser.add_argument('--quick', action='store_true', help='coarser curves in ~10 s instead of ~30 s')
     profile_parser.set_defaults(handler=_profile)
 
     run_parser = commands.add_parser('run', help='build and run a model -> summary.json, log.txt, results.npz, '

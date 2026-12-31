@@ -24,6 +24,7 @@ from ...model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, STA
                              Param, PhysicsType, feature_path)
 from ...solvers.arpack_shift_invert import LANCZOS_APPLICATIONS_PER_BASIS, arnoldi_basis_size
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_WARN_UNKNOWNS
+from ...solvers.host_direct import host_library_remedy
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
 from ..mechanics.definition_beam import resonance_table_feature
 from ..mechanics.definition_common import modal_resonance_count
@@ -441,7 +442,8 @@ def _validate(vctx, physics_spec, settings_values):
         if unknowns > SPLU_VECTOR_3D_WARN_UNKNOWNS:
             issues.append(Issue('warning', path, f'up to {unknowns:,} complex unknowns: the host direct factor needs '
                                                  'many GB and minutes (refused beyond its limit); use linear elements, '
-                                                 'a coarser mesh or cuDSS on the gpu backend'))
+                                                 'a coarser mesh or cuDSS on the gpu backend, '
+                                                 f'or {host_library_remedy()}'))
     return issues
 
 

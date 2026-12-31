@@ -23,19 +23,49 @@ MATRIX_INVERSE_SIZES = (128, 256, 512)
 # cells per axis of the 2D 5-point cuDSS benchmarks (quick: all but the last); 16 and 32 hold the library's latency floor,
 # which systems of a few hundred unknowns sit on; larger sizes extrapolate along the last slope, at least linear
 CUDSS_AXES = (16, 32, 64, 128, 256, 512)
-# host direct curves (SuperLU, PARDISO): host work, the same under either backend, so measured by the cpu profile only;
-# the gpu profile takes them from the stored cpu file when loaded (with_host_curves)
-HOST_DIRECT_CURVE_PREFIXES = ('host_lu_', 'host_solve_', 'pardiso_')
-# (dimensions, cells per axis, dtype, curve suffix) of the host PARDISO curves (pydiso installed; quick: all but the
-# last size): the SuperLU grids, complex 2D up to 512^2 (the 'auto' PARDISO threshold, 1e5 unknowns, is above 256^2)
+# host direct curves (SuperLU, PARDISO, MUMPS): host work, the same under either backend, so measured by the cpu profile
+# only; the gpu profile takes them from the stored cpu file when loaded (with_host_curves)
+HOST_DIRECT_CURVE_PREFIXES = ('host_lu_', 'host_solve_', 'pardiso_', 'mumps_')
+# (dimensions, cells per axis, dtype, curve suffix) of the host PARDISO / MUMPS curves (where installed; quick: all but
+# the last size): the SuperLU grids, complex 2D up to 512^2 (the 'auto' threshold, 1e5 unknowns, is above 256^2)
 # and 3D up to 40^3
-PARDISO_GRIDS = ((2, (64, 128, 256, 512), 'float64', ''), (2, (64, 128, 256, 512), 'complex128', '_complex'),
-                 (3, (10, 15, 22, 30, 40), 'float64', ''), (3, (10, 15, 22, 30), 'complex128', '_complex'))
-# (dimensions, cells per axis, dtype, curve suffix) of the host SuperLU curves (quick: all but the last size): from 16^2 /
-# 6^3, where small factors (a few hundred unknowns) sit on the call overhead, and complex 3D in place of a fixed
-# complex / real ratio (2D measures 1.3-1.4, core.time_estimate.COMPLEX_LU_FACTOR is 4)
+HOST_DIRECT_GRIDS = ((2, (64, 128, 256, 512), 'float64', ''), (2, (64, 128, 256, 512), 'complex128', '_complex'),
+                     (3, (10, 15, 22, 30, 40), 'float64', ''), (3, (10, 15, 22, 30), 'complex128', '_complex'))
+# (dimensions, cells per axis, dtype, curve suffix) of the host SuperLU curves (quick: the last 2D size left out, the
+# last 3D ones timed once: 3D factors are extrapolated furthest): from 16^2 / 6^3, where small factors (a few hundred
+# unknowns) sit on the call overhead, and complex 3D in place of a fixed complex / real ratio (2D measures 1.3-1.4,
+# core.time_estimate.COMPLEX_LU_FACTOR is 4)
+_QUICK_SINGLE_RUN_UNKNOWNS = 10_000   # quick: host factors from here on are timed once after the warm-up
 SUPERLU_GRIDS = ((2, (16, 32, 64, 128, 256, 512), 'float64', ''), (2, (16, 32, 64, 128, 256), 'complex128', '_complex'),
                  (3, (6, 10, 15, 22, 30), 'float64', ''), (3, (6, 10, 15, 22), 'complex128', '_complex'))
+
+
+# growth with the unknowns n beyond the last point of a host direct curve, (2D, 3D) exponents of the factor operations
+# and of the stored factor (= the solve): nested dissection (PARDISO, MUMPS: n^1.5 / n^2, factor n log n / n^(4/3)), and
+# counted on SuperLU's minimum degree factors of the benchmark grids up to 512^2 / 46^3 (more fill, growing faster)
+_DISSECTION_GROWTH = {'factor': (1.5, 2.0), 'solve': (1.1, 4.0 / 3.0)}
+_MINIMUM_DEGREE_GROWTH = {'factor': (1.6, 2.35), 'solve': (1.17, 1.57)}
+
+
+def _growth_exponent(name):
+    """Exponent of the counted work of a host direct curve (HOST_DIRECT_CURVE_PREFIXES), None for the others."""
+    if not name.startswith(HOST_DIRECT_CURVE_PREFIXES):
+        return None
+    growth = _MINIMUM_DEGREE_GROWTH if name.startswith('host_') else _DISSECTION_GROWTH
+    return growth['solve' if '_solve_' in name else 'factor']['_3d' in name]
+
+
+def _extrapolated(low, high, exponent, size) -> float:
+    """Seconds at a size beyond the last point: a n + b n^exponent, a, b >= 0, through the last two points (n, seconds)
+    or, where no such law passes both, the nearer one of its two terms through the last. The rows' overhead and the
+    counted work: a slope between two small or noisy points is never carried on."""
+    (size_low, seconds_low), (size_high, seconds_high) = low, high
+    ratio = size_low / size_high
+    # seconds / seconds_high = (1 - share) x + share x^exponent, x = size / size_high; share from the lower point
+    share = (ratio - seconds_low / seconds_high) / (ratio - ratio ** exponent)
+    share = min(max(share, 0.0), 1.0)
+    grown = size / size_high
+    return seconds_high * ((1.0 - share) * grown + share * grown ** exponent)
 
 
 @dataclass(frozen=True)
@@ -69,7 +99,8 @@ class MachineProfile:
 
     def seconds(self, name, size) -> float:
         """Seconds at `size` on curve `name` by log-log interpolation; below the first point its seconds (latency), above
-        the last the slope of the last segment (at least linear)."""
+        the last the slope of the last segment (at least linear), of the host direct curves the counted growth of a
+        factorisation (_extrapolated)."""
         if name not in self.curves:
             raise KeyError(name)
         points = self.curves[name]
@@ -77,12 +108,15 @@ class MachineProfile:
         if size <= points[0][0]:
             return float(points[0][1])
         if len(points) == 1:
-            return float(points[0][1]) * size / points[0][0]
+            return float(points[0][1]) * (size / points[0][0]) ** (_growth_exponent(name) or 1.0)
         for (size_low, seconds_low), (size_high, seconds_high) in zip(points, points[1:]):
             if size <= size_high:
                 break
         slope = math.log(seconds_high / seconds_low) / math.log(size_high / size_low)
         if size > size_high:   # extrapolated from the last point, so the curve stays continuous there
+            exponent = _growth_exponent(name)
+            if exponent is not None:
+                return _extrapolated(points[-2], points[-1], exponent, size)
             return seconds_high * (size / size_high) ** max(slope, 1.0)
         return seconds_low * (size / size_low) ** slope
 
@@ -111,7 +145,7 @@ def profile_path(backend) -> str:
 # there (host / device routes, refresh kernels, probes) outdates them too (any edit of those files does); the rules
 # that are no benchmark (size, memory, fill, time: solvers.direct_estimates; solvers.diffusion_direct) live elsewhere
 _TIMED_SOURCES = (os.path.join('..', 'solvers', 'sparse_direct.py'), os.path.join('..', 'solvers', 'cudss_factor.py'),
-                  os.path.join('..', 'solvers', 'host_direct.py'),   # host_direct: the pardiso_* curves
+                  os.path.join('..', 'solvers', 'host_direct.py'),   # host_direct: the pardiso_* / mumps_* curves
                   'resonance.py')   # the resonance_fit curve (core.resonance.fit_benchmark)
 
 
@@ -160,7 +194,8 @@ def library_versions(backend) -> dict:
     if backend == 'gpu':
         versions['cudss'] = _cudss_wheel_version()
     else:
-        versions['pydiso'] = _distribution_version('pydiso')   # the pardiso_* curves (None: SuperLU pricing)
+        versions['pydiso'] = _distribution_version('pydiso')   # pardiso_* / mumps_* curves (None: SuperLU pricing)
+        versions['python-mumps'] = _distribution_version('python-mumps')
     _LIBRARY_VERSIONS[backend] = dict(versions)
     return versions
 
@@ -214,7 +249,7 @@ def load_profile(backend):
 def with_host_curves(profile):
     """A gpu profile with the host direct curves (HOST_DIRECT_CURVE_PREFIXES) of the stored cpu profile file added
     (measured there only; read whatever its code / versions, the cpu profile's own check judges them); a cpu profile,
-    None, or no readable cpu file: unchanged (host SuperLU / PARDISO items then not estimated)."""
+    None, or no readable cpu file: unchanged (host direct items then not estimated)."""
     if profile is None or profile.backend != 'gpu':
         return profile
     path = profile_path('cpu')
@@ -386,10 +421,10 @@ def _laplacian(n_per_axis, dimensions, dtype):
 
 
 def run_profile(backend, quick=False, progress=None, save=True) -> MachineProfile:
-    """Measure the profile of the backend ('cpu' / 'gpu'; ~30 s, + ~10 s of cuDSS curves with nvmath, + ~10 s of PARDISO
-    curves with pydiso; quick ~5 s; the host SuperLU / PARDISO curves on the cpu only: with_host_curves) and
-    save it (save False: a self-test keeps the stored one); progress(text) per finished task with its wall seconds and
-    those of the stored profile, then the totals."""
+    """Measure the profile of the backend ('cpu' / 'gpu'; ~30 s, + ~10 s of cuDSS curves with nvmath, + ~10 s of curves
+    for each of PARDISO and MUMPS that is installed; quick ~10 s, + ~10 s; the host direct curves on the cpu only:
+    with_host_curves) and save it (save False: a self-test keeps the stored one); progress(text) per finished task with
+    its wall seconds and those of the stored profile, then the totals."""
     import numpy as np
     from .backend import array_module, synchronize as backend_synchronize
     from .kernels import numba_available
@@ -568,7 +603,8 @@ def run_profile(backend, quick=False, progress=None, save=True) -> MachineProfil
 
     if backend == 'cpu':   # host direct curves: the gpu profile borrows them (with_host_curves)
         curves.update(_superlu_curves(quick, report))
-        curves.update(_pardiso_curves(quick, report))
+        for library in ('pardiso', 'mumps'):
+            curves.update(_host_direct_curves(library, quick, report))
 
     if backend == 'gpu' and importlib.util.find_spec('nvmath') is not None:   # = cudss_factor.cudss_available()
         curves.update(_cudss_curves(quick, report))
@@ -593,7 +629,7 @@ def _superlu_curves(quick, report) -> dict:
     for dimensions, axes, dtype, suffix in SUPERLU_GRIDS:
         report(f'host SuperLU {dimensions}D{suffix.replace("_", " ")}')
         lu_points, solve_points = [], []
-        for n_per_axis in axes[:-1] if quick else axes:
+        for n_per_axis in axes[:-1] if quick and dimensions == 2 else axes:
             csc = _laplacian(n_per_axis, dimensions, dtype).tocsc()
             unknowns = csc.shape[0]
             kept = {}
@@ -601,7 +637,9 @@ def _superlu_curves(quick, report) -> dict:
             def factorize():
                 kept['factor'] = _host_superlu(csc)   # noqa: F821 (called before the del)
             # a warm-up call (first-call imports / allocations), then the best of 2
-            lu_points.append((float(unknowns), _best_seconds(factorize, lambda: None, repeats=2, minimum_seconds=0.0)))
+            repeats = 1 if quick and unknowns >= _QUICK_SINGLE_RUN_UNKNOWNS else 2
+            lu_points.append((float(unknowns), _best_seconds(factorize, lambda: None, repeats=repeats,
+                                                             minimum_seconds=0.0)))
             factor = kept['factor']
             rhs = np.ones(unknowns, dtype=dtype)
             solve_points.append((float(unknowns), _best_seconds(lambda: superlu_solve(factor, rhs), lambda: None,   # noqa: F821 (called before the del)
@@ -612,19 +650,20 @@ def _superlu_curves(quick, report) -> dict:
     return curves
 
 
-def _pardiso_curves(quick, report) -> dict:
-    """MKL PARDISO curves on the shifted Laplacians, called as the engines do (host_direct_factorization symmetric: its
-    thread cap, probe and thread rule included): 'pardiso_analysis_<d>d[_complex]' (a new factor: analysis, factor,
-    probe), 'pardiso_refactor_...' (new values on the kept analysis: a sweep's), 'pardiso_solve_...'; {} without pydiso
-    or on failure (pricing then keeps the SuperLU curves)."""
+def _host_direct_curves(library, quick, report) -> dict:
+    """Curves of a host direct library ('pardiso' / 'mumps') on the shifted Laplacians, called as the engines do
+    (host_direct_factorization symmetric: its thread cap, probe and thread rule included):
+    '<library>_analysis_<d>d[_complex]' (a new factor: analysis, factor, probe), '<library>_refactor_...' (new values on
+    the kept analysis: a sweep's), '<library>_solve_...'; {} where it is not installed or fails (pricing then keeps the
+    SuperLU curves)."""
     import numpy as np
-    from ..solvers.host_direct import host_direct_available, host_direct_factorization
-    if not host_direct_available('pardiso'):
+    from ..solvers.host_direct import LIBRARY_LABELS, host_direct_available, host_direct_factorization
+    if not host_direct_available(library):
         return {}
     curves = {}
     try:
-        for dimensions, axes, dtype, suffix in PARDISO_GRIDS:
-            report(f'host PARDISO {dimensions}D{suffix.replace("_", " ")}')
+        for dimensions, axes, dtype, suffix in HOST_DIRECT_GRIDS:
+            report(f'host {LIBRARY_LABELS[library]} {dimensions}D{suffix.replace("_", " ")}')
             real = np.dtype(dtype).kind != 'c'
             analysis_points, refactor_points, solve_points = [], [], []
             for n_per_axis in axes[:-1] if quick else axes:
@@ -632,29 +671,32 @@ def _pardiso_curves(quick, report) -> dict:
                 csr.sum_duplicates()
                 shifted = csr * 1.001   # same pattern, new values
                 unknowns = float(csr.shape[0])
+                repeats = 1 if quick and unknowns >= _QUICK_SINGLE_RUN_UNKNOWNS else 3
                 kept = {'factor': None, 'turn': 0}
 
                 def analyse():
                     if kept['factor'] is not None:   # noqa: F821 (called before the del)
                         kept['factor'].release()   # noqa: F821
-                    kept['factor'] = host_direct_factorization(csr, 'pardiso', real=real, symmetric=True)   # noqa: F821 (called before the del)
-                analysis_points.append((unknowns, _best_seconds(analyse, lambda: None, repeats=3, minimum_seconds=0.05)))
+                    kept['factor'] = host_direct_factorization(csr, library, real=real, symmetric=True)   # noqa: F821
+                analysis_points.append((unknowns, _best_seconds(analyse, lambda: None, repeats=repeats,
+                                                                minimum_seconds=0.05)))
 
                 def refactor():   # the warm-up call re-analyses once (thread rule), the timed ones reuse the analysis
                     kept['turn'] += 1   # noqa: F821
-                    kept['factor'] = host_direct_factorization(shifted if kept['turn'] % 2 else csr, 'pardiso',   # noqa: F821
-                                                               previous=kept['factor'], real=real, symmetric=True)   # noqa: F821
-                refactor_points.append((unknowns, _best_seconds(refactor, lambda: None, repeats=3,
+                    operator = shifted if kept['turn'] % 2 else csr   # noqa: F821
+                    kept['factor'] = host_direct_factorization(   # noqa: F821
+                        operator, library, previous=kept['factor'], real=real, symmetric=True)   # noqa: F821
+                refactor_points.append((unknowns, _best_seconds(refactor, lambda: None, repeats=repeats,
                                                                 minimum_seconds=0.05)))
                 factor = kept['factor']
                 rhs = np.ones(csr.shape[0], dtype=dtype)
                 solve_points.append((unknowns, _best_seconds(lambda: factor.solve_host(rhs), lambda: None, repeats=3)))   # noqa: F821 (called before the del)
                 factor.release()
                 del factor, csr, shifted, kept
-            curves[f'pardiso_analysis_{dimensions}d{suffix}'] = tuple(analysis_points)
-            curves[f'pardiso_refactor_{dimensions}d{suffix}'] = tuple(refactor_points)
-            curves[f'pardiso_solve_{dimensions}d{suffix}'] = tuple(solve_points)
-    except Exception:   # a failing library: no PARDISO curves (SuperLU pricing), as the cuDSS curves
+            curves[f'{library}_analysis_{dimensions}d{suffix}'] = tuple(analysis_points)
+            curves[f'{library}_refactor_{dimensions}d{suffix}'] = tuple(refactor_points)
+            curves[f'{library}_solve_{dimensions}d{suffix}'] = tuple(solve_points)
+    except Exception:   # a failing library: none of its curves (SuperLU pricing), as the cuDSS curves
         return {}
     return curves
 

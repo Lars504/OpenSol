@@ -656,7 +656,8 @@ def _host_factor_items(name, superlu_label, superlu_bytes, unknowns, entries, sy
     return [(f"{library} {kind} factor ({'complex64' if mixed else 'complex128'}, {counted})",
              int(superlu_bytes * superlu_bytes_scale(name, symmetric=symmetric, complex_values=True))),
             (f'{library} solver copies (equilibrated operator, row scale; mixed: GMRES vectors)',
-             int(solver_host_bytes(unknowns, entries, complex_values=True, mixed=mixed, symmetric=symmetric)))]
+             solver_host_bytes(unknowns, entries, complex_values=True, mixed=mixed, symmetric=symmetric,
+                               library=name))]
 
 
 def later_factorisations(context) -> bool:

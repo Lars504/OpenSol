@@ -1281,10 +1281,11 @@ _RESULTS_NOTES = (
         'file)}, n_errors, n_warnings, n_infos, issues [issue records], mesh, mesh_error, meshes, transfers, study, '
         'memory_estimate, time_estimate, solvers}.',
         'time_estimate: the run-time estimate on this machine\'s stored profile (CLI profile; seconds_low / '
-        'seconds_guess / seconds_high, its items), also given as an info issue at ("study",); null without a profile '
+        'seconds_guess / seconds_high, its items; guessed_meshes: the meshes not built yet, whose number of elements '
+        'and with it the time is a guess), also given as an info issue at ("study",); null without a profile '
         'or an estimate (the info says why). Its build: the same keys for building every run (build stages, upload, '
-        'triangle meshing: a mesh that does not change between sweep values is made once), null when it fails; the '
-        'build log line "Build estimate" compares it with the measured stage times.',
+        'triangle and tetrahedron meshing: a mesh that does not change between sweep values is made once), null when '
+        'it fails; the build log line "Build estimate" compares it with the measured stage times.',
         'meshes [{name, kind, mode, shape ([nx, ny] or [nx, ny, nz], null for triangles or without an estimate), '
         'elements (triangles: estimated count, else null), cells, dx_min, dx_max, max_ratio (resolved), physics (names '
         'on it), used, gpu_bytes, host_bytes (its share of memory_estimate, null without one), error (its estimate '
@@ -3123,14 +3124,15 @@ def _solvers_section(registry, physics_types):
             "sparse_direct back_end / arpack_shift_invert factorization auto: a role's auto_back_end_by_grid (its "
             'line under Roles by physics type) applies on the gpu backend when nvmath-python is installed, for '
             'Automatic and for nodes leaving it auto; else auto is host SuperLU, or on the cpu backend with '
-            f'pydiso PARDISO: for linear solves from {sparse_direct.AUTO_PARDISO_MIN_UNKNOWNS:,.0f} unknowns, for '
+            f'pydiso PARDISO, else with python-mumps MUMPS: for linear solves from '
+            f'{sparse_direct.AUTO_HOST_MIN_UNKNOWNS:,.0f} unknowns, for '
             f'eigen searches of a symmetric operator from {arpack_shift_invert.AUTO_EIGEN_MIN_UNKNOWNS:,} unknowns.',
             'sparse_direct back_end / arpack_shift_invert factorization '
             f"{', '.join(host_direct.HOST_DIRECT_BACK_ENDS)}: the optional multicore host solvers MUMPS "
             '(python-mumps) and Intel MKL PARDISO (pydiso, x86-64 only) on both backends, opt-in (only roles whose '
-            'line under Roles by physics type lists them, else a misfit; auto takes only PARDISO, as above; without '
-            'the package '
-            'a validation error). SuperLU\'s size limits do not apply to them: each factor checks its own estimate '
+            'line under Roles by physics type lists them, else a misfit; auto takes their double precision '
+            'ones, as above; without the package a validation error). '
+            'SuperLU\'s size limits do not apply to them: each factor checks its own estimate '
             f'against {round(100 * host_direct.HOST_FRACTION)} % of the available RAM, a refusal of a chosen '
             "one raises (no fallback; memory_check 'warning': it warns and goes on).",
         ],

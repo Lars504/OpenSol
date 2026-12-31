@@ -1,6 +1,6 @@
 """Host multicore sparse direct factors by MUMPS (python-mumps) and MKL PARDISO (pydiso): back ends mumps / pardiso (+
 _mixed) of sparse_direct and arpack_shift_invert. The wrappers are imported inside functions only (open_sol imports
-and runs without them; 'auto' picks only PARDISO, for large cpu operators: sparse_direct header); numpy and the
+and runs without them; 'auto' picks automatic_library() for large cpu operators: sparse_direct header); numpy and the
 cudss_factor helpers at module level, so the names and helpers here are GUI-thread safe."""
 # HostDirectFactorization is a sparse_direct.Factorization / CudssFactorization stand-in (solve / solve_host,
 # transposed solves, recyclable GMRES re-solves, inertia, refactorize with the analysis reused, release). It factors
@@ -61,7 +61,7 @@ cudss_factor helpers at module level, so the names and helpers here are GUI-thre
 # that OpenBLAS).
 # No automatic fallback: an explicit host node raises (HOST_DIRECT_REFUSALS).
 # Library calls live only in the adapter section at the end (_MumpsFactor, _PardisoFactor): PARDISO run against
-# pydiso 0.3.1 / oneMKL 2026.2, MUMPS checked against the sources of python-mumps 0.0.6 only (not run).
+# pydiso 0.3.1 / oneMKL 2026.2, MUMPS against python-mumps 0.0.6 / MUMPS 5.8.2 (conda-forge, sequential MPI).
 import contextlib
 import functools
 import importlib.metadata
@@ -83,6 +83,7 @@ HOST_DIRECT_DOUBLE_BACK_ENDS = tuple(name for name in HOST_DIRECT_BACK_ENDS if n
 HOST_DIRECT_MIXED_BACK_ENDS = tuple(name for name in HOST_DIRECT_BACK_ENDS if name.endswith('_mixed'))
 HOST_DIRECT_LIBRARIES = ('mumps', 'pardiso')            # factor.back_end values
 LIBRARY_LABELS = {'mumps': 'MUMPS', 'pardiso': 'PARDISO'}
+AUTOMATIC_LIBRARIES = ('pardiso', 'mumps')   # what 'auto' takes for a large cpu operator: the first one installed
 WRAPPERS = {'mumps': ('mumps', 'python-mumps'), 'pardiso': ('pydiso.mkl_solver', 'pydiso')}   # (module, distribution)
 HOST_FRACTION = 0.8   # largest share of the available RAM the library's own estimate may claim (as cuDSS DEVICE_FRACTION)
 # Factor bytes against SuperLU's (core.memory_estimate books SuperLU's L + U: a value and an int32 row per entry).
@@ -93,10 +94,14 @@ SUPERLU_INDEX_BYTES = 4       # of every SuperLU entry
 # patterns whose factor is known in closed form (diagonal, dense blocks, bands, a dense matrix; the four value types):
 # a copy of the values it factorises and 6 work values per row in iparm[16]; in iparm[15], permanent, bytes per stored
 # entry of the matrix given and per row (each row counted as a supernode of its own, its largest cost). The row lists
-# of L come on top (up to ~100 bytes per row in 3D, not booked). MUMPS documents no such layout: booked alike
+# of L come on top (up to ~100 bytes per row in 3D, not booked)
 PARDISO_WORK_VALUES = 6
 PARDISO_SYMMETRIC_BYTES = (28, 172)     # LDL^T / Cholesky: (per stored entry of the triangle, per row)
 PARDISO_GENERAL_BYTES = (32, 226)       # LU: (per stored entry, per row)
+# The same of MUMPS (5.8.2), read off INFOG(22) less the values of its factors and fronts (INFOG(3)) on a diagonal and
+# on dense blocks of 10 and 100 rows, real and complex, LDL^T and LU: its copy of each stored entry (value + int32) and,
+# per row, 260 bytes where every row is a supernode of its own (its largest cost, as above; 70 with 10 rows and more)
+MUMPS_BYTES = (4, 260)        # beside the copied value: (per stored entry, per row)
 # MUMPS (multifrontal) holds the fronts still waiting for their parent beside the factors: MUMPS_STACK of the factor
 # entries for the nested dissection of a cube (front_stack_share), and allocates ICNTL(14) = 20 % more than it counted
 # (the default of its users' guide)
@@ -231,6 +236,29 @@ def host_direct_available(name) -> bool:
         return False
 
 
+def automatic_library() -> str:
+    """The host library a cpu 'auto' takes for a large operator (sparse_direct, arpack_shift_invert): PARDISO where it
+    is installed, else MUMPS; '' without either (SuperLU then). GUI-thread safe."""
+    return next((library for library in AUTOMATIC_LIBRARIES if host_direct_available(library)), '')
+
+
+def host_library_remedy() -> str:
+    """The multicore host library of this machine for a text on a SuperLU factor that is too large: the one installed
+    (automatic_library), else the one to install, with its command (PARDISO where pydiso has builds: Linux and Windows
+    on x86-64; MUMPS elsewhere)."""
+    library = automatic_library()
+    install = ''
+    if not library:
+        machine = platform.machine().lower() in _PARDISO_MACHINES
+        library = 'pardiso' if machine and sys.platform.startswith(('linux', 'win')) else 'mumps'
+        # pip has pydiso from Python 3.12 on (install_hint) and python-mumps as source only
+        command = ('pip install' if library == 'pardiso' and sys.version_info >= (3, 12)
+                   else 'conda install -c conda-forge')
+        install = (f'; to install: {command} {WRAPPERS[library][1]}, Automatic then picks it for most large models')
+    return (f"{LIBRARY_LABELS[library]} ('{library}' in the solver node; several processor cores, usually less memory "
+            f'than SuperLU{install})')
+
+
 def install_hint(name) -> str:
     """How to install the wrapper of a host direct back end / library name."""
     if library_of(name) == 'mumps':
@@ -329,10 +357,10 @@ def superlu_bytes_scale(name, symmetric=False, complex_values=True) -> float:
 
 
 def factor_host_bytes(n_unknowns, dimensions=2, complex_values=True, symmetric=False, mixed=False,
-                      counted_triangle_entries=None) -> int:
-    """Host bytes of the values of a PARDISO factor: counted_triangle_entries of one factor triangle, by default those
-    of a scalar +-1 cell operator on a square / cube of n_unknowns cells (direct_estimates.grid_factor_entries);
-    solver_host_bytes comes on top."""
+                      counted_triangle_entries=None, library='pardiso') -> int:
+    """Host bytes of the values of a factor of `library` (any host direct name; MUMPS: its fronts and relaxation too):
+    counted_triangle_entries of one factor triangle, by default those of a scalar +-1 cell operator on a square / cube
+    of n_unknowns cells (direct_estimates.grid_factor_entries); solver_host_bytes comes on top."""
     from ..core import memory_estimate
     n_unknowns = int(n_unknowns)
     if counted_triangle_entries is None:
@@ -341,25 +369,30 @@ def factor_host_bytes(n_unknowns, dimensions=2, complex_values=True, symmetric=F
     superlu = memory_estimate.host_counted_lu_bytes(counted_triangle_entries, n_unknowns)
     if not complex_values:
         superlu = superlu * memory_estimate.FLOAT64_CSR_ENTRY_BYTES / memory_estimate.COMPLEX128_CSR_ENTRY_BYTES
-    return int(superlu * _host_scale(symmetric, complex_values, mixed))
+    return int(superlu * _host_scale(symmetric, complex_values, mixed, library_of(library)))
 
 
-def solver_host_bytes(n_unknowns, entries, complex_values=True, mixed=False, symmetric=False) -> int:
-    """Host bytes a HostDirectFactorization keeps beside the library factor for `entries` stored operator entries: the
-    float64 / complex128 E (value + int32 index per entry, indptr; probes, residuals, refinement), its int64 row per
-    entry kept per pattern, the row scale, the copy of the matrix the wrapper hands to the library (MUMPS: COO of one
-    triangle for symmetric kinds; PARDISO: the upper triangle, or E itself in double, + the int64 take of the values
-    written into its handle), mixed: the factor-dtype CSR and the GMRES vectors of one solve; and what the library
-    stores beside the values of its factor (PARDISO_*: value copy, work vectors, index arrays)."""
+def solver_host_bytes(n_unknowns, entries, complex_values=True, mixed=False, symmetric=False,
+                      library='pardiso') -> int:
+    """Host bytes a HostDirectFactorization on `library` (any host direct name) keeps beside the library factor for
+    `entries` stored operator entries: the float64 / complex128 E (value + int32 index per entry, indptr; probes,
+    residuals, refinement), its int64 row per entry kept per pattern, the row scale, the copy of the matrix the wrapper
+    hands to the library (MUMPS: COO of one triangle for symmetric kinds; PARDISO: the upper triangle, or E itself in
+    double, + the int64 take of the values written into its handle), mixed: the factor-dtype CSR and the GMRES vectors
+    of one solve; and what the library stores beside the values of its factor (PARDISO_*, MUMPS_BYTES: value copy, work
+    vectors, index arrays)."""
     n_unknowns, entries = int(n_unknowns), int(entries)
     value_bytes = 16 if complex_values else 8
     factor_value_bytes = value_bytes // 2 if mixed else value_bytes
     stored = (entries + n_unknowns) // 2 if symmetric else entries
     kept = (value_bytes + 4 + 8) * entries + 4 * (n_unknowns + 1) + 8 * n_unknowns
     library_copy = (factor_value_bytes + 8 + (8 if symmetric else 0)) * stored
-    entry_bytes, row_bytes = PARDISO_SYMMETRIC_BYTES if symmetric else PARDISO_GENERAL_BYTES
-    library_copy += (factor_value_bytes + entry_bytes) * stored
-    library_copy += (PARDISO_WORK_VALUES * factor_value_bytes + row_bytes) * n_unknowns
+    if library_of(library) == 'mumps':
+        entry_bytes, row_bytes = MUMPS_BYTES
+    else:
+        entry_bytes, row_bytes = PARDISO_SYMMETRIC_BYTES if symmetric else PARDISO_GENERAL_BYTES
+        row_bytes += PARDISO_WORK_VALUES * factor_value_bytes
+    library_copy += (factor_value_bytes + entry_bytes) * stored + row_bytes * n_unknowns
     if mixed:
         kept += (factor_value_bytes + 4) * entries + 4 * (n_unknowns + 1)
         kept += (2 * GMRES_RESTART + 10) * value_bytes * n_unknowns

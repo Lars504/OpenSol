@@ -39,6 +39,7 @@ from ...fem.outline_fields import OutlineFieldsMixin
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_nedelec_3d
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, runtime_superlu_sized
+from ...solvers.host_direct import host_library_remedy
 from .coils_general3d import coil_per_ampere, open_terminal
 from .nedelec_common3d import AXES, FACE_KINDS, PERMEABILITY_NAMES, NedelecMagnetics3D
 from .vibration_common import DISCRETIZATIONS, OPTIONAL_ARRAYS, TwoToneMixing, VibrationCoil, VibrationStudies
@@ -189,7 +190,7 @@ class MagnetostrictiveVibrationPhysics3D(OutlineFieldsMixin, VibrationStudies, N
         if n_free > SPLU_VECTOR_3D_LIMIT_UNKNOWNS and runtime_superlu_sized(self.linear_solver, n_free):
             raise ValueError(f'{label}: {n_free:,} free unknowns exceed the {SPLU_VECTOR_3D_LIMIT_UNKNOWNS:,} limit of '
                              'the host direct solver: coarsen the mesh, use linear elements or run on the gpu with '
-                             'cuDSS')
+                             f'cuDSS, or take {host_library_remedy()}')
         if (system.pattern is None or not np.array_equal(held, self._held)
                 or not np.array_equal(solid, self._solid)):
             self._held, self._solid, self._solid_dofs = held, solid, solid_dofs

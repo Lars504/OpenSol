@@ -1,5 +1,6 @@
 """check (the CPU-only model report: issues, meshes, memory, run-time, study and solver estimates -> check.json) and
 profile_machine (the machine profile of the run-time estimate)."""
+import math
 from pathlib import Path
 
 from .. import __version__
@@ -17,6 +18,7 @@ from ..model.meshing import (built_mesh_estimates, has_estimated_counts, line_bl
 from ..model.parameter_study import planned_runs
 from ..model.schema import (FREQUENCY_DOMAIN_STUDY, ISSUE_LEVELS, Issue, get_registry, resolve_values,
                             resolved_solvers, solver_backend)
+from ..model.time_estimate import meshing_seconds
 from ..model.validate import over_on_estimated_counts, validate
 from ..solvers.roles import resolved_precision
 from .common import _apply_backend, _as_spec, _issue_record, _model_file, apply_parameters
@@ -25,7 +27,7 @@ from .common import _apply_backend, _as_spec, _issue_record, _model_file, apply_
 # ---- machine profile (run-time estimates) ----
 def profile_machine(backend=None, quick=False, progress=print) -> dict:
     """Measure and store the machine profile of the run-time estimate for the backend ('gpu' / 'cpu'; None = the
-    default backend) in time_profiles/ next to the package (OPEN_SOL_PROFILE_DIR overrides): ~30 s, quick ~5 s
+    default backend) in time_profiles/ next to the package (OPEN_SOL_PROFILE_DIR overrides): ~30 s, quick ~10 s
     (coarser curves). progress(text) per benchmark (None: silent). Returns the profile record {key, date, quick,
     text, path}."""
     backend = backend or default_backend_name()
@@ -34,6 +36,12 @@ def profile_machine(backend=None, quick=False, progress=print) -> dict:
 
 
 # ---- check ----
+# check builds the element meshes of a run whose estimate rests on guessed elements from this many seconds on
+# (max_wall_time: from it on, where shorter), when making them is estimated to take at most this share of the run
+MESH_FOR_TIME_SECONDS = 10.0
+MESH_FOR_TIME_SHARE = 0.1
+
+
 def check(spec, out_dir=None, parameters=None, memory_budget=None, host_budget=None, backend=None,
           max_wall_time=None) -> dict:
     """CPU-only report of a spec (a ModelSpec, a dict in the form of the model file, or the path of one): issues, mesh,
@@ -42,7 +50,9 @@ def check(spec, out_dir=None, parameters=None, memory_budget=None, host_budget=N
     [bytes] (e.g. a run's summary gpu_budget) adds the GPU memory check, host_budget [bytes] (e.g.
     core.host_memory.available_bytes(); the CLI passes it) the host RAM check (a budget or direct-solver size limit
     exceeded on estimated element counts: the triangle / tetrahedron meshes are built first and the report is on
-    their counts, as a build judges; a mesh whose gmsh result is in the mesh cache is always counted itself);
+    their counts, as a build judges; also for a run estimated to take long on guessed counts, which costs the mesher's
+    time, at most a tenth of the run: _long_on_guessed_counts; a mesh whose gmsh result is in the mesh cache is always
+    counted itself);
     backend ('auto' | 'gpu' | 'cpu') overrides solver_defaults.backend;
     max_wall_time [s]: a warning when the estimated run time exceeds it."""
     registry = get_registry()
@@ -79,7 +89,9 @@ def check(spec, out_dir=None, parameters=None, memory_budget=None, host_budget=N
         issues = validated()
         over = over_on_estimated_counts(model_spec, estimates.meshes, estimates.study_memory, memory_budget,
                                         host_budget)   # study_memory: the fit may have left a factor out on them
-        if (over or any(issue.awaits_mesh for issue in issues)) and not any(issue.level == 'error' for issue in issues):
+        if ((over or any(issue.awaits_mesh for issue in issues)
+             or _long_on_guessed_counts(model_spec, estimates, max_wall_time))
+                and not any(issue.level == 'error' for issue in issues)):
             built, mesher_issue = _built_mesh_estimates(model_spec, registry, estimates)
             if mesher_issue is None:
                 estimates = built
@@ -134,6 +146,19 @@ def check(spec, out_dir=None, parameters=None, memory_budget=None, host_budget=N
     return report
 
 
+def _long_on_guessed_counts(spec, estimates, max_wall_time=None) -> bool:
+    """Whether the run-time estimate rests on guessed element counts, is long (MESH_FOR_TIME_SECONDS, or above
+    max_wall_time) and meshing costs little beside it (MESH_FOR_TIME_SHARE)."""
+    if not estimates.meshes_ok or estimates.memory is None:
+        return False
+    estimate = estimates.study_time().estimate
+    if estimate is None or not estimate.guessed_meshes:
+        return False
+    limit = min(MESH_FOR_TIME_SECONDS, math.inf if max_wall_time is None else float(max_wall_time))
+    return estimate.seconds_guess >= limit and MESH_FOR_TIME_SHARE * estimate.seconds_guess >= meshing_seconds(
+        spec, estimates.parameters, estimates.meshes, estimates.shapes)
+
+
 def _built_mesh_estimates(spec, registry, estimates, cached_only=False):
     """(estimates on the built element meshes, None) for the final memory / size judgement of check
     (meshing.built_mesh_estimates, then ModelEstimates.with_meshes; cached_only: the meshes that need no mesher run,
@@ -142,8 +167,8 @@ def _built_mesh_estimates(spec, registry, estimates, cached_only=False):
         built = built_mesh_estimates(spec, estimates.parameters, registry, estimates.meshes, estimates.shapes,
                                      cached_only=cached_only)
     except Exception as exc:   # a mesher failure (gmsh, a refused geometry) is reported, never raised
-        return None, Issue('error', ('meshes',), 'the element meshes could not be built for the size and memory '
-                                                 f'checks: {error_message(exc)}')
+        return None, Issue('error', ('meshes',), 'the element meshes could not be built for the size, memory '
+                                                 f'and run-time checks: {error_message(exc)}')
     if all(built[name] is mesh for name, mesh in estimates.meshes.items()):
         return estimates, None
     return estimates.with_meshes(built), None

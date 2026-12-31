@@ -119,7 +119,7 @@ class DiffusionDirectSolver(ExactSolveRecord):
         host SuperLU, cuDSS on its back ends or MUMPS / PARDISO on theirs (the previous factor refactorised: plan /
         analysis reuse); preconditioner ignored."""
         self._unchecked = None
-        self.runtime.hint_unknowns(operator.shape[0])   # a cpu 'auto' decides SuperLU / PARDISO by this size
+        self.runtime.hint_unknowns(operator.shape[0])   # a cpu 'auto' decides SuperLU / PARDISO / MUMPS by this size
         back_end = self.runtime.back_end
         self._refuse_cusolver_qr(back_end)
         require_backend_operator(self.label(), self.backend, operator)
@@ -144,7 +144,7 @@ class DiffusionDirectSolver(ExactSolveRecord):
         if symmetric_known:
             self._refuse_symmetric_only()
         self._unchecked = None
-        self.runtime.hint_unknowns(host_operator.shape[0])   # a cpu 'auto' decides SuperLU / PARDISO by this size
+        self.runtime.hint_unknowns(host_operator.shape[0])   # a cpu 'auto' decides its library by this size
         back_end = self.runtime.back_end
         self._refuse_cusolver_qr(back_end)
         if back_end in HOST_DIRECT_BACK_ENDS:
@@ -221,7 +221,7 @@ class DiffusionDirectSolver(ExactSolveRecord):
         """MUMPS / PARDISO factor of a host scipy operator (real, positive_definite: PARDISO Cholesky, MUMPS LDL^T),
         counted on the runtime; the previous host direct factor refactorised on its kept analysis (symmetric_known: by
         its values on the identity-matched pattern, defer_check). Refusals (its own memory estimate) raise, unless
-        a cpu 'auto' chose PARDISO: host SuperLU from then on (SparseDirectSolver.fall_back)."""
+        a cpu 'auto' chose PARDISO / MUMPS: host SuperLU from then on (SparseDirectSolver.fall_back)."""
         try:
             self._factorize_host_direct_once(host_operator, symmetric_known, defer_check)
         except HOST_DIRECT_REFUSALS as error:

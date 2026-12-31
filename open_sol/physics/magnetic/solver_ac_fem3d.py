@@ -65,6 +65,7 @@ from ...fem.nedelec_faces3d import face_local_dofs, tangential_mass_blocks
 from ...fem.renderer3d import LagrangeSampleRenderer
 from ...fem.sampling3d import evaluate_nedelec_3d
 from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, runtime_superlu_sized
+from ...solvers.host_direct import host_library_remedy
 from ...solvers.sparse_direct import SparseDirectSolver
 from .ac_nonlinear import (EFFECTIVE_CURVE, SMALL_SIGNAL, bias_text, bind_bias_source, check_settings,
                            effective_curves, effective_iteration, loss_factor, run_effective_loop)
@@ -2000,7 +2001,8 @@ class MagneticACFEMPhysics3D(NedelecMagnetics3D):
         if n_unknowns > SPLU_VECTOR_3D_LIMIT_UNKNOWNS and runtime_superlu_sized(self.host_solver, n_unknowns):
             raise ValueError(f'{self._label()}: {n_unknowns:,} complex unknowns exceed the '
                              f'{SPLU_VECTOR_3D_LIMIT_UNKNOWNS:,} limit of the host direct solver: coarsen the mesh '
-                             'away from the conductors, use linear elements or shrink the domain')
+                             'away from the conductors, use linear elements, shrink the domain or take '
+                             f'{host_library_remedy()}')
         if london is None:
             self._bind_conductors(sigma_eddy, winding)
         else:

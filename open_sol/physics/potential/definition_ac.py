@@ -29,6 +29,7 @@ from ...model.schema import (STATIONARY_STUDY, FeatureType, Issue, Param, Physic
                              refusal_issue, resolve_values)
 from ...solvers.direct_estimates import (SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS, SPLU_LIMIT_UNKNOWNS,
                                          SPLU_WARN_UNKNOWNS, mesh_factor_entries)
+from ...solvers.host_direct import host_library_remedy
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import (EXTERNAL_CIRCUIT_FEATURE, external_circuit_feature, frequency_analyses,
@@ -359,10 +360,11 @@ def _validate_ac(vctx, physics_spec, settings_values):
         if unknowns > limit:
             issues.append(Issue('error', path, f'{unknowns:,} complex unknowns exceed the {limit:,} limit of the host '
                                                'direct solver: coarsen the mesh, use linear elements or run on the '
-                                               'gpu with cuDSS'))
+                                               f'gpu with cuDSS, or take {host_library_remedy()}'))
         elif unknowns > warn:
             issues.append(Issue('warning', path, f'{unknowns:,} complex unknowns: the host direct factor needs many '
-                                                 'GB; consider cuDSS on the gpu backend'))
+                                                 'GB; consider cuDSS on the gpu backend, '
+                                                 f'or {host_library_remedy()}'))
     issues.extend(dispersion_issues(vctx))
     issues.extend(_field_law_issues(vctx, physics_spec, settings_values))
     issues.extend(ferroelectric_refusal(vctx, physics_spec, CURRENTS_AC_TYPE_NAME))   # electric_currents_transient only
@@ -411,7 +413,7 @@ def _field_law_issues(vctx, physics_spec, settings_values) -> list:
             issues.append(Issue('error', path, f'the field-dependent sigma_dc of {names} needs {2 * unknowns:,} real '
                                                f'unknowns (2 per potential), over the {limit:,} limit of the host '
                                                'direct solver: coarsen the mesh, use linear elements or run on the '
-                                               'gpu with cuDSS'))
+                                               f'gpu with cuDSS, or take {host_library_remedy()}'))
     return issues
 
 
