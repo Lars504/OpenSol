@@ -61,7 +61,7 @@ from ..core.memory_estimate import EIGEN_SOLVE_PHASE, SELECT_RESONANCE_PHASE, SO
 from ..solvers.roles import BACKENDS, GRID_KINDS, PRECISIONS, SOLVER_ROLES, resolved_precision
 from .builder import build_step
 from .definition_helpers import (DISPERSION_SWEEP_FEATURES, MODAL_NONLINEARITY_FEATURES, PHYSICS_DRIVE_FEATURES,
-                                 around_resonance)
+                                 around_resonance, coupled_optical_name)
 from .flow_times import counts_only, percent, place_run_times, rough_seconds, run_view, solver_counters
 from .schema import (EIGENFREQUENCY_STUDY, ELECTROSTATIC_PULL_IN_STUDY, FREQUENCY_DOMAIN_STUDY,
                      FREQUENCY_RESPONSE_STUDY, LINEAR_BUCKLING_STUDY, LOAD_PATH_STUDY,
@@ -2144,7 +2144,7 @@ def _optomechanical_solved(spec) -> set:
                      and feature.type == _OPTOMECHANICAL_FEATURE and isinstance(feature.params, dict)]
         if couplings and spec.study.solves(physics_spec.name):
             solved.add(physics_spec.name)
-            solved.update(str(feature.params.get('optical_physics') or '') for feature in couplings)
+            solved.update(coupled_optical_name(feature) for feature in couplings)
     solved.discard('')
     return solved
 

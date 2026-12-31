@@ -1257,6 +1257,8 @@ def _collected_feature_results(session, emit, reported):
         key = f'{physics}.{feature}'
         try:
             results[key] = session.feature_result(physics, feature)
+            if 'export_bytes' in results[key]:     # the file of the last value alone is written
+                results[key] = {name: item for name, item in results[key].items() if name != 'export_bytes'}
         except ResultNotSolved as exc:
             if (key, 'not solved') not in reported:            # apart from key: a failure at a later value still warns
                 reported.add((key, 'not solved'))

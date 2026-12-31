@@ -25,7 +25,8 @@ from ...fem.object_surfaces import object_facets
 from ...model.definition_gas_film import SQUEEZE_FILM_GAS_STATE_PARAMS
 from ...model.definition_helpers import (CG_ELASTIC_3D_LINEAR_ROLE, DISCRETIZATION_PARAM, bloch_memory_settings,
                                          linear_back_end_at,
-                                         cg_solver_issues, cudss_external, eigen_factorization, eigen_role,
+                                         cg_solver_issues, coupled_optical_name, cudss_external, eigen_factorization,
+                                         eigen_role,
                                          eigen_search_counts, element_order, held_face_issues, kept_resonance_count,
                                          linear_solver_mixed, linear_solver_multigrid, linear_solver_precision,
                                          merged_materials, on_tetrahedra, own_mirror_face_conflicts, point_cells,
@@ -101,7 +102,7 @@ from .definition_methods import (DEVICE_TANGENT_ITEM, SQUEEZE_FILM_ITEM, TANGENT
                                  lowest_modes_method, modal_method, newton_factorizations, newton_steps, prestress_steps,
                                  response_method,
                                  static_method, with_method)
-from .definition_optomechanics import OPTOMECHANICAL_COUPLING_FEATURE, OPTOMECHANICAL_STUDIES
+from .definition_optomechanics import OPTOMECHANICAL_COUPLING_FEATURE, OPTOMECHANICAL_STUDIES, saved_light_time
 from .definition_effective_cell import (effective_cell_issues, effective_properties_feature, has_effective_cell,
                                         with_effective_cell_time)
 from .definition_electromechanical import (electromechanical_coupling_feature, piezo_optomechanics_issues,
@@ -947,7 +948,7 @@ _RING_OPTICS_TYPE = 'em_fdfd_bor'   # optics whose overlap samples whole rings o
 def _ring_optics(vctx, feature) -> bool:
     """True when an optomechanical_coupling feature names an em_fdfd_bor physics (raw params; an unknown name: False,
     reported by the ref check)."""
-    name = feature.params.get('optical_physics') if isinstance(feature.params, dict) else None
+    name = coupled_optical_name(feature)
     optical = next((physics for physics in vctx.spec.physics if physics.name == name), None)
     return optical is not None and optical.type == _RING_OPTICS_TYPE
 
@@ -1550,7 +1551,8 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
         band_kerr = band_kerr_time(context, unknowns, kept_resonance_count(context),
                                    bool(_periodic_axes(settings_values)), factor_scale, solve_scale)
         heating = light_heating_time(settings_values, mesh, context)
-        return te.combine(parts + [item for item in (films, band_kerr, heating) if item is not None])
+        saved = saved_light_time(mesh, context)
+        return te.combine(parts + [item for item in (films, band_kerr, heating, saved) if item is not None])
     if context.study.type == FREQUENCY_RESPONSE_STUDY:   # the study's harmonic_factorizations (sweep_method)
         from ...model.definition_helpers import frequency_sweep_counts, reduced_sweep_time_items
         sweep = frequency_sweep_counts(context)

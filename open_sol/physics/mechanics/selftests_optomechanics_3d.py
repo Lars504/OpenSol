@@ -1,16 +1,19 @@
 """Self-tests of the 3D optomechanical overlap: beside PEC walls (optomechanics_3d.yee_overlap) the moving-boundary rate
 of a dielectric slab in a closed box on the Yee grid, the solid on its own tetrahedra mesh, against the layered-cavity
-closed form (a cpu-backend model run); light and solid on two meshes of one curved surface (mesh_gap)."""
+closed form (a cpu-backend model run); light and solid on two meshes of one curved surface (mesh_gap); light of half the
+slab from a file, unfolded onto the whole one (saved_light, light_placement)."""
 # Mirror planes, the D_n and photoelastic terms and m_eff are graded by the examples
 # examples/multiphysics/analytic_optomechanics_slab_cavity_3d.json (tetrahedra optics) and .._yee_3d.json (Yee), whose
 # slab touches no PEC cell.
 import functools
 import math
+import tempfile
+from pathlib import Path
 
 import numpy as np
 
 from ...core.constants import C0, TENSOR_MESH, TETRAHEDRON_MESH
-from ...model.schema import OPTOMECHANICS_STUDY, SelfTestCase
+from ...model.schema import EIGENFREQUENCY_STUDY, OPTOMECHANICS_STUDY, SelfTestCase
 from ...model.selftest_helpers import float_list, no_runs
 from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
                            StudySpec)
@@ -55,6 +58,12 @@ _GRADIENT = ((1.0, 0.3, -0.2), (0.1, -0.7, 0.4), (0.5, 0.2, 0.9))   # d u_c / d 
 _GAP_TOLERANCE = 0.01                      # mean |error of q_n| / mean |q_n| (0.0025; without the gap 0.46)
 _EXACT_TOLERANCE = 1e-12
 _DEGREE = 4                                # quadrature rules of the samples
+
+# The same slab with em_fdfd_3d on builtin tetrahedra, its upper half drawn above the mirror plane at the bottom of the
+# box: the light goes through a file onto a solid drawn in full, H / 2 higher. The linear motion u_z = +-1 at the two
+# faces is that of the prescribed rate, 2 d omega / dT.
+_HALF_DX = 0.1e-6                          # cells end at the faces of the slab
+_SAVED_G_TOLERANCE = 3e-3                  # relative (8.6e-4)
 
 
 # ---- closed form ----
@@ -238,7 +247,88 @@ def _check_two_meshes(_results):
                             'widest_gap': shares.widest})
 
 
+# ---- light from a file ----
+def _half_specs():
+    """The resonance of the upper half of the slab in its box (pec faces, the mirror plane at z = 0)."""
+    a, b, height = _BOX
+    faces = {f'bc_{axis}_{side}': 'pec' for axis in 'xyz' for side in ('lo', 'hi')}
+    spec = ModelSpec(
+        title='Optomechanics self-test: half a slab in a box, em_fdfd_3d on tetrahedra, for a file',
+        domain=DomainSpec(size_x=a, size_y=b, size_z=0.5 * height),
+        geometry=[GeometrySpec('slab', 'box', {'x0': 0.0, 'y0': 0.0, 'z0': 0.0, 'x1': a, 'y1': b,
+                                               'z1': 0.5 * (_SLAB[1] - _SLAB[0])})],
+        materials=[MaterialSpec('silica', properties={'eps_r': _EPS}, selection=['slab'])],
+        physics=[PhysicsSpec(_OPTICAL, 'em_fdfd_3d', mesh='tetrahedra', settings={
+            **faces, 'bc_z_lo': 'symmetric', 'wavelength': _TARGET_FACTOR * _reference(a, height)[0]})],
+        meshes=[MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=_HALF_DX, mesher='builtin')],
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1}))
+    spec.solver_defaults.backend = 'cpu'
+    return {'half': spec}
+
+
+def _whole_slab():
+    """(solid data as modal_overlap_data, its box) of the whole slab on a coarse mesh of the whole box."""
+    from ...fem.dofs3d import lagrange_dofs_3d
+    from ...fem.mesh3d import build_tetrahedron_mesh, structured_box_mesh
+    a, b, height = _BOX
+    box = structured_box_mesh(np.linspace(0.0, a, 4), np.linspace(0.0, b, 3),
+                              np.array([0.0, _SLAB[0], 0.45 * height, _SLAB[1], height]))
+    centres = box.points[box.tets].mean(axis=1)[:, 2]
+    solid = (centres > _SLAB[0]) & (centres < _SLAB[1])
+    mesh = build_tetrahedron_mesh(box.points, box.tets, region=np.where(solid, 0, -1), region_names=('slab',))
+    constant = np.full(mesh.n_elements, 0.1)
+    return ({'dofs': lagrange_dofs_3d(mesh, 1), 'solid': solid, 'p11': constant, 'p12': constant, 'p44': None},
+            (np.array([0.0, 0.0, _SLAB[0]]), np.array([a, b, _SLAB[1]])))
+
+
+def _check_saved_light(results_by_name):
+    """The rate of the unfolded light on the whole slab; a wrong parity and changed bytes are noticed."""
+    from ..em3d.saved_light import SavedLight, mirror_plane_problem, write_light
+    from .light_placement import light_placements
+    from .optomechanics_3d import _ImagedSolid, _with_energy, nedelec_overlap
+    a, b, height = _BOX
+    wavelength, rate = _reference(a, height)
+    data, _ = write_light(results_by_name['half'].session.physics[_OPTICAL])
+    solid_data, bounds = _whole_slab()
+    with tempfile.TemporaryDirectory(prefix='open_sol_saved_light_') as folder:
+        path = Path(folder) / 'half.light.npz'
+        path.write_bytes(data)
+        light = SavedLight(path)
+        placements, factor = light_placements(light.mirror_planes, (0.0, 0.0, 0.5 * height),
+                                              (0.0, 0.0, 0.0, a, b, height), ())
+        overlap = _with_energy(nedelec_overlap(light, 1, bounds, placements=placements), factor)
+        plane = light.mirror_planes[0]
+        wrong = {**plane, 'parity': 'antisymmetric'}
+        parity = 0.0 if mirror_plane_problem(light.light(1), wrong) and len(light.mirror_planes) == 1 else math.inf
+        middle = data.index(b'mode_1.npy') + len(data) // 8                    # inside the coefficients of the field
+        path.write_bytes(data[:middle] + bytes(255 - value for value in data[middle:middle + 8]) + data[middle + 8:])
+        try:
+            SavedLight(path).light(1)
+            noticed = math.inf
+        except ValueError:
+            noticed = 0.0
+    solid = _ImagedSolid(solid_data, overlap, placements, ())
+    motion = np.zeros((solid_data['dofs'].n_dofs, 3))
+    motion[:, 2] = (solid_data['dofs'].dof_points()[:, 2] - 0.5 * height) / (0.5 * (_SLAB[1] - _SLAB[0]))
+    unfolded = overlap.rate(overlap.moving_boundary(solid.normal_displacements(motion)))
+    errors = {'g_om': (_relative(unfolded, rate), _SAVED_G_TOLERANCE),
+              'images': (abs(len(placements) - 2), _EXACT_TOLERANCE), 'wrong parity': (parity, 1.0),
+              'changed bytes': (noticed, 1.0)}
+    return _report(errors, {'g_om_over_2pi_GHz_per_nm': unfolded / (2.0 * math.pi) * 1e-18, 'file_bytes': len(data),
+                            'wavelength_nm': overlap.wavelength * 1e9, 'reference_wavelength_nm': wavelength * 1e9})
+
+
 OPTOMECHANICS_3D_CASES = (
+    SelfTestCase(
+        name='om_3d_saved_light',
+        label='Optomechanics with light from a file: half a slab unfolded onto the whole one',
+        description=(
+            'Model run (cpu backend, 720 tetrahedra): the fundamental TE resonance of the upper half of a dielectric '
+            f'slab across a closed box (eps {_EPS:g}, pec faces, the mirror plane at the bottom), written into a file '
+            'and read back. On the whole slab, drawn half a box higher on another mesh, the light and its mirror image '
+            f'give the rate 2 d omega / dT of the layered-cavity closed form within {_SAVED_G_TOLERANCE:g}; the field on the '
+            'mirror plane contradicts the other parity, and changed bytes of the file are refused.'),
+        specs=_half_specs, check=_check_saved_light, max_wall_time=120.0),
     SelfTestCase(
         name='om_3d_two_meshes',
         label='Optomechanics with 3D optics: light and solid on two meshes of one curved surface',

@@ -45,7 +45,7 @@ def load_model(path):
         spec = ModelSpec.from_dict(json.loads(path.read_text(encoding='utf-8-sig')))
     except ValueError as exc:   # JSONDecodeError and UnicodeDecodeError are ValueErrors; OSError propagates
         raise ValueError(f'{path}: {exc}') from exc
-    spec.source_folder = str(path.resolve().parent)
+    spec.source_folder, spec.source_file = str(path.resolve().parent), path.name
     return spec
 
 
@@ -241,9 +241,11 @@ def _numeric_array(value):
 
 def _export_entries(result, kind):
     """(arrays, metadata) of a result: numeric arrays, also one level into dict values as '<key>/<name>'; everything
-    else (a table's rows always) is metadata."""
+    else (a table's rows always) is metadata; 'export_bytes', a file of their own, are left out."""
     arrays, metadata = {}, {}
     for key, value in result.items():
+        if key == 'export_bytes':
+            continue
         if isinstance(value, dict):
             nested_metadata = {}
             for name, item in value.items():

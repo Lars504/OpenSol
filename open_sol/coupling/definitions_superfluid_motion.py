@@ -9,7 +9,7 @@ film for both, whichever comes first (physics/superfluid/driven_wall.py, hook ha
 seen from above lies on a face of a solid drawn as its section beside it (physics/superfluid/face_motion.py); only
 there a run in time knows the solid (physics/superfluid/wall_in_time.py: the film steps its vibration modes)."""
 from ..core.constants import AZIMUTHAL_ORDER_SETTING, TENSOR_MESH
-from ..model.definition_helpers import is_axisymmetric, mesh_kind_of, selected_material_data
+from ..model.definition_helpers import coupled_optical_name, is_axisymmetric, mesh_kind_of, selected_material_data
 from ..model.definition_quantum import QUANTUM_FEATURES, TEMPERATURE_PHYSICS_PARAM
 from ..model.geometry import bounding_box, expand_entities
 from ..model.schema import (EIGENFREQUENCY_STUDY, FREQUENCY_RESPONSE_STUDY, OPTOMECHANICAL_STUDIES,
@@ -138,8 +138,8 @@ def _enabled(spec, kind) -> list:
 def _light(feature) -> tuple:
     """(optical physics, mode, normalisation, scattering) of an optomechanical_coupling."""
     params = feature.params if isinstance(feature.params, dict) else {}
-    return tuple(params.get(name, default) for name, default in (
-        ('optical_physics', None), ('optical_mode', 1), ('optical_normalisation', 'automatic'), ('scattering', 'forward')))
+    return (coupled_optical_name(feature), *(params.get(name, default) for name, default in (
+        ('optical_mode', 1), ('optical_normalisation', 'automatic'), ('scattering', 'forward'))))
 
 
 def _light_issues(vctx, path, solid_spec, film_spec) -> list:

@@ -3,11 +3,17 @@ optomechanics study): params, validation, apply, result, templates and self-test
 templates by coupling/definitions_mechanics.py, per registered EM type). No cupy at module level."""
 import numpy as np
 
+from ...core import time_estimate as te
 from ...core.constants import FACES, FACES_3D, TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.mirror import MIRROR_SIGNS, feature_mirror_faces, mirror_faces, own_mirror_faces
-from ...model.definition_helpers import evaluates_to, merged_materials
-from ...model.schema import FeatureType, Issue, Param, feature_path, subpixel_smoothing_physics
-from .definition_common import OPTOMECHANICAL_STUDIES, TED_FEATURE, half_drawing_issues, held_faces, plain_value
+from ...core.memory_estimate import MemoryEstimate
+from ...model.definition_helpers import element_order, evaluates_to, merged_materials
+from ...model.geometry import cad_file_path, domain_size, domain_size_z
+from ...model.schema import FeatureType, Issue, Param, feature_path, resolve_values, subpixel_smoothing_physics
+from ..em3d.definition_sources3d import domain_sizes
+from ..em3d.saved_light import SavedLight, SavedLightError
+from .definition_common import (OPTOMECHANICAL_STUDIES, TED_FEATURE, _solid_settings, half_drawing_issues, held_faces,
+                                modal_resonance_count, plain_value, stiff_material_names)
 from .optomechanics import (NORMALISATIONS, OPTOMECHANICS_TABLE_COLUMNS, SCATTERING, OptomechanicalCoupling,
                             optomechanical_table_result)
 from .optomechanics_open import OPTICAL_NORMALISATIONS
@@ -25,6 +31,9 @@ _FDFD_3D_TYPE = 'em_fdfd_3d'            # = optomechanics.FDFD_3D_TYPE: 3D optic
 _SOLID_3D_TYPE = 'solid_mechanics_3d'   # = definition.SOLID_3D_TYPE_NAME
 _BOR_WALL_TYPES = ('pec', 'pmc')        # em_fdfd_bor z faces that may be mirror planes
 
+LIGHT_OF_MODEL, LIGHT_OF_FILE = 'physics', 'file'   # light_source
+_FILE_ONLY = (('light_source', (LIGHT_OF_FILE,)),)
+
 _PARAMS = (
     Param('optical_physics', 'ref', '', label='Optical physics', ref_kind='physics',
           help='The em_modes (cross-section mode, group_index on), em_fdfd_ez / em_fdfd_hz (in-plane resonance near its '
@@ -32,10 +41,11 @@ _PARAMS = (
                'solid_mechanics_3d on tetrahedra) or em_fdfd_3d (3D resonance on tetrahedra or a tensor grid, any '
                'mesh; solid_mechanics_3d on tetrahedra) physics; the optomechanics (or quantum_noise) study solves it '
                'first.',
-          tip='The light physics whose mode is moved by the vibration.'),
+          tip='The light physics whose mode is moved by the vibration.', optional=True,
+          visible_if=(('light_source', (LIGHT_OF_MODEL,)),)),
     Param('optical_mode', 'int', 1, label='Optical mode', min=1,
           help='em_modes mode number (descending Re beta^2) or resonance number of the em_fdfd_ez / _hz / _bor / _3d '
-               'eigen-solve (nearest its wavelength first).',
+               'eigen-solve (nearest its wavelength first); light from a file: its number there.',
           tip='Which optical mode (1 = the first one found) is used.'),
     Param('length', 'float', 6.283185307e-5, label='Out-of-plane length', unit='m', min=0.0, min_exclusive=True,
           help='Length L along z turning the per-metre mass into kg: ring circumference 2 pi R or waveguide length '
@@ -125,6 +135,28 @@ _PARAMS = (
     Param('axis_y', 'float', 0.0, label='Axis y (3D solid)', unit='m',
           help='y of the BOR axis point (see axis_x).',
           tip='3D solid only: where the rotation axis of the light model sits in the 3D model (y).'),
+    Param('light_source', 'choice', LIGHT_OF_MODEL, label='Light from', choices=(LIGHT_OF_MODEL, LIGHT_OF_FILE),
+          choice_labels=((LIGHT_OF_MODEL, 'A physics of this model'), (LIGHT_OF_FILE, 'A file of another model')),
+          help="physics: optical_physics, solved by this study. file: light_file, solved before in another model (its "
+               'saved_light feature or Results.save_light): a solid_mechanics_3d on tetrahedra only, and this model '
+               'needs no light physics.',
+          tip='Whether the light is solved in this model or was solved before in another one.\n\n'
+              'A file saves memory: solve the light on a quarter of the structure, then use it with the whole '
+              'vibrating body. 3D models with a tetrahedron mesh only.'),
+    Param('light_file', 'str', '', label='Light file', visible_if=_FILE_ONLY,
+          help='Path of a <feature>.light.npz of em_fdfd_3d; a relative path starts at the folder of this model file. '
+               'Its mirror planes are unfolded: the solid may be full, half or quarter whatever part of the light was '
+               'solved, a mirror plane of the solid must lie on one of the light or cut a light drawn on both sides of '
+               'it. Its permittivities are used, not those of this model. Which parts of the light model belong to the '
+               'solid: those with the name of an object of the solid, else those whose light lies at least half in it.',
+          tip='The file with the light, written by the feature "Light for another model (file)" of a 3D light.\n\n'
+              'A path without a folder starts where this model is saved. Parts with the same names in both models are '
+              'matched by name, the others by their place.'),
+    *(Param(f'light_offset_{axis}', 'float', 0.0, label=f'Light offset {axis}', unit='m', visible_if=_FILE_ONLY,
+            help=f'A point at {axis} of the light model lies at {axis} + this offset in this model.'
+                 + (' A quarter of the light drawn from 0 and a solid drawn in full, centred at L / 2, need L / 2.'
+                    if axis == 'x' else ''),
+            tip=f'How far the light is moved along {axis} to lie on the solid of this model.') for axis in 'xyz'),
 )
 
 
@@ -207,7 +239,15 @@ _DESCRIPTION = (
     'symmetric or antisymmetric face of the optics on it: m_eff x 2 per model mirror plane, g_om of the drawn part '
     '(odd vibration modes do not couple). normalisation point refused, no om_integrand, dn_eff_dx and brillouin_gain '
     'NaN; extras optical_q_factor, optical_mesh, solid_mesh, prescribed_normal_displacement, prescribed_g_om, '
-    'prescribed_dkappa_dx.')
+    'prescribed_dkappa_dx. light_source file (solid_mechanics_3d on tetrahedra): a resonance of em_fdfd_3d on '
+    'tetrahedra that another model solved, from light_file, in place of a light physics here, moved by light_offset_x '
+    '/ _y / _z. It is unfolded over its own mirror planes: the solid may be drawn in full, half or quarter; a mirror '
+    'plane of both models must be at one place, one of the solid alone needs light drawn on both sides of it. A part '
+    'of the light model moves with the object of the same name of the solid, else with the place where at least half '
+    'of its light lies; the table notes say which. Refused: another file version, changed numbers, a field that does '
+    'not fit the parity of a mirror plane, light beside the solid, bodies that differ by more than their facets '
+    'explain, light_heating. Extras optical_file, optical_file_digest, light_offset, light_images; the run directory '
+    'keeps a copy of the file.')
 
 
 def crystal_photoelastic_tensor(material):
@@ -245,9 +285,16 @@ def _apply(ctx, solver, feature_spec, values, selection):
     meshes; tetrahedra with em_fdfd_3d optics), the prescribed q . n, the 3D axis point and the m_eff factor 2^(model
     mirror planes) (em_fdfd_bor / em_fdfd_3d optics: the planar path counts the optics' own mirror faces)."""
     reference = ((values['reference_x'], values['reference_y']) if values['normalisation'] == 'point' else None)
+    saved = None
+    if values['light_source'] == LIGHT_OF_FILE:
+        saved = SavedLight(cad_file_path(values['light_file'], ctx.spec.source_folder))
     optical = next((physics for physics in ctx.spec.physics if physics.name == values['optical_physics']), None)
+    planes = mirror_faces(ctx.spec)
+    if saved is not None:
+        saved.light(values['optical_mode'])                # a file that does not hold together stops before the solve
     crystal_cells = ctx.domain.grid_kind == TENSOR_MESH or (
-        ctx.domain.grid_kind == TETRAHEDRON_MESH and optical is not None and optical.type == _FDFD_3D_TYPE)
+        ctx.domain.grid_kind == TETRAHEDRON_MESH and (
+            saved is not None or optical is not None and optical.type == _FDFD_3D_TYPE))
     coupling = OptomechanicalCoupling(feature_spec.name, values['optical_physics'], values['optical_mode'],
                                       values['length'], values['moving_boundary'], values['photoelastic'], reference,
                                       values['mechanical_quality_factor'], values['scattering'],
@@ -255,10 +302,15 @@ def _apply(ctx, solver, feature_spec, values, selection):
                                       prescribed_normal_displacement=values['prescribed_normal_displacement'],
                                       axis_point=(values['axis_x'], values['axis_y'], 0.0),
                                       quality_from=values['quality_from'] or None,
-                                      mirror_factor=float(2 ** len(mirror_faces(ctx.spec))),
-                                      optical_normalisation=values['optical_normalisation'])
+                                      mirror_factor=float(2 ** len(planes)),
+                                      optical_normalisation=values['optical_normalisation'], saved_light=saved,
+                                      light_offset=_offset(values), mirror_faces=planes)
     solver.optomechanical_couplings.append(coupling)
     return coupling
+
+
+def _offset(values) -> tuple:
+    return tuple(values[f'light_offset_{axis}'] for axis in 'xyz')
 
 
 def _result(session, solver, coupling, feature_spec, options):
@@ -571,6 +623,77 @@ def _fdfd_3d_pairing_issues(vctx, physics_spec, values, optical, settings, path)
     return issues
 
 
+def _saved_light_issues(vctx, physics_spec, feature_spec, values, path):
+    """Light from a file (em3d.saved_light): the kind of solid, the file itself (its format, version, digest, units),
+    the resonance in it, how its mirror planes meet those of this model (light_placement), whether it lies over the
+    solid's window at all, a light model changed since, the refractive indices of parts of the same name."""
+    from ..em3d.definition_saved_light import material_issues, stale_issues
+    from .light_placement import light_placements
+    issues = []
+    if physics_spec.type != _SOLID_3D_TYPE:
+        return [Issue('error', path, f"light_source 'file' holds 3D light: it needs a {_SOLID_3D_TYPE} solid, not "
+                                     f"'{physics_spec.name}' ({physics_spec.type}); solve 2D light in the same model")]
+    if vctx.mesh is not None and vctx.mesh.kind != TETRAHEDRON_MESH:
+        issues.append(Issue('error', path, f"light from a file needs the solid '{physics_spec.name}' on a tetrahedra "
+                                           f'mesh (this one: {vctx.mesh.kind})'))
+    if values['scattering'] != 'forward':
+        issues.append(Issue('error', path, f"scattering {values['scattering']} needs light solved in this model: light "
+                                           'from a file is a 3D resonance, use forward'))
+    if values['normalisation'] == 'point':
+        issues.append(Issue('error', path, f"normalisation 'point' is not available for a {_SOLID_3D_TYPE} solid: use "
+                                           "'max'"))
+    if not values['light_file'].strip():
+        return [*issues, Issue('error', path, "light_source 'file' needs light_file, the <feature>.light.npz of a "
+                                              'saved_light feature of em_fdfd_3d')]
+    folder = vctx.spec.source_folder
+    try:
+        light = SavedLight(cad_file_path(values['light_file'], folder))
+    except SavedLightError as exc:
+        where = f"the model file's folder {folder}" if folder else 'the working directory (no model file)'
+        return [*issues, Issue('error', path, f'light_file: {exc}'
+                                              + (f' (relative paths start at {where})'
+                                                 if 'no file' in str(exc) else ''))]
+    count = len(light.eigen_solve.resonances)
+    if values['optical_mode'] > count:
+        issues.append(Issue('error', path, f"optical_mode {values['optical_mode']}: {light.name} holds {count} "
+                                           f"resonance{'s' if count != 1 else ''} (n_resonances of its saved_light "
+                                           'feature)'))
+    else:
+        chosen = light.eigen_solve.resonances[values['optical_mode'] - 1]
+        issues.append(Issue('info', path, f"light: resonance {values['optical_mode']} of {count} in {light.name} "
+                                          f"({chosen.text()}), solved by open_sol {light.header['open_sol']}"))
+    sizes = domain_sizes(vctx)
+    if sizes is not None:
+        window = (0.0, 0.0, 0.0, *sizes)
+        try:
+            placements, _ = light_placements(light.mirror_planes, _offset(values), window, mirror_faces(vctx.spec))
+        except ValueError as exc:
+            issues.append(Issue('error', path, f'{light.name}: {exc}'))
+        else:
+            box = np.array(light.header['window'])
+            boxes = [placement.box(window[:3], window[3:]) for placement in placements]
+            if not any(np.all(high > box[:3]) and np.all(low < box[3:]) for low, high in boxes):
+                issues.append(Issue('error', path, f'{light.name} lies outside this model: its window reaches from '
+                                                   f'{_place(box[:3])} to {_place(box[3:])} m before light_offset, '
+                                                   f'this model from (0, 0, 0) to {_place(sizes)} m'))
+    issues += stale_issues(light, folder, path)
+    settings = physics_spec.settings if isinstance(physics_spec.settings, dict) else {}
+    return issues + material_issues(vctx, light, path, bool(settings.get('piezoelectric')))
+
+
+def _place(point) -> str:
+    return f"({', '.join(f'{value:.6g}' for value in point)})"
+
+
+def _resonance_only_issues(values, path):
+    """Infos on the settings of the mechanical Q that a resonance (no waveguide mode) reads for one column alone."""
+    return [Issue('info', path, f'{name} enters only the column mechanical_quality here: brillouin_gain is that of a '
+                                'waveguide mode (em_modes) and reads nan')
+            for name, given in (('quality_from', bool(values.get('quality_from'))),
+                                ('mechanical_quality_factor', values.get('mechanical_quality_factor') is not None))
+            if given]
+
+
 def _validate(vctx, physics_spec, feature_spec, values):
     """Optical physics type and settings (em_modes group_index, mode count), the optics / solid pairing, mirror /
     roller pairing, the reference point inside the domain, the material infos (_material_issues) and the
@@ -582,7 +705,13 @@ def _validate(vctx, physics_spec, feature_spec, values):
         if not (0.0 <= values['reference_x'] <= domain.size_x and 0.0 <= values['reference_y'] <= domain.size_y):
             issues.append(Issue('error', path, f"reference point ({values['reference_x']:g}, {values['reference_y']:g}) "
                                                'm lies outside the domain'))
-    name = values['optical_physics']   # required 'ref': the generic checks report an empty or unknown name
+    if values['light_source'] == LIGHT_OF_FILE:
+        return [*issues, *_saved_light_issues(vctx, physics_spec, feature_spec, values, path),
+                *_resonance_only_issues(values, path), *_crystal_mirror_issues(vctx, physics_spec, values, path)]
+    name = values['optical_physics']
+    if not name:
+        return [*issues, Issue('error', path, 'optical_physics is empty: name the light physics, or take the light '
+                                              "from a file (light_source 'file')")]
     optical = next((physics for physics in vctx.spec.physics if physics.name == name), None)
     if optical is None:
         return issues   # the 'ref' check reports it
@@ -615,13 +744,7 @@ def _validate(vctx, physics_spec, feature_spec, values):
                                                f"_bor / _3d): '{name}' is em_modes, whose waveguide modes are "
                                                "normalised by their power (use 'automatic')"))
     else:
-        if values.get('quality_from'):
-            issues.append(Issue('info', path, 'quality_from enters only the column mechanical_quality here: '
-                                              'brillouin_gain is that of a waveguide mode (em_modes) and reads nan'))
-        if values.get('mechanical_quality_factor') is not None:
-            issues.append(Issue('info', path, 'mechanical_quality_factor enters only the column mechanical_quality '
-                                              'here: brillouin_gain is that of a waveguide mode (em_modes) and reads '
-                                              'nan'))
+        issues.extend(_resonance_only_issues(values, path))
         if values['scattering'] == 'backward':
             issues.append(Issue('error', path, f"scattering backward needs an em_modes optical physics ('{name}' is "
                                                f'{optical.type}): the phonon k_z = 2 beta of a guided mode'))
@@ -651,12 +774,86 @@ def _validate(vctx, physics_spec, feature_spec, values):
     return issues
 
 
+def _saved_light_counts(values, mesh, context):
+    """(header, elements near the solid, their sum over the images, images) of the light file of a coupling, what
+    optomechanics_3d.saved_light_items counts; None without a file that fits (validate reports it)."""
+    from ..em3d.saved_light import elements_in_boxes, read_header
+    from .light_placement import light_placements
+    from .optomechanics_3d import padded_box
+    if values['light_source'] != LIGHT_OF_FILE or mesh.kind != TETRAHEDRON_MESH or not values['light_file'].strip():
+        return None
+    try:
+        path = cad_file_path(values['light_file'], context.spec.source_folder)
+        header = read_header(path)
+        window = _window(context)
+        placements, _ = light_placements(header['mirror_planes'], _offset(values), window, mirror_faces(context.spec))
+        lower, upper = padded_box(_solid_box(context, window))
+        near, located = elements_in_boxes(path, [placement.box(lower, upper) for placement in placements])
+    except (ValueError, OSError, KeyError, TypeError):
+        return None
+    return header, near, located, len(placements)
+
+
+def _window(context) -> tuple:
+    return (0.0, 0.0, 0.0, *domain_size(context.spec, context.parameters),
+            domain_size_z(context.spec, context.parameters))
+
+
+def _solid_box(context, window) -> tuple:
+    """((3,), (3,)) [m] around the objects with stiffness in the window (the window itself: a material on 'all')."""
+    from ...model.geometry import bounding_box, material_selections, resolve_geometry, z_extent
+    stiff = set(stiff_material_names(context.spec))
+    shapes = resolve_geometry(context.spec, context.parameters)
+    names = {name for material, entities in zip(context.spec.materials, material_selections(context.spec, failed=()))
+             if material.name in stiff for name in entities}
+    if not names or 'all' in names:
+        return window[:3], window[3:]
+    boxes = []
+    for name in names:
+        x0, y0, x1, y1 = bounding_box(name, shapes)
+        z0, z1 = z_extent(name, shapes)
+        boxes.append((x0, y0, z0, x1, y1, z1))
+    boxes = np.array(boxes)
+    return np.maximum(boxes[:, :3].min(axis=0), window[:3]), np.minimum(boxes[:, 3:].max(axis=0), window[3:])
+
+
+def _memory(values, n_selected_cells, mesh, context):
+    """Host arrays of the light read from a file (optomechanics_3d.saved_light_items); light of this model: none."""
+    from .optomechanics_3d import saved_light_items
+    counts = _saved_light_counts(values, mesh, context)
+    if counts is None:
+        return MemoryEstimate.from_items()
+    header, near, located, images = counts
+    return MemoryEstimate.from_items(host_items=saved_light_items(
+        header, near, located, images, mesh.n_elements, element_order(_solid_settings(context, context.physics_spec))))
+
+
+def saved_light_time(mesh, context):
+    """TimeEstimate of the couplings of a solid that read their light from a file: host passes over its arrays, the
+    places of the samples and per vibration mode the bases of those in the solid; None without one."""
+    from .optomechanics_3d import saved_light_items
+    items, order = [], element_order(_solid_settings(context, context.physics_spec))
+    for feature in context.physics_spec.features:
+        if not feature.enabled or feature.type != 'optomechanical_coupling':
+            continue
+        try:
+            values = resolve_values(_PARAMS, feature.params, context.parameters)
+        except (KeyError, ValueError, TypeError):          # reported by validate
+            continue
+        counts = _saved_light_counts(values, mesh, context)
+        if counts is not None:
+            sizes = [size for _, size in saved_light_items(*counts, mesh.n_elements, order)]
+            items.append(te.TimeItem('light of a file on the vibrations', 'pass', 1.0, 'exact', (
+                te.HostStream(float(sum(sizes) + modal_resonance_count(context) * sizes[2])),)))
+    return te.TimeEstimate(tuple(items)) if items else None
+
+
 OPTOMECHANICAL_COUPLING_FEATURE = FeatureType(
     'optomechanical_coupling', 'Optomechanical coupling', 'monitor', None, params=_PARAMS, result_kind='table',
     description=_DESCRIPTION,
     summary="Computes how strongly each vibration mode shifts the frequency of a light mode (vacuum coupling rate "
             "g0) in an 'Optomechanics' study.",
-    apply=_apply, result=_result, validate=_validate,
+    apply=_apply, result=_result, validate=_validate, memory_estimate=_memory, memory_estimate_context=True,
     grids=(TENSOR_MESH, TRIANGLE_MESH, TETRAHEDRON_MESH),   # element solids: em_fdfd_bor / em_fdfd_3d optics
     located_refs=(('optical_physics', (_FDFD_3D_TYPE,)),),   # optomechanics_3d locates the solid at the optical samples
     result_studies=OPTOMECHANICAL_STUDIES)

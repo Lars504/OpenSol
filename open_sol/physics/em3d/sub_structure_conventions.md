@@ -260,6 +260,15 @@ Beam sources (gaussian_beam3d, definition_beam3d):
   resonance_table with a region. Uncalibrated: `vector_3d_size_issue`, `NEDELEC_SUPERLU_SLOW_BYTES`, the run time on
   tetrahedra.
 
+## Saved light (saved_light, definition_saved_light)
+- A `.light.npz` lives longer than the program: a changed meaning of an array or a header entry raises VERSION, and the
+  Nedelec dofs are part of the format (their numbering follows from points and tets in `fem.mesh3d` / `fem.dofs3d`; the
+  recomputed energy tells when that no longer holds). No pickles, no wavelength where omega is meant.
+- What the file has not (fields in the absorbing layers, the matrices) is asked while writing and kept as a number.
+- Solved and saved light go through one reader, `TetrahedraLight`: a new refusal of an optical state belongs into
+  `solved_light`, then no file of it can be written.
+- Tetrahedra only. em_fdfd_bor, 2D light and the Yee grid need a record of their own; until then they are refused.
+
 ## Driven solve on tetrahedra (fem_driven_terms3d, fem_driven3d, fem3d, fem_solver3d)
 Boundary terms and monitors (contract, call order, S convention: fem_driven_terms3d header):
 - A term works on the full numbering of `fem.dofs`; the core alone restricts, so a term never pins dofs.

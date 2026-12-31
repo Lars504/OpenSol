@@ -1719,6 +1719,13 @@ def spec_merged_materials(spec) -> list:
     return merged
 
 
+def coupled_optical_name(feature) -> str:
+    """Name of the optical physics an optomechanical_coupling FeatureSpec reads by its raw params; '' without one, also
+    with light from a file (light_source 'file', whatever optical_physics still says)."""
+    params = feature.params if isinstance(feature.params, dict) else {}
+    return '' if params.get('light_source') == 'file' else str(params.get('optical_physics') or '')
+
+
 def merged_materials(vctx) -> list:
     """spec_merged_materials(vctx.spec) kept on the ValidationContext, so the validate callbacks of every type merge
     once per validation (renewed when spec.materials is another list; the merge reads nothing else). The entries are

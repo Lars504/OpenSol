@@ -1207,9 +1207,9 @@ class ModelDocument(SpecEstimates):
                 fn(self.spec)
                 after = self.spec.to_dict()
             except BaseException:
-                folder = self.spec.source_folder
+                folder, file = self.spec.source_folder, self.spec.source_file
                 self.spec = ModelSpec.from_dict(before)
-                self.spec.source_folder = folder   # relative cad_solid files keep their folder
+                self.spec.source_folder, self.spec.source_file = folder, file   # relative cad_solid files keep theirs
                 raise
             if after == before:
                 return False
@@ -1232,6 +1232,7 @@ class ModelDocument(SpecEstimates):
         label, snapshot = source_stack[-1]
         restored = ModelSpec.from_dict(snapshot)
         restored.source_folder = self.spec.source_folder   # relative cad_solid files keep their folder
+        restored.source_file = self.spec.source_file
         source_stack.pop()
         target_stack.append((label, self._spec_dict))
         self._in_mutation = True
@@ -1290,7 +1291,7 @@ class ModelDocument(SpecEstimates):
     def _set_path(self, path):
         new_path = os.fspath(path) if path is not None else None
         if new_path is not None:   # relative cad_solid files start at the model file's folder (ModelSpec.source_folder)
-            self.spec.source_folder = os.path.dirname(os.path.abspath(new_path))
+            self.spec.source_folder, self.spec.source_file = os.path.split(os.path.abspath(new_path))
         if new_path != self.path:
             self.path = new_path
             self.path_changed.emit(new_path or '')
