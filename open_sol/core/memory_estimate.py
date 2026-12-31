@@ -26,6 +26,9 @@ CAPACITY_REFRESH_PHASE = 'capacity refresh'
 # (solver_item); the solve flow books tagged items at that job's box (model sub file "Solve flow")
 SOLVER_ITEM_PREFIX = "solver '{role}': "
 _SOLVER_ITEM = re.compile(r"^solver '([^']+)': (.*)$", re.S)
+# what the labels of factor items on element meshes say of the fill (MemoryEstimate.with_bounded_fill)
+_COUNTED_FILL = re.compile(r'(?:FEM )?counted fill|counted on the built mesh|counted nested dissection')
+_FACTOR = re.compile(r'\bfactors?\b|\bL and U\b|\bresonance search\b')
 # MemoryEstimate.peak_items labels of the device bytes no item lists: the build's temporaries on top of the kept
 # arrays, and the largest factorisation's bytes on top of its factor (external_extra)
 BUILD_TEMPORARIES_LABEL = 'build temporaries (build caches and the largest build step)'
@@ -306,6 +309,20 @@ class MemoryEstimate:
                        methods=tuple(method.labelled(prefix) for method in self.methods),
                        room_sized=tuple(entry.labelled(prefix) for entry in self.room_sized))
 
+    def with_bounded_fill(self):
+        """Copy whose labels of factors say that their fill is an upper bound, not counted (before the owner prefixes of
+        labelled, as its methods' steps name the items)."""
+        def text(label):
+            named = _COUNTED_FILL.sub('upper bound of the fill', label)
+            return f'{label} (upper bound of the fill)' if named == label and _FACTOR.search(label) else named
+        groups = {name: tuple((*entry[:-2], text(entry[-2]), entry[-1]) for entry in getattr(self, name))
+                  for name in ('items', 'host_items', 'run_items', 'external_items', 'transient_items',
+                               'external_transient_items')}
+        return replace(self, **groups, methods=tuple(method.with_texts(text) for method in self.methods),
+                       room_sized=tuple(replace(entry, label=text(entry.label),
+                                                replaces=tuple(map(text, entry.replaces)))
+                                        for entry in self.room_sized))
+
     def as_dict(self) -> dict:
         """JSON-ready record (check.json memory_estimate): byte totals and the items, largest first."""
         def records(group):
@@ -431,10 +448,10 @@ def superlu_copy_bytes(triangle_entries, n_unknowns, complex_values=True) -> int
 
 def host_lu_bytes(n_unknowns, dimensions=2, components=1, complex_values=True, periodic=False) -> int:
     """superlu_host_bytes of an operator of +-1 cell coupling on a square / cube of n_unknowns / components cells, the
-    shape that fills most: counted nested dissection (direct_estimates.grid_factor_entries), which minimum degree stays
+    shape that fills most: counted nested dissection (factor_count.grid_factor_entries), which minimum degree stays
     below on 2D grids (0.5 .. 1.0 of it: 5- and 9-point, 1e3 .. 5e5 cells); in 3D the solver orders by it. periodic:
     one axis closes on itself."""
-    from ..solvers.direct_estimates import grid_factor_entries   # numpy only (the exception of the core rule)
+    from .factor_count import grid_factor_entries   # imports numpy
     dimensions = 3 if dimensions == 3 else 2
     cells = max(float(n_unknowns) / components, 1.0)
     triangle = components ** 2 * grid_factor_entries(cells, dimensions, ordered_leaves=True, periodic=periodic)
@@ -659,7 +676,7 @@ def diffusion_system_estimate(window_cells, precision, cross_term=False, transie
                                host_direct.solver_host_bytes(cells, entries_per_row * cells, complex_values=False,
                                                              mixed=mixed_factor, symmetric=True, library=direct)))
         else:
-            from ..solvers.direct_estimates import grid_factor_entries
+            from .factor_count import grid_factor_entries
             triangle = grid_factor_entries(cells, dimensions, ordered_leaves=True, periodic=bool(wrap))
             if factor_entries is not None and not wrap:   # counted on the window's shape
                 triangle = min(triangle, factor_entries)

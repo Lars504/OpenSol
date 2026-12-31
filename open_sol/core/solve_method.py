@@ -507,6 +507,12 @@ class SolveMethod:
         """Copy whose owner carries '<prefix>' in front (as MemoryEstimate.labelled prefixes the item labels)."""
         return replace(self, owner=f'{prefix}: {self.owner}' if self.owner else str(prefix))
 
+    def with_texts(self, text):
+        """Copy with text(label) for every item label of its steps (MemoryEstimate.with_bounded_fill)."""
+        return replace(self, steps=tuple(replace(
+            step, creates=tuple(replace(held, label=text(held.label)) for held in step.creates),
+            again=tuple(map(text, step.again))) for step in self.steps))
+
     def with_items(self, labels):
         """Copy without the created items whose label is not in `labels` (zero-byte items an estimate drops)."""
         labels = set(labels)

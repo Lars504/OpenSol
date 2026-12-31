@@ -1,20 +1,16 @@
 """Size, memory, fill and run-time rules of the sparse direct back ends: the host size limits and the cusolver_qr
-workspace (validation and solver refusals), DevicePencil and cuDSS pool / factor bytes, the box nested-dissection fill
-count and the sparse_direct run-time recipe. numpy only at module level."""
+workspace (validation and solver refusals), DevicePencil and cuDSS pool / factor bytes, the factor entries of meshes
+(grids: core.factor_count) and the sparse_direct run-time recipe. Standard library only at module level."""
 # Apart from the runtimes they size (sparse_direct, cudss_factor) because core.time_profile hashes those two files: a
 # rule refitted here never outdates the stored machine profiles.
 import itertools
 import math
-from functools import lru_cache
 
-import numpy as np
-
-from ..core.memory_estimate import superlu_host_bytes
 from . import cudss_factor
 from .cudss_factor import GMRES_RESTART
 from .host_direct import HOST_DIRECT_BACK_ENDS, factor_label, host_library_remedy
-from .sparse_direct import (CUDSS_BACK_ENDS, HOST_FACTOR_BACK_ENDS, ND_LEAF_CELLS, expected_back_end,
-                            qr_band_order, scipy_available)
+from .sparse_direct import (CUDSS_BACK_ENDS, HOST_FACTOR_BACK_ENDS, expected_back_end, qr_band_order,
+                            scipy_available)
 
 # Size guards (validation errors and solver refusals alike). An overrun does not fail cleanly: the cusolver_qr workspace
 # bypasses the cupy pool budget, and overrunning the device freezes the display (Windows pages the desktop's GPU memory
@@ -321,7 +317,7 @@ def fused_refresh_peak_bytes(entries, n_unknowns, value_bytes=16, mixed=False) -
 # quadratic layers, 355,555 unknowns, 73 entries per row: 138.5e6 factor entries where the rule counts 369e6;
 # float64 LDL^T permanent bytes / factor entry 10.5).
 # CUDSS_FILL_3D reads the 3D tensor-grid factors 48 % (mixed) / 76 % (double) low (em3d_fdfd): a 3D tensor caller
-# passes FactorFill(box_dissection_entries(window shape, unknowns per cell)) instead (A5: the box
+# passes FactorFill(core.factor_count.box_dissection_entries(window shape, unknowns per cell)) instead (A5: the box
 # nested-dissection count, no refit to measured entries); the law stays for callers without a grid shape. The Yee
 # curl-curl passes yee_faces=True: cuDSS orders unknowns, not cells, and a plane's two tangential E components separate
 # the grid (the cell-wise count booked the 240 x 33 x 29 nanobeam eighth model 5.74 GiB, cuDSS held 3.72 GiB).
@@ -380,49 +376,10 @@ def factor_device_bytes(n_unknowns, entries, value_bytes=16, dimensions=2, mixed
     return permanent, int((CUDSS_PEAK_RATIO - 1.0) * permanent)
 
 
-def box_dissection_entries(shape, unknowns_per_cell=1.0, leaf_cells=ND_LEAF_CELLS, yee_faces=False,
-                           periodic=(), ordered_leaves=False) -> float:
-    """Counted factor entries of one triangle (diagonal included, in unknowns) of a structured-grid operator of
-    +-1 cell coupling eliminated in grid_nested_dissection order (A5: FactorFill for 3D tensor cuDSS
-    factors in place of CUDSS_FILL_3D's growth law): a box's separator plane S (or a leaf box) holds a dense
-    triangle plus a full coupling to the ancestor-separator cells on the box's faces, s (s + 1) / 2 + s b with
-    s = |S| and b = those face cells, each cell unknowns_per_cell unknowns (e.g. live Yee unknowns / cells).
-    yee_faces (3D Yee curl-curl, a solver ordering the unknowns itself: cuDSS): a plane's separator is its two
-    tangential E components only (module note below), the normal one joins the hi half. periodic (one bool per axis):
-    the axis closes on itself, so its first cut only opens the ring and a second one halves it. ordered_leaves: a leaf
-    box is eliminated in index order (_leaf_entries: SuperLU stores no more), not dense (what MUMPS / PARDISO / cuDSS
-    merge into one front)."""
-    # yee_faces: E_a of cell i (on its +a face) couples to the tangential components of planes i and i + 1 and to no
-    # E_a along a, so the tangential components of plane m alone separate the grid and E_a of plane m belongs to the
-    # hi half. A box of cells [start, stop) per axis therefore holds component c on [start_c - 1, stop_c) along c when
-    # its lo c-face is a separator (every 3 N component-cell is eliminated once); a plane normal to a holds, per
-    # tangential component c, (extent_c + lo_c) x extent_d sites (d the third axis). Sites carry unknowns_per_cell / 3.
-    shape = tuple(int(count) for count in shape)
-    periodic = tuple(bool(wraps) for wraps in periodic) or (False,) * len(shape)
-    if yee_faces and len(shape) != 3:
-        raise ValueError(f'box_dissection_entries: yee_faces needs a 3D grid shape, got {shape}')
-    if len(periodic) != len(shape) or (yee_faces and (any(periodic) or ordered_leaves)):
-        raise ValueError(f'box_dissection_entries: periodic {periodic} needs one flag per axis of {shape}; no '
-                         'periodic axis or ordered_leaves with yee_faces')
-    per_cell = float(unknowns_per_cell) / 3.0 if yee_faces else float(unknowns_per_cell)
-    box = tuple((count, False, False, wraps) for count, wraps in zip(shape, periodic))
-    return _box_counts(box, per_cell, int(leaf_cells), bool(yee_faces), bool(ordered_leaves))[0]
-
-
-def grid_factor_entries(n_unknowns, dimensions=2, ordered_leaves=False, periodic=False) -> float:
-    """box_dissection_entries of a scalar +-1 cell operator on a square / cube of n_unknowns cells, the shape of a
-    given size that fills most: the factor where only the size is known (ordered_leaves: of SuperLU; periodic: one
-    axis closes on itself)."""
-    side = max(int(round(max(float(n_unknowns), 1.0) ** (1.0 / dimensions))), 2)
-    growth = 4.0 / 3.0 if dimensions == 3 else 1.0   # of the rounding of the side
-    return (box_dissection_entries((side,) * dimensions, ordered_leaves=ordered_leaves,
-                                   periodic=(periodic,) + (False,) * (dimensions - 1))
-            * (float(n_unknowns) / side ** dimensions) ** growth)
-
-
 def grid_fill(unknowns, name, components=1) -> float:
     """grid_factor_entries of `components` unknowns per cell for the host back end `name`: MUMPS / PARDISO, else
     SuperLU (its leaves in index order)."""
+    from ..core.factor_count import grid_factor_entries
     return components ** 2 * grid_factor_entries(float(unknowns) / components,
                                                  ordered_leaves=name not in HOST_DIRECT_BACK_ENDS)
 
@@ -439,6 +396,7 @@ def _box_factor_entries(vertices, lengths) -> float:
     """grid_factor_entries of a box with these side lengths: a grid of `vertices` nodes at one spacing h, L / h + 1 per
     side (a thin plate fills far less than a cube of as many); between whole numbers of nodes interpolated in the
     logarithm."""
+    from ..core.factor_count import box_dissection_entries
     low, high = 0.0, max(lengths) ** -1.0 * float(vertices)   # 1 / h: the product grows with it
     for _ in range(60):
         middle = 0.5 * (low + high)
@@ -458,10 +416,29 @@ def _box_factor_entries(vertices, lengths) -> float:
 def size_factor_entries(vertices, order, components=1, element='lagrange', dimensions=2, lengths=()) -> float:
     """grid_factor_entries of a finite element operator on a square / cube, or a box of these side `lengths`, of so many
     mesh vertices: its separators are layers of element faces (_LAYER_UNKNOWNS)."""
+    from ..core.factor_count import grid_factor_entries
     layer = _LAYER_UNKNOWNS[element, 2 if int(order) == 2 else 1][dimensions] * components
     vertices = max(float(vertices), 1.0)
     entries = _box_factor_entries(vertices, lengths) if lengths else grid_factor_entries(vertices, dimensions)
     return entries * layer ** 2
+
+
+# unknown sites of a triangle mesh per vertex, one component (_LAYER_UNKNOWNS: 3 edges and 2 triangles per vertex)
+_VERTEX_UNKNOWNS = {('lagrange', 1): 1.0, ('lagrange', 2): 4.0, ('penalty', 2): 4.0, ('nedelec', 1): 3.0,
+                    ('nedelec', 2): 10.0}
+
+
+def triangle_factor_bound(vertices, order, components=1, element='lagrange') -> float:
+    """Upper bound of the factor entries of a finite element operator on triangles with so many vertices, whatever
+    their shape and grading: the square of as many, its separators the mesh lines (_LAYER_UNKNOWNS), its boxes of
+    ND_LEAF_CELLS vertices dense. SuperLU stored 0.15 .. 0.9 of it in its own order (up to dissection.order_pays; above
+    in the counted one, which stores less)."""
+    from ..core.factor_count import box_dissection_entries
+    kind = element, 2 if int(order) == 2 else 1
+    vertices = max(float(vertices), 1.0)
+    side = max(math.ceil(math.sqrt(vertices)), 2)
+    return box_dissection_entries((side, side), _LAYER_UNKNOWNS[kind][2] * components,
+                                  leaf_unknowns=_VERTEX_UNKNOWNS[kind] * components) * vertices / side ** 2
 
 
 def mesh_factor_entries(mesh, order, unknowns, components=1, element='lagrange', periodic=(),
@@ -471,12 +448,13 @@ def mesh_factor_entries(mesh, order, unknowns, components=1, element='lagrange',
     'nedelec' field of degree `order`: counted on the built mesh (MeshEstimate.dissection: site pairs x dofs per site^2
     x the factored share of its dofs), before the build size_factor_entries of its vertices in the box it fills. part:
     the elements that carry the operator where these are not all (definition_helpers.material_part): counted on them
-    alone, before the build on a square / cube of the vertices of so many unknowns. periodic: a bool per axis, True for
+    alone, before the build on a square / cube of the vertices of so many unknowns. Built triangles whose count is not
+    there (dissection.CountedPairs) take triangle_factor_bound. periodic: a bool per axis, True for
     one closed on itself: counted with the sites of both ends as one, else by periodic_fill_ratio (a part that does not
     reach both is open)."""
     order = 2 if int(order) == 2 else 1
     dissection = getattr(mesh, 'dissection', None)
-    # (None: a GUI's, not counted yet)
+    # None on a built mesh: a fem.dissection.CountedPairs without it
     counted = None if dissection is None else dissection.count(element, order, part, periodic)
     tied = counted is not None and counted.tied
     if counted is None:
@@ -485,7 +463,10 @@ def mesh_factor_entries(mesh, order, unknowns, components=1, element='lagrange',
         if part is not None:
             vertices, share = vertices * share, 1.0
         lengths = [float(high) - float(low) for low, high in zip(extent[0::2], extent[1::2])] if part is None else ()
-        entries = size_factor_entries(vertices, order, components, element, len(extent) // 2, lengths)
+        if dissection is not None and len(extent) == 4:
+            entries = triangle_factor_bound(vertices, order, components, element)
+        else:
+            entries = size_factor_entries(vertices, order, components, element, len(extent) // 2, lengths)
     else:
         per_site = order if element == 'nedelec' else components
         entries, extent, vertices = per_site ** 2 * counted.pairs, counted.extent, counted.vertices
@@ -512,6 +493,7 @@ def mesh_superlu_bytes(mesh, order, unknowns, entries, components=1, element='la
                        complex_values=False) -> int:
     """core.memory_estimate.superlu_host_bytes of a finite element operator (`unknowns` rows, `entries` stored) at its
     mesh_factor_entries."""
+    from ..core.memory_estimate import superlu_host_bytes
     return superlu_host_bytes(mesh_factor_entries(mesh, order, unknowns, components, element, periodic, part), unknowns,
                               entries, complex_values)
 
@@ -533,87 +515,11 @@ def _mesh_dofs(mesh, order, components, element) -> int:
     return components * (mesh.n_nodes + (mesh.n_edges if order == 2 else 0))
 
 
-def grid_factor_flops(n_unknowns, dimensions) -> float:
-    """Flops (real, LDL^T) of the factor of the host curves' operator, one unknown per cell of a square / cube, counted
-    on box_dissection_entries' elimination order: a column of c entries updates c^2 / 2 entries, 2 flops each."""
-    side = max(int(round(max(float(n_unknowns), 1.0) ** (1.0 / dimensions))), 2)
-    counted = _box_counts(((side, False, False, False),) * dimensions, 1.0, ND_LEAF_CELLS, False)[1]
-    # the rounding of the side, by the growth of the flops: n^(3/2) in 2D, n^2 in 3D
-    return counted * (float(n_unknowns) / side ** dimensions) ** (2.0 if dimensions == 3 else 1.5)
-
-
-@lru_cache(maxsize=4096)
-def _leaf_entries(box) -> int:
-    """Pairs of cells (a diagonal one included) in the factor columns of a leaf box eliminated in index order, longest
-    axis slowest: a column reaches no further than one layer on (+ its diagonal neighbours), a cell on a bordering
-    separator fills its row from its first neighbour in the box on."""
-    box = sorted(box, key=lambda axis: -axis[0])
-    extents = [axis[0] for axis in box]
-    size = math.prod(extents)
-    strides = [math.prod(extents[position + 1:]) for position in range(len(extents))]
-    reach = size - 1 if any(wraps for *_, wraps in box) else sum(strides)
-    pairs = sum(min(reach, size - 1 - position) + 1 for position in range(size))
-    for axis, (extent, lo, hi, _wraps) in enumerate(box):
-        others = [position for position in range(len(box)) if position != axis]
-        for present, layer in ((lo, 0), (hi, extent - 1)):
-            if present:
-                for site in itertools.product(*(range(extents[other]) for other in others)):
-                    first = layer * strides[axis] + sum(max(index - 1, 0) * strides[other]
-                                                        for index, other in zip(site, others))
-                    pairs += size - first
-    return pairs
-
-
-@lru_cache(maxsize=65536)
-def _box_counts(box, per_cell, leaf_cells, yee_faces, ordered_leaves=False) -> tuple:
-    """(factor entries, flops) of one box and everything inside it: per axis (cells, its lo / hi face is an ancestor
-    separator, an uncut periodic axis); cached, since a level has only a few distinct boxes."""
-    extents = [extent for extent, *_ in box]
-    if yee_faces:
-        component_extents = [extent + lo for extent, lo, _hi, _wraps in box]
-
-        def plane_sites(normal):   # tangential component sites of a plane normal to this axis, across the box
-            return sum(component_extents[component] * extents[3 - normal - component]
-                       for component in range(3) if component != normal)
-    else:
-        def plane_sites(normal):
-            return math.prod(extents[:normal] + extents[normal + 1:])
-    # sites just outside the box's faces (ancestor separators; none on the grid boundary)
-    boundary = sum(plane_sites(axis) * (lo + hi) for axis, (_extent, lo, hi, _wraps) in enumerate(box))
-    # an uncut periodic axis needs two planes to halve it: it is cut only when twice as long as the others
-    axis = int(np.argmax([extent / (2 if wraps else 1) for extent, _lo, _hi, wraps in box]))
-    entries = flops = 0.0
-    leaf = math.prod(extents) <= leaf_cells or extents[axis] < 3
-    if leaf:
-        eliminated = (sum(component_extents[component] * math.prod(extents) // extents[component]
-                          for component in range(3)) if yee_faces else math.prod(extents))
-    else:
-        eliminated = plane_sites(axis)
-        extent, lo, hi, wraps = box[axis]
-        if wraps:   # the ring opened by one plane: both ends of what is left border it
-            parts = ((extent - 1, True, True, False),)
-        else:       # the middle plane
-            middle = extent // 2
-            parts = ((middle, lo, True, False), (extent - middle - 1, True, hi, False))
-        for part in parts:
-            if part[0] > 0:
-                part_entries, part_flops = _box_counts(box[:axis] + (part,) + box[axis + 1:], per_cell, leaf_cells,
-                                                       yee_faces, ordered_leaves)
-                entries, flops = entries + part_entries, flops + part_flops
-    unknowns, coupled = per_cell * eliminated, per_cell * boundary
-    # the separator's columns hold c = coupled + 1 .. coupled + unknowns entries: the sums of c and of c^2
-    if leaf and ordered_leaves:   # (its flops stay those of a dense one)
-        entries += per_cell ** 2 * _leaf_entries(box)
-    else:
-        entries += 0.5 * unknowns * (unknowns + 1.0) + unknowns * coupled
-    flops += unknowns ** 3 / 3.0 + unknowns ** 2 * coupled + unknowns * coupled ** 2
-    return entries, flops
-
-
 def factor_time_scales(entries, n_unknowns, dimensions=3) -> tuple:
     """(factor, solve) scales of the host factor curves for a factor of `entries` counted entries of one triangle at
     n_unknowns rows: r = entries over those of the curves' operator (one unknown per cell of a square / cube) at equal
     unknowns; a solve streams the factor (r), separators r^1/2 wider take r^3/2 the flops."""
+    from ..core.factor_count import box_dissection_entries
     n_unknowns = max(float(n_unknowns), 1.0)
     side = max(int(round(n_unknowns ** (1.0 / dimensions))), 2)
     # the rounding of the side, by the growth of the fill: n log n in 2D, n^(4/3) in 3D
@@ -638,6 +544,7 @@ def host_direct_factor_ops(library, n_unknowns, dimensions, complex_values, fact
     n_unknowns, factor_scale = float(n_unknowns), float(factor_scale)
     if library == 'superlu':
         return (te.HostLU(n_unknowns, dimensions, complex_values, scale=factor_scale),)
+    from ..core.factor_count import grid_factor_flops
     curve = te.HostLU(n_unknowns, dimensions, complex_values, scale=min(factor_scale, 1.0), library=library,
                       analysis_share=analysis_share)
     if factor_scale <= 1.0:
@@ -686,6 +593,7 @@ def periodic_fill_ratio(extent, n_nodes, periodic) -> float:
     """Factor entries of a periodic cell over those of the open one, counted on the grid of n_nodes equal cells filling
     extent (lo, hi per axis [m]): an element mesh's own count (fem.dissection) is of the open mesh; 1 without periodic
     axes."""
+    from ..core.factor_count import box_dissection_entries
     if not any(periodic):
         return 1.0
     lengths = [float(high) - float(low) for low, high in zip(extent[0::2], extent[1::2])]

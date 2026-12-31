@@ -8,6 +8,7 @@ from typing import NamedTuple
 
 from ...core import time_estimate as te
 from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
+from ...core.factor_count import box_dissection_entries
 from ...core.mirror import mirror_faces
 from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES,
                                      MemoryEstimate, host_counted_lu_bytes, phase_before_items, solver_items,
@@ -25,10 +26,9 @@ from ...model.expressions import ExpressionError, is_identifier, referenced_name
 from ...model.schema import (FREE_MESH_KINDS, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
                              FeatureType, Issue, Param, PhysicsType, UnsetValue, coupling_writes, resolve_values,
                              solver_backend)
-from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, box_dissection_entries,
-                                         factor_device_bytes, index_map_bytes, mesh_factor_entries,
-                                         operator_copy_bytes, refresh_peak_bytes, solve_buffer_bytes, solve_peak_bytes,
-                                         time_item_labels)
+from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, factor_device_bytes,
+                                         index_map_bytes, mesh_factor_entries, operator_copy_bytes,
+                                         refresh_peak_bytes, solve_buffer_bytes, solve_peak_bytes, time_item_labels)
 from ...solvers.host_direct import factor_label, host_direct_precision, solver_host_bytes, superlu_bytes_scale
 from ...solvers.solve_steps import direct_solve_steps
 from ...solvers.sparse_direct import expected_back_end

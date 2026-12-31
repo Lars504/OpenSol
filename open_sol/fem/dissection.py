@@ -391,7 +391,7 @@ class MeshDissection:
                 return self.count(element, order, None, periodic)
         cells, points, lowest = self._cliques(element, order, chosen)
         vertices = np.asarray(self._cells) if chosen is None else np.asarray(self._cells)[chosen]
-        corners = np.asarray(self._points, dtype=np.float64)[np.unique(vertices)]
+        corners = np.asarray(self._points, dtype=np.float64)[_touched(vertices, self.n_points)]
         extent = (tuple(np.stack([corners.min(axis=0), corners.max(axis=0)], axis=1).ravel().tolist()) if len(corners)
                   else ())
         roots = periodic_roots(cells, points, np.asarray(self._points, dtype=np.float64), periodic)
@@ -402,7 +402,7 @@ class MeshDissection:
         self._positions[element, order, _digest(chosen), _digest(roots)] = positions
         if roots is not None:
             self._counted_roots[element, order, _digest(chosen)] = roots
-        return PartCount(pairs, int(np.unique(cells).size), len(corners), extent, roots is not None)
+        return PartCount(pairs, _touched(cells, len(points)).size, len(corners), extent, roots is not None)
 
     def site_positions(self, element, order, elements=None, roots=None, counted_only=False) -> np.ndarray:
         """(n_sites,) int32 place of every dof site in the elimination order that count() counts, for the operator on
@@ -452,6 +452,17 @@ class MeshDissection:
     def counted(self) -> dict:
         """{(element, order, part, periodic): PartCount} counted so far."""
         return dict(self._counts)
+
+    def known_only(self) -> 'CountedPairs':
+        """This count without new passes: None for what is not counted by now."""
+        return CountedPairs(self)
+
+
+def _touched(cells, n_sites) -> np.ndarray:
+    """Sorted ids of the sites that `cells` name (np.unique, 20 times faster)."""
+    named = np.zeros(n_sites, dtype=bool)
+    named[cells] = True
+    return np.flatnonzero(named)
 
 
 def _digest(values) -> str:
@@ -524,10 +535,14 @@ def reduced_order(positions_of, site_of_dof, row_of_dof, n_rows):
     return np.argsort(place, kind='stable')
 
 
-# rows from which triangles are eliminated in the counted order too: SuperLU's minimum degree fills 0.63 .. 1.13 of the
-# count below (less on strips, where its solves are up to 1.4 x faster), 1.17 .. 1.2 of it from 1.6e5 rows on compact
-# meshes, whose counted order is then the faster one
+# rows from which triangles are eliminated in the counted order where the estimate has counted it: SuperLU's minimum
+# degree fills 0.6 .. 1.2 of the count below, and takes 0.3 .. 0.6 s against 0.2 .. 0.3 s in the given order there
 TRIANGLE_ORDER_ROWS = 100_000
+# order_pays: rows^2 / elements from which an order that has not been counted is worked out for triangles, and the rows
+# from which it always is: there minimum degree comes near direct_estimates.triangle_factor_bound (0.86 of it at 5e5
+# rows of linear elements, 1.03 at 7.8e5)
+TRIANGLE_ORDER_WORK = 500_000
+TRIANGLE_ORDER_MAX_ROWS = 600_000
 
 
 def expect_order(runtime, dofs, row_of_dof, *, n_rows=None, **operator) -> None:
@@ -545,17 +560,38 @@ def elimination_order(dofs, row_of_dof, n_rows, site_of_dof=None, components=1, 
     `components` per dof of the map, or any with their site_of_dof; elements: bool per mesh element, those that carry
     the operator (None: the map's own); n_rows: with the rows of no dof (circuits, conductors, an exterior: eliminated
     last); element: the kind of `_cliques` (None: the map's family). Tetrahedra: always (minimum degree fills up to
-    2.5 x more there and takes up to 7 x as long); triangles: from TRIANGLE_ORDER_ROWS, and only an order the estimate
-    has counted (a new count takes longer than the factor)."""
+    2.5 x more there and takes up to 7 x as long); triangles: an order the estimate has counted from
+    TRIANGLE_ORDER_ROWS, a new one where order_pays."""
     mesh = dofs.mesh
     if elements is None and getattr(dofs, 'elements', None) is not None:      # the 2D map of a part of the mesh
         elements = element_mask(mesh, dofs.elements)
-    counted_only = getattr(mesh, 'tets', None) is None
+    counted_only = getattr(mesh, 'tets', None) is None and not order_pays(mesh, n_rows, elements)
     if counted_only and n_rows < TRIANGLE_ORDER_ROWS:
         return None
     sites = np.repeat(dof_sites(dofs), components) if site_of_dof is None else site_of_dof
     return reduced_order(lambda roots: mesh.dissection.site_positions(element or dofs.family, dofs.order, elements,
                                                                       roots, counted_only), sites, row_of_dof, n_rows)
+
+
+def order_pays(mesh, n_rows, elements=None) -> bool:
+    """Whether a new pass over the triangles of an operator (elements: bool per element, None = all) takes less time
+    than it saves in one factorisation of n_rows rows against SuperLU's minimum degree."""
+    # The pass takes a time ~ elements, the saving grows as rows^2 on a square, a strip saving that of the squares it is
+    # made of. A vertex with four elements round it goes first in minimum degree, with the edges to it, and leaves a
+    # mesh of quadrilaterals, for which that order is good: only the other rows count. One real factorisation (one core,
+    # builtin and gmsh meshes), minimum degree -> pass + order + factor: quadratic elements 1.2e5 rows 1.0 -> 1.2 s,
+    # 2.4e5 rows 2.7 -> 3.0 s, 2.7e5 rows 4.5 -> 3.3 s; in two components 2.1e5 rows 3.9 -> 2.3 s, 5.3e5 rows
+    # 25 -> 10 s; linear elements 1.5e5 rows 1.8 -> 3.8 s; a 10:1 strip, 6e5 rows 4.3 -> 7 s
+    n_elements = mesh.n_elements if elements is None else int(np.count_nonzero(elements))
+    least = min(TRIANGLE_ORDER_WORK * n_elements, TRIANGLE_ORDER_MAX_ROWS ** 2)
+    if float(n_rows) ** 2 < least or not n_elements:
+        return False
+    corners = np.asarray(mesh.points)[_touched(mesh.triangles if elements is None else mesh.triangles[elements],
+                                               mesh.n_points)]
+    spans = np.ptp(corners, axis=0)
+    centres = np.count_nonzero(np.bincount(np.asarray(mesh.edges).ravel()) == 4)
+    left = n_rows * (1.0 - 5.0 * centres / (mesh.n_points + mesh.n_edges))
+    return left ** 2 * float(spans.min() / spans.max()) >= least
 
 
 def element_mask(mesh, elements) -> np.ndarray:
@@ -569,7 +605,7 @@ def periodic_roots(cells, points, mesh_points, periodic):
     """(n_sites,) int64 site that each clique site is one with when the mesh closes on itself along the axes `periodic`:
     the lowest number of a site of the last plane and its image on the first. None without such an axis that the
     cliques reach on both ends, or where the sites of the two planes are no images of each other."""
-    sites = np.unique(cells)
+    sites = _touched(cells, len(points))
     roots = np.arange(len(points), dtype=np.int64)
     tied = False
     for axis in np.flatnonzero(periodic):
@@ -597,13 +633,21 @@ def _count_key(element, order, part, periodic=()) -> tuple:
 
 
 class CountedPairs:
-    """What a MeshDissection has counted by now, for a thread that must not wait for a count (a GUI's): counts that are
-    not there are None (direct_estimates.mesh_factor_entries: the figure from before the build) and asked of
-    `ask(element, order, part, periodic)` once."""
+    """What a MeshDissection has counted by now, for a caller that must not wait for a count (a GUI's thread, a memory
+    estimate whose upper bound may do): counts that are not there are None (direct_estimates.mesh_factor_entries: the
+    upper bound for the size), noted in `missing` and asked of `ask(element, order, part, periodic)` once."""
 
-    def __init__(self, dissection, ask):
+    def __init__(self, dissection, ask=None):
         self.digest, self.known = dissection.digest, dissection.counted()
+        self.missing = 0        # counts asked for that were not there
         self._ask, self._asked = ask, set()
+
+    def counted(self) -> dict:
+        return dict(self.known)
+
+    def known_only(self) -> 'CountedPairs':
+        """The same counts, the missing ones asked of nobody."""
+        return CountedPairs(self)
 
     def __eq__(self, other):
         return isinstance(other, CountedPairs) and (other.digest, other.known) == (self.digest, self.known)
@@ -612,7 +656,9 @@ class CountedPairs:
 
     def count(self, element, order, part=None, periodic=()):
         key = _count_key(element, order, part, periodic)
-        if key not in self.known and key not in self._asked:
-            self._asked.add(key)
-            self._ask(*key)
+        if key not in self.known:
+            self.missing += 1
+            if self._ask is not None and key not in self._asked:
+                self._asked.add(key)
+                self._ask(*key)
         return self.known.get(key)

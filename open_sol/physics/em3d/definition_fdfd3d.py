@@ -1047,8 +1047,8 @@ def live_unknowns_estimate(mesh, config) -> int:
 
 
 def _box_fill(shape, unknowns_per_cell, yee_faces=False):
-    """direct_estimates.box_dissection_entries of a grid shape."""
-    from ...solvers.direct_estimates import box_dissection_entries
+    """core.factor_count.box_dissection_entries of a grid shape."""
+    from ...core.factor_count import box_dissection_entries
     return box_dissection_entries(shape, unknowns_per_cell, yee_faces=yee_faces)
 
 
