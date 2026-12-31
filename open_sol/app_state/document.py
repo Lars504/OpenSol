@@ -29,6 +29,7 @@ from ..model.spec import (RESERVED_ENTITY_NAMES, AnalyticCurveSpec, CouplingSpec
                           DerivedValueSpec, DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec,
                           ParameterSpec, PhysicsSpec, SelectionSpec, SolverSpec, StudySpec, SweepSpec)
 from ..model.study import sweep_value_spec
+from ..model.switches import SWITCH_FEATURE
 from ..model.templates import make_template
 from ..model.validate import memory_verdict, validate
 from ..solvers.roles import BACKENDS
@@ -1149,7 +1150,7 @@ class ModelDocument(SpecEstimates):
             'solver': lambda spec: spec.rename_solver(old_name, new_name),
             'derived_curve': lambda spec: spec.rename_derived_curve(old_name, new_name),
         }
-        rename = spec_renames.get(kind) or (lambda spec: _rename_unreferenced(spec, path, new_name))
+        rename = spec_renames.get(kind) or (lambda spec: _rename_unreferenced(spec, path, new_name, self.registry))
         section = ('all' if kind in _REFERENCED_KINDS or kind in ('feature', 'derived', 'derived_curve')
                    else _SECTION_OF_KIND[kind])   # sensor features (model.definition_sensor) name the last three
         self._apply(section, rename, f'Rename {old_name}', None,
@@ -1503,7 +1504,8 @@ def results_inputs(spec_dict):
     """Spec dict content a build / run (and the mesh / memory / time estimates) depends on: everything but title,
     description (free text), the derived values, analytic and derived curves (post-processing of a session) and the
     app (model.app: read by the app front ends only); a new top-level dict, spec_dict unchanged. The derived curves and
-    values a sensor feature reads stay in: its result is evaluated on the session's own spec."""
+    values a sensor feature reads stay in: its result is evaluated on the session's own spec; so do the values a
+    threshold switch watches, which steer the run."""
     inputs = {key: value for key, value in spec_dict.items()
               if key not in ('title', 'description', 'derived_values', 'analytic_curves', 'derived_curves',
                              'app')}
@@ -1521,6 +1523,12 @@ def results_inputs(spec_dict):
             curves.update(value.get('source') for value in inputs['sensor_values'])
         inputs['sensor_curves'] = [curve for curve in spec_dict.get('derived_curves') or []
                                    if curve.get('name') in curves]
+    watched = [(feature.get('params') or {}).get('watch') for physics in spec_dict.get('physics') or []
+               for feature in physics.get('features') or [] if feature.get('type') == SWITCH_FEATURE]
+    if watched:
+        values = spec_dict.get('derived_values') or []
+        read = [index for index, value in enumerate(values) if any(value.get('name') == name for name in watched)]
+        inputs['switch_values'] = values[:read[-1] + 1] if read else []
     return inputs
 
 
@@ -1667,7 +1675,7 @@ def _renamed_path(path, old_path, new_name):
     return path
 
 
-def _rename_unreferenced(spec, path, new_name):
+def _rename_unreferenced(spec, path, new_name, registry):
     """Rename a feature / coupling / derived value / analytic curve (no other node refers to them by name, except the
     result keys 'physics.feature' of sources, targets and inputs, renamed with a feature, and derived values named in
     later derived-value expressions)."""
@@ -1685,6 +1693,8 @@ def _rename_unreferenced(spec, path, new_name):
     item.name = new_name
     if path[0] == 'feature':
         spec.rename_result_key(f'{path[1]}.{path[2]}', f'{path[1]}.{new_name}')
+        if item.type == SWITCH_FEATURE:   # its name stands in the values it switches
+            spec.rename_switch(path[2], new_name, registry)
 
 
 def _declares_courant_factor(physics_type, settings_values):

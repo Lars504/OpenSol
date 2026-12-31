@@ -25,6 +25,7 @@ from .mode_scale import mode_scale
 from .result_views import plain_scalars
 from .schema import FIELD_DERIVED_OPERATIONS, GLOBAL_DERIVED_OPERATION, output_field_names, scalar_output_names
 from .solver_hooks import ScalarFeature
+from .switches import with_switches
 
 VOLUME_MAX_BYTES = 2 ** 30   # Session.volume default size guard of the host float32 values
 CANVAS_NATIVE_CELLS = 4_000_000   # canvas_field(): graded Cartesian planes up to this many cells come native
@@ -316,7 +317,7 @@ class Session:
         root = self._parent or self
         for name, value in values.items():
             root.spec.parameter(name).expression = repr(float(value))
-        parameters = evaluate_parameters(root.spec.parameters)
+        parameters = with_switches(root.spec, evaluate_parameters(root.spec.parameters))
         root.parameters.clear()
         root.parameters.update(parameters)
         for follower in root.context.parameter_followers:
@@ -335,6 +336,8 @@ class Session:
         root.runner.solved.clear()
         for solver in root.runner.physics.values():
             solver.reset_records()
+        if root.runner.switching is not None:
+            root.runner.switching.reset()
 
     # ---- meshes (S7.2) ----
     def domain_of(self, physics):

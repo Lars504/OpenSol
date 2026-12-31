@@ -27,6 +27,7 @@ class _CoupledResolve:
     acoustics' current time, so the field terms after it hand over E of this very step."""
 
     contribution = ''
+    solves_target = True   # loop_delays: the answer is handed over within the same transfer
 
     def __init__(self, electrostatics, acoustics, name):
         self.target = electrostatics           # an attached physics (runner check); writes no slot

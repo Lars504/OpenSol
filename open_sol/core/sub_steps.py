@@ -147,6 +147,10 @@ class SubStepLoop:
         circuit = self.circuit
         scheme, adaptive = self.time_scheme, self.adaptive_time_step
         label = self._label()
+        if circuit is not None and circuit.system.take_restart():   # a switch of the model acted between the steps
+            if not controller.restart:
+                controller.mark_restart()
+            self._sub_step_restarted()
         event_times = []
         attempts = retakes = 0
         last_failure = ''

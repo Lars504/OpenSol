@@ -257,9 +257,11 @@ class Expression:
     """Compiled, whitelisted expression shared through the compile cache; `names` = free names (called functions
     and builtin constants excluded; an uncalled function name is a free name); `complex_values`: it has a complex
     literal or a complex function call (evaluated with the complex function table, comparisons guarded);
-    `_powers`: it has a ** (compiled to a call of the table's pow)."""
+    `_powers`: it has a ** (compiled to a call of the table's pow); `switch_names`: those of its names that are
+    threshold switches (with_switches: a feature value that changes when one acts)."""
 
-    __slots__ = ('text', 'names', '_code', '_constant_names', '_function_names', 'complex_values', '_powers')
+    __slots__ = ('text', 'names', '_code', '_constant_names', '_function_names', 'complex_values', '_powers',
+                 'switch_names')
 
     def __init__(self, text, names, code, constant_names, function_names, complex_values=False, powers=False):
         self.text = text
@@ -269,9 +271,17 @@ class Expression:
         self._function_names = function_names
         self.complex_values = complex_values
         self._powers = powers
+        self.switch_names = frozenset()
 
     def __repr__(self):
         return f'Expression({self.text!r})'
+
+    def with_switches(self, names):
+        """A copy of its own (compiled ones are shared) whose switch_names are `names`."""
+        own = Expression(self.text, self.names, self._code, self._constant_names, self._function_names,
+                         self.complex_values, self._powers)
+        own.switch_names = frozenset(names)
+        return own
 
     def check_names(self, available_names, allowed=None):
         """Raise ExpressionError naming every free name not in `available_names`, with close matches among them;

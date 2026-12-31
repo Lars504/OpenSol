@@ -2,6 +2,7 @@
 contacts and gates, the settings thickness and ac_generation_factor, the external_circuit and circuit_probe features,
 their validation, memory / run-time estimates and solve-method step; imported by definition.py."""
 from ...core.circuit import ic_elements, parse_netlist
+from ...core.circuit_netlist import event_switches
 from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES
 from ...core.model_check import reported_elsewhere
@@ -162,11 +163,11 @@ def circuit_issues(vctx, physics_spec, settings_values, path) -> list:
         if ic:
             issues.append(Issue('error', path, f"{', '.join(ic)} set IC=: the transient starts from the operating "
                                                'point of the device with its circuit, which ignores them; drop IC='))
-        controlled = [element.name for element in netlist.elements if element.kind == 'S' and element.source is None]
+        controlled = event_switches(netlist)
         if controlled:
-            issues.append(Issue('error', path, f"{', '.join(controlled)}: voltage-controlled switches do not run in a "
-                                               'transient of a device circuit; use a time-controlled switch (S n+ n- '
-                                               'model PULSE(...))'))
+            issues.append(Issue('error', path, f"{', '.join(controlled)}: only time-controlled switches (S n+ n- model "
+                                               'PULSE(...)) run in a transient of a device circuit, none controlled '
+                                               'by a voltage or by a threshold switch'))
     return issues
 
 

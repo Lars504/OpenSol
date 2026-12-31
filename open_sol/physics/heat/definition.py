@@ -45,6 +45,7 @@ from ...model.schema import (OPTIMIZATION_STUDY, PERMITTIVITY_PROPERTY_NAMES, ST
                              TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, SolverRole, UnsetValue,
                              feature_path, model_check_level, refusal_issue, resolve_values)
 from ...model.spec import RESERVED_ENTITY_NAMES
+from ...model.switches import model_switches
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS
 from ...solvers.line_block import (MAX_CHUNK_SHIFTS, MEMORY_FRACTION as LINE_BLOCK_MEMORY_FRACTION,
                                    operator_bytes as line_block_operator_bytes,
@@ -1597,6 +1598,41 @@ def _memory_estimate(settings_values, mesh, context):
                              _CELL_UNKNOWNS_TEXT, row_entries, sources_work=phase_work, swept=swept, phase=phase)
 
 
+def _switched(settings_values, spec) -> bool:
+    """A threshold switch of the model may take this physics' time steps again (coupling.threshold_switch)."""
+    return (spec.study.type == TIME_DEPENDENT_STUDY and settings_values['time_mode'] == 'transient'
+            and bool(model_switches(spec)))
+
+
+def _run_memory_estimate(settings_values, mesh, context):
+    """_memory_estimate, and beside threshold switches the state kept per step to take it back (step_state)."""
+    estimate = _memory_estimate(settings_values, mesh, context)
+    if not _switched(settings_values, context.spec):
+        return estimate
+    label = 'start of the time step kept for threshold switches'
+    temperature = FLOAT32_BYTES * int(mesh.n_elements if mesh.kind in FREE_MESH_KINDS else mesh.n_cells)
+    if mesh.kind in FREE_MESH_KINDS:
+        n_dofs, _ = fem_time_system(mesh, element_order(settings_values))
+        kept = MemoryEstimate.from_items(run_items=((f'{label}: T', temperature),),
+                                         host_items=((f'{label}: nodal T (float64)', FLOAT64_BYTES * int(n_dofs)),))
+    else:
+        window_cells = math.prod(mesh.window_axis_cells) if context.spec.is_3d else window_cell_count(mesh)
+        value_bytes = FLOAT32_BYTES if linear_solver_precision(context) == 'float32' else FLOAT64_BYTES
+        kept = MemoryEstimate.from_items(run_items=((f'{label}: T and its rise on the window',
+                                                     temperature + value_bytes * window_cells),))
+    return combine((estimate, kept))
+
+
+def _run_time_estimate(settings_values, mesh, context):
+    """_time_estimate, and beside threshold switches the work whose number is not known before the run."""
+    estimate = _time_estimate(settings_values, mesh, context)
+    if not _switched(settings_values, context.spec):
+        return estimate
+    return combine_time((estimate, TimeEstimate(not_estimated=(
+        'switchings of the threshold switches (each takes about 2 to 4 more time steps of other lengths to find its '
+        'moment)',))))
+
+
 # what the temperature is on the mesh (completes 'The temperature is ...'), per FEM element order
 _CELL_UNKNOWNS_TEXT = 'one value per cell of the window'
 FEM_UNKNOWNS_TEXTS = {1: 'one value per mesh node', 2: 'one value per mesh node and per edge midpoint'}
@@ -2789,8 +2825,8 @@ HEAT_PHYSICS = PhysicsType(
     create=_create_heat,
     steps_in_time=_steps_in_time,
     validate=_validate_heat,
-    memory_estimate=_memory_estimate,
-    time_estimate=_time_estimate,
+    memory_estimate=_run_memory_estimate,
+    time_estimate=_run_time_estimate,
     build_time_estimate=_build_time_estimate,
     scalar_outputs=_scalar_outputs,
     scalar_outputs_help=('Per enabled contact_layer: <feature>_heat_flow, the heat crossing the layer out of the '

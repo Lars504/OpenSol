@@ -17,6 +17,7 @@ from ...core.fv_adjoint import DiffusionDesignMixin
 from ...core.fv_diffusion import (BCSide, DiffusionPhysicsBase, DiffusionSystem, FieldSnapshots, ScalarBoundaryConfig,
                                   edge_extension_views)
 from ...core.kernels import twin
+from ...core.monitors import probe_counts, rewind_probes
 from ...core.solver_base import quasi_static_step
 from ...core.sources import ContinuousWave, GaussianPulse, RickerWavelet
 from .contact_layers import facet_nodes
@@ -569,6 +570,16 @@ class PotentialPhysics(FieldSnapshots, DiffusionDesignMixin, DiffusionPhysicsBas
 
     def dt_limit(self) -> float:
         return math.inf
+
+    # --- steps taken back (PhysicsSolver.repeat_refusal): the solution follows from the inputs alone ---
+    def repeat_refusal(self) -> str:
+        return ''
+
+    def step_state(self):
+        return probe_counts(self.probes)
+
+    def restore_step(self, state) -> None:
+        rewind_probes(self.probes, state)
 
     def state(self) -> dict:
         fields = self.fields

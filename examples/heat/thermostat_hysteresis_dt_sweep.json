@@ -1,0 +1,77 @@
+{
+  "title": "Thermostat: heater switched by the temperature it makes, period and duty cycle (analytic)",
+  "description": "A plate with a heater and a thermostat: the heater turns off when the plate is hot and on again when it has cooled, for ever. The plate stays uniform, so the on and off times have closed forms.\n\n### Model\n- 2D model of a 1 mm aluminium plate (`t_z`), `L_plate` square, all in-plane edges insulated; it starts at `T_amb` with the heater on.\n- `source`: uniform heat source `Q_src*heater`. The word `heater` is the name of the thermostat: 1 while it is on, 0 while it is off.\n- `cooling`: convection `h_conv` to `T_amb` through one face.\n- `heater`: feature threshold_switch that watches the derived value `T_plate`; it turns off at `T_amb + theta_high` and on at `T_amb + theta_low`. The distance of the two levels is the hysteresis; it sets the period.\n- The step in which the plate reaches a level is split at that moment, so the period does not depend on where the time steps end.\n- Sweep over the steps per time constant n = tau / dt (`n_tau` = 20..80); each run lasts 4 tau.\n\n### Analytic\n- tau = rho cp t_z / h = 10 s, theta_ss = Q t_z / h = 50 K\n- on time: tau ln((theta_ss - theta_low) / (theta_ss - theta_high)) = 2.88 s\n- off time: tau ln(theta_high / theta_low) = 6.93 s\n- period 9.81 s, duty cycle 0.293\n- implicit Euler stretches every phase by about (dt / tau) / ln(1 + dt / tau) = 1 + dt / (2 tau): first order in dt. The steps split at the switchings change this by at most dt^2 / (4 tau) each.\n\n### Derived values tab\n| Value | Meaning | Expected agreement |\n|---|---|---|\n| `period` | last complete cycle against the stretched period | tolerance 2e-3 |\n| `duty_cycle` | share of it with the heater on, against the closed form | tolerance 5e-3 |\n| `on_time`, `off_time` | last complete phases against their stretched values | tolerance 5e-3 |\n| `T_plate` | what the thermostat watches | no reference |\n\n### Sweep tab\n- `period` with the stretched period `period_euler` (toleranced) and the exact one `period_exact`: the error halves per doubling of n.\n\n### Results tab\n- `heat.heater`: state of the thermostat (1 = on) versus time.\n- `heat.centre`: the temperature runs between the two levels.",
+  "version": 1,
+  "parameters": [
+    {"name": "n_tau", "expression": 40, "description": "time steps per time constant; swept 20..80"},
+    {"name": "rho_al", "expression": 2700.0, "description": "aluminium density [kg/m^3]"},
+    {"name": "cp_al", "expression": 900.0, "description": "aluminium specific heat [J/(kg K)]"},
+    {"name": "k_al", "expression": 200.0, "description": "aluminium thermal conductivity [W/(m K)]; does not enter, T stays uniform"},
+    {"name": "t_z", "expression": "1*mm", "description": "plate thickness the 2D model stands for [m]"},
+    {"name": "tau_th", "expression": 10.0, "description": "thermal time constant rho cp t_z / h [s]"},
+    {"name": "h_conv", "expression": "rho_al*cp_al*t_z/tau_th", "description": "heat transfer coefficient of the cooled face [W/(m^2 K)]; 243 (forced air or a liquid)"},
+    {"name": "theta_ss", "expression": 50.0, "description": "rise the plate would reach with the heater always on, Q t_z / h [K]"},
+    {"name": "Q_src", "expression": "rho_al*cp_al*theta_ss/tau_th", "description": "heat source density while the heater is on [W/m^3]"},
+    {"name": "T_amb", "expression": 293.15, "description": "ambient and initial temperature [K]"},
+    {"name": "theta_low", "expression": 10.0, "description": "rise at which the heater turns on [K]"},
+    {"name": "theta_high", "expression": 20.0, "description": "rise at which the heater turns off [K]"},
+    {"name": "dt_step", "expression": "tau_th/n_tau", "description": "implicit-Euler time step [s]"},
+    {"name": "L_plate", "expression": "10*mm", "description": "side of the square plate [m]; 4 x 4 cells"},
+    {"name": "on_ref", "expression": "tau_th*log((theta_ss - theta_low)/(theta_ss - theta_high))", "description": "exact on time [s]"},
+    {"name": "off_ref", "expression": "tau_th*log(theta_high/theta_low)", "description": "exact off time [s]"},
+    {"name": "stretch", "expression": "1/(n_tau*log(1 + 1/n_tau))", "description": "implicit Euler: time a phase takes over its exact time"}
+  ],
+  "domain": {"size_x": "L_plate", "size_y": "L_plate"},
+  "geometry": [
+    {"name": "centre_point", "kind": "point", "params": {"x": "0.6*L_plate", "y": "0.6*L_plate"}}
+  ],
+  "selections": [],
+  "materials": [
+    {"name": "aluminium", "library": null, "properties": {"k": "k_al", "rho": "rho_al", "cp": "cp_al"},
+     "dispersion": null, "selection": ["all"]}
+  ],
+  "physics": [
+    {
+      "name": "heat",
+      "type": "heat",
+      "settings": {"time_mode": "transient", "time_step": "dt_step", "T0": "T_amb"},
+      "features": [
+        {"name": "source", "type": "heat_source", "selection": ["all"], "params": {"Q": "Q_src*heater"},
+         "enabled": true},
+        {"name": "cooling", "type": "out_of_plane_convection", "selection": ["all"],
+         "params": {"h": "h_conv", "T_ext": "T_amb", "thickness": "t_z", "sides": 1}, "enabled": true},
+        {"name": "centre", "type": "temperature_probe", "selection": ["centre_point"], "params": {},
+         "enabled": true},
+        {"name": "heater", "type": "threshold_switch", "selection": [],
+         "params": {"watch": "T_plate", "on_level": "T_amb + theta_low", "off_level": "T_amb + theta_high",
+                    "initial_state": "on"}, "enabled": true}
+      ],
+      "every": 1,
+      "solvers": {"linear": "cg"}
+    }
+  ],
+  "couplings": [],
+  "mesh": {"mode": "uniform", "dx": "L_plate/4", "max_ratio": 1.15, "wavelength_min": null,
+           "points_per_wavelength": 20.0, "refinements": []},
+  "solvers": [
+    {"name": "cg", "type": "pcg", "settings": {"tolerance": 1e-10}}
+  ],
+  "study": {"type": "time_dependent", "settings": {"duration": "4*tau_th", "output_interval": "tau_th"},
+            "stored_fields": ["heat.T_rise"], "sweep": {"parameter": "n_tau", "values": [20, 40, 80]}},
+  "derived_values": [
+    {"name": "T_plate", "expression": "heat_T", "operation": "mean", "selection": ["all"]},
+    {"name": "period", "expression": "period", "operation": "last", "source": "heat.heater",
+     "reference": "(on_ref + off_ref)*stretch", "tolerance": 2e-3},
+    {"name": "duty_cycle", "expression": "duty_cycle", "operation": "last", "source": "heat.heater",
+     "reference": "on_ref/(on_ref + off_ref)", "tolerance": 5e-3},
+    {"name": "on_time", "expression": "on_time", "operation": "last", "source": "heat.heater",
+     "reference": "on_ref*stretch", "tolerance": 5e-3},
+    {"name": "off_time", "expression": "off_time", "operation": "last", "source": "heat.heater",
+     "reference": "off_ref*stretch", "tolerance": 5e-3}
+  ],
+  "analytic_curves": [
+    {"name": "period_euler", "target": "sweep", "expression": "(on_ref + off_ref)*stretch", "tolerance": 2e-3,
+     "series": "period"},
+    {"name": "period_exact", "target": "sweep", "expression": "on_ref + off_ref + 0*n_tau", "series": "period"}
+  ]
+}

@@ -14,6 +14,7 @@ import numpy as np
 from ...core.backend import to_host, write_host_into
 from ...core.constants import DTYPE
 from ...core.fv_diffusion import BCSide, host_copies, write_host_copies
+from ...core.monitors import probe_counts, rewind_probes
 from ...core.solver_base import quasi_static_step
 from ...fem.diffusion import FEMDiffusionPhysicsBase, coefficient_tensor, element_means
 from ...fem.indicators import diffusion_indicator
@@ -279,6 +280,16 @@ class FEMPotentialMixin(ElementMirrorPlanes, DCShellMixin, ElectrolyteMixin, Ele
 
     def dt_limit(self) -> float:
         return math.inf
+
+    # --- steps taken back (PhysicsSolver.repeat_refusal): the solution follows from the inputs alone ---
+    def repeat_refusal(self) -> str:
+        return ''
+
+    def step_state(self):
+        return probe_counts(self.probes)
+
+    def restore_step(self, state) -> None:
+        rewind_probes(self.probes, state)
 
     def inject_source(self, name: str, array) -> None:
         if name == MOTIONAL_DRIVE_SLOT and self.motional is not None:

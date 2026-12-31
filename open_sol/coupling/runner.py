@@ -5,6 +5,7 @@ import math
 
 from ..core import run_times
 from ..core.solver_base import ONE_LONG_STEP, SUB_STEPS
+from .loop_delays import loop_delays
 from .slot_sum import LOSS_FIELDS, SlotSum, slot_contributions, written_slots
 
 # run times (core.run_times): from this many ticks between two steps on, a physics or coupling of the tick loop has a
@@ -96,6 +97,7 @@ class MultiphysicsRunner:
         self._covered_tick = {}   # trailing solver name -> tick its last step reached
         self._hand_off = None   # the uncoupled stride-1 solvers of advance_uncoupled, None = tick loop
         self._initial_couplings = ()   # couplings with initial_transfer: transferred once before tick 0 of a run
+        self.switching = None   # threshold_switch.ThresholdSwitching of a time run with switches: it runs the ticks
         self.prepare_warnings = []
         self.long_step_warnings = {}   # physics name -> its part of prepare_warnings the builder reports (_long_steps)
 
@@ -205,6 +207,8 @@ class MultiphysicsRunner:
         solvers = tuple(solver for solver, _, _ in self._schedule)
         self._hand_off = (solvers if uncoupled and any(callable(getattr(solver, 'advance_ticks', None))
                                                        for solver in solvers) else None)
+        if self.switching is not None:
+            self.switching.prepare(dt_sync)
         self._prepared = True
         return self.prepare_warnings
 
@@ -321,15 +325,43 @@ class MultiphysicsRunner:
         stop_time = math.inf if t_end is None else t_end - 0.5 * dt_sync
         if self.tick == 0 and self._initial_couplings and n_ticks > 0 and self.t < stop_time:
             self._initial_transfers()   # a run starts (fresh, or after a clock reset): before any solver steps
-        if self._hand_off is not None and until is None:   # the same ticks as the loop below: t += dt_sync per tick
+        # the same ticks as the loop below: t += dt_sync per tick
+        if self._hand_off is not None and until is None and self.switching is None:
             return self.advance_uncoupled(self._hand_off, n_ticks, dt_sync, stop_time)
         self._realign_covered()
         times = LoopTimes([entry[:2] for entry in self._schedule] + [entry[1:] for entry in self._trailing_schedule],
                            [entry[:2] for entry in self._coupling_schedule + self._after_trailing])
         with times:
-            n_done = self._run_ticks(n_ticks, dt_sync, stop_time, times, until)
+            n_done = (self._run_ticks if self.switching is None else self.switching.run_ticks)(
+                n_ticks, dt_sync, stop_time, times, until)
             times.ticks(n_done)
         return n_done
+
+    def tick_order(self, tick):
+        """The actions of one tick in the order of _run_ticks (of ThresholdSwitching when it runs the ticks): yields
+        (True, physics name) for a step, (False, coupling) for a transfer."""
+        if self.switching is not None and self.switching.located:
+            yield from self.switching.tick_order(tick)
+            return
+        for solver, stride, _ in self._schedule:
+            if tick % stride == 0:
+                yield True, solver.name
+        for coupling, every, phase in self._coupling_schedule:
+            if (tick + 1 - phase) % every == 0:
+                yield False, coupling
+        for name, _, stride in self._trailing_schedule:
+            if (tick + 1) % stride == 0:
+                yield True, name
+        for coupling, every in self._after_trailing:
+            if (tick + 1) % every == 0:
+                yield False, coupling
+
+    def loop_delays(self) -> list:
+        """loop_delays.LoopDelay of every coupling loop of this (prepared) time-stepped model; [] when nothing steps
+        in time."""
+        if not math.isfinite(self._dt_sync):
+            return []
+        return loop_delays(self.physics, self.strides, self.couplings, self.tick_order)
 
     def _run_ticks(self, n_ticks, dt_sync, stop_time, times, until=None):
         """The tick loop of advance; `times`: its LoopTimes. Returns the ticks run."""
@@ -483,5 +515,6 @@ class MultiphysicsRunner:
         self._covered_tick.clear()
         self._hand_off = None
         self._initial_couplings = ()
+        self.switching = None
         self._prepared = False
         self._dt_sync = math.inf

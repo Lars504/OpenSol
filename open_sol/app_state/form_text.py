@@ -13,6 +13,7 @@ from ..model.expressions import ExpressionError, evaluate_scalar, is_identifier,
 from ..model.geometry import (GEOMETRY_KINDS, VARIED_KIND, boundary_entities, domain_entities, interface_entities,
                               line_entities, object_parts, point_entities, selected_parts, value_parameters)
 from ..model.schema import check_value, model_check_level, reference_names, soft_range_problem
+from ..model.switches import with_switches
 
 NO_VALUE = '–'                   # text of a missing / non-finite number
 SELECTION_KIND_LABELS = (('domain', 'Domain'), ('boundary', 'Boundary'), ('point', 'Point'), ('line', 'Line'),
@@ -224,7 +225,8 @@ def param_tooltip(param):
     elif param.kind == 'float' and param.field_dependent:
         paragraphs.append('Can be an expression of position x and y.')
     elif param.kind == 'float' and param.time_dependent:
-        paragraphs.append('Can be an expression of time t, for example a value that switches on or oscillates.')
+        paragraphs.append('Can be an expression of time t, for example a value that switches on or oscillates, and '
+                          'name a threshold switch.')
     if param.has_soft_range:
         bounds = [f'{sign} {display_number(bound)}' for sign, bound in (('at least', param.soft_min),
                                                                         ('at most', param.soft_max))
@@ -273,7 +275,7 @@ class FormContext:
 
     def update_from_document(self):
         """Re-read the evaluated parameters, their errors and the state names after the spec changed."""
-        self.parameters = self.document.parameters()
+        self.parameters = with_switches(self.document.spec, self.document.parameters())
         self.parameter_errors = self.document.evaluation_errors()
         self.state_names = frozenset(self.document.state_names())
 

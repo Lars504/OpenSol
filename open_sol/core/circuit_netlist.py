@@ -23,6 +23,8 @@ meg g t, trailing unit letters ignored) or parameter references (below).
     S<name> n+ n- nc+ nc- model                           voltage-controlled switch (.model type SW: RON ROFF VT VH)
     S<name> n+ n- model PULSE(...) | PWM(...)             time-controlled switch: on while the waveform > 0.5
                                                           (SWITCH_ON_LEVEL; the model's RON / ROFF, VT / VH unused)
+    S<name> n+ n- model CONTROL(<switch>)                 controlled by a switch outside the netlist (a threshold
+                                                          switch of the model: circuit_sources.SwitchControl)
     M<name> drain gate source bulk model                  MOSFET (.model type NMOS / PMOS; W, L are model params)
     Q<name> collector base emitter model                  BJT (.model type NPN / PNP)
     J<name> drain gate source model                       JFET (.model type NJF / PJF; VTO < 0 = depletion, both)
@@ -69,7 +71,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .circuit_devices import DEVICE_TERMINALS, MODEL_TYPES, make_model, series_resistances
-from .circuit_sources import SourceSpec, parse_source, parse_value
+from .circuit_sources import SourceSpec, SwitchControl, parse_source, parse_value
 from .model_check import STRICT
 
 GROUND_NAMES = ('0', 'gnd')
@@ -94,6 +96,24 @@ _BRACED = re.compile(r'\{\s*([A-Za-z_]\w*)\s*\}')
 _REFERENCE = re.compile(r'\{\s*([A-Za-z_]\w*)\s*\}|(?<![\w.])([A-Za-z_]\w*)')   # {name} or a bare identifier
 _MODEL_TEXT = re.compile(r'([A-Za-z]\w*)\s*(?:\((.*)\))?\s*(.*)', re.DOTALL)
 _SWITCH_WAVEFORM = re.compile(r'(PULSE|PWM)\s*\([^()]*\)', re.IGNORECASE)
+_SWITCH_CONTROL = re.compile(r'(\bCONTROL\s*\(\s*)([A-Za-z_]\w*)(\s*\))', re.IGNORECASE)
+
+
+def control_names(text) -> frozenset:
+    """Names of the outside switches a netlist text names (S ... CONTROL(<name>)); comments count too."""
+    return frozenset(match.group(2) for match in _SWITCH_CONTROL.finditer(text))
+
+
+def event_switches(netlist) -> list:
+    """Names of the S elements whose states are not known before the run: voltage-controlled, or controlled by a
+    switch outside the netlist."""
+    return [element.name for element in netlist.elements
+            if element.kind == 'S' and (element.source is None or isinstance(element.source, SwitchControl))]
+
+
+def rename_control(text, old, new) -> str:
+    """The netlist text with the outside switch `old` named `new`."""
+    return _SWITCH_CONTROL.sub(lambda match: match[1] + (new if match[2] == old else match[2]) + match[3], text)
 
 
 @dataclass(frozen=True)
@@ -101,7 +121,8 @@ class Element:
     """One flat netlist element: name (as written; 'X1.R2' inside subcircuit instance X1), kind (ELEMENT_KINDS
     letter), node indices (-1 = ground; D / M / Q / J: the terminals in core.circuit_devices.DEVICE_TERMINALS order;
     T: a+ a- b+ b-), value (R, L, C; the gain / transconductance / transresistance of E, G, H, F; k of K; Z0 of T; NaN
-    otherwise), source (V / I: the source; time-controlled S: its control waveform, on while > SWITCH_ON_LEVEL), device
+    otherwise), source (V / I: the source; time-controlled S: its control waveform, on while > SWITCH_ON_LEVEL, or its
+    SwitchControl), device
     (X: the feature name),
     control (E / G and voltage-controlled S: the controlling node pair), controller (F / H: the controlling branch
     element's flattened name; K: the two inductor names), model (D / S / M / Q / J: the circuit_devices.make_model
@@ -553,9 +574,15 @@ class _Flattener:
                                      f'is constant or never crosses {SWITCH_ON_LEVEL:g}: the switch never changes '
                                      'state')
                 return Element(full, kind, nodes, source=source, model=model, model_name=name)
+            control = _SWITCH_CONTROL.fullmatch(waveform)
+            if control is not None:
+                name, model = self.model_of(where, full, kind, tokens[3])
+                return Element(full, kind, pair(1, 'connects'), source=SwitchControl(control.group(2)), model=model,
+                               model_name=name)
             if count != 6:
-                raise ValueError(f'{where}: {full} takes n+ n- nc+ nc- model (voltage-controlled) or n+ n- model '
-                                 'PULSE(...) / PWM(...) (time-controlled)')
+                raise ValueError(f'{where}: {full} takes n+ n- nc+ nc- model (voltage-controlled), n+ n- model '
+                                 'PULSE(...) / PWM(...) (time-controlled) or n+ n- model CONTROL(<switch>) (by a '
+                                 'threshold switch of the model)')
             name, model = self.model_of(where, full, kind, tokens[5])
             return Element(full, kind, pair(1, 'connects'), control=pair(3, 'is controlled by'), model=model,
                            model_name=name)

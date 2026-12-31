@@ -230,6 +230,8 @@ A new accepted sync joins this list.
   by absolute index in `_samples`.
 - Never park between a record and its `stamp` / `rewrite_last_row`: that row is lost. Study and `Simulation.run` park; a
   script that steps solvers itself does not.
+- A step that is taken again (`PhysicsSolver.restore_step`) drops its samples by `rewind_probes`: a record that lives
+  outside `monitors` needs its own way back, or the solver refuses in `repeat_refusal`.
 - FieldProbeRows is gpu only. Engines on the cpu record per probe, and so does `replace_same_time`.
 
 ## Resonance finder (`resonance`, host numpy; the shared table row: `model.definition_resonance`)
@@ -460,7 +462,10 @@ Netlist:
 - Readers of an instance's intrinsic terminals go through `series_resistances(model)`.
 - `element.value` may be negative when the user overrides the refusal. Only the validation of the feature passes the
   model's `model_check`; every other parse passes `reported_elsewhere()`.
-- S has two forms: `source is None` is voltage-controlled, else time-controlled.
+- S has three forms: `source is None` is voltage-controlled, a `SwitchControl` is set from outside by a threshold switch
+  of the model (`CircuitSystem.set_controls`, between steps only), else time-controlled. `event_switches` names those
+  whose states are not known before the run. A stepper outside `SubStepLoop` asks `take_restart` before its first step
+  or refuses the outside control.
 - `circuit_sources` imports nothing of the package.
 
 Field coupling (`FieldCircuit`):

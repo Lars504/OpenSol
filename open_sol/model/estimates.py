@@ -10,6 +10,7 @@ from .geometry import resolve_geometry
 from .meshing import (MESH_ESTIMATE_ERRORS, awaits_built_mesh, estimate_memory, estimate_mesh, fitted_memory_estimate,
                       with_built_counts)
 from .schema import get_registry, solver_backend
+from .switches import with_switches
 
 MEMORY_OWNER = 'the memory estimate'           # internal_error_text owners of the stages (validate reports them)
 MESH_OWNER = 'the mesh estimate'
@@ -67,6 +68,7 @@ def estimate_inputs(spec, evaluated=None) -> EstimateInputs:
         errors = {}
         evaluated = (evaluate_parameters(spec.parameters, errors=errors), errors)
     parameters, parameter_errors = evaluated
+    parameters = with_switches(spec, parameters)   # their names stand in feature values (model.switches)
     geometry_errors = {}
     shapes = resolve_geometry(spec, parameters, errors=geometry_errors)
     return EstimateInputs(parameters, parameter_errors, shapes, geometry_errors)

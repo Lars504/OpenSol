@@ -11,6 +11,7 @@ from ...core.backend import array_module, host_copy, ndimage_module, sparse_modu
 from ...core.constants import DTYPE
 from ...core.error_indicators import compliance, face_jump_indicator
 from ...core.model_check import model_check_of
+from ...core.monitors import probe_counts, rewind_probes
 from ...core.power_balance import DrivenPowerRecords
 from ...core.solver_base import PhysicsSolver, quasi_static_step
 from ...fem.elasticity import GUIDED_COMPONENTS
@@ -371,6 +372,22 @@ class FEMSolidCommon(SplitLoads, LinearSurfaceTerms, GasFilmSolver, SolidDesign,
 
     def dt_limit(self) -> float:
         return math.inf
+
+    # --- steps taken back (PhysicsSolver.repeat_refusal): the linear static state follows from the inputs alone ---
+    def repeat_refusal(self) -> str:
+        if self.transient_coupling is not None or math.isfinite(self.dt_limit()):
+            return 'a solid that moves in time cannot take a step back'
+        for name, what in (('geometric_nonlinearity', 'geometric nonlinearity'),
+                           ('electrostatic_bias', 'an electrostatic bias'), ('process_steps', 'process steps')):
+            if getattr(self, name, None):
+                return f'with {what} the state can depend on how it was reached'
+        return ''
+
+    def step_state(self):
+        return probe_counts(self.probes)
+
+    def restore_step(self, state) -> None:
+        rewind_probes(self.probes, state)
 
     def state(self) -> dict:
         """Per-element arrays (n_elements,): the outputs at the element centroids (every pending group computed), the

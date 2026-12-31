@@ -5,6 +5,7 @@ import numbers
 from copy import deepcopy
 from dataclasses import MISSING, dataclass, field, fields, is_dataclass
 
+from ..core.circuit_netlist import rename_control
 from ..core.constants import FACES, FACES_3D
 from .expressions import (ExpressionError, compile_expression, is_identifier, is_reserved_name,
                           rename_in_definitions, rename_in_expression, reserved_name_message)
@@ -978,6 +979,20 @@ class ModelSpec:
             return registry.physics_type(physics.type).feature_type(feature.type).result_kind
         except (KeyError, AttributeError):
             return None
+
+    def rename_switch(self, old, new, registry):
+        """Replace the name of a threshold switch in the feature values, netlists, material properties and derived
+        values that use it (a renamed threshold_switch feature)."""
+        def rename(name):
+            return new if name == old else None
+
+        self._rename_value_expressions(rename)
+        for values, params in self._typed_param_dicts(registry):
+            _rename_typed(values, params, _PARAMETER_EXPRESSION_KINDS, rename)
+        for physics in self.physics:
+            for feature in physics.features:
+                if isinstance(feature.params, dict) and isinstance(feature.params.get('netlist'), str):
+                    feature.params['netlist'] = rename_control(feature.params['netlist'], old, new)
 
     def rename_result_key(self, old_key, new_key):
         """Replace the feature result key 'physics.feature' old_key by new_key in derived value sources, analytic

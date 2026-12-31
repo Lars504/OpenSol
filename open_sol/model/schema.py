@@ -24,8 +24,9 @@ from ..core.backend import cupy_installed, gpu_available
 from ..solvers.roles import (BACKENDS, PRECISIONS, SOLVER_ROLES, ResolvedSolver,   # pure (no model imports):
                              SolverRole, SolverType, resolved_precision, solver_misfit,   # re-exported  # noqa: F401
                              unavailable_reason)   # noqa: F401 (re-exported)
-from .expressions import (FIELD_COORDINATE_NAMES, TIME_NAMES, compile_expression, definition_texts,
+from .expressions import (COORDINATE_NAMES, FIELD_COORDINATE_NAMES, TIME_NAMES, compile_expression, definition_texts,
                           evaluate_parameters, evaluate_scalar, is_identifier, is_reserved_name, reserved_name_message)
+from .switches import switch_states, switches_of
 
 PARAM_KINDS = ('float', 'int', 'bool', 'choice', 'str', 'expression', 'ref', 'float_list', 'points', 'names',
                'table', 'definitions')
@@ -1422,7 +1423,8 @@ def _definition_module_names():
         candidate = f'{physics_package.__name__}.{module_info.name}.definition'
         if module_info.ispkg and importlib.util.find_spec(candidate) is not None:
             names.append(candidate)
-    names += [f'{_ROOT_PACKAGE}.coupling.definitions', f'{_ROOT_PACKAGE}.model.definition_sensor']
+    names += [f'{_ROOT_PACKAGE}.coupling.definitions', f'{_ROOT_PACKAGE}.model.definition_sensor',
+              f'{_ROOT_PACKAGE}.model.definition_switch']
     return names
 
 
@@ -2378,6 +2380,7 @@ def _convert(param, raw, parameters, state_names, functions=None):
             expression = compile_expression(raw, functions)
         else:
             expression = compile_expression(repr(evaluate_scalar(raw, {})))
+        _refuse_switches(expression.names, parameters)
         if param.variables:
             expression.check_names({*param.variables, *parameters},
                                    f"this value may use parameters and {', '.join(param.variables)} only")
@@ -2403,6 +2406,15 @@ def _convert(param, raw, parameters, state_names, functions=None):
     return points
 
 
+def _refuse_switches(names, parameters):
+    """ValueError when a list, table or text the solver evaluates itself (waveforms, equations) names a threshold
+    switch."""
+    switched = names.intersection(switches_of(parameters))
+    if switched:
+        raise ValueError(f"uses the switch {', '.join(sorted(switched))}: this text is read once, so a switch cannot "
+                         'act on it; switch the value of a drive, source, load or held boundary instead')
+
+
 def _definitions(param, raw, parameters):
     """'definitions' text -> [(name, Expression), ...]: each may use parameters, param.variables and the names before
     it; ValueError for a reserved, repeated or variable name."""
@@ -2417,6 +2429,7 @@ def _definitions(param, raw, parameters):
                              f"'{name}' is one of {', '.join(param.variables)}: choose another name")
         try:
             expression = compile_expression(text)
+            _refuse_switches(expression.names, parameters)
             expression.check_names(known, f"it may use parameters, {', '.join(param.variables)} and the names defined "
                                           'before it only')
         except ValueError as exc:
@@ -2450,6 +2463,9 @@ def _number(param, raw, parameters, field_names):
     z (unless the param is state_dependent)."""
     if isinstance(raw, str):
         expression = compile_expression(raw)
+        switched = expression.names.intersection(switches_of(parameters))
+        if switched and not param.state_dependent:
+            return _switched_number(param, expression, switched, parameters)
         if not expression.names.issubset(parameters):
             if field_names is not None:
                 expression.check_names(field_names.union(parameters), _ALLOWED_NAME_TEXTS.get(field_names))
@@ -2459,7 +2475,31 @@ def _number(param, raw, parameters, field_names):
                                      'changes in time is uniform in space (parameters and t only)')
             return expression
         raw = expression
-    value = evaluate_scalar(raw, parameters)
+    return _number_in_range(param, evaluate_scalar(raw, parameters))
+
+
+def _switched_number(param, expression, switched, parameters):
+    """A value that names a threshold switch, checked in each of its states: a time_dependent one as an Expression with
+    switch_names (BuildContext.follow_time), a follows_parameters one as the number of the present state."""
+    names = ', '.join(sorted(switched))
+    if not (param.time_dependent or param.follows_parameters):
+        raise ValueError(f'uses the switch {names}, but this value is fixed when the model is built: a switch acts on '
+                         'values that can change during a run (drives, sources, loads, held values)')
+    expression.check_names(COORDINATE_NAMES.union(parameters))
+    if not expression.names.isdisjoint(FIELD_COORDINATE_NAMES):
+        raise ValueError(f'{expression.text!r} uses the switch {names} together with x / y / z: a value that is '
+                         'switched is uniform in space')
+    if not expression.names.isdisjoint(TIME_NAMES):
+        if not param.time_dependent:
+            expression.check_names(parameters, 'this value may use parameters and switches only')
+        return expression.with_switches(switched)   # its range is checked as time goes on (follow_time)
+    for state in switch_states(parameters, switched):
+        _number_in_range(param, evaluate_scalar(expression, state))
+    return expression.with_switches(switched) if param.time_dependent else evaluate_scalar(expression, parameters)
+
+
+def _number_in_range(param, value):
+    """value, when it lies in the range of param (else ValueError)."""
     if param.min is not None:
         if param.min_exclusive and not value > param.min:
             raise ValueError(f'must be > {param.min:g}, got {value:g}')
@@ -2473,6 +2513,8 @@ def _number(param, raw, parameters, field_names):
 def _list_item(position, param, item, parameters):
     """One float of a float_list / points / table value; errors are prefixed with `position`."""
     try:
+        if isinstance(item, str):
+            _refuse_switches(compile_expression(item).names, parameters)
         return _number(param, item, parameters, frozenset())
     except ValueError as exc:
         raise ValueError(f'{position}: {exc}') from exc

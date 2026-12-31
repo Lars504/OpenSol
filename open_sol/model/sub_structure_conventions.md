@@ -197,6 +197,17 @@ is in its header and docstrings; here is only what spans files. "Not yet" lists 
 - `app_state.document.results_inputs` keeps the curves and values they read among the inputs of a run, so that an edit
   outdates the results: a new Param of such a feature that names a post-processing item joins it.
 
+## Threshold switches (`definition_switch`, `switches`, `switch_run`; the tick loop: coupling sub file)
+- `parameters` of a build is a `SwitchedParameters`: the factors of the switches stand beside the parameters and change
+  in place. Never keep a copy of a factor: read `ctx.parameters[name]` at every use, or register a `refresh` with
+  `BuildContext.follow_switches(names, physics names whose inputs it changes, refresh)`.
+- Code that evaluates feature values outside a build (estimates, checks, forms) puts the switches in with
+  `switches.with_switches`, else their names are unknown there. A sweep checks its values the same way.
+- A value that a switch must reach needs `Param.time_dependent` or `follows_parameters` and an incremental setter;
+  `sweep_reuse.refused_uses` refuses the uses fixed at build time, `builder._check_switched_values` what no setter took.
+- A netlist names a switch in its own grammar (S ... CONTROL(name)): `spec.rename_switch` and `refused_uses` read it
+  there. A new text that names switches joins both.
+
 ## Geometry (`geometry`, `curve_chords`)
 Resolved objects against spec objects:
 - Splines: the resolved values['points'] are the sampled polygon, the spec's points are values['control_points']. Code
