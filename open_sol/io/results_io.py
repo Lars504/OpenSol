@@ -4,6 +4,7 @@ import hashlib
 import itertools
 import json
 import math
+import shutil
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path, PurePath
 
@@ -328,7 +329,7 @@ def save_results(directory, data, save_arrays=True, written_files=None):
     (directory / LOG_FILE).write_text(''.join(f'{line}\n' for line in data.log_lines), encoding='utf-8',
                                        newline='\n')
     if data.spec is not None:
-        save_model(_with_kept_files(data.spec, data.results), directory / _MODEL_FILE, atomic=False)
+        save_model(_with_kept_files(data.spec, data.results, files['exports']), directory / _MODEL_FILE, atomic=False)
         written_files['model'] = _MODEL_FILE
     write_json(directory / SUMMARY_FILE, data.summary)
     (directory / RUNNING_FILE).unlink(missing_ok=True)
@@ -356,8 +357,9 @@ def arrays_hint(data, directory):
 
 def _write_exports(directory, results) -> list:
     """File names written into the run directory from feature results carrying 'export_file' (a plain file name) and
-    'export_text' (its text, e.g. a Touchstone .sNp); ValueError for a name with a path part or two results claiming
-    one name."""
+    'export_text' (its text, e.g. a Touchstone .sNp), 'export_bytes' or 'export_copy' (the path of a file the run read:
+    copied, left out when it is gone by now); ValueError for a name with a path part or two
+    results claiming one name."""
     written = []
     for key in sorted(results):
         result = results[key]
@@ -370,16 +372,25 @@ def _write_exports(directory, results) -> list:
             raise ValueError(f"result {key}: export_file {name!r} must be a plain new file name")
         if name in written:
             raise ValueError(f"result {key}: export_file {name!r} is written by another result too")
-        (directory / name).write_text(str(result['export_text']), encoding='utf-8', newline='\n')
+        if 'export_copy' in result:
+            source = Path(result['export_copy'])
+            if not source.is_file():
+                continue
+            if source.resolve() != (directory / name).resolve():
+                shutil.copyfile(source, directory / name)
+        elif 'export_bytes' in result:
+            (directory / name).write_bytes(result['export_bytes'])
+        else:
+            (directory / name).write_text(str(result['export_text']), encoding='utf-8', newline='\n')
         written.append(name)
     return written
 
 
-def _with_kept_files(spec, results):
+def _with_kept_files(spec, results, written):
     """The spec for model.json: a feature whose result carries 'export_param' names the file written beside it in that
     parameter (a copy of what the run read, so that the saved model repeats it); the spec itself when none does."""
     kept = [(key.split('.', 1), result['export_param'], str(result['export_file'])) for key, result in results.items()
-            if isinstance(result, dict) and result.get('export_param')]
+            if isinstance(result, dict) and result.get('export_param') and result['export_file'] in written]
     if not kept:
         return spec
     spec = copy.deepcopy(spec)
@@ -786,9 +797,12 @@ def _npz_name_part(key):
 
 def _split_result(result, array_prefix, arrays):
     """Non-array entries of a result dict; its >= 1-D numeric ndarrays go into arrays under array_prefix + key, those
-    inside a dict value (one level, e.g. xy 'series') under array_prefix + key + '/' + name."""
+    inside a dict value (one level, e.g. xy 'series') under array_prefix + key + '/' + name. 'export_bytes' are only in
+    their file."""
     entries = {}
     for key, value in result.items():
+        if key == 'export_bytes':
+            continue
         if _is_npz_array(value):
             arrays[array_prefix + _npz_name_part(key)] = value
         elif isinstance(value, dict) and any(_is_npz_array(item) for item in value.values()):

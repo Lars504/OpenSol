@@ -73,7 +73,9 @@ ADMITTANCE_FEATURE = FeatureType(
                 'fit_error the rms relative residual), kappa_e = load_impedance / L1 [rad/s] (the coupling rate into a '
                 'resistive load in series with the motional branch; internal R1 / L1 = 2 pi f_s / Q_s), omega_C0_Z = 2 '
                 'pi f_s C0 load_impedance (kappa_e valid while it is << 1; both NaN per m of depth, kappa_e_warning), '
-                'load_impedance, bvd_units, electrode. Under 6 band points or no peak with a dip above it: fit values '
+                'load_impedance, bvd_units, electrode. An electrode cut by a Symmetry plane counts whole; where the '
+                'plane holds phi = 0 (odd potential) V is against it, and Y between the electrode and its image is '
+                'half of this. Under 6 band points or no peak with a dip above it: fit values '
                 'NaN, fit_warning says why. One resonance per band, resolved with a step well below f_s / Q_s.',
     apply=_apply_admittance, result=_admittance_result, result_studies=(FREQUENCY_RESPONSE_STUDY,))
 

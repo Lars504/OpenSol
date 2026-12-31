@@ -157,6 +157,14 @@ discretisations are in the module headers and are not repeated here.
   subtracts it too. p is the constant-strain coefficient, because the secondary effect is solved; modal and harmonic
   systems are linear about that state and omit it.
 - K_sigma holds the linear stress c S - e^T E only: no third-order constants, electrostriction or Maxwell stress.
+- Mirror planes (`piezo_mirror.py`: theory and circuit factors in its header; `definition_piezo_mirror.py`: rules,
+  table of cuts): the crystals make phi even or odd about a Symmetry face; the solid has no choice. A new outer
+  condition of phi leaves an odd plane at 0 V, the absorbing layer included (`_plane_potential_dofs`).
+- `PiezoSystem.electrode_values` gives the charge of the whole electrode that a plane cuts. A new circuit on an
+  electrode takes `drawn=True` and the factors of `planes.circuit(name)` (mass x copies, charge, voltage), else the
+  images across the planes are left out. A new electric field output needs parity 'scalar' or 'polar_*' and a name that
+  starts with `electric_`: `potential_infos` gives it the signs of an odd plane.
+- A piezoelectric solid needs its own Symmetry on every mirror plane of the model (error, no warning as elsewhere).
 - The recorded current of a time step is dQ / dt over the step, so that its sum is the charge; it is no nodal rate.
 - Y(k) of a Bloch cell is the harmonic admittance per period: its poles are the shorted modes at k, its zeros the open.
 
@@ -282,6 +290,14 @@ discretisations are in the module headers and are not repeated here.
   (the body by region, the nearest surface point within the facets' sagittas, the share that found nothing). Its share
   of lost light is an error above 2 %; a body the solid leaves out must not enter it. On one mesh the code of the gap
   never runs (`overlap.mesh is mesh`), so results stay identical to the bit.
+- Light from a file (light_source file; em3d sub file "Saved light"): `typed_light` is an `em3d.saved_light.SavedLight`
+  and `optical_physics` the name of the file. Who asks a coupling's raw params for its light physics takes
+  `definition_helpers.coupled_optical_name`: a hidden optical_physics may still hold a name.
+  - `light_placement.light_placements` alone decides where the mirror images lie and by what the energy counts. m_eff
+    keeps `mirror_factor`. Every image reuses the samples and kernels; a new sum over them goes into `_ImagedSolid`.
+  - Products E_a E_b on an image need no parity (R_a R_b), so a wrong parity shows in no coupling:
+    `saved_light.mirror_plane_problem` asks the field on the plane. Keep that check for every new kind of light.
+  - What needs light and solid on one mesh (light_heating) refuses it in words.
 - om_integrand is not in `state_fields`: `state()` has no such array. A new field that exists only in one study stays
   out too. Default snapshots store every field a renderer lists, and a listed field that cannot be read fails the study,
   so a solid lists it only when its own study evaluates one of its couplings (`optomechanics.integrand_refusal`).

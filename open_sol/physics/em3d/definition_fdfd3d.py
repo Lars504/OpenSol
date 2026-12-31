@@ -72,6 +72,7 @@ from .definition_fem_floquet3d import PERIODIC_PORT, PERIODIC_PORT_FEATURES, per
 from .definition_fem_nonlinear3d import HARMONIC_GENERATION, NONLINEAR_FEATURES, mixing_time_counts
 from .definition_fem_ports3d import WAVE_PORT, WAVE_PORT_FEATURES
 from .definition_fem_surface3d import SURFACE_FEATURES, has_reactive_surface
+from .definition_saved_light import SAVED_LIGHT
 from .definition_tensor3d import SHEAR_PARAMS, port_normal_issue
 from .fdfd3d import ARNOLDI_BASIS_PER_WANTED, ARPACK_TOLERANCE_FLOOR, FDFDPhysics3D
 from .fem3d import YEE_EQUIVALENT_UNKNOWNS
@@ -648,7 +649,7 @@ _FEATURES = (
                 apply=_apply_resonance_table,
                 result=resonance_table_callback(resonance_table_result, _RESONANCE_TABLE_PARAMS),
                 validate=validate_resonance_table, memory_estimate=resonance_region_memory_estimate, grids=_GRIDS),
-) + bloch_band_features(3) + _DRIVEN_FEATURES
+) + bloch_band_features(3) + _DRIVEN_FEATURES + (SAVED_LIGHT,)
 
 
 # ---- validation ----

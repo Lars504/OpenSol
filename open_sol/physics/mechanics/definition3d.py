@@ -24,7 +24,8 @@ from ...fem.object_surfaces import object_facets
 from ...model.definition_gas_film import SQUEEZE_FILM_GAS_STATE_PARAMS
 from ...model.definition_helpers import (CG_ELASTIC_3D_LINEAR_ROLE, DISCRETIZATION_PARAM, bloch_memory_settings,
                                          linear_back_end_at,
-                                         cg_solver_issues, cudss_external, eigen_factorization, eigen_role,
+                                         cg_solver_issues, coupled_optical_name, cudss_external, eigen_factorization,
+                                         eigen_role,
                                          eigen_search_counts, element_order, held_face_issues, kept_resonance_count,
                                          linear_solver_mixed, linear_solver_multigrid, linear_solver_precision,
                                          merged_materials, on_tetrahedra, own_mirror_face_conflicts, point_cells,
@@ -101,13 +102,14 @@ from .definition_methods import (DEVICE_TANGENT_ITEM, SQUEEZE_FILM_ITEM, TANGENT
                                  lowest_modes_method, modal_method, newton_factorizations, newton_steps, prestress_steps,
                                  response_method,
                                  static_method, with_method)
-from .definition_optomechanics import OPTOMECHANICAL_COUPLING_FEATURE, OPTOMECHANICAL_STUDIES
+from .definition_optomechanics import OPTOMECHANICAL_COUPLING_FEATURE, OPTOMECHANICAL_STUDIES, saved_light_time
 from .definition_effective_cell import (effective_cell_issues, effective_properties_feature, has_effective_cell,
                                         with_effective_cell_time)
 from .definition_electromechanical import (electromechanical_coupling_feature, piezo_optomechanics_issues,
                                           transducer_feature)
 from .definition_fatigue import fatigue_features, fatigue_issues, with_fatigue_time
 from .definition_modal_response import modal_field_issues, modal_response_features
+from .definition_piezo_mirror import CUTS_HELP, grounded_by_plane, plane_issues, solid_mirror_planes
 from .definition_point_hold import hold_points, point_constraint_feature, point_held
 from .definition_process_steps import process_features, process_issues, with_process_time
 from .definition_reduced_model import reduced_model_features
@@ -219,7 +221,8 @@ _PIEZOELECTRIC_PARAM = Param(
          'discretization) on every window element (void ones dielectric) couples through the 18 piezo_e* entries '
          '(solid elements), clamped permittivity eps0 eps_dc (six eps_dc_* entries, unset = 1): T = c S - e^T E, D = e '
          'S + eps E, E = -grad phi, div D = 0. Electrode features hold phi (connection voltage; at least one, the '
-         'ground), float with a net charge [C] or load a resistor (resistive_load); other boundaries are insulating '
+         'ground, unless a Symmetry face makes phi odd), float with a net charge [C] or load a resistor '
+         '(resistive_load); other boundaries are insulating '
          "(D . n = 0). The symmetric indefinite operator is factorised once per assembly by the 'linear' sparse_direct "
          'solver (potential scaled to balance the blocks). With every e = 0: 3D anisotropic electrostatics (capacitance '
          'with fringing). Outputs electric_potential, electric_field_*, electric_displacement_*; stress includes -e^T E. '
@@ -638,7 +641,8 @@ def _anisotropic_materials(vctx):
 
 def _piezo_issues(vctx, physics_spec, settings_values, path, tetrahedra):
     """Electrodes without piezoelectric (warning); with it: errors on a rectangular-cell mesh and without a
-    voltage electrode (unless a periodic axis has bloch_k != 0: no constant potential then); in the
+    voltage electrode (unless a periodic axis has bloch_k != 0 or a mirror plane holds phi: no constant potential then)
+    and those of mirror planes (definition_piezo_mirror); in the
     optomechanics studies piezo_optomechanics_issues; warnings for no material with piezo_e*, per piezo material
     without youngs_modulus / c11 and for unused pyroelectric coefficients."""
     electrodes = [feature for feature in physics_spec.features
@@ -661,7 +665,8 @@ def _piezo_issues(vctx, physics_spec, settings_values, path, tetrahedra):
         grounded = grounded or values is None or values['connection'] == 'voltage'
         if values is not None and values['connection'] == 'resistive_load':
             issues.extend(_load_issues(vctx, physics_spec, feature, values, settings_values))
-    if not grounded and _trivial_bloch_phase(settings_values):
+    issues.extend(plane_issues(vctx, physics_spec, path, SOLID_MECHANICS_3D.feature_type))
+    if not grounded and _trivial_bloch_phase(settings_values) and not grounded_by_plane(vctx, physics_spec):
         issues.append(Issue('error', path, 'piezoelectric needs at least one Electrode or Electrode (domain) with '
                                            'connection voltage (0 V = ground): otherwise the potential has no '
                                            'reference and the coupled system is singular (a Bloch cell with some '
@@ -938,7 +943,7 @@ _RING_OPTICS_TYPE = 'em_fdfd_bor'   # optics whose overlap samples whole rings o
 def _ring_optics(vctx, feature) -> bool:
     """True when an optomechanical_coupling feature names an em_fdfd_bor physics (raw params; an unknown name: False,
     reported by the ref check)."""
-    name = feature.params.get('optical_physics') if isinstance(feature.params, dict) else None
+    name = coupled_optical_name(feature)
     optical = next((physics for physics in vctx.spec.physics if physics.name == name), None)
     return optical is not None and optical.type == _RING_OPTICS_TYPE
 
@@ -1003,7 +1008,8 @@ def _mirror_issues(vctx, physics_spec):
                         f"if roller '{feature.name}' stands for a mirror plane (half model), note that material "
                         f"'{name}' is not symmetric under {_AXES[axis]} -> -{_AXES[axis]} ({entry} changes sign, "
                         f'{relative:.3g} of its tensor\'s largest entry): the half model then differs from the full '
-                        'one (a crystal cut such as X-cut LN generally has no such mirror); mesh the full width')))
+                        'one (a crystal cut such as X-cut LN generally has no such mirror); mesh the full width (or '
+                        'use a Symmetry feature, which knows the potential of either class)')))
     return issues
 
 
@@ -1180,6 +1186,8 @@ def _create_solid_3d(ctx, physics_spec, values):
                                           tangent_update=values['tangent_update'],
                                           formulation=values['formulation'],
                                           dynamics=dynamics_settings(ctx, physics_spec, values))
+        if values['piezoelectric']:
+            solid.set_mirror_planes(solid_mirror_planes(ctx, physics_spec))
         follow_bloch_k(ctx, solid, physics_spec, values, _AXES)
         return solid
     from .solver3d import SolidMechanics3DPhysics   # lazy: the solver imports cupy
@@ -1535,7 +1543,8 @@ def _tetrahedra_time_estimate(settings_values, mesh, context):
         band_kerr = band_kerr_time(context, unknowns, kept_resonance_count(context),
                                    bool(_periodic_axes(settings_values)), factor_scale, solve_scale)
         heating = light_heating_time(settings_values, mesh, context)
-        return te.combine(parts + [item for item in (films, band_kerr, heating) if item is not None])
+        saved = saved_light_time(mesh, context)
+        return te.combine(parts + [item for item in (films, band_kerr, heating, saved) if item is not None])
     if context.study.type == FREQUENCY_RESPONSE_STUDY:   # the study's harmonic_factorizations (sweep_method)
         from ...model.definition_helpers import frequency_sweep_counts, reduced_sweep_time_items
         sweep = frequency_sweep_counts(context)
@@ -2355,18 +2364,20 @@ _ELECTRODE_PARAMS = (
           help=ELECTRODE_VOLTAGE_HELP,
           tip='Voltage applied to the electrode; 0 is ground.'),
     Param('charge', 'float', 0.0, label='Charge', unit='C',
-          help='Net free charge on a floating electrode in a static solve (its voltage follows); ignored otherwise '
-               '(eigenfrequency: 0).',
+          help='Net free charge on a floating electrode in a static solve (its voltage follows), of the whole one '
+               'where a Symmetry plane cuts it; ignored otherwise (eigenfrequency: 0).',
           tip='Electric charge put on an isolated electrode.'),
     Param('load_resistance', 'float', 50.0, label='Load resistance', unit='Ohm', min=0.0,
           visible_if=(('connection', ('resistive_load',)),),
-          help='Resistance of a resistive_load electrode to ground, > 0 (typical: 50 Ohm, a matched line).',
+          help='Resistance of a resistive_load electrode to ground, > 0 (typical: 50 Ohm, a matched line); of the '
+               'whole electrode where a Symmetry plane cuts it.',
           tip='Resistance between the electrode and ground, for example 50 Ohm for a transmission line.'),
 )
 _ELECTRODE_RESULT_TEXT = (
     "Result 'table' of the latest static solve or shown mode (per its 1 m peak displacement), row [feature, V, Q] (V, "
     'C), extras V, Q: the potential and the net free charge (Q = -sum of the potential rows of A x over its nodes, the '
-    'discrete Gauss law; a driven electrode against ground: Q / V = its capacitance, fringing included; a mode: the '
+    'discrete Gauss law; a driven electrode against ground: Q / V = its capacitance, fringing included; of the whole '
+    'electrode where a Symmetry plane cuts it; a mode: the '
     'short-circuit charge of a voltage electrode, the open-circuit voltage of a floating one).')
 _ELECTRODE_TEXT = (
     'Piezoelectric only (else ignored, validation warning): one equipotential, connection voltage, floating or '
@@ -2520,6 +2531,7 @@ _FEATURES = (
                             'displacement 0, zero shear traction), the mirror image of a body deforming '
                             'symmetrically about it, and becomes a model mirror plane (core.mirror). '
                             + SYMMETRY_HELP.format(
+                                cuts=CUTS_HELP,
                                 own_results=', squeeze-film gas_damping / gas_stiffness (gamma_gas and q_gas are '
                                             'ratios: unfolded) and the mode_shapes surface (the plane face '
                                             'included), the duffing_coefficients table (modal_mass, '

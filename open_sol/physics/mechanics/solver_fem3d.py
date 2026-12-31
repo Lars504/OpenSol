@@ -69,6 +69,7 @@ from .nonlinear_start import NonlinearStart
 from .piezo import ELECTRODE_CONNECTIONS, RESISTIVE_LOAD, Electrode, PiezoSystem
 from .piezo_fem3d import (block_layout, check_permittivity_3d, coupled_mass_3d, coupled_operator_3d,
                           permittivity_tensor_3d, piezo_tensor_3d, potential_active)
+from .piezo_mirror import PotentialMirrors
 from .plate_shell_dynamics import validated_check
 from .pml3d import DEFAULT_PML_REFLECTION, elastic_pml_shell_3d, ring_only_dofs, ring_wave_speed
 from .renderer3d import SolidRenderer3D
@@ -117,7 +118,7 @@ class _ElementFields:
         self.swelling_strain = None   # coupled slot fields.SWELLING_SLOT (FEMSolidCommon._slot_array)
 
 
-class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, PhysicsSolver):
+class SolidMechanicsFEMPhysics3D(PotentialMirrors, DynamicSolid, FEMSolidCommon, MultiShiftModes, PhysicsSolver):
     """3D static elasticity on a fem.domain3d.TetrahedronDomain (window elements; a PML shell is void unless pml_faces
     make it an elastic PML: eigenfrequency and frequency response): host float64
     assembly, state() arrays per element (centroid values), display fields by lagrange_field (P1 / P2 nodal:
@@ -797,6 +798,7 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
     def renderer(self):
         infos = ({**SolidRenderer3D.field_infos, **DYNAMIC_FIELD_INFOS_3D} if self.dynamic
                  else SolidRenderer3D.field_infos)
+        infos = self.potential_infos(infos)
         return LagrangeSampleRenderer(self, 'solid', {**infos, **checked_fields(self), **shown_modal_fields(self, 3),
                                                       **shown_design_fields(self)}, self._time_label)
 
@@ -1940,10 +1942,16 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
                                          previous=previous, require_ground=bloch is None or bloch.trivial,
                                          order_sites=(system.full, np.concatenate([np.repeat(sites, COMPONENTS),
                                                                                    sites]),
-                                                      window))
+                                                      window), planes=self.potential_planes())
         self._piezo_tensor, self._permittivity = piezo, permittivity
         self._assembly_seconds.update({'piezo coupling, dielectric and block operator': coupled - started,
                                        'electrode reduction G^T A G': time.perf_counter() - coupled})
+
+    def _plane_potential_dofs(self, face) -> np.ndarray:
+        """PotentialMirrors hook: phi on the plane of a window face, an elastic PML shell of other axes included."""
+        system = self.system
+        faces = np.union1d(system.face_faces(face), np.asarray(self.domain.mesh.face_tags[face], dtype=np.int64))
+        return COMPONENTS * system.n_dofs + system.full.face_dofs(faces)
 
     def _solve_piezo(self, load):
         """The static coupled solve (piezo.PiezoSystem): u into the system unknown, phi, reactions and electrode values

@@ -23,33 +23,33 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/physics/: lines 790-794
 - open_sol/physics/acoustics/: lines 796-849
 - open_sol/physics/ale/: lines 851-857
-- open_sol/physics/em/: lines 859-1011
-- open_sol/physics/em/solvers/: lines 1013-1037
-- open_sol/physics/em3d/: lines 1039-1136
-- open_sol/physics/eme/: lines 1138-1159
-- open_sol/physics/fluid/: lines 1161-1192
-- open_sol/physics/heat/: lines 1194-1238
-- open_sol/physics/magnetic/: lines 1240-1406
-- open_sol/physics/mechanics/: lines 1408-1699
-- open_sol/physics/membrane/: lines 1701-1737
-- open_sol/physics/migration/: lines 1739-1747
-- open_sol/physics/moisture/: lines 1749-1757
-- open_sol/physics/nlfd/: lines 1759-1792
-- open_sol/physics/particles/: lines 1794-1802
-- open_sol/physics/pde/: lines 1804-1816
-- open_sol/physics/potential/: lines 1818-1911
-- open_sol/physics/semiconductor/: lines 1913-1985
-- open_sol/physics/species/: lines 1987-1996
-- open_sol/physics/superfluid/: lines 1998-2128
-- open_sol/plane_wave/: lines 2130-2136
-- open_sol/quantum/: lines 2138-2155
-- open_sol/quantum_well/: lines 2157-2164
-- open_sol/rcwa/: lines 2166-2175
-- open_sol/solvers/: lines 2177-2206
-- open_sol/thin_film/: lines 2208-2214
-- open_sol/times_report/: lines 2216-2224
-- open_sol/viz/: lines 2226-2245
-- open_sol/web/: lines 2247-2286
+- open_sol/physics/em/: lines 859-1012
+- open_sol/physics/em/solvers/: lines 1014-1038
+- open_sol/physics/em3d/: lines 1040-1139
+- open_sol/physics/eme/: lines 1141-1162
+- open_sol/physics/fluid/: lines 1164-1195
+- open_sol/physics/heat/: lines 1197-1241
+- open_sol/physics/magnetic/: lines 1243-1409
+- open_sol/physics/mechanics/: lines 1411-1705
+- open_sol/physics/membrane/: lines 1707-1743
+- open_sol/physics/migration/: lines 1745-1753
+- open_sol/physics/moisture/: lines 1755-1763
+- open_sol/physics/nlfd/: lines 1765-1798
+- open_sol/physics/particles/: lines 1800-1808
+- open_sol/physics/pde/: lines 1810-1822
+- open_sol/physics/potential/: lines 1824-1917
+- open_sol/physics/semiconductor/: lines 1919-1991
+- open_sol/physics/species/: lines 1993-2002
+- open_sol/physics/superfluid/: lines 2004-2134
+- open_sol/plane_wave/: lines 2136-2142
+- open_sol/quantum/: lines 2144-2161
+- open_sol/quantum_well/: lines 2163-2170
+- open_sol/rcwa/: lines 2172-2181
+- open_sol/solvers/: lines 2183-2212
+- open_sol/thin_film/: lines 2214-2220
+- open_sol/times_report/: lines 2222-2230
+- open_sol/viz/: lines 2232-2251
+- open_sol/web/: lines 2253-2292
 
 ## open_sol/
 
@@ -928,6 +928,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `monitors.py`: Field probes, DFT monitors, flux monitors, and NF2FF for 2D FDTD; the near-to-far transform of the box face phasors (near_to_far_pattern) is shared with the FDFD HarmonicNearToFar.
 - `nonlinear_coupling.py`: Vacuum coupling rates between solved optical resonances of 2D FDFD physics (em_fdfd_ez / _hz, tensor grids): chi2 parametric rates (degenerate and non-degenerate), Kerr self-, cross-phase and four-wave-mixing rates per photon, and the ...
 - `nonlinear_overlap.py`: Coupled-mode SHG overlap of em_modes cross-section modes (host numpy): kappa = sum A conj(e_2w) 
+- `open_norm.py`: The open-cavity (unconjugated) norm x^T M x of a solved optical resonance and when it does not exist (host numpy); the derivation is in the header of physics/mechanics/optomechanics_open.py.
 - `operators.py`: Yee difference operators of the 2D FDTD stencil for frequency-domain solvers (A1) and the FDFD Helmholtz assembly; numpy / scipy or cupy / cupyx
 - `optical_trap.py`: Optical trap of a sphere (em_fdfd_sphere optical_trap): the angular spectrum of an aplanatic objective focusing an x-polarised Gaussian pupil through a planar interface (immersion medium -> sample medium), its vector spherical wave ...
 - `phase_change.py`: C5 phase-change medium (e.g. GST) of the in-plane EM types: a per-cell crystallinity X driven by the heat temperature history (capped-Arrhenius JMAK crystallisation above an onset, melting above T_melt; whether a melt-quench stays ...
@@ -1055,6 +1056,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_fem_surface3d.py`: Model features of em_fdfd_3d on tetrahedra for RF surfaces and networks: 'surface_impedance' (impedance walls on outer faces or conductor objects), 'sheet_impedance' (resistive / impedance sheets), 'lumped_port' (a gap driven through Z0 on ...
 - `definition_layered_far_field3d.py`: Params, exterior and validation shared by the far_field features of em_fdtd_3d and em_fdfd_3d on tetrahedra: closed box or open planes, homogeneous or layered background, collecting cone (layered_far_field3d.FarFieldExterior).
 - `definition_nonlinear3d.py`: Model features 'nonlinear_medium' (Kerr, two-photon absorption, its free carriers; nonlinear3d) and 'gain_medium' (four-level gain; gain3d) of em_fdtd_3d: params (those of the 2D types, same names, units and meaning), apply, validation and ...
+- `definition_saved_light.py`: Model-layer definition of saved_light, the feature of em_fdfd_3d on tetrahedra that writes its resonances into a file for the optomechanical coupling of another model, and what the reading side checks of a file before a run (no cupy at ...
 - `definition_sources3d.py`: Model features of em_fdtd_3d for plane waves, mode ports and far fields (B2 part 2): params, apply, results, validation and memory estimates, plus the mesh placement checks definition.py shares; it appends SOURCE_FEATURES.
 - `definition_sparameters3d.py`: Model feature 'sparameters' of em_fdtd_3d: the ports of a port_sweep study (mode monitors and their outward directions), its pulse, and the complete S matrix in the shared core.sparameters format with its Touchstone file
 - `definition_tensor3d.py`: Off-diagonal permittivity eps_xy / eps_xz / eps_yz in the 3D EM physics types: the material parameters shared by em_fdfd_3d on tetrahedra (fem_tensor3d) and em_fdtd_3d (tensor_update3d), and the validation and memory estimate of em_fdtd_3d ...
@@ -1097,6 +1099,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `renderer3d.py`: Renderer of em_fdtd_3d: raw Yee components, the shared EM moduli (e_abs, e_intensity, h_abs at the cell centres), eps_r, absorbed_power and the harmonic FDTD phasors; device_plane cuts one x / y / z plane without materialising 3D derived ...
 - `renderer_fdfd3d.py`: Renderer of em_fdfd_3d: Re / Im / modulus of the six complex Yee components of the selected resonance (raw samples), the centre moduli e_abs (primary), e_intensity, h_abs, the electric energy density and eps_r; device_plane cuts one x / y ...
 - `renderer_fem3d.py`: Renderer of em_fdfd_3d on a 'tetrahedra' mesh: the FDFDRenderer3D field names sampled at points (sample(component, points): Re / Im / modulus of E and H, e_abs, e_intensity, h_abs, w_e, eps_r and absorbed_power per element; NaN outside the ...
+- `saved_light.py`: One resonance of em_fdfd_3d on tetrahedra as the readers of its field take it (TetrahedraLight), from the solved physics or from a file that carries it into another model: writing, reading and checking that file (host numpy).
 - `selftests.py`: Self-test helpers and template of em_fdtd_3d: a z dipole pulse in a vacuum CPML cube, its radiated cw power through a closed flux box against the analytic eta0 k^2 (I l)^2 / (12 pi) (graded-mesh case here; the uniform-mesh check runs in ...
 - `selftests_backend.py`: CPU vs GPU backend cases of em_fdtd_3d (core.kernels twins): existing analytic 3D FDTD cases run on solver_defaults.backend 'cpu' (numpy twins of every engine, CPML, source, TFSF, monitor, mode-port and pole kernel; numba twins of the ...
 - `selftests_beam3d.py`: Self-tests of the em_fdtd_3d Gaussian and focused beam sources (gaussian_beam3d): the analytic beam fields on the CPU (frame, Maxwell residual, Gouy phase, power, paraxial against Debye, mirror rules) and model runs whose power, backward ...
@@ -1470,6 +1473,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `definition_object_surfaces.py`: Model-layer side of fem.object_surfaces, shared by the solids on element meshes: the help text on what counts as the surface of a selected object, and the warning where a load, support, gas film or contact on an object reaches a Roller ...
 - `definition_optomechanics.py`: Model-layer definition of the solid_mechanics feature optomechanical_coupling (the vacuum g0 table of the optomechanics study): params, validation, apply, result, templates and self-tests; registered by definition.py (the templates by ...
 - `definition_piezo.py`: Model-layer pieces of the piezoelectric 2D solid (solid_mechanics with piezoelectric on: piezo.py on a tensor mesh, piezo_triangles.py on triangles): the electrode features with their loads and values of time t, the electrode_signal ...
+- `definition_piezo_mirror.py`: Model-layer rules of a piezoelectric solid with mirror planes (theory: piezo_mirror.py): which Symmetry faces the crystals allow, electrodes on planes with an odd potential, the planes handed to the solver at create
 - `definition_plate.py`: Model-layer definition of the 'plate' physics type (plate.MindlinPlatePhysics: Reissner-Mindlin MITC3 on 2D triangle meshes): settings (thickness, shear correction, eigen target, in-plane prestress, time integration), features (supports, ...
 - `definition_plate_film.py`: Model-layer pieces of the fluid film under a plate (plate_film.PlateFilm; definition_plate adds them to the plate type): the features fluid_film, film_port, film_opening and film_monitor, their validation and the estimate items.
 - `definition_plate_shell_response.py`: Model-layer pieces the plate and shell definitions share for their frequency_response study (plate_shell_response.FrequencyResponse): the loss factor of the materials, the frequency_probe and base_acceleration features, validation and ...
@@ -1516,6 +1520,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `kernels3d.py`: RawKernels of the matrix-free 3D elasticity (trilinear bricks on the window cells, nodal (u_x, u_y, u_z)), templated on float / double and built lazily on first use, each a core.kernels twin with a numpy host version (the cpu backend; ...
 - `kerr.py`: Kerr (amplitude-dependent frequency) coefficients of the vibration modes of solid_mechanics_3d (tetrahedra): the Green-Lagrange cubic and quartic strain-energy forms of the modes, their quadratic forces condensed statically on the ...
 - `laminate.py`: Layered sections of the plate and shell types (classical laminate stiffness with a shear stiffness from equilibrium): the ordered layers and their loads (LayerStack: film stress, thermal strain, piezoelectric voltage), the section ...
+- `light_placement.py`: Where light from the file of another model lies in the model of the solid: the offset, the mirror images that make the whole light out of the drawn part, and which of them the drawn part of the solid meets (host numpy).
 - `line_dynamics.py`: Vibrations of the line types beam and frame: the stiffness K + K_sigma of the static axial forces (setting prestressed_modes), refused at and past the buckling load, and the time-harmonic response of the frequency_response study.
 - `line_settlement.py`: Prescribed support displacements (settlements) of beams and frames (beam.py, frame.py): the displacement vector the held dofs take at a time
 - `line_thermal.py`: Thermal strain of the line types beam and frame: the temperature change of every element (load features and the temperature_rise source slot of heat_beam_thermal_strain) as the axial force and bending moments that would hold it, and the ...
@@ -1542,6 +1547,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `photothermal.py`: Force of the absorbed light on the vibrations of a solid through heat: the light heats the solid, the heat spreads while the solid vibrates, and thermal expansion pushes each mode (host numpy)
 - `piezo.py`: Piezoelectric plane strain (setting piezoelectric of solid_mechanics): a nodal Q1 potential phi on the solid's own nodes, the symmetric coupled operator [[K_uu, K_uphi], [K_phiu, -K_phiphi]], electrodes, the static host SuperLU solve, the ...
 - `piezo_fem3d.py`: Piezoelectric solid_mechanics_3d on tetrahedra (setting piezoelectric): the block-layout coupled operator [[K_uu, K_uphi], [K_uphi^T, -K_phiphi]] with the potential on every window element (void ones dielectric), its massless-potential ...
+- `piezo_mirror.py`: Mirror planes of a piezoelectric solid: which class the crystals give the electric potential on a plane (even or odd), the electrodes and circuits of the unfolded structure and the mixin that hands the planes to the solvers of ...
 - `piezo_triangles.py`: PiezoSolidFEMPhysics: solid_mechanics with piezoelectric on, on a triangle mesh (planar plane strain or axisymmetric): the potential phi beside the displacement of solver_fem, electrodes with loads, static / modal / driven solves with an ...
 - `plate.py`: Reissner-Mindlin plate (type plate, definition_plate.py) on 2D triangle meshes: the flat plate in the x, y plane with deflection w along z and normal rotations (beta_x, beta_y) (in-plane displacement z beta) per node, MITC3 elements (P1 w ...
 - `plate_film.py`: Thin incompressible fluid film between a plate (type plate) and a fixed wall, coupled both ways (feature fluid_film, definition_plate_film.py): the Reynolds lubrication equation with the gap that follows the deflection, solved in one ...

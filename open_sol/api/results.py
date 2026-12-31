@@ -803,6 +803,34 @@ class Results(ResultsPages):
         axes = {axis for axis, _ in planes}
         return sorted([*planes, *(plane for plane in self._default_cut_planes(key) if plane[0] not in axes)])
 
+    def save_light(self, path, physics=None, n_resonances=0) -> Path:
+        """Write the first n_resonances (0: all) solved resonances of an em_fdfd_3d physics on tetrahedra (physics: its
+        name, None: the only one) into the file `path` (.light.npz) for the optomechanical_coupling of another model
+        (light_source file); live Results of an eigenfrequency or optomechanics study only. Returns the path. The
+        saved_light feature writes the same file with the results of every run."""
+        from ..physics.em3d.saved_light import EXTENSION, model_record, write_light
+        if not self.is_live:
+            raise ValueError('save_light needs live Results: a results directory keeps pictures of the field, not its '
+                             'coefficients. Call it before close(), or add a saved_light feature to the light physics '
+                             'and take its file from the results directory')
+        solvers = self.session.physics
+        names = [name for name, solver in solvers.items() if getattr(solver, 'fem', None) is not None
+                 and getattr(solver, 'type_label', '') == 'em_fdfd_3d'] if physics is None else [physics]
+        if len(names) != 1 or names[0] not in solvers:
+            raise ValueError('save_light: name the em_fdfd_3d physics on tetrahedra (physics=): of '
+                             f"{', '.join(solvers)} "
+                             + (f"{', '.join(names)} can be saved" if physics is None and names else
+                                'none can be saved' if physics is None else f'none is {physics!r}'))
+        self._check_solved(names[0])
+        path = Path(path)
+        if not path.name.endswith('.npz'):
+            path = path.with_name(path.name + EXTENSION)
+        data, _ = write_light(solvers[names[0]], n_resonances, model_record(self.session.spec, names[0]),
+                              self.session.parameters)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
+
     def save(self, path, save_arrays=True) -> Path:
         """Write summary.json, log.txt, model.json and (save_arrays) results.npz into the directory path, copying the
         figures/*.png of out_dir (missing ones are unlisted); a live Results first stacks every DFT frequency into

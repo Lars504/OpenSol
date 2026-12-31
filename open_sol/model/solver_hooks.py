@@ -269,8 +269,8 @@ class DesignFollowingSolver(HarmonicAdjointSolver, Protocol):
 @runtime_checkable
 class OptomechanicalSolver(Protocol):
     """optomechanics, quantum_noise (solid_mechanics, superfluid films): the optomechanical_coupling features and the
-    backward-scattering k_z. A coupling whose typed_light is not None reads that in place of an optical physics
-    (study_optomechanics.coupled_light)."""
+    backward-scattering k_z. A coupling whose typed_light is not None reads that (typed or from a
+    file) in place of an optical physics (study_optomechanics.coupled_light)."""
     optomechanical_couplings: list
     def set_axial_wavenumber(self, wavenumber): ...
 

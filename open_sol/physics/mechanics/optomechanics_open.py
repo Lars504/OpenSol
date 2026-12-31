@@ -39,21 +39,16 @@ import numpy as np
 
 from ...core.constants import C0, EPS0
 from ..em.eigenfrequency import PML_WARN_FRACTION, q_is_bound
+from ..em.open_norm import OpenNormError, check_partner, diagonal_norm, sparse_norm
 from ..em.resonance_shape import choice_messages
 
 OPTICAL_NORMALISATIONS = ('automatic', 'open', 'closed')
 DISSIPATIVE_COLUMNS = ('dkappa_dx', 'g_kappa', 'g0_closed')   # the last OPTOMECHANICS_TABLE_COLUMNS
 DISSIPATIVE_UNITS = ('rad/s/m', 'Hz', 'Hz')
-DEGENERATE_RELATIVE = 1e-6      # |omega_a / omega_b - 1| below which two resonances of one solve count as degenerate
-RIGIDITY_FLOOR = 1e-3           # |x^T M x| / (|x|^T |M| |x|) below which the open norm counts as cancelled
 DISSIPATIVE_SHARE = 0.05        # |g_kappa| / (2 |g0|) above which the dispersive quantum formulas are no longer enough
 _DIFFERENCE = 0.01              # relative |g0_closed - g0| above which a note says so
 _COUPLED_SHARE = 0.01           # rows with |g0| (or |g_kappa| / 2) below this share of the largest are not compared
 LOW_Q = 1e3                     # an unavailable open form is worth a warning below this Q (error ~1 / Q)
-
-
-class OpenNormError(ValueError):
-    """The open-cavity (unconjugated) normalisation does not exist for this resonance; the text says why."""
 
 
 def squared(values, conjugate=True):
@@ -67,43 +62,6 @@ def doubled_product(first, second, conjugate=True):
 
 
 # ---- the open norm of a solved resonance ----
-def _check_partner(solve, number, name):
-    """OpenNormError when another resonance of the solve (of the same azimuthal order) has the same frequency."""
-    resonance = solve.resonances[number - 1]
-    omega = complex(resonance.omega)
-    order = getattr(resonance, 'azimuthal_order', None)
-    for other_number, other in enumerate(solve.resonances, start=1):
-        if other_number == number or getattr(other, 'azimuthal_order', None) != order:
-            continue
-        if abs(complex(other.omega) - omega) <= DEGENERATE_RELATIVE * abs(omega):
-            raise OpenNormError(f"optical resonances {number} and {other_number} of '{name}' are degenerate: the "
-                                'solver returns an arbitrary mixture of the two, and the vibration may couple them '
-                                '(use the symmetry planes of the model to select one)')
-
-
-def _guarded(norm, magnitude, name, number):
-    """The complex norm; OpenNormError when it cancels against the sum of its magnitudes."""
-    norm, magnitude = complex(norm), float(magnitude)
-    if not (magnitude > 0.0 and math.isfinite(magnitude)):
-        raise ValueError(f"optical resonance {number} of '{name}' vanishes: no perturbation formula")
-    if abs(norm) < RIGIDITY_FLOOR * magnitude:
-        raise OpenNormError(f"the unconjugated norm of optical resonance {number} of '{name}' cancels "
-                            f'({abs(norm) / magnitude:.2g} of its magnitude): a travelling wave or an exceptional '
-                            'point, where first-order perturbation theory does not hold')
-    return norm
-
-
-def _diagonal_norm(field, weights, name, number):
-    products = np.asarray(weights) * np.asarray(field) ** 2
-    return _guarded(np.sum(products), np.sum(np.abs(products)), name, number)
-
-
-def _sparse_norm(vector, mass, name, number):
-    vector = np.asarray(vector, dtype=np.complex128)
-    magnitude = np.abs(vector)
-    return _guarded(vector @ (mass @ vector), magnitude @ (abs(mass) @ magnitude), name, number)
-
-
 def _pinned_2d(optical):
     """Host bool full-grid mask of the cells the 2D solve pins: PEC cells and the image cells of walls and mirrors."""
     from ...core.backend import to_host
@@ -129,7 +87,7 @@ def yee_2d_energy(optical, number) -> complex:
     over the full grid; OpenNormError when the form does not exist."""
     from ...core.backend import to_host
     solve, system = optical.eigen_solve, optical.system
-    _check_partner(solve, number, optical.name)
+    check_partner(solve, number, optical.name)
     if system.off_diagonal is not None:
         raise OpenNormError(f"optical physics '{optical.name}' has cells with eps_xy or a gyration: its grid operator "
                             'is not symmetric, so the open-cavity form does not hold')
@@ -143,7 +101,7 @@ def yee_2d_energy(optical, number) -> complex:
         mass = mass * np.asarray(to_host(system.cell_area_fractions))
     mass = np.where(_pinned_2d(optical), 0.0, mass)
     weights = np.asarray(to_host(areas), dtype=np.complex128).reshape(mass.shape) * mass
-    norm = _diagonal_norm(solve.resonances[number - 1].field, weights, optical.name, number)
+    norm = diagonal_norm(solve.resonances[number - 1].field, weights, optical.name, number)
     return EPS0 * norm if is_ez else -norm / (EPS0 * C0 ** 2)
 
 
@@ -151,30 +109,19 @@ def yee_3d_energy(optical, number) -> complex:
     """U of eq. (1) of resonance `number` of a solved em_fdfd_3d physics on a tensor grid (live unknowns, stretched
     dual volumes)."""
     solve, system = optical.eigen_solve, optical.system
-    _check_partner(solve, number, optical.name)
+    check_partner(solve, number, optical.name)
     if system.symmetrizer is None:
         raise OpenNormError(f"optical physics '{optical.name}' has a Bloch phase: the open-cavity form needs a "
                             'symmetric operator')
-    return EPS0 * _diagonal_norm(solve.resonances[number - 1].field,
+    return EPS0 * diagonal_norm(solve.resonances[number - 1].field,
                                  np.asarray(system.symmetrizer) * np.asarray(system.mass), optical.name, number)
-
-
-def nedelec_energy(optical, number) -> complex:
-    """U of eq. (1) of resonance `number` of a solved em_fdfd_3d physics on tetrahedra (free unknowns, complex
-    symmetric mass matrix with the absorbing shell)."""
-    solve, system = optical.eigen_solve, optical.fem.system
-    _check_partner(solve, number, optical.name)
-    if not system.symmetric:
-        raise OpenNormError(f"optical physics '{optical.name}' has a Bloch phase or a gyration: the open-cavity form "
-                            'needs a symmetric operator')
-    return EPS0 * _sparse_norm(solve.resonances[number - 1].field, system.mass, optical.name, number)
 
 
 def body_of_revolution_energy(optical, number, coefficients) -> complex:
     """U of eq. (1) of resonance `number` of a solved em_fdfd_bor physics on triangles: 2 pi eps0 x^T M x of its stacked
     coefficients (fem_bor.resonance_coefficients), the pairing of the orders m and -m."""
-    _check_partner(optical.eigen_solve, number, optical.name)
-    return 2.0 * math.pi * EPS0 * _sparse_norm(coefficients, optical.assembly.mass, optical.name, number)
+    check_partner(optical.eigen_solve, number, optical.name)
+    return 2.0 * math.pi * EPS0 * sparse_norm(coefficients, optical.assembly.mass, optical.name, number)
 
 
 def open_energy(choice, q_factor, compute) -> tuple:

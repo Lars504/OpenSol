@@ -11,7 +11,8 @@ from ...core.mirror import mirror_faces
 from ...core.model_check import reported_elsewhere
 from ...core.sources import GaussianPulse, RickerWavelet
 from ...core.wavelengths import resolved_wavelengths, wavelength_range
-from ...model.definition_helpers import (dynamic_material_values, eigen_factorization, eigen_search, evaluates_to,
+from ...model.definition_helpers import (coupled_optical_name, dynamic_material_values, eigen_factorization,
+                                         eigen_search, evaluates_to,
                                          is_gas_or_vacuum, merged_materials, parkable_material_arrays, plain_number,
                                          resolved_stepper_precision, study_duration, superlu_size_issues,
                                          validate_points_inside)
@@ -887,7 +888,7 @@ def eigen_solved(spec, physics_name):
         return False
     return physics_name in quantum_optical_physics(spec) or any(
         feature.enabled and feature.type == _OPTOMECHANICAL_FEATURE
-        and isinstance(feature.params, dict) and feature.params.get('optical_physics') == physics_name
+        and coupled_optical_name(feature) == physics_name
         for physics in spec.physics for feature in physics.features)
 
 

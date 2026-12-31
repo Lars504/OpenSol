@@ -554,8 +554,8 @@ class ModelSpec:
     # class, not a field or InitVar (dataclasses.replace would pass the old meshes[0] back in and undo a new one)
     # folder of the model file relative file paths start at (cad_solid files; io.model_io.load_model sets it, the GUI
     # document on open / save): a plain class attribute, no field, so it is never saved and dataclasses.replace /
-    # from_dict drop it ('' = the working directory); spec.copy() keeps it
-    source_folder = ''
+    # from_dict drop it ('' = the working directory); spec.copy() keeps it. source_file: the file's name, set alike
+    source_folder = source_file = ''
 
     # ---- serialisation ----
     def to_dict(self) -> dict:

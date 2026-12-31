@@ -76,11 +76,10 @@ def compare_resonances(coupling, optical, solver, other_coupling, read=()) -> bo
     its messages a warning where one couples STRONGER times as much, or better by rate and Q (header) -> whether it
     warned. other_coupling(number): the coupling to it, ready to evaluate; read: resonances that need no
     warning, since another coupling reads them.
-    Nothing for cross-section modes (em_modes: numbered by n_eff), typed light and backward scattering (the vibrations
-    were solved for this mode)."""
+    Nothing for cross-section modes (em_modes: numbered by n_eff), typed light (a single one) and backward scattering
+    (the vibrations were solved for this mode)."""
     solve = getattr(optical, 'eigen_solve', None)
-    if solve is None or len(solve.resonances) < 2 or coupling.typed_light is not None \
-            or coupling.table['scattering'] == 'backward':
+    if solve is None or len(solve.resonances) < 2 or coupling.table['scattering'] == 'backward':
         return False
     table, own = coupling.table, solve.resonances[coupling.optical_mode - 1]
     own_rate, own_mode, motion = largest_rate(table)

@@ -6,7 +6,7 @@ from ...core import time_estimate as te
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.memory_estimate import MemoryEstimate
 from ...fem.object_surfaces import selected_facets
-from ...model.definition_helpers import element_order, evaluates_to, merged_materials
+from ...model.definition_helpers import coupled_optical_name, element_order, evaluates_to, merged_materials
 from ...model.definition_quantum import LIGHT_HEATING_FEATURE, light_is_absorbed
 from ...model.schema import FeatureType, Issue, Param, feature_path, refusal_issue, resolve_values
 from ...solvers.direct_estimates import mesh_superlu_bytes
@@ -114,10 +114,15 @@ def _coupling_of(vctx, physics_spec, feature_spec, values, path) -> tuple:
 def _light_issues(vctx, physics_spec, coupling, path) -> list:
     """Errors for a light the heat cannot be taken from: another type, another mesh, light that turns around."""
     values = coupling.params if isinstance(coupling.params, dict) else {}
-    issues, name = [], values.get('optical_physics')
+    issues, name = [], coupled_optical_name(coupling)
     if values.get('scattering', 'forward') != 'forward':
         issues.append(Issue('error', path, f"'{coupling.name}' has scattering {values['scattering']}: the heat of "
                                            "light that turns around is not modelled for solids (set 'forward')"))
+    if values.get('light_source') == 'file':
+        return [Issue('error', path, f"'{coupling.name}' takes its light from a file: the heat is handed over element "
+                                     'by element on one mesh of light and solid, which a file has not. Solve the light '
+                                     'in this model, or remove light_heating (the coupling then says how hard the heat '
+                                     'that is left out pushes)')]
     optical = next((physics for physics in vctx.spec.physics if physics.name == name), None)
     if optical is None:                                    # reported at the coupling
         return issues

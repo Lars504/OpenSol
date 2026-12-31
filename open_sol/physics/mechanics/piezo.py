@@ -37,6 +37,7 @@ from ...fem.assembly import congruence
 from ...solvers.sparse_direct import factorize_host
 from .gas_film import harmonic_system as film_harmonic_system
 from .modal import ModalPencil, ModalSolve
+from .piezo_mirror import PotentialPlanes
 from .system import LOCAL_NODES, ElasticPattern, mass_stencil, stiffness_stencil
 
 PIEZO_COMPONENTS = 3
@@ -50,7 +51,8 @@ _SLOPE_SIGN = (-1.0, 1.0)   # derivative sign of the lower / upper 1D linear sha
 class Electrode:
     """Runtime object of an electrode feature: name, its potential dofs (host int64, coupled numbering), connection
     ('voltage' | 'floating' | 'resistive_load'), voltage [V] (held, static solves), net charge [C/m 2D, C 3D] (floating,
-    static solves) and load_resistance [Ohm] to ground (resistive_load)."""
+    static solves) and load_resistance [Ohm] to ground (resistive_load); charge and resistance of the whole electrode
+    where mirror planes cut it (piezo_mirror)."""
     name: str
     dofs: np.ndarray
     connection: str
@@ -189,11 +191,12 @@ class PiezoSystem:
     block), its electrode reduction G and free dofs (u not held and touching a solid element, active phi neither held nor
     tied); the static solve keeps its factor until the next assembly (runtime: the 'linear' sparse_direct runtime's
     factorize_host, SuperLU or cuDSS LDL^T, counted there; None = a private host SuperLU counted as piezo_*);
-    require_ground False: no voltage electrode needed (a Bloch cell whose phase excludes a constant phi)."""
+    require_ground False: no voltage electrode needed (a Bloch cell whose phase excludes a constant phi). planes: the
+    solver's potential_planes() (piezo_mirror: phi = 0 where it is odd, whole electrodes)."""
 
     def __init__(self, operator, electrodes, displacement_dofs, potential_dofs, held_displacement, label,
                  potential_active=None, runtime=None, previous=None, require_ground=True, components=None, bloch=None,
-                 order_sites=None):
+                 order_sites=None, planes=()):
         operator = operator.tocsr()
         n_dofs = int(operator.shape[0])
         self.displacement_dofs = np.asarray(displacement_dofs, dtype=np.int64)
@@ -213,12 +216,15 @@ class PiezoSystem:
             raise ValueError(f'{label()}: no solid cell (youngs_modulus or c11 > 0) in the solve window')
         self.scale = math.sqrt(stiffness_peak / float(permittivity_diagonal[active].max()))
         self.electrodes = tuple(electrodes)
-        self.column_map, held_potential, tied, self.masters = _electrode_map(self.electrodes, n_dofs,
-                                                                             self.potential_dofs, self.scale, label,
-                                                                             require_ground)
-        # [(name, master dof, s^2 / R, R)]: the reduced master row gains j s^2 / (omega R) x_master
-        self.loads = tuple((electrode.name, master, self.scale ** 2 / float(electrode.load_resistance),
-                            float(electrode.load_resistance))
+        self.planes = PotentialPlanes(planes, self.electrodes, label)
+        self.column_map, held_potential, tied, self.masters = _electrode_map(
+            self.electrodes, n_dofs, self.potential_dofs, self.scale, label,
+            require_ground and not self.planes.odd_dofs.size)
+        held_potential[self.planes.odd_dofs] = True
+        # [(name, master dof, s^2 / R, R)]: the reduced master row gains j s^2 / (omega R) x_master (R x 2 per
+        # plane that cuts the electrode: the drawn part carries its share of the current)
+        self.loads = tuple((electrode.name, master, self.scale ** 2 / float(electrode.load_resistance)
+                            / self.planes.whole_electrode(electrode.name), float(electrode.load_resistance))
                            for electrode, master in zip(self.electrodes, self.masters)
                            if electrode.connection == RESISTIVE_LOAD)
         self._label = label
@@ -287,7 +293,7 @@ class PiezoSystem:
         """New phases of the kept ties (None: a cell tied only in its prolongation) for the modal and driven solves; the
         operator, the static solves (phase 1) and the pairing stay. ValueError without a ground electrode where
         require_ground."""
-        if require_ground:
+        if require_ground and not self.planes.odd_dofs.size:
             _check_ground(self.masters, self._label)
         if phase is not None:
             self._tie_phase(np.asarray(phase))
@@ -340,6 +346,8 @@ class PiezoSystem:
             electrode if electrode.name != name else
             replace(electrode, voltage=electrode.voltage if voltage is None else float(voltage),
                     charge=electrode.charge if charge is None else float(charge)) for electrode in self.electrodes)
+        for electrode in self.electrodes:
+            self.planes.check_drive(electrode)
 
     @property
     def drive_map(self):
@@ -382,8 +390,9 @@ class PiezoSystem:
         return fixed, full_load
 
     def _charge_terms(self):
-        """[(master dof, s Q)] of the floating electrodes: the master row sums the tied phi rows (scaled), so -s Q."""
-        return [(master, self.scale * float(electrode.charge))
+        """[(master dof, s Q)] of the floating electrodes: the master row sums the tied phi rows (scaled), so -s Q, Q
+        the drawn part's share of the charge."""
+        return [(master, self.scale * float(electrode.charge) / self.planes.whole_electrode(electrode.name))
                 for electrode, master in zip(self.electrodes, self.masters) if electrode.connection == 'floating']
 
     def solve_static(self, load, held_values, counters, potential_load=None, homogeneous=False):
@@ -505,22 +514,24 @@ class PiezoSystem:
         self._count_harmonic(harmonic, before, counters)
         return info
 
-    def electrode_values(self, solution, product, static=False):
+    def electrode_values(self, solution, product, static=False, drawn=False):
         """{electrode name: (V [V], Q [C/m 2D, C 3D])} of a solution x and its product A x (Q = -sum of the phi rows);
-        complex for a harmonic solution. static: a static solve (phase 1 in a Bloch cell)."""
+        complex for a harmonic solution. static: a static solve (phase 1 in a Bloch cell). Q is that of the whole
+        electrode where mirror planes cut it; drawn: of its drawn part."""
         scalar = complex if np.iscomplexobj(solution) else float
         if self._bloch_phase is not None and not static:   # the image rows folded back: the charge of one period
             product = product * np.conj(self._bloch_phase)
         values = {}
         for electrode in self.electrodes:
             dofs = np.asarray(electrode.dofs, dtype=np.int64)
-            values[electrode.name] = (scalar(solution[dofs[0]]), scalar(-np.sum(product[dofs])))
+            whole = 1.0 if drawn else self.planes.whole_electrode(electrode.name)
+            values[electrode.name] = (scalar(solution[dofs[0]]), scalar(-np.sum(product[dofs]) * whole))
         return values
 
     def clamped_capacitance(self, name):
         """Capacitance [F/m 2D, F 3D] of voltage electrode `name` with every displacement held (the solid's response far
-        above its vibrations): its charge at 1 V, the other voltage electrodes at 0 V and the floating ones
-        uncharged; one factorisation of the potential block, not kept."""
+        above its vibrations): the charge of its drawn part at 1 V, the other voltage electrodes at 0 V and the floating
+        ones uncharged; one factorisation of the potential block, not kept."""
         electrode = next((item for item in self.electrodes if item.name == name), None)
         if electrode is None or electrode.connection != 'voltage':
             raise ValueError(f"{self._label()}: '{name}' is no electrode with connection voltage")

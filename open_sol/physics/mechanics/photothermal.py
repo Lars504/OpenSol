@@ -213,6 +213,8 @@ def say_heat_left_out(table, coupling, optical) -> None:
                 'number (0.04 for silica, 0.5 for silicon at room temperature). light_heating adds it for solids '
                 'around an axis and 3D solids. For a solid joined to its film it is in the table of the film, with '
                 'the light_heating of the film')
+        if coupling.typed_light is not None:
+            text += '. Light from a file heats nothing: solve it in this model for that'
         coupling.messages.append(('info', text))
         table['notes'].append(text)
         coupling.tells_heat = True

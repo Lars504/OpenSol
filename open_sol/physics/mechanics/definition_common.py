@@ -587,7 +587,8 @@ def apply_temperature_change(ctx, solver, feature_spec, values, selection):
 ELECTRODE_CONNECTION_HELP = (
     'voltage: phi = voltage on every node (0 = ground); the eigenfrequency study holds 0 (short circuit: resonances). '
     'floating: one shared unknown potential carrying the charge setting (0 = isolated); eigenfrequency: charge 0 (open '
-    'circuit: antiresonances). At least one voltage electrode is required (the reference of phi).')
+    'circuit: antiresonances). At least one voltage electrode is required (the reference of phi), except with a '
+    'Symmetry face where the crystal makes phi odd (0 V on that plane).')
 ELECTRODE_VOLTAGE_HELP = ('Potential of a voltage electrode in a static solve; ignored by floating electrodes and the '
                           'eigenfrequency study (0 there).')
 
@@ -643,8 +644,13 @@ SYMMETRY_HELP = (   # the part of the symmetry help both solid types share (afte
     'drawn part: support reaction tables (this one: the normal force the mirrored part exerts across the plane on '
     'the drawn one; another support meeting the plane: the unfolded structure carries twice its components along '
     'the plane, its component normal to the plane cancels){own_results}; ratios (eigenfrequencies, thermoelastic Q) '
-    'are those of the unfolded structure. Errors: another face feature of this solid on the same face, piezoelectric '
-    'on, a material whose stiffness tensor changes sign under the reflection (its image would be another crystal cut, '
+    'are those of the unfolded structure. Vibrations whose displacement is odd about the plane are missing: they need '
+    'the full structure (a solid has no antisymmetric face). Piezoelectric: the crystals decide whether the electric '
+    'potential is even or odd about the plane; an electrode feature speaks of its whole electrode (one cut by the '
+    'plane: charge and resistance of both halves). {cuts} Errors: another face feature of this solid on the same face, '
+    'a piezoelectric crystal of neither class or two of different ones, an electrode on a plane with an odd potential '
+    'that is not at 0 V, a mirror plane of another physics without this feature on a piezoelectric solid, '
+    'a material whose stiffness tensor changes sign under the reflection (its image would be another crystal cut, '
     'e.g. a monoclinic c16), a uniform shear initial stress with an index along the normal, a '
     'periodic face, a polar domain, another physics with mirror bc settings (EM) that does not set the face '
     'symmetric / antisymmetric, parity_sectors (the solid has no odd mirror feature){own_errors}. Warning: a uniform '
@@ -656,8 +662,8 @@ CONTINUE_IN_PML_PARAM = Param(   # Roller of the solid types with an elastic PML
     help='Only with an elastic PML on a face of another axis, whose layer crosses the plane of this one. Off: the '
          'Roller is a support of the window face alone and the edge of the layer on its plane is traction free, which '
          'reflects or converts waves running into the layer along it (a warning says so). On: the normal displacement '
-         'is 0 on the whole plane, layer included, as for a Roller that stands for a mirror plane (piezoelectric '
-         'models, which take no Symmetry feature) or for a guide that goes on beyond the window. Always on where the '
+         'is 0 on the whole plane, layer included, as for a Roller that stands for a mirror plane (better: Symmetry) '
+         'or for a guide that goes on beyond the window. Always on where the '
          'face is a mirror plane of the model (an EM mirror face or a symmetry feature of another physics). The '
          'reaction table counts the window face only.',
     tip='Holds the solid on this plane inside the absorbing layer (PML) of the neighbouring sides too.\n\nTurn it on '
@@ -667,18 +673,13 @@ CONTINUE_IN_PML_PARAM = Param(   # Roller of the solid types with an elastic PML
 
 def symmetry_issues(vctx, physics_spec, feature_spec, settings_params, faces_all, tensor_names) -> list:
     """Rules of the symmetry feature the solid types share: definition_helpers.mirror_feature_issues (Cartesian
-    domain, not the axisymmetric axis, EM partners mirror the face), errors for piezoelectric on (the potential's
-    mirror parity depends on the crystal: not modelled), per selected material whose stiffness entries (tensor_names)
-    change sign under the reflection of a selected face (crystal_tensors.mirror_violation) or whose uniform shear
+    domain, not the axisymmetric axis, EM partners mirror the face; the electric tensors of a piezoelectric solid:
+    definition_piezo_mirror.plane_issues), errors per selected material whose stiffness entries (tensor_names) change
+    sign under the reflection of a selected face (crystal_tensors.mirror_violation) or whose uniform shear
     initial stress has an index along its normal, and a warning per uniform body force normal to a selected face."""
     from ...materials.crystal_tensors import mirror_violation   # lazy: physics -> materials stays out of import time
     path = feature_path(physics_spec, feature_spec)
     issues = list(mirror_feature_issues(vctx, physics_spec, feature_spec, settings_params))
-    settings = vctx.values(settings_params, physics_spec.settings) or {}
-    if settings.get('piezoelectric'):
-        issues.append(Issue('error', path, 'a symmetry face is not available with piezoelectric on (the mirror parity '
-                                           'of the potential and the charges on the plane depend on the crystal and '
-                                           'the electrodes): model the full structure, or turn piezoelectric off'))
     axes = sorted({face[0] for face in outer_faces(vctx, feature_spec, faces_all)})
     if not axes:
         return issues

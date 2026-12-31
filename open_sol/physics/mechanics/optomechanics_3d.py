@@ -40,23 +40,30 @@ kernels, the solid sampled by point location and the g0 table (host numpy)."""
 # so samples lie between them (mesh_gap.py): a sample of a body of the solid that no stiff element of this body holds
 # takes the polynomial at the nearest point of its surface (Yee: at the sample point, as the others), one of a body the
 # solid leaves out counts 0 also where the meshes overlap, and what remains is refused or warned of.
+# Light from a file (em3d.saved_light: a resonance that another model solved) runs through the same samples, one mesh or
+# not told apart: always as two meshes. Its field is never unfolded: one set of samples and kernels serves every mirror
+# image, only the places of the samples in the solid differ (light_placement, _ImagedSolid sums over the images).
 # Mirror planes (Symmetry features): the solid's modes are even about each plane, so g_om of the drawn part is that of
 # the whole body and m_eff = mirror_factor x Q^T M Q (coupling.mirror_factor, 2 per model mirror plane). Rows as
 # optomechanics_fem.coupling_row (Q = 1 at the peak dof; normalisation 'point' refused).
+import functools
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
 from ...core.constants import C0, EPS0, TENSOR_MESH, TETRAHEDRON_MESH
 from ...core.model_check import model_check_of
 from ..em.eigenfrequency import resolved_q
-from .mesh_gap import GapShares, LightBodies, SolidSurface, cell_media, node_sagittas, share_of
+from ..em3d.saved_light import EXTENSION, SavedLight, resonance_of, solved_light
+from .light_placement import IDENTITY, light_placements
+from .mesh_gap import (GapShares, LightBodies, PlacedBodies, SolidSurface, cell_media, node_sagittas,
+                       placed_messages)
 from .optomechanics import (OPTOMECHANICS_TABLE_COLUMNS, OPTOMECHANICS_TABLE_UNITS, displacement_resonances,
                             inverse_permittivity_changes,
                             permittivity_changes, shear_photoelastic_coefficient)
 from .optomechanics_fem import SIDE_SHIFT, coupling_row, prescribed_rates
-from .optomechanics_open import doubled_product, finish_table, nedelec_energy, open_energy, squared, yee_3d_energy
+from .optomechanics_open import doubled_product, finish_table, open_energy, squared, yee_3d_energy
 
 VOLUME_DEGREE = 5         # tetrahedron rule of the energy / photoelastic samples (|E|^2 of P2 Nedelec: degree 4)
 INTERFACE_DEGREE = 6      # triangle_face_rule of the interface samples (its cap)
@@ -162,22 +169,17 @@ def interface_bracket(normals, field_side0, field_side1, eps_side0, eps_side1, c
             - (1.0 / normal_eps0 - 1.0 / normal_eps1) * displacement)
 
 
-def _padded_box(bounds) -> tuple:
+def _with_energy(overlap, factor) -> Overlap3D:
+    """The overlap with factor x its energy (both forms): that of the whole light of a drawn part."""
+    opened = None if overlap.open is None else replace(overlap.open, energy=overlap.open.energy * factor)
+    return replace(overlap, energy=overlap.energy * factor, open=opened)
+
+
+def padded_box(bounds) -> tuple:
     """(lower (3,), upper (3,)) of the solid's box padded by BOX_PAD x its diagonal."""
     lower, upper = (np.asarray(values, dtype=np.float64) for values in bounds)
     pad = BOX_PAD * float(np.linalg.norm(upper - lower))
     return lower - pad, upper + pad
-
-
-def _resonance(optical, number):
-    """Resonance `number` (1-based) of the optical physics' last eigen-solve; ValueError when missing."""
-    solve = optical.eigen_solve
-    if solve is None:
-        raise ValueError(f"optical physics '{optical.name}' has no eigenfrequency solve")
-    if not 1 <= number <= len(solve.resonances):
-        raise ValueError(f"optical resonance {number} of '{optical.name}' does not exist: the eigen-solve found "
-                         f'{len(solve.resonances)} (raise n_optical_resonances)')
-    return solve.resonances[number - 1]
 
 
 # ---- tetrahedra optics (FEMResonancePhysics3D) ----
@@ -210,46 +212,28 @@ def _nedelec_at_points(dofs, coefficients, elements, points) -> np.ndarray:
     return values
 
 
-def nedelec_overlap(optical, number, bounds, optical_normalisation='automatic') -> Overlap3D:
-    """Overlap3D of resonance `number` of a solved em_fdfd_3d physics on tetrahedra (FEMResonancePhysics3D: `fem`),
-    volume samples kept inside the solid's box bounds ((3,), (3,)) [m] padded by BOX_PAD; optical_normalisation
-    (optomechanics_open.OPTICAL_NORMALISATIONS): whether it carries the open-cavity form."""
+def nedelec_overlap(optical, number, bounds, optical_normalisation='automatic', placements=(IDENTITY,)) -> Overlap3D:
+    """Overlap3D of resonance `number` of a solved em_fdfd_3d physics on tetrahedra (FEMResonancePhysics3D: `fem`) or of
+    a SavedLight, volume samples kept inside the solid's box bounds ((3,), (3,)) [m] padded by BOX_PAD (placements: the
+    box as each image of the light sees it); optical_normalisation (optomechanics_open.OPTICAL_NORMALISATIONS): whether
+    it carries the open-cavity form."""
     from ...fem.nedelec_faces3d import face_set
     from ...fem.quadrature3d import tetrahedron_rule
     from ...fem.sampling3d import nedelec_at_reference
-    fem = optical.fem
-    resonance = _resonance(optical, number)
-    if fem.bloch is not None:
-        raise ValueError(f"optical physics '{optical.name}': the optomechanical overlap of a Bloch resonance "
-                         '(periodic faces) is not modelled')
-    system, dofs, mesh = fem.system, fem.dofs, fem.mesh
-    if system.prolongation is not None:
-        coefficients = np.asarray(system.prolongation @ resonance.field, dtype=np.complex128)
-    else:
-        coefficients = np.zeros(dofs.n_dofs, dtype=np.complex128)
-        coefficients[system.free] = resonance.field
-    if fem.element_tensors(fem.omega) is not None:
-        model_check_of(fem).refuse(
-            f"optical physics '{optical.name}': the optomechanical overlap knows a diagonal permittivity only, but a "
-            'material has off-diagonal entries or a gyration',
-            'the overlap integrals and the energy use the diagonal alone, so the coupling is off by about the ratio '
-            'of the off-diagonal entries to the diagonal', key='optomechanics tensor permittivity')
-    element_eps, _, pec = fem.element_materials(fem.omega)
-    element_eps = np.asarray(element_eps, dtype=np.complex128)
-    usable = np.asarray(mesh.window_elements(), dtype=bool) & ~np.asarray(pec, dtype=bool)
+    light = optical.light(number) if isinstance(optical, SavedLight) else solved_light(optical, number)
+    resonance, mesh, dofs, coefficients = light.resonance, light.mesh, light.dofs, light.coefficients
+    element_eps, usable = light.element_eps, light.usable
     elements = np.flatnonzero(usable)
-    if not elements.size:
-        raise ValueError(f"optical physics '{optical.name}': no window element outside PEC")
-    open_norm, open_reason = open_energy(optical_normalisation, resolved_q(resonance),
-                                         lambda: nedelec_energy(optical, number))
+    open_norm, open_reason = open_energy(optical_normalisation, resolved_q(resonance), light.open_norm)
     forms = (True,) if open_norm is None else (True, False)   # conjugate: closed form, then the open one
 
     rule = tetrahedron_rule(VOLUME_DEGREE)
-    lower, upper = _padded_box(bounds)
     corners = mesh.points[mesh.tets[elements]]
-    near = np.flatnonzero((corners.max(axis=1) >= lower).all(axis=1) & (corners.min(axis=1) <= upper).all(axis=1))
+    least, most = corners.min(axis=1), corners.max(axis=1)
     near_mask = np.zeros(len(elements), dtype=bool)
-    near_mask[near] = True
+    for lower, upper in (placement.box(*padded_box(bounds)) for placement in placements):
+        near_mask |= (most >= lower).all(axis=1) & (least <= upper).all(axis=1)
+    near = np.flatnonzero(near_mask)
     energy = 0.0j
     parts = {'points': [], 'eps': []}
     kernels = [[] for _ in forms]
@@ -354,7 +338,7 @@ def yee_overlap(optical, number, bounds, optical_normalisation='automatic') -> O
     from ..em.yee_grid import face_partner
     from ..em3d.boundaries3d import mirror_planes
     from ..em3d.operators3d import face_dual_volumes
-    resonance = _resonance(optical, number)
+    resonance = resonance_of(optical, number)
     if any(optical.periodic):
         raise ValueError(f"optical physics '{optical.name}': the optomechanical overlap of a periodic (Bloch) grid is "
                          'not modelled')
@@ -385,7 +369,7 @@ def yee_overlap(optical, number, bounds, optical_normalisation='automatic') -> O
                for axis, _, ghost, inner, _ in mirror_planes(optical.boundary_config, window)]
     lines = [_yee_line_kernels(squared(field, form), weights, links, pec, widths, mirrors) for form in forms]
 
-    lower, upper = _padded_box(bounds)
+    lower, upper = padded_box(bounds)
     selected = []
     for axis in range(3):
         cells = np.arange(shape[axis])[window[axis]]
@@ -464,12 +448,29 @@ def optical_overlap(optical, number, bounds, optical_normalisation='automatic') 
 
 
 # ---- the solid side ----
+class _SolidTools:
+    """Point location in a tetrahedra solid and its surface, each built when first asked for."""
+
+    def __init__(self, mesh, solid, curved, images=1):
+        self._mesh, self._solid, self._curved = mesh, solid, curved
+        self.cache_bytes = _CACHE_BYTES // images           # of each _LocatedLagrange
+
+    @functools.cached_property
+    def finder(self):
+        from ...fem.sampling3d import PointLocator3D
+        return PointLocator3D(self._mesh)
+
+    @functools.cached_property
+    def surface(self) -> SolidSurface:
+        return SolidSurface(self._mesh, self._solid, self._curved)
+
+
 class _LocatedLagrange:
     """Vector Lagrange fields (n_dofs, 3) of the solid at located points (elements (p,) >= 0, reference coordinates
-    (p, 3)): per block the basis (and the physical gradients), kept up to _CACHE_BYTES across modes. The coordinates
+    (p, 3)): per block the basis (and the physical gradients), kept up to cache_bytes across modes. The coordinates
     are affine ones (PointLocator3D); the last `mapped` rows are under the element's own map (mesh_gap)."""
 
-    def __init__(self, dofs, elements, reference, gradient, mapped=0):
+    def __init__(self, dofs, elements, reference, gradient, mapped=0, cache_bytes=_CACHE_BYTES):
         self.dofs = dofs
         self.elements = np.asarray(elements, dtype=np.int64)
         self.reference = np.asarray(reference, dtype=np.float64)
@@ -483,7 +484,7 @@ class _LocatedLagrange:
                        for start in range(0, len(self.elements), _CHUNK_POINTS)]
         n_basis = int(dofs.element_dofs.shape[1])
         per_point = 8 * n_basis * (5 if self.gradient else 2)   # basis, local dofs (+ 3 gradients)
-        budget = _CACHE_BYTES
+        budget = cache_bytes
         self._cache = {}
         for start, stop in self.blocks:
             cost = per_point * (stop - start)
@@ -524,46 +525,50 @@ class _SolidSampler3D:
     """A tetrahedra solid (modal_overlap_data kind 'tetrahedra') located at the Overlap3D samples (module header):
     per side the rows whose side point lies in a stiff element with the polynomial of that element at the sample
     point, the volume samples inside stiff elements with their photoelastic tensors, and with light on another mesh
-    the samples in the gap (`near` rows) and those that found no solid (`lost` rows)."""
+    the samples in the gap (`near` rows) and those that found no solid (`lost` rows). placement: where one image of
+    light from a file lies (light_placement; None: light of the same model), its samples beyond a cut take no part;
+    tools: _SolidTools shared by the images; bodies: _placed_bodies, what the regions of the file are."""
 
-    def __init__(self, data, overlap, crystal_regions=()):
-        from ...fem.sampling3d import PointLocator3D
+    def __init__(self, data, overlap, crystal_regions=(), placement=None, tools=None, bodies=None):
         self.dofs = dofs = data['dofs']
         self.mesh = mesh = dofs.mesh
         self.solid = solid = np.asarray(data['solid'], dtype=bool)
         if not solid.any():
             raise ValueError('the 3D solid has no element with stiffness')
-        self._finder = PointLocator3D(mesh)
-        self.overlap = overlap
-        self.normals = overlap.normals
+        self._tools = _SolidTools(mesh, solid, dofs.isoparametric) if tools is None else tools
+        self.overlap, self.placement = overlap, placement
+        self.normals = overlap.normals if placement is None else overlap.normals * np.array(placement.signs)
         self.n_interface = len(overlap.points)
         nothing = np.zeros(0, dtype=np.int64)
         self.near, self.lost, self.members = (nothing, None), nothing, None
         self.volume_lost, self.volume_members, self.volume_near = nothing, None, nothing
+        self.volume_covered = nothing
         self.widest, self._stiff_sides = 0.0, None
-        found = [self._located(overlap.side_points[side]) for side in (0, 1)]
-        inside = np.stack([held for _, _, held in found])
-        elements, reference, held = self._located(overlap.volume_points)
-        two_meshes = overlap.mesh is not mesh
-        self._surface = self._bodies = self._light_sagittas = None
+        two_meshes = placement is not None or overlap.mesh is not mesh
+        found = [self._located(overlap.side_points[side]) if two_meshes else self._beside(side) for side in (0, 1)]
+        inside = np.stack([held for _, held in found])
+        elements, reference, held = self._located_at(overlap.volume_points) if two_meshes else self._own_volume()
+        self._bodies = self._light_sagittas = None
         if two_meshes:
             if overlap.mesh is None:
                 self._match_cells(inside, held)
             else:
-                self._bodies = LightBodies(overlap.mesh, mesh, solid, lambda points: self._located(points)[2])
+                self._bodies = LightBodies(overlap.mesh, mesh, solid, lambda points: self._located(points)[1],
+                                           bodies)
                 inside = self._match_faces(inside)
         self.inside = inside
         self.sides = []
-        for (side_elements, _, _), side_inside in zip(found, inside):
+        for (side_elements, _), side_inside in zip(found, inside):
             rows = np.flatnonzero(side_inside)
             self.sides.append((rows, _LocatedLagrange(dofs, side_elements[rows], self._at_samples(
-                side_elements[rows], rows), gradient=False)))
+                side_elements[rows], rows), gradient=False, cache_bytes=self._tools.cache_bytes)))
         volume_rows, elements, reference = ((np.flatnonzero(held), elements, reference) if not two_meshes else
                                             self._match_volume(elements, reference, held))
         self.volume_rows = volume_rows
         rows_elements = elements[volume_rows]
         self.volume = _LocatedLagrange(dofs, rows_elements, reference[volume_rows], gradient=True,
-                                       mapped=len(self.volume_near))
+                                       mapped=len(self.volume_near) if two_meshes else len(volume_rows),
+                                       cache_bytes=self._tools.cache_bytes)
         self.p11 = np.asarray(data['p11'], dtype=np.float64)[rows_elements]
         self.p12 = np.asarray(data['p12'], dtype=np.float64)[rows_elements]
         p44 = None if data['p44'] is None else np.asarray(data['p44'], dtype=np.float64)[rows_elements]
@@ -574,15 +579,40 @@ class _SolidSampler3D:
         self._cells = overlap.side_points if two_meshes and overlap.mesh is None else None
         self.overlap = None                      # its arrays are not kept with the located solid
 
+    def _beside(self, side) -> tuple:
+        """_located of the interface samples of light on the solid's own mesh: the element of the face on that side
+        (where a face is curved, its points and those beside it can lie in the straight neighbour)."""
+        faces = self.overlap.interface_faces
+        elements = np.repeat(self.mesh.face_elements[faces, side].astype(np.int64),
+                             self.n_interface // max(len(faces), 1))
+        return elements, self.solid[elements]
+
+    def _own_volume(self) -> tuple:
+        """(elements, coordinates under their own map, bool: stiff) of the volume samples of light on the same mesh."""
+        from ...fem.quadrature3d import tetrahedron_rule
+        rule, own = tetrahedron_rule(VOLUME_DEGREE).points, self.overlap.volume_elements
+        elements = np.repeat(own, len(rule))
+        return elements, np.tile(rule, (len(own), 1)), self.solid[elements]
+
     def _located(self, points) -> tuple:
+        """(elements (p,), -1 none, bool: in a stiff element) of points (p, 3)."""
+        elements, _, held = self._located_at(points)
+        return elements, held
+
+    def _located_at(self, points) -> tuple:
         """(elements (p,), -1 none, affine reference coordinates (p, 3), bool: in a stiff element) of points (p, 3)."""
         points = np.asarray(points, dtype=np.float64).reshape(-1, 3)
         elements = np.full(len(points), -1, dtype=np.int64)
         reference = np.zeros((len(points), 3))
+        drawn = slice(None)
+        if self.placement is not None:
+            drawn, points = self.placement.drawn(points), self.placement.points(points)
+            points = points[drawn]
+        found, local = np.empty(len(points), dtype=np.int64), np.empty((len(points), 3))
         for start in range(0, len(points), _CHUNK_POINTS):
-            found, local = self._finder.locate(points[start:start + _CHUNK_POINTS])
-            elements[start:start + _CHUNK_POINTS] = found
-            reference[start:start + _CHUNK_POINTS] = np.nan_to_num(local)
+            block = slice(start, start + _CHUNK_POINTS)
+            found[block], local[block] = self._tools.finder.locate(points[block])
+        elements[drawn], reference[drawn] = found, np.nan_to_num(local)
         return elements, reference, (elements >= 0) & self.solid[np.maximum(elements, 0)]
 
     def _at_samples(self, elements, rows) -> np.ndarray:
@@ -590,15 +620,19 @@ class _SolidSampler3D:
         from ...fem.elements3d import reference_coordinates, tetrahedron_geometry
         if not rows.size:
             return np.zeros((0, 3))
-        return reference_coordinates(tetrahedron_geometry(self.mesh, elements), self.overlap.points[rows])
+        return reference_coordinates(tetrahedron_geometry(self.mesh, elements), self._placed(self.overlap.points[rows]))
+
+    def _placed(self, points) -> np.ndarray:
+        return points if self.placement is None else self.placement.points(points)
+
+    def _drawn(self, points) -> np.ndarray:
+        return np.ones(len(points), dtype=bool) if self.placement is None else self.placement.drawn(points)
 
     # ---- light on another mesh (mesh_gap header) ----
     def _nearest(self, points, sagittas=None, sizes=None, labels=None):
-        if self._surface is None:
-            self._surface = SolidSurface(self.mesh, self.solid, self.dofs.isoparametric)
         nothing = np.zeros(len(points))
-        return self._surface.nearest(points, nothing if sagittas is None else sagittas,
-                                     nothing if sizes is None else sizes, labels)
+        return self._tools.surface.nearest(self._placed(points), nothing if sagittas is None else sagittas,
+                                           nothing if sizes is None else sizes, labels)
 
     def _light_reach(self, nodes) -> tuple:
         """(sagittas, sizes) (m,) [m] of facets or elements of the optical mesh with the nodes (m, 3 or 4)."""
@@ -624,8 +658,9 @@ class _SolidSampler3D:
         stiff, labels = self._bodies.of(overlap.mesh.face_elements[faces].T.reshape(-1).astype(np.int64))
         stiff, labels = stiff.reshape(2, -1), labels.reshape(2, -1)
         count = self.n_interface // len(faces)
-        self.members = np.repeat(stiff.any(axis=0), count)
-        self._stiff_sides = np.repeat(stiff, count, axis=1)
+        drawn = self._drawn(overlap.points)
+        self.members = np.repeat(stiff.any(axis=0), count) & drawn
+        self._stiff_sides = np.repeat(stiff, count, axis=1) & drawn
         beside = np.flatnonzero(self.members & ~inside.any(axis=0))
         if beside.size:
             own, back = np.unique(beside // count, return_inverse=True)
@@ -635,7 +670,8 @@ class _SolidSampler3D:
             close = found.close
             self._note_gap(found, close)
             self.near = (beside[close], _LocatedLagrange(self.dofs, found.elements[close], found.reference[close],
-                                                         gradient=False, mapped=int(close.sum())))
+                                                         gradient=False, mapped=int(close.sum()),
+                                                         cache_bytes=self._tools.cache_bytes))
             self.lost = beside[~close]
         return inside & self.members
 
@@ -671,6 +707,11 @@ class _SolidSampler3D:
         else:
             each = count // len(overlap.volume_elements)
             stiff, labels = (np.repeat(values, each) for values in self._bodies.of(overlap.volume_elements))
+            if self.placement is not None:
+                stiff &= self.placement.drawn(overlap.volume_points)
+                empty = (overlap.volume_eps == 1.0).all(axis=1) & held
+                whole = empty.reshape(-1, each).all(axis=1)      # not those that only the facets of the solid cut
+                self.volume_covered = np.flatnonzero(np.repeat(whole, each))
             same = held & ((labels < -1) | (self.mesh.region[np.maximum(elements, 0)] == labels))
             beside = np.flatnonzero(stiff & ~same)
             own, back = np.unique(beside // each, return_inverse=True)
@@ -692,16 +733,7 @@ class _SolidSampler3D:
 
     def gap_shares(self, overlap, surface=True, volume=True) -> GapShares:
         """GapShares of the light of a resonance on these samples: its surface and its volume part, where used."""
-        found = {'widest': self.widest}
-        if surface and self.members is not None:
-            weights = np.abs(overlap.boundary_weights)
-            found.update(surface_found=share_of(weights, self.near[0], self.members),
-                         surface_lost=share_of(weights, self.lost, self.members))
-        if volume and self.volume_members is not None:
-            weights = np.sum(np.abs(overlap.volume_eps) ** 2 * np.abs(overlap.volume_kernels[:, :3]), axis=1)
-            found.update(volume_found=share_of(weights, self.volume_near, self.volume_members),
-                         volume_lost=share_of(weights, self.volume_lost, self.volume_members))
-        return GapShares(**found)
+        return _gap_shares([self], overlap, surface, volume)
 
     def solid_fractions(self) -> tuple:
         """(side 0, side 1) 1 / 0 per interface sample: that side lies in the solid (one mesh: its point lies in a
@@ -744,7 +776,107 @@ class _SolidSampler3D:
         inverse = inverse_permittivity_changes(voigt, self.p11, self.p12, self.p44, self.crystal_regions)
         eps = self.volume_eps
         changes = np.stack(permittivity_changes(eps[:, 0], eps[:, 1], eps[:, 2], inverse), axis=-1)
+        if self.placement is not None:
+            changes[:, 3:] *= self.placement.shear_signs                  # in the axes of the light
         return [overlap.photoelastic(changes, self.volume_rows) for overlap in overlaps]
+
+
+def _gap_shares(samplers, overlap, surface, volume) -> GapShares:
+    """GapShares over the samplers of all images of one light."""
+    found = {'widest': max(sampler.widest for sampler in samplers)}
+
+    def share(weights, rows, members):
+        total = sum(float(np.sum(weights[members(sampler)])) for sampler in samplers)
+        return sum(float(np.sum(weights[rows(sampler)])) for sampler in samplers) / total if total > 0.0 else 0.0
+    if surface and samplers[0].members is not None:
+        weights = np.abs(overlap.boundary_weights)
+        found.update({name: share(weights, rows, lambda sampler: sampler.members) for name, rows in (
+            ('surface_found', lambda sampler: sampler.near[0]), ('surface_lost', lambda sampler: sampler.lost))})
+    if volume and samplers[0].volume_members is not None:
+        weights = np.sum(np.abs(overlap.volume_eps) ** 2 * np.abs(overlap.volume_kernels[:, :3]), axis=1)
+        found.update({name: share(weights, rows, lambda sampler: sampler.volume_members) for name, rows in (
+            ('volume_found', lambda sampler: sampler.volume_near),
+            ('volume_lost', lambda sampler: sampler.volume_lost))})
+    return GapShares(**found)
+
+
+class _ImagedSolid:
+    """The solid at the samples of every image of light from a file (light_placement): the sums over the _SolidSampler3D
+    of each, whose light has the same weights and kernels."""
+
+    def __init__(self, data, overlap, placements, crystal_regions):
+        dofs, solid = data['dofs'], np.asarray(data['solid'], dtype=bool)
+        tools = _SolidTools(dofs.mesh, solid, dofs.isoparametric, len(placements))
+        self.bodies = _placed_bodies(overlap, dofs.mesh, solid, tools.finder, placements)
+        self.samplers = [_SolidSampler3D(data, overlap, crystal_regions, placement, tools, self.bodies.decided)
+                         for placement in placements]
+
+    def normal_displacements(self, mode) -> np.ndarray:
+        return sum(sampler.normal_displacements(mode) for sampler in self.samplers)
+
+    def photoelastic(self, mode, overlaps) -> list:
+        return [sum(parts) for parts in zip(*(sampler.photoelastic(mode, overlaps) for sampler in self.samplers))]
+
+    def solid_fractions(self) -> tuple:
+        return tuple(sum(sides) for sides in zip(*(sampler.solid_fractions() for sampler in self.samplers)))
+
+    def nearest_dof(self, point) -> int:
+        return self.samplers[0].nearest_dof(point)
+
+    def gap_shares(self, overlap, surface=True, volume=True) -> GapShares:
+        return _gap_shares(self.samplers, overlap, surface, volume)
+
+    def light_shares(self, overlap) -> tuple:
+        """(share of the energy of the whole light that lies in the drawn solid, share of the light in the solid, by
+        |E|^2, that the file has in empty space); overlap.energy: that of the whole light."""
+        density = np.sum(overlap.volume_kernels[:, :3], axis=1)
+        energy = np.sum(overlap.volume_eps.real * overlap.volume_kernels[:, :3], axis=1)
+        inside = sum(float(np.sum(energy[sampler.volume_rows])) for sampler in self.samplers)
+        whole = sum(float(np.sum(density[np.union1d(sampler.volume_rows, sampler.volume_covered)]))
+                    for sampler in self.samplers)
+        covered = sum(float(np.sum(density[sampler.volume_covered])) for sampler in self.samplers)
+        return inside / complex(overlap.energy).real, covered / max(whole, 1e-300)
+
+
+def _placed_bodies(overlap, mesh, solid, finder, placements) -> PlacedBodies:
+    """mesh_gap.PlacedBodies of the regions of the file by the light of all images whose element centroids lie in the
+    drawn solid."""
+    light, elements = overlap.mesh, overlap.volume_elements
+    each = len(overlap.volume_points) // max(len(elements), 1)
+    weights = np.sum(overlap.volume_eps.real * overlap.volume_kernels[:, :3], axis=1)
+    weights = weights.reshape(len(elements), each).sum(axis=1)
+    centroids, inside, whole = light.inset_centroids()[elements], np.zeros(len(elements)), np.zeros(len(elements))
+    for placement in placements:
+        rows = np.flatnonzero(placement.drawn(centroids))
+        found = finder.locate(placement.points(centroids[rows]))[0]
+        whole[rows] += weights[rows]
+        inside[rows] += weights[rows] * ((found >= 0) & solid[np.maximum(found, 0)])
+    return PlacedBodies(light, mesh, solid, light.region[elements], inside, whole)
+
+
+def saved_light_items(header, near, located, images, solid_elements, order) -> tuple:
+    """((label, bytes), ...) of host arrays that coupling_table_3d keeps for light from a file, counted by dtype and
+    shape: header: em3d.saved_light.read_header; near: elements of the light whose volume samples are taken, located:
+    the sum over the images of those that each brings to the solid; solid_elements, order: of the solid's mesh."""
+    from ...fem.quadrature3d import tetrahedron_rule, triangle_face_rule
+    counts, opened = header['counts'], any(mode['open_norm'] is not None for mode in header['modes'])
+    elements, edges = counts['elements'], counts['edges']
+    basis = 20 if header['element_order'] == 2 else 6
+    light = ((60 + 8 * basis + 48 + 1) * elements + 24 * counts['nodes'] + 20 * counts['faces'] + 16 * counts['dofs']
+             + (32 if header['curved'] else 8) * edges)
+    volume, surface = len(tetrahedron_rule(VOLUME_DEGREE).weights), len(triangle_face_rule(INTERFACE_DEGREE)[1])
+    surface *= counts['interface_faces']
+    samples = volume * near * (24 + 48 + 48 + 96 * opened) + surface * (24 + 24 + 48 + 16 + 16 * opened)
+    solid_basis = 10 if order == 2 else 4
+    # rows, elements, coordinates, p11 / p12 / p44, eps in the solid; three bool per sample and image; the bases
+    places = volume * located * (8 + 8 + 24 + 24 + 48) + images * (3 * volume * near + 2 * surface * (8 + 8 + 24))
+    bases = (min(_CACHE_BYTES, volume * located * 8 * solid_basis * 5)
+             + min(2 * _CACHE_BYTES, 2 * images * surface * 8 * solid_basis * 2))
+    # one block of field samples: basis and curls, on the reference element and in x y z, 3 float64 per function each
+    block = min(elements, _CHUNK_ELEMENTS) * volume * basis * 4 * 24
+    return (('light of the file: mesh and field', light + block), ('light of the file: samples of the field', samples),
+            ('light of the file: its places in the solid, at most', places + bases),
+            ('search tree of the solid mesh', 40 * int(solid_elements)))
 
 
 def coupling_table_3d(coupling, optical, solid, data) -> dict:
@@ -764,17 +896,33 @@ def coupling_table_3d(coupling, optical, solid, data) -> dict:
     nodes = mesh.points[np.unique(mesh.tets[np.asarray(data['solid'], dtype=bool)])]
     if not len(nodes):
         raise ValueError('the 3D solid has no element with stiffness')
-    overlap = optical_overlap(optical, coupling.optical_mode, (nodes.min(axis=0), nodes.max(axis=0)),
-                              coupling.optical_normalisation)
-    sampler = coupling.solid_sampler(overlap.volume_points, lambda: _SolidSampler3D(
-        data, overlap, coupling.crystal_regions if coupling.photoelastic else ()))
+    label = f"optomechanical_coupling '{coupling.name}'"
+    regions, saved = coupling.crystal_regions if coupling.photoelastic else (), isinstance(optical, SavedLight)
+    bounds = nodes.min(axis=0), nodes.max(axis=0)
+    if saved:
+        try:
+            placements, factor = light_placements(optical.mirror_planes, coupling.light_offset, mesh.window,
+                                                  coupling.mirror_faces)
+        except ValueError as exc:
+            raise ValueError(f'{label}: {optical.name}: {exc}') from exc
+        overlap = nedelec_overlap(optical, coupling.optical_mode, bounds, coupling.optical_normalisation, placements)
+        overlap = _with_energy(overlap, factor)
+        sampler = coupling.solid_sampler(overlap.volume_points,
+                                         lambda: _ImagedSolid(data, overlap, placements, regions))
+        saved_messages = placed_messages(label, optical.name, sampler.bodies, *sampler.light_shares(overlap),
+                                         len(placements), model_check_of(solid.domain))
+    else:
+        overlap = optical_overlap(optical, coupling.optical_mode, bounds, coupling.optical_normalisation)
+        sampler = coupling.solid_sampler(overlap.volume_points, lambda: _SolidSampler3D(data, overlap, regions))
     rows = [coupling_row(number, resonance, overlap, sampler, data['mass'], int(data['components']), None,
                          coupling.moving_boundary, coupling.photoelastic, coupling.mirror_factor)
             for number, resonance in enumerate(displacement_resonances(solid, data), start=1)]
     prescribed = coupling.prescribed_normal_displacement
     prescribed_rate, prescribed_linewidth_rate = prescribed_rates(prescribed, sampler, overlap)
     gap = sampler.gap_shares(overlap, coupling.moving_boundary or prescribed is not None, coupling.photoelastic)
-    gap_messages = gap.messages(f"optomechanical_coupling '{coupling.name}'", model_check_of(solid.domain))
+    gap_messages = gap.messages(label, model_check_of(solid.domain), other_model=saved)
+    if saved:
+        gap_messages = [*saved_messages, *gap_messages]
     table = {'kind': 'table', 'columns': list(OPTOMECHANICS_TABLE_COLUMNS), 'units': list(OPTOMECHANICS_TABLE_UNITS),
             'rows': rows, 'optical_physics': coupling.optical_physics, 'optical_mode': coupling.optical_mode,
             'optical_frequency': overlap.omega / _TWO_PI, 'optical_wavelength': overlap.wavelength,
@@ -783,6 +931,10 @@ def coupling_table_3d(coupling, optical, solid, data) -> dict:
             'scattering': 'forward', 'axial_wavenumber': None, 'normalisation': 'max', 'reference_node': None,
             'solid_mesh': kind, 'prescribed_normal_displacement': prescribed, 'prescribed_g_om': prescribed_rate,
             'prescribed_dkappa_dx': prescribed_linewidth_rate}
+    if saved:
+        table.update(optical_file=optical.name, optical_file_digest=optical.header['digest'],
+                     light_offset=list(coupling.light_offset), light_images=len(placements),
+                     export_file=coupling.name + EXTENSION, export_copy=optical.path, export_param='light_file')
     finish_table(table, coupling, overlap, optical)
     coupling.messages.extend(gap_messages)
     table['notes'].extend(text for _, text in gap_messages)

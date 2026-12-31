@@ -56,7 +56,7 @@ class SolidRenderer3D(PhysicsRenderer):
         'body_force_y': _signed('body_force_y', 'Coupled body force y', 'N/m^3', 'polar_y'),
         'body_force_z': _signed('body_force_z', 'Coupled body force z', 'N/m^3', 'polar_z'),
         # piezoelectric only, tetrahedra (0 otherwise): nodal potential, E = -grad phi, D = e S + eps0 eps E
-        'electric_potential': _signed('electric_potential', 'Electric potential (piezoelectric)', 'V', 'even'),
+        'electric_potential': _signed('electric_potential', 'Electric potential (piezoelectric)', 'V', 'scalar'),
         'electric_field_x': _signed('electric_field_x', 'Electric field x (piezoelectric)', 'V/m', 'polar_x'),
         'electric_field_y': _signed('electric_field_y', 'Electric field y (piezoelectric)', 'V/m', 'polar_y'),
         'electric_field_z': _signed('electric_field_z', 'Electric field z (piezoelectric)', 'V/m', 'polar_z'),

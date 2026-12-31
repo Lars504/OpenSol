@@ -4,7 +4,6 @@ or a Verilog-A module; runtime reduced_model.py, reduced_model_export.py) and co
 matrices on interface faces; runtime craig_bampton.py): params, apply, results, validation, memory."""
 from ...core.constants import TETRAHEDRON_MESH
 from ...core.memory_estimate import FLOAT64_BYTES, MemoryEstimate
-from ...core.mirror import mirror_faces
 from ...core.verilog_a_text import RESERVED_WORDS
 from ...fem.diffusion import lagrange_entries_per_dof
 from ...model.definition_helpers import EXPORT_CLASH_NOTE, element_order
@@ -14,7 +13,8 @@ from ...solvers.direct_estimates import mesh_superlu_bytes
 from .craig_bampton import FREQUENCY_MARGIN
 from .craig_bampton import TABLE_COLUMNS as COMPONENT_COLUMNS
 from .definition_common import SUPPORT_FEATURES, _solid_settings, background_context, modal_kept_count, solid_part
-from .definition_electromechanical import _electrode_connections, _mirror_issues
+from .definition_electromechanical import _electrode_connections
+from .definition_piezo_mirror import CIRCUIT_HELP, circuit_issues, grounded_by_plane
 from .definition_interface_layer import SPRING_FEATURE
 from .definition_modal_response import _direction, _direction_issues, _direction_params, _require_fem
 from .definition_rotating_frame import displacement_dofs, modal_study_warning, refusal_issues, symmetry_axes
@@ -69,7 +69,7 @@ def _model_params(dimensions) -> tuple:
               help='Name of the electrode whose voltage drives the solid and whose current the port draws: an '
                    'electrode feature (connection voltage) of a piezoelectric solid, or the electrode of its '
                    'electrostatic_transducer (small_signal constant_voltage; the voltage is then the change on top of '
-                   'the bias). Empty: no electrical port.',
+                   f'the bias). Empty: no electrical port. {CIRCUIT_HELP}',
               tip='Name of the electrode that is connected to the circuit. Leave it empty for a purely mechanical '
                   'model.'),
         *depth,
@@ -96,9 +96,6 @@ def _apply_model(dimensions):
     def apply(ctx, solver, feature_spec, values, selection):
         from .reduced_model import ReducedModelFeature
         _require_fem(solver, feature_spec)
-        if values['electrode'].strip() and solver.piezoelectric and mirror_faces(ctx.spec):
-            raise ValueError(f"{REDUCED_MODEL} '{feature_spec.name}': a piezoelectric vibration is not modelled across "
-                             'a mirror plane: draw the full structure')
         return ReducedModelFeature(
             feature_spec.name, file_format=values['file_format'], displacement_scale=values['displacement_scale'],
             acceleration_scale=values['acceleration_scale'], mode_numbers=values['mode_numbers'] or None,
@@ -142,7 +139,7 @@ def _transducers(physics_spec) -> list:
 def _electrode_issues(vctx, physics_spec, path, name) -> list:
     """Errors for an electrode that gives no port."""
     if _solid_settings(vctx, physics_spec).get('piezoelectric'):
-        issues = _mirror_issues(vctx, path)
+        issues = circuit_issues(vctx, physics_spec, path, name)
         connections = _electrode_connections(vctx, physics_spec)
         if name not in connections:
             issues.append(Issue('error', path, f"electrode '{name}' is no enabled electrode of '{physics_spec.name}' "
@@ -150,7 +147,8 @@ def _electrode_issues(vctx, physics_spec, path, name) -> list:
         elif connections[name] not in (None, 'voltage'):
             issues.append(Issue('error', path, f"electrode '{name}' has connection {connections[name]}: set voltage; "
                                                'the circuit around it goes into the netlist'))
-        elif not any(connection in (None, 'voltage') for other, connection in connections.items() if other != name):
+        elif not (any(connection in (None, 'voltage') for other, connection in connections.items() if other != name)
+                  or grounded_by_plane(vctx, physics_spec)):
             issues.append(Issue('error', path, f"'{name}' is the only voltage electrode: a second one (the ground) "
                                                'must take the opposite charge'))
         return issues
