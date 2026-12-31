@@ -3,6 +3,7 @@ the ParameterFollower that re-sets a following feature value, physics setting or
 per sweep value."""
 import dataclasses
 
+from ..core.circuit_netlist import control_names
 from ..core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from .expressions import COORDINATE_NAMES, ExpressionError, definition_texts, evaluate_scalar, referenced_names
 from .geometry import GEOMETRY_KINDS
@@ -14,7 +15,7 @@ _KEPT = 'kept'   # _value_uses: a value that would follow, but a coupling keeps 
 # their run state is no rerun of a kept build
 REUSE_REFUSED_STUDIES = (TIME_DEPENDENT_STUDY, OPTIMIZATION_STUDY, PORT_SWEEP_STUDY)
 # Param kinds whose values are numbers / expressions (the others hold names or choices)
-_EXPRESSION_KINDS = frozenset({'float', 'int', 'float_list', 'points', 'table', 'expression'})
+EXPRESSION_KINDS = frozenset({'float', 'int', 'float_list', 'points', 'table', 'expression'})
 # keys of free-form spec dicts (meshes, domain, material entries) that hold names or choices, never expressions
 _TEXT_KEYS = frozenset({'name', 'kind', 'mode', 'mesher', 'object', 'entity', 'face', 'axis', 'profile', 'where',
                         'model', 'plane', 'library', 'coordinates', 'angle_wrap', 'type', 'inputs', 'selection'})
@@ -126,6 +127,29 @@ def reaches_only(spec, registry, live, setting_names) -> bool:
     kept build does not solve again)."""
     return all(path[0] == 'physics' and key is not None and key[1] in setting_names
                for path, _, names, _, key in _value_uses(spec, registry) if not names.isdisjoint(live))
+
+
+def refused_uses(spec, registry, switch) -> tuple:
+    """(any value of a feature or material, or a netlist, names the threshold switch, [(node path, text)] of the values
+    that do and cannot be switched: everything else the build reads, and the study settings)."""
+    used, refused = False, []
+    for path, what, names, _, _ in _value_uses(spec, registry):
+        if switch in names:
+            if path[0] == 'feature' or path[0] == 'material' and not what.endswith(' dispersion'):
+                used = True
+            else:
+                refused.append((path, what))
+    if switch in value_names(spec.study.settings):
+        refused.append((('study',), 'a study setting'))
+    used = used or any(switch in control_names(text) for text in netlist_texts(spec))
+    return used, refused
+
+
+def netlist_texts(spec) -> list:
+    """Netlists of the enabled external circuits."""
+    texts = (feature.params.get('netlist') for physics in spec.physics for feature in physics.features
+             if feature.enabled and isinstance(feature.params, dict))
+    return [text for text in texts if isinstance(text, str)]
 
 
 def reuse_suggestion(spec, registry):
@@ -287,7 +311,7 @@ def _param_uses(params, raw_values):
         raw = raw_values[param.name]
         if param.kind == 'ref' and param.ref_kind == 'parameter':
             yield param.name, frozenset({raw}) if isinstance(raw, str) else frozenset()
-        elif param.kind in _EXPRESSION_KINDS:
+        elif param.kind in EXPRESSION_KINDS:
             yield param.name, value_names(raw)
         elif param.kind == 'definitions':
             yield param.name, _defined_by(raw)

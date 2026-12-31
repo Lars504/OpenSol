@@ -23,6 +23,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ...core.circuit_netlist import event_switches
 from ...core.constants import ELEMENTARY_CHARGE
 from .drift_diffusion import (_CARRIER_FLOOR, _MIN_STEP_FRACTION, _PREDICTED_NEWTON_SHARE, COMPONENTS,
                               ContinuationFailed, _PinnedPattern)
@@ -309,11 +310,11 @@ class CircuitDrive:
 
     def start(self, t) -> None:
         """The circuit's committed state at t: the operating point of the last solve_operating_point (its time = t)."""
-        controlled = [element.name for element in self.circuit.netlist.elements
-                      if element.kind == 'S' and element.source is None]
+        controlled = event_switches(self.circuit.netlist)
         if controlled:
-            raise ValueError(f"{self.core.label()}: {', '.join(controlled)}: voltage-controlled switches do not run in "
-                             'a transient of a device circuit; use a time-controlled one (S n+ n- model PULSE(...))')
+            raise ValueError(f"{self.core.label()}: {', '.join(controlled)}: only time-controlled switches (S n+ n- "
+                             'model PULSE(...)) run in a transient of a device circuit, none controlled by a voltage '
+                             'or by a threshold switch')
         if self._closure is None:
             raise RuntimeError(f'{self.core.label()}: the circuit transient starts from a solved operating point')
         circuit = self.circuit

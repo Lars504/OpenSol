@@ -285,6 +285,17 @@ class FieldProbe:
             self._start = self._rows.n_rows
         self._n = 0
 
+    @property
+    def n_samples(self) -> int:
+        """Samples of its own buffers (0 for one that a FieldProbeRows samples)."""
+        return self._n
+
+    def rewind(self, n_samples: int) -> None:
+        """Forget every sample after the first n_samples (a step taken back: PhysicsSolver.restore_step)."""
+        if self._rows is not None:
+            raise RuntimeError('this FieldProbe is sampled by its engine (FieldProbeRows): its samples stay')
+        self._n = min(self._n, int(n_samples))
+
     def record(self, fields, t: float, replace_same_time: bool = False):
         """Append the sample at time t; replace_same_time: overwrite the last sample instead when it has that time."""
         if self._rows is not None:
@@ -339,6 +350,17 @@ class FieldProbe:
         if self.value_scale != 1.0:
             values = (values * self.value_scale).astype(np.float32)
         return self._times[:self._n].copy(), values
+
+
+def probe_counts(probes) -> list:
+    """n_samples of each entry of a solver's `probes` (a FieldProbe, or a tuple that starts with one)."""
+    return [(entry[0] if isinstance(entry, tuple) else entry).n_samples for entry in probes]
+
+
+def rewind_probes(probes, counts) -> None:
+    """FieldProbe.rewind of every entry of `probes` to its count of probe_counts."""
+    for entry, count in zip(probes, counts, strict=True):
+        (entry[0] if isinstance(entry, tuple) else entry).rewind(count)
 
 
 def park_probe_rows(min_rows=PROBE_PARK_ROWS) -> None:

@@ -73,6 +73,22 @@ class PhysicsSolver(ABC):
     def materials_changed(self, names) -> None:
         """MaterialGrid arrays named in `names` were rewritten in place."""
 
+    # --- steps taken back (coupling.threshold_switch: a tick is split where a switch acts) ---
+    def repeat_refusal(self) -> str:
+        """Why the last step cannot be taken back ('' : it can, through step_state / restore_step). A solver that
+        overrides it: a stepped one keeps everything the next step(t, dt) starts from, at any dt; a quasi-static one
+        (dt_limit inf) must solve the same state again from the same inputs, whatever it solved in between."""
+        return 'its solver cannot take a step back'
+
+    def step_state(self):
+        """What restore_step needs to take back the steps made after this call (inputs excluded: sources, materials
+        and drives stay as they are); on the run backend, never a host copy of device arrays."""
+        raise NotImplementedError(f'{type(self).__name__}: {self.repeat_refusal()}')
+
+    def restore_step(self, state) -> None:
+        """Back to step_state's state, probe samples included; `state` stays usable for another call."""
+        raise NotImplementedError(f'{type(self).__name__}: {self.repeat_refusal()}')
+
     def scalars(self) -> dict:
         """{name: float} of the current solution (PhysicsType.scalar_outputs names; derived values read them as
         <physics>_<name>); a declared name missing here has no value in this run."""

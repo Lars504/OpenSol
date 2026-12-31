@@ -257,6 +257,9 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
 - Values of time t: a feature param gets `Param.time_dependent` only with an incremental setter in its apply
   (`BuildContext.follow_time`), and `follows_parameters` only with `follow_parameters`. They are taken at the start of
   the step, so implicit steps lag by one; the loads of FEM solids are taken at its end.
+- The name of a `threshold_switch` stands in feature values and material properties like a parameter. What is flagged
+  as above can be switched without further code; an apply that reads such a value once is refused by the builder (model
+  sub file "Threshold switches").
 - A time-domain drive with a waveform takes `physics/magnetic/waveforms.Waveform` and the Params of
   `definition_waveforms`; tables of harmonics and the stop at a periodic steady state take `harmonic_analysis` and the
   hook `SteadyStateStopSolver`. Never a copy.

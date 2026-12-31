@@ -179,9 +179,10 @@ CONTRACTS = (
              scope='module', only=('fem.mesh',)),
     Contract('model_base', 'model expressions / schema / spec / geometry / curve_chords import only core, each other '
              'and solvers.roles at module level', scope='module',
-             importers=('model.expressions', 'model.schema', 'model.spec', 'model.geometry', 'model.curve_chords'),
+             importers=('model.expressions', 'model.schema', 'model.spec', 'model.geometry', 'model.curve_chords',
+                        'model.switches'),
              only=tree('core') + ('model.expressions', 'model.schema', 'model.spec', 'model.geometry',
-                                  'model.curve_chords', 'solvers.roles')),
+                                  'model.curve_chords', 'model.switches', 'solvers.roles')),
     Contract('model_analytic', 'model.analytic imports only model.expressions at module level (GUI-thread safe)',
              importers=('model.analytic',), scope='module', only=('model.expressions',)),
     Contract('model_result_views', 'model.result_views (the result-view data both GUIs share) imports only '
@@ -214,12 +215,12 @@ CONTRACTS = (
     Contract('definition_helpers_below_runtime', 'model.definition_helpers / definition_resonance / '
              'definition_diffusion_design / definition_quantum / definition_periodic / definition_infinite / '
              'definition_bem_exterior / definition_force / definition_gas_film (imported by physics definitions) and '
-             'definition_sensor (the features of every physics type) never '
+             'definition_sensor / definition_switch (the features of every physics type) never '
              'import the model runtime, and open_sol.materials only inside functions',
              importers=('model.definition_helpers', 'model.definition_resonance', 'model.definition_diffusion_design',
                         'model.definition_quantum', 'model.definition_periodic', 'model.definition_infinite',
                         'model.definition_bem_exterior', 'model.definition_force', 'model.definition_gas_film',
-                        'model.definition_sensor'),
+                        'model.definition_sensor', 'model.definition_switch'),
              never=PHYSICS_RUNTIME_LAYERS),
     Contract('definition_helpers_lazy_materials', 'model.definition_helpers / definition_resonance / '
              'definition_periodic / definition_infinite / definition_bem_exterior / definition_force import '
@@ -231,9 +232,9 @@ CONTRACTS = (
     Contract('shared_features_physics_neutral', 'model.definition_periodic / definition_infinite / '
              'definition_bem_exterior / definition_force (the shared periodic_condition, infinite_elements, '
              'bem_exterior and force_calculation features) import no physics package: a type passes its texts, rules '
-             'and field readers as hooks; nor does definition_sensor, which reads results by name',
+             'and field readers as hooks; nor do definition_sensor and definition_switch, which read results by name',
              importers=('model.definition_periodic', 'model.definition_infinite', 'model.definition_bem_exterior',
-                        'model.definition_force', 'model.definition_sensor'),
+                        'model.definition_force', 'model.definition_sensor', 'model.definition_switch'),
              never=tree('physics')),
     Contract('quantum_pure', 'open_sol.quantum (the Gaussian quantum numerics) imports only itself and core: never '
              'physics, model, api, gui or io', importers=tree('quantum'), only=tree('quantum', 'core'),
