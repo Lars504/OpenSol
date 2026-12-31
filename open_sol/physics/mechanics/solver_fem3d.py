@@ -811,6 +811,19 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
             raise ValueError(f'unknown face {face!r}; expected one of {FACES_3D}')
         return self.hold_faces(self.system.face_faces(face), u_x, u_y, u_z)
 
+    def hold_mirror_layer(self, face: str) -> None:
+        """Hold the normal displacement at 0 where the plane of a window face goes on through an elastic PML shell on
+        faces of other axes (the mesh's outer faces there, blocks where two layers meet included), so that the
+        shell is mirrored as the window. Nothing without such a shell, or on a PML face itself. hold_face keeps the
+        window face and its reaction."""
+        if face not in FACES_3D:
+            raise ValueError(f'unknown face {face!r}; expected one of {FACES_3D}')
+        if not self.pml_faces or face in self.pml_faces:
+            return
+        system = self.system
+        plane = system.dofs_of_faces(self.domain.mesh.face_tags[face])
+        system.hold(np.setdiff1d(plane, system.dofs_of_faces(system.face_faces(face))), **{f'u_{face[0]}': 0.0})
+
     def hold_faces(self, faces, u_x=None, u_y=None, u_z=None):
         """Hold components [m] (None = free) on every dof of mesh faces (an object's interface faces); returns the held
         dof mask."""

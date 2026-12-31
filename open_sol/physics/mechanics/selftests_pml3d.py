@@ -78,18 +78,21 @@ def _check_operator(_):
 
 
 # ---- solid_fem3d_pml_bar_radiation: a leaky Fabry-Perot bar against its closed form ----
-# Bar along x, 0.1 x 0.1 um cross-section of 50 nm Kuhn cubes (P2), nu = 0 (plane longitudinal waves need no lateral
-# holds, so the free sides of the shell match the window's rollers): cavity A (E 100 GPa) on x < 1 um clamped at x_lo,
-# then material B (E 400 GPa, so the impedance ratio r = Z_A / Z_B = 1 / 2) to 2 um and on into a 16-layer PML on x_hi
+# Bar along x, 0.1 x 0.1 um cross-section of 50 nm Kuhn cubes (P2), nu = 0.25: plane longitudinal waves need the sides
+# held in the shell as in the window, which Symmetry (y faces) and a Roller with continue_in_pml (z faces) do: a hold
+# of the window alone leaves the shell a free bar with another impedance. Cavity A (c11 100 GPa) on x < 1 um clamped at
+# x_lo, then material B (c11 400 GPa, so the impedance ratio r = Z_A / Z_B = 1 / 2) to 2 um and into a 16-layer PML on
+# x_hi
 # (pml_reflection 1e-4). An outgoing wave in B gives tan(k_A L) = j r: omega_n = (c_A / L) (n pi + j atanh(r)), f_n = n
-# c_A / (2 L), Q_n = n pi / (2 atanh r) (n = 1: 2.86, n = 2: 5.73). Rollers on the y / z window faces. Tolerances: f
+# c_A / (2 L), Q_n = n pi / (2 atanh r) (n = 1: 2.86, n = 2: 5.73), c_A = sqrt(c11 / rho). Tolerances: f
 # 2e-3, Q 3e-2.
 _BAR_STEP = 0.05 * UM
 _BAR_CAVITY = 1.0 * UM
 _BAR_LENGTH = 2.0 * UM
 _BAR_SIDE = 0.1 * UM
 _BAR_DENSITY = 2000.0
-_BAR_E_CAVITY = 100e9
+_BAR_POISSON = 0.25
+_BAR_E_CAVITY = 100e9    # c11 [Pa] of the two materials (= E in the nu = 0 bar of selftests_guided_modes)
 _BAR_E_OUTSIDE = 400e9
 _BAR_PML_CELLS = 16
 _BAR_REFLECTION = 1e-4
@@ -105,22 +108,29 @@ def _bar_expected():
     return [(n * speed / (2.0 * _BAR_CAVITY), n * math.pi / (2.0 * math.atanh(ratio))) for n in range(1, _BAR_MODES + 1)]
 
 
+def _bar_youngs(c11) -> float:
+    """E [Pa] of the wave modulus c11 at _BAR_POISSON."""
+    return c11 * (1.0 + _BAR_POISSON) * (1.0 - 2.0 * _BAR_POISSON) / (1.0 - _BAR_POISSON)
+
+
 def _bar_spec():
     target = 1.5 * _bar_expected()[0][0]
     box = {'y0': 0.0, 'z0': 0.0, 'y1': _BAR_SIDE, 'z1': _BAR_SIDE}
     settings = {'discretization': 'quadratic', 'target_frequency': target, 'pml_x_hi': True,
                 'pml_cells': _BAR_PML_CELLS, 'pml_reflection': _BAR_REFLECTION}
     features = [FeatureSpec('clamp', 'fixed', ['x_lo']),
-                FeatureSpec('sides', 'roller', ['y_lo', 'y_hi', 'z_lo', 'z_hi']),
+                FeatureSpec('planes', 'symmetry', ['y_lo', 'y_hi']),
+                FeatureSpec('guide', 'roller', ['z_lo', 'z_hi'], {'continue_in_pml': True}),
                 FeatureSpec(_TABLE, 'resonance_table')]
     return ModelSpec(
         title='leaky Fabry-Perot bar',
         domain=DomainSpec(size_x=_BAR_LENGTH, size_y=_BAR_SIDE, size_z=_BAR_SIDE),
         geometry=[GeometrySpec('cavity', 'box', {'x0': 0.0, 'x1': _BAR_CAVITY, **box}),
                   GeometrySpec('outside', 'box', {'x0': _BAR_CAVITY, 'x1': _BAR_LENGTH, **box})],
-        materials=[MaterialSpec('soft', properties=_elastic(_BAR_E_CAVITY, 0.0, rho=_BAR_DENSITY), selection=['cavity']),
-                   MaterialSpec('stiff', properties=_elastic(_BAR_E_OUTSIDE, 0.0, rho=_BAR_DENSITY),
-                                selection=['outside'])],
+        materials=[MaterialSpec('soft', properties=_elastic(_bar_youngs(_BAR_E_CAVITY), _BAR_POISSON, rho=_BAR_DENSITY),
+                                selection=['cavity']),
+                   MaterialSpec('stiff', properties=_elastic(_bar_youngs(_BAR_E_OUTSIDE), _BAR_POISSON,
+                                                             rho=_BAR_DENSITY), selection=['outside'])],
         physics=[PhysicsSpec(_SOLID, 'solid_mechanics_3d', settings=settings, features=features)],
         meshes=[MeshSpec(name='tetrahedra', kind=TETRAHEDRON_MESH, mode='uniform', dx=_BAR_STEP, mesher='builtin')],
         study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': _BAR_MODES}))
@@ -234,11 +244,13 @@ PML_3D_CASES = (
     SelfTestCase(
         name='solid_fem3d_pml_bar_radiation', label='Solid mechanics 3D on tetrahedra: PML radiation Q of a leaky bar',
         description=('eigenfrequency study of solid_mechanics_3d (quadratic builtin tetrahedra, 50 nm Kuhn cubes) on a '
-                     '0.1 x 0.1 um bar, nu 0: a 1 um cavity (E 100 GPa) clamped at x_lo, then E 400 GPa (impedance '
-                     'ratio 1 / 2) to 2 um and into a 16-layer elastic PML on x_hi: the two lowest leaky modes against '
-                     'omega_n = (c_A / L) (n pi + j atanh(1 / 2)): f_n = n c_A / (2 L) within '
+                     '0.1 x 0.1 um bar, nu 0.25, held along its normals on Symmetry (y) and Roller (z, '
+                     'continue_in_pml) planes that go on in the layer: a 1 um cavity (c11 100 GPa) clamped at x_lo, '
+                     'then c11 400 GPa (impedance ratio 1 / 2) to 2 um and into a 16-layer '
+                     'elastic PML on x_hi: the two lowest leaky modes against omega_n = (c_A / L) (n pi '
+                     '+ j atanh(1 / 2)): f_n = n c_A / (2 L) within '
                      f'{_FREQUENCY_TOLERANCE:g}, Q_n = n pi / (2 atanh(1 / 2)) within {_Q_TOLERANCE:g}. Pins the '
-                     'stretched pencil, the clamped shell, eigs_shifted with a '
+                     'stretched pencil, the clamped shell, the holds of mirror planes in it, eigs_shifted with a '
                      'complex mass and the PML-mode filter. measured = error = the worst deviation in tolerance units, '
                      'tolerance 1.'),
         specs=lambda: {'bar': _bar_spec()}, check=lambda results_by_name: _check_bar(results_by_name['bar'])),
