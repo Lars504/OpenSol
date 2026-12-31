@@ -277,6 +277,11 @@ discretisations are in the module headers and are not repeated here.
   that could switch modes between meshes.
 - The feature declares `located_refs` for em_fdfd_3d, so the tetrahedra solid may sit on its own mesh beside a Yee grid.
   A 3D solid on a tensor mesh stays refused.
+- Light and solid on two meshes: point location loses the samples at curved surfaces, on every mesh size, and a lost
+  sample counts 0 without a word. Whatever takes samples of one mesh into a body of another goes through `mesh_gap.py`
+  (the body by region, the nearest surface point within the facets' sagittas, the share that found nothing). Its share
+  of lost light is an error above 2 %; a body the solid leaves out must not enter it. On one mesh the code of the gap
+  never runs (`overlap.mesh is mesh`), so results stay identical to the bit.
 - om_integrand is not in `state_fields`: `state()` has no such array. A new field that exists only in one study stays
   out too. Default snapshots store every field a renderer lists, and a listed field that cannot be read fails the study,
   so a solid lists it only when its own study evaluates one of its couplings (`optomechanics.integrand_refusal`).
