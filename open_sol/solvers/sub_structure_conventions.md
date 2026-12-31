@@ -213,8 +213,8 @@ Factorising:
 - SuperLU's estimate is the count of `fem.dissection`, which holds for the order counted. A new SuperLU factor on
   tetrahedra therefore calls `dissection.expect_order(runtime, ...)` before it factorises (n_rows = its rows, border
   included; else it silently orders by minimum degree, 1.5 to 2.5x the count and up to 7x slower) or multiplies its
-  estimate by `direct_estimates.MINIMUM_DEGREE_FILL_3D`. Triangles take the counted order from
-  `dissection.TRIANGLE_ORDER_ROWS` rows: below it minimum degree fills less.
+  estimate by `direct_estimates.MINIMUM_DEGREE_FILL_3D`. Triangles take a counted
+  order from `dissection.TRIANGLE_ORDER_ROWS` rows, and one of their own pass only where `dissection.order_pays`.
 - DiffusionDirectSolver: call `release_factor()` before another large factorisation, or `detach_factor()` to own the
   factor. Set `positive_definite = False` before factorising a shifted pencil.
 - The 'linear' runtime of solid_mechanics_3d on tetrahedra also gets indefinite and complex symmetric operators,

@@ -5,10 +5,11 @@ import os
 import traceback
 from dataclasses import dataclass, field
 
+from ..core import host_memory
 from .expressions import error_message, evaluate_parameters
 from .geometry import resolve_geometry
-from .meshing import (MESH_ESTIMATE_ERRORS, awaits_built_mesh, estimate_memory, estimate_mesh, fitted_memory_estimate,
-                      with_built_counts)
+from .meshing import (MESH_ESTIMATE_ERRORS, awaits_built_mesh, backend_memory, estimate_memory, estimate_mesh,
+                      fitted_memory_estimate, missing_fills, with_built_counts, with_known_fills)
 from .schema import get_registry, solver_backend
 from .switches import with_switches
 
@@ -16,6 +17,9 @@ MEMORY_OWNER = 'the memory estimate'           # internal_error_text owners of t
 MESH_OWNER = 'the mesh estimate'
 TIME_OWNER = 'the run-time estimate'
 OVERHEADS_OWNER = 'the run-time overheads estimate'
+# a factor fill on triangles is counted only when the model at its upper bound takes more than this share of a budget
+# (it would warn from validate.MEMORY_WARN_FRACTION)
+BOUND_FITS_FRACTION = 0.5
 
 
 def internal_error_text(owner, exc):
@@ -264,7 +268,39 @@ def estimate_model(spec, registry=None, memory_budget=None, host_budget=None, *,
 
 
 def _memory_stages(spec, registry, inputs, meshes, memory_budget, host_budget, report_internal) -> dict:
-    """ModelEstimates fields of estimate_memory (parts per mesh and physics) and its fit to the budgets."""
+    """ModelEstimates fields of estimate_memory (parts per mesh and physics) and its fit to the budgets: on the upper
+    bounds of the factor fills not counted by now (meshing.with_known_fills) where they fit easily, else counted."""
+    known = with_known_fills(meshes)
+    stages = _fitted_stages(spec, registry, inputs, known, memory_budget, host_budget, report_internal)
+    if (not any(missing_fills(mesh) for mesh in known.values())
+            or _fits_easily(spec, stages, memory_budget, host_budget)):
+        return stages
+    return _fitted_stages(spec, registry, inputs, meshes, memory_budget, host_budget, report_internal)
+
+
+def _fits_easily(spec, stages, memory_budget, host_budget) -> bool:
+    """Whether the estimate, its fitted one and the last pass of an eigen search that may repeat itself stay below
+    BOUND_FITS_FRACTION of the budgets (the available RAM where none is given). Never with a cuDSS factor: the run
+    compares the estimate of these with what they took."""
+    available = host_memory.available_bytes() if host_budget is None else host_budget
+    if 'memory' not in stages or available is None:
+        return False
+    for memory in (stages['study_memory'], stages['memory']):
+        if memory.external_peak:
+            return False
+        searches = [search for _, search in memory.widest_searches()]
+        held = backend_memory(spec, memory)
+        host = held.host + max((search.host_bytes for search in searches), default=0)
+        device = held.device_peak + max((search.device_bytes for search in searches), default=0)
+        if host > BOUND_FITS_FRACTION * available:
+            return False
+        if memory_budget and solver_backend(spec) != 'cpu' and device > BOUND_FITS_FRACTION * memory_budget:
+            return False
+    return True
+
+
+def _fitted_stages(spec, registry, inputs, meshes, memory_budget, host_budget, report_internal) -> dict:
+    """ModelEstimates fields of estimate_memory and its fit on these meshes."""
     parts, physics_parts = {}, {}
     try:
         study_memory = estimate_memory(spec, inputs.parameters, registry, meshes, by_mesh=parts,

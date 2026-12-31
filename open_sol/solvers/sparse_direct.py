@@ -86,8 +86,6 @@ SUPERLU_SOLVE_BLAS_MIN_ENTRIES = 250_000
 # refactorisation 2 - 5x (2D) to 10x (3D) faster, residuals alike. One limit serves both libraries
 AUTO_HOST_MIN_UNKNOWNS = 100_000
 HUB_ROW = 20.0   # entries over the median row's from which an expected order (SuperLUOrdering) takes a row last
-# grid_nested_dissection: boxes of at most this many cells (or < 3 cells along every axis) stay in index order
-ND_LEAF_CELLS = 64
 # A SuperLU factor of an earlier operator at the same omega (thermo-optic Picard step: A changes slightly) serves as
 # GMRES preconditioner while GMRES reaches RECYCLE_RTOL (true residual ||b - A x|| / ||b||) within this many iterations;
 # the caller refactorises otherwise. 25 back-substitutions cost far less than one O(N^1.5) factorisation.
@@ -794,10 +792,14 @@ def _superlu_factorization(host_csc, value_dtype=np.complex128, ordering=None,
                          value_dtype=value_dtype, ordering=ordering)
 
 
-def grid_nested_dissection(shape, leaf_cells=ND_LEAF_CELLS, periodic=()):
+def grid_nested_dissection(shape, leaf_cells=None, periodic=()):
     """(n_cells,) int64 flat C-order cell indices of a structured grid in geometric nested-dissection order: each box
     splits at the middle plane of its longest axis, both halves first and the plane last (recursively). periodic (one
-    bool per axis): the first plane of an axis that closes on itself is taken out before the rest is split."""
+    bool per axis): the first plane of an axis that closes on itself is taken out before the rest is split. Boxes of at
+    most leaf_cells cells (None: core.factor_count.ND_LEAF_CELLS, whose count of this order the estimates use) stay in
+    index order."""
+    if leaf_cells is None:
+        from ..core.factor_count import ND_LEAF_CELLS as leaf_cells
     # A one-cell plane separates the halves when a cell's unknowns couple only to cells within +-1 per axis (the 2D / 3D
     # Yee curl-curl and 5- / 7-point stencils). Other couplings (mirror images) cross it: still correct, just more fill.
     # For 3D grids the George bound (fill ~ n^(4/3), work ~ n^2) beats minimum degree on large grids.

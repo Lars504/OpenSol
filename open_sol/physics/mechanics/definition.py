@@ -10,6 +10,7 @@ import numpy as np
 
 from ...core import time_estimate as te
 from ...core.constants import FACES, TENSOR_MESH, TRIANGLE_MESH
+from ...core.factor_count import box_dissection_entries
 from ...core.mirror import feature_mirror_faces
 from ...core.memory_estimate import (BOOL_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, INT32_BYTES, MemoryEstimate, combine,
                                      phase_before_items, solver_item, superlu_host_bytes)
@@ -34,8 +35,7 @@ from ...model.schema import (LINEAR_BUCKLING_STUDY, OPTIMIZATION_STUDY, STATIONA
                              CouplingType, DomainRequirements, FeatureType, Issue, Param, PhysicsType, SolverRole,
                              feature_path, refusal_issue)
 from ...solvers.arpack_shift_invert import CUDSS_FACTORIZATIONS, LANCZOS_APPLICATIONS_PER_BASIS
-from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, FactorFill,
-                                         box_dissection_entries)
+from ...solvers.direct_estimates import CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, FactorFill
 from ...solvers.host_direct import HOST_DIRECT_BACK_ENDS, host_library_remedy, sized_direct
 from ...solvers.pcg import workspace_bytes
 from . import (definition3d, definition_beam, definition_frame, definition_nonlinear_solid,

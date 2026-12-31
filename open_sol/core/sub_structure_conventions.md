@@ -54,7 +54,7 @@ A new accepted sync joins this list.
   call.
 - Outside the pool: the cusolver_qr workspace, every cuDSS factor (gpu_external), MUMPS / PARDISO factors (host memory
   that neither numpy nor tracemalloc sees). They need their own estimate items.
-- A new factor item counts its fill (`direct_estimates.mesh_factor_entries`, `box_dissection_entries`,
+- A new factor item counts its fill (`direct_estimates.mesh_factor_entries`, `factor_count.box_dissection_entries` /
   `grid_factor_entries`): no growth law with a fitted coefficient. Turn a counted triangle into SuperLU's bytes
   with `superlu_host_bytes` (both triangles, the kept operator copies, its work and growing arrays), entries = all
   stored ones, not those per row; coupled fields: `direct_estimates.joined_entries`.
