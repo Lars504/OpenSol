@@ -233,7 +233,7 @@ class ElectrodeReaction:
     conditions: dict = field(default_factory=dict)   # outer face -> its marker condition
     outline: object = None            # marker condition of `facets`
     kept: object = None               # int64 facets with an electrolyte element beside them
-    rows: slice = slice(0, 0)         # its rows of ElectrodeNewton's facet arrays
+    rows: slice = field(default_factory=lambda: slice(0, 0))   # its rows of ElectrodeNewton's facet arrays
     factor: float = 1.0               # whole electrode over the drawn weights
     results: dict = field(default_factory=dict)      # RESULT_KEYS of the last solve
 

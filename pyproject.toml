@@ -27,7 +27,7 @@ cudss = ["nvmath-python[cu12]"]
 # builds the wrapper against an installed MUMPS
 mumps = ["python-mumps"]
 # Intel MKL PARDISO through pydiso (MIT; MKL under the Intel Simplified Software License): x86-64 only, Linux / Windows
-# wheels pull MKL
+# wheels pull MKL; Python 3.12+ (on 3.11 pip finds no wheel: INSTALL.md step 1)
 pardiso = ["pydiso"]
 
 [tool.setuptools.dynamic]

@@ -72,6 +72,8 @@ below has a sub file; that of `open_sol/` itself covers `api/` and the CLI, that
   `**solvers.arpack_shift_invert.arpack_start(n, start)`.
 - A new allocation changes the memory estimate, a new amount of work the run-time estimate, in the same edit
   ("Estimates mirror the solver").
+- Code must run on Python 3.11: no 3.12-only syntax, library function or argument, and no `slice` as a dataclass
+  default, dict key or `lru_cache` argument (unhashable before 3.12).
 - cupy, scipy and every optional package are imported as "Import rules" says: open_sol must import without them.
 - A new, moved or removed module or a changed first docstring sentence outdates `structure_index.md`: write it with
   `python -m open_sol describe --update-index` (in the repository root), never by hand; self-test
