@@ -224,6 +224,9 @@ def install_hint(name) -> str:
     """How to install the wrapper of a host direct back end / library name."""
     if library_of(name) == 'mumps':
         return 'conda install -c conda-forge python-mumps (pip install python-mumps builds against an installed MUMPS)'
+    if sys.version_info < (3, 12):   # no pydiso wheel: pip would try to build 0.2.0 from source
+        return ('conda install -c conda-forge pydiso (the older 0.2.0; pip has no pydiso for Python 3.11), or make a new '
+                'environment with Python 3.12 (INSTALL.md step 1); x86-64 only')
     return ('pip install pydiso (Linux / Windows x86-64 wheels, pulls MKL) or conda install -c conda-forge pydiso; '
             'x86-64 only')
 

@@ -19,10 +19,10 @@ step 7b), and an optional one only when a model asks for it (step 7).
 
 ## 1. Create the environment
 
-Make an environment with Python 3.11 (open_sol needs 3.11 or newer; it is developed on 3.11.7) and activate it.
+Make an environment with Python 3.12 and activate it.
 
 ```bash
-conda create -n open_sol -c conda-forge python=3.11
+conda create -n open_sol -c conda-forge python=3.12
 ```
 
 ```bash
@@ -30,6 +30,18 @@ conda activate open_sol
 ```
 
 Activate it again (`conda activate open_sol`) in every new prompt before you use open_sol.
+
+**Which Python version.** open_sol needs 3.11 or newer. 3.12 is recommended, because the current pydiso (PARDISO, the
+fast processor solver of step 7b) exists for it from pip and from conda-forge. Everything else works on 3.11 too, only
+the two solver packages of step 7b are harder to get there:
+
+- pydiso: pip has no ready-made package for 3.11 (`pip install pydiso` tries to build an old one and fails), and
+  conda-forge has only the older 0.2.0. A short trial of 0.2.0 on Linux solved correctly; open_sol is otherwise tested
+  with 0.3.1.
+- python-mumps: from conda-forge only, pip needs 3.12 or newer.
+
+An environment you already have with 3.11 keeps working. For the current PARDISO make a new one with 3.12 (another name
+after `-n`) and repeat the steps there.
 
 ## 2. Essential packages
 
@@ -252,7 +264,8 @@ pip install pydiso
 conda install -c conda-forge pydiso
 ```
 
-The pip wheels (Linux, Windows; Python 3.12 or newer) pull MKL in, a large download. Check it (prints True):
+The pip wheels (Linux, Windows) pull MKL in, a large download. On Python 3.11 only the conda route works (step 1).
+Check it (prints True):
 
 ```bash
 python -c "from open_sol.solvers.host_direct import host_direct_available; print(host_direct_available('pardiso'))"
@@ -271,7 +284,7 @@ built on MKL (`conda install -c conda-forge "libblas=*=*mkl"`) shares MKL's thre
 
 ## Without conda: pip
 
-Needs Python 3.11 or newer (3.12 or newer for the ready-made pydiso). In the repository root, on Linux / macOS:
+Use Python 3.12 or newer (on 3.11 leave out `pydiso`: step 1). In the repository root, on Linux / macOS:
 
 ```bash
 python3 -m venv env

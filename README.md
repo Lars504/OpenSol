@@ -62,8 +62,8 @@ can also drive the solvers directly.
 
 Step-by-step conda setup (separate environment, optional cupy / GPU): `INSTALL.md`. In short:
 
-- Python 3.11. For the GPU backend an NVIDIA GPU with a CUDA toolkit / driver and cupy, whose wheel is
-  CUDA-specific: `pip install cupy-cuda12x` (CUDA 12) or `cupy-cuda11x`. Without cupy open_sol and the GUI still
+- Python 3.12 (3.11 works, PARDISO is harder to install there: `INSTALL.md` step 1). For the GPU backend an NVIDIA
+  GPU with a CUDA toolkit / driver and cupy, whose wheel is CUDA-specific: `pip install cupy-cuda12x` (CUDA 12) or `cupy-cuda11x`. Without cupy open_sol and the GUI still
   start: Solvers 'Run on' Automatic then picks the processor (CPU backend), and the physics types without a CPU
   backend are greyed out / refused by validation.
 - From the repository root: `pip install -e .` (extras: `cuda12` / `cuda11` = cupy, `gui` = PySide6 +
@@ -77,7 +77,7 @@ Step-by-step conda setup (separate environment, optional cupy / GPU): `INSTALL.m
   symmetric operator from 15 000. python-mumps (BSD wrapper of the
   CeCILL-C MUMPS library) is best installed from
   conda-forge; pydiso (MIT wrapper of Intel oneMKL, Intel Simplified Software License) runs on x86-64 only. Neither
-  is bundled or required (`INSTALL.md` step 6).
+  is bundled or required (`INSTALL.md` step 7b).
 - Without installing, run everything from the repository root (`python -m open_sol ...`); the example scripts put
   the root on `sys.path` themselves.
 - scipy is required: the CPU backend, the host direct solvers (Automatic `sparse_direct` = SuperLU for FDFD, NLFD,
