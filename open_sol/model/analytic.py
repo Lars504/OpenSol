@@ -7,7 +7,6 @@ import warnings
 
 import numpy as np
 
-from ..core.constants import TETRAHEDRON_MESH
 from .expressions import (ExpressionError, compile_expression, error_message, evaluate_parameters, evaluate_scalar,
                           referenced_names)
 
@@ -1491,6 +1490,7 @@ def line_plane(curve, parameters):
 def field_on_tetrahedra(spec, physics) -> bool:
     """Whether physics `name` runs on a tetrahedron mesh: line curves of its fields read the solution itself at the
     points of the line (Session.cut_line_profile), not the cells of a cut. False for an unknown physics or mesh."""
+    from ..core.constants import TETRAHEDRON_MESH
     try:
         return spec.mesh_of(physics).kind == TETRAHEDRON_MESH
     except KeyError:
