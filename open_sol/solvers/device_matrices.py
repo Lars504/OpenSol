@@ -201,3 +201,15 @@ def _check_symmetric(csr) -> None:
         if not abs(forward - backward) <= SYMMETRY_TOLERANCE * scale:
             raise ValueError(f'device_matrix(symmetric=True) needs a symmetric matrix (B^T = B): u^T B v - v^T B u = '
                              f'{abs(forward - backward):.3g}, |u| |B v| = {scale:.3g}')
+
+
+def host_product(matrix, vectors):
+    """matrix @ vectors of a scipy sparse matrix and host (n,) / (n, k) vectors; a real matrix applied to complex ones
+    through their float64 view (one real product of the interleaved Re / Im columns: scipy would cast the matrix values
+    to complex128 per product)."""
+    if np.iscomplexobj(matrix.data) or not np.iscomplexobj(vectors):
+        return matrix @ vectors
+    vectors = np.ascontiguousarray(vectors, dtype=np.complex128)
+    pairs = vectors.view(np.float64).reshape(vectors.shape[0], -1)   # row i: Re v_i0, Im v_i0, Re v_i1, ...
+    product = np.ascontiguousarray(matrix @ pairs, dtype=np.float64)
+    return product.view(np.complex128).reshape((matrix.shape[0],) + vectors.shape[1:])
