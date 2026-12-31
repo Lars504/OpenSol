@@ -1,8 +1,8 @@
 """Line profile result view both GUIs share (Qt gui.results_profile / canvas profile ROI, browser web.results_api):
 the profile choices (the drawn line, the line analytic curves), what a line curve's profile reads (fetch plan), the
-worker-side reads, the profile dicts of a fetched field / 3D segment / drawn line, the info text, the plot and the raw
-export. Qt-free; numpy only (a `session` argument is a model.session.Session on the worker thread)."""
-from ..model.analytic import (field_plane_height, is_segment_3d, line_curve, line_endpoints, line_plane,
+worker-side reads, the profile dicts of a fetched field / line of the solution / drawn line, the info text, the plot
+and the raw export. Qt-free; numpy only (a `session` argument is a model.session.Session on the worker thread)."""
+from ..model.analytic import (field_on_tetrahedra, is_segment_3d, line_curve, line_endpoints, line_plane,
                               snapshot_index, split_key)
 from ..model.expressions import error_message
 from ..model.interface_sampling import interface_line_profile, line_curve_field_keys, projected_info
@@ -20,6 +20,7 @@ PROFILE_CHOICE_TIP = ('The line drawn on the field view, or the line of an analy
 PROFILE_EMPTY = 'draw a profile line on a field first'
 NO_PROFILE = 'No line profile yet: use "Draw profile line" on a field.'
 NATIVE_PROFILE_SAMPLES = 20_000   # drawn line profiles (exact field cells): at most this many samples
+NO_STORED_PROFILE = '{}: the snapshot holds no profile of this line (compute again)'
 DISTANCE_AXIS = 'Distance along the line'
 
 
@@ -53,10 +54,11 @@ def _snapshot_moment(study, curve):
 
 def line_curve_fetch(curve, spec, parameters, study, default_plane):
     """What the profile of line curve `curve` reads from the session: a dict with 'kind'
-      'segment_snapshot' (index, moment): the 3D-segment profile a snapshot stored,
+      'segment_snapshot' (index, moment): the 3D-segment profile a snapshot stored, else of its kept solution,
       'segment' (key, start, end, sampling): Session.segment_profile of the current state,
       'state' (keys, plane, native): Session.field of each key (a z cut; default_plane when the curve has none),
-      'snapshot' (index, keys, moment, native): the snapshot fields;
+      'snapshot' (index, keys, moment, native): the snapshot fields; both with 'line' (start, end, None for an
+      interface curve) and 'plane': on tetrahedra read_line_curve reads the solution along it instead;
     and 'fetch_key' (what the read depends on: a repeated plan may reuse it). ProfileRefused when it cannot be read.
     parameters: the curve parameters; study: the study summary; spec: the document's (domain coordinates)."""
     name = curve.name
@@ -65,39 +67,47 @@ def line_curve_fetch(curve, spec, parameters, study, default_plane):
     common = (curve.name, curve.field, repr(curve.line), curve.interface, curve.projection, curve.sampling,
               repr(sorted(parameters.items())), snapshots)
     if is_segment_3d(curve.line):   # the 3D-segment form: sampled from the volume, or the snapshot's profile
+        start, end = _curve_ends(curve, parameters)
         if curve.snapshot is not None:
             try:
                 index, moment = _snapshot_moment(study, curve)
             except CURVE_ERRORS as exc:
                 raise ProfileRefused(f'{name}: snapshot: {error_message(exc)}') from None
-            return {'kind': 'segment_snapshot', 'index': index, 'moment': moment, 'curve': name,
-                    'fetch_key': (*common, index)}
-        try:
-            start, end = line_endpoints(curve.line, parameters)
-        except CURVE_ERRORS as exc:
-            raise ProfileRefused(f"Analytic curve '{name}': line: {error_message(exc)}", error=True) from None
+            return {'kind': 'segment_snapshot', 'index': index, 'moment': moment, 'curve': name, 'key': curve.field,
+                    'line': (start, end), 'plane': None, 'sampling': curve.sampling, 'fetch_key': (*common, index)}
         return {'kind': 'segment', 'key': curve.field, 'start': start, 'end': end, 'sampling': curve.sampling,
                 'fetch_key': common}
     # polar / spherical interface curves read the (r, angle) cells themselves (exact one-sided planes)
     native = bool(curve.interface) and spec.domain.coordinates != 'cartesian'
+    line = None if curve.interface else _curve_ends(curve, parameters)
+    try:
+        plane = line_plane(curve, parameters)
+    except CURVE_ERRORS as exc:
+        raise ProfileRefused(f"Analytic curve '{name}': plane: {error_message(exc)}", error=True) from None
     if curve.snapshot is None:
-        try:
-            plane = line_plane(curve, parameters)
-        except CURVE_ERRORS as exc:
-            raise ProfileRefused(f"Analytic curve '{name}': plane: {error_message(exc)}", error=True) from None
         plane = default_plane if plane is None else plane   # always a z cut (or mid-height)
-        return {'kind': 'state', 'keys': keys, 'plane': plane, 'native': native, 'fetch_key': (*common, repr(plane))}
+        return {'kind': 'state', 'keys': keys, 'plane': plane, 'native': native, 'line': line,
+                'fetch_key': (*common, repr(plane))}
     stored = (study or {}).get('stored_fields') or []
     try:
         index, moment = _snapshot_moment(study, curve)
         missing = [key for key in keys if key not in stored
-                   and not snapshot_solution(study, split_key(key, 'physics.component')[0], index, False)]
+                   and not snapshot_solution(study, split_key(key, 'physics.component')[0], index, False)
+                   and not field_on_tetrahedra(spec, split_key(key, 'physics.component')[0])]   # its profile is stored
         if missing:
             raise ValueError(f"{', '.join(missing)} not stored in snapshots (stored: {', '.join(stored) or 'none'})")
     except CURVE_ERRORS as exc:
         raise ProfileRefused(f'{name}: snapshot: {error_message(exc)}') from None
-    return {'kind': 'snapshot', 'index': index, 'keys': keys, 'moment': moment, 'native': native,
-            'fetch_key': (*common, index)}
+    return {'kind': 'snapshot', 'index': index, 'keys': keys, 'moment': moment, 'native': native, 'line': line,
+            'plane': plane, 'curve': name, 'fetch_key': (*common, index, repr(plane))}
+
+
+def _curve_ends(curve, parameters) -> tuple:
+    """line_endpoints of a line curve; ProfileRefused (error) when they do not evaluate."""
+    try:
+        return line_endpoints(curve.line, parameters)
+    except CURVE_ERRORS as exc:
+        raise ProfileRefused(f"Analytic curve '{curve.name}': line: {error_message(exc)}", error=True) from None
 
 
 # ---- worker reads ----
@@ -115,35 +125,68 @@ def session_segment_profile(session, field_key, start, end, sampling='nearest'):
 
 
 def read_line_curve(session, plan):
-    """Worker read of a line_curve_fetch plan: [FieldData] per key ('state' / 'snapshot') or the LineProfile
-    ('segment'; 'segment_snapshot': None when the snapshot holds none of this line)."""
-    from ..model.session import read_snapshot_field
+    """Worker read of a line_curve_fetch plan: a LineProfile of the solution ('segment'; 'segment_snapshot'; 'state' /
+    'snapshot' of a field on tetrahedra), [FieldData] per key, or None when a snapshot has nothing of this line."""
+    from ..model.session import read_snapshot_field, read_snapshot_line
     kind = plan['kind']
     if kind == 'segment_snapshot':
-        return session.snapshots[plan['index']].segments.get(plan['curve'])
+        return read_snapshot_line(session, plan['index'], plan['curve'], plan['key'], *plan['line'],
+                                  sampling=plan['sampling'])
     if kind == 'segment':
         return session_segment_profile(session, plan['key'], plan['start'], plan['end'], plan['sampling'])
     if kind == 'state':
+        if plan['line'] is not None:
+            physics, component = split_key(plan['keys'][0], 'physics.component')
+            profile = session.cut_line_profile(component, *plan['line'], physics=physics, plane=plan['plane'])
+            if profile is not None:
+                return profile
         return [session_field(session, key, plan['plane'], plan['native']) for key in plan['keys']]
     if kind == 'snapshot':
+        if plan['line'] is not None:
+            profile = read_snapshot_line(session, plan['index'], plan['curve'], plan['keys'][0], *plan['line'],
+                                         plane=plan['plane'])
+            if profile is not None:
+                return profile
+            snapshot, key = session.snapshots[plan['index']], plan['keys'][0]
+            if plan['plane'] is not None or (key not in snapshot.fields
+                                             and split_key(key, 'physics.component')[0] not in snapshot.solutions):
+                return None
         fields = [read_snapshot_field(session, plan['index'], key) for key in plan['keys']]
         whole = plan['native'] and all(field_data.keeps_cells for field_data in fields)
         return [field_data.native_cells() if whole else field_data for field_data in fields]
     raise ValueError(f'unknown line profile read {kind!r}')
 
 
+def drawn_line_solution(session, field_key, plane, index, start, end):
+    """Worker read of a line drawn over a cut of a session field: the LineProfile of the solution itself (start / end
+    [m] in the axes of the plane; index: of its snapshot, None = the current state), None where only the shown cut can
+    be read (another mesh than tetrahedra: it holds the cells; a snapshot without a kept solution)."""
+    physics, component = split_key(field_key, 'physics.component')
+    if index is None:
+        return session.cut_line_profile(component, start, end, physics=physics, plane=plane)
+    if physics not in session.snapshots[index].solutions:
+        return None
+    with session.restored_snapshot(index, [physics]):
+        return session.cut_line_profile(component, start, end, physics=physics, plane=plane)
+
+
 # ---- profile dicts ----
 def curve_profile(spec, curve, parameters, fields, moment=None, mid_run=False, mesh=''):
-    """Profile dict of fetched fields (line_curve_field_keys order) along line curve `curve` (moment: its snapshot
-    text) with its analytic curve ('analytic' (x, y), or 'error'); ProfileRefused (error) when the line or interface
-    fails. spec: the document's (interface selections)."""
+    """Profile dict of what read_line_curve gave (fields in line_curve_field_keys order, or the LineProfile of a line
+    in a z cut of tetrahedra) along line curve `curve` (moment: its snapshot text) with its analytic curve ('analytic'
+    (x, y), or 'error'); ProfileRefused (error) when the line or interface fails, (info) for None. spec: the document's
+    (interface selections)."""
     name = curve.name
-    field_data, info = fields[0], fields[0].info
-    try:
-        start, end = line_endpoints(curve.line, parameters)
-    except CURVE_ERRORS as exc:
-        raise ProfileRefused(f"Analytic curve '{name}': line: {error_message(exc)}", error=True) from None
-    if curve.interface:   # one-sided samples of the interface selection (igor 1.8)
+    if fields is None:
+        raise ProfileRefused(NO_STORED_PROFILE.format(name))
+    start, end = _curve_ends(curve, parameters)
+    field_data = fields[0] if isinstance(fields, list) else None
+    info = fields.info if field_data is None else field_data.info
+    if field_data is None:
+        distance, samples, plane = fields.distance, fields.values, ('z', fields.start[2])
+    else:
+        plane = getattr(field_data, 'plane', None)
+    if field_data is not None and curve.interface:   # one-sided samples of the interface selection (igor 1.8)
         try:
             distance, samples, _ = interface_line_profile(
                 spec, parameters, curve.interface, field_data, start, end,
@@ -152,14 +195,15 @@ def curve_profile(spec, curve, parameters, fields, moment=None, mid_run=False, m
             raise ProfileRefused(f"Analytic curve '{name}': interface: {error_message(exc)}", error=True) from None
         if curve.projection:
             info = projected_info(info, curve.projection)
-    else:
+    elif field_data is not None:
         distance, samples, _, _ = line_profile(field_data.values, field_data.extent, start, end,
                                                field_data.x_centers, field_data.y_centers)
     profile = {'distance': distance, 'values': samples, 'info': info, 'start': start, 'end': end, 'curve': name,
-               'plane': getattr(field_data, 'plane', None), 'snapshot': moment,
-               'resampled': field_data.native_shape is not None, 'mid_run': mid_run, 'mesh': mesh}
+               'plane': plane, 'snapshot': moment, 'mid_run': mid_run, 'mesh': mesh,
+               'resampled': field_data is not None and field_data.native_shape is not None}
     try:
-        profile['analytic'] = line_curve(curve.expression, parameters, start, end, z=field_plane_height(field_data))
+        profile['analytic'] = line_curve(curve.expression, parameters, start, end,
+                                         z=None if plane is None else float(plane[1]))
     except CURVE_ERRORS as exc:
         profile['error'] = f"Analytic curve '{name}': {error_message(exc)}"
     return profile
@@ -169,7 +213,7 @@ def segment_profile(curve, segment, parameters, mid_run=False, moment=None):
     """Profile dict of a session.LineProfile of line curve `curve` (3D segment; moment: its snapshot text) with its
     analytic curve; ProfileRefused (info) when segment is None (a snapshot of a run before the curve existed)."""
     if segment is None:
-        raise ProfileRefused(f'{curve.name}: the snapshot holds no profile of this line (compute again)')
+        raise ProfileRefused(NO_STORED_PROFILE.format(curve.name))
     profile = {'distance': segment.distance, 'values': segment.values, 'info': segment.info,
                'start': segment.start, 'end': segment.end, 'curve': curve.name, 'plane': None, 'snapshot': moment,
                'axes': ('x', 'y', 'z'), 'resampled': False, 'mid_run': mid_run}
@@ -180,17 +224,21 @@ def segment_profile(curve, segment, parameters, mid_run=False, moment=None):
     return profile
 
 
-def drawn_line_profile(field_data, start, end, mid_run=False, mesh='', display=None):
+def drawn_line_profile(field_data, start, end, mid_run=False, mesh='', display=None, solution=None):
     """Profile dict along a line drawn over field_data (start / end [m] in its (u, v) axes): the field's own cells
-    (never a decimated display grid; viz.common.line_profile over the display extent, as the canvas shows it).
+    (never a decimated display grid; viz.common.line_profile over the display extent, as the canvas shows it), or
+    solution, the drawn_line_solution of tetrahedra.
     display: its display_grid (values, extent, native) when the caller holds it (the Qt canvas, per drag move)."""
-    _values, extent, native = display_grid(field_data) if display is None else display
-    values, centres = ((native.values, (native.x_centers, native.y_centers)) if native is not None
-                       else (field_data.values, (None, None)))
-    distance, samples = line_profile(values, extent, start, end, *centres, max_samples=NATIVE_PROFILE_SAMPLES)[:2]
+    if solution is not None:
+        distance, samples = solution.distance, solution.values
+    else:
+        _values, extent, native = display_grid(field_data) if display is None else display
+        values, centres = ((native.values, (native.x_centers, native.y_centers)) if native is not None
+                           else (field_data.values, (None, None)))
+        distance, samples = line_profile(values, extent, start, end, *centres, max_samples=NATIVE_PROFILE_SAMPLES)[:2]
     return {'distance': distance, 'values': samples, 'info': field_data.info,
             'start': tuple(float(value) for value in start), 'end': tuple(float(value) for value in end),
-            'resampled': getattr(field_data, 'native_shape', None) is not None,
+            'resampled': solution is None and getattr(field_data, 'native_shape', None) is not None,
             'plane': getattr(field_data, 'plane', None), 'axes': tuple(getattr(field_data, 'axes', ('x', 'y'))),
             'mid_run': mid_run, 'mesh': mesh}
 

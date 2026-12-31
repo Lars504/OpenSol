@@ -3297,11 +3297,17 @@ def _model_arrays_estimate(spec, registry, mesh, present_types, names=None, park
     if mesh.kind == TETRAHEDRON_MESH and isinstance(spec.study.cut_samples, int):
         from ..fem.domain3d import cut_plane_bytes
         cut_bytes = cut_plane_bytes((1 + len(spec.study.stored_cuts)) * spec.study.cut_samples ** 2)
+    line_bytes = 0
+    if mesh.kind == TETRAHEDRON_MESH:
+        from ..fem.domain3d import line_curve_bytes
+        line_bytes = line_curve_bytes(sum(names is None or str(curve.field).partition('.')[0] in names
+                                          for curve in spec.analytic_curves if curve.target == 'line'))
     return MemoryEstimate.from_items((
         (f'material arrays ({len(arrays)} x float32)', FLOAT32_BYTES * len(arrays) * n_cells),
         (f'state-dependent material updates ({n_updates})', (FLOAT32_BYTES + BOOL_BYTES) * n_updates * n_cells),
         (f'coupling transfer arrays ({n_couplings}, approximate)', FLOAT32_BYTES * n_couplings * n_cells),
-    ), host_items=(('pictures of the cut planes (study cut_samples, upper bound)', cut_bytes),), run_items=(
+    ), host_items=(('pictures of the cut planes (study cut_samples, upper bound)', cut_bytes),
+                   ('line curves (sample points and profiles, upper bound)', line_bytes)), run_items=(
         (f'fixed-point field copies ({n_monitored} x float32, upper bound)', FLOAT32_BYTES * n_monitored * n_cells),
         (f'solution-feedback field copies ({n_feedback} x float32, upper bound)',
          FLOAT32_BYTES * n_feedback * n_cells),

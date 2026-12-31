@@ -1487,6 +1487,16 @@ def line_plane(curve, parameters):
     return None if curve.plane is None else ('z', evaluate_scalar(curve.plane, parameters))
 
 
+def field_on_tetrahedra(spec, physics) -> bool:
+    """Whether physics `name` runs on a tetrahedron mesh: line curves of its fields read the solution itself at the
+    points of the line (Session.cut_line_profile), not the cells of a cut. False for an unknown physics or mesh."""
+    from ..core.constants import TETRAHEDRON_MESH
+    try:
+        return spec.mesh_of(physics).kind == TETRAHEDRON_MESH
+    except KeyError:
+        return False
+
+
 def snapshot_index(snapshot, labels):
     """Index into the snapshots (labels: one per snapshot, None for time snapshots) of a line curve's `snapshot`: an
     int (negative from the end) or a label, matched whole or by its text before ':' (e.g. 'resonance 2'), else by

@@ -610,7 +610,7 @@ def _snapshot_entries(snapshot, prefix, arrays, digests):
     """Metadata entry {time, label, live, fields, cuts, segments} of one Snapshot; its arrays go into arrays under
     prefix."""
     segments = {}
-    for name, profile in snapshot.segments.items():   # 3D-segment line profiles: arrays under prefix segment/<name>/
+    for name, profile in snapshot.segments.items():   # line profiles: arrays under prefix segment/<name>/
         segment_prefix = f'{prefix}segment/{_npz_name_part(name)}/'
         arrays[segment_prefix + 'distance'] = np.asarray(profile.distance, dtype=np.float64)
         arrays[segment_prefix + 'values'] = np.asarray(profile.values, dtype=np.float64)

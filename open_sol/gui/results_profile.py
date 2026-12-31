@@ -124,7 +124,7 @@ class ProfileTabMixin:
         curve = self._document.spec.analytic_curve(name)
         try:
             profile = curve_profile(self._document.spec, curve, self._curve_parameters(), fields, moment, mid_run,
-                                    self._field_mesh(fields[0]))
+                                    self._field_mesh(fields[0] if isinstance(fields, list) else fields))
         except ProfileRefused as refused:
             self._show_profile_refusal(refused)
             return

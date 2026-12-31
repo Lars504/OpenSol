@@ -1,5 +1,6 @@
 """TetrahedraAccess: the FieldAccess of tetrahedron-mesh Session views (renderers provide
-sample(component, points); host numpy reads on the mesh's sample lattice, quadrature-point derived values)."""
+sample(component, points); host numpy reads on the mesh's sample lattice, quadrature-point derived values). Lines
+are read at their own points (TetrahedronDomain.line_points)."""
 import math
 from dataclasses import replace
 
@@ -11,7 +12,6 @@ from .field_access import ElementAccess, cut_plane, evaluated_points as _evaluat
 from .field_data import COORDINATE_AXES, PLANE_AXES, FieldData, LineProfile, VolumeData
 from .interface_sampling import interface_selection
 
-TETRAHEDRA_PROFILE_SAMPLES = 100_000   # segment_profile: largest number of samples
 # evaluate(): quadrature degree (27 points per element: exact for |E|^2 of quadratic Nedelec elements) and elements per
 # renderer sample call (bounds the (points, 20, 3) basis temporaries of a sample)
 TETRAHEDRA_DERIVED_DEGREE = 4
@@ -19,8 +19,8 @@ TETRAHEDRA_DERIVED_CHUNK = 2048
 
 
 class TetrahedraAccess(ElementAccess):
-    """Tetrahedron meshes: cuts, volumes and profiles sampled by the renderer on the mesh's sample lattice; derived
-    values at quadrature points of the window elements."""
+    """Tetrahedron meshes: cuts and volumes sampled by the renderer on the mesh's sample lattice, lines at their own
+    points; derived values at quadrature points of the window elements."""
 
     def window_shape(self):
         """The sample lattice (the cells of its 3D reads)."""
@@ -121,21 +121,25 @@ class TetrahedraAccess(ElementAccess):
                          plane=(axis, float(centres[index])), axes=PLANE_AXES[axis], mesh=self.domain.mesh_name)
 
     def segment_profile(self, physics, component, start, end, sampling):
-        """The field at points spaced half a sample-lattice step (at least 2, at most TETRAHEDRA_PROFILE_SAMPLES), NaN
-        outside the window."""
+        """The solution at the points of TetrahedronDomain.line_points: each element's own shape functions, on a face
+        the upper side; NaN outside the window and the mesh. sampling changes nothing here."""
         renderer = self.view.renderer(physics)
-        length = math.dist(start, end)
-        spacing = min(float(centres[1] - centres[0]) for centres in self.domain.sample_centres)
-        count = int(min(TETRAHEDRA_PROFILE_SAMPLES, max(2, math.ceil(2.0 * length / spacing) + 1)))
-        distance = np.linspace(0.0, length, count)
-        fractions = distance / length if length > 0.0 else np.zeros(count)
-        points = np.asarray(start) + fractions[:, None] * (np.asarray(end) - np.asarray(start))
-        values = np.asarray(renderer.sample(component, points), dtype=np.float64)
-        outside = ~self.domain.mesh.in_window(points)
-        values[outside] = np.nan
-        points[outside] = np.nan
-        return LineProfile(physics, component, distance, values, tuple(points.T.copy()), start, end,
+        distance, points = self.domain.line_points(start, end)
+        values = np.array(renderer.sample(component, points), dtype=np.float64)
+        centres = np.where(self.domain.mesh.in_window(points)[:, None], points, np.nan)
+        values[np.isnan(centres[:, 0])] = np.nan
+        return LineProfile(physics, component, distance, values, tuple(centres.T.copy()), start, end,
                            self.field_info(physics, component), self.view.time, renderer.time_label())
+
+    def cut_line_profile(self, physics, component, start, end, plane):
+        """segment_profile along the line, at exactly the position of the plane (the cuts of field() lie on the nearest
+        lattice plane)."""
+        axis, position = cut_plane(plane, self.domain.size_z)
+        ends = []
+        for point in (start, end):
+            coordinates = dict(zip(PLANE_AXES[axis], point), **{axis: position})
+            ends.append(tuple(float(coordinates[name]) for name in COORDINATE_AXES))
+        return self.segment_profile(physics, component, *ends, 'nearest')
 
     def volume(self, physics, component):
         """The sample lattice, one z plane at a time."""

@@ -1,9 +1,10 @@
 """TetrahedronDomain: the Domain of a 'tetrahedra' mesh: TetrahedronMesh + per-element MaterialGrid
 (shape (n_elements,)) on the run backend, plus the uniform sample lattice over the window that the Session's 3D reads
-(cut planes, volumes, cut positions) sample fields on, and finer points of single cut planes for pictures
-(cut_points). Tensor-only accessors (cell_widths, physical_window, ...) do not
+(cut planes, volumes, cut positions) sample fields on, finer points of single cut planes for pictures (cut_points) and
+the points of lines (line_points). Tensor-only accessors (cell_widths, physical_window, ...) do not
 exist here: physics using them are refused by PhysicsType.grids."""
 import hashlib
+import math
 
 import numpy as np
 
@@ -11,7 +12,7 @@ from ..core import host_memory
 from ..core.constants import DTYPE, TETRAHEDRON_MESH
 from ..core.material_grid import MaterialGrid
 from ..core.metric import CARTESIAN
-from .sampling3d import PointLocator3D
+from .sampling3d import PointLocator3D, upper_side
 
 SAMPLES_PER_LONGEST_SIDE = 96   # sample lattice of the Session's 3D reads: points along the longest window side
 _MIN_SAMPLES = 8                # ... at least this many along every axis
@@ -21,6 +22,8 @@ LOCATE_CACHE_POINTS = SAMPLES_PER_LONGEST_SIDE ** 3   # located points kept per 
 CUT_CHUNK_POINTS = 1 << 16
 CUT_KEPT_BYTES = 56
 CUT_WORK_BYTES = 2800
+LINE_SAMPLES = 4000             # line_points: largest number along one line (as profiles of tensor grids)
+_LINES_KEPT = 64                # ... lines kept per domain, each at most LINE_SAMPLES x CUT_KEPT_BYTES
 _CUT_MEMORY_SHARE = 0.25        # of the available host memory: the kept planes together
 
 
@@ -38,6 +41,12 @@ def cut_plane_bytes(points) -> int:
     """Host bytes at the peak of cut planes of `points` picture points together: what stays, one field's values and
     double-precision work, one chunk's location and sampling."""
     return (CUT_KEPT_BYTES + 12) * points + CUT_WORK_BYTES * min(points, CUT_CHUNK_POINTS)
+
+
+def line_curve_bytes(lines) -> int:
+    """Host bytes of `lines` line curves at LINE_SAMPLES points: the kept points of line_points and one stored profile
+    (distance, value and three coordinates per point, float64)."""
+    return lines * LINE_SAMPLES * (CUT_KEPT_BYTES + 5 * 8)
 
 
 class TetrahedronDomain:
@@ -63,8 +72,8 @@ class TetrahedronDomain:
         lengths = np.linalg.norm(mesh.points[mesh.edges[:, 1]] - mesh.points[mesh.edges[:, 0]], axis=1)
         self.dx = float(lengths.min())   # smallest element edge [m]
         self.edge_range = (float(lengths.min()), float(lengths.max()))
-        # float64 uniform sample centres per axis over the window [m]: line curves and other results read fields there,
-        # so no display setting changes them
+        # float64 uniform sample centres per axis over the window [m]: field summaries, saved cuts and run comparisons
+        # read fields there, so no display setting changes them (lines: line_points)
         self.sample_centres = self._centres(SAMPLES_PER_LONGEST_SIDE)
         self._coordinate_cache = {}
         self._locator = None
@@ -74,7 +83,8 @@ class TetrahedronDomain:
         self._planes = {}          # (axis, index) -> read-only flat (p, 3) lattice plane points (sample_plane)
         self._plane_points = 0     # points held in _planes
         self._cut_planes = {}      # (axis, index, samples) -> (chunks of points, shape) of cut_points, last used last
-        self._cut_located = {}     # id(chunk) -> (chunk, its locate())
+        self._cut_located = {}     # id(chunk or points of a line) -> (that array, its elements and reference)
+        self._lines = {}           # (start, end) -> (distance, points) of line_points, last used last
 
     def _centres(self, samples) -> tuple:
         sizes = self.size_x, self.size_y, self.size_z
@@ -134,7 +144,7 @@ class TetrahedronDomain:
     def locate(self, points) -> tuple:
         """(elements (p,) int64, -1 outside; reference coordinates (p, 3)) of points (p, 3) [m], read-only arrays
         remembered per point set (lattice planes come again for every component) up to LOCATE_CACHE_POINTS; a read-only
-        array seen before (sample_plane) is matched by identity (no hash)."""
+        array seen before (sample_plane, cut_points, line_points) is matched by identity (no hash)."""
         chunk = self._cut_located.get(id(points))
         if chunk is not None and chunk[0] is points:
             return chunk[1]
@@ -213,6 +223,42 @@ class TetrahedronDomain:
             self._cut_located.update({id(chunk): (chunk, located) for chunk, located in chunks})
             held = tuple(chunk for chunk, _ in chunks), shape
         self._cut_planes[key] = held
+        return held
+
+    def line_points(self, start, end) -> tuple:
+        """(distance from start [m] (n,), points (n, 3) [m]), read-only, uniform along the line start -> end: half a
+        step of the sample lattice apart, closer where the window elements it meets are smaller (at least
+        two points over the smallest extent of one along the line), at most LINE_SAMPLES. Located
+        once and kept per line, as locate() then gives them; a point that several elements
+        hold: the upper side (sampling3d.upper_side)."""
+        key = tuple(float(value) for point in (start, end) for value in point)
+        held = self._lines.pop(key, None)
+        if held is None:
+            start, end = np.array(key[:3]), np.array(key[3:])
+            length = math.dist(start, end)
+            spacing, samples = min(float(centres[1] - centres[0]) for centres in self.sample_centres) / 2.0, 0
+            along = (end - start) / length
+            while True:
+                wanted = min(LINE_SAMPLES, max(2, math.ceil(length / spacing - 1e-9) + 1))
+                if wanted <= samples:
+                    break
+                samples = wanted
+                distance = np.linspace(0.0, length, samples)
+                points = start + (distance / length)[:, None] * (end - start)
+                elements, reference = self.point_locator().locate(points)
+                met = np.unique(elements[self.mesh.in_window(points) & (elements >= 0)])
+                if samples == LINE_SAMPLES or not met.size:
+                    break
+                extents = np.ptp(self.mesh.points[self.mesh.tets[met]] @ along, axis=1)
+                spacing = min(spacing, float(extents.min()) / 2.0)
+            located = upper_side(self.mesh, points, elements, reference)
+            for array in (distance, points, *located):
+                array.flags.writeable = False
+            while len(self._lines) >= _LINES_KEPT:
+                del self._cut_located[id(self._lines.pop(next(iter(self._lines)))[1])]
+            self._cut_located[id(points)] = (points, located)
+            held = distance, points
+        self._lines[key] = held
         return held
 
     def _make_room(self, shape, samples):
