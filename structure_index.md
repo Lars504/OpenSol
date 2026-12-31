@@ -8,48 +8,48 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - open_sol/api/: lines 60-75
 - open_sol/app_state/: lines 77-130
 - open_sol/circuit/: lines 132-146
-- open_sol/core/: lines 148-234
-- open_sol/coupling/: lines 236-314
-- open_sol/fem/: lines 316-431
-- open_sol/gui/: lines 433-469
-- open_sol/io/: lines 471-480
-- open_sol/laser/: lines 482-489
-- open_sol/materials/: lines 491-560
-- open_sol/mesh_study/: lines 562-572
-- open_sol/method_compare/: lines 574-583
-- open_sol/model/: lines 585-749
-- open_sol/photonic_circuit/: lines 751-770
-- open_sol/photonic_link/: lines 772-786
-- open_sol/physics/: lines 788-792
-- open_sol/physics/acoustics/: lines 794-847
-- open_sol/physics/ale/: lines 849-855
-- open_sol/physics/em/: lines 857-1009
-- open_sol/physics/em/solvers/: lines 1011-1035
-- open_sol/physics/em3d/: lines 1037-1134
-- open_sol/physics/eme/: lines 1136-1157
-- open_sol/physics/fluid/: lines 1159-1190
-- open_sol/physics/heat/: lines 1192-1236
-- open_sol/physics/magnetic/: lines 1238-1404
-- open_sol/physics/mechanics/: lines 1406-1697
-- open_sol/physics/membrane/: lines 1699-1735
-- open_sol/physics/migration/: lines 1737-1745
-- open_sol/physics/moisture/: lines 1747-1755
-- open_sol/physics/nlfd/: lines 1757-1790
-- open_sol/physics/particles/: lines 1792-1800
-- open_sol/physics/pde/: lines 1802-1814
-- open_sol/physics/potential/: lines 1816-1909
-- open_sol/physics/semiconductor/: lines 1911-1983
-- open_sol/physics/species/: lines 1985-1994
-- open_sol/physics/superfluid/: lines 1996-2126
-- open_sol/plane_wave/: lines 2128-2134
-- open_sol/quantum/: lines 2136-2153
-- open_sol/quantum_well/: lines 2155-2162
-- open_sol/rcwa/: lines 2164-2173
-- open_sol/solvers/: lines 2175-2204
-- open_sol/thin_film/: lines 2206-2212
-- open_sol/times_report/: lines 2214-2222
-- open_sol/viz/: lines 2224-2243
-- open_sol/web/: lines 2245-2284
+- open_sol/core/: lines 148-235
+- open_sol/coupling/: lines 237-315
+- open_sol/fem/: lines 317-432
+- open_sol/gui/: lines 434-470
+- open_sol/io/: lines 472-481
+- open_sol/laser/: lines 483-490
+- open_sol/materials/: lines 492-561
+- open_sol/mesh_study/: lines 563-573
+- open_sol/method_compare/: lines 575-584
+- open_sol/model/: lines 586-751
+- open_sol/photonic_circuit/: lines 753-772
+- open_sol/photonic_link/: lines 774-788
+- open_sol/physics/: lines 790-794
+- open_sol/physics/acoustics/: lines 796-849
+- open_sol/physics/ale/: lines 851-857
+- open_sol/physics/em/: lines 859-1011
+- open_sol/physics/em/solvers/: lines 1013-1037
+- open_sol/physics/em3d/: lines 1039-1136
+- open_sol/physics/eme/: lines 1138-1159
+- open_sol/physics/fluid/: lines 1161-1192
+- open_sol/physics/heat/: lines 1194-1238
+- open_sol/physics/magnetic/: lines 1240-1406
+- open_sol/physics/mechanics/: lines 1408-1699
+- open_sol/physics/membrane/: lines 1701-1737
+- open_sol/physics/migration/: lines 1739-1747
+- open_sol/physics/moisture/: lines 1749-1757
+- open_sol/physics/nlfd/: lines 1759-1792
+- open_sol/physics/particles/: lines 1794-1802
+- open_sol/physics/pde/: lines 1804-1816
+- open_sol/physics/potential/: lines 1818-1911
+- open_sol/physics/semiconductor/: lines 1913-1985
+- open_sol/physics/species/: lines 1987-1996
+- open_sol/physics/superfluid/: lines 1998-2128
+- open_sol/plane_wave/: lines 2130-2136
+- open_sol/quantum/: lines 2138-2155
+- open_sol/quantum_well/: lines 2157-2164
+- open_sol/rcwa/: lines 2166-2175
+- open_sol/solvers/: lines 2177-2206
+- open_sol/thin_film/: lines 2208-2214
+- open_sol/times_report/: lines 2216-2224
+- open_sol/viz/: lines 2226-2245
+- open_sol/web/: lines 2247-2286
 
 ## open_sol/
 
@@ -195,6 +195,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `maxwell_stress.py`: Maxwell-stress force densities of a field pair (F, G) = (H, B) magnetic or (E, D) electric on a tensor grid, a triangle or a tetrahedron mesh, real instantaneous or complex peak phasors (xp-generic: numpy / cupy arrays of the field's own ...
 - `memory_estimate.py`: CPU memory estimates made before a build (E8): MemoryEstimate, combine and the shared per-cell counters
 - `memory_guard.py`: The memory guards of the direct factors during a run and their override: with solver_defaults.memory_check 'warning' (guards_overridden, entered by run_study) a factor whose library expects it to be too large starts with a warning.
+- `memory_shortage.py`: NotEnoughMemoryError: common base of every refusal or failure for which too little memory (host RAM or GPU) is the only reason; MemoryShortage: its numbers as run records keep them
 - `mesh.py`: Physics-neutral non-uniform meshing with geometry-aware refinement (cell spacings for any solver).
 - `metric.py`: Coordinate metric of the 2D window (numpy only, GUI-thread safe): the Domain's in-plane grid (Coordinates: Cartesian or polar) times the solve's out-of-plane reduction (planar or axisymmetric) gives exact, separable face areas, physical ...
 - `mirror.py`: Mirror planes on the window edge (symmetry 2.5): the model's mirror faces, the image sign of a field component, the total factor of a selection touching a plane, TFSF boxes opening onto a plane, the unfolded copy of a field and the ...
@@ -610,6 +611,7 @@ Generated from the module docstrings (first sentence each) by `python -m open_so
 - `describe_brief.py`: Short views of the API reference (describe(topic, brief=True), and what the command shows of a long text): one line per part of a topic, params by name with unit and default, and without a topic every topic in one line.
 - `describe_goals.py`: The chapter 'goals' of the API reference: which physics type, study and features belong together for a goal ('how long does a vortex stay'), one table per family of goals, every name checked against the registry.
 - `describe_search.py`: Looking things up in the API reference without its exact topic name: a bare or partial name ('flux_monitor', 'heat.convection.h'), a name spelled otherwise, or words ('vortex trap light'), ranked over names, labels, help texts, result ...
+- `describe_solvers.py`: describe <physics type>.solvers: the solver roles of one physics type, what Automatic picks and when, and the solver types with the back ends each role takes; all of it read from the registry (SolverRole, SolverType, solver_misfit).
 - `describe_tools.py`: The Python tools of the package for describe: every name that a scripting package exports (its __all__), with signature and docstring, read from the source text: no package is imported and no list of names is kept here.
 - `edge_cells.py`: Cells of a 2D grid that the outline of a drawn object may cross, found from the outlines alone, and the material at the fine samples of such cells: all samples of any other cell share one material, so one of them is enough ...
 - `estimates.py`: One model's CPU estimate sequence (ModelEstimates): parameters and geometry resolved once, the used meshes, the memory estimate fitted to the budgets (plain roles), and the run-time estimates; a stage that raised keeps its message ...
