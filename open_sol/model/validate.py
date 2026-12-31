@@ -1843,7 +1843,8 @@ class _Validator:
             text = (f'estimated GPU memory {format_bytes(estimate.device_peak)} at the peak (build peak '
                     f'{format_bytes(estimate.gpu_build_peak)}, {format_bytes(estimate.gpu_steady + estimate.gpu_run)} '
                     f'while running{external}) '
-                    f"{'exceeds' if over else 'is close to'} the GPU budget {format_bytes(budget)}; held at the peak "
+                    f"{'exceeds' if over else 'is close to'} the GPU budget {format_bytes(budget)} "
+                    f'({_count_basis(self.vctx.meshes.values())}); held at the peak '
                     f'by {_memory_steps_text(estimate.peak_items(), 3)} ({_SOLVE_FLOW_HINT}). '
                     f'Reduce the cell count (mesh cell size, domain size), DFT / far-field boxes or their '
                     f'n_wavelengths, close other GPU programs, or set the Solvers memory_check to warning (GUI: '
@@ -1851,10 +1852,11 @@ class _Validator:
             (over_issue if over else self.warning)(path, text + (override if over else ''))
         if host_close:
             over = verdict.host_over
-            (over_issue if over else self.warning)(path, _host_memory_text(estimate, host_budget, self.spec)
+            (over_issue if over else self.warning)(path, _host_memory_text(estimate, host_budget, self.spec,
+                                                                     self.vctx.meshes.values())
                                                    + (override if over else ''))
         elif host_large:
-            self.warning(path, _host_memory_text(estimate, None, self.spec))
+            self.warning(path, _host_memory_text(estimate, None, self.spec, self.vctx.meshes.values()))
 
     def _check_refinement(self, path, index, refinement, element_kind=None):
         """One mesh refinement; element_kind 'triangles' / 'tetrahedra': a maximum element size (no per-axis sizes,
@@ -2631,7 +2633,7 @@ class _Validator:
                     f'{_memory_steps_text(estimate.peak_items())}); narrow the sweep range or reduce the cell '
                     f'count{pending}'), level
         if self.host_budget is not None and estimate.host > self.host_budget:
-            text = _host_memory_text(estimate, self.host_budget, self.spec)
+            text = _host_memory_text(estimate, self.host_budget, self.spec, meshes.values())
             return f'{text}; or narrow the sweep range{pending}', level
         return None
 
@@ -3279,16 +3281,27 @@ def _memory_override_text(spec):
     return text + '; model_check does not cover it'
 
 
-def _host_memory_text(estimate, host_budget, spec):
-    """Issue text of a large host estimate, judged against the available RAM host_budget (None: unknown)."""
+def _count_basis(meshes) -> str:
+    """What the memory numbers of the used mesh estimates are counted on, for a memory text."""
+    if any(awaits_built_mesh(mesh) for mesh in meshes):
+        return 'estimated before the mesh is built'
+    if any(getattr(mesh, 'counts_built', False) for mesh in meshes):
+        return 'counted on the real mesh'
+    return 'counted on the grid'
+
+
+def _host_memory_text(estimate, host_budget, spec, meshes):
+    """Issue text of a large host estimate of the used mesh estimates `meshes`, judged against the available RAM
+    host_budget (None: unknown)."""
     largest = f'held by {_memory_steps_text(estimate.host_items)}'
     over = host_budget is not None and estimate.host > host_budget
     if host_budget is None:
-        judged = ': the CPU factorisation may exhaust the RAM and swap'
+        judged = ': the CPU factorisation may fill the RAM and swap to disk'
     else:
         verb = 'exceeds' if over else 'is close to'
-        judged = f' {verb} the available RAM {format_bytes(host_budget)}: the CPU factorisation may fail or swap'
-    return (f'estimated host memory {format_bytes(estimate.host)} ({largest}; factor fill estimated a priori)'
+        judged = (f' {verb} the available RAM {format_bytes(host_budget)} (swap space is not counted): the CPU '
+                  'factorisation may fail or swap to disk')
+    return (f'estimated host memory {format_bytes(estimate.host)} ({largest}; {_count_basis(meshes)})'
             f'{judged}; reduce the cell count, use a GPU linear solver where offered or close other programs'
             f"{_memory_override_text(spec) if over else ''}")
 

@@ -18,20 +18,20 @@ from ...core.circuit import response_cache_bytes
 from ...core.body_totals import FORCE_SUFFIXES
 from ...core.constants import FACES_3D, TETRAHEDRON_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES,
-                                     INT64_BYTES, MemoryEstimate, host_lu_bytes)
+                                     INT64_BYTES, MemoryEstimate)
 from ...core.mirror import mirror_faces
 from ...core.solve_method import MethodStep, SolveMethod
 from ...fem.diffusion import painted_fraction
 from ...model.definition_force import _boxes, force_scalars_help, force_time_items, with_force_scalars
 from ...model.definition_helpers import (DISCRETIZATION_PARAM, MAGNETIC_AC_DIRECT_BACK_ENDS, conducts, element_order,
-                                         enabled_feature_entities, evaluates_to, face_conflicts, host_direct_back_end,
+                                         enabled_feature_entities, evaluates_to, face_conflicts, linear_host_direct_at,
                                          linear_solver_cudss, numpy_calls, plain_number, possible_material_names,
                                          reports_model_checks, selected_material_data, static_permittivity_param,
                                          superlu_sized, validate_points_inside)
 from ...model.schema import (PERIODIC_STEADY_STATE_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType,
                              feature_path, resolve_values)
 from ...model.expressions import ExpressionError
-from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS
+from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS, mesh_factor_entries
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEATURE, TIME_TOLERANCE_SETTING,
@@ -114,7 +114,6 @@ _DRIVE_FEATURES = ('coil', 'solid_conductor', 'magnetic_field', 'external_field'
 _ROW_ENTRIES = {1: 16.0, 2: 45.0}
 _LOCAL_DOFS = {1: 6, 2: 20}
 _REGION_POINTS = {1: 1, 2: 4}   # rule points per laminated-core / litz element (the solver's _region_degree)
-_REAL_FACTOR_SHARE = 12.0 / 20.0   # real SuperLU factor bytes / complex (8 B values + indices against 16 B + indices)
 
 
 # ---- settings ----
@@ -1149,8 +1148,8 @@ def _memory_estimate(settings_values, mesh, context):
     moving = bool(_enabled(context.physics_spec, 'moving_conductor'))
     factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (float64, 3D curl-curl heuristic, '
                                           'uncalibrated)',
-                                          int(host_lu_bytes(unknowns, dimensions=3) * _REAL_FACTOR_SHARE),
-                                          unknowns, entries, value_bytes=FLOAT64_BYTES, symmetric=not moving)
+                                          0, unknowns, entries, value_bytes=FLOAT64_BYTES, symmetric=not moving,
+                                          fill=mesh_factor_entries(mesh, order, unknowns, element='nedelec'))
     # a BEM exterior's own items (bem_exterior._memory) hold its block and the fill of one factor; this in each other
     trace_dofs = exterior_trace_dofs(mesh, context, order)
     exterior_fill = int(_EXTERIOR_FILL_BYTES * trace_dofs ** 2)
@@ -1304,7 +1303,8 @@ def _periodic_memory_estimate(settings_values, mesh, context, dofs, entries, bui
     factor_items = tuple(
         (f'{label} x {copies} harmonic orders', copies * size) for label, size in host_ldlt_factor_items(
             context, 'SuperLU L + U factors (complex128, 3D curl-curl heuristic, uncalibrated)',
-            host_lu_bytes(dofs, dimensions=3), dofs, entries, value_bytes=COMPLEX128_BYTES, symmetric=True))
+            0, dofs, entries, value_bytes=COMPLEX128_BYTES, symmetric=True,
+            fill=mesh_factor_entries(mesh, order, dofs, element='nedelec')))
     saturating = _saturates(context)
     nonlinear, laws = _periodic_law_counts(mesh, context, order)
     conductors = len(_enabled(context.physics_spec, 'solid_conductor'))
@@ -1315,7 +1315,7 @@ def _periodic_memory_estimate(settings_values, mesh, context, dofs, entries, bui
         exterior_trace_dofs(mesh, context, order),
         bool(_enabled(context.physics_spec, 'external_field')) and has_infinite_elements(context.physics_spec),
         sum(count for count, _ in _core_loss_regions(context, mesh, settings_values['time_step'])))
-    share = 0.0 if not factor_items else 1.0 if host_direct_back_end(context.solvers) is None else 0.5
+    share = 0.0 if not factor_items else 1.0 if linear_host_direct_at(context, dofs) is None else 0.5
     working, nonlinear_items = periodic_memory_items_3d(
         counts, dofs, entries, elements, nonlinear, _periodic_tangent_points(order), _LOCAL_DOFS[order], voltage_coils,
         bool(_enabled(context.physics_spec, 'harmonic_analysis')), bordered, tied, circuit, laws, opened, share)

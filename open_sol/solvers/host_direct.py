@@ -85,11 +85,22 @@ HOST_DIRECT_LIBRARIES = ('mumps', 'pardiso')            # factor.back_end values
 LIBRARY_LABELS = {'mumps': 'MUMPS', 'pardiso': 'PARDISO'}
 WRAPPERS = {'mumps': ('mumps', 'python-mumps'), 'pardiso': ('pydiso.mkl_solver', 'pydiso')}   # (module, distribution)
 HOST_FRACTION = 0.8   # largest share of the available RAM the library's own estimate may claim (as cuDSS DEVICE_FRACTION)
-# Memory heuristics relative to the SuperLU heuristics of core.memory_estimate (uncalibrated: refit from the counters
-# host_direct_lu_entries / host_factor_bytes (sparse_direct) and eigen_lu_entries (arpack_shift_invert) of summary.json)
-LU_FILL_OVER_SUPERLU = 1.0    # nested dissection (METIS) usually fills less than SuperLU's MMD: 1.0 is conservative
-LDLT_FILL_OVER_SUPERLU = 0.5  # one triangle
-WORKSPACE_OVER_FACTOR = 1.25  # MUMPS ICNTL(14) relaxation / PARDISO work arrays (guess)
+# Factor bytes against SuperLU's (core.memory_estimate books SuperLU's L + U: a value and an int32 row per entry).
+# PARDISO and MUMPS store whole supernodes: the values of L (one triangle of a symmetric kind; L and U of an LU) and one
+# row list per supernode, so an entry costs its value alone. The same number of entries is taken as SuperLU's.
+SUPERLU_INDEX_BYTES = 4       # of every SuperLU entry
+# What PARDISO keeps beside the values of L, read off its analysis counters (iparm[15], iparm[16]; oneMKL 2026.2) on
+# patterns whose factor is known in closed form (diagonal, dense blocks, bands, a dense matrix; the four value types):
+# a copy of the values it factorises and 6 work values per row in iparm[16]; in iparm[15], permanent, bytes per stored
+# entry of the matrix given and per row (each row counted as a supernode of its own, its largest cost). The row lists
+# of L come on top (up to ~100 bytes per row in 3D, not booked). MUMPS documents no such layout: booked alike
+PARDISO_WORK_VALUES = 6
+PARDISO_SYMMETRIC_BYTES = (28, 172)     # LDL^T / Cholesky: (per stored entry of the triangle, per row)
+PARDISO_GENERAL_BYTES = (32, 226)       # LU: (per stored entry, per row)
+# MUMPS (multifrontal) holds the fronts still waiting for their parent beside the factors: MUMPS_STACK of the factor
+# entries for the nested dissection of a cube (front_stack_share), and allocates ICNTL(14) = 20 % more than it counted
+# (the default of its users' guide)
+MUMPS_RELAXATION = 1.2
 MEGABYTE = 2 ** 20            # MUMPS reports memory in MB (read as MiB: at most 5 % high, the guard's safe side)
 _KIND_TEXTS = {'general': 'LU', 'symmetric': 'LDL^T', 'spd': 'Cholesky'}
 _PARDISO_MACHINES = ('x86_64', 'amd64')
@@ -261,40 +272,75 @@ def factor_label(name) -> str:
     return 'SuperLU'
 
 
-def _host_scale(symmetric, complex_values, mixed) -> float:
-    """Host direct factor bytes over the SuperLU heuristic: fill ratio x WORKSPACE_OVER_FACTOR x the mixed value share."""
-    fill = LDLT_FILL_OVER_SUPERLU if symmetric else LU_FILL_OVER_SUPERLU
-    scale = fill * WORKSPACE_OVER_FACTOR
-    if mixed:
-        value_bytes = 16.0 if complex_values else 8.0
-        scale *= (value_bytes / 2.0 + 4.0) / (value_bytes + 4.0)   # values halve, the int32 index per entry stays
+@functools.lru_cache(maxsize=None)
+def front_stack_share(cube=64) -> float:
+    """Largest front stack of a multifrontal LDL^T over its factor entries for the nested dissection of a cube of
+    cube^3 unknowns cut in halves along its longest side (all six faces of every inner box border: the count of
+    direct_estimates.box_dissection_entries): a front holds its separator and border, S + B, and is assembled while the
+    border blocks of both halves wait; the second half runs while the first one's block waits."""
+    @functools.lru_cache(maxsize=None)
+    def box(sides, faces):   # faces: how many of the two faces normal to each side are borders
+        sides, faces = zip(*sorted(zip(sides, faces), reverse=True))
+        nodes = sides[0] * sides[1] * sides[2]
+        border = sum(faces[k] * nodes / sides[k] for k in range(3))
+        waiting = border * border / 2.0
+        if sides[0] <= 2:
+            return nodes * nodes / 2.0 + nodes * border, (nodes + border) ** 2 / 2.0, waiting
+        cut = sides[1] * sides[2]
+        halves = []
+        for kept in range(2):       # one half keeps the outer border face, if there is one
+            outer = 1 if faces[0] > kept else 0
+            halves.append(box(((sides[0] - 1) / 2.0,) + sides[1:], (1 + outer,) + faces[1:]))
+        (first, first_peak, first_waits), (second, second_peak, second_waits) = halves
+        entries = first + second + cut * cut / 2.0 + cut * border
+        front = (cut + border) ** 2 / 2.0
+        return entries, max(first_peak, first_waits + second_peak, first_waits + second_waits + front), waiting
+    entries, peak, _ = box((float(cube),) * 3, (0, 0, 0))
+    return peak / entries
+
+
+def sized_direct(direct, n_unknowns):
+    """`direct` of an estimator (definition_helpers.linear_solver_direct) for an operator of n_unknowns rows: its
+    'auto', the undecided choice of the cpu backend, as the run decides it (sparse_direct.expected_back_end); any
+    other value as it is."""
+    if direct != 'auto':
+        return direct
+    from .sparse_direct import expected_back_end   # sparse_direct imports this module at module level
+    return expected_back_end('auto', 'cpu', int(n_unknowns))
+
+
+def _host_scale(symmetric, complex_values, mixed, library='pardiso') -> float:
+    """Bytes of the values of a host direct factor over the SuperLU bytes of the same L + U."""
+    value_bytes = 16.0 if complex_values else 8.0
+    scale = (0.5 if symmetric else 1.0) * (value_bytes / (2.0 if mixed else 1.0)) / (value_bytes + SUPERLU_INDEX_BYTES)
+    if library == 'mumps':
+        scale *= (1.0 + front_stack_share()) * MUMPS_RELAXATION
     return scale
 
 
 def superlu_bytes_scale(name, symmetric=False, complex_values=True) -> float:
-    """Factor over the booked SuperLU heuristic bytes for the back end / factorization `name` (estimators booking
-    SuperLU items multiply by it): 1.0 for SuperLU names (and every non-host name), else the host direct fill ratio
-    (LDL^T for symmetric) x WORKSPACE_OVER_FACTOR x the mixed value share (uncalibrated)."""
+    """Factor over the booked SuperLU bytes for the back end / factorization `name` (estimators booking SuperLU items
+    multiply by it): 1.0 for SuperLU names (and every non-host name), else the values of the same factor in the
+    library's storage (one triangle for symmetric, half the value for mixed; MUMPS: its fronts and relaxation too).
+    What the library keeps beside its values is in solver_host_bytes: book both."""
     if not _is_host_name(name):
         return 1.0
-    return _host_scale(symmetric, complex_values, host_direct_precision(name) == 'mixed')
+    return _host_scale(symmetric, complex_values, host_direct_precision(name) == 'mixed', library_of(name))
 
 
 def factor_host_bytes(n_unknowns, dimensions=2, complex_values=True, symmetric=False, mixed=False,
                       counted_triangle_entries=None) -> int:
-    """Heuristic host bytes of a MUMPS / PARDISO factor: the SuperLU heuristic of core.memory_estimate (complex:
-    host_lu_bytes, 2D n log2 n or 3D curl-curl n^(4/3); real: host_real_lu_bytes; counted_triangle_entries: the
-    counted factor triangle, host_counted_lu_bytes) x superlu_bytes_scale (uncalibrated)."""
+    """Host bytes of the values of a PARDISO factor: counted_triangle_entries of one factor triangle, by default those
+    of a scalar +-1 cell operator on a square / cube of n_unknowns cells (direct_estimates.grid_factor_entries);
+    solver_host_bytes comes on top."""
     from ..core import memory_estimate
     n_unknowns = int(n_unknowns)
-    if counted_triangle_entries is not None:
-        superlu = memory_estimate.host_counted_lu_bytes(counted_triangle_entries, n_unknowns)
-        if not complex_values:
-            superlu = superlu * memory_estimate.FLOAT64_CSR_ENTRY_BYTES / memory_estimate.COMPLEX128_CSR_ENTRY_BYTES
-    elif complex_values:
-        superlu = memory_estimate.host_lu_bytes(n_unknowns, dimensions=dimensions)
-    else:
-        superlu = memory_estimate.host_real_lu_bytes(n_unknowns, dimensions=dimensions)
+    if counted_triangle_entries is None:
+        from .direct_estimates import grid_factor_entries   # imports this module at module level
+        counted_triangle_entries = grid_factor_entries(n_unknowns, dimensions)
+    superlu = memory_estimate.host_counted_lu_bytes(counted_triangle_entries, n_unknowns)
+    if not complex_values:
+        superlu = superlu * memory_estimate.FLOAT64_CSR_ENTRY_BYTES / memory_estimate.COMPLEX128_CSR_ENTRY_BYTES
     return int(superlu * _host_scale(symmetric, complex_values, mixed))
 
 
@@ -303,13 +349,17 @@ def solver_host_bytes(n_unknowns, entries, complex_values=True, mixed=False, sym
     float64 / complex128 E (value + int32 index per entry, indptr; probes, residuals, refinement), its int64 row per
     entry kept per pattern, the row scale, the copy of the matrix the wrapper hands to the library (MUMPS: COO of one
     triangle for symmetric kinds; PARDISO: the upper triangle, or E itself in double, + the int64 take of the values
-    written into its handle), mixed: the factor-dtype CSR and the GMRES vectors of one solve."""
+    written into its handle), mixed: the factor-dtype CSR and the GMRES vectors of one solve; and what the library
+    stores beside the values of its factor (PARDISO_*: value copy, work vectors, index arrays)."""
     n_unknowns, entries = int(n_unknowns), int(entries)
     value_bytes = 16 if complex_values else 8
     factor_value_bytes = value_bytes // 2 if mixed else value_bytes
     stored = (entries + n_unknowns) // 2 if symmetric else entries
     kept = (value_bytes + 4 + 8) * entries + 4 * (n_unknowns + 1) + 8 * n_unknowns
     library_copy = (factor_value_bytes + 8 + (8 if symmetric else 0)) * stored
+    entry_bytes, row_bytes = PARDISO_SYMMETRIC_BYTES if symmetric else PARDISO_GENERAL_BYTES
+    library_copy += (factor_value_bytes + entry_bytes) * stored
+    library_copy += (PARDISO_WORK_VALUES * factor_value_bytes + row_bytes) * n_unknowns
     if mixed:
         kept += (factor_value_bytes + 4) * entries + 4 * (n_unknowns + 1)
         kept += (2 * GMRES_RESTART + 10) * value_bytes * n_unknowns

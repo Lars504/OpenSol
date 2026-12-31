@@ -2,21 +2,22 @@
 elements with every region either cut again or swept front by front, whichever stores less; the a-priori size of a
 sparse direct factor of a Lagrange operator on that mesh.
 
-Cut: a region's elements are split at the plane through the mean of their centroids, normal to the axis whose cut
-leaves the fewest separator nodes (every axis tried, as an ordering minimises its separators): the elements lying
-wholly above it against the rest, so the interface is the mesh surface just above the
-plane (a mesh line / layer where there is one) and elements stacked over one footprint stay together (the
-tetrahedra of a swept prism column share their footprint, not their centroids: a centroid split tears the column
-and its separator takes nodes of all three vertex columns). The nodes both halves share are the separator (S
-nodes), eliminated after both halves: their factor columns hold the separator itself and every node of an earlier
-separator the region touches (its border, B nodes): S (S + 1) / 2 + S B entries (George's count), plus the two
-halves. Sweep: the region's nodes are eliminated in the order of their coordinate
-along that axis (a band order), the border last: each node's row reaches back to its first neighbour (the envelope),
-each border node's row from its first neighbour to the end; counted in both directions, the smaller kept. A region
-costs the smaller of the two, bottom up. Cutting wins on compact 2D / 3D regions, sweeping on strips and thin slabs
-(a cut pays its two end borders on every slice: 5 S^2 per element length of a strip against ~3.7 S^2 swept), so the
-count follows the shape and grading of the mesh, which no growth law in the unknowns alone can. Both are orders a
-solver could use: the count is an upper bound of what a good ordering stores, never a fit."""
+Cut: a region's elements are split by a plane normal to one axis: the elements lying wholly above it against the
+rest, so the interface is the mesh surface just above the plane (a mesh line / layer where there is one) and elements
+stacked over one footprint stay together (the tetrahedra of a swept prism column share their footprint, not their
+centroids: a centroid split tears the column and its separator takes nodes of all three vertex columns). Every
+position along every axis is looked at (the separator sizes of all of them are one running sum over the sorted
+elements): a perforated slab or a graded mesh has thin places, and a cut through the mean instead of the thin place
+counted up to 3 times the entries a graph partitioner needs. The nodes both halves share are the separator (S nodes),
+eliminated after both halves: their factor columns hold the separator itself and every node of an earlier separator
+the region touches (its border, B nodes): S (S + 1) / 2 + S B entries (George's count), plus the two halves. Sweep:
+the region's nodes are eliminated in the order of their coordinate along its longest axis (a band order), the border
+last: each node's row reaches back to its first neighbour (the envelope), each border node's row from its first
+neighbour to the end; counted in both directions, the smaller kept. A region costs the smaller of the two, bottom up.
+Cutting wins on compact 2D / 3D regions, sweeping on strips and thin slabs (a cut pays its two end borders on every
+slice: 5 S^2 per element length of a strip against ~3.7 S^2 swept), so the count follows the shape and grading of the
+mesh, which no growth law in the unknowns alone can. Both are orders a solver could use: whatever rule picks the cuts,
+the count is what that order stores, an upper bound of what the best ordering stores, never a fit."""
 import numpy as np
 
 LEAF_ELEMENTS = 48   # a region of at most this many elements is swept, never cut again
@@ -24,19 +25,20 @@ MAX_LEVELS = 64      # cut levels at most (a cut leaves both halves smaller: ~lo
 _FAR = np.iinfo(np.int64).max // 4
 
 
-CUT_AXES = ('spread', 'smallest')   # element_dissection_pairs cut_axis choices
+# choice of a cut (never part of the count): the entries of its separator + those expected of the halves, a half of n of
+# the region's N nodes storing (n / N)^p of what the region does, p = 4/3 (3D) or ~1 (2D, n log n), the region itself
+# HALVES_WEIGHT x (its smallest separator)^2: George's count of a cube / a square lies near 8 squared separators
+HALVES_WEIGHT = 8.0
+HALVES_EXPONENT = {2: 1.15, 3: 4.0 / 3.0}
+SMALLEST_HALF = 0.2   # least share of a region's nodes on either side of a cut, where a cut allows it
+_SAME_PLANE = 1e-9    # lowest coordinates closer than this (window = 1) are one mesh plane, never cut apart
 
 
-def element_dissection_pairs(connectivity, node_points, cut_axis='smallest', element_lowest=None) -> int:
+def element_dissection_pairs(connectivity, node_points, element_lowest=None) -> int:
     """Factor entries of one triangle (diagonal included) in node pairs for the element -> node connectivity (m, local)
     of a mesh with node coordinates (n_nodes, dim); a vector operator stores (dofs per node)^2 entries per pair.
-    cut_axis 'smallest': each region is cut normal to the axis whose cut has the fewest separator nodes (all axes
-    tried, the spread axis on ties; the sweep keeps the spread axis); 'spread': always normal to the axis of largest
-    centroid spread (counted 1.32 x cuDSS's entries on the nanobeam eighth model's Nedelec 2 dofs, 'smallest' 1.13).
     element_lowest (m, dim): each element's lowest vertex coordinate, given when the cliques' points are not its
     vertices (Nedelec sites: edge midpoints / face centroids lie inside it); None = the lowest of its clique points."""
-    if cut_axis not in CUT_AXES:
-        raise ValueError(f"cut_axis must be one of {', '.join(CUT_AXES)}, got {cut_axis!r}")
     connectivity = np.asarray(connectivity, dtype=np.int64)
     n_elements = int(connectivity.shape[0])
     if n_elements == 0:
@@ -69,6 +71,9 @@ def element_dissection_pairs(connectivity, node_points, cut_axis='smallest', ele
     mesh_nodes = np.flatnonzero(in_mesh)
     incidence_starts = np.searchsorted(flat[by_node], mesh_nodes)
     mesh_index = np.cumsum(in_mesh) - 1
+    by_lowest = [np.argsort(lowest[:, axis], kind='stable') for axis in range(dimensions)]   # elements along each axis
+    slab = np.empty(n_elements, dtype=np.int64)     # an element's place among those of its region along the cut axis
+    exponent = HALVES_EXPONENT.get(dimensions, 1.0)
 
     marked = np.zeros(n_nodes, dtype=bool)          # nodes of an earlier separator
     position = np.zeros(n_nodes, dtype=np.int64)    # sweep position of a node within its region
@@ -104,7 +109,7 @@ def element_dissection_pairs(connectivity, node_points, cut_axis='smallest', ele
                           for axis in range(dimensions)], axis=1)
         spreads = np.stack([np.bincount(region, weights=centres[:, axis] ** 2, minlength=n_regions) / counts
                             for axis in range(dimensions)], axis=1) - means ** 2
-        axis = np.argmax(spreads, axis=1)           # cut and sweep axis of every region
+        axis = np.argmax(spreads, axis=1)           # sweep axis of every region
 
         # sweep: positions of the interior nodes along their region's axis, each element's first / last position
         order = np.lexsort((points[nodes, axis[nodes_region]], nodes_region))
@@ -141,38 +146,72 @@ def element_dissection_pairs(connectivity, node_points, cut_axis='smallest', ele
                                       weights=np.maximum.reduceat(last[key_rows], key_starts) + 1)
         sweep = np.minimum(ascending, descending)
 
-        # cut: the regions above the leaf size with elements wholly above their mean plane (none: swept as a leaf)
-        def cut_along(cut_axes):
-            """(upper, splits, separator, separator sizes) of cutting each region normal to cut_axes[region]."""
-            element_axis = cut_axes[region]
-            upper = (element_counts[region] > LEAF_ELEMENTS) & (lowest[cell_ids, element_axis]
-                                                                > means[region, element_axis])
-            n_upper = np.bincount(region, weights=upper, minlength=n_regions)
-            splits = (n_upper > 0) & (n_upper < element_counts)
-            active = splits[region]
-            below = np.bincount(cells[active & ~upper].ravel(), minlength=n_nodes) > 0
-            above = np.bincount(cells[active & upper].ravel(), minlength=n_nodes) > 0
-            separator = below & above & ~marked
-            return upper, splits, separator, np.bincount(node_region[separator], minlength=n_regions)
-        if cut_axis == 'spread':
-            upper, splits, separator, separator_sizes = cut_along(axis)
-        else:   # every axis: per region the valid cut with the fewest separator nodes (ties: the spread axis first)
-            tries = [cut_along(np.full(n_regions, candidate)) for candidate in range(dimensions)]
-            scores = np.stack([np.where(splits_a, sizes_a, np.inf) for _, splits_a, _, sizes_a in tries])
-            scores[axis, np.arange(n_regions)] -= 0.5
-            chosen = np.argmin(scores, axis=0)
-            element_choice = chosen[region]
-            upper = np.zeros(cell_ids.size, dtype=bool)
-            splits = np.zeros(n_regions, dtype=bool)
-            separator = np.zeros(n_nodes, dtype=bool)
-            for candidate, (upper_a, splits_a, separator_a, _) in enumerate(tries):
-                upper |= upper_a & (element_choice == candidate)
-                splits |= splits_a & (chosen == candidate)
-                # a separator node is unmarked and touched at this level: node_region holds its current region
-                nodes_a = np.flatnonzero(separator_a)
-                separator[nodes_a[chosen[node_region[nodes_a]] == candidate]] = True
-            separator_sizes = np.bincount(node_region[separator], minlength=n_regions)
+        # cut: every place between two mesh planes of a region above the leaf size, along every axis. A node lies in the
+        # separator of a cut before place t when its first element is below t and its last is not: running sums over
+        # the places give every separator (and half) at once. None valid: the region is swept as a leaf
+        large = element_counts > LEAF_ELEMENTS
+        region_of = np.full(n_elements, -1, dtype=np.int64)
+        region_of[cell_ids] = np.where(large[region], region, -1)
+        candidates = []
+        for candidate in range(dimensions):
+            if not large.any():
+                break
+            along = by_lowest[candidate]
+            along = along[region_of[along] >= 0]
+            along = along[np.argsort(region_of[along], kind='stable')]
+            place_region = region_of[along]
+            offsets = np.cumsum(np.bincount(place_region, minlength=n_regions)) - np.bincount(
+                place_region, minlength=n_regions)
+            slab[:] = _FAR
+            slab[along] = np.arange(along.size)
+            cut_nodes = large[nodes_region]
+            slots = slot[cut_nodes]
+            lowest_place = np.minimum.reduceat(slab[incidence_cells], incidence_starts)[slots]
+            slab[slab == _FAR] = -1
+            highest_place = np.maximum.reduceat(slab[incidence_cells], incidence_starts)[slots]
+            ends = np.bincount(highest_place + 1, minlength=along.size + 1)
+            open_nodes = np.cumsum(np.bincount(lowest_place + 1, minlength=along.size + 1) - ends)[:along.size]
+            ended = np.cumsum(ends)[:along.size]
+            total = sizes[place_region].astype(np.float64)
+            under = ended - ended[offsets[place_region]]       # nodes wholly below the cut
+            over = total - under - open_nodes
+            heights = lowest[along, candidate]
+            valid = np.zeros(along.size, dtype=bool)
+            valid[1:] = (place_region[1:] == place_region[:-1]) & (heights[1:] > heights[:-1] + _SAME_PLANE)
+            places = np.flatnonzero(valid)
+            candidates.append((np.full(places.size, candidate), place_region[places],
+                               open_nodes[places].astype(np.float64), under[places] / total[places],
+                               over[places] / total[places], heights[places]))
+        upper = np.zeros(cell_ids.size, dtype=bool)
+        splits = np.zeros(n_regions, dtype=bool)
+        if candidates and any(found[0].size for found in candidates):
+            place_axis, place_region, open_nodes, under, over, heights = (np.concatenate(part)
+                                                                          for part in zip(*candidates))
+            balanced = np.minimum(under, over) >= SMALLEST_HALF
+            fair = np.zeros(n_regions, dtype=bool)
+            fair[place_region[balanced]] = True
+            kept = balanced | ~fair[place_region]              # no balanced place: any place of the region
+            place_axis, place_region, open_nodes, under, over, heights = (
+                part[kept] for part in (place_axis, place_region, open_nodes, under, over, heights))
+            smallest = np.full(n_regions, np.inf)
+            np.minimum.at(smallest, place_region, open_nodes)
+            cost = (open_nodes * (0.5 * open_nodes + borders[place_region])
+                    + HALVES_WEIGHT * smallest[place_region] ** 2 * (under ** exponent + over ** exponent))
+            ranked = np.lexsort((cost, place_region))
+            best_places = ranked[np.concatenate(([True], np.diff(place_region[ranked]) > 0))]
+            split_regions = place_region[best_places]
+            splits[split_regions] = True
+            cut_axes = np.zeros(n_regions, dtype=np.int64)
+            planes = np.zeros(n_regions)
+            cut_axes[split_regions] = place_axis[best_places]
+            planes[split_regions] = heights[best_places]
+            upper = splits[region] & (lowest[cell_ids, cut_axes[region]] >= planes[region])
         active = splits[region]
+        below = np.bincount(cells[active & ~upper].ravel(), minlength=n_nodes) > 0
+        above = np.bincount(cells[active & upper].ravel(), minlength=n_nodes) > 0
+        separator = below & above & ~marked
+        # a separator node is unmarked and touched at this level: node_region holds its current region
+        separator_sizes = np.bincount(node_region[separator], minlength=n_regions)
         cut = np.zeros(n_regions)
         if active.any():
             cut = separator_sizes * (separator_sizes + 1) / 2.0 + separator_sizes * borders
@@ -239,12 +278,12 @@ class MeshDissection:
             points = np.vstack([points, points[np.asarray(self._edges, dtype=np.int64)].mean(axis=1)])
         return cells, points, self.element_lowest()
 
-    def node_pairs(self, order, cut_axis='smallest') -> int:
+    def node_pairs(self, order) -> int:
         """Factor entries of one triangle in node pairs for Lagrange elements of this order (1 or 2)."""
-        key = (2 if int(order) == 2 else 1, cut_axis)
+        key = 2 if int(order) == 2 else 1
         if key not in self._pairs:
             cells, points, lowest = self.node_cliques(order)
-            self._pairs[key] = element_dissection_pairs(cells, points, cut_axis=cut_axis, element_lowest=lowest)
+            self._pairs[key] = element_dissection_pairs(cells, points, element_lowest=lowest)
         return self._pairs[key]
 
     def n_nedelec_sites(self, order) -> int:
@@ -273,10 +312,10 @@ class MeshDissection:
             sites = np.vstack([sites, points[np.asarray(self._faces, dtype=np.int64)].mean(axis=1)])
         return cells, sites, self.element_lowest()
 
-    def nedelec_pairs(self, order, cut_axis='smallest') -> int:
+    def nedelec_pairs(self, order) -> int:
         """Factor entries of one triangle in dof-site pairs for Nedelec elements of this degree (nedelec_cliques)."""
-        key = ('nedelec', 2 if int(order) == 2 else 1, cut_axis)
+        key = ('nedelec', 2 if int(order) == 2 else 1)
         if key not in self._pairs:
             cells, sites, lowest = self.nedelec_cliques(order)
-            self._pairs[key] = element_dissection_pairs(cells, sites, cut_axis=cut_axis, element_lowest=lowest)
+            self._pairs[key] = element_dissection_pairs(cells, sites, element_lowest=lowest)
         return self._pairs[key]

@@ -731,6 +731,7 @@ def _memory_estimate(settings_values, mesh, context):
                                                                'assembly (beside the loop state)'), loop_setup)))
     from ...model.schema import solver_backend   # where a multigrid setup aggregates
     parts = [own, diffusion_system_estimate(window_cells, precision, dimensions=3, mixed=linear_solver_mixed(context),
+                                            shape=mesh.window_axis_cells,
                                             multigrid=linear_solver_multigrid(context),
                                             direct=linear_solver_direct(context),
                                             pcg=pcg_linear_solver(context.solvers),

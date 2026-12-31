@@ -1563,6 +1563,7 @@ def _memory_estimate(settings_values, mesh, context):
     if context.spec.is_3d:
         window_cells = math.prod(mesh.window_axis_cells)
         system = diffusion_system_estimate(window_cells, precision, transient=transient, dimensions=3,
+                                           shape=mesh.window_axis_cells,
                                            wrap=wrap or contacts, **solver_options)
     else:
         window_cells = window_cell_count(mesh)

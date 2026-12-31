@@ -12,8 +12,8 @@ from dataclasses import replace
 from ...core import time_estimate as te
 from ...core.circuit import RESPONSE_CACHE_SIZE, response_cache_bytes
 from ...core.constants import AXISYMMETRIC, GEOMETRY_SETTING, MU0, TRIANGLE_MESH
-from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES,
-                                     INT64_BYTES, MemoryEstimate, host_lu_bytes)
+from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES,
+                                     INT64_BYTES, MemoryEstimate)
 from ...core.mirror import mirror_faces
 from ...fem.diffusion import FEM_FILL_FACTOR, painted_fraction
 from ...model.definition_force import force_scalars_help, force_time_items, with_force_scalars
@@ -24,7 +24,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, MAGNETIC_A
                                          reports_model_checks, selected_material_data, superlu_sized,
                                          validate_points_inside)
 from ...model.schema import TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, resolve_values
-from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
+from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS, mesh_factor_entries
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, DEFAULT_TIME_TOLERANCE, EXTERNAL_CIRCUIT_FEATURE,
@@ -700,7 +700,7 @@ _HYSTERETIC_ELEMENT_VALUES = 1000
 
 
 def _memory_estimate(settings_values, mesh, context):
-    """Host: the real SPD factor (SuperLU heuristic x FEM_FILL_FACTOR in float64; MUMPS / PARDISO scaled; cuDSS:
+    """Host: the real SPD factor (float64, counted on the mesh; cuDSS:
     cudss_ldlt_estimate_items), the CSR copies, the element and dof arrays, the conductor columns and their K^-1 C
     responses, the element results, with superconductors or saturable materials the kept-factor CG vectors
     (circuit.kept_factor_krylov_item), the saturable elements' point arrays (h_saturable_fraction of the elements:
@@ -711,9 +711,9 @@ def _memory_estimate(settings_values, mesh, context):
     dofs = h_unknowns(mesh, context.physics_spec)
     elements = int(mesh.n_elements)
     entries = h_operator_entries(mesh)
-    superlu = FEM_FILL_FACTOR * host_lu_bytes(dofs) * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES
     factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (float64, FEM heuristic, uncalibrated)',
-                                          superlu, dofs, entries, value_bytes=FLOAT64_BYTES)
+                                          0, dofs, entries, value_bytes=FLOAT64_BYTES,
+                                          fill=mesh_factor_entries(mesh, 1, dofs, element='nedelec'))
     conductors = len(enabled_features(context, 'conductor'))
     built_items = (('host matrices (CSR copies, float64)', H_CSR_COPIES * FLOAT64_CSR_ENTRY_BYTES * entries),
                    ('element geometry, Whitney blocks and law arrays (host float64)',

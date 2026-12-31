@@ -54,13 +54,13 @@ A new accepted sync joins this list.
   call.
 - Outside the pool: the cusolver_qr workspace, every cuDSS factor (gpu_external), MUMPS / PARDISO factors (host memory
   that neither numpy nor tracemalloc sees). They need their own estimate items.
-- A host SuperLU factor of finite elements is `host_element_lu_bytes` with a coefficient measured for that operator
-  (walled and periodic): the grid heuristic `host_real_lu_bytes` is already about 3x the 5-point fill, so a factor on
-  top of it counts the margin twice. Compare with a measured peak in one process per case (a reused heap hides it).
+- A new factor item counts its fill (`direct_estimates.mesh_factor_entries`, `box_dissection_entries`,
+  `grid_factor_entries`): no growth law with a fitted coefficient. The laws left (`host_lu_bytes`,
+  `host_real_lu_bytes`, `host_element_lu_bytes`) hold for SuperLU's minimum degree order only, which no count covers.
+- Host bytes that live only in a part's own eigen search go to `MemoryEstimate.from_items(host_search_labels=...)`: the
+  searches of several physics run one after another, so `combine` counts the largest.
 - core cannot price a cuDSS factor: the caller of `diffusion_system_estimate` adds
   `fem.diffusion.cudss_diffusion_estimate(input_copy=False)`.
-- The host factor sizes of `diffusion_system_estimate` are uncalibrated: refit them from host_direct_lu_entries /
-  host_direct_peak_bytes in summary.json.
 - There is no run-memory record on the cpu: tracing would slow the run. The build is traced (tracemalloc), and the
   builder must `stop()` its ledger in a finally.
 - `MaterialGrid.park(names)` makes material arrays host numpy:

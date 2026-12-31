@@ -1405,6 +1405,7 @@ def _box_grid_memory(mesh, context, window_cells, n_fields, refactorizes, cudss)
     fields = MemoryEstimate.from_items(((f'fields ({n_fields} x float32)',
                                          n_fields * FLOAT32_BYTES * int(mesh.n_cells)),))
     system = diffusion_system_estimate(window_cells, linear_solver_precision(context), dimensions=3,
+                                       shape=mesh.window_axis_cells,
                                        mixed=linear_solver_mixed(context), multigrid=linear_solver_multigrid(context),
                                        direct=linear_solver_direct(context), pcg=pcg_linear_solver(context.solvers),
                                        flux=True, backend=solver_backend(context.spec), refactorizes=refactorizes)

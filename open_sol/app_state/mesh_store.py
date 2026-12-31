@@ -17,7 +17,8 @@ from dataclasses import dataclass
 from ..core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.gpu_memory import ledger_time_text
 from ..model.geometry import resolve_geometry
-from ..model.meshing import built_mesh_counts, element_mesh_key, element_window_size, kept_element_mesh_counts
+from ..model.meshing import (awaits_built_mesh, built_mesh_counts, element_mesh_key, element_window_size,
+                             kept_element_mesh_counts)
 from ..model.schema import FREE_MESH_KINDS
 from ..viz.common import tetrahedron_mesh_data, triangle_mesh_lines
 from .signals import Signal
@@ -87,6 +88,7 @@ class ElementMeshStore:
         self._pending = {}            # mesh name -> key of the preview running now
         self._failures = {}           # mesh name -> (key, message) of the last failed preview
         self._log_requests = {}       # mesh name -> key of the preview Build mesh asked to log
+        self._counts_asked = set()    # keys _request_kept_counts asked the worker for
         self._auto_requests = {}      # mesh name -> estimates (None: the document) to mesh once edits pause
 
     # ---- queries (estimates: document.SweepValueEstimates of the canvas sweep sliders, None = the document) ----
@@ -221,22 +223,64 @@ class ElementMeshStore:
     def request_auto_preview(self, mesh_name, estimates=None) -> bool:
         """Mesh view without current elements: preview mesh_name (of the document or estimates) once edits pause (each
         call restarts the wait). False when its estimate exceeds AUTO_PREVIEW_MAX_ELEMENTS (tetrahedra:
-        AUTO_PREVIEW_MAX_TETRAHEDRA) or the last preview of these inputs failed."""
+        AUTO_PREVIEW_MAX_TETRAHEDRA; a larger mesh made before still gives its counts: _request_kept_counts) or the
+        last preview of these inputs failed."""
         estimate = self._source(estimates).mesh_estimate(mesh_name)[0]
         if estimate is None or estimate.kind not in FREE_MESH_KINDS or self.failure(mesh_name, estimates):
             return False
-        limit = AUTO_PREVIEW_MAX_TETRAHEDRA if estimate.kind == TETRAHEDRON_MESH else AUTO_PREVIEW_MAX_ELEMENTS
-        if estimate.n_elements > limit:
+        if self._too_large(estimate):
+            if awaits_built_mesh(estimate) and self.current_key(mesh_name, estimates)[0] not in self._counts_asked:
+                self._auto_requests[mesh_name] = estimates
+                self._auto_timer.start()
             return False
         self._auto_requests[mesh_name] = estimates   # the last asked-for inputs of each mesh
         self._auto_timer.start()
         return True
+
+    @staticmethod
+    def _too_large(estimate) -> bool:
+        """An estimate above the size the mesh view meshes by itself."""
+        return estimate.n_elements > (AUTO_PREVIEW_MAX_TETRAHEDRA if estimate.kind == TETRAHEDRON_MESH
+                                      else AUTO_PREVIEW_MAX_ELEMENTS)
+
+    def _request_kept_counts(self, mesh_name, estimates=None):
+        """Read the counts of a mesh the worker or the gmsh cache on disk holds (no mesher run) into the document, asked
+        once per inputs."""
+        source = self._source(estimates)
+        key, _problem = self.current_key(mesh_name, estimates)
+        if key is None or key in self._counts_asked or self._pending.get(mesh_name) == key:
+            return
+        self._counts_asked.add(key)
+        spec, parameters = source.spec.copy(), dict(source.parameters())
+
+        def run():
+            from ..fem.gmsh3d import MeshNotCached
+            from ..model.meshing import element_mesh
+            try:
+                mesh, _ = element_mesh(spec, parameters, None, mesh_name, cached_only=True)
+            except MeshNotCached:
+                return None
+            return built_mesh_counts(mesh)
+
+        def done(counts):
+            if counts is not None:
+                self._document.set_element_counts(mesh_name, key, counts)
+                self.changed.emit(mesh_name)
+
+        def failed(error):
+            message = str(getattr(error, 'message', error))
+            self.message.emit(f"Mesh '{mesh_name}' made earlier not read: {message.splitlines()[0] if message else ''}")
+        self._bridge.call_without_session(run, on_result=done, on_error=failed)
 
     def run_auto_previews(self):
         """The auto-preview timer fired: start the asked-for previews whose inputs have no drawing yet; a running
         preview of older inputs goes first (its finish redraws the mesh view, which asks again)."""
         requests, self._auto_requests = sorted(self._auto_requests.items()), {}
         for name, estimates in requests:
+            estimate = self._source(estimates).mesh_estimate(name)[0]
+            if estimate is not None and self._too_large(estimate):
+                self._request_kept_counts(name, estimates)
+                continue
             if (self.drawing(name, estimates) is None and not self.pending(name)
                     and not self.failure(name, estimates)):
                 self.request_preview(name, estimates=estimates)
@@ -309,7 +353,7 @@ class ElementMeshStore:
     def on_document_replaced(self):
         names = sorted(set(self._built) | set(self._previews) | set(self._pending) | set(self._failures))
         self._built, self._previews, self._pending, self._failures, self._log_requests = {}, {}, {}, {}, {}
-        self._auto_requests = {}
+        self._auto_requests, self._counts_asked = {}, set()
         self._auto_timer.stop()
         for name in names:
             self.changed.emit(name)

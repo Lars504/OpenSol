@@ -14,7 +14,7 @@ from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTE
                                      INT64_BYTES, MemoryEstimate, combine, diffusion_system_estimate, host_lu_bytes,
                                      window_cell_count)
 from ...core.solve_method import SolveMethod
-from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof
+from ...fem.diffusion import lagrange_entries_per_dof
 from ...fem.magnetostatics import PLANAR_DEGREES
 from ...fem.quadrature import triangle_rule
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZATION_PARAM, DISCRETIZATION_SETTING,
@@ -26,7 +26,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZA
                                          static_permittivity_param, superlu_size_issues, validate_points_inside)
 from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
-from ...solvers.direct_estimates import size_issue
+from ...solvers.direct_estimates import mesh_factor_entries, size_issue
 from ...solvers.sparse_direct import RECYCLE_MAX_ITERATIONS, scipy_available
 from ..circuit_feature import circuit_port_count, external_circuit_feature, validate_circuit_drive
 from ..harmonic_direct import (FIELD_UPDATE_ITEM, HOST_BUILD_ITEM, REBUILD_ITEM, RECYCLED_ITEM, cudss_ldlt_items,
@@ -850,8 +850,8 @@ def _triangle_memory_estimate(settings_values, mesh, context):
     entries = int(round(lagrange_entries_per_dof(mesh, order) * dofs))
     moving = bool(motion_term_features(context.physics_spec))   # the motion term makes the operator an LU
     factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, FEM heuristic, uncalibrated)',
-                                          FEM_FILL_FACTOR * host_lu_bytes(unknowns), unknowns, entries,
-                                          symmetric=not moving)
+                                          0, unknowns, entries, symmetric=not moving,
+                                          fill=mesh_factor_entries(mesh, order, unknowns))
     built_items = (('host matrices (complex128 CSR copies)', _FEM_CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
                    ('nodal A, B and loads (complex128)', 5 * COMPLEX128_BYTES * dofs),
                    ('curl quadrature cache (float64)', (2 * local + 3) * points * FLOAT64_BYTES * elements),

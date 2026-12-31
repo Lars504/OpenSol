@@ -10,13 +10,14 @@ from ...core import time_estimate as te
 from ...core.constants import TENSOR_MESH, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.mirror import mirror_faces
 from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES,
-                                     MemoryEstimate, host_lu_bytes, phase_before_items, solver_items)
+                                     MemoryEstimate, host_counted_lu_bytes, host_lu_bytes, phase_before_items,
+                                     solver_items)
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...fem.diffusion import FEM_FILL_FACTOR
 from ...fem.diffusion3d import FEM_FILL_FACTOR_3D
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, CUDSS_LINEAR_ROLE, axisymmetric_issues,
                                          coupling_target, evaluates_to, geometry_param, held_object_conflicts,
-                                         host_direct_back_end, is_axisymmetric, linear_solver_cudss,
+                                         linear_host_direct_at, is_axisymmetric, linear_solver_cudss,
                                          material_follows_state, merged_materials, mirror_feature_issues,
                                          numpy_calls, reports_model_checks, resolved_back_end,
                                          static_permittivity_param)
@@ -24,9 +25,9 @@ from ...model.expressions import ExpressionError, is_identifier, referenced_name
 from ...model.schema import (FREE_MESH_KINDS, FREQUENCY_RESPONSE_STUDY, STATIONARY_STUDY, TIME_DEPENDENT_STUDY,
                              FeatureType, Issue, Param, PhysicsType, UnsetValue, coupling_writes, resolve_values,
                              solver_backend)
-from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, factor_device_bytes,
-                                         index_map_bytes, operator_copy_bytes, refresh_peak_bytes, solve_buffer_bytes,
-                                         solve_peak_bytes, time_item_labels)
+from ...solvers.direct_estimates import (CUDSS_REFACTOR_PHASE, CUDSS_SOLVE_PHASE, factor_device_bytes, index_map_bytes,
+                                         mesh_factor_entries, operator_copy_bytes, refresh_peak_bytes,
+                                         solve_buffer_bytes, solve_peak_bytes, time_item_labels)
 from ...solvers.host_direct import factor_label, host_direct_precision, solver_host_bytes, superlu_bytes_scale
 from ...solvers.solve_steps import direct_solve_steps
 from ...solvers.sparse_direct import expected_back_end
@@ -852,7 +853,7 @@ def _newton_estimate(settings_values, context, items, coo_item, inputs_item, sit
         newton_factor_bytes = 0
     else:
         factor_items =_host_factor_items(context, sizes['superlu_label'], sizes['superlu_bytes'], sizes['unknowns'],
-                                          sizes['factor_entries'])
+                                          sizes['factor_entries'], sizes.get('fill'))
         matrix_item = ('host sparse matrix (float64)', FLOAT64_CSR_ENTRY_BYTES * sizes['coo_entries'])
         host_items += factor_items + [matrix_item]
         labels['factor'] = [label for label, _ in factor_items]
@@ -1077,6 +1078,7 @@ def _triangle_memory_estimate(settings_values, mesh, context):
                              'csr_entries': system.coupled_csr,
                              'poisson_unknowns': nodes, 'poisson_entries': system.poisson_csr,
                              'superlu_label': 'SuperLU L + U factors (heuristic, uncalibrated on triangles)',
+                             'fill': mesh_factor_entries(mesh, 1, COMPONENTS * nodes, COMPONENTS),
                              'superlu_bytes': _TRIANGLE_LU_FILL * _REAL_LU_SCALE * host_lu_bytes(COMPONENTS * nodes),
                              'factor_entries': system.coupled_csr})
 
@@ -1108,21 +1110,26 @@ def _tetrahedron_memory_estimate(settings_values, mesh, context):
                              'poisson_unknowns': nodes, 'poisson_entries': system.poisson_csr,
                              'superlu_label': 'SuperLU L + U factors (3D n^(4/3) heuristic, uncalibrated on '
                                               'tetrahedra)',
+                             'fill': mesh_factor_entries(mesh, 1, unknowns, COMPONENTS),
                              'superlu_bytes': (3 * _REAL_LU_SCALE * host_lu_bytes(unknowns, 3) * system.coupled_csr
                                                / (max(nodes, 1) * _base_csr_entries(3))),
                              'factor_entries': system.coupled_csr})
 
 
-def _host_factor_items(context, superlu_label, superlu_bytes, unknowns, entries) -> list:
+def _host_factor_items(context, superlu_label, superlu_bytes, unknowns, entries, fill=None) -> list:
     """Host items of the coupled Newton LU: SuperLU at its heuristic; a MUMPS / PARDISO back end (the kept factor per
-    unknown count) that heuristic x host_direct.superlu_bytes_scale (real LU; float32 values when mixed; uncalibrated)
+    unknown count) that heuristic, or the counted entries of one factor triangle `fill`, x
+    host_direct.superlu_bytes_scale (real LU; float32 values when mixed)
     + its own copies (host_direct.solver_host_bytes); the cold start's Poisson factor is released before the coupled
     one is factored and stays below it."""
-    back_end = host_direct_back_end(context.solvers)
+    back_end = linear_host_direct_at(context, unknowns)
     if back_end is None:
         return [(superlu_label, int(superlu_bytes))]
     label, mixed = factor_label(back_end), host_direct_precision(back_end) == 'mixed'
-    return [(f"{label} LU factor ({'float32' if mixed else 'float64'}, SuperLU heuristic scaled, uncalibrated)",
+    if fill is not None:
+        superlu_bytes = host_counted_lu_bytes(fill, unknowns) * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES
+    counted = 'fill of the SuperLU heuristic' if fill is None else 'counted fill'
+    return [(f"{label} LU factor ({'float32' if mixed else 'float64'}, {counted})",
              int(superlu_bytes * superlu_bytes_scale(back_end, symmetric=False, complex_values=False))),
             (f'{label} solver copies (equilibrated operator, row scale; mixed: GMRES vectors)',
              solver_host_bytes(unknowns, entries, complex_values=False, mixed=mixed, symmetric=False))]

@@ -1,8 +1,9 @@
 """Counted factor fill vs cuDSS on one element mesh (dev tooling, not part of open_sol): builds a model's tetrahedron
 (or triangle) mesh, counts fem.dissection.element_dissection_pairs per clique graph (Lagrange 1 nodes, Nedelec 1 / 2
-dof sites) and cut_axis, and lets cuDSS order and factorise the same graphs (graph Laplacian + I, its own ordering,
-lu_nnz); --dofs also the Nedelec 2 dof pattern of the run (2 x 2 blocks per site pair). Writes out/fill_<model><tag>.md
-+ .json. Run (gpu): python dissection_vs_cudss.py path/to/model.json [--mesh NAME] [--dofs] [--tag _x]"""
+dof sites) with the elements' lowest coordinate from either point set, and lets cuDSS order and factorise the same
+graphs (graph Laplacian + I, its own ordering, lu_nnz); --dofs also the Nedelec 2 dof pattern of the run (2 x 2 blocks
+per site pair). Writes out/fill_<model><tag>.md + .json. Run (gpu): python dissection_vs_cudss.py path/to/model.json
+[--mesh NAME] [--dofs] [--tag _x]"""
 import argparse
 import json
 import sys
@@ -21,9 +22,8 @@ from open_sol.model.expressions import evaluate_parameters  # noqa: E402
 from open_sol.model.meshing import element_mesh            # noqa: E402
 from open_sol.solvers import cudss_factor                   # noqa: E402
 
-# (column, cut_axis, lowest coordinate from the vertices): the old count, the cut-axis fix, both fixes (estimators)
-VARIANTS = (('spread, clique points', 'spread', False), ('smallest, clique points', 'smallest', False),
-            ('smallest, vertices', 'smallest', True))
+# (column, lowest coordinate from the vertices); the last is the estimators' count
+VARIANTS = (('clique points', False), ('vertices', True))
 
 
 def clique_pattern(cells, n_sites, block=1):
@@ -95,10 +95,10 @@ def main():
     for label, (cells, sites, lowest), block in graphs:
         print(f'{label}: counting')
         entry = {'graph': label, 'sites': int(sites.shape[0]), 'block': block, 'counted': {}, 'count_seconds': {}}
-        for variant, cut_axis, element_lowest in VARIANTS:
+        for variant, element_lowest in VARIANTS:
             count_started = time.perf_counter()
             entry['counted'][variant] = block ** 2 * element_dissection_pairs(
-                cells, sites, cut_axis=cut_axis, element_lowest=lowest if element_lowest else None)
+                cells, sites, element_lowest=lowest if element_lowest else None)
             entry['count_seconds'][variant] = time.perf_counter() - count_started
         pattern = clique_pattern(cells, int(sites.shape[0]), block)
         entry['rows'] = int(pattern.shape[0])
@@ -116,15 +116,15 @@ def main():
              f"{record['n_faces']:,} faces; extent {', '.join(f'{value:.3g}' for value in record['extent'])} m; "
              f"meshed in {mesh_seconds:.1f} s", '',
              '| graph | rows | stored lower | cuDSS lu_nnz | cuDSS permanent MB | '
-             + ' | '.join(f'{variant} / cuDSS' for variant, _, _ in VARIANTS) + ' | count s |',
+             + ' | '.join(f'{variant} / cuDSS' for variant, _ in VARIANTS) + ' | count s |',
              '|---|---|---|---|---|' + '---|' * len(VARIANTS) + '---|']
     for entry in record['graphs']:
         counted, lu = entry['counted'], max(entry['cudss_lu_nnz'], 1)
-        ratios = ' | '.join(f'{counted[variant] / lu:.2f}' for variant, _, _ in VARIANTS)
-        seconds = ', '.join(f"{entry['count_seconds'][variant]:.1f}" for variant, _, _ in VARIANTS)
+        ratios = ' | '.join(f'{counted[variant] / lu:.2f}' for variant, _ in VARIANTS)
+        seconds = ', '.join(f"{entry['count_seconds'][variant]:.1f}" for variant, _ in VARIANTS)
         lines.append(f"| {entry['graph']} | {entry['rows']:,} | {entry['stored_lower']:,} | {entry['cudss_lu_nnz']:,} | "
                      f"{entry['cudss_permanent_bytes'] / 2 ** 20:.1f} | {ratios} | {seconds} |")
-    lines += ['', 'counted = one factor triangle (diagonal included) of the dissection order (variant: cut axis, the '
+    lines += ['', 'counted = one factor triangle (diagonal included) of the dissection order (variant: the '
                   "element's lowest coordinate from its clique points or its vertices; the last = the estimators'); "
                   'cuDSS lu_nnz of its own ordering (symmetric kind, as the runs); a ratio > 1 = the count books more '
                   'than cuDSS stores. Counts in the .json.']

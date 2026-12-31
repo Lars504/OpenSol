@@ -17,12 +17,11 @@ from dataclasses import replace
 from ...core import time_estimate as te
 from ...core.circuit_sources import parse_source
 from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
-from ...core.memory_estimate import (COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES,
-                                     MemoryEstimate, combine, host_lu_bytes)
+from ...core.memory_estimate import (FLOAT32_BYTES, FLOAT64_BYTES, MemoryEstimate, combine)
 from ...core.mirror import mirror_faces
 from ...core.model_check import ModelCheck, reported_elsewhere
 from ...core.time_stepping import BDF_SCHEMES
-from ...fem.diffusion import FEM_FILL_FACTOR, gradient_load_estimates, lagrange_entries_per_dof, painted_fraction
+from ...fem.diffusion import gradient_load_estimates, lagrange_entries_per_dof, painted_fraction
 from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, DISCRETIZATION_PARAM, DISCRETIZATION_SETTING,
                                          MAGNETIC_AC_DIRECT_BACK_ENDS, axisymmetric_issues, dynamic_material_values,
                                          element_order, face_conflicts, geometry_param, is_axisymmetric,
@@ -38,7 +37,7 @@ from ...model.field_laws import field_laws, rebuilt_by_state
 from ...model.schema import (TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path,
                              model_check_level, resolve_values, state_field_names)
 from ...solvers.direct_estimates import (SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS, SPLU_LIMIT_UNKNOWNS,
-                                         SPLU_WARN_UNKNOWNS)
+                                         SPLU_WARN_UNKNOWNS, mesh_factor_entries)
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import (ADAPTIVE_TIME_STEP_SETTING, EXTERNAL_CIRCUIT_FEATURE, TIME_TOLERANCE_SETTING,
@@ -729,12 +728,10 @@ def _memory_estimate(settings_values, mesh, context):
                                    changing_permittivity=(rebuilt_by_state(context, _PERMITTIVITY_NAMES)
                                                           or moving_mesh_target(context)),
                                    pyroelectric_points=pyroelectric_points)
-    complex_lu = host_lu_bytes(dofs, dimensions=3) if three_d else FEM_FILL_FACTOR * host_lu_bytes(dofs)
-    superlu = complex_lu * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES   # real values
     kept = f' x {factors} kept step lengths' if factors > 1 else ''
     factor_items = tuple((f'{label}{kept}', factors * size) for label, size in host_ldlt_factor_items(
-        context, 'SuperLU L + U factors (float64, FEM heuristic, uncalibrated)', superlu, dofs, entries,
-        value_bytes=FLOAT64_BYTES))
+        context, 'SuperLU L + U factors (float64, FEM heuristic, uncalibrated)', 0, dofs, entries,
+        value_bytes=FLOAT64_BYTES, fill=mesh_factor_entries(mesh, order, dofs)))
     cudss = cudss_ldlt_estimate_items(context, dofs, entries, _OPERATOR_PROPERTY_NAMES, value_bytes=FLOAT64_BYTES,
                                       dimensions=dimensions)
     for group in ('run_items', 'external_items'):   # every kept operator holds its own cuDSS factor and copies

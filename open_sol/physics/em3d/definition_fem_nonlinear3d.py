@@ -631,11 +631,11 @@ def _mixing_memory(values, n_selected_cells, mesh, context):
     complex128 store vectors, and the quadrature chunk (one medium's slot fields and products)."""
     if mesh is None or mesh.kind != TETRAHEDRON_MESH:
         return MemoryEstimate.from_items(())
-    from ...core.memory_estimate import host_counted_lu_bytes, host_lu_bytes
-    from ...model.definition_helpers import element_order, host_direct_back_end, linear_solver_cudss
+    from ...core.memory_estimate import host_counted_lu_bytes
+    from ...solvers.direct_estimates import mesh_factor_entries
+    from ...model.definition_helpers import element_order, linear_host_direct_at, linear_solver_cudss
     from ..em.memory_estimates import cudss_factor_items, host_factor_items
-    from .definition_fdfd3d import _NEDELEC_ROW_ENTRIES, nedelec_factor_entries, nedelec_unknowns
-    from .fem3d import YEE_EQUIVALENT_UNKNOWNS
+    from .definition_fdfd3d import _NEDELEC_ROW_ENTRIES, nedelec_unknowns
     physics_spec = context.physics_spec
     try:
         settings = resolve_values(context.registry.physics_type(physics_spec.type).settings,
@@ -648,7 +648,7 @@ def _mixing_memory(values, n_selected_cells, mesh, context):
     order = element_order(settings)
     unknowns = nedelec_unknowns(mesh, settings)
     entries = _NEDELEC_ROW_ENTRIES[order] * unknowns
-    counted = nedelec_factor_entries(mesh, order, unknowns)
+    counted = mesh_factor_entries(mesh, order, unknowns, element='nedelec')
     host_items, external_items, external_extra = [], [], 0
     for index in range(extra):
         label = f'nonlinear mixing channel {index + 2}'
@@ -658,9 +658,8 @@ def _mixing_memory(values, n_selected_cells, mesh, context):
             external_items += items
             external_extra = max(external_extra, more)
             continue
-        superlu = (host_counted_lu_bytes(counted, unknowns) if counted is not None
-                   else host_lu_bytes(int(unknowns * YEE_EQUIVALENT_UNKNOWNS[order]), dimensions=3))
-        host_items += host_factor_items(host_direct_back_end(context.solvers) or 'superlu',
+        superlu = host_counted_lu_bytes(counted, unknowns)
+        host_items += host_factor_items(linear_host_direct_at(context, unknowns) or 'superlu',
                                         f'SuperLU L + U factors of the {label} operator', superlu, unknowns, entries,
                                         symmetric=False, role='linear')
         host_items.append((f'{label}: operator, row scale and border (complex128)',

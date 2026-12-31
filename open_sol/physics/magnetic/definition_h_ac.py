@@ -10,7 +10,7 @@ from ...core import time_estimate as te
 from ...core.circuit import response_cache_bytes
 from ...core.constants import AXISYMMETRIC, MU0, TRIANGLE_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
-                                     INT64_BYTES, MemoryEstimate, host_lu_bytes)
+                                     INT64_BYTES, MemoryEstimate)
 from ...core.mirror import mirror_faces
 from ...fem.diffusion import FEM_FILL_FACTOR
 from ...model.definition_force import force_scalars_help, with_force_scalars
@@ -20,7 +20,7 @@ from ...model.definition_helpers import (AXISYMMETRIC_SPACE_SETTINGS, MAGNETIC_A
                                          mirror_feature_issues, numpy_calls, reports_model_checks,
                                          selected_material_data, superlu_sized, validate_points_inside)
 from ...model.schema import STATIONARY_STUDY, TIME_DEPENDENT_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
-from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS
+from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS, mesh_factor_entries
 from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import EXTERNAL_CIRCUIT_FEATURE, external_circuit_feature, validate_circuit_drive
 from ..harmonic_direct import cudss_ldlt_estimate_items, host_ldlt_factor_items
@@ -263,13 +263,14 @@ CORRECTION_SOLVES_GUESS = 3   # solves per frequency on the residual (h_harmonic
 
 
 def _memory_estimate(settings_values, mesh, context):
-    """Host: the complex symmetric factor (SuperLU heuristic x FEM_FILL_FACTOR; MUMPS / PARDISO scaled; cuDSS:
+    """Host: the complex symmetric factor (counted on the mesh; cuDSS:
     cudss_ldlt_estimate_items), the CSR copies, element and edge arrays, the conductor columns with their complex
     responses, the element results, the external circuit's port responses (one operator); device: the float32
     fields."""
     dofs, elements, entries = h_unknowns(mesh, context.physics_spec), int(mesh.n_elements), h_operator_entries(mesh)
     factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, FEM heuristic, uncalibrated)',
-                                          FEM_FILL_FACTOR * host_lu_bytes(dofs), dofs, entries)
+                                          0, dofs, entries,
+                                          fill=mesh_factor_entries(mesh, 1, dofs, element='nedelec'))
     conductors = len(enabled_features(context, 'conductor'))
     built_items = (('host matrices (CSR copies, complex128)', H_CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
                    ('element geometry, Whitney and operator blocks (host)',

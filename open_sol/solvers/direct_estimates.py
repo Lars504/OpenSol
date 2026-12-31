@@ -8,6 +8,7 @@ from functools import lru_cache
 
 import numpy as np
 
+from ..core.constants import TETRAHEDRON_MESH
 from . import cudss_factor
 from .cudss_factor import GMRES_RESTART
 from .host_direct import HOST_DIRECT_BACK_ENDS, factor_label
@@ -400,6 +401,54 @@ def box_dissection_entries(shape, unknowns_per_cell=1.0, leaf_cells=ND_LEAF_CELL
     per_cell = float(unknowns_per_cell) / 3.0 if yee_faces else float(unknowns_per_cell)
     box = tuple((count, False, False, wraps) for count, wraps in zip(shape, periodic))
     return _box_counts(box, per_cell, int(leaf_cells), bool(yee_faces))[0]
+
+
+def grid_factor_entries(n_unknowns, dimensions=2) -> float:
+    """box_dissection_entries of a scalar +-1 cell operator on a square / cube of n_unknowns cells, the shape of a
+    given size that fills most: the factor of MUMPS / PARDISO (nested dissection) where only the size is known."""
+    side = max(int(round(max(float(n_unknowns), 1.0) ** (1.0 / dimensions))), 2)
+    growth = 4.0 / 3.0 if dimensions == 3 else 1.0   # of the rounding of the side
+    return box_dissection_entries((side,) * dimensions) * (float(n_unknowns) / side ** dimensions) ** growth
+
+
+# unknown sites a layer of element faces (triangles: of edges) holds per vertex of the layer, one component: a planar
+# triangulation has 3 edges and 2 triangles per vertex. Lagrange orders 1 / 2 hold vertices (+ edges), Nedelec degrees
+# 1 / 2 edges (+ 2 dofs per edge and per face; triangles: the edges of the line)
+_LAYER_UNKNOWNS = {('lagrange', 1): {2: 1.0, 3: 1.0}, ('lagrange', 2): {2: 2.0, 3: 4.0},
+                   ('nedelec', 1): {2: 1.0, 3: 3.0}, ('nedelec', 2): {2: 2.0, 3: 10.0}}
+
+
+def mesh_factor_entries(mesh, order, unknowns, components=1, element='lagrange', periodic=()) -> float:
+    """Entries of one factor triangle (diagonal included) of a finite element operator of `unknowns` factorised dofs on
+    a triangle / tetrahedron MeshEstimate, components per Lagrange node or a 'nedelec' field of degree `order`:
+    counted on the built mesh (MeshEstimate.dissection: site pairs x dofs per site^2 x the factored share of its
+    dofs), before the build the box nested dissection of a square / cube of its vertices whose separators are layers of
+    element faces (_LAYER_UNKNOWNS). periodic: a bool per axis, True for one closed on itself (periodic_fill_ratio)."""
+    order = 2 if int(order) == 2 else 1
+    ratio = periodic_fill_ratio(mesh.extent, mesh.n_nodes, tuple(periodic)) if any(periodic) else 1.0
+    dissection = getattr(mesh, 'dissection', None)
+    if dissection is None:
+        dimensions = 3 if mesh.kind == TETRAHEDRON_MESH else 2
+        layer = _LAYER_UNKNOWNS[element, order][dimensions] * components
+        vertices = max(float(mesh.n_nodes), 1.0)
+        entries = grid_factor_entries(vertices, dimensions) * layer ** 2
+        full = _mesh_dofs(mesh, order, components, element)
+    elif element == 'nedelec':
+        per_site = order
+        entries = per_site ** 2 * dissection.nedelec_pairs(order)
+        full = per_site * dissection.n_nedelec_sites(order)
+    else:
+        entries = components ** 2 * dissection.node_pairs(order)
+        full = components * dissection.n_nodes(order)
+    return max(entries * min(float(unknowns) / max(full, 1), 1.0) * ratio, float(unknowns))
+
+
+def _mesh_dofs(mesh, order, components, element) -> int:
+    """Dofs of the whole mesh estimate (mesh_factor_entries)."""
+    if element == 'nedelec':
+        inner = getattr(mesh, 'n_faces', 0) or mesh.n_elements
+        return mesh.n_edges if order == 1 else 2 * (mesh.n_edges + inner)
+    return components * (mesh.n_nodes + (mesh.n_edges if order == 2 else 0))
 
 
 def grid_factor_flops(n_unknowns, dimensions) -> float:

@@ -44,17 +44,13 @@ def split_linear_items(items, factors=()) -> tuple:
     return tuple(factor), tuple(solve)
 
 
-def factor_fill(mesh, order, unknowns, components, dimensions):
-    """The fill argument of direct_estimates.factor_device_bytes for a Lagrange operator of `unknowns` dofs (components
-    per node) on an element mesh: a FactorFill counted on the built mesh (MeshEstimate.dissection: nested-dissection
-    node pairs at this element order x components^2, scaled by the factored share of the mesh's dofs), else `dimensions`
-    (the growth law: size-based counts have no mesh to count on)."""
-    dissection = getattr(mesh, 'dissection', None)
-    if dissection is None:
-        return dimensions
-    from ...solvers.direct_estimates import FactorFill
-    share = min(float(unknowns) / max(components * dissection.n_nodes(order), 1), 1.0)
-    return FactorFill(components ** 2 * dissection.node_pairs(order) * share)
+def factor_fill(mesh, order, unknowns, components, periodic_axes=()):
+    """The direct_estimates.FactorFill (fill of factor_device_bytes, host_factor_items) of a Lagrange operator of
+    `unknowns` dofs, components per node, on an element mesh: direct_estimates.mesh_factor_entries, counted on the
+    built mesh, before it on a square / cube of its vertices. periodic_axes: names of the axes closed on themselves."""
+    from ...solvers.direct_estimates import FactorFill, mesh_factor_entries
+    periodic = tuple(axis in periodic_axes for axis in 'xyz'[:len(mesh.extent) // 2])
+    return FactorFill(mesh_factor_entries(mesh, order, unknowns, components, periodic=periodic))
 
 
 def linear_factor_items(dofs, entries, back_end, on_gpu, dimensions, kept=True, refreshed=False) -> tuple:
@@ -244,11 +240,11 @@ def host_factor_items(name, superlu_label, superlu_bytes, n_unknowns, entries, s
                       complex_values=False, fill=None) -> tuple:
     """Host items of a factor booked by its SuperLU heuristic: ((superlu_label, bytes),) for any name but a MUMPS /
     PARDISO back end / factorization (host_direct.HOST_DIRECT_BACK_ENDS; eigen names through eigen_host_direct first),
-    which gets the bytes x host_direct.superlu_bytes_scale with the library's factor kind in place of 'SuperLU L + U'
-    in the label, plus its own copies beside the library factor (host_direct.solver_host_bytes of n_unknowns and the
-    stored entries: equilibrated operator, row scale; mixed: GMRES vectors), as fem_system_estimate books them
-    (uncalibrated). fill: a counted direct_estimates.FactorFill (factor_fill on a built mesh) replaces the SuperLU
-    heuristic bytes for MUMPS / PARDISO (nested-dissection orderings, as the count)."""
+    which gets its values at that fill (host_direct.superlu_bytes_scale) with the library's factor kind in place of
+    'SuperLU L + U' in the label, plus what is kept beside them (host_direct.solver_host_bytes of n_unknowns and the
+    stored entries: equilibrated operator, row scale, the library's index arrays; mixed: GMRES vectors), as
+    fem_system_estimate books them. fill: a counted direct_estimates.FactorFill (factor_fill on a built mesh) replaces
+    the SuperLU heuristic bytes for MUMPS / PARDISO (nested-dissection orderings, as the count)."""
     if name not in HOST_DIRECT_BACK_ENDS:
         return ((superlu_label, int(superlu_bytes)),)
     library = factor_label(name)
@@ -260,7 +256,7 @@ def host_factor_items(name, superlu_label, superlu_bytes, n_unknowns, entries, s
         if not complex_values:
             superlu_bytes = superlu_bytes * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES
         label = label.replace('heuristic', 'counted fill')
-    return ((f"{label} ({'' if counted_entries is not None else 'SuperLU heuristic '}scaled, uncalibrated)",
+    return ((label,
              int(superlu_bytes * superlu_bytes_scale(name, symmetric=symmetric, complex_values=complex_values))),
             (f'{library} solver copies (equilibrated operator, row scale; mixed: GMRES vectors)',
              solver_host_bytes(n_unknowns, entries, complex_values=complex_values, symmetric=symmetric,

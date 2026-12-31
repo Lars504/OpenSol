@@ -355,7 +355,7 @@ def _memory_estimate(settings_values, mesh, context):
                            4 * FLOAT64_CSR_ENTRY_BYTES * entries))
     back_end = linear_back_end(context, unknowns)
     on_gpu = context.spec.solver_defaults.backend != 'cpu'
-    fill = factor_fill(mesh, order, unknowns, 3, 3)
+    fill = factor_fill(mesh, order, unknowns, 3)
     run_items, transient_items, factors = linear_factor_items(unknowns, entries, back_end, on_gpu, fill,
                                                               refreshed=True)
     if back_end not in CUDSS_BACK_ENDS:

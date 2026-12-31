@@ -42,7 +42,8 @@ def check(spec, out_dir=None, parameters=None, memory_budget=None, host_budget=N
     [bytes] (e.g. a run's summary gpu_budget) adds the GPU memory check, host_budget [bytes] (e.g.
     core.host_memory.available_bytes(); the CLI passes it) the host RAM check (a budget or direct-solver size limit
     exceeded on estimated element counts: the triangle / tetrahedron meshes are built first and the report is on
-    their counts, as a build judges); backend ('auto' | 'gpu' | 'cpu') overrides solver_defaults.backend;
+    their counts, as a build judges; a mesh whose gmsh result is in the mesh cache is always counted itself);
+    backend ('auto' | 'gpu' | 'cpu') overrides solver_defaults.backend;
     max_wall_time [s]: a warning when the estimated run time exceeds it."""
     registry = get_registry()
     meshes, mesh_errors, study, memory, solvers, transfers = {}, {}, None, None, None, []
@@ -63,12 +64,17 @@ def check(spec, out_dir=None, parameters=None, memory_budget=None, host_budget=N
         # one estimate sequence (D1 4b: the build's fit guard) for validate and the report; a failed stage is
         # validate's to report
         estimates = estimate_model(model_spec, registry, memory_budget, host_budget)
+        cache_issues = []
+        if estimates.meshes_ok and estimates.awaits_built_meshes():   # a mesh made before: always its own counts
+            at_hand, mesher_issue = _built_mesh_estimates(model_spec, registry, estimates, cached_only=True)
+            estimates = estimates if at_hand is None else at_hand
+            cache_issues = [] if mesher_issue is None else [mesher_issue]
         if estimates.meshes_ok:
             transfers = mesh_transfers(model_spec, registry, estimates.meshes)
 
         def validated():
-            return override_issues + validate(model_spec, registry, memory_budget=memory_budget,
-                                              host_budget=host_budget, estimates=estimates)
+            return override_issues + cache_issues + validate(model_spec, registry, memory_budget=memory_budget,
+                                                             host_budget=host_budget, estimates=estimates)
 
         issues = validated()
         over = over_on_estimated_counts(model_spec, estimates.meshes, estimates.study_memory, memory_budget,
@@ -128,14 +134,18 @@ def check(spec, out_dir=None, parameters=None, memory_budget=None, host_budget=N
     return report
 
 
-def _built_mesh_estimates(spec, registry, estimates):
+def _built_mesh_estimates(spec, registry, estimates, cached_only=False):
     """(estimates on the built element meshes, None) for the final memory / size judgement of check
-    (meshing.built_mesh_estimates, then ModelEstimates.with_meshes), or (None, the error Issue of a mesher failure)."""
+    (meshing.built_mesh_estimates, then ModelEstimates.with_meshes; cached_only: the meshes that need no mesher run,
+    `estimates` itself without any), or (None, the error Issue of a mesher failure)."""
     try:
-        built = built_mesh_estimates(spec, estimates.parameters, registry, estimates.meshes, estimates.shapes)
+        built = built_mesh_estimates(spec, estimates.parameters, registry, estimates.meshes, estimates.shapes,
+                                     cached_only=cached_only)
     except Exception as exc:   # a mesher failure (gmsh, a refused geometry) is reported, never raised
         return None, Issue('error', ('meshes',), 'the element meshes could not be built for the size and memory '
                                                  f'checks: {error_message(exc)}')
+    if all(built[name] is mesh for name, mesh in estimates.meshes.items()):
+        return estimates, None
     return estimates.with_meshes(built), None
 
 

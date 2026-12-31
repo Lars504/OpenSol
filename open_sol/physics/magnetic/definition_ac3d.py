@@ -13,8 +13,7 @@ from .definition_homogenization import impedance_matrix_feature, laminated_core_
 from ...core import time_estimate as te
 from ...core.constants import C0, FACES_3D, TETRAHEDRON_MESH
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
-                                     FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES, MemoryEstimate, host_lu_bytes,
-                                     host_real_lu_bytes)
+                                     FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES, MemoryEstimate, host_real_lu_bytes)
 from ...core.solve_method import MethodStep
 from ...core.mirror import mirror_faces
 from ...fem.assembly3d import nedelec_stream_bytes
@@ -28,7 +27,7 @@ from ...model.definition_force import force_scalars_help, with_force_scalars
 from ...model.definition_periodic import enabled_periodic
 from ...model.geometry import SHEET_KIND
 from ...model.schema import STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path
-from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS
+from ...solvers.direct_estimates import SPLU_VECTOR_3D_LIMIT_UNKNOWNS, SPLU_VECTOR_3D_WARN_UNKNOWNS, mesh_factor_entries
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import circuit_port_count, external_circuit_feature, validate_circuit_drive
@@ -893,8 +892,8 @@ def _memory_estimate(settings_values, mesh, context):
     local = _LOCAL_DOFS[order]
     moving = bool(motion_term_features(context.physics_spec))   # a motion term: nonsymmetric, an LU
     factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, 3D curl-curl heuristic, '
-                                          'uncalibrated)', host_lu_bytes(dofs, dimensions=3), dofs, entries,
-                                          symmetric=not moving)
+                                          'uncalibrated)', 0, dofs, entries, symmetric=not moving,
+                                          fill=mesh_factor_entries(mesh, order, dofs, element='nedelec'))
     displacement = bool(settings_values.get(DISPLACEMENT_SETTING))
     london = bool(settings_values.get(SUPERCONDUCTIVITY_SETTING))
     copies = _CSR_COPIES + _DISPLACEMENT_CSR_COPIES * (int(displacement) + int(london))

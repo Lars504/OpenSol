@@ -10,7 +10,7 @@ from ...core.circuit_netlist import parse_netlist
 from ...core.model_check import reported_elsewhere
 from ...core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES, INT32_BYTES, solver_item
 from ...fem.diffusion import cudss_back_end
-from ...model.definition_helpers import host_direct_back_end, plain_number, selected_material_data
+from ...model.definition_helpers import linear_host_direct_at, plain_number, selected_material_data
 from ...model.schema import PERIODIC_STEADY_STATE_STUDY, Issue, feature_path
 from ..circuit_feature import EXTERNAL_CIRCUIT_FEATURE
 from .harmonic_balance import MIN_TIME_POINTS, OVERSAMPLING, base_frequency, source_fundamental
@@ -230,7 +230,7 @@ def periodic_memory_items(context, dofs, saturating_points, factor_items, ports=
         items += (('harmonic-balance hysteresis loops per sample (host float64)',
                    int(2 * LOOP_CYCLE_VALUES * FLOAT64_BYTES * samples * hysteretic_elements)),)
     if exterior_dofs and factor_items:
-        share = 1.0 if host_direct_back_end(context.solvers) is None else 0.5
+        share = 1.0 if linear_host_direct_at(context, size) is None else 0.5
         items += (('harmonic-balance BEM exterior block in the per-order factors (host complex128, dense)',
                    int(share * COMPLEX128_BYTES * orders * exterior_dofs ** 2)),)
     if band is not None:

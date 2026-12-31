@@ -11,8 +11,7 @@ from ...core.constants import TETRAHEDRON_MESH, TRIANGLE_MESH
 from ...core.dielectric_dispersion import (ACTIVE_MEDIUM_CONSEQUENCE, DEBYE_POLE_COLUMNS,
                                            LORENTZ_POLE_COLUMNS)
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
-                                     FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES, MemoryEstimate, combine, host_lu_bytes,
-                                     host_real_lu_bytes)
+                                     FLOAT64_CSR_ENTRY_BYTES, INT64_BYTES, MemoryEstimate, combine, host_real_lu_bytes)
 from ...core.mirror import feature_mirror_faces, mirror_faces
 from ...core.model_check import ERROR
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof, painted_fraction
@@ -29,7 +28,7 @@ from ...model.field_laws import field_laws, rebuilt_by_state
 from ...model.schema import (STATIONARY_STUDY, FeatureType, Issue, Param, PhysicsType, feature_path, model_check_level,
                              refusal_issue, resolve_values)
 from ...solvers.direct_estimates import (SPLU_3D_LIMIT_UNKNOWNS, SPLU_3D_WARN_UNKNOWNS, SPLU_LIMIT_UNKNOWNS,
-                                         SPLU_WARN_UNKNOWNS)
+                                         SPLU_WARN_UNKNOWNS, mesh_factor_entries)
 from ...solvers.roles import SolverRole
 from ...solvers.sparse_direct import scipy_available
 from ..circuit_feature import (EXTERNAL_CIRCUIT_FEATURE, external_circuit_feature, frequency_analyses,
@@ -607,9 +606,8 @@ def _memory_estimate(settings_values, mesh, context):
     order = element_order(settings_values)
     entries = int(round(lagrange_entries_per_dof(mesh, order) * dofs))
     n_fields = len(element_field_names(3 if three_d else 2))
-    superlu = host_lu_bytes(dofs, dimensions=3) if three_d else FEM_FILL_FACTOR * host_lu_bytes(dofs)
     factor_items = host_ldlt_factor_items(context, 'SuperLU L + U factors (complex128, FEM heuristic, uncalibrated)',
-                                          superlu, dofs, entries)
+                                          0, dofs, entries, fill=mesh_factor_entries(mesh, order, dofs))
     local = (4 if order == 1 else 10) if three_d else (3 if order == 1 else 6)
     built_items = (('host matrices (complex128 CSR copies)', _CSR_COPIES * COMPLEX128_CSR_ENTRY_BYTES * entries),
                    ('element blocks of the assembly (complex128)', COMPLEX128_BYTES * local * local * elements),

@@ -475,11 +475,30 @@ def linear_solver_direct(context) -> str:
     """Back end name (truthy) when the physics' resolved 'linear' solver is sparse_direct with a host factor, else ''
     (the cpu Automatic of the diffusion types: 'scipy_splu', its estimator adds the host SuperLU factor; a host direct
     name, `host_direct_back_end`: the MUMPS / PARDISO factor; a cuDSS back end's device factor lies outside the cupy
-    pool: an external item, direct_estimates.factor_device_bytes). Callers use it as a bool or pass it on as direct=."""
+    pool: an external item, direct_estimates.factor_device_bytes). The cpu 'auto' stays 'auto': the run decides it by
+    the size of its operator, so an estimator does too (sized_direct). Callers use it as a bool or pass it on as
+    direct=."""
     resolved = context.solvers.get('linear')
     if resolved is None or resolved.solver_type.name != 'sparse_direct' or linear_solver_cudss(context.solvers):
         return ''
+    if resolved.values.get('back_end') == 'auto' and solver_backend(context.spec) == 'cpu':
+        return 'auto'
     return resolved_back_end(context.solvers) or 'scipy_splu'
+
+
+def linear_back_end_at(context, unknowns):
+    """The back end the 'linear' sparse_direct solver of a MemoryContext runs an operator of `unknowns` rows on (an
+    'auto' as the run decides it: sparse_direct.expected_back_end); None without a back_end setting."""
+    from ..solvers.sparse_direct import expected_back_end   # numpy only at module level
+    resolved = (context.solvers or {}).get('linear')
+    choice = None if resolved is None else resolved.values.get('back_end')
+    return None if choice is None else expected_back_end(choice, solver_backend(context.spec), int(unknowns))
+
+
+def linear_host_direct_at(context, unknowns):
+    """linear_back_end_at when it is a MUMPS / PARDISO back end (HOST_DIRECT_BACK_ENDS), else None."""
+    name = linear_back_end_at(context, unknowns)
+    return name if name in HOST_DIRECT_BACK_ENDS else None
 
 
 def host_direct_back_end(solvers, role='linear'):

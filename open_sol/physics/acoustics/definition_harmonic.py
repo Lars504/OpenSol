@@ -12,7 +12,8 @@ from ...core.constants import (FACES, FACES_3D, FACE_LABELS, FREE_MESH_KINDS, TE
                                TRIANGLE_MESH)
 from ...core.harmonic_probe import harmonic_probe_result
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT32_BYTES, FLOAT64_BYTES,
-                                     INT32_BYTES, MemoryEstimate, host_lu_bytes, host_real_lu_bytes, solver_item)
+                                     FLOAT64_CSR_ENTRY_BYTES, INT32_BYTES, MemoryEstimate, host_counted_lu_bytes,
+                                     host_lu_bytes, solver_item)
 from ...core.mirror import feature_mirror_faces, mirror_faces
 from ...core.model_check import reported_elsewhere
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
@@ -25,6 +26,7 @@ from ...model.definition_helpers import (AXISYMMETRIC, AXISYMMETRIC_SPACE_SETTIN
                                          face_conflicts, frequency_response_values, frequency_sweep_counts,
                                          geometry_param,
                                          harmonic_frequency_items, host_direct_back_end, is_axisymmetric,
+                                         linear_host_direct_at,
                                          mirror_face_issues, mirror_feature_issues, numpy_calls,
                                          own_mirror_face_conflicts, plain_number, reduced_sweep_memory_items,
                                          reduced_sweep_time_items,
@@ -37,7 +39,8 @@ from ...model.geometry import expand_entities, point_z
 from ...model.schema import (FREQUENCY_RESPONSE_STUDY, DomainRequirements, FeatureType, Issue, Param, PhysicsType,
                              SolverRole, feature_path, refusal_issue)
 from ...solvers.host_direct import factor_label, host_direct_precision, solver_host_bytes, superlu_bytes_scale
-from ...solvers.direct_estimates import CUDSS_SOLVE_PHASE, device_pencil_bytes, solve_buffer_bytes, solve_peak_bytes
+from ...solvers.direct_estimates import (CUDSS_SOLVE_PHASE, device_pencil_bytes, mesh_factor_entries,
+                                         solve_buffer_bytes, solve_peak_bytes)
 from ...solvers.solve_steps import frequency_sweep_steps
 from ...solvers.sparse_direct import CUDSS_BACK_ENDS, scipy_available
 from ..mechanics.pml3d import DEFAULT_PML_CELLS, PMLPadding
@@ -910,16 +913,17 @@ def _memory_estimate(settings_values, mesh, context):
     local = _LOCAL_DOFS[(dimensions, order)]
     factor = 0 if cudss else int(fill * host_lu_bytes(dofs, dimensions=dimensions))
     # a MUMPS / PARDISO back end: the symmetric LDL^T of the HostPencil values (real without PML / impedance) at the
-    # SuperLU heuristic x superlu_bytes_scale + its own copies (uncalibrated; refactorised per frequency on its
+    # counted fill + its own copies (refactorised per frequency on its
     # analysis, factorize_pencil previous=)
-    host_direct = host_direct_back_end(context.solvers)
+    host_direct = linear_host_direct_at(context, dofs)
     factor_items = [(solver_item('linear', 'complex SuperLU factor (FEM heuristic, uncalibrated)'), factor)]
     pencil_items = []   # the job's copies of the K, C, M values the factorisations combine per frequency
     if host_direct is not None:
         label, kind = factor_label(host_direct), 'complex' if complex_pencil else 'real'
-        superlu = factor if complex_pencil else int(fill * host_real_lu_bytes(dofs, dimensions=dimensions))
-        factor_items = [(solver_item('linear', f'{kind} {label} LDL^T factor (SuperLU FEM heuristic scaled, '
-                                               'uncalibrated)'),
+        superlu = host_counted_lu_bytes(mesh_factor_entries(mesh, order, dofs), dofs)
+        if not complex_pencil:
+            superlu *= FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES
+        factor_items = [(solver_item('linear', f'{kind} {label} LDL^T factor (counted fill)'),
                          int(superlu * superlu_bytes_scale(host_direct, symmetric=True,
                                                            complex_values=complex_pencil))),
                         (solver_item('linear', f'{label} solver copies (equilibrated operator, row scale; mixed: GMRES '

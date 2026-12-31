@@ -14,8 +14,9 @@ from ...core.harmonic_probe import harmonic_probe_result, phasor_series
 from ...core.mirror import mirror_faces
 from ...core.model_check import reported_elsewhere
 from ...core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, EIGEN_SOLVE_PHASE, FLOAT32_BYTES,
-                                     FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, host_element_lu_bytes, host_lu_bytes,
-                                     phase_before_items, solver_item, window_cell_count)
+                                     FLOAT64_CSR_ENTRY_BYTES, MemoryEstimate, host_counted_lu_bytes,
+                                     host_element_lu_bytes, host_lu_bytes, phase_before_items, solver_item,
+                                     window_cell_count)
 from ...core.solve_method import HeldObject, MethodStep, SolveMethod
 from ...fem.diffusion import FEM_FILL_FACTOR, lagrange_entries_per_dof, painted_fraction
 from ...fem.harmonic_resonances import PML_RESONANCE_FRACTION, resonance_table
@@ -28,7 +29,8 @@ from ...model.definition_helpers import (DIFFUSION_DIRECT_BACK_ENDS, DISCRETIZAT
                                          KEPT_SOLUTION_BYTES_PER_DOF, bloch_memory_settings, cudss_external,
                                          eigen_factorization, eigen_role, eigen_search, eigen_search_counts,
                                          element_order, evaluates_to, harmonic_frequency_items, held_face_issues,
-                                         host_direct_back_end, kept_resonance_count, merged_materials, on_triangles,
+                                         host_direct_back_end, kept_resonance_count, linear_host_direct_at,
+                                         merged_materials, on_triangles,
                                          optional_material_param, possible_material_names, reduced_sweep_memory_items,
                                          reports_model_checks, resolved_back_end, reused_sweep,
                                          scalar_harmonic_build_items, selected_material_data, shown_field_items,
@@ -43,7 +45,7 @@ from ...solvers.arpack_shift_invert import (APPLICATIONS_ITEM, CUDSS_FACTORIZATI
                                             FACTORISATIONS_ITEM, MIXED_EIGEN_MIN_UNKNOWNS, arnoldi_basis_bytes,
                                             arnoldi_basis_size)
 from ...solvers.device_matrices import device_matrix_bytes, device_product_bytes
-from ...solvers.direct_estimates import operator_copy_bytes, solve_buffer_bytes, solve_peak_bytes
+from ...solvers.direct_estimates import mesh_factor_entries, operator_copy_bytes, solve_buffer_bytes, solve_peak_bytes
 from ...solvers.host_direct import (HOST_DIRECT_BACK_ENDS, double_of, factor_label, host_direct_precision,
                                     solver_host_bytes, superlu_bytes_scale)
 from ...solvers.direct_estimates import SPLU_LIMIT_UNKNOWNS, SPLU_WARN_UNKNOWNS, device_pencil_bytes
@@ -1677,7 +1679,7 @@ def _host_direct_factor(context, dofs=None):
     it for `dofs` unknowns), else None."""
     study = context.spec.study.type
     if study in _DRIVEN_STUDIES:
-        return host_direct_back_end(context.solvers)
+        return host_direct_back_end(context.solvers) if dofs is None else linear_host_direct_at(context, dofs)
     if study == EIGENFREQUENCY_STUDY:
         name = eigen_factorization(context.solvers, dofs)
         return name if name in HOST_DIRECT_BACK_ENDS else None
@@ -1715,7 +1717,7 @@ def _memory_estimate(settings_values, mesh, context):
     # pencil copies (frequency_response), the eigen basis, the port resonance refinement (eigenfrequency with ports)
     names = {'factor': [], 'solve': [], 'pencil': [], 'basis': [], 'ports': [], 'scattering': []}
     host_direct = _host_direct_factor(context, dofs) if triangles and cudss is None else None
-    if host_direct is not None:   # MUMPS / PARDISO LDL^T: the SuperLU heuristic x superlu_bytes_scale (uncalibrated)
+    if host_direct is not None:   # MUMPS / PARDISO LDL^T
         label = factor_label(host_direct)
         complex_values = (_complex_response(settings_values, context) if study in _DRIVEN_STUDIES
                           else complex_pencil)
@@ -1723,8 +1725,15 @@ def _memory_estimate(settings_values, mesh, context):
         mixed = host_direct_precision(host_direct) == 'mixed' and not (
             study == EIGENFREQUENCY_STUDY and dofs < MIXED_EIGEN_MIN_UNKNOWNS)
         scaled = host_direct if mixed else double_of(host_direct)
-        host_items = [(solver_item(role, f'{label} LDL^T factor (SuperLU fill scaled, uncalibrated)'),
-                       int(factor_bytes * superlu_bytes_scale(scaled, symmetric=True, complex_values=complex_values))),
+        plate, library_bytes = _plate(context), factor_bytes
+        if not plate:   # the plate's edge terms reach one element further than the elements the dissection counts
+            closed = _periodic_axes(settings_values)
+            library_bytes = host_counted_lu_bytes(mesh_factor_entries(
+                mesh, element_order(settings_values), dofs, periodic=tuple(axis in closed for axis in _AXES)), dofs)
+        if not complex_values:   # superlu_bytes_scale scales float64 L + U then
+            library_bytes *= FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES
+        host_items = [(solver_item(role, f"{label} LDL^T factor ({'SuperLU plate fill' if plate else 'counted fill'})"),
+                       int(library_bytes * superlu_bytes_scale(scaled, symmetric=True, complex_values=complex_values))),
                       (solver_item(role, f'{label} solver copies (equilibrated operator, row scale; mixed: GMRES '
                                          'vectors)'),
                        solver_host_bytes(dofs, entries, complex_values=complex_values, mixed=mixed, symmetric=True))]

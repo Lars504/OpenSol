@@ -16,8 +16,7 @@ from ..core.backend import array_module, sparse_module, to_host
 from ..core.constants import DTYPE, TETRAHEDRON_MESH, TRIANGLE_MESH
 from ..core.fv_diffusion import BCSide, restore_solve_record, solve_record
 from ..core.memory_estimate import (CAPACITY_REFRESH_PHASE, FLOAT32_BYTES, FLOAT64_BYTES, FLOAT64_CSR_ENTRY_BYTES,
-                                    INT32_BYTES, REASSEMBLY_PHASE, MemoryEstimate, combine, host_real_lu_bytes,
-                                    solver_item, solver_items)
+                                    INT32_BYTES, REASSEMBLY_PHASE, MemoryEstimate, combine, solver_item, solver_items)
 from ..core.model_check import model_check_of
 from ..core.monitors import FieldProbe
 from ..core.solver_base import ONE_LONG_STEP, PhysicsSolver
@@ -1868,15 +1867,16 @@ def lagrange_entries_per_dof(mesh, order) -> float:
 def fem_diffusion_estimate(mesh, order, element_fields, nodal_fields=1, direct=False, multigrid=False, cudss=None,
                            refactorizes=False, active_fraction=1.0, kept_terms=True, *, precision,
                            mixed, symmetric_known=True, unsymmetric=False) -> MemoryEstimate:
-    """FEMDiffusionSystem + its physics on a TriangleMeshEstimate (fem_system_estimate; SuperLU fill FEM_FILL_FACTOR on
-    the 2D heuristic; direct: direct_factor_item); cudss = the 'linear' cuDSS back end (cudss_back_end) or None;
+    """FEMDiffusionSystem + its physics on a TriangleMeshEstimate (fem_system_estimate; direct: direct_factor_item);
+    cudss = the 'linear' cuDSS back end (cudss_back_end) or None;
     kept_terms False: a system of its own without KeptTerms / SlotSum / ReducedSplit (magnetostatics on triangles);
     symmetric_known False: a system whose cuDSS factor checks symmetry (cudss_diffusion_estimate); unsymmetric: a
     general LU (set_unsymmetric)."""
     n_dofs = int(mesh.n_nodes) + (int(mesh.n_edges) if order == 2 else 0)
     n_active = active_dofs(n_dofs, active_fraction)
-    direct_factor = direct_factor_item(direct, FEM_FILL_FACTOR * host_real_lu_bytes(n_active),
-                                       'host SuperLU factor L + U (float64, FEM)', 'FEM', unsymmetric)
+    from ..solvers.host_direct import sized_direct   # numpy only at module level
+    direct = sized_direct(direct, n_active)
+    direct_factor = direct_factor_item(direct, mesh, order, n_active, unsymmetric)
     return fem_system_estimate(n_dofs, lagrange_entries_per_dof(mesh, order), 6 if order == 2 else 3,
                                int(mesh.n_elements),
                                element_fields, nodal_fields, 2, direct_factor=direct_factor, multigrid=multigrid,
@@ -1886,26 +1886,34 @@ def fem_diffusion_estimate(mesh, order, element_fields, nodal_fields=1, direct=F
 
 
 def host_direct_name(direct):
-    """`direct` of an estimator (definition_helpers.linear_solver_direct: the resolved non-cuDSS sparse_direct back
-    end, truthy; True = SuperLU) when it names a MUMPS / PARDISO back end (host_direct.HOST_DIRECT_BACK_ENDS), else
-    None."""
+    """`direct` of an estimator (definition_helpers.linear_solver_direct, its cpu 'auto' decided by
+    host_direct.sized_direct: the non-cuDSS sparse_direct back end, truthy; True = SuperLU) when it names a MUMPS /
+    PARDISO back end (host_direct.HOST_DIRECT_BACK_ENDS), else None."""
     from ..solvers.host_direct import HOST_DIRECT_BACK_ENDS   # numpy only at module level
     return direct if isinstance(direct, str) and direct in HOST_DIRECT_BACK_ENDS else None
 
 
-def direct_factor_item(direct, superlu_bytes, superlu_label, detail, unsymmetric=False):
-    """(label, bytes) host item of a DiffusionDirectSolver's factor, None when `direct` is falsy: the SuperLU heuristic
-    superlu_bytes under superlu_label, or for a MUMPS / PARDISO back end (host_direct_name) that heuristic x
-    host_direct.superlu_bytes_scale (real Cholesky / LDL^T, unsymmetric: LU, float32 values when mixed;
-    uncalibrated)."""
+def direct_factor_item(direct, mesh, order, n_active, unsymmetric=False):
+    """(label, bytes) host item of a DiffusionDirectSolver's factor of n_active Lagrange dofs, None when `direct` is
+    falsy, at the fill direct_estimates.mesh_factor_entries counts on the mesh (SuperLU's minimum degree order fills
+    more: up to 1.3 x on tetrahedra of 1e4 dofs): float64 L + U of SuperLU, or for a MUMPS / PARDISO back end
+    (host_direct_name) its values (host_direct.superlu_bytes_scale: real Cholesky / LDL^T, unsymmetric: LU, float32
+    values when mixed)."""
     if not direct:
         return None
+    from ..core.memory_estimate import COMPLEX128_CSR_ENTRY_BYTES, host_counted_lu_bytes
+    from ..solvers.direct_estimates import mesh_factor_entries
+    superlu_bytes = (host_counted_lu_bytes(mesh_factor_entries(mesh, order, n_active), n_active)
+                     * FLOAT64_CSR_ENTRY_BYTES / COMPLEX128_CSR_ENTRY_BYTES)
+    detail = ('counted on the built mesh' if getattr(mesh, 'dissection', None) is not None
+              else 'counted on a cube of the estimated elements' if mesh.kind == TETRAHEDRON_MESH
+              else 'counted on a square of the estimated elements')
     back_end = host_direct_name(direct)
     if back_end is None:
-        return superlu_label, int(superlu_bytes)
+        return f'host SuperLU factor L + U (float64, {detail})', int(superlu_bytes)
     from ..solvers.host_direct import factor_label, host_direct_precision, superlu_bytes_scale
     dtype = 'float32' if host_direct_precision(back_end) == 'mixed' else 'float64'
-    return (f'host {factor_label(back_end)} factor ({dtype}, {detail}, SuperLU heuristic scaled, uncalibrated)',
+    return (f'host {factor_label(back_end)} factor ({dtype}, {detail})',
             int(superlu_bytes * superlu_bytes_scale(back_end, symmetric=not unsymmetric, complex_values=False)))
 
 

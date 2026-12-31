@@ -5,10 +5,11 @@ SolveMethod of a harmonic re-solve. Each caller passes the material property nam
 cupy and no physics package."""
 from dataclasses import replace
 
-from ..core.memory_estimate import COMPLEX128_BYTES, FLOAT64_BYTES, solver_item, solver_items
+from ..core.memory_estimate import (COMPLEX128_BYTES, COMPLEX128_CSR_ENTRY_BYTES, FLOAT64_BYTES, host_counted_lu_bytes,
+                                    solver_item, solver_items)
 from ..core.solve_method import HeldObject, MethodStep, SolveMethod
 from ..fem.diffusion import cudss_back_end
-from ..model.definition_helpers import host_direct_back_end, linear_solver_cudss, material_follows_state
+from ..model.definition_helpers import linear_host_direct_at, linear_solver_cudss, material_follows_state
 from ..solvers.host_direct import factor_label, solver_host_bytes, superlu_bytes_scale
 from ..solvers.solve_steps import direct_solve_steps
 
@@ -80,20 +81,25 @@ def cudss_ldlt_estimate_items(context, n_unknowns, entries, operator_properties,
 
 
 def host_ldlt_factor_items(context, superlu_label, superlu_bytes, n_unknowns, entries,
-                           value_bytes=COMPLEX128_BYTES, symmetric=True) -> tuple:
+                           value_bytes=COMPLEX128_BYTES, symmetric=True, fill=None) -> tuple:
     """Host items of the 'linear' factor: SuperLU at its heuristic; a MUMPS / PARDISO back end (double only, the role)
     that heuristic x host_direct.superlu_bytes_scale (complex symmetric LDL^T: RecycledFactor asks symmetric=True;
-    symmetric False: its LU; uncalibrated) + its own copies (host_direct.solver_host_bytes); none on cuDSS
-    (cudss_ldlt_items)."""
+    symmetric False: its LU) + its own copies (host_direct.solver_host_bytes); none on cuDSS
+    (cudss_ldlt_items). fill: the counted entries of one factor triangle (direct_estimates.mesh_factor_entries) in
+    place of the heuristic."""
     if linear_solver_cudss(context.solvers):
         return ()
-    back_end = host_direct_back_end(context.solvers)
+    back_end = linear_host_direct_at(context, n_unknowns)
+    complex_values = _value_label(value_bytes) == 'complex128'
+    if fill is not None:
+        superlu_label = superlu_label.replace('heuristic, uncalibrated', 'counted fill')
+        superlu_bytes = host_counted_lu_bytes(fill, n_unknowns) * (value_bytes + 4) / COMPLEX128_CSR_ENTRY_BYTES
     if back_end is None:
         return ((superlu_label, int(superlu_bytes)),)
     label = factor_label(back_end)
-    complex_values = _value_label(value_bytes) == 'complex128'
+    counted = 'fill of the SuperLU heuristic' if fill is None else 'counted fill'
     kind = 'LDL^T' if symmetric else 'LU'
-    return ((f'{label} {kind} factor ({_value_label(value_bytes)}, SuperLU heuristic scaled, uncalibrated)',
+    return ((f'{label} {kind} factor ({_value_label(value_bytes)}, {counted})',
              int(superlu_bytes * superlu_bytes_scale(back_end, symmetric=symmetric, complex_values=complex_values))),
             (f'{label} solver copies (equilibrated operator, row scale)',
              solver_host_bytes(n_unknowns, entries, complex_values=complex_values, symmetric=symmetric)))
