@@ -26,10 +26,12 @@ resonance against axisymmetric triangle or tetrahedra solids (host numpy)."""
 # Model wiring (axisymmetric_coupling_table; OptomechanicalCoupling.evaluate dispatches here for em_fdfd_bor optics and
 # for other non-'tensor' solids; em_fdfd_3d optics go to optomechanics_3d, which shares SIDE_SHIFT and coupling_row): the optical samples come from the solved FEMBORPhysics (its `assembly`, fem_bor.electric_field_at)
 # on the window, non-PEC elements (interfaces touching PEC / the PML ring dropped); the solid is sampled by point
-# location in its own mesh, so it may sit on another mesh of the same drawing. An interface sample is located SIDE_SHIFT
-# x its edge length off the edge into each side: a side counts as solid when that point lies in a stiff element, q_n
-# comes from side 0 when it is solid, else side 1, else 0 (the zero-padded mode would move void interfaces next to the
-# solid).
+# location. A triangle solid needs the mesh of the light: on another one the samples at curved edges would lie beside it
+# (mesh_gap.py; only optomechanics_3d bridges that gap). The rings through a tetrahedra solid have the same weakness,
+# but no model reaches them: a feature that reads another physics needs one mesh. An interface sample is located
+# SIDE_SHIFT x its edge length off the edge into each side: a side counts as solid when that point lies in a stiff
+# element, q_n comes from side 0 when it is solid, else side 1, else 0 (the zero-padded mode would move void interfaces
+# next to the solid).
 # Prescribed q_n (no mode): value x (solid(side 0) - solid(side 1)) = the outward normal motion of the solid, phi-
 # averaged for a 3D solid. An axisymmetric solid of azimuthal order m >= 1 (cos(m phi) amplitudes U_r, U_z, U_phi)
 # couples through the ring mean of cos(m phi) over RING_POINTS angles (round-off for 0 < m < RING_POINTS), its
@@ -715,6 +717,9 @@ def axisymmetric_coupling_table(coupling, optical, solid, data) -> dict:
         raise ValueError(f"optomechanical_coupling '{coupling.name}': em_fdfd_bor optics need the solid on a triangles "
                          f'mesh (geometry axisymmetric) or a tetrahedra mesh, not a {kind} one')
     samples = bor_optical_samples(optical, coupling.optical_mode, coupling.optical_normalisation, counter)
+    if kind == TRIANGLE_MESH and data['dofs'].mesh is not optical.assembly.layout.mesh:
+        raise ValueError(f"optomechanical_coupling '{coupling.name}': '{coupling.optical_physics}' and the solid need "
+                         'the same triangles: on two meshes the samples at curved edges would lie beside the solid')
     if counter:
         _check_orders(coupling, kind, samples.azimuthal_order, int(data.get('azimuthal_order') or 0))
     sampler = coupling.solid_sampler(samples.volume_points, lambda: (
