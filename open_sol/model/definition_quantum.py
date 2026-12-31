@@ -74,6 +74,8 @@ DRIVE_MODE_SERIES = (('coupling_rate', 'Hz'), ('optical_damping', 'Hz'), ('optic
 HEAT_SERIES = (('heat_damping', 'Hz'), ('heat_spring', 'Hz'), ('absorption_noise_occupation', '1'),
                ('oscillation_shift', 'Hz'))
 HEAT_COLUMNS = HEAT_SERIES[:3]
+# behind those where a mechanical_bath has a photon_bath: per mode of cavity_drive and in the mechanical_bath tables
+LIT_BATH_SERIES = (('bath_occupation', '1'), ('bath_linewidth', 'Hz'))
 SCATTERING_HEAT_SERIES = HEAT_SERIES[:2]
 # (refusal, what the numbers are with model_check 'warning'), one text for validation and run
 HEAT_LEFT_OUT = 'the numbers are those of radiation pressure alone, which can be far from the truth'
@@ -241,6 +243,7 @@ TEMPERATURE_VALUE_SOURCE = 'value'     # bath_temperature source of a fixed valu
 # quality_factor sources in priority order (mode_quality; MechanicalModeData.sources)
 QUALITY_SOURCES = ('override', 'thermoelastic', 'damped', 'coupling')
 
+PHOTON_BATH_PARAM = 'photon_bath'
 BATH_PARAMS = (
     Param('first_mode', 'int', 1, label='First mode', min=1,
           help='First vibration mode (1-based, in the order of the eigen-solve) of the bath table.',
@@ -274,8 +277,9 @@ BATH_PARAMS = (
     Param('quality_factor', 'float', 0.0, label='Quality factor override', unit='1', min=0.0,
           help='Q_m of every listed mode; 0 = from the solve, in this order: the q_total of the thermoelastic_damping '
                "feature an optomechanical_coupling of this solid names (quality_from), the damped pencil's Q "
-               '(mechanical_loss_factor, elastic PML; tensor meshes: the loss factor perturbatively; tetrahedra: + '
-               'squeeze films), the mechanical_quality_factor of an optomechanical_coupling; none of them fails the '
+               '(mechanical_loss_factor, elastic PML; tensor meshes and piezoelectric solids: the material losses '
+               'to first order; tetrahedra: + squeeze films), the mechanical_quality_factor of an '
+               'optomechanical_coupling; none of them fails the '
                'run naming the mode.',
           tip='Fixed quality factor of the listed vibrations; 0 takes it from the damping the model computes.'),
     Param('bath_model', 'choice', 'brownian', label='Bath model', choices=BATH_MODEL_CHOICES,
@@ -285,6 +289,26 @@ BATH_PARAMS = (
                'Q), rotating_wave = the amplitude-damping master equation (Q >> 1). The classical table does not '
                'depend on it.',
           tip='How the quantum noise study models the heat bath. Brownian suits any quality factor.'),
+    Param(PHOTON_BATH_PARAM, 'table', None, label='Bath against light', optional=True, min=0.0,
+          columns=(('photon number', '1'), ('bath occupation', '1'), ('added linewidth', 'Hz')),
+          help='Measured bath of the mode in a lit resonator, for the heating by absorbed light, which no field solver '
+               'here predicts; one row per photon number inside the resonator, increasing. bath occupation: the '
+               'thermal '
+               'quanta the vibration itself settles at, with the direct action of the light (optical damping and '
+               'back-action) taken out, as the ratio of the two motional sidebands gives it at weak cooperativity. '
+               'added '
+               'linewidth: the energy damping rate / (2 pi) beside omega / Q, again without the optical damping; 0 in '
+               'every row: none. A paper that gives a hot bath (n_p, G_p) beside a cold one (n_0, G_0): occupation '
+               '(G_0 n_0 + G_p n_p) / (G_0 + G_p), added linewidth G_p. Between the rows both follow a power law '
+               '(straight on logarithmic axes; two rows give one exactly). A photon number outside the rows is refused '
+               "(model_check 'warning': the nearest row). The quantum_noise study reads it at the photon number of "
+               "each "
+               'detuning, in place of the bath temperature: cooling, readout, feedback and transducer. It holds for '
+               'one '
+               'mode, n_modes 1. Empty: the bath does not depend on the light.',
+          tip='Light that is absorbed warms the vibration, usually far more than its surroundings.\n\nMeasured phonon '
+              'numbers (and extra damping) against the number of photons in the resonator go here.\n\nEmpty: the '
+              'light does not change the bath.'),
 )
 
 
@@ -506,7 +530,8 @@ def bath_modes(session, records, couplings=None) -> list:
     model.quantum_seam.MechanicalModeData fields: physics, mode, omega [rad/s], gamma = omega / Q [rad/s],
     quality_factor, effective_mass [kg], zero_point_motion [m], g0 [rad/s] (2 pi x the coupling table's g0 [Hz]),
     bath_temperature [K], bath_model, sources ((quality_factor, source), (bath_temperature, source)); HEAT_FIELDS,
-    HEATING_FIELD, HEAT_STATED and STEADY_PHOTONS only where the coupling table has them. The coupling row
+    HEATING_FIELD, HEAT_STATED and STEADY_PHOTONS only where the coupling table has them, PHOTON_BATH_PARAM only where
+    the bath has that table. The coupling row
     comes from couplings {physics: optomechanical_coupling name} or the solid's first evaluated coupling, matched by
     mechanical_mode; without one effective_mass, zero_point_motion and g0 are NaN (MechanicalModeData refuses them).
     ValueError for an unfilled record or a mode two baths list."""
@@ -517,6 +542,8 @@ def bath_modes(session, records, couplings=None) -> list:
             continue
         table = record_result(record, 'the mechanical bath table needs the quantum_noise bath stage')
         rows = _coupling_rows(session.physics[record.physics], record.physics, couplings.get(record.physics))
+        measured = record.values.get(PHOTON_BATH_PARAM)
+        lit = {PHOTON_BATH_PARAM: tuple(measured)} if measured else {}
         for row, quality_source, temperature_source in zip(table['rows'], table['quality_sources'],
                                                            table['temperature_sources']):
             number = int(row[0])
@@ -532,7 +559,7 @@ def bath_modes(session, records, couplings=None) -> list:
                           'g0': hz_to_rad(g0_hz) if math.isfinite(g0_hz) else math.nan,
                           'bath_temperature': float(row[4]), 'bath_model': table['bath_model'],
                           'sources': (('quality_factor', quality_source), ('bath_temperature', temperature_source)),
-                          **heat})
+                          **heat, **lit})
     return modes
 
 

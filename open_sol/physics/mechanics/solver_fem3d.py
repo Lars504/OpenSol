@@ -1040,8 +1040,8 @@ class SolidMechanicsFEMPhysics3D(DynamicSolid, FEMSolidCommon, MultiShiftModes, 
                           'damping)')
             raise RuntimeError(f"{self._label()}: electrode '{electrode.name}' values are complex for {shown}")
         if electrode.name not in self._electrode_values:
-            raise RuntimeError(f"{self._label()}: electrode '{electrode.name}' values need a static solve or a shown "
-                               'vibration mode first')
+            raise ResultNotSolved(f"{self._label()}: electrode '{electrode.name}' values need a static solve or a "
+                                  'shown vibration mode first')
         return self._electrode_values[electrode.name]
 
     def error_indicator(self):

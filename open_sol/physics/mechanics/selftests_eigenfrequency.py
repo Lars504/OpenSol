@@ -7,7 +7,8 @@ import numpy as np
 
 from ...model.schema import EIGENFREQUENCY_STUDY, SelfTestCase, SelfTestVariant
 from ...model.selftest_helpers import float32_value, scaled_worst_result, solver_role, with_exact_cg
-from ...model.spec import DomainSpec, FeatureSpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec, SolverSpec, StudySpec
+from ...model.spec import (DomainSpec, FeatureSpec, GeometrySpec, MaterialSpec, MeshSpec, ModelSpec, PhysicsSpec,
+                           SolverDefaultsSpec, SolverSpec, StudySpec)
 from .selftests import _lame
 
 _PHYSICS = 'solid'
@@ -390,7 +391,91 @@ EIGENFREQUENCY_3D_CASES = (
         check=_check_box_3d_fine),
 )
 
+# ---- energy and loss per material: a bar of two materials ----
+_BAR_LENGTHS, _BAR_WIDTH, _BAR_MESH = (6e-6, 4e-6), 1e-6, 1e-6
+_BAR_MATERIALS = tuple((float32_value(modulus), float32_value(density), float32_value(loss))   # Pa, kg/m^3, loss factor
+                       for modulus, density, loss in ((200e9, 3000.0, 2e-4), (70e9, 2700.0, 3e-3)))
+_BAR_SHARE_TOLERANCE, _BAR_SUM_TOLERANCE = 5e-5, 1e-9
+
+
+def _bar_mode():
+    """(frequency [Hz], ((strain share, kinetic share) per material)) of the lowest longitudinal mode of the bar fixed
+    at x = 0: Z1 cos a1 cos a2 = Z2 sin a1 sin a2, a = omega L / c."""
+    from scipy.optimize import brentq
+    speeds = [math.sqrt(modulus / density) for modulus, density, _ in _BAR_MATERIALS]
+    impedances = [math.sqrt(modulus * density) for modulus, density, _ in _BAR_MATERIALS]
+
+    def angles(omega):
+        return [omega * length / speed for length, speed in zip(_BAR_LENGTHS, speeds)]
+
+    def equation(omega):
+        first, second = angles(omega)
+        return (impedances[0] * math.cos(first) * math.cos(second)
+                - impedances[1] * math.sin(first) * math.sin(second))
+    omega = brentq(equation, 0.0, 0.5 * math.pi * min(speed / length for speed, length in zip(speeds, _BAR_LENGTHS)),
+                   xtol=1e-3, rtol=1e-14)
+    first, second = angles(omega)
+    amplitude = math.sin(first) / math.cos(second)
+    # u = sin(omega x / c1), then amplitude cos(omega (L - x) / c2); energies up to omega^2 / 4
+    strain, kinetic = [], []
+    for scale, sign, angle, length, density in ((1.0, 1.0, first, _BAR_LENGTHS[0], _BAR_MATERIALS[0][1]),
+                                                (amplitude ** 2, -1.0, second, _BAR_LENGTHS[1], _BAR_MATERIALS[1][1])):
+        wave = math.sin(2.0 * angle) / (2.0 * angle)
+        strain.append(scale * density * length * (1.0 + sign * wave))
+        kinetic.append(scale * density * length * (1.0 - sign * wave))
+    return omega / (2.0 * math.pi), tuple((stored / sum(strain), moving / sum(kinetic))
+                                          for stored, moving in zip(strain, kinetic))
+
+
+def _bar_specs():
+    length = sum(_BAR_LENGTHS)
+    ends = (0.0, _BAR_LENGTHS[0], length)
+    return {'bar': ModelSpec(
+        title='Self-test: energy shares of a bar of two materials', domain=DomainSpec(size_x=length, size_y=_BAR_WIDTH),
+        geometry=[GeometrySpec(f'part_{index + 1}', 'rectangle',
+                               {'x0': ends[index], 'y0': 0.0, 'x1': ends[index + 1], 'y1': _BAR_WIDTH})
+                  for index in range(2)],
+        materials=[MaterialSpec(f'material_{index + 1}', selection=[f'part_{index + 1}'], properties={
+            'youngs_modulus': modulus, 'poisson_ratio': 0.0, 'rho': density, 'mechanical_loss_factor': loss})
+            for index, (modulus, density, loss) in enumerate(_BAR_MATERIALS)],
+        mesh=MeshSpec(kind='triangles', mesher='builtin', mode='uniform', dx=_BAR_MESH),
+        physics=[PhysicsSpec('solid', 'solid_mechanics', settings={'target_frequency': _bar_mode()[0]}, features=[
+            FeatureSpec('fixed', 'fixed', ['x_lo']), FeatureSpec('sliding', 'roller', ['y_lo']),
+            FeatureSpec('shares', 'mode_energy'),
+            FeatureSpec('second', 'mode_energy', ['part_2'], {'rows': 'selection'})])],
+        study=StudySpec(type=EIGENFREQUENCY_STUDY, settings={'n_resonances': 1}),
+        solver_defaults=SolverDefaultsSpec(backend='cpu'))}
+
+
+def _check_bar(results_by_name):
+    results = results_by_name['bar']
+    table, selected = results.result('solid', 'shares'), results.result('solid', 'second')
+    column = {name: position for position, name in enumerate(table['columns'])}
+    errors, tolerances = {}, {}
+    for (_, _, loss), (strain, kinetic), row in zip(_BAR_MATERIALS, _bar_mode()[1], table['rows'], strict=True):
+        for name, reference in (('strain_share', strain), ('kinetic_share', kinetic), ('inverse_q', loss * strain)):
+            errors[f"{row[column['part']]} {name}"] = abs(row[column[name]] / reference - 1.0)
+            tolerances[f"{row[column['part']]} {name}"] = _BAR_SHARE_TOLERANCE
+    lost = sum(row[column['inverse_q']] for row in table['rows'])
+    errors['sum of the losses'] = abs(lost * table['q_total'][0] - 1.0)
+    errors['selection'] = abs(selected['rows'][0][column['inverse_q']] / table['rows'][1][column['inverse_q']] - 1.0)
+    tolerances['sum of the losses'] = tolerances['selection'] = _BAR_SUM_TOLERANCE
+    return scaled_worst_result(errors, tolerances, inverse_q=lost)
+
+
 EIGENFREQUENCY_CASES = (
+    SelfTestCase(
+        name='solid_mode_energy_two_materials',
+        label='Solid mechanics: energy and loss of a vibration per material',
+        description='lowest longitudinal mode of a bar of two materials (E 200 and 70 GPa, loss factor 2e-4 and 3e-3, '
+                    'Poisson ratio 0) fixed at one end, on second-order triangles. The mode_energy table must give the '
+                    'strain and kinetic shares of the closed form and loss factor x strain share as the part of each '
+                    f'material in 1 / Q (relative {_BAR_SHARE_TOLERANCE:g}), these parts must add up to 1 / Q of the '
+                    'complex eigenfrequency, and the same feature on the second part alone must repeat its row '
+                    '(relative '
+                    f'{_BAR_SUM_TOLERANCE:g}). measured = error = the worst deviation in tolerance units, tolerance 1.',
+        specs=_bar_specs,
+        check=_check_bar),
     SelfTestCase(
         name='solid_eigenfrequency_roller_box',
         label='Solid mechanics: vibration modes of an orthotropic roller-supported block',
