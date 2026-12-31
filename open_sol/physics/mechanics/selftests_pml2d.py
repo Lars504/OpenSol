@@ -118,7 +118,8 @@ def _elastic(youngs_modulus, poisson_ratio, density):
     return {'youngs_modulus': youngs_modulus, 'poisson_ratio': poisson_ratio, 'rho': density}
 
 
-def _bar_spec():
+def _bar_spec(poisson=_BAR_POISSON):
+    """The bar at a Poisson ratio, c11 kept (selftests_guided_modes: 0, where c_s = c / sqrt(2))."""
     settings = {'discretization': 'quadratic', 'target_frequency': 1.5 * _bar_expected()[0][0], 'pml_x_hi': True,
                 'pml_cells': _BAR_PML_CELLS, 'pml_reflection': _BAR_REFLECTION}
     features = [FeatureSpec('clamp', 'fixed', ['x_lo']), FeatureSpec('plane', 'symmetry', ['y_lo']),
@@ -129,9 +130,10 @@ def _bar_spec():
         domain=DomainSpec(size_x=_BAR_LENGTH, size_y=_BAR_SIDE),
         geometry=[_rectangle('cavity', 0.0, _BAR_CAVITY, _BAR_SIDE),
                   _rectangle('outside', _BAR_CAVITY, _BAR_LENGTH, _BAR_SIDE)],
-        materials=[MaterialSpec('soft', properties=_elastic(_bar_youngs(_BAR_E_CAVITY), _BAR_POISSON, _BAR_DENSITY),
+        materials=[MaterialSpec('soft', properties=_elastic(_bar_youngs(_BAR_E_CAVITY, poisson), poisson, _BAR_DENSITY),
                                 selection=['cavity']),
-                   MaterialSpec('stiff', properties=_elastic(_bar_youngs(_BAR_E_OUTSIDE), _BAR_POISSON, _BAR_DENSITY),
+                   MaterialSpec('stiff',
+                                properties=_elastic(_bar_youngs(_BAR_E_OUTSIDE, poisson), poisson, _BAR_DENSITY),
                                 selection=['outside'])],
         physics=[PhysicsSpec(_SOLID, _SOLID_TYPE, settings=settings, features=features)],
         meshes=[MeshSpec(name='triangles', kind=TRIANGLE_MESH, mode='uniform', dx=_BAR_STEP,

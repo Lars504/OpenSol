@@ -108,9 +108,9 @@ def _bar_expected():
     return [(n * speed / (2.0 * _BAR_CAVITY), n * math.pi / (2.0 * math.atanh(ratio))) for n in range(1, _BAR_MODES + 1)]
 
 
-def _bar_youngs(c11) -> float:
-    """E [Pa] of the wave modulus c11 at _BAR_POISSON."""
-    return c11 * (1.0 + _BAR_POISSON) * (1.0 - 2.0 * _BAR_POISSON) / (1.0 - _BAR_POISSON)
+def _bar_youngs(c11, poisson=_BAR_POISSON) -> float:
+    """E [Pa] of the wave modulus c11 at a Poisson ratio."""
+    return c11 * (1.0 + poisson) * (1.0 - 2.0 * poisson) / (1.0 - poisson)
 
 
 def _bar_spec():
